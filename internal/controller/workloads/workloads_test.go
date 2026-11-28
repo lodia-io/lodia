@@ -71,14 +71,22 @@ var (
 
 type reads struct {
 	client.Client
-	mu      sync.Mutex
-	paused  map[client.ObjectKey]int64
-	targets map[client.ObjectKey]*lodiav1alpha1.Target
+	mu         sync.Mutex
+	paused     map[client.ObjectKey]int64
+	targets    map[client.ObjectKey]*lodiav1alpha1.Target
+	conditions map[client.ObjectKey][]metav1.Condition
+	dataHashes map[client.ObjectKey]string
 }
 
 func (r *reads) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	if err := r.Client.Get(ctx, key, obj, opts...); err != nil {
 		return err
+	}
+	if secret, ok := obj.(*metav1.PartialObjectMetadata); ok && secret.Kind == "Secret" {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.dataHashes[key] = secret.Annotations[lodiav1alpha1.DataHashAnnotation]
+		return nil
 	}
 	cp, ok := obj.(*lodiav1alpha1.ControlPlane)
 	if !ok {
@@ -90,6 +98,7 @@ func (r *reads) Get(ctx context.Context, key client.ObjectKey, obj client.Object
 		r.paused[key] = max(r.paused[key], cp.Generation)
 	}
 	r.targets[key] = cp.Status.Target.DeepCopy()
+	r.conditions[key] = slices.Clone(cp.Status.Conditions)
 	return nil
 }
 
@@ -103,6 +112,19 @@ func (r *reads) targetOf(key client.ObjectKey) *lodiav1alpha1.Target {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.targets[key]
+}
+
+func (r *reads) conditionOf(key client.ObjectKey, conditionType string) *metav1.Condition {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return meta.FindStatusCondition(r.conditions[key], conditionType)
+}
+
+func (r *reads) dataHashOf(key client.ObjectKey) (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	hash, ok := r.dataHashes[key]
+	return hash, ok
 }
 
 func TestMain(m *testing.M) {
@@ -120,7 +142,10 @@ func TestMain(m *testing.M) {
 	k8s, etcd = env.Client, env.Etcd()
 	mgr := env.Manager(env.AsController("workloads"), true)
 	apiReader = mgr.GetAPIReader()
-	managerReads = &reads{Client: mgr.GetClient(), paused: map[client.ObjectKey]int64{}, targets: map[client.ObjectKey]*lodiav1alpha1.Target{}}
+	managerReads = &reads{
+		Client: mgr.GetClient(), paused: map[client.ObjectKey]int64{}, targets: map[client.ObjectKey]*lodiav1alpha1.Target{},
+		conditions: map[client.ObjectKey][]metav1.Condition{}, dataHashes: map[client.ObjectKey]string{},
+	}
 	reconciler := &workloads.Reconciler{Client: managerReads, Reader: apiReader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Revision: revision}
 	if err := reconciler.SetupWithManager(mgr, 1); err != nil {
 		env.Fatal("controller", err)
@@ -1907,6 +1932,17 @@ func setDatastore(t *testing.T, cp *lodiav1alpha1.ControlPlane, endpoints ...lod
 	}})
 }
 
+func conditionSeen(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType string) {
+	t.Helper()
+	set := meta.FindStatusCondition(get(t, cp).Status.Conditions, conditionType)
+	testenv.Eventually(t, func() error {
+		if read := managerReads.conditionOf(client.ObjectKeyFromObject(cp), conditionType); !equality.Semantic.DeepEqual(read, set) {
+			return fmt.Errorf("the suite's manager last read %s %+v, want %+v", conditionType, read, set)
+		}
+		return nil
+	})
+}
+
 func setTrue(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType, reason string) {
 	t.Helper()
 	applyStatus(t, cp, "test/"+conditionType, map[string]any{"conditions": []any{map[string]any{
@@ -1947,6 +1983,18 @@ func setSecret(t *testing.T, cp *lodiav1alpha1.ControlPlane, s lodiav1alpha1.Sec
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func setSecretSeen(t *testing.T, cp *lodiav1alpha1.ControlPlane, s lodiav1alpha1.Secret, hash string) {
+	t.Helper()
+	setSecret(t, cp, s, hash)
+	key := client.ObjectKey{Namespace: cp.Namespace, Name: s.Name(cp.Name)}
+	testenv.Eventually(t, func() error {
+		if read, ok := managerReads.dataHashOf(key); !ok || read != hash {
+			return fmt.Errorf("the suite's manager last read Secret %s with the data hash %q, want %q", key.Name, read, hash)
+		}
+		return nil
+	})
 }
 
 func setIngress(t *testing.T, cp *lodiav1alpha1.ControlPlane, ingress corev1.LoadBalancerIngress) {

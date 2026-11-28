@@ -573,9 +573,10 @@ func TestAHeldPassOrAWaitOverARefusalUnderAFalseCountReportsWhatRuns(t *testing.
 			"type": lodiav1alpha1.ConditionDatastoreReady, "status": "False", "reason": "Unavailable", "message": "etcd has no quorum",
 			"observedGeneration": get(t, cp).Generation, "lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
 		}}})
+		conditionSeen(t, cp, lodiav1alpha1.ConditionDatastoreReady)
 	}
 	onAHash := func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-		setSecret(t, cp, lodiav1alpha1.KonnectivityKubeconfigSecret, "")
+		setSecretSeen(t, cp, lodiav1alpha1.KonnectivityKubeconfigSecret, "")
 	}
 	held := func(wait func(*testing.T, *lodiav1alpha1.ControlPlane)) func(*testing.T, *lodiav1alpha1.ControlPlane) {
 		return func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
@@ -775,7 +776,7 @@ func TestAHeldPassOrAWaitCountsTheServedFileOnceTheIssuerMoves(t *testing.T) {
 		"a held pass": {func(t *testing.T, cp *lodiav1alpha1.ControlPlane) { setTargetAt(t, cp, version, next) }, revision},
 		"a wait on a Secret's data hash": {
 			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-				setSecret(t, cp, lodiav1alpha1.KonnectivityKubeconfigSecret, "")
+				setSecretSeen(t, cp, lodiav1alpha1.KonnectivityKubeconfigSecret, "")
 			}, next,
 		},
 	} {
