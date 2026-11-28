@@ -15,6 +15,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/statusapply"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -97,8 +98,9 @@ func fleetOf(cps []lodiav1alpha1.ControlPlane, cp *lodiav1alpha1.ControlPlane, n
 }
 
 // pendingChanges is what the running operator may grant a tenant, each kind
-// granted at once on its own paths of rule 3 and all of them in one slot by
-// rule 7 (docs/decisions/upgrades-and-maintenance-windows.md).
+// granted at once on its own paths of rule 3, the revision also by rule 5,
+// and all of them in one slot by rule 8
+// (docs/decisions/upgrades-and-maintenance-windows.md).
 type pendingChanges struct {
 	revision bool
 	// patch is the version a patch update moves the target to.
@@ -187,10 +189,12 @@ func (f facts) maintain(c *change, ready *metav1.Condition) maintenance {
 // grant applies the rules to the pending changes, in their order: nothing
 // while the running operator cannot render what runs; at once, with no slot,
 // each kind where waiting would stall the owner or keep the tenant from
-// Ready; then, unless the owner has something to fix, all that remain in the
-// window, while the tenant is Ready with no rollout past its deadline
-// standing, in one free slot. A refusal no dry run of a held writer can try
-// is no such thing to fix: only the grant tries it.
+// Ready; then, unless the owner has something to fix, the revision at once
+// for a moved endpoint while no refusal stands and the renderer whose report
+// it moved past can render, and all that remain in the window, while the
+// tenant is Ready with no rollout past its deadline standing, in one free
+// slot. A refusal no dry run of a held writer can try is no such thing to
+// fix: only the grant tries it.
 func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, requested bool) {
 	cp := f.cp
 	if what := unrenderable(cp, c.target); what != "" {
@@ -211,7 +215,18 @@ func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, req
 	if !p.any() {
 		return
 	}
-	if c.unsupported != "" || c.failed(f, m.revision, f.retried(m.revision)) != "" || m.zone != "" {
+	if c.unsupported != "" || c.failed(f, m.revision, f.retried(m.revision)) != "" {
+		return
+	}
+	// RefusedBeforeHold holds this grant too: a grant over a refusal rolls the
+	// rest of the release outside the window for a first write that is refused.
+	if p.revision && endpointMoved(cp) && c.failed(f, m.revision, nil) == "" {
+		m.revision, p.revision = f.revision, false
+		if !p.any() {
+			return
+		}
+	}
+	if m.zone != "" {
 		return
 	}
 	if w != nil {
@@ -263,7 +278,7 @@ func unrenderable(cp *lodiav1alpha1.ControlPlane, target string) string {
 		for _, component := range []struct {
 			field  string
 			status lodiav1alpha1.ComponentStatus
-		}{{"apiServer", c.APIServer}, {"controllerManager", c.ControllerManager}, {"scheduler", c.Scheduler}} {
+		}{{"apiServer", c.APIServer.ComponentStatus}, {"controllerManager", c.ControllerManager}, {"scheduler", c.Scheduler}} {
 			if component.status != (lodiav1alpha1.ComponentStatus{}) {
 				named = append(named, struct{ field, version string }{"status.components." + component.field + ".version", component.status.Version})
 			}
@@ -300,6 +315,38 @@ func (f facts) atOnce(c change) bool {
 		return false
 	}
 	return true
+}
+
+// endpointMoved says whether status.endpoint is not the endpoint the granted
+// revision has rendered, the API server for as Workloads reports it or the
+// tenant for as Tenant does, each once it reports one: a move a held pass
+// published, or one the granted revision had not rendered when the hold came,
+// since it waited, met a refusal that stopped that render or had not run. A
+// report counts only while its renderer gets past its waits, since a grant
+// renders nothing sooner; the write that ends the wait brings the next pass.
+func endpointMoved(cp *lodiav1alpha1.ControlPlane) bool {
+	moved := func(rendered lodiav1alpha1.EndpointStatus) bool {
+		return rendered != (lodiav1alpha1.EndpointStatus{}) && rendered != cp.Status.Endpoint
+	}
+	c, a := cp.Status.Components, cp.Status.Addons
+	return c != nil && moved(c.APIServer.Endpoint) && apiServerRenders(cp) || a != nil && moved(a.Endpoint) && tenantRenders(cp)
+}
+
+// apiServerRenders says whether Workloads' render of the API server gets past
+// its waits.
+func apiServerRenders(cp *lodiav1alpha1.ControlPlane) bool {
+	return statusapply.TrueAt(cp, lodiav1alpha1.ConditionCertificatesReady) && statusapply.TrueAt(cp, lodiav1alpha1.ConditionDatastoreReady) && len(cp.Status.Datastore.Endpoints) > 0
+}
+
+// tenantRenders says whether Tenant gets past what its render waits for:
+// AccessReady True at the object's generation, and the Secrets it reads,
+// whose wait AddonsApplied reports as WaitingForAccess. It writes through the
+// tenant's API server, which serves only while the etcd has quorum, so
+// DatastoreReady True too, at whatever generation it describes.
+func tenantRenders(cp *lodiav1alpha1.ControlPlane) bool {
+	applied := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionAddonsApplied)
+	return statusapply.TrueAt(cp, lodiav1alpha1.ConditionAccessReady) && (applied == nil || applied.Reason != lodiav1alpha1.ReasonWaitingForAccess) &&
+		meta.IsStatusConditionTrue(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
 }
 
 // readyForMaintenance is what keeps Ready from True, at whatever generation
@@ -400,7 +447,7 @@ func behind(cp *lodiav1alpha1.ControlPlane, granted, running string) []string {
 		for _, component := range []struct {
 			name   string
 			status lodiav1alpha1.ComponentStatus
-		}{{"kube-apiserver", c.APIServer}, {"kube-controller-manager", c.ControllerManager}, {"kube-scheduler", c.Scheduler}} {
+		}{{"kube-apiserver", c.APIServer.ComponentStatus}, {"kube-controller-manager", c.ControllerManager}, {"kube-scheduler", c.Scheduler}} {
 			if component.status != (lodiav1alpha1.ComponentStatus{}) {
 				reports = append(reports, report{component.name, component.status.OperatorRevision})
 			}

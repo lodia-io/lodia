@@ -50,12 +50,12 @@ func held(t *testing.T) (client.Reader, *lodiav1alpha1.ControlPlane) {
 				InCluster:    lodiav1alpha1.HostPort{Host: lodiav1alpha1.DefaultAdvertiseAddress, Port: 6443},
 				Tunnel:       lodiav1alpha1.HostPort{Host: "tunnel.dev.example.com", Port: 443},
 			},
-			Addons: &lodiav1alpha1.Rendered{Version: "v1.37.1"},
+			Addons: &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: "v1.37.1"}},
 			Components: &lodiav1alpha1.ComponentsStatus{
-				APIServer: lodiav1alpha1.ComponentStatus{
+				APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{
 					RolloutCount: lodiav1alpha1.RolloutCount{Count: lodiav1alpha1.Count{Total: new(int32(2)), Ready: new(int32(2))}, Updated: new(int32(2))},
 					Rendered:     lodiav1alpha1.Rendered{Version: "v1.37.1"},
-				},
+				}},
 			},
 			Nodes:  lodiav1alpha1.NodesStatus{Count: lodiav1alpha1.Count{Total: new(int32(3)), Ready: new(int32(2))}, OldestKubelet: "v1.34.2"},
 			Health: &lodiav1alpha1.HealthStatus{ControllerManagerHold: &lodiav1alpha1.ControllerManagerHold{Since: &at, SilentNodes: new(int32(2)), CountedNodes: new(int32(3))}},
@@ -86,7 +86,7 @@ func TestDatastoreTakesTheAPIServersStatusAndReturnsItsResourceVersionApart(t *t
 	}
 	cp := cachedAs(server.UID)
 	cp.ResourceVersion = "1"
-	cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.ComponentStatus{MemberRestoreDetectedAt: new(metav1.NewTime(at.Add(-time.Hour)))}}
+	cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{MemberRestoreDetectedAt: new(metav1.NewTime(at.Add(-time.Hour)))}}}
 	version, err := live.Datastore(t.Context(), reader, cp, lodiav1alpha1.ConditionDatastoreReady)
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +111,7 @@ func TestDatastoreTakesTheAPIServersStatusAndReturnsItsResourceVersionApart(t *t
 func TestComponentsTakesTheAPIServersStatus(t *testing.T) {
 	reader, server := held(t)
 	cp := cachedAs(server.UID)
-	cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.ComponentStatus{Rendered: lodiav1alpha1.Rendered{Version: "v1.36.9"}}}
+	cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{Rendered: lodiav1alpha1.Rendered{Version: "v1.36.9"}}}}
 	if err := live.Components(t.Context(), reader, cp, lodiav1alpha1.ConditionAPIServerReady); err != nil {
 		t.Fatal(err)
 	}
@@ -135,8 +135,8 @@ func TestComponentsTakesTheAPIServersStatus(t *testing.T) {
 func TestAddonsTakesTheAPIServersStatus(t *testing.T) {
 	reader, server := held(t)
 	cp := cachedAs(server.UID)
-	cp.Status.Addons = &lodiav1alpha1.Rendered{Version: "v1.36.9"}
-	cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.ComponentStatus{Rendered: lodiav1alpha1.Rendered{Version: "v1.36.9"}}}
+	cp.Status.Addons = &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: "v1.36.9"}}
+	cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{Rendered: lodiav1alpha1.Rendered{Version: "v1.36.9"}}}}
 	if err := live.Addons(t.Context(), reader, cp, lodiav1alpha1.ConditionAPIServerReady); err != nil {
 		t.Fatal(err)
 	}

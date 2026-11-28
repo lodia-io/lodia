@@ -2252,7 +2252,7 @@ func expectComponents(t *testing.T, cp *lodiav1alpha1.ControlPlane, want string)
 			return errors.New("status.components is absent")
 		}
 		var got []string
-		for _, s := range []lodiav1alpha1.ComponentStatus{c.APIServer, c.ControllerManager, c.Scheduler} {
+		for _, s := range []lodiav1alpha1.ComponentStatus{c.APIServer.ComponentStatus, c.ControllerManager, c.Scheduler} {
 			if s == (lodiav1alpha1.ComponentStatus{}) {
 				got = append(got, "absent")
 				continue

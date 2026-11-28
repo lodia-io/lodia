@@ -117,10 +117,10 @@ func TestTheRequestOfAStatusApplyIsTheOneInTestdata(t *testing.T) {
 				{Type: lodiav1alpha1.ConditionCertificatesReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonIssued, Message: "issued", ObservedGeneration: 3, LastTransitionTime: earlier},
 				{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForAPIServer, Message: "", ObservedGeneration: 2, LastTransitionTime: later},
 			},
-			Components: &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.ComponentStatus{
+			Components: &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{
 				RolloutCount: lodiav1alpha1.RolloutCount{Count: lodiav1alpha1.Count{Total: new(int32(0)), Ready: new(int32(0))}},
 				Rendered:     lodiav1alpha1.Rendered{Version: "v1.35.0"},
-			}},
+			}}},
 			Credentials: &lodiav1alpha1.CredentialsStatus{
 				AdminKubeconfigSecretRef: lodiav1alpha1.LocalReference{Name: "dev-admin-kubeconfig"},
 				CABundleSecretRef:        lodiav1alpha1.LocalReference{Name: "dev-ca-bundle"},

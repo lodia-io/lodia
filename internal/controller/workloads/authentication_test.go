@@ -228,7 +228,7 @@ func serveCRD(t *testing.T, crd *unstructured.Unstructured, ns string, probe fun
 
 func reportedAPIServer(t *testing.T, cp *lodiav1alpha1.ControlPlane) string {
 	t.Helper()
-	if c := get(t, cp).Status.Components; c != nil && c.APIServer != (lodiav1alpha1.ComponentStatus{}) {
+	if c := get(t, cp).Status.Components; c != nil && c.APIServer.ComponentStatus != (lodiav1alpha1.ComponentStatus{}) {
 		return c.APIServer.Version
 	}
 	return ""

@@ -35,6 +35,37 @@ import (
 // manifests/apiserver-proxy.yaml mounts.
 const apiserverProxyClientSecret = "apiserver-proxy-client"
 
+// namingInCluster are the objects of the render that name
+// status.endpoint.inCluster alone.
+var namingInCluster = []entry{
+	{Version: "v1", Kind: "Endpoints", Namespace: metav1.NamespaceDefault, Name: "kubernetes"},
+	{Group: "discovery.k8s.io", Version: "v1", Kind: "EndpointSlice", Namespace: metav1.NamespaceDefault, Name: "kubernetes"},
+}
+
+// namingEndpoint are the objects of the render that name status.endpoint.
+var namingEndpoint = append([]entry{
+	{Version: "v1", Kind: "ConfigMap", Namespace: metav1.NamespacePublic, Name: "cluster-info"},
+	{Version: "v1", Kind: "ConfigMap", Namespace: metav1.NamespaceSystem, Name: "kubeadm-config"},
+	{Version: "v1", Kind: "ConfigMap", Namespace: metav1.NamespaceSystem, Name: "kube-proxy"},
+	{Version: "v1", Kind: "ConfigMap", Namespace: metav1.NamespaceSystem, Name: "konnectivity-agent-kubeconfig"},
+	{Group: "apps", Version: "v1", Kind: "DaemonSet", Namespace: metav1.NamespaceSystem, Name: "konnectivity-agent"},
+	{Group: "apps", Version: "v1", Kind: "Deployment", Namespace: metav1.NamespaceSystem, Name: "konnectivity-agent"},
+	{Group: "apps", Version: "v1", Kind: "DaemonSet", Namespace: metav1.NamespaceSystem, Name: "apiserver-proxy"},
+}, namingInCluster...)
+
+// rendersEndpoint says whether every object of the render that names
+// endpoint is among those applied. An object that names inCluster alone
+// counts only while inCluster is not the previous report's: the report moved
+// only once every such object was applied, so they hold it already.
+func rendersEndpoint(objects []*unstructured.Unstructured, applied []entry, previous, endpoint lodiav1alpha1.EndpointStatus) bool {
+	for _, obj := range objects {
+		if e := entryOf(obj); contains(namingEndpoint, e) && !contains(applied, e) && (previous.InCluster != endpoint.InCluster || !contains(namingInCluster, e)) {
+			return false
+		}
+	}
+	return true
+}
+
 //go:embed manifests/*.yaml
 var manifests embed.FS
 
@@ -205,7 +236,7 @@ func newValues(cp *lodiav1alpha1.ControlPlane, clusterCA []byte) (*values, strin
 func reported(cp *lodiav1alpha1.ControlPlane) [3]string {
 	var out [3]string
 	if c := cp.Status.Components; c != nil {
-		for i, s := range []lodiav1alpha1.ComponentStatus{c.APIServer, c.ControllerManager, c.Scheduler} {
+		for i, s := range []lodiav1alpha1.ComponentStatus{c.APIServer.ComponentStatus, c.ControllerManager, c.Scheduler} {
 			out[i] = s.Version
 		}
 	}

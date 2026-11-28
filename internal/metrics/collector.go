@@ -255,7 +255,7 @@ func (c *Collector) collect(ch chan<- prometheus.Metric, cp *lodiav1alpha1.Contr
 			name   string
 			status lodiav1alpha1.ComponentStatus
 		}{
-			{lodiav1alpha1.MetricComponentAPIServer, components.APIServer},
+			{lodiav1alpha1.MetricComponentAPIServer, components.APIServer.ComponentStatus},
 			{lodiav1alpha1.MetricComponentControllerManager, components.ControllerManager},
 			{lodiav1alpha1.MetricComponentScheduler, components.Scheduler},
 		} {

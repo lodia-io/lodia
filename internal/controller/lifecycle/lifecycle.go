@@ -234,7 +234,7 @@ func (r *Reconciler) gather(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 func oldestReported(cp *lodiav1alpha1.ControlPlane) string {
 	var reported []string
 	if c := cp.Status.Components; c != nil {
-		for _, component := range []lodiav1alpha1.ComponentStatus{c.APIServer, c.ControllerManager, c.Scheduler} {
+		for _, component := range []lodiav1alpha1.ComponentStatus{c.APIServer.ComponentStatus, c.ControllerManager, c.Scheduler} {
 			if component != (lodiav1alpha1.ComponentStatus{}) {
 				reported = append(reported, component.Version)
 			}
@@ -263,7 +263,7 @@ func rollingOut(cp *lodiav1alpha1.ControlPlane) []string {
 		for _, component := range []struct {
 			name   string
 			status lodiav1alpha1.ComponentStatus
-		}{{"kube-apiserver", c.APIServer}, {"kube-controller-manager", c.ControllerManager}, {"kube-scheduler", c.Scheduler}} {
+		}{{"kube-apiserver", c.APIServer.ComponentStatus}, {"kube-controller-manager", c.ControllerManager}, {"kube-scheduler", c.Scheduler}} {
 			if component.status != (lodiav1alpha1.ComponentStatus{}) {
 				counts = append(counts, rollout{component.name, "replicas", component.status.RolloutCount})
 			}

@@ -56,7 +56,7 @@ func reported(c *lodiav1alpha1.ComponentsStatus) string {
 		return "absent"
 	}
 	var got []string
-	for _, s := range []lodiav1alpha1.ComponentStatus{c.APIServer, c.ControllerManager, c.Scheduler} {
+	for _, s := range []lodiav1alpha1.ComponentStatus{c.APIServer.ComponentStatus, c.ControllerManager, c.Scheduler} {
 		switch {
 		case s == (lodiav1alpha1.ComponentStatus{}):
 			got = append(got, "absent")
@@ -227,7 +227,7 @@ func TestAGoneDeploymentKeepsItsReportOnBothPaths(t *testing.T) {
 	if got := reported(status.Components); got != "v1.37.1 v1.37.1 v1.37.1" {
 		t.Fatalf("a pass that controls no Deployment reports %s, want every version kept", got)
 	}
-	for _, s := range []lodiav1alpha1.ComponentStatus{status.Components.APIServer, status.Components.ControllerManager, status.Components.Scheduler} {
+	for _, s := range []lodiav1alpha1.ComponentStatus{status.Components.APIServer.ComponentStatus, status.Components.ControllerManager, status.Components.Scheduler} {
 		if ptr.Deref(s.Total, -1) != 0 || ptr.Deref(s.Ready, -1) != 0 || s.Updated != nil {
 			t.Errorf("a component without a Deployment counts %+v, want no replicas and no updated count", s.RolloutCount)
 		}

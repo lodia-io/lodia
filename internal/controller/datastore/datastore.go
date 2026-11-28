@@ -327,7 +327,7 @@ func rolled(cp *lodiav1alpha1.ControlPlane, detectedAt metav1.Time) bool {
 	if c == nil {
 		return false
 	}
-	for _, component := range []lodiav1alpha1.ComponentStatus{c.APIServer, c.ControllerManager, c.Scheduler} {
+	for _, component := range []lodiav1alpha1.ComponentStatus{c.APIServer.ComponentStatus, c.ControllerManager, c.Scheduler} {
 		if component.MemberRestoreDetectedAt == nil || !component.MemberRestoreDetectedAt.Equal(&detectedAt) {
 			return false
 		}

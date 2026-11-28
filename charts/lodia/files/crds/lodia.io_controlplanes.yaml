@@ -1551,9 +1551,139 @@ spec:
             minProperties: 1
             properties:
               addons:
-                description: addons is what Tenant last applied in full inside the
-                  tenant.
+                description: |-
+                  addons is what Tenant last applied in full inside the tenant, and the
+                  endpoint the tenant is rendered for.
                 properties:
+                  endpoint:
+                    description: |-
+                      endpoint is the status.endpoint the granted operator revision has
+                      rendered the tenant for: cluster-info, kubeadm-config, kube-proxy's
+                      kubeconfig, the konnectivity agents, apiserver-proxy and the kubernetes
+                      Endpoints and EndpointSlice. Tenant writes it beside version: on a pass
+                      that status.target.operatorRevision does not hold, the status.endpoint
+                      the pass renders, once its writes of every object that names it have gone
+                      through, the kubernetes Endpoints and EndpointSlice, which name inCluster
+                      alone, only while inCluster is not the previous one's, and otherwise the
+                      previous one, on a pass that waits, meets a refusal or another owner's
+                      object among those objects, stops before their writes or is held.
+                      Lifecycle grants the running operator revision at once while it is
+                      present and is not status.endpoint, by rule 5 of its grant, as for
+                      components.apiServer.endpoint, but not while AccessReady is not True at
+                      the object's generation, AddonsApplied is WaitingForAccess or
+                      DatastoreReady is not True, since Tenant writes through the tenant's API
+                      server, which serves only while the etcd has quorum.
+                    properties:
+                      apiServer:
+                        description: apiServer is the API server's public endpoint.
+                        properties:
+                          host:
+                            description: |-
+                              host is an IP address, an IPv6 one without brackets, or a lowercase DNS
+                              name: labels of at most 63 characters, and not digits and dots alone.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: must be an IP address or a lowercase DNS name
+                              rule: isIP(self) || self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
+                                && !self.matches('^[0-9.]+$')
+                          port:
+                            description: port is a TCP port.
+                            format: int32
+                            maximum: 65535
+                            minimum: 1
+                            type: integer
+                        required:
+                        - host
+                        - port
+                        type: object
+                      inCluster:
+                        description: |-
+                          inCluster is where the tenant's pods reach the API server: the
+                          endpoint of its kubernetes Service, which Tenant writes.
+                        properties:
+                          host:
+                            description: |-
+                              host is an IP address, an IPv6 one without brackets, or a lowercase DNS
+                              name: labels of at most 63 characters, and not digits and dots alone.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: must be an IP address or a lowercase DNS name
+                              rule: isIP(self) || self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
+                                && !self.matches('^[0-9.]+$')
+                          port:
+                            description: port is a TCP port.
+                            format: int32
+                            maximum: 65535
+                            minimum: 1
+                            type: integer
+                        required:
+                        - host
+                        - port
+                        type: object
+                        x-kubernetes-validations:
+                        - message: must be an IP address
+                          rule: isIP(self.host)
+                      konnectivity:
+                        description: |-
+                          konnectivity is where konnectivity agents reach the konnectivity
+                          server.
+                        properties:
+                          host:
+                            description: |-
+                              host is an IP address, an IPv6 one without brackets, or a lowercase DNS
+                              name: labels of at most 63 characters, and not digits and dots alone.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: must be an IP address or a lowercase DNS name
+                              rule: isIP(self) || self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
+                                && !self.matches('^[0-9.]+$')
+                          port:
+                            description: port is a TCP port.
+                            format: int32
+                            maximum: 65535
+                            minimum: 1
+                            type: integer
+                        required:
+                        - host
+                        - port
+                        type: object
+                      tunnel:
+                        description: |-
+                          tunnel is where apiserver-proxy reaches the API server for the
+                          tenant's pods; in gateway mode only.
+                        properties:
+                          host:
+                            description: |-
+                              host is an IP address, an IPv6 one without brackets, or a lowercase DNS
+                              name: labels of at most 63 characters, and not digits and dots alone.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: must be an IP address or a lowercase DNS name
+                              rule: isIP(self) || self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
+                                && !self.matches('^[0-9.]+$')
+                          port:
+                            description: port is a TCP port.
+                            format: int32
+                            maximum: 65535
+                            minimum: 1
+                            type: integer
+                        required:
+                        - host
+                        - port
+                        type: object
+                    required:
+                    - apiServer
+                    - inCluster
+                    - konnectivity
+                    type: object
                   operatorRevision:
                     description: |-
                       operatorRevision is the operator revision of that render, which the
@@ -1570,11 +1700,146 @@ spec:
               components:
                 description: |-
                   components are the rollouts of the API server, the controller manager
-                  and the scheduler.
+                  and the scheduler, and the endpoint the API server is rendered for.
                 properties:
                   apiServer:
-                    description: apiServer is the rollout of the API server.
+                    description: |-
+                      apiServer is the rollout of the API server and the endpoint the granted
+                      operator revision has rendered it for.
                     properties:
+                      endpoint:
+                        description: |-
+                          endpoint is the status.endpoint the granted operator revision has
+                          rendered the API server for. Workloads writes it beside the API server's
+                          rollout: on a pass that status.target.operatorRevision does not hold,
+                          the status.endpoint the pass publishes in the same status write, once
+                          its write of the API server's Deployment for it has gone through, and
+                          otherwise the previous one, on a pass that waits for an input, meets a
+                          refusal before that write or is held, a Deployment a held pass creates
+                          included; an API server whose Deployment is gone before its first roll
+                          finished has no report, and so no endpoint. Lifecycle grants the running
+                          operator revision at once while it is present and is not
+                          status.endpoint, by rule 5 of its grant, but not while Progressing is
+                          Unsupported, for that revision or for spec.version, or Failed, a refusal
+                          standing, RefusedBeforeHold included, or a change under way stopped, nor
+                          while Workloads waits for CertificatesReady or DatastoreReady True at
+                          the object's generation or for status.datastore.endpoints, nor on a
+                          paused or deleting ControlPlane.
+                        properties:
+                          apiServer:
+                            description: apiServer is the API server's public endpoint.
+                            properties:
+                              host:
+                                description: |-
+                                  host is an IP address, an IPv6 one without brackets, or a lowercase DNS
+                                  name: labels of at most 63 characters, and not digits and dots alone.
+                                maxLength: 253
+                                minLength: 1
+                                type: string
+                                x-kubernetes-validations:
+                                - message: must be an IP address or a lowercase DNS
+                                    name
+                                  rule: isIP(self) || self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
+                                    && !self.matches('^[0-9.]+$')
+                              port:
+                                description: port is a TCP port.
+                                format: int32
+                                maximum: 65535
+                                minimum: 1
+                                type: integer
+                            required:
+                            - host
+                            - port
+                            type: object
+                          inCluster:
+                            description: |-
+                              inCluster is where the tenant's pods reach the API server: the
+                              endpoint of its kubernetes Service, which Tenant writes.
+                            properties:
+                              host:
+                                description: |-
+                                  host is an IP address, an IPv6 one without brackets, or a lowercase DNS
+                                  name: labels of at most 63 characters, and not digits and dots alone.
+                                maxLength: 253
+                                minLength: 1
+                                type: string
+                                x-kubernetes-validations:
+                                - message: must be an IP address or a lowercase DNS
+                                    name
+                                  rule: isIP(self) || self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
+                                    && !self.matches('^[0-9.]+$')
+                              port:
+                                description: port is a TCP port.
+                                format: int32
+                                maximum: 65535
+                                minimum: 1
+                                type: integer
+                            required:
+                            - host
+                            - port
+                            type: object
+                            x-kubernetes-validations:
+                            - message: must be an IP address
+                              rule: isIP(self.host)
+                          konnectivity:
+                            description: |-
+                              konnectivity is where konnectivity agents reach the konnectivity
+                              server.
+                            properties:
+                              host:
+                                description: |-
+                                  host is an IP address, an IPv6 one without brackets, or a lowercase DNS
+                                  name: labels of at most 63 characters, and not digits and dots alone.
+                                maxLength: 253
+                                minLength: 1
+                                type: string
+                                x-kubernetes-validations:
+                                - message: must be an IP address or a lowercase DNS
+                                    name
+                                  rule: isIP(self) || self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
+                                    && !self.matches('^[0-9.]+$')
+                              port:
+                                description: port is a TCP port.
+                                format: int32
+                                maximum: 65535
+                                minimum: 1
+                                type: integer
+                            required:
+                            - host
+                            - port
+                            type: object
+                          tunnel:
+                            description: |-
+                              tunnel is where apiserver-proxy reaches the API server for the
+                              tenant's pods; in gateway mode only.
+                            properties:
+                              host:
+                                description: |-
+                                  host is an IP address, an IPv6 one without brackets, or a lowercase DNS
+                                  name: labels of at most 63 characters, and not digits and dots alone.
+                                maxLength: 253
+                                minLength: 1
+                                type: string
+                                x-kubernetes-validations:
+                                - message: must be an IP address or a lowercase DNS
+                                    name
+                                  rule: isIP(self) || self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
+                                    && !self.matches('^[0-9.]+$')
+                              port:
+                                description: port is a TCP port.
+                                format: int32
+                                maximum: 65535
+                                minimum: 1
+                                type: integer
+                            required:
+                            - host
+                            - port
+                            type: object
+                        required:
+                        - apiServer
+                        - inCluster
+                        - konnectivity
+                        type: object
                       memberRestoreDetectedAt:
                         description: |-
                           memberRestoreDetectedAt is the value of the annotation
