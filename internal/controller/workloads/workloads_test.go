@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -65,18 +66,27 @@ var (
 	k8s          client.WithWatch
 	apiReader    client.Reader
 	managerReads *reads
+	etcd         string
 )
 
 type reads struct {
 	client.Client
-	mu      sync.Mutex
-	paused  map[client.ObjectKey]int64
-	targets map[client.ObjectKey]*lodiav1alpha1.Target
+	mu         sync.Mutex
+	paused     map[client.ObjectKey]int64
+	targets    map[client.ObjectKey]*lodiav1alpha1.Target
+	conditions map[client.ObjectKey][]metav1.Condition
+	dataHashes map[client.ObjectKey]string
 }
 
 func (r *reads) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	if err := r.Client.Get(ctx, key, obj, opts...); err != nil {
 		return err
+	}
+	if secret, ok := obj.(*metav1.PartialObjectMetadata); ok && secret.Kind == "Secret" {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.dataHashes[key] = secret.Annotations[lodiav1alpha1.DataHashAnnotation]
+		return nil
 	}
 	cp, ok := obj.(*lodiav1alpha1.ControlPlane)
 	if !ok {
@@ -88,6 +98,7 @@ func (r *reads) Get(ctx context.Context, key client.ObjectKey, obj client.Object
 		r.paused[key] = max(r.paused[key], cp.Generation)
 	}
 	r.targets[key] = cp.Status.Target.DeepCopy()
+	r.conditions[key] = slices.Clone(cp.Status.Conditions)
 	return nil
 }
 
@@ -103,6 +114,19 @@ func (r *reads) targetOf(key client.ObjectKey) *lodiav1alpha1.Target {
 	return r.targets[key]
 }
 
+func (r *reads) conditionOf(key client.ObjectKey, conditionType string) *metav1.Condition {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return meta.FindStatusCondition(r.conditions[key], conditionType)
+}
+
+func (r *reads) dataHashOf(key client.ObjectKey) (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	hash, ok := r.dataHashes[key]
+	return hash, ok
+}
+
 func TestMain(m *testing.M) {
 	testenv.SkipUnlessAvailable("the workloads controller tests")
 	gatewayAPI, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "sigs.k8s.io/gateway-api").Output()
@@ -115,10 +139,13 @@ func TestMain(m *testing.M) {
 		CRDDirs:                []string{filepath.Join(strings.TrimSpace(string(gatewayAPI)), "config", "crd", "standard")},
 		EnforceOwnerReferences: true,
 	})
-	k8s = env.Client
+	k8s, etcd = env.Client, env.Etcd()
 	mgr := env.Manager(env.AsController("workloads"), true)
 	apiReader = mgr.GetAPIReader()
-	managerReads = &reads{Client: mgr.GetClient(), paused: map[client.ObjectKey]int64{}, targets: map[client.ObjectKey]*lodiav1alpha1.Target{}}
+	managerReads = &reads{
+		Client: mgr.GetClient(), paused: map[client.ObjectKey]int64{}, targets: map[client.ObjectKey]*lodiav1alpha1.Target{},
+		conditions: map[client.ObjectKey][]metav1.Condition{}, dataHashes: map[client.ObjectKey]string{},
+	}
 	reconciler := &workloads.Reconciler{Client: managerReads, Reader: apiReader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Revision: revision}
 	if err := reconciler.SetupWithManager(mgr, 1); err != nil {
 		env.Fatal("controller", err)
@@ -1006,15 +1033,19 @@ func TestOutsideGatewayModeAHeldOrRefusedServiceKeepsThePublishedEndpoint(t *tes
 					t.Fatal("the pass applied no status")
 				}
 				a := meta.FindStatusCondition(applied.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady)
-				if a == nil || a.Reason != c.reason {
-					t.Fatalf("APIServerReady is %+v, want %s", a, c.reason)
+				if a == nil || a.Status != metav1.ConditionTrue || a.Reason != c.reason || !strings.HasPrefix(a.Message, allReady) {
+					t.Fatalf("APIServerReady is %+v, want True %s over the count", a, c.reason)
 				}
+				refusal := strings.TrimPrefix(a.Message, allReady)
 				b := meta.FindStatusCondition(applied.Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady)
 				switch {
 				case cp.Spec.Endpoint.LoadBalancer == nil && b != nil:
 					t.Errorf("a nodePort pass applied LoadBalancerReady %+v", b)
-				case cp.Spec.Endpoint.LoadBalancer != nil && (b == nil || b.Status != metav1.ConditionFalse || b.Reason != c.reason || b.Message != a.Message):
-					t.Errorf("LoadBalancerReady is %+v, want False %s %q", b, c.reason, a.Message)
+				case cp.Spec.Endpoint.LoadBalancer == nil:
+				case c.reason == lodiav1alpha1.ReasonObjectsControlledElsewhere && (b == nil || b.Status != metav1.ConditionFalse || b.Reason != c.reason || b.Message != refusal):
+					t.Errorf("LoadBalancerReady is %+v, want False %s %q: another owner's load balancer is not this ControlPlane's", b, c.reason, refusal)
+				case c.reason == lodiav1alpha1.ReasonRefused && (b == nil || b.Status != metav1.ConditionTrue || b.Reason != c.reason || !strings.HasSuffix(b.Message, "; "+refusal)):
+					t.Errorf("LoadBalancerReady is %+v, want True %s over the stored Service's load balancer, ending with %q", b, c.reason, refusal)
 				}
 				if !equality.Semantic.DeepEqual(applied.Status.Endpoint, published) {
 					t.Errorf("the pass applied the endpoint %+v, want the published %+v", applied.Status.Endpoint, published)
@@ -1151,6 +1182,31 @@ func TestAQuotaThatRefusesTheServiceIsSaid(t *testing.T) {
 		}
 		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint)
 	})
+}
+
+// A management webhook that fails closed, or that denies with 500, refuses the Service, over which APIServerReady keeps the tenant that serves.
+func TestAWebhookOfTheManagementClusterThatFailsOrDeniesRefusesTheService(t *testing.T) {
+	for _, hook := range []func(*testing.T) testenv.Hook{
+		func(*testing.T) testenv.Hook { return testenv.Uncallable() },
+		func(t *testing.T) testenv.Hook { return testenv.Denying(t, http.StatusInternalServerError) },
+	} {
+		cp := running(t)
+		taken := get(t, cp).Generation
+		configuration := testenv.RefusingWebhook(hook(t), admissionregistrationv1.RuleWithOperations{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
+			Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"services"}},
+		}, &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: cp.Namespace}})
+		if err := k8s.Create(t.Context(), configuration); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = k8s.Delete(context.Background(), configuration) })
+		testenv.Eventually(t, func() error {
+			if _, err := operatorAt(k8s, revision).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
+				return fmt.Errorf("a pass whose Service the webhook refuses returned %w", err)
+			}
+			return expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+"the API server refuses Service dev-kube-apiserver; the reason is in Lodia's log")
+		})
+	}
 }
 
 func TestAPolicyThatRefusesADeploymentIsSaid(t *testing.T) {
@@ -1357,40 +1413,37 @@ func TestWithoutADeploymentOfItsOwnAWaitKeepsItsGeneration(t *testing.T) {
 	}
 }
 
-func TestARefusalIsNotCountedAsAvailability(t *testing.T) {
+// A refusal over a tenant that serves keeps APIServerReady True with the refusal at the generation taken up, through a wait and a later edit, and a lost replica during the wait, which sends nothing, turns it Unavailable alone.
+func TestARefusalOverATenantThatServesKeepsItsAvailability(t *testing.T) {
 	inflight := func(requests lodiav1alpha1.FlagValue) func(*lodiav1alpha1.ControlPlaneSpec) {
 		return func(spec *lodiav1alpha1.ControlPlaneSpec) {
 			spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"max-requests-inflight": requests}}
 		}
 	}
-	refusal := "the API server refuses Deployment dev-kube-scheduler; the reason is in Lodia's log"
-	for name, row := range map[string]struct {
-		change                  func(*testing.T, *lodiav1alpha1.ControlPlane)
-		reason, message, waited string
-	}{
-		"status.datastore.endpoints dropped": {
-			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-				applyStatus(t, cp, "test/datastore", map[string]any{})
-			},
-			lodiav1alpha1.ReasonWaitingForDatastore, "waiting for the Datastore controller to publish status.datastore.endpoints", "the wait at its generation",
+	const refusal = "the API server refuses Deployment dev-kube-scheduler; the reason is in Lodia's log"
+	for name, change := range map[string]func(*testing.T, *lodiav1alpha1.ControlPlane){
+		"status.datastore.endpoints dropped": func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			applyStatus(t, cp, "test/datastore", map[string]any{})
 		},
-		"another spec change": {
-			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) { changeSpec(t, cp, inflight("800")) },
-			lodiav1alpha1.ReasonRefused, refusal, "the refusal kept",
-		},
+		"another spec change": func(t *testing.T, cp *lodiav1alpha1.ControlPlane) { changeSpec(t, cp, inflight("800")) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			cp := running(t)
 			refuseScheduler(t, cp.Namespace)
 			update(t, cp, inflight("700"))
 			testenv.Eventually(t, func() error {
-				return expectAt(cp, 2, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, refusal)
+				return expectAt(cp, 1, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "every replica of kube-apiserver, kube-controller-manager and kube-scheduler is ready; "+refusal)
 			})
 
-			row.change(t, cp)
+			change(t, cp)
 			reconcileNow(t, cp)
-			if err := expectAt(cp, 2, metav1.ConditionFalse, row.reason, row.message); err != nil {
-				t.Errorf("want %s: %v", row.waited, err)
+			if err := expectAt(cp, 1, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "every replica of kube-apiserver, kube-controller-manager and kube-scheduler is ready; "+refusal); err != nil {
+				t.Error(err)
+			}
+			setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 0, 0 })
+			reconcileNow(t, cp)
+			if err := expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "kube-apiserver has 0 of 1 replicas ready"); err != nil {
+				t.Error(err)
 			}
 		})
 	}
@@ -1879,6 +1932,17 @@ func setDatastore(t *testing.T, cp *lodiav1alpha1.ControlPlane, endpoints ...lod
 	}})
 }
 
+func conditionSeen(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType string) {
+	t.Helper()
+	set := meta.FindStatusCondition(get(t, cp).Status.Conditions, conditionType)
+	testenv.Eventually(t, func() error {
+		if read := managerReads.conditionOf(client.ObjectKeyFromObject(cp), conditionType); !equality.Semantic.DeepEqual(read, set) {
+			return fmt.Errorf("the suite's manager last read %s %+v, want %+v", conditionType, read, set)
+		}
+		return nil
+	})
+}
+
 func setTrue(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType, reason string) {
 	t.Helper()
 	applyStatus(t, cp, "test/"+conditionType, map[string]any{"conditions": []any{map[string]any{
@@ -1919,6 +1983,18 @@ func setSecret(t *testing.T, cp *lodiav1alpha1.ControlPlane, s lodiav1alpha1.Sec
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func setSecretSeen(t *testing.T, cp *lodiav1alpha1.ControlPlane, s lodiav1alpha1.Secret, hash string) {
+	t.Helper()
+	setSecret(t, cp, s, hash)
+	key := client.ObjectKey{Namespace: cp.Namespace, Name: s.Name(cp.Name)}
+	testenv.Eventually(t, func() error {
+		if read, ok := managerReads.dataHashOf(key); !ok || read != hash {
+			return fmt.Errorf("the suite's manager last read Secret %s with the data hash %q, want %q", key.Name, read, hash)
+		}
+		return nil
+	})
 }
 
 func setIngress(t *testing.T, cp *lodiav1alpha1.ControlPlane, ingress corev1.LoadBalancerIngress) {
