@@ -61,7 +61,7 @@ It holds `<backup>.encryption-config` as well, which the garbage collector delet
 A `ControlPlane` without that configuration holds the `Backup` only while those keys exist, whoever controls them: one created once they are gone could never get them, and would hold it for good.
 A `Backup` deleted before it is `Completed` goes at once, since no restore can use it.
 PKI adopts no Secret under its names for a restored `ControlPlane`: one that exists is `SecretsExist`, but one that names this `ControlPlane` as its controller, which is how a Secret of its own goes back after a loss.
-The platform backs up Lodia's Secrets, as it must for the CAs; a KMS provider is the long-term path, its key wrapped beside the snapshots.
+The platform backs up Lodia's Secrets, as it must for the CAs ([Keep a copy of the CA keys](../operations.md#keep-a-copy-of-the-ca-keys)); a KMS provider is the long-term path, its key wrapped beside the snapshots.
 
 **A management cluster comes back only with its UIDs.**
 Datastore refuses to start an empty etcd when the cluster CA PKI adopted was issued before the `ControlPlane` existed, `DatastoreReady=False`, `CAPredatesControlPlane`: that is an identity whose data is lost, and old kubelets would follow it to an empty cluster.
