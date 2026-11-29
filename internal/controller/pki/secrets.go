@@ -163,10 +163,13 @@ type tenant struct {
 	// backupProviders are the providers a restore without an encryption
 	// configuration copies, from the Backup of backupUID; waitingForBackup
 	// says why there are none yet, or why the configuration is not the
-	// restore's.
+	// restore's, and restoreFailed why the Backup never gives them.
 	backupProviders  []apiserverv1.ProviderConfiguration
 	backupUID        types.UID
 	waitingForBackup string
+	restoreFailed    string
+	// gated is a restore that issues nothing until it has its Backup's keys.
+	gated            bool
 	endpoint         *endpoint
 	konnectivityHost string
 	// tunnelHost is status.endpoint.tunnel's, in gateway mode only.
@@ -414,8 +417,15 @@ func (t *tenant) leaf(certPEM, keyPEM []byte, ca *certs.Certificate, p certs.Pro
 
 // issue writes the kubelet signer's staged writes, the request CA and the etcd
 // generations last, so that none of the three blocks another, and a
-// generation's five creates come after the single creates of the others.
+// generation's five creates come after the single creates of the others. A
+// restore writes nothing until it has its Backup's keys, so that its CAs and
+// keys are born in the pass that writes its first etcd generation.
 func (r *Reconciler) issue(ctx context.Context, t *tenant) error {
+	if t.cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}) && t.backupProviders == nil &&
+		t.existing[t.secret(lodiav1alpha1.EncryptionConfigSecret)] == nil && t.controlledEtcdGeneration() == 0 {
+		t.gated = true
+		return nil
+	}
 	for _, ca := range caBundles(t.cp) {
 		if err := r.ca(ctx, t, ca.ca, ca.bundle); err != nil {
 			return err
@@ -1097,9 +1107,11 @@ func (r *Reconciler) encryptionConfig(ctx context.Context, t *tenant) error {
 // record names another Backup than the one now of that name, or, once
 // status.restore is set, than the one restored, and never replaces it: a
 // lost status.restore is rebuilt while the API server runs. A Get that finds
-// nothing leaves its object empty: an absent Backup is not Completed, an
-// absent Secret not the Backup's. Keys being deleted are taken: the backup
-// reconciler holds them until this restore has them.
+// nothing leaves its object empty: an absent Backup has no UID, an absent
+// Secret is not the Backup's. Keys being deleted are taken: the backup
+// reconciler holds them until this restore has them. A Backup no restore
+// waits for, and keys that cannot be read, which nothing writes again, fail
+// the restore.
 func (r *Reconciler) backupKeys(ctx context.Context, t *tenant) error {
 	from := t.cp.Spec.RestoreFrom
 	if from == (lodiav1alpha1.RestoreFrom{}) {
@@ -1142,11 +1154,17 @@ func (r *Reconciler) backupKeys(ctx context.Context, t *tenant) error {
 	case restored != (lodiav1alpha1.RestoreStatus{}) && backup.UID != restored.Backup.UID:
 		t.waitingForBackup = fmt.Sprintf("Backup %s has UID %s, and the restore was of UID %s, whose keys the restored data needs; restore another Backup", name, backup.UID, restored.Backup.UID)
 		return nil
-	case restore.Failed(backup, ready):
-		t.waitingForBackup = fmt.Sprintf("Backup %s is %s: %s; restore another Backup", name, ready.Reason, ready.Message)
+	case backup.UID == "":
+		t.waitingForBackup = "no Backup " + name
 		return nil
-	case ready == nil || ready.Status != metav1.ConditionTrue || ready.Reason != lodiav1alpha1.ReasonCompleted:
-		t.waitingForBackup = "Backup " + name + " is not sealed yet"
+	case restore.Failed(backup, ready):
+		t.restoreFailed = fmt.Sprintf("Backup %s is %s: %s; restore another Backup", name, ready.Reason, ready.Message)
+		return nil
+	case ready == nil:
+		t.waitingForBackup = "Backup " + name + " has no Ready yet"
+		return nil
+	case ready.Status != metav1.ConditionTrue || ready.Reason != lodiav1alpha1.ReasonCompleted:
+		t.waitingForBackup = fmt.Sprintf("Backup %s is %s: %s", name, ready.Reason, ready.Message)
 		return nil
 	}
 	keys := lodiav1alpha1.BackupEncryptionConfigSecretName(name)
@@ -1161,7 +1179,7 @@ func (r *Reconciler) backupKeys(ctx context.Context, t *tenant) error {
 	}
 	cfg, ok := readEncryptionConfig(s.Data[lodiav1alpha1.EncryptionConfigKey])
 	if !ok {
-		t.unreadable = append(t.unreadable, keys)
+		t.restoreFailed = fmt.Sprintf("%s, the keys of Backup %s, cannot be read, and nothing writes them again; restore another Backup", keys, name)
 		return nil
 	}
 	t.backupProviders, t.backupUID = cfg.Resources[0].Providers, backup.UID

@@ -192,6 +192,8 @@ func (t *tenant) certificatesReady() metav1.Condition {
 			issuing = append(issuing, t.stagedSigner())
 		}
 		c.Reason, c.Message = lodiav1alpha1.ReasonIssuing, strings.Join(issuing, "; ")
+	case t.restoreFailed != "":
+		c.Reason, c.Message = lodiav1alpha1.ReasonRestoreFailed, t.restoreFailed
 	case t.endpoint == nil || t.cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) && t.tunnelHost == "":
 		c.Reason, c.Message = lodiav1alpha1.ReasonWaitingForEndpoint, "waiting for Workloads to publish status.endpoint"
 	case t.waitingForBackup != "":
@@ -206,6 +208,10 @@ func (t *tenant) certificatesReady() metav1.Condition {
 // before keeps the condition it had.
 func (t *tenant) caValidity(notice time.Duration) (metav1.Condition, bool) {
 	c := metav1.Condition{Type: lodiav1alpha1.ConditionCAValidityAcceptable, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonValid, Message: "no CA expires within " + notice.String()}
+	if t.gated {
+		c.Status, c.Reason, c.Message = metav1.ConditionUnknown, lodiav1alpha1.ReasonWaitingForBackup, "the restore issues no CA until it has the keys of Backup "+t.cp.Spec.RestoreFrom.BackupRef.Name+"; CertificatesReady says why it has none"
+		return c, true
+	}
 	var expiring []string
 	bundles := caBundles(t.cp)
 	for _, ca := range bundles {
