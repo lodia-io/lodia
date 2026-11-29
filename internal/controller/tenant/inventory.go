@@ -279,7 +279,8 @@ func applyInventory(ctx context.Context, a tenantAPI, objects []*unstructured.Un
 		}
 	}
 	if len(refused) == 0 && !slices.Equal(desired, stored) {
-		return others, refused, applied, past(writeInventory(ctx, a, desired))
+		err := past(writeInventory(ctx, a, desired))
+		return others, refused, applied, err
 	}
 	return others, refused, applied, nil
 }
