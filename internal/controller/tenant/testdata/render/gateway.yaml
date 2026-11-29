@@ -896,6 +896,10 @@ spec:
             - /ko-app/lodia-tunnel
             - probe
             - --socket=/run/lodia/proxy.sock
+            - --ready
+          failureThreshold: 3
+          periodSeconds: 10
+          timeoutSeconds: 10
         resources:
           requests:
             cpu: 5m

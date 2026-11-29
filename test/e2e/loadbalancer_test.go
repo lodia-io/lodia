@@ -506,6 +506,16 @@ func (b *balanced) reach(ctx context.Context, t *testing.T, cfg *envconf.Config,
 			}
 			return nil
 		})
+		until(ctx, t, 3*time.Minute, "DaemonSet "+apiserverProxy+"'s pods are available, ready by its check through the balancer", func(ctx context.Context) error {
+			ds := &appsv1.DaemonSet{}
+			if err := b.access.client.Get(ctx, client.ObjectKey{Namespace: metav1.NamespaceSystem, Name: apiserverProxy}, ds); err != nil {
+				return err
+			}
+			if s := ds.Status; s.ObservedGeneration != ds.Generation || s.DesiredNumberScheduled == 0 || s.UpdatedNumberScheduled != s.DesiredNumberScheduled || s.NumberAvailable != s.DesiredNumberScheduled {
+				return fmt.Errorf("generation %d observed at %d: %d of %d scheduled pods updated, %d available", ds.Generation, s.ObservedGeneration, s.UpdatedNumberScheduled, s.DesiredNumberScheduled, s.NumberAvailable)
+			}
+			return nil
+		})
 	}
 	until(ctx, t, 3*time.Minute, "CoreDNS is available", func(ctx context.Context) error {
 		return coreDNSAvailable(ctx, b.access.client)

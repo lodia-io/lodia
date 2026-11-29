@@ -879,6 +879,7 @@ spec:
         - proxy
         - --listen=240.0.0.1:6443
         - --upstream=api.dev.example.test:443
+        - --ca=/etc/lodia/ca
         - --socket=/run/lodia/proxy.sock
         image: registry.example/lodia-tunnel:test
         livenessProbe:
@@ -894,6 +895,10 @@ spec:
             - /ko-app/lodia-tunnel
             - probe
             - --socket=/run/lodia/proxy.sock
+            - --ready
+          failureThreshold: 3
+          periodSeconds: 10
+          timeoutSeconds: 10
         resources:
           requests:
             cpu: 5m
@@ -908,6 +913,9 @@ spec:
           runAsNonRoot: true
           runAsUser: 65532
         volumeMounts:
+        - mountPath: /etc/lodia/ca
+          name: ca
+          readOnly: true
         - mountPath: /run/lodia
           name: run
       dnsPolicy: Default
@@ -952,6 +960,10 @@ spec:
       tolerations:
       - operator: Exists
       volumes:
+      - configMap:
+          name: kube-root-ca.crt
+          optional: true
+        name: ca
       - emptyDir: {}
         name: run
   updateStrategy:

@@ -303,7 +303,7 @@ func (r *Reconciler) accessSecret(ctx context.Context, cp *lodiav1alpha1.Control
 
 // probes runs the control plane's probes at once, each under Timeout, so that
 // a dead path holds a worker for one Timeout: the public endpoint, the
-// in-namespace Service and, in gateway mode, the tunnel and konnectivity; it
+// in-namespace Service, konnectivity and, in gateway mode, the tunnel; it
 // counts each that fails, but none that ended after the pass's context: the
 // pass cut those. It returns the reason of a failed pass, empty when all
 // passed, and the condition's message: what each path that failed answered,
@@ -327,14 +327,14 @@ func (r *Reconciler) probes(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		internalCut = ctx.Err() != nil
 	})
 	e := cp.Status.Endpoint
+	wg.Go(func() {
+		konnErr = r.handshake(ctx, p, e.Konnectivity)
+		konnCut = ctx.Err() != nil
+	})
 	if gateway {
 		wg.Go(func() {
 			tunnelCode, tunnelErr = r.probe(ctx, r.throughTunnel(p, e.Tunnel), url)
 			tunnelCut = ctx.Err() != nil
-		})
-		wg.Go(func() {
-			konnErr = r.handshake(ctx, p, e.Konnectivity)
-			konnCut = ctx.Err() != nil
 		})
 	}
 	wg.Wait()
@@ -354,17 +354,13 @@ func (r *Reconciler) probes(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	}
 	if apiCode != http.StatusOK {
 		log.Error(apiErr, "the probe of the public endpoint failed", "url", url, "code", apiCode)
-		answer := url + " " + answered(apiCode)
-		if gateway {
-			answer = lodiav1alpha1.MetricProbeAPI + ": " + answer
-		}
-		fail(lodiav1alpha1.MetricProbeAPI, apiCut, answer)
+		fail(lodiav1alpha1.MetricProbeAPI, apiCut, lodiav1alpha1.MetricProbeAPI+": "+url+" "+answered(apiCode))
 	}
 	if gateway && tunnelCode != http.StatusOK {
 		log.Error(tunnelErr, "the probe through the tunnel failed", "tunnel", hostPort(e.Tunnel), "code", tunnelCode)
 		fail(lodiav1alpha1.MetricProbeTunnel, tunnelCut, lodiav1alpha1.MetricProbeTunnel+": "+url+" through "+hostPort(e.Tunnel)+" "+answered(tunnelCode))
 	}
-	if gateway && konnErr != nil {
+	if konnErr != nil {
 		log.Error(konnErr, "the TLS handshake with konnectivity failed", "address", hostPort(e.Konnectivity))
 		fail(lodiav1alpha1.MetricProbeKonnectivity, konnCut, lodiav1alpha1.MetricProbeKonnectivity+": "+hostPort(e.Konnectivity)+" did not complete a TLS handshake")
 	}
@@ -372,7 +368,7 @@ func (r *Reconciler) probes(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		return reason, strings.Join(failed, "; ")
 	}
 	if !gateway {
-		return "", url + " answered 200"
+		return "", url + " answered 200, and " + hostPort(e.Konnectivity) + " completed a TLS handshake"
 	}
 	return "", url + " answered 200 at the public endpoint and through the tunnel " + hostPort(e.Tunnel) + ", and " + hostPort(e.Konnectivity) + " completed a TLS handshake"
 }

@@ -15,6 +15,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"go.lodia.io/lodia/internal/certs"
 )
 
 var (
@@ -107,30 +109,31 @@ func refused(context.Context) (conn, error) {
 
 type dialFixture struct {
 	*Proxy
-	net *fakeNet
-	tls *tls.Config
+	net     *fakeNet
+	tls     *tls.Config
+	cluster *certs.Certificate
 }
 
 func newDialFixture(t *testing.T, tunnel bool, addrs ...netip.Addr) *dialFixture {
 	t.Helper()
-	certDir, caDir := "", ""
+	certDir := ""
 	if tunnel {
-		certDir, caDir = "c", "a"
+		certDir = "c"
 	}
-	p, err := NewProxy("240.0.0.1:6443", tunnelHost+":443", certDir, caDir, "s", discardLog())
+	p, err := NewProxy("240.0.0.1:6443", tunnelHost+":443", certDir, "a", "s", discardLog())
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &dialFixture{Proxy: p, net: &fakeNet{start: time.Now(), behaviors: map[netip.Addr]func(context.Context) (conn, error){}}}
+	ca := newCA(t, "cluster")
+	f := &dialFixture{Proxy: p, net: &fakeNet{start: time.Now(), behaviors: map[netip.Addr]func(context.Context) (conn, error){}}, cluster: ca}
 	p.connect = f.net.connect
 	p.addrs.Store(&addrs)
+	p.ca = caSource(p.CADir, 0, p.Log)
+	p.ca.current.Store(roots(ca))
 	if tunnel {
-		ca := newCA(t, "cluster")
 		pair := tlsPair(t, client(t, ca))
 		p.pair = pairSource(certDir, 0, p.Log)
 		p.pair.current.Store(&pair)
-		p.ca = caSource(caDir, 0, p.Log)
-		p.ca.current.Store(roots(ca))
 		f.tls = &tls.Config{
 			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{tlsPair(t, serving(t, ca))},

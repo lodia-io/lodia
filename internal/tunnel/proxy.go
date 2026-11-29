@@ -27,6 +27,8 @@ import (
 const (
 	lookupTimeout    = 10 * time.Second
 	firstLookupRetry = time.Second
+	dialTimeout      = 6 * time.Second
+	attemptTimeout   = 2 * time.Second
 )
 
 // Resolver answers the upstream host's addresses; net.Resolver is one.
@@ -36,7 +38,7 @@ type Resolver interface {
 
 // Proxy is lodia-tunnel proxy: for each connection a pod makes to the node's
 // advertise address it opens the tunnel's outer TLS session, or, with no
-// CertDir and CADir, splices the pod's bytes to the upstream as they are.
+// CertDir, splices the pod's bytes to the upstream as they are.
 type Proxy struct {
 	Listen  string
 	CertDir string
@@ -83,8 +85,8 @@ func NewProxy(listen, upstream, certDir, caDir, socket string, log *slog.Logger)
 		Listen: listen, CertDir: certDir, CADir: caDir, Socket: socket, Log: log,
 		Resolver:       net.DefaultResolver,
 		RefreshPeriod:  30 * time.Second,
-		DialTimeout:    6 * time.Second,
-		AttemptTimeout: 2 * time.Second,
+		DialTimeout:    dialTimeout,
+		AttemptTimeout: attemptTimeout,
 		ShutdownWait:   30 * time.Second,
 		MaxConns:       1000,
 		MaxPerIP:       128,
@@ -108,16 +110,18 @@ func (p *Proxy) tunneled() bool {
 	return p.CertDir != ""
 }
 
-// Run loads the sources, then serves until ctx is done, when it closes the
-// listener and waits up to ShutdownWait for its connections.
+// Run loads the sources and serves, with the tunnel once both have loaded and
+// without it at once, since only check needs the CA then, until ctx is done,
+// when it closes the listener and waits up to ShutdownWait for its
+// connections.
 func (p *Proxy) Run(ctx context.Context) error {
 	g, ctx := errgroup.WithContext(ctx)
+	p.ca = caSource(p.CADir, p.ReloadRetry, p.Log)
+	g.Go(func() error { p.ca.watch(ctx); return nil })
 	var loaded []<-chan struct{}
 	if p.tunneled() {
 		p.pair = pairSource(p.CertDir, p.ReloadRetry, p.Log)
-		p.ca = caSource(p.CADir, p.ReloadRetry, p.Log)
 		g.Go(func() error { p.pair.watch(ctx); return nil })
-		g.Go(func() error { p.ca.watch(ctx); return nil })
 		loaded = append(loaded, p.pair.loaded, p.ca.loaded)
 	}
 	g.Go(func() error { p.refresh(ctx); return nil })
@@ -178,7 +182,7 @@ func (p *Proxy) serve(ctx context.Context) error {
 	defer closeConns()
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return accept(gctx, ln, p.Log, p.admit(conns)) })
-	g.Go(func() error { return accept(gctx, socket, p.Log, answerProbe) })
+	g.Go(func() error { return accept(gctx, socket, p.Log, p.answer(gctx)) })
 	err = g.Wait()
 
 	drained := make(chan struct{})
@@ -428,4 +432,20 @@ func (l *connLimits) release(ip netip.Addr) {
 	if l.perIP[ip] == 0 {
 		delete(l.perIP, ip)
 	}
+}
+
+func (l *connLimits) acquireTotal(maxTotal int) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.total >= maxTotal {
+		return false
+	}
+	l.total++
+	return true
+}
+
+func (l *connLimits) releaseTotal() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.total--
 }

@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -122,25 +121,25 @@ func TestReachableFollowsTheProbe(t *testing.T) {
 	probe := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailuresBeforeFalse: failures, DialContext: dialService, Period: time.Hour, Timeout: 300 * time.Millisecond}
 	writeBundle(t, cp, e)
 	reconcile(t, probe, cp)
-	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200"); err != nil {
+	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
 		t.Fatal(err)
 	}
 
 	e.code.Store(http.StatusServiceUnavailable)
 	for failed := 1; failed < failures; failed++ {
 		reconcile(t, probe, cp)
-		if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200"); err != nil {
+		if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
 			t.Fatalf("after %d failed probes: %v", failed, err)
 		}
 	}
 	reconcile(t, probe, cp)
-	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, e.url+" answered 503"); err != nil {
+	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "api: "+e.url+" answered 503"); err != nil {
 		t.Fatal(err)
 	}
 
 	e.code.Store(http.StatusOK)
 	reconcile(t, probe, cp)
-	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200"); err != nil {
+	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -148,7 +147,7 @@ func TestReachableFollowsTheProbe(t *testing.T) {
 	for range failures {
 		reconcile(t, probe, cp)
 	}
-	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, e.url+" did not answer"); err != nil {
+	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "api: "+e.url+" did not answer"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -171,7 +170,7 @@ func TestReachableFollowsARecoveryAPeriodAfterAFailureTheCacheDoesNotHoldYet(t *
 	writeBundle(t, cp, e)
 	publish(t, cp, e)
 	testenv.Eventually(t, func() error {
-		return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200")
+		return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered())
 	})
 	lagging, err := cache.New(healthRole, cache.Options{Scheme: k8s.Scheme(), NewInformer: testenv.Lagging(10 * time.Second), DefaultNamespaces: map[string]cache.Config{cp.Namespace: {}}})
 	if err != nil {
@@ -201,12 +200,12 @@ func TestReachableFollowsARecoveryAPeriodAfterAFailureTheCacheDoesNotHoldYet(t *
 
 	e.code.Store(http.StatusServiceUnavailable)
 	reconcile(t, r, cp)
-	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, e.url+" answered 503"); err != nil {
+	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "api: "+e.url+" answered 503"); err != nil {
 		t.Fatal(err)
 	}
 	e.code.Store(http.StatusOK)
 	reconcile(t, r, cp)
-	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200"); err != nil {
+	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
 		t.Fatalf("one period after the recovery: %v", err)
 	}
 
@@ -272,7 +271,7 @@ func TestAWriteWhoseAnswerIsLostIsReadLiveInTheNextPass(t *testing.T) {
 	writeBundle(t, cp, e)
 	publish(t, cp, e)
 	testenv.Eventually(t, func() error {
-		return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200")
+		return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered())
 	})
 	r := &health.Reconciler{Client: frozenCache(get(t, cp), 1), Reader: k8s, Secrets: k8s, FailuresBeforeFalse: 1, DialContext: dialService, Period: time.Hour, Timeout: time.Second}
 
@@ -280,12 +279,12 @@ func TestAWriteWhoseAnswerIsLostIsReadLiveInTheNextPass(t *testing.T) {
 	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil {
 		t.Fatal("a pass whose apply answered an error returned none")
 	}
-	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, e.url+" answered 503"); err != nil {
+	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "api: "+e.url+" answered 503"); err != nil {
 		t.Fatal(err)
 	}
 	e.code.Store(http.StatusOK)
 	reconcile(t, r, cp)
-	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200"); err != nil {
+	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
 		t.Errorf("the pass after a write whose answer was lost: %v", err)
 	}
 }
@@ -331,7 +330,7 @@ func TestAPassThatChangesNothingWritesNothing(t *testing.T) {
 	writeBundle(t, cp, e)
 	publish(t, cp, e)
 	testenv.Eventually(t, func() error {
-		return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200")
+		return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered())
 	})
 
 	reconcile(t, &health.Reconciler{Client: noControlPlaneWrite(t, k8s), Reader: k8s, Secrets: k8s, FailuresBeforeFalse: failuresBeforeFalse, DialContext: dialService, Period: time.Hour, Timeout: time.Second}, cp)
@@ -343,7 +342,7 @@ func TestAFailedReadLeavesTheStatus(t *testing.T) {
 	writeBundle(t, cp, e)
 	publish(t, cp, e)
 	testenv.Eventually(t, func() error {
-		return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200")
+		return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered())
 	})
 
 	e.code.Store(http.StatusServiceUnavailable)
@@ -370,7 +369,7 @@ func TestAPassThatFailsAfterAFailedProbeCountsNoFailure(t *testing.T) {
 	publish(t, cp, e)
 	setAccess(t, cp)
 	testenv.Eventually(t, func() error {
-		return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200")
+		return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered())
 	})
 
 	e.code.Store(http.StatusServiceUnavailable)
@@ -406,7 +405,7 @@ func TestAPassThatFailsAfterAFailedProbeCountsNoFailure(t *testing.T) {
 
 	probe.Reader, probe.Secrets = k8s, k8s
 	reconcile(t, probe, cp)
-	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200"); err != nil {
+	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
 		t.Errorf("one failed probe after passes that failed after theirs: %v", err)
 	}
 }
@@ -417,7 +416,7 @@ func TestAPassThatFailsKeepsTheCountOfFailedProbes(t *testing.T) {
 	writeBundle(t, cp, e)
 	publish(t, cp, e)
 	testenv.Eventually(t, func() error {
-		return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200")
+		return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered())
 	})
 	e.code.Store(http.StatusServiceUnavailable)
 	probe := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailuresBeforeFalse: failuresBeforeFalse, DialContext: dialService, Period: time.Hour, Timeout: time.Second, Clock: clock.RealClock{}}
@@ -438,7 +437,7 @@ func TestAPassThatFailsKeepsTheCountOfFailedProbes(t *testing.T) {
 	for range failuresBeforeFalse - 1 {
 		reconcile(t, probe, cp)
 	}
-	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, e.url+" answered 503"); err != nil {
+	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "api: "+e.url+" answered 503"); err != nil {
 		t.Error(err)
 	}
 }
@@ -452,7 +451,7 @@ func TestAFailedApplyAfterAFailedProbeCountsNoFailure(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		return expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for PKI to write dev-lodia-kubeconfig")
 	})
-	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200"); err != nil {
+	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
 		t.Fatal(err)
 	}
 	writeKubeconfig(t, cp, tenantKubeconfig)
@@ -472,7 +471,7 @@ func TestAFailedApplyAfterAFailedProbeCountsNoFailure(t *testing.T) {
 	}
 	probe.Client = k8s
 	reconcile(t, probe, cp)
-	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200"); err != nil {
+	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
 		t.Errorf("one failed probe after passes whose apply failed: %v", err)
 	}
 }
@@ -488,7 +487,7 @@ func TestAFailedProbeOfAReachableThatIsNotTrueIsAFailure(t *testing.T) {
 	probe := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailuresBeforeFalse: failuresBeforeFalse, DialContext: dialService, Period: time.Hour, Timeout: time.Second, Clock: clock.RealClock{}}
 	writeBundle(t, cp, e)
 	reconcile(t, probe, cp)
-	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, e.url+" answered 503"); err != nil {
+	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "api: "+e.url+" answered 503"); err != nil {
 		t.Error(err)
 	}
 }
@@ -500,14 +499,14 @@ func TestASuccessfulProbeClearsTheCountInAPassThatFails(t *testing.T) {
 	publish(t, cp, e)
 	setAccess(t, cp)
 	testenv.Eventually(t, func() error {
-		return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200")
+		return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered())
 	})
 	probe := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailuresBeforeFalse: failuresBeforeFalse, DialContext: dialService, Period: time.Hour, Timeout: time.Second, Clock: clock.RealClock{}}
 	e.code.Store(http.StatusServiceUnavailable)
 	for range failuresBeforeFalse - 1 {
 		reconcile(t, probe, cp)
 	}
-	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200"); err != nil {
+	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
 		t.Fatal(err)
 	}
 	e.code.Store(http.StatusOK)
@@ -527,7 +526,7 @@ func TestASuccessfulProbeClearsTheCountInAPassThatFails(t *testing.T) {
 	probe.Reader, probe.Secrets = k8s, k8s
 	e.code.Store(http.StatusServiceUnavailable)
 	reconcile(t, probe, cp)
-	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200"); err != nil {
+	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
 		t.Errorf("one failed probe after a 200: %v", err)
 	}
 }
@@ -767,7 +766,7 @@ func TestAKeptConditionIsWrittenAtTheObjectsGeneration(t *testing.T) {
 	r := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailuresBeforeFalse: failuresBeforeFalse, DialContext: dialService, Period: 10 * time.Second, Timeout: 2 * time.Second, Clock: clocktesting.NewFakePassiveClock(start)}
 	reconcile(t, r, cp)
 	const leading = "the leader Leases of kube-controller-manager and kube-scheduler are renewed"
-	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200"); err != nil {
+	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
 		t.Fatal(err)
 	}
 	if err := expectLeading(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonLeading, leading); err != nil {
@@ -786,7 +785,7 @@ func TestAKeptConditionIsWrittenAtTheObjectsGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	testenv.Eventually(t, func() error {
-		if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200"); err != nil {
+		if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
 			return err
 		}
 		return expectLeading(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonLeading, leading)
@@ -817,7 +816,7 @@ func TestAKeptConditionIsDecidedFromTheServer(t *testing.T) {
 	for range failuresBeforeFalse {
 		reconcile(t, r, cp)
 	}
-	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, e.url+" answered 503"); err != nil {
+	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "api: "+e.url+" answered 503"); err != nil {
 		t.Fatal(err)
 	}
 	if err := expectLeading(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonLeading, leading); err != nil {
@@ -855,7 +854,7 @@ func TestAKeptConditionIsDecidedFromTheServer(t *testing.T) {
 	renewed := start.UTC().Format(time.RFC3339)
 	notLeading := "Lease kube-system/kube-controller-manager of dev-kube-controller-manager-7d9_1 was last renewed " + renewed +
 		"; Lease kube-system/kube-scheduler of dev-kube-scheduler-5c4_2 was last renewed " + renewed
-	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200"); err != nil {
+	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
 		t.Fatal(err)
 	}
 	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonControllerManagerNotLeading, notLeading); err != nil {
@@ -898,7 +897,7 @@ func TestAKeptConditionIsDecidedFromTheServer(t *testing.T) {
 	if err := pass(stale, k8s, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200"); err != nil {
+	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
 		t.Errorf("Reachable kept after a failed probe on a read without Health's last write: %v", err)
 	}
 	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonControllerManagerNotLeading, notLeading); err != nil {
@@ -960,10 +959,15 @@ func TestControllersLeadingWaitsForAccessReadyAtAnyGeneration(t *testing.T) {
 type endpoint struct {
 	*httptest.Server
 	readyz
-	url     string
-	bundle  []byte
-	ca      *certs.Certificate
-	service *service
+	url          string
+	konnectivity string
+	bundle       []byte
+	ca           *certs.Certificate
+	service      *service
+}
+
+func (e *endpoint) answered() string {
+	return e.url + " answered 200, and " + e.konnectivity + " completed a TLS handshake"
 }
 
 func serve(t *testing.T) *endpoint {
@@ -998,24 +1002,8 @@ func writeBundle(t *testing.T, cp *lodiav1alpha1.ControlPlane, e *endpoint) {
 func publish(t *testing.T, cp *lodiav1alpha1.ControlPlane, e *endpoint) {
 	t.Helper()
 	e.service = serveService(t, cp, e.ca)
-	host, port, err := net.SplitHostPort(e.Listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, err := strconv.Atoi(port)
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := map[string]any{"host": host, "port": int64(p)}
-	u := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": lodiav1alpha1.GroupVersion.String(),
-		"kind":       "ControlPlane",
-		"metadata":   map[string]any{"name": cp.Name, "namespace": cp.Namespace},
-		"status":     map[string]any{"endpoint": map[string]any{"apiServer": address, "konnectivity": address, "inCluster": address}},
-	}}
-	if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner("test/endpoint"), client.ForceOwnership); err != nil {
-		t.Fatal(err)
-	}
+	e.konnectivity = serveTLS(t, e.ca)
+	publishEndpoint(t, cp, e.Listener.Addr().String(), e.konnectivity, "")
 }
 
 func controlPlane(t *testing.T) *lodiav1alpha1.ControlPlane {

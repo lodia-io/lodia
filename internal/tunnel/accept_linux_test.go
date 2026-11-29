@@ -67,7 +67,7 @@ func TestAFatalAcceptErrorStopsTheProbe(t *testing.T) {
 	upstream := startTLSUpstream(t, serving(t, ca), nil)
 	f := startProxy(t, upstream.addr, pairFiles(t, client(t, ca)), caFiles(t, ca), nil)
 	shutdownListener(t, f.Listen)
-	eventually(t, "probe to stop answering", func() bool { return Probe(context.Background(), f.Socket) != nil })
+	eventually(t, "probe to stop answering", func() bool { return Live(context.Background(), f.Socket) != nil })
 	if err := f.stop(); err == nil || !strings.Contains(err.Error(), "accept on") {
 		t.Fatalf("Run returned %v", err)
 	}
