@@ -55,15 +55,16 @@ func TestUsageExitsTwo(t *testing.T) {
 		{"addr with no IP", []string{"addr", "--address=tunnel.lodia.test"}, "--address"},
 		{"proxy without --listen", []string{"proxy", "--upstream=u:1", "--cert-dir=c", "--ca=a", "--socket=s"}, "--listen"},
 		{"proxy without --upstream", []string{"proxy", "--listen=l:1", "--cert-dir=c", "--ca=a", "--socket=s"}, "--upstream"},
-		{"proxy without certificates and without --listen", []string{"proxy", "--upstream=u:1", "--socket=s"}, "--listen"},
-		{"proxy without certificates and without --upstream", []string{"proxy", "--listen=l:1", "--socket=s"}, "--upstream"},
-		{"proxy without certificates and without --socket", []string{"proxy", "--listen=l:1", "--upstream=u:1"}, "--socket"},
-		{"proxy without certificates and with an upstream without a port", []string{"proxy", "--listen=l:1", "--upstream=u", "--socket=s"}, "--upstream"},
-		{"proxy with --ca and no --cert-dir", []string{"proxy", "--listen=l:1", "--upstream=u:1", "--ca=a", "--socket=s"}, "--cert-dir is required with --ca"},
-		{"proxy with --cert-dir and no --ca", []string{"proxy", "--listen=l:1", "--upstream=u:1", "--cert-dir=c", "--socket=s"}, "--ca is required with --cert-dir"},
+		{"proxy without the tunnel and without --listen", []string{"proxy", "--upstream=u:1", "--ca=a", "--socket=s"}, "--listen"},
+		{"proxy without the tunnel and without --upstream", []string{"proxy", "--listen=l:1", "--ca=a", "--socket=s"}, "--upstream"},
+		{"proxy without the tunnel and without --socket", []string{"proxy", "--listen=l:1", "--upstream=u:1", "--ca=a"}, "--socket"},
+		{"proxy without the tunnel and with an upstream without a port", []string{"proxy", "--listen=l:1", "--upstream=u", "--ca=a", "--socket=s"}, "--upstream"},
+		{"proxy without the tunnel and without --ca", []string{"proxy", "--listen=l:1", "--upstream=u:1", "--socket=s"}, "--ca"},
+		{"proxy without --ca", []string{"proxy", "--listen=l:1", "--upstream=u:1", "--cert-dir=c", "--socket=s"}, "--ca"},
 		{"proxy without --socket", []string{"proxy", "--listen=l:1", "--upstream=u:1", "--cert-dir=c", "--ca=a"}, "--socket"},
 		{"proxy with an upstream without a port", []string{"proxy", "--listen=l:1", "--upstream=u", "--cert-dir=c", "--ca=a", "--socket=s"}, "--upstream"},
 		{"probe without --socket", []string{"probe"}, "--socket"},
+		{"probe --ready without --socket", []string{"probe", "--ready"}, "--socket"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stderr strings.Builder
@@ -340,7 +341,7 @@ func TestTheModesWorkUnderTheirFlags(t *testing.T) {
 	}
 }
 
-func TestTheProxyWithoutCertificatesSplicesAsItIs(t *testing.T) {
+func TestTheProxyWithoutTheTunnelSplicesAsItIs(t *testing.T) {
 	upstream, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -366,7 +367,11 @@ func TestTheProxyWithoutCertificatesSplicesAsItIs(t *testing.T) {
 	socket := filepath.Join(socketDir, "health.sock")
 	listen := freeAddr(t)
 
-	proxy := start(t, "proxy", "--listen="+listen, "--upstream="+upstream.Addr().String(), "--socket="+socket)
+	cluster, err := certs.NewCA("cluster", time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := start(t, "proxy", "--listen="+listen, "--upstream="+upstream.Addr().String(), "--ca="+caDir(t, cluster), "--socket="+socket)
 	eventually(t, "probe", func() bool { return exitCode(t, "probe", "--socket="+socket) == 0 })
 	eventually(t, "a byte through proxy", func() bool {
 		c, err := net.DialTimeout("tcp", listen, 10*time.Second)
@@ -397,5 +402,72 @@ func TestTheProxyWithoutCertificatesSplicesAsItIs(t *testing.T) {
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("proxy did not exit on SIGTERM")
+	}
+}
+
+func startProxyTo(t *testing.T, upstream string, ca *certs.Certificate) string {
+	t.Helper()
+	socketDir, err := os.MkdirTemp("/tmp", "lodia-tunnel-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
+	socket := filepath.Join(socketDir, "health.sock")
+	start(t, "proxy", "--listen="+freeAddr(t), "--upstream="+upstream, "--ca="+caDir(t, ca), "--socket="+socket)
+	eventually(t, "probe", func() bool { return exitCode(t, "probe", "--socket="+socket) == 0 })
+	return socket
+}
+
+func TestProbeReadyAnswersByTheProxysUpstreamAndPrintsTheCause(t *testing.T) {
+	cluster, err := certs.NewCA("cluster", time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := cluster.Issue(certs.Profile{CommonName: "kube-apiserver", IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}, time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := certs.CertPEM(leaf.Cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := certs.KeyPEM(leaf.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair, err := tls.X509KeyPair(cert, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apiServer, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = apiServer.Close() }()
+	go func() {
+		for {
+			c, err := apiServer.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = c.Close() }()
+				_, _ = io.Copy(io.Discard, c)
+			}()
+		}
+	}()
+
+	working := startProxyTo(t, apiServer.Addr().String(), cluster)
+	if out, err := command(t, "probe", "--socket="+working, "--ready").CombinedOutput(); err != nil {
+		t.Fatalf("probe --ready of a proxy with a working upstream: %v, %s", err, out)
+	}
+
+	refused := freeAddr(t)
+	broken := startProxyTo(t, refused, cluster)
+	cmd := command(t, "probe", "--socket="+broken, "--ready")
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != exitFailed || !strings.Contains(string(out), "connection refused") {
+		t.Fatalf("probe --ready of a proxy whose upstream %s refuses: %v, output %q, want exit %d naming the refusal", refused, err, out, exitFailed)
 	}
 }

@@ -111,9 +111,14 @@ func TestAGatewayTenantGetsApiserverProxy(t *testing.T) {
 	if p := addr.StartupProbe; p == nil || p.Exec == nil || !slices.Equal(p.Exec.Command, wantStartup) || p.PeriodSeconds != 1 || p.FailureThreshold != 30 {
 		t.Errorf("addr's startup probe is %+v", p)
 	}
-	wantProbe := []string{"/ko-app/lodia-tunnel", "probe", "--socket=/run/lodia/proxy.sock"}
-	for name, p := range map[string]*corev1.Probe{"readiness": proxy.ReadinessProbe, "liveness": proxy.LivenessProbe} {
-		if p == nil || p.Exec == nil || !slices.Equal(p.Exec.Command, wantProbe) {
+	for name, c := range map[string]struct {
+		probe   *corev1.Probe
+		command []string
+	}{
+		"readiness": {proxy.ReadinessProbe, []string{"/ko-app/lodia-tunnel", "probe", "--socket=/run/lodia/proxy.sock", "--ready"}},
+		"liveness":  {proxy.LivenessProbe, []string{"/ko-app/lodia-tunnel", "probe", "--socket=/run/lodia/proxy.sock"}},
+	} {
+		if p := c.probe; p == nil || p.Exec == nil || !slices.Equal(p.Exec.Command, c.command) {
 			t.Errorf("proxy's %s probe is %+v", name, p)
 		}
 	}

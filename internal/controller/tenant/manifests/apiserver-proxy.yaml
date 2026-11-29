@@ -2,7 +2,10 @@
 # of a loadBalancer tenant without an IP host (docs/decisions/api-exposure.md):
 # lodia-tunnel's addr and proxy, whose flags are in cmd/lodia-tunnel; proxy
 # wraps each connection in the tunnel in gateway mode and splices it to the
-# public endpoint otherwise.
+# public endpoint otherwise. proxy is ready while a connection through its own
+# upstream completes a TLS handshake with the API server for the advertise
+# address, verified against kube-root-ca.crt as a pod's is, and live while its
+# accept loop runs, so that a control plane that is down restarts no proxy.
 # Virtual Kubelet's nodes carry type=virtual-kubelet (virtual-kubelet v1.14.1,
 # node/nodeutil/controller.go).
 apiVersion: apps/v1
@@ -89,8 +92,8 @@ spec:
         - --upstream={{ .ProxyUpstream }}
 {{- if .Tunnel }}
         - --cert-dir=/etc/lodia/client
-        - --ca=/etc/lodia/ca
 {{- end }}
+        - --ca=/etc/lodia/ca
         - --socket=/run/lodia/proxy.sock
         resources:
           requests:
@@ -111,6 +114,10 @@ spec:
             - /ko-app/lodia-tunnel
             - probe
             - --socket=/run/lodia/proxy.sock
+            - --ready
+          periodSeconds: 10
+          timeoutSeconds: 10
+          failureThreshold: 3
         livenessProbe:
           exec:
             command:
@@ -122,10 +129,10 @@ spec:
         - name: client
           mountPath: /etc/lodia/client
           readOnly: true
+{{- end }}
         - name: ca
           mountPath: /etc/lodia/ca
           readOnly: true
-{{- end }}
         - name: run
           mountPath: /run/lodia
       volumes:
@@ -134,9 +141,12 @@ spec:
         secret:
           secretName: apiserver-proxy-client
           defaultMode: 0440
+{{- end }}
       - name: ca
         configMap:
           name: kube-root-ca.crt
+{{- if not .Tunnel }}
+          optional: true
 {{- end }}
       - name: run
         emptyDir: {}

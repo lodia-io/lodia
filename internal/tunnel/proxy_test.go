@@ -286,7 +286,7 @@ func TestTwoProxiesShareThePort(t *testing.T) {
 	if second.Listen != listen {
 		t.Fatalf("the second proxy listens on %s, want the first's %s", second.Listen, listen)
 	}
-	if err := Probe(context.Background(), second.Socket); err != nil {
+	if err := Live(context.Background(), second.Socket); err != nil {
 		t.Fatal(err)
 	}
 	if err := tripThrough(t, listen); err != nil {
@@ -669,7 +669,7 @@ func TestProxyDoesNotListenUntilItHasLoaded(t *testing.T) {
 				_ = c.Close()
 				t.Fatal("listening with nothing good loaded")
 			}
-			if err := Probe(context.Background(), f.Socket); err == nil {
+			if err := Live(context.Background(), f.Socket); err == nil {
 				t.Fatal("probe answered with no accept loop")
 			}
 
@@ -687,24 +687,24 @@ func TestProxyDoesNotListenUntilItHasLoaded(t *testing.T) {
 	}
 }
 
-func TestProbeAnswersWhileTheAcceptLoopRuns(t *testing.T) {
+func TestLiveAnswersWhileTheAcceptLoopRuns(t *testing.T) {
 	ca := newCA(t, "cluster")
 	upstream := startTLSUpstream(t, serving(t, ca), nil)
 	f := startProxy(t, upstream.addr, pairFiles(t, client(t, ca)), caFiles(t, ca), nil)
-	if err := Probe(context.Background(), f.Socket); err != nil {
+	if err := Live(context.Background(), f.Socket); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.stop(); err != nil {
 		t.Fatal(err)
 	}
-	if err := Probe(context.Background(), f.Socket); err == nil {
+	if err := Live(context.Background(), f.Socket); err == nil {
 		t.Fatal("probe answered after the accept loop stopped")
 	}
 }
 
-func TestProbeFailsOnASocketThatDoesNotAnswer(t *testing.T) {
+func TestLiveFailsOnASocketThatDoesNotAnswer(t *testing.T) {
 	missing := socketPath(t)
-	if err := Probe(context.Background(), missing); err == nil {
+	if err := Live(context.Background(), missing); err == nil {
 		t.Fatal("probe answered with no socket")
 	}
 
@@ -714,7 +714,7 @@ func TestProbeFailsOnASocketThatDoesNotAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ln.Close() }()
-	if err := Probe(context.Background(), path); err == nil {
+	if err := Live(context.Background(), path); err == nil {
 		t.Fatal("probe answered with no one accepting")
 	}
 }
@@ -731,7 +731,7 @@ func TestProxyStartsOverALeftover(t *testing.T) {
 			if err := ln.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if err := Probe(context.Background(), path); err == nil {
+			if err := Live(context.Background(), path); err == nil {
 				t.Fatal("probe answered on the leftover")
 			}
 		},
@@ -866,7 +866,7 @@ func TestProxyOnItsSignalClosesTheListenerAndWaitsForItsConnections(t *testing.T
 		_ = c.Close()
 		return false
 	})
-	eventually(t, "probe to stop answering", func() bool { return Probe(context.Background(), f.Socket) != nil })
+	eventually(t, "probe to stop answering", func() bool { return Live(context.Background(), f.Socket) != nil })
 	if err := roundTrip(finishes); err != nil {
 		t.Fatalf("an open connection during the wait: %v", err)
 	}
@@ -1073,7 +1073,7 @@ func TestAnUpstreamThatResetsMidResponseIsLoggedByTheServer(t *testing.T) {
 func startPlainProxy(t *testing.T, upstream string, tune func(*Proxy)) *proxyFixture {
 	t.Helper()
 	f := newProxyFixture(t, upstream, func(p *Proxy) {
-		p.CertDir, p.CADir = "", ""
+		p.CertDir = ""
 		if tune != nil {
 			tune(p)
 		}
@@ -1083,13 +1083,13 @@ func startPlainProxy(t *testing.T, upstream string, tune func(*Proxy)) *proxyFix
 	return f
 }
 
-func TestProxyWithoutCertificatesSplicesAsItIsAtOnce(t *testing.T) {
+func TestProxyWithoutTheTunnelSplicesAsItIsAtOnceWhileTheCADirectoryHoldsNoCA(t *testing.T) {
 	ca := newCA(t, "cluster")
 	upstream := startTLSUpstream(t, serving(t, ca), func(c *tls.Config) { c.ClientAuth = tls.NoClientCert })
 	f := startPlainProxy(t, upstream.addr, nil)
 
-	if f.pair != nil || f.ca != nil || f.logs.count("loaded") != 0 {
-		t.Fatalf("the certificate sources started: pair %v, ca %v, log:\n%s", f.pair, f.ca, f.logs)
+	if f.pair != nil || f.ca.current.Load() != nil || f.logs.count("msg=loaded") != 0 {
+		t.Fatalf("the pair's source started or a CA loaded: pair %v, log:\n%s", f.pair, f.logs)
 	}
 	raw := dialTCP(t, f.Listen)
 	session := tls.Client(raw, &tls.Config{MinVersion: tls.VersionTLS13, ServerName: tunnelHost, RootCAs: roots(ca)})
@@ -1508,7 +1508,7 @@ func (f *proxyFixture) waitReady(t *testing.T) {
 
 func (f *proxyFixture) awaitReady(t *testing.T) error {
 	t.Helper()
-	ready := func() bool { return Probe(context.Background(), f.Socket) == nil }
+	ready := func() bool { return Live(context.Background(), f.Socket) == nil }
 	for attempt := 1; !f.process.await(t, "proxy's socket", ready); attempt++ {
 		err := f.process.err
 		if attempt == bindAttempts || addrInUse(err) != f.Listen || f.Listen != f.picked {

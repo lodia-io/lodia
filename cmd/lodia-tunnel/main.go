@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command lodia-tunnel carries a tenant's in-cluster API traffic: serve beside
-// each API server, addr and proxy on each node, and probe as proxy's health
-// check. Through a Gateway proxy opens the tunnel's outer TLS session; without
-// certificates it splices to the API server as it is.
+// each API server, addr and proxy on each node, and probe, which asks proxy
+// whether it runs, its liveness, or whether it completes a TLS handshake with
+// the API server through its upstream, its readiness. Through a Gateway proxy
+// opens the tunnel's outer TLS session; without its client pair it splices to
+// the API server as it is.
 package main
 
 import (
@@ -96,23 +98,15 @@ func addr(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger
 func proxy(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger) int {
 	flags := newFlags("proxy", stderr)
 	listen := flags.String("listen", "", "The advertise address and port pods connect to. Required.")
-	upstream := flags.String("upstream", "", "The host:port each connection is spliced to: the tunnel's with --cert-dir and --ca, else the API server's. Required.")
-	certDir := flags.String("cert-dir", "", "Directory of the mounted client pair: tls.crt and tls.key. With --ca the proxy opens the tunnel's outer TLS session; with neither it splices as it is.")
-	ca := flags.String("ca", "", "Directory of the mounted CA of the upstream: ca.crt. Goes with --cert-dir.")
+	upstream := flags.String("upstream", "", "The host:port each connection is spliced to: the tunnel's with --cert-dir, else the API server's. Required.")
+	certDir := flags.String("cert-dir", "", "Directory of the mounted client pair: tls.crt and tls.key. With it the proxy opens the tunnel's outer TLS session; without it the proxy splices as it is.")
+	ca := flags.String("ca", "", "Directory of the mounted CA of the cluster: ca.crt, which verifies the API server behind the readiness check and, with --cert-dir, the tunnel's server. Required.")
 	socket := flags.String("socket", "", "Path of the Unix socket probe asks. Required.")
 	if code, done := parse(flags, args); done {
 		return code
 	}
-	if *listen == "" || *upstream == "" || *socket == "" {
-		log.ErrorContext(ctx, "--listen, --upstream and --socket are required")
-		return exitUsage
-	}
-	switch {
-	case *certDir != "" && *ca == "":
-		log.ErrorContext(ctx, "--ca is required with --cert-dir")
-		return exitUsage
-	case *certDir == "" && *ca != "":
-		log.ErrorContext(ctx, "--cert-dir is required with --ca")
+	if *listen == "" || *upstream == "" || *ca == "" || *socket == "" {
+		log.ErrorContext(ctx, "--listen, --upstream, --ca and --socket are required")
 		return exitUsage
 	}
 	p, err := tunnel.NewProxy(*listen, *upstream, *certDir, *ca, *socket, log)
@@ -126,6 +120,7 @@ func proxy(ctx context.Context, args []string, stderr io.Writer, log *slog.Logge
 func probe(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger) int {
 	flags := newFlags("probe", stderr)
 	socket := flags.String("socket", "", "Path of the Unix socket proxy answers on. Required.")
+	ready := flags.Bool("ready", false, "Ask whether proxy completes a TLS handshake with the API server through its upstream, rather than whether it runs; the cause of a no goes to the output.")
 	if code, done := parse(flags, args); done {
 		return code
 	}
@@ -133,7 +128,15 @@ func probe(ctx context.Context, args []string, stderr io.Writer, log *slog.Logge
 		log.ErrorContext(ctx, "--socket is required")
 		return exitUsage
 	}
-	return finish(log, tunnel.Probe(ctx, *socket))
+	ask := tunnel.Live
+	if *ready {
+		ask = tunnel.Ready
+	}
+	if err := ask(ctx, *socket); err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return exitFailed
+	}
+	return 0
 }
 
 func newFlags(mode string, stderr io.Writer) *flag.FlagSet {

@@ -339,7 +339,7 @@ The four tenants run in order, each in a feature of its own that deletes the ten
    `status.endpoint` is the name, `LoadBalancerReady` is True, `Ready`, and the tenant turns `Ready`.
 
 In each, a node joins as in the phase 1 gate, at `status.endpoint.apiServer`: the address for the first two, the name, which the node resolves through the DNS container, for the others.
-`default/kubernetes` is `host`:443 and the tenant has no `apiserver-proxy` for the first two; for the others it is `240.0.0.1:6443`, the node's `lo` carries that address under `lo:lodia`, and `lodia-tunnel` holds the socket, from an image the test copies into the node.
+`default/kubernetes` is `host`:443 and the tenant has no `apiserver-proxy` for the first two; for the others it is `240.0.0.1:6443`, the node's `lo` carries that address under `lo:lodia`, `lodia-tunnel` holds the socket, from an image the test copies into the node, and the DaemonSet's pods are available, which they are only while the proxy completes a TLS handshake with the API server through the balancer.
 The two loops of the phase 1 gate then run, one in a pod on the node that dials `https://kubernetes.default`, the other in the management cluster dialing `status.endpoint.apiServer`, and each must answer on new and on reused connections.
 `make e2e-loadbalancer` gives the test 40 minutes, and the job 45.
 

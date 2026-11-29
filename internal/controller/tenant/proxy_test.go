@@ -43,6 +43,12 @@ func publishNameHost(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	}})
 }
 
+func mountsTheCAAndTheSocketAlone(spec corev1.PodSpec) bool {
+	volumes, mounts := spec.Volumes, spec.Containers[0].VolumeMounts
+	return len(volumes) == 2 && volumes[0].ConfigMap != nil && volumes[0].ConfigMap.Name == "kube-root-ca.crt" && volumes[0].ConfigMap.Optional != nil && *volumes[0].ConfigMap.Optional && volumes[1].EmptyDir != nil &&
+		len(mounts) == 2 && mounts[0].Name == volumes[0].Name && mounts[1].Name == volumes[1].Name && spec.SecurityContext.FSGroup == nil
+}
+
 func TestATenantWhosePodsDoNotDialAnIPHostGetsApiserverProxyWithoutTheTunnel(t *testing.T) {
 	for _, c := range []struct {
 		namespace string
@@ -64,11 +70,11 @@ func TestATenantWhosePodsDoNotDialAnIPHostGetsApiserverProxyWithoutTheTunnel(t *
 			})
 
 			spec := get(t, admin, &appsv1.DaemonSet{}, "kube-system", "apiserver-proxy").Spec.Template.Spec
-			if len(spec.Containers) != 1 || !slices.Equal(spec.Containers[0].Args, []string{"proxy", "--listen=240.0.0.1:6443", "--upstream=" + nameHost + ":443", "--socket=/run/lodia/proxy.sock"}) {
+			if len(spec.Containers) != 1 || !slices.Equal(spec.Containers[0].Args, []string{"proxy", "--listen=240.0.0.1:6443", "--upstream=" + nameHost + ":443", "--ca=/etc/lodia/ca", "--socket=/run/lodia/proxy.sock"}) {
 				t.Errorf("the proxy runs %v", spec.Containers)
 			}
-			if len(spec.Volumes) != 1 || spec.Volumes[0].EmptyDir == nil || len(spec.Containers[0].VolumeMounts) != 1 || spec.SecurityContext.FSGroup != nil {
-				t.Errorf("the proxy's pod mounts %v into %v with fsGroup %v, want only its socket's emptyDir", spec.Volumes, spec.Containers[0].VolumeMounts, spec.SecurityContext.FSGroup)
+			if !mountsTheCAAndTheSocketAlone(spec) {
+				t.Errorf("the proxy's pod mounts %v into %v with fsGroup %v, want kube-root-ca.crt and its socket's emptyDir alone", spec.Volumes, spec.Containers[0].VolumeMounts, spec.SecurityContext.FSGroup)
 			}
 			if !spec.HostNetwork || spec.DNSPolicy != corev1.DNSDefault {
 				t.Errorf("the proxy's pod runs with hostNetwork %t and dnsPolicy %s", spec.HostNetwork, spec.DNSPolicy)
@@ -156,10 +162,10 @@ func TestATunnelsProxyLeftInTheTenantBecomesThePlainProxy(t *testing.T) {
 	}
 
 	spec := get(t, admin, &appsv1.DaemonSet{}, "kube-system", "apiserver-proxy").Spec.Template.Spec
-	if !slices.Equal(spec.Containers[0].Args, []string{"proxy", "--listen=240.0.0.1:6443", "--upstream=" + nameHost + ":443", "--socket=/run/lodia/proxy.sock"}) {
+	if !slices.Equal(spec.Containers[0].Args, []string{"proxy", "--listen=240.0.0.1:6443", "--upstream=" + nameHost + ":443", "--ca=/etc/lodia/ca", "--socket=/run/lodia/proxy.sock"}) {
 		t.Errorf("the proxy runs %v", spec.Containers[0].Args)
 	}
-	if len(spec.Volumes) != 1 || len(spec.Containers[0].VolumeMounts) != 1 || spec.SecurityContext.FSGroup != nil {
+	if !mountsTheCAAndTheSocketAlone(spec) {
 		t.Errorf("the proxy's pod keeps %v mounted at %v with fsGroup %v", spec.Volumes, spec.Containers[0].VolumeMounts, spec.SecurityContext.FSGroup)
 	}
 	if exists(t, admin, "Secret kube-system/"+clientSecret) || slices.Contains(inventoryOf(t, admin), "Secret kube-system/"+clientSecret) {

@@ -409,6 +409,8 @@ func TestApiserverProxyRendersAsSpecified(t *testing.T) {
 		}
 		startup := probe("addr", "--address="+c.inCluster, "--check")
 		startup.PeriodSeconds, startup.FailureThreshold = 1, 30
+		readiness := probe("probe", "--socket=/run/lodia/proxy.sock", "--ready")
+		readiness.PeriodSeconds, readiness.TimeoutSeconds, readiness.FailureThreshold = 10, 10, 3
 		always := corev1.ContainerRestartPolicyAlways
 		surge, unavailable := intstr.FromInt32(1), intstr.FromInt32(0)
 		want := appsv1.DaemonSetSpec{
@@ -459,7 +461,7 @@ func TestApiserverProxyRendersAsSpecified(t *testing.T) {
 							ReadOnlyRootFilesystem:   new(true),
 							Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 						},
-						ReadinessProbe: probe("probe", "--socket=/run/lodia/proxy.sock"),
+						ReadinessProbe: readiness,
 						LivenessProbe:  probe("probe", "--socket=/run/lodia/proxy.sock"),
 						VolumeMounts: []corev1.VolumeMount{
 							{Name: "client", MountPath: "/etc/lodia/client", ReadOnly: true},
@@ -479,9 +481,10 @@ func TestApiserverProxyRendersAsSpecified(t *testing.T) {
 			pod := &want.Template.Spec
 			pod.SecurityContext.FSGroup = nil
 			proxy := &pod.Containers[0]
-			proxy.Args = slices.DeleteFunc(proxy.Args, func(arg string) bool { return strings.HasPrefix(arg, "--cert-dir=") || strings.HasPrefix(arg, "--ca=") })
-			proxy.VolumeMounts = proxy.VolumeMounts[2:]
-			pod.Volumes = pod.Volumes[2:]
+			proxy.Args = slices.DeleteFunc(proxy.Args, func(arg string) bool { return strings.HasPrefix(arg, "--cert-dir=") })
+			proxy.VolumeMounts = proxy.VolumeMounts[1:]
+			pod.Volumes = pod.Volumes[1:]
+			pod.Volumes[0].ConfigMap.Optional = new(true)
 		}
 		if !equality.Semantic.DeepEqual(ds.Spec, want) {
 			got, _ := yaml.Marshal(ds.Spec)
