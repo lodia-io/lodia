@@ -139,6 +139,11 @@ func serveTunnelWithInnerCA(t *testing.T, ca, clientCA, innerCA *certs.Certifica
 func serveTLS(t *testing.T, ca *certs.Certificate) string {
 	t.Helper()
 	pair, _, _ := leafPair(t, ca, x509.ExtKeyUsageServerAuth)
+	return servePair(t, pair)
+}
+
+func servePair(t *testing.T, pair tls.Certificate) string {
+	t.Helper()
 	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12})
 	if err != nil {
 		t.Fatal(err)
@@ -270,7 +275,7 @@ func hostPortOf(t *testing.T, address string) map[string]any {
 	return map[string]any{"host": host, "port": int64(p)}
 }
 
-func publishGateway(t *testing.T, cp *lodiav1alpha1.ControlPlane, api, konnectivity, tunnel string) {
+func publishEndpoint(t *testing.T, cp *lodiav1alpha1.ControlPlane, api, konnectivity, tunnel string) {
 	t.Helper()
 	endpoint := map[string]any{"apiServer": hostPortOf(t, api), "konnectivity": hostPortOf(t, konnectivity), "inCluster": hostPortOf(t, api)}
 	if tunnel != "" {
@@ -293,7 +298,7 @@ func (f *gatewayFixture) apiAddress() string {
 
 func (f *gatewayFixture) publishWorking(t *testing.T) {
 	t.Helper()
-	publishGateway(t, f.cp, f.apiAddress(), f.konnectivity, f.tunnel.address)
+	publishEndpoint(t, f.cp, f.apiAddress(), f.konnectivity, f.tunnel.address)
 }
 
 func (f *gatewayFixture) allAnswered() string {
@@ -433,7 +438,7 @@ func TestEachGatewayPathFailingAloneNamesItself(t *testing.T) {
 			})
 			konnectivity, tunnel := c.apply(t, f)
 			if konnectivity != f.konnectivity || tunnel != f.tunnel.address {
-				publishGateway(t, f.cp, f.apiAddress(), konnectivity, tunnel)
+				publishEndpoint(t, f.cp, f.apiAddress(), konnectivity, tunnel)
 			}
 			probe := f.probe(500 * time.Millisecond)
 			for failed := 1; failed < failuresBeforeFalse; failed++ {
@@ -459,7 +464,7 @@ func TestTheMessageNamesEveryFailedPath(t *testing.T) {
 	f.api.code.Store(http.StatusInternalServerError)
 	f.tunnel.code.Store(http.StatusBadGateway)
 	konnectivity := deadAddress(t)
-	publishGateway(t, f.cp, f.apiAddress(), konnectivity, f.tunnel.address)
+	publishEndpoint(t, f.cp, f.apiAddress(), konnectivity, f.tunnel.address)
 	probe := f.probe(500 * time.Millisecond)
 	for range failuresBeforeFalse {
 		reconcile(t, probe, f.cp)
@@ -523,7 +528,7 @@ func TestAHungGatewayPathCostsOneTimeout(t *testing.T) {
 			})
 			stalled, closed := stallListener(t)
 			api, konnectivity, tunnel := c.apply(f, stalled)
-			publishGateway(t, f.cp, api, konnectivity, tunnel)
+			publishEndpoint(t, f.cp, api, konnectivity, tunnel)
 			probe := f.probe(timeout)
 			start := time.Now()
 			reconcile(t, probe, f.cp)
@@ -608,7 +613,7 @@ func TestATunnelClientThatIsMissingOrKeptElsewhereWaitsForCertificates(t *testin
 	tunnel := serveTunnel(t, ca, ca)
 	konnectivity := serveTLS(t, ca)
 	writeBundle(t, cp, api)
-	publishGateway(t, cp, api.Listener.Addr().String(), konnectivity, tunnel.address)
+	publishEndpoint(t, cp, api.Listener.Addr().String(), konnectivity, tunnel.address)
 	name := lodiav1alpha1.TunnelClientSecret.Name(cp.Name)
 	testenv.Eventually(t, func() error {
 		return expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "waiting for PKI to write the tunnel's client certificate "+name)
@@ -663,7 +668,7 @@ func TestAGatewayCABundleKeptElsewhereWaitsForCertificatesBesideAUsablePair(t *t
 
 func TestAGatewayEndpointWithoutTheTunnelWaitsForIt(t *testing.T) {
 	f := newGateway(t)
-	publishGateway(t, f.cp, f.apiAddress(), f.konnectivity, "")
+	publishEndpoint(t, f.cp, f.apiAddress(), f.konnectivity, "")
 	testenv.Eventually(t, func() error {
 		return expect(t, f.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint, "waiting for Workloads to publish status.endpoint.tunnel")
 	})
@@ -717,34 +722,20 @@ func readsOf(t *testing.T) (client.Reader, *[]string) {
 	}), reads
 }
 
-func TestTheOtherModesAreProbedAsBefore(t *testing.T) {
-	for _, endpoint := range []lodiav1alpha1.Endpoint{
-		{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
-		{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
-	} {
-		cp := controlPlaneWith(t, endpoint)
-		e := serve(t)
-		writeBundle(t, cp, e)
-		publish(t, cp, e)
-		testenv.Eventually(t, func() error {
-			return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200")
-		})
-		reader, reads := readsOf(t)
-		probe := &health.Reconciler{Client: k8s, Reader: reader, Secrets: reader, FailuresBeforeFalse: failuresBeforeFalse, DialContext: dialService, Period: time.Hour, Timeout: time.Second, Clock: clock.RealClock{}}
-		reconcile(t, probe, cp)
-		if got := strings.Join(*reads, ","); got != lodiav1alpha1.CABundleSecret.Name(cp.Name) {
-			t.Errorf("%+v: the pass read the Secrets [%s], want only the CA bundle", endpoint, got)
-		}
-		if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200"); err != nil {
-			t.Error(err)
-		}
-		e.code.Store(http.StatusServiceUnavailable)
-		for range failuresBeforeFalse {
+func TestOutsideGatewayModeAPassReadsOnlyTheCABundleAndProbesNoTunnel(t *testing.T) {
+	for _, m := range otherModes {
+		t.Run(m.name, func(t *testing.T) {
+			cp, e := startMode(t, m.mode)
+			reader, reads := readsOf(t)
+			probe := &health.Reconciler{Client: k8s, Reader: reader, Secrets: reader, FailuresBeforeFalse: failuresBeforeFalse, DialContext: dialService, Period: time.Hour, Timeout: time.Second, Clock: clock.RealClock{}}
 			reconcile(t, probe, cp)
-		}
-		if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, e.url+" answered 503"); err != nil {
-			t.Error(err)
-		}
+			if got := strings.Join(*reads, ","); got != lodiav1alpha1.CABundleSecret.Name(cp.Name) {
+				t.Errorf("the pass read the Secrets [%s], want only the CA bundle", got)
+			}
+			if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
+				t.Error(err)
+			}
+		})
 	}
 }
 

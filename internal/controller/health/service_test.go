@@ -57,6 +57,13 @@ func (s *readyz) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func unstartedReadyz(t *testing.T, ca *certs.Certificate, handler http.Handler, profile certs.Profile) *httptest.Server {
 	t.Helper()
+	s := httptest.NewUnstartedServer(handler)
+	s.TLS = &tls.Config{Certificates: []tls.Certificate{servingPair(t, ca, profile)}, MinVersion: tls.VersionTLS12}
+	return s
+}
+
+func servingPair(t *testing.T, ca *certs.Certificate, profile certs.Profile) tls.Certificate {
+	t.Helper()
 	profile.CommonName, profile.Usages = "kube-apiserver", []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
 	leaf, err := ca.Issue(profile, time.Now(), time.Hour)
 	if err != nil {
@@ -74,9 +81,7 @@ func unstartedReadyz(t *testing.T, ca *certs.Certificate, handler http.Handler, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := httptest.NewUnstartedServer(handler)
-	s.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
-	return s
+	return pair
 }
 
 type request struct {
@@ -186,7 +191,6 @@ func settled(t *testing.T, before int) {
 type paths struct {
 	cp       *lodiav1alpha1.ControlPlane
 	api      *endpoint
-	prefix   string
 	answered string
 }
 
@@ -199,7 +203,7 @@ var modes = []struct {
 		e := serve(t)
 		writeBundle(t, cp, e)
 		publish(t, cp, e)
-		p := &paths{cp: cp, api: e, answered: e.url + " answered 200"}
+		p := &paths{cp: cp, api: e, answered: e.answered()}
 		testenv.Eventually(t, func() error { return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, p.answered) })
 		return p
 	}},
@@ -209,7 +213,7 @@ var modes = []struct {
 		testenv.Eventually(t, func() error {
 			return expect(t, f.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, f.allAnswered())
 		})
-		return &paths{cp: f.cp, api: f.api, prefix: "api: ", answered: f.allAnswered()}
+		return &paths{cp: f.cp, api: f.api, answered: f.allAnswered()}
 	}},
 }
 
@@ -226,10 +230,10 @@ func TestTheReasonNamesTheInternalPathWhenItFailed(t *testing.T) {
 					return "internal: " + internalURL(p.cp) + " answered 503"
 				}},
 				{"both", true, true, lodiav1alpha1.ReasonInternalProbeFailed, func(p *paths) string {
-					return "internal: " + internalURL(p.cp) + " answered 503; " + p.prefix + p.api.url + " answered 503"
+					return "internal: " + internalURL(p.cp) + " answered 503; api: " + p.api.url + " answered 503"
 				}},
 				{"the public endpoint alone", false, true, lodiav1alpha1.ReasonExternalProbeFailed, func(p *paths) string {
-					return p.prefix + p.api.url + " answered 503"
+					return "api: " + p.api.url + " answered 503"
 				}},
 			} {
 				t.Run(c.name, func(t *testing.T) {
@@ -302,7 +306,7 @@ func TestTheMessageNamesEveryFailedPathAndTheInternalOneFirst(t *testing.T) {
 	f.api.service.code.Store(http.StatusInternalServerError)
 	f.tunnel.code.Store(http.StatusBadGateway)
 	konnectivity := deadAddress(t)
-	publishGateway(t, f.cp, f.apiAddress(), konnectivity, f.tunnel.address)
+	publishEndpoint(t, f.cp, f.apiAddress(), konnectivity, f.tunnel.address)
 	probe := newReconciler(500 * time.Millisecond)
 	for range failuresBeforeFalse {
 		reconcile(t, probe, f.cp)
@@ -427,7 +431,7 @@ func TestAServerThatAcceptsAndNeverAnswersEndsWithinTimeoutInEveryMode(t *testin
 			writeBundle(t, cp, e)
 			publish(t, cp, e)
 			testenv.Eventually(t, func() error {
-				return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.url+" answered 200")
+				return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered())
 			})
 			stalled, closed := stallListener(t)
 			probe := newReconciler(timeout)

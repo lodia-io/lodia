@@ -395,7 +395,7 @@ func TestEachFailedProbeCountsOnceByItsPath(t *testing.T) {
 	f.api.code.Store(http.StatusOK)
 	f.tunnel.code.Store(http.StatusOK)
 	f.api.service.code.Store(http.StatusServiceUnavailable)
-	publishGateway(t, f.cp, f.apiAddress(), deadAddress(t), f.tunnel.address)
+	publishEndpoint(t, f.cp, f.apiAddress(), deadAddress(t), f.tunnel.address)
 	reconcile(t, probe, f.cp)
 	expectFailures("the in-namespace Service and konnectivity failing", map[string]float64{
 		lodiav1alpha1.MetricProbeAPI: 2, lodiav1alpha1.MetricProbeTunnel: 2, lodiav1alpha1.MetricProbeInternal: 1, lodiav1alpha1.MetricProbeKonnectivity: 1,
@@ -447,7 +447,7 @@ func TestAProbeThePassCutCountsNoFailure(t *testing.T) {
 	}{
 		{"cancelled while every path but the in-namespace Service hangs", func(t *testing.T, f *gatewayFixture, probe *health.Reconciler) context.Context {
 			stalled, _ := stallListener(t)
-			publishGateway(t, f.cp, f.apiAddress(), stalled, f.tunnel.address)
+			publishEndpoint(t, f.cp, f.apiAddress(), stalled, f.tunnel.address)
 			f.api.hang.Store(true)
 			f.tunnel.hang.Store(true)
 			f.api.service.code.Store(http.StatusServiceUnavailable)
