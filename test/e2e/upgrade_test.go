@@ -177,7 +177,7 @@ func TestMinorUpgradeGate(t *testing.T) {
 				if err := k8s.Get(ctx, key, cp); err != nil {
 					return err
 				}
-				if c := cp.Status.Components; c == nil || c.APIServer == (lodiav1alpha1.ComponentStatus{}) || c.APIServer.Version != upgradeTo {
+				if c := cp.Status.Components; c == nil || c.APIServer.ComponentStatus == (lodiav1alpha1.ComponentStatus{}) || c.APIServer.Version != upgradeTo {
 					return fmt.Errorf("status.components is %+v", cp.Status.Components)
 				}
 				if a := cp.Status.Addons; a == nil || a.Version == upgradeTo {
@@ -504,7 +504,7 @@ func (u *watchedUpgrade) observe(cp *lodiav1alpha1.ControlPlane) {
 		return
 	}
 	reports := map[string]string{}
-	for name, status := range map[string]lodiav1alpha1.ComponentStatus{"kube-apiserver": c.APIServer, "kube-controller-manager": c.ControllerManager, "kube-scheduler": c.Scheduler} {
+	for name, status := range map[string]lodiav1alpha1.ComponentStatus{"kube-apiserver": c.APIServer.ComponentStatus, "kube-controller-manager": c.ControllerManager, "kube-scheduler": c.Scheduler} {
 		if status.Version != "" {
 			reports[name] = status.Version
 		}
@@ -544,7 +544,7 @@ func (u *watchedUpgrade) observeImage(ctx context.Context, k8s client.Client, ke
 			u.broke(err)
 			return
 		}
-		if c := cp.Status.Components; c != nil && c.APIServer != (lodiav1alpha1.ComponentStatus{}) {
+		if c := cp.Status.Components; c != nil && c.APIServer.ComponentStatus != (lodiav1alpha1.ComponentStatus{}) {
 			api = c.APIServer.Version
 		}
 	}

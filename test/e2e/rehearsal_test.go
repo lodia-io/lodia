@@ -59,7 +59,7 @@ func apiServerNow(ctx context.Context, t *testing.T, k8s client.Client, key clie
 		s.pods = append(s.pods, p.UID)
 	}
 	slices.Sort(s.pods)
-	if c := getControlPlane(ctx, t, k8s, key).Status.Components; c != nil && c.APIServer != (lodiav1alpha1.ComponentStatus{}) {
+	if c := getControlPlane(ctx, t, k8s, key).Status.Components; c != nil && c.APIServer.ComponentStatus != (lodiav1alpha1.ComponentStatus{}) {
 		s.version = c.APIServer.Version
 	}
 	return s

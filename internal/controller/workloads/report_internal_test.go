@@ -205,3 +205,63 @@ func TestARollAfterARestoredMemberIsReportedOnceEveryReplicaRunsTheValueRendered
 func counts(total, ready int32, updated *int32) lodiav1alpha1.RolloutCount {
 	return lodiav1alpha1.RolloutCount{Count: lodiav1alpha1.Count{Total: new(total), Ready: new(ready)}, Updated: updated}
 }
+
+func TestTheAPIServerReportsTheEndpointItsDeploymentWasLastWrittenFor(t *testing.T) {
+	at := func(host string) lodiav1alpha1.EndpointStatus {
+		return lodiav1alpha1.EndpointStatus{
+			APIServer:    lodiav1alpha1.HostPort{Host: host, Port: 31443},
+			Konnectivity: lodiav1alpha1.HostPort{Host: host, Port: 31132},
+			InCluster:    lodiav1alpha1.HostPort{Host: host, Port: 31443},
+		}
+	}
+	before, moved, none := at("192.0.2.99"), at("192.0.2.77"), lodiav1alpha1.EndpointStatus{}
+	const image = "registry.k8s.io/kube-apiserver:v1.37.1"
+	rolled := appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2}
+	rolling := appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 4, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2}
+	reported := lodiav1alpha1.ComponentStatus{RolloutCount: counts(2, 2, new(int32(2))), Rendered: lodiav1alpha1.Rendered{Version: "v1.37.1", OperatorRevision: "r1"}}
+	neverRolled := lodiav1alpha1.ComponentStatus{RolloutCount: counts(1, 0, new(int32(0)))}
+	for _, c := range []struct {
+		name       string
+		previous   *lodiav1alpha1.APIServerStatus
+		deployment *appsv1.Deployment
+		rendered   *lodiav1alpha1.EndpointStatus
+		want       *lodiav1alpha1.EndpointStatus
+	}{
+		{"rendered for a move, its roll under way", &lodiav1alpha1.APIServerStatus{ComponentStatus: reported, Endpoint: before}, deploymentOf(apiServer, image, 2, rolling), &moved, &moved},
+		{"rendered, the Deployment not in the cache", &lodiav1alpha1.APIServerStatus{ComponentStatus: reported, Endpoint: before}, nil, &moved, &moved},
+		{"rendered, no endpoint reported yet", &lodiav1alpha1.APIServerStatus{ComponentStatus: reported}, deploymentOf(apiServer, image, 2, rolled), &moved, &moved},
+		{"rendered, a first Deployment", nil, deploymentOf(apiServer, image, 2, appsv1.DeploymentStatus{}), &moved, &moved},
+		{"nothing rendered over a move", &lodiav1alpha1.APIServerStatus{ComponentStatus: reported, Endpoint: before}, deploymentOf(apiServer, image, 2, rolled), nil, &before},
+		{"nothing rendered over a Deployment the pass created", &lodiav1alpha1.APIServerStatus{ComponentStatus: reported, Endpoint: before}, deploymentOf(apiServer, image, 2, appsv1.DeploymentStatus{}), nil, &before},
+		{"nothing rendered, the Deployment gone", &lodiav1alpha1.APIServerStatus{ComponentStatus: reported, Endpoint: before}, nil, nil, &before},
+		{"nothing rendered, no endpoint reported yet", &lodiav1alpha1.APIServerStatus{ComponentStatus: reported}, deploymentOf(apiServer, image, 2, rolled), nil, &none},
+		{"nothing rendered, the Deployment gone before its first roll finished", &lodiav1alpha1.APIServerStatus{ComponentStatus: neverRolled, Endpoint: before}, nil, nil, nil},
+		{"rendered, the Deployment gone before its first roll finished", &lodiav1alpha1.APIServerStatus{ComponentStatus: neverRolled, Endpoint: before}, nil, &moved, nil},
+		{"nothing reported without a Deployment or a report", nil, nil, &moved, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cp := &lodiav1alpha1.ControlPlane{}
+			if c.previous != nil {
+				cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: *c.previous}
+			}
+			controlled := map[string]*appsv1.Deployment{}
+			if c.deployment != nil {
+				controlled[apiServer] = c.deployment
+			}
+			got, err := (&Reconciler{}).components(t.Context(), cp, controlled, c.rendered)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var report lodiav1alpha1.APIServerStatus
+			if got != nil {
+				report = got.APIServer
+			}
+			switch {
+			case c.want == nil && report != (lodiav1alpha1.APIServerStatus{}):
+				t.Errorf("the API server reports %+v, want no report", report)
+			case c.want != nil && (report.ComponentStatus == (lodiav1alpha1.ComponentStatus{}) || report.Endpoint != *c.want):
+				t.Errorf("the API server reports %+v, want a report with the endpoint %+v", report, *c.want)
+			}
+		})
+	}
+}

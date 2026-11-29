@@ -154,7 +154,7 @@ func revisions(c *lodiav1alpha1.ComponentsStatus) string {
 		return "absent"
 	}
 	var got []string
-	for _, s := range []lodiav1alpha1.ComponentStatus{c.APIServer, c.ControllerManager, c.Scheduler} {
+	for _, s := range []lodiav1alpha1.ComponentStatus{c.APIServer.ComponentStatus, c.ControllerManager, c.Scheduler} {
 		switch {
 		case s == (lodiav1alpha1.ComponentStatus{}):
 			got = append(got, "absent")

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -263,6 +264,106 @@ func rendered(t *testing.T, cp *lodiav1alpha1.ControlPlane) []*unstructured.Unst
 		t.Fatal(err)
 	}
 	return objects
+}
+
+func movedEndpoint(e lodiav1alpha1.EndpointStatus) lodiav1alpha1.EndpointStatus {
+	move := func(hp lodiav1alpha1.HostPort) lodiav1alpha1.HostPort {
+		if hp == (lodiav1alpha1.HostPort{}) {
+			return hp
+		}
+		if address, err := netip.ParseAddr(hp.Host); err == nil {
+			hp.Host = address.Next().String()
+		} else {
+			hp.Host = "moved." + hp.Host
+		}
+		hp.Port++
+		return hp
+	}
+	return lodiav1alpha1.EndpointStatus{APIServer: move(e.APIServer), Konnectivity: move(e.Konnectivity), InCluster: move(e.InCluster), Tunnel: move(e.Tunnel)}
+}
+
+func TestTheObjectsThatNameTheEndpointAreThoseItsMoveChanges(t *testing.T) {
+	agents := directControlPlane(lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}, "2001:db8::10")
+	agents.Spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Agent: &lodiav1alpha1.KonnectivityAgent{Mode: "Deployment"}}}
+	for name, cp := range map[string]*lodiav1alpha1.ControlPlane{
+		"loadBalancer with an IP host":         directControlPlane(nameHost("203.0.113.10"), "203.0.113.10"),
+		"loadBalancer with a name host":        proxiedControlPlane(nameHost("api.dev.example.test"), "api.dev.example.test", lodiav1alpha1.DefaultAdvertiseAddress),
+		"nodePort with agents as a Deployment": agents,
+		"gateway":                              gatewayControlPlane(lodiav1alpha1.DefaultAdvertiseAddress, "tunnel.dev.example.test"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			before := rendered(t, cp)
+			at := cp.Status.Endpoint
+			cp.Status.Endpoint = movedEndpoint(at)
+			after := rendered(t, cp)
+			cp.Status.Endpoint.InCluster = at.InCluster
+			butInCluster := rendered(t, cp)
+			if len(after) != len(before) || len(butInCluster) != len(before) {
+				t.Fatalf("the render holds %d objects before the move, %d after it and %d after a move of all but inCluster", len(before), len(after), len(butInCluster))
+			}
+			var changed, listed, kept, alone []string
+			for i, obj := range before {
+				e := entryOf(obj)
+				if entryOf(after[i]) != e || entryOf(butInCluster[i]) != e {
+					t.Fatalf("the render holds %s before the move where it holds %s after it and %s after a move of all but inCluster", e, entryOf(after[i]), entryOf(butInCluster[i]))
+				}
+				if !equality.Semantic.DeepEqual(obj.Object, after[i].Object) {
+					changed = append(changed, e.String())
+				}
+				if !contains(namingEndpoint, e) {
+					continue
+				}
+				listed = append(listed, e.String())
+				if equality.Semantic.DeepEqual(obj.Object, butInCluster[i].Object) {
+					kept = append(kept, e.String())
+				}
+				if contains(namingInCluster, e) {
+					alone = append(alone, e.String())
+				}
+			}
+			if !slices.Equal(changed, listed) {
+				t.Errorf("the move changes %v, and the objects that name the endpoint are %v", changed, listed)
+			}
+			if !slices.Equal(kept, alone) {
+				t.Errorf("a move of all but inCluster leaves %v as they were, and the objects that name inCluster alone are %v", kept, alone)
+			}
+		})
+	}
+}
+
+func TestKubeProxyRollsWhenItsConfigMapChanges(t *testing.T) {
+	kubeProxy := func(cp *lodiav1alpha1.ControlPlane) (map[string]string, string) {
+		t.Helper()
+		objects := rendered(t, cp)
+		config, ds := &corev1.ConfigMap{}, &appsv1.DaemonSet{}
+		renderedObject(t, objects, entry{Version: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "kube-proxy"}, config)
+		renderedObject(t, objects, entry{Group: "apps", Version: "v1", Kind: "DaemonSet", Namespace: "kube-system", Name: "kube-proxy"}, ds)
+		return config.Data, ds.Spec.Template.Annotations["lodia.io/config-hash"]
+	}
+	at := func() *lodiav1alpha1.ControlPlane {
+		return directControlPlane(nameHost("203.0.113.10"), "203.0.113.10")
+	}
+	config, hash := kubeProxy(at())
+	if hash == "" {
+		t.Fatalf("kube-proxy's pod template carries no lodia.io/config-hash")
+	}
+	if _, again := kubeProxy(at()); again != hash {
+		t.Errorf("the same endpoint renders lodia.io/config-hash %s, then %s", hash, again)
+	}
+	moved := at()
+	moved.Status.Endpoint = movedEndpoint(moved.Status.Endpoint)
+	if _, other := kubeProxy(moved); other == hash {
+		t.Errorf("a move leaves lodia.io/config-hash at %s", hash)
+	}
+	ipvs := at()
+	ipvs.Spec.Addons = &lodiav1alpha1.Addons{KubeProxy: &lodiav1alpha1.KubeProxy{Mode: "ipvs"}}
+	ipvsConfig, other := kubeProxy(ipvs)
+	if ipvsConfig["kubeconfig.conf"] != config["kubeconfig.conf"] || ipvsConfig["config.conf"] == config["config.conf"] {
+		t.Fatalf("mode ipvs renders kubeconfig.conf %q and config.conf %q, from %q and %q", ipvsConfig["kubeconfig.conf"], ipvsConfig["config.conf"], config["kubeconfig.conf"], config["config.conf"])
+	}
+	if other == hash {
+		t.Errorf("a change of config.conf alone leaves lodia.io/config-hash at %s", hash)
+	}
 }
 
 func renderedObject(t *testing.T, objects []*unstructured.Unstructured, e entry, into any) {
@@ -585,7 +686,7 @@ func reporting(target, apiServer, controllerManager, scheduler string) *lodiav1a
 		Status: lodiav1alpha1.ControlPlaneStatus{
 			Target:     &lodiav1alpha1.Target{Version: target},
 			Endpoint:   lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "203.0.113.10", Port: 443}, Konnectivity: lodiav1alpha1.HostPort{Host: "203.0.113.10", Port: 8132}, InCluster: lodiav1alpha1.HostPort{Host: "203.0.113.10", Port: 443}},
-			Components: &lodiav1alpha1.ComponentsStatus{APIServer: component(apiServer), ControllerManager: component(controllerManager), Scheduler: component(scheduler)},
+			Components: &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: component(apiServer)}, ControllerManager: component(controllerManager), Scheduler: component(scheduler)},
 		},
 	}
 }
@@ -729,7 +830,7 @@ func TestTheComponentVersionsAreInputsAndTheReplicaCountsAreNot(t *testing.T) {
 		"updated, gone": func(c *lodiav1alpha1.ComponentStatus) { c.Updated = nil },
 	} {
 		changed := cp.DeepCopy()
-		change(&changed.Status.Components.APIServer)
+		change(&changed.Status.Components.APIServer.ComponentStatus)
 		if runs(changed) {
 			t.Errorf("a pass runs for a change of the replica count %s", name)
 		}

@@ -242,7 +242,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if readErr != nil {
 		return ctrl.Result{}, errors.Join(err, readErr)
 	}
-	components, readErr := r.components(ctx, cp, controlled)
+	components, readErr := r.components(ctx, cp, controlled, out.rendered)
 	if readErr != nil {
 		return ctrl.Result{}, errors.Join(err, readErr)
 	}
@@ -262,7 +262,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 // outcome is what a pass reports. A nil outcome writes no status, and comes
 // with the error that stopped the pass; a refusal has both.
 type outcome struct {
-	endpoint     *lodiav1alpha1.EndpointStatus
+	endpoint *lodiav1alpha1.EndpointStatus
+	// rendered is endpoint once a pass the target grants has written the API
+	// server's Deployment for it, nil otherwise.
+	rendered     *lodiav1alpha1.EndpointStatus
 	condition    metav1.Condition
 	routes       *metav1.Condition
 	balancer     *metav1.Condition
@@ -346,8 +349,9 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 // inputs, sends them by dry run alone; tried holds what the pass's dry runs
 // have found so far.
 func (r *Reconciler) rollout(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpoint *lodiav1alpha1.EndpointStatus, waiting *metav1.Condition, requeueAfter time.Duration, tried *trial) (*outcome, error) {
+	var rendered *lodiav1alpha1.EndpointStatus
 	report := func(condition metav1.Condition) *outcome {
-		return &outcome{endpoint: endpoint, condition: condition, requeueAfter: requeueAfter}
+		return &outcome{endpoint: endpoint, rendered: rendered, condition: condition, requeueAfter: requeueAfter}
 	}
 	if waiting != nil {
 		return report(*waiting), nil
@@ -380,6 +384,7 @@ func (r *Reconciler) rollout(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 		}
 		return report(*c), nil
 	}
+	rendered = endpoint
 	if in.unknownReport != "" {
 		return report(newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, in.unknownReport)), nil
 	}
@@ -661,7 +666,8 @@ func objects(in *inputs) ([]*appsv1.Deployment, []client.Object) {
 // refused by dry run too, into tried, a Deployment that mounts a ConfigMap
 // whose dry run is refused aside, as the grant's pass would; without write, a
 // held wait's, it sends them by dry run alone. A non-nil outcome stops the
-// pass at what it reports.
+// pass at what it reports, the endpoint rendered once a pass the target
+// grants has written the API server's Deployment before the refusal.
 func (r *Reconciler) writeObjects(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpoint *lodiav1alpha1.EndpointStatus, objects []client.Object, tried *trial, write bool) (*outcome, error) {
 	if held, requeueAfter, err := r.controlledElsewhere(ctx, cp, objects...); err != nil || held != nil {
 		if err != nil {
@@ -675,6 +681,7 @@ func (r *Reconciler) writeObjects(ctx context.Context, cp *lodiav1alpha1.Control
 	}
 	var refused, triedRefused []client.Object
 	var refusals error
+	var rendered *lodiav1alpha1.EndpointStatus
 	trying := r.trying(cp)
 	for _, obj := range objects {
 		if mountsAny(obj, refused) {
@@ -688,6 +695,9 @@ func (r *Reconciler) writeObjects(ctx context.Context, cp *lodiav1alpha1.Control
 				}
 				refused, refusals = append(refused, obj), errors.Join(refusals, err)
 				continue
+			}
+			if d, ok := render.(*appsv1.Deployment); ok && d.Labels[lodiav1alpha1.ComponentLabel] == apiServer && !r.held(cp) {
+				rendered = endpoint
 			}
 		}
 		if !trying || mountsAny(render, triedRefused) {
@@ -710,7 +720,7 @@ func (r *Reconciler) writeObjects(ctx context.Context, cp *lodiav1alpha1.Control
 		if countErr != nil {
 			return nil, errors.Join(refusals, countErr)
 		}
-		return &outcome{endpoint: endpoint, condition: condition}, refusals
+		return &outcome{endpoint: endpoint, rendered: rendered, condition: condition}, refusals
 	}
 	if write && cp.Spec.HighAvailability == (lodiav1alpha1.HighAvailability{}) {
 		if err := r.deletePodDisruptionBudgets(ctx, cp); err != nil {
@@ -1492,15 +1502,22 @@ func (r *Reconciler) controlled(ctx context.Context, cp *lodiav1alpha1.ControlPl
 }
 
 // components counts the replicas of the Deployments this ControlPlane
-// controls, by component, and reports the version each runs, and the
-// memberRestore.detectedAt each rolled for. A component starts from its
+// controls, by component, and reports the version each runs, the
+// memberRestore.detectedAt each rolled for, and, beside the API server's
+// report, the endpoint the granted revision has rendered: rendered, once the
+// pass the target grants has written the API server's Deployment for it, and
+// otherwise the previous one, on a wait, a refusal that stops that write and
+// a held pass, a Deployment it creates included, so that the report is not
+// the published endpoint while a move waits for the granted revision's
+// render. An API server whose Deployment is gone before its first roll
+// finished has no report, and so no endpoint. A component starts from its
 // previous report, which cp holds as the API server does, and a Deployment
 // that is gone keeps it: an apply that leaves a field out removes it. A
 // report that would move its version or revision comes from the Deployment
 // the API server holds: a new leader's cache can lag the last roll, and a
 // report moved back renders the controller manager, the scheduler and the
 // addons back.
-func (r *Reconciler) components(ctx context.Context, cp *lodiav1alpha1.ControlPlane, controlled map[string]*appsv1.Deployment) (*lodiav1alpha1.ComponentsStatus, error) {
+func (r *Reconciler) components(ctx context.Context, cp *lodiav1alpha1.ControlPlane, controlled map[string]*appsv1.Deployment, rendered *lodiav1alpha1.EndpointStatus) (*lodiav1alpha1.ComponentsStatus, error) {
 	var previous lodiav1alpha1.ComponentsStatus
 	if cp.Status.Components != nil {
 		previous = *cp.Status.Components
@@ -1517,6 +1534,9 @@ func (r *Reconciler) components(ctx context.Context, cp *lodiav1alpha1.ControlPl
 			report = rolledOut(d, component, before, rollsFor(cp, component))
 		}
 		*slot(out, component) = report
+	}
+	if out.APIServer.ComponentStatus != (lodiav1alpha1.ComponentStatus{}) {
+		out.APIServer.Endpoint = ptr.Deref(rendered, previous.APIServer.Endpoint)
 	}
 	if *out == (lodiav1alpha1.ComponentsStatus{}) {
 		return nil, nil
@@ -1542,7 +1562,7 @@ func (r *Reconciler) confirmed(ctx context.Context, cp *lodiav1alpha1.ControlPla
 func slot(c *lodiav1alpha1.ComponentsStatus, component string) *lodiav1alpha1.ComponentStatus {
 	switch component {
 	case apiServer:
-		return &c.APIServer
+		return &c.APIServer.ComponentStatus
 	case controllerManager:
 		return &c.ControllerManager
 	}

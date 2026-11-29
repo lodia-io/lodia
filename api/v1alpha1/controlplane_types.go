@@ -745,13 +745,14 @@ type ControlPlaneStatus struct {
 	Rehearsal RehearsalStatus `json:"rehearsal,omitzero"`
 
 	// components are the rollouts of the API server, the controller manager
-	// and the scheduler.
+	// and the scheduler, and the endpoint the API server is rendered for.
 	// +optional
 	Components *ComponentsStatus `json:"components,omitempty"`
 
-	// addons is what Tenant last applied in full inside the tenant.
+	// addons is what Tenant last applied in full inside the tenant, and the
+	// endpoint the tenant is rendered for.
 	// +optional
-	Addons *Rendered `json:"addons,omitempty"`
+	Addons *AddonsStatus `json:"addons,omitempty"`
 
 	// endpoint is where the control plane is reachable.
 	// +optional
@@ -881,17 +882,70 @@ const (
 	UpgradeStepAddons            UpgradeStep = "Addons"
 )
 
-// ComponentsStatus is the rollout of each control plane component.
+// ComponentsStatus is the rollout of each control plane component, and the
+// endpoint the API server is rendered for.
 type ComponentsStatus struct {
-	// apiServer is the rollout of the API server.
+	// apiServer is the rollout of the API server and the endpoint the granted
+	// operator revision has rendered it for.
 	// +optional
-	APIServer ComponentStatus `json:"apiServer,omitzero"`
+	APIServer APIServerStatus `json:"apiServer,omitzero"`
 	// controllerManager is the rollout of the controller manager.
 	// +optional
 	ControllerManager ComponentStatus `json:"controllerManager,omitzero"`
 	// scheduler is the rollout of the scheduler.
 	// +optional
 	Scheduler ComponentStatus `json:"scheduler,omitzero"`
+}
+
+// APIServerStatus is the API server's rollout and the endpoint the granted
+// operator revision has rendered it for.
+type APIServerStatus struct {
+	ComponentStatus `json:",inline"`
+
+	// endpoint is the status.endpoint the granted operator revision has
+	// rendered the API server for. Workloads writes it beside the API server's
+	// rollout: on a pass that status.target.operatorRevision does not hold,
+	// the status.endpoint the pass publishes in the same status write, once
+	// its write of the API server's Deployment for it has gone through, and
+	// otherwise the previous one, on a pass that waits for an input, meets a
+	// refusal before that write or is held, a Deployment a held pass creates
+	// included; an API server whose Deployment is gone before its first roll
+	// finished has no report, and so no endpoint. Lifecycle grants the running
+	// operator revision at once while it is present and is not
+	// status.endpoint, by rule 5 of its grant, but not while Progressing is
+	// Unsupported, for that revision or for spec.version, or Failed, a refusal
+	// standing, RefusedBeforeHold included, or a change under way stopped, nor
+	// while Workloads waits for CertificatesReady or DatastoreReady True at
+	// the object's generation or for status.datastore.endpoints, nor on a
+	// paused or deleting ControlPlane.
+	// +optional
+	Endpoint EndpointStatus `json:"endpoint,omitzero"`
+}
+
+// AddonsStatus is what Tenant last applied in full inside the tenant, and the
+// endpoint the granted operator revision has rendered the tenant for.
+type AddonsStatus struct {
+	Rendered `json:",inline"`
+
+	// endpoint is the status.endpoint the granted operator revision has
+	// rendered the tenant for: cluster-info, kubeadm-config, kube-proxy's
+	// kubeconfig and DaemonSet, the konnectivity agents, apiserver-proxy and
+	// the kubernetes Endpoints and EndpointSlice. Tenant writes it beside
+	// version: on a pass that status.target.operatorRevision does not hold,
+	// the status.endpoint the pass renders, once its writes of every object
+	// that names it have gone through, the kubernetes Endpoints and
+	// EndpointSlice, which name inCluster alone, only while inCluster is not
+	// the previous one's, and otherwise the previous one, on a pass that
+	// waits, meets a refusal or another owner's object among those objects,
+	// stops before their writes or is held.
+	// Lifecycle grants the running operator revision at once while it is
+	// present and is not status.endpoint, by rule 5 of its grant, as for
+	// components.apiServer.endpoint, but not while AccessReady is not True at
+	// the object's generation, AddonsApplied is WaitingForAccess or
+	// DatastoreReady is not True, since Tenant writes through the tenant's API
+	// server, which serves only while the etcd has quorum.
+	// +optional
+	Endpoint EndpointStatus `json:"endpoint,omitzero"`
 }
 
 // ComponentStatus counts one component's replicas, those its Deployment asks

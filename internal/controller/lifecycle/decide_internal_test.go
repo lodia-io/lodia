@@ -104,9 +104,9 @@ func (w world) controlPlane() *lodiav1alpha1.ControlPlane {
 		c.Version = version
 		return c
 	}
-	cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: component(w.reports[0]), ControllerManager: component(w.reports[1]), Scheduler: component(w.reports[2])}
+	cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: component(w.reports[0])}, ControllerManager: component(w.reports[1]), Scheduler: component(w.reports[2])}
 	if w.reports[3] != "" {
-		cp.Status.Addons = &lodiav1alpha1.Rendered{Version: w.reports[3]}
+		cp.Status.Addons = &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: w.reports[3]}}
 	}
 	for _, conditionType := range []string{
 		lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ConditionAPIServerReady,
@@ -490,7 +490,7 @@ func TestAChainTakesOneMinorAtATime(t *testing.T) {
 	}
 	setReports := func(api, cm, sched, addons string) {
 		cp.Status.Components.APIServer.Version, cp.Status.Components.ControllerManager.Version, cp.Status.Components.Scheduler.Version = api, cm, sched
-		cp.Status.Addons = &lodiav1alpha1.Rendered{Version: addons}
+		cp.Status.Addons = &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: addons}}
 	}
 	complete := func(name string) {
 		backups[name] = &lodiav1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: lodiav1alpha1.BackupStatus{Conditions: []metav1.Condition{{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted}}}}

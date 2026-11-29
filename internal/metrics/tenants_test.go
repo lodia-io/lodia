@@ -96,7 +96,7 @@ func count(total, ready int32, updated ...int32) lodiav1alpha1.RolloutCount {
 
 func components(apiServer, controllerManager, scheduler lodiav1alpha1.RolloutCount) *lodiav1alpha1.ComponentsStatus {
 	return &lodiav1alpha1.ComponentsStatus{
-		APIServer:         lodiav1alpha1.ComponentStatus{RolloutCount: apiServer},
+		APIServer:         lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{RolloutCount: apiServer}},
 		ControllerManager: lodiav1alpha1.ComponentStatus{RolloutCount: controllerManager},
 		Scheduler:         lodiav1alpha1.ComponentStatus{RolloutCount: scheduler},
 	}
@@ -184,7 +184,7 @@ func golden() []client.Object {
 	paused.Status.Maintenance = &lodiav1alpha1.MaintenanceStatus{SlotSince: ago(2 * time.Hour)}
 
 	starting := controlPlane("starting", 10)
-	starting.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.ComponentStatus{RolloutCount: count(1, 0, 0)}}
+	starting.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{RolloutCount: count(1, 0, 0)}}}
 
 	rolling := controlPlane("rolling", 11)
 	rolling.Generation = 2

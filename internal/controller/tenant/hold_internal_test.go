@@ -123,7 +123,7 @@ func heldTrial(t *testing.T, applied metav1.Condition, entries []entry, manager 
 	available := metav1.Condition{Type: lodiav1alpha1.ConditionAddonsAvailable, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonAvailable, Message: "coredns are rolled out", ObservedGeneration: 1}
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", Generation: 2}}
 	cp.Status.Conditions = []metav1.Condition{applied, available}
-	cp.Status.Addons = &lodiav1alpha1.Rendered{Version: "v1.37.1", OperatorRevision: "previous"}
+	cp.Status.Addons = &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: "v1.37.1", OperatorRevision: "previous"}}
 	scheme := runtime.NewScheme()
 	if err := lodiav1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -312,7 +312,7 @@ func TestAHeldPassThatCreatesEveryRefusedObjectEndsTheRefusal(t *testing.T) {
 	available := metav1.Condition{Type: lodiav1alpha1.ConditionAddonsAvailable, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonAvailable, Message: "are rolled out", ObservedGeneration: 1}
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", Generation: 2}}
 	cp.Status.Conditions = []metav1.Condition{applied, available}
-	cp.Status.Addons = &lodiav1alpha1.Rendered{Version: "v1.37.1", OperatorRevision: "previous"}
+	cp.Status.Addons = &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: "v1.37.1", OperatorRevision: "previous"}}
 	scheme := runtime.NewScheme()
 	if err := lodiav1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)

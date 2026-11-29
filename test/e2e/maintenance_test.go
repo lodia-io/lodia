@@ -199,7 +199,7 @@ func TestOperatorUpgradeInWindows(t *testing.T) {
 				if err := k8s.Get(ctx, closed, fresh); err != nil {
 					return err
 				}
-				if c := fresh.Status.Components; c == nil || c.APIServer == (lodiav1alpha1.ComponentStatus{}) || c.APIServer.OperatorRevision != revisionB {
+				if c := fresh.Status.Components; c == nil || c.APIServer.ComponentStatus == (lodiav1alpha1.ComponentStatus{}) || c.APIServer.OperatorRevision != revisionB {
 					return fmt.Errorf("status.components is %+v", c)
 				}
 				return signerIs(ctx, k8s, closed, b.signer)
@@ -358,7 +358,7 @@ func reportsRevision(cp *lodiav1alpha1.ControlPlane, revision string) error {
 func revisions(cp *lodiav1alpha1.ControlPlane) map[string]string {
 	parts := map[string]string{}
 	if c := cp.Status.Components; c != nil {
-		for part, s := range map[string]lodiav1alpha1.ComponentStatus{"kube-apiserver": c.APIServer, "kube-controller-manager": c.ControllerManager, "kube-scheduler": c.Scheduler} {
+		for part, s := range map[string]lodiav1alpha1.ComponentStatus{"kube-apiserver": c.APIServer.ComponentStatus, "kube-controller-manager": c.ControllerManager, "kube-scheduler": c.Scheduler} {
 			if s != (lodiav1alpha1.ComponentStatus{}) {
 				parts[part] = s.OperatorRevision
 			}

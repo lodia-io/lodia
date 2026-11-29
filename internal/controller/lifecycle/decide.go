@@ -561,7 +561,7 @@ type part struct {
 func parts(cp *lodiav1alpha1.ControlPlane) []part {
 	var apiServer, controllerManager, scheduler *lodiav1alpha1.ComponentStatus
 	if c := cp.Status.Components; c != nil {
-		apiServer, controllerManager, scheduler = &c.APIServer, &c.ControllerManager, &c.Scheduler
+		apiServer, controllerManager, scheduler = &c.APIServer.ComponentStatus, &c.ControllerManager, &c.Scheduler
 	}
 	version := func(c *lodiav1alpha1.ComponentStatus) string {
 		if c != nil {

@@ -27,7 +27,7 @@ func targetAt(version string) func(*facts) {
 
 func runsAt(version string) func(*facts) {
 	return func(f *facts) {
-		for _, c := range []*lodiav1alpha1.ComponentStatus{&f.cp.Status.Components.APIServer, &f.cp.Status.Components.ControllerManager, &f.cp.Status.Components.Scheduler} {
+		for _, c := range []*lodiav1alpha1.ComponentStatus{&f.cp.Status.Components.APIServer.ComponentStatus, &f.cp.Status.Components.ControllerManager, &f.cp.Status.Components.Scheduler} {
 			c.Version = version
 		}
 		f.cp.Status.Addons.Version = version
