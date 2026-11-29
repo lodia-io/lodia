@@ -596,6 +596,7 @@ func TestARestoreAdoptsNoTunnelSecret(t *testing.T) {
 			r := newReconciler(time.Hour)
 			cp := controlPlaneAt(t, fmt.Sprintf("pki-tunnel-restore-%d", i), gatewayEndpoint(), restoring)
 			publishGatewayEndpoint(t, cp)
+			seal(t, cp.Namespace, encryptionConfiguration(t, secretboxKey()))
 			found := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cp.Namespace}, Data: map[string][]byte{"restored": []byte(name)}}
 			if err := k8s.Create(ctx, found); err != nil {
 				t.Fatal(err)
@@ -620,7 +621,7 @@ func TestARestoreAdoptsNoTunnelSecret(t *testing.T) {
 				t.Fatal(err)
 			}
 			reconcile(t, r, cp)
-			expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForBackup)
+			expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 			if s := secretsOf(t, cp)[name]; s == nil || !metav1.IsControlledBy(s, cp) {
 				t.Errorf("%s was not written as its own once the found one was gone", name)
 			}
@@ -966,8 +967,10 @@ func TestARefusedTunnelSecretIsIssuingUntilTheNextPass(t *testing.T) {
 			publishGatewayEndpoint(t, cp)
 			reconcile(t, r, cp)
 			if name == "dev-cakey-tunnel" {
-				if err := k8s.Delete(ctx, secretOf(t, cp, "dev-tunnel-ca")); err != nil {
-					t.Fatal(err)
+				for lost, s := range secretsOf(t, cp) {
+					if lost == "dev-tunnel-ca" || s.Labels[lodiav1alpha1.EtcdCertificatesLabel] != "" {
+						deleteSecrets(t, cp, lost)
+					}
 				}
 			}
 			if err := k8s.Delete(ctx, secretOf(t, cp, name)); err != nil {

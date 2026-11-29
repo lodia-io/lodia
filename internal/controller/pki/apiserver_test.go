@@ -768,6 +768,9 @@ func TestABlockedPassLeavesAccessReadyAndDialsNothing(t *testing.T) {
 			r := newReconciler(time.Hour)
 			cp := controlPlane(t, fmt.Sprintf("pki-blocked-access-%d", i), c.change...)
 			publishEndpoint(t, cp)
+			if cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}) {
+				seal(t, cp.Namespace, encryptionConfiguration(t, secretboxKey()))
+			}
 			reconcile(t, r, cp)
 			if secretsOf(t, cp)["dev-lodia-kubeconfig"] == nil {
 				t.Fatal("no dev-lodia-kubeconfig to dial with")

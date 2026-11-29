@@ -225,6 +225,7 @@ func TestARestoreThatFindsSecretsWritesNoNotAfter(t *testing.T) {
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-not-after-restore", restoring)
 	publishEndpoint(t, cp)
+	seal(t, cp.Namespace, encryptionConfiguration(t, secretboxKey()))
 	ca, err := certs.NewCA("restored", time.Now(), time.Minute)
 	if err != nil {
 		t.Fatal(err)
@@ -260,7 +261,7 @@ func TestARestoreThatFindsSecretsWritesNoNotAfter(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcile(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForBackup)
+	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 	expectNotAfter(t, cp, parseTLS(t, secretOf(t, cp, "dev-apiserver-kubelet-client")).Cert.NotAfter)
 }
 

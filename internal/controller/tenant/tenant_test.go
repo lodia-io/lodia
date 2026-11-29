@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -791,6 +792,7 @@ func TestAHeldControllerManagerLeavesTheAddonsToTheRelease(t *testing.T) {
 		cp.Spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "prod-backup"}}
 	})
 	publish(t, cp)
+	sealBackup(t, cp)
 	issuer := &pki.Reconciler{Client: k8s, Reader: k8s, LeafLifetime: time.Hour, CALifetime: 24 * time.Hour, TrustAnchorLifetime: 48 * time.Hour, CAExpiryNotice: time.Hour, Clock: clock.RealClock{}}
 	reconcilePKI(t, issuer, cp)
 	admin := startTenant(t, cp)
@@ -1638,6 +1640,30 @@ func controlPlane(t *testing.T, namespace string, change ...func(*lodiav1alpha1.
 		t.Fatal(err)
 	}
 	return cp
+}
+
+func sealBackup(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	b := &lodiav1alpha1.Backup{
+		ObjectMeta: metav1.ObjectMeta{Name: cp.Spec.RestoreFrom.BackupRef.Name, Namespace: cp.Namespace},
+		Spec:       lodiav1alpha1.BackupSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: "source"}},
+	}
+	if err := k8s.Create(t.Context(), b); err != nil {
+		t.Fatal(err)
+	}
+	meta.SetStatusCondition(&b.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted, Message: "sealed", ObservedGeneration: b.Generation})
+	if err := k8s.Status().Update(t.Context(), b); err != nil {
+		t.Fatal(err)
+	}
+	keys := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: lodiav1alpha1.BackupEncryptionConfigSecretName(b.Name), Namespace: cp.Namespace, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(b, lodiav1alpha1.GroupVersion.WithKind("Backup"))}},
+		Immutable:  new(true),
+		Data: map[string][]byte{lodiav1alpha1.EncryptionConfigKey: []byte("apiVersion: apiserver.config.k8s.io/v1\nkind: EncryptionConfiguration\nresources:\n- resources: [secrets]\n  providers:\n  - secretbox:\n      keys:\n      - name: key-1\n        secret: " +
+			base64.StdEncoding.EncodeToString(make([]byte, 32)) + "\n")},
+	}
+	if err := k8s.Create(t.Context(), keys); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func reconcilePKI(t *testing.T, r *pki.Reconciler, cp *lodiav1alpha1.ControlPlane) {

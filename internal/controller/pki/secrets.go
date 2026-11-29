@@ -58,14 +58,19 @@ const (
 // staged and no component mounts.
 const kubeletSignerNext = "kubelet-signer-next"
 
+// replacedKey holds, in <cp>-kubelet-signer and the request CA's Secret, the
+// certificates of the signers or request CAs they replaced that the client CA
+// bundle keeps, from which a lost bundle is written again as it was.
+const replacedKey = "replaced.crt"
+
 type caBundle struct {
 	ca     string
 	bundle lodiav1alpha1.Secret
 }
 
 // caBundles are the CAs of a ControlPlane. A CA's bundle proves the tenant had
-// that CA, so a CA is created only when neither the bundle nor its key Secret
-// exists.
+// that CA, and so does an etcd generation of its own, so a CA is created only
+// when neither the bundle, its key Secret nor such a generation exists.
 func caBundles(cp *lodiav1alpha1.ControlPlane) []caBundle {
 	bundles := []caBundle{
 		{clusterCA, lodiav1alpha1.CABundleSecret},
@@ -151,17 +156,21 @@ type tenant struct {
 	missingCAs []string
 	expiredCAs []string
 	unreadable []string
-	// etcdWithoutCA is the newest etcd generation of this ControlPlane that
-	// the pass found while neither the etcd CA's key Secret nor its bundle
-	// exists, 0 for none.
-	etcdWithoutCA int
+	// bareCAs are the CAs whose key Secret and bundle are both gone beside
+	// etcd generation bareGeneration of this ControlPlane, in caBundles'
+	// order.
+	bareCAs        []caBundle
+	bareGeneration int
 	// backupProviders are the providers a restore without an encryption
 	// configuration copies, from the Backup of backupUID; waitingForBackup
 	// says why there are none yet, or why the configuration is not the
-	// restore's.
+	// restore's, and restoreFailed why the Backup never gives them.
 	backupProviders  []apiserverv1.ProviderConfiguration
 	backupUID        types.UID
 	waitingForBackup string
+	restoreFailed    string
+	// gated is a restore that issues nothing until it has its Backup's keys.
+	gated            bool
 	endpoint         *endpoint
 	konnectivityHost string
 	// tunnelHost is status.endpoint.tunnel's, in gateway mode only.
@@ -176,6 +185,15 @@ type tenant struct {
 	promote    bool
 	signerLost bool
 	promotion  time.Time
+	// replacedSigners and replacedRequestCAs are what the client CA bundle of
+	// the pass keeps of the signers and request CAs that no Secret of theirs
+	// holds after it, which <cp>-kubelet-signer and the request CA's Secret
+	// record.
+	replacedSigners, replacedRequestCAs []*x509.Certificate
+	// signerWithoutBundle is the newest etcd generation of this ControlPlane
+	// that the pass found while neither a usable kubelet signer nor a client
+	// CA bundle that holds a certificate exists, 0 for none.
+	signerWithoutBundle int
 	// writeErr is the pass's first failed write, joined with the failed late
 	// writes'. No write follows it but the other late writes, and pending
 	// names what the pass had to change but did not write.
@@ -404,8 +422,15 @@ func (t *tenant) leaf(certPEM, keyPEM []byte, ca *certs.Certificate, p certs.Pro
 
 // issue writes the kubelet signer's staged writes, the request CA and the etcd
 // generations last, so that none of the three blocks another, and a
-// generation's five creates come after the single creates of the others.
+// generation's five creates come after the single creates of the others. A
+// restore writes nothing until it has its Backup's keys, so that its CAs and
+// keys are born in the pass that writes its first etcd generation.
 func (r *Reconciler) issue(ctx context.Context, t *tenant) error {
+	if t.cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}) && t.backupProviders == nil &&
+		t.existing[t.secret(lodiav1alpha1.EncryptionConfigSecret)] == nil && t.controlledEtcdGeneration() == 0 {
+		t.gated = true
+		return nil
+	}
 	for _, ca := range caBundles(t.cp) {
 		if err := r.ca(ctx, t, ca.ca, ca.bundle); err != nil {
 			return err
@@ -494,7 +519,7 @@ func (r *Reconciler) issue(ctx context.Context, t *tenant) error {
 	var late []func(context.Context, *tenant) error
 	if t.requests != nil {
 		late = append(late, r.kubeletSigner, func(ctx context.Context, t *tenant) error {
-			return r.applyTLS(ctx, t, t.name("cakey-"+requestCA), t.requests, nil, false)
+			return r.applyRecording(ctx, t, t.name("cakey-"+requestCA), t.requests, t.replacedRequestCAs)
 		})
 	}
 	if etcd != nil {
@@ -515,19 +540,18 @@ func (r *Reconciler) issue(ctx context.Context, t *tenant) error {
 	return nil
 }
 
-// ca creates a CA only for a tenant with neither its key Secret nor its
-// bundle: a new CA in place of a lost or expired one would cut every client
-// or node off at once. An etcd generation of this ControlPlane proves the
-// etcd CA as well, since the members run on one: a new etcd CA would cut the
-// API server off from them, and the members that roll onto it from those
-// that have not.
+// ca creates a CA only for a tenant with neither its key Secret, nor its
+// bundle, nor an etcd generation of its own: each CA is created in the
+// tenant's first pass, which writes its first generation last, and a new CA
+// in place of a lost or expired one would cut off what trusts it, every
+// client or node at once, or the API server from the etcd members.
 func (r *Reconciler) ca(ctx context.Context, t *tenant, name string, bundle lodiav1alpha1.Secret) error {
 	secret := t.name("cakey-" + name)
 	key, trusted := t.existing[secret], t.existing[t.secret(bundle)]
 	fresh := key == nil && trusted == nil
-	if fresh && name == etcdCA {
-		t.etcdWithoutCA = t.controlledEtcdGeneration()
-		fresh = t.etcdWithoutCA == 0
+	if g := t.controlledEtcdGeneration(); fresh && g > 0 {
+		t.bareCAs, t.bareGeneration = append(t.bareCAs, caBundle{name, bundle}), g
+		fresh = false
 	}
 	if fresh {
 		lifetime := r.CALifetime
@@ -619,14 +643,27 @@ func (r *Reconciler) notice(t *tenant, ca *x509.Certificate) {
 // tenant with neither the bundle, a usable signer nor a pending signer is a
 // fresh one: its first signer is written before the bundle that trusts it,
 // since no component runs before the bundle exists; every later one is
-// staged. A new request CA is written at the end of the pass, and the next
-// pass, which that write starts, adds it, as the kubeconfig request
-// reconciler signs only with one the bundle holds. A request CA that cannot
-// be read is replaced at once: the bundle keeps the old one for every
-// certificate it signed.
+// staged. Beside an etcd generation of the tenant's own, neither a bundle
+// that holds a certificate nor a usable signer is a lost signer whose
+// certificate no Secret holds, while the running pods still sign with it and
+// trust it, so neither the bundle, the signer nor the request CA is written.
+// A new request CA is written at the end of the pass, and the next pass,
+// which that write starts, adds it, as the kubeconfig request reconciler
+// signs only with one the bundle holds. A request CA that cannot be read is
+// replaced at once: the bundle keeps the old one for every certificate it
+// signed.
+// <cp>-kubelet-signer and the request CA's Secret record what the bundle
+// keeps of those they replaced, so that a lost bundle is written again as it
+// was.
 func (r *Reconciler) clientCAs(ctx context.Context, t *tenant) error {
 	signerName := t.secret(lodiav1alpha1.KubeletSignerSecret)
 	signer := t.signer(t.existing[signerName])
+	bundle := t.existing[t.secret(lodiav1alpha1.ClientCASecret)]
+	if trusted, _ := certs.ParseCerts(data(bundle, lodiav1alpha1.CACertKey)); len(trusted) == 0 && signer == nil {
+		if t.signerWithoutBundle = t.controlledEtcdGeneration(); t.signerWithoutBundle > 0 {
+			return nil
+		}
+	}
 	current := signer != nil && t.current(signer, t.cas[clientCA], certs.Profile{CommonName: signer.Cert.Subject.CommonName, CA: true})
 	next := t.existing[t.name(kubeletSignerNext)]
 	pending := t.signer(next)
@@ -643,7 +680,6 @@ func (r *Reconciler) clientCAs(ctx context.Context, t *tenant) error {
 		}
 	}
 	t.wakeAt(certs.RenewalTime(t.requests.Cert))
-	bundle := t.existing[t.secret(lodiav1alpha1.ClientCASecret)]
 	if bundle == nil && signer == nil && pending == nil {
 		if signer, err = r.newSigner(t); err != nil {
 			return err
@@ -653,13 +689,37 @@ func (r *Reconciler) clientCAs(ctx context.Context, t *tenant) error {
 			return err
 		}
 	}
+	kept := t.clientBundle(bundle, signer, pending, stored)
+	t.record(kept, signer)
 	if signer != nil && !t.promote {
-		if err := r.applyTLS(ctx, t, signerName, signer, nil, false); err != nil {
+		if err := r.applyRecording(ctx, t, signerName, signer, t.replacedSigners); err != nil {
 			return err
 		}
 		t.renew(signer.Cert, t.cas[clientCA].Cert)
 	}
-	return r.bundle(ctx, t, t.secret(lodiav1alpha1.ClientCASecret), t.clientBundle(bundle, signer, pending, stored)...)
+	return r.bundle(ctx, t, t.secret(lodiav1alpha1.ClientCASecret), kept...)
+}
+
+// record takes from the bundle the pass writes the signers and request CAs
+// that <cp>-kubelet-signer, <cp>-kubelet-signer-next and the request CA's
+// Secret no longer hold after the pass, at most as many of each as the bundle
+// keeps once their successors are stored.
+func (t *tenant) record(bundle []*x509.Certificate, signer *certs.Certificate) {
+	held := []*certs.Certificate{t.next, t.requests}
+	if !t.promote {
+		held = append(held, signer)
+	}
+	for _, c := range bundle[1:] {
+		switch _, isRequestCA := requestCAStamp(c); {
+		case slices.ContainsFunc(held, func(h *certs.Certificate) bool { return h != nil && h.Cert.Equal(c) }):
+		case isRequestCA:
+			t.replacedRequestCAs = append(t.replacedRequestCAs, c)
+		case t.isSigner(c):
+			t.replacedSigners = append(t.replacedSigners, c)
+		}
+	}
+	t.replacedSigners = t.replacedSigners[:min(len(t.replacedSigners), signerPredecessors)]
+	t.replacedRequestCAs = t.replacedRequestCAs[:min(len(t.replacedRequestCAs), requestCAPredecessors)]
 }
 
 // stage replaces a signer that is due or cannot sign in three passes, since
@@ -727,7 +787,7 @@ func appliedAt(s *corev1.Secret) time.Time {
 // metadata, which an immutable Secret admits.
 func (r *Reconciler) kubeletSigner(ctx context.Context, t *tenant) error {
 	if t.promote {
-		if err := r.applyTLS(ctx, t, t.secret(lodiav1alpha1.KubeletSignerSecret), t.next, nil, false); err != nil {
+		if err := r.applyRecording(ctx, t, t.secret(lodiav1alpha1.KubeletSignerSecret), t.next, t.replacedSigners); err != nil {
 			return err
 		}
 		t.next = nil
@@ -765,16 +825,40 @@ func (r *Reconciler) tls(ctx context.Context, t *tenant, name string, ca *certs.
 }
 
 func (r *Reconciler) applyTLS(ctx context.Context, t *tenant, name string, c *certs.Certificate, labels map[string]string, immutable bool) error {
-	cert, err := certs.CertPEM(c.Cert)
+	content, err := tlsContent(c)
 	if err != nil {
 		return err
+	}
+	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, labels, immutable)
+	return nil
+}
+
+// applyRecording writes a signer or a request CA with the certificates of the
+// ones it replaced, under replacedKey.
+func (r *Reconciler) applyRecording(ctx context.Context, t *tenant, name string, c *certs.Certificate, replaced []*x509.Certificate) error {
+	content, err := tlsContent(c)
+	if err != nil {
+		return err
+	}
+	if len(replaced) > 0 {
+		if content[replacedKey], err = certs.Bundle(replaced...); err != nil {
+			return err
+		}
+	}
+	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, nil, false)
+	return nil
+}
+
+func tlsContent(c *certs.Certificate) (map[string][]byte, error) {
+	cert, err := certs.CertPEM(c.Cert)
+	if err != nil {
+		return nil, err
 	}
 	key, err := certs.KeyPEM(c.Key)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, map[string][]byte{lodiav1alpha1.TLSCertKey: cert, lodiav1alpha1.TLSPrivateKeyKey: key}, labels, immutable)
-	return nil
+	return map[string][]byte{lodiav1alpha1.TLSCertKey: cert, lodiav1alpha1.TLSPrivateKeyKey: key}, nil
 }
 
 func (r *Reconciler) bundle(ctx context.Context, t *tenant, name string, bundle ...*x509.Certificate) error {
@@ -796,7 +880,9 @@ func (r *Reconciler) bundle(ctx context.Context, t *tenant, name string, bundle 
 // verifier's clock that lags; at most the newest requestCAPredecessors.
 // Without a stored request CA, the newest one's successor is the one the pass
 // writes, and one more is kept, so that a lost request CA drops no kept one
-// before its successor is stored.
+// before its successor is stored. The replaced ones come from the old bundle
+// and from the records of <cp>-kubelet-signer and the request CA's Secret,
+// under the same rules.
 func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs.Certificate) []*x509.Certificate {
 	bundle := []*x509.Certificate{t.cas[clientCA].Cert}
 	for _, c := range []*certs.Certificate{signer, pending, stored} {
@@ -809,6 +895,14 @@ func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs
 		successor = stored.Cert
 	}
 	previous, _ := certs.ParseCerts(data(old, lodiav1alpha1.CACertKey))
+	for _, name := range []string{t.secret(lodiav1alpha1.KubeletSignerSecret), t.name("cakey-" + requestCA)} {
+		recorded, _ := certs.ParseCerts(data(t.existing[name], replacedKey))
+		for _, c := range recorded {
+			if !slices.ContainsFunc(previous, c.Equal) {
+				previous = append(previous, c)
+			}
+		}
+	}
 	current, _ := requestCAStamp(successor)
 	var replaced, predecessors []*x509.Certificate
 	for _, c := range previous {
@@ -935,8 +1029,8 @@ func (r *Reconciler) kubeconfig(ctx context.Context, t *tenant, k kubeconfig) er
 }
 
 // serviceAccountKey keeps <cp>-sa-keys, lodia-signer's file contract. A key
-// it cannot read is never replaced: every token it signed would stop
-// verifying.
+// it cannot read is never replaced, nor a lost one made again beside an etcd
+// generation of the tenant's own: every token it signed would stop verifying.
 func (r *Reconciler) serviceAccountKey(ctx context.Context, t *tenant) error {
 	name := t.secret(lodiav1alpha1.ServiceAccountKeysSecret)
 	if s := t.existing[name]; s != nil {
@@ -945,6 +1039,10 @@ func (r *Reconciler) serviceAccountKey(ctx context.Context, t *tenant) error {
 			return nil
 		}
 		r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, maps.Clone(s.Data), nil, false)
+		return nil
+	}
+	if t.controlledEtcdGeneration() > 0 {
+		t.unreadable = append(t.unreadable, name)
 		return nil
 	}
 	key, err := rsa.GenerateKey(rand.Reader, serviceAccountKeyBits)
@@ -971,7 +1069,8 @@ func isServiceAccountKey(pem []byte) bool {
 // the providers it found so that what they encrypted stays readable, their
 // keys under the names the API server wrote into every value they encrypted
 // (kubernetes@v1.37.0 staging/src/k8s.io/apiserver/pkg/server/options/encryptionconfig/config.go#L645-L661,
-// #L695-L711). A configuration it cannot read is never replaced: the data its
+// #L695-L711). A configuration it cannot read is never replaced, nor a lost
+// one made again beside an etcd generation of the tenant's own: the data its
 // keys encrypted would be lost. A restore's first configuration puts the new
 // key before the Backup's providers, and identity once.
 func (r *Reconciler) encryptionConfig(ctx context.Context, t *tenant) error {
@@ -996,10 +1095,10 @@ func (r *Reconciler) encryptionConfig(ctx context.Context, t *tenant) error {
 			r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.EncryptionConfigKey: s.Data[lodiav1alpha1.EncryptionConfigKey]}, labels, false)
 			return nil
 		}
+	case t.controlledEtcdGeneration() > 0:
+		t.unreadable = append(t.unreadable, name)
+		return nil
 	case t.cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}):
-		if t.backupProviders == nil {
-			return nil
-		}
 		providers, labels = t.backupProviders, map[string]string{backupUIDLabel: string(t.backupUID)}
 		if want == providerNone {
 			providers = slices.DeleteFunc(providers, func(p apiserverv1.ProviderConfiguration) bool { return p.Identity != nil })
@@ -1027,9 +1126,11 @@ func (r *Reconciler) encryptionConfig(ctx context.Context, t *tenant) error {
 // record names another Backup than the one now of that name, or, once
 // status.restore is set, than the one restored, and never replaces it: a
 // lost status.restore is rebuilt while the API server runs. A Get that finds
-// nothing leaves its object empty: an absent Backup is not Completed, an
-// absent Secret not the Backup's. Keys being deleted are taken: the backup
-// reconciler holds them until this restore has them.
+// nothing leaves its object empty: an absent Backup has no UID, an absent
+// Secret is not the Backup's. Keys being deleted are taken: the backup
+// reconciler holds them until this restore has them. A Backup no restore
+// waits for, and keys that cannot be read, which nothing writes again, fail
+// the restore.
 func (r *Reconciler) backupKeys(ctx context.Context, t *tenant) error {
 	from := t.cp.Spec.RestoreFrom
 	if from == (lodiav1alpha1.RestoreFrom{}) {
@@ -1072,11 +1173,17 @@ func (r *Reconciler) backupKeys(ctx context.Context, t *tenant) error {
 	case restored != (lodiav1alpha1.RestoreStatus{}) && backup.UID != restored.Backup.UID:
 		t.waitingForBackup = fmt.Sprintf("Backup %s has UID %s, and the restore was of UID %s, whose keys the restored data needs; restore another Backup", name, backup.UID, restored.Backup.UID)
 		return nil
-	case restore.Failed(backup, ready):
-		t.waitingForBackup = fmt.Sprintf("Backup %s is %s: %s; restore another Backup", name, ready.Reason, ready.Message)
+	case backup.UID == "":
+		t.waitingForBackup = "no Backup " + name
 		return nil
-	case ready == nil || ready.Status != metav1.ConditionTrue || ready.Reason != lodiav1alpha1.ReasonCompleted:
-		t.waitingForBackup = "Backup " + name + " is not sealed yet"
+	case restore.Failed(backup, ready):
+		t.restoreFailed = fmt.Sprintf("Backup %s is %s: %s; restore another Backup", name, ready.Reason, ready.Message)
+		return nil
+	case ready == nil:
+		t.waitingForBackup = "Backup " + name + " has no Ready yet"
+		return nil
+	case ready.Status != metav1.ConditionTrue || ready.Reason != lodiav1alpha1.ReasonCompleted:
+		t.waitingForBackup = fmt.Sprintf("Backup %s is %s: %s", name, ready.Reason, ready.Message)
 		return nil
 	}
 	keys := lodiav1alpha1.BackupEncryptionConfigSecretName(name)
@@ -1091,7 +1198,7 @@ func (r *Reconciler) backupKeys(ctx context.Context, t *tenant) error {
 	}
 	cfg, ok := readEncryptionConfig(s.Data[lodiav1alpha1.EncryptionConfigKey])
 	if !ok {
-		t.unreadable = append(t.unreadable, keys)
+		t.restoreFailed = fmt.Sprintf("%s, the keys of Backup %s, cannot be read, and nothing writes them again; restore another Backup", keys, name)
 		return nil
 	}
 	t.backupProviders, t.backupUID = cfg.Resources[0].Providers, backup.UID

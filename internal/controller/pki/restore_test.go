@@ -24,6 +24,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
+	"k8s.io/client-go/tools/events"
+	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -102,6 +104,9 @@ func TestARestoreAdoptsNoSecret(t *testing.T) {
 						t.Errorf("the message %q does not name %s", got.Message, name)
 					}
 				}
+				if !strings.HasSuffix(got.Message, "; nothing is written until they are deleted") {
+					t.Errorf("the message %q names a Secret of its own put back, without an etcd generation of its own", got.Message)
+				}
 			}
 			if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
 				t.Errorf("a restore wrote Secrets beside the ones it found: %v, then %v", before, after)
@@ -115,11 +120,18 @@ func TestARestoreAdoptsNoSecret(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			waiting := namespaceSecrets(t, cp.Namespace)
 			reconcile(t, r, cp)
 			expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForBackup)
+			if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(waiting, after) {
+				t.Errorf("a restore wrote Secrets before its Backup completed: %v, then %v", waiting, after)
+			}
+			seal(t, cp.Namespace, encryptionConfiguration(t, secretboxKey()))
+			reconcile(t, r, cp)
+			expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 			for name := range planted {
-				if s := secretsOf(t, cp)[name]; name != "dev-encryption-config" && name != "dev-kubelet-signer-next" && (s == nil || !metav1.IsControlledBy(s, cp)) {
-					t.Errorf("%s was not written once the one found was deleted", name)
+				if s := secretsOf(t, cp)[name]; name != "dev-kubelet-signer-next" && (s == nil || !metav1.IsControlledBy(s, cp)) {
+					t.Errorf("%s was not written as its own once its Backup completed", name)
 				}
 			}
 		})
@@ -137,78 +149,78 @@ func ownerless(names ...string) func(*lodiav1alpha1.ControlPlane) map[string][]m
 }
 
 func TestARestoreWaitsForItsBackup(t *testing.T) {
-	notSealed := "Backup " + backupName + " is not sealed yet"
 	notItsKeys := backupKeys + " does not exist, or is not Backup " + backupName + "'s"
+	quoted := func(reason string) string { return "Backup " + backupName + " is " + reason + ": " + reason }
+	failed := func(reason string) string { return quoted(reason) + "; restore another Backup" }
 	for i, c := range []struct {
 		name    string
 		prepare func(t *testing.T, namespace string)
+		reason  string
 		message string
 	}{
-		{"no Backup", func(*testing.T, string) {}, notSealed},
+		{"no Backup", func(*testing.T, string) {}, lodiav1alpha1.ReasonWaitingForBackup, "no Backup " + backupName},
 		{"a Backup that is copying, its keys written", func(t *testing.T, namespace string) {
 			b := newBackup(t, namespace)
 			setReady(t, b, metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying)
 			writeBackupKeys(t, b, controllerOf(b), true, encryptionConfiguration(t, secretboxKey()))
-		}, notSealed},
+		}, lodiav1alpha1.ReasonWaitingForBackup, quoted(lodiav1alpha1.ReasonCopying)},
 		{"a Backup waiting for its source", func(t *testing.T, namespace string) {
 			setReady(t, newBackup(t, namespace), metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore)
-		}, notSealed},
+		}, lodiav1alpha1.ReasonWaitingForBackup, quoted(lodiav1alpha1.ReasonWaitingForDatastore)},
 		{"a Backup whose source is not created yet", func(t *testing.T, namespace string) {
 			setReady(t, newBackup(t, namespace), metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound)
-		}, notSealed},
+		}, lodiav1alpha1.ReasonWaitingForBackup, quoted(lodiav1alpha1.ReasonControlPlaneNotFound)},
 		{"a Backup whose source is gone", func(t *testing.T, namespace string) {
 			b := newBackup(t, namespace)
 			b.Status.StartedAt = new(metav1.Now())
 			setReady(t, b, metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound)
-		}, "Backup " + backupName + " is ControlPlaneNotFound: ControlPlaneNotFound; restore another Backup"},
+		}, lodiav1alpha1.ReasonRestoreFailed, failed(lodiav1alpha1.ReasonControlPlaneNotFound)},
 		{"a Backup that failed", func(t *testing.T, namespace string) {
 			setReady(t, newBackup(t, namespace), metav1.ConditionFalse, lodiav1alpha1.ReasonFailed)
-		}, "Backup " + backupName + " is Failed: Failed; restore another Backup"},
+		}, lodiav1alpha1.ReasonRestoreFailed, failed(lodiav1alpha1.ReasonFailed)},
 		{"a Backup without a store", func(t *testing.T, namespace string) {
 			setReady(t, newBackup(t, namespace), metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore)
-		}, "Backup " + backupName + " is NoBackupStore: NoBackupStore; restore another Backup"},
+		}, lodiav1alpha1.ReasonRestoreFailed, failed(lodiav1alpha1.ReasonNoBackupStore)},
 		{"a Backup whose seal is lost", func(t *testing.T, namespace string) {
 			setReady(t, newBackup(t, namespace), metav1.ConditionFalse, lodiav1alpha1.ReasonSealLost)
-		}, "Backup " + backupName + " is SealLost: SealLost; restore another Backup"},
+		}, lodiav1alpha1.ReasonRestoreFailed, failed(lodiav1alpha1.ReasonSealLost)},
 		{"a Backup whose keys another controls", func(t *testing.T, namespace string) {
 			setReady(t, newBackup(t, namespace), metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere)
-		}, "Backup " + backupName + " is ObjectsControlledElsewhere: ObjectsControlledElsewhere; restore another Backup"},
+		}, lodiav1alpha1.ReasonRestoreFailed, failed(lodiav1alpha1.ReasonObjectsControlledElsewhere)},
 		{"no keys", func(t *testing.T, namespace string) {
 			setReady(t, newBackup(t, namespace), metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
-		}, notItsKeys},
+		}, lodiav1alpha1.ReasonWaitingForBackup, notItsKeys},
 		{"the keys of a predecessor of the Backup", func(t *testing.T, namespace string) {
 			b := newBackup(t, namespace)
 			setReady(t, b, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 			predecessor := controllerOf(b)
 			predecessor.UID = "7d1f0a52-3c2b-4f0e-8a6d-5b9c4e2f1a30"
 			writeBackupKeys(t, b, predecessor, true, encryptionConfiguration(t, secretboxKey()))
-		}, notItsKeys},
+		}, lodiav1alpha1.ReasonWaitingForBackup, notItsKeys},
 		{"keys without an owner", func(t *testing.T, namespace string) {
 			b := newBackup(t, namespace)
 			setReady(t, b, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 			writeBackupKeys(t, b, metav1.OwnerReference{}, true, encryptionConfiguration(t, secretboxKey()))
-		}, notItsKeys},
+		}, lodiav1alpha1.ReasonWaitingForBackup, notItsKeys},
 		{"mutable keys", func(t *testing.T, namespace string) {
 			b := newBackup(t, namespace)
 			setReady(t, b, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 			writeBackupKeys(t, b, controllerOf(b), false, encryptionConfiguration(t, secretboxKey()))
-		}, notItsKeys},
+		}, lodiav1alpha1.ReasonWaitingForBackup, notItsKeys},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newReconciler(time.Hour)
 			cp := controlPlane(t, fmt.Sprintf("pki-restore-waits-%d", i), restoring)
 			publishEndpoint(t, cp)
 			c.prepare(t, cp.Namespace)
+			before := namespaceSecrets(t, cp.Namespace)
 			reconcile(t, r, cp)
-			expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForBackup)
+			expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, c.reason)
 			if got := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady).Message; got != c.message {
 				t.Errorf("the message is %q, want %q", got, c.message)
 			}
-			secrets := secretsOf(t, cp)
-			for _, row := range secretTable(cp.Name) {
-				if issued := secrets[row.name] != nil; issued != (row.name != "dev-encryption-config") {
-					t.Errorf("%s issued %t while the restore waits for its Backup", row.name, issued)
-				}
+			if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
+				t.Errorf("a restore wrote Secrets while it waits for its Backup: %v, then %v", before, after)
 			}
 
 			b := seal(t, cp.Namespace, encryptionConfiguration(t, secretboxKey()))
@@ -217,6 +229,211 @@ func TestARestoreWaitsForItsBackup(t *testing.T) {
 			if got := writtenProviders(t, cp)[1:]; !reflect.DeepEqual(got, backupProviders(t, b)) {
 				t.Errorf("the configuration holds %+v after its new key, want the Backup's %+v", got, backupProviders(t, b))
 			}
+		})
+	}
+}
+
+func TestARestoreIssuesNothingBeforeItsKeys(t *testing.T) {
+	for i, c := range []struct {
+		name    string
+		prepare func(t *testing.T, namespace string)
+		message string
+	}{
+		{"no Backup", func(*testing.T, string) {}, "no Backup " + backupName},
+		{"a Backup waiting for its source", func(t *testing.T, namespace string) {
+			setReady(t, newBackup(t, namespace), metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore)
+		}, "Backup " + backupName + " is WaitingForDatastore: WaitingForDatastore"},
+		{"a Backup that is copying", func(t *testing.T, namespace string) {
+			setReady(t, newBackup(t, namespace), metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying)
+		}, "Backup " + backupName + " is Copying: Copying"},
+		{"a Backup without Ready", func(t *testing.T, namespace string) { newBackup(t, namespace) }, "Backup " + backupName + " has no Ready yet"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cp := controlPlane(t, fmt.Sprintf("pki-restore-nothing-%d", i), restoring)
+			publishEndpoint(t, cp)
+			c.prepare(t, cp.Namespace)
+			before := namespaceSecrets(t, cp.Namespace)
+			reconcile(t, newReconciler(time.Hour), cp)
+			expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForBackup)
+			if got := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady).Message; got != c.message {
+				t.Errorf("CertificatesReady says %q, want %q", got, c.message)
+			}
+			if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
+				t.Errorf("a restore wrote Secrets before it had its Backup's keys: %v, then %v", before, after)
+			}
+			expectCondition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable, metav1.ConditionUnknown, lodiav1alpha1.ReasonWaitingForBackup)
+			want := "the restore issues no CA until it has the keys of Backup " + backupName + "; CertificatesReady says why it has none"
+			if got := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable).Message; got != want {
+				t.Errorf("CAValidityAcceptable says %q, want %q", got, want)
+			}
+		})
+	}
+
+	t.Run("a Backup that failed, before the endpoint", func(t *testing.T) {
+		cp := controlPlane(t, "pki-restore-nothing-failed", restoring)
+		setReady(t, newBackup(t, cp.Namespace), metav1.ConditionFalse, lodiav1alpha1.ReasonFailed)
+		recorded := events.NewFakeRecorder(10)
+		r := newReconciler(time.Hour)
+		r.Events = recorded
+		before := namespaceSecrets(t, cp.Namespace)
+		reconcile(t, r, cp)
+		want := "Backup " + backupName + " is Failed: Failed; restore another Backup"
+		if got := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); got.Status != metav1.ConditionFalse || got.Reason != lodiav1alpha1.ReasonRestoreFailed || got.Message != want {
+			t.Fatalf("CertificatesReady is %s %s: %q, want RestoreFailed %q", got.Status, got.Reason, got.Message, want)
+		}
+		if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
+			t.Errorf("a restore of a failed Backup wrote Secrets: %v, then %v", before, after)
+		}
+		var warned bool
+		for len(recorded.Events) > 0 {
+			if event := <-recorded.Events; event == "Warning "+lodiav1alpha1.ReasonRestoreFailed+" "+want {
+				warned = true
+			}
+		}
+		if !warned {
+			t.Error("no Warning event for the failed restore")
+		}
+	})
+
+	t.Run("keys that cannot be read", func(t *testing.T) {
+		cp := controlPlane(t, "pki-restore-nothing-unreadable", restoring)
+		publishEndpoint(t, cp)
+		seal(t, cp.Namespace, []byte("not an encryption configuration"))
+		before := namespaceSecrets(t, cp.Namespace)
+		reconcile(t, newReconciler(time.Hour), cp)
+		want := backupKeys + ", the keys of Backup " + backupName + ", cannot be read, and nothing writes them again; restore another Backup"
+		if got := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); got.Reason != lodiav1alpha1.ReasonRestoreFailed || got.Message != want {
+			t.Fatalf("CertificatesReady is %s: %q, want RestoreFailed %q", got.Reason, got.Message, want)
+		}
+		if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
+			t.Errorf("a restore whose Backup's keys cannot be read wrote Secrets: %v, then %v", before, after)
+		}
+	})
+
+	t.Run("the Backup completed", func(t *testing.T) {
+		cp := controlPlane(t, "pki-restore-nothing-completed", restoring)
+		publishEndpoint(t, cp)
+		r := newReconciler(time.Hour)
+		reconcileOnce(t, r, cp)
+		seal(t, cp.Namespace, encryptionConfiguration(t, secretboxKey()))
+		reconcileOnce(t, r, cp)
+		if got, want := len(secretsOf(t, cp)), len(secretTable(cp.Name)); got != want {
+			t.Errorf("the pass after the Backup completed wrote %d Secrets, want %d", got, want)
+		}
+		expectGenerations(t, cp, 1)
+		expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+		expectCondition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable, metav1.ConditionTrue, lodiav1alpha1.ReasonValid)
+	})
+
+	t.Run("a generation refused in that pass", func(t *testing.T) {
+		cp := controlPlane(t, "pki-restore-nothing-refused", restoring)
+		publishEndpoint(t, cp)
+		seal(t, cp.Namespace, encryptionConfiguration(t, secretboxKey()))
+		r := newReconciler(time.Hour)
+		r.Client = failingApply{Client: controller, secret: "dev-etcd-ca-1"}
+		reconcileFails(t, r, cp)
+		if secretsOf(t, cp)["dev-encryption-config"] == nil {
+			t.Fatal("the configuration was not written beside the refused generation")
+		}
+		expectGenerations(t, cp)
+		expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing)
+		r.Client = controller
+		reconcile(t, r, cp)
+		expectGenerations(t, cp, 1)
+		expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	})
+
+	for _, gone := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the configuration lost after the restore, the Backup gone %t", gone), func(t *testing.T) {
+			start := time.Now()
+			now := clocktesting.NewFakePassiveClock(start)
+			r := newReconciler(time.Hour)
+			r.Clock = now
+			cp := controlPlane(t, fmt.Sprintf("pki-restore-nothing-lost-%t", gone), restoring)
+			publishEndpoint(t, cp)
+			b := seal(t, cp.Namespace, encryptionConfiguration(t, secretboxKey()))
+			reconcile(t, r, cp)
+			restored(t, cp, b)
+			if gone {
+				removedByHand(t, b)
+			}
+			deleteSecrets(t, cp, "dev-encryption-config")
+			now.SetTime(start.Add(41 * time.Minute))
+			reconcileOnce(t, r, cp)
+			want := "missing or unreadable: dev-encryption-config; restore it, PKI never replaces a key it cannot read nor makes one beside an etcd generation" + wayBack(cp)
+			if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonSecretUnreadable || c.Message != want {
+				t.Errorf("CertificatesReady is %s: %q, want SecretUnreadable %q", c.Reason, c.Message, want)
+			}
+			if secretsOf(t, cp)["dev-encryption-config"] != nil {
+				t.Error("a configuration was written beside the restore's etcd generation")
+			}
+			expectGenerations(t, cp, 1, 2)
+		})
+	}
+}
+
+func TestABackupsKeysPutBackAreTaken(t *testing.T) {
+	for i, restore := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restored %t", restore), func(t *testing.T) {
+			ctx := t.Context()
+			r := newReconciler(time.Hour)
+			cp := lostCATenant(t, fmt.Sprintf("pki-backup-keys-back-%d", i), false, restore, r)
+			own := secretOf(t, cp, "dev-encryption-config")
+			b := &lodiav1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "self-1", Namespace: cp.Namespace}, Spec: lodiav1alpha1.BackupSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: cp.Name}}}
+			if err := k8s.Create(ctx, b); err != nil {
+				t.Fatal(err)
+			}
+			setReady(t, b, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+			keys := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: lodiav1alpha1.BackupEncryptionConfigSecretName(b.Name), Namespace: cp.Namespace, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name},
+					OwnerReferences: []metav1.OwnerReference{controllerOf(b)}, Finalizers: []string{lodiav1alpha1.RestoreSourceFinalizer}},
+				Type:      corev1.SecretTypeOpaque,
+				Immutable: new(true),
+				Data:      own.Data,
+			}
+			if err := k8s.Create(ctx, keys); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				err := k8s.Patch(context.Background(), keys, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`)))
+				if client.IgnoreNotFound(err) != nil {
+					t.Error(err)
+				}
+			})
+			deleteSecrets(t, cp, "dev-encryption-config")
+
+			withOwner := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-encryption-config", Namespace: cp.Namespace, Labels: keys.Labels, OwnerReferences: keys.OwnerReferences}, Type: keys.Type, Immutable: keys.Immutable, Data: keys.Data}
+			if err := k8s.Create(ctx, withOwner); err != nil {
+				t.Fatal(err)
+			}
+			reconcileOnce(t, r, cp)
+			expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonSecretsControlledElsewhere)
+			deleteSecrets(t, cp, "dev-encryption-config")
+
+			taken := func(t *testing.T, passes int) {
+				t.Helper()
+				for range passes {
+					reconcileOnce(t, r, cp)
+					expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+				}
+				s := secretOf(t, cp, "dev-encryption-config")
+				if !metav1.IsControlledBy(s, cp) || !maps.EqualFunc(s.Data, own.Data, bytes.Equal) {
+					t.Error("the configuration from the Backup's keys was not taken as it is")
+				}
+				if s.DeletionTimestamp != nil || len(s.Finalizers) > 0 || immutable(s) {
+					t.Errorf("the configuration put back is being deleted %t, has finalizers %v, immutable %t", s.DeletionTimestamp != nil, s.Finalizers, immutable(s))
+				}
+			}
+			putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-encryption-config", Labels: keys.Labels}, Type: keys.Type, Data: keys.Data})
+			taken(t, 1)
+
+			deleteSecrets(t, cp, "dev-encryption-config", keys.Name)
+			terminating := &corev1.Secret{}
+			if err := k8s.Get(ctx, client.ObjectKeyFromObject(keys), terminating); err != nil || terminating.DeletionTimestamp == nil {
+				t.Fatalf("%s is not being deleted: %v", keys.Name, err)
+			}
+			putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-encryption-config", Labels: terminating.Labels}, Type: terminating.Type, Data: terminating.Data})
+			taken(t, 2)
 		})
 	}
 }
@@ -296,17 +513,14 @@ func TestUnreadableBackupKeysAreNeverReplaced(t *testing.T) {
 	short := base64.StdEncoding.EncodeToString(make([]byte, 16))
 	unreadable := []byte("apiVersion: apiserver.config.k8s.io/v1\nkind: EncryptionConfiguration\nresources:\n- resources: [secrets]\n  providers:\n  - secretbox:\n      keys:\n      - name: key-1761350400123456789\n        secret: " + short + "\n")
 	seal(t, cp.Namespace, unreadable)
-	before := namespaceSecrets(t, cp.Namespace)[backupKeys]
+	before := namespaceSecrets(t, cp.Namespace)
 	reconcile(t, newReconciler(time.Hour), cp)
-	got := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
-	if got.Reason != lodiav1alpha1.ReasonSecretUnreadable || !strings.Contains(got.Message, backupKeys) {
-		t.Fatalf("CertificatesReady is %s: %s", got.Reason, got.Message)
+	want := backupKeys + ", the keys of Backup " + backupName + ", cannot be read, and nothing writes them again; restore another Backup"
+	if got := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); got.Reason != lodiav1alpha1.ReasonRestoreFailed || got.Message != want {
+		t.Fatalf("CertificatesReady is %s: %q, want %s: %q", got.Reason, got.Message, lodiav1alpha1.ReasonRestoreFailed, want)
 	}
-	if secretsOf(t, cp)["dev-encryption-config"] != nil {
-		t.Error("an encryption configuration was written in place of the Backup's PKI cannot read")
-	}
-	if after := namespaceSecrets(t, cp.Namespace)[backupKeys]; after != before {
-		t.Errorf("%s was written", backupKeys)
+	if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
+		t.Errorf("a restore whose Backup's keys cannot be read wrote: %v, then %v", before, after)
 	}
 }
 
@@ -420,14 +634,17 @@ func TestARestoreGoesOnWhenItsBackupCompletes(t *testing.T) {
 
 	waitFor(t, 30*time.Second, func() bool {
 		c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
-		return c != nil && c.Reason == lodiav1alpha1.ReasonWaitingForBackup && secretsOf(t, cp)["dev-etcd-ca-1"] != nil
+		return c != nil && c.Reason == lodiav1alpha1.ReasonWaitingForBackup
 	})
 	settled(t, cp)
+	if secrets := secretsOf(t, cp); len(secrets) != 0 {
+		t.Fatalf("a restore wrote %v before its Backup completed", slices.Sorted(maps.Keys(secrets)))
+	}
 	writeBackupKeys(t, b, controllerOf(b), true, encryptionConfiguration(t, secretboxKey()))
 	setReady(t, b, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	waitFor(t, 30*time.Second, func() bool {
 		c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
-		return c != nil && c.Status == metav1.ConditionTrue && c.Reason == lodiav1alpha1.ReasonIssued
+		return c != nil && c.Status == metav1.ConditionTrue && c.Reason == lodiav1alpha1.ReasonIssued && secretsOf(t, cp)["dev-etcd-ca-1"] != nil
 	})
 	if got := writtenProviders(t, cp)[1:]; !reflect.DeepEqual(got, backupProviders(t, b)) {
 		t.Errorf("the configuration holds %+v after its new key, want the Backup's", got)

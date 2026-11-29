@@ -437,7 +437,7 @@ func TestARequestCAIsWrittenLateAndJoinsTheBundleOnTheNextPass(t *testing.T) {
 	first := secretsOf(t, cp)
 	clientCA, signer := parseTLS(t, first["dev-cakey-client"]).Cert, parseTLS(t, first["dev-kubelet-signer"]).Cert
 	original := parseTLS(t, first["dev-cakey-kubeconfig-requests"]).Cert
-	for _, name := range []string{"dev-cakey-kubeconfig-requests", "dev-encryption-config"} {
+	for _, name := range []string{"dev-cakey-kubeconfig-requests", "dev-front-proxy-client"} {
 		if err := k8s.Delete(ctx, first[name]); err != nil {
 			t.Fatal(err)
 		}
@@ -453,8 +453,8 @@ func TestARequestCAIsWrittenLateAndJoinsTheBundleOnTheNextPass(t *testing.T) {
 		reconcileFails(t, r, cp)
 	}
 	refused := secretsOf(t, cp)
-	if refused["dev-cakey-kubeconfig-requests"] != nil || refused["dev-encryption-config"] == nil {
-		t.Fatal("five passes that cannot write the request CA wrote it, or not the encryption configuration")
+	if refused["dev-cakey-kubeconfig-requests"] != nil || refused["dev-front-proxy-client"] == nil {
+		t.Fatal("five passes that cannot write the request CA wrote it, or not the front-proxy client certificate")
 	}
 	for name, s := range first {
 		if strings.Contains(name, "-cakey-") || s.Labels[lodiav1alpha1.EtcdCertificatesLabel] != "" ||
