@@ -1559,14 +1559,15 @@ spec:
                     description: |-
                       endpoint is the status.endpoint the granted operator revision has
                       rendered the tenant for: cluster-info, kubeadm-config, kube-proxy's
-                      kubeconfig, the konnectivity agents, apiserver-proxy and the kubernetes
-                      Endpoints and EndpointSlice. Tenant writes it beside version: on a pass
-                      that status.target.operatorRevision does not hold, the status.endpoint
-                      the pass renders, once its writes of every object that names it have gone
-                      through, the kubernetes Endpoints and EndpointSlice, which name inCluster
-                      alone, only while inCluster is not the previous one's, and otherwise the
-                      previous one, on a pass that waits, meets a refusal or another owner's
-                      object among those objects, stops before their writes or is held.
+                      kubeconfig and DaemonSet, the konnectivity agents, apiserver-proxy and
+                      the kubernetes Endpoints and EndpointSlice. Tenant writes it beside
+                      version: on a pass that status.target.operatorRevision does not hold,
+                      the status.endpoint the pass renders, once its writes of every object
+                      that names it have gone through, the kubernetes Endpoints and
+                      EndpointSlice, which name inCluster alone, only while inCluster is not
+                      the previous one's, and otherwise the previous one, on a pass that
+                      waits, meets a refusal or another owner's object among those objects,
+                      stops before their writes or is held.
                       Lifecycle grants the running operator revision at once while it is
                       present and is not status.endpoint, by rule 5 of its grant, as for
                       components.apiServer.endpoint, but not while AccessReady is not True at

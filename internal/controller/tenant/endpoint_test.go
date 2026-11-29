@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -59,6 +60,11 @@ func wiring(t *testing.T, admin *tenantClient) string {
 		serverOf(t, admin, "kube-public", "cluster-info", "kubeconfig"), serverOf(t, admin, "kube-system", "kube-proxy", "kubeconfig.conf"), addresses, ports)
 }
 
+func configHash(t *testing.T, admin *tenantClient) string {
+	t.Helper()
+	return get(t, admin, &appsv1.DaemonSet{}, "kube-system", "kube-proxy").Spec.Template.Annotations["lodia.io/config-hash"]
+}
+
 func TestAHeldTenantWhoseEndpointMovesIsGrantedAtOnceAndRendersIt(t *testing.T) {
 	const at, moved = "cluster-info [https://203.0.113.10:443], kube-proxy [https://203.0.113.10:443], EndpointSlice default/kubernetes [203.0.113.10] [443]",
 		"cluster-info [https://203.0.113.77:31443], kube-proxy [https://203.0.113.77:31443], EndpointSlice default/kubernetes [203.0.113.77] [31443]"
@@ -71,6 +77,10 @@ func TestAHeldTenantWhoseEndpointMovesIsGrantedAtOnceAndRendersIt(t *testing.T) 
 	heldPass(t, cp)
 	if got := wiring(t, admin); got != at {
 		t.Fatalf("before the move the tenant has %s, want %s", got, at)
+	}
+	hash := configHash(t, admin)
+	if hash == "" {
+		t.Fatalf("before the move kube-proxy's pod template carries no lodia.io/config-hash")
 	}
 	refresh(t, cp)
 	published := map[string]any{
@@ -89,6 +99,9 @@ func TestAHeldTenantWhoseEndpointMovesIsGrantedAtOnceAndRendersIt(t *testing.T) 
 	if got := wiring(t, admin); got != at {
 		t.Fatalf("two held passes after the move left the tenant with %s, want %s", got, at)
 	}
+	if got := configHash(t, admin); got != hash {
+		t.Fatalf("two held passes after the move left kube-proxy's lodia.io/config-hash at %s, want %s", got, hash)
+	}
 	if c := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied); c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonApplied {
 		t.Fatalf("AddonsApplied is %s %s after the held passes (%s), want True Applied", c.Status, c.Reason, c.Message)
 	}
@@ -102,6 +115,9 @@ func TestAHeldTenantWhoseEndpointMovesIsGrantedAtOnceAndRendersIt(t *testing.T) 
 	}
 	if got := wiring(t, admin); got != moved {
 		t.Errorf("the granted pass left the tenant with %s, want %s", got, moved)
+	}
+	if got := configHash(t, admin); got == hash || got == "" {
+		t.Errorf("the granted pass left kube-proxy's lodia.io/config-hash at %q, and it was %s before the move", got, hash)
 	}
 }
 

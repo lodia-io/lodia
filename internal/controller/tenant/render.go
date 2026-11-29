@@ -6,8 +6,10 @@ package tenant
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"embed"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +37,15 @@ import (
 // manifests/apiserver-proxy.yaml mounts.
 const apiserverProxyClientSecret = "apiserver-proxy-client"
 
+// configHashAnnotation on kube-proxy's pod template is a hash of its
+// ConfigMap's data, so that the DaemonSet rolls when the ConfigMap changes:
+// kube-proxy exits only on a write or a rename of its config.conf
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/cmd/kube-proxy/app/options.go#L294-L313),
+// which the kubelet's update of a ConfigMap volume, a symlink swapped to a new
+// directory, is not
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/volume/util/atomic_writer.go#L97-L140).
+const configHashAnnotation = "lodia.io/config-hash"
+
 // namingInCluster are the objects of the render that name
 // status.endpoint.inCluster alone.
 var namingInCluster = []entry{
@@ -47,6 +58,7 @@ var namingEndpoint = append([]entry{
 	{Version: "v1", Kind: "ConfigMap", Namespace: metav1.NamespacePublic, Name: "cluster-info"},
 	{Version: "v1", Kind: "ConfigMap", Namespace: metav1.NamespaceSystem, Name: "kubeadm-config"},
 	{Version: "v1", Kind: "ConfigMap", Namespace: metav1.NamespaceSystem, Name: "kube-proxy"},
+	{Group: "apps", Version: "v1", Kind: "DaemonSet", Namespace: metav1.NamespaceSystem, Name: "kube-proxy"},
 	{Version: "v1", Kind: "ConfigMap", Namespace: metav1.NamespaceSystem, Name: "konnectivity-agent-kubeconfig"},
 	{Group: "apps", Version: "v1", Kind: "DaemonSet", Namespace: metav1.NamespaceSystem, Name: "konnectivity-agent"},
 	{Group: "apps", Version: "v1", Kind: "Deployment", Namespace: metav1.NamespaceSystem, Name: "konnectivity-agent"},
@@ -314,10 +326,34 @@ func render(v *values) ([]*unstructured.Unstructured, error) {
 			objects = append(objects, obj)
 		}
 	}
+	if err := hashKubeProxyConfig(objects); err != nil {
+		return nil, err
+	}
 	if v.Tunnel {
 		objects = append(objects, apiserverProxyClient(v.tunnelCert, v.tunnelKey))
 	}
 	return objects, nil
+}
+
+func hashKubeProxyConfig(objects []*unstructured.Unstructured) error {
+	var config, daemonSet *unstructured.Unstructured
+	for _, obj := range objects {
+		switch entryOf(obj) {
+		case entry{Version: "v1", Kind: "ConfigMap", Namespace: metav1.NamespaceSystem, Name: "kube-proxy"}:
+			config = obj
+		case entry{Group: "apps", Version: "v1", Kind: "DaemonSet", Namespace: metav1.NamespaceSystem, Name: "kube-proxy"}:
+			daemonSet = obj
+		}
+	}
+	if daemonSet == nil {
+		return nil
+	}
+	data, err := json.Marshal(config.Object["data"])
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256(data)
+	return unstructured.SetNestedField(daemonSet.Object, hex.EncodeToString(sum[:]), "spec", "template", "metadata", "annotations", configHashAnnotation)
 }
 
 // apiserverProxyClient is the whole Secret apiserver-proxy reads its client

@@ -331,6 +331,41 @@ func TestTheObjectsThatNameTheEndpointAreThoseItsMoveChanges(t *testing.T) {
 	}
 }
 
+func TestKubeProxyRollsWhenItsConfigMapChanges(t *testing.T) {
+	kubeProxy := func(cp *lodiav1alpha1.ControlPlane) (map[string]string, string) {
+		t.Helper()
+		objects := rendered(t, cp)
+		config, ds := &corev1.ConfigMap{}, &appsv1.DaemonSet{}
+		renderedObject(t, objects, entry{Version: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "kube-proxy"}, config)
+		renderedObject(t, objects, entry{Group: "apps", Version: "v1", Kind: "DaemonSet", Namespace: "kube-system", Name: "kube-proxy"}, ds)
+		return config.Data, ds.Spec.Template.Annotations["lodia.io/config-hash"]
+	}
+	at := func() *lodiav1alpha1.ControlPlane {
+		return directControlPlane(nameHost("203.0.113.10"), "203.0.113.10")
+	}
+	config, hash := kubeProxy(at())
+	if hash == "" {
+		t.Fatalf("kube-proxy's pod template carries no lodia.io/config-hash")
+	}
+	if _, again := kubeProxy(at()); again != hash {
+		t.Errorf("the same endpoint renders lodia.io/config-hash %s, then %s", hash, again)
+	}
+	moved := at()
+	moved.Status.Endpoint = movedEndpoint(moved.Status.Endpoint)
+	if _, other := kubeProxy(moved); other == hash {
+		t.Errorf("a move leaves lodia.io/config-hash at %s", hash)
+	}
+	ipvs := at()
+	ipvs.Spec.Addons = &lodiav1alpha1.Addons{KubeProxy: &lodiav1alpha1.KubeProxy{Mode: "ipvs"}}
+	ipvsConfig, other := kubeProxy(ipvs)
+	if ipvsConfig["kubeconfig.conf"] != config["kubeconfig.conf"] || ipvsConfig["config.conf"] == config["config.conf"] {
+		t.Fatalf("mode ipvs renders kubeconfig.conf %q and config.conf %q, from %q and %q", ipvsConfig["kubeconfig.conf"], ipvsConfig["config.conf"], config["kubeconfig.conf"], config["config.conf"])
+	}
+	if other == hash {
+		t.Errorf("a change of config.conf alone leaves lodia.io/config-hash at %s", hash)
+	}
+}
+
 func renderedObject(t *testing.T, objects []*unstructured.Unstructured, e entry, into any) {
 	t.Helper()
 	for _, obj := range objects {
