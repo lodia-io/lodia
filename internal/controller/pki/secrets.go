@@ -58,6 +58,11 @@ const (
 // staged and no component mounts.
 const kubeletSignerNext = "kubelet-signer-next"
 
+// replacedKey holds, in <cp>-kubelet-signer and the request CA's Secret, the
+// certificates of the signers or request CAs they replaced that the client CA
+// bundle keeps, from which a lost bundle is written again as it was.
+const replacedKey = "replaced.crt"
+
 type caBundle struct {
 	ca     string
 	bundle lodiav1alpha1.Secret
@@ -176,6 +181,11 @@ type tenant struct {
 	promote    bool
 	signerLost bool
 	promotion  time.Time
+	// replacedSigners and replacedRequestCAs are what the client CA bundle of
+	// the pass keeps of the signers and request CAs that no Secret of theirs
+	// holds after it, which <cp>-kubelet-signer and the request CA's Secret
+	// record.
+	replacedSigners, replacedRequestCAs []*x509.Certificate
 	// writeErr is the pass's first failed write, joined with the failed late
 	// writes'. No write follows it but the other late writes, and pending
 	// names what the pass had to change but did not write.
@@ -494,7 +504,7 @@ func (r *Reconciler) issue(ctx context.Context, t *tenant) error {
 	var late []func(context.Context, *tenant) error
 	if t.requests != nil {
 		late = append(late, r.kubeletSigner, func(ctx context.Context, t *tenant) error {
-			return r.applyTLS(ctx, t, t.name("cakey-"+requestCA), t.requests, nil, false)
+			return r.applyRecording(ctx, t, t.name("cakey-"+requestCA), t.requests, t.replacedRequestCAs)
 		})
 	}
 	if etcd != nil {
@@ -623,7 +633,9 @@ func (r *Reconciler) notice(t *tenant, ca *x509.Certificate) {
 // pass, which that write starts, adds it, as the kubeconfig request
 // reconciler signs only with one the bundle holds. A request CA that cannot
 // be read is replaced at once: the bundle keeps the old one for every
-// certificate it signed.
+// certificate it signed. <cp>-kubelet-signer and the request CA's Secret
+// record what the bundle keeps of those they replaced, so that a lost bundle
+// is written again as it was.
 func (r *Reconciler) clientCAs(ctx context.Context, t *tenant) error {
 	signerName := t.secret(lodiav1alpha1.KubeletSignerSecret)
 	signer := t.signer(t.existing[signerName])
@@ -653,13 +665,37 @@ func (r *Reconciler) clientCAs(ctx context.Context, t *tenant) error {
 			return err
 		}
 	}
+	kept := t.clientBundle(bundle, signer, pending, stored)
+	t.record(kept, signer)
 	if signer != nil && !t.promote {
-		if err := r.applyTLS(ctx, t, signerName, signer, nil, false); err != nil {
+		if err := r.applyRecording(ctx, t, signerName, signer, t.replacedSigners); err != nil {
 			return err
 		}
 		t.renew(signer.Cert, t.cas[clientCA].Cert)
 	}
-	return r.bundle(ctx, t, t.secret(lodiav1alpha1.ClientCASecret), t.clientBundle(bundle, signer, pending, stored)...)
+	return r.bundle(ctx, t, t.secret(lodiav1alpha1.ClientCASecret), kept...)
+}
+
+// record takes from the bundle the pass writes the signers and request CAs
+// that <cp>-kubelet-signer, <cp>-kubelet-signer-next and the request CA's
+// Secret no longer hold after the pass, at most as many of each as the bundle
+// keeps once their successors are stored.
+func (t *tenant) record(bundle []*x509.Certificate, signer *certs.Certificate) {
+	held := []*certs.Certificate{t.next, t.requests}
+	if !t.promote {
+		held = append(held, signer)
+	}
+	for _, c := range bundle[1:] {
+		switch _, isRequestCA := requestCAStamp(c); {
+		case slices.ContainsFunc(held, func(h *certs.Certificate) bool { return h != nil && h.Cert.Equal(c) }):
+		case isRequestCA:
+			t.replacedRequestCAs = append(t.replacedRequestCAs, c)
+		case t.isSigner(c):
+			t.replacedSigners = append(t.replacedSigners, c)
+		}
+	}
+	t.replacedSigners = t.replacedSigners[:min(len(t.replacedSigners), signerPredecessors)]
+	t.replacedRequestCAs = t.replacedRequestCAs[:min(len(t.replacedRequestCAs), requestCAPredecessors)]
 }
 
 // stage replaces a signer that is due or cannot sign in three passes, since
@@ -727,7 +763,7 @@ func appliedAt(s *corev1.Secret) time.Time {
 // metadata, which an immutable Secret admits.
 func (r *Reconciler) kubeletSigner(ctx context.Context, t *tenant) error {
 	if t.promote {
-		if err := r.applyTLS(ctx, t, t.secret(lodiav1alpha1.KubeletSignerSecret), t.next, nil, false); err != nil {
+		if err := r.applyRecording(ctx, t, t.secret(lodiav1alpha1.KubeletSignerSecret), t.next, t.replacedSigners); err != nil {
 			return err
 		}
 		t.next = nil
@@ -765,16 +801,40 @@ func (r *Reconciler) tls(ctx context.Context, t *tenant, name string, ca *certs.
 }
 
 func (r *Reconciler) applyTLS(ctx context.Context, t *tenant, name string, c *certs.Certificate, labels map[string]string, immutable bool) error {
-	cert, err := certs.CertPEM(c.Cert)
+	content, err := tlsContent(c)
 	if err != nil {
 		return err
+	}
+	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, labels, immutable)
+	return nil
+}
+
+// applyRecording writes a signer or a request CA with the certificates of the
+// ones it replaced, under replacedKey.
+func (r *Reconciler) applyRecording(ctx context.Context, t *tenant, name string, c *certs.Certificate, replaced []*x509.Certificate) error {
+	content, err := tlsContent(c)
+	if err != nil {
+		return err
+	}
+	if len(replaced) > 0 {
+		if content[replacedKey], err = certs.Bundle(replaced...); err != nil {
+			return err
+		}
+	}
+	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, nil, false)
+	return nil
+}
+
+func tlsContent(c *certs.Certificate) (map[string][]byte, error) {
+	cert, err := certs.CertPEM(c.Cert)
+	if err != nil {
+		return nil, err
 	}
 	key, err := certs.KeyPEM(c.Key)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, map[string][]byte{lodiav1alpha1.TLSCertKey: cert, lodiav1alpha1.TLSPrivateKeyKey: key}, labels, immutable)
-	return nil
+	return map[string][]byte{lodiav1alpha1.TLSCertKey: cert, lodiav1alpha1.TLSPrivateKeyKey: key}, nil
 }
 
 func (r *Reconciler) bundle(ctx context.Context, t *tenant, name string, bundle ...*x509.Certificate) error {
@@ -796,7 +856,9 @@ func (r *Reconciler) bundle(ctx context.Context, t *tenant, name string, bundle 
 // verifier's clock that lags; at most the newest requestCAPredecessors.
 // Without a stored request CA, the newest one's successor is the one the pass
 // writes, and one more is kept, so that a lost request CA drops no kept one
-// before its successor is stored.
+// before its successor is stored. The replaced ones come from the old bundle
+// and from the records of <cp>-kubelet-signer and the request CA's Secret,
+// under the same rules.
 func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs.Certificate) []*x509.Certificate {
 	bundle := []*x509.Certificate{t.cas[clientCA].Cert}
 	for _, c := range []*certs.Certificate{signer, pending, stored} {
@@ -809,6 +871,14 @@ func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs
 		successor = stored.Cert
 	}
 	previous, _ := certs.ParseCerts(data(old, lodiav1alpha1.CACertKey))
+	for _, name := range []string{t.secret(lodiav1alpha1.KubeletSignerSecret), t.name("cakey-" + requestCA)} {
+		recorded, _ := certs.ParseCerts(data(t.existing[name], replacedKey))
+		for _, c := range recorded {
+			if !slices.ContainsFunc(previous, c.Equal) {
+				previous = append(previous, c)
+			}
+		}
+	}
 	current, _ := requestCAStamp(successor)
 	var replaced, predecessors []*x509.Certificate
 	for _, c := range previous {

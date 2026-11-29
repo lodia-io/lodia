@@ -176,8 +176,12 @@ func TestALoadBalancerControlPlaneWaitsForItsEndpoint(t *testing.T) {
 		if s.Type != row.typ {
 			t.Errorf("%s has type %s, want %s", row.name, s.Type, row.typ)
 		}
-		if keys := slices.Sorted(maps.Keys(s.Data)); !slices.Equal(keys, row.keys) {
-			t.Errorf("%s has keys %v, want %v", row.name, keys, row.keys)
+		want := row.keys
+		if row.name == "dev-cakey-kubeconfig-requests" {
+			want = []string{"replaced.crt", lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey}
+		}
+		if keys := slices.Sorted(maps.Keys(s.Data)); !slices.Equal(keys, want) {
+			t.Errorf("%s has keys %v, want %v", row.name, keys, want)
 		}
 		if !slices.ContainsFunc(s.OwnerReferences, func(o metav1.OwnerReference) bool {
 			return o.Kind == "ControlPlane" && o.Name == cp.Name && o.UID == cp.UID && o.Controller != nil && *o.Controller

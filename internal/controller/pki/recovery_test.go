@@ -61,11 +61,14 @@ func TestALeafEndingWithItsCAIsIssuedOnceAndAnExpiredCAWritesNothing(t *testing.
 	result := reconcile(t, r, cp)
 	after, _ := resourceVersions(t, cp)
 	for name, version := range after {
-		if name != "dev-client-ca" && name != "dev-cakey-kubeconfig-requests" && before[name] != version {
+		if name != "dev-client-ca" && name != "dev-cakey-kubeconfig-requests" && name != "dev-kubelet-signer" && before[name] != version {
 			t.Errorf("%s, which ends with its CA, was issued again", name)
 		}
 	}
 	signer := parseTLS(t, clamped["dev-kubelet-signer"]).Cert
+	if !parseTLS(t, secretsOf(t, cp)["dev-kubelet-signer"]).Cert.Equal(signer) {
+		t.Error("dev-kubelet-signer, which ends with its CA, was issued again")
+	}
 	clientCA := parseTLS(t, first["dev-cakey-client"]).Cert
 	requests := parseTLS(t, secretsOf(t, cp)["dev-cakey-kubeconfig-requests"]).Cert
 	expectBundle(t, cp, clientCA, signer, parseTLS(t, first["dev-cakey-kubeconfig-requests"]).Cert, parseTLS(t, clamped["dev-cakey-kubeconfig-requests"]).Cert, requests)
