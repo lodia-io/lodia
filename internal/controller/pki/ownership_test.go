@@ -165,10 +165,9 @@ func TestAStaleCacheWritesNoOlderCAValidityBack(t *testing.T) {
 			holdSecret(t, cp, "dev-front-proxy-client", other)
 		}, func(c client.Client) client.Client { return c }},
 		{"while a CA cannot be read", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			secrets := secretsOf(t, cp)
-			for _, name := range []string{"dev-cakey-front-proxy", "dev-front-proxy-ca"} {
-				if err := k8s.Delete(t.Context(), secrets[name]); err != nil {
-					t.Fatal(err)
+			for name, s := range secretsOf(t, cp) {
+				if name == "dev-cakey-front-proxy" || name == "dev-front-proxy-ca" || s.Labels[lodiav1alpha1.EtcdCertificatesLabel] != "" {
+					deleteSecrets(t, cp, name)
 				}
 			}
 		}, func(c client.Client) client.Client { return failingApply{Client: c, secret: "dev-cakey-front-proxy"} }},
@@ -273,12 +272,11 @@ func TestLeftoversUnderPKINames(t *testing.T) {
 	}
 }
 
-// A new tenant beside a predecessor's etcd generation that no ControlPlane controls gets its etcd CA, and the generation goes, neither kept nor adopted.
-func TestANewTenantBesideAnOrphanedEtcdGenerationGetsItsEtcdCA(t *testing.T) {
+func TestANewTenantBesideAnOrphanedEtcdGenerationGetsItsCAs(t *testing.T) {
 	ctx := t.Context()
 	r := newReconciler(time.Hour)
-	cp := controlPlane(t, "pki-etcd-orphaned")
-	publishEndpoint(t, cp)
+	cp := controlPlaneAt(t, "pki-etcd-orphaned", gatewayEndpoint())
+	publishGatewayEndpoint(t, cp)
 	predecessor, err := certs.NewCA("etcd-ca@1", time.Now(), time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -291,7 +289,13 @@ func TestANewTenantBesideAnOrphanedEtcdGenerationGetsItsEtcdCA(t *testing.T) {
 	}
 	reconcile(t, r, cp)
 	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
-	if parseTLS(t, secretOf(t, cp, "dev-cakey-etcd")).Cert.Equal(predecessor.Cert) {
+	secrets := secretsOf(t, cp)
+	for _, name := range []string{"dev-cakey-cluster", "dev-cakey-client", "dev-cakey-front-proxy", "dev-cakey-etcd", "dev-cakey-tunnel", "dev-sa-keys", "dev-encryption-config"} {
+		if secrets[name] == nil {
+			t.Errorf("%s was not created beside an etcd generation no ControlPlane controls", name)
+		}
+	}
+	if parseTLS(t, secrets["dev-cakey-etcd"]).Cert.Equal(predecessor.Cert) {
 		t.Fatal("the new tenant took the predecessor's etcd CA")
 	}
 	expectGenerations(t, cp, 2)

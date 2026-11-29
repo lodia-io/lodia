@@ -162,14 +162,50 @@ func previous(cp *lodiav1alpha1.ControlPlane, conditionType string) metav1.Condi
 	return statusapply.FirstPass(cp, conditionType)
 }
 
-func (t *tenant) missingCAMessage() string {
-	message := "missing or unreadable CA key: " + strings.Join(t.missingCAs, ", ") + "; restore it or rotate the CA, nothing it signs is written"
-	if t.etcdWithoutCA > 0 {
-		key := t.name("cakey-" + etcdCA)
-		message += fmt.Sprintf("; %s and %s are gone while etcd generation %d exists, whose members trust only that CA: restore %s from a backup without its metadata.ownerReferences",
-			key, t.secret(lodiav1alpha1.EtcdCASecret), t.etcdWithoutCA, key)
+// trustedBy says who trusts each CA, which a new CA in place of a lost one
+// would cut off.
+var trustedBy = map[string]string{
+	clusterCA:    "which every node and every kubeconfig handed out trusts",
+	clientCA:     "whose certificates every kubelet and every copy of the admin kubeconfig present",
+	frontProxyCA: "which the tenant's aggregated API servers trust",
+	etcdCA:       "whose members trust only that CA",
+	tunnelCA:     "whose certificate apiserver-proxy presents on every node",
+}
+
+// missingCAMessage names the CAs that cannot be read, and what to restore for
+// each one lost with its bundle; with signer, also the kubelet signer lost
+// with the client CA bundle, which CAValidityAcceptable leaves out.
+func (t *tenant) missingCAMessage(signer bool) string {
+	missing := t.missingCAs
+	signer = signer && t.signerWithoutBundle > 0
+	if signer {
+		missing = append(slices.Clone(missing), "kubelet-signer")
 	}
-	return message
+	var message strings.Builder
+	message.WriteString("missing or unreadable CA key: " + strings.Join(missing, ", ") + "; restore it or rotate the CA, nothing it signs is written")
+	for _, ca := range t.bareCAs {
+		key := t.name("cakey-" + ca.ca)
+		fmt.Fprintf(&message, "; %s and %s are gone while etcd generation %d exists, %s: restore %s from a copy", key, t.secret(ca.bundle), t.bareGeneration, trustedBy[ca.ca], key)
+		if ca.ca == clientCA {
+			message.WriteString(", and PKI then writes " + t.secret(lodiav1alpha1.ClientCASecret) + " again from its records or names what it needs")
+		}
+	}
+	if signer {
+		bundle := t.secret(lodiav1alpha1.ClientCASecret)
+		fmt.Fprintf(&message, "; %s holds no usable signer and %s is gone or holds no certificate while etcd generation %d exists, whose certificates every kubelet presents: restore %s from the tenant's client-ca-file, or, for a client CA of one's own, write that CA's certificate into it",
+			t.secret(lodiav1alpha1.KubeletSignerSecret), bundle, t.signerWithoutBundle, bundle)
+	}
+	return message.String()
+}
+
+func (t *tenant) unreadableMessage() string {
+	return "missing or unreadable: " + strings.Join(t.unreadable, ", ") + "; restore it, PKI never replaces a key it cannot read nor makes one beside an etcd generation"
+}
+
+// putBack is the one way a Secret of this ControlPlane's goes back, for a
+// restored ControlPlane too, which adopts no Secret it does not control.
+func (t *tenant) putBack() string {
+	return fmt.Sprintf("; put a Secret of this ControlPlane's back labelled %s=%s, with metadata.ownerReferences naming it, UID %s, as its controller", lodiav1alpha1.ControlPlaneLabel, t.cp.Name, t.cp.UID)
 }
 
 // certificatesReady reads the state the pass leaves: a write that failed
@@ -177,12 +213,16 @@ func (t *tenant) missingCAMessage() string {
 func (t *tenant) certificatesReady() metav1.Condition {
 	c := metav1.Condition{Type: lodiav1alpha1.ConditionCertificatesReady, Status: metav1.ConditionFalse}
 	switch {
-	case len(t.missingCAs) > 0:
-		c.Reason, c.Message = lodiav1alpha1.ReasonCAMissing, t.missingCAMessage()
+	case len(t.missingCAs) > 0 || t.signerWithoutBundle > 0:
+		c.Reason, c.Message = lodiav1alpha1.ReasonCAMissing, t.missingCAMessage(true)
+		if len(t.unreadable) > 0 {
+			c.Message += "; " + t.unreadableMessage()
+		}
+		c.Message += t.putBack()
 	case len(t.expiredCAs) > 0:
 		c.Reason, c.Message = lodiav1alpha1.ReasonCAExpired, "expired CA: "+strings.Join(t.expiredCAs, ", ")+"; rotate it, nothing it signs is written"
 	case len(t.unreadable) > 0:
-		c.Reason, c.Message = lodiav1alpha1.ReasonSecretUnreadable, "unreadable: "+strings.Join(t.unreadable, ", ")+"; restore it, PKI never replaces a key it cannot read"
+		c.Reason, c.Message = lodiav1alpha1.ReasonSecretUnreadable, t.unreadableMessage()+t.putBack()
 	case len(t.pending) > 0 || t.signerLost:
 		var issuing []string
 		if len(t.pending) > 0 {
@@ -223,7 +263,7 @@ func (t *tenant) caValidity(notice time.Duration) (metav1.Condition, bool) {
 	case len(expiring) > 0:
 		c.Status, c.Reason, c.Message = metav1.ConditionFalse, lodiav1alpha1.ReasonCAExpiring, "expiring within "+notice.String()+": "+strings.Join(expiring, ", ")+"; start its rotation"
 	case len(t.missingCAs) > 0:
-		c.Status, c.Reason, c.Message = metav1.ConditionUnknown, lodiav1alpha1.ReasonCAMissing, t.missingCAMessage()
+		c.Status, c.Reason, c.Message = metav1.ConditionUnknown, lodiav1alpha1.ReasonCAMissing, t.missingCAMessage(false)
 	}
 	return c, len(t.caCerts)+len(t.missingCAs) == len(bundles)
 }
@@ -251,11 +291,15 @@ func (t *tenant) controlledElsewhere() metav1.Condition {
 }
 
 func (t *tenant) secretsExist() metav1.Condition {
+	message := "a restored ControlPlane adopts no Secret it does not control: " + listed(t.unadopted) + "; nothing is written until they are deleted"
+	if g := t.controlledEtcdGeneration(); g > 0 {
+		message += fmt.Sprintf(", or, for a Secret of this ControlPlane's own put back beside its etcd generation %d, until its metadata.ownerReferences name this ControlPlane, UID %s, as its controller", g, t.cp.UID)
+	}
 	return metav1.Condition{
 		Type:    lodiav1alpha1.ConditionCertificatesReady,
 		Status:  metav1.ConditionFalse,
 		Reason:  lodiav1alpha1.ReasonSecretsExist,
-		Message: "a restored ControlPlane adopts no Secret it does not control: " + listed(t.unadopted) + "; nothing is written until they are deleted",
+		Message: message,
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"maps"
 	"net"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -753,22 +755,27 @@ func TestABundleLostWhileASignerIsStagedTrustsTheStagedOne(t *testing.T) {
 	cp := controlPlane(t, "signer-bundle-lost")
 	publishEndpoint(t, cp)
 	reconcile(t, r, cp)
-	if err := k8s.Delete(t.Context(), secretOf(t, cp, "dev-kubelet-signer")); err != nil {
-		t.Fatal(err)
-	}
+	issued := secretsOf(t, cp)
+	lost := parseTLS(t, issued["dev-kubelet-signer"]).Cert
+	clientCA, requests := parseTLS(t, issued["dev-cakey-client"]).Cert, parseTLS(t, issued["dev-cakey-kubeconfig-requests"]).Cert
+	deleteSecrets(t, cp, "dev-kubelet-signer")
 	reconcileOnce(t, r, cp)
 	secrets := secretsOf(t, cp)
 	next := parseTLS(t, secrets["dev-kubelet-signer-next"]).Cert
-	if err := k8s.Delete(t.Context(), secretOf(t, cp, "dev-client-ca")); err != nil {
-		t.Fatal(err)
-	}
+	copied := secrets["dev-client-ca"]
+	deleteSecrets(t, cp, "dev-client-ca")
 	reconcileOnce(t, r, cp)
 	reconcileOnce(t, r, cp)
 	secrets = secretsOf(t, cp)
-	if s := secrets["dev-kubelet-signer-next"]; secrets["dev-kubelet-signer"] != nil || s == nil || !parseTLS(t, s).Cert.Equal(next) {
-		t.Fatal("a lost bundle promoted the staged signer at once, or replaced it")
+	if s := secrets["dev-kubelet-signer-next"]; secrets["dev-kubelet-signer"] != nil || secrets["dev-client-ca"] != nil || s == nil || !parseTLS(t, s).Cert.Equal(next) {
+		t.Fatal("a lost bundle beside a staged signer was written, or the staged signer promoted or replaced")
 	}
-	expectBundle(t, cp, parseTLS(t, secrets["dev-cakey-client"]).Cert, next, parseTLS(t, secrets["dev-cakey-kubeconfig-requests"]).Cert)
+	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonCAMissing)
+
+	putBack(t, cp, copied)
+	reconcileOnce(t, r, cp)
+	reconcileOnce(t, r, cp)
+	expectBundle(t, cp, clientCA, next, requests, lost)
 	at := appliedAt(t, secretOf(t, cp, "dev-client-ca")).Add(time.Second + time.Hour)
 	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonIssuing ||
 		c.Message != "dev-kubelet-signer holds no usable signer; its successor is written at "+at.UTC().Format(time.RFC3339) {
@@ -778,9 +785,212 @@ func TestABundleLostWhileASignerIsStagedTrustsTheStagedOne(t *testing.T) {
 	reconcileOnce(t, r, cp)
 	secrets = secretsOf(t, cp)
 	if s := secrets["dev-kubelet-signer"]; s == nil || !parseTLS(t, s).Cert.Equal(next) || secrets["dev-kubelet-signer-next"] != nil {
-		t.Fatal("the staged signer was not promoted once the new bundle had held it for the propagation")
+		t.Fatal("the staged signer was not promoted once the bundle put back had held it for the propagation")
 	}
 	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+}
+
+func TestALostKubeletSignerAndBundleAreCAMissing(t *testing.T) {
+	const clause = "dev-kubelet-signer holds no usable signer and dev-client-ca is gone or holds no certificate while etcd generation 2 exists, whose certificates every kubelet presents: restore dev-client-ca from the tenant's client-ca-file, or, for a client CA of one's own, write that CA's certificate into it"
+	const signerAlone = "missing or unreadable CA key: kubelet-signer; restore it or rotate the CA, nothing it signs is written; " + clause
+	beside := func(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, *pki.Reconciler) {
+		t.Helper()
+		r := newReconciler(time.Hour)
+		r.SignerPropagation = time.Hour
+		cp := controlPlane(t, namespace)
+		publishEndpoint(t, cp)
+		reconcile(t, r, cp)
+		deleteSecrets(t, cp, "dev-etcd-client-1")
+		reconcile(t, r, cp)
+		expectGenerations(t, cp, 2)
+		return cp, r
+	}
+	promote := func(t *testing.T, cp *lodiav1alpha1.ControlPlane, r *pki.Reconciler) {
+		t.Helper()
+		for range 2 {
+			reconcileOnce(t, r, cp)
+		}
+		backdate(t, cp, time.Hour+time.Second)
+		reconcileOnce(t, r, cp)
+		if secretsOf(t, cp)["dev-kubelet-signer-next"] != nil {
+			t.Fatal("the staged signer was not promoted past the propagation")
+		}
+		expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	}
+	expectLost := func(t *testing.T, cp *lodiav1alpha1.ControlPlane, message string) {
+		t.Helper()
+		if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != message+wayBack(cp) {
+			t.Errorf("CertificatesReady is %s %s: %q, want CAMissing %q", c.Status, c.Reason, c.Message, message+wayBack(cp))
+		}
+	}
+
+	for _, staged := range []bool{false, true} {
+		t.Run(fmt.Sprintf("both lost, staged %t", staged), func(t *testing.T) {
+			cp, r := beside(t, fmt.Sprintf("signer-lost-staged-%t", staged))
+			if staged {
+				dueSigner(t, cp)
+				reconcileOnce(t, r, cp)
+				if secretsOf(t, cp)["dev-kubelet-signer-next"] == nil {
+					t.Fatal("no signer was staged for the due one")
+				}
+			}
+			copies := secretsOf(t, cp)
+			lost := parseTLS(t, copies["dev-kubelet-signer"]).Cert
+			validity := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable)
+			deleteSecrets(t, cp, "dev-kubelet-signer", "dev-client-ca")
+			before := namespaceSecrets(t, cp.Namespace)
+			reconcileOnce(t, r, cp)
+			expectLost(t, cp, signerAlone)
+			if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
+				t.Errorf("a pass beside the lost signer and bundle wrote: %v, then %v", before, after)
+			}
+			if v := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable); !equality.Semantic.DeepEqual(v, validity) {
+				t.Errorf("CAValidityAcceptable is %+v, want it left as %+v", v, validity)
+			}
+
+			putBack(t, cp, copies["dev-client-ca"])
+			reconcileOnce(t, r, cp)
+			expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing)
+			if bundle := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey); !containsCert(bundle, lost) {
+				t.Errorf("the bundle put back holds %v, without the lost signer %s", subjects(bundle), lost.Subject.CommonName)
+			}
+			promote(t, cp, r)
+			if !containsCert(certificatesIn(t, cp, "dev-kubelet-signer", "replaced.crt"), lost) {
+				t.Errorf("the promoted signer records %v, without the lost one", subjects(certificatesIn(t, cp, "dev-kubelet-signer", "replaced.crt")))
+			}
+		})
+	}
+
+	t.Run("past a replacement, the bundle from client-ca-file", func(t *testing.T) {
+		cp, r := beside(t, "signer-lost-file")
+		before := secretsOf(t, cp)["dev-kubelet-signer"]
+		deleteSecrets(t, cp, "dev-kubelet-signer")
+		reconcileOnce(t, r, cp)
+		promote(t, cp, r)
+		copies := secretsOf(t, cp)
+		lost := parseTLS(t, copies["dev-kubelet-signer"]).Cert
+		clientCA := parseTLS(t, copies["dev-cakey-client"]).Cert
+		file := append(certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey), foreignSigner(t).Cert)
+		deleteSecrets(t, cp, "dev-kubelet-signer", "dev-client-ca")
+		reconcileOnce(t, r, cp)
+		expectLost(t, cp, signerAlone)
+		putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-client-ca"}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{lodiav1alpha1.CACertKey: mustBundle(t, signedBy(file, clientCA, time.Now())...)}})
+		reconcileOnce(t, r, cp)
+		expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing)
+		if bundle := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey); !containsCert(bundle, lost) {
+			t.Errorf("the bundle from client-ca-file holds %v, without the lost signer %s", subjects(bundle), lost.Subject.CommonName)
+		}
+		putBack(t, cp, before)
+		reconcileOnce(t, r, cp)
+		expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+		secrets := secretsOf(t, cp)
+		if !containsCert(certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey), lost) || !containsCert(certificatesIn(t, cp, "dev-kubelet-signer", "replaced.crt"), lost) {
+			t.Errorf("the lost signer %s is not in the bundle and the record of the copy put back", lost.Subject.CommonName)
+		}
+		if secrets["dev-kubelet-signer-next"] != nil {
+			t.Error("the staged signer was kept once a usable signer was back")
+		}
+	})
+
+	t.Run("the signer put back", func(t *testing.T) {
+		cp, r := beside(t, "signer-lost-signer-back")
+		copies := secretsOf(t, cp)
+		deleteSecrets(t, cp, "dev-kubelet-signer", "dev-client-ca")
+		reconcileOnce(t, r, cp)
+		expectLost(t, cp, signerAlone)
+		putBack(t, cp, copies["dev-kubelet-signer"])
+		reconcileOnce(t, r, cp)
+		expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+		if got := secretOf(t, cp, "dev-client-ca").Data[lodiav1alpha1.CACertKey]; !bytes.Equal(got, copies["dev-client-ca"].Data[lodiav1alpha1.CACertKey]) {
+			t.Error("the bundle was not written again as it was")
+		}
+	})
+
+	for _, row := range []struct {
+		name, namespace string
+		crt             []byte
+	}{
+		{"an empty ca.crt put back", "signer-lost-empty-bundle", []byte{}},
+		{"a ca.crt without a certificate put back", "signer-lost-no-certificate", []byte("not a certificate\n")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cp, r := beside(t, row.namespace)
+			deleteSecrets(t, cp, "dev-kubelet-signer", "dev-client-ca")
+			reconcileOnce(t, r, cp)
+			expectLost(t, cp, signerAlone)
+			putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-client-ca"}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{lodiav1alpha1.CACertKey: row.crt}})
+			before := namespaceSecrets(t, cp.Namespace)
+			reconcileOnce(t, r, cp)
+			expectLost(t, cp, signerAlone)
+			if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
+				t.Errorf("a pass beside the lost signer and a bundle without a certificate wrote: %v, then %v", before, after)
+			}
+		})
+	}
+
+	t.Run("beside a lost front-proxy CA", func(t *testing.T) {
+		cp, r := beside(t, "signer-lost-front-proxy")
+		deleteSecrets(t, cp, "dev-kubelet-signer", "dev-client-ca", "dev-cakey-front-proxy", "dev-front-proxy-ca")
+		reconcileOnce(t, r, cp)
+		frontProxy := "; dev-cakey-front-proxy and dev-front-proxy-ca are gone while etcd generation 2 exists, which the tenant's aggregated API servers trust: restore dev-cakey-front-proxy from a copy"
+		expectLost(t, cp, "missing or unreadable CA key: front-proxy, kubelet-signer; restore it or rotate the CA, nothing it signs is written"+frontProxy+"; "+clause)
+		want := "missing or unreadable CA key: front-proxy; restore it or rotate the CA, nothing it signs is written" + frontProxy
+		if v := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable); v.Status != metav1.ConditionUnknown || v.Reason != lodiav1alpha1.ReasonCAMissing || v.Message != want {
+			t.Errorf("CAValidityAcceptable is %s %s: %q, want Unknown CAMissing %q", v.Status, v.Reason, v.Message, want)
+		}
+	})
+
+	for _, kept := range []bool{true, false} {
+		t.Run(fmt.Sprintf("a client CA of one's own, the signer kept %t", kept), func(t *testing.T) {
+			cp, r := beside(t, fmt.Sprintf("signer-lost-own-%t", kept))
+			lost := []string{"dev-cakey-client", "dev-client-ca"}
+			if !kept {
+				lost = append(lost, "dev-kubelet-signer")
+			}
+			deleteSecrets(t, cp, lost...)
+			own, err := certs.NewCA("client-ca@own", time.Now(), 24*time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-cakey-client"}, Type: corev1.SecretTypeTLS, Data: map[string][]byte{lodiav1alpha1.TLSCertKey: mustPEM(t, own.Cert), lodiav1alpha1.TLSPrivateKeyKey: mustKeyPEM(t, own.Key)}})
+			reconcileOnce(t, r, cp)
+			expectLost(t, cp, signerAlone)
+			secrets := secretsOf(t, cp)
+			if secrets["dev-client-ca"] != nil || secrets["dev-kubelet-signer-next"] != nil {
+				t.Error("the bundle or a staged signer was written while no bundle holds the CA of one's own")
+			}
+			for _, name := range []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig", "dev-admin-kubeconfig"} {
+				if certs.Verify(leafOf(t, secrets[name]).Cert, own.Cert, time.Now()) != nil {
+					t.Errorf("%s is not under the client CA of one's own", name)
+				}
+			}
+			putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-client-ca"}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{lodiav1alpha1.CACertKey: mustPEM(t, own.Cert)}})
+			reconcileOnce(t, r, cp)
+			expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing)
+			promote(t, cp, r)
+			if certs.Verify(parseTLS(t, secretOf(t, cp, "dev-kubelet-signer")).Cert, own.Cert, time.Now()) != nil {
+				t.Error("the signer is not under the client CA of one's own")
+			}
+		})
+	}
+
+	t.Run("every generation gone too", func(t *testing.T) {
+		cp, r := beside(t, "signer-lost-generations")
+		var lost []string
+		for name, s := range secretsOf(t, cp) {
+			if s.Labels[lodiav1alpha1.EtcdCertificatesLabel] != "" {
+				lost = append(lost, name)
+			}
+		}
+		deleteSecrets(t, cp, append(lost, "dev-kubelet-signer", "dev-client-ca")...)
+		reconcileOnce(t, r, cp)
+		expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+		secrets := secretsOf(t, cp)
+		if secrets["dev-kubelet-signer-next"] != nil {
+			t.Error("the first signer of a tenant without a generation was staged")
+		}
+		expectBundle(t, cp, parseTLS(t, secrets["dev-cakey-client"]).Cert, parseTLS(t, secrets["dev-kubelet-signer"]).Cert, parseTLS(t, secrets["dev-cakey-kubeconfig-requests"]).Cert)
+	})
 }
 
 func TestALostClientCABundleIsWrittenAsItWas(t *testing.T) {
@@ -798,7 +1008,7 @@ func TestALostClientCABundleIsWrittenAsItWas(t *testing.T) {
 
 	t.Run("past a replacement and a lost request CA", func(t *testing.T) {
 		ctx := t.Context()
-		cp, r, now, replaced := promotedSigner(t, "signer-records-replaced")
+		cp, r, now, replaced := promotedSigner(t, "signer-records-replaced", false)
 		reconcileOnce(t, r, cp)
 		renewed := certificatesIn(t, cp, "dev-cakey-kubeconfig-requests", "replaced.crt")
 		if len(renewed) != 1 {
@@ -861,7 +1071,7 @@ func TestALostClientCABundleIsWrittenAsItWas(t *testing.T) {
 	})
 
 	t.Run("foreign certificates in dev-kubelet-signer's record", func(t *testing.T) {
-		cp, r, now, _ := promotedSigner(t, "signer-records-foreign")
+		cp, r, now, _ := promotedSigner(t, "signer-records-foreign", false)
 		reconcileOnce(t, r, cp)
 		before := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
 		foreign := foreignCertificates(t, cp, now.Now())
@@ -878,7 +1088,7 @@ func TestALostClientCABundleIsWrittenAsItWas(t *testing.T) {
 	})
 
 	t.Run("lost right after the promotion", func(t *testing.T) {
-		cp, r, _, replaced := promotedSigner(t, "signer-records-promotion")
+		cp, r, _, replaced := promotedSigner(t, "signer-records-promotion", false)
 		deleteSecrets(t, cp, "dev-client-ca")
 		reconcileOnce(t, r, cp)
 		if bundle := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey); !containsCert(bundle, replaced) {
@@ -915,14 +1125,20 @@ func TestALostClientCABundleIsWrittenAsItWas(t *testing.T) {
 	})
 }
 
-func promotedSigner(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, *pki.Reconciler, *clocktesting.FakePassiveClock, *x509.Certificate) {
+func promotedSigner(t *testing.T, namespace string, gateway bool) (*lodiav1alpha1.ControlPlane, *pki.Reconciler, *clocktesting.FakePassiveClock, *x509.Certificate) {
 	t.Helper()
 	start := time.Now()
 	now := clocktesting.NewFakePassiveClock(start)
 	r := newReconciler(time.Hour)
 	r.Clock = now
-	cp := controlPlane(t, namespace)
-	publishEndpoint(t, cp)
+	var cp *lodiav1alpha1.ControlPlane
+	if gateway {
+		cp = controlPlaneAt(t, namespace, gatewayEndpoint())
+		publishGatewayEndpoint(t, cp)
+	} else {
+		cp = controlPlane(t, namespace)
+		publishEndpoint(t, cp)
+	}
 	reconcile(t, r, cp)
 	first := parseTLS(t, secretOf(t, cp, "dev-kubelet-signer")).Cert
 	now.SetTime(start.Add(41 * time.Minute))

@@ -967,8 +967,10 @@ func TestARefusedTunnelSecretIsIssuingUntilTheNextPass(t *testing.T) {
 			publishGatewayEndpoint(t, cp)
 			reconcile(t, r, cp)
 			if name == "dev-cakey-tunnel" {
-				if err := k8s.Delete(ctx, secretOf(t, cp, "dev-tunnel-ca")); err != nil {
-					t.Fatal(err)
+				for lost, s := range secretsOf(t, cp) {
+					if lost == "dev-tunnel-ca" || s.Labels[lodiav1alpha1.EtcdCertificatesLabel] != "" {
+						deleteSecrets(t, cp, lost)
+					}
 				}
 			}
 			if err := k8s.Delete(ctx, secretOf(t, cp, name)); err != nil {

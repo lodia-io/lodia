@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
 	"k8s.io/client-go/tools/events"
+	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -102,6 +103,9 @@ func TestARestoreAdoptsNoSecret(t *testing.T) {
 					if !strings.Contains(got.Message, name) {
 						t.Errorf("the message %q does not name %s", got.Message, name)
 					}
+				}
+				if !strings.HasSuffix(got.Message, "; nothing is written until they are deleted") {
+					t.Errorf("the message %q names a Secret of its own put back, without an etcd generation of its own", got.Message)
 				}
 			}
 			if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
@@ -338,6 +342,100 @@ func TestARestoreIssuesNothingBeforeItsKeys(t *testing.T) {
 		expectGenerations(t, cp, 1)
 		expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 	})
+
+	for _, gone := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the configuration lost after the restore, the Backup gone %t", gone), func(t *testing.T) {
+			start := time.Now()
+			now := clocktesting.NewFakePassiveClock(start)
+			r := newReconciler(time.Hour)
+			r.Clock = now
+			cp := controlPlane(t, fmt.Sprintf("pki-restore-nothing-lost-%t", gone), restoring)
+			publishEndpoint(t, cp)
+			b := seal(t, cp.Namespace, encryptionConfiguration(t, secretboxKey()))
+			reconcile(t, r, cp)
+			restored(t, cp, b)
+			if gone {
+				removedByHand(t, b)
+			}
+			deleteSecrets(t, cp, "dev-encryption-config")
+			now.SetTime(start.Add(41 * time.Minute))
+			reconcileOnce(t, r, cp)
+			want := "missing or unreadable: dev-encryption-config; restore it, PKI never replaces a key it cannot read nor makes one beside an etcd generation" + wayBack(cp)
+			if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonSecretUnreadable || c.Message != want {
+				t.Errorf("CertificatesReady is %s: %q, want SecretUnreadable %q", c.Reason, c.Message, want)
+			}
+			if secretsOf(t, cp)["dev-encryption-config"] != nil {
+				t.Error("a configuration was written beside the restore's etcd generation")
+			}
+			expectGenerations(t, cp, 1, 2)
+		})
+	}
+}
+
+func TestABackupsKeysPutBackAreTaken(t *testing.T) {
+	for i, restore := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restored %t", restore), func(t *testing.T) {
+			ctx := t.Context()
+			r := newReconciler(time.Hour)
+			cp := lostCATenant(t, fmt.Sprintf("pki-backup-keys-back-%d", i), false, restore, r)
+			own := secretOf(t, cp, "dev-encryption-config")
+			b := &lodiav1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "self-1", Namespace: cp.Namespace}, Spec: lodiav1alpha1.BackupSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: cp.Name}}}
+			if err := k8s.Create(ctx, b); err != nil {
+				t.Fatal(err)
+			}
+			setReady(t, b, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+			keys := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: lodiav1alpha1.BackupEncryptionConfigSecretName(b.Name), Namespace: cp.Namespace, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name},
+					OwnerReferences: []metav1.OwnerReference{controllerOf(b)}, Finalizers: []string{lodiav1alpha1.RestoreSourceFinalizer}},
+				Type:      corev1.SecretTypeOpaque,
+				Immutable: new(true),
+				Data:      own.Data,
+			}
+			if err := k8s.Create(ctx, keys); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				err := k8s.Patch(context.Background(), keys, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`)))
+				if client.IgnoreNotFound(err) != nil {
+					t.Error(err)
+				}
+			})
+			deleteSecrets(t, cp, "dev-encryption-config")
+
+			withOwner := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-encryption-config", Namespace: cp.Namespace, Labels: keys.Labels, OwnerReferences: keys.OwnerReferences}, Type: keys.Type, Immutable: keys.Immutable, Data: keys.Data}
+			if err := k8s.Create(ctx, withOwner); err != nil {
+				t.Fatal(err)
+			}
+			reconcileOnce(t, r, cp)
+			expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonSecretsControlledElsewhere)
+			deleteSecrets(t, cp, "dev-encryption-config")
+
+			taken := func(t *testing.T, passes int) {
+				t.Helper()
+				for range passes {
+					reconcileOnce(t, r, cp)
+					expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+				}
+				s := secretOf(t, cp, "dev-encryption-config")
+				if !metav1.IsControlledBy(s, cp) || !maps.EqualFunc(s.Data, own.Data, bytes.Equal) {
+					t.Error("the configuration from the Backup's keys was not taken as it is")
+				}
+				if s.DeletionTimestamp != nil || len(s.Finalizers) > 0 || immutable(s) {
+					t.Errorf("the configuration put back is being deleted %t, has finalizers %v, immutable %t", s.DeletionTimestamp != nil, s.Finalizers, immutable(s))
+				}
+			}
+			putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-encryption-config", Labels: keys.Labels}, Type: keys.Type, Data: keys.Data})
+			taken(t, 1)
+
+			deleteSecrets(t, cp, "dev-encryption-config", keys.Name)
+			terminating := &corev1.Secret{}
+			if err := k8s.Get(ctx, client.ObjectKeyFromObject(keys), terminating); err != nil || terminating.DeletionTimestamp == nil {
+				t.Fatalf("%s is not being deleted: %v", keys.Name, err)
+			}
+			putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-encryption-config", Labels: terminating.Labels}, Type: terminating.Type, Data: terminating.Data})
+			taken(t, 2)
+		})
+	}
 }
 
 func TestARestoreCopiesTheBackupsKeysBehindANewOne(t *testing.T) {

@@ -60,7 +60,7 @@ The finalizer `lodia.io/restore-source` keeps a sealed `Backup` until each `Cont
 It holds `<backup>.encryption-config` as well, which the garbage collector deletes while a `Backup` deleted in the foreground still exists ([garbagecollector.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/controller/garbagecollector/garbagecollector.go#L634-L659)).
 A `ControlPlane` without that configuration holds the `Backup` only while those keys exist, whoever controls them: one created once they are gone could never get them, and would hold it for good.
 A `Backup` deleted before it is `Completed` goes at once, since no restore can use it.
-PKI adopts no Secret under its names for a restored `ControlPlane`: one that exists is `SecretsExist`.
+PKI adopts no Secret under its names for a restored `ControlPlane`: one that exists is `SecretsExist`, but one that names this `ControlPlane` as its controller, which is how a Secret of its own goes back after a loss.
 The platform backs up Lodia's Secrets, as it must for the CAs; a KMS provider is the long-term path, its key wrapped beside the snapshots.
 
 **A management cluster comes back only with its UIDs.**
