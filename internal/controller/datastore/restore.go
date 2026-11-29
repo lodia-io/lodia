@@ -492,15 +492,21 @@ func (r *Reconciler) tidyRestore(ctx context.Context, cp *lodiav1alpha1.ControlP
 // cluster (docs/decisions/restore-replaces-the-source.md). PKI backdates
 // every certificate by certs.Backdate and x509 keeps seconds, so NotBefore
 // plus that is the second PKI issued it in, never before the second of the
-// ControlPlane it was issued for.
+// ControlPlane it was issued for. PKI writes the bundle before every etcd
+// generation, so one missing or without ca.crt beside a generation was lost,
+// and the first Etcd waits for it: started meanwhile, it would run under
+// whichever cluster CA PKI writes next.
 func (r *Reconciler) caPredates(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*metav1.Condition, error) {
 	name := lodiav1alpha1.CABundleSecret.Name(cp.Name)
 	bundle := &corev1.Secret{}
-	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, bundle); err != nil {
-		return nil, client.IgnoreNotFound(err)
+	err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, bundle)
+	if client.IgnoreNotFound(err) != nil {
+		return nil, err
 	}
 	if len(bundle.Data[lodiav1alpha1.CACertKey]) == 0 {
-		return nil, nil
+		condition := notReady(lodiav1alpha1.ReasonWaitingForCertificates,
+			name+" does not exist or holds no ca.crt: PKI writes it before every etcd generation, so it is lost, and the first Etcd waits for it, since the age of the cluster CA it holds decides whether an empty etcd may start; CertificatesReady says what PKI needs")
+		return &condition, nil
 	}
 	cas, err := certutil.ParseCertsPEM(bundle.Data[lodiav1alpha1.CACertKey])
 	if err != nil {
@@ -509,8 +515,8 @@ func (r *Reconciler) caPredates(ctx context.Context, cp *lodiav1alpha1.ControlPl
 	for _, ca := range cas {
 		if issued := ca.NotBefore.Add(certs.Backdate); issued.Before(cp.CreationTimestamp.Time) {
 			condition := notReady(lodiav1alpha1.ReasonCAPredatesControlPlane, fmt.Sprintf(
-				"the cluster CA %s in %s was issued at %s, before this ControlPlane was created at %s: its Secrets came back and its data did not, and nodes that trust it would join an empty cluster. Restore the management cluster from a backup that keeps UIDs, or delete %s and %s for a new identity",
-				ca.Subject.String(), name, issued.UTC().Format(time.RFC3339), cp.CreationTimestamp.UTC().Format(time.RFC3339), name, cp.Name+"-cakey-cluster"))
+				"the cluster CA %s in %s was issued at %s, before this ControlPlane was created at %s: its Secrets came back and its data did not, and nodes that trust it would join an empty cluster. Restore the management cluster from a backup that keeps UIDs, or, for a new identity, write a new CA into %s, which PKI then writes into %s",
+				ca.Subject.String(), name, issued.UTC().Format(time.RFC3339), cp.CreationTimestamp.UTC().Format(time.RFC3339), cp.Name+"-cakey-cluster", name))
 			return &condition, nil
 		}
 	}

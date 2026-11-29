@@ -2018,22 +2018,58 @@ func TestACAOlderThanItsControlPlaneStartsNoEmptyEtcd(t *testing.T) {
 		create(t, bundle)
 		return ns, bundle
 	}
+	noEtcd := func(t *testing.T, ns string) {
+		t.Helper()
+		consistently(t, func() error {
+			if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: "old-etcd"}, &druidv1alpha1.Etcd{}); !apierrors.IsNotFound(err) {
+				return fmt.Errorf("want no Etcd, got %w", err)
+			}
+			return nil
+		})
+	}
+	newer := func(t *testing.T, bundle *corev1.Secret) {
+		t.Helper()
+		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(bundle), bundle); err != nil {
+			t.Fatal(err)
+		}
+		bundle.Data = caBundle(t, bundle.Namespace, "old", time.Now()).Data
+		if err := k8s.Update(t.Context(), bundle); err != nil {
+			t.Fatal(err)
+		}
+	}
 	t.Run("issued before", func(t *testing.T) {
 		ns, bundle := adopted(t, time.Second)
 		cp := getControlPlane(t, ns, "old")
 		writeGeneration(t, ns, "old", 1)
 		waitCondition(t, ns, "old", metav1.ConditionFalse, lodiav1alpha1.ReasonCAPredatesControlPlane, fmt.Sprintf(
-			"the cluster CA CN=cluster-ca@%s in old-ca-bundle was issued at %s, before this ControlPlane was created at %s: its Secrets came back and its data did not, and nodes that trust it would join an empty cluster. Restore the management cluster from a backup that keeps UIDs, or delete old-ca-bundle and old-cakey-cluster for a new identity",
+			"the cluster CA CN=cluster-ca@%s in old-ca-bundle was issued at %s, before this ControlPlane was created at %s: its Secrets came back and its data did not, and nodes that trust it would join an empty cluster. Restore the management cluster from a backup that keeps UIDs, or, for a new identity, write a new CA into old-cakey-cluster, which PKI then writes into old-ca-bundle",
 			ns, cp.CreationTimestamp.Add(-time.Second).UTC().Format(time.RFC3339), cp.CreationTimestamp.UTC().Format(time.RFC3339)))
-		consistently(t, func() error {
-			if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: "old-etcd"}, &druidv1alpha1.Etcd{}); !apierrors.IsNotFound(err) {
-				return fmt.Errorf("want no Etcd under an older CA, got %w", err)
-			}
-			return nil
-		})
+		noEtcd(t, ns)
 		if err := k8s.Delete(t.Context(), bundle); err != nil {
 			t.Fatal(err)
 		}
+		waitCondition(t, ns, "old", metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "old-ca-bundle does not exist or holds no ca.crt")
+		noEtcd(t, ns)
+		create(t, caBundle(t, ns, "old", time.Now()))
+		waitEtcd(t, ns, "old", nil)
+	})
+	t.Run("issued before, a newer CA written in place", func(t *testing.T) {
+		ns, bundle := adopted(t, time.Second)
+		writeGeneration(t, ns, "old", 1)
+		waitCondition(t, ns, "old", metav1.ConditionFalse, lodiav1alpha1.ReasonCAPredatesControlPlane, "Restore the management cluster from a backup that keeps UIDs")
+		newer(t, bundle)
+		waitEtcd(t, ns, "old", nil)
+	})
+	t.Run("an empty ca.crt", func(t *testing.T) {
+		ns := namespace(t)
+		createClass(t, newClass(ns, "Retain"))
+		create(t, controlPlane(ns, "old", ns))
+		bundle := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "old-ca-bundle", Namespace: ns, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: "old"}}, Data: map[string][]byte{lodiav1alpha1.CACertKey: nil}}
+		create(t, bundle)
+		writeGeneration(t, ns, "old", 1)
+		waitCondition(t, ns, "old", metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "old-ca-bundle does not exist or holds no ca.crt")
+		noEtcd(t, ns)
+		newer(t, bundle)
 		waitEtcd(t, ns, "old", nil)
 	})
 	t.Run("issued in the same second", func(t *testing.T) {

@@ -337,6 +337,9 @@ func writeGeneration(t *testing.T, ns, cp string, generation int, only ...contra
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: cp + "-ca-bundle"}, &corev1.Secret{}); apierrors.IsNotFound(err) {
+		create(t, caBundle(t, ns, cp, time.Now()))
+	}
 	for _, secret := range secrets {
 		if len(only) > 0 && !slices.ContainsFunc(only, func(certificate contract.EtcdCertificateRole) bool {
 			return secret.Name == contract.EtcdCertificateSecretName(cp, certificate, generation)
