@@ -48,7 +48,7 @@ func rollsOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) string {
 
 func rolledFor(c *lodiav1alpha1.ComponentsStatus) string {
 	var got []string
-	for _, s := range []lodiav1alpha1.ComponentStatus{c.APIServer, c.ControllerManager, c.Scheduler} {
+	for _, s := range []lodiav1alpha1.ComponentStatus{c.APIServer.ComponentStatus, c.ControllerManager, c.Scheduler} {
 		if s == (lodiav1alpha1.ComponentStatus{}) || s.MemberRestoreDetectedAt == nil {
 			got = append(got, "none")
 		} else {

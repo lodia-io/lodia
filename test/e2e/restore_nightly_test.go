@@ -386,7 +386,7 @@ func TestOneMemberRestoredThroughDeltas(t *testing.T) {
 				if c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c == nil || c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonReady {
 					return fmt.Errorf("DatastoreReady is %+v", c)
 				}
-				for _, c := range []lodiav1alpha1.ComponentStatus{cp.Status.Components.APIServer, cp.Status.Components.ControllerManager, cp.Status.Components.Scheduler} {
+				for _, c := range []lodiav1alpha1.ComponentStatus{cp.Status.Components.APIServer.ComponentStatus, cp.Status.Components.ControllerManager, cp.Status.Components.Scheduler} {
 					if c == (lodiav1alpha1.ComponentStatus{}) || c.MemberRestoreDetectedAt == nil || !c.MemberRestoreDetectedAt.Equal(&record.DetectedAt) {
 						return fmt.Errorf("status.components reports %+v", cp.Status.Components)
 					}

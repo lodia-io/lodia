@@ -653,7 +653,7 @@ func rolled(cp *lodiav1alpha1.ControlPlane, revision string) bool {
 	if s.Target == nil || s.Target.OperatorRevision != revision || s.Addons == nil || s.Addons.OperatorRevision != revision || s.Datastore.OperatorRevision != revision || s.Components == nil {
 		return false
 	}
-	for _, c := range []lodiav1alpha1.ComponentStatus{s.Components.APIServer, s.Components.ControllerManager, s.Components.Scheduler} {
+	for _, c := range []lodiav1alpha1.ComponentStatus{s.Components.APIServer.ComponentStatus, s.Components.ControllerManager, s.Components.Scheduler} {
 		if c.OperatorRevision != revision {
 			return false
 		}

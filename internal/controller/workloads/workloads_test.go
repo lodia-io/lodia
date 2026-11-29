@@ -76,6 +76,7 @@ type reads struct {
 	targets    map[client.ObjectKey]*lodiav1alpha1.Target
 	conditions map[client.ObjectKey][]metav1.Condition
 	dataHashes map[client.ObjectKey]string
+	datastores map[client.ObjectKey][]lodiav1alpha1.HostPort
 }
 
 func (r *reads) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -99,6 +100,7 @@ func (r *reads) Get(ctx context.Context, key client.ObjectKey, obj client.Object
 	}
 	r.targets[key] = cp.Status.Target.DeepCopy()
 	r.conditions[key] = slices.Clone(cp.Status.Conditions)
+	r.datastores[key] = slices.Clone(cp.Status.Datastore.Endpoints)
 	return nil
 }
 
@@ -127,6 +129,13 @@ func (r *reads) dataHashOf(key client.ObjectKey) (string, bool) {
 	return hash, ok
 }
 
+func (r *reads) datastoreOf(key client.ObjectKey) ([]lodiav1alpha1.HostPort, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	endpoints, ok := r.datastores[key]
+	return endpoints, ok
+}
+
 func TestMain(m *testing.M) {
 	testenv.SkipUnlessAvailable("the workloads controller tests")
 	gatewayAPI, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "sigs.k8s.io/gateway-api").Output()
@@ -144,7 +153,7 @@ func TestMain(m *testing.M) {
 	apiReader = mgr.GetAPIReader()
 	managerReads = &reads{
 		Client: mgr.GetClient(), paused: map[client.ObjectKey]int64{}, targets: map[client.ObjectKey]*lodiav1alpha1.Target{},
-		conditions: map[client.ObjectKey][]metav1.Condition{}, dataHashes: map[client.ObjectKey]string{},
+		conditions: map[client.ObjectKey][]metav1.Condition{}, dataHashes: map[client.ObjectKey]string{}, datastores: map[client.ObjectKey][]lodiav1alpha1.HostPort{},
 	}
 	reconciler := &workloads.Reconciler{Client: managerReads, Reader: apiReader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Revision: revision}
 	if err := reconciler.SetupWithManager(mgr, 1); err != nil {
@@ -1246,6 +1255,7 @@ func TestAWaitCountsTheDeploymentsWorkloadsControls(t *testing.T) {
 			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 				changeSpec(t, cp, auditArgs)
 				setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
+				conditionSeen(t, cp, lodiav1alpha1.ConditionDatastoreReady)
 			},
 			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 				setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued")
@@ -1255,6 +1265,7 @@ func TestAWaitCountsTheDeploymentsWorkloadsControls(t *testing.T) {
 			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 				changeSpec(t, cp, auditArgs)
 				setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued")
+				conditionSeen(t, cp, lodiav1alpha1.ConditionCertificatesReady)
 			},
 			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 				setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
@@ -1263,6 +1274,7 @@ func TestAWaitCountsTheDeploymentsWorkloadsControls(t *testing.T) {
 		"no status.datastore.endpoints": {
 			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 				applyStatus(t, cp, "test/datastore", map[string]any{})
+				datastoreSeen(t, cp)
 			},
 			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 				setDatastore(t, cp, lodiav1alpha1.HostPort{Host: "dev-etcd-client." + cp.Namespace + ".svc", Port: 2379})
@@ -1270,7 +1282,7 @@ func TestAWaitCountsTheDeploymentsWorkloadsControls(t *testing.T) {
 		},
 		"a Secret read once without its data hash": {
 			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-				setSecret(t, cp, lodiav1alpha1.KonnectivityKubeconfigSecret, "")
+				setSecretSeen(t, cp, lodiav1alpha1.KonnectivityKubeconfigSecret, "")
 			},
 			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 				setSecret(t, cp, lodiav1alpha1.KonnectivityKubeconfigSecret, "two")
@@ -1932,6 +1944,17 @@ func setDatastore(t *testing.T, cp *lodiav1alpha1.ControlPlane, endpoints ...lod
 	}})
 }
 
+func datastoreSeen(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	set := get(t, cp).Status.Datastore.Endpoints
+	testenv.Eventually(t, func() error {
+		if read, ok := managerReads.datastoreOf(client.ObjectKeyFromObject(cp)); !ok || !equality.Semantic.DeepEqual(read, set) {
+			return fmt.Errorf("the suite's manager last read status.datastore.endpoints %+v, want %+v", read, set)
+		}
+		return nil
+	})
+}
+
 func conditionSeen(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType string) {
 	t.Helper()
 	set := meta.FindStatusCondition(get(t, cp).Status.Conditions, conditionType)
@@ -2252,7 +2275,7 @@ func expectComponents(t *testing.T, cp *lodiav1alpha1.ControlPlane, want string)
 			return errors.New("status.components is absent")
 		}
 		var got []string
-		for _, s := range []lodiav1alpha1.ComponentStatus{c.APIServer, c.ControllerManager, c.Scheduler} {
+		for _, s := range []lodiav1alpha1.ComponentStatus{c.APIServer.ComponentStatus, c.ControllerManager, c.Scheduler} {
 			if s == (lodiav1alpha1.ComponentStatus{}) {
 				got = append(got, "absent")
 				continue

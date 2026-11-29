@@ -206,7 +206,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return r.hold(ctx, cp, tenant, objects, applied, available)
 	}
 
-	others, refused, applyErr := applyInventory(ctx, tenant, objects)
+	others, refused, written, applyErr := applyInventory(ctx, tenant, objects)
 	var rolled metav1.Condition
 	var rolloutErr error
 	_, _, answered := outcome(applyErr)
@@ -231,7 +231,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	addons := cp.Status.Addons
 	if applyErr == nil && len(refused) == 0 && len(others) == 0 {
-		addons = &lodiav1alpha1.Rendered{Version: v.Version, OperatorRevision: r.Revision}
+		addons = &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: v.Version, OperatorRevision: r.Revision}}
+	}
+	if addons != nil && rendersEndpoint(objects, written, ptr.Deref(cp.Status.Addons, lodiav1alpha1.AddonsStatus{}).Endpoint, cp.Status.Endpoint) {
+		addons = &lodiav1alpha1.AddonsStatus{Rendered: addons.Rendered, Endpoint: cp.Status.Endpoint}
 	}
 	switch {
 	case read && rolloutErr == nil:
@@ -281,7 +284,7 @@ func (r *Reconciler) hold(ctx context.Context, cp *lodiav1alpha1.ControlPlane, t
 	trying := objects != nil && (refusing || applied.Status != metav1.ConditionTrue)
 	var tried []*failure
 	if trying {
-		_, refused, err := applyInventory(ctx, tenant.dryRun(), objects)
+		_, refused, _, err := applyInventory(ctx, tenant.dryRun(), objects)
 		if f, ok := errors.AsType[*failure](err); ok && f.reason == lodiav1alpha1.ReasonRefused {
 			refused, err = append(refused, f), nil
 		}
@@ -640,6 +643,6 @@ func newCondition(cp *lodiav1alpha1.ControlPlane, conditionType string, status m
 // applyStatus writes only on a change, and everything Tenant owns every time:
 // both conditions and addons, since an apply that leaves one out removes it.
 // A path that changes no addons passes cp's, which Reconcile read live.
-func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlPlane, addons *lodiav1alpha1.Rendered, conditions ...metav1.Condition) error {
+func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlPlane, addons *lodiav1alpha1.AddonsStatus, conditions ...metav1.Condition) error {
 	return statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events}.ApplyInto(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions, Addons: addons}, !equality.Semantic.DeepEqual(cp.Status.Addons, addons))
 }

@@ -225,17 +225,18 @@ func prune(ctx context.Context, a tenantAPI, e entry) error {
 // the previous inventory lists and they do not and writes the inventory of
 // what it applied. The inventory names an object before Lodia first writes it,
 // so a pass that stops anywhere leaves nothing a later pass cannot prune. It
-// returns the refusals it went past, and the failure it stopped at: before
-// the first apply any failure, and after it one that is no answer.
-func applyInventory(ctx context.Context, a tenantAPI, objects []*unstructured.Unstructured) ([]foreignObject, []*failure, error) {
+// returns the refusals it went past, the objects whose apply went through,
+// and the failure it stopped at: before the first apply any failure, and
+// after it one that is no answer.
+func applyInventory(ctx context.Context, a tenantAPI, objects []*unstructured.Unstructured) ([]foreignObject, []*failure, []entry, error) {
 	previous, err := readInventory(ctx, a)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	previous = union(previous)
 	others, err := foreign(ctx, a, objects, previous)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var desired []entry
 	var writes []*unstructured.Unstructured
@@ -248,7 +249,7 @@ func applyInventory(ctx context.Context, a tenantAPI, objects []*unstructured.Un
 	stored := previous
 	if both := union(desired, previous); !slices.Equal(both, previous) {
 		if err := writeInventory(ctx, a, both); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		stored = both
 	}
@@ -260,23 +261,28 @@ func applyInventory(ctx context.Context, a tenantAPI, objects []*unstructured.Un
 		}
 		return err
 	}
+	var applied []entry
 	for _, obj := range writes {
-		if err := past(apply(ctx, a, obj)); err != nil {
-			return others, refused, err
+		err := apply(ctx, a, obj)
+		if err == nil {
+			applied = append(applied, entryOf(obj))
+		} else if past(err) != nil {
+			return others, refused, applied, err
 		}
 	}
 	if len(refused) > 0 {
-		return others, refused, nil
+		return others, refused, applied, nil
 	}
 	for _, e := range stale(previous, desired) {
 		if err := past(prune(ctx, a, e)); err != nil {
-			return others, refused, err
+			return others, refused, applied, err
 		}
 	}
 	if len(refused) == 0 && !slices.Equal(desired, stored) {
-		return others, refused, past(writeInventory(ctx, a, desired))
+		err := past(writeInventory(ctx, a, desired))
+		return others, refused, applied, err
 	}
-	return others, refused, nil
+	return others, refused, applied, nil
 }
 
 func apply(ctx context.Context, a tenantAPI, obj *unstructured.Unstructured) error {

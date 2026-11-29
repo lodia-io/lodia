@@ -255,7 +255,7 @@ func TestAHeldPassWritesNothingThatExistsAndTheGrantAppliesTheRender(t *testing.
 		}
 	}
 	expectAt(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, cp.Generation)
-	if got := *storedStatus(t, cp).Addons; got != (lodiav1alpha1.Rendered{Version: "v1.35.9", OperatorRevision: revision}) {
+	if got := storedStatus(t, cp).Addons.Rendered; got != (lodiav1alpha1.Rendered{Version: "v1.35.9", OperatorRevision: revision}) {
 		t.Errorf("status.addons is %+v after the grant, want v1.35.9 at %s", got, revision)
 	}
 }
@@ -893,7 +893,7 @@ func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
 	if got := image(t, admin, "kube-proxy"); got != "registry.k8s.io/kube-proxy:v1.35.9" {
 		t.Errorf("kube-proxy runs %s once the cache holds the grant, want v1.35.9", got)
 	}
-	if got := *storedStatus(t, cp).Addons; got != (lodiav1alpha1.Rendered{Version: "v1.35.9", OperatorRevision: revision}) {
+	if got := storedStatus(t, cp).Addons.Rendered; got != (lodiav1alpha1.Rendered{Version: "v1.35.9", OperatorRevision: revision}) {
 		t.Errorf("status.addons is %+v once the cache holds the grant", got)
 	}
 }

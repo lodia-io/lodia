@@ -543,6 +543,8 @@ spec:
       k8s-app: kube-proxy
   template:
     metadata:
+      annotations:
+        lodia.io/config-hash: 0f8210ce62b9490eef89dda41400ce3144f7c212d5933892464fa14bcdb3da77
       labels:
         k8s-app: kube-proxy
     spec:
