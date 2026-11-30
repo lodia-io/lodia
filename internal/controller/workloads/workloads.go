@@ -15,6 +15,7 @@ import (
 	"maps"
 	"net"
 	"net/netip"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -287,8 +288,12 @@ type outcome struct {
 // generation it describes when a held pass leaves both Services as stored,
 // with what the pass's dry run of the Services found.
 func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*outcome, error) {
-	api, konnectivity := service(cp), konnectivityService(cp)
-	if held, requeueAfter, err := r.controlledElsewhere(ctx, cp, api, konnectivity); err != nil || held != nil {
+	services := parts(cp)
+	objects := make([]client.Object, 0, len(services))
+	for _, p := range services {
+		objects = append(objects, p.svc)
+	}
+	if held, requeueAfter, err := r.controlledElsewhere(ctx, cp, objects...); err != nil || held != nil {
 		if err != nil {
 			return nil, err
 		}
@@ -301,11 +306,11 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 	sent := false
 	var named []string
 	var refusals error
-	for _, svc := range []*corev1.Service{api, konnectivity} {
-		applied, err := r.apply(ctx, cp, svc)
+	for _, p := range services {
+		applied, err := r.apply(ctx, cp, p.svc)
 		switch {
 		case apistatus.Refused(err):
-			named, refusals = append(named, kindAndName(svc)), errors.Join(refusals, err)
+			named, refusals = append(named, kindAndName(p.svc)), errors.Join(refusals, err)
 		case err != nil:
 			return nil, err
 		}
@@ -322,15 +327,15 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 	}
 	tried := &trial{}
 	if r.trying(cp) {
-		for _, svc := range []*corev1.Service{service(cp), konnectivityService(cp)} {
-			if err := r.try(ctx, tried, svc); err != nil {
+		for _, p := range parts(cp) {
+			if err := r.try(ctx, tried, p.svc); err != nil {
 				return nil, err
 			}
 		}
 	}
 	switch {
 	case cp.Spec.Endpoint.LoadBalancer != nil:
-		endpoint, balancer, unknown := loadBalancer(cp, api, konnectivity)
+		endpoint, balancer, unknown := loadBalancer(cp, services)
 		if kept := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady); kept != nil && !sent {
 			balancer = tried.on(balancer)
 			balancer.ObservedGeneration = kept.ObservedGeneration
@@ -348,7 +353,7 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		}
 		return out, errors.Join(err, tried.refusals)
 	case cp.Spec.Endpoint.NodePort != nil:
-		endpoint, waiting, err := r.nodePortEndpoint(ctx, cp, api, konnectivity, tried)
+		endpoint, waiting, err := r.nodePortEndpoint(ctx, cp, services[0].svc, services[1].svc, tried)
 		if err != nil {
 			return nil, err
 		}
@@ -849,9 +854,9 @@ func (r *Reconciler) refusedBalancer(ctx context.Context, cp *lodiav1alpha1.Cont
 		return nil, nil
 	}
 	var each []metav1.Condition
-	for _, svc := range []*corev1.Service{service(cp), konnectivityService(cp)} {
+	for _, p := range parts(cp) {
 		stored := &corev1.Service{}
-		switch err := r.Get(ctx, client.ObjectKeyFromObject(svc), stored); {
+		switch err := r.Get(ctx, client.ObjectKeyFromObject(p.svc), stored); {
 		case apierrors.IsNotFound(err):
 			continue
 		case err != nil:
@@ -859,7 +864,7 @@ func (r *Reconciler) refusedBalancer(ctx context.Context, cp *lodiav1alpha1.Cont
 		case !metav1.IsControlledBy(stored, cp):
 			continue
 		}
-		each = append(each, balancerReady(cp, stored))
+		each = append(each, balancerReady(stored, p.named, p.field))
 	}
 	if len(each) == 0 {
 		return as(lodiav1alpha1.ConditionLoadBalancerReady, refused), nil
@@ -1197,31 +1202,39 @@ func (r *Reconciler) controlledElsewhere(ctx context.Context, cp *lodiav1alpha1.
 // cached is an empty object of obj's kind as the cache holds it: ConfigMaps
 // as metadata alone.
 func cached(obj client.Object) client.Object {
-	switch obj.(type) {
-	case *corev1.Service:
-		return &corev1.Service{}
-	case *appsv1.Deployment:
-		return &appsv1.Deployment{}
-	case *networkingv1.NetworkPolicy:
-		return &networkingv1.NetworkPolicy{}
-	case *policyv1.PodDisruptionBudget:
-		return &policyv1.PodDisruptionBudget{}
-	case *gatewayv1.TLSRoute:
-		return &gatewayv1.TLSRoute{}
-	case *envoygateway.BackendTrafficPolicy:
-		return &envoygateway.BackendTrafficPolicy{}
-	default:
+	if _, ok := obj.(*corev1.ConfigMap); ok {
 		m := &metav1.PartialObjectMetadata{}
 		m.SetGroupVersionKind(obj.GetObjectKind().GroupVersionKind())
 		return m
 	}
+	return reflect.New(reflect.TypeOf(obj).Elem()).Interface().(client.Object)
+}
+
+// part is one of the two Services over the API server's pods, with what
+// loadBalancer mode reads for its part of the endpoint: the host the spec
+// names, the host published, and the spec's field that names the host.
+type part struct {
+	svc                     *corev1.Service
+	named, published, field string
+}
+
+// parts are the API server's Service and konnectivity's, in that order, each
+// freshly rendered.
+func parts(cp *lodiav1alpha1.ControlPlane) []part {
+	var api, konnectivity string
+	if lb := cp.Spec.Endpoint.LoadBalancer; lb != nil {
+		api, konnectivity = string(lb.Host), string(lb.KonnectivityHost())
+	}
+	return []part{
+		{svc: service(cp), named: api, published: cp.Status.Endpoint.APIServer.Host, field: "endpoint.loadBalancer"},
+		{svc: konnectivityService(cp), named: konnectivity, published: cp.Status.Endpoint.Konnectivity.Host, field: "endpoint.loadBalancer.konnectivity"},
+	}
 }
 
 // published is the endpoint of a pass that learns nothing of the addresses:
-// in loadBalancer mode the one at endpoint.loadBalancer.host and
-// endpoint.loadBalancer.konnectivity.host, each else at the host published,
-// built again since the rest follows from the spec, while both are known; in
-// the other modes the one published.
+// in loadBalancer mode the one at each part's host, the spec's else the one
+// published, built again since the rest follows from the spec, while both are
+// known; in the other modes the one published.
 func published(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.EndpointStatus {
 	lb := cp.Spec.Endpoint.LoadBalancer
 	switch {
@@ -1230,17 +1243,15 @@ func published(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.EndpointStatus {
 	case lb == nil:
 		return new(cp.Status.Endpoint)
 	}
-	api, konnectivity := cmp.Or(string(lb.Host), cp.Status.Endpoint.APIServer.Host), cmp.Or(konnectivityHost(lb), cp.Status.Endpoint.Konnectivity.Host)
-	if api == "" || konnectivity == "" {
-		return nil
+	var hosts []string
+	for _, p := range parts(cp) {
+		host := discovered(p.named, p.published, nil)
+		if host == "" {
+			return nil
+		}
+		hosts = append(hosts, host)
 	}
-	return atHosts(cp, api, konnectivity)
-}
-
-// konnectivityHost is endpoint.loadBalancer.konnectivity.host, empty when the
-// spec names none.
-func konnectivityHost(lb *lodiav1alpha1.LoadBalancerEndpoint) string {
-	return string(ptr.Deref(lb.Konnectivity, lodiav1alpha1.KonnectivityLoadBalancer{}).Host)
+	return atHosts(cp, hosts[0], hosts[1])
 }
 
 // atHosts is a load balancer's endpoint at the API server's host and
@@ -1259,7 +1270,7 @@ func atHosts(cp *lodiav1alpha1.ControlPlane, api, konnectivity string) *lodiav1a
 }
 
 // loadBalancer is the endpoint of loadBalancer mode, LoadBalancerReady over
-// the API server's Service and konnectivity's, and the names of the Services
+// the parts' Services, each as stored, and the names of the Services
 // whose part of the endpoint is unknown. The endpoint exists once both parts
 // are, each from its own Service and host: the spec's, or else the one
 // published, kept while an ingress entry of its Service still reports it, as a
@@ -1268,22 +1279,22 @@ func atHosts(cp *lodiav1alpha1.ControlPlane, api, konnectivity string) *lodiav1a
 // kubelet and agent name it. A new one is the first entry's host name, else
 // its IP, since apiserver-proxy and the agents dial either and a name outlives
 // its addresses.
-func loadBalancer(cp *lodiav1alpha1.ControlPlane, api, konnectivity *corev1.Service) (*lodiav1alpha1.EndpointStatus, metav1.Condition, []string) {
-	lb := cp.Spec.Endpoint.LoadBalancer
-	apiHost := discovered(string(lb.Host), cp.Status.Endpoint.APIServer.Host, api.Status.LoadBalancer.Ingress)
-	konnectivityHost := discovered(konnectivityHost(lb), cp.Status.Endpoint.Konnectivity.Host, konnectivity.Status.LoadBalancer.Ingress)
-	var unknown []string
-	if apiHost == "" {
-		unknown = append(unknown, api.Name)
-	}
-	if konnectivityHost == "" {
-		unknown = append(unknown, konnectivity.Name)
+func loadBalancer(cp *lodiav1alpha1.ControlPlane, services []part) (*lodiav1alpha1.EndpointStatus, metav1.Condition, []string) {
+	var hosts, unknown []string
+	var each []metav1.Condition
+	for _, p := range services {
+		host := discovered(p.named, p.published, p.svc.Status.LoadBalancer.Ingress)
+		if host == "" {
+			unknown = append(unknown, p.svc.Name)
+		}
+		hosts = append(hosts, host)
+		each = append(each, balancerReady(p.svc, p.named, p.field))
 	}
 	var endpoint *lodiav1alpha1.EndpointStatus
 	if len(unknown) == 0 {
-		endpoint = atHosts(cp, apiHost, konnectivityHost)
+		endpoint = atHosts(cp, hosts[0], hosts[1])
 	}
-	return endpoint, balancersReady([]metav1.Condition{balancerReady(cp, api), balancerReady(cp, konnectivity)}), unknown
+	return endpoint, balancersReady(each), unknown
 }
 
 // discovered is a part's host: the one named, else published while an
@@ -1324,15 +1335,9 @@ func balancersReady(each []metav1.Condition) metav1.Condition {
 }
 
 // balancerReady is LoadBalancerReady from what svc's load balancer reports,
-// compared with the host the spec names for it only when that is an IP
-// address: endpoint.loadBalancer.host for the API server's Service,
-// endpoint.loadBalancer.konnectivity.host for konnectivity's.
-func balancerReady(cp *lodiav1alpha1.ControlPlane, svc *corev1.Service) metav1.Condition {
-	lb := cp.Spec.Endpoint.LoadBalancer
-	host, field := string(lb.Host), "endpoint.loadBalancer"
-	if svc.Name == lodiav1alpha1.KonnectivityServiceName(cp.Name) {
-		host, field = konnectivityHost(lb), "endpoint.loadBalancer.konnectivity"
-	}
+// compared with host, the one the spec names for it at field, only when that
+// is an IP address.
+func balancerReady(svc *corev1.Service, host, field string) metav1.Condition {
 	var ips, addresses []string
 	for _, in := range svc.Status.LoadBalancer.Ingress {
 		if in.Hostname != "" {
@@ -1725,19 +1730,27 @@ func rolloutCount(d *appsv1.Deployment) lodiav1alpha1.RolloutCount {
 
 func (r *Reconciler) deletePodDisruptionBudgets(ctx context.Context, cp *lodiav1alpha1.ControlPlane) error {
 	for _, component := range components {
-		b := &policyv1.PodDisruptionBudget{}
-		if err := r.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: deploymentName(cp.Name, component)}, b); err != nil {
-			if apierrors.IsNotFound(err) {
-				continue
-			}
+		b := &policyv1.PodDisruptionBudget{
+			TypeMeta:   metav1.TypeMeta{APIVersion: "policy/v1", Kind: "PodDisruptionBudget"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: deploymentName(cp.Name, component)},
+		}
+		if err := r.deleteControlled(ctx, cp, b); err != nil {
 			return err
 		}
-		if !metav1.IsControlledBy(b, cp) {
-			continue
-		}
-		if err := client.IgnoreNotFound(r.Delete(ctx, b, client.Preconditions{UID: &b.UID})); err != nil {
-			return fmt.Errorf("delete PodDisruptionBudget %s: %w", b.Name, err)
-		}
+	}
+	return nil
+}
+
+func (r *Reconciler) deleteControlled(ctx context.Context, cp *lodiav1alpha1.ControlPlane, obj client.Object) error {
+	current := cached(obj)
+	if err := r.Get(ctx, client.ObjectKeyFromObject(obj), current); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !metav1.IsControlledBy(current, cp) {
+		return nil
+	}
+	if err := client.IgnoreNotFound(r.Delete(ctx, current, client.Preconditions{UID: new(current.GetUID())})); err != nil {
+		return fmt.Errorf("delete %s: %w", kindAndName(obj), err)
 	}
 	return nil
 }

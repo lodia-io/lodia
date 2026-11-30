@@ -79,7 +79,7 @@ func TestTheKonnectivityRoutesPolicySendsItsConnectionsToItsServicesClusterIP(t 
 	cp := gatewayRunning(t)
 	policy := eventuallyPolicy(t, cp)
 	want := envoygateway.BackendTrafficPolicySpec{
-		TargetRefs:  []envoygateway.TargetReference{{Group: gatewayv1.GroupName, Kind: "TLSRoute", Name: "dev-konnectivity"}},
+		TargetRefs:  []gatewayv1.LocalPolicyTargetReference{{Group: gatewayv1.GroupName, Kind: "TLSRoute", Name: "dev-konnectivity"}},
 		RoutingType: "Service",
 		MergeType:   "StrategicMerge",
 	}
@@ -159,7 +159,7 @@ func TestAPolicyAnotherOwnerKeepsIsReportedInRoutesReadyAndLeftAlone(t *testing.
 	deletePolicy(t, cp)
 	foreign := &envoygateway.BackendTrafficPolicy{
 		ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: "dev-konnectivity", OwnerReferences: []metav1.OwnerReference{foreignController()}},
-		Spec:       envoygateway.BackendTrafficPolicySpec{TargetRefs: []envoygateway.TargetReference{{Group: gatewayv1.GroupName, Kind: "TLSRoute", Name: "elsewhere"}}},
+		Spec:       envoygateway.BackendTrafficPolicySpec{TargetRefs: []gatewayv1.LocalPolicyTargetReference{{Group: gatewayv1.GroupName, Kind: "TLSRoute", Name: "elsewhere"}}},
 	}
 	if err := k8s.Create(t.Context(), foreign); err != nil {
 		t.Fatal(err)
@@ -255,5 +255,58 @@ func TestAPolicysWriteLeavesTheRouteChecksOnTheAPIServer(t *testing.T) {
 	}
 	if n := lists.Load(); n != 3 {
 		t.Errorf("the pass read the routes without the cache %d times, want once per route: the policy's write is not a write of the Gateway's fence", n)
+	}
+}
+
+func TestNoPolicyIsWrittenWhileAnotherOwnerKeepsTheKonnectivityRoute(t *testing.T) {
+	cp := gatewayRunning(t)
+	pause(t, cp)
+	deletePolicy(t, cp)
+	route := tlsRoute(t, cp.Namespace, "dev-konnectivity")
+	route.OwnerReferences = []metav1.OwnerReference{foreignController()}
+	if err := k8s.Update(t.Context(), route); err != nil {
+		t.Fatal(err)
+	}
+	passOf(t, operatorAt(unpaused(), revision), cp)
+	if c := routesReady(t, cp); c == nil || c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonObjectsControlledElsewhere {
+		t.Errorf("RoutesReady is %+v, want False ObjectsControlledElsewhere", c)
+	}
+	if p := policyOrNil(t, cp); p != nil {
+		t.Errorf("the pass wrote the policy of a konnectivity route another owner keeps: %+v", p.ObjectMeta)
+	}
+}
+
+func TestAnUnchangedPolicyIsAppliedOnAPassNotHeldAndItsRefusalIsReportedInRoutesReady(t *testing.T) {
+	cp := gatewayRunning(t)
+	pause(t, cp)
+	eventuallyPolicy(t, cp)
+	if err := heldPass(t, operatorAt(refusingPolicies(t, unpaused()), revision), cp); !apistatus.Refused(err) {
+		t.Fatalf("a pass whose unchanged policy is refused returned %v", err)
+	}
+	want := "every route is Accepted by Gateway " + cp.Namespace + "/shared; the API server refuses BackendTrafficPolicy dev-konnectivity; the reason is in Lodia's log"
+	if c := routesReady(t, cp); c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonRefused || c.Message != want {
+		t.Errorf("RoutesReady is %+v, want True Refused %q", c, want)
+	}
+}
+
+func TestAHeldPassTriesAnUnchangedPolicyByDryRun(t *testing.T) {
+	cp := gatewayRunning(t)
+	pause(t, cp)
+	refuseScheduler(t, cp.Namespace)
+	if err := heldPass(t, operatorAt(unpaused(), revision), cp); !apistatus.Refused(err) {
+		t.Fatalf("a pass whose Deployment is refused returned %v", err)
+	}
+	var tried atomic.Int32
+	counting := interceptor.NewClient(unpaused(), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+		if kindOf(t, obj) == "BackendTrafficPolicy" && dryRun(opts) {
+			tried.Add(1)
+		}
+		return c.Apply(ctx, obj, opts...)
+	}})
+	if err := heldPass(t, operatorAt(counting, next), cp); !apistatus.Refused(err) {
+		t.Fatalf("a held pass under the refusal returned %v", err)
+	}
+	if n := tried.Load(); n != 1 {
+		t.Errorf("the held pass tried the unchanged policy %d times by dry run, want once", n)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
 var (
@@ -43,16 +44,9 @@ type BackendTrafficPolicy struct {
 
 // BackendTrafficPolicySpec holds the fields Workloads writes.
 type BackendTrafficPolicySpec struct {
-	TargetRefs  []TargetReference `json:"targetRefs,omitempty"`
-	RoutingType string            `json:"routingType,omitempty"`
-	MergeType   string            `json:"mergeType,omitempty"`
-}
-
-// TargetReference names a route of the policy's namespace.
-type TargetReference struct {
-	Group string `json:"group"`
-	Kind  string `json:"kind"`
-	Name  string `json:"name"`
+	TargetRefs  []gatewayv1.LocalPolicyTargetReference `json:"targetRefs,omitempty"`
+	RoutingType string                                 `json:"routingType,omitempty"`
+	MergeType   string                                 `json:"mergeType,omitempty"`
 }
 
 // BackendTrafficPolicyList is a list of BackendTrafficPolicies.

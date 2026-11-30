@@ -168,6 +168,14 @@ func (e Endpoint) NodeProxy() bool {
 	return err != nil
 }
 
+// KonnectivityHost is konnectivity.host, empty when the spec names none.
+func (lb LoadBalancerEndpoint) KonnectivityHost() EndpointHost {
+	if lb.Konnectivity == nil {
+		return ""
+	}
+	return lb.Konnectivity.Host
+}
+
 // AdvertiseAddress is the address apiserver-proxy owns on every node where
 // it runs: apiServer.advertiseAddress, else DefaultAdvertiseAddress; empty
 // where it does not run.

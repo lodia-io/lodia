@@ -56,7 +56,7 @@ func readiness(cp *lodiav1alpha1.ControlPlane) []string {
 	switch e := cp.Spec.Endpoint; {
 	case e.Gateway != (lodiav1alpha1.GatewayEndpoint{}):
 		return slices.Concat([]string{lodiav1alpha1.ConditionRoutesReady}, build, reach)
-	case e.LoadBalancer != nil && (e.LoadBalancer.Host == "" || cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) && (e.LoadBalancer.Konnectivity == nil || e.LoadBalancer.Konnectivity.Host == "")):
+	case e.LoadBalancer != nil && (e.LoadBalancer.Host == "" || cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) && e.LoadBalancer.KonnectivityHost() == ""):
 		return slices.Concat([]string{lodiav1alpha1.ConditionLoadBalancerReady}, build, reach)
 	case e.LoadBalancer != nil:
 		return slices.Concat(build, []string{lodiav1alpha1.ConditionLoadBalancerReady}, reach)

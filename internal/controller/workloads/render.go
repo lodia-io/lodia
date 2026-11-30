@@ -92,21 +92,38 @@ func objectMeta(cp *lodiav1alpha1.ControlPlane, name string) metav1.ObjectMeta {
 	}
 }
 
-func service(cp *lodiav1alpha1.ControlPlane) *corev1.Service {
+func podService(cp *lodiav1alpha1.ControlPlane, name string, port corev1.ServicePort) *corev1.Service {
 	svc := &corev1.Service{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
-		ObjectMeta: objectMeta(cp, lodiav1alpha1.APIServerServiceName(cp.Name)),
+		ObjectMeta: objectMeta(cp, name),
 		Spec: corev1.ServiceSpec{
 			Type:     corev1.ServiceTypeNodePort,
 			Selector: podLabels(cp.Name, apiServer),
-			Ports:    []corev1.ServicePort{{Name: "https", Protocol: corev1.ProtocolTCP, Port: lodiav1alpha1.APIServerServicePort, TargetPort: intstr.FromString("https")}},
+			Ports:    []corev1.ServicePort{port},
 		},
 	}
 	if lb := cp.Spec.Endpoint.LoadBalancer; lb != nil {
-		balanced(svc, lb, lb.Annotations)
+		svc.Spec.Type = corev1.ServiceTypeLoadBalancer
+		if lb.Class != "" {
+			svc.Spec.LoadBalancerClass = new(lb.Class)
+		}
+		for _, cidr := range lb.SourceRanges {
+			svc.Spec.LoadBalancerSourceRanges = append(svc.Spec.LoadBalancerSourceRanges, string(cidr))
+		}
 	}
 	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
 		svc.Spec.Type = corev1.ServiceTypeClusterIP
+	}
+	return svc
+}
+
+func service(cp *lodiav1alpha1.ControlPlane) *corev1.Service {
+	svc := podService(cp, lodiav1alpha1.APIServerServiceName(cp.Name),
+		corev1.ServicePort{Name: "https", Protocol: corev1.ProtocolTCP, Port: lodiav1alpha1.APIServerServicePort, TargetPort: intstr.FromString("https")})
+	if lb := cp.Spec.Endpoint.LoadBalancer; lb != nil {
+		svc.Annotations = lb.Annotations
+	}
+	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
 		svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{Name: "tunnel", Protocol: corev1.ProtocolTCP, Port: tunnelPort, TargetPort: intstr.FromString("tunnel")})
 	}
 	return svc
@@ -117,36 +134,13 @@ func service(cp *lodiav1alpha1.ControlPlane) *corev1.Service {
 // new pod's konnectivity-server while its kube-apiserver waits for them, and
 // the API server's Service follows readiness alone.
 func konnectivityService(cp *lodiav1alpha1.ControlPlane) *corev1.Service {
-	svc := &corev1.Service{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
-		ObjectMeta: objectMeta(cp, lodiav1alpha1.KonnectivityServiceName(cp.Name)),
-		Spec: corev1.ServiceSpec{
-			Type:                     corev1.ServiceTypeNodePort,
-			Selector:                 podLabels(cp.Name, apiServer),
-			Ports:                    []corev1.ServicePort{{Name: "konnectivity", Protocol: corev1.ProtocolTCP, Port: konnectivityPort, TargetPort: intstr.FromString("konnectivity")}},
-			PublishNotReadyAddresses: true,
-		},
-	}
-	if lb := cp.Spec.Endpoint.LoadBalancer; lb != nil {
-		balanced(svc, lb, ptr.Deref(lb.Konnectivity, lodiav1alpha1.KonnectivityLoadBalancer{}).Annotations)
-	}
-	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
-		svc.Spec.Type = corev1.ServiceTypeClusterIP
+	svc := podService(cp, lodiav1alpha1.KonnectivityServiceName(cp.Name),
+		corev1.ServicePort{Name: "konnectivity", Protocol: corev1.ProtocolTCP, Port: konnectivityPort, TargetPort: intstr.FromString("konnectivity")})
+	svc.Spec.PublishNotReadyAddresses = true
+	if lb := cp.Spec.Endpoint.LoadBalancer; lb != nil && lb.Konnectivity != nil {
+		svc.Annotations = lb.Konnectivity.Annotations
 	}
 	return svc
-}
-
-// balanced makes svc a load balancer's, of the spec's class and source
-// ranges, with annotations.
-func balanced(svc *corev1.Service, lb *lodiav1alpha1.LoadBalancerEndpoint, annotations map[string]string) {
-	svc.Spec.Type = corev1.ServiceTypeLoadBalancer
-	svc.Annotations = annotations
-	if lb.Class != "" {
-		svc.Spec.LoadBalancerClass = new(lb.Class)
-	}
-	for _, cidr := range lb.SourceRanges {
-		svc.Spec.LoadBalancerSourceRanges = append(svc.Spec.LoadBalancerSourceRanges, string(cidr))
-	}
 }
 
 // routes are a gateway ControlPlane's TLSRoutes, one per hostname, to its
@@ -157,18 +151,18 @@ func routes(cp *lodiav1alpha1.ControlPlane) []*gatewayv1.TLSRoute {
 	gateway := cp.Spec.Endpoint.Gateway
 	var out []*gatewayv1.TLSRoute
 	for _, route := range []struct {
-		suffix   string
+		name     string
 		hostname lodiav1alpha1.Hostname
 		service  string
 		port     int32
 	}{
-		{apiServer, gateway.Hostnames.APIServer, lodiav1alpha1.APIServerServiceName(cp.Name), lodiav1alpha1.APIServerServicePort},
-		{"konnectivity", gateway.Hostnames.Konnectivity, lodiav1alpha1.KonnectivityServiceName(cp.Name), konnectivityPort},
-		{"tunnel", gateway.Hostnames.Tunnel, lodiav1alpha1.APIServerServiceName(cp.Name), tunnelPort},
+		{cp.Name + "-" + apiServer, gateway.Hostnames.APIServer, lodiav1alpha1.APIServerServiceName(cp.Name), lodiav1alpha1.APIServerServicePort},
+		{konnectivityRoute(cp.Name), gateway.Hostnames.Konnectivity, lodiav1alpha1.KonnectivityServiceName(cp.Name), konnectivityPort},
+		{cp.Name + "-tunnel", gateway.Hostnames.Tunnel, lodiav1alpha1.APIServerServiceName(cp.Name), tunnelPort},
 	} {
 		out = append(out, &gatewayv1.TLSRoute{
 			TypeMeta:   metav1.TypeMeta{APIVersion: gatewayv1.GroupVersion.String(), Kind: "TLSRoute"},
-			ObjectMeta: objectMeta(cp, cp.Name+"-"+route.suffix),
+			ObjectMeta: objectMeta(cp, route.name),
 			Spec: gatewayv1.TLSRouteSpec{
 				CommonRouteSpec: gatewayv1.CommonRouteSpec{ParentRefs: []gatewayv1.ParentReference{{
 					Group:       new(gatewayv1.Group(gatewayv1.GroupName)),
@@ -193,6 +187,8 @@ func routes(cp *lodiav1alpha1.ControlPlane) []*gatewayv1.TLSRoute {
 	return out
 }
 
+func konnectivityRoute(cp string) string { return cp + "-konnectivity" }
+
 // konnectivityPolicy has Envoy Gateway send the konnectivity route's
 // connections to its Service's cluster IP, where kube-proxy routes on the
 // EndpointSlices' ready, which the Service sets for every API server pod:
@@ -202,12 +198,12 @@ func routes(cp *lodiav1alpha1.ControlPlane) []*gatewayv1.TLSRoute {
 // https://github.com/envoyproxy/gateway/blob/v1.9.3/api/v1alpha1/backendtrafficpolicy_types.go#L149-L155).
 // @todo: remove, with its write and the kind's detection, once every Envoy Gateway release still supported upstream routes on ready (envoyproxy/gateway#10729) and the gateway gate pins one (todo.md).
 func konnectivityPolicy(cp *lodiav1alpha1.ControlPlane) *envoygateway.BackendTrafficPolicy {
-	name := cp.Name + "-konnectivity"
+	name := konnectivityRoute(cp.Name)
 	return &envoygateway.BackendTrafficPolicy{
 		TypeMeta:   metav1.TypeMeta{APIVersion: envoygateway.GroupVersion.String(), Kind: "BackendTrafficPolicy"},
 		ObjectMeta: objectMeta(cp, name),
 		Spec: envoygateway.BackendTrafficPolicySpec{
-			TargetRefs:  []envoygateway.TargetReference{{Group: gatewayv1.GroupName, Kind: "TLSRoute", Name: name}},
+			TargetRefs:  []gatewayv1.LocalPolicyTargetReference{{Group: gatewayv1.GroupName, Kind: "TLSRoute", Name: gatewayv1.ObjectName(name)}},
 			RoutingType: "Service",
 			MergeType:   "StrategicMerge",
 		},

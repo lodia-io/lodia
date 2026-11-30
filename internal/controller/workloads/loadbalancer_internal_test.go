@@ -34,6 +34,12 @@ func withKonnectivityHost(cp *lodiav1alpha1.ControlPlane, host lodiav1alpha1.End
 	return cp
 }
 
+func balancedOf(cp *lodiav1alpha1.ControlPlane, api, konnectivity *corev1.Service) []part {
+	balanced := parts(cp)
+	balanced[0].svc, balanced[1].svc = api, konnectivity
+	return balanced
+}
+
 func ingresses(entries ...string) *corev1.Service {
 	return ingressesOf("dev-kube-apiserver", entries...)
 }
@@ -82,46 +88,33 @@ func TestADiscoveredHostIsKeptWhileTheLoadBalancerReportsIt(t *testing.T) {
 		{"replaced by another address", "203.0.113.10", []string{"198.51.100.7"}, "198.51.100.7"},
 		{"a name replaced by an IP", "lb.example.com", []string{"198.51.100.7"}, "198.51.100.7"},
 	} {
-		t.Run("the API server's/"+c.name, func(t *testing.T) {
-			cp := withKonnectivityHost(balancerPlane("", "", "10.96.0.0/16"), "198.51.100.200")
-			if c.published != "" {
-				cp.Status.Endpoint = *atHosts(cp, c.published, "198.51.100.200")
-			}
-			endpoint, _, unknown := loadBalancer(cp, ingresses(c.ingress...), konnectivityIngresses())
-			got := ""
-			if endpoint != nil {
-				got = endpoint.APIServer.Host
-				if want := *atHosts(cp, got, "198.51.100.200"); *endpoint != want {
-					t.Errorf("the endpoint is %+v, want %+v", *endpoint, want)
-				}
-			}
-			if got != c.want || (got == "") != slices.Equal(unknown, []string{"dev-kube-apiserver"}) {
-				t.Errorf("the endpoint's host is %q and the Services unknown %q, want %q", got, unknown, c.want)
-			}
-		})
-		t.Run("konnectivity's/"+c.name, func(t *testing.T) {
-			cp := balancerPlane("198.51.100.100", "", "10.96.0.0/16")
-			if c.published != "" {
-				cp.Status.Endpoint = *atHosts(cp, "198.51.100.100", c.published)
-			}
-			endpoint, _, unknown := loadBalancer(cp, ingresses("198.51.100.100"), konnectivityIngresses(c.ingress...))
-			got := ""
-			if endpoint != nil {
-				got = endpoint.Konnectivity.Host
-				if want := *atHosts(cp, "198.51.100.100", got); *endpoint != want {
-					t.Errorf("the endpoint is %+v, want %+v", *endpoint, want)
-				}
-			}
-			if got != c.want || (got == "") != slices.Equal(unknown, []string{"dev-konnectivity"}) {
-				t.Errorf("konnectivity's host is %q and the Services unknown %q, want %q", got, unknown, c.want)
+		t.Run(c.name, func(t *testing.T) {
+			if got := discovered("", c.published, ingresses(c.ingress...).Status.LoadBalancer.Ingress); got != c.want {
+				t.Errorf("the host is %q, want %q", got, c.want)
 			}
 		})
 	}
+	t.Run("the API server's discovered address kept while an entry still reports it", func(t *testing.T) {
+		cp := withKonnectivityHost(balancerPlane("", "", "10.96.0.0/16"), "198.51.100.200")
+		cp.Status.Endpoint = *atHosts(cp, "203.0.113.10", "198.51.100.200")
+		endpoint, _, unknown := loadBalancer(cp, balancedOf(cp, ingresses("203.0.113.11", "203.0.113.10"), konnectivityIngresses()))
+		if want := atHosts(cp, "203.0.113.10", "198.51.100.200"); endpoint == nil || *endpoint != *want || unknown != nil {
+			t.Errorf("the endpoint is %+v and the Services unknown %q, want %+v", endpoint, unknown, *want)
+		}
+	})
+	t.Run("konnectivity's discovered address kept while an entry still reports it", func(t *testing.T) {
+		cp := balancerPlane("198.51.100.100", "", "10.96.0.0/16")
+		cp.Status.Endpoint = *atHosts(cp, "198.51.100.100", "203.0.113.10")
+		endpoint, _, unknown := loadBalancer(cp, balancedOf(cp, ingresses("198.51.100.100"), konnectivityIngresses("203.0.113.11", "203.0.113.10")))
+		if want := atHosts(cp, "198.51.100.100", "203.0.113.10"); endpoint == nil || *endpoint != *want || unknown != nil {
+			t.Errorf("the endpoint is %+v and the Services unknown %q, want %+v", endpoint, unknown, *want)
+		}
+	})
 	cp := balancerPlane("", "", "10.96.0.0/16")
-	if endpoint, _, unknown := loadBalancer(cp, ingresses(), konnectivityIngresses()); endpoint != nil || !slices.Equal(unknown, []string{"dev-kube-apiserver", "dev-konnectivity"}) {
+	if endpoint, _, unknown := loadBalancer(cp, balancedOf(cp, ingresses(), konnectivityIngresses())); endpoint != nil || !slices.Equal(unknown, []string{"dev-kube-apiserver", "dev-konnectivity"}) {
 		t.Errorf("neither load balancer with an address gives the endpoint %+v and the Services unknown %q", endpoint, unknown)
 	}
-	if endpoint, _, _ := loadBalancer(cp, ingresses("203.0.113.10"), konnectivityIngresses("203.0.113.11")); endpoint == nil || endpoint.Konnectivity != (lodiav1alpha1.HostPort{Host: "203.0.113.11", Port: 8132}) {
+	if endpoint, _, _ := loadBalancer(cp, balancedOf(cp, ingresses("203.0.113.10"), konnectivityIngresses("203.0.113.11"))); endpoint == nil || endpoint.Konnectivity != (lodiav1alpha1.HostPort{Host: "203.0.113.11", Port: 8132}) {
 		t.Errorf("konnectivity's own load balancer at another address gives the endpoint %+v", endpoint)
 	}
 }
@@ -134,7 +127,7 @@ func TestTheEndpointAtAHostIsTheSpecsWhateverTheLoadBalancerReports(t *testing.T
 		for _, konnectivity := range []lodiav1alpha1.EndpointHost{host, "203.0.113.11", "konnectivity.dev.example.com"} {
 			for _, ingress := range [][]string{nil, {"198.51.100.7"}, {"lb.example.com"}} {
 				cp := withKonnectivityHost(balancerPlane(host, "198.51.100.7", "10.96.0.0/16"), konnectivity)
-				endpoint, _, unknown := loadBalancer(cp, ingresses(ingress...), konnectivityIngresses(ingress...))
+				endpoint, _, unknown := loadBalancer(cp, balancedOf(cp, ingresses(ingress...), konnectivityIngresses(ingress...)))
 				want := lodiav1alpha1.EndpointStatus{
 					APIServer:    lodiav1alpha1.HostPort{Host: string(host), Port: 443},
 					Konnectivity: lodiav1alpha1.HostPort{Host: string(konnectivity), Port: 8132},
@@ -146,7 +139,7 @@ func TestTheEndpointAtAHostIsTheSpecsWhateverTheLoadBalancerReports(t *testing.T
 			}
 		}
 		cp := balancerPlane(host, "", "10.96.0.0/16")
-		if endpoint, _, unknown := loadBalancer(cp, ingresses("198.51.100.7"), konnectivityIngresses()); endpoint != nil || !slices.Equal(unknown, []string{"dev-konnectivity"}) {
+		if endpoint, _, unknown := loadBalancer(cp, balancedOf(cp, ingresses("198.51.100.7"), konnectivityIngresses())); endpoint != nil || !slices.Equal(unknown, []string{"dev-konnectivity"}) {
 			t.Errorf("host %s without konnectivity.host, and konnectivity's load balancer without an address: the endpoint is %+v and the Services unknown %q", host, endpoint, unknown)
 		}
 		if endpoint := published(cp); endpoint != nil {
@@ -155,84 +148,63 @@ func TestTheEndpointAtAHostIsTheSpecsWhateverTheLoadBalancerReports(t *testing.T
 	}
 	cp := withKonnectivityHost(balancerPlane("api.dev.example.com", "", "fd00:10:96::/108"), "2001:db8::11")
 	cp.Spec.APIServer = &lodiav1alpha1.APIServer{AdvertiseAddress: "fd12:3456:789a::1"}
-	if endpoint, _, _ := loadBalancer(cp, ingresses(), konnectivityIngresses()); endpoint == nil || endpoint.InCluster != (lodiav1alpha1.HostPort{Host: "fd12:3456:789a::1", Port: 6443}) {
+	if endpoint, _, _ := loadBalancer(cp, balancedOf(cp, ingresses(), konnectivityIngresses())); endpoint == nil || endpoint.InCluster != (lodiav1alpha1.HostPort{Host: "fd12:3456:789a::1", Port: 6443}) {
 		t.Errorf("a name with an advertise address gives the endpoint %+v", endpoint)
 	}
 }
 
 func TestLoadBalancerReadyFromWhatTheLoadBalancerReports(t *testing.T) {
-	const of = "the load balancer of Service dev-kube-apiserver"
+	const of, ofKonnectivity = "the load balancer of Service dev-kube-apiserver", "the load balancer of Service dev-konnectivity"
 	const repair = "the annotation of endpoint.loadBalancer.annotations that asks the load balancer for it is missing or was ignored"
+	const repairKonnectivity = "the annotation of endpoint.loadBalancer.konnectivity.annotations that asks the load balancer for it is missing or was ignored"
 	many := make([]string, 12)
 	for i := range many {
 		many[i] = fmt.Sprintf("198.51.100.%d", i+1)
 	}
 	for _, c := range []struct {
-		name    string
-		host    lodiav1alpha1.EndpointHost
-		cidr    lodiav1alpha1.CIDR
-		ingress []string
-		want    string
+		name, service      string
+		host, konnectivity lodiav1alpha1.EndpointHost
+		ingress            []string
+		want               string
 	}{
-		{"no host, no ingress", "", "10.96.0.0/16", nil, "False WaitingForLoadBalancer " + of + " reports no address yet"},
-		{"no host, an entry with nothing", "", "10.96.0.0/16", []string{""}, "False WaitingForLoadBalancer " + of + " reports no address yet"},
-		{"no host, an IP", "", "10.96.0.0/16", []string{"198.51.100.7"}, "True Ready " + of + " reports 198.51.100.7"},
-		{"no host, a host name and its IP", "", "10.96.0.0/16", []string{"lb.example.com+198.51.100.7"}, "True Ready " + of + " reports lb.example.com, 198.51.100.7"},
-		{"a name, no ingress", "api.dev.example.com", "10.96.0.0/16", nil, "False WaitingForLoadBalancer " + of + " reports no address yet"},
-		{"a name, an IP of no relation", "api.dev.example.com", "10.96.0.0/16", []string{"198.51.100.7"}, "True Ready " + of + " reports 198.51.100.7"},
-		{"an IP, no ingress", "203.0.113.10", "10.96.0.0/16", nil, "False WaitingForLoadBalancer " + of + " reports no address yet"},
-		{"an IP, the IP", "203.0.113.10", "10.96.0.0/16", []string{"203.0.113.10"}, "True Ready " + of + " reports endpoint.loadBalancer.host 203.0.113.10"},
-		{"an IP, among others", "203.0.113.10", "10.96.0.0/16", []string{"198.51.100.7", "lb.example.com+203.0.113.10"}, "True Ready " + of + " reports endpoint.loadBalancer.host 203.0.113.10"},
-		{"an IPv6 address spelled another way", "2001:db8::10", "fd00:10:96::/108", []string{"2001:DB8:0::10"}, "True Ready " + of + " reports endpoint.loadBalancer.host 2001:db8::10"},
-		{"an IP, host names alone", "203.0.113.10", "10.96.0.0/16", []string{"a.elb.example.com", "b.elb.example.com"},
+		{"no host, no ingress", "dev-kube-apiserver", "", "", nil, "False WaitingForLoadBalancer " + of + " reports no address yet"},
+		{"no host, an entry with nothing", "dev-kube-apiserver", "", "", []string{""}, "False WaitingForLoadBalancer " + of + " reports no address yet"},
+		{"no host, an IP", "dev-kube-apiserver", "", "", []string{"198.51.100.7"}, "True Ready " + of + " reports 198.51.100.7"},
+		{"no host, a host name and its IP", "dev-kube-apiserver", "", "", []string{"lb.example.com+198.51.100.7"}, "True Ready " + of + " reports lb.example.com, 198.51.100.7"},
+		{"a name, no ingress", "dev-kube-apiserver", "api.dev.example.com", "", nil, "False WaitingForLoadBalancer " + of + " reports no address yet"},
+		{"a name, an IP of no relation", "dev-kube-apiserver", "api.dev.example.com", "", []string{"198.51.100.7"}, "True Ready " + of + " reports 198.51.100.7"},
+		{"an IP, no ingress", "dev-kube-apiserver", "203.0.113.10", "", nil, "False WaitingForLoadBalancer " + of + " reports no address yet"},
+		{"an IP, the IP", "dev-kube-apiserver", "203.0.113.10", "", []string{"203.0.113.10"}, "True Ready " + of + " reports endpoint.loadBalancer.host 203.0.113.10"},
+		{"an IP, among others", "dev-kube-apiserver", "203.0.113.10", "", []string{"198.51.100.7", "lb.example.com+203.0.113.10"}, "True Ready " + of + " reports endpoint.loadBalancer.host 203.0.113.10"},
+		{"an IPv6 address spelled another way", "dev-kube-apiserver", "2001:db8::10", "", []string{"2001:DB8:0::10"}, "True Ready " + of + " reports endpoint.loadBalancer.host 2001:db8::10"},
+		{"an IP, host names alone", "dev-kube-apiserver", "203.0.113.10", "", []string{"a.elb.example.com", "b.elb.example.com"},
 			"True Unverified " + of + " reports the host names a.elb.example.com, b.elb.example.com and no IP address, so endpoint.loadBalancer.host 203.0.113.10 cannot be compared with them"},
-		{"an IP, another", "203.0.113.10", "10.96.0.0/16", []string{"198.51.100.7"},
+		{"an IP, another", "dev-kube-apiserver", "203.0.113.10", "", []string{"198.51.100.7"},
 			"False AddressMismatch " + of + " reports 198.51.100.7, not endpoint.loadBalancer.host 203.0.113.10: " + repair},
-		{"an IP, others beside host names", "203.0.113.10", "10.96.0.0/16", []string{"lb.example.com", "198.51.100.7+b.example.com", "198.51.100.8"},
+		{"an IP, others beside host names", "dev-kube-apiserver", "203.0.113.10", "", []string{"lb.example.com", "198.51.100.7+b.example.com", "198.51.100.8"},
 			"False AddressMismatch " + of + " reports 198.51.100.7, 198.51.100.8, not endpoint.loadBalancer.host 203.0.113.10: " + repair},
-		{"an IP, more others than a message names", "203.0.113.10", "10.96.0.0/16", many,
+		{"an IP, more others than a message names", "dev-kube-apiserver", "203.0.113.10", "", many,
 			"False AddressMismatch " + of + " reports " + strings.Join(many[:10], ", ") + " and 2 more, not endpoint.loadBalancer.host 203.0.113.10: " + repair},
+		{"konnectivity.host none, no ingress", "dev-konnectivity", "203.0.113.10", "", nil, "False WaitingForLoadBalancer " + ofKonnectivity + " reports no address yet"},
+		{"konnectivity.host none, beside an IP host, another address", "dev-konnectivity", "203.0.113.10", "", []string{"198.51.100.7"}, "True Ready " + ofKonnectivity + " reports 198.51.100.7"},
+		{"konnectivity.host a name, beside an IP host, an IP of no relation", "dev-konnectivity", "203.0.113.10", "konnectivity.dev.example.com", []string{"198.51.100.7"}, "True Ready " + ofKonnectivity + " reports 198.51.100.7"},
+		{"konnectivity.host an IP, the IP", "dev-konnectivity", "203.0.113.10", "203.0.113.11", []string{"203.0.113.11"}, "True Ready " + ofKonnectivity + " reports endpoint.loadBalancer.konnectivity.host 203.0.113.11"},
+		{"konnectivity.host an IP, the API server's host", "dev-konnectivity", "203.0.113.10", "203.0.113.11", []string{"203.0.113.10"},
+			"False AddressMismatch " + ofKonnectivity + " reports 203.0.113.10, not endpoint.loadBalancer.konnectivity.host 203.0.113.11: " + repairKonnectivity},
+		{"konnectivity.host an IP beside a name host, another", "dev-konnectivity", "api.dev.example.com", "203.0.113.11", []string{"198.51.100.7"},
+			"False AddressMismatch " + ofKonnectivity + " reports 198.51.100.7, not endpoint.loadBalancer.konnectivity.host 203.0.113.11: " + repairKonnectivity},
+		{"konnectivity.host an IP beside a name host, host names alone", "dev-konnectivity", "api.dev.example.com", "203.0.113.11", []string{"a.elb.example.com"},
+			"True Unverified " + ofKonnectivity + " reports the host names a.elb.example.com and no IP address, so endpoint.loadBalancer.konnectivity.host 203.0.113.11 cannot be compared with them"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			ready := balancerReady(balancerPlane(c.host, "", c.cidr), ingresses(c.ingress...))
+			balanced := parts(withKonnectivityHost(balancerPlane(c.host, "", "10.96.0.0/16"), c.konnectivity))
+			p := balanced[slices.IndexFunc(balanced, func(p part) bool { return p.svc.Name == c.service })]
+			ready := balancerReady(ingressesOf(c.service, c.ingress...), p.named, p.field)
 			if ready.Type != lodiav1alpha1.ConditionLoadBalancerReady {
 				t.Errorf("the condition is of type %s", ready.Type)
 			}
 			if got := fmt.Sprintf("%s %s %s", ready.Status, ready.Reason, ready.Message); got != c.want {
 				t.Errorf("LoadBalancerReady is %q, want %q", got, c.want)
-			}
-		})
-	}
-}
-
-func TestKonnectivitysLoadBalancerIsComparedWithAnIPKonnectivityHostAlone(t *testing.T) {
-	const of = "the load balancer of Service dev-konnectivity"
-	const repair = "the annotation of endpoint.loadBalancer.konnectivity.annotations that asks the load balancer for it is missing or was ignored"
-	for _, c := range []struct {
-		name               string
-		host, konnectivity lodiav1alpha1.EndpointHost
-		ingress            []string
-		want               string
-	}{
-		{"none, no ingress", "203.0.113.10", "", nil, "False WaitingForLoadBalancer " + of + " reports no address yet"},
-		{"none, beside an IP host, another address", "203.0.113.10", "", []string{"198.51.100.7"}, "True Ready " + of + " reports 198.51.100.7"},
-		{"a name, beside an IP host, an IP of no relation", "203.0.113.10", "konnectivity.dev.example.com", []string{"198.51.100.7"}, "True Ready " + of + " reports 198.51.100.7"},
-		{"an IP, the IP", "203.0.113.10", "203.0.113.11", []string{"203.0.113.11"}, "True Ready " + of + " reports endpoint.loadBalancer.konnectivity.host 203.0.113.11"},
-		{"an IP, the API server's host", "203.0.113.10", "203.0.113.11", []string{"203.0.113.10"},
-			"False AddressMismatch " + of + " reports 203.0.113.10, not endpoint.loadBalancer.konnectivity.host 203.0.113.11: " + repair},
-		{"an IP beside a name host, another", "api.dev.example.com", "203.0.113.11", []string{"198.51.100.7"},
-			"False AddressMismatch " + of + " reports 198.51.100.7, not endpoint.loadBalancer.konnectivity.host 203.0.113.11: " + repair},
-		{"an IP beside a name host, host names alone", "api.dev.example.com", "203.0.113.11", []string{"a.elb.example.com"},
-			"True Unverified " + of + " reports the host names a.elb.example.com and no IP address, so endpoint.loadBalancer.konnectivity.host 203.0.113.11 cannot be compared with them"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			cp := balancerPlane(c.host, "", "10.96.0.0/16")
-			if c.konnectivity != "" {
-				withKonnectivityHost(cp, c.konnectivity)
-			}
-			ready := balancerReady(cp, konnectivityIngresses(c.ingress...))
-			if got := fmt.Sprintf("%s %s %s", ready.Status, ready.Reason, ready.Message); got != c.want {
-				t.Errorf("konnectivity's LoadBalancerReady is %q, want %q", got, c.want)
 			}
 		})
 	}
@@ -262,11 +234,8 @@ func TestLoadBalancerReadyIsTheFirstOfBothServicesByRank(t *testing.T) {
 			"False WaitingForLoadBalancer " + api + " reports no address yet"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			cp := balancerPlane(c.host, "", "10.96.0.0/16")
-			if c.konnectivityHost != "" {
-				withKonnectivityHost(cp, c.konnectivityHost)
-			}
-			_, ready, _ := loadBalancer(cp, ingresses(c.apiIngress...), konnectivityIngresses(c.konnectivityIngress...))
+			cp := withKonnectivityHost(balancerPlane(c.host, "", "10.96.0.0/16"), c.konnectivityHost)
+			_, ready, _ := loadBalancer(cp, balancedOf(cp, ingresses(c.apiIngress...), konnectivityIngresses(c.konnectivityIngress...)))
 			if ready.Type != lodiav1alpha1.ConditionLoadBalancerReady {
 				t.Errorf("the condition is of type %s", ready.Type)
 			}

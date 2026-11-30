@@ -14,7 +14,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/statusapply"
 )
 
 const (
@@ -221,8 +220,15 @@ func TestARefusalWithOneServiceStoredReportsThatServicesLoadBalancer(t *testing.
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	for name, stored := range map[string]*corev1.Service{"the API server's": ingresses("203.0.113.10"), "konnectivity's": konnectivityIngresses("203.0.113.10")} {
-		t.Run(name, func(t *testing.T) {
+	for _, c := range []struct {
+		name, reports string
+		stored        *corev1.Service
+	}{
+		{"the API server's", "the load balancer of Service dev-kube-apiserver reports endpoint.loadBalancer.host 203.0.113.10", ingresses("203.0.113.10")},
+		{"konnectivity's", "the load balancer of Service dev-konnectivity reports endpoint.loadBalancer.konnectivity.host 203.0.113.10", konnectivityIngresses("203.0.113.10")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			stored := c.stored
 			cp := withKonnectivityHost(balancerPlane("203.0.113.10", "", "10.96.0.0/16"), "203.0.113.10")
 			cp.Namespace, cp.UID, cp.Generation = "team-a", "uid-1", 3
 			cp.Status.Conditions = []metav1.Condition{{Type: lodiav1alpha1.ConditionLoadBalancerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, ObservedGeneration: 2}}
@@ -234,9 +240,9 @@ func TestARefusalWithOneServiceStoredReportsThatServicesLoadBalancer(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := statusapply.Refusing(balancerReady(cp, stored), refused)
-			if got == nil || got.Status != metav1.ConditionTrue || got.Reason != lodiav1alpha1.ReasonRefused || got.Message != want.Message || got.ObservedGeneration != 2 {
-				t.Errorf("LoadBalancerReady is %+v, want True Refused %q at generation 2", got, want.Message)
+			want := c.reports + "; " + refused.Message
+			if got == nil || got.Status != metav1.ConditionTrue || got.Reason != lodiav1alpha1.ReasonRefused || got.Message != want || got.ObservedGeneration != 2 {
+				t.Errorf("LoadBalancerReady is %+v, want True Refused %q at generation 2", got, want)
 			}
 		})
 	}

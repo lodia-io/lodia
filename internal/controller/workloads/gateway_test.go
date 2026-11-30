@@ -643,7 +643,7 @@ func TestAYoungerControlPlaneDeletesOnlyTheRoutesItControls(t *testing.T) {
 	foreign := handmade(t, ns, "b-tunnel", "tunnel.same."+zone, ns, "tls", foreignController())
 	policy := &envoygateway.BackendTrafficPolicy{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "b-konnectivity", Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: b.Name}, OwnerReferences: []metav1.OwnerReference{controllerOf(b)}},
-		Spec:       envoygateway.BackendTrafficPolicySpec{TargetRefs: []envoygateway.TargetReference{{Group: gatewayv1.GroupName, Kind: "TLSRoute", Name: "b-konnectivity"}}},
+		Spec:       envoygateway.BackendTrafficPolicySpec{TargetRefs: []gatewayv1.LocalPolicyTargetReference{{Group: gatewayv1.GroupName, Kind: "TLSRoute", Name: "b-konnectivity"}}},
 	}
 	if err := k8s.Create(t.Context(), policy); err != nil {
 		t.Fatal(err)
