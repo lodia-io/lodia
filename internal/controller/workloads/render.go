@@ -30,6 +30,7 @@ import (
 	"go.lodia.io/lodia/internal/authnconfig"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/envoygateway"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -190,6 +191,27 @@ func routes(cp *lodiav1alpha1.ControlPlane) []*gatewayv1.TLSRoute {
 		})
 	}
 	return out
+}
+
+// konnectivityPolicy has Envoy Gateway send the konnectivity route's
+// connections to its Service's cluster IP, where kube-proxy routes on the
+// EndpointSlices' ready, which the Service sets for every API server pod:
+// Envoy Gateway drains an endpoint that is not serving, the pod not ready,
+// whatever its ready says
+// (https://github.com/envoyproxy/gateway/blob/v1.9.3/internal/gatewayapi/route.go#L3374-L3383,
+// https://github.com/envoyproxy/gateway/blob/v1.9.3/api/v1alpha1/backendtrafficpolicy_types.go#L149-L155).
+// @todo: remove, with its write and the kind's detection, once every Envoy Gateway release still supported upstream routes on ready (envoyproxy/gateway#10729) and the gateway gate pins one (todo.md).
+func konnectivityPolicy(cp *lodiav1alpha1.ControlPlane) *envoygateway.BackendTrafficPolicy {
+	name := cp.Name + "-konnectivity"
+	return &envoygateway.BackendTrafficPolicy{
+		TypeMeta:   metav1.TypeMeta{APIVersion: envoygateway.GroupVersion.String(), Kind: "BackendTrafficPolicy"},
+		ObjectMeta: objectMeta(cp, name),
+		Spec: envoygateway.BackendTrafficPolicySpec{
+			TargetRefs:  []envoygateway.TargetReference{{Group: gatewayv1.GroupName, Kind: "TLSRoute", Name: name}},
+			RoutingType: "Service",
+			MergeType:   "StrategicMerge",
+		},
+	}
 }
 
 func egressSelector() ([]byte, error) {

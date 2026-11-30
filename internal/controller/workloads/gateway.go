@@ -25,6 +25,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/envoygateway"
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/statusapply"
@@ -145,13 +146,16 @@ var routeReasons = []string{
 }
 
 // attach writes this ControlPlane's routes while it owns all three hostnames,
-// and deletes those it controls otherwise. Every write goes through write's
-// re-check; a route the cache holds as rendered gets none, so a pass that
-// changes nothing writes nothing on the Gateway, and a held pass writes only
-// a route the cache lacks, and, while it tries the grant, sends the render of
-// one it leaves as it is by dry run. The error of a refused route comes with
-// its condition, for the backoff, which stays True with the refusal, at the
-// generation it describes, while every route exists and is Accepted.
+// and, where Envoy Gateway's BackendTrafficPolicy is served, the konnectivity
+// route's policy after that route, and deletes those it controls otherwise.
+// Every route's write goes through write's re-check; a route the cache holds
+// as rendered gets none, so a pass that changes nothing writes nothing on the
+// Gateway, and a held pass writes only a route the cache lacks, and, while it
+// tries the grant, sends the render of one it leaves as it is by dry run; the
+// policy is written the same way, by writePolicy. The error of a refused route
+// comes with its condition, for the backoff, which stays True with the
+// refusal, at the generation it describes, while every route exists and is
+// Accepted.
 func (r *Reconciler) attach(ctx context.Context, cp *lodiav1alpha1.ControlPlane, gw *gatewayv1.Gateway, port int32) (*metav1.Condition, error) {
 	owners, err := r.owners(ctx, cp)
 	if err != nil {
@@ -160,6 +164,11 @@ func (r *Reconciler) attach(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	if len(owners) > 0 {
 		if err := r.deleteRoutes(ctx, cp); err != nil {
 			return nil, err
+		}
+		if r.BackendTrafficPolicy {
+			if err := r.deletePolicy(ctx, cp); err != nil {
+				return nil, err
+			}
 		}
 		var named []string
 		for _, hostname := range hostnames(cp) {
@@ -173,6 +182,7 @@ func (r *Reconciler) attach(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	var problems, served []routeProblem
 	var refusals error
 	tried := &trial{}
+	policy := konnectivityPolicy(cp)
 	for _, desired := range routes(cp) {
 		refused := routeProblem{lodiav1alpha1.ReasonRefused, fmt.Sprintf("%sTLSRoute %s%s", refuses, desired.Name, inTheLog)}
 		current := &gatewayv1.TLSRoute{}
@@ -213,6 +223,18 @@ func (r *Reconciler) attach(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		}
 		if message := notAccepted(current, cp.Spec.Endpoint.Gateway.ParentRef); message != "" {
 			problems = append(problems, routeProblem{lodiav1alpha1.ReasonRouteNotAccepted, message})
+		}
+		if r.BackendTrafficPolicy && desired.Name == policy.Spec.TargetRefs[0].Name {
+			problem, stands, err := r.writePolicy(ctx, cp, policy, tried)
+			switch {
+			case err != nil && !apistatus.Refused(err):
+				return nil, errors.Join(refusals, err)
+			case problem != nil && stands:
+				served = append(served, *problem)
+			case problem != nil:
+				problems = append(problems, *problem)
+			}
+			refusals = errors.Join(refusals, err)
 		}
 	}
 	refusals = errors.Join(refusals, tried.refusals)
@@ -303,21 +325,83 @@ func (r *Reconciler) deleteRoutes(ctx context.Context, cp *lodiav1alpha1.Control
 	return nil
 }
 
-// unchanged says whether the cached route is the render: its spec whole, since
-// an extra hostname is a second SNI and a weight of 0 stops the traffic,
-// Lodia's labels among its own, and Lodia's owner reference.
-func unchanged(current, desired *gatewayv1.TLSRoute) bool {
-	if !equality.Semantic.DeepEqual(current.Spec, desired.Spec) {
-		return false
+// writePolicy writes the konnectivity route's policy as attach writes a
+// route, but outside the Gateway's fence: the policy claims no hostname, and a
+// write there would stand, once cached, for every route written under the
+// fence. It returns the problem with the policy, whether a refused one stands
+// as it was, and the refusal's error.
+func (r *Reconciler) writePolicy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, desired *envoygateway.BackendTrafficPolicy, tried *trial) (*routeProblem, bool, error) {
+	current := &envoygateway.BackendTrafficPolicy{}
+	key := client.ObjectKeyFromObject(desired)
+	err := r.Get(ctx, key, current)
+	if apierrors.IsNotFound(err) {
+		err = r.Reader.Get(ctx, key, current)
 	}
-	for key, value := range desired.Labels {
-		if v, ok := current.Labels[key]; !ok || v != value {
+	switch {
+	case apierrors.IsNotFound(err):
+		current = nil
+	case err != nil:
+		return nil, false, err
+	default:
+		if owner := ownership.ControlledElsewhere(current, cp); owner != nil {
+			return &routeProblem{lodiav1alpha1.ReasonObjectsControlledElsewhere,
+				fmt.Sprintf("%s%s by %s %s (UID %s); Workloads writes no policy over it", keeps, kindAndName(desired), owner.Kind, owner.Name, owner.UID)}, false, nil
+		}
+	}
+	switch {
+	case current == nil || !r.held(cp) && !policyUnchanged(current, desired):
+		_, err := r.apply(ctx, cp, desired)
+		if apistatus.Refused(err) {
+			return &routeProblem{lodiav1alpha1.ReasonRefused, refuses + kindAndName(desired) + inTheLog}, current != nil, err
+		}
+		return nil, false, err
+	case r.trying(cp) && !policyUnchanged(current, desired):
+		return nil, false, r.try(ctx, tried, desired)
+	}
+	return nil, false, nil
+}
+
+// deletePolicy deletes the konnectivity route's policy if this ControlPlane
+// controls it, as the cache holds it.
+func (r *Reconciler) deletePolicy(ctx context.Context, cp *lodiav1alpha1.ControlPlane) error {
+	policy := konnectivityPolicy(cp)
+	current := &envoygateway.BackendTrafficPolicy{}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(policy), current); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !metav1.IsControlledBy(current, cp) {
+		return nil
+	}
+	if err := client.IgnoreNotFound(r.Delete(ctx, current, client.Preconditions{UID: &current.UID})); err != nil {
+		return fmt.Errorf("delete %s: %w", kindAndName(policy), err)
+	}
+	return nil
+}
+
+// unchanged says whether the cached route is the render: its spec whole, since
+// an extra hostname is a second SNI and a weight of 0 stops the traffic, and
+// Lodia's metadata.
+func unchanged(current, desired *gatewayv1.TLSRoute) bool {
+	return equality.Semantic.DeepEqual(current.Spec, desired.Spec) && ownMetadata(current, desired)
+}
+
+// policyUnchanged says whether the cached policy is the render: the fields
+// Workloads writes, and Lodia's metadata.
+func policyUnchanged(current, desired *envoygateway.BackendTrafficPolicy) bool {
+	return equality.Semantic.DeepEqual(current.Spec, desired.Spec) && ownMetadata(current, desired)
+}
+
+// ownMetadata says whether current carries desired's labels among its own and
+// its owner reference, Lodia's.
+func ownMetadata(current, desired metav1.Object) bool {
+	for key, value := range desired.GetLabels() {
+		if v, ok := current.GetLabels()[key]; !ok || v != value {
 			return false
 		}
 	}
-	own := desired.OwnerReferences[0]
-	i := slices.IndexFunc(current.OwnerReferences, func(ref metav1.OwnerReference) bool { return ref.UID == own.UID })
-	return i >= 0 && equality.Semantic.DeepEqual(current.OwnerReferences[i], own)
+	own := desired.GetOwnerReferences()[0]
+	i := slices.IndexFunc(current.GetOwnerReferences(), func(ref metav1.OwnerReference) bool { return ref.UID == own.UID })
+	return i >= 0 && equality.Semantic.DeepEqual(current.GetOwnerReferences()[i], own)
 }
 
 // write applies route unless another route on its Gateway holds its hostname,

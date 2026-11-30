@@ -334,7 +334,7 @@ func run(t *testing.T, cfg *rest.Config) func() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := operator.Setup(mgr, operator.Inputs{Config: operator.DefaultConfig(), Version: "v0.0.0-test", SignerImage: "registry.example/lodia-signer:test", TunnelImage: "registry.example/lodia-tunnel:test", EtcdDruidVersion: "v0.39.2", EtcdDruidNamespace: "etcd-druid", EtcdDruidDeployment: "etcd-druid", EtcdDruidStatusSync: 15 * time.Second, OperatorNamespace: "lodia-system", GatewayAPI: true}); err != nil {
+	if _, err := operator.Setup(mgr, operator.Inputs{Config: operator.DefaultConfig(), Version: "v0.0.0-test", SignerImage: "registry.example/lodia-signer:test", TunnelImage: "registry.example/lodia-tunnel:test", EtcdDruidVersion: "v0.39.2", EtcdDruidNamespace: "etcd-druid", EtcdDruidDeployment: "etcd-druid", EtcdDruidStatusSync: 15 * time.Second, OperatorNamespace: "lodia-system", Served: operator.Served{GatewayAPI: true}}); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

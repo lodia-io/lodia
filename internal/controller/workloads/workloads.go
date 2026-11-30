@@ -51,6 +51,7 @@ import (
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/authnconfig"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/envoygateway"
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/live"
 	"go.lodia.io/lodia/internal/ownership"
@@ -107,6 +108,9 @@ type Reconciler struct {
 	// GatewayAPI says whether the management cluster served TLSRoute and
 	// Gateway when the operator started.
 	GatewayAPI bool
+	// BackendTrafficPolicy says whether it served Envoy Gateway's
+	// BackendTrafficPolicy then.
+	BackendTrafficPolicy bool
 	// Revision is the running operator revision, which Workloads renders
 	// with once Lifecycle grants it in status.target.operatorRevision.
 	Revision string
@@ -151,6 +155,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 			Watches(&gatewayv1.TLSRoute{}, handler.EnqueueRequestsFromMapFunc(r.holders)).
 			Watches(&gatewayv1.Gateway{}, handler.EnqueueRequestsFromMapFunc(r.parented), builder.WithPredicates(listenersChanged)).
 			Watches(&lodiav1alpha1.ControlPlane{}, handler.EnqueueRequestsFromMapFunc(r.sharers), builder.WithPredicates(createdOrDeleted))
+	}
+	if r.BackendTrafficPolicy {
+		b = b.Owns(&envoygateway.BackendTrafficPolicy{})
 	}
 	return b.Complete(r)
 }
@@ -199,6 +206,7 @@ func restartOnlyNames(cp string) []string {
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=tlsroutes,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways,verbs=list;watch
+// +kubebuilder:rbac:groups=gateway.envoyproxy.io,resources=backendtrafficpolicies,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -1200,6 +1208,8 @@ func cached(obj client.Object) client.Object {
 		return &policyv1.PodDisruptionBudget{}
 	case *gatewayv1.TLSRoute:
 		return &gatewayv1.TLSRoute{}
+	case *envoygateway.BackendTrafficPolicy:
+		return &envoygateway.BackendTrafficPolicy{}
 	default:
 		m := &metav1.PartialObjectMetadata{}
 		m.SetGroupVersionKind(obj.GetObjectKind().GroupVersionKind())

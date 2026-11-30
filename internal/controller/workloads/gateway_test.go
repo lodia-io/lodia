@@ -38,6 +38,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/controller/workloads"
+	"go.lodia.io/lodia/internal/envoygateway"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -640,12 +641,22 @@ func TestAYoungerControlPlaneDeletesOnlyTheRoutesItControls(t *testing.T) {
 	controlled := handmade(t, ns, "b-kube-apiserver", "api.same."+zone, ns, "tls", controllerOf(b))
 	orphan := handmade(t, ns, "b-konnectivity", "konnectivity.same."+zone, ns, "tls")
 	foreign := handmade(t, ns, "b-tunnel", "tunnel.same."+zone, ns, "tls", foreignController())
+	policy := &envoygateway.BackendTrafficPolicy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "b-konnectivity", Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: b.Name}, OwnerReferences: []metav1.OwnerReference{controllerOf(b)}},
+		Spec:       envoygateway.BackendTrafficPolicySpec{TargetRefs: []envoygateway.TargetReference{{Group: gatewayv1.GroupName, Kind: "TLSRoute", Name: "b-konnectivity"}}},
+	}
+	if err := k8s.Create(t.Context(), policy); err != nil {
+		t.Fatal(err)
+	}
 	testenv.Eventually(t, func() error {
 		if err := expectRoutes(b, metav1.ConditionFalse, lodiav1alpha1.ReasonHostnameConflict); err != nil {
 			return err
 		}
 		if tlsRouteOrNil(t, ns, controlled.Name) != nil {
 			return errors.New("the route b controls is still there")
+		}
+		if policyOrNil(t, b) != nil {
+			return errors.New("the policy b controls is still there")
 		}
 		return nil
 	})

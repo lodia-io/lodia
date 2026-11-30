@@ -95,11 +95,11 @@ func operate(s operatorSettings) error {
 	cfg.QPS = -1
 	counted := &requests{all: map[string]int64{}, tracked: map[string]int64{}}
 	cfg.Wrap(counted.wrap)
-	gatewayAPI, err := operator.GatewayAPI(cfg)
+	served, err := operator.Discover(cfg)
 	if err != nil {
 		return err
 	}
-	cache, err := operator.Cache(gatewayAPI)
+	cache, err := operator.Cache(served.GatewayAPI)
 	if err != nil {
 		return err
 	}
@@ -114,7 +114,7 @@ func operate(s operatorSettings) error {
 	config.Fleet.MaxConcurrentRollouts = s.MaxConcurrentRollouts
 	in := operator.Inputs{
 		Config: config, Version: s.Version, SignerImage: "registry.example/lodia-signer:fleet", TunnelImage: "registry.example/lodia-tunnel:fleet",
-		EtcdDruidVersion: druidVersion, EtcdDruidNamespace: druidNamespace, EtcdDruidDeployment: druidDeployment, EtcdDruidStatusSync: 15 * time.Second, OperatorNamespace: operatorNamespace, GatewayAPI: gatewayAPI,
+		EtcdDruidVersion: druidVersion, EtcdDruidNamespace: druidNamespace, EtcdDruidDeployment: druidDeployment, EtcdDruidStatusSync: 15 * time.Second, OperatorNamespace: operatorNamespace, Served: served,
 		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "tcp", s.Tenants)
 		},
