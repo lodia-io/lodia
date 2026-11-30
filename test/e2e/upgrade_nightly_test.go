@@ -143,7 +143,7 @@ func TestHighAvailabilityUpgrade(t *testing.T) {
 		upgrade *watchedUpgrade
 	)
 	key := client.ObjectKey{Namespace: "team-upgrade-ha", Name: controlPlane}
-	f := features.New("nightly on kind: a minor upgrade of a highly available tenant under two loops").
+	f := features.New("nightly on kind: a minor upgrade of a highly available tenant under three loops").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
 			startStore(ctx, t, k8s)
@@ -168,11 +168,11 @@ func TestHighAvailabilityUpgrade(t *testing.T) {
 				return coreDNSAvailable(ctx, access.client)
 			})
 			loops = startLoops(ctx, t, cfg, k8s, access, key, node, loop)
-			before = readLoops(ctx, t, "both loops answer on new and reused connections", loops)
+			before = readLoops(ctx, t, "every loop answers on new and reused connections", loops)
 			upgrade = watchUpgrade(ctx, t, k8s, key)
 			return ctx
 		}).
-		Assess("the upgrade ends with every part at the new version and neither loop lost a request", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("the upgrade ends with every part at the new version and no loop lost a request", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			setVersionTo(ctx, t, k8s, key, to)
 			expectBackupCompleted(ctx, t, k8s, key, "1.37", from, to, upgrade)
 			until(ctx, t, 15*time.Minute, "the upgrade ends at "+to, func(ctx context.Context) error {

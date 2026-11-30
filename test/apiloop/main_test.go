@@ -4,11 +4,16 @@
 package main
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 const internalError = `{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"etcdserver: leader changed","code":500}`
@@ -28,7 +33,7 @@ func answering(t *testing.T, retryAfter string, status int) *httptest.Server {
 
 func TestAFailedAnswerNamesItsBodyAndRetryAfter(t *testing.T) {
 	server := answering(t, "", http.StatusInternalServerError)
-	_, followed, err := get(t.Context(), server.Client(), server.URL, time.Second)
+	_, followed, err := call(t.Context(), server.Client(), request{url: server.URL}, time.Second)
 	if err == nil {
 		t.Fatal("a 500 returned no error")
 	}
@@ -44,7 +49,7 @@ func TestAFailedAnswerNamesItsBodyAndRetryAfter(t *testing.T) {
 
 func TestAFollowedRetryAfterKeepsTheAnswerThatAskedForIt(t *testing.T) {
 	server := answering(t, "0", http.StatusServiceUnavailable)
-	_, followed, err := get(t.Context(), server.Client(), server.URL, time.Second)
+	_, followed, err := call(t.Context(), server.Client(), request{url: server.URL}, time.Second)
 	if err == nil {
 		t.Fatal("two 503s returned no error")
 	}
@@ -61,11 +66,57 @@ func TestABodyLongerThanTheBoundIsCut(t *testing.T) {
 		_, _ = w.Write([]byte(strings.Repeat("x", 2*maxFailedBody)))
 	}))
 	t.Cleanup(server.Close)
-	_, _, err := get(t.Context(), server.Client(), server.URL, time.Second)
+	_, _, err := call(t.Context(), server.Client(), request{url: server.URL}, time.Second)
 	if err == nil {
 		t.Fatal("a 500 returned no error")
 	}
 	if got := strings.Count(err.Error(), "x"); got != maxFailedBody {
 		t.Errorf("the error holds %d bytes of the body, want %d", got, maxFailedBody)
+	}
+}
+
+func patched(t *testing.T, status int, answer string) (*httptest.Server, chan string) {
+	t.Helper()
+	asked := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		asked <- r.Method + " " + r.URL.Path + " " + r.Header.Get("Content-Type") + " " + string(body)
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(answer))
+	}))
+	t.Cleanup(server.Close)
+	return server, asked
+}
+
+func TestAWriteIsAMergePatchOfTheConfigMapAndItsAnswerIsNeverAnEmptySlice(t *testing.T) {
+	server, asked := patched(t, http.StatusOK, `{"kind":"ConfigMap","apiVersion":"v1","metadata":{"name":"apiloop"},"data":{"apiloop":"unchanged"}}`)
+	empty, followed, err := call(t.Context(), server.Client(), request{url: server.URL + "/api/v1/namespaces/w/configmaps/apiloop", patch: []byte(writePatch)}, time.Second)
+	if err != nil || empty || followed != "" {
+		t.Fatalf("a ConfigMap answered 200 returned empty %t, followed %q, %v; want not empty, nothing followed, no error", empty, followed, err)
+	}
+	close(asked)
+	var got []string
+	for a := range asked {
+		got = append(got, a)
+	}
+	if want := "PATCH /api/v1/namespaces/w/configmaps/apiloop application/merge-patch+json " + writePatch; len(got) != 1 || got[0] != want {
+		t.Errorf("the server was asked %q, want only %q", got, want)
+	}
+}
+
+func TestAFailedWriteNamesItsBodyInTheFormTheSuiteReads(t *testing.T) {
+	server, _ := patched(t, http.StatusInternalServerError, internalError)
+	_, _, err := call(t.Context(), server.Client(), request{url: server.URL, patch: []byte(writePatch)}, time.Second)
+	if err == nil {
+		t.Fatal("a 500 returned no error")
+	}
+	quoted, ok := strings.CutPrefix(err.Error(), `status 500 Internal Server Error, Retry-After "", body `)
+	if !ok {
+		t.Fatalf("the error %q does not start as test/e2e's tolerable reads it", err)
+	}
+	body, unquoteErr := strconv.Unquote(quoted)
+	var status metav1.Status
+	if unquoteErr != nil || json.Unmarshal([]byte(body), &status) != nil || status.Message != "etcdserver: leader changed" {
+		t.Errorf("the body in %q is not the answer's Status, quoted: %v, %+v", err, unquoteErr, status)
 	}
 }

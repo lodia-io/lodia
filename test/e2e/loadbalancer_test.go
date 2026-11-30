@@ -39,6 +39,7 @@ type balanced struct {
 	class  string
 	access *tenantAccess
 	node   string
+	loops  []apiLoopRun
 }
 
 func TestLoadBalancerGate(t *testing.T) {
@@ -99,6 +100,10 @@ func TestLoadBalancerGate(t *testing.T) {
 		Assess("a node joins, default/kubernetes is host:443 with no apiserver-proxy, and a pod reaches its API through https://kubernetes.default", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			direct.access = connect(t, adminKubeconfig(ctx, t, k8s, direct.key))
 			direct.reach(ctx, t, cfg, k8s, loop, hostPort(ipHost, lodiav1alpha1.APIServerServicePort), false)
+			return ctx
+		}).
+		Assess("an API server rollout loses no request of the loops", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			direct.roll(ctx, t, k8s)
 			return ctx
 		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -178,6 +183,10 @@ func TestLoadBalancerGate(t *testing.T) {
 		Assess("a node joins, default/kubernetes is host:443 with no apiserver-proxy, and a pod reaches its API through https://kubernetes.default", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			mismatched.access = connect(t, adminKubeconfig(ctx, t, k8s, mismatched.key))
 			mismatched.reach(ctx, t, cfg, k8s, loop, hostPort(named, lodiav1alpha1.APIServerServicePort), false)
+			return ctx
+		}).
+		Assess("an API server rollout loses no request of the loops", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			mismatched.roll(ctx, t, k8s)
 			return ctx
 		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -520,8 +529,17 @@ func (b *balanced) reach(ctx context.Context, t *testing.T, cfg *envconf.Config,
 	until(ctx, t, 3*time.Minute, "CoreDNS is available", func(ctx context.Context) error {
 		return coreDNSAvailable(ctx, b.access.client)
 	})
-	loops := startLoops(ctx, t, cfg, k8s, b.access, b.key, b.node, loop)
-	readLoops(ctx, t, "both loops answer on new and reused connections, the pod's through https://kubernetes.default at "+want, loops)
+	b.loops = startLoops(ctx, t, cfg, k8s, b.access, b.key, b.node, loop)
+	readLoops(ctx, t, "every loop answers on new and reused connections, the pod's through https://kubernetes.default at "+want, b.loops)
+}
+
+func (b *balanced) roll(ctx context.Context, t *testing.T, k8s client.Client) {
+	t.Helper()
+	before := readLoops(ctx, t, "every loop's counts are read before the rollout", b.loops)
+	rolled := rollAPIServer(ctx, t, k8s, b.key)
+	after, logs := readLoopsPast(ctx, t, rolled.Add(apiLoopTimeout+time.Second), b.loops)
+	checkLoops(t, b.loops, before, after, logs)
+	stopLoops(ctx, t, b.loops)
 }
 
 func (b *balanced) close(ctx context.Context, t *testing.T, k8s client.Client) {

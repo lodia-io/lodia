@@ -66,7 +66,7 @@ func TestMinorUpgradeGate(t *testing.T) {
 		start   time.Time
 	)
 	key := client.ObjectKey{Namespace: upgradeTenant, Name: controlPlane}
-	f := features.New("gate G1 on kind: a minor upgrade under two loops").
+	f := features.New("gate G1 on kind: a minor upgrade under three loops").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
 			startStore(ctx, t, k8s)
@@ -105,7 +105,7 @@ func TestMinorUpgradeGate(t *testing.T) {
 		}).
 		Assess("the loops run from before the edit", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			loops = startLoops(ctx, t, cfg, k8s, access, key, node, loop)
-			before = readLoops(ctx, t, "both loops answer on new and reused connections", loops)
+			before = readLoops(ctx, t, "every loop answers on new and reused connections", loops)
 			history = record(ctx, t, k8s, key)
 			upgrade = watchUpgrade(ctx, t, k8s, key)
 			return ctx
@@ -199,7 +199,7 @@ func TestMinorUpgradeGate(t *testing.T) {
 			}
 			return ctx
 		}).
-		Assess("the upgrade ends with every part at the new version, the older node kept, and neither loop lost a request", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("the upgrade ends with every part at the new version, the older node kept, and no loop lost a request", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			until(ctx, t, 10*time.Minute, "the upgrade ends", func(ctx context.Context) error {
 				return upgradeEnded(ctx, k8s, key, upgradeTo)
 			})

@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -31,6 +32,7 @@ import (
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -40,6 +42,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -63,6 +66,7 @@ import (
 	kindcluster "sigs.k8s.io/kind/pkg/cluster"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
 )
 
@@ -75,6 +79,7 @@ const (
 	konnectivityMetricsPort = 8134
 	dialDuration            = "konnectivity_network_proxy_server_dial_duration_seconds"
 	apiLoop                 = "apiloop"
+	writeLoop               = apiLoop + "-write"
 	readyWithin             = 90 * time.Second
 )
 
@@ -182,7 +187,7 @@ func TestPhase1Gate(t *testing.T) {
 				return coreDNSAvailable(ctx, access.client)
 			})
 			loops := startLoops(ctx, t, cfg, k8s, access, key, node, loop)
-			before := readLoops(ctx, t, "both loops answer on new and reused connections", loops)
+			before := readLoops(ctx, t, "every loop answers on new and reused connections", loops)
 			rolled := rollAPIServer(ctx, t, k8s, key)
 			after, logs := readLoopsPast(ctx, t, rolled.Add(apiLoopTimeout+time.Second), loops)
 			checkLoops(t, loops, before, after, logs)
@@ -914,7 +919,17 @@ func loadImage(ctx context.Context, t *testing.T, kubeconfig, node string, image
 	}
 }
 
+// loopRole tells the loops startLoops starts apart.
+type loopRole int
+
+const (
+	readsOutside loopRole = iota
+	readsInside
+	writesThroughTheTunnel
+)
+
 type apiLoopRun struct {
+	role  loopRole
 	where string
 	pod   *corev1.Pod
 	api   kubernetes.Interface
@@ -936,15 +951,99 @@ func startLoops(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s clie
 	})
 	loadImage(ctx, t, cfg.KubeconfigFile(), node, image)
 	endpoint := "https://" + net.JoinHostPort(cp.Status.Endpoint.APIServer.Host, strconv.Itoa(int(cp.Status.Endpoint.APIServer.Port)))
-	outside := loopPod(key.Namespace, kubeconfig.Name, image, endpoint)
-	inside := loopPod(metav1.NamespaceDefault, apiLoop, image, "https://kubernetes.default")
+	outside := loopPod(key.Namespace, apiLoop, kubeconfig.Name, image, endpoint)
+	inside := loopPod(metav1.NamespaceDefault, apiLoop, apiLoop, image, "https://kubernetes.default")
 	inside.Spec.NodeName = node
 	create(ctx, t, k8s, outside)
 	create(ctx, t, access.client, inside)
+	serveWebhook(ctx, t, access, node)
+	writer := loopPod(key.Namespace, writeLoop, kubeconfig.Name, image, endpoint, "--write="+writeLoop+"/"+apiLoop)
+	create(ctx, t, k8s, writer)
+	management := kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig())
 	return []apiLoopRun{
-		{"outside the tenant, to " + endpoint, outside, kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig())},
-		{"inside the tenant, to https://kubernetes.default", inside, kubernetes.NewForConfigOrDie(access.cfg)},
+		{readsOutside, "outside the tenant, to " + endpoint, outside, management},
+		{readsInside, "inside the tenant, to https://kubernetes.default", inside, kubernetes.NewForConfigOrDie(access.cfg)},
+		{writesThroughTheTunnel, "outside the tenant, writing through a webhook on node " + node + ", to " + endpoint, writer, management},
 	}
+}
+
+// serveWebhook runs agnhost's webhook on node behind a Service and makes its
+// /configmaps the fail-closed webhook of every write of a ConfigMap in the
+// namespace writeLoop, so that kube-apiserver calls it through konnectivity;
+// the write loop's ConfigMap exists before the webhook applies.
+func serveWebhook(ctx context.Context, t *testing.T, access *tenantAccess, node string) {
+	t.Helper()
+	host := writeLoop + "." + writeLoop + ".svc"
+	ca, err := certs.NewCA(writeLoop, time.Now(), 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serving, err := ca.Issue(certs.Profile{CommonName: host, DNSNames: []string{host}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}, time.Now(), 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPEM, err := certs.CertPEM(ca.Cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := certs.CertPEM(serving.Cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := certs.KeyPEM(serving.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels := map[string]string{"app": writeLoop}
+	create(ctx, t, access.client, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: writeLoop}})
+	create(ctx, t, access.client, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: writeLoop, Name: "tls"},
+		Type:       corev1.SecretTypeTLS,
+		Data:       map[string][]byte{corev1.TLSCertKey: cert, corev1.TLSPrivateKeyKey: key},
+	})
+	create(ctx, t, access.client, &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: writeLoop, Name: writeLoop},
+		Spec:       corev1.ServiceSpec{Selector: labels, Ports: []corev1.ServicePort{{Name: "https", Port: 443, TargetPort: intstr.FromInt32(8443)}}},
+	})
+	webhook := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: writeLoop, Name: "webhook", Labels: labels},
+		Spec: corev1.PodSpec{
+			NodeName: node,
+			Containers: []corev1.Container{{
+				Name:           "webhook",
+				Image:          agnhost,
+				Args:           []string{"webhook", "--port=8443", "--tls-cert-file=/etc/webhook/" + corev1.TLSCertKey, "--tls-private-key-file=/etc/webhook/" + corev1.TLSPrivateKeyKey},
+				Ports:          []corev1.ContainerPort{{Name: "https", ContainerPort: 8443}},
+				ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/readyz", Port: intstr.FromInt32(8443), Scheme: corev1.URISchemeHTTPS}}},
+				VolumeMounts:   []corev1.VolumeMount{{Name: "tls", MountPath: "/etc/webhook", ReadOnly: true}},
+			}},
+			Volumes: []corev1.Volume{{Name: "tls", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "tls"}}}},
+		},
+	}
+	create(ctx, t, access.client, webhook)
+	until(ctx, t, 3*time.Minute, "the webhook's pod is ready on node "+node, func(ctx context.Context) error {
+		if err := access.client.Get(ctx, client.ObjectKeyFromObject(webhook), webhook); err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(webhook.Status.Conditions, func(c corev1.PodCondition) bool { return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue }) {
+			return fmt.Errorf("pod %s/%s is not ready: %+v", webhook.Namespace, webhook.Name, webhook.Status.Conditions)
+		}
+		return nil
+	})
+	create(ctx, t, access.client, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: writeLoop, Name: apiLoop}, Data: map[string]string{"apiloop": "unchanged"}})
+	path := "/configmaps"
+	create(ctx, t, access.client, &admissionregistrationv1.ValidatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: writeLoop},
+		Webhooks: []admissionregistrationv1.ValidatingWebhook{{
+			Name:                    "configmaps.e2e.lodia.io",
+			ClientConfig:            admissionregistrationv1.WebhookClientConfig{Service: &admissionregistrationv1.ServiceReference{Namespace: writeLoop, Name: writeLoop, Path: &path}, CABundle: caPEM},
+			Rules:                   []admissionregistrationv1.RuleWithOperations{{Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update}, Rule: admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"configmaps"}}}},
+			FailurePolicy:           ptr.To(admissionregistrationv1.Fail),
+			NamespaceSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: writeLoop}},
+			SideEffects:             ptr.To(admissionregistrationv1.SideEffectClassNone),
+			AdmissionReviewVersions: []string{"v1"},
+		}},
+	})
 }
 
 func readLoops(ctx context.Context, t *testing.T, what string, loops []apiLoopRun) []loopCounts {
@@ -989,16 +1088,16 @@ func stopLoops(ctx context.Context, t *testing.T, loops []apiLoopRun) {
 	}
 }
 
-func loopPod(namespace, kubeconfig string, image reference.NamedTagged, server string) *corev1.Pod {
+func loopPod(namespace, name, kubeconfig string, image reference.NamedTagged, server string, args ...string) *corev1.Pod {
 	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: apiLoop},
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
 		Spec: corev1.PodSpec{
 			RestartPolicy: corev1.RestartPolicyNever,
 			Containers: []corev1.Container{{
 				Name:            apiLoop,
 				Image:           image.String(),
 				ImagePullPolicy: corev1.PullNever,
-				Args:            []string{"--kubeconfig=/etc/apiloop/" + lodiav1alpha1.KubeconfigKey, "--server=" + server, "--rate=" + strconv.Itoa(apiLoopRate), "--timeout=" + apiLoopTimeout.String()},
+				Args:            append([]string{"--kubeconfig=/etc/apiloop/" + lodiav1alpha1.KubeconfigKey, "--server=" + server, "--rate=" + strconv.Itoa(apiLoopRate), "--timeout=" + apiLoopTimeout.String()}, args...),
 				VolumeMounts:    []corev1.VolumeMount{{Name: "kubeconfig", MountPath: "/etc/apiloop", ReadOnly: true}},
 			}},
 			Volumes: []corev1.Volume{{Name: "kubeconfig", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: kubeconfig}}}},
