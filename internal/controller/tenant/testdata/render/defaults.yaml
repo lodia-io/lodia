@@ -443,6 +443,11 @@ spec:
               audience: system:konnectivity-server
               expirationSeconds: 3600
               path: konnectivity-agent-token
+  updateStrategy:
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+    type: RollingUpdate
 ---
 apiVersion: v1
 kind: ServiceAccount
