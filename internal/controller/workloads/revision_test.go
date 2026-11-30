@@ -121,8 +121,10 @@ func byHand(t *testing.T, obj client.Object, change func()) {
 func editEveryObject(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
 	named := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Namespace: cp.Namespace, Name: name} }
-	svc := &corev1.Service{ObjectMeta: named(lodiav1alpha1.APIServerServiceName(cp.Name))}
-	byHand(t, svc, func() { svc.Spec.Selector[lodiav1alpha1.ComponentLabel] = "edited" })
+	for _, name := range []string{lodiav1alpha1.APIServerServiceName(cp.Name), lodiav1alpha1.KonnectivityServiceName(cp.Name)} {
+		svc := &corev1.Service{ObjectMeta: named(name)}
+		byHand(t, svc, func() { svc.Spec.Selector[lodiav1alpha1.ComponentLabel] = "edited" })
+	}
 	for _, name := range []string{cp.Name + "-egress-selector", cp.Name + "-authentication-config"} {
 		c := &corev1.ConfigMap{ObjectMeta: named(name)}
 		byHand(t, c, func() {

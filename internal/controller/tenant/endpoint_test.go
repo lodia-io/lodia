@@ -396,6 +396,15 @@ func TestTenantReportsTheEndpointItsWritesOfTheObjectsThatNameItRendered(t *test
 			}})
 			a.fails(http.MethodPatch, slice, http.StatusForbidden)
 		}, true},
+		{"a granted pass whose write of one that names inCluster alone is refused, for a move of konnectivity alone", "tenant-report-konnectivity-alone", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, a *answeringTenant) {
+			kept := reportedEndpoint(t, cp)
+			applyStatus(t, cp, "test/endpoint", map[string]any{"endpoint": map[string]any{
+				"apiServer":    map[string]any{"host": kept.APIServer.Host, "port": int64(kept.APIServer.Port)},
+				"konnectivity": map[string]any{"host": moved.Konnectivity.Host, "port": int64(moved.Konnectivity.Port)},
+				"inCluster":    map[string]any{"host": kept.InCluster.Host, "port": int64(kept.InCluster.Port)},
+			}})
+			a.fails(http.MethodPatch, slice, http.StatusForbidden)
+		}, true},
 		{"a granted pass the tenant stops answering before one of them", "tenant-report-unanswered", func(_ *testing.T, _ *lodiav1alpha1.ControlPlane, a *answeringTenant) {
 			a.fails(http.MethodPatch, slice, http.StatusServiceUnavailable)
 		}, false},

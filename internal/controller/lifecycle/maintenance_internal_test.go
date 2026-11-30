@@ -70,6 +70,10 @@ func endpoints(reported, published string) func(*facts) {
 	}
 }
 
+func konnectivityAt(host string) func(*facts) {
+	return func(f *facts) { f.cp.Status.Endpoint.Konnectivity.Host = host }
+}
+
 func addonsAt(host string) func(*facts) {
 	return func(f *facts) { f.cp.Status.Addons.Endpoint = endpointAt(host) }
 }
@@ -300,6 +304,8 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 		{"4: so is Failed", held(condition(pastDeadline), func(f *facts) { f.cp.Status.Components.Scheduler.OperatorRevision = revisionC }),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "past the deadline"}},
 		{"5: an endpoint that moved past the one the API server is rendered for, at once outside the window", held(closedWindow, endpoints("203.0.113.10", "203.0.113.20")),
+			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
+		{"5: konnectivity's part alone moved past the one the API server is rendered for", held(closedWindow, endpoints("203.0.113.10", "203.0.113.10"), konnectivityAt("203.0.113.21")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
 		{"5: an endpoint that moved past the one the tenant is rendered for, the API server's at it", held(closedWindow, endpoints("203.0.113.20", "203.0.113.20"), addonsAt("203.0.113.10")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},

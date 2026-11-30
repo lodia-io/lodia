@@ -101,7 +101,7 @@ func TestEveryStatusFieldHasOneWriter(t *testing.T) {
 	cp.Spec.Version = "v1.36.6"
 	lb := cp.DeepCopy()
 	lb.Name = "lb"
-	lb.Spec.Endpoint = lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: "203.0.113.10"}}
+	lb.Spec.Endpoint = lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: "203.0.113.10", Konnectivity: &lodiav1alpha1.KonnectivityLoadBalancer{Host: "203.0.113.10"}}}
 	backup := &lodiav1alpha1.Backup{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev-backup", Namespace: ns.Name},
 		Spec:       lodiav1alpha1.BackupSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: cp.Name}},

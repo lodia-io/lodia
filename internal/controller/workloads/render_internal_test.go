@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,7 +71,7 @@ func TestTheRenderIsPinned(t *testing.T) {
 			},
 		}
 		var objects []any
-		objects = append(objects, service(cp))
+		objects = append(objects, service(cp), konnectivityService(cp))
 		if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
 			for _, route := range routes(cp) {
 				objects = append(objects, route)
@@ -114,6 +115,72 @@ func TestTheRenderIsPinned(t *testing.T) {
 		if !bytes.Equal(rendered.Bytes(), want) {
 			t.Errorf("%s renders other bytes than %s, which would roll every tenant in that mode:\n%s", mode, path, rendered.Bytes())
 		}
+	}
+}
+
+func TestKonnectivityHasAServiceOfItsOwnInEveryModeThatPublishesEveryPod(t *testing.T) {
+	lb := &lodiav1alpha1.LoadBalancerEndpoint{
+		Class:        "example.com/l4",
+		SourceRanges: []lodiav1alpha1.CIDR{"203.0.113.0/24", "198.51.100.0/24"},
+		Annotations:  map[string]string{"example.com/api": "a"},
+		Konnectivity: &lodiav1alpha1.KonnectivityLoadBalancer{Annotations: map[string]string{"example.com/konnectivity": "k"}},
+	}
+	for mode, c := range map[string]struct {
+		endpoint          lodiav1alpha1.Endpoint
+		kind              corev1.ServiceType
+		apiPorts          string
+		class             string
+		ranges            []string
+		api, konnectivity map[string]string
+	}{
+		"loadBalancer": {lodiav1alpha1.Endpoint{LoadBalancer: lb}, corev1.ServiceTypeLoadBalancer, "https 443 https", "example.com/l4", []string{"203.0.113.0/24", "198.51.100.0/24"},
+			map[string]string{"example.com/api": "a"}, map[string]string{"example.com/konnectivity": "k"}},
+		"loadBalancer without konnectivity's annotations": {lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Annotations: map[string]string{"example.com/api": "a"}}}, corev1.ServiceTypeLoadBalancer, "https 443 https", "", nil,
+			map[string]string{"example.com/api": "a"}, nil},
+		"nodePort": {lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}, corev1.ServiceTypeNodePort, "https 443 https", "", nil, nil, nil},
+		"gateway": {lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{Hostnames: lodiav1alpha1.GatewayHostnames{APIServer: "api.dev.example.test", Konnectivity: "konnectivity.dev.example.test", Tunnel: "tunnel.dev.example.test"}}},
+			corev1.ServiceTypeClusterIP, "https 443 https, tunnel 6444 tunnel", "", nil, nil, nil},
+	} {
+		t.Run(mode, func(t *testing.T) {
+			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}, Spec: lodiav1alpha1.ControlPlaneSpec{Endpoint: c.endpoint}}
+			api, konnectivity := service(cp), konnectivityService(cp)
+			ports := func(svc *corev1.Service) string {
+				var out []string
+				for _, p := range svc.Spec.Ports {
+					out = append(out, fmt.Sprintf("%s %d %s", p.Name, p.Port, p.TargetPort.String()))
+				}
+				return strings.Join(out, ", ")
+			}
+			if got := ports(api); got != c.apiPorts || api.Spec.PublishNotReadyAddresses {
+				t.Errorf("the API server's Service has the ports %s and publishNotReadyAddresses %t, want %s and false", got, api.Spec.PublishNotReadyAddresses, c.apiPorts)
+			}
+			if konnectivity.Name != "dev-konnectivity" || konnectivity.Spec.Type != c.kind || ports(konnectivity) != "konnectivity 8132 konnectivity" || !konnectivity.Spec.PublishNotReadyAddresses {
+				t.Errorf("konnectivity's Service is %s of type %s with the ports %s and publishNotReadyAddresses %t", konnectivity.Name, konnectivity.Spec.Type, ports(konnectivity), konnectivity.Spec.PublishNotReadyAddresses)
+			}
+			if !maps.Equal(konnectivity.Spec.Selector, api.Spec.Selector) || konnectivity.Spec.Selector[lodiav1alpha1.ComponentLabel] != apiServer {
+				t.Errorf("konnectivity's Service selects %v, the API server's %v", konnectivity.Spec.Selector, api.Spec.Selector)
+			}
+			if got := ptr.Deref(konnectivity.Spec.LoadBalancerClass, ""); got != c.class || !slices.Equal(konnectivity.Spec.LoadBalancerSourceRanges, c.ranges) {
+				t.Errorf("konnectivity's Service has the class %q and the source ranges %v, want %q and %v", got, konnectivity.Spec.LoadBalancerSourceRanges, c.class, c.ranges)
+			}
+			if !maps.Equal(api.Annotations, c.api) || !maps.Equal(konnectivity.Annotations, c.konnectivity) {
+				t.Errorf("the API server's Service has the annotations %v and konnectivity's %v, want %v and %v", api.Annotations, konnectivity.Annotations, c.api, c.konnectivity)
+			}
+		})
+	}
+}
+
+func TestTheKonnectivityRouteIsBackedByKonnectivitysService(t *testing.T) {
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}, Spec: lodiav1alpha1.ControlPlaneSpec{Endpoint: lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{
+		Hostnames: lodiav1alpha1.GatewayHostnames{APIServer: "api.dev.example.test", Konnectivity: "konnectivity.dev.example.test", Tunnel: "tunnel.dev.example.test"},
+	}}}}
+	var got []string
+	for _, route := range routes(cp) {
+		ref := route.Spec.Rules[0].BackendRefs[0]
+		got = append(got, fmt.Sprintf("%s → %s:%d", route.Name, ref.Name, *ref.Port))
+	}
+	if want := []string{"dev-kube-apiserver → dev-kube-apiserver:443", "dev-konnectivity → dev-konnectivity:8132", "dev-tunnel → dev-kube-apiserver:6444"}; !slices.Equal(got, want) {
+		t.Errorf("the routes are %q, want %q", got, want)
 	}
 }
 

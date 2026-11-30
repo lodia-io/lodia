@@ -326,20 +326,20 @@ The test process and the node containers reach those addresses over the docker n
 
 The four tenants run in order, each in a feature of its own that deletes the tenant and its node before the next starts:
 
-1. `team-lb-ip`: `host` is an address of the pool, which the Service's annotation `metallb.io/loadBalancerIPs` asks for ([usage](https://github.com/metallb/metallb/blob/v0.16.2/website/content/usage/_index.md?plain=1#L23-L35)).
-   The pool does not exist yet, so MetalLB gives the Service no address ([service.go](https://github.com/metallb/metallb/blob/v0.16.2/controller/service.go#L62-L67)).
+1. `team-lb-ip`: `host` and `konnectivity.host` are one address of the pool, which both Services' annotation `metallb.io/loadBalancerIPs` asks for ([usage](https://github.com/metallb/metallb/blob/v0.16.2/website/content/usage/_index.md?plain=1#L23-L35)) beside one key of `metallb.io/allow-shared-ip`, since MetalLB puts two Services of one key on one address only where they name it, or where the free address it picks happens to fit both ([allocator.go](https://github.com/metallb/metallb/blob/v0.16.2/internal/allocator/allocator.go#L717-L764)).
+   The pool does not exist yet, so MetalLB gives the Services no address ([service.go](https://github.com/metallb/metallb/blob/v0.16.2/controller/service.go#L62-L67)).
    `status.endpoint` is `host`:443 and `host`:8132, in the cluster `host`:443; certificates, datastore, API server, access and addons are True; `LoadBalancerReady` and `Ready` are False, `WaitingForLoadBalancer`.
-   Once the pool exists the Service reports `host`, `LoadBalancerReady` is True, `Ready`, the tenant is `Ready`, and `status.endpoint` is as it was.
-2. `team-lb-mismatch`: `host` is one address of the pool and the annotation asks for another.
-   The Service reports the other, `LoadBalancerReady` and `Ready` are False, `AddressMismatch`, the message names both addresses, the tenant is built at `host`, and an event `AddressMismatch` of `LoadBalancerReady` names both, of type Normal, since a refusal that replaces a wait is not a Warning ([metrics-are-part-of-the-api](../../docs/decisions/metrics-are-part-of-the-api.md)).
+   Once the pool exists both Services report `host`, `LoadBalancerReady` is True, `Ready`, the tenant is `Ready`, and `status.endpoint` is as it was.
+2. `team-lb-mismatch`: `host` is one address of the pool and the annotation asks for another, while konnectivity has an address of its own, a third, which `konnectivity.annotations` asks for and `konnectivity.host` names.
+   The API server's Service reports the other, `LoadBalancerReady` and `Ready` are False, `AddressMismatch`, the message names both addresses, the tenant is built at `host`, and an event `AddressMismatch` of `LoadBalancerReady` names both, of type Normal, since a refusal that replaces a wait is not a Warning ([metrics-are-part-of-the-api](../../docs/decisions/metrics-are-part-of-the-api.md)).
    The annotation, changed in place on the `ControlPlane`, makes MetalLB give the Service the new address ([service.go](https://github.com/metallb/metallb/blob/v0.16.2/controller/service.go#L143-L156)): `LoadBalancerReady` is True, the tenant is `Ready`, and `status.endpoint`, the API server's pod and the admin kubeconfig are as they were.
-3. `team-lb-name`: `host` is `api.team-lb-name.lodia.test`, with no annotation.
-   `status.endpoint` is the name, in the cluster `240.0.0.1:6443`, before the DNS container has a record, and `LoadBalancerReady` is True, `Ready`, since MetalLB gave the Service an address, while `Reachable` and `Ready` are False, `ExternalProbeFailed`.
+3. `team-lb-name`: `host` and `konnectivity.host` are `api.team-lb-name.lodia.test`, and both Services pin one address of the pool beside one sharing key, as the first tenant's do.
+   `status.endpoint` is the name, in the cluster `240.0.0.1:6443`, before the DNS container has a record, and `LoadBalancerReady` is True, `Ready`, since MetalLB gave the Services the address and a name is not compared, while `Reachable` and `Ready` are False, `ExternalProbeFailed`.
    Once the test points the record at the address MetalLB gave, the tenant is `Ready` and `status.endpoint` is as it was.
-4. `team-lb-discovered`: no `host`, and a `class` no controller serves, so the Service stays without an address and no endpoint is published: `LoadBalancerReady` is False, `WaitingForLoadBalancer`, `APIServerReady` is False, `WaitingForEndpoint`.
-   The test creates a second LoadBalancer Service over the API server's pods, with the ports 443 and 8132, and MetalLB gives it an address.
-   It points the record `api.team-lb-discovered.lodia.test` at that address and writes the name into the first Service's `status.loadBalancer.ingress`, as a cloud's controller would.
-   `status.endpoint` is the name, `LoadBalancerReady` is True, `Ready`, and the tenant turns `Ready`.
+4. `team-lb-discovered`: no `host` and no `konnectivity.host`, and a `class` no controller serves, so both Services stay without an address and no endpoint is published: `LoadBalancerReady` is False, `WaitingForLoadBalancer`, `APIServerReady` is False, `WaitingForEndpoint`.
+   The test creates a Service of its own of type LoadBalancer over the API server's pods, with the ports 443 and 8132, and MetalLB gives it an address.
+   It points the record `api.team-lb-discovered.lodia.test` at that address and writes the name into both of the tenant's Services' `status.loadBalancer.ingress`, as a cloud's controller would.
+   `status.endpoint` is the name at 443 and at 8132, `LoadBalancerReady` is True, `Ready`, and the tenant turns `Ready`.
 
 In each, a node joins as in the phase 1 gate, at `status.endpoint.apiServer`: the address for the first two, the name, which the node resolves through the DNS container, for the others.
 `default/kubernetes` is `host`:443 and the tenant has no `apiserver-proxy` for the first two; for the others it is `240.0.0.1:6443`, the node's `lo` carries that address under `lo:lodia`, `lodia-tunnel` holds the socket, from an image the test copies into the node, and the DaemonSet's pods are available, which they are only while the proxy completes a TLS handshake with the API server through the balancer.

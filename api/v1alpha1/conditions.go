@@ -122,13 +122,18 @@ const (
 	ReasonHostnameConflict   = "HostnameConflict"
 )
 
-// LoadBalancerReady: Ready, True, when the Service's load balancer reports
-// an address, and with an IP endpoint.loadBalancer.host, that address;
-// Unverified, True, when host is an IP address and the load balancer reports
-// only host names, so the two cannot be compared; WaitingForLoadBalancer,
-// False, while it reports none; AddressMismatch, False, when host is an IP
-// address its IP addresses do not include; Refused, ObjectsControlledElsewhere
-// and Reconciling as above.
+// LoadBalancerReady, over the API server's Service and konnectivity's, each
+// with its own host, endpoint.loadBalancer.host and
+// endpoint.loadBalancer.konnectivity.host: Ready, True, when a Service's load
+// balancer reports an address, and with an IP host, that address; Unverified,
+// True, when its host is an IP address and the load balancer reports only
+// host names, so the two cannot be compared; WaitingForLoadBalancer, False,
+// while it reports none; AddressMismatch, False, when its host is an IP
+// address its IP addresses do not include. The condition is False when either
+// Service is, under the reason of the first in the order False before True,
+// then WaitingForLoadBalancer, AddressMismatch, Unverified and Ready, the API
+// server's Service first; Refused, ObjectsControlledElsewhere and Reconciling
+// as above.
 const (
 	ReasonUnverified             = "Unverified"
 	ReasonWaitingForLoadBalancer = "WaitingForLoadBalancer"

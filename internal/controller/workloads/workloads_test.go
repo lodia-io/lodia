@@ -193,11 +193,16 @@ func TestTheEndpointIsPublishedBeforeAnythingWaits(t *testing.T) {
 	if e := get(t, cp).Status.Endpoint; e != (lodiav1alpha1.EndpointStatus{}) {
 		t.Errorf("status.endpoint is %+v before the load balancer has an address", e)
 	}
-	if err := expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForLoadBalancer, "the load balancer of Service dev-kube-apiserver reports no address yet"); err != nil {
+	if err := expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForLoadBalancer, of+" reports no address yet; "+ofKonnectivity+" reports no address yet"); err != nil {
 		t.Error(err)
 	}
-	if ports := servicePorts(svc); ports != "https 443 https, konnectivity 8132 konnectivity" {
+	if ports := servicePorts(svc); ports != "https 443 https" {
 		t.Errorf("the Service's ports are %s", ports)
+	}
+	konnectivity := getKonnectivityService(t, cp)
+	if ports := servicePorts(konnectivity); konnectivity.Spec.Type != corev1.ServiceTypeLoadBalancer || *konnectivity.Spec.LoadBalancerClass != "example.com/lb" ||
+		!slices.Equal(konnectivity.Spec.LoadBalancerSourceRanges, []string{"198.51.100.0/24"}) || len(konnectivity.Annotations) != 0 || ports != "konnectivity 8132 konnectivity" {
+		t.Errorf("konnectivity's Service is %s with class %v, ranges %v, annotations %v and the ports %s", konnectivity.Spec.Type, konnectivity.Spec.LoadBalancerClass, konnectivity.Spec.LoadBalancerSourceRanges, konnectivity.Annotations, ports)
 	}
 
 	setIngress(t, cp, corev1.LoadBalancerIngress{Hostname: "lb.example.com"})
@@ -210,7 +215,7 @@ func TestTheEndpointIsPublishedBeforeAnythingWaits(t *testing.T) {
 	if e := get(t, cp).Status.Endpoint; e == (lodiav1alpha1.EndpointStatus{}) || e != want {
 		t.Errorf("status.endpoint is %+v, want %+v", e, want)
 	}
-	if err := expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "the load balancer of Service dev-kube-apiserver reports lb.example.com"); err != nil {
+	if err := expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, of+" reports lb.example.com; "+ofKonnectivity+" reports lb.example.com"); err != nil {
 		t.Error(err)
 	}
 }
@@ -235,7 +240,7 @@ func TestAHostIsPublishedOnTheFirstPassBeforeTheServiceHasAnIngress(t *testing.T
 				t.Fatal(err)
 			}
 			defer events.Stop()
-			cp := create(t, ns, loadBalancerAt(host))
+			cp := create(t, ns, loadBalancerAt(host), konnectivityAt(host))
 			var first *lodiav1alpha1.ControlPlane
 			for first == nil {
 				select {
@@ -257,7 +262,7 @@ func TestAHostIsPublishedOnTheFirstPassBeforeTheServiceHasAnIngress(t *testing.T
 			}
 
 			testenv.Eventually(t, func() error { return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget) })
-			if err := expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForLoadBalancer, "the load balancer of Service dev-kube-apiserver reports no address yet"); err != nil {
+			if err := expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForLoadBalancer, of+" reports no address yet; "+ofKonnectivity+" reports no address yet"); err != nil {
 				t.Error(err)
 			}
 			if e := get(t, cp).Status.Endpoint; e == (lodiav1alpha1.EndpointStatus{}) || e != want {
@@ -277,7 +282,7 @@ func TestANodePortControlPlanePublishesItsNodePorts(t *testing.T) {
 	cp := controlPlane(t, lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}})
 	testenv.Eventually(t, func() error { return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget) })
 	svc := getService(t, cp)
-	api, konnectivity := nodePort(svc, 443), nodePort(svc, 8132)
+	api, konnectivity := nodePort(svc, 443), nodePort(getKonnectivityService(t, cp), 8132)
 	e := get(t, cp).Status.Endpoint
 	want := lodiav1alpha1.EndpointStatus{
 		APIServer:    lodiav1alpha1.HostPort{Host: "192.0.2.11", Port: api},
@@ -287,7 +292,7 @@ func TestANodePortControlPlanePublishesItsNodePorts(t *testing.T) {
 	if svc.Spec.Type != corev1.ServiceTypeNodePort || api == 0 || konnectivity == 0 || e == (lodiav1alpha1.EndpointStatus{}) || e != want {
 		t.Fatalf("Service %s with node ports %d and %d, status.endpoint %+v", svc.Spec.Type, api, konnectivity, e)
 	}
-	if ports := servicePorts(svc); ports != "https 443 https, konnectivity 8132 konnectivity" {
+	if ports := servicePorts(svc); ports != "https 443 https" {
 		t.Errorf("the Service's ports are %s", ports)
 	}
 	if c := get(t, cp).Status.Conditions; meta.FindStatusCondition(c, lodiav1alpha1.ConditionLoadBalancerReady) != nil {
@@ -1021,7 +1026,7 @@ func TestOutsideGatewayModeAHeldOrRefusedServiceKeepsThePublishedEndpoint(t *tes
 				return nil
 			}}, lodiav1alpha1.ReasonObjectsControlledElsewhere},
 			"refused": {interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-				if kindOf(t, obj) == "Service" {
+				if kindOf(t, obj) == "Service" && nameOf(t, obj) == lodiav1alpha1.APIServerServiceName(cp.Name) {
 					return apierrors.NewForbidden(corev1.Resource("services"), lodiav1alpha1.APIServerServiceName(cp.Name), errors.New("denied by a policy"))
 				}
 				return c.Apply(ctx, obj, opts...)
@@ -1174,7 +1179,7 @@ func TestAQuotaThatRefusesTheServiceIsSaid(t *testing.T) {
 
 	cp := create(t, ns, loadBalancer())
 	testenv.Eventually(t, func() error { return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused) })
-	if c := condition(t, cp); c.Message != "the API server refuses Service dev-kube-apiserver; the reason is in Lodia's log" {
+	if c := condition(t, cp); c.Message != "the API server refuses Service dev-kube-apiserver, Service dev-konnectivity; the reason is in Lodia's log" {
 		t.Errorf("APIServerReady says %q", c.Message)
 	}
 	reconciler := &workloads.Reconciler{Client: k8s, Reader: k8s, SignerImage: signerImage, Revision: revision}
@@ -1213,7 +1218,7 @@ func TestAWebhookOfTheManagementClusterThatFailsOrDeniesRefusesTheService(t *tes
 			if _, err := operatorAt(k8s, revision).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
 				return fmt.Errorf("a pass whose Service the webhook refuses returned %w", err)
 			}
-			return expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+"the API server refuses Service dev-kube-apiserver; the reason is in Lodia's log")
+			return expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+"the API server refuses Service dev-kube-apiserver, Service dev-konnectivity; the reason is in Lodia's log")
 		})
 	}
 }
@@ -2051,10 +2056,16 @@ func loadBalancerAt(host lodiav1alpha1.EndpointHost) lodiav1alpha1.Endpoint {
 
 func setIngresses(t *testing.T, cp *lodiav1alpha1.ControlPlane, ingress ...corev1.LoadBalancerIngress) {
 	t.Helper()
+	setServiceIngresses(t, cp, lodiav1alpha1.APIServerServiceName(cp.Name), ingress...)
+	setServiceIngresses(t, cp, lodiav1alpha1.KonnectivityServiceName(cp.Name), ingress...)
+}
+
+func setServiceIngresses(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string, ingress ...corev1.LoadBalancerIngress) {
+	t.Helper()
 	testenv.Eventually(t, func() error {
-		svc := getServiceOrNil(t, cp)
+		svc := getNamedServiceOrNil(t, cp, name)
 		if svc == nil {
-			return errors.New("no Service yet")
+			return errors.New("no Service " + name + " yet")
 		}
 		svc.Status.LoadBalancer.Ingress = slices.Clone(ingress)
 		for i := range svc.Status.LoadBalancer.Ingress {
@@ -2077,8 +2088,13 @@ func getService(t *testing.T, cp *lodiav1alpha1.ControlPlane) *corev1.Service {
 
 func getServiceOrNil(t *testing.T, cp *lodiav1alpha1.ControlPlane) *corev1.Service {
 	t.Helper()
+	return getNamedServiceOrNil(t, cp, lodiav1alpha1.APIServerServiceName(cp.Name))
+}
+
+func getNamedServiceOrNil(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string) *corev1.Service {
+	t.Helper()
 	svc := &corev1.Service{}
-	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: lodiav1alpha1.APIServerServiceName(cp.Name)}, svc); err != nil {
+	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: name}, svc); err != nil {
 		if client.IgnoreNotFound(err) != nil {
 			t.Fatal(err)
 		}

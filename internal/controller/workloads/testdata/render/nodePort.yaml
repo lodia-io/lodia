@@ -19,10 +19,34 @@ spec:
     port: 443
     protocol: TCP
     targetPort: https
+  selector:
+    app.kubernetes.io/name: kube-apiserver
+    lodia.io/control-plane: dev
+  type: NodePort
+status:
+  loadBalancer: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    lodia.io/control-plane: dev
+  name: dev-konnectivity
+  namespace: team-a
+  ownerReferences:
+  - apiVersion: lodia.io/v1alpha1
+    blockOwnerDeletion: true
+    controller: true
+    kind: ControlPlane
+    name: dev
+    uid: 5e1f7c3a-0000-4000-8000-000000000001
+spec:
+  ports:
   - name: konnectivity
     port: 8132
     protocol: TCP
     targetPort: konnectivity
+  publishNotReadyAddresses: true
   selector:
     app.kubernetes.io/name: kube-apiserver
     lodia.io/control-plane: dev

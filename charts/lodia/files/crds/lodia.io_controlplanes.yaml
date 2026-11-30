@@ -932,7 +932,8 @@ spec:
                       annotations:
                         additionalProperties:
                           type: string
-                        description: annotations are added to the Service.
+                        description: annotations are added to the Service, and not
+                          to konnectivity's.
                         maxProperties: 32
                         type: object
                       class:
@@ -955,6 +956,35 @@ spec:
                           rule: isIP(self) && ip.isCanonical(self) && ip(self).isGlobalUnicast()
                             || self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
                             && !self.matches('^[0-9.]+$')
+                      konnectivity:
+                        description: |-
+                          konnectivity configures the load balancer of konnectivity's own
+                          Service, <ControlPlane>-konnectivity, which the agents dial; its class
+                          and sourceRanges are the ones above.
+                        properties:
+                          annotations:
+                            additionalProperties:
+                              type: string
+                            description: annotations are added to konnectivity's Service.
+                            maxProperties: 32
+                            type: object
+                          host:
+                            description: |-
+                              host is the address the agents dial, which the platform owns and
+                              points at konnectivity's load balancer, host above where both share
+                              an address; absent, the load balancer's own, and the endpoint waits
+                              for it.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                            x-kubernetes-validations:
+                            - message: must be a unicast IP address in canonical form,
+                                neither loopback nor link-local, or a lowercase DNS
+                                name
+                              rule: isIP(self) && ip.isCanonical(self) && ip(self).isGlobalUnicast()
+                                || self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
+                                && !self.matches('^[0-9.]+$')
+                        type: object
                       sourceRanges:
                         description: sourceRanges limit who may connect.
                         items:
@@ -977,17 +1007,21 @@ spec:
                 - message: set exactly one of gateway, loadBalancer and nodePort
                   rule: '[has(self.gateway), has(self.loadBalancer), has(self.nodePort)].filter(x,
                     x).size() == 1'
-                - message: endpoint is immutable in v1alpha1 but for loadBalancer.annotations
-                    and loadBalancer.sourceRanges
+                - message: endpoint is immutable in v1alpha1 but for loadBalancer.annotations,
+                    loadBalancer.sourceRanges and loadBalancer.konnectivity.annotations
                   rule: '[has(self.gateway), has(self.loadBalancer), has(self.nodePort),
                     has(self.certSANs)] == [has(oldSelf.gateway), has(oldSelf.loadBalancer),
                     has(oldSelf.nodePort), has(oldSelf.certSANs)] && (!has(self.gateway)
                     || self.gateway == oldSelf.gateway) && (!has(self.loadBalancer)
-                    || [has(self.loadBalancer.host), has(self.loadBalancer.class)]
-                    == [has(oldSelf.loadBalancer.host), has(oldSelf.loadBalancer.class)]
+                    || [has(self.loadBalancer.host), has(self.loadBalancer.class),
+                    has(self.loadBalancer.konnectivity) && has(self.loadBalancer.konnectivity.host)]
+                    == [has(oldSelf.loadBalancer.host), has(oldSelf.loadBalancer.class),
+                    has(oldSelf.loadBalancer.konnectivity) && has(oldSelf.loadBalancer.konnectivity.host)]
                     && (!has(self.loadBalancer.host) || self.loadBalancer.host ==
                     oldSelf.loadBalancer.host) && (!has(self.loadBalancer.class) ||
-                    self.loadBalancer.class == oldSelf.loadBalancer.class)) && (!has(self.certSANs)
+                    self.loadBalancer.class == oldSelf.loadBalancer.class) && (!has(self.loadBalancer.konnectivity)
+                    || !has(self.loadBalancer.konnectivity.host) || self.loadBalancer.konnectivity.host
+                    == oldSelf.loadBalancer.konnectivity.host)) && (!has(self.certSANs)
                     || self.certSANs == oldSelf.certSANs)'
               health:
                 description: health configures how Lodia protects the tenant's workloads.
@@ -1446,6 +1480,27 @@ spec:
               rule: '!has(self.endpoint.loadBalancer) || !has(self.endpoint.loadBalancer.host)
                 || !isIP(self.endpoint.loadBalancer.host) || !(self.network.serviceCIDRs
                 + self.network.podCIDRs).exists(c, isCIDR(c) && cidr(c).containsIP(self.endpoint.loadBalancer.host))'
+            - message: endpoint.loadBalancer.konnectivity.host, an IP address, must
+                be of the family of a pod range, which the agents dial it from
+              rule: '!(has(self.endpoint.loadBalancer) && has(self.endpoint.loadBalancer.konnectivity)
+                && has(self.endpoint.loadBalancer.konnectivity.host) && isIP(self.endpoint.loadBalancer.konnectivity.host))
+                || self.network.podCIDRs.exists(c, isCIDR(c) && cidr(c).ip().family()
+                == ip(self.endpoint.loadBalancer.konnectivity.host).family())'
+            - message: endpoint.loadBalancer.konnectivity.host, an IP address, must
+                lie outside the service and pod ranges
+              rule: '!(has(self.endpoint.loadBalancer) && has(self.endpoint.loadBalancer.konnectivity)
+                && has(self.endpoint.loadBalancer.konnectivity.host) && isIP(self.endpoint.loadBalancer.konnectivity.host))
+                || !(self.network.serviceCIDRs + self.network.podCIDRs).exists(c,
+                isCIDR(c) && cidr(c).containsIP(self.endpoint.loadBalancer.konnectivity.host))'
+            - message: endpoint.loadBalancer.konnectivity.host cannot be the advertise
+                address, apiServer.advertiseAddress or 240.0.0.1 where apiserver-proxy
+                runs, where the agents' own node answers on 6443 alone
+              rule: '!(has(self.endpoint.loadBalancer) && has(self.endpoint.loadBalancer.konnectivity)
+                && has(self.endpoint.loadBalancer.konnectivity.host) && isIP(self.endpoint.loadBalancer.konnectivity.host))
+                || !(has(self.apiServer) && has(self.apiServer.advertiseAddress) ?
+                self.endpoint.loadBalancer.konnectivity.host == self.apiServer.advertiseAddress
+                : (!has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host))
+                && self.endpoint.loadBalancer.konnectivity.host == ''240.0.0.1'')'
             - message: restoreFrom can be set only when the ControlPlane is created,
                 and never removed
               rule: has(self.restoreFrom) == has(oldSelf.restoreFrom)

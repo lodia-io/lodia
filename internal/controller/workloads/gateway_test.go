@@ -60,10 +60,15 @@ func TestAGatewayControlPlaneRunsBehindItsListener(t *testing.T) {
 	}
 
 	svc := getService(t, cp)
-	if ports := servicePorts(svc); svc.Spec.Type != corev1.ServiceTypeClusterIP || ports != "https 443 https, konnectivity 8132 konnectivity, tunnel 6444 tunnel" {
+	if ports := servicePorts(svc); svc.Spec.Type != corev1.ServiceTypeClusterIP || ports != "https 443 https, tunnel 6444 tunnel" {
 		t.Errorf("the Service is %s with the ports %s", svc.Spec.Type, ports)
 	}
+	if konnectivity := getNamedServiceOrNil(t, cp, "dev-konnectivity"); konnectivity == nil || konnectivity.Spec.Type != corev1.ServiceTypeClusterIP ||
+		servicePorts(konnectivity) != "konnectivity 8132 konnectivity" || !konnectivity.Spec.PublishNotReadyAddresses {
+		t.Errorf("konnectivity's Service is %+v", konnectivity)
+	}
 
+	backends := map[string]string{"kube-apiserver": "dev-kube-apiserver", "konnectivity": "dev-konnectivity", "tunnel": "dev-kube-apiserver"}
 	for suffix, port := range map[string]int32{"kube-apiserver": 443, "konnectivity": 8132, "tunnel": 6444} {
 		route := tlsRoute(t, ns, "dev-"+suffix)
 		hostname := map[string]string{"kube-apiserver": "api", "konnectivity": "konnectivity", "tunnel": "tunnel"}[suffix] + ".dev." + zone
@@ -74,7 +79,7 @@ func TestAGatewayControlPlaneRunsBehindItsListener(t *testing.T) {
 			}}},
 			Hostnames: []gatewayv1.Hostname{gatewayv1.Hostname(hostname)},
 			Rules: []gatewayv1.TLSRouteRule{{BackendRefs: []gatewayv1.BackendRef{{
-				BackendObjectReference: gatewayv1.BackendObjectReference{Group: new(gatewayv1.Group("")), Kind: new(gatewayv1.Kind("Service")), Name: "dev-kube-apiserver", Port: new(port)},
+				BackendObjectReference: gatewayv1.BackendObjectReference{Group: new(gatewayv1.Group("")), Kind: new(gatewayv1.Kind("Service")), Name: gatewayv1.ObjectName(backends[suffix]), Port: new(port)},
 				Weight:                 new(int32(1)),
 			}}}},
 		}

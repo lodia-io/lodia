@@ -1,8 +1,9 @@
-# A ControlPlane behind its own load balancer at a name the platform keeps
-# pointing at it, here through external-dns's annotation
+# A ControlPlane behind its own load balancers at names the platform keeps
+# pointing at them, here through external-dns's annotation on each Service
 # (https://github.com/kubernetes-sigs/external-dns/blob/v0.24.0/docs/annotations/annotations.md?plain=1#L82-L84):
-# the load balancer may report an IP address, several, or a host name, and
-# pods reach the name through apiserver-proxy on every node.
+# a load balancer may report an IP address, several, or a host name, the
+# agents dial konnectivity's name, and pods reach the API's name through
+# apiserver-proxy on every node.
 apiVersion: lodia.io/v1alpha1
 kind: ControlPlane
 metadata:
@@ -15,6 +16,10 @@ spec:
       host: api.edge.k8s.example.com
       annotations:
         external-dns.kubernetes.io/hostname: api.edge.k8s.example.com
+      konnectivity:
+        host: konnectivity.edge.k8s.example.com
+        annotations:
+          external-dns.kubernetes.io/hostname: konnectivity.edge.k8s.example.com
   network:
     serviceCIDRs: [10.96.0.0/16]
     podCIDRs: [10.244.0.0/16]

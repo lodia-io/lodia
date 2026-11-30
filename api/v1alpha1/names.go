@@ -95,6 +95,12 @@ func (s Secret) Name(controlPlane string) string { return controlPlane + "-" + s
 // Workloads writes and PKI names in certificates and kubeconfigs.
 func APIServerServiceName(controlPlane string) string { return controlPlane + "-kube-apiserver" }
 
+// KonnectivityServiceName is konnectivity-server's Service, which Workloads
+// writes and which publishes the API server's pods before they are ready, so
+// that the agents reach a new pod's konnectivity-server before its
+// kube-apiserver serves.
+func KonnectivityServiceName(controlPlane string) string { return controlPlane + "-konnectivity" }
+
 // APIServerServiceURL is the address of APIServerServiceName's Service as the
 // pods of the namespace resolve it, which PKI's kubeconfigs dial and Health
 // probes.

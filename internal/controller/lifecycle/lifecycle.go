@@ -37,9 +37,11 @@ const (
 
 // readiness is what Ready is made of, in the order its reason is taken from.
 // In gateway mode RoutesReady comes first, and so does LoadBalancerReady in
-// loadBalancer mode without endpoint.loadBalancer.host: what stops the routes
-// or the load balancer causes what the others report then, a wait for the
-// endpoint or a failed probe. With host the load balancer holds up nothing but
+// loadBalancer mode without endpoint.loadBalancer.host, and while the endpoint
+// is not published without endpoint.loadBalancer.konnectivity.host, when
+// konnectivity's load balancer holds up the build: what stops the routes or a
+// load balancer causes what the others report then, a wait for the endpoint
+// or a failed probe. Otherwise the load balancers hold up nothing but
 // reachability, so LoadBalancerReady comes just before Reachable and hides no
 // refusal that stops the build.
 func readiness(cp *lodiav1alpha1.ControlPlane) []string {
@@ -54,7 +56,7 @@ func readiness(cp *lodiav1alpha1.ControlPlane) []string {
 	switch e := cp.Spec.Endpoint; {
 	case e.Gateway != (lodiav1alpha1.GatewayEndpoint{}):
 		return slices.Concat([]string{lodiav1alpha1.ConditionRoutesReady}, build, reach)
-	case e.LoadBalancer != nil && e.LoadBalancer.Host == "":
+	case e.LoadBalancer != nil && (e.LoadBalancer.Host == "" || cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) && (e.LoadBalancer.Konnectivity == nil || e.LoadBalancer.Konnectivity.Host == "")):
 		return slices.Concat([]string{lodiav1alpha1.ConditionLoadBalancerReady}, build, reach)
 	case e.LoadBalancer != nil:
 		return slices.Concat(build, []string{lodiav1alpha1.ConditionLoadBalancerReady}, reach)

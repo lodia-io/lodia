@@ -98,21 +98,11 @@ func service(cp *lodiav1alpha1.ControlPlane) *corev1.Service {
 		Spec: corev1.ServiceSpec{
 			Type:     corev1.ServiceTypeNodePort,
 			Selector: podLabels(cp.Name, apiServer),
-			Ports: []corev1.ServicePort{
-				{Name: "https", Protocol: corev1.ProtocolTCP, Port: lodiav1alpha1.APIServerServicePort, TargetPort: intstr.FromString("https")},
-				{Name: "konnectivity", Protocol: corev1.ProtocolTCP, Port: konnectivityPort, TargetPort: intstr.FromString("konnectivity")},
-			},
+			Ports:    []corev1.ServicePort{{Name: "https", Protocol: corev1.ProtocolTCP, Port: lodiav1alpha1.APIServerServicePort, TargetPort: intstr.FromString("https")}},
 		},
 	}
 	if lb := cp.Spec.Endpoint.LoadBalancer; lb != nil {
-		svc.Spec.Type = corev1.ServiceTypeLoadBalancer
-		svc.Annotations = lb.Annotations
-		if lb.Class != "" {
-			svc.Spec.LoadBalancerClass = new(lb.Class)
-		}
-		for _, cidr := range lb.SourceRanges {
-			svc.Spec.LoadBalancerSourceRanges = append(svc.Spec.LoadBalancerSourceRanges, string(cidr))
-		}
+		balanced(svc, lb, lb.Annotations)
 	}
 	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
 		svc.Spec.Type = corev1.ServiceTypeClusterIP
@@ -121,20 +111,59 @@ func service(cp *lodiav1alpha1.ControlPlane) *corev1.Service {
 	return svc
 }
 
+// konnectivityService is konnectivity-server's Service over the API server's
+// pods, which publishes a pod before it is ready, so that the agents reach a
+// new pod's konnectivity-server while its kube-apiserver waits for them, and
+// the API server's Service follows readiness alone.
+func konnectivityService(cp *lodiav1alpha1.ControlPlane) *corev1.Service {
+	svc := &corev1.Service{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
+		ObjectMeta: objectMeta(cp, lodiav1alpha1.KonnectivityServiceName(cp.Name)),
+		Spec: corev1.ServiceSpec{
+			Type:                     corev1.ServiceTypeNodePort,
+			Selector:                 podLabels(cp.Name, apiServer),
+			Ports:                    []corev1.ServicePort{{Name: "konnectivity", Protocol: corev1.ProtocolTCP, Port: konnectivityPort, TargetPort: intstr.FromString("konnectivity")}},
+			PublishNotReadyAddresses: true,
+		},
+	}
+	if lb := cp.Spec.Endpoint.LoadBalancer; lb != nil {
+		balanced(svc, lb, ptr.Deref(lb.Konnectivity, lodiav1alpha1.KonnectivityLoadBalancer{}).Annotations)
+	}
+	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
+		svc.Spec.Type = corev1.ServiceTypeClusterIP
+	}
+	return svc
+}
+
+// balanced makes svc a load balancer's, of the spec's class and source
+// ranges, with annotations.
+func balanced(svc *corev1.Service, lb *lodiav1alpha1.LoadBalancerEndpoint, annotations map[string]string) {
+	svc.Spec.Type = corev1.ServiceTypeLoadBalancer
+	svc.Annotations = annotations
+	if lb.Class != "" {
+		svc.Spec.LoadBalancerClass = new(lb.Class)
+	}
+	for _, cidr := range lb.SourceRanges {
+		svc.Spec.LoadBalancerSourceRanges = append(svc.Spec.LoadBalancerSourceRanges, string(cidr))
+	}
+}
+
 // routes are a gateway ControlPlane's TLSRoutes, one per hostname, to its
-// port of the Service. The render spells out what the API server defaults,
-// so that a route read back equals its render.
+// port of a Service: konnectivity's to konnectivity's own, the others to the
+// API server's. The render spells out what the API server defaults, so that a
+// route read back equals its render.
 func routes(cp *lodiav1alpha1.ControlPlane) []*gatewayv1.TLSRoute {
 	gateway := cp.Spec.Endpoint.Gateway
 	var out []*gatewayv1.TLSRoute
 	for _, route := range []struct {
 		suffix   string
 		hostname lodiav1alpha1.Hostname
+		service  string
 		port     int32
 	}{
-		{apiServer, gateway.Hostnames.APIServer, lodiav1alpha1.APIServerServicePort},
-		{"konnectivity", gateway.Hostnames.Konnectivity, konnectivityPort},
-		{"tunnel", gateway.Hostnames.Tunnel, tunnelPort},
+		{apiServer, gateway.Hostnames.APIServer, lodiav1alpha1.APIServerServiceName(cp.Name), lodiav1alpha1.APIServerServicePort},
+		{"konnectivity", gateway.Hostnames.Konnectivity, lodiav1alpha1.KonnectivityServiceName(cp.Name), konnectivityPort},
+		{"tunnel", gateway.Hostnames.Tunnel, lodiav1alpha1.APIServerServiceName(cp.Name), tunnelPort},
 	} {
 		out = append(out, &gatewayv1.TLSRoute{
 			TypeMeta:   metav1.TypeMeta{APIVersion: gatewayv1.GroupVersion.String(), Kind: "TLSRoute"},
@@ -152,7 +181,7 @@ func routes(cp *lodiav1alpha1.ControlPlane) []*gatewayv1.TLSRoute {
 					BackendObjectReference: gatewayv1.BackendObjectReference{
 						Group: new(gatewayv1.Group("")),
 						Kind:  new(gatewayv1.Kind("Service")),
-						Name:  gatewayv1.ObjectName(lodiav1alpha1.APIServerServiceName(cp.Name)),
+						Name:  gatewayv1.ObjectName(route.service),
 						Port:  new(route.port),
 					},
 					Weight: new(int32(1)),
@@ -434,7 +463,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 // tunnel is lodia-tunnel serve, the inner end of a gateway tenant's
 // in-cluster path, which splices each session to the API server on loopback.
 // It has no readiness probe: one pod-wide Ready would take the replica's API
-// and konnectivity out of the Service with it.
+// out of the Service with it.
 func (r rendering) tunnel(gateway lodiav1alpha1.GatewayEndpoint) corev1.Container {
 	health := corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(tunnelHealthPort)}}
 	return corev1.Container{

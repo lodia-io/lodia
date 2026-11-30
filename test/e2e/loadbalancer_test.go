@@ -65,12 +65,12 @@ func TestLoadBalancerGate(t *testing.T) {
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			setup(ctx, t, cfg)
 			deletePool(ctx, t, k8s)
-			createTenant(ctx, t, k8s, direct.key, direct.class, balancer(ipHost, "", map[string]string{metallbAnnotation: ipHost}))
+			createTenant(ctx, t, k8s, direct.key, direct.class, balancer(ipHost, "", shared(ipHost)), konnectivityAt(ipHost, shared(ipHost)))
 			return ctx
 		}).
 		Assess("with no pool the Service has no address, and status.endpoint is host:443 with the tenant built, LoadBalancerReady False, WaitingForLoadBalancer", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			until(ctx, t, 8*time.Minute, "the endpoint at "+ipHost+" is published, the tenant built and waiting for the balancer", func(ctx context.Context) error {
-				cp, err := publishedAt(ctx, k8s, direct.key, ipHost, hostPort(ipHost, lodiav1alpha1.APIServerServicePort))
+				cp, err := publishedAt(ctx, k8s, direct.key, ipHost, ipHost, hostPort(ipHost, lodiav1alpha1.APIServerServicePort))
 				if err != nil {
 					return err
 				}
@@ -118,17 +118,17 @@ func TestLoadBalancerGate(t *testing.T) {
 		pod        string
 		kubeconfig []byte
 	}
-	named, given := poolAddress(20), poolAddress(21)
+	named, given, own := poolAddress(20), poolAddress(21), poolAddress(22)
 	repaired := features.New("an IP host whose annotation asks for another address: AddressMismatch, the tenant built, then the annotation repaired in place").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			setup(ctx, t, cfg)
 			createPool(ctx, t, k8s)
-			createTenant(ctx, t, k8s, mismatched.key, mismatched.class, balancer(named, "", map[string]string{metallbAnnotation: given}))
+			createTenant(ctx, t, k8s, mismatched.key, mismatched.class, balancer(named, "", map[string]string{metallbAnnotation: given}), konnectivityAt(own, map[string]string{metallbAnnotation: own}))
 			return ctx
 		}).
 		Assess("MetalLB gives "+given+" and the Service reports it: AddressMismatch names both addresses, the tenant is built at "+named+", and a Normal event says so", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			until(ctx, t, 8*time.Minute, "LoadBalancerReady is False, AddressMismatch, over a tenant built at "+named, func(ctx context.Context) error {
-				cp, err := publishedAt(ctx, k8s, mismatched.key, named, hostPort(named, lodiav1alpha1.APIServerServicePort))
+				cp, err := publishedAt(ctx, k8s, mismatched.key, named, own, hostPort(named, lodiav1alpha1.APIServerServicePort))
 				if err != nil {
 					return err
 				}
@@ -196,19 +196,19 @@ func TestLoadBalancerGate(t *testing.T) {
 		Feature()
 
 	byName := &balanced{key: client.ObjectKey{Namespace: "team-lb-name", Name: controlPlane}, class: "e2e-lb-name"}
-	nameHost := "api." + byName.key.Namespace + "." + gatewayZone
+	nameHost, nameShared := "api."+byName.key.Namespace+"."+gatewayZone, poolAddress(30)
 	var nameAddress string
 	var nameEndpoint lodiav1alpha1.EndpointStatus
 	served := features.New("a name host the DNS container serves once MetalLB has given the address: published at once, reached through apiserver-proxy").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			setup(ctx, t, cfg)
 			createPool(ctx, t, k8s)
-			createTenant(ctx, t, k8s, byName.key, byName.class, balancer(nameHost, "", nil))
+			createTenant(ctx, t, k8s, byName.key, byName.class, balancer(nameHost, "", shared(nameShared)), konnectivityAt(nameHost, shared(nameShared)))
 			return ctx
 		}).
 		Assess("the endpoint is the name before any record exists: LoadBalancerReady is Ready, and Reachable fails until the name resolves", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			until(ctx, t, 8*time.Minute, "the endpoint at "+nameHost+" is published, the balancer ready, the name unresolved", func(ctx context.Context) error {
-				cp, err := publishedAt(ctx, k8s, byName.key, nameHost, proxied())
+				cp, err := publishedAt(ctx, k8s, byName.key, nameHost, nameHost, proxied())
 				if err != nil {
 					return err
 				}
@@ -276,12 +276,14 @@ func TestLoadBalancerGate(t *testing.T) {
 				if _, err := conditionAt(ctx, k8s, discovered.key, lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint); err != nil {
 					return err
 				}
-				svc, err := discovered.service(ctx, k8s)
-				if err != nil {
-					return err
-				}
-				if class := svc.Spec.LoadBalancerClass; class == nil || *class != unservedClass || len(svc.Status.LoadBalancer.Ingress) != 0 {
-					return fmt.Errorf("the Service has class %v and reports %+v", class, svc.Status.LoadBalancer.Ingress)
+				for _, name := range discovered.services() {
+					svc, err := discovered.service(ctx, k8s, name)
+					if err != nil {
+						return err
+					}
+					if class := svc.Spec.LoadBalancerClass; class == nil || *class != unservedClass || len(svc.Status.LoadBalancer.Ingress) != 0 {
+						return fmt.Errorf("Service %s has class %v and reports %+v", name, class, svc.Status.LoadBalancer.Ingress)
+					}
 				}
 				return nil
 			})
@@ -311,18 +313,20 @@ func TestLoadBalancerGate(t *testing.T) {
 				return nil
 			})
 			publish(ctx, t, cfg, cloudHost, cloudAddress)
-			svc, err := discovered.service(ctx, k8s)
-			if err != nil {
-				t.Fatal(err)
+			for _, name := range discovered.services() {
+				svc, err := discovered.service(ctx, k8s, name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				patch := client.MergeFrom(svc.DeepCopy())
+				svc.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{Hostname: cloudHost}}
+				if err := k8s.Status().Patch(ctx, svc, patch); err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("Service %s reports the host name %s, which the DNS container answers with %s, the address of Service %s", svc.Name, cloudHost, cloudAddress, second.Name)
 			}
-			patch := client.MergeFrom(svc.DeepCopy())
-			svc.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{Hostname: cloudHost}}
-			if err := k8s.Status().Patch(ctx, svc, patch); err != nil {
-				t.Fatal(err)
-			}
-			t.Logf("Service %s reports the host name %s, which the DNS container answers with %s, the address of Service %s", svc.Name, cloudHost, cloudAddress, second.Name)
 			until(ctx, t, 6*time.Minute, "the endpoint is "+cloudHost+", LoadBalancerReady is Ready and the tenant is Ready", func(ctx context.Context) error {
-				cp, err := publishedAt(ctx, k8s, discovered.key, cloudHost, proxied())
+				cp, err := publishedAt(ctx, k8s, discovered.key, cloudHost, cloudHost, proxied())
 				if err != nil {
 					return err
 				}
@@ -357,6 +361,20 @@ func balancer(host, class string, annotations map[string]string) func(*lodiav1al
 	}
 }
 
+func konnectivityAt(host string, annotations map[string]string) func(*lodiav1alpha1.ControlPlaneSpec) {
+	return func(spec *lodiav1alpha1.ControlPlaneSpec) {
+		spec.Endpoint.LoadBalancer.Konnectivity = &lodiav1alpha1.KonnectivityLoadBalancer{Host: lodiav1alpha1.EndpointHost(host), Annotations: annotations}
+	}
+}
+
+// shared are the annotations of each of a tenant's two Services that share
+// address: MetalLB colocates Services of one sharing key only at an address
+// they name, or at one it picks that happens to fit both
+// (https://github.com/metallb/metallb/blob/v0.16.2/internal/allocator/allocator.go#L717-L764).
+func shared(address string) map[string]string {
+	return map[string]string{metallbAnnotation: address, metallbSharing: address}
+}
+
 func hostPort(host string, port int32) lodiav1alpha1.HostPort {
 	return lodiav1alpha1.HostPort{Host: host, Port: port}
 }
@@ -378,14 +396,14 @@ func atAddress(address string) func(*clientcmdapi.Config) {
 	}
 }
 
-func publishedAt(ctx context.Context, k8s client.Client, key client.ObjectKey, host string, inCluster lodiav1alpha1.HostPort) (*lodiav1alpha1.ControlPlane, error) {
+func publishedAt(ctx context.Context, k8s client.Client, key client.ObjectKey, host, konnectivity string, inCluster lodiav1alpha1.HostPort) (*lodiav1alpha1.ControlPlane, error) {
 	cp := &lodiav1alpha1.ControlPlane{}
 	if err := k8s.Get(ctx, key, cp); err != nil {
 		return nil, err
 	}
 	want := lodiav1alpha1.EndpointStatus{
 		APIServer:    hostPort(host, lodiav1alpha1.APIServerServicePort),
-		Konnectivity: hostPort(host, konnectivityPort),
+		Konnectivity: hostPort(konnectivity, konnectivityPort),
 		InCluster:    inCluster,
 	}
 	if cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) || !reflect.DeepEqual(cp.Status.Endpoint, want) {
@@ -454,14 +472,18 @@ func adminKubeconfigBytes(ctx context.Context, t *testing.T, k8s client.Client, 
 	return secret.Data[lodiav1alpha1.KubeconfigKey]
 }
 
-func (b *balanced) service(ctx context.Context, k8s client.Client) (*corev1.Service, error) {
+func (b *balanced) services() []string {
+	return []string{lodiav1alpha1.APIServerServiceName(b.key.Name), lodiav1alpha1.KonnectivityServiceName(b.key.Name)}
+}
+
+func (b *balanced) service(ctx context.Context, k8s client.Client, name string) (*corev1.Service, error) {
 	svc := &corev1.Service{}
-	err := k8s.Get(ctx, client.ObjectKey{Namespace: b.key.Namespace, Name: lodiav1alpha1.APIServerServiceName(b.key.Name)}, svc)
+	err := k8s.Get(ctx, client.ObjectKey{Namespace: b.key.Namespace, Name: name}, svc)
 	return svc, err
 }
 
 func (b *balanced) address(ctx context.Context, k8s client.Client) (string, error) {
-	svc, err := b.service(ctx, k8s)
+	svc, err := b.service(ctx, k8s, lodiav1alpha1.APIServerServiceName(b.key.Name))
 	if err != nil || len(svc.Status.LoadBalancer.Ingress) == 0 {
 		return "", err
 	}
