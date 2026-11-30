@@ -924,7 +924,7 @@ func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
 
 	r.Client = k8s
 	passOf(t, r, cp)
-	if signer := deployment(t, cp, "kube-apiserver").Spec.Template.Spec.InitContainers[0].Image; signer != r.SignerImage {
+	if signer := deployment(t, cp, "kube-apiserver").Spec.Template.Spec.InitContainers[1].Image; signer != r.SignerImage {
 		t.Errorf("the signer runs %s once the cache holds the grant, want %s", signer, r.SignerImage)
 	}
 	expectStamps(t, cp, next)

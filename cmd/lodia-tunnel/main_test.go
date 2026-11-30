@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -469,5 +470,130 @@ func TestProbeReadyAnswersByTheProxysUpstreamAndPrintsTheCause(t *testing.T) {
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != exitFailed || !strings.Contains(string(out), "connection refused") {
 		t.Fatalf("probe --ready of a proxy whose upstream %s refuses: %v, output %q, want exit %d naming the refusal", refused, err, out, exitFailed)
+	}
+}
+
+func TestTheGateExitsZeroAtOnceOnWhatItCannotOutwait(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "kubeconfig")
+	broken := filepath.Join(t.TempDir(), "kubeconfig")
+	if err := os.WriteFile(broken, []byte("clusters: [nope"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"an unknown flag", []string{"gate", "--nope"}, "the flags do not parse"},
+		{"a stray argument", []string{"gate", "--kubeconfig=" + broken, "stray"}, "the flags do not parse"},
+		{"no kubeconfig", []string{"gate"}, "--kubeconfig is required"},
+		{"a kubeconfig that is not there", []string{"gate", "--kubeconfig=" + missing}, "the kubeconfig does not load"},
+		{"a kubeconfig that does not parse", []string{"gate", "--kubeconfig=" + broken}, "the kubeconfig does not load"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stderr strings.Builder
+			start := time.Now()
+			if code := run(tc.args, &stderr); code != 0 || time.Since(start) > time.Second {
+				t.Fatalf("exit %d after %s, want 0 at once; %s", code, time.Since(start), stderr.String())
+			}
+			if !strings.Contains(stderr.String(), tc.want) {
+				t.Fatalf("stderr %q does not say %q", stderr.String(), tc.want)
+			}
+		})
+	}
+}
+
+type slowListener struct {
+	net.Listener
+	delay time.Duration
+}
+
+func (l slowListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err == nil {
+		time.Sleep(l.delay)
+	}
+	return c, err
+}
+
+func gateAgainstATenant(t *testing.T, handshakeAfter time.Duration) (stderr string, took time.Duration, asked []string) {
+	t.Helper()
+	ca, err := certs.NewCA("cluster", time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serving, err := ca.Issue(certs.Profile{CommonName: "kube-apiserver", IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}, time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := ca.Issue(certs.Profile{CommonName: "system:konnectivity-server", Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(ca.Cert)
+	requests := make(chan string, 8)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.TLS.PeerCertificates[0].Subject.CommonName + " " + r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`)
+	}))
+	server.Listener = slowListener{server.Listener, handshakeAfter}
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{serving.Cert.Raw}, PrivateKey: serving.Key}}, ClientCAs: pool, ClientAuth: tls.RequireAndVerifyClientCert, MinVersion: tls.VersionTLS12}
+	server.StartTLS()
+	defer server.Close()
+
+	dir := t.TempDir()
+	kubeconfig, err := certs.Kubeconfig("default", server.URL, "konnectivity-server", nil, nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPEM, _ := certs.CertPEM(ca.Cert)
+	certPEM, _ := certs.CertPEM(client.Cert)
+	keyPEM, err := certs.KeyPEM(client.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{"kubeconfig": kubeconfig, "ca.crt": caPEM, "tls.crt": certPEM, "tls.key": keyPEM} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(t.TempDir())
+	var log strings.Builder
+	start := time.Now()
+	if code := run([]string{"gate", "--kubeconfig=" + filepath.Join(dir, "kubeconfig"), "--metrics=http://127.0.0.1:1/metrics"}, &log); code != 0 {
+		t.Fatalf("exit %d, want 0; %s", code, log.String())
+	}
+	took = time.Since(start)
+	close(requests)
+	for r := range requests {
+		asked = append(asked, r)
+	}
+	return log.String(), took, asked
+}
+
+func TestTheGateReachesTheAPIServerThroughTheKubeconfigByItsPath(t *testing.T) {
+	stderr, took, asked := gateAgainstATenant(t, 0)
+	if took > 5*time.Second {
+		t.Errorf("the gate exited after %s, want at once", took)
+	}
+	if !strings.Contains(stderr, `"reason":"no ready agent"`) {
+		t.Errorf("the gate logged %q, want its exit on no ready agent, read through the kubeconfig", stderr)
+	}
+	if want := []string{
+		"system:konnectivity-server /apis/apps/v1/namespaces/kube-system/daemonsets/konnectivity-agent",
+		"system:konnectivity-server /apis/apps/v1/namespaces/kube-system/deployments/konnectivity-agent",
+	}; strings.Join(asked, "\n") != strings.Join(want, "\n") {
+		t.Errorf("the API server was asked %q, want %q", asked, want)
+	}
+}
+
+func TestTheGateTakesAnAnswerAfterATLSHandshakeLongerThanASecond(t *testing.T) {
+	handshakeAfter := 1500 * time.Millisecond
+	stderr, took, _ := gateAgainstATenant(t, handshakeAfter)
+	if !strings.Contains(stderr, `"reason":"no ready agent"`) || took < handshakeAfter {
+		t.Errorf("the gate logged %q after %s, want its exit on no ready agent once the handshake ends after %s", stderr, took, handshakeAfter)
 	}
 }

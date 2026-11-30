@@ -6,7 +6,9 @@
 // whether it runs, its liveness, or whether it completes a TLS handshake with
 // the API server through its upstream, its readiness. Through a Gateway proxy
 // opens the tunnel's outer TLS session; without its client pair it splices to
-// the API server as it is.
+// the API server as it is. gate, an init container of every API server pod,
+// holds kube-apiserver's start until the konnectivity-server beside it holds
+// the tenant's ready agents, or a bound has passed.
 package main
 
 import (
@@ -16,15 +18,20 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/signal"
 	"syscall"
 
+	"k8s.io/client-go/tools/clientcmd"
+
+	"go.lodia.io/lodia/internal/konnectivitygate"
+	"go.lodia.io/lodia/internal/tenantclient"
 	"go.lodia.io/lodia/internal/tunnel"
 )
 
-const usage = "usage: lodia-tunnel serve|addr|proxy|probe [flags]"
+const usage = "usage: lodia-tunnel serve|addr|proxy|probe|gate [flags]"
 
 const (
 	exitFailed = 1
@@ -52,6 +59,8 @@ func run(args []string, stderr io.Writer) int {
 		return proxy(ctx, args[1:], stderr, log)
 	case "probe":
 		return probe(ctx, args[1:], stderr, log)
+	case "gate":
+		return gate(ctx, args[1:], stderr, log)
 	default:
 		_, _ = fmt.Fprintln(stderr, usage)
 		return exitUsage
@@ -136,6 +145,37 @@ func probe(ctx context.Context, args []string, stderr io.Writer, log *slog.Logge
 		_, _ = fmt.Fprintln(stderr, err)
 		return exitFailed
 	}
+	return 0
+}
+
+// gate exits 0 on every path, an error it cannot outwait included: a gate
+// that fails keeps kube-apiserver from starting.
+func gate(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger) int {
+	flags := newFlags("gate", stderr)
+	kubeconfig := flags.String("kubeconfig", "", "konnectivity-server's kubeconfig, which names its certificate files relative to itself; the agents are read through it. Required.")
+	metrics := flags.String("metrics", "http://127.0.0.1:8133/metrics", "konnectivity-server's admin metrics.")
+	if code, done := parse(flags, args); done {
+		if code != 0 {
+			log.ErrorContext(ctx, "the flags do not parse; the gate holds nothing")
+		}
+		return 0
+	}
+	if *kubeconfig == "" {
+		log.ErrorContext(ctx, "--kubeconfig is required; the gate holds nothing")
+		return 0
+	}
+	cfg, err := clientcmd.BuildConfigFromFlags("", *kubeconfig)
+	if err != nil {
+		log.ErrorContext(ctx, "the kubeconfig does not load; the gate holds nothing", "error", err)
+		return 0
+	}
+	tenant, err := tenantclient.New(cfg, konnectivitygate.TenantOptions())
+	if err != nil {
+		log.ErrorContext(ctx, "no client of the API server's Service; the gate holds nothing", "error", err)
+		return 0
+	}
+	defer tenant.Close()
+	(&konnectivitygate.Gate{Metrics: *metrics, HTTP: &http.Client{}, Tenant: tenant, Log: log}).Run(ctx)
 	return 0
 }
 

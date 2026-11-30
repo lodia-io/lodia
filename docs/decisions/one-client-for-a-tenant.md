@@ -5,7 +5,7 @@ Built; `internal/tenantclient` and `internal/secretcache` hold it.
 
 ## Decision
 
-- **One package builds, keeps and uses every client of a tenant's API server** for PKI, Tenant, `health`, `health-nodes` and `rehearsal`, whose copy of a minor step is a client at the copy's address with the API server's name: the transport of [tenant-clients-speak-http1](tenant-clients-speak-http1.md), a request sent once, an answer cut at 8 MiB and its headers at 64 KiB, and a failed answer read as a Status within bounds, or as a Status of Lodia's own that carries none of its text.
+- **One package builds, keeps and uses every client of a tenant's API server** for PKI, Tenant, `health`, `health-nodes`, `rehearsal`, whose copy of a minor step is a client at the copy's address with the API server's name, and `lodia-tunnel gate`: the transport of [tenant-clients-speak-http1](tenant-clients-speak-http1.md), a request sent once, an answer cut at 8 MiB and its headers at 64 KiB, and a failed answer read as a Status within bounds, or as a Status of Lodia's own that carries none of its text.
   `clientcmd.RESTConfigFromKubeConfig`, `client.New`, `kubernetes.NewForConfig`, `rest.HTTPClientFor` and `rest.UnversionedRESTClientForConfigAndClient` appear under `internal/controller` and `internal/operator` in tests only, for a client of a tenant.
 - **A caller reads an answer into the fields it keeps and nothing else**, with each array counted ([who-is-trusted](who-is-trusted.md)): no object of a tenant is decoded into an API type or into `unstructured`.
 - **A controller keeps a client for each `ControlPlane`, rebuilt when the bytes of its kubeconfig change, and forgets it once the `ControlPlane` is gone.**

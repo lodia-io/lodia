@@ -13,6 +13,8 @@ package tenantclient
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"sync"
@@ -41,6 +43,8 @@ type Client struct {
 	api *rest.RESTClient
 }
 
+var errUnbounded = errors.New("tenantclient bounds the transport of a client only when it is an *http.Transport")
+
 func Config(kubeconfig []byte) (*rest.Config, error) {
 	return clientcmd.RESTConfigFromKubeConfig(kubeconfig)
 }
@@ -49,6 +53,14 @@ func Config(kubeconfig []byte) (*rest.Config, error) {
 // idle connections.
 func New(cfg *rest.Config, opts Options) (*Client, error) {
 	cfg = rest.CopyConfig(cfg)
+	// client-go wraps the transport of a CA or a client pair it reads from files,
+	// to read them again as they change, and capResponses bounds only a bare one
+	// (https://github.com/kubernetes/client-go/blob/v0.37.3/transport/transport.go#L216-L229,
+	// https://github.com/kubernetes/client-go/blob/v0.37.3/transport/cache.go#L128-L172):
+	// a client reads its files once, as it is built.
+	if err := rest.LoadTLSFiles(cfg); err != nil {
+		return nil, err
+	}
 	// The in-namespace Service is never behind a proxy from the environment.
 	cfg.Proxy = http.ProxyURL(nil)
 	cfg.UserAgent = rest.DefaultKubernetesUserAgent()
@@ -64,7 +76,9 @@ func New(cfg *rest.Config, opts Options) (*Client, error) {
 	// of every answer; the tenant's API server limits what it serves itself
 	// (https://kubernetes.io/docs/concepts/cluster-administration/flow-control/).
 	cfg.QPS = -1
+	var below http.RoundTripper
 	cfg.Wrap(func(next http.RoundTripper) http.RoundTripper {
+		below = next
 		return capResponses(next, opts.Connections, opts.Timeout)
 	})
 	// Leaving h2 out of NextProtos keeps client-go from configuring HTTP/2
@@ -83,6 +97,9 @@ func New(cfg *rest.Config, opts Options) (*Client, error) {
 	transport, err := rest.HTTPClientFor(cfg)
 	if err != nil {
 		return nil, err
+	}
+	if _, ok := below.(*http.Transport); !ok {
+		return nil, fmt.Errorf("%w; client-go built a %T", errUnbounded, below)
 	}
 	transport.CheckRedirect = noRedirects
 	api, err := rest.UnversionedRESTClientForConfigAndClient(cfg, transport)

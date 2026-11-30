@@ -110,7 +110,7 @@ func TestAGatewayControlPlaneRunsBehindItsListener(t *testing.T) {
 	for _, c := range pod.InitContainers {
 		sidecars = append(sidecars, c.Name)
 	}
-	if !slices.Equal(sidecars, []string{"lodia-signer", "konnectivity-server", "lodia-tunnel"}) {
+	if !slices.Equal(sidecars, []string{"konnectivity-server", "lodia-signer", "lodia-tunnel", "konnectivity-gate"}) {
 		t.Fatalf("the API server's sidecars are %v", sidecars)
 	}
 	tunnel := pod.InitContainers[2]

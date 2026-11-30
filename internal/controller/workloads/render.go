@@ -426,7 +426,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 			{Name: "sa-keys", MountPath: "/keys", ReadOnly: true},
 		},
 	}
-	sidecars := []corev1.Container{signer, konnectivity}
+	sidecars := []corev1.Container{konnectivity, signer}
 	secrets := map[string]lodiav1alpha1.Secret{
 		"serving":                 lodiav1alpha1.APIServerServingSecret,
 		"client-ca":               lodiav1alpha1.ClientCASecret,
@@ -444,6 +444,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		sidecars = append(sidecars, r.tunnel(gateway))
 		secrets["tunnel-serving"], secrets["tunnel-ca"] = lodiav1alpha1.TunnelServingSecret, lodiav1alpha1.TunnelCASecret
 	}
+	sidecars = append(sidecars, r.gate())
 	volumes := append(secretVolumes(cp.Name, secrets),
 		configMapVolume("authentication", cp.Name+"-authentication-config"),
 		configMapVolume("egress", cp.Name+"-egress-selector"),
@@ -458,6 +459,23 @@ func (r rendering) apiServer() *appsv1.Deployment {
 	})
 	d.Spec.MinReadySeconds = 10
 	return d
+}
+
+// gate is lodia-tunnel gate, a regular init container after the sidecars,
+// which holds kube-apiserver's start until konnectivity-server holds the
+// tenant's ready agents, or its bound has passed; it exits 0 on every path.
+func (r rendering) gate() corev1.Container {
+	return corev1.Container{
+		Name:  "konnectivity-gate",
+		Image: r.tunnelImage,
+		Args: []string{
+			"gate",
+			"--kubeconfig=/etc/lodia/konnectivity-kubeconfig/" + lodiav1alpha1.KubeconfigKey,
+			"--metrics=http://127.0.0.1:8133/metrics",
+		},
+		Resources:    resources(nil, "10m", "16Mi"),
+		VolumeMounts: mounts("konnectivity-kubeconfig"),
+	}
 }
 
 // tunnel is lodia-tunnel serve, the inner end of a gateway tenant's

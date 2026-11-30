@@ -159,7 +159,7 @@ func TestGatewayGate(t *testing.T) {
 		}).
 		Assess("G1: an API server rollout loses no request from outside through the Gateway or from inside through the tunnel", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			before := readLoops(ctx, t, "every loop's counts are read before the rollout", loops)
-			rolled := rollAPIServer(ctx, t, k8s, a)
+			rolled := rollAPIServer(ctx, t, cfg, k8s, a)
 			after, logs := readLoopsPast(ctx, t, rolled.Add(apiLoopTimeout+time.Second), loops)
 			checkLoops(t, loops, before, after, logs)
 			return ctx

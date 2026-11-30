@@ -173,6 +173,7 @@ func TestHighAvailabilityUpgrade(t *testing.T) {
 			return ctx
 		}).
 		Assess("the upgrade ends with every part at the new version and no loop lost a request", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			older := apiServerPods(ctx, t, k8s, key)
 			setVersionTo(ctx, t, k8s, key, to)
 			expectBackupCompleted(ctx, t, k8s, key, "1.37", from, to, upgrade)
 			until(ctx, t, 15*time.Minute, "the upgrade ends at "+to, func(ctx context.Context) error {
@@ -180,6 +181,7 @@ func TestHighAvailabilityUpgrade(t *testing.T) {
 			})
 			after, logs := readLoopsPast(ctx, t, time.Now(), loops)
 			checkLoops(t, loops, before, after, logs)
+			gatesExited(ctx, t, cfg, k8s, key, older)
 			stopLoops(ctx, t, loops)
 			upgrade.check(t)
 			return ctx

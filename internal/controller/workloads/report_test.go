@@ -180,7 +180,7 @@ func TestAKonnectivityPinChangesNoVersion(t *testing.T) {
 		spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Version: "v0.37.2"}}
 	})
 	pod := deployment(t, cp, "kube-apiserver").Spec.Template.Spec
-	if image := pod.InitContainers[1].Image; !strings.HasSuffix(image, ":v0.37.2") {
+	if image := pod.InitContainers[0].Image; !strings.HasSuffix(image, ":v0.37.2") {
 		t.Fatalf("konnectivity-server runs %s, want the pinned v0.37.2", image)
 	}
 	expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")

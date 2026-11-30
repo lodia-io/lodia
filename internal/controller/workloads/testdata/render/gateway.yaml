@@ -384,33 +384,6 @@ spec:
           name: signer-socket
       enableServiceLinks: false
       initContainers:
-      - args:
-        - --socket=/run/signer/signer.sock
-        - --keys-dir=/keys
-        image: registry.example/lodia-signer:test
-        livenessProbe:
-          httpGet:
-            path: /healthz
-            port: 8081
-          periodSeconds: 10
-        name: lodia-signer
-        resources:
-          requests:
-            cpu: 10m
-            memory: 16Mi
-        restartPolicy: Always
-        startupProbe:
-          failureThreshold: 30
-          httpGet:
-            path: /readyz
-            port: 8081
-          periodSeconds: 1
-        volumeMounts:
-        - mountPath: /run/signer
-          name: signer-socket
-        - mountPath: /keys
-          name: sa-keys
-          readOnly: true
       - command:
         - /proxy-server
         - --admin-port=8133
@@ -463,6 +436,33 @@ spec:
         - mountPath: /run/konnectivity
           name: konnectivity-socket
       - args:
+        - --socket=/run/signer/signer.sock
+        - --keys-dir=/keys
+        image: registry.example/lodia-signer:test
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8081
+          periodSeconds: 10
+        name: lodia-signer
+        resources:
+          requests:
+            cpu: 10m
+            memory: 16Mi
+        restartPolicy: Always
+        startupProbe:
+          failureThreshold: 30
+          httpGet:
+            path: /readyz
+            port: 8081
+          periodSeconds: 1
+        volumeMounts:
+        - mountPath: /run/signer
+          name: signer-socket
+        - mountPath: /keys
+          name: sa-keys
+          readOnly: true
+      - args:
         - serve
         - --listen=:6444
         - --hostname=tunnel.dev.example.test
@@ -507,6 +507,20 @@ spec:
           readOnly: true
         - mountPath: /etc/lodia/tunnel-ca
           name: tunnel-ca
+          readOnly: true
+      - args:
+        - gate
+        - --kubeconfig=/etc/lodia/konnectivity-kubeconfig/kubeconfig
+        - --metrics=http://127.0.0.1:8133/metrics
+        image: registry.example/lodia-tunnel:test
+        name: konnectivity-gate
+        resources:
+          requests:
+            cpu: 10m
+            memory: 16Mi
+        volumeMounts:
+        - mountPath: /etc/lodia/konnectivity-kubeconfig
+          name: konnectivity-kubeconfig
           readOnly: true
       terminationGracePeriodSeconds: 90
       volumes:

@@ -1,7 +1,9 @@
 # The konnectivity agents, which dial the servers and count them from the
 # servers' leases, and what the servers need in the tenant: TokenReviews for
 # the agents' tokens and their own leases (apiserver-network-proxy v0.35.0,
-# cmd/agent/app/options and pkg/server/leases).
+# cmd/agent/app/options and pkg/server/leases), and the agents' DaemonSet and
+# Deployment, whose ready agents lodia-tunnel gate reads as the servers'
+# identity before each API server starts.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -19,6 +21,10 @@ rules:
 - apiGroups: [coordination.k8s.io]
   resources: [leases]
   verbs: [get, list, create, update, delete]
+- apiGroups: [apps]
+  resources: [daemonsets, deployments]
+  resourceNames: [konnectivity-agent]
+  verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

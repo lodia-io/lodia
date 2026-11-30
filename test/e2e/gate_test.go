@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -42,6 +43,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
@@ -188,7 +190,7 @@ func TestPhase1Gate(t *testing.T) {
 			})
 			loops := startLoops(ctx, t, cfg, k8s, access, key, node, loop)
 			before := readLoops(ctx, t, "every loop answers on new and reused connections", loops)
-			rolled := rollAPIServer(ctx, t, k8s, key)
+			rolled := rollAPIServer(ctx, t, cfg, k8s, key)
 			after, logs := readLoopsPast(ctx, t, rolled.Add(apiLoopTimeout+time.Second), loops)
 			checkLoops(t, loops, before, after, logs)
 			stopLoops(ctx, t, loops)
@@ -380,12 +382,13 @@ func throughKonnectivity(ctx context.Context, t *testing.T, cfg *envconf.Config,
 	oneDial("port-forward")
 }
 
-func rollAPIServer(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) time.Time {
+func rollAPIServer(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, key client.ObjectKey) time.Time {
 	t.Helper()
 	cp := &lodiav1alpha1.ControlPlane{}
 	if err := k8s.Get(ctx, key, cp); err != nil {
 		t.Fatal(err)
 	}
+	before := apiServerPods(ctx, t, k8s, key)
 	old := apiServerPod(ctx, t, k8s, key)
 	patch := client.MergeFrom(cp.DeepCopy())
 	cp.Spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"event-ttl": "1h0m0s"}}
@@ -406,7 +409,86 @@ func rollAPIServer(ctx context.Context, t *testing.T, k8s client.Client, key cli
 		}
 		return nil
 	})
-	return time.Now()
+	rolled := time.Now()
+	gatesExited(ctx, t, cfg, k8s, key, before)
+	return rolled
+}
+
+// apiServerPods are the UIDs of the API server's pods.
+func apiServerPods(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) map[types.UID]bool {
+	t.Helper()
+	pods := &corev1.PodList{}
+	if err := k8s.List(ctx, pods, client.InNamespace(key.Namespace), client.MatchingLabels{
+		lodiav1alpha1.ControlPlaneLabel: key.Name, lodiav1alpha1.ComponentLabel: lodiav1alpha1.APIServerComponent,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	uids := map[types.UID]bool{}
+	for _, pod := range pods.Items {
+		uids[pod.UID] = true
+	}
+	return uids
+}
+
+type gateExit struct {
+	Reason     string  `json:"reason"`
+	DestHost   int     `json:"destHost"`
+	Default    int     `json:"default"`
+	DaemonSet  int     `json:"daemonSetReady"`
+	Deployment int     `json:"deploymentReady"`
+	Seconds    float64 `json:"seconds"`
+}
+
+// gatesExited waits until konnectivity-gate has logged its exit in every API
+// server pod that is not among before and not being deleted, at least one,
+// logs each exit, and wants each on the agents.
+func gatesExited(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, key client.ObjectKey, before map[types.UID]bool) {
+	t.Helper()
+	logs := kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig()).CoreV1().Pods(key.Namespace)
+	exits := map[string]gateExit{}
+	until(ctx, t, 4*time.Minute, "every new API server pod's konnectivity-gate logged its exit", func(ctx context.Context) error {
+		pods := &corev1.PodList{}
+		if err := k8s.List(ctx, pods, client.InNamespace(key.Namespace), client.MatchingLabels{
+			lodiav1alpha1.ControlPlaneLabel: key.Name, lodiav1alpha1.ComponentLabel: lodiav1alpha1.APIServerComponent,
+		}); err != nil {
+			return err
+		}
+		clear(exits)
+		for i := range pods.Items {
+			pod := &pods.Items[i]
+			if !pod.DeletionTimestamp.IsZero() || before[pod.UID] {
+				continue
+			}
+			raw, err := logs.GetLogs(pod.Name, &corev1.PodLogOptions{Container: "konnectivity-gate"}).DoRaw(ctx)
+			if err != nil {
+				return fmt.Errorf("the log of pod %s's konnectivity-gate: %w", pod.Name, err)
+			}
+			for line := range strings.Lines(string(raw)) {
+				var entry struct {
+					Msg string `json:"msg"`
+					gateExit
+				}
+				if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == "exit" {
+					exits[pod.Name] = entry.gateExit
+				}
+			}
+			if _, ok := exits[pod.Name]; !ok {
+				return fmt.Errorf("pod %s's konnectivity-gate has logged no exit: %q", pod.Name, raw)
+			}
+		}
+		if len(exits) == 0 {
+			return errors.New("no new API server pod")
+		}
+		return nil
+	})
+	for _, name := range slices.Sorted(maps.Keys(exits)) {
+		e := exits[name]
+		t.Logf("pod %s's konnectivity-gate held kube-apiserver %gs and exited on %s: konnectivity-server held %d agents by destHost and %d by default; the tenant ran %d ready in its DaemonSet and %d in its Deployment",
+			name, e.Seconds, e.Reason, e.DestHost, e.Default, e.DaemonSet, e.Deployment)
+		if e.Reason != "agents" {
+			t.Errorf("pod %s's konnectivity-gate exited on %s, want the agents", name, e.Reason)
+		}
+	}
 }
 
 func createTenant(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, class string, change ...func(*lodiav1alpha1.ControlPlaneSpec)) {

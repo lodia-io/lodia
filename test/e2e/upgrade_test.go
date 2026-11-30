@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -18,8 +17,6 @@ import (
 	"time"
 
 	"github.com/distribution/reference"
-	"github.com/prometheus/common/expfmt"
-	"github.com/prometheus/common/model"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -27,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/version"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
@@ -47,7 +45,6 @@ const (
 	upgradeFrom   = "v1.36.4"
 	upgradeTo     = "v1.37.1"
 	nodeImage136  = "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed"
-	readyBackends = "konnectivity_network_proxy_server_ready_backends"
 	removedGate   = "APIServerTracing"
 )
 
@@ -148,6 +145,7 @@ func TestMinorUpgradeGate(t *testing.T) {
 		}).
 		Assess("the gate's removal rolls the API server at the older minor, the rehearsal passes, and a Backup completes before the target moves", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			passing := watchCopy(ctx, k8s, key)
+			unrolled := apiServerPods(ctx, t, k8s, key)
 			setFeatureGates(ctx, t, k8s, key, nil)
 			until(ctx, t, 2*time.Minute, "the API server's Deployment drops the gate at "+upgradeFrom, func(ctx context.Context) error {
 				d := &appsv1.Deployment{}
@@ -160,6 +158,7 @@ func TestMinorUpgradeGate(t *testing.T) {
 				}
 				return nil
 			})
+			gatesExited(ctx, t, cfg, k8s, key, unrolled)
 			expectRehearsed(ctx, t, k8s, key, upgradeTo, metav1.ConditionTrue, lodiav1alpha1.ReasonPassed)
 			backup := expectBackupCompleted(ctx, t, k8s, key, "1.37", upgradeFrom, upgradeTo, upgrade)
 			t.Logf("Backup %s: %s", backup.Name, meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady).Message)
@@ -172,6 +171,16 @@ func TestMinorUpgradeGate(t *testing.T) {
 			return ctx
 		}).
 		Assess("the target moves, and logs and exec reach the pod during the skew", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			pods := &corev1.PodList{}
+			if err := k8s.List(ctx, pods, client.InNamespace(key.Namespace), client.MatchingLabels{
+				lodiav1alpha1.ControlPlaneLabel: key.Name, lodiav1alpha1.ComponentLabel: lodiav1alpha1.APIServerComponent,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			older := map[types.UID]bool{}
+			for _, pod := range pods.Items {
+				older[pod.UID] = !strings.HasSuffix(pod.Spec.Containers[0].Image, ":"+upgradeTo)
+			}
 			until(ctx, t, 10*time.Minute, "the API server reports the new minor while the addons still run the old one", func(ctx context.Context) error {
 				cp := &lodiav1alpha1.ControlPlane{}
 				if err := k8s.Get(ctx, key, cp); err != nil {
@@ -185,14 +194,7 @@ func TestMinorUpgradeGate(t *testing.T) {
 				}
 				return nil
 			})
-			metrics, stop := forward(t, cfg.Client().RESTConfig(), apiServerPod(ctx, t, k8s, key), konnectivityMetricsPort)
-			defer stop()
-			until(ctx, t, 2*time.Minute, "the new konnectivity-server has an agent", func(ctx context.Context) error {
-				if n := readGauge(ctx, t, metrics, readyBackends); n == 0 {
-					return fmt.Errorf("%s is 0", readyBackends)
-				}
-				return nil
-			})
+			gatesExited(ctx, t, cfg, k8s, key, older)
 			expectLogsAndExec(ctx, t, access, web)
 			if agent, want := daemonSetImage(ctx, t, access, "konnectivity-agent"), imagesOf(t, upgradeFrom).KonnectivityAgent; agent != want {
 				t.Errorf("the tenant's konnectivity-agent runs %s after logs and exec, want %s: the agents had moved, so the skew was not proved", agent, want)
@@ -412,24 +414,6 @@ func expectLogsAndExec(ctx context.Context, t *testing.T, access *tenantAccess, 
 		t.Errorf("exec hostname in pod web printed %q", hostname)
 	}
 	t.Log("logs and exec reached pod web during the skew")
-}
-
-func readGauge(ctx context.Context, t *testing.T, address, name string) float64 {
-	t.Helper()
-	status, body := httpGet(ctx, t, http.DefaultClient, "http://"+address+"/metrics")
-	if status != http.StatusOK {
-		t.Fatalf("konnectivity-server's metrics answer %d:\n%s", status, body)
-	}
-	parser := expfmt.NewTextParser(model.UTF8Validation)
-	families, err := parser.TextToMetricFamilies(strings.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var gauge float64
-	for _, m := range families[name].GetMetric() {
-		gauge += m.GetGauge().GetValue()
-	}
-	return gauge
 }
 
 func daemonSetImage(ctx context.Context, t *testing.T, access *tenantAccess, name string) string {

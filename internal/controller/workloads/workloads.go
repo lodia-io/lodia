@@ -101,8 +101,8 @@ type Reconciler struct {
 	Events events.EventRecorder
 	// SignerImage is lodia-signer's image, the API server's sidecar.
 	SignerImage string
-	// TunnelImage is lodia-tunnel's image, the API server's sidecar in
-	// gateway mode.
+	// TunnelImage is lodia-tunnel's image, the gate before every API server
+	// and its sidecar in gateway mode.
 	TunnelImage string
 	// GatewayAPI says whether the management cluster served TLSRoute and
 	// Gateway when the operator started.

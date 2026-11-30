@@ -110,6 +110,7 @@ func TestHighAvailabilityGate(t *testing.T) {
 		}).
 		Assess("an API server pod deleted, Ready stays True and no loop loses a request", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			before := readLoops(ctx, t, "every loop's counts are read before the step", loops)
+			pods := apiServerPods(ctx, t, k8s, key)
 			pod := apiServerPod(ctx, t, k8s, key)
 			start := time.Now()
 			if err := k8s.Delete(ctx, pod); err != nil {
@@ -134,6 +135,7 @@ func TestHighAvailabilityGate(t *testing.T) {
 			history.check(t, start, end, gateBound)
 			after, logs := readLoopsPast(ctx, t, end, loops)
 			checkLoops(t, loops, before, after, logs)
+			gatesExited(ctx, t, cfg, k8s, key, pods)
 			return ctx
 		}).
 		Assess("the etcd leader's pod deleted, Ready stays True and each loop loses at most one request, to a call etcd ended without a status", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
