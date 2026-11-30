@@ -103,7 +103,8 @@ func TestLoadBalancerGate(t *testing.T) {
 			return ctx
 		}).
 		Assess("an API server rollout loses no request of the loops", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			direct.roll(ctx, t, cfg, k8s)
+			rollUnderLoops(ctx, t, cfg, k8s, direct.key, direct.loops)
+			stopLoops(ctx, t, direct.loops)
 			return ctx
 		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -186,7 +187,8 @@ func TestLoadBalancerGate(t *testing.T) {
 			return ctx
 		}).
 		Assess("an API server rollout loses no request of the loops", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			mismatched.roll(ctx, t, cfg, k8s)
+			rollUnderLoops(ctx, t, cfg, k8s, mismatched.key, mismatched.loops)
+			stopLoops(ctx, t, mismatched.loops)
 			return ctx
 		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -553,15 +555,6 @@ func (b *balanced) reach(ctx context.Context, t *testing.T, cfg *envconf.Config,
 	})
 	b.loops = startLoops(ctx, t, cfg, k8s, b.access, b.key, b.node, loop)
 	readLoops(ctx, t, "every loop answers on new and reused connections, the pod's through https://kubernetes.default at "+want, b.loops)
-}
-
-func (b *balanced) roll(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client) {
-	t.Helper()
-	before := readLoops(ctx, t, "every loop's counts are read before the rollout", b.loops)
-	rolled := rollAPIServer(ctx, t, cfg, k8s, b.key)
-	after, logs := readLoopsPast(ctx, t, rolled.Add(apiLoopTimeout+time.Second), b.loops)
-	checkLoops(t, b.loops, before, after, logs)
-	stopLoops(ctx, t, b.loops)
 }
 
 func (b *balanced) close(ctx context.Context, t *testing.T, k8s client.Client) {

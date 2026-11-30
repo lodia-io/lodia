@@ -105,7 +105,7 @@ func TestAWriteIsAMergePatchOfTheConfigMapAndItsAnswerIsNeverAnEmptySlice(t *tes
 }
 
 func TestAFailedWriteNamesItsBodyInTheFormTheSuiteReads(t *testing.T) {
-	server, _ := patched(t, http.StatusInternalServerError, internalError)
+	server := answering(t, "", http.StatusInternalServerError)
 	_, _, err := call(t.Context(), server.Client(), request{url: server.URL, patch: []byte(writePatch)}, time.Second)
 	if err == nil {
 		t.Fatal("a 500 returned no error")

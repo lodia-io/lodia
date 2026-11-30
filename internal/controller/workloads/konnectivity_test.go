@@ -4,21 +4,13 @@
 package workloads_test
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
@@ -35,42 +27,9 @@ func konnectivityAt(host lodiav1alpha1.EndpointHost) func(*lodiav1alpha1.Control
 	}
 }
 
-func nameOf(t *testing.T, obj runtime.ApplyConfiguration) string {
-	t.Helper()
-	raw, err := json.Marshal(obj)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var named struct {
-		Metadata metav1.ObjectMeta `json:"metadata"`
-	}
-	if err := json.Unmarshal(raw, &named); err != nil {
-		t.Fatal(err)
-	}
-	return named.Metadata.Name
-}
-
-func getKonnectivityService(t *testing.T, cp *lodiav1alpha1.ControlPlane) *corev1.Service {
-	t.Helper()
-	svc := getNamedServiceOrNil(t, cp, lodiav1alpha1.KonnectivityServiceName(cp.Name))
-	if svc == nil {
-		t.Fatal("no Service dev-konnectivity")
-	}
-	return svc
-}
-
-func refusingServices(t *testing.T, c client.WithWatch, names ...string) client.WithWatch {
-	return interceptor.NewClient(c, interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-		if name := nameOf(t, obj); kindOf(t, obj) == "Service" && slices.Contains(names, name) {
-			return apierrors.NewForbidden(corev1.Resource("services"), name, errors.New("denied by a policy"))
-		}
-		return c.Apply(ctx, obj, opts...)
-	}})
-}
-
 func TestANodePortEndpointTakesKonnectivitysNodePortFromItsOwnService(t *testing.T) {
 	cp := runningOnNodePort(t)
-	api, konnectivity := getService(t, cp), getKonnectivityService(t, cp)
+	api, konnectivity := getService(t, cp), getNamedService(t, cp, "dev-konnectivity")
 	if konnectivity.Spec.Type != corev1.ServiceTypeNodePort || !konnectivity.Spec.PublishNotReadyAddresses {
 		t.Fatalf("konnectivity's Service is of type %s with publishNotReadyAddresses %t", konnectivity.Spec.Type, konnectivity.Spec.PublishNotReadyAddresses)
 	}
@@ -145,36 +104,32 @@ func TestTheEndpointWaitsForKonnectivitysLoadBalancerUnlessTheSpecNamesItsHost(t
 }
 
 func TestKonnectivitysServiceIsRefusedAndHeldAsTheAPIServersIs(t *testing.T) {
-	t.Run("konnectivity's refused", func(t *testing.T) {
-		cp := controlPlane(t, loadBalancer(), atLBAddress, konnectivityAt(lbAddress), pausedFromTheStart)
-		setTarget(t, cp)
-		r := operatorAt(refusingServices(t, unpaused(), "dev-konnectivity"), revision)
-		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
-			t.Fatalf("a pass whose konnectivity Service is refused returned %v", err)
-		}
-		const refused = "the API server refuses Service dev-konnectivity; the reason is in Lodia's log"
-		if err := expectAt(cp, get(t, cp).Generation, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, refused); err != nil {
-			t.Error(err)
-		}
-		if err := expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForLoadBalancer, of+" reports no address yet; "+refused); err != nil {
-			t.Errorf("with the API server's Service stored alone: %v", err)
-		}
-	})
-	t.Run("both refused", func(t *testing.T) {
-		cp := controlPlane(t, loadBalancer(), atLBAddress, konnectivityAt(lbAddress), pausedFromTheStart)
-		setTarget(t, cp)
-		r := operatorAt(refusingServices(t, unpaused(), "dev-kube-apiserver", "dev-konnectivity"), revision)
-		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
-			t.Fatalf("a pass whose Services are refused returned %v", err)
-		}
-		const refused = "the API server refuses Service dev-kube-apiserver, Service dev-konnectivity; the reason is in Lodia's log"
-		if err := expectAt(cp, get(t, cp).Generation, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, refused); err != nil {
-			t.Error(err)
-		}
-		if err := expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, refused); err != nil {
-			t.Errorf("with neither Service stored: %v", err)
-		}
-	})
+	const konnectivityRefused = "the API server refuses Service dev-konnectivity; the reason is in Lodia's log"
+	const bothRefused = "the API server refuses Service dev-kube-apiserver, Service dev-konnectivity; the reason is in Lodia's log"
+	for _, c := range []struct {
+		name                     string
+		services                 []string
+		refused                  string
+		balancerReason, balancer string
+	}{
+		{"konnectivity's refused", []string{"dev-konnectivity"}, konnectivityRefused, lodiav1alpha1.ReasonWaitingForLoadBalancer, of + " reports no address yet; " + konnectivityRefused},
+		{"both refused", []string{"dev-kube-apiserver", "dev-konnectivity"}, bothRefused, lodiav1alpha1.ReasonRefused, bothRefused},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cp := controlPlane(t, loadBalancer(), atLBAddress, konnectivityAt(lbAddress), pausedFromTheStart)
+			setTarget(t, cp)
+			r := operatorAt(refusingApplies(t, unpaused(), "Service", corev1.Resource("services"), c.services...), revision)
+			if err := heldPass(t, r, cp); !apistatus.Refused(err) {
+				t.Fatalf("a pass that refuses Services %v returned %v", c.services, err)
+			}
+			if err := expectAt(cp, get(t, cp).Generation, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, c.refused); err != nil {
+				t.Error(err)
+			}
+			if err := expectBalancer(cp, metav1.ConditionFalse, c.balancerReason, c.balancer); err != nil {
+				t.Error(err)
+			}
+		})
+	}
 	t.Run("konnectivity's kept by another owner", func(t *testing.T) {
 		cp := controlPlane(t, loadBalancer(), atLBAddress, konnectivityAt(lbAddress))
 		held := &corev1.Service{
@@ -210,18 +165,18 @@ func TestAHeldPassCreatesKonnectivitysServiceOnlyWhenMissingAndTriesIt(t *testin
 	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.Endpoint.LoadBalancer.SourceRanges = []lodiav1alpha1.CIDR{"198.51.100.0/24"}
 	})
-	refusing := refusingServices(t, unpaused(), "dev-konnectivity")
-	if _, err := operatorAt(refusing, revision).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
+	refusing := refusingApplies(t, unpaused(), "Service", corev1.Resource("services"), "dev-konnectivity")
+	if err := heldPass(t, operatorAt(refusing, revision), cp); !apistatus.Refused(err) {
 		t.Fatalf("the refused pass returned %v", err)
 	}
 	if refused := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady); refused.Status != metav1.ConditionTrue || refused.Reason != lodiav1alpha1.ReasonRefused || refused.ObservedGeneration != taken ||
 		refused.Message != both+"; the API server refuses Service dev-konnectivity; the reason is in Lodia's log" {
 		t.Fatalf("after the refused pass LoadBalancerReady is %+v, want True Refused over both stored Services' load balancers at generation %d", refused, taken)
 	}
-	if _, err := operatorAt(refusing, next).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
+	if err := heldPass(t, operatorAt(refusing, next), cp); !apistatus.Refused(err) {
 		t.Fatalf("a held pass whose dry run of konnectivity's Service is refused returned %v", err)
 	}
-	if svc := getKonnectivityService(t, cp); len(svc.Spec.LoadBalancerSourceRanges) != 0 {
+	if svc := getNamedService(t, cp, "dev-konnectivity"); len(svc.Spec.LoadBalancerSourceRanges) != 0 {
 		t.Fatalf("a held pass applied the source ranges %v to konnectivity's Service", svc.Spec.LoadBalancerSourceRanges)
 	}
 	held := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady)
@@ -229,11 +184,11 @@ func TestAHeldPassCreatesKonnectivitysServiceOnlyWhenMissingAndTriesIt(t *testin
 		t.Errorf("a held pass that left both Services as stored wrote LoadBalancerReady %+v, want True Refused %q at generation %d", held, want, taken)
 	}
 
-	if err := k8s.Delete(t.Context(), getKonnectivityService(t, cp)); err != nil {
+	if err := k8s.Delete(t.Context(), getNamedService(t, cp, "dev-konnectivity")); err != nil {
 		t.Fatal(err)
 	}
 	passOf(t, operatorAt(unpaused(), next), cp)
-	if svc := getKonnectivityService(t, cp); !slices.Equal(svc.Spec.LoadBalancerSourceRanges, []string{"198.51.100.0/24"}) || !svc.Spec.PublishNotReadyAddresses {
+	if svc := getNamedService(t, cp, "dev-konnectivity"); !slices.Equal(svc.Spec.LoadBalancerSourceRanges, []string{"198.51.100.0/24"}) || !svc.Spec.PublishNotReadyAddresses {
 		t.Fatalf("a held pass wrote the missing konnectivity Service with the source ranges %v and publishNotReadyAddresses %t", svc.Spec.LoadBalancerSourceRanges, svc.Spec.PublishNotReadyAddresses)
 	}
 	if err := expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForLoadBalancer, ofKonnectivity+" reports no address yet"); err != nil {

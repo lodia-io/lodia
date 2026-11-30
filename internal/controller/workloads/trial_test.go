@@ -621,14 +621,7 @@ func TestAHeldGatewayWaitWithoutARenderNamesARefusedService(t *testing.T) {
 	cp := gatewayRunning(t)
 	taken := get(t, cp).Generation
 	pause(t, cp)
-	held := operatorAt(interceptor.NewClient(unpaused(), interceptor.Funcs{
-		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-			if kindOf(t, obj) == "Service" && nameOf(t, obj) == lodiav1alpha1.APIServerServiceName(cp.Name) {
-				return apierrors.NewForbidden(corev1.Resource("services"), lodiav1alpha1.APIServerServiceName(cp.Name), errors.New("denied by a policy"))
-			}
-			return c.Apply(ctx, obj, opts...)
-		},
-	}), next)
+	held := operatorAt(refusingApplies(t, unpaused(), "Service", corev1.Resource("services"), lodiav1alpha1.APIServerServiceName(cp.Name)), next)
 	if err := heldPass(t, held, cp); err != nil {
 		t.Fatalf("a held pass at rest returned %v", err)
 	}
@@ -665,14 +658,7 @@ func TestAHeldGatewayWaitWithoutARenderNamesARefusedService(t *testing.T) {
 func TestAHeldWaitTriesTheServiceWhileLoadBalancerReadyIsNotTrue(t *testing.T) {
 	cp := running(t, atLBAddress)
 	pause(t, cp)
-	held := operatorAt(interceptor.NewClient(unpaused(), interceptor.Funcs{
-		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-			if kindOf(t, obj) == "Service" && nameOf(t, obj) == lodiav1alpha1.APIServerServiceName(cp.Name) {
-				return apierrors.NewForbidden(corev1.Resource("services"), lodiav1alpha1.APIServerServiceName(cp.Name), errors.New("denied by a policy"))
-			}
-			return c.Apply(ctx, obj, opts...)
-		},
-	}), next)
+	held := operatorAt(refusingApplies(t, unpaused(), "Service", corev1.Resource("services"), lodiav1alpha1.APIServerServiceName(cp.Name)), next)
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: "203.0.113.99"})
 	setSecret(t, cp, lodiav1alpha1.KonnectivityKubeconfigSecret, "")
 	for range 2 {

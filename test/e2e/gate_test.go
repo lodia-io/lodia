@@ -189,10 +189,7 @@ func TestPhase1Gate(t *testing.T) {
 				return coreDNSAvailable(ctx, access.client)
 			})
 			loops := startLoops(ctx, t, cfg, k8s, access, key, node, loop)
-			before := readLoops(ctx, t, "every loop answers on new and reused connections", loops)
-			rolled := rollAPIServer(ctx, t, cfg, k8s, key)
-			after, logs := readLoopsPast(ctx, t, rolled.Add(apiLoopTimeout+time.Second), loops)
-			checkLoops(t, loops, before, after, logs)
+			rollUnderLoops(ctx, t, cfg, k8s, key, loops)
 			stopLoops(ctx, t, loops)
 			return ctx
 		}).
@@ -414,17 +411,30 @@ func rollAPIServer(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s c
 	return rolled
 }
 
-// apiServerPods are the UIDs of the API server's pods.
+func rollUnderLoops(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, key client.ObjectKey, loops []apiLoopRun) {
+	t.Helper()
+	before := readLoops(ctx, t, "every loop's counts are read before the rollout", loops)
+	rolled := rollAPIServer(ctx, t, cfg, k8s, key)
+	after, logs := readLoopsPast(ctx, t, rolled.Add(apiLoopTimeout+time.Second), loops)
+	checkLoops(t, loops, before, after, logs)
+}
+
+func listAPIServerPods(ctx context.Context, k8s client.Client, key client.ObjectKey) ([]corev1.Pod, error) {
+	pods := &corev1.PodList{}
+	err := k8s.List(ctx, pods, client.InNamespace(key.Namespace), client.MatchingLabels{
+		lodiav1alpha1.ControlPlaneLabel: key.Name, lodiav1alpha1.ComponentLabel: lodiav1alpha1.APIServerComponent,
+	})
+	return pods.Items, err
+}
+
 func apiServerPods(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) map[types.UID]bool {
 	t.Helper()
-	pods := &corev1.PodList{}
-	if err := k8s.List(ctx, pods, client.InNamespace(key.Namespace), client.MatchingLabels{
-		lodiav1alpha1.ControlPlaneLabel: key.Name, lodiav1alpha1.ComponentLabel: lodiav1alpha1.APIServerComponent,
-	}); err != nil {
+	pods, err := listAPIServerPods(ctx, k8s, key)
+	if err != nil {
 		t.Fatal(err)
 	}
 	uids := map[types.UID]bool{}
-	for _, pod := range pods.Items {
+	for _, pod := range pods {
 		uids[pod.UID] = true
 	}
 	return uids
@@ -447,15 +457,13 @@ func gatesExited(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s cli
 	logs := kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig()).CoreV1().Pods(key.Namespace)
 	exits := map[string]gateExit{}
 	until(ctx, t, 4*time.Minute, "every new API server pod's konnectivity-gate logged its exit", func(ctx context.Context) error {
-		pods := &corev1.PodList{}
-		if err := k8s.List(ctx, pods, client.InNamespace(key.Namespace), client.MatchingLabels{
-			lodiav1alpha1.ControlPlaneLabel: key.Name, lodiav1alpha1.ComponentLabel: lodiav1alpha1.APIServerComponent,
-		}); err != nil {
+		pods, err := listAPIServerPods(ctx, k8s, key)
+		if err != nil {
 			return err
 		}
 		clear(exits)
-		for i := range pods.Items {
-			pod := &pods.Items[i]
+		for i := range pods {
+			pod := &pods[i]
 			if !pod.DeletionTimestamp.IsZero() || before[pod.UID] {
 				continue
 			}
@@ -597,18 +605,16 @@ func connect(t *testing.T, kubeconfig *clientcmdapi.Config) *tenantAccess {
 
 func apiServerPod(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) *corev1.Pod {
 	t.Helper()
-	pods := &corev1.PodList{}
-	if err := k8s.List(ctx, pods, client.InNamespace(key.Namespace), client.MatchingLabels{
-		lodiav1alpha1.ControlPlaneLabel: key.Name, lodiav1alpha1.ComponentLabel: lodiav1alpha1.APIServerComponent,
-	}); err != nil {
+	pods, err := listAPIServerPods(ctx, k8s, key)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for i := range pods.Items {
-		if pod := &pods.Items[i]; pod.DeletionTimestamp.IsZero() && running(pod) == nil {
+	for i := range pods {
+		if pod := &pods[i]; pod.DeletionTimestamp.IsZero() && running(pod) == nil {
 			return pod
 		}
 	}
-	t.Fatalf("no running API server pod among %d", len(pods.Items))
+	t.Fatalf("no running API server pod among %d", len(pods))
 	return nil
 }
 
@@ -1001,7 +1007,6 @@ func loadImage(ctx context.Context, t *testing.T, kubeconfig, node string, image
 	}
 }
 
-// loopRole tells the loops startLoops starts apart.
 type loopRole int
 
 const (

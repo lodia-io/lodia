@@ -15,7 +15,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -66,15 +65,6 @@ func deletePolicy(t *testing.T, cp *lodiav1alpha1.ControlPlane) *envoygateway.Ba
 	return policy
 }
 
-func refusingPolicies(t *testing.T, c client.WithWatch) client.WithWatch {
-	return interceptor.NewClient(c, interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-		if kindOf(t, obj) == "BackendTrafficPolicy" {
-			return apierrors.NewForbidden(schema.GroupResource{Group: envoygateway.GroupVersion.Group, Resource: "backendtrafficpolicies"}, keyOf(t, obj).Name, errors.New("denied by a policy"))
-		}
-		return c.Apply(ctx, obj, opts...)
-	}})
-}
-
 func TestTheKonnectivityRoutesPolicySendsItsConnectionsToItsServicesClusterIP(t *testing.T) {
 	cp := gatewayRunning(t)
 	policy := eventuallyPolicy(t, cp)
@@ -92,28 +82,28 @@ func TestTheKonnectivityRoutesPolicySendsItsConnectionsToItsServicesClusterIP(t 
 }
 
 func TestADeletedPolicyIsWrittenAgainOnThePassItsDeletionBrings(t *testing.T) {
-	cp := gatewayRunning(t)
-	quiet(t, cp)
-	deleted := deletePolicy(t, cp)
-	testenv.Eventually(t, func() error {
-		if p := policyOrNil(t, cp); p == nil || p.UID == deleted.UID {
-			return errors.New("the policy is not written again yet")
-		}
-		return nil
-	})
-}
-
-func TestAHeldPassCreatesAMissingPolicyThroughTheCache(t *testing.T) {
-	cp := gatewayRunning(t)
-	grant(t, cp, previous)
-	settle(t, cp)
-	deleted := deletePolicy(t, cp)
-	testenv.Eventually(t, func() error {
-		if p := policyOrNil(t, cp); p == nil || p.UID == deleted.UID {
-			return errors.New("the suite's held pass has not created the policy again yet")
-		}
-		return nil
-	})
+	for _, c := range []struct {
+		name   string
+		before func(*testing.T, *lodiav1alpha1.ControlPlane)
+	}{
+		{"granted", quiet},
+		{"held, through the cache", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			grant(t, cp, previous)
+			settle(t, cp)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cp := gatewayRunning(t)
+			c.before(t, cp)
+			deleted := deletePolicy(t, cp)
+			testenv.Eventually(t, func() error {
+				if p := policyOrNil(t, cp); p == nil || p.UID == deleted.UID {
+					return errors.New("the suite's pass has not written the policy again yet")
+				}
+				return nil
+			})
+		})
+	}
 }
 
 func TestWhereThePolicyIsNotServedAPassNeverTouchesIt(t *testing.T) {
@@ -141,10 +131,7 @@ func TestWhereThePolicyIsNotServedAPassNeverTouchesIt(t *testing.T) {
 		},
 	})
 	deletePolicy(t, cp)
-	r := &workloads.Reconciler{Client: blind, Reader: blind, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Revision: revision}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-		t.Fatal(err)
-	}
+	passOf(t, &workloads.Reconciler{Client: blind, Reader: blind, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Revision: revision}, cp)
 	if err := expectRoutes(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonAccepted); err != nil {
 		t.Error(err)
 	}
@@ -164,9 +151,7 @@ func TestAPolicyAnotherOwnerKeepsIsReportedInRoutesReadyAndLeftAlone(t *testing.
 	if err := k8s.Create(t.Context(), foreign); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := operatorAt(unpaused(), revision).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-		t.Fatal(err)
-	}
+	passOf(t, operatorAt(unpaused(), revision), cp)
 	owner := foreignController()
 	want := fmt.Sprintf("another owner keeps BackendTrafficPolicy dev-konnectivity by %s %s (UID %s); Workloads writes no policy over it", owner.Kind, owner.Name, owner.UID)
 	if c := routesReady(t, cp); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonObjectsControlledElsewhere || c.Message != want {
@@ -179,11 +164,12 @@ func TestAPolicyAnotherOwnerKeepsIsReportedInRoutesReadyAndLeftAlone(t *testing.
 
 func TestARefusedPolicyIsReportedInRoutesReady(t *testing.T) {
 	refused := "the API server refuses BackendTrafficPolicy dev-konnectivity; the reason is in Lodia's log"
+	policies := schema.GroupResource{Group: envoygateway.GroupVersion.Group, Resource: "backendtrafficpolicies"}
 	t.Run("its creation", func(t *testing.T) {
 		cp := gatewayRunning(t)
 		pause(t, cp)
 		deletePolicy(t, cp)
-		if _, err := operatorAt(refusingPolicies(t, unpaused()), revision).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
+		if err := heldPass(t, operatorAt(refusingApplies(t, unpaused(), "BackendTrafficPolicy", policies, "dev-konnectivity"), revision), cp); !apistatus.Refused(err) {
 			t.Fatalf("a pass whose policy is refused returned %v", err)
 		}
 		if c := routesReady(t, cp); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonRefused || c.Message != refused {
@@ -196,7 +182,7 @@ func TestARefusedPolicyIsReportedInRoutesReady(t *testing.T) {
 		pause(t, cp)
 		policy := &envoygateway.BackendTrafficPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: "dev-konnectivity"}}
 		byHand(t, policy, func() { policy.Spec.RoutingType = "Endpoint" })
-		if _, err := operatorAt(refusingPolicies(t, unpaused()), revision).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
+		if err := heldPass(t, operatorAt(refusingApplies(t, unpaused(), "BackendTrafficPolicy", policies, "dev-konnectivity"), revision), cp); !apistatus.Refused(err) {
 			t.Fatalf("a pass whose policy is refused returned %v", err)
 		}
 		want := "every route is Accepted by Gateway " + cp.Namespace + "/shared; " + refused
@@ -246,10 +232,7 @@ func TestAPolicysWriteLeavesTheRouteChecksOnTheAPIServer(t *testing.T) {
 			return c.List(ctx, list, opts...)
 		},
 	})
-	r := &workloads.Reconciler{Client: lackingRoutes(t, unpaused()), Reader: reader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, BackendTrafficPolicy: true, Revision: revision}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-		t.Fatal(err)
-	}
+	passOf(t, &workloads.Reconciler{Client: lackingRoutes(t, unpaused()), Reader: reader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, BackendTrafficPolicy: true, Revision: revision}, cp)
 	if policyOrNil(t, cp) == nil {
 		t.Error("the pass did not write the policy again")
 	}
@@ -280,7 +263,8 @@ func TestAnUnchangedPolicyIsAppliedOnAPassNotHeldAndItsRefusalIsReportedInRoutes
 	cp := gatewayRunning(t)
 	pause(t, cp)
 	eventuallyPolicy(t, cp)
-	if err := heldPass(t, operatorAt(refusingPolicies(t, unpaused()), revision), cp); !apistatus.Refused(err) {
+	policies := schema.GroupResource{Group: envoygateway.GroupVersion.Group, Resource: "backendtrafficpolicies"}
+	if err := heldPass(t, operatorAt(refusingApplies(t, unpaused(), "BackendTrafficPolicy", policies, "dev-konnectivity"), revision), cp); !apistatus.Refused(err) {
 		t.Fatalf("a pass whose unchanged policy is refused returned %v", err)
 	}
 	want := "every route is Accepted by Gateway " + cp.Namespace + "/shared; the API server refuses BackendTrafficPolicy dev-konnectivity; the reason is in Lodia's log"

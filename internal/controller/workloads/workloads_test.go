@@ -199,7 +199,7 @@ func TestTheEndpointIsPublishedBeforeAnythingWaits(t *testing.T) {
 	if ports := servicePorts(svc); ports != "https 443 https" {
 		t.Errorf("the Service's ports are %s", ports)
 	}
-	konnectivity := getKonnectivityService(t, cp)
+	konnectivity := getNamedService(t, cp, "dev-konnectivity")
 	if ports := servicePorts(konnectivity); konnectivity.Spec.Type != corev1.ServiceTypeLoadBalancer || *konnectivity.Spec.LoadBalancerClass != "example.com/lb" ||
 		!slices.Equal(konnectivity.Spec.LoadBalancerSourceRanges, []string{"198.51.100.0/24"}) || len(konnectivity.Annotations) != 0 || ports != "konnectivity 8132 konnectivity" {
 		t.Errorf("konnectivity's Service is %s with class %v, ranges %v, annotations %v and the ports %s", konnectivity.Spec.Type, konnectivity.Spec.LoadBalancerClass, konnectivity.Spec.LoadBalancerSourceRanges, konnectivity.Annotations, ports)
@@ -282,7 +282,7 @@ func TestANodePortControlPlanePublishesItsNodePorts(t *testing.T) {
 	cp := controlPlane(t, lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}})
 	testenv.Eventually(t, func() error { return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget) })
 	svc := getService(t, cp)
-	api, konnectivity := nodePort(svc, 443), nodePort(getKonnectivityService(t, cp), 8132)
+	api, konnectivity := nodePort(svc, 443), nodePort(getNamedService(t, cp, "dev-konnectivity"), 8132)
 	e := get(t, cp).Status.Endpoint
 	want := lodiav1alpha1.EndpointStatus{
 		APIServer:    lodiav1alpha1.HostPort{Host: "192.0.2.11", Port: api},
@@ -387,7 +387,7 @@ func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
 	if pod.AutomountServiceAccountToken == nil || *pod.AutomountServiceAccountToken {
 		t.Error("the API server pod mounts a ServiceAccount token of the management cluster")
 	}
-	if len(pod.Containers) != 1 || pod.Containers[0].Image != images.APIServer || len(pod.InitContainers) != 3 || pod.InitContainers[0].Image != images.KonnectivityServer {
+	if len(pod.Containers) != 1 || pod.Containers[0].Image != images.APIServer || len(pod.InitContainers) != 3 || initContainer(t, pod, "konnectivity-server").Image != images.KonnectivityServer {
 		t.Fatalf("the API server pod runs %+v and %+v", pod.InitContainers, pod.Containers)
 	}
 	expectFlags(t, pod.Containers[0].Command,
@@ -407,14 +407,14 @@ func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
 			t.Errorf("the API server runs with %s, which the signer endpoint and the authentication configuration exclude", flag)
 		}
 	}
-	expectFlags(t, pod.InitContainers[0].Command, "--kubeconfig=/etc/lodia/konnectivity-kubeconfig/kubeconfig", "--uds-name=/run/konnectivity/konnectivity-server.socket", "--agent-port=8132", "--admin-port=8133")
-	if pod.InitContainers[1].Image != signerImage || pod.InitContainers[1].RestartPolicy == nil || *pod.InitContainers[1].RestartPolicy != corev1.ContainerRestartPolicyAlways {
-		t.Errorf("the signer is %+v, want a native sidecar of %s", pod.InitContainers[1], signerImage)
+	expectFlags(t, initContainer(t, pod, "konnectivity-server").Command, "--kubeconfig=/etc/lodia/konnectivity-kubeconfig/kubeconfig", "--uds-name=/run/konnectivity/konnectivity-server.socket", "--agent-port=8132", "--admin-port=8133")
+	if signer := initContainer(t, pod, "lodia-signer"); signer.Image != signerImage || signer.RestartPolicy == nil || *signer.RestartPolicy != corev1.ContainerRestartPolicyAlways {
+		t.Errorf("the signer is %+v, want a native sidecar of %s", signer, signerImage)
 	}
-	gate := pod.InitContainers[2]
-	if gate.Name != "konnectivity-gate" || gate.Image != tunnelImage || gate.RestartPolicy != nil ||
+	gate := initContainer(t, pod, "konnectivity-gate")
+	if gate.Image != tunnelImage || gate.RestartPolicy != nil ||
 		!slices.Equal(gate.Args, []string{"gate", "--kubeconfig=/etc/lodia/konnectivity-kubeconfig/kubeconfig", "--metrics=http://127.0.0.1:8133/metrics"}) {
-		t.Errorf("the last init container is %+v, want lodia-tunnel gate of %s, a regular one, on konnectivity-server's kubeconfig and admin port", gate, tunnelImage)
+		t.Errorf("the gate is %+v, want lodia-tunnel gate of %s, a regular init container, on konnectivity-server's kubeconfig and admin port", gate, tunnelImage)
 	}
 	if gate.Resources.Requests.Cpu().String() != "10m" || gate.Resources.Requests.Memory().String() != "16Mi" ||
 		!equality.Semantic.DeepEqual(gate.VolumeMounts, []corev1.VolumeMount{{Name: "konnectivity-kubeconfig", MountPath: "/etc/lodia/konnectivity-kubeconfig", ReadOnly: true}}) {
@@ -536,8 +536,8 @@ func TestTheSpecIsRendered(t *testing.T) {
 	pod := api.Spec.Template.Spec
 	expectFlags(t, pod.Containers[0].Command, "--max-requests-inflight=700", "--feature-gates=A=true,B=false", "--service-account-issuer=https://issuer.example.com",
 		"--service-account-jwks-uri=https://"+lbAddress+"/openid/v1/jwks", "--enable-admission-plugins=NodeRestriction,PodSecurity")
-	if pod.Containers[0].Resources.Requests.Memory().String() != "1Gi" || !strings.HasSuffix(pod.InitContainers[0].Image, ":v0.37.2") {
-		t.Errorf("the API server requests %v, konnectivity %s", pod.Containers[0].Resources.Requests, pod.InitContainers[0].Image)
+	if konnectivity := initContainer(t, pod, "konnectivity-server"); pod.Containers[0].Resources.Requests.Memory().String() != "1Gi" || !strings.HasSuffix(konnectivity.Image, ":v0.37.2") {
+		t.Errorf("the API server requests %v, konnectivity %s", pod.Containers[0].Resources.Requests, konnectivity.Image)
 	}
 	for _, component := range []string{"kube-apiserver", "kube-controller-manager", "kube-scheduler"} {
 		pod := eventuallyDeployment(t, cp, component).Spec.Template.Spec
@@ -634,7 +634,7 @@ func TestARolloutSurgesAndTheOldAPIServerDrains(t *testing.T) {
 	if !slices.Equal(sidecars, []string{"konnectivity-server", "lodia-signer"}) || len(api.InitContainers) != 3 || api.InitContainers[2].Name != "konnectivity-gate" {
 		t.Fatalf("the API server pod starts %+v, want konnectivity-server and then the signer as native sidecars, then the gate", api.InitContainers)
 	}
-	konnectivity := api.InitContainers[0]
+	konnectivity := initContainer(t, api, "konnectivity-server")
 	expectFlags(t, konnectivity.Command, "--graceful-shutdown-timeout=10s", "--keepalive-time=30s", "--health-port=8134")
 	if p := konnectivity.StartupProbe; p == nil || p.HTTPGet == nil || p.HTTPGet.Path != "/healthz" || p.HTTPGet.Port.IntValue() != 8134 {
 		t.Errorf("konnectivity-server's startup probe is %+v, want /healthz on its health port", p)
@@ -1032,7 +1032,7 @@ func TestOutsideGatewayModeAHeldOrRefusedServiceKeepsThePublishedEndpoint(t *tes
 				return nil
 			}}, lodiav1alpha1.ReasonObjectsControlledElsewhere},
 			"refused": {interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-				if kindOf(t, obj) == "Service" && nameOf(t, obj) == lodiav1alpha1.APIServerServiceName(cp.Name) {
+				if kindOf(t, obj) == "Service" && keyOf(t, obj).Name == lodiav1alpha1.APIServerServiceName(cp.Name) {
 					return apierrors.NewForbidden(corev1.Resource("services"), lodiav1alpha1.APIServerServiceName(cp.Name), errors.New("denied by a policy"))
 				}
 				return c.Apply(ctx, obj, opts...)
@@ -2083,11 +2083,25 @@ func setServiceIngresses(t *testing.T, cp *lodiav1alpha1.ControlPlane, name stri
 	})
 }
 
+func initContainer(t *testing.T, pod corev1.PodSpec, name string) corev1.Container {
+	t.Helper()
+	i := slices.IndexFunc(pod.InitContainers, func(c corev1.Container) bool { return c.Name == name })
+	if i < 0 {
+		t.Fatalf("the pod has no init container %s: %+v", name, pod.InitContainers)
+	}
+	return pod.InitContainers[i]
+}
+
 func getService(t *testing.T, cp *lodiav1alpha1.ControlPlane) *corev1.Service {
 	t.Helper()
-	svc := getServiceOrNil(t, cp)
+	return getNamedService(t, cp, lodiav1alpha1.APIServerServiceName(cp.Name))
+}
+
+func getNamedService(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string) *corev1.Service {
+	t.Helper()
+	svc := getNamedServiceOrNil(t, cp, name)
 	if svc == nil {
-		t.Fatal("no Service")
+		t.Fatal("no Service " + name)
 	}
 	return svc
 }

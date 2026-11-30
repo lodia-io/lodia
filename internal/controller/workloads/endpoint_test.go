@@ -319,7 +319,7 @@ func TestAGrantedPassThatStopsAtItsServiceKeepsTheReportUntilTheReleaseRendersTh
 	}{
 		{"refused", func(cp *lodiav1alpha1.ControlPlane) interceptor.Funcs {
 			return interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-				if kindOf(t, obj) == "Service" && nameOf(t, obj) == lodiav1alpha1.APIServerServiceName(cp.Name) {
+				if kindOf(t, obj) == "Service" && keyOf(t, obj).Name == lodiav1alpha1.APIServerServiceName(cp.Name) {
 					return apierrors.NewForbidden(corev1.Resource("services"), lodiav1alpha1.APIServerServiceName(cp.Name), errors.New("denied by a policy"))
 				}
 				return c.Apply(ctx, obj, opts...)

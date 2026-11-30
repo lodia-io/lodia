@@ -48,13 +48,9 @@ func TestAnAddressMismatchBuildsTheTenantMovesNothingAndIsRepairedInPlace(t *tes
 		Konnectivity: lodiav1alpha1.HostPort{Host: lbAddress, Port: 8132},
 		InCluster:    lodiav1alpha1.HostPort{Host: lbAddress, Port: 443},
 	}
-	setIngress := func(t *testing.T, cp *lodiav1alpha1.ControlPlane, ingress corev1.LoadBalancerIngress) {
-		t.Helper()
-		setServiceIngresses(t, cp, "dev-kube-apiserver", ingress)
-	}
 	konnectivityReady := "; " + ofKonnectivity + " reports endpoint.loadBalancer.konnectivity.host " + lbAddress
 	setServiceIngresses(t, cp, "dev-konnectivity", corev1.LoadBalancerIngress{IP: lbAddress})
-	setIngress(t, cp, corev1.LoadBalancerIngress{IP: other})
+	setServiceIngresses(t, cp, "dev-kube-apiserver", corev1.LoadBalancerIngress{IP: other})
 	testenv.Eventually(t, func() error {
 		return expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAddressMismatch, of+" reports "+other+", not endpoint.loadBalancer.host "+lbAddress+": "+repair)
 	})
@@ -79,16 +75,16 @@ func TestAnAddressMismatchBuildsTheTenantMovesNothingAndIsRepairedInPlace(t *tes
 		}
 		return expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAddressMismatch, of+" reports "+other+", not endpoint.loadBalancer.host "+lbAddress+": "+repair)
 	})
-	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
+	setServiceIngresses(t, cp, "dev-kube-apiserver", corev1.LoadBalancerIngress{IP: lbAddress})
 	testenv.Eventually(t, func() error {
 		return expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, of+" reports endpoint.loadBalancer.host "+lbAddress+konnectivityReady)
 	})
-	setIngress(t, cp, corev1.LoadBalancerIngress{Hostname: "a.elb.example.com"})
+	setServiceIngresses(t, cp, "dev-kube-apiserver", corev1.LoadBalancerIngress{Hostname: "a.elb.example.com"})
 	testenv.Eventually(t, func() error {
 		return expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonUnverified,
 			of+" reports the host names a.elb.example.com and no IP address, so endpoint.loadBalancer.host "+lbAddress+" cannot be compared with them"+konnectivityReady)
 	})
-	setIngress(t, cp, corev1.LoadBalancerIngress{IP: other})
+	setServiceIngresses(t, cp, "dev-kube-apiserver", corev1.LoadBalancerIngress{IP: other})
 	testenv.Eventually(t, func() error {
 		list := &eventsv1.EventList{}
 		if err := k8s.List(t.Context(), list, client.InNamespace(cp.Namespace)); err != nil {
@@ -277,7 +273,7 @@ func TestAHeldPassTriesARefusedServiceItLeavesAsStored(t *testing.T) {
 	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.Endpoint.LoadBalancer.SourceRanges = []lodiav1alpha1.CIDR{"198.51.100.0/24"}
 	})
-	refusing := refusingServices(t, unpaused(), "dev-kube-apiserver")
+	refusing := refusingApplies(t, unpaused(), "Service", corev1.Resource("services"), "dev-kube-apiserver")
 	if _, err := operatorAt(refusing, revision).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
 		t.Fatalf("the refused pass returned %v", err)
 	}
@@ -488,7 +484,7 @@ func TestANodePortEndpointIsOfTheFamilyOfTheFirstServiceRange(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcileNow(t, cp)
-	svc, konnectivity := getService(t, cp), getKonnectivityService(t, cp)
+	svc, konnectivity := getService(t, cp), getNamedService(t, cp, "dev-konnectivity")
 	want := lodiav1alpha1.EndpointStatus{
 		APIServer:    lodiav1alpha1.HostPort{Host: "2001:db8::200", Port: nodePort(svc, 443)},
 		Konnectivity: lodiav1alpha1.HostPort{Host: "2001:db8::200", Port: nodePort(konnectivity, 8132)},

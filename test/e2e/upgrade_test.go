@@ -171,14 +171,12 @@ func TestMinorUpgradeGate(t *testing.T) {
 			return ctx
 		}).
 		Assess("the target moves, and logs and exec reach the pod during the skew", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			pods := &corev1.PodList{}
-			if err := k8s.List(ctx, pods, client.InNamespace(key.Namespace), client.MatchingLabels{
-				lodiav1alpha1.ControlPlaneLabel: key.Name, lodiav1alpha1.ComponentLabel: lodiav1alpha1.APIServerComponent,
-			}); err != nil {
+			pods, err := listAPIServerPods(ctx, k8s, key)
+			if err != nil {
 				t.Fatal(err)
 			}
 			older := map[types.UID]bool{}
-			for _, pod := range pods.Items {
+			for _, pod := range pods {
 				older[pod.UID] = !strings.HasSuffix(pod.Spec.Containers[0].Image, ":"+upgradeTo)
 			}
 			until(ctx, t, 10*time.Minute, "the API server reports the new minor while the addons still run the old one", func(ctx context.Context) error {

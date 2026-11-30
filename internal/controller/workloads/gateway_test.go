@@ -114,7 +114,7 @@ func TestAGatewayControlPlaneRunsBehindItsListener(t *testing.T) {
 	if !slices.Equal(sidecars, []string{"konnectivity-server", "lodia-signer", "lodia-tunnel", "konnectivity-gate"}) {
 		t.Fatalf("the API server's sidecars are %v", sidecars)
 	}
-	tunnel := pod.InitContainers[2]
+	tunnel := initContainer(t, pod, "lodia-tunnel")
 	health := corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(8135), Scheme: corev1.URISchemeHTTP}}
 	want := corev1.Container{
 		Name:  "lodia-tunnel",
@@ -1835,6 +1835,15 @@ func keyOf(t *testing.T, obj runtime.ApplyConfiguration) client.ObjectKey {
 		t.Fatal(err)
 	}
 	return client.ObjectKey{Namespace: typed.Metadata.Namespace, Name: typed.Metadata.Name}
+}
+
+func refusingApplies(t *testing.T, c client.WithWatch, kind string, resource schema.GroupResource, names ...string) client.WithWatch {
+	return interceptor.NewClient(c, interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+		if name := keyOf(t, obj).Name; kindOf(t, obj) == kind && slices.Contains(names, name) {
+			return apierrors.NewForbidden(resource, name, errors.New("denied by a policy"))
+		}
+		return c.Apply(ctx, obj, opts...)
+	}})
 }
 
 func lackingRoutes(t *testing.T, c client.WithWatch) client.WithWatch {

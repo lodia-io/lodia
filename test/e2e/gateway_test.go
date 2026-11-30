@@ -158,10 +158,7 @@ func TestGatewayGate(t *testing.T) {
 			return ctx
 		}).
 		Assess("G1: an API server rollout loses no request from outside through the Gateway or from inside through the tunnel", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			before := readLoops(ctx, t, "every loop's counts are read before the rollout", loops)
-			rolled := rollAPIServer(ctx, t, cfg, k8s, a)
-			after, logs := readLoopsPast(ctx, t, rolled.Add(apiLoopTimeout+time.Second), loops)
-			checkLoops(t, loops, before, after, logs)
+			rollUnderLoops(ctx, t, cfg, k8s, a, loops)
 			return ctx
 		}).
 		Assess("a rollout of apiserver-proxy under the in-cluster loop: the surge pod schedules, the address stays, and the loop's clients reconnect", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -401,7 +398,6 @@ func listed(h lodiav1alpha1.GatewayHostnames) []string {
 	return []string{string(h.APIServer), string(h.Konnectivity), string(h.Tunnel)}
 }
 
-// loopsOf returns the loops of one role.
 func loopsOf(loops []apiLoopRun, role loopRole) []apiLoopRun {
 	return slices.DeleteFunc(slices.Clone(loops), func(l apiLoopRun) bool { return l.role != role })
 }

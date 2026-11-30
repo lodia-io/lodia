@@ -29,6 +29,7 @@ import (
 	"time"
 
 	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
@@ -196,7 +197,7 @@ func callOnce(ctx context.Context, c *http.Client, r request) (bool, time.Durati
 		return false, -1, err
 	}
 	if r.patch != nil {
-		req.Header.Set("Content-Type", "application/merge-patch+json")
+		req.Header.Set("Content-Type", string(types.MergePatchType))
 	}
 	resp, err := c.Do(req)
 	if err != nil {
