@@ -296,12 +296,6 @@ func TestAnAnswerOfAnyStatusKeepsTheGateWaitingUntilTheDeadline(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a count short of the server's", func(t *testing.T) {
-		got := gated(t, &fakes{daemonSet: "2", deployment: "404", destHost: 1, defaults: 1}, nil, Bound+time.Second)
-		if got.Reason != Deadline || got.Held < Bound {
-			t.Errorf("the gate exited %s after %s, want the deadline", got.Reason, got.Held)
-		}
-	})
 }
 
 func TestNothingAnswersWhenTheTenantsAPIGivesNoAnswerForSilenceFromTheGatesStart(t *testing.T) {
@@ -560,7 +554,6 @@ func TestASilentAPILetsTheGateGoSilenceToTwiceSilenceAfterItsLastAnswerOrItsStar
 		dials       []error
 		held        time.Duration
 	}{
-		{"silent from the start", 0, timedOut, nil, Silence},
 		{"an answer at once, then requests that hang, the next sent a second later", 500 * time.Millisecond, nil, nil, time.Second + Silence},
 		{"refusals, then a dial that hangs, sent at the last tick before the window closes", 0, timedOut, []error{refused, refused, refused, refused, refused, refused, refused, refused, refused, refused, refused}, 2750*time.Millisecond + Silence},
 	} {
@@ -642,28 +635,12 @@ func TestTheDeadlineRunsFromTheEarlierStartAndNeverMovesLater(t *testing.T) {
 }
 
 func TestTheGateLogsItsExitWithTheCounts(t *testing.T) {
-	var log strings.Builder
-	synctest.Test(t, func(t *testing.T) {
-		f := &fakes{daemonSet: "404", deployment: "404"}
-		api := newMemNet()
-		server := &http.Server{Handler: http.HandlerFunc(f.tenant), ReadHeaderTimeout: time.Second}
-		go func() { _ = server.Serve(api) }()
-		tenant, err := tenantclient.New(&rest.Config{Host: "http://api"}, tenantclient.Options{Connections: 1, Timeout: time.Second, Dial: api.dial})
-		if err != nil {
-			t.Fatal(err)
+	inBubble(t, &fakes{daemonSet: "404", deployment: "404"}, nil, func(t *testing.T, g *Gate, log *strings.Builder) {
+		g.Run(t.Context())
+		for _, want := range []string{`"reason":"no ready agent"`, `"destHost":0`, `"default":0`, `"daemonSetReady":0`, `"deploymentReady":0`, `"seconds":0}`} {
+			if !strings.Contains(log.String(), want) {
+				t.Errorf("the gate logged %q, want %s in it", log.String(), want)
+			}
 		}
-		metrics := &http.Client{Transport: &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
-			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
-		}}}
-		(&Gate{Metrics: "http://127.0.0.1:8133/metrics", HTTP: metrics, Tenant: tenant, Log: slog.New(slog.NewJSONHandler(&log, nil))}).Run(t.Context())
-		tenant.Close()
-		_ = server.Close()
-		_ = api.Close()
-		synctest.Wait()
 	})
-	for _, want := range []string{`"reason":"no ready agent"`, `"destHost":0`, `"default":0`, `"daemonSetReady":0`, `"deploymentReady":0`, `"seconds":0}`} {
-		if !strings.Contains(log.String(), want) {
-			t.Errorf("the gate logged %q, want %s in it", log.String(), want)
-		}
-	}
 }

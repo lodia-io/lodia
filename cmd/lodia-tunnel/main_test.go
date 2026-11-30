@@ -474,6 +474,7 @@ func TestProbeReadyAnswersByTheProxysUpstreamAndPrintsTheCause(t *testing.T) {
 }
 
 func TestTheGateExitsZeroAtOnceOnWhatItCannotOutwait(t *testing.T) {
+	const metrics = "http://127.0.0.1:1/metrics"
 	missing := filepath.Join(t.TempDir(), "kubeconfig")
 	broken := filepath.Join(t.TempDir(), "kubeconfig")
 	if err := os.WriteFile(broken, []byte("clusters: [nope"), 0o600); err != nil {
@@ -487,8 +488,9 @@ func TestTheGateExitsZeroAtOnceOnWhatItCannotOutwait(t *testing.T) {
 		{"an unknown flag", []string{"gate", "--nope"}, "the flags do not parse"},
 		{"a stray argument", []string{"gate", "--kubeconfig=" + broken, "stray"}, "the flags do not parse"},
 		{"no kubeconfig", []string{"gate"}, "--kubeconfig is required"},
-		{"a kubeconfig that is not there", []string{"gate", "--kubeconfig=" + missing}, "the kubeconfig does not load"},
-		{"a kubeconfig that does not parse", []string{"gate", "--kubeconfig=" + broken}, "the kubeconfig does not load"},
+		{"no metrics", []string{"gate", "--kubeconfig=" + broken}, "--metrics is required"},
+		{"a kubeconfig that is not there", []string{"gate", "--kubeconfig=" + missing, "--metrics=" + metrics}, "the kubeconfig does not load"},
+		{"a kubeconfig that does not parse", []string{"gate", "--kubeconfig=" + broken, "--metrics=" + metrics}, "the kubeconfig does not load"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stderr strings.Builder
@@ -544,7 +546,6 @@ func gateAgainstATenant(t *testing.T, handshakeAfter time.Duration) (stderr stri
 	server.StartTLS()
 	defer server.Close()
 
-	dir := t.TempDir()
 	kubeconfig, err := certs.Kubeconfig("default", server.URL, "konnectivity-server", nil, nil, nil, false)
 	if err != nil {
 		t.Fatal(err)
@@ -555,11 +556,7 @@ func gateAgainstATenant(t *testing.T, handshakeAfter time.Duration) (stderr stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, data := range map[string][]byte{"kubeconfig": kubeconfig, "ca.crt": caPEM, "tls.crt": certPEM, "tls.key": keyPEM} {
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	dir := writeDir(t, map[string][]byte{"kubeconfig": kubeconfig, "ca.crt": caPEM, "tls.crt": certPEM, "tls.key": keyPEM})
 	t.Chdir(t.TempDir())
 	var log strings.Builder
 	start := time.Now()

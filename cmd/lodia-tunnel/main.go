@@ -153,7 +153,7 @@ func probe(ctx context.Context, args []string, stderr io.Writer, log *slog.Logge
 func gate(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger) int {
 	flags := newFlags("gate", stderr)
 	kubeconfig := flags.String("kubeconfig", "", "konnectivity-server's kubeconfig, which names its certificate files relative to itself; the agents are read through it. Required.")
-	metrics := flags.String("metrics", "http://127.0.0.1:8133/metrics", "konnectivity-server's admin metrics.")
+	metrics := flags.String("metrics", "", "The URL of konnectivity-server's admin metrics. Required.")
 	if code, done := parse(flags, args); done {
 		if code != 0 {
 			log.ErrorContext(ctx, "the flags do not parse; the gate holds nothing")
@@ -162,6 +162,10 @@ func gate(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger
 	}
 	if *kubeconfig == "" {
 		log.ErrorContext(ctx, "--kubeconfig is required; the gate holds nothing")
+		return 0
+	}
+	if *metrics == "" {
+		log.ErrorContext(ctx, "--metrics is required; the gate holds nothing")
 		return 0
 	}
 	cfg, err := clientcmd.BuildConfigFromFlags("", *kubeconfig)

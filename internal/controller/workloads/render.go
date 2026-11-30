@@ -39,10 +39,11 @@ const (
 	controllerManager = "kube-controller-manager"
 	scheduler         = "kube-scheduler"
 
-	kubernetesPort   = 6443
-	konnectivityPort = 8132
-	tunnelPort       = 6444
-	tunnelHealthPort = 8135
+	kubernetesPort        = 6443
+	konnectivityPort      = 8132
+	konnectivityAdminPort = 8133
+	tunnelPort            = 6444
+	tunnelHealthPort      = 8135
 
 	shutdownDelay     = 15 * time.Second
 	watchGrace        = 10 * time.Second
@@ -397,7 +398,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 			"server-port":               "0",
 			"mode":                      "grpc",
 			"agent-port":                strconv.Itoa(konnectivityPort),
-			"admin-port":                "8133",
+			"admin-port":                strconv.Itoa(konnectivityAdminPort),
 			"health-port":               "8134",
 			"cluster-cert":              "/etc/lodia/konnectivity-server/" + lodiav1alpha1.TLSCertKey,
 			"cluster-key":               "/etc/lodia/konnectivity-server/" + lodiav1alpha1.TLSPrivateKeyKey,
@@ -487,7 +488,7 @@ func (r rendering) gate() corev1.Container {
 		Args: []string{
 			"gate",
 			"--kubeconfig=/etc/lodia/konnectivity-kubeconfig/" + lodiav1alpha1.KubeconfigKey,
-			"--metrics=http://127.0.0.1:8133/metrics",
+			"--metrics=http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(konnectivityAdminPort)) + "/metrics",
 		},
 		Resources:    resources(nil, "10m", "16Mi"),
 		VolumeMounts: mounts("konnectivity-kubeconfig"),

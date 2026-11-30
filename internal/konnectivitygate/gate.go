@@ -55,8 +55,6 @@ const (
 	// maxMetrics bounds the admin page, which konnectivity-server serves from
 	// its default registry: its process, Go runtime and proxy metrics.
 	maxMetrics = 4 << 20
-	// maxReady bounds a ready count's token: an int32 in decimal.
-	maxReady   = 11
 	agentsPath = "/apis/apps/v1/namespaces/kube-system/"
 	agentsName = "konnectivity-agent"
 )
@@ -74,10 +72,8 @@ const (
 	// request to it is in flight: a new tenant, a lone replica brought back, or
 	// one replaced once its old pod, which answers while it drains, stops.
 	NothingAnswers Reason = "nothing answers"
-	// Deadline: Bound passed.
-	Deadline Reason = "deadline"
-	// Stopped: the gate was told to stop.
-	Stopped Reason = "stopped"
+	Deadline       Reason = "deadline"
+	Stopped        Reason = "stopped"
 )
 
 // TenantOptions are the options of the client Tenant reads through: one
@@ -91,8 +87,7 @@ func TenantOptions() tenantclient.Options {
 type Gate struct {
 	// Metrics is the URL of konnectivity-server's admin metrics.
 	Metrics string
-	// HTTP reads Metrics.
-	HTTP *http.Client
+	HTTP    *http.Client
 	// Tenant reads the agents' DaemonSet and Deployment through
 	// konnectivity-kubeconfig, with TenantOptions.
 	Tenant *tenantclient.Client
@@ -302,7 +297,7 @@ func statusField(body []byte, field string) (*int32, error) {
 			if string(key) != field {
 				return nil
 			}
-			read, err := jsonscan.Integer("status."+field, value, maxReady)
+			read, err := jsonscan.Integer("status."+field, value, tenantclient.MaxNumberRaw)
 			if err != nil || read == nil {
 				return err
 			}
