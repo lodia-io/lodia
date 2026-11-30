@@ -9,13 +9,13 @@ A tenant namespace holds:
 
 | workload | containers | replicas: single | replicas: HA | notes |
 |---|---|---|---|---|
-| Deployment `<name>-kube-apiserver` | `kube-apiserver`, `konnectivity-server`, `lodia-signer` | 1 | 2 | the sidecars talk to the API server over Unix sockets, so they share its pod; one PodDisruptionBudget, spread across nodes (or zones) |
+| Deployment `<name>-kube-apiserver` | `kube-apiserver`, `konnectivity-server`, `lodia-signer`, and the init container `konnectivity-gate` | 1 | 2 | the sidecars talk to the API server over Unix sockets, so they share its pod, and the gate holds the API server's start until konnectivity-server holds the agents; one PodDisruptionBudget, spread across nodes (or zones) |
 | Deployment `<name>-kube-controller-manager` | `kube-controller-manager` | 1 | 2 | leader election; reaches the API through the namespace Service |
 | Deployment `<name>-kube-scheduler` | `kube-scheduler` | 1 | 2 | leader election; same path to the API |
 | etcd (a `StatefulSet` managed by etcd-druid) | `etcd`, `backup-restore` | 1 | 3 | own CA, quota, continuous snapshots to object storage |
 
 Four pods for a single control plane, nine for a highly available one.
-Each Deployment has its own readiness: the API server on `/readyz`, the two controllers on their secure health endpoints; none waits on another through init containers.
+Each Deployment has its own readiness: the API server on `/readyz`, the two controllers on their secure health endpoints; none waits on another Deployment through init containers, and the API server's gate waits only on the konnectivity-server beside it and the tenant's agents.
 
 ```mermaid
 flowchart TB

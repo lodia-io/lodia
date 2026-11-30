@@ -34,19 +34,23 @@ const (
 	repair = "the annotation of endpoint.loadBalancer.annotations that asks the load balancer for it is missing or was ignored"
 )
 
+const atHostReady = of + " reports endpoint.loadBalancer.host " + lbAddress + "; " + ofKonnectivity + " reports " + lbAddress
+
 func atLBAddress(spec *lodiav1alpha1.ControlPlaneSpec) {
 	spec.Endpoint.LoadBalancer.Host = lbAddress
 	spec.Endpoint.LoadBalancer.Annotations = map[string]string{"example.com/ip": other}
 }
 
 func TestAnAddressMismatchBuildsTheTenantMovesNothingAndIsRepairedInPlace(t *testing.T) {
-	cp := controlPlane(t, loadBalancer(), atLBAddress)
+	cp := controlPlane(t, loadBalancer(), atLBAddress, konnectivityAt(lbAddress))
 	want := lodiav1alpha1.EndpointStatus{
 		APIServer:    lodiav1alpha1.HostPort{Host: lbAddress, Port: 443},
 		Konnectivity: lodiav1alpha1.HostPort{Host: lbAddress, Port: 8132},
 		InCluster:    lodiav1alpha1.HostPort{Host: lbAddress, Port: 443},
 	}
-	setIngress(t, cp, corev1.LoadBalancerIngress{IP: other})
+	konnectivityReady := "; " + ofKonnectivity + " reports endpoint.loadBalancer.konnectivity.host " + lbAddress
+	setServiceIngresses(t, cp, "dev-konnectivity", corev1.LoadBalancerIngress{IP: lbAddress})
+	setServiceIngresses(t, cp, "dev-kube-apiserver", corev1.LoadBalancerIngress{IP: other})
 	testenv.Eventually(t, func() error {
 		return expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAddressMismatch, of+" reports "+other+", not endpoint.loadBalancer.host "+lbAddress+": "+repair)
 	})
@@ -71,16 +75,16 @@ func TestAnAddressMismatchBuildsTheTenantMovesNothingAndIsRepairedInPlace(t *tes
 		}
 		return expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAddressMismatch, of+" reports "+other+", not endpoint.loadBalancer.host "+lbAddress+": "+repair)
 	})
-	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
+	setServiceIngresses(t, cp, "dev-kube-apiserver", corev1.LoadBalancerIngress{IP: lbAddress})
 	testenv.Eventually(t, func() error {
-		return expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, of+" reports endpoint.loadBalancer.host "+lbAddress)
+		return expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, of+" reports endpoint.loadBalancer.host "+lbAddress+konnectivityReady)
 	})
-	setIngress(t, cp, corev1.LoadBalancerIngress{Hostname: "a.elb.example.com"})
+	setServiceIngresses(t, cp, "dev-kube-apiserver", corev1.LoadBalancerIngress{Hostname: "a.elb.example.com"})
 	testenv.Eventually(t, func() error {
 		return expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonUnverified,
-			of+" reports the host names a.elb.example.com and no IP address, so endpoint.loadBalancer.host "+lbAddress+" cannot be compared with them")
+			of+" reports the host names a.elb.example.com and no IP address, so endpoint.loadBalancer.host "+lbAddress+" cannot be compared with them"+konnectivityReady)
 	})
-	setIngress(t, cp, corev1.LoadBalancerIngress{IP: other})
+	setServiceIngresses(t, cp, "dev-kube-apiserver", corev1.LoadBalancerIngress{IP: other})
 	testenv.Eventually(t, func() error {
 		list := &eventsv1.EventList{}
 		if err := k8s.List(t.Context(), list, client.InNamespace(cp.Namespace)); err != nil {
@@ -109,7 +113,7 @@ func TestARefusedServiceAtAHostKeepsTheSpecsEndpointFromTheStart(t *testing.T) {
 		t.Run(string(host), func(t *testing.T) {
 			ns := namespace(t)
 			refuseLoadBalancers(t, ns)
-			cp := create(t, ns, loadBalancerAt(host))
+			cp := create(t, ns, loadBalancerAt(host), konnectivityAt(host))
 			want := lodiav1alpha1.EndpointStatus{
 				APIServer:    lodiav1alpha1.HostPort{Host: string(host), Port: 443},
 				Konnectivity: lodiav1alpha1.HostPort{Host: string(host), Port: 8132},
@@ -253,7 +257,7 @@ func TestARestartBetweenTheServiceAndTheStatusLeavesThePassToTheNext(t *testing.
 	}
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
 	passOf(t, operatorAt(unpaused(), revision), cp)
-	if err := expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, of+" reports endpoint.loadBalancer.host "+lbAddress); err != nil {
+	if err := expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, atHostReady); err != nil {
 		t.Error(err)
 	}
 }
@@ -262,25 +266,20 @@ func TestARestartBetweenTheServiceAndTheStatusLeavesThePassToTheNext(t *testing.
 func TestAHeldPassTriesARefusedServiceItLeavesAsStored(t *testing.T) {
 	cp := running(t, atLBAddress)
 	testenv.Eventually(t, func() error {
-		return expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, of+" reports endpoint.loadBalancer.host "+lbAddress)
+		return expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, atHostReady)
 	})
 	taken := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady).ObservedGeneration
 	pause(t, cp)
 	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.Endpoint.LoadBalancer.SourceRanges = []lodiav1alpha1.CIDR{"198.51.100.0/24"}
 	})
-	refusing := interceptor.NewClient(unpaused(), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-		if kindOf(t, obj) == "Service" {
-			return apierrors.NewForbidden(corev1.Resource("services"), lodiav1alpha1.APIServerServiceName(cp.Name), errors.New("denied by a policy"))
-		}
-		return c.Apply(ctx, obj, opts...)
-	}})
+	refusing := refusingApplies(t, unpaused(), "Service", corev1.Resource("services"), "dev-kube-apiserver")
 	if _, err := operatorAt(refusing, revision).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
 		t.Fatalf("the refused pass returned %v", err)
 	}
 	refused := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady)
 	if refused.Status != metav1.ConditionTrue || refused.Reason != lodiav1alpha1.ReasonRefused || refused.ObservedGeneration != taken ||
-		refused.Message != of+" reports endpoint.loadBalancer.host "+lbAddress+"; the API server refuses Service dev-kube-apiserver; the reason is in Lodia's log" {
+		refused.Message != atHostReady+"; the API server refuses Service dev-kube-apiserver; the reason is in Lodia's log" {
 		t.Fatalf("after the refused pass LoadBalancerReady is %+v, want True Refused over the stored Service's load balancer at generation %d", refused, taken)
 	}
 	if _, err := operatorAt(refusing, next).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
@@ -290,7 +289,7 @@ func TestAHeldPassTriesARefusedServiceItLeavesAsStored(t *testing.T) {
 		t.Fatalf("a held pass applied %v", svc.Spec.LoadBalancerSourceRanges)
 	}
 	held := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady)
-	if want := of + " reports endpoint.loadBalancer.host " + lbAddress + "; the grant's write of Service dev-kube-apiserver would be refused: the API server refuses the dry run; the reason is in Lodia's log"; held.Status != metav1.ConditionTrue || held.Reason != lodiav1alpha1.ReasonRefused || held.Message != want || held.ObservedGeneration != taken {
+	if want := atHostReady + "; the grant's write of Service dev-kube-apiserver would be refused: the API server refuses the dry run; the reason is in Lodia's log"; held.Status != metav1.ConditionTrue || held.Reason != lodiav1alpha1.ReasonRefused || held.Message != want || held.ObservedGeneration != taken {
 		t.Errorf("a held pass that left the Service as stored wrote LoadBalancerReady %+v, want True Refused %q at generation %d", held, want, taken)
 	}
 	passOf(t, operatorAt(unpaused(), next), cp)
@@ -302,7 +301,7 @@ func TestAHeldPassTriesARefusedServiceItLeavesAsStored(t *testing.T) {
 func TestAHeldPassAfterTheServiceIsReleasedReportsItsLoadBalancer(t *testing.T) {
 	cp := running(t, atLBAddress)
 	testenv.Eventually(t, func() error {
-		return expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, of+" reports endpoint.loadBalancer.host "+lbAddress)
+		return expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, atHostReady)
 	})
 	pause(t, cp)
 	setOwners := func(refs []metav1.OwnerReference) {
@@ -335,7 +334,7 @@ func TestAHeldPassAfterTheServiceIsReleasedReportsItsLoadBalancer(t *testing.T) 
 func TestAHeldPassLeavesLoadBalancerReadyAtTheGenerationItDescribes(t *testing.T) {
 	cp := running(t, atLBAddress)
 	testenv.Eventually(t, func() error {
-		return expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, of+" reports endpoint.loadBalancer.host "+lbAddress)
+		return expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, atHostReady)
 	})
 	described := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady).ObservedGeneration
 	pause(t, cp)
@@ -372,7 +371,7 @@ func TestLoadBalancerReadyOnTheEdgesOfAPass(t *testing.T) {
 	cp := running(t, atLBAddress)
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
 	testenv.Eventually(t, func() error {
-		return expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, of+" reports endpoint.loadBalancer.host "+lbAddress)
+		return expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, atHostReady)
 	})
 	pause(t, cp)
 	published := get(t, cp).Status.Endpoint
@@ -436,7 +435,7 @@ func TestAPredecessorsServiceHoldsTheLoadBalancerButNotTheEndpointAtAHost(t *tes
 	if err := k8s.Status().Update(t.Context(), leftover); err != nil {
 		t.Fatal(err)
 	}
-	cp := create(t, ns, loadBalancerAt(lbAddress))
+	cp := create(t, ns, loadBalancerAt(lbAddress), konnectivityAt(lbAddress))
 	testenv.Eventually(t, func() error {
 		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere)
 	})
@@ -485,10 +484,10 @@ func TestANodePortEndpointIsOfTheFamilyOfTheFirstServiceRange(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcileNow(t, cp)
-	svc := getService(t, cp)
+	svc, konnectivity := getService(t, cp), getNamedService(t, cp, "dev-konnectivity")
 	want := lodiav1alpha1.EndpointStatus{
 		APIServer:    lodiav1alpha1.HostPort{Host: "2001:db8::200", Port: nodePort(svc, 443)},
-		Konnectivity: lodiav1alpha1.HostPort{Host: "2001:db8::200", Port: nodePort(svc, 8132)},
+		Konnectivity: lodiav1alpha1.HostPort{Host: "2001:db8::200", Port: nodePort(konnectivity, 8132)},
 		InCluster:    lodiav1alpha1.HostPort{Host: "2001:db8::200", Port: nodePort(svc, 443)},
 	}
 	if e := get(t, cp).Status.Endpoint; e == (lodiav1alpha1.EndpointStatus{}) || e != want {

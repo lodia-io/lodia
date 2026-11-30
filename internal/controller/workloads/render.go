@@ -30,6 +30,7 @@ import (
 	"go.lodia.io/lodia/internal/authnconfig"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/envoygateway"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -38,10 +39,11 @@ const (
 	controllerManager = "kube-controller-manager"
 	scheduler         = "kube-scheduler"
 
-	kubernetesPort   = 6443
-	konnectivityPort = 8132
-	tunnelPort       = 6444
-	tunnelHealthPort = 8135
+	kubernetesPort        = 6443
+	konnectivityPort      = 8132
+	konnectivityAdminPort = 8133
+	tunnelPort            = 6444
+	tunnelHealthPort      = 8135
 
 	shutdownDelay     = 15 * time.Second
 	watchGrace        = 10 * time.Second
@@ -91,22 +93,18 @@ func objectMeta(cp *lodiav1alpha1.ControlPlane, name string) metav1.ObjectMeta {
 	}
 }
 
-func service(cp *lodiav1alpha1.ControlPlane) *corev1.Service {
+func podService(cp *lodiav1alpha1.ControlPlane, name string, port corev1.ServicePort) *corev1.Service {
 	svc := &corev1.Service{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
-		ObjectMeta: objectMeta(cp, lodiav1alpha1.APIServerServiceName(cp.Name)),
+		ObjectMeta: objectMeta(cp, name),
 		Spec: corev1.ServiceSpec{
 			Type:     corev1.ServiceTypeNodePort,
 			Selector: podLabels(cp.Name, apiServer),
-			Ports: []corev1.ServicePort{
-				{Name: "https", Protocol: corev1.ProtocolTCP, Port: lodiav1alpha1.APIServerServicePort, TargetPort: intstr.FromString("https")},
-				{Name: "konnectivity", Protocol: corev1.ProtocolTCP, Port: konnectivityPort, TargetPort: intstr.FromString("konnectivity")},
-			},
+			Ports:    []corev1.ServicePort{port},
 		},
 	}
 	if lb := cp.Spec.Endpoint.LoadBalancer; lb != nil {
 		svc.Spec.Type = corev1.ServiceTypeLoadBalancer
-		svc.Annotations = lb.Annotations
 		if lb.Class != "" {
 			svc.Spec.LoadBalancerClass = new(lb.Class)
 		}
@@ -116,29 +114,56 @@ func service(cp *lodiav1alpha1.ControlPlane) *corev1.Service {
 	}
 	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
 		svc.Spec.Type = corev1.ServiceTypeClusterIP
+	}
+	return svc
+}
+
+func service(cp *lodiav1alpha1.ControlPlane) *corev1.Service {
+	svc := podService(cp, lodiav1alpha1.APIServerServiceName(cp.Name),
+		corev1.ServicePort{Name: "https", Protocol: corev1.ProtocolTCP, Port: lodiav1alpha1.APIServerServicePort, TargetPort: intstr.FromString("https")})
+	if lb := cp.Spec.Endpoint.LoadBalancer; lb != nil {
+		svc.Annotations = lb.Annotations
+	}
+	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
 		svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{Name: "tunnel", Protocol: corev1.ProtocolTCP, Port: tunnelPort, TargetPort: intstr.FromString("tunnel")})
 	}
 	return svc
 }
 
+// konnectivityService is konnectivity-server's Service over the API server's
+// pods, which publishes a pod before it is ready, so that the agents reach a
+// new pod's konnectivity-server while its kube-apiserver waits for them, and
+// the API server's Service follows readiness alone.
+func konnectivityService(cp *lodiav1alpha1.ControlPlane) *corev1.Service {
+	svc := podService(cp, lodiav1alpha1.KonnectivityServiceName(cp.Name),
+		corev1.ServicePort{Name: "konnectivity", Protocol: corev1.ProtocolTCP, Port: konnectivityPort, TargetPort: intstr.FromString("konnectivity")})
+	svc.Spec.PublishNotReadyAddresses = true
+	if lb := cp.Spec.Endpoint.LoadBalancer; lb != nil && lb.Konnectivity != nil {
+		svc.Annotations = lb.Konnectivity.Annotations
+	}
+	return svc
+}
+
 // routes are a gateway ControlPlane's TLSRoutes, one per hostname, to its
-// port of the Service. The render spells out what the API server defaults,
-// so that a route read back equals its render.
+// port of a Service: konnectivity's to konnectivity's own, the others to the
+// API server's. The render spells out what the API server defaults, so that a
+// route read back equals its render.
 func routes(cp *lodiav1alpha1.ControlPlane) []*gatewayv1.TLSRoute {
 	gateway := cp.Spec.Endpoint.Gateway
 	var out []*gatewayv1.TLSRoute
 	for _, route := range []struct {
-		suffix   string
+		name     string
 		hostname lodiav1alpha1.Hostname
+		service  string
 		port     int32
 	}{
-		{apiServer, gateway.Hostnames.APIServer, lodiav1alpha1.APIServerServicePort},
-		{"konnectivity", gateway.Hostnames.Konnectivity, konnectivityPort},
-		{"tunnel", gateway.Hostnames.Tunnel, tunnelPort},
+		{cp.Name + "-" + apiServer, gateway.Hostnames.APIServer, lodiav1alpha1.APIServerServiceName(cp.Name), lodiav1alpha1.APIServerServicePort},
+		{konnectivityRoute(cp.Name), gateway.Hostnames.Konnectivity, lodiav1alpha1.KonnectivityServiceName(cp.Name), konnectivityPort},
+		{cp.Name + "-tunnel", gateway.Hostnames.Tunnel, lodiav1alpha1.APIServerServiceName(cp.Name), tunnelPort},
 	} {
 		out = append(out, &gatewayv1.TLSRoute{
 			TypeMeta:   metav1.TypeMeta{APIVersion: gatewayv1.GroupVersion.String(), Kind: "TLSRoute"},
-			ObjectMeta: objectMeta(cp, cp.Name+"-"+route.suffix),
+			ObjectMeta: objectMeta(cp, route.name),
 			Spec: gatewayv1.TLSRouteSpec{
 				CommonRouteSpec: gatewayv1.CommonRouteSpec{ParentRefs: []gatewayv1.ParentReference{{
 					Group:       new(gatewayv1.Group(gatewayv1.GroupName)),
@@ -152,7 +177,7 @@ func routes(cp *lodiav1alpha1.ControlPlane) []*gatewayv1.TLSRoute {
 					BackendObjectReference: gatewayv1.BackendObjectReference{
 						Group: new(gatewayv1.Group("")),
 						Kind:  new(gatewayv1.Kind("Service")),
-						Name:  gatewayv1.ObjectName(lodiav1alpha1.APIServerServiceName(cp.Name)),
+						Name:  gatewayv1.ObjectName(route.service),
 						Port:  new(route.port),
 					},
 					Weight: new(int32(1)),
@@ -161,6 +186,29 @@ func routes(cp *lodiav1alpha1.ControlPlane) []*gatewayv1.TLSRoute {
 		})
 	}
 	return out
+}
+
+func konnectivityRoute(cp string) string { return cp + "-konnectivity" }
+
+// konnectivityPolicy has Envoy Gateway send the konnectivity route's
+// connections to its Service's cluster IP, where kube-proxy routes on the
+// EndpointSlices' ready, which the Service sets for every API server pod:
+// Envoy Gateway drains an endpoint that is not serving, the pod not ready,
+// whatever its ready says
+// (https://github.com/envoyproxy/gateway/blob/v1.9.3/internal/gatewayapi/route.go#L3374-L3383,
+// https://github.com/envoyproxy/gateway/blob/v1.9.3/api/v1alpha1/backendtrafficpolicy_types.go#L149-L155).
+// @todo: remove, with its write and the kind's detection, once every Envoy Gateway release still supported upstream routes on ready (envoyproxy/gateway#10729) and the gateway gate pins one (todo.md).
+func konnectivityPolicy(cp *lodiav1alpha1.ControlPlane) *envoygateway.BackendTrafficPolicy {
+	name := konnectivityRoute(cp.Name)
+	return &envoygateway.BackendTrafficPolicy{
+		TypeMeta:   metav1.TypeMeta{APIVersion: envoygateway.GroupVersion.String(), Kind: "BackendTrafficPolicy"},
+		ObjectMeta: objectMeta(cp, name),
+		Spec: envoygateway.BackendTrafficPolicySpec{
+			TargetRefs:  []gatewayv1.LocalPolicyTargetReference{{Group: gatewayv1.GroupName, Kind: "TLSRoute", Name: gatewayv1.ObjectName(name)}},
+			RoutingType: "Service",
+			MergeType:   "StrategicMerge",
+		},
+	}
 }
 
 func egressSelector() ([]byte, error) {
@@ -350,7 +398,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 			"server-port":               "0",
 			"mode":                      "grpc",
 			"agent-port":                strconv.Itoa(konnectivityPort),
-			"admin-port":                "8133",
+			"admin-port":                strconv.Itoa(konnectivityAdminPort),
 			"health-port":               "8134",
 			"cluster-cert":              "/etc/lodia/konnectivity-server/" + lodiav1alpha1.TLSCertKey,
 			"cluster-key":               "/etc/lodia/konnectivity-server/" + lodiav1alpha1.TLSPrivateKeyKey,
@@ -397,7 +445,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 			{Name: "sa-keys", MountPath: "/keys", ReadOnly: true},
 		},
 	}
-	sidecars := []corev1.Container{signer, konnectivity}
+	sidecars := []corev1.Container{konnectivity, signer}
 	secrets := map[string]lodiav1alpha1.Secret{
 		"serving":                 lodiav1alpha1.APIServerServingSecret,
 		"client-ca":               lodiav1alpha1.ClientCASecret,
@@ -415,26 +463,42 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		sidecars = append(sidecars, r.tunnel(gateway))
 		secrets["tunnel-serving"], secrets["tunnel-ca"] = lodiav1alpha1.TunnelServingSecret, lodiav1alpha1.TunnelCASecret
 	}
+	sidecars = append(sidecars, r.gate())
 	volumes := append(secretVolumes(cp.Name, secrets),
 		configMapVolume("authentication", cp.Name+"-authentication-config"),
 		configMapVolume("egress", cp.Name+"-egress-selector"),
 		corev1.Volume{Name: "konnectivity-socket", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		corev1.Volume{Name: "signer-socket", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 	)
-	d := r.deployment(apiServer, replicas, corev1.PodSpec{
+	return r.deployment(apiServer, replicas, corev1.PodSpec{
 		InitContainers:                sidecars,
 		Containers:                    []corev1.Container{container},
 		Volumes:                       volumes,
 		TerminationGracePeriodSeconds: new(int64((shutdownDelay + requestTimeout + konnectivityGrace + 5*time.Second) / time.Second)),
 	})
-	d.Spec.MinReadySeconds = 10
-	return d
+}
+
+// gate is lodia-tunnel gate, a regular init container after the sidecars,
+// which holds kube-apiserver's start until konnectivity-server holds the
+// tenant's ready agents, or its bound has passed; it exits 0 on every path.
+func (r rendering) gate() corev1.Container {
+	return corev1.Container{
+		Name:  "konnectivity-gate",
+		Image: r.tunnelImage,
+		Args: []string{
+			"gate",
+			"--kubeconfig=/etc/lodia/konnectivity-kubeconfig/" + lodiav1alpha1.KubeconfigKey,
+			"--metrics=http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(konnectivityAdminPort)) + "/metrics",
+		},
+		Resources:    resources(nil, "10m", "16Mi"),
+		VolumeMounts: mounts("konnectivity-kubeconfig"),
+	}
 }
 
 // tunnel is lodia-tunnel serve, the inner end of a gateway tenant's
 // in-cluster path, which splices each session to the API server on loopback.
 // It has no readiness probe: one pod-wide Ready would take the replica's API
-// and konnectivity out of the Service with it.
+// out of the Service with it.
 func (r rendering) tunnel(gateway lodiav1alpha1.GatewayEndpoint) corev1.Container {
 	health := corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(tunnelHealthPort)}}
 	return corev1.Container{

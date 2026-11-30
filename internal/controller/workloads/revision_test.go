@@ -35,6 +35,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/controller/workloads"
+	"go.lodia.io/lodia/internal/envoygateway"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -48,7 +49,7 @@ func highAvailability(spec *lodiav1alpha1.ControlPlaneSpec) {
 }
 
 func operatorAt(c client.WithWatch, rev string) *workloads.Reconciler {
-	return &workloads.Reconciler{Client: c, Reader: apiReader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Revision: rev}
+	return &workloads.Reconciler{Client: c, Reader: apiReader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, BackendTrafficPolicy: true, Revision: rev}
 }
 
 func passOf(t *testing.T, r *workloads.Reconciler, cp *lodiav1alpha1.ControlPlane) {
@@ -68,7 +69,7 @@ func objectsOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) map[string]string {
 	out := map[string]string{}
 	for _, list := range []client.ObjectList{
 		&corev1.ServiceList{}, &corev1.ConfigMapList{}, &networkingv1.NetworkPolicyList{},
-		&appsv1.DeploymentList{}, &policyv1.PodDisruptionBudgetList{}, &gatewayv1.TLSRouteList{},
+		&appsv1.DeploymentList{}, &policyv1.PodDisruptionBudgetList{}, &gatewayv1.TLSRouteList{}, &envoygateway.BackendTrafficPolicyList{},
 	} {
 		if err := k8s.List(t.Context(), list, client.InNamespace(cp.Namespace)); err != nil {
 			t.Fatal(err)
@@ -121,8 +122,10 @@ func byHand(t *testing.T, obj client.Object, change func()) {
 func editEveryObject(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
 	named := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Namespace: cp.Namespace, Name: name} }
-	svc := &corev1.Service{ObjectMeta: named(lodiav1alpha1.APIServerServiceName(cp.Name))}
-	byHand(t, svc, func() { svc.Spec.Selector[lodiav1alpha1.ComponentLabel] = "edited" })
+	for _, name := range []string{lodiav1alpha1.APIServerServiceName(cp.Name), lodiav1alpha1.KonnectivityServiceName(cp.Name)} {
+		svc := &corev1.Service{ObjectMeta: named(name)}
+		byHand(t, svc, func() { svc.Spec.Selector[lodiav1alpha1.ComponentLabel] = "edited" })
+	}
 	for _, name := range []string{cp.Name + "-egress-selector", cp.Name + "-authentication-config"} {
 		c := &corev1.ConfigMap{ObjectMeta: named(name)}
 		byHand(t, c, func() {
@@ -146,6 +149,8 @@ func editEveryObject(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 		route := &gatewayv1.TLSRoute{ObjectMeta: named(name)}
 		byHand(t, route, func() { route.Spec.Rules[0].BackendRefs[0].Weight = new(int32(2)) })
 	}
+	policy := &envoygateway.BackendTrafficPolicy{ObjectMeta: named(cp.Name + "-konnectivity")}
+	byHand(t, policy, func() { policy.Spec.RoutingType = "Endpoint" })
 	accept(t, cp)
 }
 
@@ -922,7 +927,7 @@ func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
 
 	r.Client = k8s
 	passOf(t, r, cp)
-	if signer := deployment(t, cp, "kube-apiserver").Spec.Template.Spec.InitContainers[0].Image; signer != r.SignerImage {
+	if signer := initContainer(t, deployment(t, cp, "kube-apiserver").Spec.Template.Spec, "lodia-signer").Image; signer != r.SignerImage {
 		t.Errorf("the signer runs %s once the cache holds the grant, want %s", signer, r.SignerImage)
 	}
 	expectStamps(t, cp, next)

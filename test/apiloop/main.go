@@ -2,16 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command apiloop reads the kubernetes EndpointSlice from an API server at a
-// fixed rate on new connections and at the same rate on reused ones. It
-// follows an answer's Retry-After once, as client-go does, and retries
-// nothing else. It prints each request that fails, with its number among its
-// connection kind's failures and the failed answer's Retry-After and body, each
-// that finds the slice empty or follows a Retry-After, and every second the
-// counts so far, after "counts ", as JSON; the e2e suite reads them from its
-// log.
+// fixed rate on new connections and at the same rate on reused ones, or, with
+// --write, sends a merge patch of one ConfigMap instead, with the data the e2e
+// suite creates it with, so that no request changes it. It follows an
+// answer's Retry-After once, as client-go does, and retries nothing else. It
+// prints each request that fails, with its number among its connection kind's
+// failures and the failed answer's Retry-After and body, each that finds the
+// slice empty or follows a Retry-After, and every second the counts so far,
+// after "counts ", as JSON; the e2e suite reads them from its log.
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -21,17 +23,22 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
 
 	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
 
 const (
 	slicePath = "/apis/discovery.k8s.io/v1/namespaces/default/endpointslices/kubernetes"
+	// writePatch is the write mode's merge patch, the data test/e2e creates
+	// the ConfigMap with.
+	writePatch = `{"data":{"apiloop":"unchanged"}}`
 	// maxFailedBody bounds a failed answer's body in the pod's log.
 	maxFailedBody = 4096
 )
@@ -68,17 +75,33 @@ func main() {
 	server := flag.String("server", "", "the API server's URL, in place of the kubeconfig's")
 	rate := flag.Int("rate", 10, "requests per second on each kind of connection")
 	timeout := flag.Duration("timeout", 5*time.Second, "how long one request may take")
+	write := flag.String("write", "", "a ConfigMap, as namespace/name, to patch instead of reading the kubernetes EndpointSlice")
 	flag.Parse()
-	if err := run(*kubeconfig, *server, *rate, *timeout); err != nil {
+	if err := run(*kubeconfig, *server, *write, *rate, *timeout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(kubeconfig, server string, rate int, timeout time.Duration) error {
+// request is what each request of a loop sends: a GET of the slice, or a
+// merge patch of the ConfigMap at url.
+type request struct {
+	url   string
+	patch []byte
+}
+
+func run(kubeconfig, server, write string, rate int, timeout time.Duration) error {
 	cfg, err := clientcmd.BuildConfigFromFlags(server, kubeconfig)
 	if err != nil {
 		return err
+	}
+	target := request{url: cfg.Host + slicePath}
+	if write != "" {
+		namespace, name, ok := strings.Cut(write, "/")
+		if !ok {
+			return fmt.Errorf("--write=%s is not namespace/name", write)
+		}
+		target = request{url: cfg.Host + "/api/v1/namespaces/" + namespace + "/configmaps/" + name, patch: []byte(writePatch)}
 	}
 	tlsConfig, err := rest.TLSConfigFor(cfg)
 	if err != nil {
@@ -92,8 +115,8 @@ func run(kubeconfig, server string, rate int, timeout time.Duration) error {
 	defer stop()
 	counts := summary{Since: time.Now()}
 	var f, r counter
-	go send(ctx, fresh, cfg.Host+slicePath, "fresh", rate, timeout, &f)
-	go send(ctx, reused, cfg.Host+slicePath, "reused", rate, timeout, &r)
+	go send(ctx, fresh, target, "fresh", rate, timeout, &f)
+	go send(ctx, reused, target, "reused", rate, timeout, &r)
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
@@ -111,7 +134,7 @@ func run(kubeconfig, server string, rate int, timeout time.Duration) error {
 	}
 }
 
-func send(ctx context.Context, c *http.Client, url, name string, rate int, timeout time.Duration, n *counter) {
+func send(ctx context.Context, c *http.Client, r request, name string, rate int, timeout time.Duration, n *counter) {
 	tick := time.NewTicker(time.Second / time.Duration(rate))
 	defer tick.Stop()
 	for {
@@ -121,7 +144,7 @@ func send(ctx context.Context, c *http.Client, url, name string, rate int, timeo
 		case start := <-tick.C:
 			n.sent.Add(1)
 			go func() {
-				empty, followed, err := get(ctx, c, url, timeout)
+				empty, followed, err := call(ctx, c, r, timeout)
 				switch {
 				case ctx.Err() != nil:
 					return
@@ -142,13 +165,13 @@ func send(ctx context.Context, c *http.Client, url, name string, rate int, timeo
 	}
 }
 
-// get follows a Retry-After on a 429 or a 5xx once, as client-go does
+// call follows a Retry-After on a 429 or a 5xx once, as client-go does
 // (https://github.com/kubernetes/client-go/blob/v0.37.1/rest/with_retry.go#L308-L318),
 // and returns the answer that asked for it.
-func get(ctx context.Context, c *http.Client, url string, timeout time.Duration) (bool, string, error) {
+func call(ctx context.Context, c *http.Client, r request, timeout time.Duration) (bool, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	empty, wait, err := getOnce(ctx, c, url)
+	empty, wait, err := callOnce(ctx, c, r)
 	if wait < 0 {
 		return empty, "", err
 	}
@@ -158,15 +181,23 @@ func get(ctx context.Context, c *http.Client, url string, timeout time.Duration)
 		return false, followed, ctx.Err()
 	case <-time.After(wait):
 	}
-	empty, _, err = getOnce(ctx, c, url)
+	empty, _, err = callOnce(ctx, c, r)
 	return empty, followed, err
 }
 
-// getOnce returns the wait an answer's Retry-After asks for, or -1.
-func getOnce(ctx context.Context, c *http.Client, url string) (bool, time.Duration, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+// callOnce returns whether a read found the slice empty, never a write, and
+// the wait an answer's Retry-After asks for, or -1.
+func callOnce(ctx context.Context, c *http.Client, r request) (bool, time.Duration, error) {
+	method, body := http.MethodGet, io.Reader(nil)
+	if r.patch != nil {
+		method, body = http.MethodPatch, bytes.NewReader(r.patch)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, r.url, body)
 	if err != nil {
 		return false, -1, err
+	}
+	if r.patch != nil {
+		req.Header.Set("Content-Type", string(types.MergePatchType))
 	}
 	resp, err := c.Do(req)
 	if err != nil {
@@ -184,6 +215,10 @@ func getOnce(ctx context.Context, c *http.Client, url string) (bool, time.Durati
 			body = fmt.Appendf(body, " (reading the body: %v)", err)
 		}
 		return false, wait, fmt.Errorf("status %s, Retry-After %q, body %q", resp.Status, retryAfter, body)
+	}
+	if r.patch != nil {
+		_, err := io.Copy(io.Discard, resp.Body)
+		return false, -1, err
 	}
 	var slice discoveryv1.EndpointSlice
 	if err := json.NewDecoder(resp.Body).Decode(&slice); err != nil {

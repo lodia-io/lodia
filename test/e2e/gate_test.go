@@ -9,11 +9,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -31,6 +33,7 @@ import (
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -40,6 +43,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -63,6 +68,7 @@ import (
 	kindcluster "sigs.k8s.io/kind/pkg/cluster"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
 )
 
@@ -75,6 +81,7 @@ const (
 	konnectivityMetricsPort = 8134
 	dialDuration            = "konnectivity_network_proxy_server_dial_duration_seconds"
 	apiLoop                 = "apiloop"
+	writeLoop               = apiLoop + "-write"
 	readyWithin             = 90 * time.Second
 )
 
@@ -182,10 +189,7 @@ func TestPhase1Gate(t *testing.T) {
 				return coreDNSAvailable(ctx, access.client)
 			})
 			loops := startLoops(ctx, t, cfg, k8s, access, key, node, loop)
-			before := readLoops(ctx, t, "both loops answer on new and reused connections", loops)
-			rolled := rollAPIServer(ctx, t, k8s, key)
-			after, logs := readLoopsPast(ctx, t, rolled.Add(apiLoopTimeout+time.Second), loops)
-			checkLoops(t, loops, before, after, logs)
+			rollUnderLoops(ctx, t, cfg, k8s, key, loops)
 			stopLoops(ctx, t, loops)
 			return ctx
 		}).
@@ -375,12 +379,13 @@ func throughKonnectivity(ctx context.Context, t *testing.T, cfg *envconf.Config,
 	oneDial("port-forward")
 }
 
-func rollAPIServer(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) time.Time {
+func rollAPIServer(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, key client.ObjectKey) time.Time {
 	t.Helper()
 	cp := &lodiav1alpha1.ControlPlane{}
 	if err := k8s.Get(ctx, key, cp); err != nil {
 		t.Fatal(err)
 	}
+	before := apiServerPods(ctx, t, k8s, key)
 	old := apiServerPod(ctx, t, k8s, key)
 	patch := client.MergeFrom(cp.DeepCopy())
 	cp.Spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"event-ttl": "1h0m0s"}}
@@ -401,7 +406,97 @@ func rollAPIServer(ctx context.Context, t *testing.T, k8s client.Client, key cli
 		}
 		return nil
 	})
-	return time.Now()
+	rolled := time.Now()
+	gatesExited(ctx, t, cfg, k8s, key, before)
+	return rolled
+}
+
+func rollUnderLoops(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, key client.ObjectKey, loops []apiLoopRun) {
+	t.Helper()
+	before := readLoops(ctx, t, "every loop's counts are read before the rollout", loops)
+	rolled := rollAPIServer(ctx, t, cfg, k8s, key)
+	after, logs := readLoopsPast(ctx, t, rolled.Add(apiLoopTimeout+time.Second), loops)
+	checkLoops(t, loops, before, after, logs)
+}
+
+func listAPIServerPods(ctx context.Context, k8s client.Client, key client.ObjectKey) ([]corev1.Pod, error) {
+	pods := &corev1.PodList{}
+	err := k8s.List(ctx, pods, client.InNamespace(key.Namespace), client.MatchingLabels{
+		lodiav1alpha1.ControlPlaneLabel: key.Name, lodiav1alpha1.ComponentLabel: lodiav1alpha1.APIServerComponent,
+	})
+	return pods.Items, err
+}
+
+func apiServerPods(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) map[types.UID]bool {
+	t.Helper()
+	pods, err := listAPIServerPods(ctx, k8s, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uids := map[types.UID]bool{}
+	for _, pod := range pods {
+		uids[pod.UID] = true
+	}
+	return uids
+}
+
+type gateExit struct {
+	Reason     string  `json:"reason"`
+	DestHost   int     `json:"destHost"`
+	Default    int     `json:"default"`
+	DaemonSet  int     `json:"daemonSetReady"`
+	Deployment int     `json:"deploymentReady"`
+	Seconds    float64 `json:"seconds"`
+}
+
+// gatesExited waits until konnectivity-gate has logged its exit in every API
+// server pod that is not among before and not being deleted, at least one,
+// logs each exit, and wants each on the agents.
+func gatesExited(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, key client.ObjectKey, before map[types.UID]bool) {
+	t.Helper()
+	logs := kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig()).CoreV1().Pods(key.Namespace)
+	exits := map[string]gateExit{}
+	until(ctx, t, 4*time.Minute, "every new API server pod's konnectivity-gate logged its exit", func(ctx context.Context) error {
+		pods, err := listAPIServerPods(ctx, k8s, key)
+		if err != nil {
+			return err
+		}
+		clear(exits)
+		for i := range pods {
+			pod := &pods[i]
+			if !pod.DeletionTimestamp.IsZero() || before[pod.UID] {
+				continue
+			}
+			raw, err := logs.GetLogs(pod.Name, &corev1.PodLogOptions{Container: "konnectivity-gate"}).DoRaw(ctx)
+			if err != nil {
+				return fmt.Errorf("the log of pod %s's konnectivity-gate: %w", pod.Name, err)
+			}
+			for line := range strings.Lines(string(raw)) {
+				var entry struct {
+					Msg string `json:"msg"`
+					gateExit
+				}
+				if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == "exit" {
+					exits[pod.Name] = entry.gateExit
+				}
+			}
+			if _, ok := exits[pod.Name]; !ok {
+				return fmt.Errorf("pod %s's konnectivity-gate has logged no exit: %q", pod.Name, raw)
+			}
+		}
+		if len(exits) == 0 {
+			return errors.New("no new API server pod")
+		}
+		return nil
+	})
+	for _, name := range slices.Sorted(maps.Keys(exits)) {
+		e := exits[name]
+		t.Logf("pod %s's konnectivity-gate held kube-apiserver %gs and exited on %s: konnectivity-server held %d agents by destHost and %d by default; the tenant ran %d ready in its DaemonSet and %d in its Deployment",
+			name, e.Seconds, e.Reason, e.DestHost, e.Default, e.DaemonSet, e.Deployment)
+		if e.Reason != "agents" {
+			t.Errorf("pod %s's konnectivity-gate exited on %s, want the agents", name, e.Reason)
+		}
+	}
 }
 
 func createTenant(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, class string, change ...func(*lodiav1alpha1.ControlPlaneSpec)) {
@@ -510,18 +605,16 @@ func connect(t *testing.T, kubeconfig *clientcmdapi.Config) *tenantAccess {
 
 func apiServerPod(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) *corev1.Pod {
 	t.Helper()
-	pods := &corev1.PodList{}
-	if err := k8s.List(ctx, pods, client.InNamespace(key.Namespace), client.MatchingLabels{
-		lodiav1alpha1.ControlPlaneLabel: key.Name, lodiav1alpha1.ComponentLabel: lodiav1alpha1.APIServerComponent,
-	}); err != nil {
+	pods, err := listAPIServerPods(ctx, k8s, key)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for i := range pods.Items {
-		if pod := &pods.Items[i]; pod.DeletionTimestamp.IsZero() && running(pod) == nil {
+	for i := range pods {
+		if pod := &pods[i]; pod.DeletionTimestamp.IsZero() && running(pod) == nil {
 			return pod
 		}
 	}
-	t.Fatalf("no running API server pod among %d", len(pods.Items))
+	t.Fatalf("no running API server pod among %d", len(pods))
 	return nil
 }
 
@@ -914,7 +1007,16 @@ func loadImage(ctx context.Context, t *testing.T, kubeconfig, node string, image
 	}
 }
 
+type loopRole int
+
+const (
+	readsOutside loopRole = iota
+	readsInside
+	writesThroughTheTunnel
+)
+
 type apiLoopRun struct {
+	role  loopRole
 	where string
 	pod   *corev1.Pod
 	api   kubernetes.Interface
@@ -936,15 +1038,99 @@ func startLoops(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s clie
 	})
 	loadImage(ctx, t, cfg.KubeconfigFile(), node, image)
 	endpoint := "https://" + net.JoinHostPort(cp.Status.Endpoint.APIServer.Host, strconv.Itoa(int(cp.Status.Endpoint.APIServer.Port)))
-	outside := loopPod(key.Namespace, kubeconfig.Name, image, endpoint)
-	inside := loopPod(metav1.NamespaceDefault, apiLoop, image, "https://kubernetes.default")
+	outside := loopPod(key.Namespace, apiLoop, kubeconfig.Name, image, endpoint)
+	inside := loopPod(metav1.NamespaceDefault, apiLoop, apiLoop, image, "https://kubernetes.default")
 	inside.Spec.NodeName = node
 	create(ctx, t, k8s, outside)
 	create(ctx, t, access.client, inside)
+	serveWebhook(ctx, t, access, node)
+	writer := loopPod(key.Namespace, writeLoop, kubeconfig.Name, image, endpoint, "--write="+writeLoop+"/"+apiLoop)
+	create(ctx, t, k8s, writer)
+	management := kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig())
 	return []apiLoopRun{
-		{"outside the tenant, to " + endpoint, outside, kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig())},
-		{"inside the tenant, to https://kubernetes.default", inside, kubernetes.NewForConfigOrDie(access.cfg)},
+		{readsOutside, "outside the tenant, to " + endpoint, outside, management},
+		{readsInside, "inside the tenant, to https://kubernetes.default", inside, kubernetes.NewForConfigOrDie(access.cfg)},
+		{writesThroughTheTunnel, "outside the tenant, writing through a webhook on node " + node + ", to " + endpoint, writer, management},
 	}
+}
+
+// serveWebhook runs agnhost's webhook on node behind a Service and makes its
+// /configmaps the fail-closed webhook of every write of a ConfigMap in the
+// namespace writeLoop, so that kube-apiserver calls it through konnectivity;
+// the write loop's ConfigMap exists before the webhook applies.
+func serveWebhook(ctx context.Context, t *testing.T, access *tenantAccess, node string) {
+	t.Helper()
+	host := writeLoop + "." + writeLoop + ".svc"
+	ca, err := certs.NewCA(writeLoop, time.Now(), 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serving, err := ca.Issue(certs.Profile{CommonName: host, DNSNames: []string{host}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}, time.Now(), 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPEM, err := certs.CertPEM(ca.Cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := certs.CertPEM(serving.Cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := certs.KeyPEM(serving.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels := map[string]string{"app": writeLoop}
+	create(ctx, t, access.client, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: writeLoop}})
+	create(ctx, t, access.client, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: writeLoop, Name: "tls"},
+		Type:       corev1.SecretTypeTLS,
+		Data:       map[string][]byte{corev1.TLSCertKey: cert, corev1.TLSPrivateKeyKey: key},
+	})
+	create(ctx, t, access.client, &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: writeLoop, Name: writeLoop},
+		Spec:       corev1.ServiceSpec{Selector: labels, Ports: []corev1.ServicePort{{Name: "https", Port: 443, TargetPort: intstr.FromInt32(8443)}}},
+	})
+	webhook := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: writeLoop, Name: "webhook", Labels: labels},
+		Spec: corev1.PodSpec{
+			NodeName: node,
+			Containers: []corev1.Container{{
+				Name:           "webhook",
+				Image:          agnhost,
+				Args:           []string{"webhook", "--port=8443", "--tls-cert-file=/etc/webhook/" + corev1.TLSCertKey, "--tls-private-key-file=/etc/webhook/" + corev1.TLSPrivateKeyKey},
+				Ports:          []corev1.ContainerPort{{Name: "https", ContainerPort: 8443}},
+				ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/readyz", Port: intstr.FromInt32(8443), Scheme: corev1.URISchemeHTTPS}}},
+				VolumeMounts:   []corev1.VolumeMount{{Name: "tls", MountPath: "/etc/webhook", ReadOnly: true}},
+			}},
+			Volumes: []corev1.Volume{{Name: "tls", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "tls"}}}},
+		},
+	}
+	create(ctx, t, access.client, webhook)
+	until(ctx, t, 3*time.Minute, "the webhook's pod is ready on node "+node, func(ctx context.Context) error {
+		if err := access.client.Get(ctx, client.ObjectKeyFromObject(webhook), webhook); err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(webhook.Status.Conditions, func(c corev1.PodCondition) bool { return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue }) {
+			return fmt.Errorf("pod %s/%s is not ready: %+v", webhook.Namespace, webhook.Name, webhook.Status.Conditions)
+		}
+		return nil
+	})
+	create(ctx, t, access.client, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: writeLoop, Name: apiLoop}, Data: map[string]string{"apiloop": "unchanged"}})
+	path := "/configmaps"
+	create(ctx, t, access.client, &admissionregistrationv1.ValidatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: writeLoop},
+		Webhooks: []admissionregistrationv1.ValidatingWebhook{{
+			Name:                    "configmaps.e2e.lodia.io",
+			ClientConfig:            admissionregistrationv1.WebhookClientConfig{Service: &admissionregistrationv1.ServiceReference{Namespace: writeLoop, Name: writeLoop, Path: &path}, CABundle: caPEM},
+			Rules:                   []admissionregistrationv1.RuleWithOperations{{Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update}, Rule: admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"configmaps"}}}},
+			FailurePolicy:           ptr.To(admissionregistrationv1.Fail),
+			NamespaceSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: writeLoop}},
+			SideEffects:             ptr.To(admissionregistrationv1.SideEffectClassNone),
+			AdmissionReviewVersions: []string{"v1"},
+		}},
+	})
 }
 
 func readLoops(ctx context.Context, t *testing.T, what string, loops []apiLoopRun) []loopCounts {
@@ -989,16 +1175,16 @@ func stopLoops(ctx context.Context, t *testing.T, loops []apiLoopRun) {
 	}
 }
 
-func loopPod(namespace, kubeconfig string, image reference.NamedTagged, server string) *corev1.Pod {
+func loopPod(namespace, name, kubeconfig string, image reference.NamedTagged, server string, args ...string) *corev1.Pod {
 	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: apiLoop},
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
 		Spec: corev1.PodSpec{
 			RestartPolicy: corev1.RestartPolicyNever,
 			Containers: []corev1.Container{{
 				Name:            apiLoop,
 				Image:           image.String(),
 				ImagePullPolicy: corev1.PullNever,
-				Args:            []string{"--kubeconfig=/etc/apiloop/" + lodiav1alpha1.KubeconfigKey, "--server=" + server, "--rate=" + strconv.Itoa(apiLoopRate), "--timeout=" + apiLoopTimeout.String()},
+				Args:            append([]string{"--kubeconfig=/etc/apiloop/" + lodiav1alpha1.KubeconfigKey, "--server=" + server, "--rate=" + strconv.Itoa(apiLoopRate), "--timeout=" + apiLoopTimeout.String()}, args...),
 				VolumeMounts:    []corev1.VolumeMount{{Name: "kubeconfig", MountPath: "/etc/apiloop", ReadOnly: true}},
 			}},
 			Volumes: []corev1.Volume{{Name: "kubeconfig", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: kubeconfig}}}},

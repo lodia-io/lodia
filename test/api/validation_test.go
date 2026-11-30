@@ -1406,6 +1406,73 @@ func TestLoadBalancerHost(t *testing.T) {
 	})
 }
 
+func TestKonnectivityHost(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	const (
+		form      = "must be a unicast IP address in canonical form, neither loopback nor link-local, or a lowercase DNS name"
+		family    = "endpoint.loadBalancer.konnectivity.host, an IP address, must be of the family of a pod range, which the agents dial it from"
+		outside   = "endpoint.loadBalancer.konnectivity.host, an IP address, must lie outside the service and pod ranges"
+		advertise = "endpoint.loadBalancer.konnectivity.host cannot be the advertise address"
+	)
+	for _, c := range []struct {
+		name, host, konnectivity string
+		ipv6, dual               bool
+		advertiseAddress         string
+		want                     string
+	}{
+		{"host's own IP address", "203.0.113.10", "203.0.113.10", false, false, "", ""},
+		{"an IP address of its own", "203.0.113.10", "203.0.113.11", false, false, "", ""},
+		{"an IP address beside a name host", "api.dev.example.com", "203.0.113.11", false, false, "", ""},
+		{"a name", "203.0.113.10", "konnectivity.dev.example.com", false, false, "", ""},
+		{"host's own name", "api.dev.example.com", "api.dev.example.com", false, false, "", ""},
+		{"beside no host", "", "203.0.113.11", false, false, "", ""},
+		{"an IPv6 address", "2001:db8::10", "2001:db8::11", true, false, "", ""},
+		{"an IPv6 address beside dual-stack pod ranges, IPv4 first", "203.0.113.10", "2001:db8::11", false, true, "", ""},
+		{"loopback", "203.0.113.10", "127.0.0.1", false, false, "", form},
+		{"an uppercase name", "203.0.113.10", "Konnectivity.dev.example.com", false, false, "", form},
+		{"an IPv6 address beside IPv4 pod ranges", "203.0.113.10", "2001:db8::11", false, false, "", family},
+		{"an IPv4 address beside IPv6 pod ranges", "2001:db8::10", "203.0.113.11", true, false, "", family},
+		{"in the service range", "203.0.113.10", "10.96.0.10", false, false, "", outside},
+		{"in the pod range", "203.0.113.10", "10.244.3.10", false, false, "", outside},
+		{"in the IPv6 pod range", "2001:db8::10", "fd00:10:244::10", true, false, "", outside},
+		{"240.0.0.1 where apiserver-proxy runs", "api.dev.example.com", "240.0.0.1", false, false, "", advertise},
+		{"240.0.0.1 where apiserver-proxy runs, beside no host", "", "240.0.0.1", false, false, "", advertise},
+		{"240.0.0.1 beside an IP host, where no apiserver-proxy runs", "203.0.113.10", "240.0.0.1", false, false, "", ""},
+		{"apiServer.advertiseAddress", "api.dev.example.com", "198.51.100.1", false, false, "198.51.100.1", advertise},
+		{"240.0.0.1 beside another apiServer.advertiseAddress", "api.dev.example.com", "240.0.0.1", false, false, "198.51.100.1", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			obj := example(t, "controlplane-single.yaml", "konnectivity-host")
+			if c.ipv6 {
+				ipv6Ranges(t, obj)
+			}
+			if c.dual {
+				set(t, obj, []any{"10.244.0.0/16", "fd00:10:244::/56"}, "spec", "network", "podCIDRs")
+			}
+			if c.host != "" {
+				set(t, obj, c.host, "spec", "endpoint", "loadBalancer", "host")
+			}
+			if c.advertiseAddress != "" {
+				set(t, obj, c.advertiseAddress, "spec", "apiServer", "advertiseAddress")
+			}
+			set(t, obj, c.konnectivity, "spec", "endpoint", "loadBalancer", "konnectivity", "host")
+			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
+		})
+	}
+	for count, want := range map[int]string{32: "", 33: "spec.endpoint.loadBalancer.konnectivity.annotations: Too many: 33: must have at most 32 items"} {
+		t.Run(fmt.Sprintf("%d annotations", count), func(t *testing.T) {
+			obj := example(t, "controlplane-single.yaml", "konnectivity-annotations")
+			annotations := map[string]any{}
+			for i := range count {
+				annotations[fmt.Sprintf("example.com/a%d", i)] = "v"
+			}
+			set(t, obj, annotations, "spec", "endpoint", "loadBalancer", "konnectivity", "annotations")
+			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), want)
+		})
+	}
+}
+
 func TestAnEndpointHostTakesTheAdvertiseAddressAndHostnameRules(t *testing.T) {
 	manifest, err := os.ReadFile(filepath.Join("..", "..", "api", "crds", "lodia.io_controlplanes.yaml"))
 	if err != nil {
@@ -1414,16 +1481,18 @@ func TestAnEndpointHostTakesTheAdvertiseAddressAndHostnameRules(t *testing.T) {
 	schema := crdSchema(t, manifest)
 	advertise := rules(at(t, schema, "spec.apiServer.advertiseAddress"))
 	hostname := rules(at(t, schema, "spec.network.clusterDomain"))
-	host := rules(at(t, schema, "spec.endpoint.loadBalancer.host"))
-	if len(advertise) != 1 || len(hostname) != 1 || !slices.Equal(host, []string{advertise[0] + " || " + hostname[0]}) {
-		t.Errorf("endpoint.loadBalancer.host has the rules %q, want the advertise address's %q or the Hostname's %q", host, advertise, hostname)
+	for _, field := range []string{"spec.endpoint.loadBalancer.host", "spec.endpoint.loadBalancer.konnectivity.host"} {
+		host := rules(at(t, schema, field))
+		if len(advertise) != 1 || len(hostname) != 1 || !slices.Equal(host, []string{advertise[0] + " || " + hostname[0]}) {
+			t.Errorf("%s has the rules %q, want the advertise address's %q or the Hostname's %q", field, host, advertise, hostname)
+		}
 	}
 }
 
 func TestEndpointTransitions(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
-	const immutable = "endpoint is immutable in v1alpha1 but for loadBalancer.annotations and loadBalancer.sourceRanges"
+	const immutable = "endpoint is immutable in v1alpha1 but for loadBalancer.annotations, loadBalancer.sourceRanges and loadBalancer.konnectivity.annotations"
 	loadBalancer := func(fields map[string]any) map[string]any {
 		lb := map[string]any{
 			"host":         "api.dev.example.com",
@@ -1474,6 +1543,16 @@ func TestEndpointTransitions(t *testing.T) {
 		{"loadBalancer.host", "a name changed", loadBalancer(nil), loadBalancer(map[string]any{"host": "api2.dev.example.com"}), immutable},
 		{"loadBalancer.host", "an IP address for a name", loadBalancer(nil), loadBalancer(map[string]any{"host": "203.0.113.10"}), immutable},
 		{"loadBalancer.host", "removed", loadBalancer(nil), loadBalancer(map[string]any{"host": nil}), immutable},
+		{"loadBalancer.konnectivity.host", "added", loadBalancer(nil), loadBalancer(map[string]any{"konnectivity": map[string]any{"host": "203.0.113.11"}}), immutable},
+		{"loadBalancer.konnectivity.host", "added beside its annotations", loadBalancer(map[string]any{"konnectivity": map[string]any{"annotations": map[string]any{"example.com/address": "k"}}}), loadBalancer(map[string]any{"konnectivity": map[string]any{"host": "203.0.113.11", "annotations": map[string]any{"example.com/address": "k"}}}), immutable},
+		{"loadBalancer.konnectivity.host", "changed", loadBalancer(map[string]any{"konnectivity": map[string]any{"host": "203.0.113.11"}}), loadBalancer(map[string]any{"konnectivity": map[string]any{"host": "203.0.113.12"}}), immutable},
+		{"loadBalancer.konnectivity.host", "a name for an IP address", loadBalancer(map[string]any{"konnectivity": map[string]any{"host": "203.0.113.11"}}), loadBalancer(map[string]any{"konnectivity": map[string]any{"host": "konnectivity.dev.example.com"}}), immutable},
+		{"loadBalancer.konnectivity.host", "removed", loadBalancer(map[string]any{"konnectivity": map[string]any{"host": "203.0.113.11"}}), loadBalancer(nil), immutable},
+		{"loadBalancer.konnectivity.host", "removed, its annotations kept", loadBalancer(map[string]any{"konnectivity": map[string]any{"host": "203.0.113.11", "annotations": map[string]any{"example.com/address": "k"}}}), loadBalancer(map[string]any{"konnectivity": map[string]any{"annotations": map[string]any{"example.com/address": "k"}}}), immutable},
+		{"loadBalancer.konnectivity.annotations", "added", loadBalancer(map[string]any{"konnectivity": map[string]any{"host": "203.0.113.11"}}), loadBalancer(map[string]any{"konnectivity": map[string]any{"host": "203.0.113.11", "annotations": map[string]any{"example.com/address": "k"}}}), ""},
+		{"loadBalancer.konnectivity.annotations", "changed beside its host", loadBalancer(map[string]any{"konnectivity": map[string]any{"host": "203.0.113.11", "annotations": map[string]any{"example.com/address": "k"}}}), loadBalancer(map[string]any{"konnectivity": map[string]any{"host": "203.0.113.11", "annotations": map[string]any{"example.com/address": "l"}}}), ""},
+		{"loadBalancer.konnectivity.annotations", "added without a host", loadBalancer(nil), loadBalancer(map[string]any{"konnectivity": map[string]any{"annotations": map[string]any{"example.com/address": "k"}}}), ""},
+		{"loadBalancer.konnectivity.annotations", "removed with its object", loadBalancer(map[string]any{"konnectivity": map[string]any{"annotations": map[string]any{"example.com/address": "k"}}}), loadBalancer(nil), ""},
 		{"loadBalancer.class", "added", loadBalancer(map[string]any{"class": nil}), loadBalancer(nil), immutable},
 		{"loadBalancer.class", "changed", loadBalancer(nil), loadBalancer(map[string]any{"class": "example.com/l7"}), immutable},
 		{"loadBalancer.class", "removed", loadBalancer(nil), loadBalancer(map[string]any{"class": nil}), immutable},

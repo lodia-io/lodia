@@ -65,6 +65,17 @@ rules:
   - create
   - patch
 - apiGroups:
+  - gateway.envoyproxy.io
+  resources:
+  - backendtrafficpolicies
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
   - gateway.networking.k8s.io
   resources:
   - gateways

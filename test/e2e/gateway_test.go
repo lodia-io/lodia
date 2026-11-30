@@ -146,7 +146,7 @@ func TestGatewayGate(t *testing.T) {
 				return coreDNSAvailable(ctx, access.client)
 			})
 			loops = startLoops(ctx, t, cfg, k8s, access, a, node, loop)
-			readLoops(ctx, t, "both loops answer on new and reused connections", loops)
+			readLoops(ctx, t, "every loop answers on new and reused connections", loops)
 			listening, err := docker(ctx, "exec", node, "ss", "-Hltnp", "src", net.JoinHostPort(lodiav1alpha1.DefaultAdvertiseAddress, "6443"))
 			if err != nil {
 				t.Fatal(err)
@@ -158,14 +158,11 @@ func TestGatewayGate(t *testing.T) {
 			return ctx
 		}).
 		Assess("G1: an API server rollout loses no request from outside through the Gateway or from inside through the tunnel", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			before := readLoops(ctx, t, "both loops' counts are read before the rollout", loops)
-			rolled := rollAPIServer(ctx, t, k8s, a)
-			after, logs := readLoopsPast(ctx, t, rolled.Add(apiLoopTimeout+time.Second), loops)
-			checkLoops(t, loops, before, after, logs)
+			rollUnderLoops(ctx, t, cfg, k8s, a, loops)
 			return ctx
 		}).
 		Assess("a rollout of apiserver-proxy under the in-cluster loop: the surge pod schedules, the address stays, and the loop's clients reconnect", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			inside := loops[1:]
+			inside := loopsOf(loops, readsInside)
 			ds := &appsv1.DaemonSet{}
 			if err := access.client.Get(ctx, client.ObjectKey{Namespace: metav1.NamespaceSystem, Name: apiserverProxy}, ds); err != nil {
 				t.Fatal(err)
@@ -231,7 +228,7 @@ func TestGatewayGate(t *testing.T) {
 			return ctx
 		}).
 		Assess("a client without the tunnel's client certificate is refused at the sidecar, while the proxy's path keeps working", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			inside := loops[1:]
+			inside := loopsOf(loops, readsInside)
 			cp := &lodiav1alpha1.ControlPlane{}
 			if err := k8s.Get(ctx, a, cp); err != nil {
 				t.Fatal(err)
@@ -399,6 +396,10 @@ func refusing(ctx context.Context, t *testing.T, node, port string, during func(
 
 func listed(h lodiav1alpha1.GatewayHostnames) []string {
 	return []string{string(h.APIServer), string(h.Konnectivity), string(h.Tunnel)}
+}
+
+func loopsOf(loops []apiLoopRun, role loopRole) []apiLoopRun {
+	return slices.DeleteFunc(slices.Clone(loops), func(l apiLoopRun) bool { return l.role != role })
 }
 
 func routesIn(ctx context.Context, t *testing.T, k8s client.Client, namespace string) []string {

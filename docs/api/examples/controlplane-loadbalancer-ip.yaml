@@ -1,7 +1,10 @@
-# A ControlPlane behind its own load balancer at an address the platform
-# reserved, which MetalLB's annotation asks for
-# (https://github.com/metallb/metallb/blob/v0.16.2/website/content/usage/_index.md?plain=1#L23-L35):
-# the endpoint exists before the load balancer has it, and pods reach it directly.
+# A ControlPlane behind its own load balancers at an address the platform
+# reserved, which MetalLB's annotations ask for on both Services, the API
+# server's and konnectivity's, under one sharing key, since MetalLB puts two
+# Services on one address only where they name it
+# (https://github.com/metallb/metallb/blob/v0.16.2/website/content/usage/_index.md?plain=1#L23-L35,
+# https://github.com/metallb/metallb/blob/v0.16.2/internal/allocator/allocator.go#L717-L764):
+# the endpoint exists before the load balancers have it, and pods reach it directly.
 apiVersion: lodia.io/v1alpha1
 kind: ControlPlane
 metadata:
@@ -14,6 +17,12 @@ spec:
       host: 203.0.113.10
       annotations:
         metallb.io/loadBalancerIPs: 203.0.113.10
+        metallb.io/allow-shared-ip: edge
+      konnectivity:
+        host: 203.0.113.10
+        annotations:
+          metallb.io/loadBalancerIPs: 203.0.113.10
+          metallb.io/allow-shared-ip: edge
   network:
     serviceCIDRs: [10.96.0.0/16]
     podCIDRs: [10.244.0.0/16]

@@ -19,10 +19,34 @@ spec:
     port: 443
     protocol: TCP
     targetPort: https
+  selector:
+    app.kubernetes.io/name: kube-apiserver
+    lodia.io/control-plane: dev
+  type: LoadBalancer
+status:
+  loadBalancer: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    lodia.io/control-plane: dev
+  name: dev-konnectivity
+  namespace: team-a
+  ownerReferences:
+  - apiVersion: lodia.io/v1alpha1
+    blockOwnerDeletion: true
+    controller: true
+    kind: ControlPlane
+    name: dev
+    uid: 5e1f7c3a-0000-4000-8000-000000000001
+spec:
+  ports:
   - name: konnectivity
     port: 8132
     protocol: TCP
     targetPort: konnectivity
+  publishNotReadyAddresses: true
   selector:
     app.kubernetes.io/name: kube-apiserver
     lodia.io/control-plane: dev
@@ -120,7 +144,6 @@ metadata:
     name: dev
     uid: 5e1f7c3a-0000-4000-8000-000000000001
 spec:
-  minReadySeconds: 10
   replicas: 1
   selector:
     matchLabels:
@@ -255,33 +278,6 @@ spec:
           name: signer-socket
       enableServiceLinks: false
       initContainers:
-      - args:
-        - --socket=/run/signer/signer.sock
-        - --keys-dir=/keys
-        image: registry.example/lodia-signer:test
-        livenessProbe:
-          httpGet:
-            path: /healthz
-            port: 8081
-          periodSeconds: 10
-        name: lodia-signer
-        resources:
-          requests:
-            cpu: 10m
-            memory: 16Mi
-        restartPolicy: Always
-        startupProbe:
-          failureThreshold: 30
-          httpGet:
-            path: /readyz
-            port: 8081
-          periodSeconds: 1
-        volumeMounts:
-        - mountPath: /run/signer
-          name: signer-socket
-        - mountPath: /keys
-          name: sa-keys
-          readOnly: true
       - command:
         - /proxy-server
         - --admin-port=8133
@@ -333,6 +329,47 @@ spec:
           readOnly: true
         - mountPath: /run/konnectivity
           name: konnectivity-socket
+      - args:
+        - --socket=/run/signer/signer.sock
+        - --keys-dir=/keys
+        image: registry.example/lodia-signer:test
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8081
+          periodSeconds: 10
+        name: lodia-signer
+        resources:
+          requests:
+            cpu: 10m
+            memory: 16Mi
+        restartPolicy: Always
+        startupProbe:
+          failureThreshold: 30
+          httpGet:
+            path: /readyz
+            port: 8081
+          periodSeconds: 1
+        volumeMounts:
+        - mountPath: /run/signer
+          name: signer-socket
+        - mountPath: /keys
+          name: sa-keys
+          readOnly: true
+      - args:
+        - gate
+        - --kubeconfig=/etc/lodia/konnectivity-kubeconfig/kubeconfig
+        - --metrics=http://127.0.0.1:8133/metrics
+        image: registry.example/lodia-tunnel:test
+        name: konnectivity-gate
+        resources:
+          requests:
+            cpu: 10m
+            memory: 16Mi
+        volumeMounts:
+        - mountPath: /etc/lodia/konnectivity-kubeconfig
+          name: konnectivity-kubeconfig
+          readOnly: true
       terminationGracePeriodSeconds: 90
       volumes:
       - name: client-ca

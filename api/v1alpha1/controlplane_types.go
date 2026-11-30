@@ -54,6 +54,9 @@ type ControlPlaneList struct {
 // +kubebuilder:validation:XValidation:rule="!(has(self.endpoint.gateway) || has(self.endpoint.loadBalancer) && (!has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host))) || (has(self.apiServer) && has(self.apiServer.advertiseAddress) ? has(oldSelf.apiServer) && has(oldSelf.apiServer.advertiseAddress) && oldSelf.apiServer.advertiseAddress == self.apiServer.advertiseAddress : !has(oldSelf.apiServer) || !has(oldSelf.apiServer.advertiseAddress))",message="apiServer.advertiseAddress is immutable"
 // +kubebuilder:validation:XValidation:rule="!has(self.endpoint.loadBalancer) || !has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host) || !isCIDR(self.network.serviceCIDRs[0]) || ip(self.endpoint.loadBalancer.host).family() == cidr(self.network.serviceCIDRs[0]).ip().family()",message="endpoint.loadBalancer.host, an IP address, must be of the family of the first service range"
 // +kubebuilder:validation:XValidation:rule="!has(self.endpoint.loadBalancer) || !has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host) || !(self.network.serviceCIDRs + self.network.podCIDRs).exists(c, isCIDR(c) && cidr(c).containsIP(self.endpoint.loadBalancer.host))",message="endpoint.loadBalancer.host, an IP address, must lie outside the service and pod ranges"
+// +kubebuilder:validation:XValidation:rule="!(has(self.endpoint.loadBalancer) && has(self.endpoint.loadBalancer.konnectivity) && has(self.endpoint.loadBalancer.konnectivity.host) && isIP(self.endpoint.loadBalancer.konnectivity.host)) || self.network.podCIDRs.exists(c, isCIDR(c) && cidr(c).ip().family() == ip(self.endpoint.loadBalancer.konnectivity.host).family())",message="endpoint.loadBalancer.konnectivity.host, an IP address, must be of the family of a pod range, which the agents dial it from"
+// +kubebuilder:validation:XValidation:rule="!(has(self.endpoint.loadBalancer) && has(self.endpoint.loadBalancer.konnectivity) && has(self.endpoint.loadBalancer.konnectivity.host) && isIP(self.endpoint.loadBalancer.konnectivity.host)) || !(self.network.serviceCIDRs + self.network.podCIDRs).exists(c, isCIDR(c) && cidr(c).containsIP(self.endpoint.loadBalancer.konnectivity.host))",message="endpoint.loadBalancer.konnectivity.host, an IP address, must lie outside the service and pod ranges"
+// +kubebuilder:validation:XValidation:rule="!(has(self.endpoint.loadBalancer) && has(self.endpoint.loadBalancer.konnectivity) && has(self.endpoint.loadBalancer.konnectivity.host) && isIP(self.endpoint.loadBalancer.konnectivity.host)) || !(has(self.apiServer) && has(self.apiServer.advertiseAddress) ? self.endpoint.loadBalancer.konnectivity.host == self.apiServer.advertiseAddress : (!has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host)) && self.endpoint.loadBalancer.konnectivity.host == '240.0.0.1')",message="endpoint.loadBalancer.konnectivity.host cannot be the advertise address, apiServer.advertiseAddress or 240.0.0.1 where apiserver-proxy runs, where the agents' own node answers on 6443 alone"
 // +kubebuilder:validation:XValidation:rule="has(self.restoreFrom) == has(oldSelf.restoreFrom)",message="restoreFrom can be set only when the ControlPlane is created, and never removed"
 // +kubebuilder:validation:XValidation:rule="has(self.datastore) == has(oldSelf.datastore) && (!has(self.datastore) || self.datastore.className == oldSelf.datastore.className)",message="datastore.className is immutable in v1alpha1"
 // +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.extraArgs) || !('node-cidr-mask-size' in self.controllerManager.extraArgs) || size(self.network.podCIDRs) == 1",message="kube-controller-manager refuses node-cidr-mask-size with two pod ranges: use node-cidr-mask-size-ipv4 and node-cidr-mask-size-ipv6"
@@ -167,10 +170,11 @@ type DatastoreSettings struct {
 }
 
 // Endpoint is exactly one of Gateway, LoadBalancer and NodePort. It cannot
-// change but for the load balancer's annotations and source ranges.
+// change but for the load balancer's annotations and source ranges and
+// konnectivity's annotations.
 // +kubebuilder:validation:MinProperties=1
 // +kubebuilder:validation:XValidation:rule="[has(self.gateway), has(self.loadBalancer), has(self.nodePort)].filter(x, x).size() == 1",message="set exactly one of gateway, loadBalancer and nodePort"
-// +kubebuilder:validation:XValidation:rule="[has(self.gateway), has(self.loadBalancer), has(self.nodePort), has(self.certSANs)] == [has(oldSelf.gateway), has(oldSelf.loadBalancer), has(oldSelf.nodePort), has(oldSelf.certSANs)] && (!has(self.gateway) || self.gateway == oldSelf.gateway) && (!has(self.loadBalancer) || [has(self.loadBalancer.host), has(self.loadBalancer.class)] == [has(oldSelf.loadBalancer.host), has(oldSelf.loadBalancer.class)] && (!has(self.loadBalancer.host) || self.loadBalancer.host == oldSelf.loadBalancer.host) && (!has(self.loadBalancer.class) || self.loadBalancer.class == oldSelf.loadBalancer.class)) && (!has(self.certSANs) || self.certSANs == oldSelf.certSANs)",message="endpoint is immutable in v1alpha1 but for loadBalancer.annotations and loadBalancer.sourceRanges"
+// +kubebuilder:validation:XValidation:rule="[has(self.gateway), has(self.loadBalancer), has(self.nodePort), has(self.certSANs)] == [has(oldSelf.gateway), has(oldSelf.loadBalancer), has(oldSelf.nodePort), has(oldSelf.certSANs)] && (!has(self.gateway) || self.gateway == oldSelf.gateway) && (!has(self.loadBalancer) || [has(self.loadBalancer.host), has(self.loadBalancer.class), has(self.loadBalancer.konnectivity) && has(self.loadBalancer.konnectivity.host)] == [has(oldSelf.loadBalancer.host), has(oldSelf.loadBalancer.class), has(oldSelf.loadBalancer.konnectivity) && has(oldSelf.loadBalancer.konnectivity.host)] && (!has(self.loadBalancer.host) || self.loadBalancer.host == oldSelf.loadBalancer.host) && (!has(self.loadBalancer.class) || self.loadBalancer.class == oldSelf.loadBalancer.class) && (!has(self.loadBalancer.konnectivity) || !has(self.loadBalancer.konnectivity.host) || self.loadBalancer.konnectivity.host == oldSelf.loadBalancer.konnectivity.host)) && (!has(self.certSANs) || self.certSANs == oldSelf.certSANs)",message="endpoint is immutable in v1alpha1 but for loadBalancer.annotations, loadBalancer.sourceRanges and loadBalancer.konnectivity.annotations"
 type Endpoint struct {
 	// gateway attaches routes to a shared Gateway that routes by SNI.
 	// +optional
@@ -263,7 +267,28 @@ type LoadBalancerEndpoint struct {
 	// +kubebuilder:validation:MaxItems=32
 	SourceRanges []CIDR `json:"sourceRanges,omitempty"`
 
-	// annotations are added to the Service.
+	// annotations are added to the Service, and not to konnectivity's.
+	// +optional
+	// +kubebuilder:validation:MaxProperties=32
+	Annotations map[string]string `json:"annotations,omitempty"`
+
+	// konnectivity configures the load balancer of konnectivity's own
+	// Service, <ControlPlane>-konnectivity, which the agents dial; its class
+	// and sourceRanges are the ones above.
+	// +optional
+	Konnectivity *KonnectivityLoadBalancer `json:"konnectivity,omitempty"`
+}
+
+// KonnectivityLoadBalancer configures konnectivity's load balancer.
+type KonnectivityLoadBalancer struct {
+	// host is the address the agents dial, which the platform owns and
+	// points at konnectivity's load balancer, host above where both share
+	// an address; absent, the load balancer's own, and the endpoint waits
+	// for it.
+	// +optional
+	Host EndpointHost `json:"host,omitempty"`
+
+	// annotations are added to konnectivity's Service.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=32
 	Annotations map[string]string `json:"annotations,omitempty"`
@@ -987,7 +1012,8 @@ type Rendered struct {
 
 // EndpointStatus is where the control plane is reachable from outside the
 // management cluster and from the tenant's pods. Workloads writes it whole
-// once the public address exists; until then it is absent.
+// once the API server's and konnectivity's public addresses exist; until then
+// it is absent.
 type EndpointStatus struct {
 	// apiServer is the API server's public endpoint.
 	// +required

@@ -145,11 +145,13 @@ var routeReasons = []string{
 }
 
 // attach writes this ControlPlane's routes while it owns all three hostnames,
-// and deletes those it controls otherwise. Every write goes through write's
-// re-check; a route the cache holds as rendered gets none, so a pass that
-// changes nothing writes nothing on the Gateway, and a held pass writes only
-// a route the cache lacks, and, while it tries the grant, sends the render of
-// one it leaves as it is by dry run. The error of a refused route comes with
+// and, where Envoy Gateway's BackendTrafficPolicy is served, the konnectivity
+// route's policy after that route, and deletes those it controls otherwise.
+// Every route's write goes through write's re-check; a route the cache holds
+// as rendered gets none, so a pass that changes nothing writes nothing on the
+// Gateway, and a held pass writes only a route the cache lacks, and, while it
+// tries the grant, sends the render of one it leaves as it is by dry run; the
+// policy is written by writePolicy. The error of a refused route comes with
 // its condition, for the backoff, which stays True with the refusal, at the
 // generation it describes, while every route exists and is Accepted.
 func (r *Reconciler) attach(ctx context.Context, cp *lodiav1alpha1.ControlPlane, gw *gatewayv1.Gateway, port int32) (*metav1.Condition, error) {
@@ -158,8 +160,15 @@ func (r *Reconciler) attach(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		return nil, err
 	}
 	if len(owners) > 0 {
-		if err := r.deleteRoutes(ctx, cp); err != nil {
-			return nil, err
+		for _, route := range routes(cp) {
+			if err := r.deleteControlled(ctx, cp, route); err != nil {
+				return nil, err
+			}
+		}
+		if r.BackendTrafficPolicy {
+			if err := r.deleteControlled(ctx, cp, konnectivityPolicy(cp)); err != nil {
+				return nil, err
+			}
 		}
 		var named []string
 		for _, hostname := range hostnames(cp) {
@@ -184,7 +193,7 @@ func (r *Reconciler) attach(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		}
 		if current != nil {
 			if owner := ownership.ControlledElsewhere(current, cp); owner != nil {
-				problems = append(problems, heldElsewhere(desired, owner))
+				problems = append(problems, heldElsewhere(desired, owner, "route"))
 				continue
 			}
 		}
@@ -213,6 +222,18 @@ func (r *Reconciler) attach(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		}
 		if message := notAccepted(current, cp.Spec.Endpoint.Gateway.ParentRef); message != "" {
 			problems = append(problems, routeProblem{lodiav1alpha1.ReasonRouteNotAccepted, message})
+		}
+		if r.BackendTrafficPolicy && desired.Name == konnectivityRoute(cp.Name) {
+			problem, stands, err := r.writePolicy(ctx, cp, tried)
+			switch {
+			case err != nil && !apistatus.Refused(err):
+				return nil, errors.Join(refusals, err)
+			case problem != nil && stands:
+				served = append(served, *problem)
+			case problem != nil:
+				problems = append(problems, *problem)
+			}
+			refusals = errors.Join(refusals, err)
 		}
 	}
 	refusals = errors.Join(refusals, tried.refusals)
@@ -245,9 +266,9 @@ func messages(problems []routeProblem) string {
 	return strings.Join(messages, "; ")
 }
 
-func heldElsewhere(route *gatewayv1.TLSRoute, owner *metav1.OwnerReference) routeProblem {
+func heldElsewhere(obj client.Object, owner *metav1.OwnerReference, what string) routeProblem {
 	return routeProblem{lodiav1alpha1.ReasonObjectsControlledElsewhere,
-		fmt.Sprintf("another owner keeps TLSRoute %s by %s %s (UID %s); Workloads writes no route over it", route.Name, owner.Kind, owner.Name, owner.UID)}
+		fmt.Sprintf("%s%s by %s %s (UID %s); Workloads writes no %s over it", keeps, kindAndName(obj), owner.Kind, owner.Name, owner.UID, what)}
 }
 
 // owners are, by hostname, the ControlPlanes that own one of cp's hostnames:
@@ -284,23 +305,43 @@ func first(a, b *lodiav1alpha1.ControlPlane) bool {
 	return a.Name < b.Name
 }
 
-func (r *Reconciler) deleteRoutes(ctx context.Context, cp *lodiav1alpha1.ControlPlane) error {
-	for _, route := range routes(cp) {
-		current := &gatewayv1.TLSRoute{}
-		if err := r.Get(ctx, client.ObjectKeyFromObject(route), current); err != nil {
-			if apierrors.IsNotFound(err) {
-				continue
-			}
-			return err
-		}
-		if !metav1.IsControlledBy(current, cp) {
-			continue
-		}
-		if err := client.IgnoreNotFound(r.Delete(ctx, current, client.Preconditions{UID: &current.UID})); err != nil {
-			return fmt.Errorf("delete TLSRoute %s: %w", current.Name, err)
-		}
+// writePolicy applies the konnectivity route's policy as Workloads applies its
+// other objects, on a held pass only when it is missing, and sends its render
+// by dry run too while a held pass tries the grant; outside the Gateway's
+// fence, since the policy claims no hostname, and a write there would stand,
+// once cached, for every route written under the fence. It returns the
+// problem with the policy, whether a refused one stands as it was, and the
+// refusal's error.
+func (r *Reconciler) writePolicy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, tried *trial) (*routeProblem, bool, error) {
+	desired := konnectivityPolicy(cp)
+	key := client.ObjectKeyFromObject(desired)
+	current := cached(desired)
+	err := r.Get(ctx, key, current)
+	if apierrors.IsNotFound(err) {
+		err = r.Reader.Get(ctx, key, current)
 	}
-	return nil
+	exists := false
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		return nil, false, err
+	default:
+		if owner := ownership.ControlledElsewhere(current, cp); owner != nil {
+			problem := heldElsewhere(desired, owner, "policy")
+			return &problem, false, nil
+		}
+		exists = true
+	}
+	if _, err := r.apply(ctx, cp, desired); err != nil {
+		if apistatus.Refused(err) {
+			return &routeProblem{lodiav1alpha1.ReasonRefused, refuses + kindAndName(desired) + inTheLog}, exists, err
+		}
+		return nil, false, err
+	}
+	if r.trying(cp) {
+		return nil, false, r.try(ctx, tried, konnectivityPolicy(cp))
+	}
+	return nil, false, nil
 }
 
 // unchanged says whether the cached route is the render: its spec whole, since
@@ -342,7 +383,7 @@ func (r *Reconciler) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, 
 		return nil, err
 	default:
 		if owner := ownership.ControlledElsewhere(stored, cp); owner != nil {
-			problem := heldElsewhere(route, owner)
+			problem := heldElsewhere(route, owner, "route")
 			return &problem, nil
 		}
 	}

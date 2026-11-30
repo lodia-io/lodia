@@ -28,6 +28,7 @@ func TestDerivedNamesFitTheLongestControlPlaneName(t *testing.T) {
 		etcd := metav1.ObjectMeta{Name: contract.EtcdName(controlPlane)}
 		errs := slices.Concat(
 			validation.IsDNS1035Label(lodiav1alpha1.APIServerServiceName(controlPlane)),
+			validation.IsDNS1035Label(lodiav1alpha1.KonnectivityServiceName(controlPlane)),
 			validation.IsDNS1035Label(druidv1alpha1.GetClientServiceName(etcd)),
 			validation.IsDNS1035Label(druidv1alpha1.GetPeerServiceName(etcd)),
 			validation.IsValidLabelValue(druidv1alpha1.GetStatefulSetName(etcd)+"-"+longestRevisionHash),

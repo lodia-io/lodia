@@ -15,22 +15,67 @@ import (
 
 func TestReadinessTakesTheConditionOfTheWayOutWhereItStandsInTheChainOfCauses(t *testing.T) {
 	const build, reach = "CertificatesReady DatastoreReady APIServerReady AccessReady AddonsApplied", "Reachable ControllersLeading"
+	balancer := func(host, konnectivity lodiav1alpha1.EndpointHost) lodiav1alpha1.Endpoint {
+		lb := &lodiav1alpha1.LoadBalancerEndpoint{Host: host}
+		if konnectivity != "" {
+			lb.Konnectivity = &lodiav1alpha1.KonnectivityLoadBalancer{Host: konnectivity}
+		}
+		return lodiav1alpha1.Endpoint{LoadBalancer: lb}
+	}
+	published := lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "203.0.113.10", Port: 443}, Konnectivity: lodiav1alpha1.HostPort{Host: "203.0.113.11", Port: 8132}}
 	for _, c := range []struct {
-		name     string
-		endpoint lodiav1alpha1.Endpoint
-		want     string
+		name      string
+		endpoint  lodiav1alpha1.Endpoint
+		published lodiav1alpha1.EndpointStatus
+		want      string
 	}{
-		{"gateway", lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{ParentRef: lodiav1alpha1.ParentReference{Name: "tenants", Namespace: "gateway", SectionName: "tls"}}}, "RoutesReady " + build + " " + reach},
-		{"a load balancer without a host", lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}}, "LoadBalancerReady " + build + " " + reach},
-		{"a load balancer at an IP address", lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: "203.0.113.10"}}, build + " LoadBalancerReady " + reach},
-		{"a load balancer at a name", lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: "api.dev.example.com"}}, build + " LoadBalancerReady " + reach},
-		{"a node port", lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}, build + " " + reach},
+		{"gateway", lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{ParentRef: lodiav1alpha1.ParentReference{Name: "tenants", Namespace: "gateway", SectionName: "tls"}}}, lodiav1alpha1.EndpointStatus{}, "RoutesReady " + build + " " + reach},
+		{"a load balancer without a host", balancer("", ""), lodiav1alpha1.EndpointStatus{}, "LoadBalancerReady " + build + " " + reach},
+		{"a load balancer without a host, published", balancer("", ""), published, "LoadBalancerReady " + build + " " + reach},
+		{"a load balancer without a host, unpublished, konnectivity at an IP address", balancer("", "203.0.113.11"), lodiav1alpha1.EndpointStatus{}, "LoadBalancerReady " + build + " " + reach},
+		{"a load balancer without a host, published, konnectivity at an IP address", balancer("", "203.0.113.11"), published, "LoadBalancerReady " + build + " " + reach},
+		{"a load balancer at an IP address, unpublished, konnectivity at its own", balancer("203.0.113.10", "203.0.113.10"), lodiav1alpha1.EndpointStatus{}, build + " LoadBalancerReady " + reach},
+		{"a load balancer at a name, unpublished, konnectivity at its own", balancer("api.dev.example.com", "api.dev.example.com"), lodiav1alpha1.EndpointStatus{}, build + " LoadBalancerReady " + reach},
+		{"a load balancer at an IP address, published", balancer("203.0.113.10", ""), published, build + " LoadBalancerReady " + reach},
+		{"a load balancer at a name, published", balancer("api.dev.example.com", ""), published, build + " LoadBalancerReady " + reach},
+		{"a load balancer at an IP address, unpublished, without konnectivity's host", balancer("203.0.113.10", ""), lodiav1alpha1.EndpointStatus{}, "LoadBalancerReady " + build + " " + reach},
+		{"a load balancer at a name, unpublished, without konnectivity's host", balancer("api.dev.example.com", ""), lodiav1alpha1.EndpointStatus{}, "LoadBalancerReady " + build + " " + reach},
+		{"a node port", lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}, lodiav1alpha1.EndpointStatus{}, build + " " + reach},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := strings.Join(readiness(&lodiav1alpha1.ControlPlane{Spec: lodiav1alpha1.ControlPlaneSpec{Endpoint: c.endpoint}}), " "); got != c.want {
+			cp := &lodiav1alpha1.ControlPlane{Spec: lodiav1alpha1.ControlPlaneSpec{Endpoint: c.endpoint}, Status: lodiav1alpha1.ControlPlaneStatus{Endpoint: c.published}}
+			if got := strings.Join(readiness(cp), " "); got != c.want {
 				t.Errorf("Ready is made of %s, want %s", got, c.want)
 			}
 		})
+	}
+}
+
+// With host and no konnectivity.host, LoadBalancerReady comes first while konnectivity's load balancer holds up the endpoint, and just before Reachable once it is published, when the API server's load balancer at AddressMismatch then holds up nothing but reachability.
+func TestKonnectivitysLoadBalancerHoldsUpTheBuildUntilTheEndpointIsPublished(t *testing.T) {
+	cp := &lodiav1alpha1.ControlPlane{
+		ObjectMeta: metav1.ObjectMeta{Generation: 1},
+		Spec:       lodiav1alpha1.ControlPlaneSpec{Endpoint: lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: "203.0.113.10"}}},
+	}
+	for _, conditionType := range []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ConditionControllersLeading} {
+		meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: conditionType, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, ObservedGeneration: 1})
+	}
+	meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForEndpoint, Message: "waiting for an address of the load balancer of Service dev-konnectivity, which LoadBalancerReady says", ObservedGeneration: 1})
+	meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionLoadBalancerReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForLoadBalancer, Message: "the load balancer of Service dev-konnectivity reports no address yet", ObservedGeneration: 1})
+	meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionReachable, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForEndpoint, ObservedGeneration: 1})
+	if got := ready(cp); got.Status != metav1.ConditionFalse || got.Reason != lodiav1alpha1.ReasonWaitingForLoadBalancer {
+		t.Errorf("unpublished, Ready is %+v, want LoadBalancerReady's WaitingForLoadBalancer", got)
+	}
+	cp.Status.Endpoint = lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "203.0.113.10", Port: 443}, Konnectivity: lodiav1alpha1.HostPort{Host: "198.51.100.7", Port: 8132}}
+	meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonUnavailable, Message: "kube-apiserver has 0 of 1 replicas ready", ObservedGeneration: 1})
+	meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionLoadBalancerReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonAddressMismatch, Message: "the load balancer of Service dev-kube-apiserver reports 198.51.100.7, not endpoint.loadBalancer.host 203.0.113.10", ObservedGeneration: 1})
+	meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionReachable, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonExternalProbeFailed, ObservedGeneration: 1})
+	if got := ready(cp); got.Status != metav1.ConditionFalse || got.Reason != lodiav1alpha1.ReasonUnavailable {
+		t.Errorf("published, Ready is %+v, want APIServerReady's Unavailable before LoadBalancerReady's AddressMismatch", got)
+	}
+	meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, ObservedGeneration: 1})
+	if got := ready(cp); got.Status != metav1.ConditionFalse || got.Reason != lodiav1alpha1.ReasonAddressMismatch {
+		t.Errorf("published and built, Ready is %+v, want LoadBalancerReady's AddressMismatch before Reachable", got)
 	}
 }
 

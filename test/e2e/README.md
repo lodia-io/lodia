@@ -34,13 +34,17 @@ The suite leaves the chart installed.
   Anonymous requests reach the health paths and `cluster-info` and nothing else: `/version`, which RBAC grants unauthenticated users ([policy.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/plugin/pkg/auth/authorizer/rbac/bootstrappolicy/policy.go#L383-L388), [binding](https://github.com/kubernetes/kubernetes/blob/v1.37.0/plugin/pkg/auth/authorizer/rbac/bootstrappolicy/policy.go#L723)), answers 401.
   A node joins (below) and turns `Ready`; a pod of agnhost, pinned by digest, runs on it, and its logs, an `exec` and a port-forward reach it through the konnectivity tunnel: before the three and after each, the suite reads konnectivity-server's dial count, the count of its `konnectivity_network_proxy_server_dial_duration_seconds` histogram, observed once per established dial ([metrics.go](https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.37.0/pkg/server/metrics/metrics.go#L76-L85), [server.go](https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.37.0/pkg/server/server.go#L1067)), on its health port, 8134 ([server.go](https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.37.0/cmd/server/app/server.go#L585)), through a port-forward to the API server pod, and wants each call to add one dial.
   `exec` runs twice, over client-go's SPDY transport and over WebSocket, kubectl's default; the port-forward uses SPDY, and kubectl's WebSocket port-forward reaches the kubelet through the same transport and tunnel ([exec](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/registry/core/pod/rest/subresources.go#L208-L230), [port-forward](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/registry/core/pod/rest/subresources.go#L293-L306)), so the dial count covers it too.
-  An API server rollout then loses no request, from outside the tenant or from inside it: two loops of [`test/apiloop`](../apiloop) run through a rollout that a new `apiServer.extraArgs` entry starts, one in a pod in the management cluster that dials `status.endpoint.apiServer`, the other in a pod on the joined node that dials `https://kubernetes.default`.
+  An API server rollout then loses no request, from outside the tenant, from inside it, or through its tunnel: three loops of [`test/apiloop`](../apiloop) run through a rollout that a new `apiServer.extraArgs` entry starts, one in a pod in the management cluster that dials `status.endpoint.apiServer`, one in a pod on the joined node that dials `https://kubernetes.default`, and the write loop, in a second pod in the management cluster that dials `status.endpoint.apiServer`.
   The suite builds the loop with ko as it builds the operator, and copies its image from a node of the kind cluster into the joined node's containerd with `ctr`.
-  Each loop reads the tenant's `kubernetes` EndpointSlice ten times a second on new connections and ten times a second on reused ones, with plain HTTP clients that give up after 5 seconds.
+  The two read loops read the tenant's `kubernetes` EndpointSlice ten times a second on new connections and ten times a second on reused ones, with plain HTTP clients that give up after 5 seconds.
+  The write loop sends, at the same rates, a merge patch of the ConfigMap `apiloop-write/apiloop` with the data the suite created it with, so no request changes it: kube-apiserver runs the validating webhooks on the patched object ([store.go](https://github.com/kubernetes/apiserver/blob/v0.37.3/pkg/registry/generic/registry/store.go#L837-L843)) and its storage then writes nothing, since the object is what etcd holds ([store.go](https://github.com/kubernetes/apiserver/blob/v0.37.3/pkg/storage/etcd3/store.go#L562-L575)).
+  Every write of a ConfigMap in that namespace goes through a `failurePolicy: Fail` validating webhook: agnhost's `webhook`, pinned by digest as `web` is, on the joined node behind a Service, with a serving pair the test makes, whose `/configmaps` allows every ConfigMap but one with a key the loop does not write ([configmap.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/test/images/agnhost/webhook/configmap.go#L36-L74)).
+  kube-apiserver reaches the Service through konnectivity's `cluster` egress, so every write needs a tunnel from the serving replica's konnectivity-server to an agent.
   They follow an answer's `Retry-After` once, as client-go does ([with_retry.go](https://github.com/kubernetes/client-go/blob/v0.37.1/rest/with_retry.go#L308-L318)), which a draining API server sends ([api-exposure](../../docs/decisions/api-exposure.md)).
   They retry nothing else, since client-go would also retry a GET whose connection broke, which hides a lost request ([request.go](https://github.com/kubernetes/client-go/blob/v0.37.1/rest/request.go#L1066-L1078)).
   Each loop prints each failure, numbered, and, every second, its counts.
   Between the counts before the change and the first each loop reports more than 6 seconds after the old pod is gone, past the 5 seconds a request may take, the suite wants no request failed, no answer with an empty slice, and answers to at least 95% of the requests the rate sends, and it logs how many followed a `Retry-After`.
+  After the rollout it reads the log of the init container `konnectivity-gate` of each new API server pod and logs the gate's exit, its reason, its counts and the seconds it held kube-apiserver; with the one node, the reason must be the agents, not the deadline.
   Disabling `addons.coreDNS` removes CoreDNS's objects from the tenant and from the inventory, and enabling it brings them back.
   Deleting the `ControlPlane` without `lodia.io/deletion-confirmed` is refused as `Forbidden`, with the `annotate` command in its message, and the tenant stays `Ready` ([who-is-trusted](../../docs/decisions/who-is-trusted.md)); every delete of a `ControlPlane` in the suite confirms first, through `deleteControlPlane`.
   Deleting the `ControlPlane` leaves in its namespace, of every namespaced kind the API server serves, Events aside, which outlive their objects, only the etcd's claim, which the class's `Retain` keeps, and what every namespace holds: the ConfigMap `kube-root-ca.crt` and the ServiceAccount `default`.
@@ -98,16 +102,16 @@ Then, for up to 2 minutes, it wants an event regarding the tenant, by its UID, w
 
 ## Gate G1: a minor upgrade
 
-`TestMinorUpgradeGate` checks the minor upgrade of [gate G1](../../docs/roadmap.md#phase-2--production) under the two loops of the phase 1 gate.
+`TestMinorUpgradeGate` checks the minor upgrade of [gate G1](../../docs/roadmap.md#phase-2--production) under the three loops of the phase 1 gate.
 It sits behind the build tag `upgrade` with `e2e`, and `make e2e-upgrade` runs it on a kind cluster of its own as `make e2e-restore` runs G3; the `e2e-upgrade` job of [`ci.yml`](../../.github/workflows/ci.yml) runs that on every pull request.
 It reuses G3's versitygw store ([Gate G3](#gate-g3-a-backup-and-a-restore)) for the class `e2e-upgrade`, and needs nothing else of G3.
 
 A `ControlPlane` at v1.36.4 with `apiServer.featureGates` `APIServerTracing: true`, a gate 1.37 removed, turns `Ready`, a container of the kind node image `v1.36.4`, by digest, joins it, and a pod runs on it.
-kube-proxy's and CoreDNS's images of v1.37.1 are pulled into the node, and both loops and two watches, of the `ControlPlane` and of the namespace's Deployments, and a watch of every key of the tenant's etcd, through etcd-druid's client certificate, start before `spec.version` moves to v1.37.1:
+kube-proxy's and CoreDNS's images of v1.37.1 are pulled into the node, and the three loops and two watches, of the `ControlPlane` and of the namespace's Deployments, and a watch of every key of the tenant's etcd, through etcd-druid's client certificate, start before `spec.version` moves to v1.37.1:
 
 1. The edit stands `Failed` at `Rehearsal`, `Rehearsed` `APIServerFailed` naming the gate ([rehearse-a-minor-step](../../docs/decisions/rehearse-a-minor-step.md)), with the API server's Deployment, its pods and `status.components.apiServer.version` as they were, the target at v1.36.4, no pre-upgrade `Backup` and no copy left.
-2. The gate's removal rolls the API server at v1.36.4, `Rehearsed` turns `Passed`, and the `Backup` of 1.37 turns `Completed` with `status.kubernetesVersion` v1.36.4, no owner reference, before the target moves; no copy is left, and the tenant holds no identity Lease of kube-apiserver with the copy's host name.
-3. While the API server reports v1.37.1 and the addons still the old minor, `logs` and `exec` reach the pod, the agents having reconnected to the new konnectivity-server ([metrics.go](https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.37.0/pkg/server/metrics/metrics.go#L134-L144)); the tenant's `konnectivity-agent` image is still v1.36's after them.
+2. The gate's removal rolls the API server at v1.36.4, and each new pod's `konnectivity-gate` logs its exit on the agents, as in the phase 1 gate; `Rehearsed` turns `Passed`, and the `Backup` of 1.37 turns `Completed` with `status.kubernetesVersion` v1.36.4, no owner reference, before the target moves; no copy is left, and the tenant holds no identity Lease of kube-apiserver with the copy's host name.
+3. While the API server reports v1.37.1 and the addons still the old minor, each new pod's `konnectivity-gate` logs its exit on the agents, which have reached the new konnectivity-server before its kube-apiserver started, and `logs` and `exec` reach the pod; the tenant's `konnectivity-agent` image is still v1.36's after them.
 4. The upgrade ends: `status.kubernetes.version` v1.37.1, no `upgrade`, `Progressing` False, `Idle`, `Ready` True, the tenant's kube-proxy at v1.37.1, the node kept at v1.36.4 and reported as outdated.
 
 The test wants the two watches to have seen the three Deployments and never the controller manager or the scheduler newer than the API server, in `status.components` or, in their images, than what `status.components.apiServer.version` reports, nor `status.addons` newer than the oldest component; and between the counts before the edit and counts each loop reports later than the end, no request failed, none found the `kubernetes` slice empty, and answers to at least 95% of the requests sent.
@@ -121,7 +125,7 @@ Each is a job of its own, with its own kind cluster.
 
 `TestMinorUpgradeChain` (`make e2e-upgrade E2E_UPGRADE_TEST=TestMinorUpgradeChain`) takes a tenant from v1.35.8 to v1.37.1, the table's `Latest` of 1.36 between them: a `Backup` of each minor completes before the target moves, a kind node of v1.35.8 joins at the first minor, one of v1.36.4 after the first step, and one of v1.37.0 at the end, and the first two keep their kubelets.
 
-`TestHighAvailabilityUpgrade` (`make e2e-upgrade-ha`, on the cluster shape of G2) is G1's edit on a tenant with `failureTolerance: Zone`, under the two loops.
+`TestHighAvailabilityUpgrade` (`make e2e-upgrade-ha`, on the cluster shape of G2) is G1's edit on a tenant with `failureTolerance: Zone`, under the three loops; once the upgrade ends each new API server pod's `konnectivity-gate` logs its exit on the agents.
 
 ## Gate G5: an operator upgrade in windows
 
@@ -184,14 +188,14 @@ It sits behind a build tag of its own, `ha` with `e2e`, since it needs a cluster
 
 The tenant is the phase 1 gate's with `highAvailability.failureTolerance: Zone`, and must turn `Ready` within 5 minutes.
 The test then wants each component's two pods and the three etcd members each in a zone of its own, a PodDisruptionBudget with `maxUnavailable: 1` per component and etcd-druid's with `minAvailable: 2`, all four with `unhealthyPodEvictionPolicy: AlwaysAllow`.
-A node joins, the two loops of the phase 1 gate start, and a watch of the `ControlPlane` records each change of `Ready` and its inputs at the time it arrives.
+A node joins, the three loops of the phase 1 gate start, and a watch of the `ControlPlane` records each change of `Ready` and its inputs at the time it arrives.
 Two steps follow, the second once the first has recovered:
 
-1. One API server pod is deleted; the step ends 30 seconds after the pod is gone and two replicas are ready.
+1. One API server pod is deleted; the step ends 30 seconds after the pod is gone and two replicas are ready, and the replacement's `konnectivity-gate` logs its exit on the agents, as in the phase 1 gate.
 2. The pod of the etcd leader, the member whose role `Etcd.status.members` gives as `Leader`, is deleted; the step ends 30 seconds after its replacement runs and etcd-druid reports three members ready, one of them the leader.
 
 In each step `Ready` must not leave `True` for longer than 5 seconds, Health's period in the gate.
-In the first step neither loop may lose a request.
+In the first step no loop may lose a request.
 In the second each loop may lose one, answered 500 with one of the two errors the tenant API server's etcd client gives a call etcd ended without a gRPC status; any other failure, or a second in a loop, fails the step.
 The test logs each recorded change and, for each condition, the longest time it was not `True`.
 
@@ -296,8 +300,8 @@ The test, in order:
    Before `kubeadm join` the test copies the image the tenant's `apiserver-proxy` DaemonSet names into the node's containerd, since ko builds it into the kind cluster and no registry serves it.
    The `kubernetes` EndpointSlice then holds `240.0.0.1:6443`, and the node's `lo` holds `240.0.0.1/32` labelled `lo:lodia`.
 4. The phase 1 gate's pod `web` runs, and its logs, an `exec` over each transport and a port-forward each add one konnectivity dial.
-   The two loops of the phase 1 gate start, one in the management cluster dialing `status.endpoint.apiServer` through the Gateway, the other on the node dialing `https://kubernetes.default`, and on the node `lodia-tunnel` holds the listening socket at `240.0.0.1:6443`.
-5. G1: an API server rollout, as in the phase 1 gate, and neither loop may lose a request.
+   The three loops of the phase 1 gate start, the read loop and the write loop in the management cluster dialing `status.endpoint.apiServer` through the Gateway, the other read loop on the node dialing `https://kubernetes.default`, and on the node `lodia-tunnel` holds the listening socket at `240.0.0.1:6443`.
+5. G1: an API server rollout, as in the phase 1 gate, no loop may lose a request, and each new pod's `konnectivity-gate` logs its exit on the agents.
 6. A rollout of `apiserver-proxy`, which an annotation on its pod template starts, runs a new pod on the node beside the old one, the address is on `lo` in every sample, one each half second, and once the old pod is gone both of the in-cluster loop's clients get answers again.
    The old proxy's exit cuts the connections it still holds, so the test logs the requests that failed meanwhile and asserts none.
 7. A TLS session to `tunnel.team-gw-a.lodia.test` through the Gateway, whose server verifies against the cluster CA, ends at its first read with the sidecar's `certificate required` alert, since it presents no client certificate, while the in-cluster loop loses no request.
@@ -323,24 +327,25 @@ The test process and the node containers reach those addresses over the docker n
 
 The four tenants run in order, each in a feature of its own that deletes the tenant and its node before the next starts:
 
-1. `team-lb-ip`: `host` is an address of the pool, which the Service's annotation `metallb.io/loadBalancerIPs` asks for ([usage](https://github.com/metallb/metallb/blob/v0.16.2/website/content/usage/_index.md?plain=1#L23-L35)).
-   The pool does not exist yet, so MetalLB gives the Service no address ([service.go](https://github.com/metallb/metallb/blob/v0.16.2/controller/service.go#L62-L67)).
+1. `team-lb-ip`: `host` and `konnectivity.host` are one address of the pool, which both Services' annotation `metallb.io/loadBalancerIPs` asks for ([usage](https://github.com/metallb/metallb/blob/v0.16.2/website/content/usage/_index.md?plain=1#L23-L35)) beside one key of `metallb.io/allow-shared-ip`, since MetalLB puts two Services of one key on one address only where they name it, or where the free address it picks happens to fit both ([allocator.go](https://github.com/metallb/metallb/blob/v0.16.2/internal/allocator/allocator.go#L717-L764)).
+   The pool does not exist yet, so MetalLB gives the Services no address ([service.go](https://github.com/metallb/metallb/blob/v0.16.2/controller/service.go#L62-L67)).
    `status.endpoint` is `host`:443 and `host`:8132, in the cluster `host`:443; certificates, datastore, API server, access and addons are True; `LoadBalancerReady` and `Ready` are False, `WaitingForLoadBalancer`.
-   Once the pool exists the Service reports `host`, `LoadBalancerReady` is True, `Ready`, the tenant is `Ready`, and `status.endpoint` is as it was.
-2. `team-lb-mismatch`: `host` is one address of the pool and the annotation asks for another.
-   The Service reports the other, `LoadBalancerReady` and `Ready` are False, `AddressMismatch`, the message names both addresses, the tenant is built at `host`, and an event `AddressMismatch` of `LoadBalancerReady` names both, of type Normal, since a refusal that replaces a wait is not a Warning ([metrics-are-part-of-the-api](../../docs/decisions/metrics-are-part-of-the-api.md)).
+   Once the pool exists both Services report `host`, `LoadBalancerReady` is True, `Ready`, the tenant is `Ready`, and `status.endpoint` is as it was.
+2. `team-lb-mismatch`: `host` is one address of the pool and the annotation asks for another, while konnectivity has an address of its own, a third, which `konnectivity.annotations` asks for and `konnectivity.host` names.
+   The API server's Service reports the other, `LoadBalancerReady` and `Ready` are False, `AddressMismatch`, the message names both addresses, the tenant is built at `host`, and an event `AddressMismatch` of `LoadBalancerReady` names both, of type Normal, since a refusal that replaces a wait is not a Warning ([metrics-are-part-of-the-api](../../docs/decisions/metrics-are-part-of-the-api.md)).
    The annotation, changed in place on the `ControlPlane`, makes MetalLB give the Service the new address ([service.go](https://github.com/metallb/metallb/blob/v0.16.2/controller/service.go#L143-L156)): `LoadBalancerReady` is True, the tenant is `Ready`, and `status.endpoint`, the API server's pod and the admin kubeconfig are as they were.
-3. `team-lb-name`: `host` is `api.team-lb-name.lodia.test`, with no annotation.
-   `status.endpoint` is the name, in the cluster `240.0.0.1:6443`, before the DNS container has a record, and `LoadBalancerReady` is True, `Ready`, since MetalLB gave the Service an address, while `Reachable` and `Ready` are False, `ExternalProbeFailed`.
+3. `team-lb-name`: `host` and `konnectivity.host` are `api.team-lb-name.lodia.test`, and both Services pin one address of the pool beside one sharing key, as the first tenant's do.
+   `status.endpoint` is the name, in the cluster `240.0.0.1:6443`, before the DNS container has a record, and `LoadBalancerReady` is True, `Ready`, since MetalLB gave the Services the address and a name is not compared, while `Reachable` and `Ready` are False, `ExternalProbeFailed`.
    Once the test points the record at the address MetalLB gave, the tenant is `Ready` and `status.endpoint` is as it was.
-4. `team-lb-discovered`: no `host`, and a `class` no controller serves, so the Service stays without an address and no endpoint is published: `LoadBalancerReady` is False, `WaitingForLoadBalancer`, `APIServerReady` is False, `WaitingForEndpoint`.
-   The test creates a second LoadBalancer Service over the API server's pods, with the ports 443 and 8132, and MetalLB gives it an address.
-   It points the record `api.team-lb-discovered.lodia.test` at that address and writes the name into the first Service's `status.loadBalancer.ingress`, as a cloud's controller would.
-   `status.endpoint` is the name, `LoadBalancerReady` is True, `Ready`, and the tenant turns `Ready`.
+4. `team-lb-discovered`: no `host` and no `konnectivity.host`, and a `class` no controller serves, so both Services stay without an address and no endpoint is published: `LoadBalancerReady` is False, `WaitingForLoadBalancer`, `APIServerReady` is False, `WaitingForEndpoint`.
+   The test creates a Service of its own of type LoadBalancer over the API server's pods, with the ports 443 and 8132, and MetalLB gives it an address.
+   It points the record `api.team-lb-discovered.lodia.test` at that address and writes the name into both of the tenant's Services' `status.loadBalancer.ingress`, as a cloud's controller would.
+   `status.endpoint` is the name at 443 and at 8132, `LoadBalancerReady` is True, `Ready`, and the tenant turns `Ready`.
 
 In each, a node joins as in the phase 1 gate, at `status.endpoint.apiServer`: the address for the first two, the name, which the node resolves through the DNS container, for the others.
 `default/kubernetes` is `host`:443 and the tenant has no `apiserver-proxy` for the first two; for the others it is `240.0.0.1:6443`, the node's `lo` carries that address under `lo:lodia`, `lodia-tunnel` holds the socket, from an image the test copies into the node, and the DaemonSet's pods are available, which they are only while the proxy completes a TLS handshake with the API server through the balancer.
-The two loops of the phase 1 gate then run, one in a pod on the node that dials `https://kubernetes.default`, the other in the management cluster dialing `status.endpoint.apiServer`, and each must answer on new and on reused connections.
+The three loops of the phase 1 gate then run, one in a pod on the node that dials `https://kubernetes.default`, the read loop and the write loop in the management cluster dialing `status.endpoint.apiServer`, and each must answer on new and on reused connections.
+For the first two, an API server rollout, as in the phase 1 gate, follows under the loops, no loop may lose a request, and each new pod's `konnectivity-gate` logs its exit on the agents.
 `make e2e-loadbalancer` gives the test 40 minutes, and the job 45.
 
 ## Nightly: G6 and conformance behind the Gateway

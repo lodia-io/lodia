@@ -95,6 +95,12 @@ func (s Secret) Name(controlPlane string) string { return controlPlane + "-" + s
 // Workloads writes and PKI names in certificates and kubeconfigs.
 func APIServerServiceName(controlPlane string) string { return controlPlane + "-kube-apiserver" }
 
+// KonnectivityServiceName is konnectivity-server's Service, which Workloads
+// writes and which publishes the API server's pods before they are ready, so
+// that the agents reach a new pod's konnectivity-server before its
+// kube-apiserver serves.
+func KonnectivityServiceName(controlPlane string) string { return controlPlane + "-konnectivity" }
+
 // APIServerServiceURL is the address of APIServerServiceName's Service as the
 // pods of the namespace resolve it, which PKI's kubeconfigs dial and Health
 // probes.
@@ -160,6 +166,14 @@ func (e Endpoint) NodeProxy() bool {
 	}
 	_, err := netip.ParseAddr(string(e.LoadBalancer.Host))
 	return err != nil
+}
+
+// KonnectivityHost is konnectivity.host, empty when the spec names none.
+func (lb LoadBalancerEndpoint) KonnectivityHost() EndpointHost {
+	if lb.Konnectivity == nil {
+		return ""
+	}
+	return lb.Konnectivity.Host
 }
 
 // AdvertiseAddress is the address apiserver-proxy owns on every node where

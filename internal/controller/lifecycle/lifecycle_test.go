@@ -591,7 +591,9 @@ func TestReadyWithAHostTakesLoadBalancerReadyJustBeforeReachable(t *testing.T) {
 	const allTrue = "CertificatesReady, DatastoreReady, APIServerReady, AccessReady, AddonsApplied, LoadBalancerReady, Reachable and ControllersLeading are True"
 	for _, host := range []lodiav1alpha1.EndpointHost{"203.0.113.10", "api.dev.example.com"} {
 		t.Run(string(host), func(t *testing.T) {
-			cp := controlPlaneBehind(t, "v1.37.1", loadBalancer(host))
+			endpoint := loadBalancer(host)
+			endpoint.LoadBalancer.Konnectivity = &lodiav1alpha1.KonnectivityLoadBalancer{Host: host}
+			cp := controlPlaneBehind(t, "v1.37.1", endpoint)
 			for _, conditionType := range readiness {
 				setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
 			}

@@ -97,19 +97,20 @@ func TestHighAvailabilityGate(t *testing.T) {
 			}
 			return ctx
 		}).
-		Assess("a node joins, and the loops outside and inside the tenant answer", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("a node joins, and the loops outside and inside the tenant and through its tunnel answer", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			access = openTenant(ctx, t, k8s, key)
 			node := joinOneNode(ctx, t, cfg, k8s, key, access)
 			until(ctx, t, 3*time.Minute, "CoreDNS is available", func(ctx context.Context) error {
 				return coreDNSAvailable(ctx, access.client)
 			})
 			loops = startLoops(ctx, t, cfg, k8s, access, key, node, loop)
-			readLoops(ctx, t, "both loops answer on new and reused connections", loops)
+			readLoops(ctx, t, "every loop answers on new and reused connections", loops)
 			history = record(ctx, t, k8s, key)
 			return ctx
 		}).
-		Assess("an API server pod deleted, Ready stays True and neither loop loses a request", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			before := readLoops(ctx, t, "both loops' counts are read before the step", loops)
+		Assess("an API server pod deleted, Ready stays True and no loop loses a request", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			before := readLoops(ctx, t, "every loop's counts are read before the step", loops)
+			pods := apiServerPods(ctx, t, k8s, key)
 			pod := apiServerPod(ctx, t, k8s, key)
 			start := time.Now()
 			if err := k8s.Delete(ctx, pod); err != nil {
@@ -134,10 +135,11 @@ func TestHighAvailabilityGate(t *testing.T) {
 			history.check(t, start, end, gateBound)
 			after, logs := readLoopsPast(ctx, t, end, loops)
 			checkLoops(t, loops, before, after, logs)
+			gatesExited(ctx, t, cfg, k8s, key, pods)
 			return ctx
 		}).
 		Assess("the etcd leader's pod deleted, Ready stays True and each loop loses at most one request, to a call etcd ended without a status", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			before := readLoops(ctx, t, "both loops' counts are read before the step", loops)
+			before := readLoops(ctx, t, "every loop's counts are read before the step", loops)
 			leader := etcdLeader(ctx, t, k8s, key)
 			start := time.Now()
 			if err := k8s.Delete(ctx, leader); err != nil {

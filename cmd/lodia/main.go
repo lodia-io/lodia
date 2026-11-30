@@ -32,7 +32,7 @@ func main() {
 	flag.BoolVar(&leaderElect, "leader-elect", true, "Run controllers only in the replica that holds the leader lease.")
 	flag.StringVar(&configPath, "config", "", "Path to the operator's configuration file, YAML; without it the defaults apply.")
 	flag.StringVar(&signerImage, "signer-image", "", "Image of lodia-signer, the API server's ServiceAccount token signer; required.")
-	flag.StringVar(&tunnelImage, "tunnel-image", "", "Image of lodia-tunnel, the API server's sidecar in gateway mode and apiserver-proxy on the nodes of a gateway tenant and of a loadBalancer tenant without an IP host; required.")
+	flag.StringVar(&tunnelImage, "tunnel-image", "", "Image of lodia-tunnel, the gate before every API server, its sidecar in gateway mode and apiserver-proxy on the nodes of a gateway tenant and of a loadBalancer tenant without an IP host; required.")
 	flag.StringVar(&etcdDruidVersion, "etcd-druid-version", "", "Version of etcd-druid, what follows the repository and its colon in its image, a digest included, which the operator revision covers; required.")
 	flag.StringVar(&etcdDruidNamespace, "etcd-druid-namespace", "", "Namespace etcd-druid runs in, whose pods each etcd's NetworkPolicy admits to the backup-restore sidecar; required.")
 	flag.DurationVar(&etcdDruidStatusSync, "etcd-druid-status-sync-period", 0, "How often etcd-druid syncs an Etcd's status, its etcdStatusSyncPeriod, which the Datastore controller polls a rollout at and Lifecycle's settling time counts; required.")
@@ -78,17 +78,22 @@ func main() {
 	}
 
 	cfg := ctrl.GetConfigOrDie()
-	gatewayAPI, err := operator.GatewayAPI(cfg)
+	served, err := operator.Discover(cfg)
 	if err != nil {
-		log.Error(err, "discover the Gateway API")
+		log.Error(err, "discover the Gateway API and Envoy Gateway's BackendTrafficPolicy")
 		os.Exit(1)
 	}
-	if gatewayAPI {
+	if served.GatewayAPI {
 		log.Info("the management cluster serves TLSRoute and Gateway at gateway.networking.k8s.io/v1")
 	} else {
 		log.Info("the management cluster serves no TLSRoute or no Gateway at gateway.networking.k8s.io/v1; once it does, restart the operator")
 	}
-	cache, err := operator.Cache(gatewayAPI)
+	if served.BackendTrafficPolicy {
+		log.Info("the management cluster serves BackendTrafficPolicy at gateway.envoyproxy.io/v1alpha1")
+	} else {
+		log.Info("the management cluster serves no BackendTrafficPolicy at gateway.envoyproxy.io/v1alpha1; once it does, restart the operator")
+	}
+	cache, err := operator.Cache(served.GatewayAPI)
 	if err != nil {
 		log.Error(err, "build the cache options")
 		os.Exit(1)
@@ -109,7 +114,7 @@ func main() {
 		log.Error(err, "create the manager")
 		os.Exit(1)
 	}
-	in := operator.Inputs{Config: config, Version: version, SignerImage: signerImage, TunnelImage: tunnelImage, EtcdDruidVersion: etcdDruidVersion, EtcdDruidNamespace: etcdDruidNamespace, EtcdDruidDeployment: etcdDruidDeployment, EtcdDruidStatusSync: etcdDruidStatusSync, OperatorNamespace: operatorNamespace, GatewayAPI: gatewayAPI}
+	in := operator.Inputs{Config: config, Version: version, SignerImage: signerImage, TunnelImage: tunnelImage, EtcdDruidVersion: etcdDruidVersion, EtcdDruidNamespace: etcdDruidNamespace, EtcdDruidDeployment: etcdDruidDeployment, EtcdDruidStatusSync: etcdDruidStatusSync, OperatorNamespace: operatorNamespace, Served: served}
 	sources, err := operator.Setup(mgr, in)
 	if err != nil {
 		log.Error(err, "set up the controllers")

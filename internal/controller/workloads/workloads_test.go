@@ -145,7 +145,7 @@ func TestMain(m *testing.M) {
 	}
 	env := testenv.Start(testenv.Options{
 		Scheme:                 operator.Scheme(),
-		CRDDirs:                []string{filepath.Join(strings.TrimSpace(string(gatewayAPI)), "config", "crd", "standard")},
+		CRDDirs:                []string{filepath.Join(strings.TrimSpace(string(gatewayAPI)), "config", "crd", "standard"), filepath.Join("testdata", "envoy-gateway")},
 		EnforceOwnerReferences: true,
 	})
 	k8s, etcd = env.Client, env.Etcd()
@@ -155,7 +155,7 @@ func TestMain(m *testing.M) {
 		Client: mgr.GetClient(), paused: map[client.ObjectKey]int64{}, targets: map[client.ObjectKey]*lodiav1alpha1.Target{},
 		conditions: map[client.ObjectKey][]metav1.Condition{}, dataHashes: map[client.ObjectKey]string{}, datastores: map[client.ObjectKey][]lodiav1alpha1.HostPort{},
 	}
-	reconciler := &workloads.Reconciler{Client: managerReads, Reader: apiReader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Revision: revision}
+	reconciler := &workloads.Reconciler{Client: managerReads, Reader: apiReader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, BackendTrafficPolicy: true, Revision: revision}
 	if err := reconciler.SetupWithManager(mgr, 1); err != nil {
 		env.Fatal("controller", err)
 	}
@@ -193,11 +193,16 @@ func TestTheEndpointIsPublishedBeforeAnythingWaits(t *testing.T) {
 	if e := get(t, cp).Status.Endpoint; e != (lodiav1alpha1.EndpointStatus{}) {
 		t.Errorf("status.endpoint is %+v before the load balancer has an address", e)
 	}
-	if err := expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForLoadBalancer, "the load balancer of Service dev-kube-apiserver reports no address yet"); err != nil {
+	if err := expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForLoadBalancer, of+" reports no address yet; "+ofKonnectivity+" reports no address yet"); err != nil {
 		t.Error(err)
 	}
-	if ports := servicePorts(svc); ports != "https 443 https, konnectivity 8132 konnectivity" {
+	if ports := servicePorts(svc); ports != "https 443 https" {
 		t.Errorf("the Service's ports are %s", ports)
+	}
+	konnectivity := getNamedService(t, cp, "dev-konnectivity")
+	if ports := servicePorts(konnectivity); konnectivity.Spec.Type != corev1.ServiceTypeLoadBalancer || *konnectivity.Spec.LoadBalancerClass != "example.com/lb" ||
+		!slices.Equal(konnectivity.Spec.LoadBalancerSourceRanges, []string{"198.51.100.0/24"}) || len(konnectivity.Annotations) != 0 || ports != "konnectivity 8132 konnectivity" {
+		t.Errorf("konnectivity's Service is %s with class %v, ranges %v, annotations %v and the ports %s", konnectivity.Spec.Type, konnectivity.Spec.LoadBalancerClass, konnectivity.Spec.LoadBalancerSourceRanges, konnectivity.Annotations, ports)
 	}
 
 	setIngress(t, cp, corev1.LoadBalancerIngress{Hostname: "lb.example.com"})
@@ -210,7 +215,7 @@ func TestTheEndpointIsPublishedBeforeAnythingWaits(t *testing.T) {
 	if e := get(t, cp).Status.Endpoint; e == (lodiav1alpha1.EndpointStatus{}) || e != want {
 		t.Errorf("status.endpoint is %+v, want %+v", e, want)
 	}
-	if err := expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "the load balancer of Service dev-kube-apiserver reports lb.example.com"); err != nil {
+	if err := expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, of+" reports lb.example.com; "+ofKonnectivity+" reports lb.example.com"); err != nil {
 		t.Error(err)
 	}
 }
@@ -235,7 +240,7 @@ func TestAHostIsPublishedOnTheFirstPassBeforeTheServiceHasAnIngress(t *testing.T
 				t.Fatal(err)
 			}
 			defer events.Stop()
-			cp := create(t, ns, loadBalancerAt(host))
+			cp := create(t, ns, loadBalancerAt(host), konnectivityAt(host))
 			var first *lodiav1alpha1.ControlPlane
 			for first == nil {
 				select {
@@ -257,7 +262,7 @@ func TestAHostIsPublishedOnTheFirstPassBeforeTheServiceHasAnIngress(t *testing.T
 			}
 
 			testenv.Eventually(t, func() error { return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget) })
-			if err := expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForLoadBalancer, "the load balancer of Service dev-kube-apiserver reports no address yet"); err != nil {
+			if err := expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForLoadBalancer, of+" reports no address yet; "+ofKonnectivity+" reports no address yet"); err != nil {
 				t.Error(err)
 			}
 			if e := get(t, cp).Status.Endpoint; e == (lodiav1alpha1.EndpointStatus{}) || e != want {
@@ -277,7 +282,7 @@ func TestANodePortControlPlanePublishesItsNodePorts(t *testing.T) {
 	cp := controlPlane(t, lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}})
 	testenv.Eventually(t, func() error { return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget) })
 	svc := getService(t, cp)
-	api, konnectivity := nodePort(svc, 443), nodePort(svc, 8132)
+	api, konnectivity := nodePort(svc, 443), nodePort(getNamedService(t, cp, "dev-konnectivity"), 8132)
 	e := get(t, cp).Status.Endpoint
 	want := lodiav1alpha1.EndpointStatus{
 		APIServer:    lodiav1alpha1.HostPort{Host: "192.0.2.11", Port: api},
@@ -287,7 +292,7 @@ func TestANodePortControlPlanePublishesItsNodePorts(t *testing.T) {
 	if svc.Spec.Type != corev1.ServiceTypeNodePort || api == 0 || konnectivity == 0 || e == (lodiav1alpha1.EndpointStatus{}) || e != want {
 		t.Fatalf("Service %s with node ports %d and %d, status.endpoint %+v", svc.Spec.Type, api, konnectivity, e)
 	}
-	if ports := servicePorts(svc); ports != "https 443 https, konnectivity 8132 konnectivity" {
+	if ports := servicePorts(svc); ports != "https 443 https" {
 		t.Errorf("the Service's ports are %s", ports)
 	}
 	if c := get(t, cp).Status.Conditions; meta.FindStatusCondition(c, lodiav1alpha1.ConditionLoadBalancerReady) != nil {
@@ -382,7 +387,7 @@ func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
 	if pod.AutomountServiceAccountToken == nil || *pod.AutomountServiceAccountToken {
 		t.Error("the API server pod mounts a ServiceAccount token of the management cluster")
 	}
-	if len(pod.Containers) != 1 || pod.Containers[0].Image != images.APIServer || len(pod.InitContainers) != 2 || pod.InitContainers[1].Image != images.KonnectivityServer {
+	if len(pod.Containers) != 1 || pod.Containers[0].Image != images.APIServer || len(pod.InitContainers) != 3 || initContainer(t, pod, "konnectivity-server").Image != images.KonnectivityServer {
 		t.Fatalf("the API server pod runs %+v and %+v", pod.InitContainers, pod.Containers)
 	}
 	expectFlags(t, pod.Containers[0].Command,
@@ -402,9 +407,18 @@ func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
 			t.Errorf("the API server runs with %s, which the signer endpoint and the authentication configuration exclude", flag)
 		}
 	}
-	expectFlags(t, pod.InitContainers[1].Command, "--kubeconfig=/etc/lodia/konnectivity-kubeconfig/kubeconfig", "--uds-name=/run/konnectivity/konnectivity-server.socket", "--agent-port=8132")
-	if pod.InitContainers[0].Image != signerImage || pod.InitContainers[0].RestartPolicy == nil || *pod.InitContainers[0].RestartPolicy != corev1.ContainerRestartPolicyAlways {
-		t.Errorf("the signer is %+v, want a native sidecar of %s", pod.InitContainers[0], signerImage)
+	expectFlags(t, initContainer(t, pod, "konnectivity-server").Command, "--kubeconfig=/etc/lodia/konnectivity-kubeconfig/kubeconfig", "--uds-name=/run/konnectivity/konnectivity-server.socket", "--agent-port=8132", "--admin-port=8133")
+	if signer := initContainer(t, pod, "lodia-signer"); signer.Image != signerImage || signer.RestartPolicy == nil || *signer.RestartPolicy != corev1.ContainerRestartPolicyAlways {
+		t.Errorf("the signer is %+v, want a native sidecar of %s", signer, signerImage)
+	}
+	gate := initContainer(t, pod, "konnectivity-gate")
+	if gate.Image != tunnelImage || gate.RestartPolicy != nil ||
+		!slices.Equal(gate.Args, []string{"gate", "--kubeconfig=/etc/lodia/konnectivity-kubeconfig/kubeconfig", "--metrics=http://127.0.0.1:8133/metrics"}) {
+		t.Errorf("the gate is %+v, want lodia-tunnel gate of %s, a regular init container, on konnectivity-server's kubeconfig and admin port", gate, tunnelImage)
+	}
+	if gate.Resources.Requests.Cpu().String() != "10m" || gate.Resources.Requests.Memory().String() != "16Mi" ||
+		!equality.Semantic.DeepEqual(gate.VolumeMounts, []corev1.VolumeMount{{Name: "konnectivity-kubeconfig", MountPath: "/etc/lodia/konnectivity-kubeconfig", ReadOnly: true}}) {
+		t.Errorf("the gate requests %v and mounts %+v, want 10m and 16Mi and konnectivity-server's kubeconfig alone", gate.Resources.Requests, gate.VolumeMounts)
 	}
 
 	kcm := deployment(t, cp, "kube-controller-manager").Spec.Template.Spec.Containers[0]
@@ -522,8 +536,8 @@ func TestTheSpecIsRendered(t *testing.T) {
 	pod := api.Spec.Template.Spec
 	expectFlags(t, pod.Containers[0].Command, "--max-requests-inflight=700", "--feature-gates=A=true,B=false", "--service-account-issuer=https://issuer.example.com",
 		"--service-account-jwks-uri=https://"+lbAddress+"/openid/v1/jwks", "--enable-admission-plugins=NodeRestriction,PodSecurity")
-	if pod.Containers[0].Resources.Requests.Memory().String() != "1Gi" || !strings.HasSuffix(pod.InitContainers[1].Image, ":v0.37.2") {
-		t.Errorf("the API server requests %v, konnectivity %s", pod.Containers[0].Resources.Requests, pod.InitContainers[1].Image)
+	if konnectivity := initContainer(t, pod, "konnectivity-server"); pod.Containers[0].Resources.Requests.Memory().String() != "1Gi" || !strings.HasSuffix(konnectivity.Image, ":v0.37.2") {
+		t.Errorf("the API server requests %v, konnectivity %s", pod.Containers[0].Resources.Requests, konnectivity.Image)
 	}
 	for _, component := range []string{"kube-apiserver", "kube-controller-manager", "kube-scheduler"} {
 		pod := eventuallyDeployment(t, cp, component).Spec.Template.Spec
@@ -602,9 +616,6 @@ func TestARolloutSurgesAndTheOldAPIServerDrains(t *testing.T) {
 		if s.Type != appsv1.RollingUpdateDeploymentStrategyType || s.RollingUpdate == nil || s.RollingUpdate.MaxSurge.String() != "100%" || s.RollingUpdate.MaxUnavailable.String() != "0" {
 			t.Errorf("%s rolls with %+v, want a surge of 100%% and none unavailable", component, s)
 		}
-		if want := map[string]int32{"kube-apiserver": 10}[component]; d.Spec.MinReadySeconds != want {
-			t.Errorf("%s counts a pod available after %ds ready, want %d", component, d.Spec.MinReadySeconds, want)
-		}
 	}
 	api := deployment(t, cp, "kube-apiserver").Spec.Template.Spec
 	expectFlags(t, api.Containers[0].Command, "--endpoint-reconciler-type=none", "--shutdown-delay-duration=0s", "--shutdown-watch-termination-grace-period=10s")
@@ -620,10 +631,10 @@ func TestARolloutSurgesAndTheOldAPIServerDrains(t *testing.T) {
 			sidecars = append(sidecars, c.Name)
 		}
 	}
-	if !slices.Equal(sidecars, []string{"lodia-signer", "konnectivity-server"}) || len(api.InitContainers) != 2 {
-		t.Fatalf("the API server pod starts %+v, want the signer and then konnectivity-server as native sidecars", api.InitContainers)
+	if !slices.Equal(sidecars, []string{"konnectivity-server", "lodia-signer"}) || len(api.InitContainers) != 3 || api.InitContainers[2].Name != "konnectivity-gate" {
+		t.Fatalf("the API server pod starts %+v, want konnectivity-server and then the signer as native sidecars, then the gate", api.InitContainers)
 	}
-	konnectivity := api.InitContainers[1]
+	konnectivity := initContainer(t, api, "konnectivity-server")
 	expectFlags(t, konnectivity.Command, "--graceful-shutdown-timeout=10s", "--keepalive-time=30s", "--health-port=8134")
 	if p := konnectivity.StartupProbe; p == nil || p.HTTPGet == nil || p.HTTPGet.Path != "/healthz" || p.HTTPGet.Port.IntValue() != 8134 {
 		t.Errorf("konnectivity-server's startup probe is %+v, want /healthz on its health port", p)
@@ -932,7 +943,7 @@ func TestConditionsFromState(t *testing.T) {
 			return injected
 		},
 	}))
-	reconciler := &workloads.Reconciler{Client: failing, Reader: failing, SignerImage: signerImage, Revision: revision}
+	reconciler := &workloads.Reconciler{Client: failing, Reader: failing, SignerImage: signerImage, TunnelImage: tunnelImage, Revision: revision}
 	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: cp.Namespace, Name: cp.Name}}); !errors.Is(err, injected) {
 		t.Fatalf("a pass whose Service apply fails returned %v, want the apply's error", err)
 	}
@@ -1021,7 +1032,7 @@ func TestOutsideGatewayModeAHeldOrRefusedServiceKeepsThePublishedEndpoint(t *tes
 				return nil
 			}}, lodiav1alpha1.ReasonObjectsControlledElsewhere},
 			"refused": {interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-				if kindOf(t, obj) == "Service" {
+				if kindOf(t, obj) == "Service" && keyOf(t, obj).Name == lodiav1alpha1.APIServerServiceName(cp.Name) {
 					return apierrors.NewForbidden(corev1.Resource("services"), lodiav1alpha1.APIServerServiceName(cp.Name), errors.New("denied by a policy"))
 				}
 				return c.Apply(ctx, obj, opts...)
@@ -1174,10 +1185,10 @@ func TestAQuotaThatRefusesTheServiceIsSaid(t *testing.T) {
 
 	cp := create(t, ns, loadBalancer())
 	testenv.Eventually(t, func() error { return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused) })
-	if c := condition(t, cp); c.Message != "the API server refuses Service dev-kube-apiserver; the reason is in Lodia's log" {
+	if c := condition(t, cp); c.Message != "the API server refuses Service dev-kube-apiserver, Service dev-konnectivity; the reason is in Lodia's log" {
 		t.Errorf("APIServerReady says %q", c.Message)
 	}
-	reconciler := &workloads.Reconciler{Client: k8s, Reader: k8s, SignerImage: signerImage, Revision: revision}
+	reconciler := &workloads.Reconciler{Client: k8s, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, Revision: revision}
 	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
 		t.Errorf("a pass whose Service is refused returned %v, want the refusal for the backoff", err)
 	}
@@ -1213,7 +1224,7 @@ func TestAWebhookOfTheManagementClusterThatFailsOrDeniesRefusesTheService(t *tes
 			if _, err := operatorAt(k8s, revision).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
 				return fmt.Errorf("a pass whose Service the webhook refuses returned %w", err)
 			}
-			return expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+"the API server refuses Service dev-kube-apiserver; the reason is in Lodia's log")
+			return expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+"the API server refuses Service dev-kube-apiserver, Service dev-konnectivity; the reason is in Lodia's log")
 		})
 	}
 }
@@ -1235,7 +1246,7 @@ func TestAPolicyThatRefusesADeploymentIsSaid(t *testing.T) {
 	if err := k8s.Delete(t.Context(), binding); err != nil {
 		t.Fatal(err)
 	}
-	reconciler := &workloads.Reconciler{Client: k8s, Reader: k8s, SignerImage: signerImage, Revision: revision}
+	reconciler := &workloads.Reconciler{Client: k8s, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, Revision: revision}
 	testenv.Eventually(t, func() error {
 		if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 			return err
@@ -1485,7 +1496,7 @@ func TestAWaitComparesItsWriteWithTheServer(t *testing.T) {
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
-	if _, err := (&workloads.Reconciler{Client: cached, Reader: k8s, SignerImage: signerImage, Revision: revision}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+	if _, err := (&workloads.Reconciler{Client: cached, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, Revision: revision}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := expectAt(cp, kept.ObservedGeneration, kept.Status, kept.Reason, kept.Message); err != nil {
@@ -1561,8 +1572,8 @@ func TestAWaitThatCannotReadWritesNothing(t *testing.T) {
 	deployments := failing(func(obj client.Object) bool { _, ok := obj.(*appsv1.Deployment); return ok && !failed.Swap(true) })
 	controlPlanes := failing(func(obj client.Object) bool { _, ok := obj.(*lodiav1alpha1.ControlPlane); return ok })
 	for name, reconciler := range map[string]*workloads.Reconciler{
-		"its Deployments":                {Client: noControlPlaneWrite(t, deployments), Reader: k8s, SignerImage: signerImage, Revision: revision},
-		"APIServerReady from the server": {Client: noControlPlaneWrite(t, k8s), Reader: controlPlanes, SignerImage: signerImage, Revision: revision},
+		"its Deployments":                {Client: noControlPlaneWrite(t, deployments), Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, Revision: revision},
+		"APIServerReady from the server": {Client: noControlPlaneWrite(t, k8s), Reader: controlPlanes, SignerImage: signerImage, TunnelImage: tunnelImage, Revision: revision},
 	} {
 		if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !errors.Is(err, injected) {
 			t.Fatalf("a pass that cannot read %s returned %v, want the read's error", name, err)
@@ -1610,7 +1621,7 @@ func TestAFailureAmongTheObjectsEndsThePassInAnErrorAndWritesNoStatus(t *testing
 					return c.Delete(ctx, obj, opts...)
 				},
 			})
-			r := &workloads.Reconciler{Client: noControlPlaneWrite(t, failing), Reader: k8s, SignerImage: signerImage, Revision: revision}
+			r := &workloads.Reconciler{Client: noControlPlaneWrite(t, failing), Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, Revision: revision}
 			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apierrors.IsServiceUnavailable(err) {
 				t.Errorf("the pass returned %v, want the injected error", err)
 			}
@@ -1649,7 +1660,7 @@ func TestAWaitOnAStaleReadKeepsTheGenerationItsConditionNames(t *testing.T) {
 				return c.Get(ctx, key, obj, opts...)
 			},
 		})
-		if _, err := (&workloads.Reconciler{Client: cached, Reader: k8s, SignerImage: signerImage, Revision: revision}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+		if _, err := (&workloads.Reconciler{Client: cached, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, Revision: revision}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -2051,10 +2062,16 @@ func loadBalancerAt(host lodiav1alpha1.EndpointHost) lodiav1alpha1.Endpoint {
 
 func setIngresses(t *testing.T, cp *lodiav1alpha1.ControlPlane, ingress ...corev1.LoadBalancerIngress) {
 	t.Helper()
+	setServiceIngresses(t, cp, lodiav1alpha1.APIServerServiceName(cp.Name), ingress...)
+	setServiceIngresses(t, cp, lodiav1alpha1.KonnectivityServiceName(cp.Name), ingress...)
+}
+
+func setServiceIngresses(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string, ingress ...corev1.LoadBalancerIngress) {
+	t.Helper()
 	testenv.Eventually(t, func() error {
-		svc := getServiceOrNil(t, cp)
+		svc := getNamedServiceOrNil(t, cp, name)
 		if svc == nil {
-			return errors.New("no Service yet")
+			return errors.New("no Service " + name + " yet")
 		}
 		svc.Status.LoadBalancer.Ingress = slices.Clone(ingress)
 		for i := range svc.Status.LoadBalancer.Ingress {
@@ -2066,19 +2083,38 @@ func setIngresses(t *testing.T, cp *lodiav1alpha1.ControlPlane, ingress ...corev
 	})
 }
 
+func initContainer(t *testing.T, pod corev1.PodSpec, name string) corev1.Container {
+	t.Helper()
+	i := slices.IndexFunc(pod.InitContainers, func(c corev1.Container) bool { return c.Name == name })
+	if i < 0 {
+		t.Fatalf("the pod has no init container %s: %+v", name, pod.InitContainers)
+	}
+	return pod.InitContainers[i]
+}
+
 func getService(t *testing.T, cp *lodiav1alpha1.ControlPlane) *corev1.Service {
 	t.Helper()
-	svc := getServiceOrNil(t, cp)
+	return getNamedService(t, cp, lodiav1alpha1.APIServerServiceName(cp.Name))
+}
+
+func getNamedService(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string) *corev1.Service {
+	t.Helper()
+	svc := getNamedServiceOrNil(t, cp, name)
 	if svc == nil {
-		t.Fatal("no Service")
+		t.Fatal("no Service " + name)
 	}
 	return svc
 }
 
 func getServiceOrNil(t *testing.T, cp *lodiav1alpha1.ControlPlane) *corev1.Service {
 	t.Helper()
+	return getNamedServiceOrNil(t, cp, lodiav1alpha1.APIServerServiceName(cp.Name))
+}
+
+func getNamedServiceOrNil(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string) *corev1.Service {
+	t.Helper()
 	svc := &corev1.Service{}
-	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: lodiav1alpha1.APIServerServiceName(cp.Name)}, svc); err != nil {
+	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: name}, svc); err != nil {
 		if client.IgnoreNotFound(err) != nil {
 			t.Fatal(err)
 		}

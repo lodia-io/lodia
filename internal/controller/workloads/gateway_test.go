@@ -38,6 +38,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/controller/workloads"
+	"go.lodia.io/lodia/internal/envoygateway"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -60,10 +61,15 @@ func TestAGatewayControlPlaneRunsBehindItsListener(t *testing.T) {
 	}
 
 	svc := getService(t, cp)
-	if ports := servicePorts(svc); svc.Spec.Type != corev1.ServiceTypeClusterIP || ports != "https 443 https, konnectivity 8132 konnectivity, tunnel 6444 tunnel" {
+	if ports := servicePorts(svc); svc.Spec.Type != corev1.ServiceTypeClusterIP || ports != "https 443 https, tunnel 6444 tunnel" {
 		t.Errorf("the Service is %s with the ports %s", svc.Spec.Type, ports)
 	}
+	if konnectivity := getNamedServiceOrNil(t, cp, "dev-konnectivity"); konnectivity == nil || konnectivity.Spec.Type != corev1.ServiceTypeClusterIP ||
+		servicePorts(konnectivity) != "konnectivity 8132 konnectivity" || !konnectivity.Spec.PublishNotReadyAddresses {
+		t.Errorf("konnectivity's Service is %+v", konnectivity)
+	}
 
+	backends := map[string]string{"kube-apiserver": "dev-kube-apiserver", "konnectivity": "dev-konnectivity", "tunnel": "dev-kube-apiserver"}
 	for suffix, port := range map[string]int32{"kube-apiserver": 443, "konnectivity": 8132, "tunnel": 6444} {
 		route := tlsRoute(t, ns, "dev-"+suffix)
 		hostname := map[string]string{"kube-apiserver": "api", "konnectivity": "konnectivity", "tunnel": "tunnel"}[suffix] + ".dev." + zone
@@ -74,7 +80,7 @@ func TestAGatewayControlPlaneRunsBehindItsListener(t *testing.T) {
 			}}},
 			Hostnames: []gatewayv1.Hostname{gatewayv1.Hostname(hostname)},
 			Rules: []gatewayv1.TLSRouteRule{{BackendRefs: []gatewayv1.BackendRef{{
-				BackendObjectReference: gatewayv1.BackendObjectReference{Group: new(gatewayv1.Group("")), Kind: new(gatewayv1.Kind("Service")), Name: "dev-kube-apiserver", Port: new(port)},
+				BackendObjectReference: gatewayv1.BackendObjectReference{Group: new(gatewayv1.Group("")), Kind: new(gatewayv1.Kind("Service")), Name: gatewayv1.ObjectName(backends[suffix]), Port: new(port)},
 				Weight:                 new(int32(1)),
 			}}}},
 		}
@@ -105,10 +111,10 @@ func TestAGatewayControlPlaneRunsBehindItsListener(t *testing.T) {
 	for _, c := range pod.InitContainers {
 		sidecars = append(sidecars, c.Name)
 	}
-	if !slices.Equal(sidecars, []string{"lodia-signer", "konnectivity-server", "lodia-tunnel"}) {
+	if !slices.Equal(sidecars, []string{"konnectivity-server", "lodia-signer", "lodia-tunnel", "konnectivity-gate"}) {
 		t.Fatalf("the API server's sidecars are %v", sidecars)
 	}
-	tunnel := pod.InitContainers[2]
+	tunnel := initContainer(t, pod, "lodia-tunnel")
 	health := corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(8135), Scheme: corev1.URISchemeHTTP}}
 	want := corev1.Container{
 		Name:  "lodia-tunnel",
@@ -635,12 +641,22 @@ func TestAYoungerControlPlaneDeletesOnlyTheRoutesItControls(t *testing.T) {
 	controlled := handmade(t, ns, "b-kube-apiserver", "api.same."+zone, ns, "tls", controllerOf(b))
 	orphan := handmade(t, ns, "b-konnectivity", "konnectivity.same."+zone, ns, "tls")
 	foreign := handmade(t, ns, "b-tunnel", "tunnel.same."+zone, ns, "tls", foreignController())
+	policy := &envoygateway.BackendTrafficPolicy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "b-konnectivity", Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: b.Name}, OwnerReferences: []metav1.OwnerReference{controllerOf(b)}},
+		Spec:       envoygateway.BackendTrafficPolicySpec{TargetRefs: []gatewayv1.LocalPolicyTargetReference{{Group: gatewayv1.GroupName, Kind: "TLSRoute", Name: "b-konnectivity"}}},
+	}
+	if err := k8s.Create(t.Context(), policy); err != nil {
+		t.Fatal(err)
+	}
 	testenv.Eventually(t, func() error {
 		if err := expectRoutes(b, metav1.ConditionFalse, lodiav1alpha1.ReasonHostnameConflict); err != nil {
 			return err
 		}
 		if tlsRouteOrNil(t, ns, controlled.Name) != nil {
 			return errors.New("the route b controls is still there")
+		}
+		if policyOrNil(t, b) != nil {
+			return errors.New("the policy b controls is still there")
 		}
 		return nil
 	})
@@ -1819,6 +1835,15 @@ func keyOf(t *testing.T, obj runtime.ApplyConfiguration) client.ObjectKey {
 		t.Fatal(err)
 	}
 	return client.ObjectKey{Namespace: typed.Metadata.Namespace, Name: typed.Metadata.Name}
+}
+
+func refusingApplies(t *testing.T, c client.WithWatch, kind string, resource schema.GroupResource, names ...string) client.WithWatch {
+	return interceptor.NewClient(c, interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+		if name := keyOf(t, obj).Name; kindOf(t, obj) == kind && slices.Contains(names, name) {
+			return apierrors.NewForbidden(resource, name, errors.New("denied by a policy"))
+		}
+		return c.Apply(ctx, obj, opts...)
+	}})
 }
 
 func lackingRoutes(t *testing.T, c client.WithWatch) client.WithWatch {

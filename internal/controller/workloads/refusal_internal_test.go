@@ -7,6 +7,7 @@ import (
 	"context"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -210,5 +211,39 @@ func TestARefusedServiceOfNoControlPlaneGivesTheRefusalAlone(t *testing.T) {
 	}
 	if want := as(lodiav1alpha1.ConditionLoadBalancerReady, refused); got == nil || *got != *want {
 		t.Errorf("LoadBalancerReady is %+v, want %+v", got, want)
+	}
+}
+
+// With one Service of this ControlPlane's stored and the other missing, LoadBalancerReady is what the stored one's load balancer reports, with the refusal after it, at the generation the condition describes.
+func TestARefusalWithOneServiceStoredReportsThatServicesLoadBalancer(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, reports string
+		stored        *corev1.Service
+	}{
+		{"the API server's", "the load balancer of Service dev-kube-apiserver reports endpoint.loadBalancer.host 203.0.113.10", ingresses("203.0.113.10")},
+		{"konnectivity's", "the load balancer of Service dev-konnectivity reports endpoint.loadBalancer.konnectivity.host 203.0.113.10", konnectivityIngresses("203.0.113.10")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			stored := c.stored
+			cp := withKonnectivityHost(balancerPlane("203.0.113.10", "", "10.96.0.0/16"), "203.0.113.10")
+			cp.Namespace, cp.UID, cp.Generation = "team-a", "uid-1", 3
+			cp.Status.Conditions = []metav1.Condition{{Type: lodiav1alpha1.ConditionLoadBalancerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, ObservedGeneration: 2}}
+			stored.Namespace = cp.Namespace
+			stored.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))}
+			refused := refusedObjects([]string{"Service dev-kube-apiserver", "Service dev-konnectivity"})
+			r := &Reconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(stored).Build()}
+			got, err := r.refusedBalancer(context.Background(), cp, refused)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := c.reports + "; " + refused.Message
+			if got == nil || got.Status != metav1.ConditionTrue || got.Reason != lodiav1alpha1.ReasonRefused || got.Message != want || got.ObservedGeneration != 2 {
+				t.Errorf("LoadBalancerReady is %+v, want True Refused %q at generation 2", got, want)
+			}
+		})
 	}
 }

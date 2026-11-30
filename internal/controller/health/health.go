@@ -869,14 +869,71 @@ func (r *Reconciler) throughTunnel(p *prober, tunnel lodiav1alpha1.HostPort) *ht
 	}
 }
 
+// konnectivityDials bounds the dials of a konnectivity probe, each of which
+// has a third of Timeout to get the server's first byte.
+const konnectivityDials = 3
+
 // handshake completes a TLS handshake with the konnectivity host, verified
-// against the bundle.
+// against the bundle, within Timeout. konnectivity's Service publishes the API
+// server's pods before their konnectivity-server listens, and while it stops,
+// so the probe dials again, at most konnectivityDials times in all, when a
+// dial fails or the connection ends before the server's first byte, or
+// nothing has come from the server within a third of Timeout, as from a pod on
+// a lost node; once the server has sent a byte the handshake has the rest of
+// Timeout, and its failure fails the probe.
 func (r *Reconciler) handshake(ctx context.Context, p *prober, target lodiav1alpha1.HostPort) error {
-	conn, err := r.dialTLS(ctx, hostPort(target), &tls.Config{ServerName: target.Host, RootCAs: p.roots, MinVersion: tls.VersionTLS12})
-	if err != nil {
-		return err
+	ctx, cancel := context.WithTimeout(ctx, r.Timeout)
+	defer cancel()
+	config := &tls.Config{ServerName: target.Host, RootCAs: p.roots, MinVersion: tls.VersionTLS12}
+	var err error
+	for range konnectivityDials {
+		var answered bool
+		if answered, err = r.handshakeOnce(ctx, hostPort(target), config); err == nil || answered || ctx.Err() != nil {
+			return err
+		}
 	}
-	return conn.Close()
+	return err
+}
+
+// handshakeOnce dials address and completes a TLS handshake with config, and
+// says whether the server sent a byte: the dial and the server's first byte
+// within a third of Timeout, the rest of the handshake within ctx.
+func (r *Reconciler) handshakeOnce(ctx context.Context, address string, config *tls.Config) (bool, error) {
+	first := time.Now().Add(r.Timeout / konnectivityDials)
+	dialing, cancel := context.WithDeadline(ctx, first)
+	raw, err := r.dial(dialing, "tcp", address)
+	cancel()
+	if err != nil {
+		return false, err
+	}
+	if err := raw.SetReadDeadline(first); err != nil {
+		_ = raw.Close()
+		return false, err
+	}
+	watched := &firstByte{Conn: raw}
+	conn := tls.Client(watched, config)
+	if err := conn.HandshakeContext(ctx); err != nil {
+		_ = raw.Close()
+		return watched.read, err
+	}
+	return true, conn.Close()
+}
+
+// firstByte lifts the read deadline of its connection at the first byte read.
+type firstByte struct {
+	net.Conn
+	read bool
+}
+
+func (c *firstByte) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if n > 0 && !c.read {
+		c.read = true
+		if err := c.SetReadDeadline(time.Time{}); err != nil {
+			return n, err
+		}
+	}
+	return n, err
 }
 
 // dialTLS dials address and completes a TLS handshake with config, both

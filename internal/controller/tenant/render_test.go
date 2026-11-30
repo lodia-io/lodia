@@ -538,6 +538,27 @@ func TestAgentsAsADeploymentWithoutReplicasRunOne(t *testing.T) {
 	}
 }
 
+func TestTheAgentsDaemonSetSurgesOnEachNodeAndTheirDeploymentKeepsItsDefault(t *testing.T) {
+	cp := proxiedControlPlane(nameHost("api.dev.example.test"), "api.dev.example.test", "240.0.0.1")
+	ds := &appsv1.DaemonSet{}
+	renderedObject(t, rendered(t, cp), entry{Group: "apps", Version: "v1", Kind: "DaemonSet", Namespace: "kube-system", Name: "konnectivity-agent"}, ds)
+	surge, unavailable := intstr.FromInt32(1), intstr.FromInt32(0)
+	want := appsv1.DaemonSetUpdateStrategy{
+		Type:          appsv1.RollingUpdateDaemonSetStrategyType,
+		RollingUpdate: &appsv1.RollingUpdateDaemonSet{MaxSurge: &surge, MaxUnavailable: &unavailable},
+	}
+	if !equality.Semantic.DeepEqual(ds.Spec.UpdateStrategy, want) {
+		t.Errorf("the agents' DaemonSet rolls by %+v, want a surge of one and none unavailable", ds.Spec.UpdateStrategy)
+	}
+
+	cp.Spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Agent: &lodiav1alpha1.KonnectivityAgent{Mode: "Deployment"}}}
+	d := &appsv1.Deployment{}
+	renderedObject(t, rendered(t, cp), entry{Group: "apps", Version: "v1", Kind: "Deployment", Namespace: "kube-system", Name: "konnectivity-agent"}, d)
+	if !equality.Semantic.DeepEqual(d.Spec.Strategy, appsv1.DeploymentStrategy{}) {
+		t.Errorf("the agents' Deployment rolls by %+v, want its default", d.Spec.Strategy)
+	}
+}
+
 func TestWhereTheNodesProxyRunsTheAgentsTakeThePublicPath(t *testing.T) {
 	for _, agent := range []struct {
 		kind  string

@@ -123,8 +123,8 @@ const cacheSyncTimeout = 3 * time.Second
 
 func TestWithoutTheGatewayAPIsCRDs(t *testing.T) {
 	cfg := start(t)
-	if served, err := operator.GatewayAPI(cfg); err != nil || served {
-		t.Fatalf("GatewayAPI says %t, %v without the CRDs, want false", served, err)
+	if served, err := operator.Discover(cfg); err != nil || served != (operator.Served{}) {
+		t.Fatalf("Discover says %+v, %v without the CRDs, want neither served", served, err)
 	}
 	options, err := operator.Cache(true)
 	if err != nil {
@@ -133,17 +133,27 @@ func TestWithoutTheGatewayAPIsCRDs(t *testing.T) {
 	if _, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: operator.Scheme(), Metrics: metricsserver.Options{BindAddress: "0"}, Cache: options}); !meta.IsNoMatchError(err) {
 		t.Errorf("a manager whose cache holds the Gateway API without its CRDs: %v, want no match", err)
 	}
-	k8s, stopped := run(t, cfg, false)
+	k8s, stopped := run(t, cfg, operator.Served{})
 	expectAPass(t, k8s, stopped, lodiav1alpha1.ReasonGatewayUnsupported,
 		"the management cluster did not serve TLSRoute and Gateway at gateway.networking.k8s.io/v1 when the operator started, the only time it looks: restart the operator once they are served")
 }
 
 func TestWithTheGatewayAPIsCRDs(t *testing.T) {
 	cfg := start(t, gatewayAPI(t)...)
-	if served, err := operator.GatewayAPI(cfg); err != nil || !served {
-		t.Fatalf("GatewayAPI says %t, %v with the CRDs, want true", served, err)
+	if served, err := operator.Discover(cfg); err != nil || served != (operator.Served{GatewayAPI: true}) {
+		t.Fatalf("Discover says %+v, %v with the Gateway API's CRDs, want the Gateway API alone served", served, err)
 	}
-	k8s, stopped := run(t, cfg, true)
+	k8s, stopped := run(t, cfg, operator.Served{GatewayAPI: true})
+	expectAPass(t, k8s, stopped, lodiav1alpha1.ReasonGatewayNotFound, "Gateway gateways/edge does not exist")
+}
+
+func TestWithTheBackendTrafficPolicysCRD(t *testing.T) {
+	cfg := start(t, append(gatewayAPI(t), backendTrafficPolicy(t))...)
+	all := operator.Served{GatewayAPI: true, BackendTrafficPolicy: true}
+	if served, err := operator.Discover(cfg); err != nil || served != all {
+		t.Fatalf("Discover says %+v, %v with the Gateway API's CRDs and the policy's, want both served", served, err)
+	}
+	k8s, stopped := run(t, cfg, all)
 	expectAPass(t, k8s, stopped, lodiav1alpha1.ReasonGatewayNotFound, "Gateway gateways/edge does not exist")
 }
 
@@ -165,8 +175,8 @@ func TestTheGatewayAPIIsServedWithBothKindsAtV1(t *testing.T) {
 		{"Gateway with TLSRoute at v1alpha2 alone", []*apiextensionsv1.CustomResourceDefinition{kinds["Gateway"], tlsRouteV1Alpha2}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if served, err := operator.GatewayAPI(start(t, c.crds...)); err != nil || served {
-				t.Errorf("GatewayAPI says %t, %v, want false", served, err)
+			if served, err := operator.Discover(start(t, c.crds...)); err != nil || served.GatewayAPI {
+				t.Errorf("Discover says %+v, %v, want the Gateway API not served", served, err)
 			}
 		})
 	}
@@ -175,30 +185,36 @@ func TestTheGatewayAPIIsServedWithBothKindsAtV1(t *testing.T) {
 func TestAnUnreachableAPIServerIsAnError(t *testing.T) {
 	gone := httptest.NewServer(http.NotFoundHandler())
 	gone.Close()
-	if served, err := operator.GatewayAPI(&rest.Config{Host: gone.URL, Timeout: 5 * time.Second}); err == nil || served {
-		t.Errorf("GatewayAPI says %t, %v for %s, which refuses connections, want an error", served, err, gone.URL)
+	if served, err := operator.Discover(&rest.Config{Host: gone.URL, Timeout: 5 * time.Second}); err == nil || served != (operator.Served{}) {
+		t.Errorf("Discover says %+v, %v for %s, which refuses connections, want an error", served, err, gone.URL)
 	}
 }
 
 func TestADiscoveryErrorIsAnError(t *testing.T) {
-	cfg := rest.CopyConfig(start(t, gatewayAPI(t)...))
-	cfg.WrapTransport = func(next http.RoundTripper) http.RoundTripper {
-		return roundTripper(func(req *http.Request) (*http.Response, error) {
-			if req.URL.Path != "/apis" {
-				return next.RoundTrip(req)
+	for _, path := range []string{"/apis", "/apis/gateway.envoyproxy.io/v1alpha1"} {
+		t.Run(path, func(t *testing.T) {
+			cfg := rest.CopyConfig(start(t, gatewayAPI(t)...))
+			var asked atomic.Bool
+			cfg.WrapTransport = func(next http.RoundTripper) http.RoundTripper {
+				return roundTripper(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path != path {
+						return next.RoundTrip(req)
+					}
+					asked.Store(true)
+					body := `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"ServiceUnavailable","code":503}`
+					return &http.Response{
+						StatusCode: http.StatusServiceUnavailable,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(body)),
+						Request:    req,
+					}, nil
+				})
 			}
-			body := `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"ServiceUnavailable","code":503}`
-			return &http.Response{
-				StatusCode: http.StatusServiceUnavailable,
-				Header:     http.Header{"Content-Type": []string{"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(body)),
-				Request:    req,
-			}, nil
+			served, err := operator.Discover(cfg)
+			if !asked.Load() || served != (operator.Served{}) || !apierrors.IsServiceUnavailable(err) || meta.IsNoMatchError(err) {
+				t.Errorf("Discover says %+v, %v while %s answers 503 (asked: %t), want that error", served, err, path, asked.Load())
+			}
 		})
-	}
-	served, err := operator.GatewayAPI(cfg)
-	if served || !apierrors.IsServiceUnavailable(err) || meta.IsNoMatchError(err) {
-		t.Errorf("GatewayAPI says %t, %v while /apis answers 503, want that error", served, err)
 	}
 }
 
@@ -405,10 +421,23 @@ func gatewayAPI(t *testing.T) []*apiextensionsv1.CustomResourceDefinition {
 	return out
 }
 
-func run(t *testing.T, cfg *rest.Config, gatewayAPI bool) (client.Client, <-chan struct{}) {
+func backendTrafficPolicy(t *testing.T) *apiextensionsv1.CustomResourceDefinition {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "controller", "workloads", "testdata", "envoy-gateway", "gateway.envoyproxy.io_backendtrafficpolicies.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	crd := &apiextensionsv1.CustomResourceDefinition{}
+	if err := yaml.Unmarshal(raw, crd); err != nil {
+		t.Fatal(err)
+	}
+	return crd
+}
+
+func run(t *testing.T, cfg *rest.Config, served operator.Served) (client.Client, <-chan struct{}) {
 	t.Helper()
 	scheme := operator.Scheme()
-	options, err := operator.Cache(gatewayAPI)
+	options, err := operator.Cache(served.GatewayAPI)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +452,7 @@ func run(t *testing.T, cfg *rest.Config, gatewayAPI bool) (client.Client, <-chan
 		t.Fatal(err)
 	}
 	in := testInputs
-	in.GatewayAPI = gatewayAPI
+	in.Served = served
 	if _, err := operator.Setup(mgr, in); err != nil {
 		t.Fatal(err)
 	}

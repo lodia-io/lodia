@@ -38,6 +38,7 @@ import (
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/controller/tenant"
 	"go.lodia.io/lodia/internal/controller/workloads"
+	"go.lodia.io/lodia/internal/envoygateway"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/metrics"
@@ -53,32 +54,58 @@ func Scheme() *runtime.Scheme {
 	utilruntime.Must(lodiav1alpha1.AddToScheme(scheme))
 	utilruntime.Must(etcddruid.AddToScheme(scheme))
 	utilruntime.Must(gatewayv1.Install(scheme))
+	utilruntime.Must(envoygateway.AddToScheme(scheme))
 	return scheme
 }
 
-// GatewayAPI says whether the management cluster serves TLSRoute and Gateway
-// at gateway.networking.k8s.io/v1. Only a kind that does not match means
-// they are not served; any other error is returned, since a blip of the API
-// server would otherwise leave the operator without them until it restarts.
-func GatewayAPI(cfg *rest.Config) (bool, error) {
+// Served is what the management cluster served, when the operator started,
+// of the kinds Lodia writes only where they are served.
+type Served struct {
+	// GatewayAPI is TLSRoute and Gateway at gateway.networking.k8s.io/v1.
+	GatewayAPI bool
+	// BackendTrafficPolicy is Envoy Gateway's, at
+	// gateway.envoyproxy.io/v1alpha1.
+	BackendTrafficPolicy bool
+}
+
+// Discover says what the management cluster serves of those kinds. Only a
+// kind that does not match is not served; any other error is returned, since
+// a blip of the API server would otherwise leave the operator without the
+// kind until it restarts.
+func Discover(cfg *rest.Config) (Served, error) {
 	httpClient, err := rest.HTTPClientFor(cfg)
 	if err != nil {
-		return false, err
+		return Served{}, err
 	}
 	mapper, err := apiutil.NewDynamicRESTMapper(cfg, httpClient)
 	if err != nil {
-		return false, err
+		return Served{}, err
 	}
-	for _, kind := range []string{"TLSRoute", "Gateway"} {
-		_, err := mapper.RESTMapping(schema.GroupKind{Group: gatewayv1.GroupName, Kind: kind}, gatewayv1.GroupVersion.Version)
+	served := func(kind schema.GroupKind, version string) (bool, error) {
+		_, err := mapper.RESTMapping(kind, version)
 		if meta.IsNoMatchError(err) {
 			return false, nil
 		}
 		if err != nil {
-			return false, fmt.Errorf("discover %s: %w", kind, err)
+			return false, fmt.Errorf("discover %s: %w", kind.Kind, err)
+		}
+		return true, nil
+	}
+	s := Served{GatewayAPI: true}
+	for _, kind := range []string{"TLSRoute", "Gateway"} {
+		ok, err := served(schema.GroupKind{Group: gatewayv1.GroupName, Kind: kind}, gatewayv1.GroupVersion.Version)
+		if err != nil {
+			return Served{}, err
+		}
+		if !ok {
+			s.GatewayAPI = false
+			break
 		}
 	}
-	return true, nil
+	if s.BackendTrafficPolicy, err = served(schema.GroupKind{Group: envoygateway.GroupVersion.Group, Kind: "BackendTrafficPolicy"}, envoygateway.GroupVersion.Version); err != nil {
+		return Served{}, err
+	}
+	return s, nil
 }
 
 // Cache holds Lodia's own kinds whole, TLSRoutes and Gateways whole where
@@ -132,12 +159,12 @@ func transform(obj any) (any, error) {
 // Inputs are what Setup registers the controllers with: Config is what
 // LoadConfig returned, Version the operator's build version, SignerImage
 // lodia-signer's, which runs beside each API server, TunnelImage
-// lodia-tunnel's, the API server's sidecar in gateway mode and apiserver-proxy
-// on the nodes of a gateway tenant and of a loadBalancer tenant without an IP
-// host, EtcdDruidVersion, EtcdDruidNamespace, EtcdDruidDeployment and
+// lodia-tunnel's, the gate before every API server, its sidecar in gateway
+// mode and apiserver-proxy on the nodes of a gateway tenant and of a
+// loadBalancer tenant without an IP host, EtcdDruidVersion, EtcdDruidNamespace, EtcdDruidDeployment and
 // EtcdDruidStatusSync etcd-druid's,
 // OperatorNamespace the operator's, which each etcd's NetworkPolicy admits,
-// and GatewayAPI what GatewayAPI found. Dial, when set, opens every
+// and Served what Discover found. Dial, when set, opens every
 // connection PKI, Tenant, Health and the rehearsal make to a tenant, whose
 // names nothing outside a cluster resolves; it is nil in production.
 type Inputs struct {
@@ -150,7 +177,7 @@ type Inputs struct {
 	EtcdDruidDeployment string
 	EtcdDruidStatusSync time.Duration
 	OperatorNamespace   string
-	GatewayAPI          bool
+	Served              Served
 	Dial                func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
@@ -216,7 +243,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 		tenant:    &tenant.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: secrets, ApplyPeriod: 10 * time.Minute, TunnelImage: in.TunnelImage, Revision: revision, Dial: in.Dial},
 		health:    newHealth(mgr.GetClient(), mgr.GetAPIReader(), secrets, in.Config.Health),
 		nodes:     newNodes(mgr.GetClient(), mgr.GetAPIReader(), secrets, in.Config.Health),
-		workloads: &workloads.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), SignerImage: in.SignerImage, TunnelImage: in.TunnelImage, GatewayAPI: in.GatewayAPI, Revision: revision},
+		workloads: &workloads.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), SignerImage: in.SignerImage, TunnelImage: in.TunnelImage, GatewayAPI: in.Served.GatewayAPI, BackendTrafficPolicy: in.Served.BackendTrafficPolicy, Revision: revision},
 		rehearsal: newRehearsal(mgr.GetClient(), mgr.GetAPIReader(), secrets, in),
 	}
 	c.health.DialContext, c.nodes.DialContext = in.Dial, in.Dial
