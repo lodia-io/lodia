@@ -473,14 +473,12 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		corev1.Volume{Name: "konnectivity-socket", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		corev1.Volume{Name: "signer-socket", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 	)
-	d := r.deployment(apiServer, replicas, corev1.PodSpec{
+	return r.deployment(apiServer, replicas, corev1.PodSpec{
 		InitContainers:                sidecars,
 		Containers:                    []corev1.Container{container},
 		Volumes:                       volumes,
 		TerminationGracePeriodSeconds: new(int64((shutdownDelay + requestTimeout + konnectivityGrace + 5*time.Second) / time.Second)),
 	})
-	d.Spec.MinReadySeconds = 10
-	return d
 }
 
 // gate is lodia-tunnel gate, a regular init container after the sidecars,

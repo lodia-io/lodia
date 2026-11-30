@@ -144,7 +144,6 @@ metadata:
     name: dev
     uid: 5e1f7c3a-0000-4000-8000-000000000001
 spec:
-  minReadySeconds: 10
   replicas: 1
   selector:
     matchLabels:

@@ -616,9 +616,6 @@ func TestARolloutSurgesAndTheOldAPIServerDrains(t *testing.T) {
 		if s.Type != appsv1.RollingUpdateDeploymentStrategyType || s.RollingUpdate == nil || s.RollingUpdate.MaxSurge.String() != "100%" || s.RollingUpdate.MaxUnavailable.String() != "0" {
 			t.Errorf("%s rolls with %+v, want a surge of 100%% and none unavailable", component, s)
 		}
-		if want := map[string]int32{"kube-apiserver": 10}[component]; d.Spec.MinReadySeconds != want {
-			t.Errorf("%s counts a pod available after %ds ready, want %d", component, d.Spec.MinReadySeconds, want)
-		}
 	}
 	api := deployment(t, cp, "kube-apiserver").Spec.Template.Spec
 	expectFlags(t, api.Containers[0].Command, "--endpoint-reconciler-type=none", "--shutdown-delay-duration=0s", "--shutdown-watch-termination-grace-period=10s")
