@@ -45,6 +45,7 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/live"
+	"go.lodia.io/lodia/internal/objectstore"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/statusapply"
@@ -85,6 +86,14 @@ type Reconciler struct {
 	// Latches hold what the sampler tells of a member's new data life, and
 	// enqueue its ControlPlane.
 	Latches *Latches
+	// Store deletes the snapshots of a ControlPlane being deleted.
+	Store Store
+}
+
+// Store deletes what lies under a location's prefix in an object store:
+// internal/objectstore's bounded client, which the backup reconciler shares.
+type Store interface {
+	Delete(ctx context.Context, location objectstore.Location, credentials objectstore.Credentials) (objectstore.Progress, error)
 }
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {

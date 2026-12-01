@@ -71,6 +71,8 @@ type BackupReconciler struct {
 	EtcdClient func(ctx context.Context, etcd *etcddruid.Store) (*clientv3.Client, error)
 	// Clock spaces the full snapshots a Backup asks for again.
 	Clock clock.PassiveClock
+	// Store deletes the copy of a Backup being deleted.
+	Store Store
 }
 
 func (r *BackupReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
