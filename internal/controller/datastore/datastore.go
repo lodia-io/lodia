@@ -161,12 +161,14 @@ func (r *Reconciler) controlPlanesUsing(ctx context.Context, class client.Object
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/status,verbs=patch
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/finalizers,verbs=update
-// +kubebuilder:rbac:groups=lodia.io,resources=datastoreclasses,verbs=list;watch
+// +kubebuilder:rbac:groups=lodia.io,resources=datastoreclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcds,verbs=get;list;watch;create;patch;delete
 // delete on secrets and networkpolicies serves no call: OwnerReferencesPermissionEnforcement refuses the ownerRef of an adoption on what the controller cannot delete.
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=list;patch;delete
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get
+// +kubebuilder:rbac:groups="",resources=pods,verbs=list
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=list
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
@@ -180,10 +182,15 @@ func (r *Reconciler) controlPlanesUsing(ctx context.Context, class client.Object
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	cp := &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
-		if apierrors.IsNotFound(err) {
-			r.Druid.Forget(req.NamespacedName)
+		if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, err
 		}
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		r.Druid.Forget(req.NamespacedName)
+		err := r.releaseCopy(ctx, req.Namespace, req.Name, r.goneController(ctx, req.Namespace, req.Name))
+		if errors.As(err, new(conflicted)) {
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
+		return ctrl.Result{}, err
 	}
 	if ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
@@ -1011,25 +1018,18 @@ func (r *Reconciler) copyCredentials(ctx context.Context, cp *lodiav1alpha1.Cont
 	if err != nil {
 		return nil, err
 	}
-	data := maps.Clone(source.Data)
-	if store.Region != "" {
-		if data == nil {
-			data = map[string][]byte{}
-		}
-		data["region"] = []byte(store.Region)
-	}
-	secret := corev1ac.Secret(name, cp.Namespace).
-		WithLabels(map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name}).
-		WithOwnerReferences(metav1ac.OwnerReference().
-			WithAPIVersion(lodiav1alpha1.GroupVersion.String()).
-			WithKind("ControlPlane").
-			WithName(cp.Name).
-			WithUID(cp.UID).
-			WithController(true).
-			WithBlockOwnerDeletion(true)).
-		WithData(data)
+	secret := copyApply(cp, credentialsData(source, store.Region), existing == nil || held(existing))
 	if existing != nil {
 		if ref := ownership.ControlledElsewhere(existing, cp); ref != nil {
+			// A predecessor's copy being deleted waits for nothing of the
+			// predecessor's any more: the garbage collector deletes it.
+			if !existing.DeletionTimestamp.IsZero() {
+				if err := r.releaseCopy(ctx, cp.Namespace, cp.Name, func(controller *metav1.OwnerReference) (bool, error) {
+					return controller != nil && controller.UID == ref.UID, nil
+				}); err != nil {
+					return nil, err
+				}
+			}
 			return &blocked{lodiav1alpha1.ReasonObjectsControlledElsewhere, fmt.Sprintf("%s is controlled by %s %s with UID %s", name, ref.Kind, ref.Name, ref.UID)}, nil
 		}
 		if moved {
@@ -1049,49 +1049,44 @@ func (r *Reconciler) copyCredentials(ctx context.Context, cp *lodiav1alpha1.Cont
 	return nil, nil
 }
 
-func (r *Reconciler) finalize(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock) (time.Duration, error) {
-	if !controllerutil.ContainsFinalizer(cp, lodiav1alpha1.DatastoreFinalizer) {
-		return 0, nil
-	}
-	// Read from the API server: a deleted Etcd the cache still held would have
-	// the claims of one standing under the name since labelled, and reclaimed.
-	etcd, err := r.Druid.Get(ctx, r.Reader, cp)
-	if err != nil {
-		return 0, err
-	}
-	foreign := etcd != nil && !etcd.ControlledBy(cp)
-	if foreign {
-		etcd = nil
-	}
-	deleting := notReady(lodiav1alpha1.ReasonDeleting, "the ControlPlane is being deleted: the Etcd goes first, then its claims as the class says")
-	if err := r.applyStatus(ctx, cp, l, datastoreStatus(cp, etcd, nil, false), snapshotsStatus(cp, etcd), cp.Status.Restore, deleting, r.backupReady(etcd)); err != nil {
-		return 0, err
-	}
-	// A claim no pass has labelled yet can only be this Etcd's: VolumesExist
-	// kept it from being created while anything else stood there.
-	if etcd != nil {
-		class, _ := etcd.Class()
-		if err := r.labelClaims(ctx, cp, class); err != nil {
-			return 0, err
+// credentialsData is the copy's data: the class's Secret's, with the class's
+// region, which the backup-restore sidecar reads from the Secret.
+func credentialsData(source *corev1.Secret, region string) map[string][]byte {
+	data := maps.Clone(source.Data)
+	if region != "" {
+		if data == nil {
+			data = map[string][]byte{}
 		}
+		data["region"] = []byte(region)
 	}
-	switch {
-	case etcd != nil && !etcd.Deleting():
-		logf.FromContext(ctx).Info("deleting the Etcd", "etcd", etcd.Name())
-		return 0, client.IgnoreNotFound(r.Druid.Delete(ctx, r.Client, etcd))
-	case etcd != nil:
-		return 10 * time.Second, nil
-	case foreign:
-		logf.FromContext(ctx).Info("leaving the Etcd and the claims its StatefulSet uses alone, the ControlPlane does not control it", "etcd", contract.EtcdName(cp.Name))
-	default:
-		if err := r.reclaimClaims(ctx, cp); err != nil {
-			return 0, err
-		}
+	return data
+}
+
+// copyApply is the copy <cp>-etcd-backup as the Datastore controller applies
+// it, with its finalizer unless held says the copy is being deleted without
+// it: the API server refuses a finalizer added once the deletion started
+// (k8s.io/apimachinery@v0.37.3 pkg/api/validation/objectmeta.go#L126-L134).
+func copyApply(cp *lodiav1alpha1.ControlPlane, data map[string][]byte, held bool) *corev1ac.SecretApplyConfiguration {
+	secret := corev1ac.Secret(lodiav1alpha1.EtcdBackupSecret.Name(cp.Name), cp.Namespace).
+		WithLabels(map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name}).
+		WithOwnerReferences(metav1ac.OwnerReference().
+			WithAPIVersion(lodiav1alpha1.GroupVersion.String()).
+			WithKind("ControlPlane").
+			WithName(cp.Name).
+			WithUID(cp.UID).
+			WithController(true).
+			WithBlockOwnerDeletion(true)).
+		WithData(data)
+	if held {
+		secret.WithFinalizers(lodiav1alpha1.DatastoreFinalizer)
 	}
-	if err := r.setFinalizer(ctx, cp, false); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
-		return 0, err
-	}
-	return 0, nil
+	return secret
+}
+
+// held says whether a copy keeps lodia.io/datastore in the next apply: unless
+// it is being deleted without it.
+func held(copied client.Object) bool {
+	return copied.GetDeletionTimestamp().IsZero() || controllerutil.ContainsFinalizer(copied, lodiav1alpha1.DatastoreFinalizer)
 }
 
 func (r *Reconciler) reclaimClaims(ctx context.Context, cp *lodiav1alpha1.ControlPlane) error {

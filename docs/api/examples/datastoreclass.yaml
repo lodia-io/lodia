@@ -19,7 +19,7 @@ spec:
   storage:
     className: local-nvme
     size: 20Gi
-    reclaimPolicy: Retain                 # Delete | Retain, for the volumes of a deleted ControlPlane
+    reclaimPolicy: Retain                 # Delete | Retain, for the volumes and the continuous snapshots of a deleted ControlPlane
   backup:
     store:
       provider: S3                        # S3 | GCS | ABS | Swift, as etcd-druid supports

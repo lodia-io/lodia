@@ -154,7 +154,7 @@ func TestMain(m *testing.M) {
 	mgr := env.Manager(asDatastore, false)
 	managerReads = &reads{Client: mgr.GetClient(), etcdReady: map[client.ObjectKey]druidv1alpha1.Condition{}, paused: map[client.ObjectKey]int64{}, left: map[string]bool{}}
 	managerLatches = datastore.NewLatches()
-	if err := (&datastore.Reconciler{Client: managerReads, Reader: mgr.GetAPIReader(), Druid: newDruid(), OperatorNamespace: operatorNamespace, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: managerLatches}).SetupWithManager(mgr, 10); err != nil {
+	if err := (&datastore.Reconciler{Client: managerReads, Reader: mgr.GetAPIReader(), Druid: newDruid(), OperatorNamespace: operatorNamespace, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: managerLatches, Store: managerStore}).SetupWithManager(mgr, 10); err != nil {
 		env.Fatal("controller", err)
 	}
 	ctx := env.StartManager(mgr)
@@ -1342,6 +1342,18 @@ func TestBackupCopyFollowsItsEvents(t *testing.T) {
 	key := client.ObjectKey{Namespace: ns, Name: cp + "-etcd-backup"}
 
 	first := getCopy(t, ns, cp)
+	if !controllerutil.ContainsFinalizer(first, lodiav1alpha1.DatastoreFinalizer) {
+		t.Fatalf("the copy holds finalizers %v, want %s", first.Finalizers, lodiav1alpha1.DatastoreFinalizer)
+	}
+	another := client.MergeFrom(first.DeepCopy())
+	first.Finalizers = append(first.Finalizers, "lodia.io/test")
+	if err := k8s.Patch(t.Context(), first, another); err != nil {
+		t.Fatal(err)
+	}
+	source.Data["secretAccessKey"] = []byte("rotated")
+	if err := k8s.Update(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
 	if err := k8s.Delete(t.Context(), first); err != nil {
 		t.Fatal(err)
 	}
@@ -1350,39 +1362,39 @@ func TestBackupCopyFollowsItsEvents(t *testing.T) {
 		if err := k8s.Get(t.Context(), key, copied); err != nil {
 			return err
 		}
-		if copied.UID == first.UID {
-			return errors.New("the deleted copy is still there")
+		if copied.UID != first.UID || copied.DeletionTimestamp.IsZero() || string(copied.Data["secretAccessKey"]) != "rotated" {
+			return fmt.Errorf("the copy has UID %s, deletionTimestamp %v and holds %q, want the deleted one, terminating and refreshed", copied.UID, copied.DeletionTimestamp, copied.Data["secretAccessKey"])
+		}
+		return nil
+	})
+	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum, 1 of 1 members ready")
+	consistently(t, func() error {
+		if err := k8s.Get(t.Context(), key, copied); err != nil {
+			return fmt.Errorf("the copy a person deleted went while its ControlPlane exists: %w", err)
 		}
 		return nil
 	})
 
-	held := client.MergeFrom(copied.DeepCopy())
+	released := client.MergeFrom(copied.DeepCopy())
 	copied.Finalizers = []string{"lodia.io/test"}
-	if err := k8s.Patch(t.Context(), copied, held); err != nil {
+	if err := k8s.Patch(t.Context(), copied, released); err != nil {
 		t.Fatal(err)
 	}
-	source.Data["secretAccessKey"] = []byte("rotated")
+	source.Data["secretAccessKey"] = []byte("rotated again")
 	if err := k8s.Update(t.Context(), source); err != nil {
-		t.Fatal(err)
-	}
-	if err := k8s.Delete(t.Context(), copied); err != nil {
 		t.Fatal(err)
 	}
 	testenv.Eventually(t, func() error {
 		if err := k8s.Get(t.Context(), key, copied); err != nil {
 			return err
 		}
-		if copied.DeletionTimestamp.IsZero() || string(copied.Data["secretAccessKey"]) != "rotated" {
-			return fmt.Errorf("the terminating copy holds %q, deletionTimestamp %v", copied.Data["secretAccessKey"], copied.DeletionTimestamp)
+		if copied.UID != first.UID || string(copied.Data["secretAccessKey"]) != "rotated again" || !slices.Equal(copied.Finalizers, []string{"lodia.io/test"}) {
+			return fmt.Errorf("the copy has UID %s, holds %q and finalizers %v, want the terminating one refreshed without %s", copied.UID, copied.Data["secretAccessKey"], copied.Finalizers, lodiav1alpha1.DatastoreFinalizer)
 		}
 		return nil
 	})
 	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum, 1 of 1 members ready")
-	released := client.MergeFrom(copied.DeepCopy())
-	copied.Finalizers = nil
-	if err := k8s.Patch(t.Context(), copied, released); err != nil {
-		t.Fatal(err)
-	}
+	releaseByHand(t, copied)
 }
 
 func TestPredecessorsCopy(t *testing.T) {
@@ -1417,6 +1429,11 @@ func TestPredecessorsCopy(t *testing.T) {
 		t.Fatalf("the predecessor's copy moved from resourceVersion %s to %s", predecessors.ResourceVersion, again.ResourceVersion)
 	}
 
+	held := client.MergeFrom(predecessors.DeepCopy())
+	predecessors.Finalizers = []string{lodiav1alpha1.DatastoreFinalizer}
+	if err := k8s.Patch(t.Context(), predecessors, held); err != nil {
+		t.Fatal(err)
+	}
 	if err := k8s.Delete(t.Context(), predecessors); err != nil {
 		t.Fatal(err)
 	}
@@ -1426,7 +1443,17 @@ func TestPredecessorsCopy(t *testing.T) {
 	}
 
 	pause(t, ns, cp)
-	if err := k8s.Delete(t.Context(), getCopy(t, ns, cp)); err != nil {
+	own := getCopy(t, ns, cp)
+	if err := k8s.Delete(t.Context(), own); err != nil {
+		t.Fatal(err)
+	}
+	consistently(t, func() error {
+		if copied := getCopy(t, ns, cp); copied.UID != own.UID || copied.DeletionTimestamp.IsZero() {
+			return fmt.Errorf("the deleted copy is %s with deletionTimestamp %v, want %s held", copied.UID, copied.DeletionTimestamp, own.UID)
+		}
+		return nil
+	})
+	if err := k8s.Patch(t.Context(), own, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))); err != nil {
 		t.Fatal(err)
 	}
 	testenv.Eventually(t, func() error {
@@ -2698,7 +2725,7 @@ func TestRecordedClass(t *testing.T) {
 func reconcileNow(t *testing.T, ns, name string) time.Duration {
 	t.Helper()
 	for range 10 {
-		result, err := (&datastore.Reconciler{Client: k8s, Reader: k8s, Druid: newDruid(), OperatorNamespace: operatorNamespace, Revision: revision, Latches: datastore.NewLatches()}).Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
+		result, err := (&datastore.Reconciler{Client: k8s, Reader: k8s, Druid: newDruid(), OperatorNamespace: operatorNamespace, Revision: revision, Latches: datastore.NewLatches(), Store: managerStore}).Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
 		if err != nil {
 			t.Fatal(err)
 		}

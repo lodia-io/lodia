@@ -413,8 +413,10 @@ spec:
                     type: string
                   reclaimPolicy:
                     default: Retain
-                    description: reclaimPolicy is what happens to the volumes of a
-                      deleted ControlPlane.
+                    description: |-
+                      reclaimPolicy is what happens to the volumes and the continuous
+                      snapshots of a deleted ControlPlane: Delete deletes both, Retain keeps
+                      both, and a class that is gone keeps both.
                     enum:
                     - Delete
                     - Retain

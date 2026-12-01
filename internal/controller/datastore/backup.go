@@ -398,23 +398,33 @@ func storeSecretFields(ctx context.Context, reader client.Reader, namespace stri
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, secret); err != nil {
 		return nil, err
 	}
+	fields, err := secretStoreFields(provider, secret.Data)
+	if err != nil {
+		return nil, fmt.Errorf("read Secret %s: %w", name, err)
+	}
+	return fields, nil
+}
+
+// secretStoreFields reads the store's keys from a credentials Secret's data,
+// as storeSecretFields says.
+func secretStoreFields(provider lodiav1alpha1.StoreProvider, data map[string][]byte) (*lodiav1alpha1.StoreSecretFields, error) {
 	fields := &lodiav1alpha1.StoreSecretFields{}
 	wanted := secretFields(provider, fields)
 	file := ""
 	if provider != "GCS" {
-		file = jsonKey(secret.Data)
+		file = jsonKey(data)
 	}
 	if file != "" {
 		parsed := &lodiav1alpha1.StoreSecretFields{}
-		if err := json.Unmarshal(secret.Data[file], parsed); err != nil {
-			return nil, fmt.Errorf("read the key %s of Secret %s: %w", file, name, err)
+		if err := json.Unmarshal(data[file], parsed); err != nil {
+			return nil, fmt.Errorf("read the key %s: %w", file, err)
 		}
 		for i, field := range secretFields(provider, parsed) {
 			*wanted[i].value = *field.value
 		}
 	} else {
 		for _, field := range wanted {
-			if value, ok := secret.Data[field.key]; ok {
+			if value, ok := data[field.key]; ok {
 				*field.value = new(string(value))
 			}
 		}

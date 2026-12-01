@@ -60,7 +60,7 @@ func unpaused(c client.WithWatch) client.WithWatch {
 }
 
 func operatorAt(c client.WithWatch, operatorRevision string) *datastore.Reconciler {
-	return &datastore.Reconciler{Client: c, Reader: k8s, Druid: newDruid(), Revision: operatorRevision, OperatorNamespace: operatorNamespace, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
+	return &datastore.Reconciler{Client: c, Reader: k8s, Druid: newDruid(), Revision: operatorRevision, OperatorNamespace: operatorNamespace, Clock: clock.RealClock{}, Latches: datastore.NewLatches(), Store: managerStore}
 }
 
 func ahead(r *datastore.Reconciler, by time.Duration) *datastore.Reconciler {
@@ -347,9 +347,18 @@ func TestAHeldPassCopiesTheCredentialsOfTheStoreTheEtcdNames(t *testing.T) {
 	mustPass(t, held, ns, cp)
 	copied(t, "rotated-access", "eu-west-1")
 
-	if err := k8s.Delete(t.Context(), getCopy(t, ns, cp)); err != nil {
+	deleted := getCopy(t, ns, cp)
+	if err := k8s.Delete(t.Context(), deleted); err != nil {
 		t.Fatal(err)
 	}
+	mustPass(t, held, ns, cp)
+	copied(t, "rotated-access", "eu-west-1")
+	if err := k8s.Patch(t.Context(), deleted, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))); err != nil {
+		t.Fatal(err)
+	}
+	testenv.Eventually(t, func() error {
+		return gone(k8s.Get(t.Context(), client.ObjectKeyFromObject(deleted), &corev1.Secret{}))
+	})
 	mustPass(t, held, ns, cp)
 	copied(t, "other-access", "eu-west-1")
 

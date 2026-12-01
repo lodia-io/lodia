@@ -132,7 +132,9 @@ type EtcdStorage struct {
 	// +required
 	Size resource.Quantity `json:"size"`
 
-	// reclaimPolicy is what happens to the volumes of a deleted ControlPlane.
+	// reclaimPolicy is what happens to the volumes and the continuous
+	// snapshots of a deleted ControlPlane: Delete deletes both, Retain keeps
+	// both, and a class that is gone keeps both.
 	// +optional
 	// +kubebuilder:default=Retain
 	// +kubebuilder:validation:Enum=Delete;Retain
