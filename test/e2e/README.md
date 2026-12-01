@@ -230,9 +230,9 @@ The credentials go into `lodia-system` as `accessKeyID`, `secretAccessKey`, `reg
 7. `b`, set to `release: Released`, reports `ControllersLeading` False, `SourceExists`, and `APIServerReady` held for the source alone at that generation, its controller manager still at 0 replicas.
 8. Once `a` is deleted and gone, `b`'s controller manager asks for one replica, `ControllersLeading` and `Ready` turn True, and `restore-a/kube-root-ca.crt` in `b` holds `b`'s CA and none of `a`'s.
 9. A node joins `b` with a token made in `b`, as in the phase 1 gate, CoreDNS turns available, and hydrophone runs the smoke subset (below) in `b`.
-10. The class's `Retain` kept `a`'s claims; a new `ControlPlane` `a`, restoring `a-1` and `Released` at creation, reports `DatastoreReady` False, `VolumesExist`, naming them; the test deletes `a-1` there, before the new `a` can have an `Etcd`, then the claims, and the new `a` creates its `Etcd`.
-11. `a-1` must not be gone before `b` and the new `a` both have `status.restore` naming it.
-    The new `a` turns `DatastoreReady` and `APIServerReady` True and serves `restore-a/secret-0` with `a`'s hash; `a-1.encryption-config` and the tasks `restore-<ControlPlane UID>` of `b` and the new `a` are gone, and the bucket still holds the copy under `a-1`'s prefix.
+10. The class's `Retain` kept `a`'s claims; a new `ControlPlane` `a`, restoring `a-1` and `Released` at creation, reports `DatastoreReady` False, `VolumesExist`, naming them; the test confirms `a-1`'s delete with `lodia.io/deletion-confirmed` and deletes it there, before the new `a` can have an `Etcd`, then the claims, and the new `a` creates its `Etcd`.
+11. `a-1` must not be gone before `b` and the new `a` both have `status.restore` naming it, and goes once both restores are complete.
+    The new `a` turns `DatastoreReady` and `APIServerReady` True and serves `restore-a/secret-0` with `a`'s hash; `a-1.encryption-config` and the tasks `restore-<ControlPlane UID>` of `b` and the new `a` are gone, and `list-objects-v2` and `list-multipart-uploads` find nothing under `a-1`'s prefix, since its copy went with it.
 
 The smoke subset is 16 conformance specs, each matched by one pattern `\Q<text>\E.*\[Conformance\]` that matches exactly one spec of [conformance.yaml](https://github.com/kubernetes/kubernetes/blob/v1.37.0/test/conformance/testdata/conformance.yaml) at v1.37.0.
 The text `Projected secret should be consumable from pods in volume` begins four other specs, so its pattern quotes `[Conformance]` too, which the e2e framework appends to that text first, ahead of `[NodeConformance]` ([ginkgowrapper.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/test/e2e/framework/ginkgowrapper.go#L455-L480)).
@@ -247,6 +247,21 @@ It must exit 0, and `junit_01.xml` must hold 16 test cases `[It] <spec>` with th
 The specs pull their own images, by the tags the conformance image names ([manifest.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/test/utils/image/manifest.go#L211-L245)).
 
 Every wait is bounded and waits for a condition; no duration is asserted.
+
+## Gate G3: a deleted tenant's snapshots
+
+`TestDeletedTenantSnapshots`, in the build tag of G3, runs after `TestRestoreGate` in `make e2e-restore` and in the `e2e-restore` job, on the same versitygw store, which each test of the store starts after the namespace `lodia-e2e-s3` of an earlier one is gone, and deletes before it ends.
+It checks that a deleted tenant's snapshots and a deleted `Backup`'s copy leave the store ([deleted tenants' snapshots](../../docs/operations.md#delete-a-cluster)).
+
+The class `e2e-snapshots` stores under the prefix `snapshots`, with `storage.reclaimPolicy: Delete` and a delta snapshot every 10 seconds.
+The class `e2e-snapshots-versioned` stores on a second versitygw v1.10.0, in the namespace `lodia-e2e-s3-versioned`, whose posix backend versions objects in a directory of its own outside `/data` (`--versioning-dir`, [posix.go](https://github.com/versity/versitygw/blob/v1.10.0/cmd/internal/gwcli/posix.go#L88-L93)), with versioning enabled on the bucket by `put-bucket-versioning`.
+
+1. Four `ControlPlane`s, `background` and `foreground` in the namespace `team-snapshots`, `versioned` in a namespace of its own and `namespaced` alone in its namespace, turn `BackupReady` True, `BackupSucceeded`, and record `status.snapshots`; `list-objects-v2` finds objects under each prefix on the first store.
+2. The `Backup` `background-1` turns `Ready`, `Completed`, with objects under its prefix; the test confirms and deletes it, it goes, and `list-objects-v2` and `list-multipart-uploads` find nothing under its prefix.
+3. The test confirms and deletes `background` in the background and `foreground` in the foreground, and deletes the namespace of `namespaced`; each goes, and `list-objects-v2` and `list-multipart-uploads` find nothing under its prefix.
+4. On the versioned store, the test plants under `versioned`'s prefix an object written twice, a delete marker and an open multipart upload, and finds them listed; it confirms and deletes `versioned`, which goes, and `list-object-versions` finds no version and no delete marker and `list-multipart-uploads` no upload under its prefix, since `list-objects-v2` does not show a delete marker.
+
+The teardown waits for the tenants' namespaces to go, then deletes the classes, the versioned store's Secret and both stores.
 
 ## Nightly: a one-member tenant restored through deltas
 

@@ -10,7 +10,7 @@ E2E_LABEL = io.lodia.e2e.cluster
 E2E_RUN =
 E2E_KIND_CONFIG =
 E2E_HA_TEST ?= TestHighAvailabilityGate
-E2E_RESTORE_TEST ?= TestRestoreGate
+E2E_RESTORE_TEST ?= (TestRestoreGate|TestDeletedTenantSnapshots)
 E2E_UPGRADE_TEST ?= TestMinorUpgradeGate
 E2E_MAINTENANCE_TEST ?= TestOperatorUpgradeInWindows
 FLEET_TENANTS ?= 1000
@@ -348,7 +348,7 @@ e2e-ha: ## gate G2 against a highly available tenant, on a kind cluster of its o
 e2e-restore: E2E_TAGS = e2e,restore
 e2e-restore: E2E_TIMEOUT = 40m
 e2e-restore: E2E_RUN = $(E2E_RESTORE_TEST)
-e2e-restore: ## gate G3, a Backup of a tenant and a restore from it, against an S3 store in the cluster, on a kind cluster of its own that it deletes afterwards; E2E_RESTORE_TEST=TestOneMemberRestoredThroughDeltas runs the nightly restore of a one-member tenant instead
+e2e-restore: ## gate G3, a Backup of a tenant and a restore from it, and a deleted tenant's snapshots and a deleted Backup's copy gone from the store, against S3 stores in the cluster, on a kind cluster of its own that it deletes afterwards; E2E_RESTORE_TEST=TestOneMemberRestoredThroughDeltas runs the nightly restore of a one-member tenant instead
 	$(e2e-on-kind)
 
 .PHONY: e2e-gateway
