@@ -365,6 +365,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 	}
 	container := corev1.Container{
 		Name:                     apiServer,
+		Env:                      []corev1.EnvVar{{Name: "GOGC", Value: "50"}},
 		Image:                    r.images.APIServer,
 		Command:                  command(apiServer, flags, settings.ExtraArgs, settings.FeatureGates),
 		Ports:                    []corev1.ContainerPort{{Name: "https", ContainerPort: kubernetesPort, Protocol: corev1.ProtocolTCP}},
@@ -563,6 +564,7 @@ func (r rendering) controllerManager() *appsv1.Deployment {
 	}
 	container := corev1.Container{
 		Name:                     controllerManager,
+		Env:                      []corev1.EnvVar{{Name: "GOGC", Value: "50"}},
 		Image:                    r.images.ControllerManager,
 		Command:                  command(controllerManager, flags, settings.ExtraArgs, settings.FeatureGates),
 		LivenessProbe:            livenessProbe("/healthz", intstr.FromInt32(10257)),
@@ -603,6 +605,7 @@ func (r rendering) scheduler() *appsv1.Deployment {
 	}
 	container := corev1.Container{
 		Name:                     scheduler,
+		Env:                      []corev1.EnvVar{{Name: "GOGC", Value: "50"}},
 		Image:                    r.images.Scheduler,
 		Command:                  command(scheduler, flags, settings.ExtraArgs, settings.FeatureGates),
 		ReadinessProbe:           readinessProbe("/readyz", intstr.FromInt32(10259)),
