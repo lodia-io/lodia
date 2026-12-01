@@ -21,6 +21,12 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - pods
+  verbs:
+  - list
+- apiGroups:
+  - ""
+  resources:
   - secrets
   verbs:
   - create
@@ -35,6 +41,12 @@ rules:
   - statefulsets
   verbs:
   - get
+- apiGroups:
+  - batch
+  resources:
+  - jobs
+  verbs:
+  - list
 - apiGroups:
   - coordination.k8s.io
   resources:
@@ -99,6 +111,7 @@ rules:
   resources:
   - datastoreclasses
   verbs:
+  - get
   - list
   - watch
 - apiGroups:

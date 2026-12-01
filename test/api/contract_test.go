@@ -73,7 +73,7 @@ func table(t *testing.T, doc, after string) []string {
 
 func TestEveryReasonIsNamedByItsValueAndDocumented(t *testing.T) {
 	doc := filepath.Join("api", "controlplane.md")
-	rows := strings.Join(slices.Concat(table(t, doc, "## Conditions and their reasons"), table(t, doc, "The `Backup`'s condition:"), table(t, doc, "The `KubeconfigRequest`'s condition:")), "")
+	rows := strings.Join(slices.Concat(table(t, doc, "## Conditions and their reasons"), table(t, doc, "The `Backup`'s conditions:"), table(t, doc, "The `KubeconfigRequest`'s condition:")), "")
 	for _, c := range constants(t, "conditions.go") {
 		reason, ok := strings.CutPrefix(c.name, "Reason")
 		if !ok {
@@ -89,14 +89,15 @@ func TestEveryReasonIsNamedByItsValueAndDocumented(t *testing.T) {
 }
 
 func TestEveryConditionIsDocumentedWithItsWriter(t *testing.T) {
-	rows := table(t, filepath.Join("api", "controlplane.md"), "## Conditions and their reasons")
+	doc := filepath.Join("api", "controlplane.md")
+	rows := slices.Concat(table(t, doc, "## Conditions and their reasons"), table(t, doc, "The `Backup`'s conditions:"))
 	for _, c := range constants(t, "conditions.go") {
 		if !strings.HasPrefix(c.name, "Condition") {
 			continue
 		}
 		row := "| `" + c.value + "` | " + c.comment + " |"
 		if !strings.Contains(strings.Join(rows, ""), row) {
-			t.Errorf("the conditions table of docs/api/controlplane.md has no row %q", row)
+			t.Errorf("no conditions table of docs/api/controlplane.md has a row %q", row)
 		}
 	}
 }

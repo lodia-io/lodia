@@ -154,7 +154,7 @@ func TestMain(m *testing.M) {
 	mgr := env.Manager(asDatastore, false)
 	managerReads = &reads{Client: mgr.GetClient(), etcdReady: map[client.ObjectKey]druidv1alpha1.Condition{}, paused: map[client.ObjectKey]int64{}, left: map[string]bool{}}
 	managerLatches = datastore.NewLatches()
-	if err := (&datastore.Reconciler{Client: managerReads, Reader: mgr.GetAPIReader(), Druid: newDruid(), OperatorNamespace: operatorNamespace, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: managerLatches}).SetupWithManager(mgr, 10); err != nil {
+	if err := (&datastore.Reconciler{Client: managerReads, Reader: mgr.GetAPIReader(), Druid: newDruid(), OperatorNamespace: operatorNamespace, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: managerLatches, Store: managerStore}).SetupWithManager(mgr, 10); err != nil {
 		env.Fatal("controller", err)
 	}
 	ctx := env.StartManager(mgr)
@@ -617,7 +617,9 @@ func TestFinalizerAndEtcdFromClass(t *testing.T) {
 			Endpoints: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client." + ns + ".svc", Port: 2379}},
 			Class:     lodiav1alpha1.DatastoreClassStatus{Name: "mapped", DatastoreClassGeneration: lodiav1alpha1.DatastoreClassGeneration{UID: mapped.UID, Generation: 1}},
 			Members:   lodiav1alpha1.RolloutCount{Count: lodiav1alpha1.Count{Total: new(int32(1)), Ready: new(int32(0))}},
-			Snapshots: lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: store.Prefix},
+		}},
+		{"the Etcd's store and recorded class → status.snapshots", cp.Status.Snapshots, lodiav1alpha1.SnapshotLocation{
+			Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: store.Prefix, Class: "mapped",
 		}},
 		{"the class → metadata.annotations[" + lodiav1alpha1.DatastoreClassAnnotation + "]", etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation], "mapped"},
 		{"the class's UID → metadata.annotations[" + lodiav1alpha1.DatastoreClassUIDAnnotation + "]", etcd.Annotations[lodiav1alpha1.DatastoreClassUIDAnnotation], string(mapped.UID)},
@@ -1273,9 +1275,9 @@ func TestSnapshotsFollowTheEtcdsStore(t *testing.T) {
 			if got := ptr.Deref(store.Container, ""); got != bucket {
 				return fmt.Errorf("the Etcd's store names bucket %q, want %q", got, bucket)
 			}
-			location = lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: bucket, Prefix: store.Prefix}
-			if status := getControlPlane(t, ns, cp).Status.Datastore; len(status.Endpoints) == 0 || !reflect.DeepEqual(status.Snapshots, location) {
-				return fmt.Errorf("status.datastore is %+v, want snapshots %+v", status, location)
+			location = lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: bucket, Prefix: store.Prefix, Class: "snapshotting"}
+			if status := getControlPlane(t, ns, cp).Status; len(status.Datastore.Endpoints) == 0 || status.Snapshots != location {
+				return fmt.Errorf("status.datastore is %+v and status.snapshots %+v, want snapshots %+v", status.Datastore, status.Snapshots, location)
 			}
 			return nil
 		})
@@ -1283,7 +1285,7 @@ func TestSnapshotsFollowTheEtcdsStore(t *testing.T) {
 	}
 	first := reports("lodia-backups")
 	if want := "prod/" + string(namespaceUID(t, ns)) + "/controlplanes/" + string(getControlPlane(t, ns, cp).UID); first.Prefix != want {
-		t.Errorf("status.datastore.snapshots.prefix is %q, want %q", first.Prefix, want)
+		t.Errorf("status.snapshots.prefix is %q, want %q", first.Prefix, want)
 	}
 
 	moveStore := func(bucket string) {
@@ -1315,9 +1317,9 @@ func TestSnapshotsFollowTheEtcdsStore(t *testing.T) {
 	writeGeneration(t, ns, "storeless", 1)
 	waitEtcd(t, ns, "storeless", nil)
 	testenv.Eventually(t, func() error {
-		status := getControlPlane(t, ns, "storeless").Status.Datastore
+		status := getControlPlane(t, ns, "storeless").Status
 		switch {
-		case len(status.Endpoints) == 0:
+		case len(status.Datastore.Endpoints) == 0:
 			return errors.New("no status.datastore yet")
 		case status.Snapshots != (lodiav1alpha1.SnapshotLocation{}):
 			return fmt.Errorf("a class without a store reports snapshots %+v", status.Snapshots)
@@ -1340,6 +1342,18 @@ func TestBackupCopyFollowsItsEvents(t *testing.T) {
 	key := client.ObjectKey{Namespace: ns, Name: cp + "-etcd-backup"}
 
 	first := getCopy(t, ns, cp)
+	if !controllerutil.ContainsFinalizer(first, lodiav1alpha1.DatastoreFinalizer) {
+		t.Fatalf("the copy holds finalizers %v, want %s", first.Finalizers, lodiav1alpha1.DatastoreFinalizer)
+	}
+	another := client.MergeFrom(first.DeepCopy())
+	first.Finalizers = append(first.Finalizers, "lodia.io/test")
+	if err := k8s.Patch(t.Context(), first, another); err != nil {
+		t.Fatal(err)
+	}
+	source.Data["secretAccessKey"] = []byte("rotated")
+	if err := k8s.Update(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
 	if err := k8s.Delete(t.Context(), first); err != nil {
 		t.Fatal(err)
 	}
@@ -1348,39 +1362,39 @@ func TestBackupCopyFollowsItsEvents(t *testing.T) {
 		if err := k8s.Get(t.Context(), key, copied); err != nil {
 			return err
 		}
-		if copied.UID == first.UID {
-			return errors.New("the deleted copy is still there")
+		if copied.UID != first.UID || copied.DeletionTimestamp.IsZero() || string(copied.Data["secretAccessKey"]) != "rotated" {
+			return fmt.Errorf("the copy has UID %s, deletionTimestamp %v and holds %q, want the deleted one, terminating and refreshed", copied.UID, copied.DeletionTimestamp, copied.Data["secretAccessKey"])
+		}
+		return nil
+	})
+	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum, 1 of 1 members ready")
+	consistently(t, func() error {
+		if err := k8s.Get(t.Context(), key, copied); err != nil {
+			return fmt.Errorf("the copy a person deleted went while its ControlPlane exists: %w", err)
 		}
 		return nil
 	})
 
-	held := client.MergeFrom(copied.DeepCopy())
+	released := client.MergeFrom(copied.DeepCopy())
 	copied.Finalizers = []string{"lodia.io/test"}
-	if err := k8s.Patch(t.Context(), copied, held); err != nil {
+	if err := k8s.Patch(t.Context(), copied, released); err != nil {
 		t.Fatal(err)
 	}
-	source.Data["secretAccessKey"] = []byte("rotated")
+	source.Data["secretAccessKey"] = []byte("rotated again")
 	if err := k8s.Update(t.Context(), source); err != nil {
-		t.Fatal(err)
-	}
-	if err := k8s.Delete(t.Context(), copied); err != nil {
 		t.Fatal(err)
 	}
 	testenv.Eventually(t, func() error {
 		if err := k8s.Get(t.Context(), key, copied); err != nil {
 			return err
 		}
-		if copied.DeletionTimestamp.IsZero() || string(copied.Data["secretAccessKey"]) != "rotated" {
-			return fmt.Errorf("the terminating copy holds %q, deletionTimestamp %v", copied.Data["secretAccessKey"], copied.DeletionTimestamp)
+		if copied.UID != first.UID || string(copied.Data["secretAccessKey"]) != "rotated again" || !slices.Equal(copied.Finalizers, []string{"lodia.io/test"}) {
+			return fmt.Errorf("the copy has UID %s, holds %q and finalizers %v, want the terminating one refreshed without %s", copied.UID, copied.Data["secretAccessKey"], copied.Finalizers, lodiav1alpha1.DatastoreFinalizer)
 		}
 		return nil
 	})
 	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum, 1 of 1 members ready")
-	released := client.MergeFrom(copied.DeepCopy())
-	copied.Finalizers = nil
-	if err := k8s.Patch(t.Context(), copied, released); err != nil {
-		t.Fatal(err)
-	}
+	releaseByHand(t, copied)
 }
 
 func TestPredecessorsCopy(t *testing.T) {
@@ -1415,6 +1429,11 @@ func TestPredecessorsCopy(t *testing.T) {
 		t.Fatalf("the predecessor's copy moved from resourceVersion %s to %s", predecessors.ResourceVersion, again.ResourceVersion)
 	}
 
+	held := client.MergeFrom(predecessors.DeepCopy())
+	predecessors.Finalizers = []string{lodiav1alpha1.DatastoreFinalizer}
+	if err := k8s.Patch(t.Context(), predecessors, held); err != nil {
+		t.Fatal(err)
+	}
 	if err := k8s.Delete(t.Context(), predecessors); err != nil {
 		t.Fatal(err)
 	}
@@ -1424,7 +1443,17 @@ func TestPredecessorsCopy(t *testing.T) {
 	}
 
 	pause(t, ns, cp)
-	if err := k8s.Delete(t.Context(), getCopy(t, ns, cp)); err != nil {
+	own := getCopy(t, ns, cp)
+	if err := k8s.Delete(t.Context(), own); err != nil {
+		t.Fatal(err)
+	}
+	consistently(t, func() error {
+		if copied := getCopy(t, ns, cp); copied.UID != own.UID || copied.DeletionTimestamp.IsZero() {
+			return fmt.Errorf("the deleted copy is %s with deletionTimestamp %v, want %s held", copied.UID, copied.DeletionTimestamp, own.UID)
+		}
+		return nil
+	})
+	if err := k8s.Patch(t.Context(), own, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))); err != nil {
 		t.Fatal(err)
 	}
 	testenv.Eventually(t, func() error {
@@ -2696,7 +2725,7 @@ func TestRecordedClass(t *testing.T) {
 func reconcileNow(t *testing.T, ns, name string) time.Duration {
 	t.Helper()
 	for range 10 {
-		result, err := (&datastore.Reconciler{Client: k8s, Reader: k8s, Druid: newDruid(), OperatorNamespace: operatorNamespace, Revision: revision, Latches: datastore.NewLatches()}).Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
+		result, err := (&datastore.Reconciler{Client: k8s, Reader: k8s, Druid: newDruid(), OperatorNamespace: operatorNamespace, Revision: revision, Latches: datastore.NewLatches(), Store: managerStore}).Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
 		if err != nil {
 			t.Fatal(err)
 		}

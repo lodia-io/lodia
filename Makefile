@@ -10,7 +10,7 @@ E2E_LABEL = io.lodia.e2e.cluster
 E2E_RUN =
 E2E_KIND_CONFIG =
 E2E_HA_TEST ?= TestHighAvailabilityGate
-E2E_RESTORE_TEST ?= TestRestoreGate
+E2E_RESTORE_TEST ?= (TestRestoreGate|TestDeletedTenantSnapshots)
 E2E_UPGRADE_TEST ?= TestMinorUpgradeGate
 E2E_MAINTENANCE_TEST ?= TestOperatorUpgradeInWindows
 FLEET_TENANTS ?= 1000
@@ -139,15 +139,15 @@ restore-keys: ## the etcd keys a restore's cleanup deletes, against the API serv
 	done
 
 .PHONY: chart
-chart: ## check the vendored etcd-druid chart against charts/etcd-druid.sha256, lint and render the chart with image tags, then with image digests; every CRD it renders carries helm.sh/resource-policy: keep; with crds.enabled=false it must still render the policies kubeconfigrequests.lodia.io, controlplanes.lodia.io and controlplanes-crd.lodia.io and their bindings; the metrics Service and ServiceMonitor only once their values are on, rendered as the release check, and the ServiceMonitor scraping that Service alone over https, with the labels it is given; the PrometheusRule only once its value is on, with the labels it is given, holding the rule file with every runbook at the release's tag unless appVersion ends in -dev; the dashboards only once their value is on, a ConfigMap each, holding its file as lodia-<file>, with the labels it is given
+chart: ## check the vendored etcd-druid chart against charts/etcd-druid.sha256, lint and render the chart with image tags, then with image digests; every CRD it renders carries helm.sh/resource-policy: keep; with crds.enabled=false it must still render the policies kubeconfigrequests.lodia.io, controlplanes.lodia.io, controlplanes-crd.lodia.io, backups.lodia.io and backups-crd.lodia.io and their bindings; the metrics Service and ServiceMonitor only once their values are on, rendered as the release check, and the ServiceMonitor scraping that Service alone over https, with the labels it is given; the PrometheusRule only once its value is on, with the labels it is given, holding the rule file with every runbook at the release's tag unless appVersion ends in -dev; the dashboards only once their value is on, a ConfigMap each, holding its file as lodia-<file>, with the labels it is given
 	helm dependency build $(CHART)
 	$(call check-druid-sum,$(CHART))
 	helm lint --strict $(CHART)
 	helm template lodia $(CHART) --namespace lodia-system > /dev/null
 	@unkept="$$(helm template lodia $(CHART) --namespace lodia-system | awk '/^---/ {if (kind == "CustomResourceDefinition" && !keep) print name; kind = ""; name = ""; keep = 0} /^kind: / {kind = $$2} /^  name: / && name == "" {name = $$2} /^    helm\.sh\/resource-policy: keep$$/ {keep = 1} END {if (kind == "CustomResourceDefinition" && !keep) print name}' | tr '\n' ' ')"; \
 	[ -z "$$unkept" ] || { echo "the CRDs $$unkept lack helm.sh/resource-policy: keep, so an uninstall deletes every object of theirs"; exit 1; }
-	@policies="$$(helm template lodia $(CHART) --namespace lodia-system --set crds.enabled=false | awk '/^---/ {kind = ""} /^kind: / {kind = $$2} /^  name: (kubeconfigrequests|controlplanes|controlplanes-crd)\.lodia\.io$$/ {print kind " " $$2}' | LC_ALL=C sort | tr '\n' ',')"; \
-	[ "$$policies" = "ValidatingAdmissionPolicy controlplanes-crd.lodia.io,ValidatingAdmissionPolicy controlplanes.lodia.io,ValidatingAdmissionPolicy kubeconfigrequests.lodia.io,ValidatingAdmissionPolicyBinding controlplanes-crd.lodia.io,ValidatingAdmissionPolicyBinding controlplanes.lodia.io,ValidatingAdmissionPolicyBinding kubeconfigrequests.lodia.io," ] || { echo "with crds.enabled=false the chart renders [$$policies] named kubeconfigrequests.lodia.io, controlplanes.lodia.io and controlplanes-crd.lodia.io, want a ValidatingAdmissionPolicy and its binding of each"; exit 1; }
+	@policies="$$(helm template lodia $(CHART) --namespace lodia-system --set crds.enabled=false | awk '/^---/ {kind = ""} /^kind: / {kind = $$2} /^  name: (kubeconfigrequests|controlplanes|controlplanes-crd|backups|backups-crd)\.lodia\.io$$/ {print kind " " $$2}' | LC_ALL=C sort | tr '\n' ',')"; \
+	[ "$$policies" = "ValidatingAdmissionPolicy backups-crd.lodia.io,ValidatingAdmissionPolicy backups.lodia.io,ValidatingAdmissionPolicy controlplanes-crd.lodia.io,ValidatingAdmissionPolicy controlplanes.lodia.io,ValidatingAdmissionPolicy kubeconfigrequests.lodia.io,ValidatingAdmissionPolicyBinding backups-crd.lodia.io,ValidatingAdmissionPolicyBinding backups.lodia.io,ValidatingAdmissionPolicyBinding controlplanes-crd.lodia.io,ValidatingAdmissionPolicyBinding controlplanes.lodia.io,ValidatingAdmissionPolicyBinding kubeconfigrequests.lodia.io," ] || { echo "with crds.enabled=false the chart renders [$$policies] named kubeconfigrequests.lodia.io, controlplanes.lodia.io, controlplanes-crd.lodia.io, backups.lodia.io and backups-crd.lodia.io, want a ValidatingAdmissionPolicy and its binding of each"; exit 1; }
 	helm template lodia $(CHART) --namespace lodia-system --set etcdDruid.image.tag=v0.0.0-check | grep -q -- '--etcd-druid-version=v0.0.0-check$$' || { echo "--etcd-druid-version does not follow etcdDruid.image.tag"; exit 1; }
 	! helm template lodia $(CHART) --namespace lodia-system --set etcdDruid.enabled=false,etcdDruidNamespace=druid,etcdDruidDeployment=etcd-druid,etcdDruidStatusSyncPeriod=9s > /dev/null 2>&1 || { echo "with etcdDruid.enabled=false the chart renders without etcdDruidVersion"; exit 1; }
 	! helm template lodia $(CHART) --namespace lodia-system --set etcdDruid.enabled=false,etcdDruidNamespace=druid,etcdDruidVersion=v0.0.0-check,etcdDruidStatusSyncPeriod=9s > /dev/null 2>&1 || { echo "with etcdDruid.enabled=false the chart renders without etcdDruidDeployment"; exit 1; }
@@ -348,7 +348,7 @@ e2e-ha: ## gate G2 against a highly available tenant, on a kind cluster of its o
 e2e-restore: E2E_TAGS = e2e,restore
 e2e-restore: E2E_TIMEOUT = 40m
 e2e-restore: E2E_RUN = $(E2E_RESTORE_TEST)
-e2e-restore: ## gate G3, a Backup of a tenant and a restore from it, against an S3 store in the cluster, on a kind cluster of its own that it deletes afterwards; E2E_RESTORE_TEST=TestOneMemberRestoredThroughDeltas runs the nightly restore of a one-member tenant instead
+e2e-restore: ## gate G3, a Backup of a tenant and a restore from it, and a deleted tenant's snapshots and a deleted Backup's copy gone from the store, against S3 stores in the cluster, on a kind cluster of its own that it deletes afterwards; E2E_RESTORE_TEST=TestOneMemberRestoredThroughDeltas runs the nightly restore of a one-member tenant instead
 	$(e2e-on-kind)
 
 .PHONY: e2e-gateway

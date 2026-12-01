@@ -4,18 +4,22 @@
 package datastore_test
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/controller/datastore"
@@ -54,8 +58,8 @@ func TestAStoreTheStatusCannotHoldIsLeftOutAndSaid(t *testing.T) {
 				}
 				mustPass(t, operatorAt(unpaused(k8s), revision), ns, cp)
 				status := getControlPlane(t, ns, cp).Status
-				if len(status.Datastore.Endpoints) == 0 || status.Datastore.Snapshots != (lodiav1alpha1.SnapshotLocation{}) {
-					t.Errorf("%s: status.datastore is %+v, want it without snapshots", pass.name, status.Datastore)
+				if len(status.Datastore.Endpoints) == 0 || status.Snapshots != (lodiav1alpha1.SnapshotLocation{}) {
+					t.Errorf("%s: status.datastore is %+v and status.snapshots %+v, want no snapshots", pass.name, status.Datastore, status.Snapshots)
 				}
 				if ready := meta.FindStatusCondition(status.Conditions, lodiav1alpha1.ConditionDatastoreReady); ready == nil || ready.Reason != pass.ready {
 					t.Errorf("%s: DatastoreReady is %+v, want %s", pass.name, ready, pass.ready)
@@ -73,9 +77,9 @@ func TestABackupWaitsWhileItsSourceNamesAStoreItsStatusCannotHold(t *testing.T) 
 	t.Parallel()
 	prefix := func(prefix string) string { return `{"spec":{"backup":{"store":{"prefix":"` + prefix + `"}}}}` }
 	for _, c := range []struct{ name, patch, message string }{
-		{"an unknown provider", storeEdits[0].patch, "Etcd src-etcd names a backup store that status.datastore.snapshots cannot hold: its provider is none of"},
-		{"no prefix", prefix(""), "Etcd src-etcd names a backup store that status.datastore.snapshots cannot hold: its prefix is not 1 to 512 characters long"},
-		{"a prefix of 513 characters", prefix(strings.Repeat("p", 513)), "Etcd src-etcd names a backup store that status.datastore.snapshots cannot hold: its prefix is not 1 to 512 characters long"},
+		{"an unknown provider", storeEdits[0].patch, "Etcd src-etcd names a backup store that status.snapshots cannot hold: its provider is none of"},
+		{"no prefix", prefix(""), "Etcd src-etcd names a backup store that status.snapshots cannot hold: its prefix is not 1 to 512 characters long"},
+		{"a prefix of 513 characters", prefix(strings.Repeat("p", 513)), "Etcd src-etcd names a backup store that status.snapshots cannot hold: its prefix is not 1 to 512 characters long"},
 		{"a prefix of 504 characters whose Backup's is longer", prefix(strings.Repeat("p", 500) + "/a/b"), "the location of the Backup's copy in the store of Etcd src-etcd is one status.snapshots cannot hold: its prefix is not 1 to 512 characters long"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -126,6 +130,11 @@ func TestTheStatusTakesAStoreExactlyWhenTheCheckSaysItCan(t *testing.T) {
 		location.Provider = provider
 		locations = append(locations, location)
 	}
+	for _, n := range []int{0, 1, 253, 254} {
+		location := base
+		location.Class = strings.Repeat("c", n)
+		locations = append(locations, location)
+	}
 	for _, character := range []string{"b", "ü"} {
 		for _, n := range []int{0, 1, 63, 64} {
 			location := base
@@ -145,19 +154,75 @@ func TestTheStatusTakesAStoreExactlyWhenTheCheckSaysItCan(t *testing.T) {
 	}
 	for _, location := range locations {
 		why := datastore.Unrecordable(location)
-		described := fmt.Sprintf("provider %q, a bucket of %d characters, a prefix of %d and an endpoint of %d", location.Provider,
-			utf8.RuneCountInString(location.Bucket), utf8.RuneCountInString(location.Prefix), utf8.RuneCountInString(location.Endpoint))
+		if utf8.RuneCountInString(location.Class) > 253 {
+			why += "its class is longer than 253 characters"
+		}
+		described := fmt.Sprintf("provider %q, a bucket of %d characters, a prefix of %d, an endpoint of %d and a class of %d", location.Provider,
+			utf8.RuneCountInString(location.Bucket), utf8.RuneCountInString(location.Prefix), utf8.RuneCountInString(location.Endpoint), utf8.RuneCountInString(location.Class))
 		for kind, status := range map[string]any{
-			"ControlPlane": &lodiav1alpha1.ControlPlaneStatus{Datastore: lodiav1alpha1.DatastoreStatus{
-				Endpoints: []lodiav1alpha1.HostPort{{Host: "bounds-etcd-client." + ns + ".svc", Port: 2379}},
-				Members:   lodiav1alpha1.RolloutCount{Count: lodiav1alpha1.Count{Total: new(int32(1)), Ready: new(int32(1))}},
-				Snapshots: location,
-			}},
-			"Backup": &lodiav1alpha1.BackupStatus{Snapshots: lodiav1alpha1.BackupSnapshotLocation{SnapshotLocation: location}},
+			"ControlPlane": &lodiav1alpha1.ControlPlaneStatus{Snapshots: location},
+			"Backup":       &lodiav1alpha1.BackupStatus{Snapshots: lodiav1alpha1.BackupSnapshotLocation{SnapshotLocation: location}},
 		} {
 			if err := apply(kind, status); (err == nil) != (why == "") {
 				t.Errorf("%s's status with %s: the check says %q, the API server %v", kind, described, why, err)
 			}
 		}
+	}
+}
+
+func TestARestoreRecordsWhereItCopiesBeforeItCreatesTheTask(t *testing.T) {
+	t.Parallel()
+	r := newRestore(t, restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) }})
+	created := false
+	recording := interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if task, ok := obj.(*druidv1alpha1.EtcdCopyBackupsTask); ok {
+				target := task.Spec.TargetStore
+				want := lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: ptr.Deref(target.EndpointOverride, ""), Bucket: ptr.Deref(target.Container, ""), Prefix: target.Prefix, Class: r.ns}
+				if recorded := getControlPlane(t, r.ns, restoredCP).Status.Snapshots; recorded != want {
+					t.Errorf("the copy task is created while status.snapshots is %+v, want its target %+v", recorded, want)
+				}
+				created = true
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+	reconciler := operatorAt(recording, revision)
+	for range 5 {
+		if created {
+			break
+		}
+		mustPass(t, reconciler, r.ns, restoredCP)
+	}
+	if !created {
+		t.Fatal("five passes created no copy task")
+	}
+}
+
+func TestTheSnapshotsOutliveTheEtcd(t *testing.T) {
+	t.Parallel()
+	ns, credentialsNamespace := namespace(t), namespace(t)
+	const cp = "outlived"
+	create(t, credentials(credentialsNamespace))
+	class := fullClass(ns, credentialsNamespace)
+	createClass(t, class)
+	etcd := heldTenant(t, ns, cp, ns, nil)
+	location := getControlPlane(t, ns, cp).Status.Snapshots
+	if want := (lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: etcd.Spec.Backup.Store.Prefix, Class: ns}); location != want {
+		t.Fatalf("status.snapshots is %+v, want %+v", location, want)
+	}
+	if err := k8s.Delete(t.Context(), class); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.Delete(t.Context(), etcd); err != nil {
+		t.Fatal(err)
+	}
+	mustPass(t, operatorAt(unpaused(k8s), revision), ns, cp)
+	status := getControlPlane(t, ns, cp).Status
+	if ready := meta.FindStatusCondition(status.Conditions, lodiav1alpha1.ConditionDatastoreReady); ready == nil || ready.Reason != lodiav1alpha1.ReasonDatastoreClassNotFound {
+		t.Fatalf("DatastoreReady is %+v, want %s", ready, lodiav1alpha1.ReasonDatastoreClassNotFound)
+	}
+	if len(status.Datastore.Endpoints) != 0 || status.Snapshots != location {
+		t.Errorf("without an Etcd status.datastore is %+v and status.snapshots %+v, want no datastore and the snapshots %+v kept", status.Datastore, status.Snapshots, location)
 	}
 }

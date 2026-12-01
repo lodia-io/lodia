@@ -42,6 +42,7 @@ import (
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/metrics"
+	"go.lodia.io/lodia/internal/objectstore"
 	"go.lodia.io/lodia/internal/secretcache"
 )
 
@@ -207,6 +208,12 @@ type controllers struct {
 	rehearsal *workloads.RehearsalReconciler
 }
 
+// storeCalls is how many calls to object stores the Datastore controller and
+// the backup reconciler make at once, together: fewer than either's workers,
+// so that a store that hangs, or a namespace of tenants deleted together,
+// leaves workers for every other tenant.
+const storeCalls = 3
+
 func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 	secrets := secretcache.New(mgr.GetCache(), mgr.GetAPIReader())
 	druid := &etcddruid.Engine{Namespace: in.EtcdDruidNamespace, Deployment: in.EtcdDruidDeployment, Version: in.EtcdDruidVersion, StatusSync: in.EtcdDruidStatusSync}
@@ -214,6 +221,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 		return druid.Dial(ctx, secrets, etcd)
 	}
 	latches := datastore.NewLatches()
+	store := objectstore.New(storeCalls)
 	c := &controllers{
 		pki: &pki.Reconciler{
 			Client:              mgr.GetClient(),
@@ -236,8 +244,9 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 			EtcdClient:        dialEtcd,
 			Clock:             clock.RealClock{},
 			Latches:           latches,
+			Store:             store,
 		},
-		backup:    &datastore.BackupReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}},
+		backup:    &datastore.BackupReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Store: store},
 		sampler:   &datastore.SampleReconciler{Cache: mgr.GetCache(), Reader: mgr.GetAPIReader(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
 		lifecycle: newLifecycle(mgr.GetClient(), mgr.GetAPIReader(), in.Config, in.EtcdDruidStatusSync, revision),
 		tenant:    &tenant.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: secrets, ApplyPeriod: 10 * time.Minute, TunnelImage: in.TunnelImage, Revision: revision, Dial: in.Dial},

@@ -3,7 +3,8 @@
 
 // Package druidtest writes what etcd-druid v0.39.2 writes, for tests that run
 // no etcd-druid: an Etcd's status, the removal of its annotation, and its
-// tasks' outcomes. It is Lodia's reading of etcd-druid in one place, and it
+// tasks' outcomes, and the pods and Jobs it makes. It is Lodia's reading of
+// etcd-druid in one place, and it
 // belongs to test files.
 package druidtest
 
@@ -18,6 +19,8 @@ import (
 	druidapicommon "github.com/gardener/etcd-druid/api/common"
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	"github.com/gardener/etcd-druid/api/core/v1alpha1/crds"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -303,4 +306,83 @@ func FinishCopy(ctx context.Context, c client.Client, namespace, name string, co
 		LastTransitionTime: metav1.NewTime(at), LastUpdateTime: metav1.NewTime(at),
 	}}
 	return c.Status().Update(ctx, task)
+}
+
+// MemberPod creates the pod of member ordinal of the Etcd of the ControlPlane
+// cp, with the labels etcd-druid's StatefulSet gives it
+// (internal/component/statefulset/builder.go#L132-L138, #L205-L209), on a node
+// and Running, so that only a forced deletion or a terminal phase ends it.
+func MemberPod(ctx context.Context, c client.Client, namespace, cp string, ordinal int) (*corev1.Pod, error) {
+	etcd := contract.EtcdName(cp)
+	labels := druidv1alpha1.GetDefaultLabels(metav1.ObjectMeta{Name: etcd})
+	labels[druidv1alpha1.LabelComponentKey], labels[druidv1alpha1.LabelAppNameKey] = "etcd-statefulset", etcd
+	return runningPod(ctx, c, namespace, etcd+"-"+strconv.Itoa(ordinal), labels)
+}
+
+// CopyPod creates a pod of the Job of the EtcdCopyBackupsTask task, with the
+// labels etcd-druid gives it
+// (internal/controller/etcdcopybackupstask/reconciler.go#L389-L400), Running.
+func CopyPod(ctx context.Context, c client.Client, namespace, task string) (*corev1.Pod, error) {
+	labels := map[string]string{
+		druidv1alpha1.LabelComponentKey: "etcd-copy-backups-job",
+		druidv1alpha1.LabelPartOfKey:    task,
+		druidv1alpha1.LabelManagedByKey: druidv1alpha1.LabelManagedByValue,
+		druidv1alpha1.LabelAppNameKey:   task + "-worker",
+	}
+	return runningPod(ctx, c, namespace, task+"-worker-x1y2z", labels)
+}
+
+// CompactionJob creates the compaction Job of the Etcd of the ControlPlane
+// cp, with the labels etcd-druid gives it
+// (internal/controller/compaction/reconciler.go#L716-L724).
+func CompactionJob(ctx context.Context, c client.Client, namespace, cp string) (*batchv1.Job, error) {
+	etcd := contract.EtcdName(cp)
+	labels := druidv1alpha1.GetDefaultLabels(metav1.ObjectMeta{Name: etcd})
+	labels[druidv1alpha1.LabelComponentKey], labels[druidv1alpha1.LabelAppNameKey] = "etcd-snapshot-compaction-job", druidv1alpha1.GetCompactionJobName(metav1.ObjectMeta{Name: etcd})
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: labels[druidv1alpha1.LabelAppNameKey], Namespace: namespace, Labels: labels},
+		Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{
+			ObjectMeta: metav1.ObjectMeta{Labels: labels},
+			Spec:       corev1.PodSpec{RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{Name: "compact-backup", Image: "etcdbrctl"}}},
+		}},
+	}
+	return job, c.Create(ctx, job)
+}
+
+// HoldCopy puts etcd-druid's finalizer on the EtcdCopyBackupsTask name, which
+// etcd-druid keeps until the task's Job is gone
+// (internal/controller/etcdcopybackupstask/reconciler.go#L148-L212), and
+// ReleaseCopy takes it off.
+func HoldCopy(ctx context.Context, c client.Client, namespace, name string) error {
+	return copyFinalizer(ctx, c, namespace, name, true)
+}
+
+func ReleaseCopy(ctx context.Context, c client.Client, namespace, name string) error {
+	return copyFinalizer(ctx, c, namespace, name, false)
+}
+
+func copyFinalizer(ctx context.Context, c client.Client, namespace, name string, held bool) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		task := &druidv1alpha1.EtcdCopyBackupsTask{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, task); err != nil {
+			return err
+		}
+		task.Finalizers = slices.DeleteFunc(task.Finalizers, func(f string) bool { return f == druidapicommon.EtcdFinalizerName })
+		if held {
+			task.Finalizers = append(task.Finalizers, druidapicommon.EtcdFinalizerName)
+		}
+		return c.Update(ctx, task)
+	})
+}
+
+func runningPod(ctx context.Context, c client.Client, namespace, name string, labels map[string]string) (*corev1.Pod, error) {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: labels},
+		Spec:       corev1.PodSpec{NodeName: "node-1", Containers: []corev1.Container{{Name: "main", Image: "etcd-wrapper"}}},
+	}
+	if err := c.Create(ctx, pod); err != nil {
+		return nil, err
+	}
+	pod.Status.Phase = corev1.PodRunning
+	return pod, c.Status().Update(ctx, pod)
 }

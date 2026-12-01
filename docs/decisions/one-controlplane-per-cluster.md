@@ -19,7 +19,7 @@ Rules that hold across all of them:
 - `spec` is what the user wants, `status` is what Lodia did.
   Status is a subresource; `status.conditions` follow the Kubernetes API conventions (`metav1.Condition` with `observedGeneration`); `status.observedGeneration` is set only after a full successful pass.
 - Everything a `ControlPlane` creates in its namespace carries an `ownerReference` to it and the label `lodia.io/control-plane: <name>`; deleting the `ControlPlane` garbage-collects it.
-  The dedicated etcd's volumes follow the `DatastoreClass` reclaim policy; its snapshots stay, since nothing deletes them yet ([dedicated-etcd-by-default](dedicated-etcd-by-default.md)).
+  The dedicated etcd's volumes and continuous snapshots follow the `DatastoreClass` reclaim policy ([dedicated-etcd-by-default](dedicated-etcd-by-default.md)), and a `Backup`'s copy goes with the `Backup` ([restore-replaces-the-source](restore-replaces-the-source.md)).
 - A `ControlPlane` has one finalizer, `lodia.io/datastore`, which the Datastore controller holds ([deletion](../README.md#deletion)).
 - Imperative operations that are not desired state — starting or completing a credential rotation — are objects of their own, as a `Backup` and a `KubeconfigRequest` are: a right of their own in RBAC, CEL validation, and a status that records who asked and what happened.
   Whether there is one kind per operation or one for all is for the design of the first rotation ([roadmap](../roadmap.md)).

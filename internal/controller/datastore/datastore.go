@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -45,6 +46,7 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/live"
+	"go.lodia.io/lodia/internal/objectstore"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/statusapply"
@@ -85,6 +87,14 @@ type Reconciler struct {
 	// Latches hold what the sampler tells of a member's new data life, and
 	// enqueue its ControlPlane.
 	Latches *Latches
+	// Store deletes the snapshots of a ControlPlane being deleted.
+	Store Store
+}
+
+// Store deletes what lies under a location's prefix in an object store:
+// internal/objectstore's bounded client, which the backup reconciler shares.
+type Store interface {
+	Delete(ctx context.Context, location objectstore.Location, credentials objectstore.Credentials) (objectstore.Progress, error)
 }
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
@@ -151,12 +161,14 @@ func (r *Reconciler) controlPlanesUsing(ctx context.Context, class client.Object
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/status,verbs=patch
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/finalizers,verbs=update
-// +kubebuilder:rbac:groups=lodia.io,resources=datastoreclasses,verbs=list;watch
+// +kubebuilder:rbac:groups=lodia.io,resources=datastoreclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcds,verbs=get;list;watch;create;patch;delete
 // delete on secrets and networkpolicies serves no call: OwnerReferencesPermissionEnforcement refuses the ownerRef of an adoption on what the controller cannot delete.
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=list;patch;delete
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get
+// +kubebuilder:rbac:groups="",resources=pods,verbs=list
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=list
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
@@ -170,10 +182,15 @@ func (r *Reconciler) controlPlanesUsing(ctx context.Context, class client.Object
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	cp := &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
-		if apierrors.IsNotFound(err) {
-			r.Druid.Forget(req.NamespacedName)
+		if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, err
 		}
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		r.Druid.Forget(req.NamespacedName)
+		err := r.releaseCopy(ctx, req.Namespace, req.Name, r.goneController(ctx, req.Namespace, req.Name))
+		if errors.As(err, new(conflicted)) {
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
+		return ctrl.Result{}, err
 	}
 	if ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
@@ -212,7 +229,7 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		first := statusapply.FirstPass(cp, lodiav1alpha1.ConditionDatastoreReady)
 		backup := first
 		backup.Type = lodiav1alpha1.ConditionBackupReady
-		if err := r.applyStatus(ctx, cp, l, cp.Status.Datastore, cp.Status.Restore, first, backup); err != nil {
+		if err := r.applyStatus(ctx, cp, l, cp.Status.Datastore, cp.Status.Snapshots, cp.Status.Restore, first, backup); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -244,7 +261,11 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		ready.ObservedGeneration, backup.ObservedGeneration = statusapply.Described(cp, ready.Type), statusapply.Described(cp, backup.Type)
 	}
 	ready = r.memberRestored(cp, l, ready)
-	if statusErr := r.applyStatus(ctx, cp, l, datastoreStatus(cp, out.etcd, out.rollout, out.applied), out.restore, ready, backup); statusErr != nil || err != nil {
+	snapshots := snapshotsStatus(cp, out.etcd)
+	if out.snapshots != nil {
+		snapshots = *out.snapshots
+	}
+	if statusErr := r.applyStatus(ctx, cp, l, datastoreStatus(cp, out.etcd, out.rollout, out.applied), snapshots, out.restore, ready, backup); statusErr != nil || err != nil {
 		if err != nil && errors.As(statusErr, new(conflicted)) {
 			return ctrl.Result{}, err
 		}
@@ -268,7 +289,8 @@ type lock struct {
 }
 
 // lock takes the latch the sampler holds for cp, then reads cp live: its two
-// conditions, status.datastore, status.restore, status.memberRestore and
+// conditions, status.datastore, status.snapshots, status.restore,
+// status.memberRestore and
 // Workloads' status.components, as the API server holds them whatever the
 // cache shows, a previous leader's last write included. The first pass that
 // takes a latch keeps the record that read showed as its base, and a pass
@@ -363,7 +385,7 @@ func (r *Reconciler) waitForTarget(ctx context.Context, cp *lodiav1alpha1.Contro
 	waiting := notReady(lodiav1alpha1.ReasonWaitingForTarget, "waiting for Lifecycle to set status.target.operatorRevision")
 	backup := waiting
 	backup.Type = lodiav1alpha1.ConditionBackupReady
-	return r.applyStatus(ctx, cp, l, cp.Status.Datastore, cp.Status.Restore,
+	return r.applyStatus(ctx, cp, l, cp.Status.Datastore, cp.Status.Snapshots, cp.Status.Restore,
 		statusapply.Wait(cp, meta.FindStatusCondition(cp.Status.Conditions, waiting.Type), waiting),
 		statusapply.Wait(cp, meta.FindStatusCondition(cp.Status.Conditions, backup.Type), backup))
 }
@@ -380,7 +402,10 @@ type outcome struct {
 	tried *trial
 	// restore is carried into every apply: what this pass found complete, or
 	// what it read.
-	restore      lodiav1alpha1.RestoreStatus
+	restore lodiav1alpha1.RestoreStatus
+	// snapshots, when set, is the status.snapshots this pass records in place
+	// of the one snapshotsStatus gives.
+	snapshots    *lodiav1alpha1.SnapshotLocation
 	condition    metav1.Condition
 	requeueAfter time.Duration
 }
@@ -993,25 +1018,18 @@ func (r *Reconciler) copyCredentials(ctx context.Context, cp *lodiav1alpha1.Cont
 	if err != nil {
 		return nil, err
 	}
-	data := maps.Clone(source.Data)
-	if store.Region != "" {
-		if data == nil {
-			data = map[string][]byte{}
-		}
-		data["region"] = []byte(store.Region)
-	}
-	secret := corev1ac.Secret(name, cp.Namespace).
-		WithLabels(map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name}).
-		WithOwnerReferences(metav1ac.OwnerReference().
-			WithAPIVersion(lodiav1alpha1.GroupVersion.String()).
-			WithKind("ControlPlane").
-			WithName(cp.Name).
-			WithUID(cp.UID).
-			WithController(true).
-			WithBlockOwnerDeletion(true)).
-		WithData(data)
+	secret := copyApply(cp, credentialsData(source, store.Region), existing == nil || held(existing))
 	if existing != nil {
 		if ref := ownership.ControlledElsewhere(existing, cp); ref != nil {
+			// A predecessor's copy being deleted waits for nothing of the
+			// predecessor's any more: the garbage collector deletes it.
+			if !existing.DeletionTimestamp.IsZero() {
+				if err := r.releaseCopy(ctx, cp.Namespace, cp.Name, func(controller *metav1.OwnerReference) (bool, error) {
+					return controller != nil && controller.UID == ref.UID, nil
+				}); err != nil {
+					return nil, err
+				}
+			}
 			return &blocked{lodiav1alpha1.ReasonObjectsControlledElsewhere, fmt.Sprintf("%s is controlled by %s %s with UID %s", name, ref.Kind, ref.Name, ref.UID)}, nil
 		}
 		if moved {
@@ -1031,49 +1049,44 @@ func (r *Reconciler) copyCredentials(ctx context.Context, cp *lodiav1alpha1.Cont
 	return nil, nil
 }
 
-func (r *Reconciler) finalize(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock) (time.Duration, error) {
-	if !controllerutil.ContainsFinalizer(cp, lodiav1alpha1.DatastoreFinalizer) {
-		return 0, nil
-	}
-	// Read from the API server: a deleted Etcd the cache still held would have
-	// the claims of one standing under the name since labelled, and reclaimed.
-	etcd, err := r.Druid.Get(ctx, r.Reader, cp)
-	if err != nil {
-		return 0, err
-	}
-	foreign := etcd != nil && !etcd.ControlledBy(cp)
-	if foreign {
-		etcd = nil
-	}
-	deleting := notReady(lodiav1alpha1.ReasonDeleting, "the ControlPlane is being deleted: the Etcd goes first, then its claims as the class says")
-	if err := r.applyStatus(ctx, cp, l, datastoreStatus(cp, etcd, nil, false), cp.Status.Restore, deleting, r.backupReady(etcd)); err != nil {
-		return 0, err
-	}
-	// A claim no pass has labelled yet can only be this Etcd's: VolumesExist
-	// kept it from being created while anything else stood there.
-	if etcd != nil {
-		class, _ := etcd.Class()
-		if err := r.labelClaims(ctx, cp, class); err != nil {
-			return 0, err
+// credentialsData is the copy's data: the class's Secret's, with the class's
+// region, which the backup-restore sidecar reads from the Secret.
+func credentialsData(source *corev1.Secret, region string) map[string][]byte {
+	data := maps.Clone(source.Data)
+	if region != "" {
+		if data == nil {
+			data = map[string][]byte{}
 		}
+		data["region"] = []byte(region)
 	}
-	switch {
-	case etcd != nil && !etcd.Deleting():
-		logf.FromContext(ctx).Info("deleting the Etcd", "etcd", etcd.Name())
-		return 0, client.IgnoreNotFound(r.Druid.Delete(ctx, r.Client, etcd))
-	case etcd != nil:
-		return 10 * time.Second, nil
-	case foreign:
-		logf.FromContext(ctx).Info("leaving the Etcd and the claims its StatefulSet uses alone, the ControlPlane does not control it", "etcd", contract.EtcdName(cp.Name))
-	default:
-		if err := r.reclaimClaims(ctx, cp); err != nil {
-			return 0, err
-		}
+	return data
+}
+
+// copyApply is the copy <cp>-etcd-backup as the Datastore controller applies
+// it, with its finalizer unless held says the copy is being deleted without
+// it: the API server refuses a finalizer added once the deletion started
+// (k8s.io/apimachinery@v0.37.3 pkg/api/validation/objectmeta.go#L126-L134).
+func copyApply(cp *lodiav1alpha1.ControlPlane, data map[string][]byte, held bool) *corev1ac.SecretApplyConfiguration {
+	secret := corev1ac.Secret(lodiav1alpha1.EtcdBackupSecret.Name(cp.Name), cp.Namespace).
+		WithLabels(map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name}).
+		WithOwnerReferences(metav1ac.OwnerReference().
+			WithAPIVersion(lodiav1alpha1.GroupVersion.String()).
+			WithKind("ControlPlane").
+			WithName(cp.Name).
+			WithUID(cp.UID).
+			WithController(true).
+			WithBlockOwnerDeletion(true)).
+		WithData(data)
+	if held {
+		secret.WithFinalizers(lodiav1alpha1.DatastoreFinalizer)
 	}
-	if err := r.setFinalizer(ctx, cp, false); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
-		return 0, err
-	}
-	return 0, nil
+	return secret
+}
+
+// held says whether a copy keeps lodia.io/datastore in the next apply: unless
+// it is being deleted without it.
+func held(copied client.Object) bool {
+	return copied.GetDeletionTimestamp().IsZero() || controllerutil.ContainsFinalizer(copied, lodiav1alpha1.DatastoreFinalizer)
 }
 
 func (r *Reconciler) reclaimClaims(ctx context.Context, cp *lodiav1alpha1.ControlPlane) error {
@@ -1125,7 +1138,7 @@ func (r *Reconciler) setFinalizer(ctx context.Context, cp *lodiav1alpha1.Control
 }
 
 // datastoreStatus says where the API server reaches the etcd, its endpoint,
-// where its snapshots go, and the class and the operator revision it runs:
+// and the class and the operator revision it runs:
 // those the Etcd records once RolledOut says so and its stamp fits the field,
 // and until then those the API server held at the pass's start, since
 // the field is written whole on every pass and the cache can lag this
@@ -1145,9 +1158,6 @@ func datastoreStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, roll
 		Endpoints: []lodiav1alpha1.HostPort{{Host: host, Port: port}},
 		Members:   lodiav1alpha1.RolloutCount{Count: lodiav1alpha1.Count{Total: new(etcd.Members()), Ready: new(etcd.ReadyMembers())}, Updated: etcd.UpdatedMembers(rollout)},
 	}
-	if location, _ := snapshots(etcd); location != nil {
-		status.Snapshots = *location
-	}
 	class := ptr.Deref(etcd.ClassStatus(), lodiav1alpha1.DatastoreClassStatus{})
 	if stamp := etcd.Revision(); etcd.RolledOut(rollout) && len(stamp) <= maxRevision {
 		status.Class, status.OperatorRevision = class, stamp
@@ -1160,9 +1170,24 @@ func datastoreStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, roll
 	return status
 }
 
+// snapshotsStatus is status.snapshots: while an Etcd of this ControlPlane
+// exists, where it puts its snapshots, so that a store move moves it, none
+// without a store or with one the field cannot hold; while none exists, the
+// location the API server held at the pass's start, which a restore's copy
+// recorded before its task, or an Etcd since deleted left, and which outlives
+// the Etcd through the ControlPlane's deletion.
+func snapshotsStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store) lodiav1alpha1.SnapshotLocation {
+	if etcd == nil {
+		return cp.Status.Snapshots
+	}
+	if location, _ := snapshots(etcd); location != nil {
+		return *location
+	}
+	return lodiav1alpha1.SnapshotLocation{}
+}
+
 // snapshots is where the Etcd's store puts its snapshots, nil without a store
-// or with one that status.datastore.snapshots cannot hold, which the message
-// says.
+// or with one that status.snapshots cannot hold, which the message says.
 func snapshots(etcd *etcddruid.Store) (*lodiav1alpha1.SnapshotLocation, string) {
 	if etcd == nil {
 		return nil, ""
@@ -1172,10 +1197,15 @@ func snapshots(etcd *etcddruid.Store) (*lodiav1alpha1.SnapshotLocation, string) 
 		return nil, ""
 	}
 	if why := unrecordable(*location); why != "" {
-		return nil, fmt.Sprintf("Etcd %s names a backup store that status.datastore.snapshots cannot hold, and it is left out: %s", etcd.Name(), why)
+		return nil, fmt.Sprintf("Etcd %s names a backup store that status.snapshots cannot hold, and it is left out: %s", etcd.Name(), why)
 	}
 	return location, ""
 }
+
+// unappliable is a character of the class's prefix rule: Lodia's applies carry
+// it unescaped, and the API server refuses most of them in an apply's body,
+// so a status that recorded one could not be written at all.
+var unappliable = regexp.MustCompile(`[\p{Cc}\x{FFFE}\x{FFFF}]`)
 
 // unrecordable says why a status cannot hold location, empty when it can: an
 // edit of the Etcd's store by hand can take values its schema refuses.
@@ -1190,6 +1220,9 @@ func unrecordable(location lodiav1alpha1.SnapshotLocation) string {
 	if n := utf8.RuneCountInString(location.Prefix); n < 1 || n > 512 {
 		why = append(why, "its prefix is not 1 to 512 characters long")
 	}
+	if unappliable.MatchString(location.Prefix) {
+		why = append(why, "its prefix holds a control character, U+FFFE or U+FFFF")
+	}
 	if utf8.RuneCountInString(location.Endpoint) > 512 {
 		why = append(why, "its endpoint is longer than 512 characters")
 	}
@@ -1197,7 +1230,7 @@ func unrecordable(location lodiav1alpha1.SnapshotLocation) string {
 }
 
 // backupReady is etcd-druid's report of the Etcd's snapshots, but for a store
-// that status.datastore.snapshots cannot hold.
+// that status.snapshots cannot hold.
 func (r *Reconciler) backupReady(etcd *etcddruid.Store) metav1.Condition {
 	if _, why := snapshots(etcd); why != "" {
 		return metav1.Condition{Type: lodiav1alpha1.ConditionBackupReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonStoreUnsupported, Message: why}
@@ -1207,17 +1240,17 @@ func (r *Reconciler) backupReady(etcd *etcddruid.Store) metav1.Condition {
 
 // applyStatus writes DatastoreReady and BackupReady together: the conditions
 // are a list keyed by type, and an apply that left one out would give up its
-// ownership. The restore and the member restore are carried into every apply
-// for the same reason, under l. Each condition is at cp's generation unless
-// it names one.
-func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock, datastore lodiav1alpha1.DatastoreStatus, restore lodiav1alpha1.RestoreStatus, ready, backup metav1.Condition) error {
+// ownership. The snapshots, the restore and the member restore are carried
+// into every apply for the same reason, under l. Each condition is at cp's
+// generation unless it names one.
+func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock, datastore lodiav1alpha1.DatastoreStatus, snapshots lodiav1alpha1.SnapshotLocation, restore lodiav1alpha1.RestoreStatus, ready, backup metav1.Condition) error {
 	for _, c := range []*metav1.Condition{&ready, &backup} {
 		if c.ObservedGeneration == 0 {
 			c.ObservedGeneration = cp.Generation
 		}
 	}
-	changed := !equality.Semantic.DeepEqual(cp.Status.Datastore, datastore) || !equality.Semantic.DeepEqual(cp.Status.Restore, restore) || !equality.Semantic.DeepEqual(cp.Status.MemberRestore, l.record)
-	desired := lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{ready, backup}, Datastore: datastore, Restore: restore, MemberRestore: l.record}
+	changed := !equality.Semantic.DeepEqual(cp.Status.Datastore, datastore) || cp.Status.Snapshots != snapshots || !equality.Semantic.DeepEqual(cp.Status.Restore, restore) || !equality.Semantic.DeepEqual(cp.Status.MemberRestore, l.record)
+	desired := lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{ready, backup}, Datastore: datastore, Snapshots: snapshots, Restore: restore, MemberRestore: l.record}
 	version, err := statusapply.Writer{Client: r.Client, Manager: FieldManager, Events: r.Events}.ApplyVersion(ctx, cp, desired, changed, l.version)
 	if apierrors.IsConflict(err) {
 		return conflicted{err}

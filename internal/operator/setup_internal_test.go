@@ -6,6 +6,7 @@ package operator
 import (
 	"context"
 	"crypto/x509"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/objectstore"
 	"go.lodia.io/lodia/internal/secretcache"
 )
 
@@ -97,6 +99,17 @@ func TestEtcdDruidsStatusSyncReachesTheDatastoreAndLifecycle(t *testing.T) {
 	}
 	if want := newLifecycle(nil, nil, in.Config, 7*time.Second, "v1.0.0+0").Settling; c.lifecycle.Settling != want || want != 37*time.Second {
 		t.Errorf("Lifecycle settles for %s, want %s, 37s at the defaults and a sync of 7s", c.lifecycle.Settling, want)
+	}
+}
+
+func TestTheDatastoreControllerAndTheBackupReconcilerShareOneBoundOfStoreCalls(t *testing.T) {
+	c := newControllers(managerOf{cache: cacheOf{secrets: secretsOf{}}, reader: &liveSecrets{secrets: secretsOf{}}}, Inputs{Config: DefaultConfig()}, "v1.0.0+0")
+	store, ok := c.datastore.Store.(*objectstore.Store)
+	if !ok || c.backup.Store != c.datastore.Store {
+		t.Fatalf("the Datastore controller calls %T %p and the backup reconciler %T %p, want one *objectstore.Store", c.datastore.Store, c.datastore.Store, c.backup.Store, c.backup.Store)
+	}
+	if slots := reflect.ValueOf(store).Elem().FieldByName("slots").Cap(); slots != 3 {
+		t.Errorf("the store takes %d calls at once, want 3", slots)
 	}
 }
 

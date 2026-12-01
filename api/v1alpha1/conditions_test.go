@@ -50,6 +50,8 @@ var normalReasons = []string{
 	lodiav1alpha1.ReasonSnapshotting,
 	lodiav1alpha1.ReasonCopying,
 	lodiav1alpha1.ReasonCompleted,
+	lodiav1alpha1.ReasonKept,
+	lodiav1alpha1.ReasonDeleted,
 	lodiav1alpha1.ReasonNotHeld,
 	lodiav1alpha1.ReasonDisabled,
 	lodiav1alpha1.ReasonRehearsing,

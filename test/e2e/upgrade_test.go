@@ -280,22 +280,6 @@ func createStoreTenant(ctx context.Context, t *testing.T, k8s client.Client, key
 	create(ctx, t, k8s, cp)
 }
 
-func closeStoreTenant(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, class string) {
-	t.Helper()
-	closeTenant(ctx, t, k8s, key, class)
-	if k8s == nil {
-		return
-	}
-	for _, obj := range []client.Object{
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: s3Namespace}},
-		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: operatorNamespace, Name: s3Secret}},
-	} {
-		if err := client.IgnoreNotFound(k8s.Delete(ctx, obj)); err != nil {
-			t.Error(err)
-		}
-	}
-}
-
 func setVersionTo(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, to string) {
 	t.Helper()
 	cp := getControlPlane(ctx, t, k8s, key)

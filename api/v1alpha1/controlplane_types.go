@@ -791,6 +791,14 @@ type ControlPlaneStatus struct {
 	// +optional
 	Datastore DatastoreStatus `json:"datastore,omitzero"`
 
+	// snapshots is where this ControlPlane's continuous snapshots are. The
+	// Datastore controller writes it from the Etcd while one exists, and from
+	// the target of a restore's copy before that copy starts, keeps it while
+	// no Etcd exists, and removes it during the deletion once the prefix is
+	// found empty or kept.
+	// +optional
+	Snapshots SnapshotLocation `json:"snapshots,omitzero"`
+
 	// restore is the restore this ControlPlane's data came from. The Datastore
 	// controller writes it and keeps it for the ControlPlane's life, with or
 	// without a store.
@@ -1090,10 +1098,6 @@ type DatastoreStatus struct {
 	// +required
 	Members RolloutCount `json:"members,omitzero"`
 
-	// snapshots is where the etcd's continuous snapshots go.
-	// +optional
-	Snapshots SnapshotLocation `json:"snapshots,omitzero"`
-
 	// operatorRevision is the operator revision the Etcd was rendered with.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
@@ -1125,6 +1129,14 @@ type SnapshotLocation struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=512
 	Prefix string `json:"prefix,omitempty"`
+
+	// class is the DatastoreClass whose store and credentials the snapshots
+	// were written with, as the Etcd records it; absent when the Etcd's
+	// record is not one status.datastore.class takes.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Class string `json:"class,omitempty"`
 }
 
 // RestoreStatus is a completed restore from a Backup: the Datastore

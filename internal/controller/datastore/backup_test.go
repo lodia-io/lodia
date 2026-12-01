@@ -111,7 +111,7 @@ func setLease(t *testing.T, ns, name string, holder int64) {
 }
 
 func (s *source) reconciler(c client.Client) *datastore.BackupReconciler {
-	return &datastore.BackupReconciler{Druid: newDruid(), Client: c, Reader: apiReader, EtcdClient: s.dial, Clock: clock.RealClock{}}
+	return &datastore.BackupReconciler{Druid: newDruid(), Client: c, Reader: apiReader, EtcdClient: s.dial, Clock: clock.RealClock{}, Store: managerStore}
 }
 
 func (s *source) dial(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
@@ -312,8 +312,11 @@ func TestABackupIsSealedAndCopied(t *testing.T) {
 		Source:            lodiav1alpha1.UIDReference{Name: sourceName, UID: cp.UID},
 		KubernetesVersion: "v1.37.1",
 		Network:           cp.Spec.Network,
-		Snapshots:         lodiav1alpha1.BackupSnapshotLocation{SnapshotLocation: lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: prefix}, FromSecret: &lodiav1alpha1.StoreSecretFields{Region: new("eu-central-1")}},
-		StartedAt:         started.Status.StartedAt,
+		Snapshots: lodiav1alpha1.BackupSnapshotLocation{
+			SnapshotLocation: lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: prefix, Class: etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation]},
+			FromSecret:       &lodiav1alpha1.StoreSecretFields{Region: new("eu-central-1")},
+		},
+		StartedAt: started.Status.StartedAt,
 	}); started.Status.StartedAt == nil || !reflect.DeepEqual(started.Status, want) {
 		t.Fatalf("the started status is\n%+v\nwant\n%+v", started.Status, want)
 	}
@@ -1002,7 +1005,7 @@ func TestKeysHeldForAPredecessorBackupAreLetGo(t *testing.T) {
 	passes(t, r, src.ns, "b", readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, ""))
 }
 
-func TestABackupDeletedBeforeItIsSealedGoesAtOnce(t *testing.T) {
+func TestABackupDeletedBeforeItIsSealedGoesWithItsPartialCopy(t *testing.T) {
 	t.Parallel()
 	src := newSource(t, nil, nil)
 	r := src.reconciler(cached)
@@ -1016,12 +1019,23 @@ func TestABackupDeletedBeforeItIsSealedGoesAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	finishCopy(t, src.ns, task(backup.UID), druidv1alpha1.EtcdCopyBackupsTaskSucceeded, "")
-	if _, err := reconcileBackup(r, src.ns, backup.Name); err != nil {
-		t.Fatal(err)
+	for range 10 {
+		if apierrors.IsNotFound(k8s.Get(t.Context(), client.ObjectKeyFromObject(backup), &lodiav1alpha1.Backup{})) {
+			break
+		}
+		if _, err := reconcileBackup(r, src.ns, backup.Name); err != nil {
+			t.Fatal(err)
+		}
 	}
 	testenv.Eventually(t, func() error {
 		return gone(k8s.Get(t.Context(), client.ObjectKeyFromObject(backup), &lodiav1alpha1.Backup{}))
 	})
+	if calls := managerStore.callsTo(backup.Status.Snapshots.Prefix); len(calls) != 1 {
+		t.Errorf("the store was called %d times for the partial copy at %s, want once", len(calls), backup.Status.Snapshots.Prefix)
+	}
+	if err := gone(k8s.Get(t.Context(), client.ObjectKey{Namespace: src.ns, Name: task(backup.UID)}, &druidv1alpha1.EtcdCopyBackupsTask{})); err != nil {
+		t.Errorf("the copy task: %v", err)
+	}
 	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: src.ns, Name: "b.encryption-config"}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("a Backup deleted while it copied wrote its keys: %v", err)
 	}
@@ -1164,7 +1178,7 @@ func runBackupReconciler(t *testing.T, s *source) client.Reader {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := (&datastore.BackupReconciler{Druid: newDruid(), Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), EtcdClient: s.dial, Clock: clock.RealClock{}}).SetupWithManager(mgr, 1); err != nil {
+	if err := (&datastore.BackupReconciler{Druid: newDruid(), Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), EtcdClient: s.dial, Clock: clock.RealClock{}, Store: managerStore}).SetupWithManager(mgr, 1); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1523,7 +1537,7 @@ func TestABackupWaitsForTheCredentialsCopy(t *testing.T) {
 	t.Parallel()
 	src := newSource(t, nil, nil)
 	r := src.reconciler(cached)
-	hidden := &datastore.BackupReconciler{Druid: newDruid(), Client: cached, Reader: hiding{apiReader, "src-etcd-backup"}, EtcdClient: src.dial, Clock: clock.RealClock{}}
+	hidden := &datastore.BackupReconciler{Druid: newDruid(), Client: cached, Reader: hiding{apiReader, "src-etcd-backup"}, EtcdClient: src.dial, Clock: clock.RealClock{}, Store: managerStore}
 	created := createBackup(t, src.ns, "early", nil)
 	waiting := readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "no Secret src-etcd-backup, whose keys name part of the store")
 	for _, sealedYet := range []bool{false, true} {
@@ -1643,19 +1657,44 @@ func (c conflictOnce) Patch(ctx context.Context, obj client.Object, patch client
 
 func TestTheRestoreSourceFinalizer(t *testing.T) {
 	t.Parallel()
-	ns := namespace(t)
-	r := &datastore.BackupReconciler{Druid: newDruid(), Client: cached, Reader: apiReader, Clock: clock.RealClock{}}
+	ns, credentialsNamespace := namespace(t), namespace(t)
+	create(t, credentials(credentialsNamespace))
+	createClass(t, fullClass(ns, credentialsNamespace))
+	r := &datastore.BackupReconciler{Druid: newDruid(), Client: cached, Reader: apiReader, Clock: clock.RealClock{}, Store: managerStore}
 	pass := func(t *testing.T, r *datastore.BackupReconciler, name string) {
 		t.Helper()
-		if _, err := reconcileBackup(r, ns, name); err != nil {
-			t.Fatal(err)
+		for range 10 {
+			result, err := reconcileBackup(r, ns, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.RequeueAfter == 0 || result.RequeueAfter >= 10*time.Second || apierrors.IsNotFound(k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: name}, &lodiav1alpha1.Backup{})) {
+				return
+			}
 		}
+		t.Fatalf("ten passes of Backup %s did not settle", name)
+	}
+	untilError := func(r *datastore.BackupReconciler, name string) error {
+		for range 5 {
+			if _, err := reconcileBackup(r, ns, name); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	held := func(t *testing.T, name string) {
 		t.Helper()
 		b := getBackup(t, ns, name)
 		if !controllerutil.ContainsFinalizer(b, lodiav1alpha1.RestoreSourceFinalizer) {
 			t.Fatalf("Backup %s lacks %s: %v", name, lodiav1alpha1.RestoreSourceFinalizer, b.Finalizers)
+		}
+	}
+	heldBy := func(t *testing.T, name, holder string) {
+		t.Helper()
+		held(t, name)
+		c := meta.FindStatusCondition(getBackup(t, ns, name).Status.Conditions, lodiav1alpha1.ConditionCopyDeleted)
+		if c == nil || c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonDeleting || !strings.Contains(c.Message, "ControlPlane "+holder+",") {
+			t.Fatalf("Backup %s's CopyDeleted is %+v, want False, Deleting, held by ControlPlane %s", name, c, holder)
 		}
 	}
 	released := func(t *testing.T, name string) {
@@ -1699,10 +1738,10 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 		cp := restoring(t, "first", b.Name)
 		deleteBackup(t, b.Name)
 		pass(t, r, b.Name)
-		held(t, b.Name)
+		heldBy(t, b.Name, "first")
 		ownKeys(t, cp)
 		pass(t, r, b.Name)
-		held(t, b.Name)
+		heldBy(t, b.Name, "first")
 		completeRestore(t, cp, b)
 		pass(t, r, b.Name)
 		released(t, b.Name)
@@ -1713,7 +1752,7 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 		completeRestore(t, cp, b)
 		deleteBackup(t, b.Name)
 		pass(t, r, b.Name)
-		held(t, b.Name)
+		heldBy(t, b.Name, "keyless")
 		ownKeys(t, cp)
 		pass(t, r, b.Name)
 		released(t, b.Name)
@@ -1736,7 +1775,7 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 			completeRestore(t, cp, b)
 			deleteBackup(t, b.Name)
 			pass(t, r, b.Name)
-			held(t, b.Name)
+			heldBy(t, b.Name, c.backup)
 		})
 	}
 	t.Run("released by the ControlPlane's deletion", func(t *testing.T) {
@@ -1747,7 +1786,7 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 		create(t, cp)
 		deleteBackup(t, b.Name)
 		pass(t, r, b.Name)
-		held(t, b.Name)
+		heldBy(t, b.Name, "deleted")
 		if err := k8s.Delete(t.Context(), cp); err != nil {
 			t.Fatal(err)
 		}
@@ -1781,17 +1820,17 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 		b, _ := backup(t, "fresh", nil)
 		restoring(t, "fresh", b.Name)
 		deleteBackup(t, b.Name)
-		blind := &datastore.BackupReconciler{Druid: newDruid(), Client: missingControlPlanes{Client: cached}, Reader: apiReader, Clock: clock.RealClock{}}
+		blind := &datastore.BackupReconciler{Druid: newDruid(), Client: missingControlPlanes{Client: cached}, Reader: apiReader, Clock: clock.RealClock{}, Store: managerStore}
 		pass(t, blind, b.Name)
-		held(t, b.Name)
+		heldBy(t, b.Name, "fresh")
 	})
 	t.Run("keys the cache does not hold yet", func(t *testing.T) {
 		b, keys := backup(t, "uncached", nil)
 		cp := restoring(t, "uncached", b.Name)
 		deleteBackup(t, b.Name)
-		blind := &datastore.BackupReconciler{Druid: newDruid(), Client: uncachedSecret{Client: cached, name: keys.Name}, Reader: apiReader, Clock: clock.RealClock{}}
+		blind := &datastore.BackupReconciler{Druid: newDruid(), Client: uncachedSecret{Client: cached, name: keys.Name}, Reader: apiReader, Clock: clock.RealClock{}, Store: managerStore}
 		pass(t, blind, b.Name)
-		held(t, b.Name)
+		heldBy(t, b.Name, "uncached")
 		ownKeys(t, cp)
 		completeRestore(t, cp, b)
 		pass(t, blind, b.Name)
@@ -1803,8 +1842,8 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 	t.Run("held while the ControlPlanes cannot be listed", func(t *testing.T) {
 		b, _ := backup(t, "unlisted", nil)
 		deleteBackup(t, b.Name)
-		down := &datastore.BackupReconciler{Druid: newDruid(), Client: cached, Reader: unlistedControlPlanes{apiReader}, Clock: clock.RealClock{}}
-		if _, err := reconcileBackup(down, ns, b.Name); !errors.Is(err, errUnlisted) {
+		down := &datastore.BackupReconciler{Druid: newDruid(), Client: cached, Reader: unlistedControlPlanes{apiReader}, Clock: clock.RealClock{}, Store: managerStore}
+		if err := untilError(down, b.Name); !errors.Is(err, errUnlisted) {
 			t.Fatalf("a pass that cannot list the ControlPlanes returned %v, want the List's error", err)
 		}
 		held(t, b.Name)
@@ -1814,8 +1853,8 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 	t.Run("held while its keys cannot be read", func(t *testing.T) {
 		b, keys := backup(t, "unreadable", nil)
 		deleteBackup(t, b.Name)
-		down := &datastore.BackupReconciler{Druid: newDruid(), Client: cached, Reader: unreadableSecret{Reader: apiReader, name: keys.Name}, Clock: clock.RealClock{}}
-		if _, err := reconcileBackup(down, ns, b.Name); !errors.Is(err, errUnreadable) {
+		down := &datastore.BackupReconciler{Druid: newDruid(), Client: cached, Reader: unreadableSecret{Reader: apiReader, name: keys.Name}, Clock: clock.RealClock{}, Store: managerStore}
+		if err := untilError(down, b.Name); !errors.Is(err, errUnreadable) {
 			t.Fatalf("a pass that cannot read %s returned %v, want the Get's error", keys.Name, err)
 		}
 		held(t, b.Name)
@@ -1829,9 +1868,18 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 		b, keys := backup(t, "conflicting", nil)
 		deleteBackup(t, b.Name)
 		done := false
-		racing := &datastore.BackupReconciler{Druid: newDruid(), Client: conflictOnce{Client: cached, name: keys.Name, done: &done}, Reader: apiReader, Clock: clock.RealClock{}}
-		if result, err := reconcileBackup(racing, ns, b.Name); err != nil || result.RequeueAfter != time.Second {
-			t.Fatalf("a pass whose release of %s conflicts returned %+v, %v; want a requeue after a second", keys.Name, result, err)
+		racing := &datastore.BackupReconciler{Druid: newDruid(), Client: conflictOnce{Client: cached, name: keys.Name, done: &done}, Reader: apiReader, Clock: clock.RealClock{}, Store: managerStore}
+		for range 5 {
+			result, err := reconcileBackup(racing, ns, b.Name)
+			if done {
+				if err != nil || result.RequeueAfter != time.Second {
+					t.Fatalf("a pass whose release of %s conflicts returned %+v, %v; want a requeue after a second", keys.Name, result, err)
+				}
+				break
+			}
+		}
+		if !done {
+			t.Fatalf("five passes never released %s", keys.Name)
 		}
 		held(t, b.Name)
 		pass(t, r, b.Name)
@@ -1855,7 +1903,7 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 		}},
 		{"whose seal is lost", "unsealed-seal-lost", readyAs(metav1.ConditionFalse, lodiav1alpha1.ReasonSealLost, "the status did not come back")},
 	} {
-		t.Run("an unsealed Backup "+c.name+" goes at once, its keys first", func(t *testing.T) {
+		t.Run("an unsealed Backup "+c.name+" goes once its copy is deleted, its keys first", func(t *testing.T) {
 			b := sealedBackup(t, ns, c.backup, restoredSource, func(b *lodiav1alpha1.Backup) {
 				c.edit(b)
 				b.Finalizers = []string{lodiav1alpha1.RestoreSourceFinalizer}
@@ -1879,7 +1927,7 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 		cp := restoring(t, "unmarked", b.Name)
 		deleteBackup(t, b.Name)
 		writes := 0
-		refusing := &datastore.BackupReconciler{Druid: newDruid(), Client: refusingNth{Client: cached, writes: &writes, nth: 1}, Reader: apiReader, Clock: clock.RealClock{}}
+		refusing := &datastore.BackupReconciler{Druid: newDruid(), Client: refusingNth{Client: cached, writes: &writes, nth: 1}, Reader: apiReader, Clock: clock.RealClock{}, Store: managerStore}
 		if _, err := reconcileBackup(refusing, ns, b.Name); !errors.Is(err, errRefused) {
 			t.Fatalf("a pass whose mark is refused returned %v", err)
 		}
@@ -1888,7 +1936,7 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 		}
 		held(t, b.Name)
 		pass(t, r, b.Name)
-		held(t, b.Name)
+		heldBy(t, b.Name, "unmarked")
 		if !keysHeld(t, keys) {
 			t.Fatalf("the pass that marked Backup %s let %s go while a restore lacks it", b.Name, keys.Name)
 		}
@@ -1901,7 +1949,9 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 		released(t, b.Name)
 	})
 	t.Run("its keys outlast a foreground deletion and go first", func(t *testing.T) {
-		b, keys := backup(t, "foreground", nil)
+		b, keys := backup(t, "foreground", func(b *lodiav1alpha1.Backup) {
+			b.Annotations[lodiav1alpha1.KeepSnapshotsAnnotation] = "true"
+		})
 		cp := restoring(t, "foreground", b.Name)
 		deleteBackup(t, b.Name, client.PropagationPolicy(metav1.DeletePropagationForeground))
 		if err := k8s.Delete(t.Context(), keys); err != nil {
@@ -1919,7 +1969,7 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 			what string
 		}{{1, "the keys"}, {2, "the Backup"}} {
 			writes := 0
-			refusing := &datastore.BackupReconciler{Druid: newDruid(), Client: refusingNth{Client: cached, writes: &writes, nth: refused.nth}, Reader: apiReader, Clock: clock.RealClock{}}
+			refusing := &datastore.BackupReconciler{Druid: newDruid(), Client: refusingNth{Client: cached, writes: &writes, nth: refused.nth}, Reader: apiReader, Clock: clock.RealClock{}, Store: managerStore}
 			if _, err := reconcileBackup(refusing, ns, b.Name); !errors.Is(err, errRefused) {
 				t.Fatalf("a pass whose release of %s is refused returned %v", refused.what, err)
 			}
@@ -1938,7 +1988,7 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 			t.Fatal(err)
 		}
 		done := false
-		racing := &datastore.BackupReconciler{Druid: newDruid(), Client: conflictOnce{Client: cached, name: b.Name, before: func() { restoring(t, "late-foreground", b.Name) }, done: &done}, Reader: apiReader, Clock: clock.RealClock{}}
+		racing := &datastore.BackupReconciler{Druid: newDruid(), Client: conflictOnce{Client: cached, name: b.Name, before: func() { restoring(t, "late-foreground", b.Name) }, done: &done}, Reader: apiReader, Clock: clock.RealClock{}, Store: managerStore}
 		pass(t, racing, b.Name)
 		testenv.Eventually(t, func() error { return gone(k8s.Get(t.Context(), client.ObjectKeyFromObject(keys), &corev1.Secret{})) })
 		completeRestore(t, getControlPlane(t, ns, "late-foreground"), b)
@@ -1947,11 +1997,13 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 			t.Fatalf("Backup %s has finalizers %v, want only the garbage collector's", b.Name, finalizers)
 		}
 	})
-	t.Run("held by a restore created once its keys were let go in a background deletion", func(t *testing.T) {
-		b, keys := backup(t, "late-background", nil)
+	t.Run("held by a restore created once its keys were let go in a background deletion that keeps the copy", func(t *testing.T) {
+		b, keys := backup(t, "late-background", func(b *lodiav1alpha1.Backup) {
+			b.Annotations[lodiav1alpha1.KeepSnapshotsAnnotation] = "true"
+		})
 		deleteBackup(t, b.Name)
 		done := false
-		racing := &datastore.BackupReconciler{Druid: newDruid(), Client: conflictOnce{Client: cached, name: b.Name, before: func() { restoring(t, "late-background", b.Name) }, done: &done}, Reader: apiReader, Clock: clock.RealClock{}}
+		racing := &datastore.BackupReconciler{Druid: newDruid(), Client: conflictOnce{Client: cached, name: b.Name, before: func() { restoring(t, "late-background", b.Name) }, done: &done}, Reader: apiReader, Clock: clock.RealClock{}, Store: managerStore}
 		pass(t, racing, b.Name)
 		if keysHeld(t, keys) {
 			t.Fatalf("%s is still held after the release let it go", keys.Name)
@@ -1965,6 +2017,36 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 		completeRestore(t, late, b)
 		pass(t, r, b.Name)
 		released(t, b.Name)
+	})
+	t.Run("not held by a restore created once its keys were let go in a background deletion that deletes the copy", func(t *testing.T) {
+		b, keys := backup(t, "late-deleting", nil)
+		deleteBackup(t, b.Name)
+		done := false
+		racing := &datastore.BackupReconciler{Druid: newDruid(), Client: conflictOnce{Client: cached, name: b.Name, before: func() { restoring(t, "late-deleting", b.Name) }, done: &done}, Reader: apiReader, Clock: clock.RealClock{}, Store: managerStore}
+		for range 10 {
+			if done {
+				break
+			}
+			if _, err := reconcileBackup(racing, ns, b.Name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if keysHeld(t, keys) {
+			t.Fatalf("%s is still held after the release let it go", keys.Name)
+		}
+		pass(t, r, b.Name)
+		released(t, b.Name)
+	})
+	t.Run("a copy kept by the annotation goes with no call to the store", func(t *testing.T) {
+		b, _ := backup(t, "kept-copy", func(b *lodiav1alpha1.Backup) {
+			b.Annotations[lodiav1alpha1.KeepSnapshotsAnnotation] = "true"
+		})
+		deleteBackup(t, b.Name)
+		pass(t, r, b.Name)
+		released(t, b.Name)
+		if calls := managerStore.callsTo(b.Status.Snapshots.Prefix); len(calls) > 0 {
+			t.Fatalf("the store was called for a kept copy: %+v", calls)
+		}
 	})
 	keyless := func(t *testing.T, name string) *lodiav1alpha1.Backup {
 		t.Helper()
@@ -1997,8 +2079,8 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 		ownKeys(t, own)
 		deleteBackup(t, b.Name)
 		name := lodiav1alpha1.EncryptionConfigSecret.Name(own.Name)
-		down := &datastore.BackupReconciler{Druid: newDruid(), Client: cached, Reader: unreadableSecret{Reader: apiReader, name: name}, Clock: clock.RealClock{}}
-		if _, err := reconcileBackup(down, ns, b.Name); !errors.Is(err, errUnreadable) {
+		down := &datastore.BackupReconciler{Druid: newDruid(), Client: cached, Reader: unreadableSecret{Reader: apiReader, name: name}, Clock: clock.RealClock{}, Store: managerStore}
+		if err := untilError(down, b.Name); !errors.Is(err, errUnreadable) {
 			t.Fatalf("a pass that cannot read %s returned %v, want the Get's error", name, err)
 		}
 		held(t, b.Name)
@@ -2062,7 +2144,9 @@ func TestTheRestoreSourceFinalizerFollowsItsEvents(t *testing.T) {
 	for _, keysFirst := range []bool{false, true} {
 		name := map[bool]string{false: "restored-then-keyed", true: "keyed-then-restored"}[keysFirst]
 		t.Run(name, func(t *testing.T) {
-			s := &source{ns: namespace(t)}
+			s := &source{ns: namespace(t), credentials: namespace(t)}
+			create(t, credentials(s.credentials))
+			createClass(t, fullClass(s.ns, s.credentials))
 			backup := sealedBackup(t, s.ns, name, restoredSource, nil)
 			heldKeys(t, backup)
 			runBackupReconciler(t, s)

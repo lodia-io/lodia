@@ -1,0 +1,791 @@
+// Copyright 2026 The Lodia Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package datastore_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/controller/datastore"
+	"go.lodia.io/lodia/internal/etcddruid/druidtest"
+	"go.lodia.io/lodia/internal/objectstore"
+	"go.lodia.io/lodia/internal/testenv"
+)
+
+const doomedCP = "doomed"
+
+type doomed struct {
+	ns, credentials string
+	location        lodiav1alpha1.SnapshotLocation
+}
+
+func newDoomed(t *testing.T, paused bool, edit func(*lodiav1alpha1.DatastoreClass)) *doomed {
+	t.Helper()
+	d := &doomed{ns: namespace(t), credentials: namespace(t)}
+	create(t, credentials(d.credentials))
+	class := fullClass(d.ns, d.credentials)
+	class.Spec.Storage.ReclaimPolicy = "Delete"
+	if edit != nil {
+		edit(class)
+	}
+	createClass(t, class)
+	cp := controlPlane(d.ns, doomedCP, d.ns)
+	cp.Spec.Paused = new(paused)
+	create(t, cp)
+	writeGeneration(t, d.ns, doomedCP, 1)
+	testenv.Eventually(t, func() error {
+		if paused {
+			if _, err := passOf(t, d.reconciler(k8s), d.ns, doomedCP); err != nil {
+				return err
+			}
+		}
+		if d.location = getControlPlane(t, d.ns, doomedCP).Status.Snapshots; d.location == (lodiav1alpha1.SnapshotLocation{}) {
+			return errors.New("no status.snapshots yet")
+		}
+		return nil
+	})
+	return d
+}
+
+func (d *doomed) reconciler(c client.WithWatch) *datastore.Reconciler {
+	return operatorAt(unpaused(c), revision)
+}
+
+func (d *doomed) delete(t *testing.T, opts ...client.DeleteOption) {
+	t.Helper()
+	if err := k8s.Delete(t.Context(), getControlPlane(t, d.ns, doomedCP), opts...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (d *doomed) gone(t *testing.T) {
+	t.Helper()
+	testenv.Eventually(t, func() error {
+		return gone(k8s.Get(t.Context(), client.ObjectKey{Namespace: d.ns, Name: doomedCP}, &lodiav1alpha1.ControlPlane{}))
+	})
+}
+
+func (d *doomed) passes(t *testing.T, r *datastore.Reconciler, n int) {
+	t.Helper()
+	for range n {
+		if _, err := passOf(t, r, d.ns, doomedCP); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func (d *doomed) passUntilGone(t *testing.T, r *datastore.Reconciler) {
+	t.Helper()
+	for range 10 {
+		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: d.ns, Name: doomedCP}, &lodiav1alpha1.ControlPlane{}); apierrors.IsNotFound(err) {
+			return
+		}
+		if _, err := passOf(t, r, d.ns, doomedCP); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Fatal("ten passes did not finish the deletion")
+}
+
+func (d *doomed) deleting(t *testing.T) string {
+	t.Helper()
+	ready := meta.FindStatusCondition(getControlPlane(t, d.ns, doomedCP).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
+	if ready == nil || ready.Reason != lodiav1alpha1.ReasonDeleting {
+		t.Fatalf("DatastoreReady is %+v, want %s", ready, lodiav1alpha1.ReasonDeleting)
+	}
+	return ready.Message
+}
+
+func (d *doomed) noStoreCall(t *testing.T) {
+	t.Helper()
+	if calls := managerStore.callsTo(d.location.Prefix); len(calls) > 0 {
+		t.Errorf("the store was called for %s: %+v", d.location.Prefix, calls)
+	}
+}
+
+func (d *doomed) storeCalled(t *testing.T) {
+	t.Helper()
+	const accessKeyID = "spike-access"
+	calls := managerStore.callsTo(d.location.Prefix)
+	if len(calls) == 0 {
+		t.Fatalf("the store was never called for %s", d.location.Prefix)
+	}
+	for _, call := range calls {
+		if call.location != d.location || string(call.credentials["accessKeyID"]) != accessKeyID {
+			t.Errorf("the store was called at %+v with accessKeyID %q, want %+v with %q", call.location, call.credentials["accessKeyID"], d.location, accessKeyID)
+		}
+	}
+}
+
+func (d *doomed) copied(t *testing.T) *corev1.Secret {
+	t.Helper()
+	return getCopy(t, d.ns, doomedCP)
+}
+
+func releaseByHand(t *testing.T, obj client.Object) {
+	t.Helper()
+	err := k8s.Patch(t.Context(), obj, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`)))
+	if client.IgnoreNotFound(err) != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestADeletedTenantsSnapshotsGoOnceNothingWritesThere(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		write   func(t *testing.T, d *doomed) string
+		release func(t *testing.T, d *doomed)
+	}{
+		{"a member", func(t *testing.T, d *doomed) string {
+			if _, err := druidtest.MemberPod(t.Context(), k8s, d.ns, doomedCP, 0); err != nil {
+				t.Fatal(err)
+			}
+			return "pod doomed-etcd-0"
+		}, func(t *testing.T, d *doomed) {
+			if err := k8s.Delete(t.Context(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "doomed-etcd-0", Namespace: d.ns}}, client.GracePeriodSeconds(0)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a compaction Job", func(t *testing.T, d *doomed) string {
+			if _, err := druidtest.CompactionJob(t.Context(), k8s, d.ns, doomedCP); err != nil {
+				t.Fatal(err)
+			}
+			return "Job doomed-etcd-compactor"
+		}, func(t *testing.T, d *doomed) {
+			job := &metav1.PartialObjectMetadata{}
+			job.SetGroupVersionKind(schema.GroupVersionKind{Group: "batch", Version: "v1", Kind: "Job"})
+			job.Name, job.Namespace = "doomed-etcd-compactor", d.ns
+			if err := k8s.Delete(t.Context(), job, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"the restore's copy task", func(t *testing.T, d *doomed) string {
+			task := restoreTask(t, d)
+			if err := druidtest.HoldCopy(t.Context(), k8s, d.ns, task); err != nil {
+				t.Fatal(err)
+			}
+			return "EtcdCopyBackupsTask " + task
+		}, func(t *testing.T, d *doomed) {
+			if err := druidtest.ReleaseCopy(t.Context(), k8s, d.ns, "restore-"+string(getControlPlane(t, d.ns, doomedCP).UID)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a pod of the restore's copy", func(t *testing.T, d *doomed) string {
+			pod, err := druidtest.CopyPod(t.Context(), k8s, d.ns, "restore-"+string(getControlPlane(t, d.ns, doomedCP).UID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return "pod " + pod.Name
+		}, func(t *testing.T, d *doomed) {
+			pods := &corev1.PodList{}
+			if err := k8s.List(t.Context(), pods, client.InNamespace(d.ns)); err != nil {
+				t.Fatal(err)
+			}
+			for i := range pods.Items {
+				pods.Items[i].Status.Phase = corev1.PodFailed
+				if err := k8s.Status().Update(t.Context(), &pods.Items[i]); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			d := newDoomed(t, false, nil)
+			writer := c.write(t, d)
+			d.delete(t)
+			waitCondition(t, d.ns, doomedCP, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, writer+" still may")
+			consistently(t, func() error {
+				if calls := managerStore.callsTo(d.location.Prefix); len(calls) > 0 {
+					return fmt.Errorf("the store was called while %s may still write: %+v", writer, calls)
+				}
+				return nil
+			})
+			c.release(t, d)
+			if err := k8s.Patch(t.Context(), getControlPlane(t, d.ns, doomedCP), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"test.lodia.io/nudge":"1"}}}`))); err != nil {
+				t.Fatal(err)
+			}
+			d.gone(t)
+			d.storeCalled(t)
+			if err := gone(k8s.Get(t.Context(), client.ObjectKey{Namespace: d.ns, Name: doomedCP + "-etcd-backup"}, &corev1.Secret{})); err == nil {
+				return
+			}
+			if copied := d.copied(t); controllerutil.ContainsFinalizer(copied, lodiav1alpha1.DatastoreFinalizer) {
+				t.Errorf("the copy still holds %s once its ControlPlane is gone", lodiav1alpha1.DatastoreFinalizer)
+			}
+		})
+	}
+}
+
+func restoreTask(t *testing.T, d *doomed) string {
+	t.Helper()
+	cp := getControlPlane(t, d.ns, doomedCP)
+	name := "restore-" + string(cp.UID)
+	task := &druidv1alpha1.EtcdCopyBackupsTask{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: d.ns, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))}},
+		Spec:       druidv1alpha1.EtcdCopyBackupsTaskSpec{SourceStore: druidv1alpha1.StoreSpec{Prefix: "source"}, TargetStore: druidv1alpha1.StoreSpec{Prefix: d.location.Prefix}},
+	}
+	create(t, task)
+	return name
+}
+
+func TestATaskTheCacheDoesNotHoldYetStillWrites(t *testing.T) {
+	t.Parallel()
+	d := newDoomed(t, true, nil)
+	task := restoreTask(t, d)
+	unseen := interceptor.NewClient(k8s, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*druidv1alpha1.EtcdCopyBackupsTask); ok {
+				return apierrors.NewNotFound(schema.GroupResource{Group: druidv1alpha1.SchemeGroupVersion.Group, Resource: "etcdcopybackupstasks"}, key.Name)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	if err := druidtest.HoldCopy(t.Context(), k8s, d.ns, task); err != nil {
+		t.Fatal(err)
+	}
+	d.delete(t)
+	r := d.reconciler(unseen)
+	d.passes(t, r, 4)
+	if message := d.deleting(t); !strings.Contains(message, "EtcdCopyBackupsTask "+task) {
+		t.Errorf("DatastoreReady says %q, want it to wait for %s", message, task)
+	}
+	d.noStoreCall(t)
+	if err := druidtest.ReleaseCopy(t.Context(), k8s, d.ns, task); err != nil {
+		t.Fatal(err)
+	}
+	d.passUntilGone(t, r)
+	d.storeCalled(t)
+}
+
+func TestKeptSnapshotsWaitForNoWriter(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, why string
+		edit      func(t *testing.T, d *doomed)
+	}{
+		{"under Retain", "storage.reclaimPolicy is Retain", func(t *testing.T, d *doomed) {
+			editClass(t, d.ns, func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Storage.ReclaimPolicy = "Retain" })
+		}},
+		{"once the class is gone", "is gone", func(t *testing.T, d *doomed) {
+			if err := k8s.Delete(t.Context(), &lodiav1alpha1.DatastoreClass{ObjectMeta: metav1.ObjectMeta{Name: d.ns}}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"under the annotation", lodiav1alpha1.KeepSnapshotsAnnotation + ` is "true"`, func(t *testing.T, d *doomed) {
+			cp := getControlPlane(t, d.ns, doomedCP)
+			patch := client.MergeFrom(cp.DeepCopy())
+			metav1.SetMetaDataAnnotation(&cp.ObjectMeta, lodiav1alpha1.KeepSnapshotsAnnotation, "true")
+			if err := k8s.Patch(t.Context(), cp, patch); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"of another namespace", "this ControlPlane's own", func(t *testing.T, d *doomed) {
+			movePrefix(t, d, "prod/0c4f5d6e-1a2b-4c3d-8e9f-0a1b2c3d4e5f/controlplanes/"+string(getControlPlane(t, d.ns, doomedCP).UID))
+		}},
+		{"of another ControlPlane", "this ControlPlane's own", func(t *testing.T, d *doomed) {
+			movePrefix(t, d, "prod/"+string(namespaceUID(t, d.ns))+"/controlplanes/7f6e5d4c-3b2a-4190-8f7e-6d5c4b3a2918")
+		}},
+		{"of a Backup", "this ControlPlane's own", func(t *testing.T, d *doomed) {
+			movePrefix(t, d, "prod/"+string(namespaceUID(t, d.ns))+"/backups/"+string(getControlPlane(t, d.ns, doomedCP).UID))
+		}},
+		{"of a segment that only ends in the namespace's UID", "this ControlPlane's own", func(t *testing.T, d *doomed) {
+			movePrefix(t, d, "prod/x"+string(namespaceUID(t, d.ns))+"/controlplanes/"+string(getControlPlane(t, d.ns, doomedCP).UID))
+		}},
+		{"of the namespace", "this ControlPlane's own", func(t *testing.T, d *doomed) {
+			movePrefix(t, d, "prod/"+string(namespaceUID(t, d.ns)))
+		}},
+		{"with an empty segment", "not spelled as path.Clean spells it", func(t *testing.T, d *doomed) {
+			movePrefix(t, d, "prod//"+string(namespaceUID(t, d.ns))+"/controlplanes/"+string(getControlPlane(t, d.ns, doomedCP).UID))
+		}},
+		{"with a . segment", "not spelled as path.Clean spells it", func(t *testing.T, d *doomed) {
+			movePrefix(t, d, "prod/./"+string(namespaceUID(t, d.ns))+"/controlplanes/"+string(getControlPlane(t, d.ns, doomedCP).UID))
+		}},
+		{"with a leading slash", "begins with /", func(t *testing.T, d *doomed) {
+			movePrefix(t, d, "/prod/"+string(namespaceUID(t, d.ns))+"/controlplanes/"+string(getControlPlane(t, d.ns, doomedCP).UID))
+		}},
+		{"with a leading .. segment", "begins with / or a .. segment", func(t *testing.T, d *doomed) {
+			movePrefix(t, d, "../"+string(namespaceUID(t, d.ns))+"/controlplanes/"+string(getControlPlane(t, d.ns, doomedCP).UID))
+		}},
+		{"recorded on GCS while the class names S3", "not on GCS", func(t *testing.T, d *doomed) {
+			editStore(t, d.ns, doomedCP, `{"spec":{"backup":{"store":{"provider":"GCS"}}}}`)
+			grant(t, getControlPlane(t, d.ns, doomedCP), previousRevision)
+			d.passes(t, d.reconciler(k8s), 1)
+		}},
+		{"of an Etcd whose class record is not one the status takes", "recorded no class", func(t *testing.T, d *doomed) {
+			etcd := getEtcd(t, d.ns, doomedCP)
+			patch := client.MergeFrom(etcd.DeepCopy())
+			metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, lodiav1alpha1.DatastoreClassGenerationAnnotation, "first")
+			if err := k8s.Patch(t.Context(), etcd, patch); err != nil {
+				t.Fatal(err)
+			}
+			grant(t, getControlPlane(t, d.ns, doomedCP), previousRevision)
+			d.passes(t, d.reconciler(k8s), 1)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			d := newDoomed(t, true, nil)
+			c.edit(t, d)
+			kept := getControlPlane(t, d.ns, doomedCP).Status.Snapshots
+			if kept == (lodiav1alpha1.SnapshotLocation{}) {
+				t.Fatal("no status.snapshots to keep")
+			}
+			d.location = kept
+			if _, err := druidtest.MemberPod(t.Context(), k8s, d.ns, doomedCP, 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := k8s.Delete(t.Context(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "doomed-etcd-0", Namespace: d.ns}}); err != nil {
+				t.Fatal(err)
+			}
+			d.delete(t)
+			r := d.reconciler(k8s)
+			d.passes(t, r, 2)
+			if message := d.deleting(t); !strings.Contains(message, "its snapshots at "+where(kept)+" stay, since") || !strings.Contains(message, c.why) {
+				t.Errorf("DatastoreReady says %q, want the snapshots at %s kept because %s", message, where(kept), c.why)
+			}
+			if snapshots := getControlPlane(t, d.ns, doomedCP).Status.Snapshots; snapshots != (lodiav1alpha1.SnapshotLocation{}) {
+				t.Errorf("the pass that keeps the snapshots left status.snapshots %+v", snapshots)
+			}
+			d.passUntilGone(t, r)
+			d.noStoreCall(t)
+		})
+	}
+}
+
+func where(location lodiav1alpha1.SnapshotLocation) string {
+	store := string(location.Provider)
+	if location.Endpoint != "" {
+		store += " " + location.Endpoint
+	}
+	return store + " " + location.Bucket + "/" + location.Prefix
+}
+
+func movePrefix(t *testing.T, d *doomed, prefix string) {
+	t.Helper()
+	quoted, err := json.Marshal(prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	editStore(t, d.ns, doomedCP, `{"spec":{"backup":{"store":{"prefix":`+string(quoted)+`}}}}`)
+	grant(t, getControlPlane(t, d.ns, doomedCP), previousRevision)
+	d.passes(t, d.reconciler(k8s), 1)
+	if got := getControlPlane(t, d.ns, doomedCP).Status.Snapshots.Prefix; got != prefix {
+		t.Fatalf("status.snapshots.prefix is %s, want the edited %s", got, prefix)
+	}
+}
+
+func TestADeletionEndsOnAnEtcdPrefixTheStatusCannotCarry(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, character string }{
+		{"with \\x01", "\x01"},
+		{"with DEL", "\x7f"},
+		{"with U+0080", "\u0080"},
+		{"with U+FFFE", "\U0000fffe"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			d := newDoomed(t, true, nil)
+			edited := "prod" + c.character + "x/" + string(namespaceUID(t, d.ns)) + "/controlplanes/" + string(getControlPlane(t, d.ns, doomedCP).UID)
+			quoted, err := json.Marshal(edited)
+			if err != nil {
+				t.Fatal(err)
+			}
+			editStore(t, d.ns, doomedCP, `{"spec":{"backup":{"store":{"prefix":`+string(quoted)+`}}}}`)
+			d.delete(t)
+			r := d.reconciler(k8s)
+			d.passes(t, r, 1)
+			status := getControlPlane(t, d.ns, doomedCP).Status
+			if status.Snapshots != (lodiav1alpha1.SnapshotLocation{}) {
+				t.Errorf("status.snapshots is %+q, want none for a prefix the status cannot carry", status.Snapshots)
+			}
+			if backup := meta.FindStatusCondition(status.Conditions, lodiav1alpha1.ConditionBackupReady); backup == nil || backup.Reason != lodiav1alpha1.ReasonStoreUnsupported || !strings.Contains(backup.Message, "its prefix holds a control character, U+FFFE or U+FFFF") {
+				t.Errorf("BackupReady is %+v, want %s naming the prefix's character", backup, lodiav1alpha1.ReasonStoreUnsupported)
+			}
+			d.passUntilGone(t, r)
+			d.noStoreCall(t)
+			if calls := managerStore.callsTo(edited); len(calls) > 0 {
+				t.Errorf("the store was called for the edited prefix: %+v", calls)
+			}
+		})
+	}
+}
+
+func TestTheRecordedProviderDecides(t *testing.T) {
+	t.Parallel()
+	d := newDoomed(t, true, nil)
+	editClass(t, d.ns, func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Backup.Store.Provider = "GCS" })
+	d.passes(t, d.reconciler(k8s), 1)
+	if got := getControlPlane(t, d.ns, doomedCP).Status.Snapshots; got != d.location {
+		t.Fatalf("a class edit not granted moved status.snapshots to %+v", got)
+	}
+	d.delete(t)
+	d.passUntilGone(t, d.reconciler(k8s))
+	d.storeCalled(t)
+}
+
+func TestTheClassIsReadLive(t *testing.T) {
+	t.Parallel()
+	d := newDoomed(t, true, nil)
+	editClass(t, d.ns, func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Storage.ReclaimPolicy = "Retain" })
+	stale := interceptor.NewClient(k8s, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if err := c.Get(ctx, key, obj, opts...); err != nil {
+				return err
+			}
+			if class, ok := obj.(*lodiav1alpha1.DatastoreClass); ok {
+				class.Spec.Storage.ReclaimPolicy = "Delete"
+			}
+			return nil
+		},
+	})
+	d.delete(t)
+	d.passUntilGone(t, operatorAt(unpaused(stale), revision))
+	d.noStoreCall(t)
+}
+
+func TestAStoreThatRefusesHoldsTheDeletionUntilItIsSetRight(t *testing.T) {
+	t.Parallel()
+	d := newDoomed(t, true, nil)
+	managerStore.answer(d.location.Prefix, storeAnswer{err: &objectstore.Refused{Code: "AccessDenied", Message: "the fake store answers AccessDenied"}})
+	d.delete(t)
+	d.passes(t, d.reconciler(k8s), 2)
+	if message := d.deleting(t); !strings.Contains(message, "the store refuses to delete its snapshots at "+where(d.location)+": AccessDenied: the fake store answers AccessDenied") {
+		t.Errorf("DatastoreReady says %q, want the store's refusal", message)
+	}
+	if result := mustPass(t, d.reconciler(k8s), d.ns, doomedCP); result.RequeueAfter != time.Minute {
+		t.Errorf("a refused pass requeues after %s, want a minute", result.RequeueAfter)
+	}
+	if !controllerutil.ContainsFinalizer(d.copied(t), lodiav1alpha1.DatastoreFinalizer) {
+		t.Error("the copy was let go while the snapshots wait")
+	}
+	managerStore.answer(d.location.Prefix, storeAnswer{err: errors.New("injected: the store did not answer")})
+	if _, err := passOf(t, d.reconciler(k8s), d.ns, doomedCP); err == nil || !strings.Contains(err.Error(), "the store did not answer") {
+		t.Errorf("a failed call returned %v, want its error", err)
+	}
+	if message := d.deleting(t); !strings.Contains(message, "failed and is retried: delete the snapshots at") {
+		t.Errorf("DatastoreReady says %q, want the failure", message)
+	}
+	managerStore.answer(d.location.Prefix, storeAnswer{progress: objectstore.Progress{Deleted: 1000}}, storeAnswer{progress: objectstore.Progress{Empty: true, Deleted: 3}})
+	if result := mustPass(t, d.reconciler(k8s), d.ns, doomedCP); result.RequeueAfter != time.Second {
+		t.Errorf("a pass that left the prefix not empty requeues after %s, want a second", result.RequeueAfter)
+	}
+	d.passUntilGone(t, d.reconciler(k8s))
+}
+
+func TestNoWorkerWaitsForAStoreCall(t *testing.T) {
+	t.Parallel()
+	d := newDoomed(t, true, nil)
+	managerStore.answer(d.location.Prefix, storeAnswer{err: objectstore.ErrBusy})
+	d.delete(t)
+	r := d.reconciler(k8s)
+	d.passes(t, r, 1)
+	if result := mustPass(t, r, d.ns, doomedCP); result.RequeueAfter != 10*time.Second {
+		t.Errorf("a pass that found no free store call requeues after %s, want 10 s", result.RequeueAfter)
+	}
+	if message := d.deleting(t); !strings.Contains(message, "go once a call to a store is free") {
+		t.Errorf("DatastoreReady says %q, want the wait for a store call", message)
+	}
+	managerStore.answer(d.location.Prefix)
+	d.passUntilGone(t, r)
+}
+
+func TestTheSnapshotsGoBeforeTheClaimsAndTheCopyLast(t *testing.T) {
+	t.Parallel()
+	d := newDoomed(t, true, nil)
+	create(t, claim(d.ns, "doomed-etcd-doomed-etcd-0", druidv1alpha1.GetDefaultLabels(metav1.ObjectMeta{Name: "doomed-etcd"})))
+	errClaims := errors.New("injected: the claim cannot be deleted")
+	stuck := interceptor.NewClient(k8s, interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if _, ok := obj.(*corev1.PersistentVolumeClaim); ok {
+				return errClaims
+			}
+			return c.Delete(ctx, obj, opts...)
+		},
+	})
+	d.delete(t)
+	r := d.reconciler(stuck)
+	for range 4 {
+		if _, err := passOf(t, r, d.ns, doomedCP); errors.Is(err, errClaims) {
+			break
+		}
+	}
+	d.storeCalled(t)
+	if snapshots := getControlPlane(t, d.ns, doomedCP).Status.Snapshots; snapshots != (lodiav1alpha1.SnapshotLocation{}) {
+		t.Errorf("status.snapshots is %+v once the prefix is empty", snapshots)
+	}
+	if !controllerutil.ContainsFinalizer(d.copied(t), lodiav1alpha1.DatastoreFinalizer) {
+		t.Error("the copy was let go before the claims")
+	}
+	d.passUntilGone(t, d.reconciler(k8s))
+}
+
+func TestARunAgainAfterTheSnapshotsWentNeedsNeitherTheCopyNorTheClass(t *testing.T) {
+	t.Parallel()
+	d := newDoomed(t, true, nil)
+	d.delete(t)
+	r := d.reconciler(k8s)
+	for range 4 {
+		mustPass(t, r, d.ns, doomedCP)
+		if len(managerStore.callsTo(d.location.Prefix)) > 0 {
+			break
+		}
+	}
+	d.storeCalled(t)
+	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: d.ns, Name: doomedCP}, &lodiav1alpha1.ControlPlane{}); err != nil {
+		t.Fatalf("the pass that found the prefix empty finished the deletion: %v; its finalizer patch conflicts after its status write", err)
+	}
+	copied := d.copied(t)
+	if err := k8s.Delete(t.Context(), copied); err != nil {
+		t.Fatal(err)
+	}
+	releaseByHand(t, copied)
+	if err := k8s.Delete(t.Context(), &lodiav1alpha1.DatastoreClass{ObjectMeta: metav1.ObjectMeta{Name: d.ns}}); err != nil {
+		t.Fatal(err)
+	}
+	d.passUntilGone(t, r)
+	if calls := managerStore.callsTo(d.location.Prefix); len(calls) != 1 {
+		t.Errorf("the store was called %d times, want once", len(calls))
+	}
+}
+
+func TestAKeepIsFinal(t *testing.T) {
+	t.Parallel()
+	d := newDoomed(t, true, func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Storage.ReclaimPolicy = "Retain" })
+	d.delete(t)
+	r := d.reconciler(k8s)
+	d.passes(t, r, 2)
+	if snapshots := getControlPlane(t, d.ns, doomedCP).Status.Snapshots; snapshots != (lodiav1alpha1.SnapshotLocation{}) {
+		t.Fatalf("the pass that keeps the snapshots left status.snapshots %+v", snapshots)
+	}
+	editClass(t, d.ns, func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Storage.ReclaimPolicy = "Delete" })
+	d.passUntilGone(t, r)
+	d.noStoreCall(t)
+}
+
+func TestAKeyRotationDuringAHeldDeletionReachesTheCopy(t *testing.T) {
+	t.Parallel()
+	refused := storeAnswer{err: &objectstore.Refused{Code: "InvalidAccessKeyId", Message: "the fake store answers InvalidAccessKeyId"}}
+	rotate := func(t *testing.T, d *doomed, data map[string]string) {
+		t.Helper()
+		source := credentials(d.credentials)
+		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(source), source); err != nil {
+			t.Fatal(err)
+		}
+		for key, value := range data {
+			source.Data[key] = []byte(value)
+		}
+		if err := k8s.Update(t.Context(), source); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("reaches the copy, the class's region laid over the Secret", func(t *testing.T) {
+		t.Parallel()
+		d := newDoomed(t, true, nil)
+		managerStore.answer(d.location.Prefix, refused)
+		d.delete(t)
+		r := d.reconciler(k8s)
+		d.passes(t, r, 2)
+		rotate(t, d, map[string]string{"accessKeyID": "rotated-access"})
+		managerStore.answer(d.location.Prefix)
+		d.passUntilGone(t, r)
+		calls := managerStore.callsTo(d.location.Prefix)
+		last := calls[len(calls)-1].credentials
+		if string(last["accessKeyID"]) != "rotated-access" || string(last["region"]) != "eu-central-1" {
+			t.Errorf("the last call took accessKeyID %q and region %q, want the rotated key and the class's region", last["accessKeyID"], last["region"])
+		}
+	})
+	t.Run("not from a Secret that names another store", func(t *testing.T) {
+		t.Parallel()
+		d := newDoomed(t, true, nil)
+		managerStore.answer(d.location.Prefix, refused)
+		d.delete(t)
+		r := d.reconciler(k8s)
+		d.passes(t, r, 2)
+		rotate(t, d, map[string]string{"accessKeyID": "another-accounts", "endpoint": "https://s3.elsewhere.test"})
+		d.passes(t, r, 1)
+		if got := string(d.copied(t).Data["accessKeyID"]); got != "spike-access" {
+			t.Errorf("the copy took accessKeyID %q from a Secret that names another store", got)
+		}
+		managerStore.answer(d.location.Prefix)
+		d.passUntilGone(t, r)
+		d.storeCalled(t)
+	})
+	t.Run("not from a class that names another store", func(t *testing.T) {
+		t.Parallel()
+		d := newDoomed(t, true, nil)
+		managerStore.answer(d.location.Prefix, refused)
+		d.delete(t)
+		r := d.reconciler(k8s)
+		d.passes(t, r, 2)
+		editClass(t, d.ns, func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Backup.Store.Bucket = "lodia-backups-moved" })
+		rotate(t, d, map[string]string{"accessKeyID": "rotated-access"})
+		d.passes(t, r, 1)
+		if got := string(d.copied(t).Data["accessKeyID"]); got != "spike-access" {
+			t.Errorf("the copy took accessKeyID %q from a class that names another store", got)
+		}
+		managerStore.answer(d.location.Prefix)
+		d.passUntilGone(t, r)
+		d.storeCalled(t)
+	})
+	t.Run("not into a copy that is gone", func(t *testing.T) {
+		t.Parallel()
+		d := newDoomed(t, true, nil)
+		managerStore.answer(d.location.Prefix, refused)
+		d.delete(t)
+		r := d.reconciler(k8s)
+		d.passes(t, r, 2)
+		copied := d.copied(t)
+		if err := k8s.Delete(t.Context(), copied); err != nil {
+			t.Fatal(err)
+		}
+		releaseByHand(t, copied)
+		rotate(t, d, map[string]string{"accessKeyID": "rotated-access"})
+		d.passes(t, r, 2)
+		if err := gone(k8s.Get(t.Context(), client.ObjectKeyFromObject(copied), &corev1.Secret{})); err != nil {
+			t.Errorf("the copy: %v; a deletion never creates it", err)
+		}
+		if message := d.deleting(t); !strings.Contains(message, "Secret doomed-etcd-backup, whose keys delete them, is gone") {
+			t.Errorf("DatastoreReady says %q, want the copy gone", message)
+		}
+	})
+}
+
+func TestTheCopyOutlivesWhatDeletesItBeforeItsControlPlane(t *testing.T) {
+	t.Parallel()
+	t.Run("a foreground deletion", func(t *testing.T) {
+		t.Parallel()
+		d := newDoomed(t, false, nil)
+		copied := d.copied(t)
+		if err := k8s.Delete(t.Context(), copied); err != nil {
+			t.Fatal(err)
+		}
+		d.delete(t, client.PropagationPolicy(metav1.DeletePropagationForeground))
+		testenv.Eventually(t, func() error {
+			if controllerutil.ContainsFinalizer(getControlPlane(t, d.ns, doomedCP), lodiav1alpha1.DatastoreFinalizer) {
+				return errors.New("the ControlPlane still holds its finalizer")
+			}
+			return gone(k8s.Get(t.Context(), client.ObjectKeyFromObject(copied), &corev1.Secret{}))
+		})
+		d.storeCalled(t)
+		releaseByHand(t, getControlPlane(t, d.ns, doomedCP))
+	})
+	t.Run("a namespace's deletion", func(t *testing.T) {
+		t.Parallel()
+		d := newDoomed(t, false, nil)
+		copied := d.copied(t)
+		if err := k8s.Delete(t.Context(), copied); err != nil {
+			t.Fatal(err)
+		}
+		if err := k8s.Delete(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: d.ns}}); err != nil {
+			t.Fatal(err)
+		}
+		d.delete(t)
+		d.gone(t)
+		d.storeCalled(t)
+	})
+}
+
+func TestACopyWhoseControlPlaneWentWithoutItIsLetGo(t *testing.T) {
+	t.Parallel()
+	t.Run("by the pass that finds the ControlPlane gone", func(t *testing.T) {
+		t.Parallel()
+		d := newDoomed(t, false, nil)
+		pause(t, d.ns, doomedCP)
+		cp := getControlPlane(t, d.ns, doomedCP)
+		d.delete(t)
+		releaseByHand(t, cp)
+		d.gone(t)
+		testenv.Eventually(t, func() error {
+			if copied := d.copied(t); controllerutil.ContainsFinalizer(copied, lodiav1alpha1.DatastoreFinalizer) {
+				return fmt.Errorf("the copy holds %v", copied.Finalizers)
+			}
+			return nil
+		})
+		d.noStoreCall(t)
+	})
+	t.Run("by the early return of a foreground deletion", func(t *testing.T) {
+		t.Parallel()
+		d := newDoomed(t, true, nil)
+		d.delete(t, client.PropagationPolicy(metav1.DeletePropagationForeground))
+		cp := getControlPlane(t, d.ns, doomedCP)
+		patch := client.MergeFrom(cp.DeepCopy())
+		controllerutil.RemoveFinalizer(cp, lodiav1alpha1.DatastoreFinalizer)
+		if err := k8s.Patch(t.Context(), cp, patch); err != nil {
+			t.Fatal(err)
+		}
+		d.passes(t, d.reconciler(k8s), 1)
+		if copied := d.copied(t); controllerutil.ContainsFinalizer(copied, lodiav1alpha1.DatastoreFinalizer) {
+			t.Errorf("the copy holds %v, which keeps the ControlPlane in its foreground deletion", copied.Finalizers)
+		}
+		d.noStoreCall(t)
+		releaseByHand(t, getControlPlane(t, d.ns, doomedCP))
+	})
+	t.Run("by the pass after a live read of the ControlPlane failed", func(t *testing.T) {
+		t.Parallel()
+		d := newDoomed(t, true, nil)
+		errRead := errors.New("injected: the API server did not answer")
+		reads := 0
+		r := d.reconciler(cacheMisses(k8s))
+		r.Reader = interceptor.NewClient(k8s, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
+					if reads++; reads == 1 {
+						return errRead
+					}
+					return apierrors.NewNotFound(lodiav1alpha1.GroupVersion.WithResource("controlplanes").GroupResource(), key.Name)
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+		if _, err := passOf(t, r, d.ns, doomedCP); !errors.Is(err, errRead) {
+			t.Fatalf("the pass whose live read failed returned %v, want its error", err)
+		}
+		if copied := d.copied(t); !controllerutil.ContainsFinalizer(copied, lodiav1alpha1.DatastoreFinalizer) {
+			t.Fatal("the copy was let go on a read that failed")
+		}
+		mustPass(t, r, d.ns, doomedCP)
+		if copied := d.copied(t); controllerutil.ContainsFinalizer(copied, lodiav1alpha1.DatastoreFinalizer) {
+			t.Errorf("the copy holds %v after a pass that read its ControlPlane gone", copied.Finalizers)
+		}
+	})
+}
+
+func cacheMisses(c client.WithWatch) client.WithWatch {
+	return interceptor.NewClient(c, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
+				return apierrors.NewNotFound(lodiav1alpha1.GroupVersion.WithResource("controlplanes").GroupResource(), key.Name)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+}
+
+func TestTheCopyOfAControlPlaneTheCacheMissesIsKept(t *testing.T) {
+	t.Parallel()
+	d := newDoomed(t, true, nil)
+	d.passes(t, d.reconciler(cacheMisses(k8s)), 1)
+	if copied := d.copied(t); !controllerutil.ContainsFinalizer(copied, lodiav1alpha1.DatastoreFinalizer) {
+		t.Errorf("the copy holds %v after a pass whose cache missed its ControlPlane, which exists", copied.Finalizers)
+	}
+}

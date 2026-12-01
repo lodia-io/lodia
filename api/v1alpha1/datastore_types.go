@@ -132,7 +132,9 @@ type EtcdStorage struct {
 	// +required
 	Size resource.Quantity `json:"size"`
 
-	// reclaimPolicy is what happens to the volumes of a deleted ControlPlane.
+	// reclaimPolicy is what happens to the volumes and the continuous
+	// snapshots of a deleted ControlPlane: Delete deletes both, Retain keeps
+	// both, and a class that is gone keeps both.
 	// +optional
 	// +kubebuilder:default=Retain
 	// +kubebuilder:validation:Enum=Delete;Retain
@@ -181,11 +183,18 @@ type BackupStore struct {
 
 	// prefix inside the bucket; each ControlPlane's snapshots go under
 	// <prefix>/<namespace UID>/controlplanes/<ControlPlane UID>. It neither
-	// contains v1/ nor ends in v1, which etcd-backup-restore would misread.
+	// contains v1/ nor ends in v1, which etcd-backup-restore would misread,
+	// does not begin with /, which a store may drop from a key while it
+	// lists a prefix as given, and holds no .. segment, which a store may
+	// refuse in a key, and no control character, U+FFFE or U+FFFF, which a
+	// store may refuse in a key and the API server in an apply of the Etcd.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:XValidation:rule="!(self + '/').contains('v1/')",message="must neither contain v1/ nor end in v1: etcd-backup-restore's snapshot parser takes the last v1/ in a key for its layout and would ignore every snapshot under this prefix"
+	// +kubebuilder:validation:XValidation:rule="!self.startsWith('/')",message="must not begin with /: a store may keep a key without its leading slash while it lists a prefix as given, so neither a restore nor a deletion would find the snapshots under this prefix"
+	// +kubebuilder:validation:XValidation:rule="!('/' + self + '/').contains('/../')",message="must not hold a .. segment: a store may refuse a key with one, so no snapshot would be written under this prefix and its deletion could not list it"
+	// +kubebuilder:validation:XValidation:rule="!self.matches(r'[\\p{Cc}\\x{FFFE}\\x{FFFF}]')",message="must not hold a control character, U+FFFE or U+FFFF: a store may refuse a key with one, or fail a listing under it, and the API server refuses an apply of an Etcd that names most of them, so no snapshot would be written under this prefix and its deletion could not list it"
 	Prefix string `json:"prefix,omitempty"`
 
 	// region of the bucket.

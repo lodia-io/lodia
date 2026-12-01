@@ -21,6 +21,7 @@ spec:
 #     endpoint: https://s3.eu-central-1.amazonaws.com
 #     bucket: lodia-backups
 #     prefix: prod/<namespace UID>/backups/<Backup UID>
+#     class: fast-ssd                       # whose credentials delete the copy with the Backup
 #   seal:
 #     revision: 184739                      # of /lodia.io/backups/<Backup UID> in prod-eu's etcd
 #     quotaBackendBytes: 4Gi                # prod-eu's etcd quota when sealed
