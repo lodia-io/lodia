@@ -1128,7 +1128,9 @@ func (r *Reconciler) encryptionConfig(ctx context.Context, t *tenant) error {
 // lost status.restore is rebuilt while the API server runs. A Get that finds
 // nothing leaves its object empty: an absent Backup has no UID, an absent
 // Secret is not the Backup's. Keys being deleted are taken: the backup
-// reconciler holds them until this restore has them. A Backup no restore
+// reconciler holds them until this restore has them, once the Backup's copy
+// is marked as going only for a restore registered on it before the mark or
+// completed. A Backup no restore
 // waits for, and keys that cannot be read, which nothing writes again, fail
 // the restore.
 func (r *Reconciler) backupKeys(ctx context.Context, t *tenant) error {

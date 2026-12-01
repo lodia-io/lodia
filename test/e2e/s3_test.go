@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
 const (
@@ -37,6 +40,7 @@ func startStore(ctx context.Context, t *testing.T, k8s client.Client) {
 	access, secret := random(t, 10), random(t, 20)
 	labels := map[string]string{"app.kubernetes.io/name": "versitygw"}
 	keys := map[string]string{"accessKeyID": access, "secretAccessKey": secret}
+	namespacesGone(ctx, t, k8s, s3Namespace)
 	create(ctx, t, k8s, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: s3Namespace}})
 	create(ctx, t, k8s, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: s3Namespace, Name: "root"}, StringData: keys})
 	create(ctx, t, k8s, &appsv1.Deployment{
@@ -79,6 +83,43 @@ func startStore(ctx context.Context, t *testing.T, k8s client.Client) {
 	runAWS(ctx, t, k8s, "bucket", "s3api", "create-bucket", "--bucket", s3Bucket)
 	keys["region"], keys["s3ForcePathStyle"] = s3Region, "true"
 	create(ctx, t, k8s, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: operatorNamespace, Name: s3Secret}, StringData: keys})
+}
+
+func closeStoreTenant(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, class string) {
+	t.Helper()
+	if k8s == nil {
+		return
+	}
+	namespacesGone(ctx, t, k8s, key.Namespace)
+	if err := client.IgnoreNotFound(k8s.Delete(ctx, &lodiav1alpha1.DatastoreClass{ObjectMeta: metav1.ObjectMeta{Name: class}})); err != nil {
+		t.Error(err)
+	}
+	stopStore(ctx, t, k8s)
+}
+
+func stopStore(ctx context.Context, t *testing.T, k8s client.Client) {
+	t.Helper()
+	if err := client.IgnoreNotFound(k8s.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: operatorNamespace, Name: s3Secret}})); err != nil {
+		t.Error(err)
+	}
+	namespacesGone(ctx, t, k8s, s3Namespace)
+}
+
+func namespacesGone(ctx context.Context, t *testing.T, k8s client.Client, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		if err := client.IgnoreNotFound(k8s.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})); err != nil {
+			t.Error(err)
+		}
+	}
+	until(ctx, t, 5*time.Minute, "namespaces "+strings.Join(names, ", ")+" are gone", func(ctx context.Context) error {
+		for _, name := range names {
+			if err := gone(k8s.Get(ctx, client.ObjectKey{Name: name}, &corev1.Namespace{})); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+		}
+		return nil
+	})
 }
 
 func rootKey(name, key string) corev1.EnvVar {

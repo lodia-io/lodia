@@ -589,7 +589,7 @@ func TestRestoreGate(t *testing.T) {
 			})
 			return ctx
 		}).
-		Assess("11. the Backup, deleted before the new a had an Etcd, goes once both restores of it are complete, and leaves only its copy in the bucket", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("11. the Backup, deleted before the new a had an Etcd, goes once both restores of it are complete, and its copy with it", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			var early []string
 			until(ctx, t, 5*time.Minute, "Backup "+backup.Name+" is gone", func(ctx context.Context) error {
 				left := &lodiav1alpha1.Backup{}
@@ -660,24 +660,16 @@ func TestRestoreGate(t *testing.T) {
 			}
 			prefix := backup.Status.Snapshots.Prefix + "/"
 			logs := kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig())
-			left := strings.Fields(string(awsOutput(ctx, t, k8s, logs, "left-"+backup.Name, "s3api", "list-objects-v2", "--bucket", s3Bucket, "--prefix", prefix, "--query", "Contents[].Key", "--output", "text")))
-			if !slices.ContainsFunc(left, func(object string) bool { return strings.HasPrefix(object, prefix) }) {
-				t.Errorf("the bucket holds nothing under %s: %v", prefix, left)
+			for _, list := range [][2]string{{"list-objects-v2", "Contents[].Key"}, {"list-multipart-uploads", "Uploads[].Key"}} {
+				left := strings.Fields(string(awsOutput(ctx, t, k8s, logs, "left-"+list[0], "s3api", list[0], "--bucket", s3Bucket, "--prefix", prefix, "--query", list[1], "--output", "text")))
+				if slices.ContainsFunc(left, func(object string) bool { return strings.HasPrefix(object, prefix) }) {
+					t.Errorf("%s finds under %s, once Backup %s is gone: %v", list[0], prefix, backup.Name, left)
+				}
 			}
 			return ctx
 		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			closeTenant(ctx, t, k8s, key, restoreClass)
-			for _, obj := range []client.Object{
-				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: s3Namespace}},
-				&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: operatorNamespace, Name: s3Secret}},
-			} {
-				if k8s != nil {
-					if err := client.IgnoreNotFound(k8s.Delete(ctx, obj)); err != nil {
-						t.Error(err)
-					}
-				}
-			}
+			closeStoreTenant(ctx, t, k8s, key, restoreClass)
 			return ctx
 		}).
 		Feature()

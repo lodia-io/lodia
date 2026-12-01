@@ -131,8 +131,8 @@ func restoreTaskMeta(cp *lodiav1alpha1.ControlPlane) metav1.ObjectMeta {
 // is in the class's store, and its copy into the ControlPlane's prefix has
 // succeeded; an Etcd started on an empty prefix would start empty. Nil means
 // it may; a location is the status.snapshots the pass records first. A sealed
-// Backup being deleted restores too: its finalizer keeps it for the restores
-// that name it.
+// Backup being deleted restores too, for every ControlPlane registered on it
+// before its copy was marked as going: its finalizer keeps it for them.
 func (r *Reconciler) restoreFirst(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, rendered *etcddruid.Store) (*metav1.Condition, time.Duration, *lodiav1alpha1.SnapshotLocation, error) {
 	name := cp.Spec.RestoreFrom.BackupRef.Name
 	backup := &lodiav1alpha1.Backup{}
@@ -160,6 +160,18 @@ func (r *Reconciler) restoreFirst(ctx context.Context, cp *lodiav1alpha1.Control
 		return &condition, 0, nil, nil
 	}
 
+	// The restore registers on the Backup before its task exists, so that a
+	// deletion of the Backup that has begun waits for it, by a patch locked
+	// on the read: it lands before the deletion's mark, or meets it.
+	if registered := restoresOf(backup); !slices.Contains(registered, cp.UID) {
+		if copyMarked(backup) {
+			condition := notReady(lodiav1alpha1.ReasonRestoreFailed, fmt.Sprintf("Backup %s is being deleted, and this ControlPlane was not registered on it when its copy was marked as going; restore another Backup", name))
+			return &condition, 0, nil, nil
+		}
+		if err := patchRestores(ctx, r.Client, FieldManager, backup, append(registered, cp.UID)); err != nil {
+			return nil, 0, nil, fmt.Errorf("register on Backup %s: %w", name, err)
+		}
+	}
 	key := client.ObjectKey{Namespace: cp.Namespace, Name: restoreTaskPrefix + string(cp.UID)}
 	task, err := r.Druid.CopyOf(ctx, r.Client, key)
 	copying := fmt.Sprintf("copying Backup %s into this ControlPlane's prefix: EtcdCopyBackupsTask %s", name, key.Name)

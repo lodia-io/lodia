@@ -289,7 +289,7 @@ func sealedBackup(t *testing.T, ns, name string, source lodiav1alpha1.UIDReferen
 		KubernetesVersion: "v1.37.1",
 		Network:           lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}, ClusterDomain: "cluster.local"},
 		Snapshots: lodiav1alpha1.BackupSnapshotLocation{
-			SnapshotLocation: lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: prefix},
+			SnapshotLocation: lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: prefix, Class: ns},
 			FromSecret:       &lodiav1alpha1.StoreSecretFields{Region: new("eu-central-1")},
 		},
 		Seal:        lodiav1alpha1.BackupSeal{Revision: 5, QuotaBackendBytes: new(resource.MustParse("2Gi"))},
@@ -761,7 +761,7 @@ func TestARestoreStartsOnlyFromASealedCompatibleBackupInTheClasssStore(t *testin
 
 func TestABackupBeingDeletedRestoresAndGoesOnceTheRestoreIsComplete(t *testing.T) {
 	t.Parallel()
-	backups := &datastore.BackupReconciler{Druid: newDruid(), Client: cached, Reader: apiReader, Clock: clock.RealClock{}}
+	backups := &datastore.BackupReconciler{Druid: newDruid(), Client: cached, Reader: apiReader, Clock: clock.RealClock{}, Store: managerStore}
 	pass := func(t *testing.T, ns string) *lodiav1alpha1.Backup {
 		t.Helper()
 		if _, err := reconcileBackup(backups, ns, backupName); err != nil {
@@ -796,9 +796,15 @@ func TestABackupBeingDeletedRestoresAndGoesOnceTheRestoreIsComplete(t *testing.T
 		t.Fatalf("the finalizer let Backup %s go before its restore completed", backupName)
 	}
 	r.complete(t, marker)
-	if b := pass(t, r.ns); controllerutil.ContainsFinalizer(b, lodiav1alpha1.RestoreSourceFinalizer) {
-		t.Fatalf("the finalizer keeps Backup %s after its restore completed: %v", backupName, b.Finalizers)
+	for range 10 {
+		if b := pass(t, r.ns); !controllerutil.ContainsFinalizer(b, lodiav1alpha1.RestoreSourceFinalizer) {
+			if calls := managerStore.callsTo(b.Status.Snapshots.Prefix); len(calls) != 1 {
+				t.Errorf("the store was called %d times for the copy, want once", len(calls))
+			}
+			return
+		}
 	}
+	t.Fatalf("the finalizer keeps Backup %s after its restore completed: %v", backupName, getBackup(t, r.ns, backupName).Finalizers)
 }
 
 func TestTheCopyTargetIsTheEtcdsPrefix(t *testing.T) {

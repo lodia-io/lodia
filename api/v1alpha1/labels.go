@@ -127,9 +127,11 @@ const (
 
 	// RestoreSourceFinalizer, held by the backup reconciler of the Datastore
 	// controller, keeps a sealed Backup and its <backup>.encryption-config
-	// until every ControlPlane restoring from it has an encryption
-	// configuration of its own and a completed restore, or lacks one once
-	// those keys are gone; one deleted before it is Completed goes at once.
+	// until every ControlPlane that still needs it, registered on it once
+	// its copy is marked as going, has an encryption configuration of its own
+	// and a completed restore, or lacks one once those keys are gone, and
+	// until its copy in the store is deleted or kept; one deleted before it
+	// is Completed waits for its copy alone.
 	RestoreSourceFinalizer = "lodia.io/restore-source"
 )
 
