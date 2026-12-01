@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package live reads a writer's own conditions, Datastore's status.datastore,
-// status.restore and status.memberRestore with status.components, which it
+// status.snapshots, status.restore and status.memberRestore with
+// status.components, which it
 // ends MemberRestored on, Workloads' status.components and status.endpoint
 // with status.memberRestore, which it renders from, the
 // rehearsal's status.rehearsal, Tenant's status.addons with status.components,
@@ -39,7 +40,7 @@ func Conditions(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.Con
 	return err
 }
 
-// Datastore replaces cp's status.datastore, status.restore,
+// Datastore replaces cp's status.datastore, status.snapshots, status.restore,
 // status.memberRestore, status.components and its conditions of the given
 // types with the API server's, read through reader, which must not be a
 // cache, and returns the resourceVersion of that read, which it leaves out of
@@ -49,7 +50,7 @@ func Datastore(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.Cont
 	if err != nil {
 		return "", err
 	}
-	cp.Status.Datastore, cp.Status.Restore, cp.Status.MemberRestore, cp.Status.Components = current.Status.Datastore, current.Status.Restore, current.Status.MemberRestore, current.Status.Components
+	cp.Status.Datastore, cp.Status.Snapshots, cp.Status.Restore, cp.Status.MemberRestore, cp.Status.Components = current.Status.Datastore, current.Status.Snapshots, current.Status.Restore, current.Status.MemberRestore, current.Status.Components
 	return current.ResourceVersion, nil
 }
 

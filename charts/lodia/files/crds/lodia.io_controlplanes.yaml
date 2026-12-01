@@ -2232,39 +2232,6 @@ spec:
                     maxLength: 128
                     minLength: 1
                     type: string
-                  snapshots:
-                    description: snapshots is where the etcd's continuous snapshots
-                      go.
-                    properties:
-                      bucket:
-                        description: bucket is the bucket in the store.
-                        maxLength: 63
-                        minLength: 1
-                        type: string
-                      endpoint:
-                        description: endpoint of an S3-compatible store; absent for
-                          the provider's own.
-                        maxLength: 512
-                        minLength: 1
-                        type: string
-                      prefix:
-                        description: prefix is the prefix in the bucket.
-                        maxLength: 512
-                        minLength: 1
-                        type: string
-                      provider:
-                        description: provider is the object store's kind.
-                        enum:
-                        - S3
-                        - GCS
-                        - ABS
-                        - Swift
-                        type: string
-                    required:
-                    - bucket
-                    - prefix
-                    - provider
-                    type: object
                 required:
                 - endpoints
                 - members
@@ -2616,6 +2583,51 @@ spec:
                 - backup
                 - completedAt
                 - source
+                type: object
+              snapshots:
+                description: |-
+                  snapshots is where this ControlPlane's continuous snapshots are. The
+                  Datastore controller writes it from the Etcd while one exists, and from
+                  the target of a restore's copy before that copy starts, keeps it while
+                  no Etcd exists, and removes it during the deletion once the prefix is
+                  found empty or kept.
+                properties:
+                  bucket:
+                    description: bucket is the bucket in the store.
+                    maxLength: 63
+                    minLength: 1
+                    type: string
+                  class:
+                    description: |-
+                      class is the DatastoreClass whose store and credentials the snapshots
+                      were written with, as the Etcd records it; absent when the Etcd's
+                      record is not one status.datastore.class takes.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  endpoint:
+                    description: endpoint of an S3-compatible store; absent for the
+                      provider's own.
+                    maxLength: 512
+                    minLength: 1
+                    type: string
+                  prefix:
+                    description: prefix is the prefix in the bucket.
+                    maxLength: 512
+                    minLength: 1
+                    type: string
+                  provider:
+                    description: provider is the object store's kind.
+                    enum:
+                    - S3
+                    - GCS
+                    - ABS
+                    - Swift
+                    type: string
+                required:
+                - bucket
+                - prefix
+                - provider
                 type: object
               target:
                 description: target is what Lifecycle rolls now.

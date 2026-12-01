@@ -130,33 +130,34 @@ func restoreTaskMeta(cp *lodiav1alpha1.ControlPlane) metav1.ObjectMeta {
 // restoreFrom may be created from rendered: the Backup is sealed, fits, and
 // is in the class's store, and its copy into the ControlPlane's prefix has
 // succeeded; an Etcd started on an empty prefix would start empty. Nil means
-// it may. A sealed Backup being deleted restores too: its finalizer keeps it
-// for the restores that name it.
-func (r *Reconciler) restoreFirst(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, rendered *etcddruid.Store) (*metav1.Condition, time.Duration, error) {
+// it may; a location is the status.snapshots the pass records first. A sealed
+// Backup being deleted restores too: its finalizer keeps it for the restores
+// that name it.
+func (r *Reconciler) restoreFirst(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, rendered *etcddruid.Store) (*metav1.Condition, time.Duration, *lodiav1alpha1.SnapshotLocation, error) {
 	name := cp.Spec.RestoreFrom.BackupRef.Name
 	backup := &lodiav1alpha1.Backup{}
 	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, backup); err != nil {
 		if apierrors.IsNotFound(err) {
 			condition := notReady(lodiav1alpha1.ReasonBackupNotFound, "no Backup "+name)
-			return &condition, 0, nil
+			return &condition, 0, nil, nil
 		}
-		return nil, 0, fmt.Errorf("read Backup %s: %w", name, err)
+		return nil, 0, nil, fmt.Errorf("read Backup %s: %w", name, err)
 	}
 	if reason, message := unsealed(backup); reason != "" {
 		condition := notReady(reason, message)
-		return &condition, 0, nil
+		return &condition, 0, nil, nil
 	}
 	if message := incompatible(cp, backup, rendered); message != "" {
 		condition := notReady(lodiav1alpha1.ReasonBackupIncompatible, message)
-		return &condition, 0, nil
+		return &condition, 0, nil, nil
 	}
 	recorded := backup.Status.Snapshots
 	if message, err := r.storeDiffers(ctx, cp, class, backup, recorded, rendered); message != "" || err != nil {
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, nil, err
 		}
 		condition := notReady(lodiav1alpha1.ReasonRestoreFailed, message)
-		return &condition, 0, nil
+		return &condition, 0, nil, nil
 	}
 
 	key := client.ObjectKey{Namespace: cp.Namespace, Name: restoreTaskPrefix + string(cp.UID)}
@@ -164,12 +165,18 @@ func (r *Reconciler) restoreFirst(ctx context.Context, cp *lodiav1alpha1.Control
 	copying := fmt.Sprintf("copying Backup %s into this ControlPlane's prefix: EtcdCopyBackupsTask %s", name, key.Name)
 	switch {
 	case apierrors.IsNotFound(err):
-		if err := r.Druid.CopyFrom(ctx, r.Client, FieldManager, restoreTaskMeta(cp), recorded.SnapshotLocation, lodiav1alpha1.EtcdBackupSecret.Name(cp.Name), rendered); err != nil {
-			return nil, 0, err
+		// A pass of its own records where the copy goes before the task that
+		// writes there exists, so that a conflict or a crash between the two
+		// leaves a location without a task, never a task without one.
+		if target := *rendered.Snapshots(); cp.Status.Snapshots != target {
+			return restoring(fmt.Sprintf("recording status.snapshots, where the copy of Backup %s goes, before the copy", name)), 0, &target, nil
 		}
-		return restoring(copying), 0, nil
+		if err := r.Druid.CopyFrom(ctx, r.Client, FieldManager, restoreTaskMeta(cp), recorded.SnapshotLocation, lodiav1alpha1.EtcdBackupSecret.Name(cp.Name), rendered); err != nil {
+			return nil, 0, nil, err
+		}
+		return restoring(copying), 0, nil, nil
 	case err != nil:
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	// The copier copies only what the target lacks
 	// (etcd-backup-restore@v0.45.3 pkg/snapshot/copier/copier.go#L127-L151),
@@ -178,17 +185,17 @@ func (r *Reconciler) restoreFirst(ctx context.Context, cp *lodiav1alpha1.Control
 	if why, at, failed := task.Failed(); failed {
 		condition := restoring(fmt.Sprintf("the copy of Backup %s failed: %s; copying again", name, why))
 		if wait := at.Add(time.Minute).Sub(r.Clock.Now()); wait > 0 {
-			return condition, wait, nil
+			return condition, wait, nil, nil
 		}
 		if err := client.IgnoreNotFound(r.Druid.DeleteCopy(ctx, r.Client, task)); err != nil {
-			return nil, 0, fmt.Errorf("delete EtcdCopyBackupsTask %s: %w", key.Name, err)
+			return nil, 0, nil, fmt.Errorf("delete EtcdCopyBackupsTask %s: %w", key.Name, err)
 		}
-		return condition, 0, nil
+		return condition, 0, nil, nil
 	}
 	if !task.Succeeded() {
-		return restoring(copying), 0, nil
+		return restoring(copying), 0, nil, nil
 	}
-	return nil, 0, nil
+	return nil, 0, nil, nil
 }
 
 // unsealed says why a Backup cannot be restored yet, or ever, as a reason
@@ -322,17 +329,18 @@ func (r *Reconciler) gateFirstEtcd(ctx context.Context, p *pass) (*outcome, erro
 	}
 	var first *metav1.Condition
 	var requeueAfter time.Duration
+	var snapshots *lodiav1alpha1.SnapshotLocation
 	var err error
 	switch {
 	case p.cp.Spec.RestoreFrom == (lodiav1alpha1.RestoreFrom{}):
 		first, err = r.caPredates(ctx, p.cp)
 	case p.cp.Status.Restore == (lodiav1alpha1.RestoreStatus{}):
-		first, requeueAfter, err = r.restoreFirst(ctx, p.cp, p.class, p.rendered)
+		first, requeueAfter, snapshots, err = r.restoreFirst(ctx, p.cp, p.class, p.rendered)
 	}
 	if first == nil {
 		return nil, err
 	}
-	return &outcome{condition: *first, requeueAfter: requeueAfter}, err
+	return &outcome{condition: *first, requeueAfter: requeueAfter, snapshots: snapshots}, err
 }
 
 // checkRestore reads, in the etcd of a restoring ControlPlane, whether its

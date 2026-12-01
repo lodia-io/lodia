@@ -100,8 +100,23 @@ const (
 	MemberRestoreDetectedAtAnnotation = "lodia.io/member-restore-detected-at"
 
 	// DatastoreFinalizer, held by the Datastore controller, keeps a
-	// ControlPlane until its etcd is deleted and its claims reclaimed.
+	// ControlPlane until its etcd is deleted, its snapshots deleted or kept as
+	// its class says, and its claims reclaimed; and keeps <cp>-etcd-backup,
+	// whose keys delete the snapshots, until the ControlPlane's own goes.
 	DatastoreFinalizer = "lodia.io/datastore"
+
+	// KeepSnapshotsAnnotation "true", set by a person on a ControlPlane or a
+	// Backup, keeps its snapshots in the store when it is deleted: the
+	// Datastore controller and the backup reconciler read it when they decide
+	// whether the prefix goes, and the deletion then finishes without it.
+	KeepSnapshotsAnnotation = "lodia.io/keep-snapshots"
+
+	// RestoresAnnotation, written by the backup reconciler of the Datastore
+	// controller and by the Datastore controller on a Backup, lists, comma
+	// separated, the UIDs of the ControlPlanes that restore from it whose
+	// restore the Backup's deletion waits for; each write is a patch locked
+	// on the Backup's resourceVersion.
+	RestoresAnnotation = "lodia.io/restores"
 
 	// SealedUIDAnnotation, written by the backup reconciler of the Datastore
 	// controller once a Backup is Completed, holds the Backup's UID. A Backup

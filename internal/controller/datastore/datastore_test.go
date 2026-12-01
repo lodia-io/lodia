@@ -617,7 +617,9 @@ func TestFinalizerAndEtcdFromClass(t *testing.T) {
 			Endpoints: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client." + ns + ".svc", Port: 2379}},
 			Class:     lodiav1alpha1.DatastoreClassStatus{Name: "mapped", DatastoreClassGeneration: lodiav1alpha1.DatastoreClassGeneration{UID: mapped.UID, Generation: 1}},
 			Members:   lodiav1alpha1.RolloutCount{Count: lodiav1alpha1.Count{Total: new(int32(1)), Ready: new(int32(0))}},
-			Snapshots: lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: store.Prefix},
+		}},
+		{"the Etcd's store and recorded class → status.snapshots", cp.Status.Snapshots, lodiav1alpha1.SnapshotLocation{
+			Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: store.Prefix, Class: "mapped",
 		}},
 		{"the class → metadata.annotations[" + lodiav1alpha1.DatastoreClassAnnotation + "]", etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation], "mapped"},
 		{"the class's UID → metadata.annotations[" + lodiav1alpha1.DatastoreClassUIDAnnotation + "]", etcd.Annotations[lodiav1alpha1.DatastoreClassUIDAnnotation], string(mapped.UID)},
@@ -1273,9 +1275,9 @@ func TestSnapshotsFollowTheEtcdsStore(t *testing.T) {
 			if got := ptr.Deref(store.Container, ""); got != bucket {
 				return fmt.Errorf("the Etcd's store names bucket %q, want %q", got, bucket)
 			}
-			location = lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: bucket, Prefix: store.Prefix}
-			if status := getControlPlane(t, ns, cp).Status.Datastore; len(status.Endpoints) == 0 || !reflect.DeepEqual(status.Snapshots, location) {
-				return fmt.Errorf("status.datastore is %+v, want snapshots %+v", status, location)
+			location = lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: bucket, Prefix: store.Prefix, Class: "snapshotting"}
+			if status := getControlPlane(t, ns, cp).Status; len(status.Datastore.Endpoints) == 0 || status.Snapshots != location {
+				return fmt.Errorf("status.datastore is %+v and status.snapshots %+v, want snapshots %+v", status.Datastore, status.Snapshots, location)
 			}
 			return nil
 		})
@@ -1283,7 +1285,7 @@ func TestSnapshotsFollowTheEtcdsStore(t *testing.T) {
 	}
 	first := reports("lodia-backups")
 	if want := "prod/" + string(namespaceUID(t, ns)) + "/controlplanes/" + string(getControlPlane(t, ns, cp).UID); first.Prefix != want {
-		t.Errorf("status.datastore.snapshots.prefix is %q, want %q", first.Prefix, want)
+		t.Errorf("status.snapshots.prefix is %q, want %q", first.Prefix, want)
 	}
 
 	moveStore := func(bucket string) {
@@ -1315,9 +1317,9 @@ func TestSnapshotsFollowTheEtcdsStore(t *testing.T) {
 	writeGeneration(t, ns, "storeless", 1)
 	waitEtcd(t, ns, "storeless", nil)
 	testenv.Eventually(t, func() error {
-		status := getControlPlane(t, ns, "storeless").Status.Datastore
+		status := getControlPlane(t, ns, "storeless").Status
 		switch {
-		case len(status.Endpoints) == 0:
+		case len(status.Datastore.Endpoints) == 0:
 			return errors.New("no status.datastore yet")
 		case status.Snapshots != (lodiav1alpha1.SnapshotLocation{}):
 			return fmt.Errorf("a class without a store reports snapshots %+v", status.Snapshots)

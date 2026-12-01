@@ -21,6 +21,7 @@ const (
 	ConditionRehearsed             = "Rehearsed"             // Workloads' rehearsal
 	ConditionProgressing           = "Progressing"           // Lifecycle
 	ConditionReady                 = "Ready"                 // Lifecycle
+	ConditionCopyDeleted           = "CopyDeleted"           // backup reconciler
 )
 
 // Reasons several conditions share. Reconciling is a writer's own first
@@ -182,6 +183,19 @@ const (
 	ReasonSealLost             = "SealLost"
 )
 
+// A Backup's CopyDeleted: False Deleting while its deletion waits for the
+// restores registered on it, its copy task or the store, the step in the
+// message; False under a refusal while the store or its credentials hold it
+// (Refused, SecretNotFound, DatastoreClassNotFound, StoreMoved: the class
+// no longer names the store the copy is in); False Kept once
+// lodia.io/keep-snapshots keeps the copy; True Deleted once the copy's
+// prefix is found empty.
+const (
+	ReasonStoreMoved = "StoreMoved"
+	ReasonKept       = "Kept"
+	ReasonDeleted    = "Deleted"
+)
+
 // A KubeconfigRequest's Ready.
 const (
 	ReasonRequestInvalid    = "RequestInvalid"
@@ -259,6 +273,7 @@ var WarningReasons = map[string]WarningGroup{
 	ReasonGatewayNotFound:            WarningRefusal,
 	ReasonControlPlaneNotFound:       WarningRefusal,
 	ReasonSecretNotFound:             WarningRefusal,
+	ReasonStoreMoved:                 WarningRefusal,
 	ReasonDatastoreClassAmbiguous:    WarningRefusal,
 	ReasonVolumesExist:               WarningRefusal,
 	ReasonBackupIncompatible:         WarningRefusal,

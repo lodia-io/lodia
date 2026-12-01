@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -221,7 +222,7 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		first := statusapply.FirstPass(cp, lodiav1alpha1.ConditionDatastoreReady)
 		backup := first
 		backup.Type = lodiav1alpha1.ConditionBackupReady
-		if err := r.applyStatus(ctx, cp, l, cp.Status.Datastore, cp.Status.Restore, first, backup); err != nil {
+		if err := r.applyStatus(ctx, cp, l, cp.Status.Datastore, cp.Status.Snapshots, cp.Status.Restore, first, backup); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -253,7 +254,11 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		ready.ObservedGeneration, backup.ObservedGeneration = statusapply.Described(cp, ready.Type), statusapply.Described(cp, backup.Type)
 	}
 	ready = r.memberRestored(cp, l, ready)
-	if statusErr := r.applyStatus(ctx, cp, l, datastoreStatus(cp, out.etcd, out.rollout, out.applied), out.restore, ready, backup); statusErr != nil || err != nil {
+	snapshots := snapshotsStatus(cp, out.etcd)
+	if out.snapshots != nil {
+		snapshots = *out.snapshots
+	}
+	if statusErr := r.applyStatus(ctx, cp, l, datastoreStatus(cp, out.etcd, out.rollout, out.applied), snapshots, out.restore, ready, backup); statusErr != nil || err != nil {
 		if err != nil && errors.As(statusErr, new(conflicted)) {
 			return ctrl.Result{}, err
 		}
@@ -277,7 +282,8 @@ type lock struct {
 }
 
 // lock takes the latch the sampler holds for cp, then reads cp live: its two
-// conditions, status.datastore, status.restore, status.memberRestore and
+// conditions, status.datastore, status.snapshots, status.restore,
+// status.memberRestore and
 // Workloads' status.components, as the API server holds them whatever the
 // cache shows, a previous leader's last write included. The first pass that
 // takes a latch keeps the record that read showed as its base, and a pass
@@ -372,7 +378,7 @@ func (r *Reconciler) waitForTarget(ctx context.Context, cp *lodiav1alpha1.Contro
 	waiting := notReady(lodiav1alpha1.ReasonWaitingForTarget, "waiting for Lifecycle to set status.target.operatorRevision")
 	backup := waiting
 	backup.Type = lodiav1alpha1.ConditionBackupReady
-	return r.applyStatus(ctx, cp, l, cp.Status.Datastore, cp.Status.Restore,
+	return r.applyStatus(ctx, cp, l, cp.Status.Datastore, cp.Status.Snapshots, cp.Status.Restore,
 		statusapply.Wait(cp, meta.FindStatusCondition(cp.Status.Conditions, waiting.Type), waiting),
 		statusapply.Wait(cp, meta.FindStatusCondition(cp.Status.Conditions, backup.Type), backup))
 }
@@ -389,7 +395,10 @@ type outcome struct {
 	tried *trial
 	// restore is carried into every apply: what this pass found complete, or
 	// what it read.
-	restore      lodiav1alpha1.RestoreStatus
+	restore lodiav1alpha1.RestoreStatus
+	// snapshots, when set, is the status.snapshots this pass records in place
+	// of the one snapshotsStatus gives.
+	snapshots    *lodiav1alpha1.SnapshotLocation
 	condition    metav1.Condition
 	requeueAfter time.Duration
 }
@@ -1055,7 +1064,7 @@ func (r *Reconciler) finalize(ctx context.Context, cp *lodiav1alpha1.ControlPlan
 		etcd = nil
 	}
 	deleting := notReady(lodiav1alpha1.ReasonDeleting, "the ControlPlane is being deleted: the Etcd goes first, then its claims as the class says")
-	if err := r.applyStatus(ctx, cp, l, datastoreStatus(cp, etcd, nil, false), cp.Status.Restore, deleting, r.backupReady(etcd)); err != nil {
+	if err := r.applyStatus(ctx, cp, l, datastoreStatus(cp, etcd, nil, false), snapshotsStatus(cp, etcd), cp.Status.Restore, deleting, r.backupReady(etcd)); err != nil {
 		return 0, err
 	}
 	// A claim no pass has labelled yet can only be this Etcd's: VolumesExist
@@ -1134,7 +1143,7 @@ func (r *Reconciler) setFinalizer(ctx context.Context, cp *lodiav1alpha1.Control
 }
 
 // datastoreStatus says where the API server reaches the etcd, its endpoint,
-// where its snapshots go, and the class and the operator revision it runs:
+// and the class and the operator revision it runs:
 // those the Etcd records once RolledOut says so and its stamp fits the field,
 // and until then those the API server held at the pass's start, since
 // the field is written whole on every pass and the cache can lag this
@@ -1154,9 +1163,6 @@ func datastoreStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, roll
 		Endpoints: []lodiav1alpha1.HostPort{{Host: host, Port: port}},
 		Members:   lodiav1alpha1.RolloutCount{Count: lodiav1alpha1.Count{Total: new(etcd.Members()), Ready: new(etcd.ReadyMembers())}, Updated: etcd.UpdatedMembers(rollout)},
 	}
-	if location, _ := snapshots(etcd); location != nil {
-		status.Snapshots = *location
-	}
 	class := ptr.Deref(etcd.ClassStatus(), lodiav1alpha1.DatastoreClassStatus{})
 	if stamp := etcd.Revision(); etcd.RolledOut(rollout) && len(stamp) <= maxRevision {
 		status.Class, status.OperatorRevision = class, stamp
@@ -1169,9 +1175,24 @@ func datastoreStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, roll
 	return status
 }
 
+// snapshotsStatus is status.snapshots: while an Etcd of this ControlPlane
+// exists, where it puts its snapshots, so that a store move moves it, none
+// without a store or with one the field cannot hold; while none exists, the
+// location the API server held at the pass's start, which a restore's copy
+// recorded before its task, or an Etcd since deleted left, and which outlives
+// the Etcd through the ControlPlane's deletion.
+func snapshotsStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store) lodiav1alpha1.SnapshotLocation {
+	if etcd == nil {
+		return cp.Status.Snapshots
+	}
+	if location, _ := snapshots(etcd); location != nil {
+		return *location
+	}
+	return lodiav1alpha1.SnapshotLocation{}
+}
+
 // snapshots is where the Etcd's store puts its snapshots, nil without a store
-// or with one that status.datastore.snapshots cannot hold, which the message
-// says.
+// or with one that status.snapshots cannot hold, which the message says.
 func snapshots(etcd *etcddruid.Store) (*lodiav1alpha1.SnapshotLocation, string) {
 	if etcd == nil {
 		return nil, ""
@@ -1181,10 +1202,15 @@ func snapshots(etcd *etcddruid.Store) (*lodiav1alpha1.SnapshotLocation, string) 
 		return nil, ""
 	}
 	if why := unrecordable(*location); why != "" {
-		return nil, fmt.Sprintf("Etcd %s names a backup store that status.datastore.snapshots cannot hold, and it is left out: %s", etcd.Name(), why)
+		return nil, fmt.Sprintf("Etcd %s names a backup store that status.snapshots cannot hold, and it is left out: %s", etcd.Name(), why)
 	}
 	return location, ""
 }
+
+// unappliable is a character of the class's prefix rule: Lodia's applies carry
+// it unescaped, and the API server refuses most of them in an apply's body,
+// so a status that recorded one could not be written at all.
+var unappliable = regexp.MustCompile(`[\p{Cc}\x{FFFE}\x{FFFF}]`)
 
 // unrecordable says why a status cannot hold location, empty when it can: an
 // edit of the Etcd's store by hand can take values its schema refuses.
@@ -1199,6 +1225,9 @@ func unrecordable(location lodiav1alpha1.SnapshotLocation) string {
 	if n := utf8.RuneCountInString(location.Prefix); n < 1 || n > 512 {
 		why = append(why, "its prefix is not 1 to 512 characters long")
 	}
+	if unappliable.MatchString(location.Prefix) {
+		why = append(why, "its prefix holds a control character, U+FFFE or U+FFFF")
+	}
 	if utf8.RuneCountInString(location.Endpoint) > 512 {
 		why = append(why, "its endpoint is longer than 512 characters")
 	}
@@ -1206,7 +1235,7 @@ func unrecordable(location lodiav1alpha1.SnapshotLocation) string {
 }
 
 // backupReady is etcd-druid's report of the Etcd's snapshots, but for a store
-// that status.datastore.snapshots cannot hold.
+// that status.snapshots cannot hold.
 func (r *Reconciler) backupReady(etcd *etcddruid.Store) metav1.Condition {
 	if _, why := snapshots(etcd); why != "" {
 		return metav1.Condition{Type: lodiav1alpha1.ConditionBackupReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonStoreUnsupported, Message: why}
@@ -1216,17 +1245,17 @@ func (r *Reconciler) backupReady(etcd *etcddruid.Store) metav1.Condition {
 
 // applyStatus writes DatastoreReady and BackupReady together: the conditions
 // are a list keyed by type, and an apply that left one out would give up its
-// ownership. The restore and the member restore are carried into every apply
-// for the same reason, under l. Each condition is at cp's generation unless
-// it names one.
-func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock, datastore lodiav1alpha1.DatastoreStatus, restore lodiav1alpha1.RestoreStatus, ready, backup metav1.Condition) error {
+// ownership. The snapshots, the restore and the member restore are carried
+// into every apply for the same reason, under l. Each condition is at cp's
+// generation unless it names one.
+func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock, datastore lodiav1alpha1.DatastoreStatus, snapshots lodiav1alpha1.SnapshotLocation, restore lodiav1alpha1.RestoreStatus, ready, backup metav1.Condition) error {
 	for _, c := range []*metav1.Condition{&ready, &backup} {
 		if c.ObservedGeneration == 0 {
 			c.ObservedGeneration = cp.Generation
 		}
 	}
-	changed := !equality.Semantic.DeepEqual(cp.Status.Datastore, datastore) || !equality.Semantic.DeepEqual(cp.Status.Restore, restore) || !equality.Semantic.DeepEqual(cp.Status.MemberRestore, l.record)
-	desired := lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{ready, backup}, Datastore: datastore, Restore: restore, MemberRestore: l.record}
+	changed := !equality.Semantic.DeepEqual(cp.Status.Datastore, datastore) || cp.Status.Snapshots != snapshots || !equality.Semantic.DeepEqual(cp.Status.Restore, restore) || !equality.Semantic.DeepEqual(cp.Status.MemberRestore, l.record)
+	desired := lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{ready, backup}, Datastore: datastore, Snapshots: snapshots, Restore: restore, MemberRestore: l.record}
 	version, err := statusapply.Writer{Client: r.Client, Manager: FieldManager, Events: r.Events}.ApplyVersion(ctx, cp, desired, changed, l.version)
 	if apierrors.IsConflict(err) {
 		return conflicted{err}

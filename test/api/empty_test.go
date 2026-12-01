@@ -49,8 +49,8 @@ var controlPlaneStatusFilled = map[string]any{
 		"endpoints":        []any{map[string]any{"host": "dev-etcd-client.team-a.svc", "port": int64(2379)}},
 		"members":          map[string]any{"total": int64(1), "ready": int64(1)},
 		"operatorRevision": "v0.1.0+abc",
-		"snapshots":        map[string]any{"provider": "S3", "bucket": "lodia-backups", "prefix": "prod", "endpoint": "https://s3.eu-central-1.amazonaws.com"},
 	},
+	"snapshots":   map[string]any{"provider": "S3", "bucket": "lodia-backups", "prefix": "prod", "endpoint": "https://s3.eu-central-1.amazonaws.com", "class": "fast-ssd"},
 	"kubernetes":  map[string]any{"version": "v1.37.1"},
 	"maintenance": map[string]any{"lastHandled": "v0.1.0+abc"},
 	"nodes":       map[string]any{"total": int64(2), "ready": int64(2), "oldestKubelet": "v1.37.1"},
@@ -59,7 +59,7 @@ var controlPlaneStatusFilled = map[string]any{
 
 var backupStatusFilled = map[string]any{
 	"kubernetesVersion": "v1.37.1",
-	"snapshots":         map[string]any{"provider": "S3", "bucket": "lodia-backups", "prefix": "prod", "endpoint": "https://s3.eu-central-1.amazonaws.com"},
+	"snapshots":         map[string]any{"provider": "S3", "bucket": "lodia-backups", "prefix": "prod", "endpoint": "https://s3.eu-central-1.amazonaws.com", "class": "fast-ssd"},
 }
 
 // TestAnEmptyValueIsRefusedWhereLeavingTheFieldOutMeansTheSame refuses "" and {} on every optional string and object whose empty value is no choice of its own.
@@ -116,12 +116,12 @@ func TestAnEmptyValueIsRefusedWhereLeavingTheFieldOutMeansTheSame(t *testing.T) 
 			{"status.components.apiServer.operatorRevision", ""}, {"status.components.apiServer.version", ""},
 			{"status.components.controllerManager.operatorRevision", ""}, {"status.components.controllerManager.version", ""},
 			{"status.components.scheduler.operatorRevision", ""}, {"status.components.scheduler.version", ""},
-			{"status.datastore.operatorRevision", ""}, {"status.datastore.snapshots.endpoint", ""}, {"status.kubernetes.version", ""},
+			{"status.datastore.operatorRevision", ""}, {"status.snapshots.endpoint", ""}, {"status.snapshots.class", ""}, {"status.kubernetes.version", ""},
 			{"status.maintenance.lastHandled", ""}, {"status.nodes.oldestKubelet", ""}, {"status.target.operatorRevision", ""},
 			{"status.target.version", ""},
 		}},
 		{"backup.yaml", backupStatusFilled, []row{
-			{"status", map[string]any{}}, {"status.kubernetesVersion", ""}, {"status.snapshots.endpoint", ""},
+			{"status", map[string]any{}}, {"status.kubernetesVersion", ""}, {"status.snapshots.endpoint", ""}, {"status.snapshots.class", ""},
 		}},
 		{"kubeconfigrequest.yaml", map[string]any{"kubeconfig": "a2luZDogQ29uZmlnCg=="}, []row{
 			{"status", map[string]any{}},

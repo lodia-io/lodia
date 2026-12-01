@@ -230,6 +230,14 @@ spec:
                     maxLength: 63
                     minLength: 1
                     type: string
+                  class:
+                    description: |-
+                      class is the DatastoreClass whose store and credentials the snapshots
+                      were written with, as the Etcd records it; absent when the Etcd's
+                      record is not one status.datastore.class takes.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
                   endpoint:
                     description: endpoint of an S3-compatible store; absent for the
                       provider's own.

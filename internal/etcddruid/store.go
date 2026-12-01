@@ -421,20 +421,26 @@ func clientEndpoint(etcd *druidv1alpha1.Etcd) (string, int32) {
 }
 
 // Snapshots is where the Etcd's store puts its snapshots, nil without a
-// store. etcd-druid's schema takes any provider or none, no container, and a
-// prefix and an endpoint of any length
+// store, with the class the Etcd records when the record is one
+// RecordedClass takes, never the bare annotation, which a person can edit to
+// any length. etcd-druid's schema takes any provider or none, no container,
+// and a prefix and an endpoint of any length
 // (etcd-druid@v0.39.2 api/core/v1alpha1/store.go#L13-L35).
 func (s *Store) Snapshots() *lodiav1alpha1.SnapshotLocation {
 	store := s.etcd.Spec.Backup.Store
 	if store == nil {
 		return nil
 	}
-	return &lodiav1alpha1.SnapshotLocation{
+	location := &lodiav1alpha1.SnapshotLocation{
 		Provider: lodiav1alpha1.StoreProvider(ptr.Deref(store.Provider, "")),
 		Endpoint: ptr.Deref(store.EndpointOverride, ""),
 		Bucket:   ptr.Deref(store.Container, ""),
 		Prefix:   store.Prefix,
 	}
+	if class, ok := recordedClass(s.etcd); ok {
+		location.Class = class.Name
+	}
+	return location
 }
 
 // Quota is the Etcd's quota.
