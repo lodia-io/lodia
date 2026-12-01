@@ -59,7 +59,7 @@ func (e *Engine) RequestReconcile(ctx context.Context, c client.Client, live cli
 		return s, "", nil
 	}
 	recorded, ok := etcd.Annotations[lodiav1alpha1.EtcdReconcileRequestedAnnotation]
-	asked, _, _ := cutLast(recorded, "/")
+	asked, _, _ := strings.CutLast(recorded, "/")
 	stamp := etcd.Annotations[lodiav1alpha1.OperatorRevisionAnnotation]
 	if _, revision, _ := strings.Cut(asked, "/"); !ok || revision != stamp {
 		pending, err := e.druidPending(ctx, live)
@@ -107,7 +107,7 @@ func runID(etcd *druidv1alpha1.Etcd) string {
 // the request's spec; one under the recorded run ID started before the request
 // landed, and may have removed the annotation without syncing that spec.
 func served(etcd *druidv1alpha1.Etcd) bool {
-	asked, run, ok := cutLast(etcd.Annotations[lodiav1alpha1.EtcdReconcileRequestedAnnotation], "/")
+	asked, run, ok := strings.CutLast(etcd.Annotations[lodiav1alpha1.EtcdReconcileRequestedAnnotation], "/")
 	last := etcd.Status.LastOperation
 	return ok && asked == requestOf(etcd) && !druidv1alpha1.HasReconcileOperationAnnotation(etcd.ObjectMeta) && last != nil &&
 		last.Type == druidv1alpha1.LastOperationTypeReconcile && last.State == druidv1alpha1.LastOperationStateSucceeded && last.RunID != run
@@ -126,7 +126,7 @@ const specReconcileBound = 3 * time.Minute
 // left. The bound runs on the operator's clock from this operator's first
 // sight of that run: lastUpdateTime is etcd-druid's.
 func (e *Engine) inFlight(clk clock.PassiveClock, etcd *druidv1alpha1.Etcd) bool {
-	_, run, _ := cutLast(etcd.Annotations[lodiav1alpha1.EtcdReconcileRequestedAnnotation], "/")
+	_, run, _ := strings.CutLast(etcd.Annotations[lodiav1alpha1.EtcdReconcileRequestedAnnotation], "/")
 	seen, processing := e.sighted(clk, etcd)
 	return processing && etcd.Status.LastOperation.RunID != run && clk.Since(seen) < specReconcileBound
 }
@@ -157,14 +157,6 @@ func (e *Engine) Forget(cp types.NamespacedName) {
 	sightingsMu.Lock()
 	defer sightingsMu.Unlock()
 	delete(e.sightings, client.ObjectKey{Namespace: cp.Namespace, Name: contract.EtcdName(cp.Name)})
-}
-
-func cutLast(s, sep string) (string, string, bool) {
-	i := strings.LastIndex(s, sep)
-	if i < 0 {
-		return s, "", false
-	}
-	return s[:i], s[i+len(sep):], true
 }
 
 // druidPending says why etcd-druid's Deployment does not yet run the version

@@ -194,11 +194,11 @@ func at(t *testing.T, schema apiextensionsv1.JSONSchemaProps, path string) apiex
 }
 
 func cut(path string) (string, string) {
-	i := strings.LastIndexByte(path, '.')
-	if i < 0 {
+	before, after, ok := strings.CutLast(path, ".")
+	if !ok {
 		return "", path
 	}
-	return path[:i], path[i+1:]
+	return before, after
 }
 
 func rules(schema apiextensionsv1.JSONSchemaProps) []string {
