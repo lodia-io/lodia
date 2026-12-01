@@ -1,0 +1,70 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: backups.lodia.io
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [lodia.io]
+        apiVersions: ["*"]
+        operations: [DELETE]
+        resources: [backups]
+  # Only a Backup a restore could use: Completed and marked with its own UID,
+  # or not marked yet. A Failed, SealLost, unfinished or storeless one is
+  # deleted unconfirmed, as Lifecycle tells a person to.
+  variables:
+    - name: restorable
+      expression: >-
+        oldObject.?status.?conditions.orValue([]).exists(c, c.type == 'Ready' && c.status == 'True' && c.reason == 'Completed') &&
+        oldObject.metadata.?annotations['lodia.io/sealed-uid'].orValue(oldObject.metadata.uid) == oldObject.metadata.uid
+  validations:
+    - expression: >-
+        has(namespaceObject.metadata.deletionTimestamp) || !variables.restorable ||
+        oldObject.metadata.?annotations['lodia.io/deletion-confirmed'].orValue('') == 'true'
+      messageExpression: >-
+        'Backup ' + oldObject.metadata.namespace + '/' + oldObject.metadata.name +
+        ' is deleted only once confirmed, since a restore could use it and its copy in the store goes with it: kubectl annotate backup ' +
+        oldObject.metadata.name + ' --namespace ' + oldObject.metadata.namespace + ' --overwrite lodia.io/deletion-confirmed=true'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: backups.lodia.io
+spec:
+  policyName: backups.lodia.io
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: backups-crd.lodia.io
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [apiextensions.k8s.io]
+        apiVersions: ["*"]
+        operations: [DELETE]
+        resources: [customresourcedefinitions]
+  # Not resourceNames: each item of a collection's delete reaches admission
+  # with an empty name, which resourceNames never matches.
+  matchConditions:
+    - name: backups-crd
+      expression: oldObject.metadata.name == 'backups.lodia.io'
+  validations:
+    - expression: oldObject.metadata.?annotations['lodia.io/deletion-confirmed'].orValue('') == 'true'
+      messageExpression: >-
+        'CustomResourceDefinition ' + oldObject.metadata.name +
+        ' is deleted only once confirmed, and deleting it takes every Backup and its copy in the store with it: kubectl annotate customresourcedefinition ' +
+        oldObject.metadata.name + ' --overwrite lodia.io/deletion-confirmed=true'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: backups-crd.lodia.io
+spec:
+  policyName: backups-crd.lodia.io
+  validationActions: [Deny]

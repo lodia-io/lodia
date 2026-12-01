@@ -81,10 +81,12 @@ const (
 	MaintainRequestedAtAnnotation = "lodia.io/maintain-requested-at"
 
 	// DeletionConfirmedAnnotation "true", set by the platform on a
-	// ControlPlane or on the CustomResourceDefinition controlplanes.lodia.io,
+	// ControlPlane, on a Backup a restore could use, or on the
+	// CustomResourceDefinition controlplanes.lodia.io or backups.lodia.io,
 	// confirms its deletion: the chart's admission policies
-	// controlplanes.lodia.io and controlplanes-crd.lodia.io refuse a delete of
-	// either without it, and no controller of Lodia reads or writes it.
+	// controlplanes.lodia.io, controlplanes-crd.lodia.io, backups.lodia.io and
+	// backups-crd.lodia.io refuse a delete of any of them without it, and no
+	// controller of Lodia reads or writes it.
 	DeletionConfirmedAnnotation = "lodia.io/deletion-confirmed"
 
 	// OperatorRevisionAnnotation, written by Workloads on its Deployments and

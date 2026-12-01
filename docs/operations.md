@@ -32,6 +32,7 @@ Installation is in [`README.md`](README.md#installation).
 | Give a tenant an address known in advance | reserve it with the provider, name it in `spec.endpoint.loadBalancer.host` and ask the load balancer for it in `annotations`, and konnectivity's in `endpoint.loadBalancer.konnectivity.host` and its `annotations`, the same address where the provider shares one: [a recipe per provider](#an-address-known-in-advance); for a name, [make the record first](#a-name) |
 | Narrow who may connect to a tenant's load balancer | edit `endpoint.loadBalancer.sourceRanges`, which a living tenant takes, and keep [the management cluster among them](#who-may-connect) |
 | Delete a cluster | confirm the `ControlPlane`, then delete it ([steps](#delete-a-cluster), [what deletion does](README.md#deletion)); under a class whose `storage.reclaimPolicy` is `Delete` its continuous snapshots go with it on S3, unless it carries `lodia.io/keep-snapshots: "true"`; `kubectl get pvc -L lodia.io/control-plane-uid` shows whose each claim is |
+| Delete a `Backup` and its copy in the store | confirm a `Backup` a restore could use, then delete it ([steps](#delete-a-backup)); set `lodia.io/keep-snapshots: "true"` on it first to keep the copy |
 | Delete the `ControlPlane` CRD, which deletes every `ControlPlane` | confirm the CRD, then delete it ([steps](#deleting-the-controlplane-crd)) |
 
 ### Hostnames on a shared Gateway
@@ -139,8 +140,28 @@ kubectl annotate customresourcedefinition controlplanes.lodia.io --overwrite lod
 kubectl delete customresourcedefinition controlplanes.lodia.io
 ```
 
+The CRD `backups.lodia.io` is guarded the same way by the policy `backups-crd.lodia.io`, since deleting it deletes every `Backup` past the policy `backups.lodia.io`, and each `Backup`'s release then deletes its copy in the store ([Delete a Backup](#delete-a-backup)):
+
+```sh
+kubectl annotate customresourcedefinition backups.lodia.io --overwrite lodia.io/deletion-confirmed=true
+kubectl delete customresourcedefinition backups.lodia.io
+```
+
 No other CRD is guarded, and nothing clears the annotation.
 No uninstall or upgrade of the chart deletes a CRD ([the chart](README.md#installation)).
+
+### Delete a Backup
+
+A `Backup`'s copy in the store goes with it ([Backup](api/controlplane.md#backup)), so the API server admits the delete of a `Backup` a restore could use, `Ready` True `Completed` and `lodia.io/sealed-uid` absent or its own UID, only while it carries `lodia.io/deletion-confirmed: "true"`, or while its namespace is being deleted; the policy `backups.lodia.io` refuses it otherwise ([who-is-trusted](decisions/who-is-trusted.md)):
+
+```sh
+kubectl -n team-a annotate backup prod-eu-before-migration --overwrite lodia.io/deletion-confirmed=true
+kubectl -n team-a delete backup prod-eu-before-migration
+```
+
+A `Failed`, `SealLost`, unfinished or storeless `Backup` is deleted without it, as Lifecycle tells a person to delete a failed pre-upgrade `Backup`.
+Set `lodia.io/keep-snapshots: "true"` on the `Backup` before its delete to keep its copy in the store.
+A sealed `Backup` being deleted still restores for every `ControlPlane` that existed when its deletion began, and goes with its copy once they no longer need it; `CopyDeleted` says what it waits for.
 
 ### Deleting a namespace that holds tenants
 
@@ -709,7 +730,7 @@ A clone restores through the API, as Velero does, which gives every object a new
    A failed `Backup` is final: delete it, and Lifecycle takes it again once it is gone with its partial copy.
    One that failed because its source's store moved is held by `CopyDeleted` `StoreMoved`, since its class no longer names the store the copy is in, and the upgrade waits: point the class back at that store, or set `lodia.io/keep-snapshots: "true"` on the `Backup` to keep the copy.
    A class without a backup store skips it, and `Progressing`'s message says so.
-   A step whose rehearsal passed waits here, its `Backup` `Completed`, while a failure named elsewhere stands, and `Progressing` names it; a fix in `spec` is rehearsed again first, and the target then moves on the `Backup` taken before the wait: if that took long, delete the `Backup` first, so that the upgrade starts from a fresh one.
+   A step whose rehearsal passed waits here, its `Backup` `Completed`, while a failure named elsewhere stands, and `Progressing` names it; a fix in `spec` is rehearsed again first, and the target then moves on the `Backup` taken before the wait: if that took long, confirm and delete the `Backup` first ([Delete a Backup](#delete-a-backup)), so that the upgrade starts from a fresh one.
 4. API server step failing: what a rehearsal does not reach, a webhook of the tenant that refuses the next minor's start writes among them, or a removed flag or feature gate while rehearsals are off; fix the cause, the step retries.
 5. In-tenant step failing: an object the tenant refuses, named in `AddonsApplied`; the addons' pods roll on the owner's nodes afterwards, and an image they cannot pull (air gap, registry mirror missing) shows in `AddonsAvailable`, not here.
 6. `MaintenanceFailed`: a new operator revision the tenant failed in its slot of the fleet, `Progressing`'s message saying what; the tenant keeps the slot, through an edit of its spec or a pause, and takes the next release at once, and the slot is free once the cause is gone and `Ready` has been True for the settling time.

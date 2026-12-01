@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -695,5 +696,215 @@ func TestTheNamespacePolicyOfOperationsRefusesTheDeletionOfATenantNamespaceUnles
 				t.Fatalf("the namespace the policy refused: %v", err)
 			}
 		})
+	}
+}
+
+const (
+	backupPolicy    = "backups.lodia.io"
+	backupCRDPolicy = "backups-crd.lodia.io"
+)
+
+func TestABackupARestoreCouldUseIsDeletedOnlyOnceConfirmed(t *testing.T) {
+	needsEnvtest(t)
+	const live, ending = "backup-deletion-live", "backup-deletion-ending"
+	ensureNamespaces(t, live)
+	ctx := context.Background()
+	confirmed := lodiav1alpha1.DeletionConfirmedAnnotation
+	backup := func(t *testing.T, namespace, name string, annotations map[string]string, ready *metav1.Condition, sealedAs func(*unstructured.Unstructured) string) *unstructured.Unstructured {
+		t.Helper()
+		obj := example(t, "backup.yaml", name)
+		obj.SetNamespace(namespace)
+		if err := k8s.Create(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+		if sealedAs != nil {
+			annotations[lodiav1alpha1.SealedUIDAnnotation] = sealedAs(obj)
+		}
+		obj.SetAnnotations(annotations)
+		if err := k8s.Update(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+		if ready != nil {
+			ready.LastTransitionTime = metav1.Now()
+			condition, err := conditionObject(ready)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := unstructured.SetNestedSlice(obj.Object, []any{condition}, "status", "conditions"); err != nil {
+				t.Fatal(err)
+			}
+			if err := k8s.Status().Update(ctx, obj); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return obj
+	}
+	message := func(obj *unstructured.Unstructured) string {
+		return "Backup " + obj.GetNamespace() + "/" + obj.GetName() + " is deleted only once confirmed, since a restore could use it and its copy in the store goes with it: kubectl annotate backup " + obj.GetName() + " --namespace " + obj.GetNamespace() + " --overwrite " + confirmed + "=true"
+	}
+	completed := func() *metav1.Condition {
+		return &metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted, Message: "sealed"}
+	}
+	own := func(obj *unstructured.Unstructured) string { return string(obj.GetUID()) }
+	another := func(*unstructured.Unstructured) string { return "7d1f0a52-3c2b-4f0e-8a6d-5b9c4e2f1a30" }
+
+	for _, obj := range policies(t, "backups.yaml", backupPolicy, backupCRDPolicy) {
+		if err := k8s.Create(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	probe := backup(t, live, "probe", map[string]string{}, completed(), own)
+	t.Cleanup(func() {
+		ctx := context.Background()
+		for _, obj := range policies(t, "backups.yaml", backupPolicy, backupCRDPolicy) {
+			if err := k8s.Delete(ctx, obj); err != nil {
+				t.Error(err)
+			}
+		}
+		err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+			return k8s.Delete(ctx, probe, client.DryRunAll) == nil, nil
+		})
+		if err != nil {
+			t.Errorf("a Backup is still refused after the policy was deleted: %v", err)
+		}
+		for _, namespace := range []string{live, ending} {
+			if err := k8s.DeleteAllOf(ctx, probe, client.InNamespace(namespace)); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+		return apierrors.IsForbidden(k8s.Delete(ctx, probe, client.DryRunAll)), nil
+	})
+	if err != nil {
+		t.Fatalf("the policy never refused a delete: %v", err)
+	}
+
+	for i, c := range []struct {
+		name        string
+		annotations map[string]string
+		ready       *metav1.Condition
+		sealedAs    func(*unstructured.Unstructured) string
+		admitted    bool
+	}{
+		{name: "sealed, without the annotation", ready: completed(), sealedAs: own},
+		{name: "sealed, false", annotations: map[string]string{confirmed: "false"}, ready: completed(), sealedAs: own},
+		{name: "sealed, True", annotations: map[string]string{confirmed: "True"}, ready: completed(), sealedAs: own},
+		{name: "Completed, not marked yet", ready: completed()},
+		{name: "sealed and confirmed", annotations: map[string]string{confirmed: "true"}, ready: completed(), sealedAs: own, admitted: true},
+		{name: "Completed and marked with another UID", ready: completed(), sealedAs: another, admitted: true},
+		{name: "Failed", ready: &metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonFailed, Message: "the copy failed"}, admitted: true},
+		{name: "SealLost", ready: &metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonSealLost, Message: "lost"}, sealedAs: own, admitted: true},
+		{name: "copying", ready: &metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionUnknown, Reason: lodiav1alpha1.ReasonCopying, Message: "copying"}, admitted: true},
+		{name: "storeless", ready: &metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonNoBackupStore, Message: "no store"}, admitted: true},
+		{name: "without a status", admitted: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			annotations := map[string]string{}
+			maps.Copy(annotations, c.annotations)
+			obj := backup(t, live, fmt.Sprintf("delete-%d", i), annotations, c.ready, c.sealedAs)
+			err := k8s.Delete(ctx, obj)
+			switch {
+			case c.admitted && err != nil:
+				t.Fatalf("want admitted, got %v", err)
+			case !c.admitted && (!apierrors.IsForbidden(err) || !strings.Contains(err.Error(), message(obj))):
+				t.Fatalf("want Forbidden with %q, got %v", message(obj), err)
+			}
+		})
+	}
+
+	t.Run("a namespace being deleted", func(t *testing.T) {
+		if err := k8s.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ending}}); err != nil {
+			t.Fatal(err)
+		}
+		obj := backup(t, ending, "left", map[string]string{}, completed(), own)
+		if err := k8s.Delete(ctx, obj, client.DryRunAll); !apierrors.IsForbidden(err) {
+			t.Fatalf("want Forbidden before the namespace's deletion, got %v", err)
+		}
+		if err := k8s.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ending}}); err != nil {
+			t.Fatal(err)
+		}
+		err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+			return k8s.Delete(ctx, obj) == nil, nil
+		})
+		if err != nil {
+			t.Fatalf("the policy refused a delete in a namespace being deleted: %v", err)
+		}
+	})
+
+	t.Run("a collection", func(t *testing.T) {
+		first := backup(t, live, "collected", map[string]string{}, completed(), own)
+		if err := k8s.DeleteAllOf(ctx, first, client.InNamespace(live), client.DryRunAll); !apierrors.IsForbidden(err) {
+			t.Fatalf("want a collection with a sealed Backup Forbidden, got %v", err)
+		}
+	})
+}
+
+func conditionObject(condition *metav1.Condition) (map[string]any, error) {
+	raw, err := json.Marshal(condition)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	err = json.Unmarshal(raw, &out)
+	return out, err
+}
+
+func TestTheBackupCRDIsDeletedOnlyOnceConfirmed(t *testing.T) {
+	needsEnvtest(t)
+	ctx := context.Background()
+	const crdName, otherCRD = "backups.lodia.io", "kubeconfigrequests.lodia.io"
+	confirmed := lodiav1alpha1.DeletionConfirmedAnnotation
+	crd := func(name string) *apiextensionsv1.CustomResourceDefinition {
+		return &apiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	}
+	annotate := func(t *testing.T, value *string) {
+		t.Helper()
+		patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]*string{confirmed: value}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := k8s.Patch(ctx, crd(crdName), client.RawPatch(types.MergePatchType, patch)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dryRun := func(name string) error {
+		return k8s.Delete(ctx, crd(name), client.DryRunAll)
+	}
+	message := "CustomResourceDefinition " + crdName + " is deleted only once confirmed, and deleting it takes every Backup and its copy in the store with it: kubectl annotate customresourcedefinition " + crdName + " --overwrite " + confirmed + "=true"
+	for _, obj := range policies(t, "backups.yaml", backupPolicy, backupCRDPolicy) {
+		if err := k8s.Create(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		annotate(t, nil)
+		for _, obj := range policies(t, "backups.yaml", backupPolicy, backupCRDPolicy) {
+			if err := k8s.Delete(ctx, obj); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+		return apierrors.IsForbidden(dryRun(crdName)), nil
+	})
+	if err != nil {
+		t.Fatalf("the policy never refused a delete of the CRD: %v", err)
+	}
+	if err := dryRun(crdName); !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), message) {
+		t.Fatalf("want Forbidden with %q, got %v", message, err)
+	}
+	if err := dryRun(otherCRD); err != nil {
+		t.Fatalf("want the delete of %s admitted, got %v", otherCRD, err)
+	}
+	collection := func(name string) error {
+		return k8s.DeleteAllOf(ctx, &apiextensionsv1.CustomResourceDefinition{}, client.DryRunAll, client.MatchingFields{"metadata.name": name})
+	}
+	if err := collection(crdName); !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), message) {
+		t.Fatalf("want a collection's delete Forbidden with %q, got %v", message, err)
+	}
+	annotate(t, new("true"))
+	if err := dryRun(crdName); err != nil {
+		t.Fatalf("want the confirmed delete admitted, got %v", err)
 	}
 }

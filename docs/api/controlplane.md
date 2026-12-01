@@ -181,6 +181,7 @@ It seals and copies as [restore-replaces-the-source](../decisions/restore-replac
 | `status.startedAt`, `status.completedAt` | backup reconciler | when the `Backup` started, and when it was complete |
 | `metadata.annotations["lodia.io/restores"]` | backup reconciler and Datastore | the comma-separated UIDs of the `ControlPlane`s restoring from the `Backup` that its deletion waits for: the backup reconciler registers every `ControlPlane` of the namespace not being deleted whose `restoreFrom` names it and whose restore is not recorded before it marks the copy as going, and the Datastore controller registers its own `ControlPlane` before it creates the restore's copy task; each write is a patch locked on the `Backup`'s `resourceVersion`, and the backup reconciler drops a UID once that `ControlPlane` is gone or its restore complete |
 | `metadata.annotations["lodia.io/keep-snapshots"]` | a person | `"true"` keeps the copy in the store when the `Backup` is deleted, read when the deletion decides whether the copy goes |
+| `metadata.annotations["lodia.io/deletion-confirmed"]` | the platform | `"true"` confirms the delete of a `Backup` a restore could use, `Ready` True `Completed` and `lodia.io/sealed-uid` absent or its own UID, which the chart's admission policy `backups.lodia.io` refuses without it but while the namespace is being deleted ([Delete a Backup](../operations.md#delete-a-backup)); a `Failed`, `SealLost`, unfinished or storeless one is deleted without it; Lodia never writes or removes it |
 
 The `Backup`'s conditions:
 

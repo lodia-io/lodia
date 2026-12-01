@@ -565,9 +565,7 @@ func TestRestoreGate(t *testing.T) {
 				}
 				return nil
 			})
-			if err := k8s.Delete(ctx, &lodiav1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Name: backup.Name, Namespace: backup.Namespace}}); err != nil {
-				t.Fatal(err)
-			}
+			deleteBackup(ctx, t, k8s, client.ObjectKeyFromObject(backup))
 			for i := range claims.Items {
 				if err := k8s.Delete(ctx, &claims.Items[i]); err != nil {
 					t.Fatal(err)
@@ -674,6 +672,18 @@ func TestRestoreGate(t *testing.T) {
 		}).
 		Feature()
 	testenv.Test(t, f)
+}
+
+func deleteBackup(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) {
+	t.Helper()
+	backup := &lodiav1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}}
+	confirm := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+lodiav1alpha1.DeletionConfirmedAnnotation+`":"true"}}}`))
+	if err := k8s.Patch(ctx, backup, confirm); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.Delete(ctx, backup); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func restoreSpec(t *testing.T, from lodiav1alpha1.RestoreFrom) lodiav1alpha1.ControlPlaneSpec {

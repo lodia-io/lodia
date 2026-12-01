@@ -1,7 +1,7 @@
 # The management cluster is the platform's and no tenant reaches its API; a tenant's administrator is untrusted inside the tenant
 
 Decided 2026-11-12.
-The bounded reads of a tenant, Health's, Tenant's and PKI's, and the chart's policies that refuse the delete of a `ControlPlane`, and of the CRD that holds them, without a confirmation are built, and so is the Cluster API provider's confirmation, given only for its `Cluster`'s deletion ([lodia-io/cluster-api-provider-lodia#46](https://github.com/lodia-io/cluster-api-provider-lodia/pull/46)).
+The bounded reads of a tenant, Health's, Tenant's and PKI's, and the chart's policies that refuse the delete of a `ControlPlane`, of a `Backup` a restore could use, and of the CRDs that hold them, without a confirmation are built, and so is the Cluster API provider's confirmation, given only for its `Cluster`'s deletion ([lodia-io/cluster-api-provider-lodia#46](https://github.com/lodia-io/cluster-api-provider-lodia/pull/46)).
 
 ## Decision
 
@@ -16,6 +16,9 @@ The bounded reads of a tenant, Health's, Tenant's and PKI's, and the chart's pol
   A delete while the `ControlPlane`'s namespace is being deleted passes; no other exception exists: a collection's objects, a dry run and the garbage collector's delete of a `ControlPlane` whose owner is gone are refused like any delete ([what each does](../operations.md#delete-a-cluster)).
   The CRD `controlplanes.lodia.io` has a confirmation of its own, the same annotation on it, without which the policy `controlplanes-crd.lodia.io` refuses its delete; a confirmed delete of the CRD deletes every `ControlPlane` without theirs ([steps](../operations.md#deleting-the-controlplane-crd)).
   Nothing clears either annotation.
+- **Deleting a `Backup` a restore could use needs the same confirmation**, since its copy in the store goes with it: `Ready` True `Completed` and `lodia.io/sealed-uid` absent or its own UID, read from the object being deleted, without which the chart's policy `backups.lodia.io` refuses the delete; a `Failed`, `SealLost`, unfinished or storeless `Backup`, which Lifecycle tells a person to delete, and a delete while the namespace is being deleted pass.
+  The CRD `backups.lodia.io` has a confirmation of its own, without which the policy `backups-crd.lodia.io` refuses its delete, since deleting a CRD deletes its objects through storage with no admission ([crd_finalizer.go](https://github.com/kubernetes/kubernetes/blob/v1.37.1/staging/src/k8s.io/apiextensions-apiserver/pkg/controller/finalizer/crd_finalizer.go#L182-L184)), and each `Backup`'s release would then delete its copy.
+  Nothing clears them either.
 
 ## Why
 
