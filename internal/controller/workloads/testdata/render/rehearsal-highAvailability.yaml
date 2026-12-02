@@ -105,6 +105,12 @@ spec:
       name: konnectivity-socket
     - mountPath: /run/signer
       name: signer-socket
+  dnsConfig:
+    options:
+    - name: timeout
+      value: "1"
+    - name: attempts
+      value: "3"
   enableServiceLinks: false
   initContainers:
   - command:

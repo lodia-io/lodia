@@ -475,6 +475,9 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		Containers:                    []corev1.Container{container},
 		Volumes:                       volumes,
 		TerminationGracePeriodSeconds: new(int64((shutdownDelay + requestTimeout + konnectivityGrace + 5*time.Second) / time.Second)),
+		// Go's resolver waits 5 s for a lost DNS query, longer than the gate's
+		// konnectivitygate.Silence.
+		DNSConfig: &corev1.PodDNSConfig{Options: []corev1.PodDNSConfigOption{{Name: "timeout", Value: new("1")}, {Name: "attempts", Value: new("3")}}},
 	})
 }
 

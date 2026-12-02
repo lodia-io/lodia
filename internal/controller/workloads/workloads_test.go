@@ -625,6 +625,9 @@ func TestARolloutSurgesAndTheOldAPIServerDrains(t *testing.T) {
 	if grace := api.TerminationGracePeriodSeconds; grace == nil || *grace != 90 {
 		t.Errorf("the API server pod has a termination grace period of %v, want 90", grace)
 	}
+	if d := api.DNSConfig; d == nil || len(d.Options) != 2 || d.Options[0].Name != "timeout" || *d.Options[0].Value != "1" || d.Options[1].Name != "attempts" || *d.Options[1].Value != "3" {
+		t.Errorf("the API server pod's DNS options are %+v, want a timeout of 1 second and 3 attempts", d)
+	}
 	var sidecars []string
 	for _, c := range api.InitContainers {
 		if c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways {
