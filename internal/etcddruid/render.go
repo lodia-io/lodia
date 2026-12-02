@@ -74,6 +74,7 @@ func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass,
 			Replicas: members,
 			Labels:   map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name},
 			Etcd: druidv1alpha1.EtcdConfig{
+				EnvVar:       []corev1.EnvVar{{Name: "GOGC", Value: "50"}},
 				ClientUrlTLS: &druidv1alpha1.TLSConfig{TLSCASecretRef: ca, ServerTLSSecretRef: secret(contract.EtcdServerRole), ClientTLSSecretRef: secret(contract.EtcdClientRole)},
 				PeerUrlTLS:   &druidv1alpha1.PeerTLSConfig{TLSConfig: druidv1alpha1.TLSConfig{TLSCASecretRef: ca, ServerTLSSecretRef: secret(contract.EtcdPeerRole)}},
 			},
