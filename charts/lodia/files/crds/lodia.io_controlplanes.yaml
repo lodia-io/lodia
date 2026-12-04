@@ -487,7 +487,8 @@ spec:
                       kube-apiserver spells it. The schema refuses the flags Lodia sets; those
                       whose defaults it relies on; the flags that conflict with one Lodia
                       sets; those that name a file, which no tenant can put in the pod, or act
-                      only with one; the mixed-version proxy's, which would reach every
+                      only with one; debug-socket-path, which writes to the pod's filesystem,
+                      whose root is read-only; the mixed-version proxy's, which would reach every
                       replica at the one address Lodia advertises for all of them; help, which
                       ends the process; and version, which ends it or, given as vX.Y.Z, sets
                       the version it reports while it runs on. It checks the values of
@@ -530,6 +531,9 @@ spec:
                         ''authorization-webhook-config-file'', ''authorization-webhook-version'',
                         ''cert-dir'', ''service-account-key-file'', ''service-account-signing-key-file'']
                         || k.startsWith(''oidc-''))'
+                    - message: this flag has the component write to its filesystem,
+                        whose root is read-only, and the pod holds no volume for it
+                      rule: '!(''debug-socket-path'' in self)'
                     - message: this flag names a file, or acts only with one, and
                         the pod holds no file a tenant chooses
                       rule: '!self.exists(k, k in [''admission-control-config-file'',
@@ -680,10 +684,12 @@ spec:
                       extraArgs are flags passed to the component, each under its name as the
                       component spells it. The schema refuses the flags Lodia sets; those
                       whose defaults it relies on; the flags that conflict with one Lodia
-                      sets; those that name a file, which no tenant can put in the pod; help,
-                      which ends the process; and version, which ends it or, given as vX.Y.Z,
-                      sets the version it reports while it runs on. It checks the values of
-                      the node mask sizes and of controllers. Every other flag and value is
+                      sets; those that name a file, which no tenant can put in the pod;
+                      cert-dir and enable-hostpath-provisioner, which write to the pod's
+                      filesystem, whose root is read-only; help, which ends the process; and
+                      version, which ends it or, given as vX.Y.Z, sets the version it reports
+                      while it runs on. It checks the values of the node mask sizes and of
+                      controllers. Every other flag and value is
                       passed as written, and a flag or a value the component refuses makes it
                       exit, which APIServerReady names. controllers merges: its entries follow Lodia's. featureGates sets
                       feature-gates.
@@ -721,6 +727,9 @@ spec:
                         ''cluster-signing-legacy-unknown-key-file'', ''leader-migration-config'',
                         ''pv-recycler-pod-template-filepath-hostpath'', ''pv-recycler-pod-template-filepath-nfs'',
                         ''tls-cert-file'', ''tls-private-key-file'', ''tls-sni-cert-key''])'
+                    - message: this flag has the component write to its filesystem,
+                        whose root is read-only, and the pod holds no volume for it
+                      rule: '!self.exists(k, k in [''cert-dir'', ''enable-hostpath-provisioner''])'
                     - message: a node mask size is a positive decimal number without
                         a sign or a leading zero, since kube-controller-manager reads
                         024 as octal and 0 as unset
@@ -1308,8 +1317,9 @@ spec:
                       extraArgs are flags passed to kube-scheduler, each under its name as
                       kube-scheduler spells it. The schema refuses the flags Lodia sets; those
                       whose defaults it relies on; the flags that conflict with one Lodia
-                      sets; those that name a file, which no tenant can put in the pod; help
-                      and write-config-to, which end the process; and version, which ends it
+                      sets; those that name a file, which no tenant can put in the pod;
+                      cert-dir, which writes to the pod's filesystem, whose root is read-only;
+                      help and write-config-to, which end the process; and version, which ends it
                       or, given as vX.Y.Z, sets the version it reports while it runs on. Every
                       other flag and value is passed as written, and a flag or a value
                       kube-scheduler refuses makes it exit, which APIServerReady names.
@@ -1336,6 +1346,9 @@ spec:
                       rule: '!self.exists(k, k in [''allow-metric-labels-manifest'',
                         ''client-ca-file'', ''requestheader-client-ca-file'', ''tls-cert-file'',
                         ''tls-private-key-file'', ''tls-sni-cert-key''])'
+                    - message: this flag has the component write to its filesystem,
+                        whose root is read-only, and the pod holds no volume for it
+                      rule: '!(''cert-dir'' in self)'
                     - message: this flag makes the component exit, or report another
                         version than the one it runs
                       rule: '!self.exists(k, k in [''help'', ''version'', ''write-config-to''])'

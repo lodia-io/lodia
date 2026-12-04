@@ -16,6 +16,8 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
@@ -115,6 +117,47 @@ func TestTheRenderIsPinned(t *testing.T) {
 		if !bytes.Equal(rendered.Bytes(), want) {
 			t.Errorf("%s renders other bytes than %s, which would roll every tenant in that mode:\n%s", mode, path, rendered.Bytes())
 		}
+	}
+}
+
+func TestEveryContainerOfEveryPodRunsRestrictedOnAReadOnlyRoot(t *testing.T) {
+	cp := &lodiav1alpha1.ControlPlane{
+		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001"},
+		Spec: lodiav1alpha1.ControlPlaneSpec{
+			Version: "v1.37.1",
+			Endpoint: lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{
+				Hostnames: lodiav1alpha1.GatewayHostnames{APIServer: "api.dev.example.test", Konnectivity: "konnectivity.dev.example.test", Tunnel: "tunnel.dev.example.test"},
+			}},
+			Network: lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+		},
+	}
+	r := copyRendering(t, cp, lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "api.dev.example.test", Port: 443}, InCluster: lodiav1alpha1.HostPort{Host: "240.0.0.1", Port: 6443}})
+	pods := map[string]corev1.PodSpec{"copy": r.rehearsalCopy("v1.37.1", 1, resource.MustParse("4Gi"), nil).Spec}
+	for _, d := range r.deployments() {
+		pods[d.Name] = d.Spec.Template.Spec
+	}
+	wantPod := &corev1.PodSecurityContext{
+		RunAsUser: new(int64(65532)), RunAsGroup: new(int64(65532)), RunAsNonRoot: new(true),
+		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+	}
+	containers := 0
+	for name, pod := range pods {
+		if !equality.Semantic.DeepEqual(pod.SecurityContext, wantPod) {
+			t.Errorf("%s runs in the pod context %+v", name, pod.SecurityContext)
+		}
+		for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
+			containers++
+			want := &corev1.SecurityContext{AllowPrivilegeEscalation: new(false), ReadOnlyRootFilesystem: new(true), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}}
+			if c.Name == apiServer {
+				want.Capabilities.Add = []corev1.Capability{"NET_BIND_SERVICE"}
+			}
+			if !equality.Semantic.DeepEqual(c.SecurityContext, want) {
+				t.Errorf("%s's %s runs in the context %+v, want %+v", name, c.Name, c.SecurityContext, want)
+			}
+		}
+	}
+	if want := 5 + 1 + 1 + 5; containers != want {
+		t.Errorf("the pods hold %d containers, want %d", containers, want)
 	}
 }
 

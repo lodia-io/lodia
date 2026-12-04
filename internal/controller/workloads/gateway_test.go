@@ -127,7 +127,6 @@ func TestAGatewayControlPlaneRunsBehindItsListener(t *testing.T) {
 		LivenessProbe: &corev1.Probe{ProbeHandler: health, TimeoutSeconds: 1, PeriodSeconds: 10, SuccessThreshold: 1, FailureThreshold: 3},
 		Resources:     tunnel.Resources,
 		SecurityContext: &corev1.SecurityContext{
-			RunAsUser: new(int64(65532)), RunAsGroup: new(int64(65532)), RunAsNonRoot: new(true),
 			AllowPrivilegeEscalation: new(false), ReadOnlyRootFilesystem: new(true),
 			Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 		},
@@ -141,6 +140,9 @@ func TestAGatewayControlPlaneRunsBehindItsListener(t *testing.T) {
 	}
 	if !equality.Semantic.DeepEqual(tunnel, want) {
 		t.Errorf("the tunnel sidecar is\n%+v\nwant\n%+v", tunnel, want)
+	}
+	if context := pod.SecurityContext; context == nil || *context.RunAsUser != 65532 || *context.RunAsGroup != 65532 || !*context.RunAsNonRoot {
+		t.Errorf("the tunnel runs in the pod's context %+v", context)
 	}
 	secrets := map[string]string{}
 	for _, v := range pod.Volumes {

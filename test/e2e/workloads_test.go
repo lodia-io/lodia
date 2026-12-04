@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -22,7 +23,10 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-const apiTenant = "team-api"
+const (
+	apiTenant     = "team-api"
+	apiRestricted = "team-api-restricted"
+)
 
 func TestAPIServerOnKind(t *testing.T) {
 	var k8s client.Client
@@ -73,6 +77,23 @@ func TestAPIServerOnKind(t *testing.T) {
 			}
 			return ctx
 		}).
+		Assess("every control plane pod passes Pod Security restricted", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			create(ctx, t, k8s, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: apiRestricted, Labels: map[string]string{"pod-security.kubernetes.io/enforce": "restricted"}}})
+			until(ctx, t, time.Minute, "the ServiceAccount default of "+apiRestricted, func(ctx context.Context) error {
+				return k8s.Get(ctx, client.ObjectKey{Namespace: apiRestricted, Name: "default"}, &corev1.ServiceAccount{})
+			})
+			for _, component := range []string{"kube-apiserver", "kube-controller-manager", "kube-scheduler"} {
+				d := &appsv1.Deployment{}
+				if err := k8s.Get(ctx, client.ObjectKey{Namespace: apiTenant, Name: controlPlane + "-" + component}, d); err != nil {
+					t.Fatal(err)
+				}
+				pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: apiRestricted, Name: component}, Spec: d.Spec.Template.Spec}
+				if err := k8s.Create(ctx, pod, client.DryRunAll); err != nil {
+					t.Errorf("a namespace that enforces Pod Security restricted refuses the pod of %s: %v", component, err)
+				}
+			}
+			return ctx
+		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			if k8s != nil {
 				if err := client.IgnoreNotFound(deleteControlPlane(ctx, k8s, key)); err != nil {
@@ -84,6 +105,7 @@ func TestAPIServerOnKind(t *testing.T) {
 				for _, obj := range []client.Object{
 					&lodiav1alpha1.DatastoreClass{ObjectMeta: metav1.ObjectMeta{Name: "e2e-api"}},
 					&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: apiTenant}},
+					&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: apiRestricted}},
 				} {
 					if err := client.IgnoreNotFound(k8s.Delete(ctx, obj)); err != nil {
 						t.Error(err)

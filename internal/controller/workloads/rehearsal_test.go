@@ -299,7 +299,11 @@ func rehearsing(t *testing.T) *lodiav1alpha1.ControlPlane {
 
 func controlPlaneForRehearsal(t *testing.T) *lodiav1alpha1.ControlPlane {
 	t.Helper()
-	cp := controlPlane(t, loadBalancer())
+	return readyForRehearsal(t, controlPlane(t, loadBalancer()))
+}
+
+func readyForRehearsal(t *testing.T, cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	t.Helper()
 	setTargetAt(t, cp, rehearsedFrom, "")
 	applyStatus(t, cp, "test/endpoint", map[string]any{"endpoint": map[string]any{
 		"apiServer":    map[string]any{"host": lbAddress, "port": int64(443)},
@@ -518,6 +522,16 @@ func TestAReadyCopyPassesWithItsReport(t *testing.T) {
 			t.Errorf("the sweep did not read %s through the copy: %v", path, read)
 		}
 	}
+}
+
+func TestTheCopyIsAdmittedInANamespaceThatEnforcesRestricted(t *testing.T) {
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "workloads-", Labels: map[string]string{"pod-security.kubernetes.io/enforce": "restricted"}}}
+	if err := k8s.Create(t.Context(), ns); err != nil {
+		t.Fatal(err)
+	}
+	cp := readyForRehearsal(t, create(t, ns.Name, loadBalancer()))
+	startRehearsal(t, cp)
+	eventuallyCopy(t, cp, get(t, cp).Generation)
 }
 
 func TestACopyThatDoesNotAnswerIsReadAgainAndNotFailed(t *testing.T) {

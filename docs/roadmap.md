@@ -114,7 +114,7 @@ Scope, to a first release:
 Scope, to the first production tenant:
 
 - Deleting a `ControlPlane` needs a confirmation, which an admission policy of the chart checks and the Cluster API provider gives ([who-is-trusted](decisions/who-is-trusted.md)).
-- Control plane pods locked down: egress denied but for the paths a control plane needs, the `restricted` security context on every container, a memory limit per component.
+- Control plane pods locked down: egress denied but for the paths a control plane needs, the `restricted` security context on every container of the pods Workloads renders, etcd-druid's pods waiting on [`todo.md`](../todo.md), a memory limit per component.
 - Sizing and prerequisites: what one tenant takes of a node's pods, pod range and volumes; a management cluster that runs nothing else and encrypts its data at rest.
 
 Scope, ahead, each feature designed first:
@@ -146,7 +146,7 @@ Gate (a feature of the last stage adds its check here with its design):
 - e2e: a tenant whose JWT authenticator maps claims by CEL to groups, `uid` and `extra` and validates the user accepts a token of its issuer as that user, and an edit of the issuer applies without a restart of the API server.
 - envtest: deleting a `ControlPlane`, or the CRD that holds them, without the confirmation is refused; the Cluster API provider's e2e still deletes its cluster.
   `TestAControlPlaneIsDeletedOnlyOnceConfirmed` and `TestTheControlPlaneCRDIsDeletedOnlyOnceConfirmed` check the refusals, and [`TestPhase1Gate`](../test/e2e/README.md) on kind; the provider's e2e deletes its cluster through the gate at Lodia 2ab640f ([lodia-io/cluster-api-provider-lodia#46](https://github.com/lodia-io/cluster-api-provider-lodia/pull/46)).
-- e2e: the gates pass with egress denied and the `restricted` security context on every control plane pod, and a control plane pod that dials the management network is refused.
+- e2e: the gates pass with egress denied and the `restricted` security context on every container of the pods Workloads renders, which a namespace that enforces `restricted` admits, and a control plane pod that dials the management network is refused.
 - e2e: a Cluster API `Cluster` whose control plane is Lodia's provider reaches `ControlPlaneInitialized`, and a `MachineDeployment` of Cluster API's Docker machines joins it through the kubeadm bootstrap provider.
 - e2e: start and complete a CA rotation while two nodes stay `Ready` and a workload keeps calling the API with a ServiceAccount token; the same for the ServiceAccount key and the encryption key; once the client CA rotation completes, an admin kubeconfig of the old client CA no longer works.
 - e2e: a `ControlPlane` created from a template reaches `Ready` with the template's objects, each under a new UID.

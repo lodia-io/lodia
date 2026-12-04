@@ -25,7 +25,7 @@ The suite leaves the chart installed.
 - `TestDatastoreOnKind`: PKI issues the etcd certificate generations, and generation 2 is the one it issues under the same CA once a member Secret of generation 1 is deleted, the roll a tenant sees in production.
 - `TestOperatorFromTheChart`: the operator's Deployment is Available, a running replica holds the leader Lease `lodia.io`, and a namespace that enforces Pod Security `restricted` admits the operator's pod in a dry run.
 - `TestExamplesOnAKindCluster`: the CRDs the chart installed accept every example in [`docs/api/examples`](../../docs/api/examples).
-- `TestAPIServerOnKind`: a `ControlPlane` in `nodePort` mode reports `APIServerReady=True`: a real kube-apiserver, controller manager and scheduler on PKI's certificates and the Datastore's etcd.
+- `TestAPIServerOnKind`: a `ControlPlane` in `nodePort` mode reports `APIServerReady=True`: a real kube-apiserver, controller manager and scheduler on PKI's certificates and the Datastore's etcd, each as 65532 on a read-only root, and a namespace that enforces Pod Security `restricted` admits each of the three pods in a dry run.
 - `TestPhase1Gate`: the per-pull-request part of the [phase 1 gate](../../docs/roadmap.md#phase-1--walking-skeleton).
   A `ControlPlane` in `nodePort` mode, at the version of kind's default node image, turns `Ready` under 90 seconds from its creation.
   The suite logs each stage on the way, one line each, in the order of the times their objects record: each condition's last transition, each control plane pod's creation and readiness, the start of the `etcd` container, and etcd-druid's `Ready` condition on the `Etcd`.

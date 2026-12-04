@@ -69,6 +69,7 @@ func (r rendering) rehearsalCopy(version string, generation int64, quota resourc
 	pod.RestartPolicy = corev1.RestartPolicyOnFailure
 	pod.ActiveDeadlineSeconds = new(int64(copyDeadline / time.Second))
 	pod.TerminationGracePeriodSeconds = new(int64(copyGrace / time.Second))
+	restricted(&pod)
 
 	meta := objectMeta(cp, "")
 	meta.GenerateName = copyName(cp.Name) + "-"

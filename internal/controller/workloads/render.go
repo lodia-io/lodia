@@ -521,15 +521,7 @@ func (r rendering) tunnel(gateway lodiav1alpha1.GatewayEndpoint) corev1.Containe
 		StartupProbe:  &corev1.Probe{ProbeHandler: health, PeriodSeconds: 1, FailureThreshold: 30},
 		LivenessProbe: &corev1.Probe{ProbeHandler: *health.DeepCopy(), PeriodSeconds: 10},
 		Resources:     resources(nil, "10m", "32Mi"),
-		SecurityContext: &corev1.SecurityContext{
-			RunAsUser:                new(int64(65532)),
-			RunAsGroup:               new(int64(65532)),
-			RunAsNonRoot:             new(true),
-			AllowPrivilegeEscalation: new(false),
-			ReadOnlyRootFilesystem:   new(true),
-			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
-		},
-		VolumeMounts: mounts("tunnel-serving", "tunnel-ca"),
+		VolumeMounts:  mounts("tunnel-serving", "tunnel-ca"),
 	}
 }
 
@@ -628,6 +620,7 @@ func (r rendering) scheduler() *appsv1.Deployment {
 func (r rendering) deployment(component string, replicas int32, pod corev1.PodSpec) *appsv1.Deployment {
 	cp := r.cp
 	labels := podLabels(cp.Name, component)
+	restricted(&pod)
 	pod.AutomountServiceAccountToken = new(false)
 	pod.EnableServiceLinks = new(false)
 	if p := cp.Spec.Placement; p != nil {
@@ -663,6 +656,34 @@ func (r rendering) deployment(component string, replicas int32, pod corev1.PodSp
 	maps.Copy(d.Labels, map[string]string{lodiav1alpha1.ComponentLabel: component})
 	d.Annotations = map[string]string{lodiav1alpha1.OperatorRevisionAnnotation: r.revision}
 	return d
+}
+
+// restricted runs every container of pod under the restricted Pod Security
+// profile as user and group 65532 on a read-only root. kube-apiserver keeps
+// NET_BIND_SERVICE in its bounding set: its binary carries that file
+// capability, and the kernel refuses to exec it without
+// (https://github.com/torvalds/linux/blob/v7.3/security/commoncap.c#L620-L657).
+func restricted(pod *corev1.PodSpec) {
+	pod.SecurityContext = &corev1.PodSecurityContext{
+		RunAsUser:      new(int64(65532)),
+		RunAsGroup:     new(int64(65532)),
+		RunAsNonRoot:   new(true),
+		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+	}
+	for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
+		for i := range containers {
+			security := &corev1.SecurityContext{
+				AllowPrivilegeEscalation: new(false),
+				ReadOnlyRootFilesystem:   new(true),
+				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+			}
+			if containers[i].Name == apiServer {
+				// @todo: drop the added capability once every minor Lodia runs ships kube-apiserver without its file capability (kubernetes#143393, todo.md).
+				security.Capabilities.Add = []corev1.Capability{"NET_BIND_SERVICE"}
+			}
+			containers[i].SecurityContext = security
+		}
+	}
 }
 
 // rollsFor is the memberRestore.detectedAt the component's template carries:

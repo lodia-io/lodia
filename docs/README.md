@@ -111,6 +111,8 @@ flowchart TB
 ```
 
 The pods are in [component-per-deployment](decisions/component-per-deployment.md).
+Every container of the pods Workloads renders, the three Deployments and the rehearsal's copy, runs under Pod Security's `restricted` profile as user and group 65532 on a read-only root, kube-apiserver with `NET_BIND_SERVICE`, which its binary's file capability needs ([control-plane-pods-locked-down](decisions/control-plane-pods-locked-down.md)).
+etcd-druid's pods, the members and its compaction and copy Jobs, keep etcd-druid's contexts, which lack `drop: [ALL]` and a seccomp profile, so a tenant namespace cannot enforce `restricted` until the `Etcd` can set them ([todo.md](../todo.md)); `baseline` admits every pod of a control plane.
 The objects of a tenant namespace, who writes and who reads each, and what a change does; the names one controller writes and another reads are in `api/v1alpha1/names.go`, or in `internal/contract` when only Lodia's controllers share them ([decision](decisions/independent-controllers.md)), while the CA keys, the staged kubelet signer and the ConfigMaps are their writer's alone:
 
 | object | writer | readers | on renewal or change |
@@ -728,4 +730,5 @@ Each controller records an event for every transition of a condition it writes (
 - [rehearse-a-minor-step](decisions/rehearse-a-minor-step.md) — a minor step is rehearsed on a copy of the API server at the next minor, on a fresh snapshot of the etcd, before its `Backup`.
 - [etcd-druid-behind-a-seam](decisions/etcd-druid-behind-a-seam.md) — only `internal/etcddruid` names etcd-druid, and the controllers get Lodia's values back; what Lodia assumes of etcd-druid and what pins each.
 - [one-client-for-a-store](decisions/one-client-for-a-store.md) — only `internal/objectstore` builds a client of an object store, from the store's credentials Secret alone and never from a default chain, and it deletes only under an object's own prefix.
+- [control-plane-pods-locked-down](decisions/control-plane-pods-locked-down.md) — every container of the pods Workloads renders runs `restricted` as 65532 on a read-only root; etcd-druid's pods wait on `todo.md`.
 - [todo-holds-what-waits](decisions/todo-holds-what-waits.md) — `todo.md` holds only what waits on a condition, each item opening with it; work that can start goes to the task's author, and the change that fixes an item removes it.

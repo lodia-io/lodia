@@ -265,6 +265,16 @@ A `Backup` holds no CA key and no ServiceAccount key, and a restore takes new CA
 - the kubelet signer needs no copy: PKI stages a new one under the client CA;
 - whoever holds the copy holds the tenant's root keys.
 
+## What a control plane's pods need
+
+### Pod Security
+
+Every container of the pods Workloads renders runs as user and group 65532, under `seccompProfile: RuntimeDefault`, with every capability dropped but kube-apiserver's `NET_BIND_SERVICE`, on a read-only root ([control-plane-pods-locked-down](decisions/control-plane-pods-locked-down.md)), which Pod Security's `restricted` level admits.
+etcd-druid's pods do not pass `restricted` ([todo.md](../todo.md)), so a tenant namespace enforces `baseline` at most.
+
+- **OpenShift:** `restricted-v2` assigns each pod a user from the namespace's range and refuses 65532 ([scc-restricted-v2.yaml](https://github.com/openshift/cluster-kube-apiserver-operator/blob/2338c31f527f7e15e6a90fad4e36d4aed129d7a9/bindata/bootkube/scc-manifests/0000_20_kube-apiserver-operator_00_scc-restricted-v2.yaml#L32-L33)), while `nonroot-v2` admits any user but root, `NET_BIND_SERVICE` and `RuntimeDefault` ([scc-nonroot-v2.yaml](https://github.com/openshift/cluster-kube-apiserver-operator/blob/2338c31f527f7e15e6a90fad4e36d4aed129d7a9/bindata/bootkube/scc-manifests/0000_20_kube-apiserver-operator_00_scc-nonroot-v2.yaml#L6-L51)): bind the ClusterRole `system:openshift:scc:nonroot-v2` to the group `system:serviceaccounts:<namespace>` in each tenant namespace.
+- **An ephemeral debug container** in a control plane pod runs as 65532 under the pod's seccomp profile, the pod's context being its default.
+
 ## The platform under the gateway mode
 
 What `endpoint.gateway` asks of the platform, beyond the [prerequisites](README.md#installation).

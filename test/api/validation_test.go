@@ -288,6 +288,7 @@ func TestExtraArgsRefuseTheFlagsLodiaSets(t *testing.T) {
 		exits    = "this flag makes the component exit, or report another version than the one it runs"
 		file     = "this flag names a file"
 		peer     = "the mixed-version proxy would reach every replica of the API server at the one address Lodia advertises for all of them"
+		writes   = "this flag has the component write to its filesystem, whose root is read-only, and the pod holds no volume for it"
 	)
 	for component, flags := range map[string]map[string]string{
 		"apiServer": {
@@ -307,7 +308,7 @@ func TestExtraArgsRefuseTheFlagsLodiaSets(t *testing.T) {
 			"audit-policy-file": file, "audit-log-path": file, "audit-webhook-config-file": file, "audit-log-maxage": file,
 			"authentication-token-webhook-config-file": file, "authentication-token-webhook-cache-ttl": file, "authentication-token-webhook-version": file,
 			"peer-ca-file": peer, "peer-advertise-ip": peer, "peer-advertise-port": peer,
-			"help": exits, "version": exits,
+			"help": exits, "version": exits, "debug-socket-path": writes,
 			"max-requests-inflight": "", "disable-admission-plugins": "", "tls-cipher-suites": "",
 		},
 		"controllerManager": {
@@ -323,7 +324,8 @@ func TestExtraArgsRefuseTheFlagsLodiaSets(t *testing.T) {
 			"cluster-signing-legacy-unknown-cert-file": file, "cluster-signing-legacy-unknown-key-file": file,
 			"leader-migration-config": file, "pv-recycler-pod-template-filepath-hostpath": file, "pv-recycler-pod-template-filepath-nfs": file,
 			"tls-cert-file": file, "tls-private-key-file": file, "tls-sni-cert-key": file,
-			"terminated-pod-gc-threshold": "", "authentication-token-webhook-cache-ttl": "", "cert-dir": "",
+			"cert-dir": writes, "enable-hostpath-provisioner": writes,
+			"terminated-pod-gc-threshold": "", "authentication-token-webhook-cache-ttl": "",
 		},
 		"scheduler": {
 			"leader-elect-resource-lock": sets, "leader-elect-resource-name": sets, "leader-elect-resource-namespace": sets, "kubeconfig": sets,
@@ -331,7 +333,7 @@ func TestExtraArgsRefuseTheFlagsLodiaSets(t *testing.T) {
 			"emulated-version": defaults, "min-compatibility-version": defaults,
 			"allow-metric-labels-manifest": file, "client-ca-file": file, "requestheader-client-ca-file": file,
 			"tls-cert-file": file, "tls-private-key-file": file, "tls-sni-cert-key": file,
-			"help": exits, "version": exits, "write-config-to": exits,
+			"help": exits, "version": exits, "write-config-to": exits, "cert-dir": writes,
 			"leader-elect-lease-duration": "", "authentication-token-webhook-cache-ttl": "",
 		},
 	} {
