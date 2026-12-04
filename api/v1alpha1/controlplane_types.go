@@ -360,7 +360,8 @@ type APIServer struct {
 	// kube-apiserver spells it. The schema refuses the flags Lodia sets; those
 	// whose defaults it relies on; the flags that conflict with one Lodia
 	// sets; those that name a file, which no tenant can put in the pod, or act
-	// only with one; the mixed-version proxy's, which would reach every
+	// only with one; debug-socket-path, which writes to the pod's filesystem,
+	// whose root is read-only; the mixed-version proxy's, which would reach every
 	// replica at the one address Lodia advertises for all of them; help, which
 	// ends the process; and version, which ends it or, given as vX.Y.Z, sets
 	// the version it reports while it runs on. It checks the values of
@@ -375,6 +376,7 @@ type APIServer struct {
 	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['advertise-address', 'allow-privileged', 'authentication-config', 'authorization-mode', 'client-ca-file', 'egress-selector-config-file', 'enable-bootstrap-token-auth', 'encryption-provider-config', 'encryption-provider-config-automatic-reload', 'endpoint-reconciler-type', 'etcd-cafile', 'etcd-certfile', 'etcd-keyfile', 'etcd-servers', 'feature-gates', 'goaway-chance', 'kubelet-client-certificate', 'kubelet-client-key', 'kubelet-preferred-address-types', 'proxy-client-cert-file', 'proxy-client-key-file', 'requestheader-allowed-names', 'requestheader-client-ca-file', 'requestheader-extra-headers-prefix', 'requestheader-group-headers', 'requestheader-username-headers', 'secure-port', 'service-account-issuer', 'service-account-jwks-uri', 'service-account-signing-endpoint', 'service-cluster-ip-range', 'shutdown-delay-duration', 'shutdown-watch-termination-grace-period', 'tls-cert-file', 'tls-private-key-file'])",message="Lodia sets this flag"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['bind-address', 'emulated-version', 'emulation-forward-compatible', 'etcd-prefix', 'etcd-servers-overrides', 'min-compatibility-version', 'request-timeout', 'runtime-config-emulation-forward-compatible', 'shutdown-send-retry-after'])",message="Lodia relies on this flag's default"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['admission-control', 'anonymous-auth', 'apiserver-count', 'authorization-config', 'authorization-policy-file', 'authorization-webhook-cache-authorized-ttl', 'authorization-webhook-cache-unauthorized-ttl', 'authorization-webhook-config-file', 'authorization-webhook-version', 'cert-dir', 'service-account-key-file', 'service-account-signing-key-file'] || k.startsWith('oidc-'))",message="this flag conflicts with one Lodia sets"
+	// +kubebuilder:validation:XValidation:rule="!('debug-socket-path' in self)",message="this flag has the component write to its filesystem, whose root is read-only, and the pod holds no volume for it"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['admission-control-config-file', 'allow-metric-labels-manifest', 'kubelet-certificate-authority', 'tls-sni-cert-key', 'token-auth-file', 'tracing-config-file'] || k.startsWith('audit-') || k.startsWith('authentication-token-webhook-'))",message="this flag names a file, or acts only with one, and the pod holds no file a tenant chooses"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['peer-advertise-ip', 'peer-advertise-port', 'peer-ca-file'])",message="the mixed-version proxy would reach every replica of the API server at the one address Lodia advertises for all of them"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['help', 'version'])",message="this flag makes the component exit, or report another version than the one it runs"
@@ -394,12 +396,13 @@ type APIServer struct {
 	// +optional
 	// +kubebuilder:validation:MaxProperties=64
 	// +kubebuilder:validation:XValidation:rule="!('ExternalServiceAccountTokenSigner' in self) || self['ExternalServiceAccountTokenSigner']",message="kube-apiserver refuses service-account-signing-endpoint, which Lodia sets, without ExternalServiceAccountTokenSigner"
-	// +kubebuilder:validation:XValidation:rule="!('StructuredAuthenticationConfigurationEgressSelector' in self) || self['StructuredAuthenticationConfigurationEgressSelector']",message="kube-apiserver refuses the egressSelectorType Lodia renders for every JWT authenticator without StructuredAuthenticationConfigurationEgressSelector"
+	// +kubebuilder:validation:XValidation:rule="!('StructuredAuthenticationConfigurationEgressSelector' in self) || self['StructuredAuthenticationConfigurationEgressSelector']",message="kube-apiserver refuses the egressSelectorType Lodia renders for an authenticator on cluster without StructuredAuthenticationConfigurationEgressSelector"
 	// +kubebuilder:validation:XValidation:rule="self.all(k, k.matches('^[A-Z][A-Za-z0-9]*$'))",message="a key must be a gate's bare name, a capital letter then letters and digits, with no component prefix and no spaces: the component reads kube:<gate> and a name with spaces around it as the gate, which the rules that name a gate would miss"
 	// +kubebuilder:validation:XValidation:rule="!('AllAlpha' in self) && !('AllBeta' in self)",message="AllAlpha and AllBeta are refused, true or false: each sets every alpha or beta gate the map does not name, a set that changes with every minor, true turning on gates that need an API kube-apiserver does not serve by default and AllBeta: false turning off those on by default; name each gate instead"
 	FeatureGates map[string]bool `json:"featureGates,omitempty"`
 
-	// resources override the operator's defaults.
+	// resources merge by name over the operator's defaults.resources for
+	// the component's container.
 	// +optional
 	Resources *Resources `json:"resources,omitempty"`
 }
@@ -425,10 +428,12 @@ type Component struct {
 	// extraArgs are flags passed to the component, each under its name as the
 	// component spells it. The schema refuses the flags Lodia sets; those
 	// whose defaults it relies on; the flags that conflict with one Lodia
-	// sets; those that name a file, which no tenant can put in the pod; help,
-	// which ends the process; and version, which ends it or, given as vX.Y.Z,
-	// sets the version it reports while it runs on. It checks the values of
-	// the node mask sizes and of controllers. Every other flag and value is
+	// sets; those that name a file, which no tenant can put in the pod;
+	// cert-dir and enable-hostpath-provisioner, which write to the pod's
+	// filesystem, whose root is read-only; help, which ends the process; and
+	// version, which ends it or, given as vX.Y.Z, sets the version it reports
+	// while it runs on. It checks the values of the node mask sizes and of
+	// controllers. Every other flag and value is
 	// passed as written, and a flag or a value the component refuses makes it
 	// exit, which APIServerReady names. controllers merges: its entries follow Lodia's. featureGates sets
 	// feature-gates.
@@ -439,6 +444,7 @@ type Component struct {
 	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['authorization-always-allow-paths', 'cidr-allocator-type', 'emulated-version', 'min-compatibility-version', 'secure-port'])",message="Lodia relies on this flag's default"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['cluster-signing-cert-file', 'cluster-signing-key-file', 'master', 'service-account-private-key-file'])",message="this flag conflicts with one Lodia sets"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['allow-metric-labels-manifest', 'cloud-config', 'cluster-signing-kube-apiserver-client-cert-file', 'cluster-signing-kube-apiserver-client-key-file', 'cluster-signing-kubelet-serving-cert-file', 'cluster-signing-kubelet-serving-key-file', 'cluster-signing-legacy-unknown-cert-file', 'cluster-signing-legacy-unknown-key-file', 'leader-migration-config', 'pv-recycler-pod-template-filepath-hostpath', 'pv-recycler-pod-template-filepath-nfs', 'tls-cert-file', 'tls-private-key-file', 'tls-sni-cert-key'])",message="this flag names a file, and the pod holds no file a tenant chooses"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['cert-dir', 'enable-hostpath-provisioner'])",message="this flag has the component write to its filesystem, whose root is read-only, and the pod holds no volume for it"
 	// +kubebuilder:validation:XValidation:rule="['node-cidr-mask-size', 'node-cidr-mask-size-ipv4', 'node-cidr-mask-size-ipv6'].all(k, !(k in self) || self[k].matches('^[1-9][0-9]*$'))",message="a node mask size is a positive decimal number without a sign or a leading zero, since kube-controller-manager reads 024 as octal and 0 as unset"
 	// +kubebuilder:validation:XValidation:rule="!('node-cidr-mask-size-ipv4' in self) || int(self['node-cidr-mask-size-ipv4']) <= 32",message="node-cidr-mask-size-ipv4 is at most 32, the length of an IPv4 address: kube-controller-manager allocates no node range from a longer mask, and says nothing"
 	// +kubebuilder:validation:XValidation:rule="['node-cidr-mask-size', 'node-cidr-mask-size-ipv6'].all(k, !(k in self) || int(self[k]) <= 128)",message="a node mask size is at most 128, the length of an IPv6 address: kube-controller-manager allocates no node range from a longer mask, and says nothing"
@@ -455,7 +461,8 @@ type Component struct {
 	// +kubebuilder:validation:XValidation:rule="!('AllAlpha' in self) && !('AllBeta' in self)",message="AllAlpha and AllBeta are refused, true or false: each sets every alpha or beta gate the map does not name, a set that changes with every minor, true turning on gates that need an API kube-apiserver does not serve by default and AllBeta: false turning off those on by default; name each gate instead"
 	FeatureGates map[string]bool `json:"featureGates,omitempty"`
 
-	// resources override the operator's defaults.
+	// resources merge by name over the operator's defaults.resources for
+	// the component's container.
 	// +optional
 	Resources *Resources `json:"resources,omitempty"`
 }
@@ -465,8 +472,9 @@ type Scheduler struct {
 	// extraArgs are flags passed to kube-scheduler, each under its name as
 	// kube-scheduler spells it. The schema refuses the flags Lodia sets; those
 	// whose defaults it relies on; the flags that conflict with one Lodia
-	// sets; those that name a file, which no tenant can put in the pod; help
-	// and write-config-to, which end the process; and version, which ends it
+	// sets; those that name a file, which no tenant can put in the pod;
+	// cert-dir, which writes to the pod's filesystem, whose root is read-only;
+	// help and write-config-to, which end the process; and version, which ends it
 	// or, given as vX.Y.Z, sets the version it reports while it runs on. Every
 	// other flag and value is passed as written, and a flag or a value
 	// kube-scheduler refuses makes it exit, which APIServerReady names.
@@ -478,6 +486,7 @@ type Scheduler struct {
 	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['authorization-always-allow-paths', 'emulated-version', 'min-compatibility-version', 'secure-port'])",message="Lodia relies on this flag's default"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['config', 'master'])",message="this flag conflicts with one Lodia sets"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['allow-metric-labels-manifest', 'client-ca-file', 'requestheader-client-ca-file', 'tls-cert-file', 'tls-private-key-file', 'tls-sni-cert-key'])",message="this flag names a file, and the pod holds no file a tenant chooses"
+	// +kubebuilder:validation:XValidation:rule="!('cert-dir' in self)",message="this flag has the component write to its filesystem, whose root is read-only, and the pod holds no volume for it"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['help', 'version', 'write-config-to'])",message="this flag makes the component exit, or report another version than the one it runs"
 	ExtraArgs map[string]FlagValue `json:"extraArgs,omitempty"`
 
@@ -489,7 +498,8 @@ type Scheduler struct {
 	// +kubebuilder:validation:XValidation:rule="!('AllAlpha' in self) && !('AllBeta' in self)",message="AllAlpha and AllBeta are refused, true or false: each sets every alpha or beta gate the map does not name, a set that changes with every minor, true turning on gates that need an API kube-apiserver does not serve by default and AllBeta: false turning off those on by default; name each gate instead"
 	FeatureGates map[string]bool `json:"featureGates,omitempty"`
 
-	// resources override the operator's defaults.
+	// resources merge by name over the operator's defaults.resources for
+	// the component's container.
 	// +optional
 	Resources *Resources `json:"resources,omitempty"`
 }
@@ -517,6 +527,7 @@ type Konnectivity struct {
 	// +kubebuilder:validation:Pattern=`^v0\.[0-9]+\.[0-9]+$`
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=16
+	// +kubebuilder:validation:XValidation:rule="!self.matches('^v0[.][0-9]+[.][0-9]+$') || int(self.split('.')[1]) >= 34",message="konnectivity is at least v0.34.0: an earlier release either exits on --lease-namespace or serves no ready backends for the API server's gate to count"
 	Version string `json:"version,omitempty"`
 
 	// agent configures the agents in the tenant.

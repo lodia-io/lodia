@@ -44,6 +44,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/live"
 	"go.lodia.io/lodia/internal/objectstore"
@@ -78,6 +79,12 @@ type Reconciler struct {
 	// OperatorNamespace is where the operator runs; the etcd's NetworkPolicy
 	// admits its pods to the client port, which the backup reconciler dials.
 	OperatorNamespace string
+	// Network is the operator configuration's network section, the egress of
+	// the etcd's NetworkPolicies.
+	Network egress.Network
+	// Resources are the operator configuration's defaults.resources, which
+	// the Etcd's etcd and sidecar resources merge over.
+	Resources map[string]lodiav1alpha1.Resources
 	// EtcdClient connects to the etcd of a ControlPlane; the caller closes it.
 	EtcdClient func(ctx context.Context, etcd *etcddruid.Store) (*clientv3.Client, error)
 	// Clock spaces the full snapshots a restore asks for again, keeps a
@@ -115,7 +122,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	})
 	etcdPolicy := predicate.NewPredicateFuncs(func(policy client.Object) bool {
 		cp, ok := policy.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
-		return ok && policy.GetName() == contract.EtcdName(cp)
+		return ok && slices.Contains(etcddruid.PolicyNames(cp), policy.GetName())
 	})
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
@@ -240,9 +247,9 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 	if out == nil {
 		return ctrl.Result{}, err
 	}
-	// The policy follows an Etcd of this ControlPlane's.
+	// The members' policy follows an Etcd of this ControlPlane's.
 	if out.etcd != nil {
-		blocked, policyErr := r.applyNetworkPolicy(ctx, cp, out.etcd, out.tried)
+		blocked, policyErr := r.applyMembersPolicy(ctx, cp, out.etcd, out.tried)
 		if blocked == nil && policyErr != nil {
 			return ctrl.Result{}, errors.Join(err, policyErr)
 		}
@@ -432,11 +439,15 @@ type pass struct {
 	tried *trial
 	// held is the note on DatastoreReady of a class held or waiting for its
 	// generation, of a quota capped, and of a request that waits for
-	// etcd-druid. It and refusal, an apply of the credentials the API server
-	// refused, reach whichever step the pass ends on.
+	// etcd-druid. It and refusal, the applies of the credentials and of the
+	// Jobs' NetworkPolicies the API server refused, reach whichever step the
+	// pass ends on.
 	held    string
 	heldFor time.Duration
 	refusal error
+	// jobPolicies are what keeps the Jobs' NetworkPolicies from being
+	// written, each folded into DatastoreReady.
+	jobPolicies []metav1.Condition
 	// heldReason is DatastoreReady's reason while it is True and the class is
 	// held for its credentials copy: Lifecycle reads it as a cause that fails
 	// a change, so that it grants no slot while the hold stands and fails the
@@ -454,8 +465,28 @@ func (r *Reconciler) reconcileEtcd(ctx context.Context, cp *lodiav1alpha1.Contro
 		out.restore = cmp.Or(out.restore, cp.Status.Restore)
 		out.condition.Message = note(out.condition.Message, p.held)
 		out.tried = p.tried
+		foldJobPolicies(cp, out, p.jobPolicies)
 	}
 	return out, errors.Join(err, p.refusal)
+}
+
+// foldJobPolicies reports on out what keeps the Jobs' NetworkPolicies from
+// being written: the first itself while there is no Etcd, as refusing does,
+// and after what the outcome says once there is one, at the generation the
+// condition describes. The pass looks again in a minute, since another
+// owner's policy may be outside the cache.
+func foldJobPolicies(cp *lodiav1alpha1.ControlPlane, out *outcome, blocked []metav1.Condition) {
+	for i, c := range blocked {
+		out.requeueAfter = cmp.Or(out.requeueAfter, time.Minute)
+		if out.etcd == nil && i == 0 {
+			out.condition = c
+			continue
+		}
+		out.condition = statusapply.Refusing(out.condition, c)
+		if out.etcd != nil {
+			out.condition.ObservedGeneration = statusapply.Described(cp, out.condition.Type)
+		}
+	}
 }
 
 // takeSteps stops at the first step that has something to report: a nil
@@ -463,6 +494,9 @@ func (r *Reconciler) reconcileEtcd(ctx context.Context, cp *lodiav1alpha1.Contro
 func (r *Reconciler) takeSteps(ctx context.Context, p *pass) (*outcome, error) {
 	if out, err := r.readInputs(ctx, p); out != nil || err != nil {
 		return out, err
+	}
+	if err := r.applyJobPolicies(ctx, p); err != nil {
+		return nil, err
 	}
 	if out, err := r.holdClass(ctx, p); out != nil || err != nil {
 		return out, err
@@ -500,8 +534,9 @@ func (r *Reconciler) readInputs(ctx context.Context, p *pass) (*outcome, error) 
 	if err != nil {
 		return nil, err
 	}
-	// A recorded class that is gone stops only its own edits: the Etcd keeps
-	// what the class gave it and still takes new certificate generations.
+	// A recorded class that is gone stops its own edits and new defaults: the
+	// Etcd keeps what the class and the defaults gave it and still takes new
+	// certificate generations.
 	// Claims are outside the cache, so deleting them brings no event.
 	if class == nil && current == nil {
 		var requeueAfter time.Duration
@@ -575,7 +610,7 @@ func (r *Reconciler) holdClass(ctx context.Context, p *pass) (*outcome, error) {
 	if blocked == nil && err != nil {
 		return nil, err
 	}
-	p.refusal = err
+	p.refusal = errors.Join(p.refusal, err)
 	if blocked != nil && p.current == nil {
 		message := fmt.Sprintf("DatastoreClass %s cannot be applied yet: %s", class.Name, blocked.cause)
 		return &outcome{condition: notReady(lodiav1alpha1.ReasonProvisioning, message), requeueAfter: time.Minute}, nil
@@ -657,7 +692,7 @@ func (r *Reconciler) renderEtcd(ctx context.Context, p *pass) error {
 		return nil
 	}
 	var capped string
-	p.rendered, capped = r.Druid.Render(cp, class, p.namespaceUID, p.generation, p.current, p.claims, p.rollout, p.members)
+	p.rendered, capped = r.Druid.Render(cp, class, p.namespaceUID, p.generation, p.current, p.claims, p.rollout, p.members, r.Resources)
 	p.rendered.Stamp(r.Revision)
 	if p.keep {
 		capped = p.current.KeptCap(p.class)

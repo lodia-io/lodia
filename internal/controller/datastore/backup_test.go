@@ -373,7 +373,10 @@ func TestABackupIsSealedAndCopied(t *testing.T) {
 	}
 	target := store.DeepCopy()
 	target.Prefix = prefix
-	if want := (druidv1alpha1.EtcdCopyBackupsTaskSpec{SourceStore: *store, TargetStore: *target, MaxBackups: new(uint32(1))}); !reflect.DeepEqual(copyTask.Spec, want) {
+	if want := (druidv1alpha1.EtcdCopyBackupsTaskSpec{
+		SourceStore: *store, TargetStore: *target, MaxBackups: new(uint32(1)),
+		PodLabels: map[string]string{"lodia.io/control-plane": "src", "app.kubernetes.io/name": "etcd-copy"},
+	}); !reflect.DeepEqual(copyTask.Spec, want) {
 		t.Errorf("the EtcdCopyBackupsTask's spec is %+v, want %+v", copyTask.Spec, want)
 	}
 	ownedByBackup(t, copyTask, created)

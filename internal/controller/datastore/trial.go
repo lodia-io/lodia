@@ -68,7 +68,7 @@ func (r *Reconciler) tryEtcd(ctx context.Context, p *pass, applied *etcddruid.St
 	if p.keep {
 		class = nil
 	}
-	render, _ := r.Druid.Render(p.cp, class, p.namespaceUID, p.generation, applied, p.claims, p.rollout, p.members)
+	render, _ := r.Druid.Render(p.cp, class, p.namespaceUID, p.generation, applied, p.claims, p.rollout, p.members, r.Resources)
 	render.Stamp(r.Revision)
 	err := r.Druid.Try(ctx, r.Client, FieldManager, render)
 	if replaced(err) {

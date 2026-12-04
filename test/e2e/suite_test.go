@@ -92,7 +92,7 @@ func installLodia(ctx context.Context, cfg *envconf.Config) (context.Context, er
 	}
 	err = helm.New(cfg.KubeconfigFile()).RunUpgrade(
 		helm.WithName(release), helm.WithChart(chart), helm.WithNamespace(operatorNamespace), helm.WithContext(ctx),
-		helm.WithArgs("--install", "--create-namespace",
+		helm.WithArgs("--install", "--create-namespace", "--values", filepath.Join(root, "test", "e2e", "testdata", "values.yaml"),
 			"--set", "image.repository="+operator.Name(), "--set", "image.tag="+operator.Tag(),
 			"--set", "signerImage.repository="+signer.Name(), "--set", "signerImage.tag="+signer.Tag(),
 			"--set", "tunnelImage.repository="+tunnel.Name(), "--set", "tunnelImage.tag="+tunnel.Tag(),

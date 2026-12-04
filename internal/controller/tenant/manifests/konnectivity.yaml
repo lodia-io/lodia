@@ -1,9 +1,11 @@
 # The konnectivity agents, which dial the servers and count them from the
-# servers' leases, and what the servers need in the tenant: TokenReviews for
-# the agents' tokens and their own leases (apiserver-network-proxy v0.35.0,
-# cmd/agent/app/options and pkg/server/leases), and the agents' DaemonSet and
-# Deployment, whose ready agents lodia-tunnel gate reads as the servers'
-# identity before each API server starts.
+# servers' leases in kube-public, and what the servers need in the tenant:
+# TokenReviews for the agents' tokens, their own leases in kube-public
+# (apiserver-network-proxy v0.35.0, cmd/agent/app/options and
+# pkg/server/leases), and the agents' DaemonSet and Deployment in kube-system,
+# whose ready agents lodia-tunnel gate reads as the servers' identity before
+# each API server starts. kube-public holds no other Lease, so the agents'
+# cache of its Leases stays small, and the API server refuses its deletion.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -16,11 +18,27 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: system:konnectivity-server
-  namespace: kube-system
+  namespace: kube-public
 rules:
 - apiGroups: [coordination.k8s.io]
   resources: [leases]
   verbs: [get, list, create, update, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: system:konnectivity-server
+  namespace: kube-public
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: system:konnectivity-server}
+subjects:
+- {apiGroup: rbac.authorization.k8s.io, kind: User, name: system:konnectivity-server}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: system:konnectivity-server
+  namespace: kube-system
+rules:
 - apiGroups: [apps]
   resources: [daemonsets, deployments]
   resourceNames: [konnectivity-agent]
@@ -45,7 +63,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: konnectivity-agent
-  namespace: kube-system
+  namespace: kube-public
 rules:
 - apiGroups: [coordination.k8s.io]
   resources: [leases]
@@ -55,7 +73,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: konnectivity-agent
-  namespace: kube-system
+  namespace: kube-public
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: konnectivity-agent}
 subjects:
 - {kind: ServiceAccount, name: konnectivity-agent, namespace: kube-system}
@@ -141,6 +159,7 @@ spec:
         - --proxy-server-port={{ .KonnectivityPort }}
         - --service-account-token-path=/var/run/secrets/tokens/konnectivity-agent-token
         - --count-server-leases
+        - --lease-namespace=kube-public
         - --keepalive-time=30s
 {{- if .NodeProxy }}
         - --kubeconfig=/etc/konnectivity-agent/kubeconfig

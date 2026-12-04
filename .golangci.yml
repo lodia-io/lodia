@@ -49,6 +49,8 @@ linters:
       disabled-checks: [hugeParam, rangeValCopy]
     gosec:
       excludes: [G101, G104, G115, G117, G304, G404]
+    modernize:
+      disable: [embedlit]
     nolintlint:
       require-explanation: true
       require-specific: true

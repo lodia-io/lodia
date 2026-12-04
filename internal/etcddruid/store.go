@@ -14,6 +14,7 @@ import (
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -445,6 +446,14 @@ func (s *Store) Snapshots() *lodiav1alpha1.SnapshotLocation {
 
 // Quota is the Etcd's quota.
 func (s *Store) Quota() *resource.Quantity { return s.etcd.Spec.Etcd.Quota }
+
+// Resources are the requests and limits of the Etcd's etcd.
+func (s *Store) Resources() corev1.ResourceRequirements {
+	if s.etcd.Spec.Etcd.Resources == nil {
+		return corev1.ResourceRequirements{}
+	}
+	return *s.etcd.Spec.Etcd.Resources.DeepCopy()
+}
 
 // DeltaSnapshotPeriod is the Etcd's delta snapshot period, false without a
 // store or a period.

@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/authnconfig"
 )
 
 const (
@@ -51,6 +52,10 @@ func acceptance() []lodiav1alpha1.JWTAuthenticator {
 			Issuer:              lodiav1alpha1.Issuer{URL: "https://dex.dex.svc", Audiences: []string{"a", "b"}, AudienceMatchPolicy: "MatchAny", EgressSelectorType: "cluster"},
 			ClaimMappings:       lodiav1alpha1.ClaimMappings{Username: lodiav1alpha1.PrefixedClaimOrExpression{Claim: "email", Prefix: new("")}},
 			UserValidationRules: []lodiav1alpha1.UserValidationRule{{Expression: reservedNames.Expression, Message: "the tenant's own words"}},
+		},
+		{
+			Issuer:        lodiav1alpha1.Issuer{URL: "https://issuer.platform.example.net", Audiences: []string{"team-a"}, EgressSelectorType: "controlplane"},
+			ClaimMappings: lodiav1alpha1.ClaimMappings{Username: lodiav1alpha1.PrefixedClaimOrExpression{Claim: "sub", Prefix: new("platform:")}},
 		},
 	}
 }
@@ -116,7 +121,7 @@ func TestAChangedAnonymousSectionRollsTheAPIServer(t *testing.T) {
 	}
 }
 
-func TestEveryJWTAuthenticatorGoesThroughKonnectivityAndKeepsTheReservedNames(t *testing.T) {
+func TestAJWTAuthenticatorOnControlplaneIsRenderedWithoutATypeAndEveryOtherOnClusterAndEachKeepsTheReservedNames(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
 	cp.Spec.APIServer = &lodiav1alpha1.APIServer{Authentication: &lodiav1alpha1.Authentication{JWT: acceptance()}}
 	written, _, err := configMaps(cp)
@@ -124,13 +129,18 @@ func TestEveryJWTAuthenticatorGoesThroughKonnectivityAndKeepsTheReservedNames(t 
 		t.Fatal(err)
 	}
 	authn := decodeAuthentication(t, written[1])
-	if len(authn.JWT) != 2 {
-		t.Fatalf("Workloads renders %d JWT authenticators, want the spec's 2", len(authn.JWT))
+	if len(authn.JWT) != 3 {
+		t.Fatalf("Workloads renders %d JWT authenticators, want the spec's 3", len(authn.JWT))
+	}
+	for i, want := range []apiserverv1.EgressSelectorType{apiserverv1.EgressSelectorCluster, apiserverv1.EgressSelectorCluster, ""} {
+		if got := authn.JWT[i].Issuer.EgressSelectorType; got != want {
+			t.Errorf("authenticator %d reaches its issuer through %q, want %q", i, got, want)
+		}
+	}
+	if err := authnconfig.Validate([]byte(written[1].Data[authenticationFile]), nil, []byte(written[0].Data[egressFile])); err != nil {
+		t.Errorf("kube-apiserver refuses the authentication configuration beside the egress file:\n%s\n%v", written[0].Data[egressFile], err)
 	}
 	for i, a := range authn.JWT {
-		if a.Issuer.EgressSelectorType != apiserverv1.EgressSelectorCluster {
-			t.Errorf("authenticator %d reaches its issuer through %q, want cluster", i, a.Issuer.EgressSelectorType)
-		}
 		if n := slices.IndexFunc(a.UserValidationRules, func(r apiserverv1.UserValidationRule) bool { return r.Expression == reservedNames.Expression }); n < 0 ||
 			slices.ContainsFunc(a.UserValidationRules[n+1:], func(r apiserverv1.UserValidationRule) bool { return r.Expression == reservedNames.Expression }) {
 			t.Errorf("authenticator %d has the user rules %+v, want the reserved names once", i, a.UserValidationRules)

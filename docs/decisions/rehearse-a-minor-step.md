@@ -14,7 +14,7 @@ No field lets a tenant skip it: the operator's `fleet.maxConcurrentRehearsals: 0
 **Who does what.**
 Lifecycle records the step and reads the verdict.
 Workloads' second reconciler, `rehearsal`, with a queue and field manager of its own, renders the copy as Workloads renders the API server, creates and deletes its Pod and NetworkPolicy, sweeps it, and writes `Rehearsed` and `status.rehearsal.version`, the version of the step the verdict is about, since a chain's steps share a generation.
-The Datastore controller's etcd NetworkPolicy admits the copy's pods to the client port, so it keeps the one say over who reaches the etcd.
+The Datastore controller's NetworkPolicy of the members, `<cp>-etcd`, admits the copy's pods to the client port, so it keeps the one say over who reaches the etcd.
 
 **The copy.**
 One Pod `<cp>-rehearsal-<suffix>` in the tenant namespace, named by `generateName`, owned by the `ControlPlane` and labelled with it and `app.kubernetes.io/name: rehearsal`, which nothing else selects; no Service and no route.
@@ -30,9 +30,10 @@ Its API server is the render of the tenant's at the step's version, with only th
 | startup, liveness and readiness probes, a preStop sleep | a readiness probe on `/readyz` every second |
 | a Deployment and its spread constraints | one Pod, `restartPolicy: OnFailure`, `activeDeadlineSeconds: 900`, `terminationGracePeriodSeconds: 5` |
 
-Its init container `snapshot` takes a fresh snapshot of the tenant's etcd with `etcdctl` through the client Service, with the API server's etcd client and CA, and retries until the etcd's NetworkPolicy admits it; `restore` restores it with `etcdutl` into an `emptyDir` of twice the class's quota; the sidecar `etcd` serves it on loopback at the class's `quotaBackendBytes` and member resources, from etcd's own image at the version etcd-druid's wrapper runs, 3.5.27, a constant of the build outside the operator revision, since the copy is no object that lasts.
+Its init container `snapshot` takes a fresh snapshot of the tenant's etcd with `etcdctl` through the client Service, with the API server's etcd client and CA, and retries until the members' NetworkPolicy and the copy's own admit it; `restore` restores it with `etcdutl` into an `emptyDir` of twice the quota; the sidecar `etcd` serves it on loopback at the quota and the resources the tenant's `Etcd` runs its members with, read through `internal/etcddruid` when the copy is placed, not the class, which may be gone or have an edit waiting for its grant, and the default quota where the `Etcd` names none, from etcd's own image at the version etcd-druid's wrapper runs, 3.5.27, a constant of the build outside the operator revision, since the copy is no object that lasts.
+`snapshot` and `restore` take the same resources, every Go container of the copy takes `GOMEMLIMIT` under its memory limit and its API server and etcd `GOGC=50`, and no container has an `ephemeral-storage` limit, since the kubelet weighs the pod's whole ephemeral use, the database in its `emptyDir` included, against their sum, and the `emptyDir`'s `sizeLimit` bounds it ([control-plane-pods-locked-down](control-plane-pods-locked-down.md)); without an `Etcd` the copy waits as it waits for a place.
 The API server mounts the tenant's Secrets as its own pod does, but etcd's, which only `snapshot` mounts, and konnectivity's.
-Its NetworkPolicy `<cp>-rehearsal` admits the operator's namespace to port 6443 and nothing else.
+Its NetworkPolicy `<cp>-rehearsal` admits the operator's namespace to port 6443 and nothing else, and lets the copy dial the DNS ports, the etcd members' client port, public networks and the configuration's `network.apiServerEgress`, as the API server's own does but for the API server's pods ([control-plane-pods-locked-down](control-plane-pods-locked-down.md)).
 
 **Webhooks.**
 A copy reaches no webhook: its egress is konnectivity's socket, which it lacks.

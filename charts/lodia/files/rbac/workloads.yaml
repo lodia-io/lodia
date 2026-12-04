@@ -58,6 +58,12 @@ rules:
   verbs:
   - list
 - apiGroups:
+  - druid.gardener.cloud
+  resources:
+  - etcds
+  verbs:
+  - get
+- apiGroups:
   - events.k8s.io
   resources:
   - events
@@ -97,7 +103,6 @@ rules:
   - lodia.io
   resources:
   - controlplanes
-  - datastoreclasses
   verbs:
   - get
   - list

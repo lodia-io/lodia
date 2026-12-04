@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/datastore"
 )
 
@@ -185,7 +187,7 @@ func TestAGrantedClassEditThatEmptiesAnObjectOfTheEtcdRemovesIt(t *testing.T) {
 				Resources:      &lodiav1alpha1.Resources{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("30m")}},
 			}
 			createClass(t, class)
-			r := classTenant(t, ns, c.cp, c.cp)
+			r := withoutEtcdDefaults(classTenant(t, ns, c.cp, c.cp))
 			if etcd := getEtcd(t, ns, c.cp); c.removed(etcd) {
 				t.Fatalf("the Etcd of the class's first generation lacks the field: %+v", etcd.Spec)
 			}
@@ -201,6 +203,12 @@ func TestAGrantedClassEditThatEmptiesAnObjectOfTheEtcdRemovesIt(t *testing.T) {
 			}
 		})
 	}
+}
+
+func withoutEtcdDefaults(r *datastore.Reconciler) *datastore.Reconciler {
+	r.Resources = maps.Clone(defaultResources)
+	r.Resources[contract.EtcdResources] = lodiav1alpha1.Resources{}
+	return r
 }
 
 func withoutManagedFields(c client.WithWatch) client.WithWatch {
@@ -261,7 +269,7 @@ func TestAnObjectTheClassEmptiesWhileAnotherManagerHoldsItNamesThatManager(t *te
 			createClass(t, newClass(c.cp, "Retain"))
 			classTenant(t, ns, c.cp, c.cp)
 			stripped := withoutManagedFields(unpaused(k8s))
-			r := operatorAt(stripped, revision)
+			r := withoutEtcdDefaults(operatorAt(stripped, revision))
 			names := strings.Split(c.field, ".")
 			spec := map[string]any{}
 			inner := spec
@@ -306,7 +314,7 @@ func TestAnObjectTheClassEmptiesWhileAnotherManagerHoldsItNamesThatManager(t *te
 			editClass(t, c.cp, c.empty)
 			grantClass(t, ns, c.cp, c.cp)
 			if c.other {
-				r = operatorAt(interceptor.NewClient(stripped, interceptor.Funcs{
+				r = withoutEtcdDefaults(operatorAt(interceptor.NewClient(stripped, interceptor.Funcs{
 					Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 						err := c.Apply(ctx, obj, opts...)
 						if refused := (&apierrors.StatusError{}); errors.As(err, &refused) && refused.ErrStatus.Details != nil {
@@ -314,7 +322,7 @@ func TestAnObjectTheClassEmptiesWhileAnotherManagerHoldsItNamesThatManager(t *te
 						}
 						return err
 					},
-				}), revision)
+				}), revision))
 			}
 			_, err := passOf(t, r, ns, c.cp)
 			if err == nil {

@@ -20,6 +20,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	networkingv1ac "k8s.io/client-go/applyconfigurations/networking/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -100,22 +101,42 @@ func TestAHeldDryRunWithoutAnAnswerChangesNothing(t *testing.T) {
 	if _, err := passOf(t, operatorAt(unpaused(k8s), previousRevision), ns, name); !apistatus.Refused(err) {
 		t.Fatalf("a granted pass over the refused policy returned %v", err)
 	}
-	before := getControlPlane(t, ns, name)
-	unanswered := interceptor.NewClient(unpaused(k8s), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-		if dryRun(opts) {
-			return apierrors.NewServiceUnavailable("the API server is starting")
+	policy := func(policy string) func(runtime.ApplyConfiguration) bool {
+		return func(obj runtime.ApplyConfiguration) bool {
+			p, ok := obj.(*networkingv1ac.NetworkPolicyApplyConfiguration)
+			return ok && *p.GetName() == policy
 		}
-		return c.Apply(ctx, obj, opts...)
-	}})
-	if _, err := passOf(t, operatorAt(unanswered, revision), ns, name); err == nil || apistatus.Refused(err) {
-		t.Fatalf("a held pass whose dry run gets no answer returned %v", err)
 	}
-	if after := getControlPlane(t, ns, name); after.ResourceVersion != before.ResourceVersion {
-		t.Errorf("a held pass whose dry run got no answer wrote the ControlPlane: resourceVersion %s, then %s", before.ResourceVersion, after.ResourceVersion)
+	for _, row := range []struct {
+		name       string
+		unanswered func(runtime.ApplyConfiguration) bool
+	}{
+		{"the Etcd", func(obj runtime.ApplyConfiguration) bool {
+			u, ok := obj.(interface{ GetKind() string })
+			return ok && u.GetKind() == "Etcd"
+		}},
+		{name + "-etcd-compaction", policy(name + "-etcd-compaction")},
+		{name + "-etcd-copy", policy(name + "-etcd-copy")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := getControlPlane(t, ns, name)
+			unanswered := interceptor.NewClient(unpaused(k8s), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+				if dryRun(opts) && row.unanswered(obj) {
+					return apierrors.NewServiceUnavailable("the API server is starting")
+				}
+				return c.Apply(ctx, obj, opts...)
+			}})
+			if _, err := passOf(t, operatorAt(unanswered, revision), ns, name); err == nil || apistatus.Refused(err) {
+				t.Fatalf("a held pass whose dry run of %s gets no answer returned %v", row.name, err)
+			}
+			if after := getControlPlane(t, ns, name); after.ResourceVersion != before.ResourceVersion {
+				t.Errorf("a held pass whose dry run of %s got no answer wrote the ControlPlane: resourceVersion %s, then %s", row.name, before.ResourceVersion, after.ResourceVersion)
+			}
+		})
 	}
 }
 
-// A held pass sends no dry run while DatastoreReady holds no refusal, nor a pass at the granted revision under one, and a held pass under one sends the two writes of the grant's first pass, the Etcd's render and its NetworkPolicy.
+// A held pass sends no dry run while DatastoreReady holds no refusal, nor a pass at the granted revision under one, and a held pass under one sends the four writes of the grant's first pass, the NetworkPolicies of the etcd's Jobs, the Etcd's render and its NetworkPolicy.
 func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
@@ -143,8 +164,8 @@ func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	if _, err := passOf(t, held, ns, name); !apistatus.Refused(err) {
 		t.Fatalf("a held pass under the refusal returned %v", err)
 	}
-	if n := dryRuns.Load(); n != 2 {
-		t.Errorf("a held pass under a refusal sent %d dry runs, want 2", n)
+	if n := dryRuns.Load(); n != 4 {
+		t.Errorf("a held pass under a refusal sent %d dry runs, want 4", n)
 	}
 	if c := meta.FindStatusCondition(getControlPlane(t, ns, name).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c.Reason != lodiav1alpha1.ReasonRefused || !strings.Contains(c.Message, "the grant's write of NetworkPolicy counted-held-etcd would be refused") {
 		t.Errorf("DatastoreReady is %+v, want the refusal of the dry run", c)
@@ -204,9 +225,7 @@ func TestAHeldPassOverALostQuorumTriesTheGrantAgain(t *testing.T) {
 	createClass(t, newClass("quorum-held", "Retain"))
 	heldTenant(t, ns, name, "quorum-held", nil)
 	waitPolicy(t, ns, name, nil)
-	refuse(t, ns, admissionregistrationv1.Rule{APIGroups: []string{networkingv1.GroupName}, APIVersions: []string{"v1"}, Resources: []string{"networkpolicies"}}, func() client.Object {
-		return &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns}}
-	})
+	refusePolicy(t, ns, name+"-etcd")
 	granted, held := operatorAt(unpaused(k8s), previousRevision), operatorAt(unpaused(k8s), revision)
 	if _, err := passOf(t, granted, ns, name); !apistatus.Refused(err) {
 		t.Fatalf("a granted pass over a refused update of the policy returned %v", err)
@@ -251,8 +270,8 @@ func TestAHeldPassTriesTheGrantWithItsForce(t *testing.T) {
 	mustPass(t, operatorAt(unpaused(k8s), revision), ns, cp)
 	var dryRuns atomic.Int32
 	mustPass(t, operatorAt(counting(unpaused(k8s), &dryRuns), revision), ns, cp)
-	if n := dryRuns.Load(); n != 3 {
-		t.Errorf("a held pass over the lost quorum sent %d dry runs, want 3: the Etcd, its NetworkPolicy and the credentials copy", n)
+	if n := dryRuns.Load(); n != 5 {
+		t.Errorf("a held pass over the lost quorum sent %d dry runs, want 5: the NetworkPolicies of the etcd's Jobs, the Etcd, its NetworkPolicy and the credentials copy", n)
 	}
 	expectDatastoreReady(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "Etcd forced-held-etcd has 0 of 1 members ready", getControlPlane(t, ns, cp).Generation)
 }

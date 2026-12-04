@@ -241,6 +241,8 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 			Druid:             druid,
 			Revision:          revision,
 			OperatorNamespace: in.OperatorNamespace,
+			Network:           in.Config.Network,
+			Resources:         in.Config.Defaults.Resources,
 			EtcdClient:        dialEtcd,
 			Clock:             clock.RealClock{},
 			Latches:           latches,
@@ -252,8 +254,8 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 		tenant:    &tenant.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: secrets, ApplyPeriod: 10 * time.Minute, TunnelImage: in.TunnelImage, Revision: revision, Dial: in.Dial},
 		health:    newHealth(mgr.GetClient(), mgr.GetAPIReader(), secrets, in.Config.Health),
 		nodes:     newNodes(mgr.GetClient(), mgr.GetAPIReader(), secrets, in.Config.Health),
-		workloads: &workloads.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), SignerImage: in.SignerImage, TunnelImage: in.TunnelImage, GatewayAPI: in.Served.GatewayAPI, BackendTrafficPolicy: in.Served.BackendTrafficPolicy, Revision: revision},
-		rehearsal: newRehearsal(mgr.GetClient(), mgr.GetAPIReader(), secrets, in),
+		workloads: &workloads.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), SignerImage: in.SignerImage, TunnelImage: in.TunnelImage, GatewayAPI: in.Served.GatewayAPI, BackendTrafficPolicy: in.Served.BackendTrafficPolicy, Revision: revision, Network: in.Config.Network, Resources: in.Config.Defaults.Resources},
+		rehearsal: newRehearsal(mgr.GetClient(), mgr.GetAPIReader(), secrets, druid, in),
 	}
 	c.health.DialContext, c.nodes.DialContext = in.Dial, in.Dial
 	return c
@@ -335,10 +337,11 @@ func newLifecycle(c client.Client, reader client.Reader, cfg Config, statusSync 
 	}
 }
 
-func newRehearsal(c client.Client, reader, secrets client.Reader, in Inputs) *workloads.RehearsalReconciler {
+func newRehearsal(c client.Client, reader, secrets client.Reader, druid *etcddruid.Engine, in Inputs) *workloads.RehearsalReconciler {
 	return &workloads.RehearsalReconciler{
-		Client: c, Reader: reader, Secrets: secrets, Clock: clock.RealClock{}, SignerImage: in.SignerImage,
-		OperatorNamespace: in.OperatorNamespace, MaxConcurrent: in.Config.Fleet.MaxConcurrentRehearsals, Timeout: healthTimeout, Dial: in.Dial,
+		Client: c, Reader: reader, Secrets: secrets, Clock: clock.RealClock{}, SignerImage: in.SignerImage, OperatorNamespace: in.OperatorNamespace,
+		Network: in.Config.Network, Resources: in.Config.Defaults.Resources, Druid: druid,
+		MaxConcurrent: in.Config.Fleet.MaxConcurrentRehearsals, Timeout: healthTimeout, Dial: in.Dial,
 	}
 }
 

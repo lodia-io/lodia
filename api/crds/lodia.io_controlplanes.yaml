@@ -110,6 +110,12 @@ spec:
                         minLength: 1
                         pattern: ^v0\.[0-9]+\.[0-9]+$
                         type: string
+                        x-kubernetes-validations:
+                        - message: 'konnectivity is at least v0.34.0: an earlier release
+                            either exits on --lease-namespace or serves no ready backends
+                            for the API server''s gate to count'
+                          rule: '!self.matches(''^v0[.][0-9]+[.][0-9]+$'') || int(self.split(''.'')[1])
+                            >= 34'
                     type: object
                   kubeProxy:
                     description: kubeProxy configures kube-proxy.
@@ -393,11 +399,13 @@ spec:
                                 egressSelectorType:
                                   default: cluster
                                   description: |-
-                                    egressSelectorType is cluster: the API server reaches the issuer
-                                    through konnectivity, from the tenant's nodes.
+                                    egressSelectorType is cluster, where the API server reaches the issuer
+                                    through konnectivity, from the tenant's nodes, or controlplane, where it
+                                    dials the issuer from its own pod, on the management cluster's network.
                                   enum:
                                   - ""
                                   - cluster
+                                  - controlplane
                                   type: string
                                 url:
                                   description: url is the issuer, the iss claim of
@@ -487,7 +495,8 @@ spec:
                       kube-apiserver spells it. The schema refuses the flags Lodia sets; those
                       whose defaults it relies on; the flags that conflict with one Lodia
                       sets; those that name a file, which no tenant can put in the pod, or act
-                      only with one; the mixed-version proxy's, which would reach every
+                      only with one; debug-socket-path, which writes to the pod's filesystem,
+                      whose root is read-only; the mixed-version proxy's, which would reach every
                       replica at the one address Lodia advertises for all of them; help, which
                       ends the process; and version, which ends it or, given as vX.Y.Z, sets
                       the version it reports while it runs on. It checks the values of
@@ -530,6 +539,9 @@ spec:
                         ''authorization-webhook-config-file'', ''authorization-webhook-version'',
                         ''cert-dir'', ''service-account-key-file'', ''service-account-signing-key-file'']
                         || k.startsWith(''oidc-''))'
+                    - message: this flag has the component write to its filesystem,
+                        whose root is read-only, and the pod holds no volume for it
+                      rule: '!(''debug-socket-path'' in self)'
                     - message: this flag names a file, or acts only with one, and
                         the pod holds no file a tenant chooses
                       rule: '!self.exists(k, k in [''admission-control-config-file'',
@@ -603,7 +615,7 @@ spec:
                         which Lodia sets, without ExternalServiceAccountTokenSigner
                       rule: '!(''ExternalServiceAccountTokenSigner'' in self) || self[''ExternalServiceAccountTokenSigner'']'
                     - message: kube-apiserver refuses the egressSelectorType Lodia
-                        renders for every JWT authenticator without StructuredAuthenticationConfigurationEgressSelector
+                        renders for an authenticator on cluster without StructuredAuthenticationConfigurationEgressSelector
                       rule: '!(''StructuredAuthenticationConfigurationEgressSelector''
                         in self) || self[''StructuredAuthenticationConfigurationEgressSelector'']'
                     - message: 'a key must be a gate''s bare name, a capital letter
@@ -625,7 +637,9 @@ spec:
                     minimum: 1
                     type: integer
                   resources:
-                    description: resources override the operator's defaults.
+                    description: |-
+                      resources merge by name over the operator's defaults.resources for
+                      the component's container.
                     properties:
                       limits:
                         additionalProperties:
@@ -666,6 +680,15 @@ spec:
                       rule: '!has(self.requests) || !has(self.limits) || self.requests.all(k,
                         !(k in self.limits) || quantity(string(self.requests[k])).compareTo(quantity(string(self.limits[k])))
                         <= 0)'
+                    - message: 'a memory or ephemeral-storage request needs a limit
+                        of the same name: it replaces the default''s request and limit
+                        together, and without a limit the container would have none'
+                      rule: '!has(self.requests) || self.requests.all(k, k == ''cpu''
+                        || (has(self.limits) && k in self.limits))'
+                    - message: 'an ephemeral-storage limit must be above zero: the
+                        kubelet evicts a pod whose use passes it'
+                      rule: '!has(self.limits) || !(''ephemeral-storage'' in self.limits)
+                        || quantity(string(self.limits[''ephemeral-storage''])).isGreaterThan(quantity(''0''))'
                 type: object
               controllerManager:
                 description: controllerManager configures kube-controller-manager.
@@ -680,10 +703,12 @@ spec:
                       extraArgs are flags passed to the component, each under its name as the
                       component spells it. The schema refuses the flags Lodia sets; those
                       whose defaults it relies on; the flags that conflict with one Lodia
-                      sets; those that name a file, which no tenant can put in the pod; help,
-                      which ends the process; and version, which ends it or, given as vX.Y.Z,
-                      sets the version it reports while it runs on. It checks the values of
-                      the node mask sizes and of controllers. Every other flag and value is
+                      sets; those that name a file, which no tenant can put in the pod;
+                      cert-dir and enable-hostpath-provisioner, which write to the pod's
+                      filesystem, whose root is read-only; help, which ends the process; and
+                      version, which ends it or, given as vX.Y.Z, sets the version it reports
+                      while it runs on. It checks the values of the node mask sizes and of
+                      controllers. Every other flag and value is
                       passed as written, and a flag or a value the component refuses makes it
                       exit, which APIServerReady names. controllers merges: its entries follow Lodia's. featureGates sets
                       feature-gates.
@@ -721,6 +746,9 @@ spec:
                         ''cluster-signing-legacy-unknown-key-file'', ''leader-migration-config'',
                         ''pv-recycler-pod-template-filepath-hostpath'', ''pv-recycler-pod-template-filepath-nfs'',
                         ''tls-cert-file'', ''tls-private-key-file'', ''tls-sni-cert-key''])'
+                    - message: this flag has the component write to its filesystem,
+                        whose root is read-only, and the pod holds no volume for it
+                      rule: '!self.exists(k, k in [''cert-dir'', ''enable-hostpath-provisioner''])'
                     - message: a node mask size is a positive decimal number without
                         a sign or a leading zero, since kube-controller-manager reads
                         024 as octal and 0 as unset
@@ -768,7 +796,9 @@ spec:
                         false turning off those on by default; name each gate instead'
                       rule: '!(''AllAlpha'' in self) && !(''AllBeta'' in self)'
                   resources:
-                    description: resources override the operator's defaults.
+                    description: |-
+                      resources merge by name over the operator's defaults.resources for
+                      the component's container.
                     properties:
                       limits:
                         additionalProperties:
@@ -809,6 +839,15 @@ spec:
                       rule: '!has(self.requests) || !has(self.limits) || self.requests.all(k,
                         !(k in self.limits) || quantity(string(self.requests[k])).compareTo(quantity(string(self.limits[k])))
                         <= 0)'
+                    - message: 'a memory or ephemeral-storage request needs a limit
+                        of the same name: it replaces the default''s request and limit
+                        together, and without a limit the container would have none'
+                      rule: '!has(self.requests) || self.requests.all(k, k == ''cpu''
+                        || (has(self.limits) && k in self.limits))'
+                    - message: 'an ephemeral-storage limit must be above zero: the
+                        kubelet evicts a pod whose use passes it'
+                      rule: '!has(self.limits) || !(''ephemeral-storage'' in self.limits)
+                        || quantity(string(self.limits[''ephemeral-storage''])).isGreaterThan(quantity(''0''))'
                 type: object
               datastore:
                 description: |-
@@ -988,12 +1027,15 @@ spec:
                       sourceRanges:
                         description: sourceRanges limit who may connect.
                         items:
-                          description: CIDR is an IPv4 or IPv6 network in CIDR notation.
+                          description: |-
+                            CIDR is an IPv4 or IPv6 network in CIDR notation, with no bits set beyond
+                            its prefix length.
                           maxLength: 43
                           type: string
                           x-kubernetes-validations:
-                          - message: must be a network in CIDR notation
-                            rule: isCIDR(self)
+                          - message: must be a network in CIDR notation with no bits
+                              set beyond its prefix length
+                            rule: isCIDR(self) && cidr(self) == cidr(self).masked()
                         maxItems: 32
                         type: array
                         x-kubernetes-list-type: set
@@ -1114,12 +1156,15 @@ spec:
                     description: podCIDRs are the ranges node CIDRs are allocated
                       from.
                     items:
-                      description: CIDR is an IPv4 or IPv6 network in CIDR notation.
+                      description: |-
+                        CIDR is an IPv4 or IPv6 network in CIDR notation, with no bits set beyond
+                        its prefix length.
                       maxLength: 43
                       type: string
                       x-kubernetes-validations:
-                      - message: must be a network in CIDR notation
-                        rule: isCIDR(self)
+                      - message: must be a network in CIDR notation with no bits set
+                          beyond its prefix length
+                        rule: isCIDR(self) && cidr(self) == cidr(self).masked()
                     maxItems: 2
                     minItems: 1
                     type: array
@@ -1129,12 +1174,15 @@ spec:
                       serviceCIDRs are the ranges Services get addresses from; the first
                       address of the first range is the kubernetes Service, the tenth CoreDNS.
                     items:
-                      description: CIDR is an IPv4 or IPv6 network in CIDR notation.
+                      description: |-
+                        CIDR is an IPv4 or IPv6 network in CIDR notation, with no bits set beyond
+                        its prefix length.
                       maxLength: 43
                       type: string
                       x-kubernetes-validations:
-                      - message: must be a network in CIDR notation
-                        rule: isCIDR(self)
+                      - message: must be a network in CIDR notation with no bits set
+                          beyond its prefix length
+                        rule: isCIDR(self) && cidr(self) == cidr(self).masked()
                     maxItems: 2
                     minItems: 1
                     type: array
@@ -1308,8 +1356,9 @@ spec:
                       extraArgs are flags passed to kube-scheduler, each under its name as
                       kube-scheduler spells it. The schema refuses the flags Lodia sets; those
                       whose defaults it relies on; the flags that conflict with one Lodia
-                      sets; those that name a file, which no tenant can put in the pod; help
-                      and write-config-to, which end the process; and version, which ends it
+                      sets; those that name a file, which no tenant can put in the pod;
+                      cert-dir, which writes to the pod's filesystem, whose root is read-only;
+                      help and write-config-to, which end the process; and version, which ends it
                       or, given as vX.Y.Z, sets the version it reports while it runs on. Every
                       other flag and value is passed as written, and a flag or a value
                       kube-scheduler refuses makes it exit, which APIServerReady names.
@@ -1336,6 +1385,9 @@ spec:
                       rule: '!self.exists(k, k in [''allow-metric-labels-manifest'',
                         ''client-ca-file'', ''requestheader-client-ca-file'', ''tls-cert-file'',
                         ''tls-private-key-file'', ''tls-sni-cert-key''])'
+                    - message: this flag has the component write to its filesystem,
+                        whose root is read-only, and the pod holds no volume for it
+                      rule: '!(''cert-dir'' in self)'
                     - message: this flag makes the component exit, or report another
                         version than the one it runs
                       rule: '!self.exists(k, k in [''help'', ''version'', ''write-config-to''])'
@@ -1360,7 +1412,9 @@ spec:
                         false turning off those on by default; name each gate instead'
                       rule: '!(''AllAlpha'' in self) && !(''AllBeta'' in self)'
                   resources:
-                    description: resources override the operator's defaults.
+                    description: |-
+                      resources merge by name over the operator's defaults.resources for
+                      the component's container.
                     properties:
                       limits:
                         additionalProperties:
@@ -1401,6 +1455,15 @@ spec:
                       rule: '!has(self.requests) || !has(self.limits) || self.requests.all(k,
                         !(k in self.limits) || quantity(string(self.requests[k])).compareTo(quantity(string(self.limits[k])))
                         <= 0)'
+                    - message: 'a memory or ephemeral-storage request needs a limit
+                        of the same name: it replaces the default''s request and limit
+                        together, and without a limit the container would have none'
+                      rule: '!has(self.requests) || self.requests.all(k, k == ''cpu''
+                        || (has(self.limits) && k in self.limits))'
+                    - message: 'an ephemeral-storage limit must be above zero: the
+                        kubelet evicts a pod whose use passes it'
+                      rule: '!has(self.limits) || !(''ephemeral-storage'' in self.limits)
+                        || quantity(string(self.limits[''ephemeral-storage''])).isGreaterThan(quantity(''0''))'
                 type: object
               serviceAccount:
                 description: serviceAccount configures the tokens the API server issues.

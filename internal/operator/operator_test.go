@@ -355,6 +355,11 @@ func (f roundTripper) RoundTrip(req *http.Request) (*http.Response, error) { ret
 
 func start(t *testing.T, extra ...*apiextensionsv1.CustomResourceDefinition) *rest.Config {
 	t.Helper()
+	return startEnv(t, extra...).Config
+}
+
+func startEnv(t *testing.T, extra ...*apiextensionsv1.CustomResourceDefinition) *envtest.Environment {
+	t.Helper()
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS is not set; run make test")
 	}
@@ -376,12 +381,13 @@ func start(t *testing.T, extra ...*apiextensionsv1.CustomResourceDefinition) *re
 		CRDs:                  append(all, extra...),
 		UseExistingCluster:    new(false),
 	}
-	cfg, err := env.Start()
-	if err != nil {
+	// @todo Drop with testenv.Start's flag of the same gate.
+	env.ControlPlane.GetAPIServer().Configure().Set("feature-gates", "StrictIPCIDRValidation=true")
+	if _, err := env.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = env.Stop() })
-	return cfg
+	return env
 }
 
 func gatewayAPI(t *testing.T) []*apiextensionsv1.CustomResourceDefinition {

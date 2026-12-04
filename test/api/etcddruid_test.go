@@ -22,6 +22,7 @@ var etcdFields = []struct{ class, etcd string }{
 	{"spec.etcd.autoCompaction.retention", "spec.sharedConfig.autoCompactionRetention"},
 	{"spec.etcd.defragmentation.schedule", "spec.etcd.defragmentationSchedule"},
 	{"spec.etcd.resources", "spec.etcd.resources"},
+	{"spec.etcd.sidecarResources", "spec.backup.resources"},
 	{"spec.storage.className", "spec.storageClass"},
 	{"spec.storage.size", "spec.storageCapacity"},
 	{"spec.backup.store.provider", "spec.backup.store.provider"},
@@ -194,11 +195,11 @@ func at(t *testing.T, schema apiextensionsv1.JSONSchemaProps, path string) apiex
 }
 
 func cut(path string) (string, string) {
-	i := strings.LastIndexByte(path, '.')
-	if i < 0 {
+	before, after, ok := strings.CutLast(path, ".")
+	if !ok {
 		return "", path
 	}
-	return path[:i], path[i+1:]
+	return before, after
 }
 
 func rules(schema apiextensionsv1.JSONSchemaProps) []string {

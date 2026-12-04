@@ -40,6 +40,7 @@ const (
 	window            = 5 * time.Minute
 	cpuUsage          = "container_cpu_usage_seconds_total"
 	workingSet        = "container_memory_working_set_bytes"
+	peakUsage         = "container_memory_max_usage_bytes"
 )
 
 func TestConformance(t *testing.T) {
@@ -47,6 +48,8 @@ func TestConformance(t *testing.T) {
 		k8s     client.Client
 		access  *tenantAccess
 		version string
+		idled   map[string]usage
+		started map[string]string
 	)
 	artifacts := t.ArtifactDir()
 	key := client.ObjectKey{Namespace: conformanceTenant, Name: controlPlane}
@@ -92,9 +95,11 @@ func TestConformance(t *testing.T) {
 				}
 			}
 			management := kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig())
+			started = instances(pods)
 			first := containerUsage(ctx, t, management, pods)
 			time.Sleep(window)
 			last := containerUsage(ctx, t, management, pods)
+			idled = last
 			var table bytes.Buffer
 			fmt.Fprintf(&table, "ControlPlane %s, Kubernetes %s, idle with %d nodes joined, at %s:\n", key, version, conformanceNodes, time.Now().UTC().Format(time.RFC3339))
 			fmt.Fprintf(&table, "CPU is the rate of %s over the %s before, memory %s then,\n", cpuUsage, window, workingSet)
@@ -133,6 +138,47 @@ func TestConformance(t *testing.T) {
 				args = []string{"--focus", focus, "--extra-ginkgo-args=--fail-on-empty=true"}
 			}
 			runHydrophone(ctx, t, access, artifacts, args...)
+			return ctx
+		}).
+		Assess("each container's peak memory, read once after the suite, beside its idle figure", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			if idled == nil {
+				t.Fatal("the idle control plane was not measured")
+			}
+			list := &corev1.PodList{}
+			if err := k8s.List(ctx, list, client.InNamespace(key.Namespace)); err != nil {
+				t.Fatal(err)
+			}
+			pods := slices.DeleteFunc(list.Items, func(pod corev1.Pod) bool { return !pod.DeletionTimestamp.IsZero() })
+			if now := instances(pods); !maps.Equal(now, started) {
+				t.Fatalf("the containers ran as %v before the suite and as %v after it: a container started again has lost its peak", started, now)
+			}
+			management := kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig())
+			peaks := peakMemory(ctx, t, management, pods)
+			var table bytes.Buffer
+			fmt.Fprintf(&table, "ControlPlane %s, Kubernetes %s, after the conformance suite with %d nodes joined, at %s:\n", key, version, conformanceNodes, time.Now().UTC().Format(time.RFC3339))
+			fmt.Fprintf(&table, "the peak is %s, the highest memory of each container's cgroup since it started, read once after the suite,\n", peakUsage)
+			fmt.Fprintf(&table, "beside the idle %s, from the kubelet on %s.\n\n", workingSet, strings.Join(kubelets(ctx, t, management, pods), "; "))
+			var rows bytes.Buffer
+			fmt.Fprintln(&rows, "container\tpod\tidle (MiB)\tpeak (MiB)")
+			var idle, peak float64
+			for _, name := range slices.Sorted(maps.Keys(peaks)) {
+				pod, container, _ := strings.Cut(name, "/")
+				fmt.Fprintf(&rows, "%s\t%s\t%.1f\t%.1f\n", container, pod, idled[name].memory/(1<<20), peaks[name]/(1<<20))
+				idle += idled[name].memory
+				peak += peaks[name]
+			}
+			fmt.Fprintf(&rows, "sum\t\t%.1f\t%.1f\n", idle/(1<<20), peak/(1<<20))
+			w := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
+			if _, err := w.Write(rows.Bytes()); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("the control plane's peak memory:\n%s", table.String())
+			if err := os.WriteFile(filepath.Join(artifacts, "peak-control-plane.txt"), table.Bytes(), 0o644); err != nil {
+				t.Fatal(err)
+			}
 			return ctx
 		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -184,14 +230,8 @@ func containerUsage(ctx context.Context, t *testing.T, c kubernetes.Interface, p
 	}
 	usages := map[string]usage{}
 	for _, pod := range pods {
-		containers := slices.Clone(pod.Spec.Containers)
-		for _, sidecar := range pod.Spec.InitContainers {
-			if ptr.Deref(sidecar.RestartPolicy, "") == corev1.ContainerRestartPolicyAlways {
-				containers = append(containers, sidecar)
-			}
-		}
-		for _, container := range containers {
-			name := pod.Name + "/" + container.Name
+		for _, container := range measured(&pod) {
+			name := pod.Name + "/" + container
 			u, ok := found[name]
 			if !ok || u.at == 0 || u.memory == 0 {
 				t.Fatalf("the kubelet on %s reports no %s or %s for %s: %+v", pod.Spec.NodeName, cpuUsage, workingSet, name, u)
@@ -200,6 +240,72 @@ func containerUsage(ctx context.Context, t *testing.T, c kubernetes.Interface, p
 		}
 	}
 	return usages
+}
+
+func measured(pod *corev1.Pod) []string {
+	var names []string
+	for _, c := range pod.Spec.Containers {
+		names = append(names, c.Name)
+	}
+	for _, sidecar := range pod.Spec.InitContainers {
+		if ptr.Deref(sidecar.RestartPolicy, "") == corev1.ContainerRestartPolicyAlways {
+			names = append(names, sidecar.Name)
+		}
+	}
+	return names
+}
+
+func instances(pods []corev1.Pod) map[string]string {
+	restarts := map[string]int32{}
+	for _, pod := range pods {
+		for _, s := range append(slices.Clone(pod.Status.InitContainerStatuses), pod.Status.ContainerStatuses...) {
+			restarts[pod.Name+"/"+s.Name] = s.RestartCount
+		}
+	}
+	out := map[string]string{}
+	for _, pod := range pods {
+		for _, container := range measured(&pod) {
+			name := pod.Name + "/" + container
+			out[name] = fmt.Sprintf("%s#%d", pod.UID, restarts[name])
+		}
+	}
+	return out
+}
+
+func peakMemory(ctx context.Context, t *testing.T, c kubernetes.Interface, pods []corev1.Pod) map[string]float64 {
+	t.Helper()
+	found := map[string]float64{}
+	for _, node := range nodesOf(pods) {
+		raw, err := c.CoreV1().RESTClient().Get().Resource("nodes").Name(node).SubResource("proxy").Suffix("metrics", "cadvisor").DoRaw(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parser := expfmt.NewTextParser(model.UTF8Validation)
+		families, err := parser.TextToMetricFamilies(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range families[peakUsage].GetMetric() {
+			labels := map[string]string{}
+			for _, l := range m.GetLabel() {
+				labels[l.GetName()] = l.GetValue()
+			}
+			if labels["namespace"] == pods[0].Namespace && labels["container"] != "" {
+				found[labels["pod"]+"/"+labels["container"]] = m.GetGauge().GetValue()
+			}
+		}
+	}
+	peaks := map[string]float64{}
+	for _, pod := range pods {
+		for _, container := range measured(&pod) {
+			name := pod.Name + "/" + container
+			if found[name] == 0 {
+				t.Fatalf("the kubelet on %s reports no %s for %s", pod.Spec.NodeName, peakUsage, name)
+			}
+			peaks[name] = found[name]
+		}
+	}
+	return peaks
 }
 
 func nodesOf(pods []corev1.Pod) []string {

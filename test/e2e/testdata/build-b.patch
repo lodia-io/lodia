@@ -1,8 +1,8 @@
 diff --git a/internal/etcddruid/render.go b/internal/etcddruid/render.go
-index b1ab57e..867a22a 100644
+index 35f0faa..a84530c 100644
 --- a/internal/etcddruid/render.go
 +++ b/internal/etcddruid/render.go
-@@ -83,6 +83,7 @@ func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass,
+@@ -96,6 +96,7 @@ func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass,
  	if current != nil {
  		etcd.UID = current.UID
  	}

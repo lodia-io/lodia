@@ -18,14 +18,14 @@ go tool kind delete cluster --name lodia-e2e-dev --kubeconfig work/e2e/dev.kubec
 `--kubeconfig` makes kind write that file alone and leave `~/.kube/config` untouched.
 `go test` runs in the package directory, so it needs an absolute `E2E_KUBECONFIG`; `make e2e` resolves a relative one, and runs `go test -v` so that each scenario's lines are in the log.
 
-Before the first test, the suite installs Lodia as a user does, and needs Docker, running, and `helm` on the `PATH` for it, which `make` checks before it creates a cluster: it builds `cmd/lodia`, `cmd/lodia-signer` and `cmd/lodia-tunnel` with ko straight into the kind cluster (`KO_DOCKER_REPO=kind.local`, as the hard way does, and `VERSION` from `git describe --tags --match 'v[0-9]*' --always --dirty`), then runs `helm dependency build` and installs [`charts/lodia`](../../charts/lodia) into `lodia-system` with those three images and `metrics.service.enabled=true`.
+Before the first test, the suite installs Lodia as a user does, and needs Docker, running, and `helm` on the `PATH` for it, which `make` checks before it creates a cluster: it builds `cmd/lodia`, `cmd/lodia-signer` and `cmd/lodia-tunnel` with ko straight into the kind cluster (`KO_DOCKER_REPO=kind.local`, as the hard way does, and `VERSION` from `git describe --tags --match 'v[0-9]*' --always --dirty`), then runs `helm dependency build` and installs [`charts/lodia`](../../charts/lodia) into `lodia-system` with those three images, `metrics.service.enabled=true` and the values of [`testdata/values.yaml`](testdata/values.yaml), whose `network.storeEgress` admits etcd's pods to the S3 stores the tests run in `lodia-e2e-s3` and `lodia-e2e-s3-versioned`, on their pods' port 7070, which public networks leave out.
 The chart brings the CRDs and etcd-druid v0.39.2, its dependency; the operator runs in the cluster under the chart's RBAC, and every test asserts against it.
 The suite leaves the chart installed.
 
 - `TestDatastoreOnKind`: PKI issues the etcd certificate generations, and generation 2 is the one it issues under the same CA once a member Secret of generation 1 is deleted, the roll a tenant sees in production.
 - `TestOperatorFromTheChart`: the operator's Deployment is Available, a running replica holds the leader Lease `lodia.io`, and a namespace that enforces Pod Security `restricted` admits the operator's pod in a dry run.
 - `TestExamplesOnAKindCluster`: the CRDs the chart installed accept every example in [`docs/api/examples`](../../docs/api/examples).
-- `TestAPIServerOnKind`: a `ControlPlane` in `nodePort` mode reports `APIServerReady=True`: a real kube-apiserver, controller manager and scheduler on PKI's certificates and the Datastore's etcd.
+- `TestAPIServerOnKind`: a `ControlPlane` in `nodePort` mode reports `APIServerReady=True`: a real kube-apiserver, controller manager and scheduler on PKI's certificates and the Datastore's etcd, each as 65532 on a read-only root, and a namespace that enforces Pod Security `restricted` admits each of the three pods in a dry run.
 - `TestPhase1Gate`: the per-pull-request part of the [phase 1 gate](../../docs/roadmap.md#phase-1--walking-skeleton).
   A `ControlPlane` in `nodePort` mode, at the version of kind's default node image, turns `Ready` under 90 seconds from its creation.
   The suite logs each stage on the way, one line each, in the order of the times their objects record: each condition's last transition, each control plane pod's creation and readiness, the start of the `etcd` container, and etcd-druid's `Ready` condition on the `Etcd`.
@@ -34,6 +34,8 @@ The suite leaves the chart installed.
   Anonymous requests reach the health paths and `cluster-info` and nothing else: `/version`, which RBAC grants unauthenticated users ([policy.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/plugin/pkg/auth/authorizer/rbac/bootstrappolicy/policy.go#L383-L388), [binding](https://github.com/kubernetes/kubernetes/blob/v1.37.0/plugin/pkg/auth/authorizer/rbac/bootstrappolicy/policy.go#L723)), answers 401.
   A node joins (below) and turns `Ready`; a pod of agnhost, pinned by digest, runs on it, and its logs, an `exec` and a port-forward reach it through the konnectivity tunnel: before the three and after each, the suite reads konnectivity-server's dial count, the count of its `konnectivity_network_proxy_server_dial_duration_seconds` histogram, observed once per established dial ([metrics.go](https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.37.0/pkg/server/metrics/metrics.go#L76-L85), [server.go](https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.37.0/pkg/server/server.go#L1067)), on its health port, 8134 ([server.go](https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.37.0/cmd/server/app/server.go#L585)), through a port-forward to the API server pod, and wants each call to add one dial.
   `exec` runs twice, over client-go's SPDY transport and over WebSocket, kubectl's default; the port-forward uses SPDY, and kubectl's WebSocket port-forward reaches the kubelet through the same transport and tunnel ([exec](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/registry/core/pod/rest/subresources.go#L208-L230), [port-forward](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/registry/core/pod/rest/subresources.go#L293-L306)), so the dial count covers it too.
+  The control plane's pods then reach what their NetworkPolicies admit and nothing else, on kindnetd's policies ([control-plane-pods-locked-down](../../docs/decisions/control-plane-pods-locked-down.md)): an ephemeral container of agnhost, as 65532 under the pod's context, runs `agnhost connect`, whose `TIMEOUT` is a dial the policy dropped and whose connection or `REFUSED` one it admitted.
+  The API server is refused the management cluster's node on 6443, the joined node's kubelet, the kind network's gateway on 6443, a private address that is no node, and CoreDNS's metrics port, and admitted `1.1.1.1:443` and `kube-dns.kube-system` on 53; an etcd member is admitted the management cluster's node and the gateway on 6443, a management API port, and refused the joined node's kubelet; the controller manager is refused `1.1.1.1:443` and admitted its API Service.
   An API server rollout then loses no request, from outside the tenant, from inside it, or through its tunnel: three loops of [`test/apiloop`](../apiloop) run through a rollout that a new `apiServer.extraArgs` entry starts, one in a pod in the management cluster that dials `status.endpoint.apiServer`, one in a pod on the joined node that dials `https://kubernetes.default`, and the write loop, in a second pod in the management cluster that dials `status.endpoint.apiServer`.
   The suite builds the loop with ko as it builds the operator, and copies its image from a node of the kind cluster into the joined node's containerd with `ctr`.
   The two read loops read the tenant's `kubernetes` EndpointSlice ten times a second on new connections and ten times a second on reused ones, with plain HTTP clients that give up after 5 seconds.
@@ -71,12 +73,14 @@ Every e2e job of the workflows uploads `work/e2e/lodia-e2e-local/_artifacts/` un
 
 `make e2e` gives the suite 30 minutes.
 
-## Structured authentication with an issuer inside the tenant
+## Structured authentication with an issuer inside the tenant and one beside the platform
 
 `TestStructuredAuthenticationOnKind` checks the structured authentication item of the [phase 3 gate](../../docs/roadmap.md#phase-3--released-hardened-ahead) ([structured-authentication](../../docs/decisions/structured-authentication.md)).
-A `ControlPlane` in `nodePort` mode, as the phase 1 gate's, names in `apiServer.authentication.jwt` the issuer `https://oidcissuer.oidcissuer.svc/first`, with a claim rule, the username, groups, `uid` and an extra key mapped by CEL, and a user rule, and the issuer `…/verbatim`, whose `sub` and `groups` claims map to the username and groups as they are.
-Once it is `Ready` a node joins, and [`test/oidcissuer`](../oidcissuer), built with ko and copied into the node as `test/apiloop` is, serves on it the discovery documents and keys of three issuers, `first`, `second` and `verbatim`, over TLS from a CA the test makes, from a Deployment and a Service in the tenant; the keys are the test's.
-kube-apiserver reaches the issuer through the `cluster` egress, konnectivity, and the agent resolves the Service's name through the tenant's CoreDNS.
+A `ControlPlane` in `nodePort` mode, as the phase 1 gate's, names in `apiServer.authentication.jwt` the issuer `https://oidcissuer.oidcissuer.svc/first`, with a claim rule, the username, groups, `uid` and an extra key mapped by CEL, and a user rule, the issuer `…/verbatim`, whose `sub` and `groups` claims map to the username and groups as they are, and on `egressSelectorType: controlplane` the issuer `https://oidcissuer.lodia-e2e-oidc.svc/platform`, whose `sub` maps under the prefix `platform:`.
+Before the tenant, [`test/oidcissuer`](../oidcissuer), built with ko into the kind cluster, serves that last issuer from a Deployment and a Service in the management cluster's namespace `lodia-e2e-oidc`, which the suite's chart values admit in `network.apiServerEgress` by its pods' labels on their port 8443, not the Service's 443, since an engine that checks a rule after kube-proxy's rewrite sees the pod's port.
+Once the `ControlPlane` is `Ready`, and before any node joins, so with no agent connected, a token of it logs in as `platform:carol`: kube-apiserver dials that issuer from its own pod and resolves its name through the management cluster's DNS.
+Then a node joins, and `test/oidcissuer`, copied into the node as `test/apiloop` is, serves on it the discovery documents and keys of three issuers, `first`, `second` and `verbatim`, over TLS from a CA the test makes, from a Deployment and a Service in the tenant; the keys are the test's.
+kube-apiserver reaches the tenant's issuer through the `cluster` egress, konnectivity, and the agent resolves the Service's name through the tenant's CoreDNS.
 A token the test signs logs in through `status.endpoint.apiServer` as the user its claims map to, by `SelfSubjectReview`, and the two rules refuse a token each.
 A token of `verbatim` logs in as `bob` in `dev`, and Lodia's reserved names refuse the tokens mapped to the usernames `system:admin` and `lodia:user:alice` and to the groups `system:masters` and `lodia:cluster-admins`.
 Then the spec moves to the second issuer, and the test waits, logging how long, until the second's token logs in and the first's does not.
@@ -219,7 +223,7 @@ The credentials go into `lodia-system` as `accessKeyID`, `secretAccessKey`, `reg
 1. The `ControlPlane` `a`, in `nodePort` mode, turns `Ready`, and `BackupReady` True, `BackupSucceeded`.
 2. In `a`, the test writes two namespaces with three Secrets of 32 random bytes and a ConfigMap each, whose data hashes it logs, a CRD and one object, a Role and its binding, and what binds a cluster to its world: a bootstrap token, a Node `source-node` with its Lease and a CSR, a LoadBalancer Service, a PersistentVolume with the `Delete` policy and a CronJob.
    It keeps `a`'s cluster and client CAs and a token of the ServiceAccount `restore-a/default`.
-3. The `Backup` `a-1` turns `Ready`, `Completed`: its `status.source` is `a`'s UID, its prefix `e2e/<namespace UID>/backups/<Backup UID>`, its seal at a revision; it carries its UID in `lodia.io/sealed-uid` and the finalizer `lodia.io/restore-source`, `a-1.encryption-config` is immutable and controlled by it, and its two tasks are gone.
+3. The NetworkPolicy `a-etcd-copy` selects the pod of the `Backup`'s copy Job, and the `Backup` `a-1` turns `Ready`, `Completed`: its `status.source` is `a`'s UID, its prefix `e2e/<namespace UID>/backups/<Backup UID>`, its seal at a revision; it carries its UID in `lodia.io/sealed-uid` and the finalizer `lodia.io/restore-source`, `a-1.encryption-config` is immutable and controlled by it, and its two tasks are gone.
    An `amazon/aws-cli` Job lists the bucket under that prefix, which must hold a full snapshot whose last revision, the third field of the object name `Full-<start>-<last>-<time>` ([snapstore.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/types/snapstore.go#L119-L121)), is at least the seal's.
 4. The test writes the ConfigMap `restore-a/after-backup` in `a`.
 5. The `ControlPlane` `b`, with `a`'s namespace, class, version and network and `restoreFrom.backupRef` `a-1`, `Pending` by default, turns `DatastoreReady` True with `status.restore` naming `a-1` and `a`, and `APIServerReady` True with its controller manager held at 0 replicas; `AddonsApplied` turns True, `ControllersLeading` False, `AwaitingRelease`, naming the LoadBalancer Service, the PersistentVolume and the CronJob, and `Ready` is False.
@@ -262,6 +266,20 @@ The class `e2e-snapshots-versioned` stores on a second versitygw v1.10.0, in the
 4. On the versioned store, the test plants under `versioned`'s prefix an object written twice, a delete marker and an open multipart upload, and finds them listed; it confirms and deletes `versioned`, which goes, and `list-object-versions` finds no version and no delete marker and `list-multipart-uploads` no upload under its prefix, since `list-objects-v2` does not show a delete marker.
 
 The teardown waits for the tenants' namespaces to go, then deletes the classes, the versioned store's Secret and both stores.
+
+## Gate G3: a snapshot compaction through its NetworkPolicy
+
+`TestSnapshotCompaction`, in the build tag of G3, runs first in `make e2e-restore` and in the `e2e-restore` job, on a versitygw store of its own as the other tests of the store do.
+It checks that etcd-druid's compaction Job reaches the store and the management API server through `<cp>-etcd-compaction` ([A tenant namespace](../../docs/README.md#a-tenant-namespace)), on a tenant that takes no `Backup`, so that compaction and a `Backup`'s snapshots do not race.
+
+The class `e2e-compaction` stores under the prefix `compaction`, with a delta snapshot every 10 seconds and its daily full snapshot 12 hours ahead, so that no scheduled full snapshot comes first.
+
+1. The `ControlPlane` `compacted`, in the namespace `team-compaction`, turns `Ready`.
+2. The test sets the `Etcd`'s `spec.backup.snapshotCompaction.eventsThreshold` to 100 under a field manager of its own, which etcd-druid reads before its configuration ([reconciler.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/compaction/reconciler.go#L354-L358)), and writes 200 ConfigMaps in the tenant.
+3. A pod of the compaction Job `compacted-etcd-compactor` comes within 5 minutes, and `<cp>-etcd-compaction`'s selector matches its labels; meanwhile the test reads the revision of the delta snapshot Lease while no Job exists.
+4. The `Etcd`'s `LastSnapshotCompactionSucceeded` turns True, and the full snapshot Lease, which the Job renews through the management API server, reaches the last revision the delta Lease named before the Job.
+
+The teardown confirms and deletes the `ControlPlane`, deletes its namespace and the class, and stops the store.
 
 ## Nightly: a one-member tenant restored through deltas
 
@@ -424,7 +442,7 @@ The test lifts the rules when a step ends, pass or fail, and once more when it e
 
 ## Nightly: conformance and the idle control plane
 
-`TestConformance` checks the conformance item of the [phase 1 gate](../../docs/roadmap.md#phase-1--walking-skeleton), and records the idle footprint its last item measured without asserting it.
+`TestConformance` checks the conformance item of the [phase 1 gate](../../docs/roadmap.md#phase-1--walking-skeleton), and records the idle footprint and each container's peak through the suite without asserting them.
 It sits behind a build tag of its own, `conformance` with `e2e`, so the per-pull-request suite never builds it; [`nightly.yml`](../../.github/workflows/nightly.yml) runs it every night, on demand, and on a pull request that changes the workflow or the test.
 `make conformance` runs it as `make e2e` runs the suite: a kind cluster of its own (`E2E_CLUSTER`), the suite's setup with the operator from the chart, `TestConformance` alone, then the node containers and the cluster removed.
 `CONFORMANCE_FOCUS`, a regular expression, takes the place of the focus `\[Conformance\]` and runs the e2e tests it matches, conformance or not ([root.go](https://github.com/kubernetes-sigs/hydrophone/blob/v0.8.0/cmd/root.go#L147-L149), [deploy.go](https://github.com/kubernetes-sigs/hydrophone/blob/v0.8.0/pkg/conformance/deploy.go#L97-L100)), to check the plumbing in a quarter of an hour:
@@ -434,7 +452,7 @@ make conformance E2E_CLUSTER=lodia-e2e-conformance
 make conformance E2E_CLUSTER=lodia-e2e-conformance CONFORMANCE_FOCUS='Pods should support retrieving logs from the container over websockets'
 ```
 
-`go test -artifacts` keeps what the test writes in a directory under `work/e2e/<cluster>/_artifacts/`, which the log's `=== ARTIFACTS TestConformance` line names ([ArtifactDir](https://github.com/golang/go/blob/go1.27.4/src/testing/testing.go#L1470-L1487); go1.27.4 puts it under the package's path and the test's name, `test/e2e/TestConformance/`, [testing.go](https://github.com/golang/go/blob/go1.27.4/src/testing/testing.go#L1525-L1556)): the table of the idle control plane, `idle-control-plane.txt`, and hydrophone's `e2e.log` and `junit_01.xml`; the workflow uploads them.
+`go test -artifacts` keeps what the test writes in a directory under `work/e2e/<cluster>/_artifacts/`, which the log's `=== ARTIFACTS TestConformance` line names ([ArtifactDir](https://github.com/golang/go/blob/go1.27.4/src/testing/testing.go#L1470-L1487); go1.27.4 puts it under the package's path and the test's name, `test/e2e/TestConformance/`, [testing.go](https://github.com/golang/go/blob/go1.27.4/src/testing/testing.go#L1525-L1556)): the table of the idle control plane, `idle-control-plane.txt`, that of its peaks, `peak-control-plane.txt`, and hydrophone's `e2e.log` and `junit_01.xml`; the workflow uploads them.
 
 The tenant has the gate's shape, and two containers of kind's node image, `<cluster>-tenant-node-1` and `-2`, join it as the gate's one does.
 Once the `ControlPlane` is `Ready`, both nodes are `Ready` with a ready konnectivity agent and CoreDNS is available, the test leaves the tenant idle for 3 minutes, then reads the resource metrics of the management kubelets, `/metrics/resource`, through the management API server's node proxy, twice, 5 minutes apart, for every container of the control plane's pods.
@@ -456,3 +474,7 @@ Its flags:
 
 Hydrophone exits with the conformance container's exit code ([root.go](https://github.com/kubernetes-sigs/hydrophone/blob/v0.8.0/cmd/root.go#L185-L199)), which the image's runner sets to 1 when Ginkgo fails ([main.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/test/conformance/image/go-runner/main.go#L43-L45), [Wait](https://github.com/kubernetes/kubernetes/blob/v1.37.0/test/conformance/image/go-runner/main.go#L84-L87)), and with 1 on an error of its own ([main.go](https://github.com/kubernetes-sigs/hydrophone/blob/v0.8.0/main.go#L27-L29)); the test passes only on 0.
 `make conformance` gives the test 110 minutes, and the nightly job has 120.
+
+After the suite the test lists the control plane's pods again and fails unless every container and native sidecar runs in the pod it ran in before the suite, with the restart count it had, since a container started again has a new cgroup and its peak only since then.
+It then reads the cAdvisor metrics of the management kubelets, `/metrics/cadvisor`, through the node proxy once, and takes each container's `container_memory_max_usage_bytes`, its cgroup's highest memory since it started ([prometheus.go](https://github.com/google/cadvisor/blob/lib/v0.60.5/lib/metrics/prometheus.go#L521-L528)), so that no peak between two reads is missed.
+The table of the peaks beside the idle working sets, per container and summed, goes to the test log and the artifacts, `peak-control-plane.txt`.

@@ -22,3 +22,15 @@ data:
       {{ $name }}:
         workers: {{ int $controller.workers }}
       {{- end }}
+    network:
+      {{- toYaml .Values.network | nindent 6 }}
+    {{- $resources := dict }}
+    {{- range $container := list "kube-apiserver" "kube-controller-manager" "kube-scheduler" "konnectivity-server" "lodia-tunnel" "lodia-signer" "konnectivity-gate" "etcd" "etcd-backup-restore" }}
+    {{- $_ := set $resources $container dict }}
+    {{- end }}
+    {{- range $container, $figures := .Values.defaults.resources }}
+    {{- $_ := set $resources $container $figures }}
+    {{- end }}
+    defaults:
+      resources:
+        {{- toYaml $resources | nindent 8 }}

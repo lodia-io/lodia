@@ -45,6 +45,70 @@ fleet:
   maxConcurrentRollouts: 5
   maxConcurrentRehearsals: 5
 
+network:
+  dnsPorts: [53]
+  blockedCIDRs: []
+  apiServerEgress: []
+  storeEgress: []
+  managementAPIPorts: [443, 6443]
+
+defaults:
+  resources:
+    kube-apiserver:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        memory: 8Gi
+    kube-controller-manager:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        memory: 4Gi
+    kube-scheduler:
+      requests:
+        cpu: 20m
+        memory: 32Mi
+      limits:
+        memory: 512Mi
+    konnectivity-server:
+      requests:
+        cpu: 20m
+        memory: 32Mi
+      limits:
+        memory: 128Mi
+    lodia-tunnel:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        memory: 512Mi
+    lodia-signer:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        memory: 32Mi
+    konnectivity-gate:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        memory: 32Mi
+    etcd:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        memory: 8Gi
+    etcd-backup-restore:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        memory: 8Gi
+
 resources:
   requests:
     cpu: 300m

@@ -13,9 +13,12 @@ spec:
     autoCompaction: {mode: periodic, retention: 15m}
     defragmentation:
       schedule: "0 3 * * *"               # followers first, leader last
-    resources:
+    resources:                            # merged by name over the operator's defaults.resources.etcd
       requests: {cpu: 30m, memory: 150M}  # Gardener's shoot defaults; the measured use is in docs/operations.md, Capacity
-      limits: {memory: 2Gi}
+      limits: {memory: 8Gi}
+    sidecarResources:                     # the backup sidecar's in every member, merged over defaults.resources.etcd-backup-restore
+      requests: {memory: 256Mi}
+      limits: {memory: 8Gi}
   storage:
     className: local-nvme
     size: 20Gi

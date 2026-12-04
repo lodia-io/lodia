@@ -16,7 +16,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
@@ -30,7 +29,10 @@ import (
 	"go.lodia.io/lodia/internal/authnconfig"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/envoygateway"
+	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/goruntime"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -236,9 +238,11 @@ func authentication(jwt []apiserverv1.JWTAuthenticator) ([]byte, error) {
 	})
 }
 
-// jwtAuthenticators are the spec's JWT authenticators, each reaching its
-// issuer through konnectivity and keeping its identities out of the names
-// Kubernetes and Lodia own.
+// jwtAuthenticators are the spec's JWT authenticators, each keeping its
+// identities out of the names Kubernetes and Lodia own. One on controlplane is
+// rendered with no type, which kube-apiserver dials directly as controlplane's
+// Direct would, so that the egress file needs no controlplane selection and an
+// authenticator moves between the two on a reload of this file alone.
 func jwtAuthenticators(cp *lodiav1alpha1.ControlPlane) ([]apiserverv1.JWTAuthenticator, error) {
 	settings := ptr.Deref(cp.Spec.APIServer, lodiav1alpha1.APIServer{})
 	if settings.Authentication == nil {
@@ -249,7 +253,11 @@ func jwtAuthenticators(cp *lodiav1alpha1.ControlPlane) ([]apiserverv1.JWTAuthent
 		return nil, err
 	}
 	for i := range jwt {
-		jwt[i].Issuer.EgressSelectorType = apiserverv1.EgressSelectorCluster
+		if jwt[i].Issuer.EgressSelectorType == apiserverv1.EgressSelectorControlPlane {
+			jwt[i].Issuer.EgressSelectorType = ""
+		} else {
+			jwt[i].Issuer.EgressSelectorType = apiserverv1.EgressSelectorCluster
+		}
 		if !slices.ContainsFunc(jwt[i].UserValidationRules, func(r apiserverv1.UserValidationRule) bool { return r.Expression == reservedNames.Expression }) {
 			jwt[i].UserValidationRules = append(jwt[i].UserValidationRules, reservedNames)
 		}
@@ -307,6 +315,9 @@ type rendering struct {
 	endpoint    *lodiav1alpha1.EndpointStatus
 	etcd        []lodiav1alpha1.HostPort
 	hashes      map[string]string
+	network     egress.Network
+	// defaults are the operator configuration's defaults.resources.
+	defaults map[string]lodiav1alpha1.Resources
 	// held keeps a restored ControlPlane's controller manager at 0 replicas,
 	// with the pod template it runs once released.
 	held bool
@@ -374,7 +385,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 		// @todo: kube-apiserver closes its signer connection on SIGTERM (kubernetes#142980), so the shutdown delay is a preStop sleep; undo with todo.md's signer item.
 		Lifecycle: &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Sleep: &corev1.SleepAction{Seconds: int64(shutdownDelay / time.Second)}}},
-		Resources: resources(settings.Resources, "100m", "256Mi"),
+		Resources: r.resources(apiServer, settings.Resources),
 		VolumeMounts: mounts(
 			"serving", "client-ca", "kubelet-client", "front-proxy-ca", "front-proxy-client",
 			"etcd-ca", "etcd-client", "encryption", "authentication", "egress",
@@ -408,6 +419,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 			"authentication-audience":   "system:konnectivity-server",
 			"proxy-strategies":          "destHost,default",
 			"enable-lease-controller":   "true",
+			"lease-namespace":           metav1.NamespacePublic,
 			"graceful-shutdown-timeout": konnectivityGrace.String(),
 			"keepalive-time":            "30s",
 		}, nil, nil),
@@ -422,8 +434,9 @@ func (r rendering) apiServer() *appsv1.Deployment {
 			InitialDelaySeconds: 10,
 			PeriodSeconds:       10,
 		},
-		Resources:    resources(nil, "20m", "32Mi"),
-		VolumeMounts: append(mounts("konnectivity-server", "konnectivity-kubeconfig"), corev1.VolumeMount{Name: "konnectivity-socket", MountPath: "/run/konnectivity"}),
+		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+		Resources:                r.resources("konnectivity-server", nil),
+		VolumeMounts:             append(mounts("konnectivity-server", "konnectivity-kubeconfig"), corev1.VolumeMount{Name: "konnectivity-socket", MountPath: "/run/konnectivity"}),
 	}
 	signer := corev1.Container{
 		Name:          "lodia-signer",
@@ -439,7 +452,8 @@ func (r rendering) apiServer() *appsv1.Deployment {
 			ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(8081)}},
 			PeriodSeconds: 10,
 		},
-		Resources: resources(nil, "10m", "16Mi"),
+		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+		Resources:                r.resources("lodia-signer", nil),
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: "signer-socket", MountPath: "/run/signer"},
 			{Name: "sa-keys", MountPath: "/keys", ReadOnly: true},
@@ -475,6 +489,9 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		Containers:                    []corev1.Container{container},
 		Volumes:                       volumes,
 		TerminationGracePeriodSeconds: new(int64((shutdownDelay + requestTimeout + konnectivityGrace + 5*time.Second) / time.Second)),
+		// Go's resolver waits 5 s for a lost DNS query, longer than the gate's
+		// konnectivitygate.Silence.
+		DNSConfig: &corev1.PodDNSConfig{Options: []corev1.PodDNSConfigOption{{Name: "timeout", Value: new("1")}, {Name: "attempts", Value: new("3")}}},
 	})
 }
 
@@ -490,8 +507,9 @@ func (r rendering) gate() corev1.Container {
 			"--kubeconfig=/etc/lodia/konnectivity-kubeconfig/" + lodiav1alpha1.KubeconfigKey,
 			"--metrics=http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(konnectivityAdminPort)) + "/metrics",
 		},
-		Resources:    resources(nil, "10m", "16Mi"),
-		VolumeMounts: mounts("konnectivity-kubeconfig"),
+		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+		Resources:                r.resources("konnectivity-gate", nil),
+		VolumeMounts:             mounts("konnectivity-kubeconfig"),
 	}
 }
 
@@ -514,19 +532,12 @@ func (r rendering) tunnel(gateway lodiav1alpha1.GatewayEndpoint) corev1.Containe
 			"--upstream=127.0.0.1:" + strconv.Itoa(kubernetesPort),
 			"--health-probe-bind-address=:" + strconv.Itoa(tunnelHealthPort),
 		},
-		Ports:         []corev1.ContainerPort{{Name: "tunnel", ContainerPort: tunnelPort, Protocol: corev1.ProtocolTCP}},
-		StartupProbe:  &corev1.Probe{ProbeHandler: health, PeriodSeconds: 1, FailureThreshold: 30},
-		LivenessProbe: &corev1.Probe{ProbeHandler: *health.DeepCopy(), PeriodSeconds: 10},
-		Resources:     resources(nil, "10m", "32Mi"),
-		SecurityContext: &corev1.SecurityContext{
-			RunAsUser:                new(int64(65532)),
-			RunAsGroup:               new(int64(65532)),
-			RunAsNonRoot:             new(true),
-			AllowPrivilegeEscalation: new(false),
-			ReadOnlyRootFilesystem:   new(true),
-			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
-		},
-		VolumeMounts: mounts("tunnel-serving", "tunnel-ca"),
+		Ports:                    []corev1.ContainerPort{{Name: "tunnel", ContainerPort: tunnelPort, Protocol: corev1.ProtocolTCP}},
+		StartupProbe:             &corev1.Probe{ProbeHandler: health, PeriodSeconds: 1, FailureThreshold: 30},
+		LivenessProbe:            &corev1.Probe{ProbeHandler: *health.DeepCopy(), PeriodSeconds: 10},
+		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+		Resources:                r.resources("lodia-tunnel", nil),
+		VolumeMounts:             mounts("tunnel-serving", "tunnel-ca"),
 	}
 }
 
@@ -568,7 +579,7 @@ func (r rendering) controllerManager() *appsv1.Deployment {
 		LivenessProbe:            livenessProbe("/healthz", intstr.FromInt32(10257)),
 		StartupProbe:             startupProbe("/healthz", intstr.FromInt32(10257)),
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
-		Resources:                resources(settings.Resources, "50m", "64Mi"),
+		Resources:                r.resources(controllerManager, settings.Resources),
 		VolumeMounts:             mounts("kubeconfig", "client-ca", "front-proxy-ca", "kubelet-signer", "ca-bundle"),
 	}
 	d := r.deployment(controllerManager, defaultReplicas(cp), corev1.PodSpec{
@@ -609,7 +620,7 @@ func (r rendering) scheduler() *appsv1.Deployment {
 		LivenessProbe:            livenessProbe("/livez", intstr.FromInt32(10259)),
 		StartupProbe:             startupProbe("/livez", intstr.FromInt32(10259)),
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
-		Resources:                resources(settings.Resources, "20m", "32Mi"),
+		Resources:                r.resources(scheduler, settings.Resources),
 		VolumeMounts:             mounts("kubeconfig"),
 	}
 	return r.deployment(scheduler, defaultReplicas(cp), corev1.PodSpec{
@@ -625,6 +636,8 @@ func (r rendering) scheduler() *appsv1.Deployment {
 func (r rendering) deployment(component string, replicas int32, pod corev1.PodSpec) *appsv1.Deployment {
 	cp := r.cp
 	labels := podLabels(cp.Name, component)
+	restricted(&pod)
+	goRuntime(&pod, component)
 	pod.AutomountServiceAccountToken = new(false)
 	pod.EnableServiceLinks = new(false)
 	if p := cp.Spec.Placement; p != nil {
@@ -660,6 +673,44 @@ func (r rendering) deployment(component string, replicas int32, pod corev1.PodSp
 	maps.Copy(d.Labels, map[string]string{lodiav1alpha1.ComponentLabel: component})
 	d.Annotations = map[string]string{lodiav1alpha1.OperatorRevisionAnnotation: r.revision}
 	return d
+}
+
+// restricted runs every container of pod under the restricted Pod Security
+// profile as user and group 65532 on a read-only root. kube-apiserver keeps
+// NET_BIND_SERVICE in its bounding set: its binary carries that file
+// capability, and the kernel refuses to exec it without
+// (https://github.com/torvalds/linux/blob/v7.3/security/commoncap.c#L620-L657).
+func restricted(pod *corev1.PodSpec) {
+	pod.SecurityContext = &corev1.PodSecurityContext{
+		RunAsUser:      new(int64(65532)),
+		RunAsGroup:     new(int64(65532)),
+		RunAsNonRoot:   new(true),
+		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+	}
+	for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
+		for i := range containers {
+			security := &corev1.SecurityContext{
+				AllowPrivilegeEscalation: new(false),
+				ReadOnlyRootFilesystem:   new(true),
+				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+			}
+			if containers[i].Name == apiServer {
+				// @todo: drop the added capability once every minor Lodia runs ships kube-apiserver without its file capability (kubernetes#143393, todo.md).
+				security.Capabilities.Add = []corev1.Capability{"NET_BIND_SERVICE"}
+			}
+			containers[i].SecurityContext = security
+		}
+	}
+}
+
+// goRuntime sets the Go runtime of every container of pod, each a Go
+// program, from its memory limit, with GOGC=50 on the component's own.
+func goRuntime(pod *corev1.PodSpec, component string) {
+	for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
+		for i := range containers {
+			containers[i].Env = goruntime.Env(containers[i].Resources, containers[i].Name == component)
+		}
+	}
 }
 
 // rollsFor is the memberRestore.detectedAt the component's template carries:
@@ -733,18 +784,22 @@ func podDisruptionBudgets(cp *lodiav1alpha1.ControlPlane) []*policyv1.PodDisrupt
 	return out
 }
 
-// networkPolicies isolate the ingress of each component's pods: the API
-// server's two ports, and the tunnel's in gateway mode, are the public
-// endpoint, and the controllers take nothing; the kubelet's probes come from
-// the node, which a NetworkPolicy does not block
+// networkPolicies admit to each component's pods their ingress, the API
+// server's two ports, and the tunnel's in gateway mode, being the public
+// endpoint, and the controllers taking nothing; the kubelet's probes come
+// from the node, which a NetworkPolicy does not block
 // (https://kubernetes.io/docs/concepts/services-networking/network-policies/).
-// konnectivity-server's and the tunnel's ports go by number: implementations such as
-// kube-network-policies, which kind's kindnetd runs, resolve a named port in
-// the main containers alone, not in a native sidecar
+// Each pod's whole egress is in its component's policy, since a second policy
+// with the Egress type would cut the pods to its own rules wherever this one
+// is not written yet: DNS and the API server's pods for every component, and
+// for the API server its etcd, public networks and the platform's rules.
+// konnectivity-server's and the tunnel's ports go by number: implementations
+// such as kube-network-policies, which kind's kindnetd runs, resolve a named
+// port in the main containers alone, not in a native sidecar
 // (https://github.com/kubernetes-sigs/kube-network-policies/blob/f67f0fb35e2b/pkg/api/helper.go#L17-L26).
-// The API server's goes by name, which also admits the node port a pod of an
-// older render listens on.
-func networkPolicies(cp *lodiav1alpha1.ControlPlane) []*networkingv1.NetworkPolicy {
+// The API server's ingress port goes by name, which also admits the node port
+// a pod of an older render listens on.
+func networkPolicies(cp *lodiav1alpha1.ControlPlane, network egress.Network) []*networkingv1.NetworkPolicy {
 	var out []*networkingv1.NetworkPolicy
 	for _, component := range components {
 		p := &networkingv1.NetworkPolicy{
@@ -752,7 +807,8 @@ func networkPolicies(cp *lodiav1alpha1.ControlPlane) []*networkingv1.NetworkPoli
 			ObjectMeta: objectMeta(cp, deploymentName(cp.Name, component)),
 			Spec: networkingv1.NetworkPolicySpec{
 				PodSelector: metav1.LabelSelector{MatchLabels: podLabels(cp.Name, component)},
-				PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+				PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
+				Egress:      append(network.DNS(), apiServersEgress(cp)),
 			},
 		}
 		if component == apiServer {
@@ -765,8 +821,31 @@ func networkPolicies(cp *lodiav1alpha1.ControlPlane) []*networkingv1.NetworkPoli
 				ports = append(ports, networkingv1.NetworkPolicyPort{Protocol: new(corev1.ProtocolTCP), Port: new(port)})
 			}
 			p.Spec.Ingress = []networkingv1.NetworkPolicyIngressRule{{Ports: ports}}
+			p.Spec.Egress = append(p.Spec.Egress, etcddruid.ClientEgress(cp))
+			p.Spec.Egress = append(p.Spec.Egress, beyond(network)...)
 		}
 		out = append(out, p)
+	}
+	return out
+}
+
+// apiServersEgress admits the API server's pods on its port by the API
+// Service's selector, so that an engine that checks a rule before the
+// Service's address is rewritten, as the AWS network policy controller does,
+// admits that address too.
+func apiServersEgress(cp *lodiav1alpha1.ControlPlane) networkingv1.NetworkPolicyEgressRule {
+	return networkingv1.NetworkPolicyEgressRule{
+		To:    []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: service(cp).Spec.Selector}}},
+		Ports: []networkingv1.NetworkPolicyPort{{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(kubernetesPort))}},
+	}
+}
+
+// beyond is what the API server and the copy reach outside the control
+// plane: public networks, for webhooks and issuers, and the platform's rules.
+func beyond(network egress.Network) []networkingv1.NetworkPolicyEgressRule {
+	out := network.Public()
+	for i := range network.APIServerEgress {
+		out = append(out, *network.APIServerEgress[i].DeepCopy())
 	}
 	return out
 }
@@ -839,14 +918,10 @@ func httpsProbe(path string, port intstr.IntOrString, initialDelay, timeout, fai
 	}
 }
 
-func resources(override *lodiav1alpha1.Resources, cpu, memory string) corev1.ResourceRequirements {
-	if override != nil {
-		return override.Requirements()
-	}
-	return corev1.ResourceRequirements{Requests: corev1.ResourceList{
-		corev1.ResourceCPU:    resource.MustParse(cpu),
-		corev1.ResourceMemory: resource.MustParse(memory),
-	}}
+// resources are override merged over the operator's defaults for the
+// container named.
+func (r rendering) resources(container string, override *lodiav1alpha1.Resources) corev1.ResourceRequirements {
+	return override.Requirements(r.defaults[container])
 }
 
 func mounts(names ...string) []corev1.VolumeMount {

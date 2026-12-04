@@ -5,17 +5,26 @@ package operator
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"net/netip"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
 
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/egress"
 )
 
 const (
@@ -39,6 +48,18 @@ type Config struct {
 	Health      HealthConfig      `json:"health"`
 	Fleet       FleetConfig       `json:"fleet"`
 	Controllers ControllersConfig `json:"controllers"`
+	Network     egress.Network    `json:"network"`
+	Defaults    DefaultsConfig    `json:"defaults"`
+}
+
+// DefaultsConfig holds what every control plane runs with where its own
+// objects set nothing.
+type DefaultsConfig struct {
+	// Resources are the requests and limits of each container named in
+	// contract.ResourceContainers, which a ControlPlane's and a
+	// DatastoreClass's resources merge over by resource name. An entry a file
+	// names replaces the compiled one whole.
+	Resources map[string]lodiav1alpha1.Resources `json:"resources"`
 }
 
 // ControllersConfig holds each controller's settings, by the controller's
@@ -110,6 +131,25 @@ func DefaultConfig() Config {
 			DatastoreSample: ControllerConfig{10}, Lifecycle: ControllerConfig{10}, Tenant: ControllerConfig{10}, Health: ControllerConfig{100},
 			HealthNodes: ControllerConfig{100}, Workloads: ControllerConfig{10}, Rehearsal: ControllerConfig{10},
 		},
+		Network: egress.Default(),
+		Defaults: DefaultsConfig{Resources: map[string]lodiav1alpha1.Resources{
+			"kube-apiserver":                figures("100m", "256Mi", "8Gi"),
+			"kube-controller-manager":       figures("50m", "64Mi", "4Gi"),
+			"kube-scheduler":                figures("20m", "32Mi", "512Mi"),
+			"konnectivity-server":           figures("20m", "32Mi", "128Mi"),
+			"lodia-tunnel":                  figures("10m", "32Mi", "512Mi"),
+			"lodia-signer":                  figures("10m", "16Mi", "32Mi"),
+			"konnectivity-gate":             figures("10m", "16Mi", "32Mi"),
+			contract.EtcdResources:          figures("50m", "128Mi", "8Gi"),
+			contract.BackupRestoreResources: figures("50m", "128Mi", "8Gi"),
+		}},
+	}
+}
+
+func figures(cpu, memory, memoryLimit string) lodiav1alpha1.Resources {
+	return lodiav1alpha1.Resources{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)},
+		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(memoryLimit)},
 	}
 }
 
@@ -138,7 +178,119 @@ func LoadConfig(path string) (Config, error) {
 	if err := cfg.Controllers.validate(); err != nil {
 		return Config{}, err
 	}
+	if err := validateNetwork(cfg.Network); err != nil {
+		return Config{}, err
+	}
+	if err := validateResources(cfg.Defaults.Resources); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
+}
+
+// validateResources refuses what a ControlPlane's resources refuse, a CPU
+// limit, which a ControlPlane's CPU request would drop under the merge by
+// name, and a zero ephemeral-storage limit, at which the kubelet would evict
+// every pod of the container. A request needs no limit here: a platform may
+// leave a container without one.
+func validateResources(defaults map[string]lodiav1alpha1.Resources) error {
+	for _, container := range slices.Sorted(maps.Keys(defaults)) {
+		if !slices.Contains(contract.ResourceContainers(), container) {
+			return fmt.Errorf("defaults.resources.%s names no container, want one of %s", container, strings.Join(contract.ResourceContainers(), ", "))
+		}
+		figures := defaults[container]
+		for _, list := range []struct {
+			name      string
+			resources corev1.ResourceList
+		}{{"requests", figures.Requests}, {"limits", figures.Limits}} {
+			for _, name := range slices.Sorted(maps.Keys(list.resources)) {
+				field := fmt.Sprintf("defaults.resources.%s.%s.%s", container, list.name, name)
+				quantity := list.resources[name]
+				switch {
+				case name != corev1.ResourceCPU && name != corev1.ResourceMemory && name != corev1.ResourceEphemeralStorage:
+					return fmt.Errorf("%s: a control plane container takes cpu, memory and ephemeral-storage alone", field)
+				case quantity.Sign() < 0:
+					return fmt.Errorf("%s is %s: a quantity cannot be negative", field, quantity.String())
+				case list.name == "limits" && name == corev1.ResourceCPU:
+					return fmt.Errorf("%s is set: Lodia sets no CPU limit: a ControlPlane that names a CPU request alone would drop it under the merge by name, and Go lowers GOMAXPROCS to it", field)
+				case list.name == "limits" && name == corev1.ResourceEphemeralStorage && quantity.IsZero():
+					return fmt.Errorf("%s is zero: the kubelet evicts a pod whose use passes its limit, so every pod of the container would be evicted", field)
+				}
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(figures.Requests)) {
+			request := figures.Requests[name]
+			if limit, ok := figures.Limits[name]; ok && request.Cmp(limit) > 0 {
+				return fmt.Errorf("defaults.resources.%s.requests.%s is %s, above its limit %s: a request cannot exceed its limit", container, name, request.String(), limit.String())
+			}
+		}
+	}
+	return nil
+}
+
+// validateNetwork checks what the start's dry run cannot: a rule the API
+// server admits that some engines would turn against the control plane, and
+// a section that would cut every pod from DNS or etcd's from the management
+// API.
+func validateNetwork(n egress.Network) error {
+	if len(n.DNSPorts) == 0 {
+		return errors.New("network.dnsPorts is empty, want the target ports of the cluster's DNS: without one no control plane pod resolves a name")
+	}
+	if len(n.ManagementAPIPorts) == 0 {
+		return errors.New("network.managementAPIPorts is empty, want the ports the management API server serves on: without one etcd's sidecar and the compaction Job cannot reach it")
+	}
+	for i, prefix := range n.BlockedCIDRs {
+		if !prefix.IsValid() {
+			return fmt.Errorf("network.blockedCIDRs[%d] is empty, want a CIDR", i)
+		}
+		if prefix.Addr().Is4In6() {
+			return fmt.Errorf("network.blockedCIDRs[%d] is %s, an IPv4-mapped IPv6 prefix: blocking it would leave IPv4-mapped prefixes in public networks, which name no address a packet carries; block the IPv4 range", i, prefix)
+		}
+	}
+	for _, list := range []struct {
+		name  string
+		rules []networkingv1.NetworkPolicyEgressRule
+	}{{"apiServerEgress", n.APIServerEgress}, {"storeEgress", n.StoreEgress}} {
+		for i, rule := range list.rules {
+			if len(rule.To) == 0 && (len(rule.Ports) == 0 || slices.ContainsFunc(rule.Ports, func(port networkingv1.NetworkPolicyPort) bool { return port.Port == nil })) {
+				return fmt.Errorf("network.%s[%d] has no peer and no port, or an entry of ports without one, which would admit every address: name the peers the rule must reach, or a port in each entry of its ports", list.name, i)
+			}
+			for j, peer := range rule.To {
+				if peer.IPBlock == nil {
+					continue
+				}
+				field := fmt.Sprintf("network.%s[%d].to[%d].ipBlock", list.name, i, j)
+				prefix, err := netip.ParsePrefix(peer.IPBlock.CIDR)
+				switch {
+				case err != nil:
+					return fmt.Errorf("%s.cidr: %w", field, err)
+				case prefix.Bits() == 0:
+					return fmt.Errorf("%s.cidr is %s, which admits every address of its family, and on Cilium 1.17 and 1.18 in single-stack mode of both: name the prefixes the rule must reach, or give it ports and no peer, which admits any address on its ports", field, peer.IPBlock.CIDR)
+				case len(peer.IPBlock.Except) > 0:
+					return fmt.Errorf("%s.except is set, which the AWS network policy agent writes as a deny of the excepted range on every port, over the pod's rules by port, DNS's included: name the prefixes the rule must reach without one", field)
+				case strictForm(prefix) != "":
+					return fmt.Errorf("%s.cidr is %s, %s", field, peer.IPBlock.CIDR, strictForm(prefix))
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// strictForm says why a management API server of 1.36 or later, where
+// StrictIPCIDRValidation is on, refuses prefix in a NetworkPolicy, and is
+// empty when it admits it; netip refuses the third form, a leading zero, as it
+// parses.
+// @todo Drop once every minor Lodia supports for the management cluster has
+// StrictIPCIDRValidation locked on: the start's dry run then refuses these
+// forms itself.
+func strictForm(prefix netip.Prefix) string {
+	switch {
+	case prefix.Addr().Is4In6():
+		return "an IPv4-mapped IPv6 address, which a management API server of 1.36 or later refuses in a NetworkPolicy"
+	case prefix != prefix.Masked():
+		return fmt.Sprintf("with bits set beyond its prefix length, which a management API server of 1.36 or later refuses in a NetworkPolicy: write %s", prefix.Masked())
+	}
+	return ""
 }
 
 func (c ControllersConfig) validate() error {

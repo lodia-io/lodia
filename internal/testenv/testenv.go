@@ -97,6 +97,10 @@ func Start(opts Options) *Env {
 	// envtest's default range of 256 addresses is too few for a suite that
 	// creates a ControlPlane, and its Service, in most of its tests.
 	env.ControlPlane.GetAPIServer().Configure().Set("service-cluster-ip-range", "10.0.0.0/16")
+	// @todo Drop once envtest runs 1.36 or later, where StrictIPCIDRValidation
+	// is on by default, and before its removal after GA makes the flag stop
+	// kube-apiserver; until then the policies meet the check 1.36 turns on.
+	env.ControlPlane.GetAPIServer().Configure().Set("feature-gates", "StrictIPCIDRValidation=true")
 	if opts.EnforceOwnerReferences {
 		env.ControlPlane.GetAPIServer().Configure().Append("enable-admission-plugins", "OwnerReferencesPermissionEnforcement")
 	}

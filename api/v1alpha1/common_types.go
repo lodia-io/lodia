@@ -8,9 +8,10 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// CIDR is an IPv4 or IPv6 network in CIDR notation.
+// CIDR is an IPv4 or IPv6 network in CIDR notation, with no bits set beyond
+// its prefix length.
 // +kubebuilder:validation:MaxLength=43
-// +kubebuilder:validation:XValidation:rule="isCIDR(self)",message="must be a network in CIDR notation"
+// +kubebuilder:validation:XValidation:rule="isCIDR(self) && cidr(self) == cidr(self).masked()",message="must be a network in CIDR notation with no bits set beyond its prefix length"
 type CIDR string
 
 // Hostname is a lowercase DNS name: labels of at most 63 characters, and not
@@ -107,8 +108,13 @@ type Toleration struct {
 }
 
 // Resources are a container's requests and limits of cpu, memory and
-// ephemeral-storage, as pod validation takes them.
+// ephemeral-storage, as pod validation takes them. They merge over the
+// operator's defaults.resources by name: a name set here, in requests or
+// limits, takes this request and limit of that name together in place of the
+// default's, and a name left out keeps the default's.
 // +kubebuilder:validation:XValidation:rule="!has(self.requests) || !has(self.limits) || self.requests.all(k, !(k in self.limits) || quantity(string(self.requests[k])).compareTo(quantity(string(self.limits[k]))) <= 0)",message="a request cannot exceed its limit"
+// +kubebuilder:validation:XValidation:rule="!has(self.requests) || self.requests.all(k, k == 'cpu' || (has(self.limits) && k in self.limits))",message="a memory or ephemeral-storage request needs a limit of the same name: it replaces the default's request and limit together, and without a limit the container would have none"
+// +kubebuilder:validation:XValidation:rule="!has(self.limits) || !('ephemeral-storage' in self.limits) || quantity(string(self.limits['ephemeral-storage'])).isGreaterThan(quantity('0'))",message="an ephemeral-storage limit must be above zero: the kubelet evicts a pod whose use passes it"
 type Resources struct {
 	// requests are what the container is scheduled by.
 	// +optional
@@ -125,7 +131,31 @@ type Resources struct {
 	Limits corev1.ResourceList `json:"limits,omitempty"`
 }
 
-// Requirements are r as a container takes them.
-func (r *Resources) Requirements() corev1.ResourceRequirements {
-	return corev1.ResourceRequirements{Requests: r.Requests.DeepCopy(), Limits: r.Limits.DeepCopy()}
+// Requirements are r merged over defaults by resource name: a name r sets, in
+// its requests or its limits, takes r's request and limit of that name
+// together, and a name r leaves out keeps the defaults' pair. A nil r gives
+// the defaults.
+func (r *Resources) Requirements(defaults Resources) corev1.ResourceRequirements {
+	var own Resources
+	if r != nil {
+		own = *r
+	}
+	merged := func(fallback, set corev1.ResourceList) corev1.ResourceList {
+		out := corev1.ResourceList{}
+		for name, quantity := range fallback {
+			_, request := own.Requests[name]
+			_, limit := own.Limits[name]
+			if !request && !limit {
+				out[name] = quantity.DeepCopy()
+			}
+		}
+		for name, quantity := range set {
+			out[name] = quantity.DeepCopy()
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	}
+	return corev1.ResourceRequirements{Requests: merged(defaults.Requests, own.Requests), Limits: merged(defaults.Limits, own.Limits)}
 }

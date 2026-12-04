@@ -629,7 +629,7 @@ func (f *fleet) wave() {
 	settings := f.settings
 	settings.Version, settings.MaxConcurrentRollouts = nextVersion, f.size
 	s := f.start(settings)
-	revision, err := operator.Inputs{Version: nextVersion, SignerImage: "registry.example/lodia-signer:fleet", TunnelImage: "registry.example/lodia-tunnel:fleet",
+	revision, err := operator.Inputs{Config: operator.DefaultConfig(), Version: nextVersion, SignerImage: "registry.example/lodia-signer:fleet", TunnelImage: "registry.example/lodia-tunnel:fleet",
 		EtcdDruidVersion: druidVersion, EtcdDruidNamespace: druidNamespace, OperatorNamespace: operatorNamespace}.Revision()
 	if err != nil {
 		f.t.Fatal(err)
@@ -729,7 +729,7 @@ func (f *fleet) defaultWave() {
 	settings := f.settings
 	settings.Version = thirdVersion
 	s := f.start(settings)
-	revision, err := operator.Inputs{Version: thirdVersion, SignerImage: "registry.example/lodia-signer:fleet", TunnelImage: "registry.example/lodia-tunnel:fleet",
+	revision, err := operator.Inputs{Config: operator.DefaultConfig(), Version: thirdVersion, SignerImage: "registry.example/lodia-signer:fleet", TunnelImage: "registry.example/lodia-tunnel:fleet",
 		EtcdDruidVersion: druidVersion, EtcdDruidNamespace: druidNamespace, OperatorNamespace: operatorNamespace}.Revision()
 	if err != nil {
 		f.t.Fatal(err)

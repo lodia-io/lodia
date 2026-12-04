@@ -39,12 +39,14 @@ import (
 	certificatesv1 "k8s.io/api/certificates/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
 	"k8s.io/client-go/kubernetes"
@@ -92,7 +94,7 @@ var smokeSubset = []string{
 
 func TestRestoreGate(t *testing.T) {
 	var (
-		k8s                 client.Client
+		k8s                 client.WithWatch
 		access              *tenantAccess
 		restoredAccess      *tenantAccess
 		written             map[string]client.Object
@@ -172,12 +174,38 @@ func TestRestoreGate(t *testing.T) {
 			serviceAccountToken = request.Status.Token
 			return ctx
 		}).
-		Assess("3. a Backup of the source is sealed and copied", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("3. a Backup of the source is sealed and copied by a Job whose pod its NetworkPolicy selects", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			policy := &networkingv1.NetworkPolicy{}
+			if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: key.Name + "-etcd-copy"}, policy); err != nil {
+				t.Fatal(err)
+			}
+			selector, err := metav1.LabelSelectorAsSelector(&policy.Spec.PodSelector)
+			if err != nil {
+				t.Fatal(err)
+			}
 			backup = &lodiav1alpha1.Backup{
 				ObjectMeta: metav1.ObjectMeta{Name: restoreSource + "-1", Namespace: key.Namespace},
 				Spec:       lodiav1alpha1.BackupSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: key.Name}},
 			}
 			create(ctx, t, k8s, backup)
+			task := &druidv1alpha1.EtcdCopyBackupsTask{ObjectMeta: metav1.ObjectMeta{Name: "backup-" + string(backup.UID)}}
+			pods, err := k8s.Watch(ctx, &corev1.PodList{}, client.InNamespace(key.Namespace), client.MatchingLabels{batchv1.JobNameLabel: task.GetJobName()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case event := <-pods.ResultChan():
+				pod, ok := event.Object.(*corev1.Pod)
+				switch {
+				case !ok:
+					t.Fatalf("the watch of the copy Job's pods answered %+v", event.Object)
+				case !selector.Matches(labels.Set(pod.Labels)):
+					t.Errorf("NetworkPolicy %s selects %s, which does not match pod %s of the copy Job: %v", policy.Name, selector, pod.Name, pod.Labels)
+				}
+			case <-time.After(3 * time.Minute):
+				t.Fatalf("no pod of the copy Job %s within 3m", task.GetJobName())
+			}
+			pods.Stop()
 			until(ctx, t, 3*time.Minute, "the Backup is Ready, Completed", func(ctx context.Context) error {
 				if err := k8s.Get(ctx, client.ObjectKeyFromObject(backup), backup); err != nil {
 					return err

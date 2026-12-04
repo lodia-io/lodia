@@ -153,7 +153,7 @@ func TestDatastoreOnKind(t *testing.T) {
 			logEtcd(ctx, t, k8s)
 			return ctx
 		}).
-		Assess("deleting the ControlPlane removes the Etcd, the member's claim and the etcd's NetworkPolicy", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("deleting the ControlPlane removes the Etcd, the member's claim and the etcd's NetworkPolicies", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: controlPlane, Namespace: tenant}}
 			if err := deleteControlPlane(ctx, k8s, client.ObjectKeyFromObject(cp)); err != nil {
 				t.Fatal(err)
@@ -167,9 +167,11 @@ func TestDatastoreOnKind(t *testing.T) {
 			until(ctx, t, 2*time.Minute, "the member's claim is gone", func(ctx context.Context) error {
 				return gone(k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: controlPlane + "-etcd-" + controlPlane + "-etcd-0"}, &corev1.PersistentVolumeClaim{}))
 			})
-			until(ctx, t, 2*time.Minute, "the garbage collector deleted the etcd's NetworkPolicy", func(ctx context.Context) error {
-				return gone(k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: controlPlane + "-etcd"}, &networkingv1.NetworkPolicy{}))
-			})
+			for _, policy := range []string{controlPlane + "-etcd", controlPlane + "-etcd-compaction", controlPlane + "-etcd-copy"} {
+				until(ctx, t, 2*time.Minute, "the garbage collector deleted NetworkPolicy "+policy, func(ctx context.Context) error {
+					return gone(k8s.Get(ctx, client.ObjectKey{Namespace: tenant, Name: policy}, &networkingv1.NetworkPolicy{}))
+				})
+			}
 			return ctx
 		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {

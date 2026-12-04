@@ -53,7 +53,7 @@ func TestJWTAuthenticators(t *testing.T) {
 		noPrefix    = "prefix is set only with claim"
 		domainPath  = "must be a lowercase domain-prefixed path, such as example.org/foo"
 		reserved    = "k8s.io, kubernetes.io and their subdomains are reserved"
-		gate        = "kube-apiserver refuses the egressSelectorType Lodia renders for every JWT authenticator without StructuredAuthenticationConfigurationEgressSelector"
+		gate        = "kube-apiserver refuses the egressSelectorType Lodia renders for an authenticator on cluster without StructuredAuthenticationConfigurationEgressSelector"
 		matchAny    = "audienceMatchPolicy must be MatchAny for multiple audiences"
 		differ      = "discoveryURL must differ from url"
 		issuerOnce  = "each issuer.url appears once"
@@ -75,7 +75,10 @@ func TestJWTAuthenticators(t *testing.T) {
 		{"the acceptance case", func(*testing.T, *unstructured.Unstructured) {}, ""},
 		{"an issuer reached through the control plane's network", func(t *testing.T, o *unstructured.Unstructured) {
 			issuer(first(t, o))["egressSelectorType"] = "controlplane"
-		}, `Unsupported value: "controlplane"`},
+		}, ""},
+		{"an issuer reached through another network", func(t *testing.T, o *unstructured.Unstructured) {
+			issuer(first(t, o))["egressSelectorType"] = "etcd"
+		}, `Unsupported value: "etcd"`},
 		{"an http issuer", func(t *testing.T, o *unstructured.Unstructured) {
 			issuer(first(t, o))["url"] = "http://login.example.com"
 		}, https},

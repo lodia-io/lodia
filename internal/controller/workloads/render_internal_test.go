@@ -8,19 +8,27 @@ import (
 	"flag"
 	"fmt"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/egress"
+	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -77,7 +85,7 @@ func TestTheRenderIsPinned(t *testing.T) {
 				objects = append(objects, route)
 			}
 		}
-		for _, p := range networkPolicies(cp) {
+		for _, p := range networkPolicies(cp, egress.Default()) {
 			objects = append(objects, p)
 		}
 		for _, d := range (rendering{
@@ -89,6 +97,7 @@ func TestTheRenderIsPinned(t *testing.T) {
 			endpoint:    &c.status,
 			etcd:        []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team-a.svc", Port: 2379}},
 			hashes:      map[string]string{apiServer: "api-hash", controllerManager: "cm-hash"},
+			defaults:    chartDefaults(t),
 		}).deployments() {
 			objects = append(objects, d)
 		}
@@ -115,6 +124,97 @@ func TestTheRenderIsPinned(t *testing.T) {
 		if !bytes.Equal(rendered.Bytes(), want) {
 			t.Errorf("%s renders other bytes than %s, which would roll every tenant in that mode:\n%s", mode, path, rendered.Bytes())
 		}
+	}
+}
+
+func TestEveryContainerOfEveryPodRunsRestrictedOnAReadOnlyRoot(t *testing.T) {
+	cp := &lodiav1alpha1.ControlPlane{
+		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001"},
+		Spec: lodiav1alpha1.ControlPlaneSpec{
+			Version: "v1.37.1",
+			Endpoint: lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{
+				Hostnames: lodiav1alpha1.GatewayHostnames{APIServer: "api.dev.example.test", Konnectivity: "konnectivity.dev.example.test", Tunnel: "tunnel.dev.example.test"},
+			}},
+			Network: lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+		},
+	}
+	r := copyRendering(t, cp, lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "api.dev.example.test", Port: 443}, InCluster: lodiav1alpha1.HostPort{Host: "240.0.0.1", Port: 6443}})
+	pods := map[string]corev1.PodSpec{"copy": r.rehearsalCopy("v1.37.1", 1, resource.MustParse("4Gi"), members(t)).Spec}
+	for _, d := range r.deployments() {
+		pods[d.Name] = d.Spec.Template.Spec
+	}
+	wantPod := &corev1.PodSecurityContext{
+		RunAsUser: new(int64(65532)), RunAsGroup: new(int64(65532)), RunAsNonRoot: new(true),
+		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+	}
+	containers := 0
+	for name, pod := range pods {
+		if !equality.Semantic.DeepEqual(pod.SecurityContext, wantPod) {
+			t.Errorf("%s runs in the pod context %+v", name, pod.SecurityContext)
+		}
+		for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
+			containers++
+			want := &corev1.SecurityContext{AllowPrivilegeEscalation: new(false), ReadOnlyRootFilesystem: new(true), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}}
+			if c.Name == apiServer {
+				want.Capabilities.Add = []corev1.Capability{"NET_BIND_SERVICE"}
+			}
+			if !equality.Semantic.DeepEqual(c.SecurityContext, want) {
+				t.Errorf("%s's %s runs in the context %+v, want %+v", name, c.Name, c.SecurityContext, want)
+			}
+		}
+	}
+	if want := 5 + 1 + 1 + 5; containers != want {
+		t.Errorf("the pods hold %d containers, want %d", containers, want)
+	}
+}
+
+func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing.T) {
+	cp := &lodiav1alpha1.ControlPlane{
+		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001"},
+		Spec: lodiav1alpha1.ControlPlaneSpec{
+			Version: "v1.37.1",
+			Endpoint: lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{
+				Hostnames: lodiav1alpha1.GatewayHostnames{APIServer: "api.dev.example.test", Konnectivity: "konnectivity.dev.example.test", Tunnel: "tunnel.dev.example.test"},
+			}},
+			Network: lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+		},
+	}
+	r := copyRendering(t, cp, lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "api.dev.example.test", Port: 443}, InCluster: lodiav1alpha1.HostPort{Host: "240.0.0.1", Port: 6443}})
+	seen := map[string]bool{}
+	for _, d := range r.deployments() {
+		component := d.Labels[lodiav1alpha1.ComponentLabel]
+		pod := d.Spec.Template.Spec
+		for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
+			seen[c.Name] = true
+			limit := c.Resources.Limits.Memory()
+			if limit.IsZero() {
+				t.Errorf("%s's %s has no memory limit", d.Name, c.Name)
+			}
+			want := []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: strconv.FormatInt(limit.Value()/10*9, 10)}}
+			if c.Name == component {
+				want = append(want, corev1.EnvVar{Name: "GOGC", Value: "50"})
+			}
+			if !slices.Equal(c.Env, want) {
+				t.Errorf("%s's %s runs with %v, want %v", d.Name, c.Name, c.Env, want)
+			}
+		}
+	}
+	if want := []string{"konnectivity-gate", "konnectivity-server", "kube-apiserver", "kube-controller-manager", "kube-scheduler", "lodia-signer", "lodia-tunnel"}; !slices.Equal(slices.Sorted(maps.Keys(seen)), want) {
+		t.Errorf("the Deployments hold %v, want %v", slices.Sorted(maps.Keys(seen)), want)
+	}
+	r.defaults[scheduler] = lodiav1alpha1.Resources{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("32Mi")}}
+	r.defaults["lodia-signer"] = lodiav1alpha1.Resources{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("0")}, Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("0")}}
+	if env := r.scheduler().Spec.Template.Spec.Containers[0].Env; !slices.Equal(env, []corev1.EnvVar{{Name: "GOGC", Value: "50"}}) {
+		t.Errorf("the scheduler without a memory limit runs with %v, want GOGC alone", env)
+	}
+	for _, c := range r.apiServer().Spec.Template.Spec.InitContainers {
+		if c.Name == "lodia-signer" && len(c.Env) != 0 {
+			t.Errorf("the signer with a zero memory limit runs with %v, want no GOMEMLIMIT", c.Env)
+		}
+	}
+	r.defaults[apiServer] = lodiav1alpha1.Resources{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("10Gi")}}
+	if env := r.apiServer().Spec.Template.Spec.Containers[0].Env; !slices.Equal(env, []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "9663676416"}, {Name: "GOGC", Value: "50"}}) {
+		t.Errorf("kube-apiserver under a limit of 10Gi runs with %v", env)
 	}
 }
 
@@ -344,6 +444,85 @@ func TestUpdatedCountsAvailableReplicasOfTheCurrentTemplate(t *testing.T) {
 		}
 		if got := fmt.Sprintf("%d/%d/%s", ptr.Deref(count.Total, -1), ptr.Deref(count.Ready, -1), updated); got != row.want {
 			t.Errorf("%s: total/ready/updated %s, want %s", row.name, got, row.want)
+		}
+	}
+}
+
+func platformNetwork(blocked ...string) egress.Network {
+	n := egress.Default()
+	for _, cidr := range blocked {
+		n.BlockedCIDRs = append(n.BlockedCIDRs, netip.MustParsePrefix(cidr))
+	}
+	n.APIServerEgress = []networkingv1.NetworkPolicyEgressRule{{
+		To:    []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: "issuer"}}}},
+		Ports: []networkingv1.NetworkPolicyPort{{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(8443))}},
+	}}
+	n.StoreEgress = []networkingv1.NetworkPolicyEgressRule{{To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "10.20.0.0/16"}}}}}
+	return n
+}
+
+func TestEachPolicyHoldsItsPodsWholeEgress(t *testing.T) {
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}, Spec: lodiav1alpha1.ControlPlaneSpec{Endpoint: lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}}}
+	for _, blocked := range [][]string{nil, {"203.0.113.0/24", "2001:db8::/32"}, {"0.0.0.0/0"}, {"0.0.0.0/0", "::/0"}} {
+		network := platformNetwork(blocked...)
+		apiServers := networkingv1.NetworkPolicyEgressRule{
+			To:    []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: service(cp).Spec.Selector}}},
+			Ports: []networkingv1.NetworkPolicyPort{{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(6443))}},
+		}
+		beyond := append(network.Public(), network.APIServerEgress...)
+		want := map[string][]networkingv1.NetworkPolicyEgressRule{
+			deploymentName(cp.Name, apiServer):         append(append(network.DNS(), apiServers, etcddruid.ClientEgress(cp)), beyond...),
+			deploymentName(cp.Name, controllerManager): append(network.DNS(), apiServers),
+			deploymentName(cp.Name, scheduler):         append(network.DNS(), apiServers),
+			copyName(cp.Name):                          append(append(network.DNS(), etcddruid.ClientEgress(cp)), beyond...),
+		}
+		policies := append(networkPolicies(cp, network), copyPolicy(cp, "lodia-system", network))
+		if len(policies) != len(want) {
+			t.Fatalf("%d policies, want %d", len(policies), len(want))
+		}
+		for _, p := range policies {
+			if !equality.Semantic.DeepEqual(p.Spec.Egress, want[p.Name]) {
+				t.Errorf("with %v blocked %s's egress is %+v, want %+v", blocked, p.Name, p.Spec.Egress, want[p.Name])
+			}
+			if !slices.Equal(p.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}) {
+				t.Errorf("%s has the types %v, want Ingress and Egress", p.Name, p.Spec.PolicyTypes)
+			}
+			for _, rule := range p.Spec.Egress {
+				if len(rule.To) == 0 && len(rule.Ports) == 0 {
+					t.Errorf("with %v blocked %s holds a rule with neither a peer nor a port", blocked, p.Name)
+				}
+				for _, peer := range rule.To {
+					if peer.IPBlock == nil {
+						continue
+					}
+					if prefix := netip.MustParsePrefix(peer.IPBlock.CIDR); prefix.Bits() == 0 || len(peer.IPBlock.Except) > 0 {
+						t.Errorf("with %v blocked %s admits %+v", blocked, p.Name, peer.IPBlock)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestTheAPIServersPodsAreReachedByTheAPIServicesSelector(t *testing.T) {
+	for _, endpoint := range []lodiav1alpha1.Endpoint{
+		{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
+		{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
+		{Gateway: lodiav1alpha1.GatewayEndpoint{ParentRef: lodiav1alpha1.ParentReference{Name: "edge"}}},
+	} {
+		cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}, Spec: lodiav1alpha1.ControlPlaneSpec{Endpoint: endpoint}}
+		for _, p := range networkPolicies(cp, egress.Default()) {
+			var peers []map[string]string
+			for _, rule := range p.Spec.Egress {
+				if len(rule.Ports) == 1 && rule.Ports[0].Port.IntValue() == 6443 {
+					for _, peer := range rule.To {
+						peers = append(peers, peer.PodSelector.MatchLabels)
+					}
+				}
+			}
+			if len(peers) != 1 || !maps.Equal(peers[0], service(cp).Spec.Selector) {
+				t.Errorf("%s reaches port 6443 of the pods %v, want those the API Service selects, %v", p.Name, peers, service(cp).Spec.Selector)
+			}
 		}
 	}
 }

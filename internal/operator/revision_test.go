@@ -4,15 +4,21 @@
 package operator_test
 
 import (
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
 
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/operator"
 )
 
@@ -70,6 +76,13 @@ func TestTheRevisionChangesWithEachInputAndWithTheVersion(t *testing.T) {
 		{"etcd-druid's version", func(in *operator.Inputs) { in.EtcdDruidVersion += "x" }},
 		{"etcd-druid's namespace", func(in *operator.Inputs) { in.EtcdDruidNamespace += "x" }},
 		{"the operator's namespace", func(in *operator.Inputs) { in.OperatorNamespace += "x" }},
+		{"the DNS ports", func(in *operator.Inputs) { in.Config.Network.DNSPorts = []int32{5353} }},
+		{"the blocked CIDRs", func(in *operator.Inputs) {
+			in.Config.Network.BlockedCIDRs = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}
+		}},
+		{"the store's rules", func(in *operator.Inputs) { in.Config.Network.StoreEgress = storeRules("10.0.0.0/8") }},
+		{"the default resources", func(in *operator.Inputs) { in.Config.Defaults.Resources = etcdLimit("2Gi") }},
+		{"a default figure", func(in *operator.Inputs) { in.Config.Defaults.Resources = etcdLimit("3Gi") }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			in := revisionInputs()
@@ -84,6 +97,34 @@ func TestTheRevisionChangesWithEachInputAndWithTheVersion(t *testing.T) {
 	in.Version = "v1.2.4"
 	if got := revisionOf(t, in); got == base || digest(got) != digest(base) {
 		t.Errorf("a change of the version gives %q, want the digest of %q under another version", got, base)
+	}
+}
+
+func storeRules(cidr string) []networkingv1.NetworkPolicyEgressRule {
+	return []networkingv1.NetworkPolicyEgressRule{{
+		To:    []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: cidr}}},
+		Ports: []networkingv1.NetworkPolicyPort{{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(443))}},
+	}}
+}
+
+func etcdLimit(limit string) map[string]lodiav1alpha1.Resources {
+	return map[string]lodiav1alpha1.Resources{"etcd": {Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(limit)}}}
+}
+
+func TestEqualDefaultResourcesGiveOneRevision(t *testing.T) {
+	first, second := revisionInputs(), revisionInputs()
+	first.Config.Defaults.Resources, second.Config.Defaults.Resources = etcdLimit("1Gi"), etcdLimit("1024Mi")
+	if a, b := revisionOf(t, first), revisionOf(t, second); a != b {
+		t.Errorf("a limit of 1Gi and one of 1024Mi give the revisions %q and %q", a, b)
+	}
+}
+
+func TestEqualNetworkSectionsGiveOneRevision(t *testing.T) {
+	first, second := revisionInputs(), revisionInputs()
+	first.Config.Network, second.Config.Network = operator.DefaultConfig().Network, operator.DefaultConfig().Network
+	first.Config.Network.StoreEgress, second.Config.Network.StoreEgress = storeRules("10.0.0.0/8"), storeRules("10.0.0.0/8")
+	if a, b := revisionOf(t, first), revisionOf(t, second); a != b {
+		t.Errorf("one network section built twice gives the revisions %q and %q", a, b)
 	}
 }
 

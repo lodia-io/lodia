@@ -53,6 +53,20 @@ data:
       - expression: '!user.username.startsWith(''system:'') && !user.username.startsWith(''lodia:'')
           && !user.groups.exists(g, g.startsWith(''system:'') || g.startsWith(''lodia:''))'
         message: the tenant's own words
+    - claimMappings:
+        groups: {}
+        uid: {}
+        username:
+          claim: sub
+          prefix: 'platform:'
+      issuer:
+        audiences:
+        - team-a
+        url: https://issuer.platform.example.net
+      userValidationRules:
+      - expression: '!user.username.startsWith(''system:'') && !user.username.startsWith(''lodia:'')
+          && !user.groups.exists(g, g.startsWith(''system:'') || g.startsWith(''lodia:''))'
+        message: 'system: and lodia: names are reserved'
     kind: AuthenticationConfiguration
 kind: ConfigMap
 metadata:

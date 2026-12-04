@@ -115,3 +115,21 @@ const (
 	ControllerManagerRenewDeadline = 10 * time.Second
 	ControllerManagerRetryPeriod   = 2 * time.Second
 )
+
+// The keys of the operator's defaults.resources that name no container
+// Workloads renders: the Datastore controller's Etcd puts the first on etcd
+// and the second on its backup-restore sidecar. Every other key is the name
+// of a container of Workloads' Deployments.
+const (
+	EtcdResources          = "etcd"
+	BackupRestoreResources = "etcd-backup-restore"
+)
+
+// ResourceContainers are the keys of the operator's defaults.resources: the
+// containers it holds requests and limits for.
+func ResourceContainers() []string {
+	return []string{
+		"kube-apiserver", "kube-controller-manager", "kube-scheduler", "konnectivity-server", "lodia-tunnel", "lodia-signer", "konnectivity-gate",
+		EtcdResources, BackupRestoreResources,
+	}
+}

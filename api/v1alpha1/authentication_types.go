@@ -80,11 +80,12 @@ type Issuer struct {
 	// +kubebuilder:validation:Enum="";MatchAny
 	AudienceMatchPolicy string `json:"audienceMatchPolicy,omitempty"`
 
-	// egressSelectorType is cluster: the API server reaches the issuer
-	// through konnectivity, from the tenant's nodes.
+	// egressSelectorType is cluster, where the API server reaches the issuer
+	// through konnectivity, from the tenant's nodes, or controlplane, where it
+	// dials the issuer from its own pod, on the management cluster's network.
 	// +optional
 	// +kubebuilder:default=cluster
-	// +kubebuilder:validation:Enum="";cluster
+	// +kubebuilder:validation:Enum="";cluster;controlplane
 	EgressSelectorType string `json:"egressSelectorType,omitempty"`
 }
 

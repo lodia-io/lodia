@@ -1260,9 +1260,9 @@ func TestAPassSendsTheRequestsTheTimeoutsAreSizedFor(t *testing.T) {
 		mode                    endpointMode
 		beforeInventory, atRest int
 	}{
-		{"tenant-requests-defaults", direct, 37, 39},
-		{"tenant-requests-proxy", proxied, 39, 42},
-		{"tenant-requests-gateway", tunnel, 41, 45},
+		{"tenant-requests-defaults", direct, 39, 41},
+		{"tenant-requests-proxy", proxied, 41, 44},
+		{"tenant-requests-gateway", tunnel, 43, 47},
 	} {
 		t.Run(c.namespace, func(t *testing.T) {
 			t.Parallel()

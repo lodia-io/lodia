@@ -52,6 +52,7 @@ import (
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/authnconfig"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/envoygateway"
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/live"
@@ -115,6 +116,12 @@ type Reconciler struct {
 	// Revision is the running operator revision, which Workloads renders
 	// with once Lifecycle grants it in status.target.operatorRevision.
 	Revision string
+	// Network is the operator configuration's network section, the egress of
+	// the pods' NetworkPolicies.
+	Network egress.Network
+	// Resources are the operator configuration's defaults.resources, which
+	// every container's resources merge over.
+	Resources map[string]lodiav1alpha1.Resources
 
 	writes   sync.Mutex
 	gateways map[types.NamespacedName]*fence.Fence
@@ -537,6 +544,8 @@ func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 			endpoint:    endpoint,
 			etcd:        cp.Status.Datastore.Endpoints,
 			hashes:      hashes,
+			network:     r.Network,
+			defaults:    r.Resources,
 			held:        held,
 		},
 		config:        config,
@@ -673,7 +682,7 @@ func objects(in *inputs) ([]*appsv1.Deployment, []client.Object) {
 	for _, c := range in.config {
 		all = append(all, c)
 	}
-	for _, p := range networkPolicies(cp) {
+	for _, p := range networkPolicies(cp, in.rendering.network) {
 		all = append(all, p)
 	}
 	for _, d := range deployments {
@@ -1019,12 +1028,12 @@ func exitsAfter(deployments []*appsv1.Deployment, now time.Time) time.Duration {
 	return again
 }
 
-// exits says, by component, how the newest of the pods of its current
-// template that is not ready and has exited last exited, for a component with
-// a new replica not available, with the line of its termination message, the
-// tail of the component's logs since it runs with FallbackToLogsOnError, that
-// exitLine reads: kube-apiserver's fatal line, a klog line at level F, when
-// the message holds one, else its last line.
+// exits says, by component, how a container of the newest of the pods of its
+// current template that is not ready and has exited last exited, for a
+// component with a new replica not available, with the line of its
+// termination message, the tail of the container's logs since each runs with
+// FallbackToLogsOnError, that exitLine reads: kube-apiserver's fatal line, a
+// klog line at level F, when the message holds one, else its last line.
 // A read that fails names no exit, and its error goes to the log: the next
 // pass comes as exitsAfter says while the replica stays.
 func (r *Reconciler) exits(ctx context.Context, cp *lodiav1alpha1.ControlPlane, deployments []*appsv1.Deployment) map[string]string {
@@ -1087,28 +1096,57 @@ func sameTemplate(a, b corev1.PodTemplateSpec) bool {
 	return equality.Semantic.DeepEqual(a, b)
 }
 
-// newestExit says how the component's container last exited in the newest of
-// pods that has exited and is neither ready nor being deleted, empty while
-// none has.
+// newestExit says how a container last exited in the newest of pods that has
+// exited and is neither ready nor being deleted, empty while none has, and
+// names the container unless it is the component's own.
 func newestExit(pods []corev1.Pod, component string) string {
 	var newest *corev1.Pod
+	var container string
 	var ended *corev1.ContainerStateTerminated
 	for i := range pods {
 		pod := &pods[i]
-		t := terminated(containerStatus(pod.Status.ContainerStatuses, component))
+		name, t := lastExit(pod, component)
 		if t == nil || !pod.DeletionTimestamp.IsZero() || podReady(pod) || newest != nil && !newer(pod, newest) {
 			continue
 		}
-		newest, ended = pod, t
+		newest, container, ended = pod, name, t
 	}
 	if newest == nil {
 		return ""
 	}
-	exit := fmt.Sprintf("pod %s last exited %d (%s)", newest.Name, ended.ExitCode, ended.Reason)
+	exited := "pod " + newest.Name
+	if container != component {
+		exited += "'s " + container
+	}
+	exit := fmt.Sprintf("%s last exited %d (%s)", exited, ended.ExitCode, ended.Reason)
 	if line := exitLine(ended.Message); line != "" {
 		exit += ": " + quoted(line)
 	}
 	return exit
+}
+
+// lastExit is the container of pod whose exit finished last, and how it
+// ended: the component's own container and a sidecar whatever their code,
+// since a sidecar ends with 0 on the SIGTERM of a failed probe, and another
+// init container, the konnectivity gate, only with a code other than 0, since
+// it ends with 0 in every pod that got past it.
+func lastExit(pod *corev1.Pod, component string) (string, *corev1.ContainerStateTerminated) {
+	var name string
+	var last *corev1.ContainerStateTerminated
+	if t := terminated(containerStatus(pod.Status.ContainerStatuses, component)); t != nil {
+		name, last = component, t
+	}
+	for i := range pod.Status.InitContainerStatuses {
+		status := &pod.Status.InitContainerStatuses[i]
+		t := terminated(status)
+		j := slices.IndexFunc(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == status.Name })
+		sidecar := j >= 0 && ptr.Deref(pod.Spec.InitContainers[j].RestartPolicy, "") == corev1.ContainerRestartPolicyAlways
+		if t == nil || !sidecar && t.ExitCode == 0 || last != nil && !t.FinishedAt.After(last.FinishedAt.Time) {
+			continue
+		}
+		name, last = status.Name, t
+	}
+	return name, last
 }
 
 func podReady(pod *corev1.Pod) bool {

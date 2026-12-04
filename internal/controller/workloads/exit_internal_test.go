@@ -4,6 +4,7 @@
 package workloads
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,6 +62,45 @@ func TestTheExitNamedIsTheNewestOfAPodNotReadyWithTheLineItExitedOnBounded(t *te
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := newestExit(c.pods, apiServer); got != c.want {
+				t.Errorf("newestExit is %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestTheExitNamedIsTheLastOfAPodsContainersAndAGateThatEndedWith0IsNone(t *testing.T) {
+	at := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	ended := func(name string, code int32, reason string, finished time.Duration) corev1.ContainerStatus {
+		return corev1.ContainerStatus{Name: name, LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+			ExitCode: code, Reason: reason, Message: name + " ended", FinishedAt: metav1.NewTime(at.Add(finished)),
+		}}}
+	}
+	pod := func(own []corev1.ContainerStatus, init ...corev1.ContainerStatus) corev1.Pod {
+		p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "a", CreationTimestamp: metav1.NewTime(at)}}
+		p.Spec.InitContainers = []corev1.Container{
+			{Name: "konnectivity-server", RestartPolicy: new(corev1.ContainerRestartPolicyAlways)},
+			{Name: "lodia-signer", RestartPolicy: new(corev1.ContainerRestartPolicyAlways)},
+			{Name: "konnectivity-gate"},
+		}
+		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}}
+		p.Status.ContainerStatuses, p.Status.InitContainerStatuses = own, init
+		return p
+	}
+	gateDone := corev1.ContainerStatus{Name: "konnectivity-gate", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Reason: "Completed", FinishedAt: metav1.NewTime(at.Add(time.Hour))}}}
+	for _, c := range []struct {
+		name string
+		pod  corev1.Pod
+		want string
+	}{
+		{"a native sidecar killed at its limit", pod(nil, gateDone, ended("konnectivity-server", 137, "OOMKilled", time.Minute)), "pod a's konnectivity-server last exited 137 (OOMKilled): konnectivity-server ended"},
+		{"a sidecar that ended with 0 after a failed probe", pod(nil, ended("lodia-signer", 0, "Completed", time.Minute)), "pod a's lodia-signer last exited 0 (Completed): lodia-signer ended"},
+		{"a failed gate", pod(nil, ended("konnectivity-gate", 1, "Error", time.Minute)), "pod a's konnectivity-gate last exited 1 (Error): konnectivity-gate ended"},
+		{"a gate that ended with 0", pod(nil, gateDone), ""},
+		{"the later of two, a sidecar's", pod([]corev1.ContainerStatus{ended(apiServer, 1, "Error", time.Minute)}, gateDone, ended("lodia-signer", 2, "Error", 2*time.Minute)), "pod a's lodia-signer last exited 2 (Error): lodia-signer ended"},
+		{"the later of two, the component's", pod([]corev1.ContainerStatus{ended(apiServer, 1, "Error", 2*time.Minute)}, gateDone, ended("lodia-signer", 2, "Error", time.Minute)), "pod a last exited 1 (Error): kube-apiserver ended"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := newestExit([]corev1.Pod{c.pod}, apiServer); got != c.want {
 				t.Errorf("newestExit is %q, want %q", got, c.want)
 			}
 		})
@@ -143,16 +183,26 @@ func TestAStuckRollComesBackAfter15sDoublingToFiveMinutes(t *testing.T) {
 	}
 }
 
-// TestTheComponentsLeaveTheirLogsAsTheirTerminationMessage renders FallbackToLogsOnError on every component's own container.
-func TestTheComponentsLeaveTheirLogsAsTheirTerminationMessage(t *testing.T) {
+// TestEveryContainerLeavesItsLogsAsItsTerminationMessage renders FallbackToLogsOnError on every container of the three Deployments.
+func TestEveryContainerLeavesItsLogsAsItsTerminationMessage(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"},
-		Spec:       lodiav1alpha1.ControlPlaneSpec{Network: lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}}},
+		Spec: lodiav1alpha1.ControlPlaneSpec{
+			Endpoint: lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{Hostnames: lodiav1alpha1.GatewayHostnames{Tunnel: "tunnel.dev.example.test"}}},
+			Network:  lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+		},
 	}
 	r := rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, etcd: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team.svc", Port: 2379}}}
+	containers := 0
 	for _, d := range r.deployments() {
-		if c := d.Spec.Template.Spec.Containers[0]; c.TerminationMessagePolicy != corev1.TerminationMessageFallbackToLogsOnError {
-			t.Errorf("%s's termination message policy is %q", c.Name, c.TerminationMessagePolicy)
+		for _, c := range slices.Concat(d.Spec.Template.Spec.InitContainers, d.Spec.Template.Spec.Containers) {
+			containers++
+			if c.TerminationMessagePolicy != corev1.TerminationMessageFallbackToLogsOnError {
+				t.Errorf("%s's termination message policy is %q", c.Name, c.TerminationMessagePolicy)
+			}
 		}
+	}
+	if containers != 7 {
+		t.Errorf("the Deployments hold %d containers, want 7", containers)
 	}
 }

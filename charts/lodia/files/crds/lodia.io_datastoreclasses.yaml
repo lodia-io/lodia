@@ -253,7 +253,9 @@ spec:
                     - message: must be greater than zero
                       rule: quantity(string(self)).isGreaterThan(quantity('0'))
                   resources:
-                    description: resources of each member.
+                    description: |-
+                      resources of each member's etcd, merged by name over the operator's
+                      defaults.resources.etcd.
                     properties:
                       limits:
                         additionalProperties:
@@ -294,6 +296,69 @@ spec:
                       rule: '!has(self.requests) || !has(self.limits) || self.requests.all(k,
                         !(k in self.limits) || quantity(string(self.requests[k])).compareTo(quantity(string(self.limits[k])))
                         <= 0)'
+                    - message: 'a memory or ephemeral-storage request needs a limit
+                        of the same name: it replaces the default''s request and limit
+                        together, and without a limit the container would have none'
+                      rule: '!has(self.requests) || self.requests.all(k, k == ''cpu''
+                        || (has(self.limits) && k in self.limits))'
+                    - message: 'an ephemeral-storage limit must be above zero: the
+                        kubelet evicts a pod whose use passes it'
+                      rule: '!has(self.limits) || !(''ephemeral-storage'' in self.limits)
+                        || quantity(string(self.limits[''ephemeral-storage''])).isGreaterThan(quantity(''0''))'
+                  sidecarResources:
+                    description: |-
+                      sidecarResources of each member's backup-restore sidecar, which runs in
+                      every member, a class without a store included, merged by name over the
+                      operator's defaults.resources.etcd-backup-restore.
+                    properties:
+                      limits:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: limits are the most the container may use.
+                        maxProperties: 3
+                        type: object
+                        x-kubernetes-validations:
+                        - message: a control plane container takes cpu, memory and
+                            ephemeral-storage alone
+                          rule: self.all(k, k in ['cpu', 'memory', 'ephemeral-storage'])
+                        - message: a quantity cannot be negative
+                          rule: self.all(k, !quantity(string(self[k])).isLessThan(quantity('0')))
+                      requests:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: requests are what the container is scheduled
+                          by.
+                        maxProperties: 3
+                        type: object
+                        x-kubernetes-validations:
+                        - message: a control plane container takes cpu, memory and
+                            ephemeral-storage alone
+                          rule: self.all(k, k in ['cpu', 'memory', 'ephemeral-storage'])
+                        - message: a quantity cannot be negative
+                          rule: self.all(k, !quantity(string(self[k])).isLessThan(quantity('0')))
+                    type: object
+                    x-kubernetes-validations:
+                    - message: a request cannot exceed its limit
+                      rule: '!has(self.requests) || !has(self.limits) || self.requests.all(k,
+                        !(k in self.limits) || quantity(string(self.requests[k])).compareTo(quantity(string(self.limits[k])))
+                        <= 0)'
+                    - message: 'a memory or ephemeral-storage request needs a limit
+                        of the same name: it replaces the default''s request and limit
+                        together, and without a limit the container would have none'
+                      rule: '!has(self.requests) || self.requests.all(k, k == ''cpu''
+                        || (has(self.limits) && k in self.limits))'
+                    - message: 'an ephemeral-storage limit must be above zero: the
+                        kubelet evicts a pod whose use passes it'
+                      rule: '!has(self.limits) || !(''ephemeral-storage'' in self.limits)
+                        || quantity(string(self.limits[''ephemeral-storage''])).isGreaterThan(quantity(''0''))'
                 type: object
               placement:
                 description: placement says where members run.

@@ -33,6 +33,8 @@ const (
 	resourceNames  = "a control plane container takes cpu, memory and ephemeral-storage alone"
 	negative       = "a quantity cannot be negative"
 	aboveLimit     = "a request cannot exceed its limit"
+	needsLimit     = "a memory or ephemeral-storage request needs a limit of the same name"
+	storageAbove0  = "an ephemeral-storage limit must be above zero"
 	unsupportedOp  = `supported values: "Equal", "Exists"`
 	unsupportedEff = `supported values: "NoSchedule", "PreferNoSchedule", "NoExecute"`
 )
@@ -97,6 +99,9 @@ var refusedOnPurpose = map[string]string{
 	"a toleration of operator Gt":              "pod validation admits it only behind a feature gate",
 	"a resource a component never needs":       "a control plane pod needs no extended resource",
 	"a request of huge pages":                  "a control plane pod needs no huge pages",
+	"a memory request without its limit":       "the merge by name would drop the default's limit",
+	"an ephemeral-storage request alone":       "the merge by name would drop the default's limit",
+	"a zero ephemeral-storage limit":           "the kubelet would evict the pod at its first byte",
 }
 
 var resourceRows = []struct {
@@ -108,6 +113,10 @@ var resourceRows = []struct {
 	{"an equal request and limit", map[string]any{"requests": map[string]any{"cpu": "500m"}, "limits": map[string]any{"cpu": "0.5"}}, ""},
 	{"ephemeral storage", map[string]any{"requests": map[string]any{"ephemeral-storage": "1Gi"}, "limits": map[string]any{"ephemeral-storage": "2Gi"}}, ""},
 	{"limits alone", map[string]any{"limits": map[string]any{"memory": "1Gi"}}, ""},
+	{"a cpu request alone", map[string]any{"requests": map[string]any{"cpu": "250m"}}, ""},
+	{"a memory request without its limit", map[string]any{"requests": map[string]any{"memory": "256Mi"}, "limits": map[string]any{"cpu": "1"}}, needsLimit},
+	{"an ephemeral-storage request alone", map[string]any{"requests": map[string]any{"ephemeral-storage": "1Gi"}}, needsLimit},
+	{"a zero ephemeral-storage limit", map[string]any{"limits": map[string]any{"ephemeral-storage": "0"}}, storageAbove0},
 	{"a request above its limit", map[string]any{"requests": map[string]any{"memory": "2Gi"}, "limits": map[string]any{"memory": "1Gi"}}, aboveLimit},
 	{"an integer request above a milli limit", map[string]any{"requests": map[string]any{"cpu": int64(2)}, "limits": map[string]any{"cpu": "1500m"}}, aboveLimit},
 	{"a resource a component never needs", map[string]any{"limits": map[string]any{"nvidia.com/gpu": int64(1)}}, resourceNames},
@@ -135,6 +144,7 @@ var resourcePaths = []struct{ file, name string }{
 	{"controlplane-single.yaml", "spec.controllerManager.resources"},
 	{"controlplane-single.yaml", "spec.scheduler.resources"},
 	{"datastoreclass.yaml", "spec.etcd.resources"},
+	{"datastoreclass.yaml", "spec.etcd.sidecarResources"},
 }
 
 // TestPlacementAndResourcesTakeTheRulesOfPodValidation holds every placement and resources field to what pod validation admits.
@@ -206,7 +216,7 @@ func TestEveryAcceptedPlacementAndResourcesPassPodValidation(t *testing.T) {
 			t.Run(p.name+"/"+c.name, func(t *testing.T) {
 				obj := example(t, p.file, "resources")
 				set(t, obj, c.resources, strings.Split(p.name, ".")...)
-				resources := admitted[lodiav1alpha1.Resources](t, obj, p.name).Requirements()
+				resources := admitted[lodiav1alpha1.Resources](t, obj, p.name).Requirements(lodiav1alpha1.Resources{})
 				if asked := decoded[corev1.ResourceRequirements](t, c.resources); !equality.Semantic.DeepEqual(resources, asked) {
 					t.Fatalf("the conversion renders %+v, the row asks %+v", resources, asked)
 				}
