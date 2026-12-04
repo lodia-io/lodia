@@ -5,6 +5,7 @@ package egress
 
 import (
 	"net/netip"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -94,6 +95,15 @@ func TestBlockedCIDRsAreTakenOutOfTheirOwnFamily(t *testing.T) {
 		if !covers(all, addr) {
 			t.Errorf("with %v blocked, public networks leave out %s", n.BlockedCIDRs, addr)
 		}
+	}
+}
+
+func TestABlockedCIDRWithBitsBeyondItsPrefixBlocksItsPrefix(t *testing.T) {
+	masked, unmasked := Default(), Default()
+	masked.BlockedCIDRs = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("2001:db8::/32")}
+	unmasked.BlockedCIDRs = []netip.Prefix{netip.MustParsePrefix("203.0.113.7/24"), netip.MustParsePrefix("2001:db8::1/32")}
+	if got, want := unmasked.Public(), masked.Public(); !reflect.DeepEqual(got, want) {
+		t.Errorf("with %v blocked, public networks are %+v, want those of %v, %+v", unmasked.BlockedCIDRs, got, masked.BlockedCIDRs, want)
 	}
 }
 

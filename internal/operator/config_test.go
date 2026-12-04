@@ -410,6 +410,9 @@ func TestTheNetworkSectionComesFromTheFile(t *testing.T) {
 	if got, err := load(t, "network:\n  blockedCIDRs: [0.0.0.0/0, \"::/0\"]\n"); err != nil || len(got.Network.BlockedCIDRs) != 2 {
 		t.Errorf("both families blocked give %+v, %v, want them accepted", got.Network.BlockedCIDRs, err)
 	}
+	if got, err := load(t, "network:\n  blockedCIDRs: [203.0.113.7/24, \"2001:db8::1/32\"]\n"); err != nil || len(got.Network.BlockedCIDRs) != 2 {
+		t.Errorf("blocked CIDRs with bits beyond their prefixes give %+v, %v, want them accepted", got.Network.BlockedCIDRs, err)
+	}
 }
 
 func TestANetworkSectionThatWouldCutOrOpenThePodsRefusesToStart(t *testing.T) {
@@ -429,6 +432,14 @@ func TestANetworkSectionThatWouldCutOrOpenThePodsRefusesToStart(t *testing.T) {
 		{"an except in apiServerEgress", "network:\n  apiServerEgress:\n  - to:\n    - ipBlock:\n        cidr: 10.0.0.0/8\n        except: [10.1.0.0/16]\n", "network.apiServerEgress[0].to[0].ipBlock.except"},
 		{"an except in storeEgress", "network:\n  storeEgress:\n  - to:\n    - ipBlock:\n        cidr: 10.0.0.0/8\n        except: [10.1.0.0/16]\n", "network.storeEgress[0].to[0].ipBlock.except"},
 		{"a CIDR that is none in a rule", "network:\n  storeEgress:\n  - to:\n    - ipBlock:\n        cidr: store\n", "network.storeEgress[0].to[0].ipBlock.cidr"},
+		{"a blocked CIDR with a leading zero", "network:\n  blockedCIDRs: [010.0.0.0/8]\n", "010.0.0.0/8"},
+		{"an IPv4-mapped blocked CIDR", "network:\n  blockedCIDRs: [\"::ffff:10.0.0.0/104\"]\n", "network.blockedCIDRs[0] is ::ffff:10.0.0.0/104, an IPv4-mapped IPv6 prefix: blocking it would leave IPv4-mapped prefixes in public networks"},
+		{"bits beyond the prefix in apiServerEgress", "network:\n  apiServerEgress:\n  - to:\n    - ipBlock:\n        cidr: 10.0.0.1/8\n", "network.apiServerEgress[0].to[0].ipBlock.cidr is 10.0.0.1/8, with bits set beyond its prefix length, which a management API server of 1.36 or later refuses in a NetworkPolicy: write 10.0.0.0/8"},
+		{"a leading zero in apiServerEgress", "network:\n  apiServerEgress:\n  - to:\n    - ipBlock:\n        cidr: 10.0.0.0/08\n", "network.apiServerEgress[0].to[0].ipBlock.cidr"},
+		{"an IPv4-mapped address in apiServerEgress", "network:\n  apiServerEgress:\n  - to:\n    - ipBlock:\n        cidr: \"::ffff:10.0.0.0/104\"\n", "network.apiServerEgress[0].to[0].ipBlock.cidr is ::ffff:10.0.0.0/104, an IPv4-mapped IPv6 address"},
+		{"bits beyond the prefix in storeEgress", "network:\n  storeEgress:\n  - to:\n    - ipBlock:\n        cidr: \"2001:db8::1/32\"\n", "network.storeEgress[0].to[0].ipBlock.cidr is 2001:db8::1/32, with bits set beyond its prefix length"},
+		{"a leading zero in storeEgress", "network:\n  storeEgress:\n  - to:\n    - ipBlock:\n        cidr: 010.0.0.0/8\n", "network.storeEgress[0].to[0].ipBlock.cidr"},
+		{"an IPv4-mapped address in storeEgress", "network:\n  storeEgress:\n  - to:\n    - ipBlock:\n        cidr: \"::ffff:10.0.0.0/104\"\n", "network.storeEgress[0].to[0].ipBlock.cidr is ::ffff:10.0.0.0/104, an IPv4-mapped IPv6 address"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got, err := load(t, c.content); err == nil || !strings.Contains(err.Error(), c.refused) {

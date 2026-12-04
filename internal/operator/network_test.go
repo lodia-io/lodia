@@ -47,6 +47,9 @@ func TestTheStartTriesTheNetworkSectionByDryRun(t *testing.T) {
 		{"a malformed store rule", with(func(n *egress.Network) {
 			n.StoreEgress = []networkingv1.NetworkPolicyEgressRule{{To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"not a key": "x"}}}}}}
 		}), "podSelector.matchLabels"},
+		{"a store CIDR with bits beyond its prefix", with(func(n *egress.Network) {
+			n.StoreEgress = []networkingv1.NetworkPolicyEgressRule{{To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "10.0.0.1/8"}}}}}
+		}), "must not have bits set beyond the prefix length"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			webhook, err := operator.TryNetwork(t.Context(), env.Config, namespace, row.network)

@@ -381,6 +381,8 @@ func startEnv(t *testing.T, extra ...*apiextensionsv1.CustomResourceDefinition) 
 		CRDs:                  append(all, extra...),
 		UseExistingCluster:    new(false),
 	}
+	// @todo Drop with testenv.Start's flag of the same gate.
+	env.ControlPlane.GetAPIServer().Configure().Set("feature-gates", "StrictIPCIDRValidation=true")
 	if _, err := env.Start(); err != nil {
 		t.Fatal(err)
 	}

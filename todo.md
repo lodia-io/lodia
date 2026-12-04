@@ -53,6 +53,10 @@ The rule is [todo-holds-what-waits](docs/decisions/todo-holds-what-waits.md); no
 - When apiserver-network-proxy reloads `--cluster-cert`, which konnectivity-server loads once ([server.go](https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.37.1/cmd/server/app/server.go#L408-L438), v0.37.1), drop `konnectivity-server` from `restartOnly` (`internal/controller/workloads/render.go`), and `konnectivity-kubeconfig` once its client-go reload is proven.
   Until then each renewal of those leaves rolls the API server pod ([staged-credential-rotation](docs/decisions/staged-credential-rotation.md)).
   Nobody has asked apiserver-network-proxy for it yet; that ask is not one of the held ones, and waits for the maintainer's word.
+- When envtest runs Kubernetes 1.36 or later (`ENVTEST_K8S_VERSION` in `Makefile`), where `StrictIPCIDRValidation` is on by default ([kube_features.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/features/kube_features.go#L2211-L2214)), and before a minor that removes the gate after GA, which would make the flag stop kube-apiserver, drop `--feature-gates=StrictIPCIDRValidation=true` and its `@todo` from `testenv.Start` (`internal/testenv/testenv.go`) and from `startEnv` (`internal/operator/operator_test.go`).
+  Until then envtest's 1.35 has the gate alpha and off, and only the flag makes the suites' API servers refuse a CIDR as a management cluster of 1.36 or later does.
+- When every minor Lodia supports for the management cluster has `StrictIPCIDRValidation` locked on, drop `strictForm` and its `@todo` in `internal/operator/config.go`, with the rows of `TestANetworkSectionThatWouldCutOrOpenThePodsRefusesToStart` that name its message: the start's dry run then refuses bits beyond a prefix and an IPv4-mapped address in an `ipBlock` of `network.apiServerEgress` and `network.storeEgress` itself ([ip.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apimachinery/pkg/util/validation/ip.go#L144-L156)).
+  Until then a value a 1.35 management cluster admits would stop the operator at its first start on 1.36 or later.
 
 ## The Gateway
 

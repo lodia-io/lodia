@@ -242,6 +242,9 @@ func validateNetwork(n egress.Network) error {
 		if !prefix.IsValid() {
 			return fmt.Errorf("network.blockedCIDRs[%d] is empty, want a CIDR", i)
 		}
+		if prefix.Addr().Is4In6() {
+			return fmt.Errorf("network.blockedCIDRs[%d] is %s, an IPv4-mapped IPv6 prefix: blocking it would leave IPv4-mapped prefixes in public networks, which name no address a packet carries; block the IPv4 range", i, prefix)
+		}
 	}
 	for _, list := range []struct {
 		name  string
@@ -264,11 +267,30 @@ func validateNetwork(n egress.Network) error {
 					return fmt.Errorf("%s.cidr is %s, which admits every address of its family, and on Cilium 1.17 and 1.18 in single-stack mode of both: name the prefixes the rule must reach, or give it ports and no peer, which admits any address on its ports", field, peer.IPBlock.CIDR)
 				case len(peer.IPBlock.Except) > 0:
 					return fmt.Errorf("%s.except is set, which the AWS network policy agent writes as a deny of the excepted range on every port, over the pod's rules by port, DNS's included: name the prefixes the rule must reach without one", field)
+				case strictForm(prefix) != "":
+					return fmt.Errorf("%s.cidr is %s, %s", field, peer.IPBlock.CIDR, strictForm(prefix))
 				}
 			}
 		}
 	}
 	return nil
+}
+
+// strictForm says why a management API server of 1.36 or later, where
+// StrictIPCIDRValidation is on, refuses prefix in a NetworkPolicy, and is
+// empty when it admits it; netip refuses the third form, a leading zero, as it
+// parses.
+// @todo Drop once every minor Lodia supports for the management cluster has
+// StrictIPCIDRValidation locked on: the start's dry run then refuses these
+// forms itself.
+func strictForm(prefix netip.Prefix) string {
+	switch {
+	case prefix.Addr().Is4In6():
+		return "an IPv4-mapped IPv6 address, which a management API server of 1.36 or later refuses in a NetworkPolicy"
+	case prefix != prefix.Masked():
+		return fmt.Sprintf("with bits set beyond its prefix length, which a management API server of 1.36 or later refuses in a NetworkPolicy: write %s", prefix.Masked())
+	}
+	return ""
 }
 
 func (c ControllersConfig) validate() error {
