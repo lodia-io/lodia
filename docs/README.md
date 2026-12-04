@@ -517,6 +517,10 @@ While most nodes are silent and the API server answers, Health holds the control
 - A class's backup credentials reach every tenant's snapshots on that class: `<cp>-etcd-backup` puts them into every tenant namespace, and they read and delete every tenant's prefix, since the backup sidecar's garbage collection deletes snapshots with them ([garbagecollector.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapshot/snapshotter/garbagecollector.go#L189-L190)), though not the encryption keys, which stay in the management cluster.
   Whoever reads Secrets in one tenant namespace therefore reads and deletes every tenant's snapshots on that class.
   Two rules bound it until the credentials are scoped to one tenant's prefix: Secrets in tenant namespaces are readable by Lodia and the platform's administrators only, so automation gets `get` on `<cp>-admin-kubeconfig` by `resourceNames` and never the namespace's Secrets; and a class per trust boundary.
+- A management cluster runs control planes and the platform services they need alone, its network plugin, DNS and storage driver, a Gateway implementation, monitoring and a store, and no other application.
+  The ClusterRoles the chart binds to the operator's ServiceAccount reach every Secret of the cluster, PKI's and the Datastore controller's with `create`, `delete`, `get`, `list`, `patch` and `watch` and Health's, Tenant's and Workloads' with `get`, `list` and `watch` ([`charts/lodia/files/rbac/`](../charts/lodia/files/rbac/)), and so does etcd-druid's, which the chart installs beside them, with `get`, `list`, `watch`, `create`, `patch`, `update` and `delete` ([clusterrole.yaml](https://github.com/gardener/etcd-druid/blob/v0.39.2/charts/templates/clusterrole.yaml#L20-L33)): any other workload's Secrets in the cluster are theirs to read.
+  Each tenant's etcd admits every pod of the operator's namespace to its client port, where etcd still asks for a client certificate ([etcdconfig.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/component/configmap/etcdconfig.go#L136-L146)), and every pod of etcd-druid's namespace to that port and, with a store, to its backup sidecar's ([the policies](#a-tenant-namespace)); a rehearsal's copy admits the operator's namespace to its API server.
+  The chart runs etcd-druid in the release's namespace, so that namespace holds Lodia and etcd-druid and nothing else, and so does etcd-druid's own where it runs apart.
 
 Each controller declares the verbs it calls with `+kubebuilder:rbac` markers in its package; `make generate` writes them into one ClusterRole per controller in [`charts/lodia/files/rbac/`](../charts/lodia/files/rbac/), and the chart binds the operator's ServiceAccount to every one.
 Each controller's envtest suite runs it as a user bound to its generated ClusterRole and nothing else (PKI's direct passes read the `ControlPlane` through the envtest admin, standing in for the manager's cache), with the `OwnerReferencesPermissionEnforcement` admission plugin on for PKI, the Datastore controller and Workloads.
@@ -536,6 +540,8 @@ Prerequisites on the management cluster:
 | need | for |
 |---|---|
 | Kubernetes ≥ 1.35 | a maintained minor with the CEL features the schema uses ([releases-and-support](decisions/releases-and-support.md)) |
+| a cluster for control planes and the platform services they need alone, and a namespace for Lodia and etcd-druid alone | the ClusterRoles of Lodia and etcd-druid read every Secret of the cluster, so it runs no other application, and each tenant's etcd admits every pod of the operator's and etcd-druid's namespace ([Identity and tenancy](#identity-and-tenancy)) |
+| encryption at rest of Secrets | every tenant's CA keys, its ServiceAccount key and the key that encrypts its Secrets in its etcd and its snapshots are Secrets of the management cluster ([A tenant namespace](#a-tenant-namespace)); without an `--encryption-provider-config` whose first provider is not `identity` the API server stores them in etcd as they are, and it encrypts a Secret stored before only once the Secret is written again ([encrypt-data.md](https://github.com/kubernetes/website/blob/snapshot-initial-v1.37/content/en/docs/tasks/administer-cluster/encrypt-data.md?plain=1#L55-L69), [#L590-L607](https://github.com/kubernetes/website/blob/snapshot-initial-v1.37/content/en/docs/tasks/administer-cluster/encrypt-data.md?plain=1#L590-L607)); EKS encrypts all API data from 1.28 by default, by KMS v2 with an AWS owned key or a customer managed key of yours ([envelope-encryption.adoc](https://github.com/awsdocs/amazon-eks-user-guide/blob/cecf8f2805a6cbf98b1042943260379e282b49e9/latest/ug/security/envelope-encryption.adoc#L11-L19)); GKE encrypts what it stores at rest by default, and its application-layer secrets encryption, `--database-encryption-key`, adds a Cloud KMS key of yours on a new or an existing cluster, whose Secrets it then encrypts again ([encrypting-secrets](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/encrypting-secrets), updated 2026-12-03); AKS always encrypts its storage, and its KMS data encryption, `--kms-infrastructure-encryption Enabled`, from 1.33 on a new or an existing cluster, encrypts Secrets before etcd with a platform-managed or a customer-managed key, cannot be turned off, and is on in every new cluster of 1.37 or later ([kms-data-encryption-concepts](https://learn.microsoft.com/en-us/azure/aks/kms-data-encryption-concepts), [kms-data-encryption](https://learn.microsoft.com/en-us/azure/aks/kms-data-encryption), 2026-11-09) |
 | a StorageClass | etcd volumes; local or network, with low fsync latency |
 | a NetworkPolicy implementation that enforces ingress and egress | the control plane's policies ([control-plane-pods-locked-down](decisions/control-plane-pods-locked-down.md)); without one every pod of a control plane dials and takes anything, which Lodia cannot tell from the API, as Gardener asks of its network plugins ([network.md](https://github.com/gardener/gardener/blob/v1.155.2/docs/extensions/resources/network.md#L13)); enforcement is off by default on EKS, the VPC CNI's `enableNetworkPolicy` ([cni-network-policy-configure](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy-configure.html)), on EKS Auto Mode, the Network Policy Controller's ConfigMap ([auto-net-pol](https://docs.aws.amazon.com/eks/latest/userguide/auto-net-pol.html)), and on GKE Standard without Dataplane V2 ([network-policy](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/network-policy)), and AKS admits all traffic until an engine is chosen ([use-network-policies](https://learn.microsoft.com/en-us/azure/aks/use-network-policies)), where Azure Network Policy Manager is not supported ([which](operations.md#egress-of-a-control-plane)) |
 | etcd-druid | dedicated etcd (installed by the chart as a dependency, or separately) |
@@ -551,6 +557,30 @@ Helm resolves a chart that no `--version` names to the newest release and skips 
 ```sh
 helm install lodia oci://ghcr.io/lodia-io/charts/lodia --version 0.1.0-alpha.1 -n lodia-system --create-namespace
 ```
+
+On GKE, create the namespace and a ResourceQuota in it before the install, since the operator runs at `system-cluster-critical`.
+Kubernetes' ResourceQuota admission can limit a priority class by default, its `limitedResources`, so that a pod of the class is created only in a namespace with a quota whose scope names it, and refused elsewhere with `insufficient quota to match these scopes` ([resource-quotas.md](https://github.com/kubernetes/website/blob/snapshot-initial-v1.37/content/en/docs/concepts/policy/resource-quotas.md?plain=1#L713-L761), [controller.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/admission/plugin/resourcequota/controller.go#L583-L591), [pods.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/quota/v1/evaluator/core/pods.go#L239-L257)).
+GKE does so for `system-node-critical` and `system-cluster-critical`: it keeps a quota for critical pods in `kube-system`, `gcp-critical-pods` ([node-notready](https://docs.cloud.google.com/kubernetes-engine/docs/troubleshooting/node-notready), updated 2026-12-03), its guide to the NVIDIA GPU Operator creates one naming both classes in the operator's namespace before the install ([gpu-operator](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/gpu-operator), updated 2026-12-03), and without one the operator's ReplicaSet reads `Error creating: insufficient quota to match these scopes: [{PriorityClass In [system-node-critical system-cluster-critical]}]`, as an install on GKE showed on 2026-11-23.
+The release then has no operator pod: `helm install` without `--wait` succeeds, and with it fails at its `--timeout`, 5 minutes by default ([install.go](https://github.com/helm/helm/blob/v4.3.1/pkg/cmd/install.go#L196), [flags.go](https://github.com/helm/helm/blob/v4.3.1/pkg/cmd/flags.go#L59-L65)).
+The quota counts only the pods of its class, the operator's two replicas and the one more a roll starts, 25% by default ([defaults.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/apps/v1/defaults.go#L59-L63)), with room:
+
+```yaml
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: critical-pods
+  namespace: lodia-system
+spec:
+  hard:
+    pods: "10"
+  scopeSelector:
+    matchExpressions:
+      - scopeName: PriorityClass
+        operator: In
+        values: [system-cluster-critical]
+```
+
+No pod of a tenant runs at a priority class unless its `ControlPlane`'s or its class's `placement.priorityClassName` names one; one that names `system-cluster-critical` or `system-node-critical` meets the same refusal on GKE, and its tenant namespace then needs such a quota too ([what a tenant namespace must not refuse](operations.md#what-a-tenant-namespace-must-not-refuse)).
 
 To run a commit that is no release, build the images with ko and install from a checkout, into `lodia-system` or any namespace.
 `VERSION` is the operator's build version, which `.ko.yaml` passes to `cmd/lodia`; ko fails a build of it without `VERSION` ([applyTemplating](https://github.com/google/ko/blob/v0.19.1/pkg/build/gobuild.go#L936-L944)), and the operator refuses to start with an empty one.
@@ -698,7 +728,7 @@ Each dashboard queries the Prometheus data source chosen in its `Data source` va
 
 ## Operations
 
-[`operations.md`](operations.md): what breaks and how it shows, the runbooks (restore, lost quorum, forced rotation, stuck upgrade, nodes cut off), capacity planning, the alert rules and what each means.
+[`operations.md`](operations.md): what breaks and how it shows, the runbooks (restore, lost quorum, forced rotation, stuck upgrade, nodes cut off), sizing a management cluster, capacity planning, the alert rules and what each means.
 
 Lodia's metrics come from a collector that builds them at scrape time from status, from each dedicated etcd's last sample and from what Health counts and observes, and that the leader alone serves ([metrics-are-part-of-the-api](decisions/metrics-are-part-of-the-api.md)).
 Each controller records an event for every transition of a condition it writes ([metrics-are-part-of-the-api](decisions/metrics-are-part-of-the-api.md)).
