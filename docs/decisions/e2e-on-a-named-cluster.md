@@ -43,7 +43,7 @@ The refusal, `make e2e`, kubeadm workers, the nightly conformance run and the su
 - `test/e2e/operator_test.go` — the operator from the chart: Available, a running replica holding the leader lease, its pod admitted where Pod Security `restricted` is enforced.
 - `test/e2e/gate_test.go` — the phase 1 gate: a container of kind's node image joins a `ControlPlane` with `kubeadm join`, and the suite removes the containers it started when it ends, pass or fail.
 - `test/e2e/egress_test.go` — in the phase 1 gate, each kind of control plane pod dials from an ephemeral agnhost container what its NetworkPolicy admits and what it drops.
-- `test/e2e/conformance_test.go` — the nightly run, behind the `conformance` build tag with `e2e`: a tenant of the gate's shape with two joined nodes, the idle control plane's CPU and memory, then the conformance suite through hydrophone.
+- `test/e2e/conformance_test.go` — the nightly run, behind the `conformance` build tag with `e2e`: a tenant of the gate's shape with two joined nodes, the idle control plane's CPU and memory, then the conformance suite through hydrophone, then each container's peak memory beside its idle figure.
 - `.github/workflows/nightly.yml` — runs it every night, on demand, and on a pull request that changes the workflow or the test.
 - `test/e2e/ha_test.go` — gate G2, behind the `ha` build tag with `e2e`: a highly available tenant on a kind cluster with three zoned workers, `testdata/kind-ha.yaml`, loses an API server pod, then the etcd leader's pod.
   The `e2e-ha` job of `.github/workflows/ci.yml` runs it on every pull request.

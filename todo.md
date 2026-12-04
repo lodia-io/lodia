@@ -80,6 +80,8 @@ The rule is [todo-holds-what-waits](docs/decisions/todo-holds-what-waits.md); no
 
 ## Scale
 
+- When the nightly conformance run first passes on `main` with the control plane's memory limits, policies and contexts on, its idle figures and peaks, `idle-control-plane.txt` and `peak-control-plane.txt`, replace the table of [Capacity](docs/operations.md#capacity), which gains a column of the peaks.
+  The table holds a run from before them.
 - When a management cluster is to hold some hundreds of real tenants, or phase 4's scale work starts, measure etcd-druid at about 1,000 `Etcd`s.
   It runs 3 workers by default ([defaults.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/api/config/v1alpha1/defaults.go#L101-L114)) and requeues every `Etcd` each 15 s, the chart's `etcdStatusSyncPeriod` ([reconciler.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcd/reconciler.go#L147)), which asks about 67 reconciles a second.
   The fleet test stands in for etcd-druid ([Scale](docs/operations.md#scale)).

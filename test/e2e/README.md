@@ -442,7 +442,7 @@ The test lifts the rules when a step ends, pass or fail, and once more when it e
 
 ## Nightly: conformance and the idle control plane
 
-`TestConformance` checks the conformance item of the [phase 1 gate](../../docs/roadmap.md#phase-1--walking-skeleton), and records the idle footprint its last item measured without asserting it.
+`TestConformance` checks the conformance item of the [phase 1 gate](../../docs/roadmap.md#phase-1--walking-skeleton), and records the idle footprint and each container's peak through the suite without asserting them.
 It sits behind a build tag of its own, `conformance` with `e2e`, so the per-pull-request suite never builds it; [`nightly.yml`](../../.github/workflows/nightly.yml) runs it every night, on demand, and on a pull request that changes the workflow or the test.
 `make conformance` runs it as `make e2e` runs the suite: a kind cluster of its own (`E2E_CLUSTER`), the suite's setup with the operator from the chart, `TestConformance` alone, then the node containers and the cluster removed.
 `CONFORMANCE_FOCUS`, a regular expression, takes the place of the focus `\[Conformance\]` and runs the e2e tests it matches, conformance or not ([root.go](https://github.com/kubernetes-sigs/hydrophone/blob/v0.8.0/cmd/root.go#L147-L149), [deploy.go](https://github.com/kubernetes-sigs/hydrophone/blob/v0.8.0/pkg/conformance/deploy.go#L97-L100)), to check the plumbing in a quarter of an hour:
@@ -452,7 +452,7 @@ make conformance E2E_CLUSTER=lodia-e2e-conformance
 make conformance E2E_CLUSTER=lodia-e2e-conformance CONFORMANCE_FOCUS='Pods should support retrieving logs from the container over websockets'
 ```
 
-`go test -artifacts` keeps what the test writes in a directory under `work/e2e/<cluster>/_artifacts/`, which the log's `=== ARTIFACTS TestConformance` line names ([ArtifactDir](https://github.com/golang/go/blob/go1.27.4/src/testing/testing.go#L1470-L1487); go1.27.4 puts it under the package's path and the test's name, `test/e2e/TestConformance/`, [testing.go](https://github.com/golang/go/blob/go1.27.4/src/testing/testing.go#L1525-L1556)): the table of the idle control plane, `idle-control-plane.txt`, and hydrophone's `e2e.log` and `junit_01.xml`; the workflow uploads them.
+`go test -artifacts` keeps what the test writes in a directory under `work/e2e/<cluster>/_artifacts/`, which the log's `=== ARTIFACTS TestConformance` line names ([ArtifactDir](https://github.com/golang/go/blob/go1.27.4/src/testing/testing.go#L1470-L1487); go1.27.4 puts it under the package's path and the test's name, `test/e2e/TestConformance/`, [testing.go](https://github.com/golang/go/blob/go1.27.4/src/testing/testing.go#L1525-L1556)): the table of the idle control plane, `idle-control-plane.txt`, that of its peaks, `peak-control-plane.txt`, and hydrophone's `e2e.log` and `junit_01.xml`; the workflow uploads them.
 
 The tenant has the gate's shape, and two containers of kind's node image, `<cluster>-tenant-node-1` and `-2`, join it as the gate's one does.
 Once the `ControlPlane` is `Ready`, both nodes are `Ready` with a ready konnectivity agent and CoreDNS is available, the test leaves the tenant idle for 3 minutes, then reads the resource metrics of the management kubelets, `/metrics/resource`, through the management API server's node proxy, twice, 5 minutes apart, for every container of the control plane's pods.
@@ -474,3 +474,7 @@ Its flags:
 
 Hydrophone exits with the conformance container's exit code ([root.go](https://github.com/kubernetes-sigs/hydrophone/blob/v0.8.0/cmd/root.go#L185-L199)), which the image's runner sets to 1 when Ginkgo fails ([main.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/test/conformance/image/go-runner/main.go#L43-L45), [Wait](https://github.com/kubernetes/kubernetes/blob/v1.37.0/test/conformance/image/go-runner/main.go#L84-L87)), and with 1 on an error of its own ([main.go](https://github.com/kubernetes-sigs/hydrophone/blob/v0.8.0/main.go#L27-L29)); the test passes only on 0.
 `make conformance` gives the test 110 minutes, and the nightly job has 120.
+
+After the suite the test lists the control plane's pods again and fails unless every container and native sidecar runs in the pod it ran in before the suite, with the restart count it had, since a container started again has a new cgroup and its peak only since then.
+It then reads the cAdvisor metrics of the management kubelets, `/metrics/cadvisor`, through the node proxy once, and takes each container's `container_memory_max_usage_bytes`, its cgroup's highest memory since it started ([prometheus.go](https://github.com/google/cadvisor/blob/lib/v0.60.5/lib/metrics/prometheus.go#L521-L528)), so that no peak between two reads is missed.
+The table of the peaks beside the idle working sets, per container and summed, goes to the test log and the artifacts, `peak-control-plane.txt`.
