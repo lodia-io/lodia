@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -68,7 +69,7 @@ func TestTheCopyIsPinned(t *testing.T) {
 		spec.Network = lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}}
 		cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001"}, Spec: spec}
 		var rendered bytes.Buffer
-		for _, obj := range []any{copyRendering(t, cp, c.endpoint).rehearsalCopy("v1.37.1", 3, resource.MustParse("4Gi"), nil), copyPolicy(cp, "lodia-system")} {
+		for _, obj := range []any{copyRendering(t, cp, c.endpoint).rehearsalCopy("v1.37.1", 3, resource.MustParse("4Gi"), nil), copyPolicy(cp, "lodia-system", egress.Default())} {
 			doc, err := yaml.Marshal(obj)
 			if err != nil {
 				t.Fatalf("%s: %v", mode, err)
@@ -225,7 +226,7 @@ func TestTheCopyReadsTheAdmissionPluginsAsKubeAPIServerDoes(t *testing.T) {
 
 func TestTheCopysPolicyAdmitsTheOperatorAlone(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
-	p := copyPolicy(cp, "lodia-system")
+	p := copyPolicy(cp, "lodia-system", egress.Default())
 	if !maps.Equal(p.Spec.PodSelector.MatchLabels, map[string]string{lodiav1alpha1.ControlPlaneLabel: "dev", lodiav1alpha1.ComponentLabel: lodiav1alpha1.RehearsalComponent}) {
 		t.Errorf("the copy's NetworkPolicy selects %v", p.Spec.PodSelector.MatchLabels)
 	}
@@ -239,7 +240,7 @@ func TestTheCopysPolicyAdmitsTheOperatorAlone(t *testing.T) {
 	if port := rule.Ports[0]; port.Port.IntValue() != 6443 || *port.Protocol != corev1.ProtocolTCP || port.EndPort != nil {
 		t.Errorf("the copy's NetworkPolicy admits the port %+v", port)
 	}
-	if !slices.Equal(p.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}) {
+	if !slices.Equal(p.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}) {
 		t.Errorf("the copy's NetworkPolicy has the types %v", p.Spec.PolicyTypes)
 	}
 }

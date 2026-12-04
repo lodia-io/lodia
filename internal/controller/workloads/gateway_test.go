@@ -415,7 +415,7 @@ func TestWithoutTheGatewayAPIServedAGatewayControlPlaneIsUnsupported(t *testing.
 				return nil
 			},
 		})
-		r := &workloads.Reconciler{Client: blind, Reader: blind, SignerImage: signerImage, TunnelImage: tunnelImage, Revision: revision}
+		r := &workloads.Reconciler{Client: blind, Reader: blind, SignerImage: signerImage, TunnelImage: tunnelImage, Network: network, Revision: revision}
 		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 			t.Fatal(err)
 		}
@@ -481,7 +481,7 @@ func TestAStaleCacheNeverDropsThePublishedEndpoint(t *testing.T) {
 					return nil
 				},
 			})
-			r := &workloads.Reconciler{Client: stale, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, Revision: revision}
+			r := &workloads.Reconciler{Client: stale, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, Network: network, Revision: revision}
 			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 				t.Fatal(err)
 			}
@@ -563,7 +563,7 @@ func TestAPublishedEndpointStays(t *testing.T) {
 	})
 	t.Run("the Service is refused", func(t *testing.T) {
 		binding := refuse(t, ns, "", "services", "dev-kube-apiserver", getService(t, cp))
-		r := &workloads.Reconciler{Client: k8s, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Revision: revision}
+		r := &workloads.Reconciler{Client: k8s, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Revision: revision}
 		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
 			t.Errorf("a pass whose Service is refused returned %v, want the refusal", err)
 		}
@@ -795,7 +795,7 @@ func TestTwoConcurrentCreationsOfOneHostnameYieldOneRoute(t *testing.T) {
 			return c.List(ctx, list, opts...)
 		},
 	})
-	r := &workloads.Reconciler{Client: cache, Reader: reader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Revision: revision}
+	r := &workloads.Reconciler{Client: cache, Reader: reader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Revision: revision}
 	reconcileAtOnce(t, r, a, b)
 	expectOneRouteEach(t, ns, "race")
 	if n := lists.Load(); n != 1 {
@@ -875,7 +875,7 @@ func TestOnceTheCacheHoldsAWriteTheWritesOnItsGatewayReadTheirHostnameFromItWhat
 			return c.List(ctx, list, opts...)
 		},
 	})
-	r := &workloads.Reconciler{Client: cache, Reader: reader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Revision: revision}
+	r := &workloads.Reconciler{Client: cache, Reader: reader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Revision: revision}
 	start := time.Now()
 	reconcileAtOnce(t, r, first)
 	if took := time.Since(start); took < 3*lag {
@@ -1073,7 +1073,7 @@ func TestUseDefaultGatewaysOnTheExperimentalCRDIsLeftAlone(t *testing.T) {
 			return c.List(ctx, list, opts...)
 		},
 	})
-	r := &workloads.Reconciler{Client: indexed(experimental), Reader: reader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Revision: revision}
+	r := &workloads.Reconciler{Client: indexed(experimental), Reader: reader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Revision: revision}
 	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 		t.Fatal(err)
 	}
@@ -1147,7 +1147,7 @@ func TestARoutingProblemLeavesTheAPIServerReady(t *testing.T) {
 	if tlsRouteOrNil(t, ns, "dev-kube-apiserver") == nil || tlsRouteOrNil(t, ns, "dev-konnectivity") == nil || tlsRouteOrNil(t, ns, "dev-tunnel") != nil {
 		t.Error("want the two routes before the refused one, and not the refused one")
 	}
-	r := &workloads.Reconciler{Client: k8s, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Revision: revision}
+	r := &workloads.Reconciler{Client: k8s, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Revision: revision}
 	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
 		t.Errorf("a pass whose route is refused returned %v, want the refusal for the backoff", err)
 	}
@@ -1308,7 +1308,7 @@ func TestARestartBetweenWritesGoesThroughTheUncachedRead(t *testing.T) {
 			return c.List(ctx, list, opts...)
 		},
 	})
-	r := &workloads.Reconciler{Client: lackingRoutes(t, k8s), Reader: reader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Revision: revision}
+	r := &workloads.Reconciler{Client: lackingRoutes(t, k8s), Reader: reader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Revision: revision}
 	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 		t.Fatal(err)
 	}
@@ -1366,7 +1366,7 @@ func TestATransientErrorReturnsBeforeAnyStatus(t *testing.T) {
 		}}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := &workloads.Reconciler{Client: noControlPlaneWrite(t, interceptor.NewClient(k8s, c.client)), Reader: interceptor.NewClient(k8s, c.reader), SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Revision: revision}
+			r := &workloads.Reconciler{Client: noControlPlaneWrite(t, interceptor.NewClient(k8s, c.client)), Reader: interceptor.NewClient(k8s, c.reader), SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Revision: revision}
 			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apierrors.IsServiceUnavailable(err) {
 				t.Errorf("the pass returned %v, want the injected error", err)
 			}
@@ -1394,7 +1394,7 @@ func TestAPredecessorsRoutesWaitForTheGarbageCollector(t *testing.T) {
 	if tlsRouteOrNil(t, ns, "dev-konnectivity") != nil {
 		t.Error("a route was written for a hostname the predecessor's route holds")
 	}
-	r := &workloads.Reconciler{Client: lackingRoutes(t, k8s), Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Revision: revision}
+	r := &workloads.Reconciler{Client: lackingRoutes(t, k8s), Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Revision: revision}
 	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 		t.Fatal(err)
 	}
@@ -1738,7 +1738,7 @@ func expectNoRouteWrites(t *testing.T, cp *lodiav1alpha1.ControlPlane, what stri
 			return c.SubResource(subResource).Apply(ctx, obj, opts...)
 		},
 	})
-	r := &workloads.Reconciler{Client: noControlPlaneWrite(t, counting), Reader: counting, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Revision: revision}
+	r := &workloads.Reconciler{Client: noControlPlaneWrite(t, counting), Reader: counting, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Revision: revision}
 	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 		t.Fatal(err)
 	}

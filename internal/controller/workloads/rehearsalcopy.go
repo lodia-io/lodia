@@ -21,6 +21,8 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/egress"
+	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -194,17 +196,21 @@ func copyEtcdServer(quota resource.Quantity, resources *lodiav1alpha1.Resources)
 	return c
 }
 
-func copyPolicy(cp *lodiav1alpha1.ControlPlane, operatorNamespace string) *networkingv1.NetworkPolicy {
+// copyPolicy admits the operator to the copy's API server, and lets the copy
+// reach DNS, the tenant's etcd, which its snapshot reads, and what the API
+// server reaches outside the control plane.
+func copyPolicy(cp *lodiav1alpha1.ControlPlane, operatorNamespace string, network egress.Network) *networkingv1.NetworkPolicy {
 	return &networkingv1.NetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
 		ObjectMeta: objectMeta(cp, copyName(cp.Name)),
 		Spec: networkingv1.NetworkPolicySpec{
 			PodSelector: metav1.LabelSelector{MatchLabels: podLabels(cp.Name, lodiav1alpha1.RehearsalComponent)},
-			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
 			Ingress: []networkingv1.NetworkPolicyIngressRule{{
 				From:  []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: operatorNamespace}}}},
 				Ports: []networkingv1.NetworkPolicyPort{{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(kubernetesPort))}},
 			}},
+			Egress: append(append(network.DNS(), etcddruid.ClientEgress(cp)), beyond(network)...),
 		},
 	}
 }

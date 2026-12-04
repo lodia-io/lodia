@@ -22,3 +22,5 @@ data:
       {{ $name }}:
         workers: {{ int $controller.workers }}
       {{- end }}
+    network:
+      {{- toYaml .Values.network | nindent 6 }}

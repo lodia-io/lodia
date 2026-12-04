@@ -30,7 +30,9 @@ import (
 	"go.lodia.io/lodia/internal/authnconfig"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/envoygateway"
+	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -307,6 +309,7 @@ type rendering struct {
 	endpoint    *lodiav1alpha1.EndpointStatus
 	etcd        []lodiav1alpha1.HostPort
 	hashes      map[string]string
+	network     egress.Network
 	// held keeps a restored ControlPlane's controller manager at 0 replicas,
 	// with the pod template it runs once released.
 	held bool
@@ -757,18 +760,22 @@ func podDisruptionBudgets(cp *lodiav1alpha1.ControlPlane) []*policyv1.PodDisrupt
 	return out
 }
 
-// networkPolicies isolate the ingress of each component's pods: the API
-// server's two ports, and the tunnel's in gateway mode, are the public
-// endpoint, and the controllers take nothing; the kubelet's probes come from
-// the node, which a NetworkPolicy does not block
+// networkPolicies admit to each component's pods their ingress, the API
+// server's two ports, and the tunnel's in gateway mode, being the public
+// endpoint, and the controllers taking nothing; the kubelet's probes come
+// from the node, which a NetworkPolicy does not block
 // (https://kubernetes.io/docs/concepts/services-networking/network-policies/).
-// konnectivity-server's and the tunnel's ports go by number: implementations such as
-// kube-network-policies, which kind's kindnetd runs, resolve a named port in
-// the main containers alone, not in a native sidecar
+// Each pod's whole egress is in its component's policy, since a second policy
+// with the Egress type would cut the pods to its own rules wherever this one
+// is not written yet: DNS and the API server's pods for every component, and
+// for the API server its etcd, public networks and the platform's rules.
+// konnectivity-server's and the tunnel's ports go by number: implementations
+// such as kube-network-policies, which kind's kindnetd runs, resolve a named
+// port in the main containers alone, not in a native sidecar
 // (https://github.com/kubernetes-sigs/kube-network-policies/blob/f67f0fb35e2b/pkg/api/helper.go#L17-L26).
-// The API server's goes by name, which also admits the node port a pod of an
-// older render listens on.
-func networkPolicies(cp *lodiav1alpha1.ControlPlane) []*networkingv1.NetworkPolicy {
+// The API server's ingress port goes by name, which also admits the node port
+// a pod of an older render listens on.
+func networkPolicies(cp *lodiav1alpha1.ControlPlane, network egress.Network) []*networkingv1.NetworkPolicy {
 	var out []*networkingv1.NetworkPolicy
 	for _, component := range components {
 		p := &networkingv1.NetworkPolicy{
@@ -776,7 +783,8 @@ func networkPolicies(cp *lodiav1alpha1.ControlPlane) []*networkingv1.NetworkPoli
 			ObjectMeta: objectMeta(cp, deploymentName(cp.Name, component)),
 			Spec: networkingv1.NetworkPolicySpec{
 				PodSelector: metav1.LabelSelector{MatchLabels: podLabels(cp.Name, component)},
-				PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+				PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
+				Egress:      append(network.DNS(), apiServersEgress(cp)),
 			},
 		}
 		if component == apiServer {
@@ -789,8 +797,31 @@ func networkPolicies(cp *lodiav1alpha1.ControlPlane) []*networkingv1.NetworkPoli
 				ports = append(ports, networkingv1.NetworkPolicyPort{Protocol: new(corev1.ProtocolTCP), Port: new(port)})
 			}
 			p.Spec.Ingress = []networkingv1.NetworkPolicyIngressRule{{Ports: ports}}
+			p.Spec.Egress = append(p.Spec.Egress, etcddruid.ClientEgress(cp))
+			p.Spec.Egress = append(p.Spec.Egress, beyond(network)...)
 		}
 		out = append(out, p)
+	}
+	return out
+}
+
+// apiServersEgress admits the API server's pods on its port by the API
+// Service's selector, so that an engine that checks a rule before the
+// Service's address is rewritten, as the AWS network policy controller does,
+// admits that address too.
+func apiServersEgress(cp *lodiav1alpha1.ControlPlane) networkingv1.NetworkPolicyEgressRule {
+	return networkingv1.NetworkPolicyEgressRule{
+		To:    []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: service(cp).Spec.Selector}}},
+		Ports: []networkingv1.NetworkPolicyPort{{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(kubernetesPort))}},
+	}
+}
+
+// beyond is what the API server and the copy reach outside the control
+// plane: public networks, for webhooks and issuers, and the platform's rules.
+func beyond(network egress.Network) []networkingv1.NetworkPolicyEgressRule {
+	out := network.Public()
+	for i := range network.APIServerEgress {
+		out = append(out, *network.APIServerEgress[i].DeepCopy())
 	}
 	return out
 }

@@ -172,7 +172,10 @@ func copyCondition(task *druidv1alpha1.EtcdCopyBackupsTask, conditionType druidv
 
 // CopyTo asks etcd-druid, with the task meta names, created through c as
 // manager, to copy the newest snapshots of from's store, with its credentials,
-// to the location to; a task's name is as long as FullSnapshot says.
+// to the location to; a task's name is as long as FullSnapshot says. Its
+// Job's pods take, as podLabels, those the copy Jobs' NetworkPolicy of meta's
+// ControlPlane selects
+// (etcd-druid@v0.39.2 api/core/v1alpha1/etcdcopybackupstask.go#L40-L42).
 func (e *Engine) CopyTo(ctx context.Context, c client.Client, manager string, meta metav1.ObjectMeta, from *Store, to lodiav1alpha1.SnapshotLocation) error {
 	store := from.etcd.Spec.Backup.Store
 	target := store.DeepCopy()
@@ -185,7 +188,7 @@ func (e *Engine) CopyTo(ctx context.Context, c client.Client, manager string, me
 	target.Prefix = to.Prefix
 	return createCopy(ctx, c, manager, &druidv1alpha1.EtcdCopyBackupsTask{
 		ObjectMeta: meta,
-		Spec:       druidv1alpha1.EtcdCopyBackupsTaskSpec{SourceStore: *store.DeepCopy(), TargetStore: *target, MaxBackups: new(uint32(1))},
+		Spec:       druidv1alpha1.EtcdCopyBackupsTaskSpec{SourceStore: *store.DeepCopy(), TargetStore: *target, MaxBackups: new(uint32(1)), PodLabels: copyPodLabels(meta.Labels[lodiav1alpha1.ControlPlaneLabel])},
 	})
 }
 
@@ -204,7 +207,7 @@ func (e *Engine) CopyFrom(ctx context.Context, c client.Client, manager string, 
 	}
 	return createCopy(ctx, c, manager, &druidv1alpha1.EtcdCopyBackupsTask{
 		ObjectMeta: meta,
-		Spec:       druidv1alpha1.EtcdCopyBackupsTaskSpec{SourceStore: source, TargetStore: *to.etcd.Spec.Backup.Store.DeepCopy(), MaxBackups: new(uint32(1))},
+		Spec:       druidv1alpha1.EtcdCopyBackupsTaskSpec{SourceStore: source, TargetStore: *to.etcd.Spec.Backup.Store.DeepCopy(), MaxBackups: new(uint32(1)), PodLabels: copyPodLabels(meta.Labels[lodiav1alpha1.ControlPlaneLabel])},
 	})
 }
 

@@ -5,17 +5,22 @@ package operator
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
+	"net/netip"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
 
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/egress"
 )
 
 const (
@@ -39,6 +44,7 @@ type Config struct {
 	Health      HealthConfig      `json:"health"`
 	Fleet       FleetConfig       `json:"fleet"`
 	Controllers ControllersConfig `json:"controllers"`
+	Network     egress.Network    `json:"network"`
 }
 
 // ControllersConfig holds each controller's settings, by the controller's
@@ -110,6 +116,7 @@ func DefaultConfig() Config {
 			DatastoreSample: ControllerConfig{10}, Lifecycle: ControllerConfig{10}, Tenant: ControllerConfig{10}, Health: ControllerConfig{100},
 			HealthNodes: ControllerConfig{100}, Workloads: ControllerConfig{10}, Rehearsal: ControllerConfig{10},
 		},
+		Network: egress.Default(),
 	}
 }
 
@@ -138,7 +145,54 @@ func LoadConfig(path string) (Config, error) {
 	if err := cfg.Controllers.validate(); err != nil {
 		return Config{}, err
 	}
+	if err := validateNetwork(cfg.Network); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
+}
+
+// validateNetwork checks what the start's dry run cannot: a rule the API
+// server admits that some engines would turn against the control plane, and
+// a section that would cut every pod from DNS or etcd's from the management
+// API.
+func validateNetwork(n egress.Network) error {
+	if len(n.DNSPorts) == 0 {
+		return errors.New("network.dnsPorts is empty, want the target ports of the cluster's DNS: without one no control plane pod resolves a name")
+	}
+	if len(n.ManagementAPIPorts) == 0 {
+		return errors.New("network.managementAPIPorts is empty, want the ports the management API server serves on: without one etcd's sidecar and the compaction Job cannot reach it")
+	}
+	for i, prefix := range n.BlockedCIDRs {
+		if !prefix.IsValid() {
+			return fmt.Errorf("network.blockedCIDRs[%d] is empty, want a CIDR", i)
+		}
+	}
+	for _, list := range []struct {
+		name  string
+		rules []networkingv1.NetworkPolicyEgressRule
+	}{{"apiServerEgress", n.APIServerEgress}, {"storeEgress", n.StoreEgress}} {
+		for i, rule := range list.rules {
+			if len(rule.To) == 0 && (len(rule.Ports) == 0 || slices.ContainsFunc(rule.Ports, func(port networkingv1.NetworkPolicyPort) bool { return port.Port == nil })) {
+				return fmt.Errorf("network.%s[%d] has no peer and no port, or an entry of ports without one, which would admit every address: name the peers the rule must reach, or a port in each entry of its ports", list.name, i)
+			}
+			for j, peer := range rule.To {
+				if peer.IPBlock == nil {
+					continue
+				}
+				field := fmt.Sprintf("network.%s[%d].to[%d].ipBlock", list.name, i, j)
+				prefix, err := netip.ParsePrefix(peer.IPBlock.CIDR)
+				switch {
+				case err != nil:
+					return fmt.Errorf("%s.cidr: %w", field, err)
+				case prefix.Bits() == 0:
+					return fmt.Errorf("%s.cidr is %s, which admits every address of its family, and on Cilium 1.17 and 1.18 in single-stack mode of both: name the prefixes the rule must reach, or give it ports and no peer, which admits any address on its ports", field, peer.IPBlock.CIDR)
+				case len(peer.IPBlock.Except) > 0:
+					return fmt.Errorf("%s.except is set, which the AWS network policy agent writes as a deny of the excepted range on every port, over the pod's rules by port, DNS's included: name the prefixes the rule must reach without one", field)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (c ControllersConfig) validate() error {

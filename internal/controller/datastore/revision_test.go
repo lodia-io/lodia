@@ -60,7 +60,7 @@ func unpaused(c client.WithWatch) client.WithWatch {
 }
 
 func operatorAt(c client.WithWatch, operatorRevision string) *datastore.Reconciler {
-	return &datastore.Reconciler{Client: c, Reader: k8s, Druid: newDruid(), Revision: operatorRevision, OperatorNamespace: operatorNamespace, Clock: clock.RealClock{}, Latches: datastore.NewLatches(), Store: managerStore}
+	return &datastore.Reconciler{Client: c, Reader: k8s, Druid: newDruid(), Revision: operatorRevision, OperatorNamespace: operatorNamespace, Network: network, Clock: clock.RealClock{}, Latches: datastore.NewLatches(), Store: managerStore}
 }
 
 func ahead(r *datastore.Reconciler, by time.Duration) *datastore.Reconciler {
@@ -519,47 +519,53 @@ func TestAHeldPassCreatesAMissingEtcdFromTheFullRender(t *testing.T) {
 
 func TestAHeldPassWritesTheNetworkPolicyOnlyWhenItIsMissing(t *testing.T) {
 	t.Parallel()
-	ns := namespace(t)
-	const cp = "held-policy"
 	createClass(t, newClass("held-policy", "Retain"))
-	heldTenant(t, ns, cp, "held-policy", nil)
-	held := operatorAt(unpaused(k8s), revision)
-	held.Druid.Namespace = "another-druid-system"
+	for _, policy := range []string{"etcd", "etcd-compaction", "etcd-copy"} {
+		t.Run(policy, func(t *testing.T) {
+			ns := namespace(t)
+			const cp = "held-policy"
+			name := cp + "-" + policy
+			heldTenant(t, ns, cp, "held-policy", nil)
+			held := operatorAt(unpaused(k8s), revision)
+			held.Druid.Namespace = "another-druid-system"
+			held.Network.DNSPorts = []int32{5353}
 
-	if err := k8s.Delete(t.Context(), getPolicy(t, ns, cp)); err != nil {
-		t.Fatal(err)
-	}
-	mustPass(t, held, ns, cp)
-	created := getPolicy(t, ns, cp)
-	if !metav1.IsControlledBy(created, getControlPlane(t, ns, cp)) {
-		t.Errorf("the NetworkPolicy a held pass created is owned by %+v", created.OwnerReferences)
-	}
+			if err := k8s.Delete(t.Context(), waitPolicyNamed(t, ns, name, nil)); err != nil {
+				t.Fatal(err)
+			}
+			mustPass(t, held, ns, cp)
+			created := waitPolicyNamed(t, ns, name, nil)
+			if !metav1.IsControlledBy(created, getControlPlane(t, ns, cp)) {
+				t.Errorf("the NetworkPolicy a held pass created is owned by %+v", created.OwnerReferences)
+			}
 
-	edited := created.DeepCopy()
-	edited.Spec.Ingress = edited.Spec.Ingress[:1]
-	if err := k8s.Update(t.Context(), edited); err != nil {
-		t.Fatal(err)
-	}
-	mustPass(t, held, ns, cp)
-	if got := getPolicy(t, ns, cp); got.ResourceVersion != edited.ResourceVersion || len(got.Spec.Ingress) != 1 {
-		t.Errorf("a held pass wrote the NetworkPolicy that exists: resourceVersion %s, was %s, %d ingress rules", got.ResourceVersion, edited.ResourceVersion, len(got.Spec.Ingress))
-	}
+			edited := created.DeepCopy()
+			edited.Spec.Egress = edited.Spec.Egress[:1]
+			if err := k8s.Update(t.Context(), edited); err != nil {
+				t.Fatal(err)
+			}
+			mustPass(t, held, ns, cp)
+			if got := waitPolicyNamed(t, ns, name, nil); got.ResourceVersion != edited.ResourceVersion || len(got.Spec.Egress) != 1 {
+				t.Errorf("a held pass wrote the NetworkPolicy that exists: resourceVersion %s, was %s, %d egress rules", got.ResourceVersion, edited.ResourceVersion, len(got.Spec.Egress))
+			}
 
-	if err := k8s.Delete(t.Context(), getPolicy(t, ns, cp)); err != nil {
-		t.Fatal(err)
-	}
-	foreign := &networkingv1.NetworkPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: cp + "-etcd", Namespace: ns, OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "someone", UID: "5e1f7c3a-0000-4000-8000-0000000000aa", Controller: new(true)}}},
-		Spec:       networkingv1.NetworkPolicySpec{PodSelector: metav1.LabelSelector{}},
-	}
-	create(t, foreign)
-	mustPass(t, held, ns, cp)
-	ready := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
-	if ready.Reason != lodiav1alpha1.ReasonObjectsControlledElsewhere || !strings.Contains(ready.Message, "another owner keeps NetworkPolicy "+cp+"-etcd by Deployment someone") {
-		t.Errorf("a held pass over another owner's NetworkPolicy reports %s %q", ready.Reason, ready.Message)
-	}
-	if got := getPolicy(t, ns, cp); got.ResourceVersion != foreign.ResourceVersion {
-		t.Errorf("a held pass wrote another owner's NetworkPolicy")
+			if err := k8s.Delete(t.Context(), waitPolicyNamed(t, ns, name, nil)); err != nil {
+				t.Fatal(err)
+			}
+			foreign := &networkingv1.NetworkPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "someone", UID: "5e1f7c3a-0000-4000-8000-0000000000aa", Controller: new(true)}}},
+				Spec:       networkingv1.NetworkPolicySpec{PodSelector: metav1.LabelSelector{}},
+			}
+			create(t, foreign)
+			mustPass(t, held, ns, cp)
+			ready := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
+			if ready.Reason != lodiav1alpha1.ReasonObjectsControlledElsewhere || !strings.Contains(ready.Message, "another owner keeps NetworkPolicy "+name+" by Deployment someone") {
+				t.Errorf("a held pass over another owner's NetworkPolicy reports %s %q", ready.Reason, ready.Message)
+			}
+			if got := waitPolicyNamed(t, ns, name, nil); got.ResourceVersion != foreign.ResourceVersion {
+				t.Errorf("a held pass wrote another owner's NetworkPolicy")
+			}
+		})
 	}
 }
 
@@ -1010,7 +1016,7 @@ func TestTheRevisionIsReportedFromTheStatefulSetReadAfterTheRequest(t *testing.T
 			done := false
 			racing := interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
 				Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-					if !done {
+					if u, ok := obj.(interface{ GetKind() string }); ok && u.GetKind() == "Etcd" && !done {
 						done = true
 						sts := &appsv1.StatefulSet{}
 						if err := k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: cp + "-etcd"}, sts); err != nil {
@@ -1556,40 +1562,41 @@ func heldRefused(t *testing.T, held *datastore.Reconciler, ns, name, message str
 	}
 }
 
-// A held pass over a refused update of the etcd's NetworkPolicy tries the grant's write by dry run on every pass and reports its refusal, which blocks, writing nothing; once the cause is gone the next held pass reports what serves and the granted pass writes the policy.
+// A held pass over a refused update of one of the etcd's NetworkPolicies tries the grant's write by dry run on every pass and reports its refusal, which blocks, writing nothing; once the cause is gone the next held pass reports what serves and the granted pass writes the policy.
 func TestAHeldPassTriesARefusedPolicyUpdateUntilItsCauseIsGone(t *testing.T) {
 	t.Parallel()
-	ns := namespace(t)
-	const name = "walled-held"
-	const quorum = "Etcd walled-held-etcd has quorum, 1 of 1 members ready"
 	createClass(t, newClass("walling-held", "Retain"))
-	heldTenant(t, ns, name, "walling-held", nil)
-	policy := waitPolicy(t, ns, name, nil)
-	binding := refuse(t, ns, admissionregistrationv1.Rule{APIGroups: []string{networkingv1.GroupName}, APIVersions: []string{"v1"}, Resources: []string{"networkpolicies"}}, func() client.Object {
-		return &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns}}
-	})
-	granted, held := operatorAt(unpaused(k8s), previousRevision), operatorAt(unpaused(k8s), revision)
-	if _, err := passOf(t, granted, ns, name); !apistatus.Refused(err) {
-		t.Fatalf("a granted pass over a refused update of the policy returned %v", err)
-	}
-	described := getControlPlane(t, ns, name).Generation
-	expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses NetworkPolicy walled-held-etcd; the reason is in Lodia's log", described)
-	heldRefused(t, held, ns, name, quorum+"; the grant's write of NetworkPolicy walled-held-etcd would be refused: the API server refuses the dry run; the reason is in Lodia's log", described)
+	for _, row := range []struct{ name, policy string }{{"walled-held", "walled-held-etcd"}, {"walled-copy", "walled-copy-etcd-copy"}} {
+		t.Run(row.policy, func(t *testing.T) {
+			ns, name := namespace(t), row.name
+			quorum := "Etcd " + name + "-etcd has quorum, 1 of 1 members ready"
+			heldTenant(t, ns, name, "walling-held", nil)
+			policy := waitPolicyNamed(t, ns, row.policy, nil)
+			binding := refusePolicy(t, ns, row.policy)
+			granted, held := operatorAt(unpaused(k8s), previousRevision), operatorAt(unpaused(k8s), revision)
+			if _, err := passOf(t, granted, ns, name); !apistatus.Refused(err) {
+				t.Fatalf("a granted pass over a refused update of the policy returned %v", err)
+			}
+			described := getControlPlane(t, ns, name).Generation
+			expectReady(t, ns, name, lodiav1alpha1.ReasonRefused, quorum+"; the API server refuses NetworkPolicy "+row.policy+"; the reason is in Lodia's log", described)
+			heldRefused(t, held, ns, name, quorum+"; the grant's write of NetworkPolicy "+row.policy+" would be refused: the API server refuses the dry run; the reason is in Lodia's log", described)
 
-	if err := k8s.Delete(t.Context(), binding); err != nil {
-		t.Fatal(err)
-	}
-	testenv.Eventually(t, func() error {
-		if _, err := passOf(t, held, ns, name); err != nil {
-			return err
-		}
-		if c := meta.FindStatusCondition(getControlPlane(t, ns, name).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c.Reason != lodiav1alpha1.ReasonReady || c.Message != quorum || c.ObservedGeneration != described {
-			return fmt.Errorf("DatastoreReady is %+v, want True Ready %q at generation %d", c, quorum, described)
-		}
-		return nil
-	})
-	if after := waitPolicy(t, ns, name, nil); after.ResourceVersion != policy.ResourceVersion {
-		t.Errorf("a held pass wrote the NetworkPolicy: resourceVersion %s, then %s", policy.ResourceVersion, after.ResourceVersion)
+			if err := k8s.Delete(t.Context(), binding); err != nil {
+				t.Fatal(err)
+			}
+			testenv.Eventually(t, func() error {
+				if _, err := passOf(t, held, ns, name); err != nil {
+					return err
+				}
+				if c := meta.FindStatusCondition(getControlPlane(t, ns, name).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c.Reason != lodiav1alpha1.ReasonReady || c.Message != quorum || c.ObservedGeneration != described {
+					return fmt.Errorf("DatastoreReady is %+v, want True Ready %q at generation %d", c, quorum, described)
+				}
+				return nil
+			})
+			if after := waitPolicyNamed(t, ns, row.policy, nil); after.ResourceVersion != policy.ResourceVersion {
+				t.Errorf("a held pass wrote the NetworkPolicy: resourceVersion %s, then %s", policy.ResourceVersion, after.ResourceVersion)
+			}
+		})
 	}
 }
 
@@ -1601,9 +1608,7 @@ func TestAHeldPassMeetsARefusedCreateOfThePolicy(t *testing.T) {
 	createClass(t, newClass("walling-create", "Retain"))
 	heldTenant(t, ns, name, "walling-create", nil)
 	waitPolicy(t, ns, name, nil)
-	refuse(t, ns, admissionregistrationv1.Rule{APIGroups: []string{networkingv1.GroupName}, APIVersions: []string{"v1"}, Resources: []string{"networkpolicies"}}, func() client.Object {
-		return &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns}}
-	})
+	refusePolicy(t, ns, name+"-etcd")
 	if err := k8s.Delete(t.Context(), &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name + "-etcd"}}); err != nil {
 		t.Fatal(err)
 	}

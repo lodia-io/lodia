@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -320,15 +321,21 @@ func MemberPod(ctx context.Context, c client.Client, namespace, cp string, ordin
 }
 
 // CopyPod creates a pod of the Job of the EtcdCopyBackupsTask task, with the
-// labels etcd-druid gives it
-// (internal/controller/etcdcopybackupstask/reconciler.go#L389-L400), Running.
+// labels etcd-druid gives it, the task's podLabels over its own while the
+// task exists (internal/controller/etcdcopybackupstask/reconciler.go#L389-L400),
+// Running.
 func CopyPod(ctx context.Context, c client.Client, namespace, task string) (*corev1.Pod, error) {
+	copied := &druidv1alpha1.EtcdCopyBackupsTask{}
+	if err := client.IgnoreNotFound(c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: task}, copied)); err != nil {
+		return nil, err
+	}
 	labels := map[string]string{
 		druidv1alpha1.LabelComponentKey: "etcd-copy-backups-job",
 		druidv1alpha1.LabelPartOfKey:    task,
 		druidv1alpha1.LabelManagedByKey: druidv1alpha1.LabelManagedByValue,
 		druidv1alpha1.LabelAppNameKey:   task + "-worker",
 	}
+	maps.Copy(labels, copied.Spec.PodLabels)
 	return runningPod(ctx, c, namespace, task+"-worker-x1y2z", labels)
 }
 

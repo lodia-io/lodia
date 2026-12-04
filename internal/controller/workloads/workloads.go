@@ -52,6 +52,7 @@ import (
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/authnconfig"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/envoygateway"
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/live"
@@ -115,6 +116,9 @@ type Reconciler struct {
 	// Revision is the running operator revision, which Workloads renders
 	// with once Lifecycle grants it in status.target.operatorRevision.
 	Revision string
+	// Network is the operator configuration's network section, the egress of
+	// the pods' NetworkPolicies.
+	Network egress.Network
 
 	writes   sync.Mutex
 	gateways map[types.NamespacedName]*fence.Fence
@@ -537,6 +541,7 @@ func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 			endpoint:    endpoint,
 			etcd:        cp.Status.Datastore.Endpoints,
 			hashes:      hashes,
+			network:     r.Network,
 			held:        held,
 		},
 		config:        config,
@@ -673,7 +678,7 @@ func objects(in *inputs) ([]*appsv1.Deployment, []client.Object) {
 	for _, c := range in.config {
 		all = append(all, c)
 	}
-	for _, p := range networkPolicies(cp) {
+	for _, p := range networkPolicies(cp, in.rendering.network) {
 		all = append(all, p)
 	}
 	for _, d := range deployments {

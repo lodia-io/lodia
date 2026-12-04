@@ -344,7 +344,7 @@ func TestAGatewayPassReadsTheControlPlaneLiveOnce(t *testing.T) {
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
-	r := &workloads.Reconciler{Client: k8s, Reader: counting, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Revision: revision}
+	r := &workloads.Reconciler{Client: k8s, Reader: counting, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Revision: revision}
 	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +380,7 @@ func TestAPassThatCannotReadTheControlPlaneLiveWritesNothing(t *testing.T) {
 					return c.Get(ctx, key, obj, opts...)
 				},
 			})
-			r := &workloads.Reconciler{Client: cached, Reader: c.reader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Revision: revision}
+			r := &workloads.Reconciler{Client: cached, Reader: c.reader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Revision: revision}
 			if _, err := r.Reconcile(c.ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !c.want(err) {
 				t.Errorf("the pass returned %v", err)
 			}

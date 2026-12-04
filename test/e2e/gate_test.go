@@ -184,6 +184,10 @@ func TestPhase1Gate(t *testing.T) {
 			throughKonnectivity(ctx, t, cfg, k8s, key, access, node)
 			return ctx
 		}).
+		Assess("the control plane's pods reach what their NetworkPolicies admit and nothing else", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			egressHolds(ctx, t, cfg, k8s, key, access, node)
+			return ctx
+		}).
 		Assess("an API server rollout loses no request from outside or inside the tenant, whose kubernetes endpoints never go empty", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			until(ctx, t, 3*time.Minute, "CoreDNS is available", func(ctx context.Context) error {
 				return coreDNSAvailable(ctx, access.client)

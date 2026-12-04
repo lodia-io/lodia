@@ -88,7 +88,7 @@ func TestAFailedReadOfPodsWritesTheConditionWithoutTheExit(t *testing.T) {
 			return c.List(ctx, list, opts...)
 		},
 	})
-	reconciler := &workloads.Reconciler{Client: k8s, Reader: reader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Revision: revision}
+	reconciler := &workloads.Reconciler{Client: k8s, Reader: reader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Revision: revision}
 	result, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 	if err != nil {
 		t.Fatalf("a failed read of pods fails the pass: %v", err)
@@ -187,7 +187,7 @@ func TestAPassAtRestReadsNoReplicaSetOrPod(t *testing.T) {
 			return c.List(ctx, list, opts...)
 		},
 	})
-	reconciler := &workloads.Reconciler{Client: k8s, Reader: reader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Revision: revision}
+	reconciler := &workloads.Reconciler{Client: k8s, Reader: reader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Revision: revision}
 	result, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 	if err != nil {
 		t.Fatal(err)

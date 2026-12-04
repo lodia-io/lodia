@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,13 +17,17 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/egress"
+	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -79,7 +84,7 @@ func TestTheRenderIsPinned(t *testing.T) {
 				objects = append(objects, route)
 			}
 		}
-		for _, p := range networkPolicies(cp) {
+		for _, p := range networkPolicies(cp, egress.Default()) {
 			objects = append(objects, p)
 		}
 		for _, d := range (rendering{
@@ -387,6 +392,85 @@ func TestUpdatedCountsAvailableReplicasOfTheCurrentTemplate(t *testing.T) {
 		}
 		if got := fmt.Sprintf("%d/%d/%s", ptr.Deref(count.Total, -1), ptr.Deref(count.Ready, -1), updated); got != row.want {
 			t.Errorf("%s: total/ready/updated %s, want %s", row.name, got, row.want)
+		}
+	}
+}
+
+func platformNetwork(blocked ...string) egress.Network {
+	n := egress.Default()
+	for _, cidr := range blocked {
+		n.BlockedCIDRs = append(n.BlockedCIDRs, netip.MustParsePrefix(cidr))
+	}
+	n.APIServerEgress = []networkingv1.NetworkPolicyEgressRule{{
+		To:    []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: "issuer"}}}},
+		Ports: []networkingv1.NetworkPolicyPort{{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(8443))}},
+	}}
+	n.StoreEgress = []networkingv1.NetworkPolicyEgressRule{{To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "10.20.0.0/16"}}}}}
+	return n
+}
+
+func TestEachPolicyHoldsItsPodsWholeEgress(t *testing.T) {
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}, Spec: lodiav1alpha1.ControlPlaneSpec{Endpoint: lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}}}
+	for _, blocked := range [][]string{nil, {"203.0.113.0/24", "2001:db8::/32"}, {"0.0.0.0/0"}, {"0.0.0.0/0", "::/0"}} {
+		network := platformNetwork(blocked...)
+		apiServers := networkingv1.NetworkPolicyEgressRule{
+			To:    []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: service(cp).Spec.Selector}}},
+			Ports: []networkingv1.NetworkPolicyPort{{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(6443))}},
+		}
+		beyond := append(network.Public(), network.APIServerEgress...)
+		want := map[string][]networkingv1.NetworkPolicyEgressRule{
+			deploymentName(cp.Name, apiServer):         append(append(network.DNS(), apiServers, etcddruid.ClientEgress(cp)), beyond...),
+			deploymentName(cp.Name, controllerManager): append(network.DNS(), apiServers),
+			deploymentName(cp.Name, scheduler):         append(network.DNS(), apiServers),
+			copyName(cp.Name):                          append(append(network.DNS(), etcddruid.ClientEgress(cp)), beyond...),
+		}
+		policies := append(networkPolicies(cp, network), copyPolicy(cp, "lodia-system", network))
+		if len(policies) != len(want) {
+			t.Fatalf("%d policies, want %d", len(policies), len(want))
+		}
+		for _, p := range policies {
+			if !equality.Semantic.DeepEqual(p.Spec.Egress, want[p.Name]) {
+				t.Errorf("with %v blocked %s's egress is %+v, want %+v", blocked, p.Name, p.Spec.Egress, want[p.Name])
+			}
+			if !slices.Equal(p.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}) {
+				t.Errorf("%s has the types %v, want Ingress and Egress", p.Name, p.Spec.PolicyTypes)
+			}
+			for _, rule := range p.Spec.Egress {
+				if len(rule.To) == 0 && len(rule.Ports) == 0 {
+					t.Errorf("with %v blocked %s holds a rule with neither a peer nor a port", blocked, p.Name)
+				}
+				for _, peer := range rule.To {
+					if peer.IPBlock == nil {
+						continue
+					}
+					if prefix := netip.MustParsePrefix(peer.IPBlock.CIDR); prefix.Bits() == 0 || len(peer.IPBlock.Except) > 0 {
+						t.Errorf("with %v blocked %s admits %+v", blocked, p.Name, peer.IPBlock)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestTheAPIServersPodsAreReachedByTheAPIServicesSelector(t *testing.T) {
+	for _, endpoint := range []lodiav1alpha1.Endpoint{
+		{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
+		{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
+		{Gateway: lodiav1alpha1.GatewayEndpoint{ParentRef: lodiav1alpha1.ParentReference{Name: "edge"}}},
+	} {
+		cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}, Spec: lodiav1alpha1.ControlPlaneSpec{Endpoint: endpoint}}
+		for _, p := range networkPolicies(cp, egress.Default()) {
+			var peers []map[string]string
+			for _, rule := range p.Spec.Egress {
+				if len(rule.Ports) == 1 && rule.Ports[0].Port.IntValue() == 6443 {
+					for _, peer := range rule.To {
+						peers = append(peers, peer.PodSelector.MatchLabels)
+					}
+				}
+			}
+			if len(peers) != 1 || !maps.Equal(peers[0], service(cp).Spec.Selector) {
+				t.Errorf("%s reaches port 6443 of the pods %v, want those the API Service selects, %v", p.Name, peers, service(cp).Spec.Selector)
+			}
 		}
 	}
 }

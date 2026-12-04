@@ -33,6 +33,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/live"
 	"go.lodia.io/lodia/internal/ownership"
@@ -80,6 +81,9 @@ type RehearsalReconciler struct {
 	SignerImage string
 	// OperatorNamespace is the namespace the copy's NetworkPolicy admits.
 	OperatorNamespace string
+	// Network is the operator configuration's network section, the egress of
+	// the copy's NetworkPolicy.
+	Network egress.Network
 	// MaxConcurrent is fleet.maxConcurrentRehearsals: how many copies run at
 	// once, 0 for none.
 	MaxConcurrent int
@@ -231,7 +235,7 @@ func (r *RehearsalReconciler) start(ctx context.Context, cp *lodiav1alpha1.Contr
 	}
 	rendered := rendering{cp: cp, images: images, signerImage: r.SignerImage, endpoint: &cp.Status.Endpoint, etcd: cp.Status.Datastore.Endpoints}
 	pod := rendered.rehearsalCopy(version, cp.Generation, quota, etcdResources)
-	policy := copyPolicy(cp, r.OperatorNamespace)
+	policy := copyPolicy(cp, r.OperatorNamespace, r.Network)
 	if held, err := r.policyHeld(ctx, cp, policy); err != nil || held != "" {
 		if err != nil {
 			return ctrl.Result{}, err

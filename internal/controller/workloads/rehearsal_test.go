@@ -25,6 +25,7 @@ import (
 	eventsv1 "k8s.io/api/events/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -40,6 +41,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/controller/workloads"
+	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/testenv"
 	"go.lodia.io/lodia/internal/versions"
 )
@@ -492,6 +494,10 @@ func TestAReadyCopyPassesWithItsReport(t *testing.T) {
 	}
 	if from := policy.Spec.Ingress[0].From[0]; from.NamespaceSelector.MatchLabels[corev1.LabelMetadataName] != operatorNamespace {
 		t.Errorf("the copy's NetworkPolicy admits %+v", from)
+	}
+	if want := slices.Concat(network.DNS(), []networkingv1.NetworkPolicyEgressRule{etcddruid.ClientEgress(get(t, cp))}, network.Public()); !equality.Semantic.DeepEqual(policy.Spec.Egress, want) ||
+		!slices.Equal(policy.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}) {
+		t.Errorf("the copy's NetworkPolicy has types %v and egress %+v, want Ingress, Egress and %+v", policy.Spec.PolicyTypes, policy.Spec.Egress, want)
 	}
 	before := len(copyServers.read())
 	setCopy(t, pod, readyCopy())

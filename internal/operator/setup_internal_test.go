@@ -6,6 +6,7 @@ package operator
 import (
 	"context"
 	"crypto/x509"
+	"net/netip"
 	"reflect"
 	"sync/atomic"
 	"testing"
@@ -14,10 +15,12 @@ import (
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	toolscache "k8s.io/client-go/tools/cache"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -26,6 +29,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/objectstore"
 	"go.lodia.io/lodia/internal/secretcache"
@@ -122,6 +126,21 @@ func TestTheRehearsalRunsOnTheFilesLimit(t *testing.T) {
 		in.Config.Fleet.MaxConcurrentRehearsals = limit
 		if got := newRehearsal(nil, nil, nil, in).MaxConcurrent; got != limit {
 			t.Errorf("with fleet.maxConcurrentRehearsals %d the rehearsal runs %d copies", limit, got)
+		}
+	}
+}
+
+func TestTheNetworkSectionReachesEveryPolicysWriter(t *testing.T) {
+	in := Inputs{Config: DefaultConfig(), SignerImage: "signer", OperatorNamespace: "lodia"}
+	in.Config.Network.DNSPorts = []int32{5353}
+	in.Config.Network.BlockedCIDRs = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}
+	in.Config.Network.APIServerEgress = []networkingv1.NetworkPolicyEgressRule{{Ports: []networkingv1.NetworkPolicyPort{{Port: new(intstr.FromInt32(8443))}}}}
+	in.Config.Network.StoreEgress = []networkingv1.NetworkPolicyEgressRule{{Ports: []networkingv1.NetworkPolicyPort{{Port: new(intstr.FromInt32(7070))}}}}
+	in.Config.Network.ManagementAPIPorts = []int32{8443}
+	c := newControllers(managerOf{cache: cacheOf{secrets: secretsOf{}}, reader: &liveSecrets{secrets: secretsOf{}}}, in, "v1.0.0+0")
+	for name, got := range map[string]egress.Network{"Workloads": c.workloads.Network, "the Datastore controller": c.datastore.Network, "the rehearsal": c.rehearsal.Network} {
+		if !reflect.DeepEqual(got, in.Config.Network) {
+			t.Errorf("%s renders with the network section %+v, want the file's %+v", name, got, in.Config.Network)
 		}
 	}
 }

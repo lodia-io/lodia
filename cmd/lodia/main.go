@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/operator"
 )
 
@@ -93,6 +94,15 @@ func main() {
 	} else {
 		log.Info("the management cluster serves no BackendTrafficPolicy at gateway.envoyproxy.io/v1alpha1; once it does, restart the operator")
 	}
+	ctx := ctrl.SetupSignalHandler()
+	webhook, err := operator.TryNetwork(ctx, cfg, operatorNamespace, config.Network)
+	if err != nil {
+		log.Error(err, "try the configuration's network section")
+		os.Exit(1)
+	}
+	if webhook != "" {
+		log.Info("the configuration's network section cannot be tried: "+apistatus.Unsupported(webhook), "webhook", webhook)
+	}
 	cache, err := operator.Cache(served.GatewayAPI)
 	if err != nil {
 		log.Error(err, "build the cache options")
@@ -139,7 +149,7 @@ func main() {
 	}
 
 	log.Info("starting the manager")
-	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+	if err := mgr.Start(ctx); err != nil {
 		log.Error(err, "run the manager")
 		os.Exit(1)
 	}

@@ -45,6 +45,13 @@ fleet:
   maxConcurrentRollouts: 5
   maxConcurrentRehearsals: 5
 
+network:
+  dnsPorts: [53]
+  blockedCIDRs: []
+  apiServerEgress: []
+  storeEgress: []
+  managementAPIPorts: [443, 6443]
+
 resources:
   requests:
     cpu: 300m

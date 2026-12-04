@@ -24,6 +24,7 @@ require (
 	go.etcd.io/etcd/client/v3 v3.7.4
 	go.lodia.io/lodia/api v0.0.0-00010101000000-000000000000
 	go.uber.org/zap v1.28.0
+	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb
 	golang.org/x/mod v0.43.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.50.0
