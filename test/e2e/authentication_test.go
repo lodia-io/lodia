@@ -40,27 +40,28 @@ import (
 )
 
 const (
-	authnTenant = "team-authn"
-	authnClass  = "e2e-authn"
-	oidcIssuer  = "oidcissuer"
-	oidcHost    = oidcIssuer + "." + oidcIssuer + ".svc"
+	authnTenant         = "team-authn"
+	authnClass          = "e2e-authn"
+	oidcIssuer          = "oidcissuer"
+	platformOIDCIssuers = "lodia-e2e-oidc"
 )
 
-// testIssuers are OIDC issuers at paths of one Service in the tenant, each
-// with a key of the test's.
+// testIssuers are OIDC issuers at paths of one Service, oidcissuer in the
+// namespace, each with a key of the test's.
 type testIssuers struct {
-	ca   *certs.Certificate
-	keys map[string]*ecdsa.PrivateKey
+	namespace string
+	ca        *certs.Certificate
+	keys      map[string]*ecdsa.PrivateKey
 }
 
-func newTestIssuers(t *testing.T) *testIssuers {
+func newTestIssuers(t *testing.T, namespace string, paths ...string) *testIssuers {
 	t.Helper()
 	ca, err := certs.NewCA("oidc-e2e", time.Now(), 24*time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
-	is := &testIssuers{ca: ca, keys: map[string]*ecdsa.PrivateKey{}}
-	for _, path := range []string{"first", "second", "verbatim"} {
+	is := &testIssuers{namespace: namespace, ca: ca, keys: map[string]*ecdsa.PrivateKey{}}
+	for _, path := range paths {
 		if is.keys[path], err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
 			t.Fatal(err)
 		}
@@ -68,7 +69,9 @@ func newTestIssuers(t *testing.T) *testIssuers {
 	return is
 }
 
-func issuerURL(path string) string { return "https://" + oidcHost + "/" + path }
+func (is *testIssuers) host() string { return oidcIssuer + "." + is.namespace + ".svc" }
+
+func (is *testIssuers) url(path string) string { return "https://" + is.host() + "/" + path }
 
 func base64URL(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
 
@@ -80,9 +83,9 @@ func (is *testIssuers) files(t *testing.T) (map[string]string, []corev1.KeyToPat
 	var items []corev1.KeyToPath
 	for path, key := range is.keys {
 		discovery, err := json.Marshal(map[string]any{
-			"issuer":                                issuerURL(path),
-			"jwks_uri":                              issuerURL(path) + "/jwks",
-			"authorization_endpoint":                issuerURL(path) + "/auth",
+			"issuer":                                is.url(path),
+			"jwks_uri":                              is.url(path) + "/jwks",
+			"authorization_endpoint":                is.url(path) + "/auth",
 			"id_token_signing_alg_values_supported": []string{"ES256"},
 			"response_types_supported":              []string{"id_token"},
 			"subject_types_supported":               []string{"public"},
@@ -112,7 +115,7 @@ func (is *testIssuers) token(t *testing.T, path string, claims map[string]any) s
 		t.Fatal(err)
 	}
 	now := time.Now()
-	all := map[string]any{"iss": issuerURL(path), "aud": "lodia", "iat": now.Unix(), "exp": now.Add(10 * time.Minute).Unix()}
+	all := map[string]any{"iss": is.url(path), "aud": "lodia", "iat": now.Unix(), "exp": now.Add(10 * time.Minute).Unix()}
 	maps.Copy(all, claims)
 	payload, err := json.Marshal(all)
 	if err != nil {
@@ -137,7 +140,7 @@ func (is *testIssuers) authenticators(t *testing.T, path string) []lodiav1alpha1
 		t.Fatal(err)
 	}
 	return []lodiav1alpha1.JWTAuthenticator{{
-		Issuer:               lodiav1alpha1.Issuer{URL: issuerURL(path), CertificateAuthority: string(ca), Audiences: []string{"lodia"}},
+		Issuer:               lodiav1alpha1.Issuer{URL: is.url(path), CertificateAuthority: string(ca), Audiences: []string{"lodia"}},
 		ClaimValidationRules: []lodiav1alpha1.ClaimValidationRule{{Expression: "claims.tenant == 'acme'", Message: "the token is not acme's"}},
 		ClaimMappings: lodiav1alpha1.ClaimMappings{
 			Username: lodiav1alpha1.PrefixedClaimOrExpression{Expression: "'oidc:' + claims.sub"},
@@ -158,7 +161,7 @@ func (is *testIssuers) verbatim(t *testing.T) lodiav1alpha1.JWTAuthenticator {
 		t.Fatal(err)
 	}
 	return lodiav1alpha1.JWTAuthenticator{
-		Issuer: lodiav1alpha1.Issuer{URL: issuerURL("verbatim"), CertificateAuthority: string(ca), Audiences: []string{"lodia"}},
+		Issuer: lodiav1alpha1.Issuer{URL: is.url("verbatim"), CertificateAuthority: string(ca), Audiences: []string{"lodia"}},
 		ClaimMappings: lodiav1alpha1.ClaimMappings{
 			Username: lodiav1alpha1.PrefixedClaimOrExpression{Claim: "sub", Prefix: new("")},
 			Groups:   lodiav1alpha1.PrefixedClaimOrExpression{Claim: "groups", Prefix: new("")},
@@ -166,11 +169,23 @@ func (is *testIssuers) verbatim(t *testing.T) lodiav1alpha1.JWTAuthenticator {
 	}
 }
 
-// deploy runs the issuer in the tenant, on node, behind the Service
-// oidcissuer.oidcissuer.
-func (is *testIssuers) deploy(ctx context.Context, t *testing.T, access *tenantAccess, image reference.NamedTagged, node string) {
+func (is *testIssuers) onControlPlane(t *testing.T, path string) lodiav1alpha1.JWTAuthenticator {
 	t.Helper()
-	serving, err := is.ca.Issue(certs.Profile{CommonName: oidcHost, DNSNames: []string{oidcHost}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}, time.Now(), 24*time.Hour)
+	ca, err := certs.CertPEM(is.ca.Cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lodiav1alpha1.JWTAuthenticator{
+		Issuer:        lodiav1alpha1.Issuer{URL: is.url(path), CertificateAuthority: string(ca), Audiences: []string{"lodia"}, EgressSelectorType: "controlplane"},
+		ClaimMappings: lodiav1alpha1.ClaimMappings{Username: lodiav1alpha1.PrefixedClaimOrExpression{Claim: "sub", Prefix: new("platform:")}},
+	}
+}
+
+// deploy runs the issuer behind the Service oidcissuer of its namespace, which
+// it creates through c, on node unless it is empty.
+func (is *testIssuers) deploy(ctx context.Context, t *testing.T, c client.Client, image reference.NamedTagged, node string) {
+	t.Helper()
+	serving, err := is.ca.Issue(certs.Profile{CommonName: is.host(), DNSNames: []string{is.host()}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}, time.Now(), 24*time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,19 +199,19 @@ func (is *testIssuers) deploy(ctx context.Context, t *testing.T, access *tenantA
 	}
 	data, items := is.files(t)
 	labels := map[string]string{"app": oidcIssuer}
-	create(ctx, t, access.client, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: oidcIssuer}})
-	create(ctx, t, access.client, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: oidcIssuer, Name: "tls"},
+	create(ctx, t, c, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: is.namespace}})
+	create(ctx, t, c, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: is.namespace, Name: "tls"},
 		Type:       corev1.SecretTypeTLS,
 		Data:       map[string][]byte{corev1.TLSCertKey: cert, corev1.TLSPrivateKeyKey: key},
 	})
-	create(ctx, t, access.client, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: oidcIssuer, Name: "files"}, Data: data})
-	create(ctx, t, access.client, &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Namespace: oidcIssuer, Name: oidcIssuer},
+	create(ctx, t, c, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: is.namespace, Name: "files"}, Data: data})
+	create(ctx, t, c, &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: is.namespace, Name: oidcIssuer},
 		Spec:       corev1.ServiceSpec{Selector: labels, Ports: []corev1.ServicePort{{Name: "https", Port: 443, TargetPort: intstr.FromInt32(8443)}}},
 	})
-	create(ctx, t, access.client, &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Namespace: oidcIssuer, Name: oidcIssuer},
+	create(ctx, t, c, &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: is.namespace, Name: oidcIssuer},
 		Spec: appsv1.DeploymentSpec{
 			Selector: &metav1.LabelSelector{MatchLabels: labels},
 			Template: corev1.PodTemplateSpec{
@@ -222,9 +237,9 @@ func (is *testIssuers) deploy(ctx context.Context, t *testing.T, access *tenantA
 			},
 		},
 	})
-	until(ctx, t, 3*time.Minute, "the issuer's Deployment is available", func(ctx context.Context) error {
+	until(ctx, t, 3*time.Minute, "the issuer's Deployment in "+is.namespace+" is available", func(ctx context.Context) error {
 		d := &appsv1.Deployment{}
-		if err := access.client.Get(ctx, client.ObjectKey{Namespace: oidcIssuer, Name: oidcIssuer}, d); err != nil {
+		if err := c.Get(ctx, client.ObjectKey{Namespace: is.namespace, Name: oidcIssuer}, d); err != nil {
 			return err
 		}
 		if d.Status.AvailableReplicas < 1 {
@@ -298,39 +313,51 @@ func loadedHash(ctx context.Context, t *testing.T, cfg *envconf.Config, access *
 
 func TestStructuredAuthenticationOnKind(t *testing.T) {
 	var (
-		k8s     client.Client
-		access  *tenantAccess
-		node    string
-		image   reference.NamedTagged
-		issuers *testIssuers
+		k8s      client.Client
+		access   *tenantAccess
+		node     string
+		image    reference.NamedTagged
+		issuers  *testIssuers
+		platform *testIssuers
 	)
 	key := client.ObjectKey{Namespace: authnTenant, Name: controlPlane}
 	alice := map[string]any{"sub": "alice", "tenant": "acme", "roles": []string{"dev", "ops"}}
-	f := features.New("structured authentication with an issuer inside the tenant").
+	f := features.New("structured authentication with an issuer inside the tenant and one beside the platform").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
-			issuers = newTestIssuers(t)
-			createTenant(ctx, t, k8s, key, authnClass, func(s *lodiav1alpha1.ControlPlaneSpec) {
-				s.APIServer = &lodiav1alpha1.APIServer{Authentication: &lodiav1alpha1.Authentication{JWT: append(issuers.authenticators(t, "first"), issuers.verbatim(t))}}
-			})
+			issuers = newTestIssuers(t, oidcIssuer, "first", "second", "verbatim")
+			platform = newTestIssuers(t, platformOIDCIssuers, "platform")
 			built, err := build(ctx, cfg.KubeconfigFile(), "./test/"+oidcIssuer)
 			if err != nil {
 				t.Fatal(err)
 			}
 			image = built
+			platform.deploy(ctx, t, k8s, image, "")
+			createTenant(ctx, t, k8s, key, authnClass, func(s *lodiav1alpha1.ControlPlaneSpec) {
+				s.APIServer = &lodiav1alpha1.APIServer{Authentication: &lodiav1alpha1.Authentication{JWT: append(issuers.authenticators(t, "first"), issuers.verbatim(t), platform.onControlPlane(t, "platform"))}}
+			})
 			return ctx
 		}).
-		Assess("the tenant turns Ready, a node joins and the issuer runs on it", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("the tenant turns Ready, a token of the issuer on controlplane logs in before any node joins, a node joins and the tenant's issuer runs on it", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			until(ctx, t, 3*time.Minute, "Ready=True", func(ctx context.Context) error {
 				return controlPlaneReady(ctx, k8s, key, &lodiav1alpha1.ControlPlane{})
 			})
 			access = openTenant(ctx, t, k8s, key)
+			var user authenticationv1.UserInfo
+			until(ctx, t, 3*time.Minute, "a token of the issuer in "+platformOIDCIssuers+" logs in", func(ctx context.Context) error {
+				var err error
+				user, err = login(ctx, access, platform.token(t, "platform", map[string]any{"sub": "carol"}))
+				return err
+			})
+			if want := (authenticationv1.UserInfo{Username: "platform:carol", Groups: []string{"system:authenticated"}}); fmt.Sprint(user) != fmt.Sprint(want) {
+				t.Errorf("the token of the issuer on controlplane logs in as %+v, want %+v", user, want)
+			}
 			node = joinOneNode(ctx, t, cfg, k8s, key, access)
 			until(ctx, t, 3*time.Minute, "CoreDNS is available", func(ctx context.Context) error {
 				return coreDNSAvailable(ctx, access.client)
 			})
 			loadImage(ctx, t, cfg.KubeconfigFile(), node, image)
-			issuers.deploy(ctx, t, access, image, node)
+			issuers.deploy(ctx, t, access.client, image, node)
 			return ctx
 		}).
 		Assess("a token of the issuer logs in through status.endpoint as the user its claims map to, and the claim rule, the user rule and the reserved names refuse theirs", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -428,6 +455,11 @@ func TestStructuredAuthenticationOnKind(t *testing.T) {
 		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			closeTenant(ctx, t, k8s, key, authnClass)
+			if k8s != nil {
+				if err := client.IgnoreNotFound(k8s.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: platformOIDCIssuers}})); err != nil {
+					t.Error(err)
+				}
+			}
 			return ctx
 		}).
 		Feature()

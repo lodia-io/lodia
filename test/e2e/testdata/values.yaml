@@ -10,3 +10,14 @@ network:
       ports:
         - protocol: TCP
           port: 7070
+  apiServerEgress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: lodia-e2e-oidc
+          podSelector:
+            matchLabels:
+              app: oidcissuer
+      ports:
+        - protocol: TCP
+          port: 8443

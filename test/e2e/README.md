@@ -73,12 +73,14 @@ Every e2e job of the workflows uploads `work/e2e/lodia-e2e-local/_artifacts/` un
 
 `make e2e` gives the suite 30 minutes.
 
-## Structured authentication with an issuer inside the tenant
+## Structured authentication with an issuer inside the tenant and one beside the platform
 
 `TestStructuredAuthenticationOnKind` checks the structured authentication item of the [phase 3 gate](../../docs/roadmap.md#phase-3--released-hardened-ahead) ([structured-authentication](../../docs/decisions/structured-authentication.md)).
-A `ControlPlane` in `nodePort` mode, as the phase 1 gate's, names in `apiServer.authentication.jwt` the issuer `https://oidcissuer.oidcissuer.svc/first`, with a claim rule, the username, groups, `uid` and an extra key mapped by CEL, and a user rule, and the issuer `…/verbatim`, whose `sub` and `groups` claims map to the username and groups as they are.
-Once it is `Ready` a node joins, and [`test/oidcissuer`](../oidcissuer), built with ko and copied into the node as `test/apiloop` is, serves on it the discovery documents and keys of three issuers, `first`, `second` and `verbatim`, over TLS from a CA the test makes, from a Deployment and a Service in the tenant; the keys are the test's.
-kube-apiserver reaches the issuer through the `cluster` egress, konnectivity, and the agent resolves the Service's name through the tenant's CoreDNS.
+A `ControlPlane` in `nodePort` mode, as the phase 1 gate's, names in `apiServer.authentication.jwt` the issuer `https://oidcissuer.oidcissuer.svc/first`, with a claim rule, the username, groups, `uid` and an extra key mapped by CEL, and a user rule, the issuer `…/verbatim`, whose `sub` and `groups` claims map to the username and groups as they are, and on `egressSelectorType: controlplane` the issuer `https://oidcissuer.lodia-e2e-oidc.svc/platform`, whose `sub` maps under the prefix `platform:`.
+Before the tenant, [`test/oidcissuer`](../oidcissuer), built with ko into the kind cluster, serves that last issuer from a Deployment and a Service in the management cluster's namespace `lodia-e2e-oidc`, which the suite's chart values admit in `network.apiServerEgress` by its pods' labels on their port 8443, not the Service's 443, since an engine that checks a rule after kube-proxy's rewrite sees the pod's port.
+Once the `ControlPlane` is `Ready`, and before any node joins, so with no agent connected, a token of it logs in as `platform:carol`: kube-apiserver dials that issuer from its own pod and resolves its name through the management cluster's DNS.
+Then a node joins, and `test/oidcissuer`, copied into the node as `test/apiloop` is, serves on it the discovery documents and keys of three issuers, `first`, `second` and `verbatim`, over TLS from a CA the test makes, from a Deployment and a Service in the tenant; the keys are the test's.
+kube-apiserver reaches the tenant's issuer through the `cluster` egress, konnectivity, and the agent resolves the Service's name through the tenant's CoreDNS.
 A token the test signs logs in through `status.endpoint.apiServer` as the user its claims map to, by `SelfSubjectReview`, and the two rules refuse a token each.
 A token of `verbatim` logs in as `bob` in `dev`, and Lodia's reserved names refuse the tokens mapped to the usernames `system:admin` and `lodia:user:alice` and to the groups `system:masters` and `lodia:cluster-admins`.
 Then the spec moves to the second issuer, and the test waits, logging how long, until the second's token logs in and the first's does not.

@@ -399,11 +399,13 @@ spec:
                                 egressSelectorType:
                                   default: cluster
                                   description: |-
-                                    egressSelectorType is cluster: the API server reaches the issuer
-                                    through konnectivity, from the tenant's nodes.
+                                    egressSelectorType is cluster, where the API server reaches the issuer
+                                    through konnectivity, from the tenant's nodes, or controlplane, where it
+                                    dials the issuer from its own pod, on the management cluster's network.
                                   enum:
                                   - ""
                                   - cluster
+                                  - controlplane
                                   type: string
                                 url:
                                   description: url is the issuer, the iss claim of
@@ -613,7 +615,7 @@ spec:
                         which Lodia sets, without ExternalServiceAccountTokenSigner
                       rule: '!(''ExternalServiceAccountTokenSigner'' in self) || self[''ExternalServiceAccountTokenSigner'']'
                     - message: kube-apiserver refuses the egressSelectorType Lodia
-                        renders for every JWT authenticator without StructuredAuthenticationConfigurationEgressSelector
+                        renders for an authenticator on cluster without StructuredAuthenticationConfigurationEgressSelector
                       rule: '!(''StructuredAuthenticationConfigurationEgressSelector''
                         in self) || self[''StructuredAuthenticationConfigurationEgressSelector'']'
                     - message: 'a key must be a gate''s bare name, a capital letter

@@ -238,9 +238,11 @@ func authentication(jwt []apiserverv1.JWTAuthenticator) ([]byte, error) {
 	})
 }
 
-// jwtAuthenticators are the spec's JWT authenticators, each reaching its
-// issuer through konnectivity and keeping its identities out of the names
-// Kubernetes and Lodia own.
+// jwtAuthenticators are the spec's JWT authenticators, each keeping its
+// identities out of the names Kubernetes and Lodia own. One on controlplane is
+// rendered with no type, which kube-apiserver dials directly as controlplane's
+// Direct would, so that the egress file needs no controlplane selection and an
+// authenticator moves between the two on a reload of this file alone.
 func jwtAuthenticators(cp *lodiav1alpha1.ControlPlane) ([]apiserverv1.JWTAuthenticator, error) {
 	settings := ptr.Deref(cp.Spec.APIServer, lodiav1alpha1.APIServer{})
 	if settings.Authentication == nil {
@@ -251,7 +253,11 @@ func jwtAuthenticators(cp *lodiav1alpha1.ControlPlane) ([]apiserverv1.JWTAuthent
 		return nil, err
 	}
 	for i := range jwt {
-		jwt[i].Issuer.EgressSelectorType = apiserverv1.EgressSelectorCluster
+		if jwt[i].Issuer.EgressSelectorType == apiserverv1.EgressSelectorControlPlane {
+			jwt[i].Issuer.EgressSelectorType = ""
+		} else {
+			jwt[i].Issuer.EgressSelectorType = apiserverv1.EgressSelectorCluster
+		}
 		if !slices.ContainsFunc(jwt[i].UserValidationRules, func(r apiserverv1.UserValidationRule) bool { return r.Expression == reservedNames.Expression }) {
 			jwt[i].UserValidationRules = append(jwt[i].UserValidationRules, reservedNames)
 		}
