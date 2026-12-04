@@ -34,6 +34,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/egress"
+	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/live"
 	"go.lodia.io/lodia/internal/ownership"
@@ -84,6 +85,12 @@ type RehearsalReconciler struct {
 	// Network is the operator configuration's network section, the egress of
 	// the copy's NetworkPolicy.
 	Network egress.Network
+	// Resources are the operator configuration's defaults.resources, which
+	// the copy's API server and signer take as the tenant's do.
+	Resources map[string]lodiav1alpha1.Resources
+	// Druid reads the tenant's Etcd, whose quota and etcd resources the
+	// copy's etcd takes.
+	Druid *etcddruid.Engine
 	// MaxConcurrent is fleet.maxConcurrentRehearsals: how many copies run at
 	// once, 0 for none.
 	MaxConcurrent int
@@ -120,7 +127,7 @@ func (r *RehearsalReconciler) SetupWithManager(mgr ctrl.Manager, workers int) er
 
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/status,verbs=patch
-// +kubebuilder:rbac:groups=lodia.io,resources=datastoreclasses,verbs=get;list;watch
+// +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcds,verbs=get
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
@@ -229,12 +236,19 @@ func (r *RehearsalReconciler) start(ctx context.Context, cp *lodiav1alpha1.Contr
 	if !ok {
 		return ctrl.Result{}, nil
 	}
-	quota, etcdResources, err := r.class(ctx, cp)
-	if err != nil {
+	etcd, err := r.Druid.Get(ctx, r.Reader, cp)
+	switch {
+	case err != nil:
 		return ctrl.Result{}, err
+	case etcd == nil:
+		return ctrl.Result{RequeueAfter: placeAgain}, nil
 	}
-	rendered := rendering{cp: cp, images: images, signerImage: r.SignerImage, endpoint: &cp.Status.Endpoint, etcd: cp.Status.Datastore.Endpoints}
-	pod := rendered.rehearsalCopy(version, cp.Generation, quota, etcdResources)
+	quota := resource.MustParse(lodiav1alpha1.DefaultQuotaBackendBytes)
+	if q := etcd.Quota(); q != nil {
+		quota = q.DeepCopy()
+	}
+	rendered := rendering{cp: cp, images: images, signerImage: r.SignerImage, endpoint: &cp.Status.Endpoint, etcd: cp.Status.Datastore.Endpoints, defaults: r.Resources}
+	pod := rendered.rehearsalCopy(version, cp.Generation, quota, etcd.Resources())
 	policy := copyPolicy(cp, r.OperatorNamespace, r.Network)
 	if held, err := r.policyHeld(ctx, cp, policy); err != nil || held != "" {
 		if err != nil {
@@ -305,28 +319,6 @@ func (r *RehearsalReconciler) place(ctx context.Context, cp *lodiav1alpha1.Contr
 	}
 	err := r.Create(ctx, pod, client.FieldOwner(RehearsalFieldManager))
 	return running, r.places.Wrote(ctx, r.Client, pod, err)
-}
-
-// class is the quota and the member resources of the DatastoreClass the etcd
-// runs, the default quota while it names none or is gone.
-func (r *RehearsalReconciler) class(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (resource.Quantity, *lodiav1alpha1.Resources, error) {
-	quota := resource.MustParse(lodiav1alpha1.DefaultQuotaBackendBytes)
-	running := cp.Status.Datastore.Class
-	if running == (lodiav1alpha1.DatastoreClassStatus{}) {
-		return quota, nil, nil
-	}
-	class := &lodiav1alpha1.DatastoreClass{}
-	if err := r.Get(ctx, client.ObjectKey{Name: running.Name}, class); err != nil {
-		return quota, nil, client.IgnoreNotFound(err)
-	}
-	settings := class.Spec.Etcd
-	if settings == nil {
-		return quota, nil, nil
-	}
-	if settings.QuotaBackendBytes != nil {
-		quota = settings.QuotaBackendBytes.DeepCopy()
-	}
-	return quota, settings.Resources, nil
 }
 
 // judge reads the copy's verdict from its pod, or sweeps it once its API

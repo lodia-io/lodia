@@ -131,7 +131,7 @@ func TestWhereThePolicyIsNotServedAPassNeverTouchesIt(t *testing.T) {
 		},
 	})
 	deletePolicy(t, cp)
-	passOf(t, &workloads.Reconciler{Client: blind, Reader: blind, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Revision: revision}, cp)
+	passOf(t, &workloads.Reconciler{Client: blind, Reader: blind, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}, cp)
 	if err := expectRoutes(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonAccepted); err != nil {
 		t.Error(err)
 	}
@@ -232,7 +232,7 @@ func TestAPolicysWriteLeavesTheRouteChecksOnTheAPIServer(t *testing.T) {
 			return c.List(ctx, list, opts...)
 		},
 	})
-	passOf(t, &workloads.Reconciler{Client: lackingRoutes(t, unpaused()), Reader: reader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, BackendTrafficPolicy: true, Network: network, Revision: revision}, cp)
+	passOf(t, &workloads.Reconciler{Client: lackingRoutes(t, unpaused()), Reader: reader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, BackendTrafficPolicy: true, Network: network, Resources: resources, Revision: revision}, cp)
 	if policyOrNil(t, cp) == nil {
 		t.Error("the pass did not write the policy again")
 	}

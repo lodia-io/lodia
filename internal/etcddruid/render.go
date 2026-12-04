@@ -30,6 +30,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/goruntime"
 )
 
 // allowUnhealthyPodEviction on an Etcd lets its PodDisruptionBudget evict an
@@ -37,10 +38,16 @@ import (
 // (etcd-druid@v0.39.2 internal/component/poddistruptionbudget/poddisruptionbudget.go#L36-L38).
 const allowUnhealthyPodEviction = "resources.druid.gardener.cloud/allow-unhealthy-pod-eviction"
 
-// Render is the Etcd of class for cp on the certificate generation given, and
-// the note of a quota capped; render says how.
-func (e *Engine) Render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, namespaceUID types.UID, generation int, current *Store, claims []corev1.PersistentVolumeClaim, rollout *Rollout, members int32) (*Store, string) {
-	etcd, capped := render(cp, class, namespaceUID, generation, current.object(), claims, rollout.statefulSet(), members)
+// Render is the Etcd of class for cp on the certificate generation given,
+// over the operator's defaults.resources, and the note of a quota capped;
+// render says how. etcd's Go runtime follows the memory limit the Etcd gets,
+// the one it keeps while its class waits included. The backup-restore
+// sidecar gets no GOMEMLIMIT: etcd-druid copies spec.backup.env into the
+// compaction Job, which has no limit
+// (etcd-druid@v0.39.2 internal/controller/compaction/reconciler.go#L550).
+func (e *Engine) Render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, namespaceUID types.UID, generation int, current *Store, claims []corev1.PersistentVolumeClaim, rollout *Rollout, members int32, defaults map[string]lodiav1alpha1.Resources) (*Store, string) {
+	etcd, capped := render(cp, class, namespaceUID, generation, current.object(), claims, rollout.statefulSet(), members, defaults)
+	etcd.Spec.Etcd.EnvVar = goruntime.Env(ptr.Deref(etcd.Spec.Etcd.Resources, corev1.ResourceRequirements{}), true)
 	return &Store{etcd: etcd}, capped
 }
 
@@ -51,14 +58,15 @@ func (e *Engine) Render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.Dat
 // immutable in the Etcd, the second a StatefulSet field that cannot change in
 // place. Without one, the size is that of the smallest claim left, which the
 // StatefulSet binds again by name. The quota is capped at half the size. A nil
-// class keeps the fields current's class gave it, while that class waits for
-// its grant, is held for its credentials or is gone, under current's
-// resourceVersion, so that a stale cache conflicts instead of writing an older
-// class back outside the window. The backup prefix holds UIDs and no
-// name: etcd-backup-restore takes the last v1/ anywhere in a key for its
-// layout and ignores the snapshots it misreads
+// class keeps the fields current's class gave it, the resources merged over
+// the defaults included, while that class waits for its grant, is held for
+// its credentials or is gone, under current's resourceVersion, so that a stale
+// cache conflicts instead of writing an older class back outside the window,
+// and new defaults wait for the class as its own edits do. The backup prefix
+// holds UIDs and no name: etcd-backup-restore takes the last v1/ anywhere in a
+// key for its layout and ignores the snapshots it misreads
 // (etcd-backup-restore@v0.45.3 pkg/snapstore/snapshot.go#L39-L59).
-func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, namespaceUID types.UID, generation int, current *druidv1alpha1.Etcd, claims []corev1.PersistentVolumeClaim, sts *appsv1.StatefulSet, members int32) (*druidv1alpha1.Etcd, string) {
+func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, namespaceUID types.UID, generation int, current *druidv1alpha1.Etcd, claims []corev1.PersistentVolumeClaim, sts *appsv1.StatefulSet, members int32, defaults map[string]lodiav1alpha1.Resources) (*druidv1alpha1.Etcd, string) {
 	secret := func(certificate contract.EtcdCertificateRole) corev1.SecretReference {
 		return corev1.SecretReference{Name: contract.EtcdCertificateSecretName(cp.Name, certificate, generation)}
 	}
@@ -138,20 +146,18 @@ func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass,
 	etcd.Spec.StorageCapacity = &volume
 	quota, capped := cappedQuota(class, volume, etcd.Name)
 	etcd.Spec.Etcd.Quota = &quota
-	if settings := spec.Etcd; settings != nil {
-		if settings.Resources != nil {
-			etcd.Spec.Etcd.Resources = new(settings.Resources.Requirements())
+	settings := ptr.Deref(spec.Etcd, lodiav1alpha1.EtcdSettings{})
+	etcd.Spec.Etcd.Resources = new(settings.Resources.Requirements(defaults[contract.EtcdResources]))
+	etcd.Spec.Backup.Resources = new(settings.SidecarResources.Requirements(defaults[contract.BackupRestoreResources]))
+	if settings.Defragmentation != (lodiav1alpha1.Defragmentation{}) {
+		etcd.Spec.Etcd.DefragmentationSchedule = new(string(settings.Defragmentation.Schedule))
+	}
+	if compaction := settings.AutoCompaction; compaction != nil {
+		if compaction.Mode != "" {
+			etcd.Spec.Common.AutoCompactionMode = new(druidv1alpha1.CompactionMode(compaction.Mode))
 		}
-		if settings.Defragmentation != (lodiav1alpha1.Defragmentation{}) {
-			etcd.Spec.Etcd.DefragmentationSchedule = new(string(settings.Defragmentation.Schedule))
-		}
-		if compaction := settings.AutoCompaction; compaction != nil {
-			if compaction.Mode != "" {
-				etcd.Spec.Common.AutoCompactionMode = new(druidv1alpha1.CompactionMode(compaction.Mode))
-			}
-			if compaction.Retention != "" {
-				etcd.Spec.Common.AutoCompactionRetention = new(compaction.Retention)
-			}
+		if compaction.Retention != "" {
+			etcd.Spec.Common.AutoCompactionRetention = new(compaction.Retention)
 		}
 	}
 	if backup := spec.Backup; backup != (lodiav1alpha1.EtcdBackup{}) {
@@ -322,6 +328,7 @@ func keep(etcd, current *druidv1alpha1.Etcd) {
 	etcd.Spec.StorageCapacity = current.Spec.StorageCapacity
 	etcd.Spec.Etcd.Quota = current.Spec.Etcd.Quota
 	etcd.Spec.Etcd.Resources = current.Spec.Etcd.Resources
+	etcd.Spec.Backup.Resources = current.Spec.Backup.Resources
 	etcd.Spec.Etcd.DefragmentationSchedule = current.Spec.Etcd.DefragmentationSchedule
 	etcd.Spec.Common.AutoCompactionMode = current.Spec.Common.AutoCompactionMode
 	etcd.Spec.Common.AutoCompactionRetention = current.Spec.Common.AutoCompactionRetention
@@ -390,7 +397,7 @@ func applied(rendered *Store) (*unstructured.Unstructured, error) {
 	unstructured.RemoveNestedField(content, "spec", "selector")
 	unstructured.RemoveNestedField(content, "status")
 	// @todo: the drop goes once every minor a management cluster runs keeps an object its removal empties (todo.md).
-	for _, object := range [][]string{{"spec", "schedulingConstraints"}, {"spec", "sharedConfig"}, {"spec", "etcd", "resources"}} {
+	for _, object := range [][]string{{"spec", "schedulingConstraints"}, {"spec", "sharedConfig"}, {"spec", "etcd", "resources"}, {"spec", "backup", "resources"}} {
 		if fields, _, _ := unstructured.NestedMap(content, object...); len(fields) == 0 {
 			unstructured.RemoveNestedField(content, object...)
 		}

@@ -60,7 +60,7 @@ func unpaused(c client.WithWatch) client.WithWatch {
 }
 
 func operatorAt(c client.WithWatch, operatorRevision string) *datastore.Reconciler {
-	return &datastore.Reconciler{Client: c, Reader: k8s, Druid: newDruid(), Revision: operatorRevision, OperatorNamespace: operatorNamespace, Network: network, Clock: clock.RealClock{}, Latches: datastore.NewLatches(), Store: managerStore}
+	return &datastore.Reconciler{Client: c, Reader: k8s, Druid: newDruid(), Revision: operatorRevision, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Clock: clock.RealClock{}, Latches: datastore.NewLatches(), Store: managerStore}
 }
 
 func ahead(r *datastore.Reconciler, by time.Duration) *datastore.Reconciler {

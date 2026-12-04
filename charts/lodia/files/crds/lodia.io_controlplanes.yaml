@@ -629,7 +629,9 @@ spec:
                     minimum: 1
                     type: integer
                   resources:
-                    description: resources override the operator's defaults.
+                    description: |-
+                      resources merge by name over the operator's defaults.resources for
+                      the component's container.
                     properties:
                       limits:
                         additionalProperties:
@@ -670,6 +672,15 @@ spec:
                       rule: '!has(self.requests) || !has(self.limits) || self.requests.all(k,
                         !(k in self.limits) || quantity(string(self.requests[k])).compareTo(quantity(string(self.limits[k])))
                         <= 0)'
+                    - message: 'a memory or ephemeral-storage request needs a limit
+                        of the same name: it replaces the default''s request and limit
+                        together, and without a limit the container would have none'
+                      rule: '!has(self.requests) || self.requests.all(k, k == ''cpu''
+                        || (has(self.limits) && k in self.limits))'
+                    - message: 'an ephemeral-storage limit must be above zero: the
+                        kubelet evicts a pod whose use passes it'
+                      rule: '!has(self.limits) || !(''ephemeral-storage'' in self.limits)
+                        || quantity(string(self.limits[''ephemeral-storage''])).isGreaterThan(quantity(''0''))'
                 type: object
               controllerManager:
                 description: controllerManager configures kube-controller-manager.
@@ -777,7 +788,9 @@ spec:
                         false turning off those on by default; name each gate instead'
                       rule: '!(''AllAlpha'' in self) && !(''AllBeta'' in self)'
                   resources:
-                    description: resources override the operator's defaults.
+                    description: |-
+                      resources merge by name over the operator's defaults.resources for
+                      the component's container.
                     properties:
                       limits:
                         additionalProperties:
@@ -818,6 +831,15 @@ spec:
                       rule: '!has(self.requests) || !has(self.limits) || self.requests.all(k,
                         !(k in self.limits) || quantity(string(self.requests[k])).compareTo(quantity(string(self.limits[k])))
                         <= 0)'
+                    - message: 'a memory or ephemeral-storage request needs a limit
+                        of the same name: it replaces the default''s request and limit
+                        together, and without a limit the container would have none'
+                      rule: '!has(self.requests) || self.requests.all(k, k == ''cpu''
+                        || (has(self.limits) && k in self.limits))'
+                    - message: 'an ephemeral-storage limit must be above zero: the
+                        kubelet evicts a pod whose use passes it'
+                      rule: '!has(self.limits) || !(''ephemeral-storage'' in self.limits)
+                        || quantity(string(self.limits[''ephemeral-storage''])).isGreaterThan(quantity(''0''))'
                 type: object
               datastore:
                 description: |-
@@ -1373,7 +1395,9 @@ spec:
                         false turning off those on by default; name each gate instead'
                       rule: '!(''AllAlpha'' in self) && !(''AllBeta'' in self)'
                   resources:
-                    description: resources override the operator's defaults.
+                    description: |-
+                      resources merge by name over the operator's defaults.resources for
+                      the component's container.
                     properties:
                       limits:
                         additionalProperties:
@@ -1414,6 +1438,15 @@ spec:
                       rule: '!has(self.requests) || !has(self.limits) || self.requests.all(k,
                         !(k in self.limits) || quantity(string(self.requests[k])).compareTo(quantity(string(self.limits[k])))
                         <= 0)'
+                    - message: 'a memory or ephemeral-storage request needs a limit
+                        of the same name: it replaces the default''s request and limit
+                        together, and without a limit the container would have none'
+                      rule: '!has(self.requests) || self.requests.all(k, k == ''cpu''
+                        || (has(self.limits) && k in self.limits))'
+                    - message: 'an ephemeral-storage limit must be above zero: the
+                        kubelet evicts a pod whose use passes it'
+                      rule: '!has(self.limits) || !(''ephemeral-storage'' in self.limits)
+                        || quantity(string(self.limits[''ephemeral-storage''])).isGreaterThan(quantity(''0''))'
                 type: object
               serviceAccount:
                 description: serviceAccount configures the tokens the API server issues.

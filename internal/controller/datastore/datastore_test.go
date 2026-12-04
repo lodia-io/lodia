@@ -52,6 +52,7 @@ import (
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
+	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -131,7 +132,10 @@ const (
 	previousRevision  = "v0.0.0-test+previous"
 )
 
-var network = egress.Default()
+var (
+	network          = egress.Default()
+	defaultResources = operator.DefaultConfig().Defaults.Resources
+)
 
 func newDruid() *etcddruid.Engine {
 	return &etcddruid.Engine{Namespace: druidNamespace, Deployment: druidDeployment, Version: druidVersion, StatusSync: 12 * time.Second}
@@ -157,7 +161,7 @@ func TestMain(m *testing.M) {
 	mgr := env.Manager(asDatastore, false)
 	managerReads = &reads{Client: mgr.GetClient(), etcdReady: map[client.ObjectKey]druidv1alpha1.Condition{}, paused: map[client.ObjectKey]int64{}, left: map[string]bool{}}
 	managerLatches = datastore.NewLatches()
-	if err := (&datastore.Reconciler{Client: managerReads, Reader: mgr.GetAPIReader(), Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: managerLatches, Store: managerStore}).SetupWithManager(mgr, 10); err != nil {
+	if err := (&datastore.Reconciler{Client: managerReads, Reader: mgr.GetAPIReader(), Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: managerLatches, Store: managerStore}).SetupWithManager(mgr, 10); err != nil {
 		env.Fatal("controller", err)
 	}
 	ctx := env.StartManager(mgr)
@@ -294,6 +298,10 @@ func fullClass(name, credentialsNamespace string) *lodiav1alpha1.DatastoreClass 
 				Resources: &lodiav1alpha1.Resources{
 					Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("30m"), corev1.ResourceMemory: resource.MustParse("150M")},
 					Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
+				},
+				SidecarResources: &lodiav1alpha1.Resources{
+					Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("200Mi")},
+					Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1536Mi")},
 				},
 			},
 			Storage: lodiav1alpha1.EtcdStorage{ClassName: "fast", Size: resource.MustParse("20Gi"), ReclaimPolicy: "Retain"},
@@ -589,6 +597,9 @@ func TestFinalizerAndEtcdFromClass(t *testing.T) {
 		{"etcd.autoCompaction.retention → spec.sharedConfig.autoCompactionRetention", ptr.Deref(etcd.Spec.Common.AutoCompactionRetention, ""), "1000"},
 		{"etcd.defragmentation.schedule → spec.etcd.defragmentationSchedule", ptr.Deref(etcd.Spec.Etcd.DefragmentationSchedule, ""), "0 3 * * *"},
 		{"etcd.resources → spec.etcd.resources", resources(etcd.Spec.Etcd.Resources), "requests cpu=30m memory=150M limits memory=2Gi"},
+		{"etcd.sidecarResources over the defaults → spec.backup.resources", resources(etcd.Spec.Backup.Resources), "requests cpu=50m memory=200Mi limits memory=1536Mi"},
+		{"etcd.resources' memory limit → spec.etcd.env", etcd.Spec.Etcd.EnvVar, []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "1932735276"}, {Name: "GOGC", Value: "50"}}},
+		{"no GOMEMLIMIT → spec.backup.env", etcd.Spec.Backup.EnvVar, []corev1.EnvVar(nil)},
 		{"storage.className → spec.storageClass", ptr.Deref(etcd.Spec.StorageClass, ""), "fast"},
 		{"storage.size → spec.storageCapacity", quantity(etcd.Spec.StorageCapacity), "20Gi"},
 		{"backup.store.provider → spec.backup.store.provider", ptr.Deref(store.Provider, ""), druidv1alpha1.StorageProvider("S3")},
@@ -637,6 +648,40 @@ func TestFinalizerAndEtcdFromClass(t *testing.T) {
 	}
 }
 
+func TestAClassWithoutEtcdSettingsTakesTheDefaultsAndALimitAloneNoMemoryRequest(t *testing.T) {
+	t.Parallel()
+	ns := namespace(t)
+	createClass(t, newClass("without-etcd-settings", "Delete"))
+	limited := newClass("limited", "Delete")
+	limited.Spec.Etcd = &lodiav1alpha1.EtcdSettings{Resources: &lodiav1alpha1.Resources{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("4Gi")}}}
+	createClass(t, limited)
+	create(t, controlPlane(ns, "plain", "without-etcd-settings"))
+	create(t, controlPlane(ns, "limited", "limited"))
+	writeGeneration(t, ns, "plain", 1)
+	writeGeneration(t, ns, "limited", 1)
+	plain, limit := waitEtcd(t, ns, "plain", namesGeneration(1)), waitEtcd(t, ns, "limited", namesGeneration(1))
+	gc := corev1.EnvVar{Name: "GOGC", Value: "50"}
+	for _, row := range []struct {
+		field     string
+		got, want any
+	}{
+		{"the defaults → spec.etcd.resources", resources(plain.Spec.Etcd.Resources), "requests cpu=50m memory=128Mi limits memory=2Gi"},
+		{"the defaults → spec.backup.resources", resources(plain.Spec.Backup.Resources), "requests cpu=50m memory=128Mi limits memory=1Gi"},
+		{"the default memory limit → spec.etcd.env", plain.Spec.Etcd.EnvVar, []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "1932735276"}, gc}},
+		{"a memory limit alone → spec.etcd.resources without a memory request", resources(limit.Spec.Etcd.Resources), "requests cpu=50m memory=0 limits memory=4Gi"},
+		{"a memory limit alone → spec.etcd.env", limit.Spec.Etcd.EnvVar, []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "3865470561"}, gc}},
+	} {
+		t.Run(row.field, func(t *testing.T) {
+			if !reflect.DeepEqual(row.got, row.want) {
+				t.Errorf("got %+v, want %+v", row.got, row.want)
+			}
+		})
+	}
+	if _, set := limit.Spec.Etcd.Resources.Requests[corev1.ResourceMemory]; set {
+		t.Errorf("a class naming a memory limit alone renders a memory request %v", limit.Spec.Etcd.Resources.Requests)
+	}
+}
+
 func TestConditionsFromState(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
@@ -673,7 +718,7 @@ func TestConditionsFromState(t *testing.T) {
 			return c.Get(ctx, key, obj, opts...)
 		},
 	}))
-	reconciler := &datastore.Reconciler{Client: failing, Reader: failing, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Revision: revision, Latches: datastore.NewLatches()}
+	reconciler := &datastore.Reconciler{Client: failing, Reader: failing, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
 	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "dev"}}); !errors.Is(err, injected) {
 		t.Fatalf("a pass whose Etcd read fails returned %v, want the read's error", err)
 	}
@@ -724,7 +769,7 @@ func TestARefusedApplyKeepsTheDatastoreThatRuns(t *testing.T) {
 	if err := k8s.Patch(t.Context(), edited, client.MergeFrom(taken)); err != nil {
 		t.Fatal(err)
 	}
-	reconciler := &datastore.Reconciler{Client: k8s, Reader: k8s, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Revision: revision, Latches: datastore.NewLatches()}
+	reconciler := &datastore.Reconciler{Client: k8s, Reader: k8s, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
 	testenv.Eventually(t, func() error {
 		if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: cp}}); !apistatus.Refused(err) {
 			return fmt.Errorf("a pass whose Etcd is refused returned %w", err)
@@ -757,7 +802,7 @@ func TestACredentialsCopyTheAPIServerRefusesIsThePasssError(t *testing.T) {
 	refuse(t, ns, admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"secrets"}}, func() client.Object {
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns}}
 	})
-	reconciler := &datastore.Reconciler{Client: k8s, Reader: k8s, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Revision: revision, Latches: datastore.NewLatches()}
+	reconciler := &datastore.Reconciler{Client: k8s, Reader: k8s, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
 	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: cp}}); !apistatus.Refused(err) {
 		t.Fatalf("a pass whose credentials copy is refused returned %v, want the refusal, which the log then holds", err)
 	}
@@ -779,7 +824,7 @@ func TestARefusalWhoseStatusApplyMeetsAnotherWriteIsStillThePasssError(t *testin
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns}}
 	})
 	plane := getControlPlane(t, ns, cp)
-	reconciler := &datastore.Reconciler{Client: k8s, Reader: afterRead(func() { rewrite(t, plane) }), Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Revision: revision, Latches: datastore.NewLatches()}
+	reconciler := &datastore.Reconciler{Client: k8s, Reader: afterRead(func() { rewrite(t, plane) }), Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
 	if result, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: cp}}); !apistatus.Refused(err) {
 		t.Fatalf("a pass whose credentials copy is refused and whose status apply met another write returned %+v, %v, want the refusal", result, err)
 	}
@@ -1208,7 +1253,7 @@ func TestBackupPrefixHoldsNoName(t *testing.T) {
 			return c.Get(ctx, key, obj, opts...)
 		},
 	}))
-	reconciler := &datastore.Reconciler{Client: failing, Reader: failing, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Revision: revision, Latches: datastore.NewLatches()}
+	reconciler := &datastore.Reconciler{Client: failing, Reader: failing, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
 	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns.Name, Name: "v1"}}); !errors.Is(err, injected) {
 		t.Fatalf("a pass whose Namespace read fails returned %v, want the read's error", err)
 	}
@@ -1705,7 +1750,7 @@ func TestAPassFromAStaleCacheChangesNoEtcd(t *testing.T) {
 		},
 	})
 	pass := func(c client.WithWatch) error {
-		_, err := (&datastore.Reconciler{Client: c, Reader: c, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Revision: revision, Latches: datastore.NewLatches()}).Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: cp}})
+		_, err := (&datastore.Reconciler{Client: c, Reader: c, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}).Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: cp}})
 		return err
 	}
 
@@ -1780,14 +1825,14 @@ func TestAFinalizingPassFromAStaleReadTouchesNoOtherEtcd(t *testing.T) {
 	}
 	request := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: cp}}
 
-	if _, err := (&datastore.Reconciler{Client: stale, Reader: stale, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Revision: revision, Latches: datastore.NewLatches()}).Reconcile(t.Context(), request); !apierrors.IsConflict(err) {
+	if _, err := (&datastore.Reconciler{Client: stale, Reader: stale, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}).Reconcile(t.Context(), request); !apierrors.IsConflict(err) {
 		t.Errorf("a finalizing pass whose reads still return the deleted Etcd returned %v, want a conflict", err)
 	}
 	stands("a finalizing pass whose reads still return the deleted Etcd")
 
 	name := cp + "-etcd-" + cp + "-etcd-0"
 	create(t, claim(ns, name, nil))
-	if _, err := (&datastore.Reconciler{Client: stale, Reader: k8s, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Revision: revision, Latches: datastore.NewLatches()}).Reconcile(t.Context(), request); err != nil {
+	if _, err := (&datastore.Reconciler{Client: stale, Reader: k8s, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}).Reconcile(t.Context(), request); err != nil {
 		t.Errorf("a finalizing pass from a cache that still holds the deleted Etcd returned %v", err)
 	}
 	stands("a finalizing pass from a cache that still holds the deleted Etcd")
@@ -1844,7 +1889,7 @@ func TestReclaimingFromAStaleListDeletesNoOtherClaim(t *testing.T) {
 			return nil
 		},
 	})
-	if _, err := (&datastore.Reconciler{Client: stale, Reader: stale, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Revision: revision, Latches: datastore.NewLatches()}).Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: cp}}); !apierrors.IsConflict(err) {
+	if _, err := (&datastore.Reconciler{Client: stale, Reader: stale, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}).Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: cp}}); !apierrors.IsConflict(err) {
 		t.Errorf("a finalizing pass whose list still returns the reclaimed claim returned %v, want a conflict", err)
 	}
 	if pvc := getClaim(t, ns, name); pvc.UID != successor.UID || !pvc.DeletionTimestamp.IsZero() {
@@ -2740,7 +2785,7 @@ func TestRecordedClass(t *testing.T) {
 func reconcileNow(t *testing.T, ns, name string) time.Duration {
 	t.Helper()
 	for range 10 {
-		result, err := (&datastore.Reconciler{Client: k8s, Reader: k8s, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Revision: revision, Latches: datastore.NewLatches(), Store: managerStore}).Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
+		result, err := (&datastore.Reconciler{Client: k8s, Reader: k8s, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches(), Store: managerStore}).Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2875,7 +2920,7 @@ func TestDeletionBeforeLabelling(t *testing.T) {
 	writeGeneration(t, ns, "dev", 1)
 	waitEtcd(t, ns, "dev", nil)
 	refuseEtcds(t, ns)
-	reconciler := &datastore.Reconciler{Client: k8s, Reader: k8s, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Revision: revision, Latches: datastore.NewLatches()}
+	reconciler := &datastore.Reconciler{Client: k8s, Reader: k8s, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
 	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "dev"}}); !apistatus.Refused(err) {
 		t.Fatalf("a pass returned %v, want the refusal: a pass whose apply is not refused labels the claim", err)
 	}
@@ -3298,7 +3343,7 @@ func TestAFailedNetworkPolicyCallLeavesTheStatus(t *testing.T) {
 		} {
 			t.Run(policy+", "+row.name, func(t *testing.T) {
 				failing := noControlPlaneWrite(t, interceptor.NewClient(k8s, row.funcs))
-				reconciler := &datastore.Reconciler{Client: failing, Reader: failing, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Revision: revision, Latches: datastore.NewLatches()}
+				reconciler := &datastore.Reconciler{Client: failing, Reader: failing, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
 				if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: cp}}); !errors.Is(err, row.err) {
 					t.Fatalf("the pass returned %v, want %v", err, row.err)
 				}
@@ -3336,7 +3381,7 @@ func TestARefusedPolicyKeepsTheGenerationThroughAnEdit(t *testing.T) {
 			if err := k8s.Patch(t.Context(), edited, client.MergeFrom(taken)); err != nil {
 				t.Fatal(err)
 			}
-			reconciler := &datastore.Reconciler{Client: k8s, Reader: k8s, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Revision: revision, Latches: datastore.NewLatches()}
+			reconciler := &datastore.Reconciler{Client: k8s, Reader: k8s, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
 			testenv.Eventually(t, func() error {
 				if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: cp}}); !apistatus.Refused(err) {
 					return fmt.Errorf("a pass whose NetworkPolicy %s-%s is refused returned %w, want the refusal, which the log then holds", cp, policy, err)

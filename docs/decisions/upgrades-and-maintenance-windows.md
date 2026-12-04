@@ -65,8 +65,8 @@ A forced upgrade at the end of support, as Gardener forces the next minor of an 
 **The operator revision.**
 An operator release renders differently, and so does an operator with another configuration.
 `operatorRevision` is `<build version>+<digest>`.
-The build version covers what is fixed at build: the version table, the registry and the default resources.
-The digest covers what a render reads at run time: the images of `lodia-signer` and `lodia-tunnel`, etcd-druid's version, the namespaces of etcd-druid and of the operator, which each etcd's NetworkPolicy renders, and the configuration's `network` section, which every policy's egress renders, encoded as JSON, so that equal values give one digest at every start ([control-plane-pods-locked-down](control-plane-pods-locked-down.md)).
+The build version covers what is fixed at build: the version table and the registry.
+The digest covers what a render reads at run time: the images of `lodia-signer` and `lodia-tunnel`, etcd-druid's version, the namespaces of etcd-druid and of the operator, which each etcd's NetworkPolicy renders, the configuration's `network` section, which every policy's egress renders, and its `defaults.resources`, which every container's resources and Go runtime render, encoded as JSON, a quantity in its canonical form, so that equal values give one digest at every start, `1Gi` and `1024Mi` alike ([control-plane-pods-locked-down](control-plane-pods-locked-down.md)).
 Whether the management cluster serves Gateway API is left out: a tenant waiting for it must not then wait for a window.
 The configuration's `versions` and `registry` keys join the digest when something reads them ([operator configuration](../README.md#installation)).
 Revisions are compared for equality only, so a rollback of the operator is one more revision.

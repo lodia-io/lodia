@@ -23,6 +23,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
@@ -30,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
 )
 
@@ -307,6 +309,26 @@ func FinishCopy(ctx context.Context, c client.Client, namespace, name string, co
 		LastTransitionTime: metav1.NewTime(at), LastUpdateTime: metav1.NewTime(at),
 	}}
 	return c.Status().Update(ctx, task)
+}
+
+// Etcd writes the Etcd of the ControlPlane cp, as the Datastore controller
+// keeps it, with the quota and the resources of etcd given and nothing else
+// a test reads: it creates it, or sets those two on the one there.
+func Etcd(ctx context.Context, c client.Client, namespace, cp string, quota *resource.Quantity, resources corev1.ResourceRequirements) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		etcd := &druidv1alpha1.Etcd{}
+		err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: contract.EtcdName(cp)}, etcd)
+		if client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		etcd.Spec.Etcd.Quota, etcd.Spec.Etcd.Resources = quota, &resources
+		if err == nil {
+			return c.Update(ctx, etcd)
+		}
+		etcd.ObjectMeta = metav1.ObjectMeta{Namespace: namespace, Name: contract.EtcdName(cp)}
+		etcd.Spec.Replicas, etcd.Spec.Labels = 1, map[string]string{lodiav1alpha1.ControlPlaneLabel: cp}
+		return c.Create(ctx, etcd)
+	})
 }
 
 // MemberPod creates the pod of member ordinal of the Etcd of the ControlPlane

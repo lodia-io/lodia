@@ -401,7 +401,8 @@ type APIServer struct {
 	// +kubebuilder:validation:XValidation:rule="!('AllAlpha' in self) && !('AllBeta' in self)",message="AllAlpha and AllBeta are refused, true or false: each sets every alpha or beta gate the map does not name, a set that changes with every minor, true turning on gates that need an API kube-apiserver does not serve by default and AllBeta: false turning off those on by default; name each gate instead"
 	FeatureGates map[string]bool `json:"featureGates,omitempty"`
 
-	// resources override the operator's defaults.
+	// resources merge by name over the operator's defaults.resources for
+	// the component's container.
 	// +optional
 	Resources *Resources `json:"resources,omitempty"`
 }
@@ -460,7 +461,8 @@ type Component struct {
 	// +kubebuilder:validation:XValidation:rule="!('AllAlpha' in self) && !('AllBeta' in self)",message="AllAlpha and AllBeta are refused, true or false: each sets every alpha or beta gate the map does not name, a set that changes with every minor, true turning on gates that need an API kube-apiserver does not serve by default and AllBeta: false turning off those on by default; name each gate instead"
 	FeatureGates map[string]bool `json:"featureGates,omitempty"`
 
-	// resources override the operator's defaults.
+	// resources merge by name over the operator's defaults.resources for
+	// the component's container.
 	// +optional
 	Resources *Resources `json:"resources,omitempty"`
 }
@@ -496,7 +498,8 @@ type Scheduler struct {
 	// +kubebuilder:validation:XValidation:rule="!('AllAlpha' in self) && !('AllBeta' in self)",message="AllAlpha and AllBeta are refused, true or false: each sets every alpha or beta gate the map does not name, a set that changes with every minor, true turning on gates that need an API kube-apiserver does not serve by default and AllBeta: false turning off those on by default; name each gate instead"
 	FeatureGates map[string]bool `json:"featureGates,omitempty"`
 
-	// resources override the operator's defaults.
+	// resources merge by name over the operator's defaults.resources for
+	// the component's container.
 	// +optional
 	Resources *Resources `json:"resources,omitempty"`
 }

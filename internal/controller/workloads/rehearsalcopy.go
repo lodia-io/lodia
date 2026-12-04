@@ -23,6 +23,7 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/goruntime"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -48,9 +49,12 @@ func copyName(cp string) string { return cp + "-rehearsal" }
 // rehearsalCopy is the copy of the API server that rehearses cp's minor step
 // at r.images, for generation: the API server's render with only the changes
 // docs/decisions/rehearse-a-minor-step.md lists, on an etcd of its own that an
-// init container restores from a fresh snapshot of the tenant's, with quota
-// and resources the DatastoreClass's.
-func (r rendering) rehearsalCopy(version string, generation int64, quota resource.Quantity, etcdResources *lodiav1alpha1.Resources) *corev1.Pod {
+// init container restores from a fresh snapshot of the tenant's, with the
+// quota and the resources of the tenant's etcd, which its snapshot and restore
+// take too. No container has an ephemeral-storage limit: the kubelet weighs
+// the pod's whole ephemeral use, the database in its emptyDir included,
+// against their sum, and the emptyDir's sizeLimit bounds it.
+func (r rendering) rehearsalCopy(version string, generation int64, quota resource.Quantity, etcd corev1.ResourceRequirements) *corev1.Pod {
 	cp := r.cp
 	pod := r.apiServer().Spec.Template.Spec
 	api := pod.Containers[0]
@@ -61,7 +65,7 @@ func (r rendering) rehearsalCopy(version string, generation int64, quota resourc
 	pod.Containers = []corev1.Container{api}
 
 	signer := pod.InitContainers[slices.IndexFunc(pod.InitContainers, func(c corev1.Container) bool { return c.Name == "lodia-signer" })]
-	pod.InitContainers = []corev1.Container{copySnapshot(r.etcd[0]), copyRestore(), copyEtcdServer(quota, etcdResources), signer}
+	pod.InitContainers = []corev1.Container{copySnapshot(r.etcd[0], etcd), copyRestore(etcd), copyEtcdServer(quota, etcd), signer}
 	dropped := []string{"konnectivity-server", "konnectivity-kubeconfig", "tunnel-serving", "tunnel-ca"}
 	pod.Volumes = slices.DeleteFunc(pod.Volumes, func(v corev1.Volume) bool { return slices.Contains(dropped, v.Name) })
 	size := quota.DeepCopy()
@@ -72,6 +76,11 @@ func (r rendering) rehearsalCopy(version string, generation int64, quota resourc
 	pod.ActiveDeadlineSeconds = new(int64(copyDeadline / time.Second))
 	pod.TerminationGracePeriodSeconds = new(int64(copyGrace / time.Second))
 	restricted(&pod)
+	for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
+		for i := range containers {
+			delete(containers[i].Resources.Limits, corev1.ResourceEphemeralStorage)
+		}
+	}
 
 	meta := objectMeta(cp, "")
 	meta.GenerateName = copyName(cp.Name) + "-"
@@ -132,7 +141,7 @@ func pluginList(plugins []string) string {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
-func copySnapshot(etcd lodiav1alpha1.HostPort) corev1.Container {
+func copySnapshot(etcd lodiav1alpha1.HostPort, resources corev1.ResourceRequirements) corev1.Container {
 	return corev1.Container{
 		Name:  "snapshot",
 		Image: versions.EtcdImage,
@@ -146,12 +155,14 @@ func copySnapshot(etcd lodiav1alpha1.HostPort) corev1.Container {
 			"--command-timeout=5m",
 			"snapshot", "save", copyDir + "/snapshot.db",
 		},
+		Env:                      goruntime.Env(resources, false),
+		Resources:                *resources.DeepCopy(),
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 		VolumeMounts:             append(mounts("etcd-ca", "etcd-client"), corev1.VolumeMount{Name: "rehearsal", MountPath: copyDir}),
 	}
 }
 
-func copyRestore() corev1.Container {
+func copyRestore(resources corev1.ResourceRequirements) corev1.Container {
 	return corev1.Container{
 		Name:  "restore",
 		Image: versions.EtcdImage,
@@ -162,14 +173,16 @@ func copyRestore() corev1.Container {
 			"--initial-cluster=rehearsal=" + copyPeer,
 			"--initial-advertise-peer-urls=" + copyPeer,
 		},
+		Env:                      goruntime.Env(resources, false),
+		Resources:                *resources.DeepCopy(),
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 		VolumeMounts:             []corev1.VolumeMount{{Name: "rehearsal", MountPath: copyDir}},
 	}
 }
 
-func copyEtcdServer(quota resource.Quantity, resources *lodiav1alpha1.Resources) corev1.Container {
+func copyEtcdServer(quota resource.Quantity, resources corev1.ResourceRequirements) corev1.Container {
 	health := corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"etcdctl", "--endpoints=" + copyEtcd, "endpoint", "health"}}}
-	c := corev1.Container{
+	return corev1.Container{
 		Name:          "etcd",
 		Image:         versions.EtcdImage,
 		RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
@@ -187,13 +200,11 @@ func copyEtcdServer(quota resource.Quantity, resources *lodiav1alpha1.Resources)
 		},
 		StartupProbe:             &corev1.Probe{ProbeHandler: health, PeriodSeconds: 1, FailureThreshold: 300},
 		ReadinessProbe:           &corev1.Probe{ProbeHandler: *health.DeepCopy(), PeriodSeconds: 5},
+		Env:                      goruntime.Env(resources, true),
+		Resources:                *resources.DeepCopy(),
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 		VolumeMounts:             []corev1.VolumeMount{{Name: "rehearsal", MountPath: copyDir}},
 	}
-	if resources != nil {
-		c.Resources = resources.Requirements()
-	}
-	return c
 }
 
 // copyPolicy admits the operator to the copy's API server, and lets the copy

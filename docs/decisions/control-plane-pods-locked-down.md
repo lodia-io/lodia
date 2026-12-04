@@ -1,7 +1,7 @@
 # A control plane's pods are locked down
 
 Decided 2026-12-02.
-Built; `internal/controller/workloads` holds the contexts of the pods Workloads renders, and etcd-druid's pods wait on [`todo.md`](../../todo.md); `internal/egress` builds every control plane pod's egress.
+Built; `internal/controller/workloads` holds the contexts of the pods Workloads renders, and etcd-druid's pods wait on [`todo.md`](../../todo.md); `internal/egress` builds every control plane pod's egress; `internal/goruntime` sets Go's memory limit under every container's.
 
 ## Decision
 
@@ -36,6 +36,15 @@ Built; `internal/controller/workloads` holds the contexts of the pods Workloads 
   `LoadConfig` refuses an `ipBlock` of `/0`, any `except` and a rule with no peer unless each of its ports names a port, which would admit every address, in either, since they land in Lodia's policies.
   At start, before its controllers, the operator sends one NetworkPolicy with every rule of the section to its own namespace by server-side dry run and refuses to start on a refusal, so that the management API server judges every value as it would in a tenant's policy; a webhook that cannot take a dry run gives no verdict, and the operator logs its name and starts.
   The section is in the operator revision's digest, so an edit reaches each tenant in its window ([upgrades-and-maintenance-windows](upgrades-and-maintenance-windows.md)).
+- **Every container of a control plane has a memory limit by default, with Go's memory limit under it**: the configuration's `defaults.resources` holds the requests and limits of `kube-apiserver`, `kube-controller-manager`, `kube-scheduler`, `konnectivity-server`, `lodia-tunnel`, `lodia-signer`, `konnectivity-gate`, `etcd` and `etcd-backup-restore`, compiled into the operator and mirrored by the chart's values, an entry a file names replacing the compiled one whole.
+  `LoadConfig` refuses a name outside them, a resource other than `cpu`, `memory` and `ephemeral-storage`, a negative quantity, a request above its limit, a zero `ephemeral-storage` limit, which the kubelet would evict every such pod at ([eviction_manager.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/eviction/eviction_manager.go#L571-L594)), and a CPU limit, since Go lowers `GOMAXPROCS` to one ([debug.go](https://github.com/golang/go/blob/go1.27.4/src/runtime/debug.go#L58-L64)).
+- **An override merges over the defaults by resource name**: a `ControlPlane`'s `apiServer`, `controllerManager` and `scheduler` `resources`, and a class's `etcd.resources` and `etcd.sidecarResources`, replace the default's request and limit of each name they set, in either list, and keep the default's pair of every other name, as HyperShift's and Gardener's overrides merge by name ([defaults.go](https://github.com/openshift/hypershift/blob/v0.1.89/support/controlplane-component/defaults.go#L488-L521), [etcd.go](https://github.com/gardener/gardener/blob/v1.155.2/pkg/component/etcd/etcd/etcd.go#L1094-L1129)).
+  `Resources` refuses a memory or `ephemeral-storage` request without a limit of the same name, which would drop the default's limit, and a zero `ephemeral-storage` limit.
+- **Each Go container whose memory limit is above zero runs with `GOMEMLIMIT` at nine tenths of it**, in decimal bytes, Go's guide advising 5 to 10% of headroom ([gc-guide](https://github.com/golang/website/blob/e233612806dfe73ea942880ee3b985457618aa10/_content/doc/gc-guide.html#L839-L850)): the three components, konnectivity-server, the tunnel, the signer and the gate, the copy's `snapshot`, `restore` and `etcd`, and etcd's members through the `Etcd`'s `spec.etcd.env`.
+  kube-apiserver, the controller manager, the scheduler and etcd run with `GOGC=50` too.
+  etcd-backup-restore gets no `GOMEMLIMIT`: etcd-druid copies `spec.backup.env` into the compaction Job, which has no limit ([reconciler.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/compaction/reconciler.go#L535-L551)), so it waits on etcd-druid in `todo.md`.
+- **The rehearsal's copy takes the figures the tenant's `Etcd` runs with** for its etcd, `snapshot` and `restore`, read through `internal/etcddruid`, and no container of it has an `ephemeral-storage` limit, since the kubelet weighs the pod's whole ephemeral use, the database in its emptyDir included, against their sum and the emptyDir's `sizeLimit` bounds it.
+- **The defaults are sized for a tenant of about 1 GiB of objects, a hundred nodes and a few thousand pods**; konnectivity-server's, the tunnel's, the signer's and the gate's figures are fleet-wide, so a platform sets them for its largest tenant.
 
 ## Why
 
@@ -47,6 +56,11 @@ Built; `internal/controller/workloads` holds the contexts of the pods Workloads 
   A set of prefixes reads the same to every engine.
 - AWS routes `64:ff9b::/96` to IPv4 in the same VPC, another one or an on-premises network ([NAT64 and DNS64](https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-nat64-dns64.html)), so the private ranges' images leave public networks too.
 - The management API server is the one judge of a value it would refuse in a tenant's policy; a refusal at start meets the platform once, not every tenant's next pass.
+- A tenant drives its control plane's memory too: a large LIST, many objects, a large object written often.
+  Without a limit that memory comes from the node and its neighbours; with one, the container that grew is killed and says so.
+  Under a limit without `GOMEMLIMIT` Go collects only at `GOGC`'s pace and is killed before it tries; with it Go collects harder as it nears the limit.
+- A request and a limit merged apart would let an override's request pass a default limit that varies per cluster and that the schema cannot see, admitted and refused only by the next pass; a pair from one source was admitted by its own check, so no merged request is above its limit.
+- The copy rehearses the members as they run: a class that is gone or whose edit waits for its grant would give it figures the members do not have.
 
 ## Rejected
 
@@ -58,6 +72,9 @@ Built; `internal/controller/workloads` holds the contexts of the pods Workloads 
 - The management API server or the DNS by address — the endpoint's address is the node's or the cloud's, which Cilium's defaults admit through no CIDR rule.
 - `64:ff9b::/96` whole out of public networks — on an IPv6-only management cluster it carries every public IPv4 destination too.
 - Go checks of each `network` value — they would copy the API server's rules, and differ from them at its next minor.
+- `defaults.resources` as a struct merged key by key — Helm leaves a removed key out of the file instead of writing `null`, so the compiled limit would stay ([coalesce.go](https://github.com/helm/helm/blob/v4.3.2/pkg/chart/common/util/coalesce.go#L337-L347)); the chart renders every entry whole and `{}` for one its values drop.
+- CPU limits — Go lowers `GOMAXPROCS` to one, and an override naming a CPU request alone would drop it under the merge by name.
+- `GOMEMLIMIT` on etcd-backup-restore — it would reach the compaction Job, which needs gigabytes and has no limit.
 
 ## Consequences
 
@@ -69,6 +86,8 @@ Built; `internal/controller/workloads` holds the contexts of the pods Workloads 
 - Every pod of a control plane may dial any address on the DNS ports, the lookups of URL webhooks and issuers included, and etcd's pods any address on the management API's ports.
 - The policies hold only where the management cluster's NetworkPolicy implementation enforces ingress and egress, which Lodia cannot tell from the API ([prerequisites](../README.md#installation)); Azure Network Policy Manager drops a policy with an IPv6 `ipBlock` whole and is not supported, and the AWS agent admits a pod's own node on every port and leaves its second family unfiltered ([operations](../operations.md#egress-of-a-control-plane)).
 - A platform with a private store, webhook or issuer names it in `network.storeEgress` or `network.apiServerEgress` before its tenants use it.
+- A tenant past the defaults is killed at its limit and stays down until a higher limit reaches it, an etcd replaying the same log at each start; `APIServerReady` names the exit of the container that was killed, native sidecars and the gate included, and the steps are in [operations](../operations.md#memory-limits).
+- `defaults.resources` is in the operator revision's digest, so an edit reaches each tenant in its window, and a tenant whose class waits for its grant or is gone keeps the figures its `Etcd` runs with.
 
 ## Code
 
@@ -78,4 +97,7 @@ Built; `internal/controller/workloads` holds the contexts of the pods Workloads 
 - `internal/controller/workloads/render.go` — `networkPolicies`; `rehearsalcopy.go` — `copyPolicy`.
 - `internal/etcddruid/networkpolicy.go` — the etcd's three policies and `ClientEgress`, the members' client rule Workloads uses.
 - `internal/operator/config.go` — `validateNetwork`; `network.go` — `TryNetwork`, the start's dry run; `revision.go` — the section in the digest.
+- `internal/operator/config.go` — `DefaultConfig`'s `defaults.resources` and `validateResources`; `charts/lodia/templates/configmap.yaml` renders every entry whole.
+- `api/v1alpha1/common_types.go` — `Resources.Requirements`, the merge by name, and its two rules.
+- `internal/goruntime` — `GOMEMLIMIT` and `GOGC`; `internal/controller/workloads/render.go` — `goRuntime`; `internal/etcddruid/render.go` — `spec.etcd.env`.
 - `.claude/rules/control-plane-pods.md` — the rule for a new container or pod.

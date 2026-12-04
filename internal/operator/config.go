@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/netip"
 	"os"
@@ -15,10 +16,13 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
 
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/egress"
 )
@@ -45,6 +49,17 @@ type Config struct {
 	Fleet       FleetConfig       `json:"fleet"`
 	Controllers ControllersConfig `json:"controllers"`
 	Network     egress.Network    `json:"network"`
+	Defaults    DefaultsConfig    `json:"defaults"`
+}
+
+// DefaultsConfig holds what every control plane runs with where its own
+// objects set nothing.
+type DefaultsConfig struct {
+	// Resources are the requests and limits of each container named in
+	// contract.ResourceContainers, which a ControlPlane's and a
+	// DatastoreClass's resources merge over by resource name. An entry a file
+	// names replaces the compiled one whole.
+	Resources map[string]lodiav1alpha1.Resources `json:"resources"`
 }
 
 // ControllersConfig holds each controller's settings, by the controller's
@@ -117,6 +132,24 @@ func DefaultConfig() Config {
 			HealthNodes: ControllerConfig{100}, Workloads: ControllerConfig{10}, Rehearsal: ControllerConfig{10},
 		},
 		Network: egress.Default(),
+		Defaults: DefaultsConfig{Resources: map[string]lodiav1alpha1.Resources{
+			"kube-apiserver":                figures("100m", "256Mi", "4Gi"),
+			"kube-controller-manager":       figures("50m", "64Mi", "2Gi"),
+			"kube-scheduler":                figures("20m", "32Mi", "1Gi"),
+			"konnectivity-server":           figures("20m", "32Mi", "512Mi"),
+			"lodia-tunnel":                  figures("10m", "32Mi", "1Gi"),
+			"lodia-signer":                  figures("10m", "16Mi", "128Mi"),
+			"konnectivity-gate":             figures("10m", "16Mi", "128Mi"),
+			contract.EtcdResources:          figures("50m", "128Mi", "2Gi"),
+			contract.BackupRestoreResources: figures("50m", "128Mi", "1Gi"),
+		}},
+	}
+}
+
+func figures(cpu, memory, memoryLimit string) lodiav1alpha1.Resources {
+	return lodiav1alpha1.Resources{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)},
+		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(memoryLimit)},
 	}
 }
 
@@ -148,7 +181,50 @@ func LoadConfig(path string) (Config, error) {
 	if err := validateNetwork(cfg.Network); err != nil {
 		return Config{}, err
 	}
+	if err := validateResources(cfg.Defaults.Resources); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
+}
+
+// validateResources refuses what a ControlPlane's resources refuse, a CPU
+// limit, which a ControlPlane's CPU request would drop under the merge by
+// name, and a zero ephemeral-storage limit, at which the kubelet would evict
+// every pod of the container. A request needs no limit here: a platform may
+// leave a container without one.
+func validateResources(defaults map[string]lodiav1alpha1.Resources) error {
+	for _, container := range slices.Sorted(maps.Keys(defaults)) {
+		if !slices.Contains(contract.ResourceContainers(), container) {
+			return fmt.Errorf("defaults.resources.%s names no container, want one of %s", container, strings.Join(contract.ResourceContainers(), ", "))
+		}
+		figures := defaults[container]
+		for _, list := range []struct {
+			name      string
+			resources corev1.ResourceList
+		}{{"requests", figures.Requests}, {"limits", figures.Limits}} {
+			for _, name := range slices.Sorted(maps.Keys(list.resources)) {
+				field := fmt.Sprintf("defaults.resources.%s.%s.%s", container, list.name, name)
+				quantity := list.resources[name]
+				switch {
+				case name != corev1.ResourceCPU && name != corev1.ResourceMemory && name != corev1.ResourceEphemeralStorage:
+					return fmt.Errorf("%s: a control plane container takes cpu, memory and ephemeral-storage alone", field)
+				case quantity.Sign() < 0:
+					return fmt.Errorf("%s is %s: a quantity cannot be negative", field, quantity.String())
+				case list.name == "limits" && name == corev1.ResourceCPU:
+					return fmt.Errorf("%s is set: Lodia sets no CPU limit: a ControlPlane that names a CPU request alone would drop it under the merge by name, and Go lowers GOMAXPROCS to it", field)
+				case list.name == "limits" && name == corev1.ResourceEphemeralStorage && quantity.IsZero():
+					return fmt.Errorf("%s is zero: the kubelet evicts a pod whose use passes its limit, so every pod of the container would be evicted", field)
+				}
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(figures.Requests)) {
+			request := figures.Requests[name]
+			if limit, ok := figures.Limits[name]; ok && request.Cmp(limit) > 0 {
+				return fmt.Errorf("defaults.resources.%s.requests.%s is %s, above its limit %s: a request cannot exceed its limit", container, name, request.String(), limit.String())
+			}
+		}
+	}
+	return nil
 }
 
 // validateNetwork checks what the start's dry run cannot: a rule the API

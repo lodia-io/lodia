@@ -22,6 +22,7 @@ var etcdFields = []struct{ class, etcd string }{
 	{"spec.etcd.autoCompaction.retention", "spec.sharedConfig.autoCompactionRetention"},
 	{"spec.etcd.defragmentation.schedule", "spec.etcd.defragmentationSchedule"},
 	{"spec.etcd.resources", "spec.etcd.resources"},
+	{"spec.etcd.sidecarResources", "spec.backup.resources"},
 	{"spec.storage.className", "spec.storageClass"},
 	{"spec.storage.size", "spec.storageCapacity"},
 	{"spec.backup.store.provider", "spec.backup.store.provider"},

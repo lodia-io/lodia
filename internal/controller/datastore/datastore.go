@@ -82,6 +82,9 @@ type Reconciler struct {
 	// Network is the operator configuration's network section, the egress of
 	// the etcd's NetworkPolicies.
 	Network egress.Network
+	// Resources are the operator configuration's defaults.resources, which
+	// the Etcd's etcd and sidecar resources merge over.
+	Resources map[string]lodiav1alpha1.Resources
 	// EtcdClient connects to the etcd of a ControlPlane; the caller closes it.
 	EtcdClient func(ctx context.Context, etcd *etcddruid.Store) (*clientv3.Client, error)
 	// Clock spaces the full snapshots a restore asks for again, keeps a
@@ -531,8 +534,9 @@ func (r *Reconciler) readInputs(ctx context.Context, p *pass) (*outcome, error) 
 	if err != nil {
 		return nil, err
 	}
-	// A recorded class that is gone stops only its own edits: the Etcd keeps
-	// what the class gave it and still takes new certificate generations.
+	// A recorded class that is gone stops its own edits and new defaults: the
+	// Etcd keeps what the class and the defaults gave it and still takes new
+	// certificate generations.
 	// Claims are outside the cache, so deleting them brings no event.
 	if class == nil && current == nil {
 		var requeueAfter time.Duration
@@ -688,7 +692,7 @@ func (r *Reconciler) renderEtcd(ctx context.Context, p *pass) error {
 		return nil
 	}
 	var capped string
-	p.rendered, capped = r.Druid.Render(cp, class, p.namespaceUID, p.generation, p.current, p.claims, p.rollout, p.members)
+	p.rendered, capped = r.Druid.Render(cp, class, p.namespaceUID, p.generation, p.current, p.claims, p.rollout, p.members, r.Resources)
 	p.rendered.Stamp(r.Revision)
 	if p.keep {
 		capped = p.current.KeptCap(p.class)

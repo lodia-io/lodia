@@ -18,8 +18,9 @@ const maxRevisionLength = 128
 
 // Revision is the operator revision, "<version>+<digest>"
 // (docs/decisions/upgrades-and-maintenance-windows.md). The configuration's
-// sections a render reads go in by encoding/json, which sorts a map's keys
-// and follows pointers, so that equal values give one digest at every start.
+// sections a render reads go in by encoding/json, which sorts a map's keys,
+// follows pointers and writes a quantity in its canonical form, so that equal
+// values give one digest at every start.
 func (in Inputs) Revision() (string, error) {
 	if in.Version == "" {
 		return "", errors.New("the operator was built without a version: set VERSION when building it with ko")
@@ -27,7 +28,7 @@ func (in Inputs) Revision() (string, error) {
 	if !utf8.ValidString(in.Version) {
 		return "", fmt.Errorf("the operator's version %q is not UTF-8, which status fields would not hold as written", in.Version)
 	}
-	rendered, err := json.Marshal([]any{in.Config.Network})
+	rendered, err := json.Marshal([]any{in.Config.Network, in.Config.Defaults.Resources})
 	if err != nil {
 		return "", fmt.Errorf("encode the configuration for the operator revision: %w", err)
 	}

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -19,11 +20,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/conversion"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
 
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/controller/health"
@@ -53,6 +56,13 @@ var semantic = func() conversion.Equalities {
 	return e
 }()
 
+func figures(cpu, memory, memoryLimit string) lodiav1alpha1.Resources {
+	return lodiav1alpha1.Resources{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)},
+		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(memoryLimit)},
+	}
+}
+
 func seconds(s float64) metav1.Duration {
 	return metav1.Duration{Duration: time.Duration(s * float64(time.Second))}
 }
@@ -74,6 +84,17 @@ func TestWithoutAFileTheDefaultsApply(t *testing.T) {
 			Rehearsal: workers(10),
 		},
 		Network: egress.Network{DNSPorts: []int32{53}, ManagementAPIPorts: []int32{443, 6443}},
+		Defaults: operator.DefaultsConfig{Resources: map[string]lodiav1alpha1.Resources{
+			"kube-apiserver":          figures("100m", "256Mi", "4Gi"),
+			"kube-controller-manager": figures("50m", "64Mi", "2Gi"),
+			"kube-scheduler":          figures("20m", "32Mi", "1Gi"),
+			"konnectivity-server":     figures("20m", "32Mi", "512Mi"),
+			"lodia-tunnel":            figures("10m", "32Mi", "1Gi"),
+			"lodia-signer":            figures("10m", "16Mi", "128Mi"),
+			"konnectivity-gate":       figures("10m", "16Mi", "128Mi"),
+			"etcd":                    figures("50m", "128Mi", "2Gi"),
+			"etcd-backup-restore":     figures("50m", "128Mi", "1Gi"),
+		}},
 	}
 	got, err := operator.LoadConfig("")
 	if err != nil || !semantic.DeepEqual(got, want) {
@@ -103,6 +124,7 @@ func TestTheChartsValuesAreTheDefaults(t *testing.T) {
 		Fleet       operator.FleetConfig       `json:"fleet"`
 		Controllers operator.ControllersConfig `json:"controllers"`
 		Network     egress.Network             `json:"network"`
+		Defaults    operator.DefaultsConfig    `json:"defaults"`
 	}
 	if err := yaml.Unmarshal(raw, &values); err != nil {
 		t.Fatal(err)
@@ -119,11 +141,14 @@ func TestTheChartsValuesAreTheDefaults(t *testing.T) {
 	if want := operator.DefaultConfig().Network; !semantic.DeepEqual(values.Network, want) {
 		t.Errorf("the chart's network values are %+v, want the operator's defaults %+v", values.Network, want)
 	}
+	if want := operator.DefaultConfig().Defaults; !semantic.DeepEqual(values.Defaults, want) {
+		t.Errorf("the chart's defaults values are %+v, want the operator's defaults %+v", values.Defaults, want)
+	}
 	fromChart, compiled := revisionInputs(), revisionInputs()
 	fromChart.Config, compiled.Config = operator.DefaultConfig(), operator.DefaultConfig()
-	fromChart.Config.Network = values.Network
+	fromChart.Config.Network, fromChart.Config.Defaults = values.Network, values.Defaults
 	if a, b := revisionOf(t, fromChart), revisionOf(t, compiled); a != b {
-		t.Errorf("the chart's network values give the revision %q, the operator's defaults %q", a, b)
+		t.Errorf("the chart's network and defaults values give the revision %q, the operator's defaults %q", a, b)
 	}
 }
 
@@ -417,5 +442,124 @@ func TestARuleWithPortsAndNoPeerIsTheAdviceForEveryAddress(t *testing.T) {
 	_, err := load(t, "network:\n  storeEgress:\n  - to:\n    - ipBlock:\n        cidr: 0.0.0.0/0\n")
 	if err == nil || !strings.Contains(err.Error(), "ports and no peer, which admits any address on its ports") {
 		t.Errorf("a /0 gives %v, want the advice of a rule with ports and no peer", err)
+	}
+}
+
+func TestTheDefaultResourcesComeFromTheFileEntryByEntry(t *testing.T) {
+	got, err := load(t, `defaults:
+  resources:
+    kube-apiserver:
+      limits:
+        memory: 8Gi
+    kube-scheduler: null
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := operator.DefaultConfig()
+	want.Defaults.Resources["kube-apiserver"] = lodiav1alpha1.Resources{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("8Gi")}}
+	want.Defaults.Resources["kube-scheduler"] = lodiav1alpha1.Resources{}
+	if !semantic.DeepEqual(got.Defaults, want.Defaults) {
+		t.Errorf("the file gives %+v, want %+v: an entry it names replaced whole, one set to null emptied, the others kept", got.Defaults, want.Defaults)
+	}
+	got, err = load(t, "defaults:\n  resources:\n    etcd:\n      requests:\n        memory: \"0\"\n      limits:\n        memory: null\n")
+	request, requested := got.Defaults.Resources["etcd"].Requests[corev1.ResourceMemory]
+	limit, limited := got.Defaults.Resources["etcd"].Limits[corev1.ResourceMemory]
+	if err != nil || !requested || !request.IsZero() || !limited || !limit.IsZero() {
+		t.Errorf("a zero request and a null limit give %+v, %v, want both accepted as zero", got.Defaults.Resources["etcd"], err)
+	}
+}
+
+func TestDefaultResourcesThatPodsOrTheMergeWouldRefuseRefuseToStart(t *testing.T) {
+	for _, c := range []struct{ name, entry, refused string }{
+		{"claims", "claims: [{name: gpu}]", `"claims"`},
+		{"a misspelt key", "requets: {cpu: 1m}", `"requets"`},
+		{"a resource name", "requests: {nvidia.com/gpu: 1}", "defaults.resources.etcd.requests.nvidia.com/gpu: a control plane container takes cpu, memory and ephemeral-storage alone"},
+		{"a negative request", "requests: {memory: -1Mi}", "defaults.resources.etcd.requests.memory is -1Mi: a quantity cannot be negative"},
+		{"a negative limit", "limits: {memory: -1Mi}", "defaults.resources.etcd.limits.memory is -1Mi: a quantity cannot be negative"},
+		{"a request above its limit", "requests: {memory: 2Gi}\n      limits: {memory: 1Gi}", "defaults.resources.etcd.requests.memory is 2Gi, above its limit 1Gi"},
+		{"a CPU limit", "limits: {cpu: \"2\"}", "defaults.resources.etcd.limits.cpu is set: Lodia sets no CPU limit"},
+		{"a zero ephemeral-storage limit", "limits: {ephemeral-storage: \"0\"}", "defaults.resources.etcd.limits.ephemeral-storage is zero"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got, err := load(t, "defaults:\n  resources:\n    etcd:\n      "+c.entry+"\n"); err == nil || !strings.Contains(err.Error(), c.refused) {
+				t.Errorf("LoadConfig returned %+v, %v, want an error that names %s", got.Defaults, err, c.refused)
+			}
+		})
+	}
+	if _, err := load(t, "defaults:\n  resources:\n    kube-schedular: {}\n"); err == nil || !strings.Contains(err.Error(), "defaults.resources.kube-schedular names no container") {
+		t.Errorf("a misspelt container gives %v, want it refused", err)
+	}
+	if _, err := load(t, "defaults:\n  resource: {}\n"); err == nil || !strings.Contains(err.Error(), `"resource"`) {
+		t.Errorf("a misspelt key of the defaults section gives %v, want it refused", err)
+	}
+}
+
+func TestTheChartRendersTheDefaultResourcesEntryByEntry(t *testing.T) {
+	helm, err := exec.LookPath("helm")
+	if err != nil {
+		t.Skip("helm is not on the PATH; make verify installs it")
+	}
+	chart := filepath.Join(t.TempDir(), "lodia")
+	if err := os.CopyFS(chart, os.DirFS(filepath.Join("..", "..", "charts", "lodia"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(chart, "charts")); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(chart, "Chart.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta map[string]any
+	if err := yaml.Unmarshal(raw, &meta); err != nil {
+		t.Fatal(err)
+	}
+	delete(meta, "dependencies")
+	if raw, err = yaml.Marshal(meta); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(chart, "Chart.yaml"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	render := func(t *testing.T, values string) (operator.Config, error) {
+		t.Helper()
+		dir := t.TempDir()
+		file := filepath.Join(dir, "values.yaml")
+		if err := os.WriteFile(file, []byte(values), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.CommandContext(t.Context(), helm, "template", "lodia", chart, "--kubeconfig", filepath.Join(dir, "none"), "--namespace", "lodia-system",
+			"--show-only", "templates/configmap.yaml", "--values", file).Output()
+		if err != nil {
+			t.Fatalf("render the chart: %v", err)
+		}
+		var rendered corev1.ConfigMap
+		if err := yaml.Unmarshal(out, &rendered); err != nil {
+			t.Fatal(err)
+		}
+		return load(t, rendered.Data["config.yaml"])
+	}
+	got, err := render(t, "defaults:\n  resources:\n    kube-apiserver:\n      limits: null\n    kube-scheduler: null\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := operator.DefaultConfig()
+	want.Defaults.Resources["kube-apiserver"] = lodiav1alpha1.Resources{Requests: want.Defaults.Resources["kube-apiserver"].Requests}
+	want.Defaults.Resources["kube-scheduler"] = lodiav1alpha1.Resources{}
+	if !semantic.DeepEqual(got.Defaults, want.Defaults) {
+		t.Errorf("the chart gives %+v, want %+v: kube-apiserver without a limit, kube-scheduler empty, the others as compiled", got.Defaults, want.Defaults)
+	}
+	got, err = render(t, "")
+	if err != nil || !semantic.DeepEqual(got, operator.DefaultConfig()) {
+		t.Errorf("the chart's own values give %+v, %v, want the compiled defaults", got, err)
+	}
+	fromChart, compiled := revisionInputs(), revisionInputs()
+	fromChart.Config, compiled.Config = got, operator.DefaultConfig()
+	if a, b := revisionOf(t, fromChart), revisionOf(t, compiled); a != b {
+		t.Errorf("the chart's own values give the revision %q, the compiled defaults %q", a, b)
+	}
+	if _, err := render(t, "defaults:\n  resources:\n    kube-schedular:\n      requests:\n        cpu: 1m\n"); err == nil || !strings.Contains(err.Error(), "kube-schedular") {
+		t.Errorf("a misspelt container through the chart gives %v, want it refused", err)
 	}
 }

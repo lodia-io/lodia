@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -96,6 +97,7 @@ func TestTheRenderIsPinned(t *testing.T) {
 			endpoint:    &c.status,
 			etcd:        []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team-a.svc", Port: 2379}},
 			hashes:      map[string]string{apiServer: "api-hash", controllerManager: "cm-hash"},
+			defaults:    chartDefaults(t),
 		}).deployments() {
 			objects = append(objects, d)
 		}
@@ -137,7 +139,7 @@ func TestEveryContainerOfEveryPodRunsRestrictedOnAReadOnlyRoot(t *testing.T) {
 		},
 	}
 	r := copyRendering(t, cp, lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "api.dev.example.test", Port: 443}, InCluster: lodiav1alpha1.HostPort{Host: "240.0.0.1", Port: 6443}})
-	pods := map[string]corev1.PodSpec{"copy": r.rehearsalCopy("v1.37.1", 1, resource.MustParse("4Gi"), nil).Spec}
+	pods := map[string]corev1.PodSpec{"copy": r.rehearsalCopy("v1.37.1", 1, resource.MustParse("4Gi"), members(t)).Spec}
 	for _, d := range r.deployments() {
 		pods[d.Name] = d.Spec.Template.Spec
 	}
@@ -163,6 +165,56 @@ func TestEveryContainerOfEveryPodRunsRestrictedOnAReadOnlyRoot(t *testing.T) {
 	}
 	if want := 5 + 1 + 1 + 5; containers != want {
 		t.Errorf("the pods hold %d containers, want %d", containers, want)
+	}
+}
+
+func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing.T) {
+	cp := &lodiav1alpha1.ControlPlane{
+		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001"},
+		Spec: lodiav1alpha1.ControlPlaneSpec{
+			Version: "v1.37.1",
+			Endpoint: lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{
+				Hostnames: lodiav1alpha1.GatewayHostnames{APIServer: "api.dev.example.test", Konnectivity: "konnectivity.dev.example.test", Tunnel: "tunnel.dev.example.test"},
+			}},
+			Network: lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+		},
+	}
+	r := copyRendering(t, cp, lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "api.dev.example.test", Port: 443}, InCluster: lodiav1alpha1.HostPort{Host: "240.0.0.1", Port: 6443}})
+	seen := map[string]bool{}
+	for _, d := range r.deployments() {
+		component := d.Labels[lodiav1alpha1.ComponentLabel]
+		pod := d.Spec.Template.Spec
+		for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
+			seen[c.Name] = true
+			limit := c.Resources.Limits.Memory()
+			if limit.IsZero() {
+				t.Errorf("%s's %s has no memory limit", d.Name, c.Name)
+			}
+			want := []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: strconv.FormatInt(limit.Value()/10*9, 10)}}
+			if c.Name == component {
+				want = append(want, corev1.EnvVar{Name: "GOGC", Value: "50"})
+			}
+			if !slices.Equal(c.Env, want) {
+				t.Errorf("%s's %s runs with %v, want %v", d.Name, c.Name, c.Env, want)
+			}
+		}
+	}
+	if want := []string{"konnectivity-gate", "konnectivity-server", "kube-apiserver", "kube-controller-manager", "kube-scheduler", "lodia-signer", "lodia-tunnel"}; !slices.Equal(slices.Sorted(maps.Keys(seen)), want) {
+		t.Errorf("the Deployments hold %v, want %v", slices.Sorted(maps.Keys(seen)), want)
+	}
+	r.defaults[scheduler] = lodiav1alpha1.Resources{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("32Mi")}}
+	r.defaults["lodia-signer"] = lodiav1alpha1.Resources{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("0")}, Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("0")}}
+	if env := r.scheduler().Spec.Template.Spec.Containers[0].Env; !slices.Equal(env, []corev1.EnvVar{{Name: "GOGC", Value: "50"}}) {
+		t.Errorf("the scheduler without a memory limit runs with %v, want GOGC alone", env)
+	}
+	for _, c := range r.apiServer().Spec.Template.Spec.InitContainers {
+		if c.Name == "lodia-signer" && len(c.Env) != 0 {
+			t.Errorf("the signer with a zero memory limit runs with %v, want no GOMEMLIMIT", c.Env)
+		}
+	}
+	r.defaults[apiServer] = lodiav1alpha1.Resources{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("10Gi")}}
+	if env := r.apiServer().Spec.Template.Spec.Containers[0].Env; !slices.Equal(env, []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "9663676416"}, {Name: "GOGC", Value: "50"}}) {
+		t.Errorf("kube-apiserver under a limit of 10Gi runs with %v", env)
 	}
 }
 

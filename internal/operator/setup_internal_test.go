@@ -17,6 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -119,29 +120,38 @@ func TestTheDatastoreControllerAndTheBackupReconcilerShareOneBoundOfStoreCalls(t
 
 func TestTheRehearsalRunsOnTheFilesLimit(t *testing.T) {
 	in := Inputs{Config: DefaultConfig(), SignerImage: "signer", OperatorNamespace: "lodia"}
-	if got := newRehearsal(nil, nil, nil, in); got.MaxConcurrent != 5 || got.SignerImage != "signer" || got.OperatorNamespace != "lodia" {
+	if got := newRehearsal(nil, nil, nil, nil, in); got.MaxConcurrent != 5 || got.SignerImage != "signer" || got.OperatorNamespace != "lodia" {
 		t.Errorf("at the defaults the rehearsal runs %d copies with %q in %q, want 5 with signer in lodia", got.MaxConcurrent, got.SignerImage, got.OperatorNamespace)
 	}
 	for _, limit := range []int{0, 2} {
 		in.Config.Fleet.MaxConcurrentRehearsals = limit
-		if got := newRehearsal(nil, nil, nil, in).MaxConcurrent; got != limit {
+		if got := newRehearsal(nil, nil, nil, nil, in).MaxConcurrent; got != limit {
 			t.Errorf("with fleet.maxConcurrentRehearsals %d the rehearsal runs %d copies", limit, got)
 		}
 	}
 }
 
-func TestTheNetworkSectionReachesEveryPolicysWriter(t *testing.T) {
+func TestTheNetworkSectionAndTheDefaultResourcesReachEveryRender(t *testing.T) {
 	in := Inputs{Config: DefaultConfig(), SignerImage: "signer", OperatorNamespace: "lodia"}
 	in.Config.Network.DNSPorts = []int32{5353}
 	in.Config.Network.BlockedCIDRs = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}
 	in.Config.Network.APIServerEgress = []networkingv1.NetworkPolicyEgressRule{{Ports: []networkingv1.NetworkPolicyPort{{Port: new(intstr.FromInt32(8443))}}}}
 	in.Config.Network.StoreEgress = []networkingv1.NetworkPolicyEgressRule{{Ports: []networkingv1.NetworkPolicyPort{{Port: new(intstr.FromInt32(7070))}}}}
 	in.Config.Network.ManagementAPIPorts = []int32{8443}
+	in.Config.Defaults.Resources = map[string]lodiav1alpha1.Resources{"etcd": {Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("3Gi")}}}
 	c := newControllers(managerOf{cache: cacheOf{secrets: secretsOf{}}, reader: &liveSecrets{secrets: secretsOf{}}}, in, "v1.0.0+0")
 	for name, got := range map[string]egress.Network{"Workloads": c.workloads.Network, "the Datastore controller": c.datastore.Network, "the rehearsal": c.rehearsal.Network} {
 		if !reflect.DeepEqual(got, in.Config.Network) {
 			t.Errorf("%s renders with the network section %+v, want the file's %+v", name, got, in.Config.Network)
 		}
+	}
+	for name, got := range map[string]map[string]lodiav1alpha1.Resources{"Workloads": c.workloads.Resources, "the Datastore controller": c.datastore.Resources, "the rehearsal": c.rehearsal.Resources} {
+		if !reflect.DeepEqual(got, in.Config.Defaults.Resources) {
+			t.Errorf("%s renders with the default resources %+v, want the file's %+v", name, got, in.Config.Defaults.Resources)
+		}
+	}
+	if c.rehearsal.Druid == nil || c.rehearsal.Druid != c.datastore.Druid {
+		t.Errorf("the rehearsal reads the Etcd through %p and the Datastore controller renders it through %p, want one engine", c.rehearsal.Druid, c.datastore.Druid)
 	}
 }
 

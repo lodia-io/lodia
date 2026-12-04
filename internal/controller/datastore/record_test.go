@@ -38,7 +38,7 @@ func leftAlone(t *testing.T) string {
 }
 
 func recorder(c client.WithWatch, reader client.Reader, latches *datastore.Latches) *datastore.Reconciler {
-	return &datastore.Reconciler{Client: c, Reader: reader, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Revision: revision, Clock: clock.RealClock{}, Latches: latches}
+	return &datastore.Reconciler{Client: c, Reader: reader, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Clock: clock.RealClock{}, Latches: latches}
 }
 
 func pass(t *testing.T, r *datastore.Reconciler, cp *lodiav1alpha1.ControlPlane) (ctrl.Result, error) {

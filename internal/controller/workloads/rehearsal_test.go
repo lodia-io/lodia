@@ -14,6 +14,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,8 +41,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/testenv"
 	"go.lodia.io/lodia/internal/versions"
 )
@@ -537,7 +540,99 @@ func TestTheCopyIsAdmittedInANamespaceThatEnforcesRestricted(t *testing.T) {
 	}
 	cp := readyForRehearsal(t, create(t, ns.Name, loadBalancer()))
 	startRehearsal(t, cp)
-	eventuallyCopy(t, cp, get(t, cp).Generation)
+	pod := eventuallyCopy(t, cp, get(t, cp).Generation)
+	for _, c := range slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers) {
+		limit := c.Resources.Limits.Memory()
+		if limit.IsZero() {
+			t.Errorf("the copy's %s has no memory limit", c.Name)
+		}
+		if _, set := c.Resources.Limits[corev1.ResourceEphemeralStorage]; set {
+			t.Errorf("the copy's %s has an ephemeral-storage limit", c.Name)
+		}
+		want := []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: strconv.FormatInt(limit.Value()/10*9, 10)}}
+		if c.Name == "kube-apiserver" || c.Name == "etcd" {
+			want = append(want, corev1.EnvVar{Name: "GOGC", Value: "50"})
+		}
+		if !slices.Equal(c.Env, want) {
+			t.Errorf("the copy's %s runs with %v, want %v", c.Name, c.Env, want)
+		}
+	}
+}
+
+func copysEtcd(t *testing.T, pod *corev1.Pod) corev1.Container {
+	t.Helper()
+	i := slices.IndexFunc(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == "etcd" })
+	if i < 0 {
+		t.Fatalf("the copy has no etcd: %+v", pod.Spec.InitContainers)
+	}
+	return pod.Spec.InitContainers[i]
+}
+
+func TestACopyWaitsForTheTenantsEtcdAndRunsItsDefaultQuotaWhenItNamesNone(t *testing.T) {
+	cp := controlPlane(t, loadBalancer())
+	setTargetAt(t, cp, rehearsedFrom, "")
+	applyStatus(t, cp, "test/endpoint", map[string]any{"endpoint": map[string]any{
+		"apiServer":    map[string]any{"host": lbAddress, "port": int64(443)},
+		"konnectivity": map[string]any{"host": lbAddress, "port": int64(8132)},
+		"inCluster":    map[string]any{"host": "240.0.0.1", "port": int64(6443)},
+	}})
+	applyStatus(t, cp, "test/datastore", map[string]any{"datastore": map[string]any{
+		"endpoints": []any{map[string]any{"host": "dev-etcd-client." + cp.Namespace + ".svc", "port": int64(2379)}},
+		"members":   map[string]any{"total": int64(1), "ready": int64(1)},
+	}})
+	writeKubeconfig(t, cp)
+	startRehearsal(t, cp)
+	r := newRehearsal()
+	testenv.Eventually(t, func() error {
+		result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+		if err != nil {
+			return err
+		}
+		if result.RequeueAfter != 30*time.Second {
+			return fmt.Errorf("a rehearsal without the tenant's Etcd ends its pass with %+v, want a look again in 30s", result)
+		}
+		return nil
+	})
+	expectNoCopy(t, cp)
+	if err := druidtest.Etcd(t.Context(), k8s, cp.Namespace, cp.Name, nil, (*lodiav1alpha1.Resources)(nil).Requirements(resources[contract.EtcdResources])); err != nil {
+		t.Fatal(err)
+	}
+	poke(t, cp)
+	etcd := copysEtcd(t, eventuallyCopy(t, cp, get(t, cp).Generation))
+	if !slices.Contains(etcd.Command, "--quota-backend-bytes=4294967296") {
+		t.Errorf("the copy of an Etcd without a quota runs etcd with %v, want the default quota", etcd.Command)
+	}
+}
+
+func TestTheCopysEtcdTakesTheTenantsEtcdFiguresWhenItsClassIsGone(t *testing.T) {
+	cp := controlPlaneForRehearsal(t)
+	applyStatus(t, cp, "test/datastore-class", map[string]any{"datastore": map[string]any{
+		"class": map[string]any{"name": "gone-" + cp.Namespace, "uid": "c1a55000-0000-4000-8000-000000000001", "generation": int64(3)},
+	}})
+	raised := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("1Gi")},
+		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("6Gi")},
+	}
+	if err := druidtest.Etcd(t.Context(), k8s, cp.Namespace, cp.Name, new(resource.MustParse("12Gi")), raised); err != nil {
+		t.Fatal(err)
+	}
+	startRehearsal(t, cp)
+	pod := eventuallyCopy(t, cp, get(t, cp).Generation)
+	etcd := copysEtcd(t, pod)
+	if !slices.Contains(etcd.Command, "--quota-backend-bytes=12884901888") {
+		t.Errorf("the copy runs etcd with %v, want the Etcd's quota", etcd.Command)
+	}
+	for _, c := range pod.Spec.InitContainers {
+		if c.Name != "snapshot" && c.Name != "restore" && c.Name != "etcd" {
+			continue
+		}
+		if !equality.Semantic.DeepEqual(c.Resources, raised) {
+			t.Errorf("the copy's %s has %+v, want the Etcd's %+v", c.Name, c.Resources, raised)
+		}
+		if c.Env[0] != (corev1.EnvVar{Name: "GOMEMLIMIT", Value: "5798205846"}) {
+			t.Errorf("the copy's %s runs with %v, want GOMEMLIMIT from the Etcd's limit", c.Name, c.Env)
+		}
+	}
 }
 
 func TestACopyThatDoesNotAnswerIsReadAgainAndNotFailed(t *testing.T) {

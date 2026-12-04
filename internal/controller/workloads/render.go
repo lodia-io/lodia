@@ -16,7 +16,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
@@ -33,6 +32,7 @@ import (
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/envoygateway"
 	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/goruntime"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -310,6 +310,8 @@ type rendering struct {
 	etcd        []lodiav1alpha1.HostPort
 	hashes      map[string]string
 	network     egress.Network
+	// defaults are the operator configuration's defaults.resources.
+	defaults map[string]lodiav1alpha1.Resources
 	// held keeps a restored ControlPlane's controller manager at 0 replicas,
 	// with the pod template it runs once released.
 	held bool
@@ -377,7 +379,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 		// @todo: kube-apiserver closes its signer connection on SIGTERM (kubernetes#142980), so the shutdown delay is a preStop sleep; undo with todo.md's signer item.
 		Lifecycle: &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Sleep: &corev1.SleepAction{Seconds: int64(shutdownDelay / time.Second)}}},
-		Resources: resources(settings.Resources, "100m", "256Mi"),
+		Resources: r.resources(apiServer, settings.Resources),
 		VolumeMounts: mounts(
 			"serving", "client-ca", "kubelet-client", "front-proxy-ca", "front-proxy-client",
 			"etcd-ca", "etcd-client", "encryption", "authentication", "egress",
@@ -425,8 +427,9 @@ func (r rendering) apiServer() *appsv1.Deployment {
 			InitialDelaySeconds: 10,
 			PeriodSeconds:       10,
 		},
-		Resources:    resources(nil, "20m", "32Mi"),
-		VolumeMounts: append(mounts("konnectivity-server", "konnectivity-kubeconfig"), corev1.VolumeMount{Name: "konnectivity-socket", MountPath: "/run/konnectivity"}),
+		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+		Resources:                r.resources("konnectivity-server", nil),
+		VolumeMounts:             append(mounts("konnectivity-server", "konnectivity-kubeconfig"), corev1.VolumeMount{Name: "konnectivity-socket", MountPath: "/run/konnectivity"}),
 	}
 	signer := corev1.Container{
 		Name:          "lodia-signer",
@@ -442,7 +445,8 @@ func (r rendering) apiServer() *appsv1.Deployment {
 			ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(8081)}},
 			PeriodSeconds: 10,
 		},
-		Resources: resources(nil, "10m", "16Mi"),
+		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+		Resources:                r.resources("lodia-signer", nil),
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: "signer-socket", MountPath: "/run/signer"},
 			{Name: "sa-keys", MountPath: "/keys", ReadOnly: true},
@@ -496,8 +500,9 @@ func (r rendering) gate() corev1.Container {
 			"--kubeconfig=/etc/lodia/konnectivity-kubeconfig/" + lodiav1alpha1.KubeconfigKey,
 			"--metrics=http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(konnectivityAdminPort)) + "/metrics",
 		},
-		Resources:    resources(nil, "10m", "16Mi"),
-		VolumeMounts: mounts("konnectivity-kubeconfig"),
+		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+		Resources:                r.resources("konnectivity-gate", nil),
+		VolumeMounts:             mounts("konnectivity-kubeconfig"),
 	}
 }
 
@@ -520,11 +525,12 @@ func (r rendering) tunnel(gateway lodiav1alpha1.GatewayEndpoint) corev1.Containe
 			"--upstream=127.0.0.1:" + strconv.Itoa(kubernetesPort),
 			"--health-probe-bind-address=:" + strconv.Itoa(tunnelHealthPort),
 		},
-		Ports:         []corev1.ContainerPort{{Name: "tunnel", ContainerPort: tunnelPort, Protocol: corev1.ProtocolTCP}},
-		StartupProbe:  &corev1.Probe{ProbeHandler: health, PeriodSeconds: 1, FailureThreshold: 30},
-		LivenessProbe: &corev1.Probe{ProbeHandler: *health.DeepCopy(), PeriodSeconds: 10},
-		Resources:     resources(nil, "10m", "32Mi"),
-		VolumeMounts:  mounts("tunnel-serving", "tunnel-ca"),
+		Ports:                    []corev1.ContainerPort{{Name: "tunnel", ContainerPort: tunnelPort, Protocol: corev1.ProtocolTCP}},
+		StartupProbe:             &corev1.Probe{ProbeHandler: health, PeriodSeconds: 1, FailureThreshold: 30},
+		LivenessProbe:            &corev1.Probe{ProbeHandler: *health.DeepCopy(), PeriodSeconds: 10},
+		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+		Resources:                r.resources("lodia-tunnel", nil),
+		VolumeMounts:             mounts("tunnel-serving", "tunnel-ca"),
 	}
 }
 
@@ -566,7 +572,7 @@ func (r rendering) controllerManager() *appsv1.Deployment {
 		LivenessProbe:            livenessProbe("/healthz", intstr.FromInt32(10257)),
 		StartupProbe:             startupProbe("/healthz", intstr.FromInt32(10257)),
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
-		Resources:                resources(settings.Resources, "50m", "64Mi"),
+		Resources:                r.resources(controllerManager, settings.Resources),
 		VolumeMounts:             mounts("kubeconfig", "client-ca", "front-proxy-ca", "kubelet-signer", "ca-bundle"),
 	}
 	d := r.deployment(controllerManager, defaultReplicas(cp), corev1.PodSpec{
@@ -607,7 +613,7 @@ func (r rendering) scheduler() *appsv1.Deployment {
 		LivenessProbe:            livenessProbe("/livez", intstr.FromInt32(10259)),
 		StartupProbe:             startupProbe("/livez", intstr.FromInt32(10259)),
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
-		Resources:                resources(settings.Resources, "20m", "32Mi"),
+		Resources:                r.resources(scheduler, settings.Resources),
 		VolumeMounts:             mounts("kubeconfig"),
 	}
 	return r.deployment(scheduler, defaultReplicas(cp), corev1.PodSpec{
@@ -624,6 +630,7 @@ func (r rendering) deployment(component string, replicas int32, pod corev1.PodSp
 	cp := r.cp
 	labels := podLabels(cp.Name, component)
 	restricted(&pod)
+	goRuntime(&pod, component)
 	pod.AutomountServiceAccountToken = new(false)
 	pod.EnableServiceLinks = new(false)
 	if p := cp.Spec.Placement; p != nil {
@@ -685,6 +692,16 @@ func restricted(pod *corev1.PodSpec) {
 				security.Capabilities.Add = []corev1.Capability{"NET_BIND_SERVICE"}
 			}
 			containers[i].SecurityContext = security
+		}
+	}
+}
+
+// goRuntime sets the Go runtime of every container of pod, each a Go
+// program, from its memory limit, with GOGC=50 on the component's own.
+func goRuntime(pod *corev1.PodSpec, component string) {
+	for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
+		for i := range containers {
+			containers[i].Env = goruntime.Env(containers[i].Resources, containers[i].Name == component)
 		}
 	}
 }
@@ -894,14 +911,10 @@ func httpsProbe(path string, port intstr.IntOrString, initialDelay, timeout, fai
 	}
 }
 
-func resources(override *lodiav1alpha1.Resources, cpu, memory string) corev1.ResourceRequirements {
-	if override != nil {
-		return override.Requirements()
-	}
-	return corev1.ResourceRequirements{Requests: corev1.ResourceList{
-		corev1.ResourceCPU:    resource.MustParse(cpu),
-		corev1.ResourceMemory: resource.MustParse(memory),
-	}}
+// resources are override merged over the operator's defaults for the
+// container named.
+func (r rendering) resources(container string, override *lodiav1alpha1.Resources) corev1.ResourceRequirements {
+	return override.Requirements(r.defaults[container])
 }
 
 func mounts(names ...string) []corev1.VolumeMount {

@@ -76,9 +76,16 @@ type EtcdSettings struct {
 	// +optional
 	Defragmentation Defragmentation `json:"defragmentation,omitzero"`
 
-	// resources of each member.
+	// resources of each member's etcd, merged by name over the operator's
+	// defaults.resources.etcd.
 	// +optional
 	Resources *Resources `json:"resources,omitempty"`
+
+	// sidecarResources of each member's backup-restore sidecar, which runs in
+	// every member, a class without a store included, merged by name over the
+	// operator's defaults.resources.etcd-backup-restore.
+	// +optional
+	SidecarResources *Resources `json:"sidecarResources,omitempty"`
 }
 
 // AutoCompaction is etcd's compaction mode and retention.

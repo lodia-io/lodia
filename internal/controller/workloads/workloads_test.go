@@ -43,8 +43,11 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/egress"
+	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/secretcache"
 	"go.lodia.io/lodia/internal/testenv"
@@ -63,7 +66,10 @@ var restartOnlySecrets = []lodiav1alpha1.Secret{
 	lodiav1alpha1.CABundleSecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.KonnectivityKubeconfigSecret, lodiav1alpha1.KonnectivityServerSecret,
 }
 
-var network = egress.Default()
+var (
+	network   = egress.Default()
+	resources = operator.DefaultConfig().Defaults.Resources
+)
 
 var (
 	k8s          client.WithWatch
@@ -146,9 +152,15 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "find the Gateway API module:", err)
 		os.Exit(1)
 	}
+	druid, err := druidtest.CRDs()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "etcd-druid's CRDs:", err)
+		os.Exit(1)
+	}
 	env := testenv.Start(testenv.Options{
 		Scheme:                 operator.Scheme(),
 		CRDDirs:                []string{filepath.Join(strings.TrimSpace(string(gatewayAPI)), "config", "crd", "standard"), filepath.Join("testdata", "envoy-gateway")},
+		CRDs:                   druid,
 		EnforceOwnerReferences: true,
 	})
 	k8s, etcd = env.Client, env.Etcd()
@@ -158,7 +170,10 @@ func TestMain(m *testing.M) {
 		Client: mgr.GetClient(), paused: map[client.ObjectKey]int64{}, targets: map[client.ObjectKey]*lodiav1alpha1.Target{},
 		conditions: map[client.ObjectKey][]metav1.Condition{}, dataHashes: map[client.ObjectKey]string{}, datastores: map[client.ObjectKey][]lodiav1alpha1.HostPort{},
 	}
-	reconciler := &workloads.Reconciler{Client: managerReads, Reader: apiReader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, BackendTrafficPolicy: true, Network: network, Revision: revision}
+	reconciler := &workloads.Reconciler{
+		Client: managerReads, Reader: apiReader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, BackendTrafficPolicy: true,
+		Network: network, Resources: resources, Revision: revision,
+	}
 	if err := reconciler.SetupWithManager(mgr, 1); err != nil {
 		env.Fatal("controller", err)
 	}
@@ -167,7 +182,7 @@ func TestMain(m *testing.M) {
 	newRehearsal = func() *workloads.RehearsalReconciler {
 		return &workloads.RehearsalReconciler{
 			Client: mgr.GetClient(), Reader: apiReader, Secrets: secrets, Clock: rehearsalClock, SignerImage: signerImage,
-			Network: network, OperatorNamespace: operatorNamespace, MaxConcurrent: 1, Timeout: 5 * time.Second, Dial: copies.dial,
+			Network: network, Resources: resources, Druid: &etcddruid.Engine{}, OperatorNamespace: operatorNamespace, MaxConcurrent: 1, Timeout: 5 * time.Second, Dial: copies.dial,
 		}
 	}
 	if err := newRehearsal().SetupWithManager(mgr, 2); err != nil {
@@ -528,7 +543,10 @@ func TestTheSpecIsRendered(t *testing.T) {
 		spec.APIServer = &lodiav1alpha1.APIServer{
 			ExtraArgs:    map[string]lodiav1alpha1.FlagValue{"max-requests-inflight": "700", "enable-admission-plugins": "PodSecurity,NodeRestriction"},
 			FeatureGates: map[string]bool{"B": false, "A": true},
-			Resources:    &lodiav1alpha1.Resources{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")}},
+			Resources: &lodiav1alpha1.Resources{
+				Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
+				Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("6Gi")},
+			},
 		}
 		spec.ControllerManager = &lodiav1alpha1.Component{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"terminated-pod-gc-threshold": "100", "controllers": "-ttl-controller"}}
 		spec.ServiceAccount = &lodiav1alpha1.ServiceAccount{Issuer: "https://issuer.example.com"}
@@ -545,8 +563,11 @@ func TestTheSpecIsRendered(t *testing.T) {
 	pod := api.Spec.Template.Spec
 	expectFlags(t, pod.Containers[0].Command, "--max-requests-inflight=700", "--feature-gates=A=true,B=false", "--service-account-issuer=https://issuer.example.com",
 		"--service-account-jwks-uri=https://"+lbAddress+"/openid/v1/jwks", "--enable-admission-plugins=NodeRestriction,PodSecurity")
-	if konnectivity := initContainer(t, pod, "konnectivity-server"); pod.Containers[0].Resources.Requests.Memory().String() != "1Gi" || !strings.HasSuffix(konnectivity.Image, ":v0.37.2") {
-		t.Errorf("the API server requests %v, konnectivity %s", pod.Containers[0].Resources.Requests, konnectivity.Image)
+	if konnectivity := initContainer(t, pod, "konnectivity-server"); pod.Containers[0].Resources.Requests.Memory().String() != "1Gi" || pod.Containers[0].Resources.Limits.Memory().String() != "6Gi" || !strings.HasSuffix(konnectivity.Image, ":v0.37.2") {
+		t.Errorf("the API server requests %v under %v, konnectivity %s", pod.Containers[0].Resources.Requests, pod.Containers[0].Resources.Limits, konnectivity.Image)
+	}
+	if env := pod.Containers[0].Env; !slices.Equal(env, []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "5798205846"}, {Name: "GOGC", Value: "50"}}) {
+		t.Errorf("the API server under a limit of 6Gi runs with %v", env)
 	}
 	for _, component := range []string{"kube-apiserver", "kube-controller-manager", "kube-scheduler"} {
 		pod := eventuallyDeployment(t, cp, component).Spec.Template.Spec
@@ -955,7 +976,7 @@ func TestConditionsFromState(t *testing.T) {
 			return injected
 		},
 	}))
-	reconciler := &workloads.Reconciler{Client: failing, Reader: failing, SignerImage: signerImage, TunnelImage: tunnelImage, Network: network, Revision: revision}
+	reconciler := &workloads.Reconciler{Client: failing, Reader: failing, SignerImage: signerImage, TunnelImage: tunnelImage, Network: network, Resources: resources, Revision: revision}
 	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: cp.Namespace, Name: cp.Name}}); !errors.Is(err, injected) {
 		t.Fatalf("a pass whose Service apply fails returned %v, want the apply's error", err)
 	}
@@ -1057,7 +1078,7 @@ func TestOutsideGatewayModeAHeldOrRefusedServiceKeepsThePublishedEndpoint(t *tes
 					return nil
 				}
 				exits := interceptor.NewClient(k8s, c.funcs)
-				r := &workloads.Reconciler{Client: exits, Reader: exits, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Revision: revision}
+				r := &workloads.Reconciler{Client: exits, Reader: exits, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
 				if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil && !apistatus.Refused(err) {
 					t.Fatal(err)
 				}
@@ -1112,7 +1133,7 @@ func TestOutsideGatewayModeAPassReadsTheControlPlaneLiveOnceAndNothingOfTheGatew
 					},
 				})
 			}
-			r := &workloads.Reconciler{Client: counting(false), Reader: counting(true), SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Revision: revision}
+			r := &workloads.Reconciler{Client: counting(false), Reader: counting(true), SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
 			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 				t.Fatal(err)
 			}
@@ -1200,7 +1221,7 @@ func TestAQuotaThatRefusesTheServiceIsSaid(t *testing.T) {
 	if c := condition(t, cp); c.Message != "the API server refuses Service dev-kube-apiserver, Service dev-konnectivity; the reason is in Lodia's log" {
 		t.Errorf("APIServerReady says %q", c.Message)
 	}
-	reconciler := &workloads.Reconciler{Client: k8s, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, Network: network, Revision: revision}
+	reconciler := &workloads.Reconciler{Client: k8s, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, Network: network, Resources: resources, Revision: revision}
 	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
 		t.Errorf("a pass whose Service is refused returned %v, want the refusal for the backoff", err)
 	}
@@ -1258,7 +1279,7 @@ func TestAPolicyThatRefusesADeploymentIsSaid(t *testing.T) {
 	if err := k8s.Delete(t.Context(), binding); err != nil {
 		t.Fatal(err)
 	}
-	reconciler := &workloads.Reconciler{Client: k8s, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, Network: network, Revision: revision}
+	reconciler := &workloads.Reconciler{Client: k8s, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, Network: network, Resources: resources, Revision: revision}
 	testenv.Eventually(t, func() error {
 		if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 			return err
@@ -1508,7 +1529,7 @@ func TestAWaitComparesItsWriteWithTheServer(t *testing.T) {
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
-	if _, err := (&workloads.Reconciler{Client: cached, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, Network: network, Revision: revision}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+	if _, err := (&workloads.Reconciler{Client: cached, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, Network: network, Resources: resources, Revision: revision}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := expectAt(cp, kept.ObservedGeneration, kept.Status, kept.Reason, kept.Message); err != nil {
@@ -1584,8 +1605,8 @@ func TestAWaitThatCannotReadWritesNothing(t *testing.T) {
 	deployments := failing(func(obj client.Object) bool { _, ok := obj.(*appsv1.Deployment); return ok && !failed.Swap(true) })
 	controlPlanes := failing(func(obj client.Object) bool { _, ok := obj.(*lodiav1alpha1.ControlPlane); return ok })
 	for name, reconciler := range map[string]*workloads.Reconciler{
-		"its Deployments":                {Client: noControlPlaneWrite(t, deployments), Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, Network: network, Revision: revision},
-		"APIServerReady from the server": {Client: noControlPlaneWrite(t, k8s), Reader: controlPlanes, SignerImage: signerImage, TunnelImage: tunnelImage, Network: network, Revision: revision},
+		"its Deployments":                {Client: noControlPlaneWrite(t, deployments), Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, Network: network, Resources: resources, Revision: revision},
+		"APIServerReady from the server": {Client: noControlPlaneWrite(t, k8s), Reader: controlPlanes, SignerImage: signerImage, TunnelImage: tunnelImage, Network: network, Resources: resources, Revision: revision},
 	} {
 		if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !errors.Is(err, injected) {
 			t.Fatalf("a pass that cannot read %s returned %v, want the read's error", name, err)
@@ -1633,7 +1654,7 @@ func TestAFailureAmongTheObjectsEndsThePassInAnErrorAndWritesNoStatus(t *testing
 					return c.Delete(ctx, obj, opts...)
 				},
 			})
-			r := &workloads.Reconciler{Client: noControlPlaneWrite(t, failing), Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, Network: network, Revision: revision}
+			r := &workloads.Reconciler{Client: noControlPlaneWrite(t, failing), Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, Network: network, Resources: resources, Revision: revision}
 			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apierrors.IsServiceUnavailable(err) {
 				t.Errorf("the pass returned %v, want the injected error", err)
 			}
@@ -1672,7 +1693,7 @@ func TestAWaitOnAStaleReadKeepsTheGenerationItsConditionNames(t *testing.T) {
 				return c.Get(ctx, key, obj, opts...)
 			},
 		})
-		if _, err := (&workloads.Reconciler{Client: cached, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, Network: network, Revision: revision}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+		if _, err := (&workloads.Reconciler{Client: cached, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, Network: network, Resources: resources, Revision: revision}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1854,7 +1875,7 @@ func reconcileNow(t *testing.T, cp *lodiav1alpha1.ControlPlane) ctrl.Result {
 
 func reconcileThrough(t *testing.T, cp *lodiav1alpha1.ControlPlane, c client.WithWatch) ctrl.Result {
 	t.Helper()
-	reconciler := &workloads.Reconciler{Client: c, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Revision: revision}
+	reconciler := &workloads.Reconciler{Client: c, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
 	result, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 	if err != nil {
 		t.Fatal(err)
@@ -1965,6 +1986,10 @@ func setDatastore(t *testing.T, cp *lodiav1alpha1.ControlPlane, endpoints ...lod
 		"endpoints": list,
 		"members":   map[string]any{"total": int64(1), "ready": int64(1)},
 	}})
+	members := resources[contract.EtcdResources]
+	if err := druidtest.Etcd(t.Context(), k8s, cp.Namespace, cp.Name, nil, (*lodiav1alpha1.Resources)(nil).Requirements(members)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func datastoreSeen(t *testing.T, cp *lodiav1alpha1.ControlPlane) {

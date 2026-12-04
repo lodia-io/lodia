@@ -346,7 +346,7 @@ func TestAGrantedPassThatStopsAtItsServiceKeepsTheReportUntilTheReleaseRendersTh
 			moved := expectUnrenderedMove(t, cp, before, "203.0.113.20")
 			grant(t, cp, next)
 			stops := interceptor.NewClient(unpaused(), c.funcs(cp))
-			r := &workloads.Reconciler{Client: stops, Reader: stops, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Revision: next}
+			r := &workloads.Reconciler{Client: stops, Reader: stops, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Resources: resources, Revision: next}
 			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil && !apistatus.Refused(err) {
 				t.Fatal(err)
 			}
@@ -519,7 +519,7 @@ func TestAGrantedPassStoppedBeforeTheAPIServersDeploymentKeepsTheReport(t *testi
 			pause(t, cp)
 			setIngress(t, cp, corev1.LoadBalancerIngress{IP: "203.0.113.20"})
 			stops := interceptor.NewClient(unpaused(), c.funcs(cp))
-			r := &workloads.Reconciler{Client: stops, Reader: stops, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Revision: revision}
+			r := &workloads.Reconciler{Client: stops, Reader: stops, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
 			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil && !apistatus.Refused(err) {
 				t.Fatal(err)
 			}

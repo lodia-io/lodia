@@ -649,6 +649,11 @@ spec:
         - --shutdown-watch-termination-grace-period=10s
         - --tls-cert-file=/etc/lodia/serving/tls.crt
         - --tls-private-key-file=/etc/lodia/serving/tls.key
+        env:
+        - name: GOMEMLIMIT
+          value: "3865470561"
+        - name: GOGC
+          value: "50"
         image: registry.k8s.io/kube-apiserver:v1.37.1
         lifecycle:
           preStop:
@@ -677,6 +682,8 @@ spec:
           periodSeconds: 1
           timeoutSeconds: 15
         resources:
+          limits:
+            memory: 4Gi
           requests:
             cpu: 100m
             memory: 256Mi
@@ -760,6 +767,9 @@ spec:
         - --proxy-strategies=destHost,default
         - --server-port=0
         - --uds-name=/run/konnectivity/konnectivity-server.socket
+        env:
+        - name: GOMEMLIMIT
+          value: "483183819"
         image: registry.k8s.io/kas-network-proxy/proxy-server:$konnectivity
         livenessProbe:
           httpGet:
@@ -773,6 +783,8 @@ spec:
           name: konnectivity
           protocol: TCP
         resources:
+          limits:
+            memory: 512Mi
           requests:
             cpu: 20m
             memory: 32Mi
@@ -789,6 +801,7 @@ spec:
             path: /healthz
             port: 8134
           periodSeconds: 1
+        terminationMessagePolicy: FallbackToLogsOnError
         volumeMounts:
         - mountPath: /etc/lodia/konnectivity-server
           name: konnectivity-server
@@ -801,6 +814,9 @@ spec:
       - args:
         - --socket=/run/signer/signer.sock
         - --keys-dir=/keys
+        env:
+        - name: GOMEMLIMIT
+          value: "120795948"
         image: registry.example/lodia-signer:test
         livenessProbe:
           httpGet:
@@ -809,6 +825,8 @@ spec:
           periodSeconds: 10
         name: lodia-signer
         resources:
+          limits:
+            memory: 128Mi
           requests:
             cpu: 10m
             memory: 16Mi
@@ -825,6 +843,7 @@ spec:
             path: /readyz
             port: 8081
           periodSeconds: 1
+        terminationMessagePolicy: FallbackToLogsOnError
         volumeMounts:
         - mountPath: /run/signer
           name: signer-socket
@@ -835,9 +854,14 @@ spec:
         - gate
         - --kubeconfig=/etc/lodia/konnectivity-kubeconfig/kubeconfig
         - --metrics=http://127.0.0.1:8133/metrics
+        env:
+        - name: GOMEMLIMIT
+          value: "120795948"
         image: registry.example/lodia-tunnel:test
         name: konnectivity-gate
         resources:
+          limits:
+            memory: 128Mi
           requests:
             cpu: 10m
             memory: 16Mi
@@ -847,6 +871,7 @@ spec:
             drop:
             - ALL
           readOnlyRootFilesystem: true
+        terminationMessagePolicy: FallbackToLogsOnError
         volumeMounts:
         - mountPath: /etc/lodia/konnectivity-kubeconfig
           name: konnectivity-kubeconfig
@@ -969,6 +994,11 @@ spec:
         - --root-ca-file=/etc/lodia/ca-bundle/ca.crt
         - --service-cluster-ip-range=10.96.0.0/16
         - --use-service-account-credentials=true
+        env:
+        - name: GOMEMLIMIT
+          value: "1932735276"
+        - name: GOGC
+          value: "50"
         image: registry.k8s.io/kube-controller-manager:v1.37.1
         livenessProbe:
           failureThreshold: 8
@@ -981,6 +1011,8 @@ spec:
           timeoutSeconds: 15
         name: kube-controller-manager
         resources:
+          limits:
+            memory: 2Gi
           requests:
             cpu: 50m
             memory: 64Mi
@@ -1087,6 +1119,11 @@ spec:
         - --leader-elect-resource-lock=leases
         - --leader-elect-resource-name=kube-scheduler
         - --leader-elect-resource-namespace=kube-system
+        env:
+        - name: GOMEMLIMIT
+          value: "966367638"
+        - name: GOGC
+          value: "50"
         image: registry.k8s.io/kube-scheduler:v1.37.1
         livenessProbe:
           failureThreshold: 8
@@ -1107,6 +1144,8 @@ spec:
           periodSeconds: 1
           timeoutSeconds: 15
         resources:
+          limits:
+            memory: 1Gi
           requests:
             cpu: 20m
             memory: 32Mi

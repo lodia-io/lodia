@@ -57,6 +57,11 @@ spec:
     - --shutdown-watch-termination-grace-period=10s
     - --tls-cert-file=/etc/lodia/serving/tls.crt
     - --tls-private-key-file=/etc/lodia/serving/tls.key
+    env:
+    - name: GOMEMLIMIT
+      value: "3865470561"
+    - name: GOGC
+      value: "50"
     image: registry.k8s.io/kube-apiserver:v1.37.1
     name: kube-apiserver
     ports:
@@ -72,6 +77,8 @@ spec:
       periodSeconds: 1
       timeoutSeconds: 15
     resources:
+      limits:
+        memory: 4Gi
       requests:
         cpu: 100m
         memory: 256Mi
@@ -132,9 +139,17 @@ spec:
     - snapshot
     - save
     - /var/rehearsal/snapshot.db
+    env:
+    - name: GOMEMLIMIT
+      value: "1932735276"
     image: gcr.io/etcd-development/etcd:v3.5.27@sha256:8e402d61918b1d847c322c8eb11541884d76f3dbcc267afd98347493269bd007
     name: snapshot
-    resources: {}
+    resources:
+      limits:
+        memory: 2Gi
+      requests:
+        cpu: 50m
+        memory: 128Mi
     securityContext:
       allowPrivilegeEscalation: false
       capabilities:
@@ -160,9 +175,17 @@ spec:
     - --name=rehearsal
     - --initial-cluster=rehearsal=http://127.0.0.1:2380
     - --initial-advertise-peer-urls=http://127.0.0.1:2380
+    env:
+    - name: GOMEMLIMIT
+      value: "1932735276"
     image: gcr.io/etcd-development/etcd:v3.5.27@sha256:8e402d61918b1d847c322c8eb11541884d76f3dbcc267afd98347493269bd007
     name: restore
-    resources: {}
+    resources:
+      limits:
+        memory: 2Gi
+      requests:
+        cpu: 50m
+        memory: 128Mi
     securityContext:
       allowPrivilegeEscalation: false
       capabilities:
@@ -184,6 +207,11 @@ spec:
     - --initial-cluster=rehearsal=http://127.0.0.1:2380
     - --initial-advertise-peer-urls=http://127.0.0.1:2380
     - --quota-backend-bytes=4294967296
+    env:
+    - name: GOMEMLIMIT
+      value: "1932735276"
+    - name: GOGC
+      value: "50"
     image: gcr.io/etcd-development/etcd:v3.5.27@sha256:8e402d61918b1d847c322c8eb11541884d76f3dbcc267afd98347493269bd007
     name: etcd
     readinessProbe:
@@ -194,7 +222,12 @@ spec:
         - endpoint
         - health
       periodSeconds: 5
-    resources: {}
+    resources:
+      limits:
+        memory: 2Gi
+      requests:
+        cpu: 50m
+        memory: 128Mi
     restartPolicy: Always
     securityContext:
       allowPrivilegeEscalation: false
@@ -218,6 +251,9 @@ spec:
   - args:
     - --socket=/run/signer/signer.sock
     - --keys-dir=/keys
+    env:
+    - name: GOMEMLIMIT
+      value: "120795948"
     image: registry.example/lodia-signer:test
     livenessProbe:
       httpGet:
@@ -226,6 +262,8 @@ spec:
       periodSeconds: 10
     name: lodia-signer
     resources:
+      limits:
+        memory: 128Mi
       requests:
         cpu: 10m
         memory: 16Mi
@@ -242,6 +280,7 @@ spec:
         path: /readyz
         port: 8081
       periodSeconds: 1
+    terminationMessagePolicy: FallbackToLogsOnError
     volumeMounts:
     - mountPath: /run/signer
       name: signer-socket
