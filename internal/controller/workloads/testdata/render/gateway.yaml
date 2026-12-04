@@ -756,7 +756,7 @@ spec:
         - --tls-private-key-file=/etc/lodia/serving/tls.key
         env:
         - name: GOMEMLIMIT
-          value: "3865470561"
+          value: "7730941131"
         - name: GOGC
           value: "50"
         image: registry.k8s.io/kube-apiserver:v1.37.1
@@ -788,7 +788,7 @@ spec:
           timeoutSeconds: 15
         resources:
           limits:
-            memory: 4Gi
+            memory: 8Gi
           requests:
             cpu: 100m
             memory: 256Mi
@@ -875,7 +875,7 @@ spec:
         - --uds-name=/run/konnectivity/konnectivity-server.socket
         env:
         - name: GOMEMLIMIT
-          value: "483183819"
+          value: "120795948"
         image: registry.k8s.io/kas-network-proxy/proxy-server:$konnectivity
         livenessProbe:
           httpGet:
@@ -890,7 +890,7 @@ spec:
           protocol: TCP
         resources:
           limits:
-            memory: 512Mi
+            memory: 128Mi
           requests:
             cpu: 20m
             memory: 32Mi
@@ -922,7 +922,7 @@ spec:
         - --keys-dir=/keys
         env:
         - name: GOMEMLIMIT
-          value: "120795948"
+          value: "30198987"
         image: registry.example/lodia-signer:test
         livenessProbe:
           httpGet:
@@ -932,7 +932,7 @@ spec:
         name: lodia-signer
         resources:
           limits:
-            memory: 128Mi
+            memory: 32Mi
           requests:
             cpu: 10m
             memory: 16Mi
@@ -966,7 +966,7 @@ spec:
         - --health-probe-bind-address=:8135
         env:
         - name: GOMEMLIMIT
-          value: "966367638"
+          value: "483183819"
         image: registry.example/lodia-tunnel:test
         livenessProbe:
           httpGet:
@@ -980,7 +980,7 @@ spec:
           protocol: TCP
         resources:
           limits:
-            memory: 1Gi
+            memory: 512Mi
           requests:
             cpu: 10m
             memory: 32Mi
@@ -1011,12 +1011,12 @@ spec:
         - --metrics=http://127.0.0.1:8133/metrics
         env:
         - name: GOMEMLIMIT
-          value: "120795948"
+          value: "30198987"
         image: registry.example/lodia-tunnel:test
         name: konnectivity-gate
         resources:
           limits:
-            memory: 128Mi
+            memory: 32Mi
           requests:
             cpu: 10m
             memory: 16Mi
@@ -1157,7 +1157,7 @@ spec:
         - --use-service-account-credentials=true
         env:
         - name: GOMEMLIMIT
-          value: "1932735276"
+          value: "3865470561"
         - name: GOGC
           value: "50"
         image: registry.k8s.io/kube-controller-manager:v1.37.1
@@ -1173,7 +1173,7 @@ spec:
         name: kube-controller-manager
         resources:
           limits:
-            memory: 2Gi
+            memory: 4Gi
           requests:
             cpu: 50m
             memory: 64Mi
@@ -1282,7 +1282,7 @@ spec:
         - --leader-elect-resource-namespace=kube-system
         env:
         - name: GOMEMLIMIT
-          value: "966367638"
+          value: "483183819"
         - name: GOGC
           value: "50"
         image: registry.k8s.io/kube-scheduler:v1.37.1
@@ -1306,7 +1306,7 @@ spec:
           timeoutSeconds: 15
         resources:
           limits:
-            memory: 1Gi
+            memory: 512Mi
           requests:
             cpu: 20m
             memory: 32Mi

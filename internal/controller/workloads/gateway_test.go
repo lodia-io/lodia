@@ -126,10 +126,10 @@ func TestAGatewayControlPlaneRunsBehindItsListener(t *testing.T) {
 		RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
 		StartupProbe:  &corev1.Probe{ProbeHandler: health, TimeoutSeconds: 1, PeriodSeconds: 1, SuccessThreshold: 1, FailureThreshold: 30},
 		LivenessProbe: &corev1.Probe{ProbeHandler: health, TimeoutSeconds: 1, PeriodSeconds: 10, SuccessThreshold: 1, FailureThreshold: 3},
-		Env:           []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "966367638"}},
+		Env:           []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "483183819"}},
 		Resources: corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("32Mi")},
-			Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
+			Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("512Mi")},
 		},
 		SecurityContext: &corev1.SecurityContext{
 			AllowPrivilegeEscalation: new(false), ReadOnlyRootFilesystem: new(true),

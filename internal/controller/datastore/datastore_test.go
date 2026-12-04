@@ -665,9 +665,9 @@ func TestAClassWithoutEtcdSettingsTakesTheDefaultsAndALimitAloneNoMemoryRequest(
 		field     string
 		got, want any
 	}{
-		{"the defaults → spec.etcd.resources", resources(plain.Spec.Etcd.Resources), "requests cpu=50m memory=128Mi limits memory=2Gi"},
-		{"the defaults → spec.backup.resources", resources(plain.Spec.Backup.Resources), "requests cpu=50m memory=128Mi limits memory=1Gi"},
-		{"the default memory limit → spec.etcd.env", plain.Spec.Etcd.EnvVar, []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "1932735276"}, gc}},
+		{"the defaults → spec.etcd.resources", resources(plain.Spec.Etcd.Resources), "requests cpu=50m memory=128Mi limits memory=8Gi"},
+		{"the defaults → spec.backup.resources", resources(plain.Spec.Backup.Resources), "requests cpu=50m memory=128Mi limits memory=8Gi"},
+		{"the default memory limit → spec.etcd.env", plain.Spec.Etcd.EnvVar, []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "7730941131"}, gc}},
 		{"a memory limit alone → spec.etcd.resources without a memory request", resources(limit.Spec.Etcd.Resources), "requests cpu=50m memory=0 limits memory=4Gi"},
 		{"a memory limit alone → spec.etcd.env", limit.Spec.Etcd.EnvVar, []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "3865470561"}, gc}},
 	} {

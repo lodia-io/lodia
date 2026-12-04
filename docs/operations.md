@@ -324,15 +324,15 @@ Every container of a control plane runs under a memory limit by default, from th
 
 | container | CPU request | memory request | memory limit |
 |---|---:|---:|---:|
-| `kube-apiserver` | 100m | 256Mi | 4Gi |
-| `kube-controller-manager` | 50m | 64Mi | 2Gi |
-| `kube-scheduler` | 20m | 32Mi | 1Gi |
-| `konnectivity-server` | 20m | 32Mi | 512Mi |
-| `lodia-tunnel` | 10m | 32Mi | 1Gi |
-| `lodia-signer` | 10m | 16Mi | 128Mi |
-| `konnectivity-gate` | 10m | 16Mi | 128Mi |
-| `etcd` | 50m | 128Mi | 2Gi |
-| `etcd-backup-restore` | 50m | 128Mi | 1Gi |
+| `kube-apiserver` | 100m | 256Mi | 8Gi |
+| `kube-controller-manager` | 50m | 64Mi | 4Gi |
+| `kube-scheduler` | 20m | 32Mi | 512Mi |
+| `konnectivity-server` | 20m | 32Mi | 128Mi |
+| `lodia-tunnel` | 10m | 32Mi | 512Mi |
+| `lodia-signer` | 10m | 16Mi | 32Mi |
+| `konnectivity-gate` | 10m | 16Mi | 32Mi |
+| `etcd` | 50m | 128Mi | 8Gi |
+| `etcd-backup-restore` | 50m | 128Mi | 8Gi |
 
 The figures hold a tenant of about 1 GiB of stored objects, a hundred nodes and a few thousand pods.
 A `ControlPlane`'s `resources` for its API server, controller manager and scheduler, and its class's `etcd.resources` and `etcd.sidecarResources`, raise a tenant's own.
