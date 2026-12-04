@@ -221,6 +221,46 @@ func TestControlPlaneValidation(t *testing.T) {
 		{"bad CIDR", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, []any{"10.0.0.0/33"}, "spec", "network", "serviceCIDRs")
 		}, "must be a network in CIDR notation"},
+		{"a service range of 10.0.0.1/8", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, []any{"10.0.0.1/8"}, "spec", "network", "serviceCIDRs")
+		}, "must be a network in CIDR notation with no bits set beyond its prefix length"},
+		{"a service range of 10.0.0.0/8", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, []any{"10.0.0.0/8"}, "spec", "network", "serviceCIDRs")
+		}, ""},
+		{"a service range of 2001:db8::1/32", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, map[string]any{"nodePort": map[string]any{}}, "spec", "endpoint")
+			set(t, o, []any{"2001:db8::1/32"}, "spec", "network", "serviceCIDRs")
+		}, "must be a network in CIDR notation with no bits set beyond its prefix length"},
+		{"a service range of 2001:db8::/32", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, map[string]any{"nodePort": map[string]any{}}, "spec", "endpoint")
+			set(t, o, []any{"2001:db8::/32"}, "spec", "network", "serviceCIDRs")
+		}, ""},
+		{"a pod range of 10.0.0.1/8", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, []any{"10.0.0.1/8"}, "spec", "network", "podCIDRs")
+		}, "must be a network in CIDR notation with no bits set beyond its prefix length"},
+		{"a pod range of 10.0.0.0/8", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, []any{"10.0.0.0/8"}, "spec", "network", "podCIDRs")
+		}, ""},
+		{"a pod range of 2001:db8::1/32", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, map[string]any{"node-cidr-mask-size-ipv6": "48"}, "spec", "controllerManager", "extraArgs")
+			set(t, o, []any{"2001:db8::1/32"}, "spec", "network", "podCIDRs")
+		}, "must be a network in CIDR notation with no bits set beyond its prefix length"},
+		{"a pod range of 2001:db8::/32", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, map[string]any{"node-cidr-mask-size-ipv6": "48"}, "spec", "controllerManager", "extraArgs")
+			set(t, o, []any{"2001:db8::/32"}, "spec", "network", "podCIDRs")
+		}, ""},
+		{"a source range of 10.0.0.1/8", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, []any{"10.0.0.1/8"}, "spec", "endpoint", "loadBalancer", "sourceRanges")
+		}, "must be a network in CIDR notation with no bits set beyond its prefix length"},
+		{"a source range of 10.0.0.0/8", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, []any{"10.0.0.0/8"}, "spec", "endpoint", "loadBalancer", "sourceRanges")
+		}, ""},
+		{"a source range of 2001:db8::1/32", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, []any{"2001:db8::1/32"}, "spec", "endpoint", "loadBalancer", "sourceRanges")
+		}, "must be a network in CIDR notation with no bits set beyond its prefix length"},
+		{"a source range of 2001:db8::/32", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, []any{"2001:db8::/32"}, "spec", "endpoint", "loadBalancer", "sourceRanges")
+		}, ""},
 		{"high availability with one API server", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, map[string]any{"failureTolerance": "Node"}, "spec", "highAvailability")
 			set(t, o, int64(1), "spec", "apiServer", "replicas")

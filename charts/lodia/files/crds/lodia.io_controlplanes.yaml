@@ -1027,12 +1027,15 @@ spec:
                       sourceRanges:
                         description: sourceRanges limit who may connect.
                         items:
-                          description: CIDR is an IPv4 or IPv6 network in CIDR notation.
+                          description: |-
+                            CIDR is an IPv4 or IPv6 network in CIDR notation, with no bits set beyond
+                            its prefix length.
                           maxLength: 43
                           type: string
                           x-kubernetes-validations:
-                          - message: must be a network in CIDR notation
-                            rule: isCIDR(self)
+                          - message: must be a network in CIDR notation with no bits
+                              set beyond its prefix length
+                            rule: isCIDR(self) && cidr(self) == cidr(self).masked()
                         maxItems: 32
                         type: array
                         x-kubernetes-list-type: set
@@ -1153,12 +1156,15 @@ spec:
                     description: podCIDRs are the ranges node CIDRs are allocated
                       from.
                     items:
-                      description: CIDR is an IPv4 or IPv6 network in CIDR notation.
+                      description: |-
+                        CIDR is an IPv4 or IPv6 network in CIDR notation, with no bits set beyond
+                        its prefix length.
                       maxLength: 43
                       type: string
                       x-kubernetes-validations:
-                      - message: must be a network in CIDR notation
-                        rule: isCIDR(self)
+                      - message: must be a network in CIDR notation with no bits set
+                          beyond its prefix length
+                        rule: isCIDR(self) && cidr(self) == cidr(self).masked()
                     maxItems: 2
                     minItems: 1
                     type: array
@@ -1168,12 +1174,15 @@ spec:
                       serviceCIDRs are the ranges Services get addresses from; the first
                       address of the first range is the kubernetes Service, the tenth CoreDNS.
                     items:
-                      description: CIDR is an IPv4 or IPv6 network in CIDR notation.
+                      description: |-
+                        CIDR is an IPv4 or IPv6 network in CIDR notation, with no bits set beyond
+                        its prefix length.
                       maxLength: 43
                       type: string
                       x-kubernetes-validations:
-                      - message: must be a network in CIDR notation
-                        rule: isCIDR(self)
+                      - message: must be a network in CIDR notation with no bits set
+                          beyond its prefix length
+                        rule: isCIDR(self) && cidr(self) == cidr(self).masked()
                     maxItems: 2
                     minItems: 1
                     type: array

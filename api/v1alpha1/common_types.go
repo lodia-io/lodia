@@ -8,9 +8,10 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// CIDR is an IPv4 or IPv6 network in CIDR notation.
+// CIDR is an IPv4 or IPv6 network in CIDR notation, with no bits set beyond
+// its prefix length.
 // +kubebuilder:validation:MaxLength=43
-// +kubebuilder:validation:XValidation:rule="isCIDR(self)",message="must be a network in CIDR notation"
+// +kubebuilder:validation:XValidation:rule="isCIDR(self) && cidr(self) == cidr(self).masked()",message="must be a network in CIDR notation with no bits set beyond its prefix length"
 type CIDR string
 
 // Hostname is a lowercase DNS name: labels of at most 63 characters, and not
