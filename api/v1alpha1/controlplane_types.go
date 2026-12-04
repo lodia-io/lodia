@@ -527,6 +527,7 @@ type Konnectivity struct {
 	// +kubebuilder:validation:Pattern=`^v0\.[0-9]+\.[0-9]+$`
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=16
+	// +kubebuilder:validation:XValidation:rule="!self.matches('^v0[.][0-9]+[.][0-9]+$') || int(self.split('.')[1]) >= 34",message="konnectivity is at least v0.34.0: an earlier release either exits on --lease-namespace or serves no ready backends for the API server's gate to count"
 	Version string `json:"version,omitempty"`
 
 	// agent configures the agents in the tenant.

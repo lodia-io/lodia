@@ -45,6 +45,10 @@ Built; `internal/controller/workloads` holds the contexts of the pods Workloads 
   etcd-backup-restore gets no `GOMEMLIMIT`: etcd-druid copies `spec.backup.env` into the compaction Job, which has no limit ([reconciler.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/compaction/reconciler.go#L535-L551)), so it waits on etcd-druid in `todo.md`.
 - **The rehearsal's copy takes the figures the tenant's `Etcd` runs with** for its etcd, `snapshot` and `restore`, read through `internal/etcddruid`, and no container of it has an `ephemeral-storage` limit, since the kubelet weighs the pod's whole ephemeral use, the database in its emptyDir included, against their sum and the emptyDir's `sizeLimit` bounds it.
 - **The defaults are sized for a tenant of about 1 GiB of objects, a hundred nodes and a few thousand pods**; konnectivity-server's, the tunnel's, the signer's and the gate's figures are fleet-wide, so a platform sets them for its largest tenant.
+- **konnectivity's Leases live in the tenant's `kube-public`**: the server and the agents run with `--lease-namespace=kube-public`, which every konnectivity release has from v0.32.0 on ([server options.go](https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.32.0/cmd/server/app/options/options.go#L153), [agent options.go](https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.32.0/cmd/agent/app/options/options.go#L142)).
+  The server's Role there holds the Lease verbs it calls, `get`, `list`, `create`, `update` and `delete`, and its Role in `kube-system` only `get` on the agents' DaemonSet and Deployment, which the gate reads; the agents' Role in `kube-public` holds `list` and `watch`.
+  kube-apiserver creates `kube-public` in every cluster and refuses its deletion ([options.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controlplane/apiserver/options/options.go#L131), [admission.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/admission/plugin/namespace/lifecycle/admission.go#L57)), and it holds no other Lease, so the agents' cache of its Leases stays small.
+  `addons.konnectivity.version` is at least v0.34.0, the first release whose server serves `konnectivity_network_proxy_server_ready_backends`, by which the gate counts the agents ([metrics.go](https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.34.0/pkg/server/metrics/metrics.go)).
 
 ## Why
 
@@ -61,6 +65,7 @@ Built; `internal/controller/workloads` holds the contexts of the pods Workloads 
   Under a limit without `GOMEMLIMIT` Go collects only at `GOGC`'s pace and is killed before it tries; with it Go collects harder as it nears the limit.
 - A request and a limit merged apart would let an override's request pass a default limit that varies per cluster and that the schema cannot see, admitted and refused only by the next pass; a pair from one source was admitted by its own check, so no merged request is above its limit.
 - The copy rehearses the members as they run: a class that is gone or whose edit waits for its grant would give it figures the members do not have.
+- In `kube-system` konnectivity-server could create, update and delete every Lease, the controller manager's and the one Health holds for it among them.
 
 ## Rejected
 
@@ -75,6 +80,7 @@ Built; `internal/controller/workloads` holds the contexts of the pods Workloads 
 - `defaults.resources` as a struct merged key by key — Helm leaves a removed key out of the file instead of writing `null`, so the compiled limit would stay ([coalesce.go](https://github.com/helm/helm/blob/v4.3.2/pkg/chart/common/util/coalesce.go#L337-L347)); the chart renders every entry whole and `{}` for one its values drop.
 - CPU limits — Go lowers `GOMAXPROCS` to one, and an override naming a CPU request alone would drop it under the merge by name.
 - `GOMEMLIMIT` on etcd-backup-restore — it would reach the compaction Job, which needs gigabytes and has no limit.
+- A namespace of Lodia's own for konnectivity's Leases — Tenant would apply a cluster-scoped object for it, the tenant's administrator could delete it, after which every agent counts one server until Tenant's next pass, and a held pass's dry run of its Roles meets NotFound before the namespace exists.
 
 ## Consequences
 
@@ -100,4 +106,5 @@ Built; `internal/controller/workloads` holds the contexts of the pods Workloads 
 - `internal/operator/config.go` — `DefaultConfig`'s `defaults.resources` and `validateResources`; `charts/lodia/templates/configmap.yaml` renders every entry whole.
 - `api/v1alpha1/common_types.go` — `Resources.Requirements`, the merge by name, and its two rules.
 - `internal/goruntime` — `GOMEMLIMIT` and `GOGC`; `internal/controller/workloads/render.go` — `goRuntime`; `internal/etcddruid/render.go` — `spec.etcd.env`.
+- `internal/controller/tenant/manifests/konnectivity.yaml` — the agents' `--lease-namespace` and the Roles; `internal/controller/workloads/render.go` — the server's; `api/v1alpha1/controlplane_types.go` — the rule on `addons.konnectivity.version`.
 - `.claude/rules/control-plane-pods.md` — the rule for a new container or pod.

@@ -693,7 +693,7 @@ func TestTheTenantGetsItsObjects(t *testing.T) {
 		t.Errorf("kube-proxy runs %s", image)
 	}
 	agent := get(t, admin, &appsv1.DaemonSet{}, "kube-system", "konnectivity-agent").Spec.Template.Spec.Containers[0]
-	for _, arg := range []string{"--proxy-server-host=203.0.113.10", "--proxy-server-port=8132", "--count-server-leases", "--keepalive-time=30s", "--agent-identifiers=ipv4=$(HOST_IP)"} {
+	for _, arg := range []string{"--proxy-server-host=203.0.113.10", "--proxy-server-port=8132", "--count-server-leases", "--lease-namespace=kube-public", "--keepalive-time=30s", "--agent-identifiers=ipv4=$(HOST_IP)"} {
 		if !slices.Contains(agent.Command, arg) {
 			t.Errorf("the konnectivity agent runs without %s: %v", arg, agent.Command)
 		}
@@ -704,6 +704,50 @@ func TestTheTenantGetsItsObjects(t *testing.T) {
 	inventory := inventoryOf(t, admin)
 	if !slices.Contains(inventory, "ConfigMap kube-public/cluster-info") || !slices.Contains(inventory, "Deployment kube-system/coredns") {
 		t.Errorf("the inventory lists %v", inventory)
+	}
+	for _, entry := range []string{"Role kube-public/system:konnectivity-server", "RoleBinding kube-public/system:konnectivity-server", "Role kube-public/konnectivity-agent", "RoleBinding kube-public/konnectivity-agent"} {
+		if !slices.Contains(inventory, entry) {
+			t.Errorf("the inventory lacks %s: %v", entry, inventory)
+		}
+	}
+	for _, entry := range []string{"Role kube-system/konnectivity-agent", "RoleBinding kube-system/konnectivity-agent"} {
+		if slices.Contains(inventory, entry) {
+			t.Errorf("the inventory lists %s", entry)
+		}
+	}
+	for _, c := range []struct {
+		user, verb, namespace string
+		allowed               bool
+	}{
+		{"system:konnectivity-server", "create", metav1.NamespacePublic, true},
+		{"system:konnectivity-server", "delete", metav1.NamespacePublic, true},
+		{"system:konnectivity-server", "create", metav1.NamespaceSystem, false},
+		{"system:konnectivity-server", "get", metav1.NamespaceSystem, false},
+		{"system:serviceaccount:kube-system:konnectivity-agent", "watch", metav1.NamespacePublic, true},
+		{"system:serviceaccount:kube-system:konnectivity-agent", "list", metav1.NamespaceSystem, false},
+	} {
+		review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
+			User:               c.user,
+			ResourceAttributes: &authorizationv1.ResourceAttributes{Group: "coordination.k8s.io", Resource: "leases", Verb: c.verb, Namespace: c.namespace},
+		}}
+		if err := admin.Create(ctx, review); err != nil {
+			t.Fatal(err)
+		}
+		if review.Status.Allowed != c.allowed {
+			t.Errorf("%s may %s leases in %s: %t, want %t", c.user, c.verb, c.namespace, review.Status.Allowed, c.allowed)
+		}
+	}
+	for _, verb := range []string{"get", "list"} {
+		review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
+			User:               "system:konnectivity-server",
+			ResourceAttributes: &authorizationv1.ResourceAttributes{Group: "apps", Resource: "daemonsets", Verb: verb, Namespace: metav1.NamespaceSystem, Name: "konnectivity-agent"},
+		}}
+		if err := admin.Create(ctx, review); err != nil {
+			t.Fatal(err)
+		}
+		if review.Status.Allowed != (verb == "get") {
+			t.Errorf("system:konnectivity-server may %s the agents' DaemonSet: %t", verb, review.Status.Allowed)
+		}
 	}
 	for _, entry := range inventory {
 		obj := objectOf(t, admin, entry)

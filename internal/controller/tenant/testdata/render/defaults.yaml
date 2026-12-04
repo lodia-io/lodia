@@ -302,7 +302,7 @@ metadata:
   labels:
     app.kubernetes.io/managed-by: lodia
   name: system:konnectivity-server
-  namespace: kube-system
+  namespace: kube-public
 rules:
 - apiGroups:
   - coordination.k8s.io
@@ -314,6 +314,31 @@ rules:
   - create
   - update
   - delete
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: lodia
+  name: system:konnectivity-server
+  namespace: kube-public
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: system:konnectivity-server
+subjects:
+- apiGroup: rbac.authorization.k8s.io
+  kind: User
+  name: system:konnectivity-server
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: lodia
+  name: system:konnectivity-server
+  namespace: kube-system
+rules:
 - apiGroups:
   - apps
   resourceNames:
@@ -354,7 +379,7 @@ metadata:
   labels:
     app.kubernetes.io/managed-by: lodia
   name: konnectivity-agent
-  namespace: kube-system
+  namespace: kube-public
 rules:
 - apiGroups:
   - coordination.k8s.io
@@ -370,7 +395,7 @@ metadata:
   labels:
     app.kubernetes.io/managed-by: lodia
   name: konnectivity-agent
-  namespace: kube-system
+  namespace: kube-public
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -406,6 +431,7 @@ spec:
         - --proxy-server-port=8132
         - --service-account-token-path=/var/run/secrets/tokens/konnectivity-agent-token
         - --count-server-leases
+        - --lease-namespace=kube-public
         - --keepalive-time=30s
         - --agent-identifiers=ipv4=$(HOST_IP)
         env:

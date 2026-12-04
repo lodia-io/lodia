@@ -413,6 +413,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 			"authentication-audience":   "system:konnectivity-server",
 			"proxy-strategies":          "destHost,default",
 			"enable-lease-controller":   "true",
+			"lease-namespace":           metav1.NamespacePublic,
 			"graceful-shutdown-timeout": konnectivityGrace.String(),
 			"keepalive-time":            "30s",
 		}, nil, nil),

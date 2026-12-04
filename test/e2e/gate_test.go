@@ -304,11 +304,11 @@ func logStages(ctx context.Context, t *testing.T, k8s client.Client, cp *lodiav1
 func throughKonnectivity(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, key client.ObjectKey, access *tenantAccess, node string) {
 	t.Helper()
 	leases := &coordinationv1.LeaseList{}
-	if err := access.client.List(ctx, leases, client.InNamespace(metav1.NamespaceSystem), client.MatchingLabels{"k8s-app": "konnectivity-server"}); err != nil {
+	if err := access.client.List(ctx, leases, client.InNamespace(metav1.NamespacePublic), client.MatchingLabels{"k8s-app": "konnectivity-server"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(leases.Items) == 0 {
-		t.Fatal("the tenant's kube-system holds no konnectivity server lease for the agents to count")
+		t.Fatal("the tenant's kube-public holds no konnectivity server lease for the agents to count")
 	}
 	t.Logf("the agents count the server lease %s", leases.Items[0].Name)
 	web := &corev1.Pod{

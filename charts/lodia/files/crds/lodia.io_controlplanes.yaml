@@ -110,6 +110,12 @@ spec:
                         minLength: 1
                         pattern: ^v0\.[0-9]+\.[0-9]+$
                         type: string
+                        x-kubernetes-validations:
+                        - message: 'konnectivity is at least v0.34.0: an earlier release
+                            either exits on --lease-namespace or serves no ready backends
+                            for the API server''s gate to count'
+                          rule: '!self.matches(''^v0[.][0-9]+[.][0-9]+$'') || int(self.split(''.'')[1])
+                            >= 34'
                     type: object
                   kubeProxy:
                     description: kubeProxy configures kube-proxy.

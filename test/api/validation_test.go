@@ -268,6 +268,15 @@ func TestControlPlaneValidation(t *testing.T) {
 		{"a window across midnight", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, map[string]any{"begin": "22:00", "end": "02:00", "timeZone": "Europe/Kyiv"}, "spec", "maintenance", "window")
 		}, ""},
+		{"konnectivity v0.33.0", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "v0.33.0", "spec", "addons", "konnectivity", "version")
+		}, "konnectivity is at least v0.34.0"},
+		{"konnectivity v0.34.0", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "v0.34.0", "spec", "addons", "konnectivity", "version")
+		}, ""},
+		{"konnectivity v0.4.0", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "v0.4.0", "spec", "addons", "konnectivity", "version")
+		}, "konnectivity is at least v0.34.0"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
