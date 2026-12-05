@@ -85,11 +85,17 @@ const (
 	// once it exits.
 	exitsAgain  = 15 * time.Second
 	exitsAtMost = 5 * time.Minute
+
+	// exitedOnError is the reason a container runtime gives an exit with a
+	// code other than 0 that the node did not end at a memory limit
+	// (https://github.com/containerd/containerd/blob/v2.4.2/internal/cri/server/helpers.go#L52-L59).
+	exitedOnError = "Error"
 )
 
 var (
 	releaseTag = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 	fatalLine  = regexp.MustCompile(`^F[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6} +[0-9]+ [^ ]+:[0-9]+\] `)
+	goFatal    = regexp.MustCompile(`^(panic|fatal error): `)
 )
 
 // Messages are built from the state alone, never from an error, so a pass
@@ -1030,10 +1036,7 @@ func exitsAfter(deployments []*appsv1.Deployment, now time.Time) time.Duration {
 
 // exits says, by component, how a container of the newest of the pods of its
 // current template that is not ready and has exited last exited, for a
-// component with a new replica not available, with the line of its
-// termination message, the tail of the container's logs since each runs with
-// FallbackToLogsOnError, that exitLine reads: kube-apiserver's fatal line, a
-// klog line at level F, when the message holds one, else its last line.
+// component with a new replica not available, as newestExit says.
 // A read that fails names no exit, and its error goes to the log: the next
 // pass comes as exitsAfter says while the replica stays.
 func (r *Reconciler) exits(ctx context.Context, cp *lodiav1alpha1.ControlPlane, deployments []*appsv1.Deployment) map[string]string {
@@ -1098,7 +1101,14 @@ func sameTemplate(a, b corev1.PodTemplateSpec) bool {
 
 // newestExit says how a container last exited in the newest of pods that has
 // exited and is neither ready nor being deleted, empty while none has, and
-// names the container unless it is the component's own.
+// names the container unless it is the component's own. It quotes the line of
+// the container's termination message that exitLine reads, the tail of its
+// log under FallbackToLogsOnError, but for one of tenantsLogged, since a pod
+// of a template rendered before it ran with File still leaves its log as its
+// message; for one of those it points to the container's log only for an exit
+// on an error, whose cause the log holds, and not for one at its memory limit,
+// whose reason says it, or a sidecar's exit with 0 on the SIGTERM of a failed
+// probe, which the pod's events tell.
 func newestExit(pods []corev1.Pod, component string) string {
 	var newest *corev1.Pod
 	var container string
@@ -1119,6 +1129,12 @@ func newestExit(pods []corev1.Pod, component string) string {
 		exited += "'s " + container
 	}
 	exit := fmt.Sprintf("%s last exited %d (%s)", exited, ended.ExitCode, ended.Reason)
+	if slices.Contains(tenantsLogged, container) {
+		if ended.Reason == exitedOnError {
+			exit += "; the reason is in the previous log of its " + container + " container"
+		}
+		return exit
+	}
 	if line := exitLine(ended.Message); line != "" {
 		exit += ": " + quoted(line)
 	}
@@ -1165,16 +1181,23 @@ func newer(a, b *corev1.Pod) bool {
 // exitLine is the line of a termination message a component exited on: its
 // fatal line, a klog line at level F
 // (https://github.com/kubernetes/klog/blob/v2.140.0/internal/buffer/buffer.go#L132-L153),
-// which kube-apiserver prints when a post-start hook fails
+// which the rehearsal's copy of kube-apiserver prints when a post-start hook
+// fails
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/server/hooks.go#L201-L204)
 // and after which another goroutine may still log, when the message holds
-// one, else its last line, where the components print the error they exit
-// on, after any usage
+// one; else the line Go's runtime starts a panic or a fatal error with, which
+// the goroutines' stacks follow
+// (https://github.com/golang/go/blob/go1.27.4/src/runtime/panic.go#L734-L755,
+// https://github.com/golang/go/blob/go1.27.4/src/runtime/panic.go#L1236-L1270);
+// else its last line, where the components print the error they exit on,
+// after any usage
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/component-base/cli/run.go#L96-L111).
 func exitLine(message string) string {
 	lines := strings.Split(strings.TrimRight(message, " \t\r\n"), "\n")
-	if i := slices.IndexFunc(lines, fatalLine.MatchString); i >= 0 {
-		return strings.TrimSpace(lines[i])
+	for _, first := range []*regexp.Regexp{fatalLine, goFatal} {
+		if i := slices.IndexFunc(lines, first.MatchString); i >= 0 {
+			return strings.TrimSpace(lines[i])
+		}
 	}
 	return strings.TrimSpace(lines[len(lines)-1])
 }

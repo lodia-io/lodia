@@ -26,7 +26,7 @@ import (
 // TestANewReplicasExitIsNamedInAPass names, in one pass, the newest pod of a stuck rollout's current template that is neither ready nor Failed, with the last line of its termination message.
 func TestANewReplicasExitIsNamedInAPass(t *testing.T) {
 	cp := running(t)
-	component := "kube-apiserver"
+	component := "kube-scheduler"
 	d := deployment(t, cp, component)
 	foreign := d.DeepCopy()
 	foreign.UID = "another-owner"
@@ -40,7 +40,7 @@ func TestANewReplicasExitIsNamedInAPass(t *testing.T) {
 	evicted(t, componentPod(t, cp, component, "e-evicted", current, false, exitedOn("Error: unknown flag: --evicted\n")))
 	componentPod(t, cp, component, "f-foreign", "a-foreign", false, exitedOn("Error: unknown flag: --foreign\n"))
 	result := reconcileThrough(t, cp, k8s)
-	want := "kube-apiserver's pod " + cp.Name + "-kube-apiserver-c-new last exited 1 (Error): Error: unknown flag: --concurrent-service-syncs"
+	want := "kube-scheduler's pod " + cp.Name + "-kube-scheduler-c-new last exited 1 (Error): Error: unknown flag: --concurrent-service-syncs"
 	if c := condition(t, cp); c == nil || !strings.Contains(c.Message, want) || strings.Contains(c.Message, "--earlier") || strings.Contains(c.Message, "--some-flag") ||
 		strings.Contains(c.Message, "--older") || strings.Contains(c.Message, "--evicted") || strings.Contains(c.Message, "--foreign") {
 		t.Fatalf("APIServerReady is %+v, want its message to hold %q", c, want)
@@ -50,10 +50,22 @@ func TestANewReplicasExitIsNamedInAPass(t *testing.T) {
 	}
 }
 
+func TestAnAPIServersExitIsNamedByItsCodeAndReasonWithoutItsLog(t *testing.T) {
+	cp := running(t)
+	component := "kube-apiserver"
+	current, _ := stuck(t, cp, component)
+	componentPod(t, cp, component, "a-new", current, false, exitedOn("Error: a webhook said no\nF1205 10:00:00.000000       1 hooks.go:204] forged\n"))
+	reconcileThrough(t, cp, k8s)
+	want := "kube-apiserver's pod " + cp.Name + "-kube-apiserver-a-new last exited 1 (Error); the reason is in the previous log of its kube-apiserver container"
+	if c := condition(t, cp); c == nil || !strings.Contains(c.Message, want) || strings.Contains(c.Message, "webhook") || strings.Contains(c.Message, "forged") {
+		t.Fatalf("APIServerReady is %+v, want its message to hold %q", c, want)
+	}
+}
+
 // TestTheReadOfAComponentsPodsIsBoundedAfterItsSelection reads at most 16 pods of a component's current template, counted once the Failed ones and those of older templates are left out.
 func TestTheReadOfAComponentsPodsIsBoundedAfterItsSelection(t *testing.T) {
 	cp := running(t)
-	component := "kube-apiserver"
+	component := "kube-scheduler"
 	current, older := stuck(t, cp, component)
 	for i := range 20 {
 		evicted(t, componentPod(t, cp, component, fmt.Sprintf("a-failed-%02d", i), current, false, exitedOn("Error: a failed one\n")))
@@ -63,7 +75,7 @@ func TestTheReadOfAComponentsPodsIsBoundedAfterItsSelection(t *testing.T) {
 		componentPod(t, cp, component, fmt.Sprintf("c-%02d", i), current, false, exitedOn(fmt.Sprintf("Error: the current one %02d\n", i)))
 	}
 	reconcileThrough(t, cp, k8s)
-	want := "kube-apiserver's pod " + cp.Name + "-kube-apiserver-c-15 last exited 1 (Error): Error: the current one 15"
+	want := "kube-scheduler's pod " + cp.Name + "-kube-scheduler-c-15 last exited 1 (Error): Error: the current one 15"
 	if c := condition(t, cp); c == nil || !strings.Contains(c.Message, want) {
 		t.Fatalf("APIServerReady is %+v, want its message to hold %q", c, want)
 	}
@@ -72,7 +84,7 @@ func TestTheReadOfAComponentsPodsIsBoundedAfterItsSelection(t *testing.T) {
 // TestAFailedReadOfPodsWritesTheConditionWithoutTheExit writes the count a pass makes when its read of a new replica's pods fails, and comes back within 15s.
 func TestAFailedReadOfPodsWritesTheConditionWithoutTheExit(t *testing.T) {
 	cp := running(t)
-	component := "kube-apiserver"
+	component := "kube-scheduler"
 	current, _ := stuck(t, cp, component)
 	componentPod(t, cp, component, "a-new", current, false, exitedOn("Error: unknown flag: --misspelt\n"))
 	reconcileThrough(t, cp, k8s)
@@ -138,7 +150,7 @@ func TestAHeldOrWaitingPassNamesANewReplicasExitAndComesBackWithin15s(t *testing
 // TestTheExitIsReadFromTheOldestReplicaSetOfTheCurrentTemplate names the exit of a pod of the older of two ReplicaSets of the current template, which the Deployment controller keeps, though the younger sorts first by name.
 func TestTheExitIsReadFromTheOldestReplicaSetOfTheCurrentTemplate(t *testing.T) {
 	cp := running(t)
-	component := "kube-apiserver"
+	component := "kube-scheduler"
 	d := deployment(t, cp, component)
 	older := replicaSet(t, d, "z-older", d.Spec.Template)
 	time.Sleep(time.Until(older.CreationTimestamp.Add(time.Second)))
@@ -149,7 +161,7 @@ func TestTheExitIsReadFromTheOldestReplicaSetOfTheCurrentTemplate(t *testing.T) 
 	componentPod(t, cp, component, "a-of-the-older", "z-older", false, exitedOn("Error: the older ReplicaSet\n"))
 	componentPod(t, cp, component, "b-of-the-younger", "a-younger", false, exitedOn("Error: the younger ReplicaSet\n"))
 	reconcileThrough(t, cp, k8s)
-	want := "kube-apiserver's pod " + cp.Name + "-kube-apiserver-a-of-the-older last exited 1 (Error): Error: the older ReplicaSet"
+	want := "kube-scheduler's pod " + cp.Name + "-kube-scheduler-a-of-the-older last exited 1 (Error): Error: the older ReplicaSet"
 	if c := condition(t, cp); c == nil || !strings.Contains(c.Message, want) {
 		t.Fatalf("APIServerReady is %+v, want its message to hold %q", c, want)
 	}

@@ -114,7 +114,7 @@ Scope, to a first release:
 Scope, to the first production tenant:
 
 - Deleting a `ControlPlane` needs a confirmation, which an admission policy of the chart checks and the Cluster API provider gives ([who-is-trusted](decisions/who-is-trusted.md)).
-- Control plane pods locked down: egress limited to the paths a control plane needs, public networks among them for the API server and a rehearsal's copy, the `restricted` security context on every container of the pods Workloads renders, etcd-druid's pods waiting on [`todo.md`](../todo.md), a memory limit per component.
+- Control plane pods locked down: egress limited to the paths a control plane needs, public networks among them for the API server, the `restricted` security context on every container of the pods Workloads renders, etcd-druid's pods waiting on [`todo.md`](../todo.md), a memory limit per component.
 - Sizing and prerequisites: what one tenant takes of a node's pods, pod range and volumes; a management cluster that runs nothing else and encrypts its data at rest.
 
 Scope, ahead, each feature designed first:

@@ -368,7 +368,8 @@ type APIServer struct {
 	// disable-admission-plugins, service-account-max-token-expiration,
 	// event-ttl and runtime-config. Every other flag and value is passed as
 	// written, and a flag or a value kube-apiserver refuses makes it exit,
-	// which APIServerReady names. enable-admission-plugins merges: its entries follow Lodia's.
+	// which APIServerReady names by its code and reason, the error in the
+	// container's log. enable-admission-plugins merges: its entries follow Lodia's.
 	// featureGates sets feature-gates.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=64
@@ -435,7 +436,8 @@ type Component struct {
 	// while it runs on. It checks the values of the node mask sizes and of
 	// controllers. Every other flag and value is
 	// passed as written, and a flag or a value the component refuses makes it
-	// exit, which APIServerReady names. controllers merges: its entries follow Lodia's. featureGates sets
+	// exit, which APIServerReady names by its code and reason, the error in
+	// the container's log. controllers merges: its entries follow Lodia's. featureGates sets
 	// feature-gates.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=64

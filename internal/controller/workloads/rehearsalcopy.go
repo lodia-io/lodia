@@ -62,6 +62,7 @@ func (r rendering) rehearsalCopy(version string, generation int64, quota resourc
 	api.VolumeMounts = slices.DeleteFunc(api.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == "etcd-ca" || m.Name == "etcd-client" })
 	api.ReadinessProbe = readinessProbe(contract.APIServerReadyzPath, intstr.FromString("https"))
 	api.LivenessProbe, api.StartupProbe, api.Lifecycle = nil, nil, nil
+	api.TerminationMessagePolicy = corev1.TerminationMessageFallbackToLogsOnError
 	pod.Containers = []corev1.Container{api}
 
 	signer := pod.InitContainers[slices.IndexFunc(pod.InitContainers, func(c corev1.Container) bool { return c.Name == "lodia-signer" })]
@@ -208,8 +209,16 @@ func copyEtcdServer(quota resource.Quantity, resources corev1.ResourceRequiremen
 }
 
 // copyPolicy admits the operator to the copy's API server, and lets the copy
-// reach DNS, the tenant's etcd, which its snapshot reads, and what the API
-// server reaches outside the control plane.
+// reach DNS over UDP and the tenant's etcd, which its snapshot reads, and no
+// address outside the control plane over TCP: kube-apiserver fetches a JWT
+// issuer over TCP
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/plugin/pkg/authenticator/token/oidc/oidc.go#L332-L338)
+// and logs its discovery answer raw
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/plugin/pkg/authenticator/token/oidc/oidc.go#L433),
+// and the copy's verdict quotes its log. Go's resolver, snapshot's among
+// them, asks over TCP only after a truncated answer or with use-vc in
+// resolv.conf
+// (https://github.com/golang/go/blob/go1.24.13/src/net/dnsclient_unix.go#L175-L215).
 func copyPolicy(cp *lodiav1alpha1.ControlPlane, operatorNamespace string, network egress.Network) *networkingv1.NetworkPolicy {
 	return &networkingv1.NetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
@@ -221,7 +230,7 @@ func copyPolicy(cp *lodiav1alpha1.ControlPlane, operatorNamespace string, networ
 				From:  []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: operatorNamespace}}}},
 				Ports: []networkingv1.NetworkPolicyPort{{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(kubernetesPort))}},
 			}},
-			Egress: append(append(network.DNS(), etcddruid.ClientEgress(cp)), beyond(network)...),
+			Egress: append(network.DNSOverUDP(), etcddruid.ClientEgress(cp)),
 		},
 	}
 }

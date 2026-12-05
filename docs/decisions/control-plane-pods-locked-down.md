@@ -20,7 +20,7 @@ Built; `internal/controller/workloads` holds the contexts of the pods Workloads 
   |---|---|---|---|
   | `<cp>-kube-apiserver` | Workloads | the API server's pods | the DNS ports; the API server's pods on 6443; the etcd members on 2379; public networks; `network.apiServerEgress` |
   | `<cp>-kube-controller-manager`, `<cp>-kube-scheduler` | Workloads | their pods | the DNS ports; the API server's pods on 6443 |
-  | `<cp>-rehearsal` | Workloads' `rehearsal` reconciler | the copy | the DNS ports; the etcd members on 2379; public networks; `network.apiServerEgress` |
+  | `<cp>-rehearsal` | Workloads' `rehearsal` reconciler | the copy | the DNS ports over UDP; the etcd members on 2379 |
   | `<cp>-etcd` | the Datastore controller | the members | the members on 2379, 2380 and, with a store, 8080; the DNS ports; the management API's ports; public networks; `network.storeEgress` |
   | `<cp>-etcd-compaction` | the Datastore controller | the compaction Job's pods | the DNS ports; the management API's ports; public networks; `network.storeEgress` |
   | `<cp>-etcd-copy` | the Datastore controller | the copy Job's pods | the DNS ports; public networks; `network.storeEgress` |

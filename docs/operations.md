@@ -285,9 +285,9 @@ Lodia cannot tell from the API whether it does: on a cluster that enforces nothi
 
 What the policies leave open:
 
-- every pod of a control plane may dial any address on the DNS ports, `network.dnsPorts`, the lookups of a tenant's URL webhooks and issuers included;
+- every pod of a control plane may dial any address on the DNS ports, `network.dnsPorts`, a rehearsal's copy over UDP alone, the lookups of a tenant's URL webhooks and issuers included;
 - etcd's members and its compaction Job may dial any address on the management API's ports, `network.managementAPIPorts`, since the management API server's address is a node's or the cloud's, which no CIDR rule reaches on Cilium with its defaults ([network_policy.go](https://github.com/cilium/cilium/blob/v1.20.5/pkg/k8s/network_policy.go#L214-L224));
-- the API server and a rehearsal's copy may dial public networks, etcd's pods too, where a tenant's URL webhooks and issuers and a cloud's object store are.
+- the API server may dial public networks, etcd's pods too, where a tenant's URL webhooks and issuers and a cloud's object store are.
 
 The configuration's `network` section, which every tenant takes in its window ([Installation](README.md#installation)):
 
@@ -300,7 +300,7 @@ The configuration's `network` section, which every tenant takes in its window ([
   Never list the prefix whole, which on an IPv6-only management cluster carries every public IPv4 destination too.
 - **`network.storeEgress`** names a store that public networks leave out, as NetworkPolicy egress rules for etcd's members and Jobs: a store in the management cluster, by its namespace and pods and its pods' port; or a cloud endpoint that resolves the store's or STS's usual name to a private address, as an AWS interface endpoint with private DNS does, which a private EKS cluster has ([Private DNS](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-access-aws-services.html#interface-endpoint-private-dns)), by the endpoints' subnets on 443.
   The store's credentials come from its Secret alone, so no metadata server or Pod Identity agent is needed ([one-client-for-a-store](decisions/one-client-for-a-store.md)).
-- **`network.apiServerEgress`** names, for the API server and a rehearsal's copy, a webhook or an issuer on a private address or served by the management cluster, even behind a public load balancer address, which kube-proxy rewrites to a pod's address before an engine that checks after the rewrite sees it.
+- **`network.apiServerEgress`** names, for the API server, a webhook or an issuer on a private address or served by the management cluster, even behind a public load balancer address, which kube-proxy rewrites to a pod's address before an engine that checks after the rewrite sees it.
 - In both lists, write each CIDR in its one form: the operator refuses bits beyond the prefix, a leading zero and an IPv4-mapped address, which a management API server of 1.36 or later refuses in a NetworkPolicy, whatever version the cluster runs now.
   In `blockedCIDRs` it refuses a leading zero and an IPv4-mapped prefix, whose removal would leave IPv4-mapped prefixes in public networks, and takes a CIDR with bits beyond its prefix as that prefix.
 - In both lists, name a destination in the cluster by a pod selector whose labels are all in its Service's selector, since the AWS network policy controller adds a Service's cluster IP only then ([endpoints.go](https://github.com/aws/amazon-network-policy-controller-k8s/blob/v1.1.12/pkg/resolvers/endpoints.go#L571)), and by the pod's port, never the Service's address or port.
@@ -859,7 +859,7 @@ A clone restores through the API, as Velero does, which gives every object a new
 1. `status.kubernetes.upgrade.step` says the step, `Progressing`'s message what failed; the upgrade resumes when the cause is gone.
 2. `Rehearsal` step failing: `Rehearsed`'s message says what the copy of the API server at the next minor found ([rehearse-a-minor-step](decisions/rehearse-a-minor-step.md)).
    A gate or a flag the next minor removed, `APIServerFailed` with kube-apiserver's own message, is fixed in `spec`, and the rehearsal runs again at once at the new generation; any other verdict runs again at a 10-minute mark from `Rehearsed`'s `lastTransitionTime` once its last run ended, every 20 minutes for a copy that runs to its deadline, `ObjectsControlledElsewhere` every minute and `Refused` up to 16 minutes 40 seconds apart ([rehearse-a-minor-step](decisions/rehearse-a-minor-step.md)).
-   `CopyFailed` quotes the pod's last reason: an image the node cannot pull, a pod that is not scheduled, or a snapshot the members' NetworkPolicy or the copy's own does not admit yet; or, for a copy that gave no verdict within 15 minutes, as one on a node that is gone, the sweep's last failed read; a copy its node ended, by an eviction, or one of whose containers, its etcd among them, it ended at its memory limit, is `CopyFailed` too, and runs again.
+   `CopyFailed` quotes the pod's last reason: an image the node cannot pull, a pod that is not scheduled, or a snapshot the members' NetworkPolicy or the copy's own does not admit yet, a lookup of the etcd client Service that needs DNS over TCP among them; or, for a copy that gave no verdict within 15 minutes, as one on a node that is gone, the sweep's last failed read; a copy its node ended, by an eviction, or one of whose containers, its etcd among them, it ended at its memory limit, is `CopyFailed` too, and runs again.
    A rehearsal that stops a tenant wrongly is turned off for the whole operator with `fleet.maxConcurrentRehearsals: 0` for the length of that tenant's step: the step then goes to its `Backup`, and `Progressing` says no rehearsal ran.
 3. `Backup` step failing: the `Ready` message of the `Backup` `<cp>-pre-upgrade-v<minor>-<ControlPlane UID>`.
    A failed `Backup` is final: delete it, and Lifecycle takes it again once it is gone with its partial copy.

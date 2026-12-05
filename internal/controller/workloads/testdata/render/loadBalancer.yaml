@@ -704,7 +704,7 @@ spec:
           initialDelaySeconds: 10
           periodSeconds: 10
           timeoutSeconds: 15
-        terminationMessagePolicy: FallbackToLogsOnError
+        terminationMessagePolicy: File
         volumeMounts:
         - mountPath: /etc/lodia/serving
           name: serving
@@ -802,7 +802,7 @@ spec:
             path: /healthz
             port: 8134
           periodSeconds: 1
-        terminationMessagePolicy: FallbackToLogsOnError
+        terminationMessagePolicy: File
         volumeMounts:
         - mountPath: /etc/lodia/konnectivity-server
           name: konnectivity-server
@@ -1032,7 +1032,7 @@ spec:
           initialDelaySeconds: 10
           periodSeconds: 10
           timeoutSeconds: 15
-        terminationMessagePolicy: FallbackToLogsOnError
+        terminationMessagePolicy: File
         volumeMounts:
         - mountPath: /etc/lodia/kubeconfig
           name: kubeconfig

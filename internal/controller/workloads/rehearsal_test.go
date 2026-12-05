@@ -498,7 +498,7 @@ func TestAReadyCopyPassesWithItsReport(t *testing.T) {
 	if from := policy.Spec.Ingress[0].From[0]; from.NamespaceSelector.MatchLabels[corev1.LabelMetadataName] != operatorNamespace {
 		t.Errorf("the copy's NetworkPolicy admits %+v", from)
 	}
-	if want := slices.Concat(network.DNS(), []networkingv1.NetworkPolicyEgressRule{etcddruid.ClientEgress(get(t, cp))}, network.Public()); !equality.Semantic.DeepEqual(policy.Spec.Egress, want) ||
+	if want := append(network.DNSOverUDP(), etcddruid.ClientEgress(get(t, cp))); !equality.Semantic.DeepEqual(policy.Spec.Egress, want) ||
 		!slices.Equal(policy.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}) {
 		t.Errorf("the copy's NetworkPolicy has types %v and egress %+v, want Ingress, Egress and %+v", policy.Spec.PolicyTypes, policy.Spec.Egress, want)
 	}

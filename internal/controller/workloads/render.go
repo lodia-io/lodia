@@ -66,6 +66,27 @@ const (
 
 var components = []string{apiServer, controllerManager, scheduler}
 
+// tenantsLogged are the containers whose log carries a string a tenant
+// chooses raw, a newline and a forged klog line among them: kube-apiserver
+// writes the error of a tenant's webhook
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/validating/dispatcher.go#L205-L217),
+// kube-controller-manager the events of its endpointslice controller, whose
+// messages hold the API server's errors
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/endpointslice/endpointslice_controller.go#L275,
+// https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/client-go/tools/record/event.go#L380-L385),
+// and konnectivity-server a Lease of the tenant's kube-public whole
+// (https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.37.2/pkg/util/leases.go#L33).
+// Each runs with the termination message policy File and writes no
+// termination file, so the kubelet never turns its log into a message.
+var tenantsLogged = []string{apiServer, controllerManager, "konnectivity-server"}
+
+func messagePolicy(container string) corev1.TerminationMessagePolicy {
+	if slices.Contains(tenantsLogged, container) {
+		return corev1.TerminationMessageReadFile
+	}
+	return corev1.TerminationMessageFallbackToLogsOnError
+}
+
 // restartOnly are the PKI Secrets whose renewal rolls a component: what it
 // reads once at start. The component reloads the rest (docs/README.md, A
 // tenant namespace).
@@ -382,7 +403,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		ReadinessProbe:           readinessProbe(contract.APIServerReadyzPath, intstr.FromString("https")),
 		LivenessProbe:            livenessProbe("/livez", intstr.FromString("https")),
 		StartupProbe:             startupProbe("/livez", intstr.FromString("https")),
-		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+		TerminationMessagePolicy: messagePolicy(apiServer),
 		// @todo: kube-apiserver closes its signer connection on SIGTERM (kubernetes#142980), so the shutdown delay is a preStop sleep; undo with todo.md's signer item.
 		Lifecycle: &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Sleep: &corev1.SleepAction{Seconds: int64(shutdownDelay / time.Second)}}},
 		Resources: r.resources(apiServer, settings.Resources),
@@ -434,7 +455,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 			InitialDelaySeconds: 10,
 			PeriodSeconds:       10,
 		},
-		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+		TerminationMessagePolicy: messagePolicy("konnectivity-server"),
 		Resources:                r.resources("konnectivity-server", nil),
 		VolumeMounts:             append(mounts("konnectivity-server", "konnectivity-kubeconfig"), corev1.VolumeMount{Name: "konnectivity-socket", MountPath: "/run/konnectivity"}),
 	}
@@ -452,7 +473,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 			ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(8081)}},
 			PeriodSeconds: 10,
 		},
-		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+		TerminationMessagePolicy: messagePolicy("lodia-signer"),
 		Resources:                r.resources("lodia-signer", nil),
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: "signer-socket", MountPath: "/run/signer"},
@@ -507,7 +528,7 @@ func (r rendering) gate() corev1.Container {
 			"--kubeconfig=/etc/lodia/konnectivity-kubeconfig/" + lodiav1alpha1.KubeconfigKey,
 			"--metrics=http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(konnectivityAdminPort)) + "/metrics",
 		},
-		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+		TerminationMessagePolicy: messagePolicy("konnectivity-gate"),
 		Resources:                r.resources("konnectivity-gate", nil),
 		VolumeMounts:             mounts("konnectivity-kubeconfig"),
 	}
@@ -535,7 +556,7 @@ func (r rendering) tunnel(gateway lodiav1alpha1.GatewayEndpoint) corev1.Containe
 		Ports:                    []corev1.ContainerPort{{Name: "tunnel", ContainerPort: tunnelPort, Protocol: corev1.ProtocolTCP}},
 		StartupProbe:             &corev1.Probe{ProbeHandler: health, PeriodSeconds: 1, FailureThreshold: 30},
 		LivenessProbe:            &corev1.Probe{ProbeHandler: *health.DeepCopy(), PeriodSeconds: 10},
-		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+		TerminationMessagePolicy: messagePolicy("lodia-tunnel"),
 		Resources:                r.resources("lodia-tunnel", nil),
 		VolumeMounts:             mounts("tunnel-serving", "tunnel-ca"),
 	}
@@ -578,7 +599,7 @@ func (r rendering) controllerManager() *appsv1.Deployment {
 		Command:                  command(controllerManager, flags, settings.ExtraArgs, settings.FeatureGates),
 		LivenessProbe:            livenessProbe("/healthz", intstr.FromInt32(10257)),
 		StartupProbe:             startupProbe("/healthz", intstr.FromInt32(10257)),
-		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+		TerminationMessagePolicy: messagePolicy(controllerManager),
 		Resources:                r.resources(controllerManager, settings.Resources),
 		VolumeMounts:             mounts("kubeconfig", "client-ca", "front-proxy-ca", "kubelet-signer", "ca-bundle"),
 	}
@@ -619,7 +640,7 @@ func (r rendering) scheduler() *appsv1.Deployment {
 		ReadinessProbe:           readinessProbe("/readyz", intstr.FromInt32(10259)),
 		LivenessProbe:            livenessProbe("/livez", intstr.FromInt32(10259)),
 		StartupProbe:             startupProbe("/livez", intstr.FromInt32(10259)),
-		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+		TerminationMessagePolicy: messagePolicy(scheduler),
 		Resources:                r.resources(scheduler, settings.Resources),
 		VolumeMounts:             mounts("kubeconfig"),
 	}
@@ -822,7 +843,10 @@ func networkPolicies(cp *lodiav1alpha1.ControlPlane, network egress.Network) []*
 			}
 			p.Spec.Ingress = []networkingv1.NetworkPolicyIngressRule{{Ports: ports}}
 			p.Spec.Egress = append(p.Spec.Egress, etcddruid.ClientEgress(cp))
-			p.Spec.Egress = append(p.Spec.Egress, beyond(network)...)
+			p.Spec.Egress = append(p.Spec.Egress, network.Public()...)
+			for i := range network.APIServerEgress {
+				p.Spec.Egress = append(p.Spec.Egress, *network.APIServerEgress[i].DeepCopy())
+			}
 		}
 		out = append(out, p)
 	}
@@ -838,16 +862,6 @@ func apiServersEgress(cp *lodiav1alpha1.ControlPlane) networkingv1.NetworkPolicy
 		To:    []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: service(cp).Spec.Selector}}},
 		Ports: []networkingv1.NetworkPolicyPort{{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(kubernetesPort))}},
 	}
-}
-
-// beyond is what the API server and the copy reach outside the control
-// plane: public networks, for webhooks and issuers, and the platform's rules.
-func beyond(network egress.Network) []networkingv1.NetworkPolicyEgressRule {
-	out := network.Public()
-	for i := range network.APIServerEgress {
-		out = append(out, *network.APIServerEgress[i].DeepCopy())
-	}
-	return out
 }
 
 // merged are the list flags whose tenant entries follow Lodia's rather than

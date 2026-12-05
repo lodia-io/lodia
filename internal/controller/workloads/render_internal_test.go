@@ -474,7 +474,7 @@ func TestEachPolicyHoldsItsPodsWholeEgress(t *testing.T) {
 			deploymentName(cp.Name, apiServer):         append(append(network.DNS(), apiServers, etcddruid.ClientEgress(cp)), beyond...),
 			deploymentName(cp.Name, controllerManager): append(network.DNS(), apiServers),
 			deploymentName(cp.Name, scheduler):         append(network.DNS(), apiServers),
-			copyName(cp.Name):                          append(append(network.DNS(), etcddruid.ClientEgress(cp)), beyond...),
+			copyName(cp.Name):                          append(network.DNSOverUDP(), etcddruid.ClientEgress(cp)),
 		}
 		policies := append(networkPolicies(cp, network), copyPolicy(cp, "lodia-system", network))
 		if len(policies) != len(want) {
