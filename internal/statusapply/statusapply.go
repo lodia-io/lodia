@@ -27,6 +27,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/live"
+	"go.lodia.io/lodia/internal/yamlsafe"
 )
 
 const writeTimeout = 10 * time.Second
@@ -92,9 +93,24 @@ func Tried(c metav1.Condition, refused, untried string) metav1.Condition {
 	return c
 }
 
-// Differs says whether c is not what previous says already.
+// Differs says whether c is not what previous says already, its message
+// compared as an apply writes it.
 func Differs(previous *metav1.Condition, c metav1.Condition) bool {
+	c = escaped(c)
 	return previous == nil || previous.Status != c.Status || previous.Reason != c.Reason || previous.Message != c.Message || previous.ObservedGeneration != c.ObservedGeneration
+}
+
+// maxMessage is the most characters the API takes in a condition's message
+// (k8s.io/apimachinery@v0.37.3 pkg/apis/meta/v1/types.go#L1693).
+const maxMessage = 32768
+
+// escaped is c with its message as an apply writes it: a message quotes text
+// Lodia does not choose, an upstream error or a tenant's Lease holder, which
+// may hold runes the apply's reader refuses, and whose escapes may take it
+// past the API's bound, before which it is cut.
+func escaped(c metav1.Condition) metav1.Condition {
+	c.Message = yamlsafe.Within(c.Message, maxMessage)
+	return c
 }
 
 // Merge sets conditions in a copy of current, a condition's LastTransitionTime
@@ -210,6 +226,7 @@ func (w Writer) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, desir
 	}
 	conditions := slices.Clone(desired.Conditions)
 	for i, c := range conditions {
+		conditions[i] = escaped(c)
 		first := FirstPass(cp, c.Type)
 		if held := meta.FindStatusCondition(read.Status.Conditions, c.Type); held != nil && !Differs(&first, c) && held.Reason != c.Reason {
 			conditions[i] = *held
@@ -249,8 +266,10 @@ func (w Writer) ApplyLocked(ctx context.Context, kind string, obj client.Object,
 		return err
 	}
 	defer cancel()
+	conditions = slices.Clone(conditions)
 	applied := make([]any, 0, len(conditions))
 	for i := range conditions {
+		conditions[i] = escaped(conditions[i])
 		u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&conditions[i])
 		if err != nil {
 			return err

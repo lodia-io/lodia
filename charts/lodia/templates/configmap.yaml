@@ -25,7 +25,7 @@ data:
     network:
       {{- toYaml .Values.network | nindent 6 }}
     {{- $resources := dict }}
-    {{- range $container := list "kube-apiserver" "kube-controller-manager" "kube-scheduler" "konnectivity-server" "lodia-tunnel" "lodia-signer" "konnectivity-gate" "etcd" "etcd-backup-restore" }}
+    {{- range $container := list "kube-apiserver" "kube-controller-manager" "kube-scheduler" "konnectivity-server" "lodia-tunnel" "lodia-signer" "konnectivity-gate" "audit" "etcd" "etcd-backup-restore" }}
     {{- $_ := set $resources $container dict }}
     {{- end }}
     {{- range $container, $figures := .Values.defaults.resources }}

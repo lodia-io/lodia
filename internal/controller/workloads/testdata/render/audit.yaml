@@ -1,0 +1,1244 @@
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    lodia.io/control-plane: dev
+  name: dev-kube-apiserver
+  namespace: team-a
+  ownerReferences:
+  - apiVersion: lodia.io/v1alpha1
+    blockOwnerDeletion: true
+    controller: true
+    kind: ControlPlane
+    name: dev
+    uid: 5e1f7c3a-0000-4000-8000-000000000001
+spec:
+  ports:
+  - name: https
+    port: 443
+    protocol: TCP
+    targetPort: https
+  selector:
+    app.kubernetes.io/name: kube-apiserver
+    lodia.io/control-plane: dev
+  type: LoadBalancer
+status:
+  loadBalancer: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    lodia.io/control-plane: dev
+  name: dev-konnectivity
+  namespace: team-a
+  ownerReferences:
+  - apiVersion: lodia.io/v1alpha1
+    blockOwnerDeletion: true
+    controller: true
+    kind: ControlPlane
+    name: dev
+    uid: 5e1f7c3a-0000-4000-8000-000000000001
+spec:
+  ports:
+  - name: konnectivity
+    port: 8132
+    protocol: TCP
+    targetPort: konnectivity
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: kube-apiserver
+    lodia.io/control-plane: dev
+  type: LoadBalancer
+status:
+  loadBalancer: {}
+---
+apiVersion: v1
+data:
+  audit-policy.json: '{"apiVersion":"audit.k8s.io/v1","kind":"Policy","rules":[{"level":"Metadata","resources":[{"resources":["secrets","configmaps"]}]},{"level":"None","nonResourceURLs":["/healthz*","/livez*","/readyz*"]},{"level":"Metadata"}],"omitStages":["RequestReceived"],"omitManagedFields":true}'
+kind: ConfigMap
+metadata:
+  labels:
+    lodia.io/control-plane: dev
+  name: dev-audit-policy
+  namespace: team-a
+  ownerReferences:
+  - apiVersion: lodia.io/v1alpha1
+    blockOwnerDeletion: true
+    controller: true
+    kind: ControlPlane
+    name: dev
+    uid: 5e1f7c3a-0000-4000-8000-000000000001
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    lodia.io/control-plane: dev
+  name: dev-kube-apiserver
+  namespace: team-a
+  ownerReferences:
+  - apiVersion: lodia.io/v1alpha1
+    blockOwnerDeletion: true
+    controller: true
+    kind: ControlPlane
+    name: dev
+    uid: 5e1f7c3a-0000-4000-8000-000000000001
+spec:
+  egress:
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+  - ports:
+    - port: 6443
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: kube-apiserver
+          lodia.io/control-plane: dev
+  - ports:
+    - port: 2379
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/component: etcd-statefulset
+          app.kubernetes.io/managed-by: etcd-druid
+          app.kubernetes.io/part-of: dev-etcd
+  - to:
+    - ipBlock:
+        cidr: 0.0.0.0/5
+    - ipBlock:
+        cidr: 8.0.0.0/7
+    - ipBlock:
+        cidr: 11.0.0.0/8
+    - ipBlock:
+        cidr: 12.0.0.0/6
+    - ipBlock:
+        cidr: 16.0.0.0/4
+    - ipBlock:
+        cidr: 32.0.0.0/3
+    - ipBlock:
+        cidr: 64.0.0.0/3
+    - ipBlock:
+        cidr: 96.0.0.0/6
+    - ipBlock:
+        cidr: 100.0.0.0/10
+    - ipBlock:
+        cidr: 100.128.0.0/9
+    - ipBlock:
+        cidr: 101.0.0.0/8
+    - ipBlock:
+        cidr: 102.0.0.0/7
+    - ipBlock:
+        cidr: 104.0.0.0/5
+    - ipBlock:
+        cidr: 112.0.0.0/4
+    - ipBlock:
+        cidr: 128.0.0.0/3
+    - ipBlock:
+        cidr: 160.0.0.0/5
+    - ipBlock:
+        cidr: 168.0.0.0/8
+    - ipBlock:
+        cidr: 169.0.0.0/9
+    - ipBlock:
+        cidr: 169.128.0.0/10
+    - ipBlock:
+        cidr: 169.192.0.0/11
+    - ipBlock:
+        cidr: 169.224.0.0/12
+    - ipBlock:
+        cidr: 169.240.0.0/13
+    - ipBlock:
+        cidr: 169.248.0.0/14
+    - ipBlock:
+        cidr: 169.252.0.0/15
+    - ipBlock:
+        cidr: 169.255.0.0/16
+    - ipBlock:
+        cidr: 170.0.0.0/7
+    - ipBlock:
+        cidr: 172.0.0.0/12
+    - ipBlock:
+        cidr: 172.32.0.0/11
+    - ipBlock:
+        cidr: 172.64.0.0/10
+    - ipBlock:
+        cidr: 172.128.0.0/9
+    - ipBlock:
+        cidr: 173.0.0.0/8
+    - ipBlock:
+        cidr: 174.0.0.0/7
+    - ipBlock:
+        cidr: 176.0.0.0/4
+    - ipBlock:
+        cidr: 192.0.0.0/9
+    - ipBlock:
+        cidr: 192.128.0.0/11
+    - ipBlock:
+        cidr: 192.160.0.0/13
+    - ipBlock:
+        cidr: 192.169.0.0/16
+    - ipBlock:
+        cidr: 192.170.0.0/15
+    - ipBlock:
+        cidr: 192.172.0.0/14
+    - ipBlock:
+        cidr: 192.176.0.0/12
+    - ipBlock:
+        cidr: 192.192.0.0/10
+    - ipBlock:
+        cidr: 193.0.0.0/8
+    - ipBlock:
+        cidr: 194.0.0.0/7
+    - ipBlock:
+        cidr: 196.0.0.0/6
+    - ipBlock:
+        cidr: 200.0.0.0/5
+    - ipBlock:
+        cidr: 208.0.0.0/4
+    - ipBlock:
+        cidr: 224.0.0.0/3
+    - ipBlock:
+        cidr: ::/10
+    - ipBlock:
+        cidr: 40::/11
+    - ipBlock:
+        cidr: 60::/14
+    - ipBlock:
+        cidr: 64::/17
+    - ipBlock:
+        cidr: 64:8000::/18
+    - ipBlock:
+        cidr: 64:c000::/19
+    - ipBlock:
+        cidr: 64:e000::/20
+    - ipBlock:
+        cidr: 64:f000::/21
+    - ipBlock:
+        cidr: 64:f800::/22
+    - ipBlock:
+        cidr: 64:fc00::/23
+    - ipBlock:
+        cidr: 64:fe00::/24
+    - ipBlock:
+        cidr: 64:ff00::/25
+    - ipBlock:
+        cidr: 64:ff80::/28
+    - ipBlock:
+        cidr: 64:ff90::/29
+    - ipBlock:
+        cidr: 64:ff98::/31
+    - ipBlock:
+        cidr: 64:ff9a::/32
+    - ipBlock:
+        cidr: 64:ff9b::/101
+    - ipBlock:
+        cidr: 64:ff9b::800:0/103
+    - ipBlock:
+        cidr: 64:ff9b::b00:0/104
+    - ipBlock:
+        cidr: 64:ff9b::c00:0/102
+    - ipBlock:
+        cidr: 64:ff9b::1000:0/100
+    - ipBlock:
+        cidr: 64:ff9b::2000:0/99
+    - ipBlock:
+        cidr: 64:ff9b::4000:0/99
+    - ipBlock:
+        cidr: 64:ff9b::6000:0/102
+    - ipBlock:
+        cidr: 64:ff9b::6400:0/106
+    - ipBlock:
+        cidr: 64:ff9b::6480:0/105
+    - ipBlock:
+        cidr: 64:ff9b::6500:0/104
+    - ipBlock:
+        cidr: 64:ff9b::6600:0/103
+    - ipBlock:
+        cidr: 64:ff9b::6800:0/101
+    - ipBlock:
+        cidr: 64:ff9b::7000:0/100
+    - ipBlock:
+        cidr: 64:ff9b::8000:0/99
+    - ipBlock:
+        cidr: 64:ff9b::a000:0/101
+    - ipBlock:
+        cidr: 64:ff9b::a800:0/104
+    - ipBlock:
+        cidr: 64:ff9b::a900:0/105
+    - ipBlock:
+        cidr: 64:ff9b::a980:0/106
+    - ipBlock:
+        cidr: 64:ff9b::a9c0:0/107
+    - ipBlock:
+        cidr: 64:ff9b::a9e0:0/108
+    - ipBlock:
+        cidr: 64:ff9b::a9f0:0/109
+    - ipBlock:
+        cidr: 64:ff9b::a9f8:0/110
+    - ipBlock:
+        cidr: 64:ff9b::a9fc:0/111
+    - ipBlock:
+        cidr: 64:ff9b::a9ff:0/112
+    - ipBlock:
+        cidr: 64:ff9b::aa00:0/103
+    - ipBlock:
+        cidr: 64:ff9b::ac00:0/108
+    - ipBlock:
+        cidr: 64:ff9b::ac20:0/107
+    - ipBlock:
+        cidr: 64:ff9b::ac40:0/106
+    - ipBlock:
+        cidr: 64:ff9b::ac80:0/105
+    - ipBlock:
+        cidr: 64:ff9b::ad00:0/104
+    - ipBlock:
+        cidr: 64:ff9b::ae00:0/103
+    - ipBlock:
+        cidr: 64:ff9b::b000:0/100
+    - ipBlock:
+        cidr: 64:ff9b::c000:0/105
+    - ipBlock:
+        cidr: 64:ff9b::c080:0/107
+    - ipBlock:
+        cidr: 64:ff9b::c0a0:0/109
+    - ipBlock:
+        cidr: 64:ff9b::c0a9:0/112
+    - ipBlock:
+        cidr: 64:ff9b::c0aa:0/111
+    - ipBlock:
+        cidr: 64:ff9b::c0ac:0/110
+    - ipBlock:
+        cidr: 64:ff9b::c0b0:0/108
+    - ipBlock:
+        cidr: 64:ff9b::c0c0:0/106
+    - ipBlock:
+        cidr: 64:ff9b::c100:0/104
+    - ipBlock:
+        cidr: 64:ff9b::c200:0/103
+    - ipBlock:
+        cidr: 64:ff9b::c400:0/102
+    - ipBlock:
+        cidr: 64:ff9b::c800:0/101
+    - ipBlock:
+        cidr: 64:ff9b::d000:0/100
+    - ipBlock:
+        cidr: 64:ff9b::e000:0/99
+    - ipBlock:
+        cidr: 64:ff9b::1:0:0/96
+    - ipBlock:
+        cidr: 64:ff9b::2:0:0/95
+    - ipBlock:
+        cidr: 64:ff9b::4:0:0/94
+    - ipBlock:
+        cidr: 64:ff9b::8:0:0/93
+    - ipBlock:
+        cidr: 64:ff9b::10:0:0/92
+    - ipBlock:
+        cidr: 64:ff9b::20:0:0/91
+    - ipBlock:
+        cidr: 64:ff9b::40:0:0/90
+    - ipBlock:
+        cidr: 64:ff9b::80:0:0/89
+    - ipBlock:
+        cidr: 64:ff9b::100:0:0/88
+    - ipBlock:
+        cidr: 64:ff9b::200:0:0/87
+    - ipBlock:
+        cidr: 64:ff9b::400:0:0/86
+    - ipBlock:
+        cidr: 64:ff9b::800:0:0/85
+    - ipBlock:
+        cidr: 64:ff9b::1000:0:0/84
+    - ipBlock:
+        cidr: 64:ff9b::2000:0:0/83
+    - ipBlock:
+        cidr: 64:ff9b::4000:0:0/82
+    - ipBlock:
+        cidr: 64:ff9b::8000:0:0/81
+    - ipBlock:
+        cidr: 64:ff9b:0:0:1::/80
+    - ipBlock:
+        cidr: 64:ff9b:0:0:2::/79
+    - ipBlock:
+        cidr: 64:ff9b:0:0:4::/78
+    - ipBlock:
+        cidr: 64:ff9b:0:0:8::/77
+    - ipBlock:
+        cidr: 64:ff9b:0:0:10::/76
+    - ipBlock:
+        cidr: 64:ff9b:0:0:20::/75
+    - ipBlock:
+        cidr: 64:ff9b:0:0:40::/74
+    - ipBlock:
+        cidr: 64:ff9b:0:0:80::/73
+    - ipBlock:
+        cidr: 64:ff9b:0:0:100::/72
+    - ipBlock:
+        cidr: 64:ff9b:0:0:200::/71
+    - ipBlock:
+        cidr: 64:ff9b:0:0:400::/70
+    - ipBlock:
+        cidr: 64:ff9b:0:0:800::/69
+    - ipBlock:
+        cidr: 64:ff9b:0:0:1000::/68
+    - ipBlock:
+        cidr: 64:ff9b:0:0:2000::/67
+    - ipBlock:
+        cidr: 64:ff9b:0:0:4000::/66
+    - ipBlock:
+        cidr: 64:ff9b:0:0:8000::/65
+    - ipBlock:
+        cidr: 64:ff9b:0:1::/64
+    - ipBlock:
+        cidr: 64:ff9b:0:2::/63
+    - ipBlock:
+        cidr: 64:ff9b:0:4::/62
+    - ipBlock:
+        cidr: 64:ff9b:0:8::/61
+    - ipBlock:
+        cidr: 64:ff9b:0:10::/60
+    - ipBlock:
+        cidr: 64:ff9b:0:20::/59
+    - ipBlock:
+        cidr: 64:ff9b:0:40::/58
+    - ipBlock:
+        cidr: 64:ff9b:0:80::/57
+    - ipBlock:
+        cidr: 64:ff9b:0:100::/56
+    - ipBlock:
+        cidr: 64:ff9b:0:200::/55
+    - ipBlock:
+        cidr: 64:ff9b:0:400::/54
+    - ipBlock:
+        cidr: 64:ff9b:0:800::/53
+    - ipBlock:
+        cidr: 64:ff9b:0:1000::/52
+    - ipBlock:
+        cidr: 64:ff9b:0:2000::/51
+    - ipBlock:
+        cidr: 64:ff9b:0:4000::/50
+    - ipBlock:
+        cidr: 64:ff9b:0:8000::/49
+    - ipBlock:
+        cidr: 64:ff9b:1::/48
+    - ipBlock:
+        cidr: 64:ff9b:2::/47
+    - ipBlock:
+        cidr: 64:ff9b:4::/46
+    - ipBlock:
+        cidr: 64:ff9b:8::/45
+    - ipBlock:
+        cidr: 64:ff9b:10::/44
+    - ipBlock:
+        cidr: 64:ff9b:20::/43
+    - ipBlock:
+        cidr: 64:ff9b:40::/42
+    - ipBlock:
+        cidr: 64:ff9b:80::/41
+    - ipBlock:
+        cidr: 64:ff9b:100::/40
+    - ipBlock:
+        cidr: 64:ff9b:200::/39
+    - ipBlock:
+        cidr: 64:ff9b:400::/38
+    - ipBlock:
+        cidr: 64:ff9b:800::/37
+    - ipBlock:
+        cidr: 64:ff9b:1000::/36
+    - ipBlock:
+        cidr: 64:ff9b:2000::/35
+    - ipBlock:
+        cidr: 64:ff9b:4000::/34
+    - ipBlock:
+        cidr: 64:ff9b:8000::/33
+    - ipBlock:
+        cidr: 64:ff9c::/30
+    - ipBlock:
+        cidr: 64:ffa0::/27
+    - ipBlock:
+        cidr: 64:ffc0::/26
+    - ipBlock:
+        cidr: 65::/16
+    - ipBlock:
+        cidr: 66::/15
+    - ipBlock:
+        cidr: 68::/13
+    - ipBlock:
+        cidr: 70::/12
+    - ipBlock:
+        cidr: 80::/9
+    - ipBlock:
+        cidr: 100::/8
+    - ipBlock:
+        cidr: 200::/7
+    - ipBlock:
+        cidr: 400::/6
+    - ipBlock:
+        cidr: 800::/5
+    - ipBlock:
+        cidr: 1000::/4
+    - ipBlock:
+        cidr: 2000::/3
+    - ipBlock:
+        cidr: 4000::/2
+    - ipBlock:
+        cidr: 8000::/2
+    - ipBlock:
+        cidr: c000::/3
+    - ipBlock:
+        cidr: e000::/4
+    - ipBlock:
+        cidr: f000::/5
+    - ipBlock:
+        cidr: f800::/6
+    - ipBlock:
+        cidr: fe00::/9
+    - ipBlock:
+        cidr: fec0::/10
+    - ipBlock:
+        cidr: ff00::/8
+  ingress:
+  - ports:
+    - port: https
+      protocol: TCP
+    - port: 8132
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kube-apiserver
+      lodia.io/control-plane: dev
+  policyTypes:
+  - Ingress
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    lodia.io/control-plane: dev
+  name: dev-kube-controller-manager
+  namespace: team-a
+  ownerReferences:
+  - apiVersion: lodia.io/v1alpha1
+    blockOwnerDeletion: true
+    controller: true
+    kind: ControlPlane
+    name: dev
+    uid: 5e1f7c3a-0000-4000-8000-000000000001
+spec:
+  egress:
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+  - ports:
+    - port: 6443
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: kube-apiserver
+          lodia.io/control-plane: dev
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kube-controller-manager
+      lodia.io/control-plane: dev
+  policyTypes:
+  - Ingress
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    lodia.io/control-plane: dev
+  name: dev-kube-scheduler
+  namespace: team-a
+  ownerReferences:
+  - apiVersion: lodia.io/v1alpha1
+    blockOwnerDeletion: true
+    controller: true
+    kind: ControlPlane
+    name: dev
+    uid: 5e1f7c3a-0000-4000-8000-000000000001
+spec:
+  egress:
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+  - ports:
+    - port: 6443
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: kube-apiserver
+          lodia.io/control-plane: dev
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kube-scheduler
+      lodia.io/control-plane: dev
+  policyTypes:
+  - Ingress
+  - Egress
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    lodia.io/operator-revision: v0.0.0-test+golden
+  labels:
+    app.kubernetes.io/name: kube-apiserver
+    lodia.io/control-plane: dev
+  name: dev-kube-apiserver
+  namespace: team-a
+  ownerReferences:
+  - apiVersion: lodia.io/v1alpha1
+    blockOwnerDeletion: true
+    controller: true
+    kind: ControlPlane
+    name: dev
+    uid: 5e1f7c3a-0000-4000-8000-000000000001
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kube-apiserver
+      lodia.io/control-plane: dev
+  strategy:
+    rollingUpdate:
+      maxSurge: 100%
+      maxUnavailable: 0
+    type: RollingUpdate
+  template:
+    metadata:
+      annotations:
+        lodia.io/restart-hash: api-hash
+      labels:
+        app.kubernetes.io/name: kube-apiserver
+        lodia.io/control-plane: dev
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - command:
+        - kube-apiserver
+        - --advertise-address=240.0.0.1
+        - --allow-privileged=true
+        - --audit-log-maxage=0
+        - --audit-log-maxbackup=4
+        - --audit-log-maxsize=100
+        - --audit-log-path=/var/log/kube-apiserver/audit.log
+        - --audit-log-truncate-enabled=true
+        - --audit-policy-file=/etc/lodia/audit-policy/audit-policy.json
+        - --authentication-config=/etc/lodia/authentication/authentication-config.yaml
+        - --authorization-mode=Node,RBAC
+        - --client-ca-file=/etc/lodia/client-ca/ca.crt
+        - --egress-selector-config-file=/etc/lodia/egress/egress-selector.yaml
+        - --enable-admission-plugins=NodeRestriction
+        - --enable-bootstrap-token-auth=true
+        - --encryption-provider-config=/etc/lodia/encryption/encryption-config.yaml
+        - --encryption-provider-config-automatic-reload=true
+        - --endpoint-reconciler-type=none
+        - --etcd-cafile=/etc/lodia/etcd-ca/ca.crt
+        - --etcd-certfile=/etc/lodia/etcd-client/tls.crt
+        - --etcd-keyfile=/etc/lodia/etcd-client/tls.key
+        - --etcd-servers=https://dev-etcd-client.team-a.svc:2379
+        - --kubelet-client-certificate=/etc/lodia/kubelet-client/tls.crt
+        - --kubelet-client-key=/etc/lodia/kubelet-client/tls.key
+        - --kubelet-preferred-address-types=InternalIP,ExternalIP,Hostname
+        - --proxy-client-cert-file=/etc/lodia/front-proxy-client/tls.crt
+        - --proxy-client-key-file=/etc/lodia/front-proxy-client/tls.key
+        - --requestheader-allowed-names=front-proxy-client
+        - --requestheader-client-ca-file=/etc/lodia/front-proxy-ca/ca.crt
+        - --requestheader-extra-headers-prefix=X-Remote-Extra-
+        - --requestheader-group-headers=X-Remote-Group
+        - --requestheader-username-headers=X-Remote-User
+        - --secure-port=6443
+        - --service-account-issuer=https://203.0.113.10
+        - --service-account-jwks-uri=https://203.0.113.10/openid/v1/jwks
+        - --service-account-signing-endpoint=/run/signer/signer.sock
+        - --service-cluster-ip-range=10.96.0.0/16
+        - --shutdown-delay-duration=0s
+        - --shutdown-watch-termination-grace-period=10s
+        - --tls-cert-file=/etc/lodia/serving/tls.crt
+        - --tls-private-key-file=/etc/lodia/serving/tls.key
+        env:
+        - name: GOMEMLIMIT
+          value: "7730941131"
+        - name: GOGC
+          value: "50"
+        image: registry.k8s.io/kube-apiserver:v1.37.1
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 15
+        livenessProbe:
+          failureThreshold: 8
+          httpGet:
+            path: /livez
+            port: https
+            scheme: HTTPS
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 15
+        name: kube-apiserver
+        ports:
+        - containerPort: 6443
+          name: https
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /readyz
+            port: https
+            scheme: HTTPS
+          periodSeconds: 1
+          timeoutSeconds: 15
+        resources:
+          limits:
+            memory: 8Gi
+          requests:
+            cpu: 100m
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            add:
+            - NET_BIND_SERVICE
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        startupProbe:
+          failureThreshold: 24
+          httpGet:
+            path: /livez
+            port: https
+            scheme: HTTPS
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 15
+        terminationMessagePolicy: File
+        volumeMounts:
+        - mountPath: /etc/lodia/serving
+          name: serving
+          readOnly: true
+        - mountPath: /etc/lodia/client-ca
+          name: client-ca
+          readOnly: true
+        - mountPath: /etc/lodia/kubelet-client
+          name: kubelet-client
+          readOnly: true
+        - mountPath: /etc/lodia/front-proxy-ca
+          name: front-proxy-ca
+          readOnly: true
+        - mountPath: /etc/lodia/front-proxy-client
+          name: front-proxy-client
+          readOnly: true
+        - mountPath: /etc/lodia/etcd-ca
+          name: etcd-ca
+          readOnly: true
+        - mountPath: /etc/lodia/etcd-client
+          name: etcd-client
+          readOnly: true
+        - mountPath: /etc/lodia/encryption
+          name: encryption
+          readOnly: true
+        - mountPath: /etc/lodia/authentication
+          name: authentication
+          readOnly: true
+        - mountPath: /etc/lodia/egress
+          name: egress
+          readOnly: true
+        - mountPath: /run/konnectivity
+          name: konnectivity-socket
+        - mountPath: /run/signer
+          name: signer-socket
+        - mountPath: /etc/lodia/audit-policy
+          name: audit-policy
+          readOnly: true
+        - mountPath: /var/log/kube-apiserver
+          name: audit-log
+      dnsConfig:
+        options:
+        - name: timeout
+          value: "1"
+        - name: attempts
+          value: "3"
+      enableServiceLinks: false
+      initContainers:
+      - command:
+        - /proxy-server
+        - --admin-port=8133
+        - --agent-namespace=kube-system
+        - --agent-port=8132
+        - --agent-service-account=konnectivity-agent
+        - --authentication-audience=system:konnectivity-server
+        - --cluster-cert=/etc/lodia/konnectivity-server/tls.crt
+        - --cluster-key=/etc/lodia/konnectivity-server/tls.key
+        - --delete-existing-uds-file=true
+        - --enable-lease-controller=true
+        - --graceful-shutdown-timeout=10s
+        - --health-port=8134
+        - --keepalive-time=30s
+        - --kubeconfig=/etc/lodia/konnectivity-kubeconfig/kubeconfig
+        - --lease-namespace=kube-public
+        - --mode=grpc
+        - --proxy-strategies=destHost,default
+        - --server-port=0
+        - --uds-name=/run/konnectivity/konnectivity-server.socket
+        env:
+        - name: GOMEMLIMIT
+          value: "120795948"
+        image: registry.k8s.io/kas-network-proxy/proxy-server:$konnectivity
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8134
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        name: konnectivity-server
+        ports:
+        - containerPort: 8132
+          name: konnectivity
+          protocol: TCP
+        resources:
+          limits:
+            memory: 128Mi
+          requests:
+            cpu: 20m
+            memory: 32Mi
+        restartPolicy: Always
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        startupProbe:
+          failureThreshold: 30
+          httpGet:
+            path: /healthz
+            port: 8134
+          periodSeconds: 1
+        terminationMessagePolicy: File
+        volumeMounts:
+        - mountPath: /etc/lodia/konnectivity-server
+          name: konnectivity-server
+          readOnly: true
+        - mountPath: /etc/lodia/konnectivity-kubeconfig
+          name: konnectivity-kubeconfig
+          readOnly: true
+        - mountPath: /run/konnectivity
+          name: konnectivity-socket
+      - args:
+        - --socket=/run/signer/signer.sock
+        - --keys-dir=/keys
+        env:
+        - name: GOMEMLIMIT
+          value: "30198987"
+        image: registry.example/lodia-signer:test
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8081
+          periodSeconds: 10
+        name: lodia-signer
+        resources:
+          limits:
+            memory: 32Mi
+          requests:
+            cpu: 10m
+            memory: 16Mi
+        restartPolicy: Always
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        startupProbe:
+          failureThreshold: 30
+          httpGet:
+            path: /readyz
+            port: 8081
+          periodSeconds: 1
+        terminationMessagePolicy: FallbackToLogsOnError
+        volumeMounts:
+        - mountPath: /run/signer
+          name: signer-socket
+        - mountPath: /keys
+          name: sa-keys
+          readOnly: true
+      - args:
+        - gate
+        - --kubeconfig=/etc/lodia/konnectivity-kubeconfig/kubeconfig
+        - --metrics=http://127.0.0.1:8133/metrics
+        env:
+        - name: GOMEMLIMIT
+          value: "30198987"
+        image: registry.example/lodia-tunnel:test
+        name: konnectivity-gate
+        resources:
+          limits:
+            memory: 32Mi
+          requests:
+            cpu: 10m
+            memory: 16Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        terminationMessagePolicy: FallbackToLogsOnError
+        volumeMounts:
+        - mountPath: /etc/lodia/konnectivity-kubeconfig
+          name: konnectivity-kubeconfig
+          readOnly: true
+      - args:
+        - audit
+        - --file=/var/log/kube-apiserver/audit.log
+        - --position=/var/log/kube-apiserver/position.json
+        env:
+        - name: GOMEMLIMIT
+          value: "30198987"
+        image: registry.example/lodia-tunnel:test
+        name: audit
+        resources:
+          limits:
+            memory: 32Mi
+          requests:
+            cpu: 20m
+            ephemeral-storage: 3Gi
+            memory: 16Mi
+        restartPolicy: Always
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        terminationMessagePolicy: File
+        volumeMounts:
+        - mountPath: /var/log/kube-apiserver
+          name: audit-log
+      securityContext:
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 90
+      volumes:
+      - name: client-ca
+        secret:
+          secretName: dev-client-ca
+      - name: encryption
+        secret:
+          secretName: dev-encryption-config
+      - name: etcd-ca
+        secret:
+          secretName: dev-etcd-ca
+      - name: etcd-client
+        secret:
+          secretName: dev-apiserver-etcd-client
+      - name: front-proxy-ca
+        secret:
+          secretName: dev-front-proxy-ca
+      - name: front-proxy-client
+        secret:
+          secretName: dev-front-proxy-client
+      - name: konnectivity-kubeconfig
+        secret:
+          secretName: dev-konnectivity-kubeconfig
+      - name: konnectivity-server
+        secret:
+          secretName: dev-konnectivity-server
+      - name: kubelet-client
+        secret:
+          secretName: dev-apiserver-kubelet-client
+      - name: sa-keys
+        secret:
+          secretName: dev-sa-keys
+      - name: serving
+        secret:
+          secretName: dev-apiserver-serving
+      - configMap:
+          name: dev-authentication-config
+        name: authentication
+      - configMap:
+          name: dev-egress-selector
+        name: egress
+      - emptyDir: {}
+        name: konnectivity-socket
+      - emptyDir: {}
+        name: signer-socket
+      - configMap:
+          name: dev-audit-policy
+        name: audit-policy
+      - emptyDir: {}
+        name: audit-log
+status: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    lodia.io/operator-revision: v0.0.0-test+golden
+  labels:
+    app.kubernetes.io/name: kube-controller-manager
+    lodia.io/control-plane: dev
+  name: dev-kube-controller-manager
+  namespace: team-a
+  ownerReferences:
+  - apiVersion: lodia.io/v1alpha1
+    blockOwnerDeletion: true
+    controller: true
+    kind: ControlPlane
+    name: dev
+    uid: 5e1f7c3a-0000-4000-8000-000000000001
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kube-controller-manager
+      lodia.io/control-plane: dev
+  strategy:
+    rollingUpdate:
+      maxSurge: 100%
+      maxUnavailable: 0
+    type: RollingUpdate
+  template:
+    metadata:
+      annotations:
+        lodia.io/restart-hash: cm-hash
+      labels:
+        app.kubernetes.io/name: kube-controller-manager
+        lodia.io/control-plane: dev
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - command:
+        - kube-controller-manager
+        - --allocate-node-cidrs=true
+        - --authentication-kubeconfig=/etc/lodia/kubeconfig/kubeconfig
+        - --authorization-kubeconfig=/etc/lodia/kubeconfig/kubeconfig
+        - --bind-address=0.0.0.0
+        - --client-ca-file=/etc/lodia/client-ca/ca.crt
+        - --cluster-cidr=10.244.0.0/16
+        - --cluster-name=dev
+        - --cluster-signing-duration=720h0m0s
+        - --cluster-signing-kubelet-client-cert-file=/etc/lodia/kubelet-signer/tls.crt
+        - --cluster-signing-kubelet-client-key-file=/etc/lodia/kubelet-signer/tls.key
+        - --controllers=*,bootstrap-signer-controller,token-cleaner-controller
+        - --kubeconfig=/etc/lodia/kubeconfig/kubeconfig
+        - --leader-elect=true
+        - --leader-elect-lease-duration=15s
+        - --leader-elect-renew-deadline=10s
+        - --leader-elect-resource-lock=leases
+        - --leader-elect-resource-name=kube-controller-manager
+        - --leader-elect-resource-namespace=kube-system
+        - --leader-elect-retry-period=2s
+        - --node-monitor-grace-period=60s
+        - --node-monitor-period=5s
+        - --requestheader-client-ca-file=/etc/lodia/front-proxy-ca/ca.crt
+        - --root-ca-file=/etc/lodia/ca-bundle/ca.crt
+        - --service-cluster-ip-range=10.96.0.0/16
+        - --use-service-account-credentials=true
+        env:
+        - name: GOMEMLIMIT
+          value: "3865470561"
+        - name: GOGC
+          value: "50"
+        image: registry.k8s.io/kube-controller-manager:v1.37.1
+        livenessProbe:
+          failureThreshold: 8
+          httpGet:
+            path: /healthz
+            port: 10257
+            scheme: HTTPS
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 15
+        name: kube-controller-manager
+        resources:
+          limits:
+            memory: 4Gi
+          requests:
+            cpu: 50m
+            memory: 64Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        startupProbe:
+          failureThreshold: 24
+          httpGet:
+            path: /healthz
+            port: 10257
+            scheme: HTTPS
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 15
+        terminationMessagePolicy: File
+        volumeMounts:
+        - mountPath: /etc/lodia/kubeconfig
+          name: kubeconfig
+          readOnly: true
+        - mountPath: /etc/lodia/client-ca
+          name: client-ca
+          readOnly: true
+        - mountPath: /etc/lodia/front-proxy-ca
+          name: front-proxy-ca
+          readOnly: true
+        - mountPath: /etc/lodia/kubelet-signer
+          name: kubelet-signer
+          readOnly: true
+        - mountPath: /etc/lodia/ca-bundle
+          name: ca-bundle
+          readOnly: true
+      enableServiceLinks: false
+      securityContext:
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+      - name: ca-bundle
+        secret:
+          secretName: dev-ca-bundle
+      - name: client-ca
+        secret:
+          secretName: dev-client-ca
+      - name: front-proxy-ca
+        secret:
+          secretName: dev-front-proxy-ca
+      - name: kubeconfig
+        secret:
+          secretName: dev-controller-manager-kubeconfig
+      - name: kubelet-signer
+        secret:
+          secretName: dev-kubelet-signer
+status: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    lodia.io/operator-revision: v0.0.0-test+golden
+  labels:
+    app.kubernetes.io/name: kube-scheduler
+    lodia.io/control-plane: dev
+  name: dev-kube-scheduler
+  namespace: team-a
+  ownerReferences:
+  - apiVersion: lodia.io/v1alpha1
+    blockOwnerDeletion: true
+    controller: true
+    kind: ControlPlane
+    name: dev
+    uid: 5e1f7c3a-0000-4000-8000-000000000001
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kube-scheduler
+      lodia.io/control-plane: dev
+  strategy:
+    rollingUpdate:
+      maxSurge: 100%
+      maxUnavailable: 0
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kube-scheduler
+        lodia.io/control-plane: dev
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - command:
+        - kube-scheduler
+        - --authentication-kubeconfig=/etc/lodia/kubeconfig/kubeconfig
+        - --authorization-kubeconfig=/etc/lodia/kubeconfig/kubeconfig
+        - --bind-address=0.0.0.0
+        - --kubeconfig=/etc/lodia/kubeconfig/kubeconfig
+        - --leader-elect=true
+        - --leader-elect-resource-lock=leases
+        - --leader-elect-resource-name=kube-scheduler
+        - --leader-elect-resource-namespace=kube-system
+        env:
+        - name: GOMEMLIMIT
+          value: "483183819"
+        - name: GOGC
+          value: "50"
+        image: registry.k8s.io/kube-scheduler:v1.37.1
+        livenessProbe:
+          failureThreshold: 8
+          httpGet:
+            path: /livez
+            port: 10259
+            scheme: HTTPS
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 15
+        name: kube-scheduler
+        readinessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /readyz
+            port: 10259
+            scheme: HTTPS
+          periodSeconds: 1
+          timeoutSeconds: 15
+        resources:
+          limits:
+            memory: 512Mi
+          requests:
+            cpu: 20m
+            memory: 32Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        startupProbe:
+          failureThreshold: 24
+          httpGet:
+            path: /livez
+            port: 10259
+            scheme: HTTPS
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 15
+        terminationMessagePolicy: FallbackToLogsOnError
+        volumeMounts:
+        - mountPath: /etc/lodia/kubeconfig
+          name: kubeconfig
+          readOnly: true
+      enableServiceLinks: false
+      securityContext:
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+      - name: kubeconfig
+        secret:
+          secretName: dev-scheduler-kubeconfig
+status: {}

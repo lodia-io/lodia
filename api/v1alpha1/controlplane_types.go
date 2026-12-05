@@ -351,6 +351,11 @@ type APIServer struct {
 	// +optional
 	Authentication *Authentication `json:"authentication,omitempty"`
 
+	// audit records the API server's requests by its policy to the log of the
+	// container audit of each of its pods; absent, nothing is recorded.
+	// +optional
+	Audit Audit `json:"audit,omitzero"`
+
 	// encryption configures encryption of Secrets at rest; its provider
 	// cannot change, an absent one counting as secretbox.
 	// +optional
@@ -360,7 +365,8 @@ type APIServer struct {
 	// kube-apiserver spells it. The schema refuses the flags Lodia sets; those
 	// whose defaults it relies on; the flags that conflict with one Lodia
 	// sets; those that name a file, which no tenant can put in the pod, or act
-	// only with one; debug-socket-path, which writes to the pod's filesystem,
+	// only with one; every audit flag, since Lodia renders audit from audit
+	// above; debug-socket-path, which writes to the pod's filesystem,
 	// whose root is read-only; the mixed-version proxy's, which would reach every
 	// replica at the one address Lodia advertises for all of them; help, which
 	// ends the process; and version, which ends it or, given as vX.Y.Z, sets
@@ -368,7 +374,8 @@ type APIServer struct {
 	// disable-admission-plugins, service-account-max-token-expiration,
 	// event-ttl and runtime-config. Every other flag and value is passed as
 	// written, and a flag or a value kube-apiserver refuses makes it exit,
-	// which APIServerReady names. enable-admission-plugins merges: its entries follow Lodia's.
+	// which APIServerReady names by its code and reason, the error in the
+	// container's log. enable-admission-plugins merges: its entries follow Lodia's.
 	// featureGates sets feature-gates.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=64
@@ -377,7 +384,8 @@ type APIServer struct {
 	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['bind-address', 'emulated-version', 'emulation-forward-compatible', 'etcd-prefix', 'etcd-servers-overrides', 'min-compatibility-version', 'request-timeout', 'runtime-config-emulation-forward-compatible', 'shutdown-send-retry-after'])",message="Lodia relies on this flag's default"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['admission-control', 'anonymous-auth', 'apiserver-count', 'authorization-config', 'authorization-policy-file', 'authorization-webhook-cache-authorized-ttl', 'authorization-webhook-cache-unauthorized-ttl', 'authorization-webhook-config-file', 'authorization-webhook-version', 'cert-dir', 'service-account-key-file', 'service-account-signing-key-file'] || k.startsWith('oidc-'))",message="this flag conflicts with one Lodia sets"
 	// +kubebuilder:validation:XValidation:rule="!('debug-socket-path' in self)",message="this flag has the component write to its filesystem, whose root is read-only, and the pod holds no volume for it"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['admission-control-config-file', 'allow-metric-labels-manifest', 'kubelet-certificate-authority', 'tls-sni-cert-key', 'token-auth-file', 'tracing-config-file'] || k.startsWith('audit-') || k.startsWith('authentication-token-webhook-'))",message="this flag names a file, or acts only with one, and the pod holds no file a tenant chooses"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['admission-control-config-file', 'allow-metric-labels-manifest', 'kubelet-certificate-authority', 'tls-sni-cert-key', 'token-auth-file', 'tracing-config-file'] || k.startsWith('authentication-token-webhook-'))",message="this flag names a file, or acts only with one, and the pod holds no file a tenant chooses"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k.startsWith('audit-'))",message="Lodia renders audit from spec.apiServer.audit, and offers no other audit flag"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['peer-advertise-ip', 'peer-advertise-port', 'peer-ca-file'])",message="the mixed-version proxy would reach every replica of the API server at the one address Lodia advertises for all of them"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['help', 'version'])",message="this flag makes the component exit, or report another version than the one it runs"
 	// +kubebuilder:validation:XValidation:rule="!('disable-admission-plugins' in self) || self['disable-admission-plugins'].matches('^[A-Za-z0-9]+(,[A-Za-z0-9]+)*$')",message="disable-admission-plugins is plugin names of letters and digits joined by commas, and nothing else, since kube-apiserver reads it as CSV"
@@ -435,7 +443,8 @@ type Component struct {
 	// while it runs on. It checks the values of the node mask sizes and of
 	// controllers. Every other flag and value is
 	// passed as written, and a flag or a value the component refuses makes it
-	// exit, which APIServerReady names. controllers merges: its entries follow Lodia's. featureGates sets
+	// exit, which APIServerReady names by its code and reason, the error in
+	// the container's log. controllers merges: its entries follow Lodia's. featureGates sets
 	// feature-gates.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=64

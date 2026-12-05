@@ -85,11 +85,17 @@ const (
 	// once it exits.
 	exitsAgain  = 15 * time.Second
 	exitsAtMost = 5 * time.Minute
+
+	// exitedOnError is the reason a container runtime gives an exit with a
+	// code other than 0 that the node did not end at a memory limit
+	// (https://github.com/containerd/containerd/blob/v2.4.2/internal/cri/server/helpers.go#L52-L59).
+	exitedOnError = "Error"
 )
 
 var (
 	releaseTag = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 	fatalLine  = regexp.MustCompile(`^F[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6} +[0-9]+ [^ ]+:[0-9]+\] `)
+	goFatal    = regexp.MustCompile(`^(panic|fatal error): `)
 )
 
 // Messages are built from the state alone, never from an error, so a pass
@@ -505,6 +511,11 @@ func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	if err != nil {
 		return nil, nil, err
 	}
+	if r.held(cp) {
+		if hashed, err = r.storedPolicy(ctx, cp, hashed); err != nil {
+			return nil, nil, err
+		}
+	}
 	hashes, unhashed, err := r.hashes(ctx, cp, hashed)
 	if err != nil {
 		return nil, nil, err
@@ -557,11 +568,21 @@ func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	}, nil, nil
 }
 
-// refusal says why kube-apiserver would refuse the spec's authentication
-// configuration under the ServiceAccount issuer and the egress selector
-// configuration the pass renders, empty when it would not.
+// configMapData is the most bytes the API server takes in a ConfigMap's data
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/core/validation/validation.go#L8215-L8217).
+const configMapData = 1 << 20
+
+// refusal says why the spec's authentication configuration cannot be written,
+// empty when it can: its file does not fit a ConfigMap, whose refusal would
+// keep the API server's Deployment, which mounts it, from being written, or
+// kube-apiserver would refuse it under the ServiceAccount issuer and the egress
+// selector configuration the pass renders.
 func (r *Reconciler) refusal(cp *lodiav1alpha1.ControlPlane, endpoint *lodiav1alpha1.EndpointStatus, config []*corev1.ConfigMap) (string, error) {
-	err := r.validate(cp, config[1].Data[authenticationFile], []string{issuer(cp, endpoint.APIServer)}, config[0].Data[egressFile])
+	file := named(config, cp, "authentication-config").Data[authenticationFile]
+	if size := len(file); size > configMapData {
+		return notWritten + fmt.Sprintf("its file of %d bytes does not fit the %d a ConfigMap holds", size, configMapData), nil
+	}
+	err := r.validate(cp, file, []string{issuer(cp, endpoint.APIServer)}, named(config, cp, "egress-selector").Data[egressFile])
 	var invalid *authnconfig.Invalid
 	if !errors.As(err, &invalid) {
 		return "", err
@@ -590,22 +611,25 @@ func (r *Reconciler) validated(ctx context.Context, cp *lodiav1alpha1.ControlPla
 	if refused == "" {
 		return config, "", nil
 	}
-	written := []*corev1.ConfigMap{config[0], hashed[1]}
+	anonymous := named(hashed, cp, "authentication-config")
+	written := slices.Clone(config)
+	written[slices.IndexFunc(written, func(c *corev1.ConfigMap) bool { return c.Name == anonymous.Name })] = anonymous
+	kept := slices.DeleteFunc(slices.Clone(config), func(c *corev1.ConfigMap) bool { return c.Name == anonymous.Name })
 	replaced := servesNone
 	if r.held(cp) {
 		replaced = ""
 	}
 	stored := &corev1.ConfigMap{}
-	err := r.Reader.Get(ctx, client.ObjectKeyFromObject(hashed[1]), stored)
+	err := r.Reader.Get(ctx, client.ObjectKeyFromObject(anonymous), stored)
 	switch {
 	case apierrors.IsNotFound(err):
 		return written, servesNone, nil
 	case err != nil:
-		return nil, "", fmt.Errorf("read ConfigMap %s: %w", hashed[1].Name, err)
+		return nil, "", fmt.Errorf("read ConfigMap %s: %w", anonymous.Name, err)
 	case !metav1.IsControlledBy(stored, cp):
 		return written, replaced, nil
 	}
-	err = r.validate(cp, stored.Data[authenticationFile], []string{issuer(cp, endpoint.APIServer)}, config[0].Data[egressFile])
+	err = r.validate(cp, stored.Data[authenticationFile], []string{issuer(cp, endpoint.APIServer)}, named(config, cp, "egress-selector").Data[egressFile])
 	if _, invalid := errors.AsType[*authnconfig.Invalid](err); invalid {
 		return written, replaced, nil
 	}
@@ -613,9 +637,32 @@ func (r *Reconciler) validated(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		return nil, "", err
 	}
 	if file, err := authnconfig.Decode([]byte(stored.Data[authenticationFile])); err == nil && len(file.JWT) > 0 {
-		return config[:1], servesLast, nil
+		return kept, servesLast, nil
 	}
-	return config[:1], servesNone, nil
+	return kept, servesNone, nil
+}
+
+// storedPolicy is hashed with the audit policy's ConfigMap as stored, while
+// this ControlPlane controls it, for a held pass: an API server Deployment it
+// creates mounts the stored file, which a held pass does not write, and the
+// grant's write of the spec's then rolls its replicas.
+func (r *Reconciler) storedPolicy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, hashed []*corev1.ConfigMap) ([]*corev1.ConfigMap, error) {
+	policy := named(hashed, cp, "audit-policy")
+	if policy == nil {
+		return hashed, nil
+	}
+	stored := &corev1.ConfigMap{}
+	switch err := r.Reader.Get(ctx, client.ObjectKeyFromObject(policy), stored); {
+	case apierrors.IsNotFound(err):
+		return hashed, nil
+	case err != nil:
+		return nil, fmt.Errorf("read ConfigMap %s: %w", policy.Name, err)
+	case !metav1.IsControlledBy(stored, cp):
+		return hashed, nil
+	}
+	out := slices.Clone(hashed)
+	out[slices.Index(out, policy)] = stored
+	return out, nil
 }
 
 // validate is authnconfig.Validate, kept per ControlPlane for the content,
@@ -763,7 +810,32 @@ func (r *Reconciler) writeObjects(ctx context.Context, cp *lodiav1alpha1.Control
 			return nil, err
 		}
 	}
+	if write && !r.held(cp) && !audited(cp) {
+		if err := r.deleteAuditPolicy(ctx, cp, objects); err != nil {
+			return nil, err
+		}
+	}
 	return nil, nil
+}
+
+// deleteAuditPolicy deletes the audit policy's ConfigMap of an API server that
+// no longer records, once every replica runs the template the pass applied,
+// which does not mount it, as objects hold its Deployment after the apply: a
+// replica of an older template would not start without it.
+func (r *Reconciler) deleteAuditPolicy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, objects []client.Object) error {
+	i := slices.IndexFunc(objects, func(obj client.Object) bool {
+		d, ok := obj.(*appsv1.Deployment)
+		return ok && d.Labels[lodiav1alpha1.ComponentLabel] == apiServer
+	})
+	if i < 0 {
+		return nil
+	}
+	policy := &corev1.ConfigMap{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}, ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-audit-policy"}}
+	d := objects[i].(*appsv1.Deployment)
+	if count := rolloutCount(d); count.Updated == nil || *count.Updated != *count.Total {
+		return nil
+	}
+	return r.deleteControlled(ctx, cp, policy)
 }
 
 // mountsAny says whether obj is a Deployment whose pods mount one of the
@@ -1030,10 +1102,7 @@ func exitsAfter(deployments []*appsv1.Deployment, now time.Time) time.Duration {
 
 // exits says, by component, how a container of the newest of the pods of its
 // current template that is not ready and has exited last exited, for a
-// component with a new replica not available, with the line of its
-// termination message, the tail of the container's logs since each runs with
-// FallbackToLogsOnError, that exitLine reads: kube-apiserver's fatal line, a
-// klog line at level F, when the message holds one, else its last line.
+// component with a new replica not available, as newestExit says.
 // A read that fails names no exit, and its error goes to the log: the next
 // pass comes as exitsAfter says while the replica stays.
 func (r *Reconciler) exits(ctx context.Context, cp *lodiav1alpha1.ControlPlane, deployments []*appsv1.Deployment) map[string]string {
@@ -1098,7 +1167,14 @@ func sameTemplate(a, b corev1.PodTemplateSpec) bool {
 
 // newestExit says how a container last exited in the newest of pods that has
 // exited and is neither ready nor being deleted, empty while none has, and
-// names the container unless it is the component's own.
+// names the container unless it is the component's own. It quotes the line of
+// the container's termination message that exitLine reads, the tail of its
+// log under FallbackToLogsOnError, but for one of tenantsLogged, since a pod
+// of a template rendered before it ran with File still leaves its log as its
+// message; for one of those it points to the container's log only for an exit
+// on an error, whose cause the log holds, and not for one at its memory limit,
+// whose reason says it, or a sidecar's exit with 0 on the SIGTERM of a failed
+// probe, which the pod's events tell.
 func newestExit(pods []corev1.Pod, component string) string {
 	var newest *corev1.Pod
 	var container string
@@ -1119,6 +1195,12 @@ func newestExit(pods []corev1.Pod, component string) string {
 		exited += "'s " + container
 	}
 	exit := fmt.Sprintf("%s last exited %d (%s)", exited, ended.ExitCode, ended.Reason)
+	if slices.Contains(tenantsLogged, container) {
+		if ended.Reason == exitedOnError {
+			exit += "; the reason is in the previous log of its " + container + " container"
+		}
+		return exit
+	}
 	if line := exitLine(ended.Message); line != "" {
 		exit += ": " + quoted(line)
 	}
@@ -1165,16 +1247,23 @@ func newer(a, b *corev1.Pod) bool {
 // exitLine is the line of a termination message a component exited on: its
 // fatal line, a klog line at level F
 // (https://github.com/kubernetes/klog/blob/v2.140.0/internal/buffer/buffer.go#L132-L153),
-// which kube-apiserver prints when a post-start hook fails
+// which the rehearsal's copy of kube-apiserver prints when a post-start hook
+// fails
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/server/hooks.go#L201-L204)
 // and after which another goroutine may still log, when the message holds
-// one, else its last line, where the components print the error they exit
-// on, after any usage
+// one; else the line Go's runtime starts a panic or a fatal error with, which
+// the goroutines' stacks follow
+// (https://github.com/golang/go/blob/go1.27.4/src/runtime/panic.go#L734-L755,
+// https://github.com/golang/go/blob/go1.27.4/src/runtime/panic.go#L1236-L1270);
+// else its last line, where the components print the error they exit on,
+// after any usage
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/component-base/cli/run.go#L96-L111).
 func exitLine(message string) string {
 	lines := strings.Split(strings.TrimRight(message, " \t\r\n"), "\n")
-	if i := slices.IndexFunc(lines, fatalLine.MatchString); i >= 0 {
-		return strings.TrimSpace(lines[i])
+	for _, first := range []*regexp.Regexp{fatalLine, goFatal} {
+		if i := slices.IndexFunc(lines, first.MatchString); i >= 0 {
+			return strings.TrimSpace(lines[i])
+		}
 	}
 	return strings.TrimSpace(lines[len(lines)-1])
 }

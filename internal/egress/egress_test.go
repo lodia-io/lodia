@@ -137,12 +137,24 @@ func TestPortRulesNameTheirPortsAndNoPeer(t *testing.T) {
 			t.Errorf("DNS port %d is %s %s, want %s %d", i, *got.Protocol, got.Port, want.protocol, want.port)
 		}
 	}
+	udp := n.DNSOverUDP()
+	if len(udp) != 1 || len(udp[0].To) != 0 || len(udp[0].Ports) != 2 {
+		t.Fatalf("DNS over UDP is %+v, want one rule of two ports and no peer", udp)
+	}
+	for i, want := range []int{53, 8053} {
+		if got := udp[0].Ports[i]; *got.Protocol != corev1.ProtocolUDP || got.Port.IntValue() != want || got.EndPort != nil {
+			t.Errorf("DNS over UDP port %d is %s %s, want UDP %d", i, *got.Protocol, got.Port, want)
+		}
+	}
 	api := n.ManagementAPI()
 	if len(api) != 1 || len(api[0].To) != 0 || len(api[0].Ports) != 1 || *api[0].Ports[0].Protocol != corev1.ProtocolTCP || api[0].Ports[0].Port.IntValue() != 8443 {
 		t.Errorf("the management API is %+v, want TCP 8443 alone and no peer", api)
 	}
 	if rules := (Network{}).DNS(); rules != nil {
 		t.Errorf("DNS without ports is %+v, want no rule", rules)
+	}
+	if rules := (Network{}).DNSOverUDP(); rules != nil {
+		t.Errorf("DNS over UDP without ports is %+v, want no rule", rules)
 	}
 	if rules := (Network{}).ManagementAPI(); rules != nil {
 		t.Errorf("the management API without ports is %+v, want no rule", rules)

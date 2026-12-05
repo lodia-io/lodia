@@ -1,73 +1,15 @@
 apiVersion: v1
 data:
-  authentication-config.yaml: |
-    anonymous:
-      conditions:
-      - path: /healthz
-      - path: /livez
-      - path: /readyz
-      - path: /api/v1/namespaces/kube-public/configmaps/cluster-info
-      enabled: true
-    apiVersion: apiserver.config.k8s.io/v1
-    jwt:
-    - claimMappings:
-        extra:
-        - key: example.com/tenant
-          valueExpression: claims.tenant
-        groups:
-          expression: dyn(claims.roles).map(r, 'oidc:' + r)
-        uid:
-          expression: claims.sub
-        username:
-          expression: '''oidc:'' + claims.sub'
-      claimValidationRules:
-      - expression: claims.tenant == 'team-a'
-        message: the token is not team-a's
-      - claim: hd
-        requiredValue: example.com
-      issuer:
-        audiences:
-        - team-a-cluster
-        egressSelectorType: cluster
-        url: https://login.example.com/realms/team-a
-      userValidationRules:
-      - expression: '!(''oidc:suspended'' in user.groups)'
-        message: the user is suspended
-      - expression: '!user.username.startsWith(''system:'') && !user.username.startsWith(''lodia:'')
-          && !user.groups.exists(g, g.startsWith(''system:'') || g.startsWith(''lodia:''))'
-        message: 'system: and lodia: names are reserved'
-    - claimMappings:
-        groups: {}
-        uid: {}
-        username:
-          claim: email
-          prefix: ""
-      issuer:
-        audienceMatchPolicy: MatchAny
-        audiences:
-        - a
-        - b
-        egressSelectorType: cluster
-        url: https://dex.dex.svc
-      userValidationRules:
-      - expression: '!user.username.startsWith(''system:'') && !user.username.startsWith(''lodia:'')
-          && !user.groups.exists(g, g.startsWith(''system:'') || g.startsWith(''lodia:''))'
-        message: the tenant's own words
-    - claimMappings:
-        groups: {}
-        uid: {}
-        username:
-          claim: sub
-          prefix: 'platform:'
-      issuer:
-        audiences:
-        - team-a
-        url: https://issuer.platform.example.net
-      userValidationRules:
-      - expression: '!user.username.startsWith(''system:'') && !user.username.startsWith(''lodia:'')
-          && !user.groups.exists(g, g.startsWith(''system:'') || g.startsWith(''lodia:''))'
-        message: 'system: and lodia: names are reserved'
-    kind: AuthenticationConfiguration
+  authentication-config.yaml: '{"kind":"AuthenticationConfiguration","apiVersion":"apiserver.config.k8s.io/v1","jwt":[{"issuer":{"url":"https://login.example.com/realms/team-a","audiences":["team-a-cluster"],"egressSelectorType":"cluster"},"claimValidationRules":[{"expression":"claims.tenant
+    == ''team-a''","message":"the token is not team-a''s"},{"claim":"hd","requiredValue":"example.com"}],"claimMappings":{"username":{"expression":"''oidc:''
+    + claims.sub"},"groups":{"expression":"dyn(claims.roles).map(r, ''oidc:'' + r)"},"uid":{"expression":"claims.sub"},"extra":[{"key":"example.com/tenant","valueExpression":"claims.tenant"}]},"userValidationRules":[{"expression":"!(''oidc:suspended''
+    in user.groups)","message":"the user is suspended"},{"expression":"!user.username.startsWith(''system:'')
+    && !user.username.startsWith(''lodia:'') && !user.groups.exists(g, g.startsWith(''system:'')
+    || g.startsWith(''lodia:''))","message":"system: and lodia: names are reserved"}]},{"issuer":{"url":"https://dex.dex.svc","audiences":["a","b"],"audienceMatchPolicy":"MatchAny","egressSelectorType":"cluster"},"claimMappings":{"username":{"claim":"email","prefix":""},"groups":{},"uid":{}},"userValidationRules":[{"expression":"!user.username.startsWith(''system:'')
+    && !user.username.startsWith(''lodia:'') && !user.groups.exists(g, g.startsWith(''system:'')
+    || g.startsWith(''lodia:''))","message":"the tenant''s own words"}]},{"issuer":{"url":"https://issuer.platform.example.net","audiences":["team-a"]},"claimMappings":{"username":{"claim":"sub","prefix":"platform:"},"groups":{},"uid":{}},"userValidationRules":[{"expression":"!user.username.startsWith(''system:'')
+    && !user.username.startsWith(''lodia:'') && !user.groups.exists(g, g.startsWith(''system:'')
+    || g.startsWith(''lodia:''))","message":"system: and lodia: names are reserved"}]}],"anonymous":{"enabled":true,"conditions":[{"path":"/healthz"},{"path":"/livez"},{"path":"/readyz"},{"path":"/api/v1/namespaces/kube-public/configmaps/cluster-info"}]}}'
 kind: ConfigMap
 metadata:
   labels:

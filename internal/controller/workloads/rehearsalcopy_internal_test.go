@@ -18,10 +18,12 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/egress"
+	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -73,6 +75,10 @@ func TestTheCopyIsPinned(t *testing.T) {
 		endpoint lodiav1alpha1.EndpointStatus
 	}{
 		"nodePort": {spec: lodiav1alpha1.ControlPlaneSpec{Endpoint: lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}}, endpoint: nodePort},
+		"audit": {spec: lodiav1alpha1.ControlPlaneSpec{
+			Endpoint:  lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
+			APIServer: &lodiav1alpha1.APIServer{Audit: designsPolicy()},
+		}, endpoint: nodePort},
 		"highAvailability": {spec: lodiav1alpha1.ControlPlaneSpec{
 			Endpoint:         lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
 			HighAvailability: lodiav1alpha1.HighAvailability{FailureTolerance: "Zone"},
@@ -294,5 +300,25 @@ func TestTheCopysPolicyAdmitsTheOperatorAlone(t *testing.T) {
 	}
 	if !slices.Equal(p.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}) {
 		t.Errorf("the copy's NetworkPolicy has the types %v", p.Spec.PolicyTypes)
+	}
+}
+
+func TestTheCopyDialsTheDNSPortsOverUDPAloneAndTheEtcd(t *testing.T) {
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
+	for _, ports := range [][]int32{{53}, {5353}, {53, 8053}, nil} {
+		network := platformNetwork("203.0.113.0/24")
+		network.DNSPorts = ports
+		var want []networkingv1.NetworkPolicyEgressRule
+		if len(ports) > 0 {
+			dns := networkingv1.NetworkPolicyEgressRule{}
+			for _, port := range ports {
+				dns.Ports = append(dns.Ports, networkingv1.NetworkPolicyPort{Protocol: new(corev1.ProtocolUDP), Port: new(intstr.FromInt32(port))})
+			}
+			want = append(want, dns)
+		}
+		want = append(want, etcddruid.ClientEgress(cp))
+		if got := copyPolicy(cp, "lodia-system", network).Spec.Egress; !equality.Semantic.DeepEqual(got, want) {
+			t.Errorf("with the DNS ports %v the copy's egress is %+v, want %+v", ports, got, want)
+		}
 	}
 }

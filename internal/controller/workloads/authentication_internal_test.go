@@ -27,9 +27,9 @@ import (
 )
 
 const (
-	mainsAPIServerHash         = "2d4f0bddc7d6802981b06b6e1e3df9f8d3d6f936d8827b9ae95b1ac3c0934e14"
-	mainsControllerManagerHash = "bdb8f6f104f4b5818271c0ee79534da435cfcaef02014aa315c84852e998b182"
-	mainsAuthentication        = "anonymous:\n  conditions:\n  - path: /healthz\n  - path: /livez\n  - path: /readyz\n  - path: /api/v1/namespaces/kube-public/configmaps/cluster-info\n  enabled: true\napiVersion: apiserver.config.k8s.io/v1\njwt: []\nkind: AuthenticationConfiguration\n"
+	anonymousAPIServerHash         = "376593a9900377996789d88dad133ca023709575b0d95dd012a57117436a198c"
+	anonymousControllerManagerHash = "bdb8f6f104f4b5818271c0ee79534da435cfcaef02014aa315c84852e998b182"
+	anonymousAuthentication        = `{"kind":"AuthenticationConfiguration","apiVersion":"apiserver.config.k8s.io/v1","jwt":[],"anonymous":{"enabled":true,"conditions":[{"path":"/healthz"},{"path":"/livez"},{"path":"/readyz"},{"path":"/api/v1/namespaces/kube-public/configmaps/cluster-info"}]}}`
 )
 
 func acceptance() []lodiav1alpha1.JWTAuthenticator {
@@ -79,7 +79,7 @@ func decodeAuthentication(t *testing.T, c *corev1.ConfigMap) apiserverv1.Authent
 	return out
 }
 
-func TestTheRestartHashIsMainsWhateverTheJWTAuthenticators(t *testing.T) {
+func TestTheRestartHashIsTheSameWhateverTheJWTAuthenticators(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
 	for _, jwt := range [][]lodiav1alpha1.JWTAuthenticator{nil, {}, acceptance(), acceptance()[1:]} {
 		cp.Spec.APIServer = &lodiav1alpha1.APIServer{Authentication: &lodiav1alpha1.Authentication{JWT: jwt}}
@@ -88,15 +88,15 @@ func TestTheRestartHashIsMainsWhateverTheJWTAuthenticators(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := restartHashes(cp.Name, restartInputs(cp.Name), hashed)
-		if got[apiServer] != mainsAPIServerHash || got[controllerManager] != mainsControllerManagerHash {
-			t.Errorf("with %d JWT authenticators the restart hashes are %v, want main's %s and %s", len(jwt), got, mainsAPIServerHash, mainsControllerManagerHash)
+		if got[apiServer] != anonymousAPIServerHash || got[controllerManager] != anonymousControllerManagerHash {
+			t.Errorf("with %d JWT authenticators the restart hashes are %v, want %s and %s", len(jwt), got, anonymousAPIServerHash, anonymousControllerManagerHash)
 		}
-		if authn := written[1].Data[authenticationFile]; (len(jwt) == 0) != (authn == mainsAuthentication) {
+		if authn := written[1].Data[authenticationFile]; (len(jwt) == 0) != (authn == anonymousAuthentication) {
 			t.Errorf("with %d JWT authenticators Workloads writes\n%s", len(jwt), authn)
 		}
 	}
 	cp.Spec.APIServer = nil
-	if written, _, err := configMaps(cp); err != nil || written[1].Data[authenticationFile] != mainsAuthentication {
+	if written, _, err := configMaps(cp); err != nil || written[1].Data[authenticationFile] != anonymousAuthentication {
 		t.Errorf("without apiServer Workloads writes %v, %v", written, err)
 	}
 }
@@ -152,7 +152,7 @@ func TestAJWTAuthenticatorOnControlplaneIsRenderedWithoutATypeAndEveryOtherOnClu
 	if got := authn.JWT[1].UserValidationRules; len(got) != 1 || got[0].Message != "the tenant's own words" {
 		t.Errorf("the second authenticator's user rules are %+v, want the spec's alone, which is Lodia's expression", got)
 	}
-	none := decodeAuthentication(t, configMap(cp, "authentication-config", authenticationFile, []byte(mainsAuthentication)))
+	none := decodeAuthentication(t, configMap(cp, "authentication-config", authenticationFile, []byte(anonymousAuthentication)))
 	if !equalAnonymous(authn.Anonymous, none.Anonymous) {
 		t.Errorf("the anonymous section is %+v beside JWT authenticators, %+v without", authn.Anonymous, none.Anonymous)
 	}
@@ -325,7 +325,7 @@ func TestARefusedPassKeepsOnlyThisControlPlanesFileThatLoadsAndSaysWhatTheAPISer
 				switch {
 				case c.kept && len(written) != 1:
 					t.Errorf("Workloads writes %d ConfigMaps, want the egress selector's alone", len(written))
-				case !c.kept && (len(written) != 2 || written[1].Data[authenticationFile] != mainsAuthentication):
+				case !c.kept && (len(written) != 2 || written[1].Data[authenticationFile] != anonymousAuthentication):
 					t.Errorf("Workloads writes %v, want the authentication configuration without JWT authenticators", written)
 				}
 			}

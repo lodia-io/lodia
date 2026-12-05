@@ -771,10 +771,16 @@ func requeueOnConflict(conflict bool) time.Duration {
 
 // applyStatus applies the whole status, the recorded fields and both
 // conditions carried from the read, under the read's resourceVersion: the
-// apply replaces the conditions with those it is given. The first result
-// says the API server refused it as computed from a stale copy.
+// apply replaces the conditions with those it is given. It sends nothing when
+// the fields are the read's and no condition differs from the read's as the
+// apply writes it. The first result says the API server refused it as
+// computed from a stale copy.
 func (r *BackupReconciler) applyStatus(ctx context.Context, backup *lodiav1alpha1.Backup, status *lodiav1alpha1.BackupStatus) (bool, error) {
-	if equality.Semantic.DeepEqual(&backup.Status, status) {
+	read, fields := backup.Status, *status
+	read.Conditions, fields.Conditions = nil, nil
+	if equality.Semantic.DeepEqual(read, fields) && !slices.ContainsFunc(status.Conditions, func(c metav1.Condition) bool {
+		return statusapply.Differs(meta.FindStatusCondition(backup.Status.Conditions, c.Type), c)
+	}) {
 		return false, nil
 	}
 	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(status)

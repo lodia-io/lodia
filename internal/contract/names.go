@@ -129,7 +129,7 @@ const (
 // containers it holds requests and limits for.
 func ResourceContainers() []string {
 	return []string{
-		"kube-apiserver", "kube-controller-manager", "kube-scheduler", "konnectivity-server", "lodia-tunnel", "lodia-signer", "konnectivity-gate",
+		"kube-apiserver", "kube-controller-manager", "kube-scheduler", "konnectivity-server", "lodia-tunnel", "lodia-signer", "konnectivity-gate", "audit",
 		EtcdResources, BackupRestoreResources,
 	}
 }

@@ -96,6 +96,13 @@ defaults:
         memory: 16Mi
       limits:
         memory: 32Mi
+    audit:
+      requests:
+        cpu: 20m
+        memory: 16Mi
+        ephemeral-storage: 3Gi
+      limits:
+        memory: 32Mi
     etcd:
       requests:
         cpu: 50m

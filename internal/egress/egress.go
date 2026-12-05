@@ -24,8 +24,8 @@ type Network struct {
 	DNSPorts []int32 `json:"dnsPorts,omitempty"`
 	// BlockedCIDRs are taken out of public networks, either family.
 	BlockedCIDRs []netip.Prefix `json:"blockedCIDRs,omitempty"`
-	// APIServerEgress are the rules the API server and the rehearsal's copy
-	// get beyond public networks.
+	// APIServerEgress are the rules the API server gets beyond public
+	// networks.
 	APIServerEgress []networkingv1.NetworkPolicyEgressRule `json:"apiServerEgress,omitempty"`
 	// StoreEgress are the rules etcd's pods get beyond public networks.
 	StoreEgress []networkingv1.NetworkPolicyEgressRule `json:"storeEgress,omitempty"`
@@ -62,6 +62,16 @@ func (n Network) DNS() []networkingv1.NetworkPolicyEgressRule {
 	var ports []networkingv1.NetworkPolicyPort
 	for _, number := range n.DNSPorts {
 		ports = append(ports, port(corev1.ProtocolUDP, number), port(corev1.ProtocolTCP, number))
+	}
+	return portsAlone(ports)
+}
+
+// DNSOverUDP admits the DNS ports over UDP alone to any destination, or
+// nothing without one.
+func (n Network) DNSOverUDP() []networkingv1.NetworkPolicyEgressRule {
+	var ports []networkingv1.NetworkPolicyPort
+	for _, number := range n.DNSPorts {
+		ports = append(ports, port(corev1.ProtocolUDP, number))
 	}
 	return portsAlone(ports)
 }

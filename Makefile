@@ -19,8 +19,9 @@ FLEET_DIR ?= $(CURDIR)/work/fleet
 ETCD_DIR ?= $(CURDIR)/work/etcd
 ETCD_BINARY = LODIA_ETCD_BINARY="$$(go run ./test/etcdbinary $(ETCD_DIR))"
 CHART = charts/lodia
+AUDIT_POLICY_MODULES = $(wildcard test/auditpolicy/*)
 CONTROLLERS = datastore health lifecycle pki tenant workloads
-RACE_PACKAGES = ./internal/controller/health ./internal/metrics
+RACE_PACKAGES = ./internal/auditcopy ./internal/controller/health ./internal/metrics
 # The tests that count allocations or read the heap, and the three that hold the quiet of the process they share and its guard: make test runs them in a step of their own, in a process with no envtest and no manager, fails it unless each of them passed there, and leaves them out of the step of RACE_PACKAGES.
 empty :=
 space := $(empty) $(empty)
@@ -104,6 +105,7 @@ lint:
 	golangci-lint run --build-tags e2e,maintenance ./test/e2e/...
 	cd api && golangci-lint run ./...
 	cd test/monitoring && golangci-lint run ./...
+	for module in $(AUDIT_POLICY_MODULES); do (cd $$module && golangci-lint run ./...) || exit 1; done
 
 .PHONY: kube-api-linter
 kube-api-linter: ## kube-api-linter on api/, with the rules .kube-api-linter.yml leaves on
@@ -123,6 +125,7 @@ test: etcd ## unit and envtest tests, those of RACE_PACKAGES with the race detec
 	rm -f "$$out" "$$st"; exit $$status
 	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" go test -count=1 -run '^TestATenantOfMaxNodesNodesIsCountedWholeAtTheOperatorsTimeout$$' ./internal/controller/health
 	cd api && go test ./...
+	for module in $(AUDIT_POLICY_MODULES); do (cd $$module && go test ./...) || exit 1; done
 
 .PHONY: fleet
 fleet: etcd ## the operator against a synthetic fleet of FLEET_TENANTS ControlPlanes on envtest, FLEET_HANGING of whose tenants hang in one phase; the report and the logs go to FLEET_DIR (docs/operations.md, Scale)
@@ -307,6 +310,7 @@ verify: ## the check that says a change is done
 	go mod tidy -diff
 	cd api && go mod tidy -diff
 	cd test/monitoring && go mod tidy -diff
+	for module in $(AUDIT_POLICY_MODULES); do (cd $$module && go mod tidy -diff) || exit 1; done
 	$(MAKE) --no-print-directory kube-api-linter
 	$(MAKE) --no-print-directory chart verify-release lint monitoring test restore-keys
 

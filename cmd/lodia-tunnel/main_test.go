@@ -18,19 +18,34 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"gopkg.in/natefinch/lumberjack.v2"
+
 	"go.lodia.io/lodia/internal/certs"
 )
 
-const runMainEnv = "LODIA_TUNNEL_TEST_RUN_MAIN"
+const (
+	runMainEnv        = "LODIA_TUNNEL_TEST_RUN_MAIN"
+	terminationLogEnv = "LODIA_TUNNEL_TEST_TERMINATION_LOG"
+)
 
 func TestMain(m *testing.M) {
 	if os.Getenv(runMainEnv) != "" {
 		main()
 		return
+	}
+	if path, ok := os.LookupEnv(terminationLogEnv); ok {
+		if path != "" && redirectStderr(path) != nil {
+			os.Exit(3)
+		}
+		if os.Args[1] == "panic" {
+			panic("forced")
+		}
+		os.Exit(run(os.Args[1:], os.Stderr))
 	}
 	os.Exit(m.Run())
 }
@@ -66,6 +81,9 @@ func TestUsageExitsTwo(t *testing.T) {
 		{"proxy with an upstream without a port", []string{"proxy", "--listen=l:1", "--upstream=u", "--cert-dir=c", "--ca=a", "--socket=s"}, "--upstream"},
 		{"probe without --socket", []string{"probe"}, "--socket"},
 		{"probe --ready without --socket", []string{"probe", "--ready"}, "--socket"},
+		{"an unknown flag on audit", []string{"audit", "--nope"}, "-nope"},
+		{"audit without --file", []string{"audit", "--position=p"}, "--file"},
+		{"audit without --position", []string{"audit", "--file=f"}, "--position"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stderr strings.Builder
@@ -148,16 +166,7 @@ func start(t *testing.T, args ...string) *exec.Cmd {
 
 func exitCode(t *testing.T, args ...string) int {
 	t.Helper()
-	err := command(t, args...).Run()
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
-		return 0
-	case errors.As(err, &exit):
-		return exit.ExitCode()
-	}
-	t.Fatal(err)
-	return -1
+	return exitOf(t, command(t, args...).Run())
 }
 
 func writeDir(t *testing.T, files map[string][]byte) string {
@@ -592,5 +601,228 @@ func TestTheGateTakesAnAnswerAfterATLSHandshakeLongerThanASecond(t *testing.T) {
 	stderr, took, _ := gateAgainstATenant(t, handshakeAfter)
 	if !strings.Contains(stderr, `"reason":"no ready agent"`) || took < handshakeAfter {
 		t.Errorf("the gate logged %q after %s, want its exit on no ready agent once the handshake ends after %s", stderr, took, handshakeAfter)
+	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func helper(t *testing.T, terminationLog string, args ...string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], args...)
+	cmd.Env = append(os.Environ(), terminationLogEnv+"="+terminationLog)
+	return cmd
+}
+
+func emptyFile(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "termination-log")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func exitOf(t *testing.T, err error) int {
+	t.Helper()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &exit):
+		return exit.ExitCode()
+	}
+	t.Fatal(err)
+	return -1
+}
+
+func TestAuditCopiesUntilSIGTERMThenToTheEndOfEveryFileAndWritesNothingOnStderr(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "position.json.tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	logger := &lumberjack.Logger{Filename: filepath.Join(dir, "audit.log"), MaxSize: 100, MaxBackups: 4}
+	defer func() { _ = logger.Close() }()
+	var events strings.Builder
+	write := func(line string) {
+		if _, err := logger.Write([]byte(line)); err != nil {
+			t.Fatal(err)
+		}
+		events.WriteString(line)
+	}
+	event := func(id string) string {
+		return `{"kind":"Event","apiVersion":"audit.k8s.io/v1","auditID":"` + id + `","stageTimestamp":"` + time.Now().UTC().Format(time.RFC3339Nano) + `"}` + "\n"
+	}
+	write(event("1"))
+
+	cmd := helper(t, "", "audit", "--file="+filepath.Join(dir, "audit.log"), "--position="+filepath.Join(dir, "position.json"))
+	var stdout, stderr syncBuffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	gap := regexp.MustCompile(`^\{"kind":"AuditGap","apiVersion":"lodia\.io/v1alpha1","reason":"NoPosition",[^\n]*\}\n`)
+	copied := func() string { return gap.ReplaceAllString(stdout.String(), "") }
+	eventually(t, "the first event", func() bool { return gap.MatchString(stdout.String()) && copied() == events.String() })
+
+	write(event("2"))
+	time.Sleep(2 * time.Millisecond)
+	if err := logger.Rotate(); err != nil {
+		t.Fatal(err)
+	}
+	write(event("3"))
+	eventually(t, "the events across a rotation", func() bool { return copied() == events.String() })
+	write(event("4"))
+	if _, err := logger.Write([]byte(`{"kind":"Event","apiVersion":"audit.k8s.io/v1","auditID":"cut`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-exited:
+		if err != nil {
+			t.Fatalf("exited with %v on SIGTERM", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("did not exit on SIGTERM")
+	}
+	cut := regexp.MustCompile(`\{"kind":"AuditGap","apiVersion":"lodia\.io/v1alpha1","reason":"CutLine",[^\n]*\}\n$`)
+	if got := copied(); !cut.MatchString(got) || cut.ReplaceAllString(got, "") != events.String() {
+		t.Errorf("stdout %q, want the events %q and a gap record for the cut line", got, events.String())
+	}
+	if stderr.String() != "" {
+		t.Errorf("stderr %q, want nothing", stderr.String())
+	}
+}
+
+func TestAuditWritesAPanicToItsTerminationFileAndNothingOnStderr(t *testing.T) {
+	path := emptyFile(t)
+	cmd := helper(t, path, "panic")
+	var stderr syncBuffer
+	cmd.Stderr = &stderr
+	if code := exitOf(t, cmd.Run()); code != 2 {
+		t.Errorf("exit %d, want Go's 2 for a panic", code)
+	}
+	if stderr.String() != "" {
+		t.Errorf("stderr %q, want nothing", stderr.String())
+	}
+	if got, err := os.ReadFile(path); err != nil || !strings.HasPrefix(string(got), "panic: forced") {
+		t.Errorf("the termination file holds %q, %v; want the panic", got, err)
+	}
+}
+
+func TestAuditWritesTheErrorItExitsOnToItsTerminationFile(t *testing.T) {
+	t.Run("its flags", func(t *testing.T) {
+		path := emptyFile(t)
+		cmd := helper(t, path, "audit")
+		var stderr syncBuffer
+		cmd.Stderr = &stderr
+		if code := exitOf(t, cmd.Run()); code != exitUsage {
+			t.Errorf("exit %d, want %d", code, exitUsage)
+		}
+		if stderr.String() != "" {
+			t.Errorf("stderr %q, want nothing", stderr.String())
+		}
+		if got, err := os.ReadFile(path); err != nil || !strings.Contains(string(got), "--file and --position are required") {
+			t.Errorf("the termination file holds %q, %v; want the flags' error", got, err)
+		}
+	})
+	t.Run("a write to its stdout", func(t *testing.T) {
+		path := emptyFile(t)
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "audit.log"), []byte(`{"kind":"Event"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		readOnly, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = readOnly.Close() }()
+		cmd := helper(t, path, "audit", "--file="+filepath.Join(dir, "audit.log"), "--position="+filepath.Join(dir, "position.json"))
+		var stderr syncBuffer
+		cmd.Stdout, cmd.Stderr = readOnly, &stderr
+		if code := exitOf(t, cmd.Run()); code != exitFailed {
+			t.Errorf("exit %d, want %d", code, exitFailed)
+		}
+		if stderr.String() != "" {
+			t.Errorf("stderr %q, want nothing", stderr.String())
+		}
+		if got, err := os.ReadFile(path); err != nil || !strings.Contains(string(got), `"msg":"stopped"`) || !strings.Contains(string(got), "bad file descriptor") {
+			t.Errorf("the termination file holds %q, %v; want the write's error", got, err)
+		}
+	})
+}
+
+func TestAuditPointsItsStderrAtItsTerminationFileFromMain(t *testing.T) {
+	path := emptyFile(t)
+	binary := filepath.Join(t.TempDir(), "lodia-tunnel")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "-ldflags=-X=main.terminationLog="+path, ".")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, output)
+	}
+	cmd := exec.CommandContext(t.Context(), binary, "audit")
+	var stderr syncBuffer
+	cmd.Stderr = &stderr
+	if code := exitOf(t, cmd.Run()); code != exitUsage {
+		t.Errorf("exit %d, want %d", code, exitUsage)
+	}
+	if stderr.String() != "" {
+		t.Errorf("stderr %q, want nothing", stderr.String())
+	}
+	if got, err := os.ReadFile(path); err != nil || !strings.Contains(string(got), "--file and --position are required") {
+		t.Errorf("the termination file holds %q, %v; want the flags' error", got, err)
+	}
+}
+
+func TestAuditWithoutATerminationFileGoesOnCopying(t *testing.T) {
+	dir := t.TempDir()
+	logger := &lumberjack.Logger{Filename: filepath.Join(dir, "audit.log"), MaxSize: 100, MaxBackups: 4}
+	defer func() { _ = logger.Close() }()
+	event := `{"kind":"Event","apiVersion":"audit.k8s.io/v1","auditID":"1"}` + "\n"
+	cmd := command(t, "audit", "--file="+filepath.Join(dir, "audit.log"), "--position="+filepath.Join(dir, "position.json"))
+	var stdout, stderr syncBuffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	eventually(t, "the copier's first position", func() bool {
+		if _, err := logger.Write([]byte(event)); err != nil {
+			t.Fatal(err)
+		}
+		_, err := os.Stat(filepath.Join(dir, "position.json"))
+		return err == nil
+	})
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-exited:
+		if err != nil {
+			t.Fatalf("exited with %v on SIGTERM", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("did not exit on SIGTERM")
+	}
+	if !strings.Contains(stdout.String(), event) || stderr.String() != "" {
+		t.Errorf("stdout %q and stderr %q, want the events and nothing", stdout.String(), stderr.String())
 	}
 }
