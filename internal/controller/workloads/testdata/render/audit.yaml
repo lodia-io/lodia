@@ -911,15 +911,15 @@ spec:
         - --position=/var/log/kube-apiserver/position.json
         env:
         - name: GOMEMLIMIT
-          value: "60397974"
+          value: "30198987"
         image: registry.example/lodia-tunnel:test
         name: audit
         resources:
           limits:
-            memory: 64Mi
+            memory: 32Mi
           requests:
-            cpu: 10m
-            ephemeral-storage: 1Gi
+            cpu: 20m
+            ephemeral-storage: 3Gi
             memory: 16Mi
         restartPolicy: Always
         securityContext:
