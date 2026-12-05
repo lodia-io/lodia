@@ -5,6 +5,7 @@ package workloads_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -106,14 +107,14 @@ func TestAJWTEditReloadsAndAnInvalidOneIsNeverWritten(t *testing.T) {
 			t.Errorf("%s: the restart hashes are %v, then %v", step, hashed, after)
 		}
 	}
-	if authn := authenticationConfig(t, cp).Data["authentication-config.yaml"]; !strings.Contains(authn, "jwt: []") {
+	if authn := authenticationConfig(t, cp).Data["authentication-config.yaml"]; !strings.Contains(authn, `"jwt":[]`) {
 		t.Fatalf("without JWT authenticators Workloads writes\n%s", authn)
 	}
 
 	update(t, cp, withJWT(oidc("!user.groups.includes('oidc:suspended')")))
 	testenv.Eventually(t, func() error {
 		authn := authenticationConfig(t, cp).Data["authentication-config.yaml"]
-		if !strings.Contains(authn, "url: https://login.example.com/realms/team-a") || !strings.Contains(authn, "egressSelectorType: cluster") || !strings.Contains(authn, "includes") {
+		if !strings.Contains(authn, `"url":"https://login.example.com/realms/team-a"`) || !strings.Contains(authn, `"egressSelectorType":"cluster"`) || !strings.Contains(authn, "includes") {
 			return errors.New("the authentication configuration is\n" + authn)
 		}
 		return expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
@@ -336,7 +337,7 @@ func expectSaidOnEveryPass(t *testing.T, cp *lodiav1alpha1.ControlPlane, generat
 func TestAServiceAccountIssuerMovedOntoAJWTIssuerRemovesTheJWTAuthenticators(t *testing.T) {
 	const shared = "https://login.example.com/realms/team-a"
 	cp := running(t, withJWT(oidc()))
-	authenticationData(t, cp, "url: "+shared)
+	authenticationData(t, cp, `"url":"`+shared)
 	hashed := hashes(t, cp)
 	overlap := func(s *lodiav1alpha1.ControlPlaneSpec) {
 		withJWT(oidc())(s)
@@ -360,7 +361,7 @@ func TestAServiceAccountIssuerMovedOntoAJWTIssuerRemovesTheJWTAuthenticators(t *
 		if issuer := serviceAccountIssuer(deployment(t, cp, "kube-apiserver").Spec.Template.Spec.Containers[0].Command); issuer != shared {
 			return errors.New("the API server's Deployment runs --service-account-issuer=" + issuer)
 		}
-		if authn := authenticationConfig(t, cp).Data["authentication-config.yaml"]; !strings.Contains(authn, "jwt: []") {
+		if authn := authenticationConfig(t, cp).Data["authentication-config.yaml"]; !strings.Contains(authn, `"jwt":[]`) {
 			return errors.New("the authentication configuration is\n" + authn)
 		}
 		return expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonAuthenticationInvalid, allReady+notWritten+overlapErrors(shared)+servesNone)
@@ -374,7 +375,7 @@ func TestAServiceAccountIssuerMovedOntoAJWTIssuerRemovesTheJWTAuthenticators(t *
 
 	update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) { s.ServiceAccount = nil })
 	testenv.Eventually(t, func() error {
-		if authn := authenticationConfig(t, cp).Data["authentication-config.yaml"]; !strings.Contains(authn, "url: "+shared) {
+		if authn := authenticationConfig(t, cp).Data["authentication-config.yaml"]; !strings.Contains(authn, `"url":"`+shared) {
 			return errors.New("with the ServiceAccount issuer moved the authentication configuration is\n" + authn)
 		}
 		return expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
@@ -386,14 +387,14 @@ func TestALoadBalancerAddressMovedOntoAJWTIssuerRemovesTheJWTAuthenticators(t *t
 	jwt := oidc()
 	jwt[0].Issuer.URL = "https://" + moved
 	cp := running(t, withJWT(jwt))
-	authenticationData(t, cp, "url: https://"+moved)
+	authenticationData(t, cp, `"url":"https://`+moved)
 	hashed := hashes(t, cp)
 
 	seen := conditionsWhile(t, cp, func() { setIngress(t, cp, corev1.LoadBalancerIngress{IP: moved}) }, func() error {
 		if issuer := serviceAccountIssuer(deployment(t, cp, "kube-apiserver").Spec.Template.Spec.Containers[0].Command); issuer != "https://"+moved {
 			return errors.New("the API server's Deployment runs --service-account-issuer=" + issuer)
 		}
-		if authn := authenticationConfig(t, cp).Data["authentication-config.yaml"]; !strings.Contains(authn, "jwt: []") {
+		if authn := authenticationConfig(t, cp).Data["authentication-config.yaml"]; !strings.Contains(authn, `"jwt":[]`) {
 			return errors.New("the authentication configuration is\n" + authn)
 		}
 		return expectAt(cp, get(t, cp).Generation, metav1.ConditionTrue, lodiav1alpha1.ReasonAuthenticationInvalid, allReady+notWritten+overlapErrors("https://"+moved)+servesNone)
@@ -410,7 +411,7 @@ func TestAPredecessorsOrphanedFileIsReplacedForATenantWhoseAPIServerRefusesIt(t 
 	jwt := oidc()
 	jwt[0].Issuer.URL = "https://" + address
 	predecessor := running(t, withJWT(jwt))
-	written := string(authenticationData(t, predecessor, "url: https://"+address))
+	written := string(authenticationData(t, predecessor, `"url":"https://`+address))
 
 	ns := namespace(t)
 	orphan := &corev1.ConfigMap{
@@ -432,7 +433,7 @@ func TestAPredecessorsOrphanedFileIsReplacedForATenantWhoseAPIServerRefusesIt(t 
 			markAvailable(t, eventuallyDeployment(t, cp, component))
 		}
 	}, func() error {
-		if c := authenticationConfig(t, cp); !strings.Contains(c.Data["authentication-config.yaml"], "jwt: []") || !metav1.IsControlledBy(c, get(t, cp)) {
+		if c := authenticationConfig(t, cp); !strings.Contains(c.Data["authentication-config.yaml"], `"jwt":[]`) || !metav1.IsControlledBy(c, get(t, cp)) {
 			return fmt.Errorf("the authentication configuration, controlled by %v, is\n%s", metav1.GetControllerOf(c), c.Data["authentication-config.yaml"])
 		}
 		return expectAt(cp, get(t, cp).Generation, metav1.ConditionTrue, lodiav1alpha1.ReasonAuthenticationInvalid, allReady+notWritten+overlapErrors("https://"+address)+servesNone)
@@ -459,7 +460,7 @@ func TestAStoredFileEditedByHandIntoOneTheMinorRefusesIsReplaced(t *testing.T) {
 		name, from, to string
 	}{
 		{"a claim rule that does not compile", "claims.tenant == 'team-a'", "claims.tenant =="},
-		{"an issuer reached through an egress Workloads does not configure", "egressSelectorType: cluster", "egressSelectorType: controlplane"},
+		{"an issuer reached through an egress Workloads does not configure", `"egressSelectorType":"cluster"`, `"egressSelectorType":"controlplane"`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp := running(t, withJWT(oidc()))
@@ -476,7 +477,7 @@ func TestAStoredFileEditedByHandIntoOneTheMinorRefusesIsReplaced(t *testing.T) {
 					t.Fatal(err)
 				}
 			}, func() error {
-				if authn := authenticationConfig(t, cp).Data["authentication-config.yaml"]; !strings.Contains(authn, "jwt: []") {
+				if authn := authenticationConfig(t, cp).Data["authentication-config.yaml"]; !strings.Contains(authn, `"jwt":[]`) {
 					return errors.New("the authentication configuration is\n" + authn)
 				}
 				return expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonAuthenticationInvalid, allReady+nopeRefusal+servesNone)
@@ -493,7 +494,7 @@ func TestAStoredFileEditedByHandIntoOneTheMinorRefusesIsReplaced(t *testing.T) {
 func TestATenantThatNeverHadAJWTAuthenticatorIsToldItServesNone(t *testing.T) {
 	cp := running(t)
 	stored := authenticationConfig(t, cp)
-	if authn := stored.Data["authentication-config.yaml"]; !strings.Contains(authn, "jwt: []") {
+	if authn := stored.Data["authentication-config.yaml"]; !strings.Contains(authn, `"jwt":[]`) {
 		t.Fatalf("without JWT authenticators Workloads writes\n%s", authn)
 	}
 	taken := get(t, cp).Generation
@@ -814,7 +815,7 @@ func TestAHeldPassOrAWaitCountsTheServedFileOnceTheIssuerMoves(t *testing.T) {
 				if issuer := serviceAccountIssuer(deployment(t, cp, "kube-apiserver").Spec.Template.Spec.Containers[0].Command); issuer != "https://"+moved {
 					return errors.New("the API server's Deployment runs --service-account-issuer=" + issuer)
 				}
-				if authn := authenticationConfig(t, cp).Data["authentication-config.yaml"]; !strings.Contains(authn, "jwt: []") {
+				if authn := authenticationConfig(t, cp).Data["authentication-config.yaml"]; !strings.Contains(authn, `"jwt":[]`) {
 					return errors.New("the authentication configuration is\n" + authn)
 				}
 				return expectAuthenticationInvalid(cp, ready.ObservedGeneration, "URL must not overlap with disallowed issuers: [https://"+moved+"]")
@@ -867,7 +868,7 @@ func TestAHeldPassValidatesTheFieldWithWhatTheFileItKeepsServes(t *testing.T) {
 				if issuer := serviceAccountIssuer(deployment(t, cp, "kube-apiserver").Spec.Template.Spec.Containers[0].Command); issuer != "https://"+moved {
 					t.Fatal("the API server's Deployment runs --service-account-issuer=" + issuer)
 				}
-				if authn := authenticationConfig(t, cp).Data["authentication-config.yaml"]; !strings.Contains(authn, "jwt: []") {
+				if authn := authenticationConfig(t, cp).Data["authentication-config.yaml"]; !strings.Contains(authn, `"jwt":[]`) {
 					t.Fatal("the authentication configuration is\n" + authn)
 				}
 				served = servesNone
@@ -964,4 +965,78 @@ func TestAHeldPassAtALaterRefusedGenerationCountsTheValidOneItNamesAsItWas(t *te
 	if err := expectAt(cp, ready.ObservedGeneration, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, ready.Message); err != nil {
 		t.Errorf("a held pass at generation %d, whose spec is refused, over generation %d, whose file is written: %v", get(t, cp).Generation, ready.ObservedGeneration, err)
 	}
+}
+
+const (
+	refusedRunes = "the token is not acme's \u007f\u0080\u0085\u009f\ufffe\uffff"
+	escapedRunes = "the token is not acme's \\u007f\\u0080\\u0085\\u009f\\ufffe\\uffff"
+)
+
+func filled(n int, tag string) string {
+	return tag + strings.Repeat("\u0080", n-len([]rune(tag)))
+}
+
+func inExpression(prefix string, tag string) string {
+	return prefix + filled(2048-len(prefix)-1, tag) + `"`
+}
+
+func largeAuthenticators(count int) []lodiav1alpha1.JWTAuthenticator {
+	var out []lodiav1alpha1.JWTAuthenticator
+	for i := range count {
+		a := lodiav1alpha1.JWTAuthenticator{
+			Issuer: lodiav1alpha1.Issuer{URL: fmt.Sprintf("https://issuer%d.example.com/", i), AudienceMatchPolicy: "MatchAny"},
+			ClaimMappings: lodiav1alpha1.ClaimMappings{
+				Username: lodiav1alpha1.PrefixedClaimOrExpression{Expression: inExpression(`claims.sub + "`, "u")},
+				Groups:   lodiav1alpha1.PrefixedClaimOrExpression{Expression: inExpression(`claims.sub + "`, "g")},
+				UID:      lodiav1alpha1.ClaimOrExpression{Expression: inExpression(`claims.sub + "`, "i")},
+			},
+		}
+		for j := range 8 {
+			a.Issuer.Audiences = append(a.Issuer.Audiences, filled(512, fmt.Sprintf("a%d", j)))
+			a.ClaimValidationRules = append(a.ClaimValidationRules, lodiav1alpha1.ClaimValidationRule{Expression: inExpression(`claims.sub != "`, fmt.Sprintf("c%d", j)), Message: filled(256, "m")})
+			a.ClaimMappings.Extra = append(a.ClaimMappings.Extra, lodiav1alpha1.ExtraMapping{Key: fmt.Sprintf("example.org/k%d", j), ValueExpression: inExpression(`claims.sub + "`, fmt.Sprintf("e%d", j))})
+			a.UserValidationRules = append(a.UserValidationRules, lodiav1alpha1.UserValidationRule{Expression: inExpression(`user.username != "`, fmt.Sprintf("v%d", j)), Message: filled(256, "m")})
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+func TestAConfigurationWhoseEscapedFilePassesAConfigMapIsRefusedAndTheRestIsWritten(t *testing.T) {
+	cp := running(t, withJWT(oidc()))
+	taken := get(t, cp).Generation
+	large := largeAuthenticators(3)
+	update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) {
+		withJWT(large)(s)
+		s.APIServer.ExtraArgs = map[string]lodiav1alpha1.FlagValue{"event-ttl": "2h"}
+	})
+	spec, err := json.Marshal(get(t, cp).Spec.APIServer.Authentication)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(spec) > 1<<20/2 {
+		t.Fatalf("the authenticators are %d bytes of JSON, want their file to pass 1 MiB by its escapes alone", len(spec))
+	}
+	testenv.Eventually(t, func() error {
+		if err := expectAuthenticationInvalid(cp, taken, "the authentication configuration of spec.apiServer.authentication is not written: its file of "); err != nil {
+			return err
+		}
+		if !strings.Contains(strings.Join(deployment(t, cp, "kube-apiserver").Spec.Template.Spec.Containers[0].Command, " "), "--event-ttl=2h") {
+			return errors.New("the API server's Deployment does not run the edit beside the refused configuration")
+		}
+		return nil
+	})
+	c := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionAPIServerReady)
+	if !strings.Contains(c.Message, " bytes does not fit the 1048576 a ConfigMap holds"+servesLast) {
+		t.Errorf("APIServerReady says %q", c.Message)
+	}
+}
+
+func TestAnExpressionThatDoesNotCompileWithRunesAnApplyRefusesIsReported(t *testing.T) {
+	cp := running(t)
+	taken := get(t, cp).Generation
+	update(t, cp, withJWT(oidc("user.nope == '\u0080\u0085'")))
+	testenv.Eventually(t, func() error {
+		return expectAuthenticationInvalid(cp, taken, "jwt[0].userValidationRules[0].expression: Invalid value: \"user.nope == '\\u0080\\u0085'\": compilation failed: ERROR: <input>:1:5: undefined field 'nope'\n | user.nope == '\\u0080\\u0085'")
+	})
 }

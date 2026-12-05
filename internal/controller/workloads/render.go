@@ -34,6 +34,7 @@ import (
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/goruntime"
 	"go.lodia.io/lodia/internal/versions"
+	"go.lodia.io/lodia/internal/yamlsafe"
 )
 
 const (
@@ -247,12 +248,15 @@ func egressSelector() ([]byte, error) {
 	})
 }
 
+// authentication is the authentication configuration's file, in JSON with the
+// escapes of yamlsafe, which kube-apiserver reads as it reads YAML: a JWT
+// authenticator's strings may hold runes an apply's reader refuses.
 func authentication(jwt []apiserverv1.JWTAuthenticator) ([]byte, error) {
 	anonymous := &apiserverv1.AnonymousAuthConfig{Enabled: true}
 	for _, path := range anonymousPaths {
 		anonymous.Conditions = append(anonymous.Conditions, apiserverv1.AnonymousAuthCondition{Path: path})
 	}
-	return yaml.Marshal(apiserverv1.AuthenticationConfiguration{
+	return yamlsafe.JSON(apiserverv1.AuthenticationConfiguration{
 		TypeMeta:  metav1.TypeMeta{APIVersion: apiserverv1.SchemeGroupVersion.String(), Kind: "AuthenticationConfiguration"},
 		JWT:       append([]apiserverv1.JWTAuthenticator{}, jwt...),
 		Anonymous: anonymous,

@@ -563,10 +563,19 @@ func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	}, nil, nil
 }
 
-// refusal says why kube-apiserver would refuse the spec's authentication
-// configuration under the ServiceAccount issuer and the egress selector
-// configuration the pass renders, empty when it would not.
+// configMapData is the most bytes the API server takes in a ConfigMap's data
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/core/validation/validation.go#L8215-L8217).
+const configMapData = 1 << 20
+
+// refusal says why the spec's authentication configuration cannot be written,
+// empty when it can: its file does not fit a ConfigMap, whose refusal would
+// keep the API server's Deployment, which mounts it, from being written, or
+// kube-apiserver would refuse it under the ServiceAccount issuer and the egress
+// selector configuration the pass renders.
 func (r *Reconciler) refusal(cp *lodiav1alpha1.ControlPlane, endpoint *lodiav1alpha1.EndpointStatus, config []*corev1.ConfigMap) (string, error) {
+	if size := len(config[1].Data[authenticationFile]); size > configMapData {
+		return notWritten + fmt.Sprintf("its file of %d bytes does not fit the %d a ConfigMap holds", size, configMapData), nil
+	}
 	err := r.validate(cp, config[1].Data[authenticationFile], []string{issuer(cp, endpoint.APIServer)}, config[0].Data[egressFile])
 	var invalid *authnconfig.Invalid
 	if !errors.As(err, &invalid) {

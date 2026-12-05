@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
@@ -738,4 +740,86 @@ func managers(cp *lodiav1alpha1.ControlPlane) map[string]bool {
 		found[m.Manager] = true
 	}
 	return found
+}
+
+const (
+	refusedRunes = "upstream said \u007f\u0080\u0085\u009f\ufffe\uffff beside é and 😀"
+	escapedRunes = "upstream said \\u007f\\u0080\\u0085\\u009f\\ufffe\\uffff beside é and 😀"
+)
+
+func TestAMessageIsWrittenWithTheRunesAnApplyRefusesEscapedAndASecondPassSendsNothing(t *testing.T) {
+	cp := controlPlane(t, namespace(t))
+	desired := lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition(metav1.ConditionFalse, refusedRunes, earlier)}}
+	if err := apply(t.Context(), cp, desired, false); err != nil {
+		t.Fatal(err)
+	}
+	got := stored(t, cp)
+	if c := meta.FindStatusCondition(got.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Message != escapedRunes {
+		t.Fatalf("Ready is %+v, want the message %q", c, escapedRunes)
+	}
+	before := got.ResourceVersion
+	if err := (statusapply.Writer{Client: noWrite{t}, Reader: noRead{t: t}, Manager: manager}).Apply(t.Context(), got, desired, false); err != nil {
+		t.Fatal(err)
+	}
+	if after := stored(t, cp).ResourceVersion; after != before {
+		t.Errorf("resourceVersion moved from %s to %s", before, after)
+	}
+}
+
+func TestAMessageWhoseEscapesPassTheAPIsBoundIsCutBeforeAnEscapeAndASecondPassSendsNothing(t *testing.T) {
+	const bound = 32768
+	for _, c := range []struct {
+		name, message, want string
+	}{
+		{"an escape that ends at the bound", strings.Repeat("a", bound-6) + "\u0085", strings.Repeat("a", bound-6) + `\u0085`},
+		{"an escape that would cross the bound", strings.Repeat("a", bound-5) + "\u0085 and more", strings.Repeat("a", bound-5)},
+		{"runes of two bytes past the bound", strings.Repeat("é", bound+1), strings.Repeat("é", bound)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cp := controlPlane(t, namespace(t))
+			desired := lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition(metav1.ConditionFalse, c.message, earlier)}}
+			if err := apply(t.Context(), cp, desired, false); err != nil {
+				t.Fatal(err)
+			}
+			got := stored(t, cp)
+			ready := meta.FindStatusCondition(got.Status.Conditions, lodiav1alpha1.ConditionReady)
+			if ready == nil {
+				t.Fatal("no Ready")
+			}
+			if ready.Message != c.want {
+				t.Fatalf("Ready's message holds %d characters, want the %d of the message cut at the bound", utf8.RuneCountInString(ready.Message), utf8.RuneCountInString(c.want))
+			}
+			before := got.ResourceVersion
+			if err := (statusapply.Writer{Client: noWrite{t}, Reader: noRead{t: t}, Manager: manager}).Apply(t.Context(), got, desired, false); err != nil {
+				t.Fatal(err)
+			}
+			if after := stored(t, cp).ResourceVersion; after != before {
+				t.Errorf("resourceVersion moved from %s to %s", before, after)
+			}
+		})
+	}
+}
+
+func TestAMessageIsComparedAsAnApplyWritesIt(t *testing.T) {
+	written := condition(metav1.ConditionFalse, escapedRunes, earlier)
+	if statusapply.Differs(&written, condition(metav1.ConditionFalse, refusedRunes, later)) {
+		t.Error("the message an apply wrote differs from the one it was written from")
+	}
+	if _, _, changed, err := statusapply.Merge([]metav1.Condition{written}, condition(metav1.ConditionFalse, refusedRunes, later)); err != nil || changed {
+		t.Errorf("Merge finds a change, %v, over the message an apply wrote", err)
+	}
+}
+
+func TestALockedApplyWritesAMessageWithTheRunesAnApplyRefusesEscaped(t *testing.T) {
+	backup := newBackup(t, namespace(t))
+	conditions := []metav1.Condition{backupReady(refusedRunes)}
+	if err := writer().ApplyLocked(t.Context(), "Backup", backup, nil, map[string]any{}, conditions...); err != nil {
+		t.Fatal(err)
+	}
+	if c := meta.FindStatusCondition(storedBackup(t, backup).Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Message != escapedRunes {
+		t.Errorf("Ready is %+v, want the message %q", c, escapedRunes)
+	}
+	if conditions[0].Message != refusedRunes {
+		t.Errorf("the caller's condition became %+v", conditions[0])
+	}
 }

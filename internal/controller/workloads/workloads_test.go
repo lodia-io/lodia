@@ -467,7 +467,7 @@ func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
 	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: "dev-authentication-config"}, authn); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(authn.Data["authentication-config.yaml"], "path: /api/v1/namespaces/kube-public/configmaps/cluster-info") {
+	if !strings.Contains(authn.Data["authentication-config.yaml"], `"path":"/api/v1/namespaces/kube-public/configmaps/cluster-info"`) {
 		t.Errorf("the authentication configuration does not let kubeadm join read cluster-info:\n%s", authn.Data["authentication-config.yaml"])
 	}
 

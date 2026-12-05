@@ -22,7 +22,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -111,7 +110,7 @@ func (is *issuer) authenticators() []lodiav1alpha1.JWTAuthenticator {
 			CertificateAuthority: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: is.server.Certificate().Raw})),
 			Audiences:            []string{"lodia"},
 		},
-		ClaimValidationRules: []lodiav1alpha1.ClaimValidationRule{{Expression: "claims.tenant == 'acme'", Message: "the token is not acme's"}},
+		ClaimValidationRules: []lodiav1alpha1.ClaimValidationRule{{Expression: "claims.tenant == 'acme'", Message: refusedRunes}},
 		ClaimMappings: lodiav1alpha1.ClaimMappings{
 			Username: lodiav1alpha1.PrefixedClaimOrExpression{Expression: "claims.sub"},
 			Groups:   lodiav1alpha1.PrefixedClaimOrExpression{Expression: "dyn(claims.roles)"},
@@ -270,6 +269,12 @@ func TestARealAPIServerLoadsAndReloadsTheRenderedConfiguration(t *testing.T) {
 	cp := running(t, withJWT(first.authenticators()))
 	hashed := hashes(t, cp)
 	written := authenticationData(t, cp, first.server.URL)
+	if !bytes.Contains(written, []byte(escapedRunes)) {
+		t.Errorf("the file Workloads wrote does not hold %s:\n%s", escapedRunes, written)
+	}
+	if file, err := authnconfig.Decode(written); err != nil || file.JWT[0].ClaimValidationRules[0].Message != refusedRunes {
+		t.Errorf("the file Workloads wrote reads back as %+v, %v", file, err)
+	}
 	tenant, err := startTenantAPIServer(t, egressData(t, cp), written, "")
 	if err != nil {
 		t.Fatalf("kube-apiserver %s does not start on the file Workloads wrote: %v\n%s", envtestMinor(t), err, tenant.log)
@@ -335,7 +340,7 @@ func TestWhatWouldStopKubeAPIServerNeverReachesTheConfigMap(t *testing.T) {
 	egress := egressData(t, cp)
 	minor := envtestMinor(t)
 
-	unknown := regexp.MustCompile(`(?m)^jwt:$`).ReplaceAll(written, []byte("notAField: 1\njwt:"))
+	unknown := bytes.Replace(written, []byte(`"jwt":[`), []byte(`"notAField":1,"jwt":[`), 1)
 	if err := authnconfig.Validate(unknown, nil, egress); err == nil || !strings.Contains(err.Error(), `unknown field "notAField"`) {
 		t.Errorf("the file with an unknown field validates: %v", err)
 	}
@@ -361,7 +366,7 @@ func TestWhatWouldStopKubeAPIServerNeverReachesTheConfigMap(t *testing.T) {
 		t.Logf("kube-apiserver %s stops with its ServiceAccount issuer as a JWT issuer: %s", minor, failure)
 	}
 
-	controlPlane := bytes.ReplaceAll(written, []byte("egressSelectorType: cluster"), []byte("egressSelectorType: controlplane"))
+	controlPlane := bytes.ReplaceAll(written, []byte(`"egressSelectorType":"cluster"`), []byte(`"egressSelectorType":"controlplane"`))
 	if err := authnconfig.Validate(controlPlane, nil, egress); err == nil || !strings.Contains(err.Error(), `jwt[0].issuer.egressSelectorType: Invalid value: "controlplane": egress lookup for "controlplane" is not configured`) {
 		t.Errorf("the file whose issuer is reached through an egress Workloads does not configure validates: %v", err)
 	}

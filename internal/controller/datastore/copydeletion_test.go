@@ -408,6 +408,30 @@ func TestEachHoldOfACopySaysWhyAndIsRetriedEveryMinute(t *testing.T) {
 	}
 }
 
+func TestAStoresRefusalWithARuneAnApplyRefusesIsWrittenOnceAndASecondPassSendsNothing(t *testing.T) {
+	t.Parallel()
+	s := newSealedCopy(t, nil)
+	r := backupReconciler(cached)
+	s.delete(t)
+	s.pass(t, r)
+	managerStore.answer(s.backup.Status.Snapshots.Prefix, storeAnswer{err: &objectstore.Refused{Code: "AccessDenied", Message: "denied by\u0085the bucket's policy"}})
+	s.pass(t, r)
+	s.holds(t, lodiav1alpha1.ReasonRefused, `denied by\u0085the bucket's policy`)
+	applies := 0
+	counting := backupReconciler(interceptor.NewClient(k8s, interceptor.Funcs{
+		SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
+			applies++
+			return c.SubResource(subResource).Apply(ctx, obj, opts...)
+		},
+	}))
+	s.pass(t, counting)
+	if applies > 0 {
+		t.Errorf("a second pass over the same refusal sent %d status applies, want none", applies)
+	}
+	managerStore.answer(s.backup.Status.Snapshots.Prefix)
+	s.passUntilGone(t, r)
+}
+
 func TestACallThatDoesNotEmptyTheCopyHoldsIt(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
