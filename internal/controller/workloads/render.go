@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/auditpolicy"
 	"go.lodia.io/lodia/internal/authnconfig"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
@@ -63,6 +64,10 @@ const (
 	konnectivitySocket    = "/run/konnectivity/konnectivity-server.socket"
 	egressFile            = "egress-selector.yaml"
 	authenticationFile    = "authentication-config.yaml"
+	auditPolicyFile       = "audit-policy.json"
+	auditLogDir           = "/var/log/kube-apiserver"
+	auditLogMaxSize       = "100"
+	auditLogMaxBackup     = "4"
 )
 
 var components = []string{apiServer, controllerManager, scheduler}
@@ -300,7 +305,7 @@ var reservedNames = apiserverv1.UserValidationRule{
 // configMaps are the API server's ConfigMaps as Workloads writes them, and as
 // its restart hash reads them: there the authentication configuration has no
 // JWT authenticator, since kube-apiserver reloads them and never the anonymous
-// section.
+// section, and the audit policy, which it loads once at start, is as written.
 func configMaps(cp *lodiav1alpha1.ControlPlane) (written, hashed []*corev1.ConfigMap, err error) {
 	egress, err := egressSelector()
 	if err != nil {
@@ -320,7 +325,29 @@ func configMaps(cp *lodiav1alpha1.ControlPlane) (written, hashed []*corev1.Confi
 	}
 	written = []*corev1.ConfigMap{configMap(cp, "egress-selector", egressFile, egress), configMap(cp, "authentication-config", authenticationFile, authn)}
 	hashed = []*corev1.ConfigMap{written[0], configMap(cp, "authentication-config", authenticationFile, anonymous)}
+	if audited(cp) {
+		policy, err := auditpolicy.File(cp.Spec.APIServer.Audit.Policy)
+		if err != nil {
+			return nil, nil, err
+		}
+		c := configMap(cp, "audit-policy", auditPolicyFile, policy)
+		written, hashed = append(written, c), append(hashed, c)
+	}
 	return written, hashed, nil
+}
+
+// audited says whether cp's API server records its requests.
+func audited(cp *lodiav1alpha1.ControlPlane) bool {
+	return cp.Spec.APIServer != nil && len(cp.Spec.APIServer.Audit.Policy.Rules) > 0
+}
+
+// named is the ConfigMap of config named cp's name and suffix, nil while none
+// is.
+func named(config []*corev1.ConfigMap, cp *lodiav1alpha1.ControlPlane, suffix string) *corev1.ConfigMap {
+	if i := slices.IndexFunc(config, func(c *corev1.ConfigMap) bool { return c.Name == cp.Name+"-"+suffix }); i >= 0 {
+		return config[i]
+	}
+	return nil
 }
 
 func configMap(cp *lodiav1alpha1.ControlPlane, suffix, key string, content []byte) *corev1.ConfigMap {
@@ -399,6 +426,16 @@ func (r rendering) apiServer() *appsv1.Deployment {
 	if replicas > 1 {
 		flags["goaway-chance"] = "0.001"
 	}
+	if audited(cp) {
+		maps.Copy(flags, map[string]string{
+			"audit-policy-file":          "/etc/lodia/audit-policy/" + auditPolicyFile,
+			"audit-log-path":             auditLogDir + "/audit.log",
+			"audit-log-maxsize":          auditLogMaxSize,
+			"audit-log-maxbackup":        auditLogMaxBackup,
+			"audit-log-maxage":           "0",
+			"audit-log-truncate-enabled": "true",
+		})
+	}
 	container := corev1.Container{
 		Name:                     apiServer,
 		Image:                    r.images.APIServer,
@@ -424,6 +461,9 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		corev1.VolumeMount{Name: "konnectivity-socket", MountPath: "/run/konnectivity"},
 		corev1.VolumeMount{Name: "signer-socket", MountPath: "/run/signer"},
 	)
+	if audited(cp) {
+		container.VolumeMounts = append(container.VolumeMounts, append(mounts("audit-policy"), corev1.VolumeMount{Name: "audit-log", MountPath: auditLogDir})...)
+	}
 	konnectivity := corev1.Container{
 		Name:          "konnectivity-server",
 		Image:         r.images.KonnectivityServer,
@@ -509,6 +549,13 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		corev1.Volume{Name: "konnectivity-socket", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		corev1.Volume{Name: "signer-socket", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 	)
+	if audited(cp) {
+		sidecars = append(sidecars, r.audit())
+		volumes = append(volumes,
+			configMapVolume("audit-policy", cp.Name+"-audit-policy"),
+			corev1.Volume{Name: "audit-log", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		)
+	}
 	return r.deployment(apiServer, replicas, corev1.PodSpec{
 		InitContainers:                sidecars,
 		Containers:                    []corev1.Container{container},
@@ -520,9 +567,10 @@ func (r rendering) apiServer() *appsv1.Deployment {
 	})
 }
 
-// gate is lodia-tunnel gate, a regular init container after the sidecars,
-// which holds kube-apiserver's start until konnectivity-server holds the
-// tenant's ready agents, or its bound has passed; it exits 0 on every path.
+// gate is lodia-tunnel gate, a regular init container after
+// konnectivity-server, lodia-signer and, in gateway mode, the tunnel, which
+// holds kube-apiserver's start until konnectivity-server holds the tenant's
+// ready agents, or its bound has passed; it exits 0 on every path.
 func (r rendering) gate() corev1.Container {
 	return corev1.Container{
 		Name:  "konnectivity-gate",
@@ -535,6 +583,26 @@ func (r rendering) gate() corev1.Container {
 		TerminationMessagePolicy: messagePolicy("konnectivity-gate"),
 		Resources:                r.resources("konnectivity-gate", nil),
 		VolumeMounts:             mounts("konnectivity-kubeconfig"),
+	}
+}
+
+// audit is lodia-tunnel audit, which copies kube-apiserver's audit log to its
+// stdout, a native sidecar declared last, so that the kubelet, which stops the
+// sidecars in reverse order once kube-apiserver has exited, stops it first
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/kuberuntime/kuberuntime_termination_order.go#L69-L92).
+// Its termination file holds the error it exits on, its log the tenant's
+// events, and it has no probe: one that restarted it alone would cut the
+// event being copied. The emptyDir has no sizeLimit: kube-apiserver bounds
+// its files, and passing a limit would evict the API server.
+func (r rendering) audit() corev1.Container {
+	return corev1.Container{
+		Name:                     "audit",
+		Image:                    r.tunnelImage,
+		RestartPolicy:            new(corev1.ContainerRestartPolicyAlways),
+		Args:                     []string{"audit", "--file=" + auditLogDir + "/audit.log", "--position=" + auditLogDir + "/position.json"},
+		TerminationMessagePolicy: corev1.TerminationMessageReadFile,
+		Resources:                r.resources("audit", nil),
+		VolumeMounts:             []corev1.VolumeMount{{Name: "audit-log", MountPath: auditLogDir}},
 	}
 }
 

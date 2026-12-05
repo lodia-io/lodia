@@ -140,6 +140,7 @@ func DefaultConfig() Config {
 			"lodia-tunnel":                  figures("10m", "32Mi", "512Mi"),
 			"lodia-signer":                  figures("10m", "16Mi", "32Mi"),
 			"konnectivity-gate":             figures("10m", "16Mi", "32Mi"),
+			"audit":                         {Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("16Mi"), corev1.ResourceEphemeralStorage: resource.MustParse("1Gi")}, Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("64Mi")}},
 			contract.EtcdResources:          figures("50m", "128Mi", "8Gi"),
 			contract.BackupRestoreResources: figures("50m", "128Mi", "8Gi"),
 		}},

@@ -86,6 +86,12 @@ A token of `verbatim` logs in as `bob` in `dev`, and Lodia's reserved names refu
 Then the spec moves to the second issuer, and the test waits, logging how long, until the second's token logs in and the first's does not.
 It wants no API server pod replaced or restarted, the Deployment's `lodia.io/restart-hash` as it was, and every replica's `apiserver_authentication_config_controller_last_config_info` to carry the SHA-256 of the ConfigMap's data, read on each pod through a port-forward to its port 6443 with the admin kubeconfig's certificate.
 
+## Audit
+
+`TestAuditOnKind` checks a tenant's audit ([audit](../../docs/decisions/audit.md)).
+A `ControlPlane` in `nodePort` mode, as the phase 1 gate's, records ConfigMaps at `Metadata` and nothing else; once it is `Ready`, a ConfigMap created through `status.endpoint.apiServer` must show as the event of its creation, at `Metadata`, in the log of the container `audit` of an API server pod, read through the management cluster's pod log API, every line of which must be an event.
+Then the policy moves to `RequestResponse`, and the test waits, logging how long, until every API server pod is new and the `ControlPlane` is `Ready` at the edit's generation; the next ConfigMap's event must carry its request at `RequestResponse`, and the new pod's copier must have written no gap record.
+
 ## Gate G7: the leader's metrics
 
 G7 checks the metrics item of the [phase 2 gate](../../docs/roadmap.md#phase-2--production) ([metrics-are-part-of-the-api](../../docs/decisions/metrics-are-part-of-the-api.md)), as a step of `TestPhase1Gate` right after its tenant turns `Ready`.

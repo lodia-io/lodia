@@ -331,12 +331,13 @@ Every container of a control plane runs under a memory limit by default, from th
 | `lodia-tunnel` | 10m | 32Mi | 512Mi |
 | `lodia-signer` | 10m | 16Mi | 32Mi |
 | `konnectivity-gate` | 10m | 16Mi | 32Mi |
+| `audit`, with `apiServer.audit` | 10m | 16Mi | 64Mi |
 | `etcd` | 50m | 128Mi | 8Gi |
 | `etcd-backup-restore` | 50m | 128Mi | 8Gi |
 
-The figures hold a tenant of about 1 GiB of stored objects, a hundred nodes and a few thousand pods.
+The figures hold a tenant of about 1 GiB of stored objects, a hundred nodes and a few thousand pods, measured without audit; `audit` also requests 1Gi of `ephemeral-storage` ([Audit](#audit)).
 A `ControlPlane`'s `resources` for its API server, controller manager and scheduler, and its class's `etcd.resources` and `etcd.sidecarResources`, raise a tenant's own.
-konnectivity-server's, the tunnel's, the signer's and the gate's figures are fleet-wide, with no field of a `ControlPlane`'s: set them for the platform's largest tenant, since a limit reserves nothing and a `GOMEMLIMIT` near a high limit leaves a small tenant's heap where `GOGC` keeps it ([gc-guide](https://github.com/golang/website/blob/e233612806dfe73ea942880ee3b985457618aa10/_content/doc/gc-guide.html#L839-L850)).
+konnectivity-server's, the tunnel's, the signer's, the gate's and the copier's figures are fleet-wide, with no field of a `ControlPlane`'s: set them for the platform's largest tenant, since a limit reserves nothing and a `GOMEMLIMIT` near a high limit leaves a small tenant's heap where `GOGC` keeps it ([gc-guide](https://github.com/golang/website/blob/e233612806dfe73ea942880ee3b985457618aa10/_content/doc/gc-guide.html#L839-L850)).
 
 What a tenant does to its own control plane, as measured on kind's control plane filled with ConfigMaps of 10 KiB:
 - kube-apiserver takes about 2.4 MiB and the controller manager about 1.5 MiB for each MiB of objects, the controller manager since its root CA publisher holds every ConfigMap whole ([certificates.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/cmd/kube-controller-manager/app/certificates.go#L275-L280));
@@ -369,15 +370,16 @@ A quota on compute resources and the LimitRange it needs are under [Memory limit
   - `persistentvolumeclaims` and `requests.storage`, and the same for one StorageClass, `<class>.storageclass.storage.k8s.io/persistentvolumeclaims` and `<class>.storageclass.storage.k8s.io/requests.storage`, count every claim of the namespace while it exists, whatever its phase ([persistent_volume_claims.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/quota/v1/evaluator/core/persistent_volume_claims.go#L189-L216)), and a LimitRange of the type `PersistentVolumeClaim` refuses a claim whose `storage` request is below its `min` or above its `max` ([admission.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/plugin/pkg/admission/limitranger/admission.go#L447-L473)).
     Each etcd member has one claim, `ReadWriteOnce`, of its class's [`storage.size`](README.md#a-tenant-namespace) ([builder.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/component/statefulset/builder.go#L229-L254)), which the StatefulSet creates before the member whenever it finds none, and it creates no member whose claim is refused ([stateful_pod_control.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/statefulset/stateful_pod_control.go#L154-L159), [#L381-L405](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/statefulset/stateful_pod_control.go#L381-L405)): a new tenant's members, or one whose claim was deleted, then never start.
     The claims a `Retain` class leaves after a tenant is deleted ([Deletion](README.md#deletion)) count until someone deletes them.
+  - `requests.ephemeral-storage` counts the copier's 1Gi in every audited API server pod, twice over while it rolls, as `pods` counts the pods.
 
   Set `pods` for the most at once, with room for the pods still terminating, and the claims' quota and bounds for each member's claim at its class's `storage.size`, or a `storage.size` inside them.
 - **A LimitRange**, whose plugin is on by default ([plugins.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubeapiserver/options/plugins.go#L164-L194)), fills its defaults into a pod and then refuses a container outside its bounds, or, with the type `Pod`, a pod by the sums of its containers and native sidecars ([admission.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/plugin/pkg/admission/limitranger/admission.go#L486-L565), [#L632-L677](https://github.com/kubernetes/kubernetes/blob/v1.37.3/plugin/pkg/admission/limitranger/admission.go#L632-L677)):
   - `max` refuses a limit or a request above it, and a container or pod with no limit of the resource ([admission.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/plugin/pkg/admission/limitranger/admission.go#L342-L357)); a `Container` `max` with no `default` beside it is the default limit too ([defaults.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/core/v1/defaults.go#L402-L432)), so a `max` of CPU becomes the CPU limit of every container of Lodia's, which sets none.
     A `Container` `max` of memory below 8Gi refuses the API server, the etcd members and a rehearsal's copy, below 4Gi the controller manager too, below 3Gi the compaction Job, which requests 3Gi, and below 512Mi the scheduler; one of CPU below 600m refuses the compaction Job, and below 100m the API server too.
-    A `Pod` `max` of memory below 16Gi refuses an etcd member, below 16Gi and 32Mi a rehearsal's copy, below 8Gi and 160Mi an API server, 8Gi and 672Mi in `gateway` mode, and etcd-druid's Jobs, which have no limit, unless a `Container` `default` fills one.
-  - `min` refuses a request below it, and a container or pod with no request of the resource ([admission.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/plugin/pkg/admission/limitranger/admission.go#L309-L325)): a `Container` `min` above 10m of CPU or 16Mi of memory refuses the API server, whose `lodia-signer` and `konnectivity-gate` request those, and one above the smallest request of the [defaults](#memory-limits) in any other pod refuses that pod.
+    A `Pod` `max` of memory below 16Gi refuses an etcd member, below 16Gi and 32Mi a rehearsal's copy, below 8Gi and 160Mi an API server, 8Gi and 672Mi in `gateway` mode, 64Mi more each with `apiServer.audit`, and etcd-druid's Jobs, which have no limit, unless a `Container` `default` fills one.
+  - `min` refuses a request below it, and a container or pod with no request of the resource ([admission.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/plugin/pkg/admission/limitranger/admission.go#L309-L325)): a `Container` `min` above 10m of CPU or 16Mi of memory refuses the API server, whose `lodia-signer`, `konnectivity-gate` and `audit` request those, and one above the smallest request of the [defaults](#memory-limits) in any other pod refuses that pod.
   - `maxLimitRequestRatio` refuses a limit over its request above it, and a container or pod without either, once the defaults are filled ([admission.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/plugin/pkg/admission/limitranger/admission.go#L360-L384)).
-    A ratio of memory refuses a container whose limit is more times its request, and the defaults' limits are 64 times their requests for `kube-controller-manager`, `etcd` and `etcd-backup-restore`, 32 for `kube-apiserver`, 16 for `kube-scheduler` and `lodia-tunnel`, 4 for `konnectivity-server` and 2 for `lodia-signer` and `konnectivity-gate`.
+    A ratio of memory refuses a container whose limit is more times its request, and the defaults' limits are 64 times their requests for `kube-controller-manager`, `etcd` and `etcd-backup-restore`, 32 for `kube-apiserver`, 16 for `kube-scheduler` and `lodia-tunnel`, 4 for `konnectivity-server` and `audit` and 2 for `lodia-signer` and `konnectivity-gate`.
     A ratio of CPU refuses every container of Lodia's unless the LimitRange's `default` or `max` fills a CPU limit, and then that limit over each request counts: 1 CPU over `lodia-signer`'s 10m is 100.
 
   Set bounds that admit the figures of `defaults.resources`, of each `ControlPlane`'s `resources` and of each class's `etcd.resources` and `etcd.sidecarResources`, or figures inside the bounds; etcd-druid's Jobs take what the LimitRange fills.
@@ -399,6 +401,68 @@ What shows:
 - for etcd-druid's compaction and copy Jobs, the Job's `FailedCreate` events, which the Job controller records as the ReplicaSet's does ([job_controller.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/job/job_controller.go#L255));
 - for a rehearsal's copy, `Rehearsed` False, `Refused`, `the API server refuses Pod <cp>-rehearsal-…; the reason is in Lodia's log`, and the minor step stops at `Progressing` `Failed`.
 
+## Audit
+
+A `ControlPlane` with `apiServer.audit.policy` records its API server's requests by that policy ([field reference](api/controlplane.md#spec), [audit](decisions/audit.md)).
+kube-apiserver writes each event, one JSON line, to a file on an `emptyDir` of its pod, and the pod's native sidecar `audit` copies the file and its backups, line by line and byte for byte, to its own stdout, which carries nothing else.
+
+**Reading the events.**
+Collect the log of the container `audit` of the API server's pods; the tenant is the pod's namespace and its `lodia.io/control-plane` label, which tells a restored `ControlPlane` from its source in one namespace, and nothing the tenant writes names it.
+A container runtime splits a long line into partial entries, containerd at 16 KiB and CRI-O's conmon at each read of 8 KiB ([logger.go](https://github.com/containerd/containerd/blob/v2.4.3/internal/cri/io/logger.go#L114-L202), [ctr_logging.c](https://github.com/containers/conmon/blob/v2.2.1/src/ctr_logging.c#L486-L540)); since the copier's stdout carries events alone, a collector that joins partial entries, by file or by stream, gets each event whole, within one file: the kubelet rotates a container's log every 10 seconds by one worker per node by default ([defaults.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/apis/config/v1beta1/defaults.go#L256-L267)), and a rotation can cut an event between two files.
+- Keep a record of at least 100 KiB: an event over 100 KiB loses its request and response objects and keeps its metadata with the annotation `audit.k8s.io/truncated` ([truncate.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/plugin/pkg/audit/truncate/truncate.go#L74-L135)).
+- Parse an event with a depth bound that keeps the deeper levels raw; keep whole a record the parser refuses, and alert on it, as below: kube-apiserver records a request's body as it came, up to 10,000 levels deep, with invalid UTF-8 or a repeated key, and the copier never parses a line.
+- After a restart the copier repeats, each byte for byte, what it wrote after its last saved position: while its saves succeed, at most its last write, a gap record among them; once a save has failed, a full disk among the causes, everything since the last save that succeeded, and it may then write a `FileRemoved` record for a file it had copied.
+  When no save succeeds between a `PositionPastEnd`, below, and the copier's restart, as while its saves fail, the position saved before it, past the end of the file the copier found, stays, and the restart resumes there once kube-apiserver has written past it: the events between what the copier had copied and that position are lost with no record of their own, and a line across it reaches the log as its tail.
+  It saves a gap record with the position it moves to before it writes the record, and a restart writes a record it finds saved before anything else, byte for byte, so while its saves succeed a restart repeats the record it was writing and never writes another in its place, unless every file the copier had seen and not read to its end is gone, removed by at least `--audit-log-maxbackup` plus one rotations within one listing of 100 ms or cut by a node's crash, below.
+  Then it has no file to save the record's position with and keeps the older one, so a restart can write again records it had written and a `FileRemoved` of its own for a loss already recorded; no event is lost there.
+  A node's crash with the pod still bound can make a restart repeat more than this, and write a `FileRemoved` record that names rotation for a file the crash cut, below; for every other restart this item and the gap records below hold.
+  A pipeline that removes repeats compares whole records, never the `auditID`, which any client sets with the header `Audit-ID` ([audit_init.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/endpoints/filters/audit_init.go#L39-L50)).
+
+**Gap records.**
+Where events may be missing the copier writes one line of its own, which a collector tells from an event by its start, `{"kind":"AuditGap","apiVersion":"lodia.io/v1alpha1",`, with a `reason` and a `message`; alert on every one.
+- `NoPosition`: the copier started without a position it could use over files that hold events, as when its saved position was cut; it copies every kept file from the oldest, and events before that file may be missing.
+- `FileRemoved`: kube-apiserver's rotation removed files before the copier read them to their end, while its stdout was blocked or while it was stopped; the message names each file the copier knew of by the name it last saw it under and says how many.
+  Found on resuming, it knows only the files its saved position names, and rotation may also have removed files written while the copier was stopped, so the message says at least that many.
+- `PositionPastEnd`: its saved position lies past the end of its file, as after a node's crash lost the file's tail; it goes on from that end.
+- `CutLine`: a backup, or the log file once its pod ends, ends inside a line, as when kube-apiserver stopped while it wrote one; the message says how many bytes are missing.
+  A file kube-apiserver goes on writing after such a stop gets none, below.
+
+A first start, on an empty directory, writes none.
+
+**Dropped events.**
+An event whose metadata alone passes 100 KiB, which a client can cause for its own requests with a long query, is dropped whole: kube-apiserver counts it in `apiserver_audit_error_total{plugin="truncate"}` and writes `Error in audit plugin 'truncate'` with an `AUDIT:` line, the event's user, verb and URI, to its own log; a write to the file that fails, a full disk among the causes, is counted under `plugin="log"` ([metrics.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/audit/metrics.go#L100-L111)).
+A tenant's failing webhook can write a line that looks like one of these into kube-apiserver's log, though it never hides a real one, so the lines are a lead to confirm with the counter of the plugin the line names, read with an identity inside the tenant.
+
+**What is lost without a record.**
+On `SIGTERM` the copier copies every file to its end before it exits; what an eviction's grace of one second or a pod's grace running out cuts off is lost, and so is what a node's failure takes: what the copier had not copied when its pod is replaced on another node, whose copier starts on an empty `emptyDir`, and what the container runtime had not written to the node's disk or the collector had not shipped.
+kube-apiserver's container killed while it writes an event, at its memory limit or once its grace runs out after a failed liveness probe, and restarted in the same pod leaves that event cut, since a write to a file ends short on a fatal signal ([filemap.c](https://github.com/torvalds/linux/blob/v6.12/mm/filemap.c#L4049-L4052), [L4097-L4100](https://github.com/torvalds/linux/blob/v6.12/mm/filemap.c#L4097-L4100)), and lumberjack opens the file again to append to it ([lumberjack.go](https://github.com/natefinch/lumberjack/blob/v2.2.1/lumberjack.go#L264-L289)): the cut event and the next one reach the copier's log as one line that is no JSON, and the copier, which never parses a line, writes no record.
+A write that a full disk cuts short, which kube-apiserver counts under `plugin="log"`, does the same once the disk frees.
+A node back from a crash with the pod still bound may have lost the tail of a file past the copier's position: the events in it go without a record, and a line it cut is joined to kube-apiserver's next event.
+Neither the copier's saves nor kube-apiserver's file is synced to the node's disk ([lumberjack.go](https://github.com/natefinch/lumberjack/blob/v2.2.1/lumberjack.go#L135-L162), [backend.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/plugin/pkg/audit/log/backend.go#L70-L92)), so such a crash can take the copier's last saves too, and its restart repeats what it had copied since the last save that reached the disk.
+A crash that took the log file's first line while the position naming that file reached the disk leaves a file the copier can no longer name: the restart writes a `FileRemoved` record for it, due for the events the crash took but naming rotation, and copies every kept backup again from its start, up to `--audit-log-maxsize` times `--audit-log-maxbackup`, 100 MiB times 4.
+So alert, as on a gap record, on a restart of kube-apiserver's container in an audited pod, its `restartCount` in the pod's status, and on a record the collector's parser refuses, which a tenant's request can also make, above.
+The kubelet compresses every rotated file of a container's log but the newest, and removes the oldest past `containerLogMaxFiles`, at each rotation ([container_log_manager.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/logs/container_log_manager.go#L272-L305), [L352-L370](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/logs/container_log_manager.go#L352-L370)), so a collector more than one rotation behind the copier's log finds the lines it has not read compressed, and later removed, with no record.
+A copier that exits is restarted by the kubelet, and its pod is not ready meanwhile, as with every sidecar of the pod; `APIServerReady` names its exit with the error it wrote to its termination file, or with the first line of a panic or a fatal error that Go's runtime wrote there.
+
+**Disk.**
+kube-apiserver keeps at most `--audit-log-maxsize` times `--audit-log-maxbackup` plus one of its files, 100 MiB times 5, and removes the oldest at each rotation.
+A removed file the copier still reads keeps its blocks on the node's disk until the copier reaches its end, so while the copier is behind the files take up to `--audit-log-maxsize` times `--audit-log-maxbackup` plus two, 100 MiB times 6.
+The copier requests 1Gi of `ephemeral-storage` for those files and the containers' logs together ([Memory limits](#memory-limits)), so the scheduler counts the node's disk and the kubelet, which ranks a pod under disk pressure by its whole use against its whole request, does not rank the replica first.
+A platform that sets an `ephemeral-storage` limit, a namespace `LimitRange`'s default among them, sizes it for those files and for the containers' logs at the rate the policy writes, since the kubelet rotates a log only as often as above and keeps its rotated files; the `emptyDir` has no `sizeLimit`, since passing one would evict the API server.
+
+**Exits.**
+kube-apiserver runs with `terminationMessagePolicy: File`, so `APIServerReady` names its exit by its code and reason and, for the reason `Error`, says that the reason is in the previous log of its container: read that log with `--previous` on the pod it names ([A tenant namespace](README.md#a-tenant-namespace)).
+An exit at its memory limit reads `OOMKilled`, whose reason the log does not hold.
+
+**A policy change** rolls the API server's replicas, a surge at a time, and each new replica records by the new policy.
+
+**Client addresses.**
+`sourceIPs` holds the entries of `X-Forwarded-For` and `X-Real-Ip`, which any client sets, and last the address the request came from ([http.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apimachinery/pkg/util/net/http.go#L309-L355), [request.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/audit/request.go#L54-L58)):
+- in `loadBalancer` and `nodePort` modes a node's address, since the API server's Service is `externalTrafficPolicy: Cluster`, for which kube-proxy masquerades every connection ([proxier.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/proxy/iptables/proxier.go#L1096-L1144)), or the client's own where Cilium's kube-proxy replacement delivers to a backend on the node that took the connection, or in its DSR mode ([kubeproxy-free](https://docs.cilium.io/en/v1.20/network/kubernetes/kubeproxy-free/));
+- in `gateway` mode the Gateway's address, and through the tunnel `127.0.0.1`, since the tunnel sidecar dials the API server on loopback.
+
+A request is attributed by its user: a bound ServiceAccount token carries its pod and node into the user's extra fields, which the event records ([util.go](https://github.com/kubernetes/kubernetes/blob/v1.37.1/staging/src/k8s.io/apiserver/pkg/authentication/serviceaccount/util.go#L40-L47)).
+
 ## The platform under the gateway mode
 
 What `endpoint.gateway` asks of the platform, beyond the [prerequisites](README.md#installation).
@@ -419,11 +483,6 @@ These reports, kept in the Gateway API repository at v1.6.3, each the newest of 
 | Traefik | [v3.7](https://github.com/kubernetes-sigs/gateway-api/blob/v1.6.3/conformance/reports/v1.5/traefik-traefik/experimental-v3.7.0-default-report.yaml) (v1.5.1) |
 
 Lodia's gates run on Envoy Gateway v1.9.3 ([the gate](../test/e2e/README.md#the-gateway-gate)).
-
-### Audit
-
-Requests through the tunnel reach the API server from `127.0.0.1`, since the sidecar dials it on loopback, and external requests from the Gateway's address, so audit `sourceIPs` and the request log carry no client address ([request.go](https://github.com/kubernetes/kubernetes/blob/v1.37.1/staging/src/k8s.io/apiserver/pkg/audit/request.go#L55-L59)).
-In gateway mode requests are attributed by identity: a bound ServiceAccount token carries its pod and node into the user's extra fields, which the audit event records ([util.go](https://github.com/kubernetes/kubernetes/blob/v1.37.1/staging/src/k8s.io/apiserver/pkg/authentication/serviceaccount/util.go#L40-L47)).
 
 ## The platform under the load balancer mode
 
@@ -1103,6 +1162,7 @@ The pods that come and go:
 - a minor step's rehearsal, one pod beside the API server for a minute or so, 160m and 400Mi, with an `emptyDir` of up to twice the class's quota ([Capacity](#capacity)), at most `fleet.maxConcurrentRehearsals` across the fleet, 5 by default;
 - no snapshot is a pod: the members' backup sidecars take them, and etcd-druid asks a sidecar for one over HTTP ([ondemandsnapshot.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcdopstask/handler/ondemandsnapshot/ondemandsnapshot.go#L86-L125)).
 
+With `apiServer.audit` each API server pod adds its copier's 10m and 16Mi, and requests 1Gi of `ephemeral-storage` for the audit files and its containers' logs on its node's disk ([Audit](#audit)).
 Every one of these pods takes an address from its node's pod range: none runs on the host network.
 Each etcd member mounts one claim, `ReadWriteOnce`, of the class's `storage.size` ([builder.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/component/statefulset/builder.go#L229-L254)); no other pod of a tenant mounts a claim, the Deployments, the rehearsal's copy and the Jobs mounting Secrets, ConfigMaps and `emptyDir`s alone.
 

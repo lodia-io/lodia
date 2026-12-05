@@ -92,6 +92,7 @@ func TestWithoutAFileTheDefaultsApply(t *testing.T) {
 			"lodia-tunnel":            figures("10m", "32Mi", "512Mi"),
 			"lodia-signer":            figures("10m", "16Mi", "32Mi"),
 			"konnectivity-gate":       figures("10m", "16Mi", "32Mi"),
+			"audit":                   {Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("16Mi"), corev1.ResourceEphemeralStorage: resource.MustParse("1Gi")}, Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("64Mi")}},
 			"etcd":                    figures("50m", "128Mi", "8Gi"),
 			"etcd-backup-restore":     figures("50m", "128Mi", "8Gi"),
 		}},

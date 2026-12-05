@@ -125,7 +125,7 @@ Scope, ahead, each feature designed first:
 - Rewind: a namespace or a resource type brought back from etcd's history.
 - Backups that are proven: a drill per tenant, its result in status.
 - No surprise rollouts: a digest of what each tenant renders, a canary, a report before an upgrade.
-- What a tenant's own users see: an audit policy, the ServiceAccount issuer's public discovery, a scheduler configuration, the control plane's logs.
+- What a tenant's own users see: an audit policy, built ([audit](decisions/audit.md)), the ServiceAccount issuer's public discovery, a scheduler configuration, the control plane's logs.
 - The cheapest idle tenant: hibernation with schedules, a class for small tenants.
 - The other rotations: the cluster CA, the ServiceAccount key, the encryption key, and the etcd, front-proxy and tunnel CAs ([staged-credential-rotation](decisions/staged-credential-rotation.md)).
 - A second version of the controller manager hold, which today leaves a tenant of one node alone, and its margin per minor.
@@ -147,6 +147,7 @@ Gate (a feature of the last stage adds its check here with its design):
 - envtest: deleting a `ControlPlane`, or the CRD that holds them, without the confirmation is refused; the Cluster API provider's e2e still deletes its cluster.
   `TestAControlPlaneIsDeletedOnlyOnceConfirmed` and `TestTheControlPlaneCRDIsDeletedOnlyOnceConfirmed` check the refusals, and [`TestPhase1Gate`](../test/e2e/README.md) on kind; the provider's e2e deletes its cluster through the gate at Lodia 2ab640f ([lodia-io/cluster-api-provider-lodia#46](https://github.com/lodia-io/cluster-api-provider-lodia/pull/46)).
 - e2e: the gates pass with egress limited and the `restricted` security context on every container of the pods Workloads renders, which a namespace that enforces `restricted` admits, and a control plane pod that dials the management network is refused, on an engine that filters a pod's own node, which the AWS network policy agent does not.
+- e2e: a request inside a tenant with an audit policy shows in its `audit` container's log at the policy's level, and a policy edit rolls the API server and the next request follows the new policy; [`TestAuditOnKind`](../test/e2e/README.md) checks both.
 - e2e: a Cluster API `Cluster` whose control plane is Lodia's provider reaches `ControlPlaneInitialized`, and a `MachineDeployment` of Cluster API's Docker machines joins it through the kubeadm bootstrap provider.
 - e2e: start and complete a CA rotation while two nodes stay `Ready` and a workload keeps calling the API with a ServiceAccount token; the same for the ServiceAccount key and the encryption key; once the client CA rotation completes, an admin kubeconfig of the old client CA no longer works.
 - e2e: a `ControlPlane` created from a template reaches `Ready` with the template's objects, each under a new UID.

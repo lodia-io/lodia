@@ -9,7 +9,7 @@ A tenant namespace holds:
 
 | workload | containers | replicas: single | replicas: HA | notes |
 |---|---|---|---|---|
-| Deployment `<name>-kube-apiserver` | `kube-apiserver`, `konnectivity-server`, `lodia-signer`, and the init container `konnectivity-gate` | 1 | 2 | the sidecars talk to the API server over Unix sockets, so they share its pod, and the gate holds the API server's start until konnectivity-server holds the agents; one PodDisruptionBudget, spread across nodes (or zones) |
+| Deployment `<name>-kube-apiserver` | `kube-apiserver`, `konnectivity-server`, `lodia-signer`, the init container `konnectivity-gate`, and with audit the sidecar `audit` | 1 | 2 | the sidecars talk to the API server over Unix sockets, and the copier reads the audit log it writes to an `emptyDir`, so they share its pod, and the gate holds the API server's start until konnectivity-server holds the agents; one PodDisruptionBudget, spread across nodes (or zones) |
 | Deployment `<name>-kube-controller-manager` | `kube-controller-manager` | 1 | 2 | leader election; reaches the API through the namespace Service |
 | Deployment `<name>-kube-scheduler` | `kube-scheduler` | 1 | 2 | leader election; same path to the API |
 | etcd (a `StatefulSet` managed by etcd-druid) | `etcd`, `backup-restore` | 1 | 3 | own CA, quota, continuous snapshots to object storage |
@@ -51,7 +51,7 @@ flowchart TB
 
 ## Consequences
 
-- Secrets and ConfigMaps whose change requires a restart are hashed into the pod template of the component that mounts them, and only that component rolls: for the API server the etcd CA, the konnectivity server's certificate and kubeconfig, the egress selector and the authentication configuration without its JWT authenticators; for the controller manager the cluster CA bundle.
+- Secrets and ConfigMaps whose change requires a restart are hashed into the pod template of the component that mounts them, and only that component rolls: for the API server the etcd CA, the konnectivity server's certificate and kubeconfig, the egress selector, the authentication configuration without its JWT authenticators and the audit policy ([audit](audit.md)); for the controller manager the cluster CA bundle.
   Files that are reloaded are not hashed: serving certificates, client CA bundles, the kubelet client certificate, the front-proxy client certificate, the encryption configuration, the JWT authenticators ([structured-authentication](structured-authentication.md)), the certificates the controller manager's and the scheduler's kubeconfigs reference, and the ServiceAccount keys behind the signer sidecar.
   A Secret's hash is PKI's annotation `lodia.io/data-hash` on it, so Workloads reads the metadata of the Secrets it mounts and never their keys.
 

@@ -44,6 +44,7 @@ func TestTheRenderIsPinned(t *testing.T) {
 	for mode, c := range map[string]struct {
 		endpoint lodiav1alpha1.Endpoint
 		status   lodiav1alpha1.EndpointStatus
+		audit    lodiav1alpha1.Audit
 	}{
 		"loadBalancer": {
 			endpoint: lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
@@ -56,6 +57,11 @@ func TestTheRenderIsPinned(t *testing.T) {
 		"nodePort": {
 			endpoint: lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
 			status:   lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "192.0.2.11", Port: 31443}, Konnectivity: lodiav1alpha1.HostPort{Host: "192.0.2.11", Port: 31132}, InCluster: lodiav1alpha1.HostPort{Host: "192.0.2.11", Port: 31443}},
+		},
+		"audit": {
+			endpoint: lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
+			status:   lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "203.0.113.10", Port: 443}, Konnectivity: lodiav1alpha1.HostPort{Host: "203.0.113.10", Port: 8132}, InCluster: lodiav1alpha1.HostPort{Host: "240.0.0.1", Port: 6443}},
+			audit:    designsPolicy(),
 		},
 		"gateway": {
 			endpoint: lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{
@@ -73,13 +79,21 @@ func TestTheRenderIsPinned(t *testing.T) {
 		cp := &lodiav1alpha1.ControlPlane{
 			ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001"},
 			Spec: lodiav1alpha1.ControlPlaneSpec{
-				Version:  "v1.37.1",
-				Endpoint: c.endpoint,
-				Network:  lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+				Version:   "v1.37.1",
+				Endpoint:  c.endpoint,
+				Network:   lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+				APIServer: &lodiav1alpha1.APIServer{Audit: c.audit},
 			},
 		}
 		var objects []any
 		objects = append(objects, service(cp), konnectivityService(cp))
+		if audited(cp) {
+			written, _, err := configMaps(cp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			objects = append(objects, named(written, cp, "audit-policy"))
+		}
 		if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
 			for _, route := range routes(cp) {
 				objects = append(objects, route)
@@ -135,7 +149,8 @@ func TestEveryContainerOfEveryPodRunsRestrictedOnAReadOnlyRoot(t *testing.T) {
 			Endpoint: lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{
 				Hostnames: lodiav1alpha1.GatewayHostnames{APIServer: "api.dev.example.test", Konnectivity: "konnectivity.dev.example.test", Tunnel: "tunnel.dev.example.test"},
 			}},
-			Network: lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			Network:   lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			APIServer: &lodiav1alpha1.APIServer{Audit: designsPolicy()},
 		},
 	}
 	r := copyRendering(t, cp, lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "api.dev.example.test", Port: 443}, InCluster: lodiav1alpha1.HostPort{Host: "240.0.0.1", Port: 6443}})
@@ -163,7 +178,7 @@ func TestEveryContainerOfEveryPodRunsRestrictedOnAReadOnlyRoot(t *testing.T) {
 			}
 		}
 	}
-	if want := 5 + 1 + 1 + 5; containers != want {
+	if want := 6 + 1 + 1 + 5; containers != want {
 		t.Errorf("the pods hold %d containers, want %d", containers, want)
 	}
 }
@@ -176,7 +191,8 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 			Endpoint: lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{
 				Hostnames: lodiav1alpha1.GatewayHostnames{APIServer: "api.dev.example.test", Konnectivity: "konnectivity.dev.example.test", Tunnel: "tunnel.dev.example.test"},
 			}},
-			Network: lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			Network:   lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			APIServer: &lodiav1alpha1.APIServer{Audit: designsPolicy()},
 		},
 	}
 	r := copyRendering(t, cp, lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "api.dev.example.test", Port: 443}, InCluster: lodiav1alpha1.HostPort{Host: "240.0.0.1", Port: 6443}})
@@ -199,7 +215,7 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 			}
 		}
 	}
-	if want := []string{"konnectivity-gate", "konnectivity-server", "kube-apiserver", "kube-controller-manager", "kube-scheduler", "lodia-signer", "lodia-tunnel"}; !slices.Equal(slices.Sorted(maps.Keys(seen)), want) {
+	if want := []string{"audit", "konnectivity-gate", "konnectivity-server", "kube-apiserver", "kube-controller-manager", "kube-scheduler", "lodia-signer", "lodia-tunnel"}; !slices.Equal(slices.Sorted(maps.Keys(seen)), want) {
 		t.Errorf("the Deployments hold %v, want %v", slices.Sorted(maps.Keys(seen)), want)
 	}
 	r.defaults[scheduler] = lodiav1alpha1.Resources{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("32Mi")}}
@@ -285,13 +301,15 @@ func TestTheKonnectivityRouteIsBackedByKonnectivitysService(t *testing.T) {
 }
 
 func TestEveryConfigMapRollsTheAPIServerAlone(t *testing.T) {
-	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}}
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}, Spec: lodiav1alpha1.ControlPlaneSpec{APIServer: &lodiav1alpha1.APIServer{Audit: designsPolicy()}}}
 	_, config, err := configMaps(cp)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.ContainsFunc(config, func(c *corev1.ConfigMap) bool { return c.Name == "dev-authentication-config" }) {
-		t.Fatalf("the ConfigMaps are %v", config)
+	for _, name := range []string{"dev-egress-selector", "dev-authentication-config", "dev-audit-policy"} {
+		if !slices.ContainsFunc(config, func(c *corev1.ConfigMap) bool { return c.Name == name }) {
+			t.Fatalf("the ConfigMaps are %v, without %s", config, name)
+		}
 	}
 	before := restartHashes(cp.Name, nil, config)
 	for i, c := range config {
@@ -525,4 +543,16 @@ func TestTheAPIServersPodsAreReachedByTheAPIServicesSelector(t *testing.T) {
 			}
 		}
 	}
+}
+
+func designsPolicy() lodiav1alpha1.Audit {
+	return lodiav1alpha1.Audit{Policy: lodiav1alpha1.AuditPolicy{
+		OmitStages:        []lodiav1alpha1.AuditStage{"RequestReceived"},
+		OmitManagedFields: true,
+		Rules: []lodiav1alpha1.AuditPolicyRule{
+			{Level: "Metadata", Resources: []lodiav1alpha1.AuditGroupResources{{Group: "", Resources: []string{"secrets", "configmaps"}}}},
+			{Level: "None", NonResourceURLs: []string{"/healthz*", "/livez*", "/readyz*"}},
+			{Level: "Metadata"},
+		},
+	}}
 }

@@ -511,6 +511,11 @@ func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	if err != nil {
 		return nil, nil, err
 	}
+	if r.held(cp) {
+		if hashed, err = r.storedPolicy(ctx, cp, hashed); err != nil {
+			return nil, nil, err
+		}
+	}
 	hashes, unhashed, err := r.hashes(ctx, cp, hashed)
 	if err != nil {
 		return nil, nil, err
@@ -573,10 +578,11 @@ const configMapData = 1 << 20
 // kube-apiserver would refuse it under the ServiceAccount issuer and the egress
 // selector configuration the pass renders.
 func (r *Reconciler) refusal(cp *lodiav1alpha1.ControlPlane, endpoint *lodiav1alpha1.EndpointStatus, config []*corev1.ConfigMap) (string, error) {
-	if size := len(config[1].Data[authenticationFile]); size > configMapData {
+	file := named(config, cp, "authentication-config").Data[authenticationFile]
+	if size := len(file); size > configMapData {
 		return notWritten + fmt.Sprintf("its file of %d bytes does not fit the %d a ConfigMap holds", size, configMapData), nil
 	}
-	err := r.validate(cp, config[1].Data[authenticationFile], []string{issuer(cp, endpoint.APIServer)}, config[0].Data[egressFile])
+	err := r.validate(cp, file, []string{issuer(cp, endpoint.APIServer)}, named(config, cp, "egress-selector").Data[egressFile])
 	var invalid *authnconfig.Invalid
 	if !errors.As(err, &invalid) {
 		return "", err
@@ -605,22 +611,25 @@ func (r *Reconciler) validated(ctx context.Context, cp *lodiav1alpha1.ControlPla
 	if refused == "" {
 		return config, "", nil
 	}
-	written := []*corev1.ConfigMap{config[0], hashed[1]}
+	anonymous := named(hashed, cp, "authentication-config")
+	written := slices.Clone(config)
+	written[slices.IndexFunc(written, func(c *corev1.ConfigMap) bool { return c.Name == anonymous.Name })] = anonymous
+	kept := slices.DeleteFunc(slices.Clone(config), func(c *corev1.ConfigMap) bool { return c.Name == anonymous.Name })
 	replaced := servesNone
 	if r.held(cp) {
 		replaced = ""
 	}
 	stored := &corev1.ConfigMap{}
-	err := r.Reader.Get(ctx, client.ObjectKeyFromObject(hashed[1]), stored)
+	err := r.Reader.Get(ctx, client.ObjectKeyFromObject(anonymous), stored)
 	switch {
 	case apierrors.IsNotFound(err):
 		return written, servesNone, nil
 	case err != nil:
-		return nil, "", fmt.Errorf("read ConfigMap %s: %w", hashed[1].Name, err)
+		return nil, "", fmt.Errorf("read ConfigMap %s: %w", anonymous.Name, err)
 	case !metav1.IsControlledBy(stored, cp):
 		return written, replaced, nil
 	}
-	err = r.validate(cp, stored.Data[authenticationFile], []string{issuer(cp, endpoint.APIServer)}, config[0].Data[egressFile])
+	err = r.validate(cp, stored.Data[authenticationFile], []string{issuer(cp, endpoint.APIServer)}, named(config, cp, "egress-selector").Data[egressFile])
 	if _, invalid := errors.AsType[*authnconfig.Invalid](err); invalid {
 		return written, replaced, nil
 	}
@@ -628,9 +637,32 @@ func (r *Reconciler) validated(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		return nil, "", err
 	}
 	if file, err := authnconfig.Decode([]byte(stored.Data[authenticationFile])); err == nil && len(file.JWT) > 0 {
-		return config[:1], servesLast, nil
+		return kept, servesLast, nil
 	}
-	return config[:1], servesNone, nil
+	return kept, servesNone, nil
+}
+
+// storedPolicy is hashed with the audit policy's ConfigMap as stored, while
+// this ControlPlane controls it, for a held pass: an API server Deployment it
+// creates mounts the stored file, which a held pass does not write, and the
+// grant's write of the spec's then rolls its replicas.
+func (r *Reconciler) storedPolicy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, hashed []*corev1.ConfigMap) ([]*corev1.ConfigMap, error) {
+	policy := named(hashed, cp, "audit-policy")
+	if policy == nil {
+		return hashed, nil
+	}
+	stored := &corev1.ConfigMap{}
+	switch err := r.Reader.Get(ctx, client.ObjectKeyFromObject(policy), stored); {
+	case apierrors.IsNotFound(err):
+		return hashed, nil
+	case err != nil:
+		return nil, fmt.Errorf("read ConfigMap %s: %w", policy.Name, err)
+	case !metav1.IsControlledBy(stored, cp):
+		return hashed, nil
+	}
+	out := slices.Clone(hashed)
+	out[slices.Index(out, policy)] = stored
+	return out, nil
 }
 
 // validate is authnconfig.Validate, kept per ControlPlane for the content,
@@ -778,7 +810,32 @@ func (r *Reconciler) writeObjects(ctx context.Context, cp *lodiav1alpha1.Control
 			return nil, err
 		}
 	}
+	if write && !r.held(cp) && !audited(cp) {
+		if err := r.deleteAuditPolicy(ctx, cp, objects); err != nil {
+			return nil, err
+		}
+	}
 	return nil, nil
+}
+
+// deleteAuditPolicy deletes the audit policy's ConfigMap of an API server that
+// no longer records, once every replica runs the template the pass applied,
+// which does not mount it, as objects hold its Deployment after the apply: a
+// replica of an older template would not start without it.
+func (r *Reconciler) deleteAuditPolicy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, objects []client.Object) error {
+	i := slices.IndexFunc(objects, func(obj client.Object) bool {
+		d, ok := obj.(*appsv1.Deployment)
+		return ok && d.Labels[lodiav1alpha1.ComponentLabel] == apiServer
+	})
+	if i < 0 {
+		return nil
+	}
+	policy := &corev1.ConfigMap{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}, ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-audit-policy"}}
+	d := objects[i].(*appsv1.Deployment)
+	if count := rolloutCount(d); count.Updated == nil || *count.Updated != *count.Total {
+		return nil
+	}
+	return r.deleteControlled(ctx, cp, policy)
 }
 
 // mountsAny says whether obj is a Deployment whose pods mount one of the

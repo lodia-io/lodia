@@ -59,7 +59,9 @@ func (r rendering) rehearsalCopy(version string, generation int64, quota resourc
 	pod := r.apiServer().Spec.Template.Spec
 	api := pod.Containers[0]
 	api.Command = copyCommand(api.Command)
-	api.VolumeMounts = slices.DeleteFunc(api.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == "etcd-ca" || m.Name == "etcd-client" })
+	api.VolumeMounts = slices.DeleteFunc(api.VolumeMounts, func(m corev1.VolumeMount) bool {
+		return m.Name == "etcd-ca" || m.Name == "etcd-client" || m.Name == "audit-log"
+	})
 	api.ReadinessProbe = readinessProbe(contract.APIServerReadyzPath, intstr.FromString("https"))
 	api.LivenessProbe, api.StartupProbe, api.Lifecycle = nil, nil, nil
 	api.TerminationMessagePolicy = corev1.TerminationMessageFallbackToLogsOnError
@@ -67,7 +69,7 @@ func (r rendering) rehearsalCopy(version string, generation int64, quota resourc
 
 	signer := pod.InitContainers[slices.IndexFunc(pod.InitContainers, func(c corev1.Container) bool { return c.Name == "lodia-signer" })]
 	pod.InitContainers = []corev1.Container{copySnapshot(r.etcd[0], etcd), copyRestore(etcd), copyEtcdServer(quota, etcd), signer}
-	dropped := []string{"konnectivity-server", "konnectivity-kubeconfig", "tunnel-serving", "tunnel-ca"}
+	dropped := []string{"konnectivity-server", "konnectivity-kubeconfig", "tunnel-serving", "tunnel-ca", "audit-log"}
 	pod.Volumes = slices.DeleteFunc(pod.Volumes, func(v corev1.Volume) bool { return slices.Contains(dropped, v.Name) })
 	size := quota.DeepCopy()
 	size.Add(quota)
@@ -91,12 +93,18 @@ func (r rendering) rehearsalCopy(version string, generation int64, quota resourc
 }
 
 // copyCommand is the API server's command on the copy's own etcd, with the
-// webhook plugins disabled and no compaction, so that a sweep's continue
-// tokens hold across its passes.
+// webhook plugins disabled, no compaction, so that a sweep's continue tokens
+// hold across its passes, and no audit log, so that no request of the copy is
+// recorded as the tenant's; it keeps the audit policy, which kube-apiserver
+// loads before any backend
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/server/options/audit.go#L282-L287).
 func copyCommand(command []string) []string {
 	flags := map[string]string{}
 	for _, arg := range command[1:] {
 		name, value, _ := strings.Cut(strings.TrimPrefix(arg, "--"), "=")
+		if strings.HasPrefix(name, "audit-log-") {
+			continue
+		}
 		flags[name] = value
 	}
 	for _, name := range []string{"etcd-cafile", "etcd-certfile", "etcd-keyfile"} {

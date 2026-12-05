@@ -75,6 +75,10 @@ func TestTheCopyIsPinned(t *testing.T) {
 		endpoint lodiav1alpha1.EndpointStatus
 	}{
 		"nodePort": {spec: lodiav1alpha1.ControlPlaneSpec{Endpoint: lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}}, endpoint: nodePort},
+		"audit": {spec: lodiav1alpha1.ControlPlaneSpec{
+			Endpoint:  lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
+			APIServer: &lodiav1alpha1.APIServer{Audit: designsPolicy()},
+		}, endpoint: nodePort},
 		"highAvailability": {spec: lodiav1alpha1.ControlPlaneSpec{
 			Endpoint:         lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
 			HighAvailability: lodiav1alpha1.HighAvailability{FailureTolerance: "Zone"},
