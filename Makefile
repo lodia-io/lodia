@@ -21,7 +21,7 @@ ETCD_BINARY = LODIA_ETCD_BINARY="$$(go run ./test/etcdbinary $(ETCD_DIR))"
 CHART = charts/lodia
 AUDIT_POLICY_MODULES = $(wildcard test/auditpolicy/*)
 CONTROLLERS = datastore health lifecycle pki tenant workloads
-RACE_PACKAGES = ./internal/controller/health ./internal/metrics
+RACE_PACKAGES = ./internal/auditcopy ./internal/controller/health ./internal/metrics
 # The tests that count allocations or read the heap, and the three that hold the quiet of the process they share and its guard: make test runs them in a step of their own, in a process with no envtest and no manager, fails it unless each of them passed there, and leaves them out of the step of RACE_PACKAGES.
 empty :=
 space := $(empty) $(empty)

@@ -8,7 +8,9 @@
 // opens the tunnel's outer TLS session; without its client pair it splices to
 // the API server as it is. gate, an init container of every API server pod,
 // holds kube-apiserver's start until the konnectivity-server beside it holds
-// the tenant's ready agents, or a bound has passed.
+// the tenant's ready agents, or a bound has passed. audit, a native sidecar of
+// every audited API server pod, copies kube-apiserver's audit log to its
+// stdout and writes nothing else there or to stderr.
 package main
 
 import (
@@ -26,19 +28,31 @@ import (
 
 	"k8s.io/client-go/tools/clientcmd"
 
+	"go.lodia.io/lodia/internal/auditcopy"
 	"go.lodia.io/lodia/internal/konnectivitygate"
 	"go.lodia.io/lodia/internal/tenantclient"
 	"go.lodia.io/lodia/internal/tunnel"
 )
 
-const usage = "usage: lodia-tunnel serve|addr|proxy|probe|gate [flags]"
+const usage = "usage: lodia-tunnel serve|addr|proxy|probe|gate|audit [flags]"
 
 const (
 	exitFailed = 1
 	exitUsage  = 2
 )
 
+// terminationLog is the kubelet's default terminationMessagePath.
+var terminationLog = "/dev/termination-log"
+
+// main points audit's stderr at its termination file before anything else
+// runs, since the container runtime logs stderr beside the events on stdout,
+// and Go's runtime writes a panic to stderr whatever the code does; without
+// that file audit copies all the same, since a copier that never starts keeps
+// its API server's replica unready.
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "audit" {
+		_ = redirectStderr(terminationLog)
+	}
 	os.Exit(run(os.Args[1:], os.Stderr))
 }
 
@@ -61,6 +75,8 @@ func run(args []string, stderr io.Writer) int {
 		return probe(ctx, args[1:], stderr, log)
 	case "gate":
 		return gate(ctx, args[1:], stderr, log)
+	case "audit":
+		return audit(ctx, args[1:], stderr, log)
 	default:
 		_, _ = fmt.Fprintln(stderr, usage)
 		return exitUsage
@@ -181,6 +197,21 @@ func gate(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger
 	defer tenant.Close()
 	(&konnectivitygate.Gate{Metrics: *metrics, HTTP: &http.Client{}, Tenant: tenant, Log: log}).Run(ctx)
 	return 0
+}
+
+// audit copies until SIGTERM, then to the end of every file, and exits 0.
+func audit(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger) int {
+	flags := newFlags("audit", stderr)
+	file := flags.String("file", "", "kube-apiserver's audit log file, whose backups it reads from the same directory. Required.")
+	position := flags.String("position", "", "The file it saves its position in, whose name is no backup's. Required.")
+	if code, done := parse(flags, args); done {
+		return code
+	}
+	if *file == "" || *position == "" {
+		log.ErrorContext(ctx, "--file and --position are required")
+		return exitUsage
+	}
+	return finish(log, auditcopy.New(*file, *position, os.Stdout).Run(ctx))
 }
 
 func newFlags(mode string, stderr io.Writer) *flag.FlagSet {

@@ -132,7 +132,7 @@ No Service selects the `hostNetwork` pods, so a proxy that is not ready still se
    The readiness probe runs every 10 seconds with a timeout of 10, over the check's 8 seconds and the probe's own second.
 
 **One image.**
-`lodia-tunnel` is a Go binary on `crypto/tls`, built by ko like `lodia-signer`, that reloads its certificates from their mounted directories; its modes `serve`, `addr` and `proxy` are the sidecar and the node's two containers, and `gate` the API server pod's last init container in every mode, below.
+`lodia-tunnel` is a Go binary on `crypto/tls`, built by ko like `lodia-signer`, that reloads its certificates from their mounted directories; its modes `serve`, `addr` and `proxy` are the sidecar and the node's two containers, `gate` the API server pod's last init container in every mode, below, and `audit` the sidecar that copies an audited API server's audit log to its stdout.
 Workloads and Tenant render it ([Installation](../README.md#installation)).
 
 **One owner per hostname.**
