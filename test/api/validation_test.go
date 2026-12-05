@@ -45,8 +45,22 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "auditpolicy-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "a directory for the audit policy programs:", err)
+		os.Exit(1)
+	}
+	programsDir = dir
+	code := suite(m)
+	if err := os.RemoveAll(dir); err != nil {
+		fmt.Fprintln(os.Stderr, "remove the audit policy programs:", err)
+	}
+	os.Exit(code)
+}
+
+func suite(m *testing.M) int {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		os.Exit(m.Run())
+		return m.Run()
 	}
 	env = &envtest.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "api", "crds")},
@@ -56,19 +70,19 @@ func TestMain(m *testing.M) {
 	cfg, err := env.Start()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "start envtest:", err)
-		os.Exit(1)
+		return 1
 	}
 	k8s, err = client.New(cfg, client.Options{})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "client:", err)
 		_ = env.Stop()
-		os.Exit(1)
+		return 1
 	}
 	code := m.Run()
 	if err := env.Stop(); err != nil {
 		fmt.Fprintln(os.Stderr, "stop envtest:", err)
 	}
-	os.Exit(code)
+	return code
 }
 
 func examples(t *testing.T) []*unstructured.Unstructured {
