@@ -338,6 +338,7 @@ func TestExtraArgsRefuseTheFlagsLodiaSets(t *testing.T) {
 		file     = "this flag names a file"
 		peer     = "the mixed-version proxy would reach every replica of the API server at the one address Lodia advertises for all of them"
 		writes   = "this flag has the component write to its filesystem, whose root is read-only, and the pod holds no volume for it"
+		audit    = "Lodia renders audit from spec.apiServer.audit, and offers no other audit flag"
 	)
 	for component, flags := range map[string]map[string]string{
 		"apiServer": {
@@ -354,7 +355,8 @@ func TestExtraArgsRefuseTheFlagsLodiaSets(t *testing.T) {
 			"apiserver-count": conflict, "show-hidden-metrics-for-version": "",
 			"admission-control-config-file": file, "allow-metric-labels-manifest": file, "kubelet-certificate-authority": file,
 			"tls-sni-cert-key": file, "token-auth-file": file, "tracing-config-file": file,
-			"audit-policy-file": file, "audit-log-path": file, "audit-webhook-config-file": file, "audit-log-maxage": file,
+			"audit-policy-file": audit, "audit-log-path": audit, "audit-webhook-config-file": audit, "audit-log-maxage": audit,
+			"audit-log-mode": audit, "audit-webhook-batch-max-size": audit,
 			"authentication-token-webhook-config-file": file, "authentication-token-webhook-cache-ttl": file, "authentication-token-webhook-version": file,
 			"peer-ca-file": peer, "peer-advertise-ip": peer, "peer-advertise-port": peer,
 			"help": exits, "version": exits, "debug-socket-path": writes,
@@ -1936,7 +1938,6 @@ func TestRemovedFieldsAreUnknown(t *testing.T) {
 		path  []string
 	}{
 		{"controlplane-single.yaml", "Split", []string{"spec", "layout"}},
-		{"controlplane-single.yaml", map[string]any{"policyRef": map[string]any{"name": "audit"}}, []string{"spec", "apiServer", "audit"}},
 		{"controlplane-single.yaml", map[string]any{"configRef": map[string]any{"name": "admission"}}, []string{"spec", "apiServer", "admission"}},
 		{"controlplane-single.yaml", map[string]any{"name": "profiles"}, []string{"spec", "scheduler", "configRef"}},
 		{"controlplane-single.yaml", true, []string{"spec", "serviceAccount", "publicDiscovery"}},
