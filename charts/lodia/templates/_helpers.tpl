@@ -3,11 +3,15 @@ app.kubernetes.io/name: lodia
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
-{{- define "lodia.labels" -}}
-{{ include "lodia.selectorLabels" . }}
+{{- define "lodia.releaseLabels" -}}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
+{{- end }}
+
+{{- define "lodia.labels" -}}
+{{ include "lodia.selectorLabels" . }}
+{{ include "lodia.releaseLabels" . }}
 {{- end }}
 
 {{- define "lodia.image" -}}
@@ -41,7 +45,5 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 
 {{- define "lodia.discoveryLabels" -}}
 {{ include "lodia.discoverySelectorLabels" . }}
-app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
-app.kubernetes.io/managed-by: {{ .Release.Service }}
-helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
+{{ include "lodia.releaseLabels" . }}
 {{- end }}

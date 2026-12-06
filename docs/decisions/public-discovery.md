@@ -59,6 +59,6 @@ Built; `internal/discovery`, `internal/sakeys`, `internal/discoveryserver`, `lod
 
 ## Code
 
-- `internal/discovery` — the URL's validation, the issuer and its key set's URL, the documents' render and check, and the write policy's grace, imported by both binaries; `internal/admissionpolicy` — the test of a policy and its binding, which PKI's check of a `KubeconfigRequest` shares; `internal/sakeys` — the key set and each key's ID.
+- `internal/discovery` — the URL's validation, the issuer and its key set's URL, the documents' render and check, the refusal of a ConfigMap the server does not serve, which Workloads also reads, and the write policy's grace, imported by both binaries; `internal/admissionpolicy` — the test of a policy and its binding, which PKI's check of a `KubeconfigRequest` shares; `internal/sakeys` — the key set and each key's ID.
 - `internal/controller/workloads/documents.go` — the write, the deletes, the finalizers and the watches; `internal/operator` — the configuration, the cache's entries for the write policy and its binding by name with a URL.
 - `internal/discoveryserver` and `cmd/lodia-tunnel` — the server; `charts/lodia/templates/discovery.yaml` — its objects and the write policy, which `test/api` renders and checks clause by clause.

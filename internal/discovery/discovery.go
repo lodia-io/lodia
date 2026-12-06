@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/go-jose/go-jose/v4"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"go.lodia.io/lodia/internal/sakeys"
@@ -152,6 +153,25 @@ type publicMembers struct {
 	Y   string `json:"y"`
 	N   string `json:"n"`
 	E   string `json:"e"`
+}
+
+// Refusal says why cm is no ConfigMap of documents to serve under the base
+// URL url, empty when it may be one: one being deleted, one whose name, UID
+// label and issuer disagree, one without the namespace label, and one whose
+// documents fail the checks.
+func Refusal(cm *corev1.ConfigMap, url string) string {
+	switch {
+	case cm.DeletionTimestamp != nil:
+		return "it is being deleted"
+	case cm.Labels[ControlPlaneUIDLabel] != cm.Name:
+		return "its label " + ControlPlaneUIDLabel + " is not its name"
+	case cm.Labels[ControlPlaneNamespaceLabel] == "":
+		return "it lacks the label " + ControlPlaneNamespaceLabel
+	}
+	if err := Check(cm.Data, Issuer(url, cm.Name)); err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
 // Check says why the documents of data are not ones to serve for the issuer,

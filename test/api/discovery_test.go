@@ -195,7 +195,7 @@ func TestTheChartRendersTheDiscoveryServer(t *testing.T) {
 		t.Fatalf("the Deployment runs %d containers", len(pod.Containers))
 	}
 	c := pod.Containers[0]
-	wantArgs := []string{"discovery", "--url=" + discoveryURL, "--namespace=" + ns, "--policy=" + policy, "--listen=:8080", "--probe-listen=:8081"}
+	wantArgs := []string{"discovery", "--url=" + discoveryURL, "--namespace=" + ns, "--listen=:8080", "--probe-listen=:8081"}
 	if !slices.Equal(c.Args, wantArgs) || c.Image != "ghcr.io/lodia-io/lodia-tunnel@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" {
 		t.Errorf("the container runs %s %v", c.Image, c.Args)
 	}
@@ -288,7 +288,7 @@ func TestTheDiscoveryNetworkPolicyAdmitsItsPortsFromAnywhereAndDialsTheManagemen
 				}
 				ingress = append(ingress, rulePorts(rule.Ports))
 			}
-			if !slices.Equal(ingress, []string{"TCP/8080", "TCP/8081"}) {
+			if !slices.Equal(ingress, []string{"TCP/8080 TCP/8081"}) {
 				t.Errorf("the ingress rules admit %v", ingress)
 			}
 			var egress []string
@@ -544,7 +544,7 @@ func TestTheDiscoveryServerServesUnderItsRenderedRoles(t *testing.T) {
 	}
 
 	server := user("system:serviceaccount:"+ns+":lodia-discovery", "system:serviceaccounts", "system:serviceaccounts:"+ns, "system:authenticated")
-	s, err := discoveryserver.New(server.Config(), discoveryserver.Options{URL: discoveryURL, Namespace: ns, Policy: discovery.PolicyName(ns), Log: slog.New(slog.NewTextHandler(t.Output(), nil))})
+	s, err := discoveryserver.New(server.Config(), discoveryserver.Options{URL: discoveryURL, Namespace: ns, Log: slog.New(slog.NewTextHandler(t.Output(), nil))})
 	if err != nil {
 		t.Fatal(err)
 	}

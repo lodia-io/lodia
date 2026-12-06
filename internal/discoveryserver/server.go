@@ -10,6 +10,7 @@ package discoveryserver
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -54,10 +55,8 @@ var (
 // Options are what a Server serves.
 type Options struct {
 	// URL is a base URL discovery.ValidateURL admits.
-	URL       string
-	Namespace string
-	// Policy names the write policy and its binding.
-	Policy        string
+	URL           string
+	Namespace     string
 	ShutdownDelay time.Duration
 	Log           *slog.Logger
 }
@@ -68,7 +67,9 @@ type Server struct {
 	Options
 
 	prefix string
-	live   func(context.Context) (*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding, error)
+	// policyName names the write policy and its binding.
+	policyName string
+	live       func(context.Context) (*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding, error)
 
 	documents, policies, bindings cache.SharedIndexInformer
 	registrations                 []cache.ResourceEventHandlerRegistration
@@ -96,7 +97,7 @@ type version struct {
 	created         time.Time
 	arrival         uint64
 	// bodies holds each document by its path under the issuer.
-	bodies map[string][]byte
+	bodies map[string]string
 }
 
 // contentTypes are kube-apiserver's
@@ -112,7 +113,7 @@ func New(cfg *rest.Config, o Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{Options: o, prefix: u.Path, docs: map[string]*document{}, wake: make(chan struct{}, 1)}
+	s := &Server{Options: o, prefix: u.Path, policyName: discovery.PolicyName(o.Namespace), docs: map[string]*document{}, wake: make(chan struct{}, 1)}
 
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
@@ -141,23 +142,27 @@ func New(cfg *rest.Config, o Options) (*Server, error) {
 
 	labelled := func(o *metav1.ListOptions) { o.LabelSelector = discovery.ControlPlaneLabel }
 	byName := func(o *metav1.ListOptions) {
-		o.FieldSelector = fields.OneTermEqualSelector("metadata.name", s.Policy).String()
+		o.FieldSelector = fields.OneTermEqualSelector("metadata.name", s.policyName).String()
 	}
 	s.documents = cache.NewSharedIndexInformer(cache.NewFilteredListWatchFromClient(core, "configmaps", s.Namespace, labelled), &corev1.ConfigMap{}, 0, cache.Indexers{})
 	s.policies = cache.NewSharedIndexInformer(cache.NewFilteredListWatchFromClient(admission, "validatingadmissionpolicies", metav1.NamespaceAll, byName), &admissionregistrationv1.ValidatingAdmissionPolicy{}, 0, cache.Indexers{})
 	s.bindings = cache.NewSharedIndexInformer(cache.NewFilteredListWatchFromClient(admission, "validatingadmissionpolicybindings", metav1.NamespaceAll, byName), &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, 0, cache.Indexers{})
+	if err := s.documents.SetTransform(func(obj any) (any, error) {
+		if cm, ok := obj.(*corev1.ConfigMap); ok && cm.ManagedFields != nil {
+			cm.ManagedFields = nil
+		}
+		return obj, nil
+	}); err != nil {
+		return nil, err
+	}
 
 	s.live = func(ctx context.Context) (*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding, error) {
-		policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
-		if err := admission.Get().Resource("validatingadmissionpolicies").Name(s.Policy).Do(ctx).Into(policy); apierrors.IsNotFound(err) {
-			policy = nil
-		} else if err != nil {
+		policy, err := getOrNil[admissionregistrationv1.ValidatingAdmissionPolicy](ctx, admission, "validatingadmissionpolicies", s.policyName)
+		if err != nil {
 			return nil, nil, err
 		}
-		binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
-		if err := admission.Get().Resource("validatingadmissionpolicybindings").Name(s.Policy).Do(ctx).Into(binding); apierrors.IsNotFound(err) {
-			binding = nil
-		} else if err != nil {
+		binding, err := getOrNil[admissionregistrationv1.ValidatingAdmissionPolicyBinding](ctx, admission, "validatingadmissionpolicybindings", s.policyName)
+		if err != nil {
 			return nil, nil, err
 		}
 		return policy, binding, nil
@@ -172,20 +177,8 @@ func New(cfg *rest.Config, o Options) (*Server, error) {
 			UpdateFunc: func(_, obj any) { s.arrived(obj) },
 			DeleteFunc: s.gone,
 		}},
-		{s.policies, cache.ResourceEventHandlerFuncs{
-			AddFunc:    func(obj any) { s.policy.Store(objectOf[admissionregistrationv1.ValidatingAdmissionPolicy](obj)) },
-			UpdateFunc: func(_, obj any) { s.policy.Store(objectOf[admissionregistrationv1.ValidatingAdmissionPolicy](obj)) },
-			DeleteFunc: func(any) { s.policy.Store(nil) },
-		}},
-		{s.bindings, cache.ResourceEventHandlerFuncs{
-			AddFunc: func(obj any) {
-				s.binding.Store(objectOf[admissionregistrationv1.ValidatingAdmissionPolicyBinding](obj))
-			},
-			UpdateFunc: func(_, obj any) {
-				s.binding.Store(objectOf[admissionregistrationv1.ValidatingAdmissionPolicyBinding](obj))
-			},
-			DeleteFunc: func(any) { s.binding.Store(nil) },
-		}},
+		{s.policies, latest(&s.policy)},
+		{s.bindings, latest(&s.binding)},
 	} {
 		registration, err := add.informer.AddEventHandler(add.handler)
 		if err != nil {
@@ -238,7 +231,7 @@ func (s *Server) Serve(ctx context.Context, public, probes net.Listener) error {
 		}
 		return errors.Join(errs...)
 	})
-	s.Log.InfoContext(ctx, "serving", "url", s.URL, "namespace", s.Namespace, "policy", s.Policy, "listen", public.Addr().String())
+	s.Log.InfoContext(ctx, "serving", "url", s.URL, "namespace", s.Namespace, "policy", s.policyName, "listen", public.Addr().String())
 	return g.Wait()
 }
 
@@ -258,6 +251,30 @@ func objectOf[T any](obj any) *T {
 	return o
 }
 
+// latest keeps in p the object of an informer that lists one, nil once it is
+// deleted.
+func latest[T any](p *atomic.Pointer[T]) cache.ResourceEventHandlerFuncs {
+	return cache.ResourceEventHandlerFuncs{
+		AddFunc:    func(obj any) { p.Store(objectOf[T](obj)) },
+		UpdateFunc: func(_, obj any) { p.Store(objectOf[T](obj)) },
+		DeleteFunc: func(any) { p.Store(nil) },
+	}
+}
+
+// getOrNil reads the object of resource and name, nil when it does not exist.
+func getOrNil[T any, P interface {
+	*T
+	runtime.Object
+}](ctx context.Context, c *rest.RESTClient, resource, name string) (*T, error) {
+	obj := P(new(T))
+	if err := c.Get().Resource(resource).Name(name).Do(ctx).Into(obj); apierrors.IsNotFound(err) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return obj, nil
+}
+
 // arrived takes a ConfigMap's new version: refused at once when it is no
 // document to serve, else pending until the policy is read live.
 func (s *Server) arrived(obj any) {
@@ -265,6 +282,7 @@ func (s *Server) arrived(obj any) {
 	if !ok {
 		return
 	}
+	why := discovery.Refusal(cm, s.URL)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	doc := s.docs[cm.Name]
@@ -276,7 +294,7 @@ func (s *Server) arrived(obj any) {
 		return
 	}
 	doc.resourceVersion = cm.ResourceVersion
-	if why := s.refusal(cm); why != "" {
+	if why != "" {
 		doc.pending, doc.served = nil, nil
 		s.Log.Warn("document refused", "configmap", cm.Name, "resourceVersion", cm.ResourceVersion, "reason", why)
 		return
@@ -285,33 +303,15 @@ func (s *Server) arrived(obj any) {
 		resourceVersion: cm.ResourceVersion,
 		created:         cm.CreationTimestamp.Time,
 		arrival:         s.seq.Add(1),
-		bodies: map[string][]byte{
-			discovery.ConfigurationPath: []byte(cm.Data[discovery.ConfigurationKey]),
-			discovery.JWKSPath:          []byte(cm.Data[discovery.JWKSKey]),
+		bodies: map[string]string{
+			discovery.ConfigurationPath: cm.Data[discovery.ConfigurationKey],
+			discovery.JWKSPath:          cm.Data[discovery.JWKSKey],
 		},
 	}
 	select {
 	case s.wake <- struct{}{}:
 	default:
 	}
-}
-
-// refusal says why a ConfigMap is no document to serve, empty when it may be
-// one: one being deleted, one whose name, UID label and issuer disagree, one
-// without the namespace label, and one whose documents fail the checks.
-func (s *Server) refusal(cm *corev1.ConfigMap) string {
-	switch {
-	case cm.DeletionTimestamp != nil:
-		return "it is being deleted"
-	case cm.Labels[discovery.ControlPlaneUIDLabel] != cm.Name:
-		return "its label " + discovery.ControlPlaneUIDLabel + " is not its name"
-	case cm.Labels[discovery.ControlPlaneNamespaceLabel] == "":
-		return "it lacks the label " + discovery.ControlPlaneNamespaceLabel
-	}
-	if err := discovery.Check(cm.Data, discovery.Issuer(s.URL, cm.Name)); err != nil {
-		return err.Error()
-	}
-	return ""
 }
 
 func (s *Server) gone(obj any) {
@@ -348,7 +348,7 @@ func (s *Server) decide(ctx context.Context) {
 		upTo := s.seq.Load()
 		policy, binding, err := s.live(ctx)
 		if err != nil {
-			s.Log.ErrorContext(ctx, "read the write policy", "policy", s.Policy, "error", err)
+			s.Log.ErrorContext(ctx, "read the write policy", "policy", s.policyName, "error", err)
 			select {
 			case <-ctx.Done():
 				return
@@ -365,7 +365,7 @@ func (s *Server) decide(ctx context.Context) {
 			doc.pending = nil
 			if why := discovery.Unchecked(policy, binding, v.created); why != "" {
 				doc.served = nil
-				s.Log.WarnContext(ctx, "document refused", "configmap", name, "resourceVersion", v.resourceVersion, "reason", "the write policy "+s.Policy+": "+why)
+				s.Log.WarnContext(ctx, "document refused", "configmap", name, "resourceVersion", v.resourceVersion, "reason", "the write policy "+s.policyName+": "+why)
 				continue
 			}
 			doc.served = v
@@ -389,7 +389,7 @@ func (s *Server) unready() string {
 		return "the documents are not read yet"
 	}
 	if why := admissionpolicy.Unenforced(s.policy.Load(), s.binding.Load()); why != "" {
-		return "the write policy " + s.Policy + ": " + why
+		return "the write policy " + s.policyName + ": " + why
 	}
 	return ""
 }
@@ -449,7 +449,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", cacheControl)
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-	_, _ = w.Write(body)
+	_, _ = io.WriteString(w, body)
 }
 
 func notFound(w http.ResponseWriter, r *http.Request) {

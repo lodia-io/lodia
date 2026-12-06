@@ -230,14 +230,13 @@ func serveDiscovery(ctx context.Context, args []string, stderr io.Writer, log *s
 	flags := newFlags("discovery", stderr)
 	baseURL := flags.String("url", "", "The base URL of every published tenant's issuer, <url>/<ControlPlane UID>: https, a lowercase DNS host, no port. Required.")
 	namespace := flags.String("namespace", "", "The namespace of the documents' ConfigMaps. Required.")
-	policy := flags.String("policy", "", "The name of the documents' write policy and of its binding. Required.")
 	listen := flags.String("listen", ":8080", "Address the documents are served on.")
 	probeListen := flags.String("probe-listen", ":8081", "Address of /healthz and /readyz.")
 	if code, done := parse(flags, args); done {
 		return code
 	}
-	if *baseURL == "" || *namespace == "" || *policy == "" {
-		log.ErrorContext(ctx, "--url, --namespace and --policy are required")
+	if *baseURL == "" || *namespace == "" {
+		log.ErrorContext(ctx, "--url and --namespace are required")
 		return exitUsage
 	}
 	if err := discovery.ValidateURL(*baseURL); err != nil {
@@ -248,7 +247,7 @@ func serveDiscovery(ctx context.Context, args []string, stderr io.Writer, log *s
 	if err != nil {
 		return finish(log, err)
 	}
-	server, err := discoveryserver.New(cfg, discoveryserver.Options{URL: *baseURL, Namespace: *namespace, Policy: *policy, ShutdownDelay: 15 * time.Second, Log: log})
+	server, err := discoveryserver.New(cfg, discoveryserver.Options{URL: *baseURL, Namespace: *namespace, ShutdownDelay: 15 * time.Second, Log: log})
 	if err != nil {
 		return finish(log, err)
 	}

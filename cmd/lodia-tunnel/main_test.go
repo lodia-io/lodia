@@ -85,12 +85,11 @@ func TestUsageExitsTwo(t *testing.T) {
 		{"audit without --file", []string{"audit", "--position=p"}, "--file"},
 		{"audit without --position", []string{"audit", "--file=f"}, "--position"},
 		{"an unknown flag on discovery", []string{"discovery", "--nope"}, "-nope"},
-		{"discovery without --url", []string{"discovery", "--namespace=n", "--policy=p"}, "--url"},
-		{"discovery without --namespace", []string{"discovery", "--url=https://oidc.lodia.test", "--policy=p"}, "--namespace"},
-		{"discovery without --policy", []string{"discovery", "--url=https://oidc.lodia.test", "--namespace=n"}, "--policy"},
-		{"discovery with a port in --url", []string{"discovery", "--url=https://oidc.lodia.test:443", "--namespace=n", "--policy=p"}, "--url"},
-		{"discovery with a trailing / in --url", []string{"discovery", "--url=https://oidc.lodia.test/", "--namespace=n", "--policy=p"}, "--url"},
-		{"discovery with http in --url", []string{"discovery", "--url=http://oidc.lodia.test", "--namespace=n", "--policy=p"}, "--url"},
+		{"discovery without --url", []string{"discovery", "--namespace=n"}, "--url"},
+		{"discovery without --namespace", []string{"discovery", "--url=https://oidc.lodia.test"}, "--namespace"},
+		{"discovery with a port in --url", []string{"discovery", "--url=https://oidc.lodia.test:443", "--namespace=n"}, "--url"},
+		{"discovery with a trailing / in --url", []string{"discovery", "--url=https://oidc.lodia.test/", "--namespace=n"}, "--url"},
+		{"discovery with http in --url", []string{"discovery", "--url=http://oidc.lodia.test", "--namespace=n"}, "--url"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stderr strings.Builder
@@ -108,7 +107,7 @@ func TestDiscoveryOutsideAClusterExitsOne(t *testing.T) {
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
 	t.Setenv("KUBERNETES_SERVICE_PORT", "")
 	var stderr strings.Builder
-	if code := run([]string{"discovery", "--url=https://oidc.lodia.test", "--namespace=n", "--policy=p"}, &stderr); code != exitFailed {
+	if code := run([]string{"discovery", "--url=https://oidc.lodia.test", "--namespace=n"}, &stderr); code != exitFailed {
 		t.Fatalf("exit %d, want %d; %s", code, exitFailed, stderr.String())
 	}
 }

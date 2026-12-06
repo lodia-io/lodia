@@ -198,7 +198,7 @@ type running struct {
 
 func newServer(t *testing.T, cfg *rest.Config, f *fixture) *Server {
 	t.Helper()
-	s, err := New(cfg, Options{URL: baseURL, Namespace: f.namespace, Policy: f.policy, Log: slog.New(slog.NewTextHandler(t.Output(), nil))})
+	s, err := New(cfg, Options{URL: baseURL, Namespace: f.namespace, Log: slog.New(slog.NewTextHandler(t.Output(), nil))})
 	if err != nil {
 		t.Fatal(err)
 	}

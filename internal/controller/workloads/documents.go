@@ -121,7 +121,7 @@ func (r *Reconciler) publish(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 		return pub, nil
 	case set == nil:
 		pub.unserved = unpublished + ": " + unloaded
-		return r.kept(ctx, pub, stored, issuer, unpublished, &from)
+		return r.kept(ctx, pub, stored, unpublished, &from)
 	}
 	data, err := publicdiscovery.Render(issuer, set)
 	if err != nil {
@@ -171,8 +171,8 @@ func (r *Reconciler) publish(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 // kept is pub with the documents stored in doc's ConfigMap, which a key set
 // that does not load keeps, read live and counted served when the API server
 // created them after from, they are not being deleted, and the discovery
-// server's check takes them for issuer.
-func (r *Reconciler) kept(ctx context.Context, pub *publication, doc *metav1.PartialObjectMetadata, issuer, unpublished string, from *metav1.Time) (*publication, error) {
+// server's rule takes them.
+func (r *Reconciler) kept(ctx context.Context, pub *publication, doc *metav1.PartialObjectMetadata, unpublished string, from *metav1.Time) (*publication, error) {
 	if doc == nil {
 		return pub, nil
 	}
@@ -183,12 +183,12 @@ func (r *Reconciler) kept(ctx context.Context, pub *publication, doc *metav1.Par
 	case err != nil:
 		return nil, fmt.Errorf("read ConfigMap %s/%s: %w", doc.Namespace, doc.Name, err)
 	}
-	switch err := publicdiscovery.Check(stored.Data, issuer); {
+	switch why := publicdiscovery.Refusal(stored, r.DiscoveryURL); {
 	case stored.DeletionTimestamp != nil:
 		pub.unserved = r.beingDeleted(unpublished, stored.Name)
 	case stored.CreationTimestamp.Before(from):
-	case err != nil:
-		pub.unserved += fmt.Sprintf(", and the discovery server does not serve the documents ConfigMap %s/%s keeps: %v", stored.Namespace, stored.Name, err)
+	case why != "":
+		pub.unserved += fmt.Sprintf(", and the discovery server does not serve the documents ConfigMap %s/%s keeps: %s", stored.Namespace, stored.Name, why)
 	default:
 		pub.waits, pub.unserved = false, ""
 	}
