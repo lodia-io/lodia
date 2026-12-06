@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/distribution/reference"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -130,12 +131,20 @@ type Reconciler struct {
 	// DiscoveryURL is the operator configuration's discovery.url, under
 	// which a ControlPlane with discovery Public is its issuer.
 	DiscoveryURL string
+	// DiscoveryNamespace is discovery.namespace, which holds the discovery
+	// documents while DiscoveryURL is set.
+	DiscoveryNamespace string
+	// Secrets reads <cp>-sa-keys, whose data the cache does not hold.
+	Secrets client.Reader
 
 	writes   sync.Mutex
 	gateways map[types.NamespacedName]*fence.Fence
 
 	validating  sync.Mutex
 	validations map[types.NamespacedName][]validation
+
+	replacing    sync.Mutex
+	replaceAfter map[types.NamespacedName]time.Time
 }
 
 // validation is the outcome of validating one authentication configuration.
@@ -148,9 +157,9 @@ type validation struct {
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	r.Events = mgr.GetEventRecorder("lodia.io/" + Name)
-	readOnce := predicate.NewPredicateFuncs(func(secret client.Object) bool {
+	watched := predicate.NewPredicateFuncs(func(secret client.Object) bool {
 		cp, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
-		return ok && slices.Contains(restartOnlyNames(cp), secret.GetName())
+		return ok && (slices.Contains(restartOnlyNames(cp), secret.GetName()) || r.DiscoveryURL != "" && secret.GetName() == lodiav1alpha1.ServiceAccountKeysSecret.Name(cp))
 	})
 	b := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
@@ -161,8 +170,13 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 		Owns(&corev1.ConfigMap{}, builder.OnlyMetadata).
 		Owns(&networkingv1.NetworkPolicy{}).
 		Owns(&policyv1.PodDisruptionBudget{}).
-		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(controlPlaneOf), builder.WithPredicates(readOnce)).
+		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(controlPlaneOf), builder.WithPredicates(watched)).
 		Watches(&lodiav1alpha1.ControlPlane{}, handler.EnqueueRequestsFromMapFunc(r.replacements))
+	if r.DiscoveryURL != "" {
+		b = b.WatchesMetadata(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.documentsOf)).
+			Watches(&admissionregistrationv1.ValidatingAdmissionPolicy{}, handler.EnqueueRequestsFromMapFunc(r.publishing)).
+			Watches(&admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, handler.EnqueueRequestsFromMapFunc(r.publishing))
+	}
 	if r.GatewayAPI {
 		if err := mgr.GetFieldIndexer().IndexField(context.Background(), &gatewayv1.TLSRoute{}, hostnamesIndex, routeHostnames); err != nil {
 			return err
@@ -217,7 +231,7 @@ func restartOnlyNames(cp string) []string {
 // +kubebuilder:rbac:groups="",resources=services;configmaps,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;patch;delete
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=list;watch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=list
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=tlsroutes,verbs=get;list;watch;create;patch;delete
@@ -228,12 +242,13 @@ func restartOnlyNames(cp string) []string {
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	cp := &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
-		if apierrors.IsNotFound(err) {
-			r.validating.Lock()
-			delete(r.validations, req.NamespacedName)
-			r.validating.Unlock()
+		if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, err
 		}
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		r.validating.Lock()
+		delete(r.validations, req.NamespacedName)
+		r.validating.Unlock()
+		return ctrl.Result{}, r.unpublish(ctx, req.NamespacedName)
 	}
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
@@ -258,11 +273,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 	}
-	plan, err := r.readIssuers(ctx, cp, time.Now())
+	now := time.Now()
+	plan, err := r.readIssuers(ctx, cp, now)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	pub, pubErr := r.publish(ctx, cp, plan, now)
+	if pub == nil {
+		return ctrl.Result{}, pubErr
+	}
+	plan = plan.published(pub)
 	out, err := r.reconcile(ctx, cp, plan)
+	err = errors.Join(pubErr, err)
 	if out == nil {
 		return ctrl.Result{}, err
 	}
@@ -281,8 +303,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, errors.Join(err, statusErr)
 	}
 	requeueAfter := out.requeueAfter
-	if plan.requeue > 0 && (requeueAfter == 0 || requeueAfter > plan.requeue) {
-		requeueAfter = plan.requeue
+	for _, again := range []time.Duration{plan.requeue, pub.requeue} {
+		if again > 0 && (requeueAfter == 0 || requeueAfter > again) {
+			requeueAfter = again
+		}
 	}
 	if again := exitsAfter(slices.Collect(maps.Values(controlled)), time.Now()); again > 0 && (requeueAfter == 0 || requeueAfter > again) {
 		requeueAfter = again

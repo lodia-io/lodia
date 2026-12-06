@@ -387,7 +387,7 @@ func startCache(tb testing.TB, intercept func(*http.Request, http.RoundTripper) 
 			return roundTripper(func(req *http.Request) (*http.Response, error) { return intercept(req, next) })
 		}
 	}
-	options, err := operator.Cache(false)
+	options, err := operator.Cache(false, operator.DiscoveryConfig{})
 	if err != nil {
 		tb.Fatal(err)
 	}

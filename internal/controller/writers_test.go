@@ -334,7 +334,7 @@ func serve(t *testing.T) (*rest.Config, client.WithWatch) {
 func run(t *testing.T, cfg *rest.Config) func() {
 	t.Helper()
 	scheme := operator.Scheme()
-	cache, err := operator.Cache(true)
+	cache, err := operator.Cache(true, operator.DiscoveryConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}

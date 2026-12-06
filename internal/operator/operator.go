@@ -13,9 +13,11 @@ import (
 	"time"
 
 	clientv3 "go.etcd.io/etcd/client/v3"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -112,11 +114,13 @@ func Discover(cfg *rest.Config) (Served, error) {
 
 // Cache holds Lodia's own kinds whole, TLSRoutes and Gateways whole where
 // gatewayAPI says they are served, the Pods labelled as rehearsals' copies alone,
-// and of every other kind only the objects labelled with their ControlPlane,
+// the write policy of the discovery documents and its binding by name while
+// discovery has a URL, since the chart grants their read only then, and of
+// every other kind only the objects labelled with their ControlPlane,
 // without their managed fields, and a Secret without its data, typed or
 // unstructured, whichever informer holds it. The cache
 // maps every kind it holds when it is built, and fails on one not served.
-func Cache(gatewayAPI bool) (cache.Options, error) {
+func Cache(gatewayAPI bool, published DiscoveryConfig) (cache.Options, error) {
 	labelled, err := labels.NewRequirement(lodiav1alpha1.ControlPlaneLabel, selection.Exists, nil)
 	if err != nil {
 		return cache.Options{}, err
@@ -136,6 +140,11 @@ func Cache(gatewayAPI bool) (cache.Options, error) {
 	if gatewayAPI {
 		byObject[&gatewayv1.TLSRoute{}] = everything
 		byObject[&gatewayv1.Gateway{}] = everything
+	}
+	if published.URL != "" {
+		named := cache.ByObject{Label: labels.Everything(), Field: fields.OneTermEqualSelector("metadata.name", discovery.PolicyName(published.Namespace))}
+		byObject[&admissionregistrationv1.ValidatingAdmissionPolicy{}] = named
+		byObject[&admissionregistrationv1.ValidatingAdmissionPolicyBinding{}] = named
 	}
 	return cache.Options{
 		DefaultLabelSelector: labels.NewSelector().Add(*labelled),
@@ -257,7 +266,8 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 		nodes:     newNodes(mgr.GetClient(), mgr.GetAPIReader(), secrets, in.Config.Health),
 		workloads: &workloads.Reconciler{
 			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), SignerImage: in.SignerImage, TunnelImage: in.TunnelImage, GatewayAPI: in.Served.GatewayAPI, BackendTrafficPolicy: in.Served.BackendTrafficPolicy,
-			Revision: revision, Network: in.Config.Network, Resources: in.Config.Defaults.Resources, DiscoveryURL: in.Config.Discovery.URL,
+			Revision: revision, Network: in.Config.Network, Resources: in.Config.Defaults.Resources,
+			DiscoveryURL: in.Config.Discovery.URL, DiscoveryNamespace: in.Config.Discovery.Namespace, Secrets: secrets,
 		},
 		rehearsal: newRehearsal(mgr.GetClient(), mgr.GetAPIReader(), secrets, druid, in),
 	}

@@ -429,6 +429,7 @@ func publishedAt(t *testing.T, cp *lodiav1alpha1.ControlPlane, url string, chang
 		}
 	})
 	issuer := url + "/" + string(cp.UID)
+	setSigningKey(t, cp, p256(t))
 	r := publishing(url)
 	for range 2 {
 		passOf(t, r, cp)
@@ -725,11 +726,6 @@ func TestAHeldPassOrAWaitOverARefusalUnderAFalseCountReportsWhatRuns(t *testing.
 	}
 }
 
-func lifecyclePass(t *testing.T, cp *lodiav1alpha1.ControlPlane, running string) *lodiav1alpha1.ControlPlane {
-	t.Helper()
-	return lifecyclePassThrough(t, k8s, cp, running)
-}
-
 func lifecyclePassThrough(t *testing.T, c client.WithWatch, cp *lodiav1alpha1.ControlPlane, running string) *lodiav1alpha1.ControlPlane {
 	t.Helper()
 	generation := get(t, cp).Generation
@@ -928,7 +924,10 @@ func TestAHeldPassValidatesTheFieldWithWhatTheFileItKeepsServes(t *testing.T) {
 						return errors.New("the operator stopped before its status apply")
 					},
 				})
-				granted := &workloads.Reconciler{Client: stopped, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Resources: resources, Revision: next, DiscoveryURL: moved}
+				granted := &workloads.Reconciler{
+					Client: stopped, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Resources: resources, Revision: next,
+					DiscoveryURL: moved, DiscoveryNamespace: discoveryNamespace, Secrets: k8s,
+				}
 				if _, err := granted.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil {
 					t.Fatal("the granted revision's pass wrote its status")
 				}

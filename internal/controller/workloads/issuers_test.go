@@ -214,27 +214,30 @@ func TestAJWTAuthenticatorNamingAnIssuerAReplicaAcceptsIsWrittenOnceThatIssuerLe
 
 func TestDiscoveryUnsupportedStandsOnEveryPassAndHoldsNothing(t *testing.T) {
 	cp := running(t)
+	pause(t, cp)
 	update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) {
 		s.ServiceAccount = &lodiav1alpha1.ServiceAccount{Discovery: lodiav1alpha1.ServiceAccountDiscoveryPublic}
 	})
 	note := allReady + "the ServiceAccount issuer stays " + defaultIssuer + ": spec.serviceAccount.discovery is Public, and the operator has no discovery.url"
-	testenv.Eventually(t, func() error {
-		return expectAt(cp, get(t, cp).Generation, metav1.ConditionTrue, lodiav1alpha1.ReasonDiscoveryUnsupported, note)
-	})
-	expectIssuers(t, cp, []string{defaultIssuer}, defaultIssuer)
+	unpublished := operatorAt(unpaused(), revision)
+	passOf(t, unpublished, cp)
 	g := get(t, cp).Generation
+	if err := expectAt(cp, g, metav1.ConditionTrue, lodiav1alpha1.ReasonDiscoveryUnsupported, note); err != nil {
+		t.Errorf("a pass: %v", err)
+	}
+	expectIssuers(t, cp, []string{defaultIssuer}, defaultIssuer)
 	setSecret(t, cp, lodiav1alpha1.KonnectivityKubeconfigSecret, "")
-	reconcileNow(t, cp)
+	passOf(t, unpublished, cp)
 	if err := expectAt(cp, g, metav1.ConditionTrue, lodiav1alpha1.ReasonDiscoveryUnsupported, note); err != nil {
 		t.Errorf("a wait: %v", err)
 	}
 	createSecrets(t, cp, "one")
 	setTargetAt(t, cp, version, next)
-	reconcileNow(t, cp)
+	passOf(t, unpublished, cp)
 	if err := expectAt(cp, g, metav1.ConditionTrue, lodiav1alpha1.ReasonDiscoveryUnsupported, note); err != nil {
 		t.Errorf("a held pass: %v", err)
 	}
-	if after := lifecyclePass(t, cp, revision); after.Status.Target.OperatorRevision != revision {
+	if after := lifecyclePassThrough(t, unpaused(), cp, revision); after.Status.Target.OperatorRevision != revision {
 		t.Errorf("Lifecycle left status.target.operatorRevision at %s under DiscoveryUnsupported, want %s granted", after.Status.Target.OperatorRevision, revision)
 	}
 }

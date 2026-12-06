@@ -21,7 +21,7 @@ import (
 
 func TestTheCacheHoldsNoDataOfASecretWhicheverInformerReadsIt(t *testing.T) {
 	cfg := start(t)
-	options, err := operator.Cache(false)
+	options, err := operator.Cache(false, operator.DiscoveryConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}

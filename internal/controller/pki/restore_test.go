@@ -601,7 +601,7 @@ func TestARestoreGoesOnWhenItsBackupCompletes(t *testing.T) {
 	publishEndpoint(t, cp)
 	b := newBackup(t, cp.Namespace)
 	setReady(t, b, metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying)
-	options, err := operator.Cache(false)
+	options, err := operator.Cache(false, operator.DiscoveryConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}

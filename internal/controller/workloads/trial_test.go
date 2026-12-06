@@ -870,6 +870,7 @@ func publishedHeld(t *testing.T, spec func(*lodiav1alpha1.ControlPlaneSpec), nam
 		changeSpec(t, cp, withJWT(jwt))
 	}
 	setTargetAt(t, cp, version, previous)
+	setSigningKey(t, cp, p256(t))
 	passOf(t, heldAt(heldFirst), cp)
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
 	inputsReadyBesidesTheTarget(t, cp)

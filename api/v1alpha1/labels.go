@@ -31,7 +31,9 @@ const (
 
 	// ControlPlaneUIDLabel on an etcd claim, written by the Datastore
 	// controller, keeps a ControlPlane recreated under the same name from
-	// starting on the old one's data.
+	// starting on the old one's data; on the ConfigMap of a ControlPlane's
+	// public discovery documents, written by Workloads, it names the
+	// ControlPlane the documents are served for.
 	ControlPlaneUIDLabel = "lodia.io/control-plane-uid"
 
 	// EtcdCertificatesLabel, written by PKI, marks an etcd certificate

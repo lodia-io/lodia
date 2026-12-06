@@ -700,7 +700,7 @@ func TestAWaitForCertificatesEndsOnEachOfItsSecrets(t *testing.T) {
 
 func startRequests(t *testing.T, namespaces ...string) *waitedReads {
 	t.Helper()
-	options, err := operator.Cache(false)
+	options, err := operator.Cache(false, operator.DiscoveryConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}

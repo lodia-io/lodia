@@ -28,7 +28,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -69,7 +71,7 @@ import (
 
 func TestTheCacheHoldsTheGatewayAPIWholeOnlyWhereItIsServed(t *testing.T) {
 	for _, served := range []bool{false, true} {
-		options, err := operator.Cache(served)
+		options, err := operator.Cache(served, operator.DiscoveryConfig{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -91,7 +93,7 @@ func TestTheCacheHoldsTheGatewayAPIWholeOnlyWhereItIsServed(t *testing.T) {
 }
 
 func TestTheCacheHoldsTheRehearsalsCopiesAloneOfThePods(t *testing.T) {
-	options, err := operator.Cache(false)
+	options, err := operator.Cache(false, operator.DiscoveryConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,12 +123,14 @@ func TestTheCacheHoldsTheRehearsalsCopiesAloneOfThePods(t *testing.T) {
 
 const cacheSyncTimeout = 3 * time.Second
 
+const gatewayUnsupported = "the management cluster did not serve TLSRoute and Gateway at gateway.networking.k8s.io/v1 when the operator started, the only time it looks: restart the operator once they are served"
+
 func TestWithoutTheGatewayAPIsCRDs(t *testing.T) {
 	cfg := start(t)
 	if served, err := operator.Discover(cfg); err != nil || served != (operator.Served{}) {
 		t.Fatalf("Discover says %+v, %v without the CRDs, want neither served", served, err)
 	}
-	options, err := operator.Cache(true)
+	options, err := operator.Cache(true, operator.DiscoveryConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,8 +138,110 @@ func TestWithoutTheGatewayAPIsCRDs(t *testing.T) {
 		t.Errorf("a manager whose cache holds the Gateway API without its CRDs: %v, want no match", err)
 	}
 	k8s, stopped := run(t, cfg, operator.Served{})
-	expectAPass(t, k8s, stopped, lodiav1alpha1.ReasonGatewayUnsupported,
-		"the management cluster did not serve TLSRoute and Gateway at gateway.networking.k8s.io/v1 when the operator started, the only time it looks: restart the operator once they are served")
+	expectAPass(t, k8s, stopped, lodiav1alpha1.ReasonGatewayUnsupported, gatewayUnsupported)
+}
+
+func TestTheOperatorStartsUnderItsRolesWithAndWithoutADiscoveryURL(t *testing.T) {
+	for name, published := range map[string]operator.DiscoveryConfig{
+		"without a URL or the right to read the write policy":  {},
+		"with a URL and the chart's role for the write policy": {URL: "https://oidc.example.com/lodia", Namespace: "lodia-discovery"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var policyRole *rbacv1.ClusterRole
+			if published.URL != "" {
+				policyRole = renderedPolicyRole(t, published)
+			}
+			cfg := start(t)
+			in := testInputs
+			in.Config.Discovery = published
+			k8s, stopped := runAs(t, cfg, asTheOperator(t, cfg, policyRole), in)
+			expectAPassOf(t, in, k8s, stopped, lodiav1alpha1.ReasonGatewayUnsupported, gatewayUnsupported)
+		})
+	}
+}
+
+func renderedPolicyRole(t *testing.T, published operator.DiscoveryConfig) *rbacv1.ClusterRole {
+	t.Helper()
+	helm, chart := chartWithoutDependencies(t)
+	dir := t.TempDir()
+	out, err := exec.CommandContext(t.Context(), helm, "template", "lodia", chart, "--kubeconfig", filepath.Join(dir, "none"), "--namespace", "lodia-system",
+		"--show-only", "templates/discovery.yaml", "--set", "discovery.url="+published.URL, "--set", "discovery.namespace="+published.Namespace).Output()
+	if err != nil {
+		t.Fatalf("render the chart: %v", err)
+	}
+	reader := k8syaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(out)))
+	for {
+		doc, err := reader.Read()
+		if errors.Is(err, io.EOF) {
+			t.Fatal("the chart renders no ClusterRole lodia-discovery-policy")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		role := &rbacv1.ClusterRole{}
+		if err := yaml.Unmarshal(doc, role); err != nil {
+			t.Fatal(err)
+		}
+		if role.Kind == "ClusterRole" && role.Name == "lodia-discovery-policy" {
+			return role
+		}
+	}
+}
+
+func asTheOperator(t *testing.T, cfg *rest.Config, extra *rbacv1.ClusterRole) *rest.Config {
+	t.Helper()
+	const user = "lodia-operator"
+	admin, err := client.New(cfg, client.Options{Scheme: operator.Scheme()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := filepath.Glob(filepath.Join("..", "..", "charts", "lodia", "files", "rbac", "*.yaml"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no generated ClusterRole: %v", err)
+	}
+	var roles []*rbacv1.ClusterRole
+	for _, file := range files {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		role := &rbacv1.ClusterRole{}
+		if err := yaml.UnmarshalStrict(raw, role); err != nil {
+			t.Fatal(err)
+		}
+		roles = append(roles, role)
+	}
+	if extra != nil {
+		roles = append(roles, extra)
+	}
+	for _, role := range roles {
+		role.ResourceVersion = ""
+		binding := &rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: role.Name},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role.Name},
+			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}},
+		}
+		for _, obj := range []client.Object{role, binding} {
+			if err := admin.Create(t.Context(), obj); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := wait.PollUntilContextTimeout(t.Context(), 100*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+		review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
+			User:               user,
+			ResourceAttributes: &authorizationv1.ResourceAttributes{Group: lodiav1alpha1.GroupVersion.Group, Resource: "controlplanes", Verb: "watch"},
+		}}
+		if err := admin.Create(ctx, review); err != nil {
+			return false, err
+		}
+		return review.Status.Allowed, nil
+	}); err != nil {
+		t.Fatalf("the operator's roles never took effect: %v", err)
+	}
+	as := rest.CopyConfig(cfg)
+	as.Impersonate = rest.ImpersonationConfig{UserName: user}
+	return as
 }
 
 func TestWithTheGatewayAPIsCRDs(t *testing.T) {
@@ -232,7 +338,7 @@ func TestTheMetricsServeTheSamplesOfTheSamplerSetupReturns(t *testing.T) {
 		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))},
 	}}
 
-	options, err := operator.Cache(false)
+	options, err := operator.Cache(false, operator.DiscoveryConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +382,7 @@ func TestTheMetricsServeTheSamplesOfTheSamplerSetupReturns(t *testing.T) {
 
 func TestEachControllerRunsTheWorkersOfItsKey(t *testing.T) {
 	cfg := start(t)
-	options, err := operator.Cache(false)
+	options, err := operator.Cache(false, operator.DiscoveryConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,13 +558,20 @@ func backendTrafficPolicy(t *testing.T) *apiextensionsv1.CustomResourceDefinitio
 
 func run(t *testing.T, cfg *rest.Config, served operator.Served) (client.Client, <-chan struct{}) {
 	t.Helper()
+	in := testInputs
+	in.Served = served
+	return runAs(t, cfg, cfg, in)
+}
+
+func runAs(t *testing.T, cfg, as *rest.Config, in operator.Inputs) (client.Client, <-chan struct{}) {
+	t.Helper()
 	scheme := operator.Scheme()
-	options, err := operator.Cache(served.GatewayAPI)
+	options, err := operator.Cache(in.Served.GatewayAPI, in.Config.Discovery)
 	if err != nil {
 		t.Fatal(err)
 	}
 	options.ReaderFailOnMissingInformer = true
-	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+	mgr, err := ctrl.NewManager(as, ctrl.Options{
 		Scheme:     scheme,
 		Metrics:    metricsserver.Options{BindAddress: "0"},
 		Cache:      options,
@@ -467,8 +580,6 @@ func run(t *testing.T, cfg *rest.Config, served operator.Served) (client.Client,
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := testInputs
-	in.Served = served
 	if _, err := operator.Setup(mgr, in); err != nil {
 		t.Fatal(err)
 	}
@@ -520,8 +631,13 @@ func createControlPlane(t *testing.T, k8s client.Client) *lodiav1alpha1.ControlP
 
 func expectAPass(t *testing.T, k8s client.Client, stopped <-chan struct{}, reason, message string) {
 	t.Helper()
+	expectAPassOf(t, testInputs, k8s, stopped, reason, message)
+}
+
+func expectAPassOf(t *testing.T, in operator.Inputs, k8s client.Client, stopped <-chan struct{}, reason, message string) {
+	t.Helper()
 	cp := createControlPlane(t, k8s)
-	revision, err := testInputs.Revision()
+	revision, err := in.Revision()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -556,7 +672,7 @@ func expectAPass(t *testing.T, k8s client.Client, stopped <-chan struct{}, reaso
 
 func TestHealthsMetricsAreServedByLodiasCollectorAloneOnceElected(t *testing.T) {
 	cfg := start(t)
-	options, err := operator.Cache(false)
+	options, err := operator.Cache(false, operator.DiscoveryConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -727,7 +843,7 @@ func TestTheSecretsOfTheAccessAreReadThroughOneReaderHealthAndTheEtcdSamplerShar
 			return next.RoundTrip(req)
 		})
 	})
-	options, err := operator.Cache(false)
+	options, err := operator.Cache(false, operator.DiscoveryConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}

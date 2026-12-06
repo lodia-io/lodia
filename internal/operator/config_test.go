@@ -512,12 +512,13 @@ func TestDefaultResourcesThatPodsOrTheMergeWouldRefuseRefuseToStart(t *testing.T
 	}
 }
 
-func TestTheChartRendersTheDefaultResourcesEntryByEntry(t *testing.T) {
+func chartWithoutDependencies(t *testing.T) (helm, chart string) {
+	t.Helper()
 	helm, err := exec.LookPath("helm")
 	if err != nil {
 		t.Skip("helm is not on the PATH; make verify installs it")
 	}
-	chart := filepath.Join(t.TempDir(), "lodia")
+	chart = filepath.Join(t.TempDir(), "lodia")
 	if err := os.CopyFS(chart, os.DirFS(filepath.Join("..", "..", "charts", "lodia"))); err != nil {
 		t.Fatal(err)
 	}
@@ -539,6 +540,11 @@ func TestTheChartRendersTheDefaultResourcesEntryByEntry(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(chart, "Chart.yaml"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return helm, chart
+}
+
+func TestTheChartRendersTheDefaultResourcesEntryByEntry(t *testing.T) {
+	helm, chart := chartWithoutDependencies(t)
 	render := func(t *testing.T, values string) (operator.Config, error) {
 		t.Helper()
 		dir := t.TempDir()

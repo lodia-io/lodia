@@ -882,7 +882,7 @@ func TestASecretPutBackWithItsControllerWakesPKI(t *testing.T) {
 			if restore {
 				b = seal(t, cp.Namespace, encryptionConfiguration(t, secretboxKey()))
 			}
-			options, err := operator.Cache(false)
+			options, err := operator.Cache(false, operator.DiscoveryConfig{})
 			if err != nil {
 				t.Fatal(err)
 			}

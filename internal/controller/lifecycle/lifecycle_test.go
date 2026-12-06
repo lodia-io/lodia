@@ -23,6 +23,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/controller/lifecycle"
+	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -57,7 +58,7 @@ func TestMain(m *testing.M) {
 	testenv.SkipUnlessAvailable("the lifecycle controller tests")
 	env := testenv.Start(testenv.Options{})
 	k8s = env.Client
-	mgr := env.Manager(env.AsController("lifecycle"), false)
+	mgr := env.Manager(env.AsController("lifecycle"), false, operator.DiscoveryConfig{})
 	if err := (&lifecycle.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Clock: wall, Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}).SetupWithManager(mgr, 1); err != nil {
 		env.Fatal("controller", err)
 	}

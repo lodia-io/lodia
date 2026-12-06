@@ -214,8 +214,8 @@ func (e *Env) impersonate(name string) (*rest.Config, error) {
 
 // Manager returns a manager that acts as role, under the cache the operator
 // builds and with its reads failing on a kind that has no informer.
-func (e *Env) Manager(role *rest.Config, gatewayAPI bool) ctrl.Manager {
-	cache, err := operator.Cache(gatewayAPI)
+func (e *Env) Manager(role *rest.Config, gatewayAPI bool, discovery operator.DiscoveryConfig) ctrl.Manager {
+	cache, err := operator.Cache(gatewayAPI, discovery)
 	if err != nil {
 		e.Fatal("cache options", err)
 	}

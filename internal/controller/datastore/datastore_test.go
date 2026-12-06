@@ -158,7 +158,7 @@ func TestMain(m *testing.M) {
 	if err := runDruid(context.Background()); err != nil {
 		env.Fatal("etcd-druid's Deployment", err)
 	}
-	mgr := env.Manager(asDatastore, false)
+	mgr := env.Manager(asDatastore, false, operator.DiscoveryConfig{})
 	managerReads = &reads{Client: mgr.GetClient(), etcdReady: map[client.ObjectKey]druidv1alpha1.Condition{}, paused: map[client.ObjectKey]int64{}, left: map[string]bool{}}
 	managerLatches = datastore.NewLatches()
 	if err := (&datastore.Reconciler{Client: managerReads, Reader: mgr.GetAPIReader(), Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: managerLatches, Store: managerStore}).SetupWithManager(mgr, 10); err != nil {

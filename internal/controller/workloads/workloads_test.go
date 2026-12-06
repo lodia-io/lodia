@@ -164,21 +164,28 @@ func TestMain(m *testing.M) {
 		EnforceOwnerReferences: true,
 	})
 	k8s, etcd = env.Client, env.Etcd()
-	mgr := env.Manager(env.AsController("workloads"), true)
+	enforced, err := publishTo(context.Background(), discoveryNamespace)
+	if err != nil {
+		env.Fatal("the discovery namespace", err)
+	}
+	if err := readsThePolicy(context.Background(), "lodia-workloads"); err != nil {
+		env.Fatal("the discovery policy's ClusterRole", err)
+	}
+	mgr := env.Manager(env.AsController("workloads"), true, operator.DiscoveryConfig{URL: discoveryURL, Namespace: discoveryNamespace})
 	apiReader = mgr.GetAPIReader()
 	managerReads = &reads{
 		Client: mgr.GetClient(), paused: map[client.ObjectKey]int64{}, targets: map[client.ObjectKey]*lodiav1alpha1.Target{},
 		conditions: map[client.ObjectKey][]metav1.Condition{}, dataHashes: map[client.ObjectKey]string{}, datastores: map[client.ObjectKey][]lodiav1alpha1.HostPort{},
 	}
+	secrets := secretcache.New(mgr.GetCache(), apiReader)
 	reconciler := &workloads.Reconciler{
 		Client: managerReads, Reader: apiReader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, BackendTrafficPolicy: true,
-		Network: network, Resources: resources, Revision: revision,
+		Network: network, Resources: resources, Revision: revision, DiscoveryURL: discoveryURL, DiscoveryNamespace: discoveryNamespace, Secrets: secrets,
 	}
 	if err := reconciler.SetupWithManager(mgr, 1); err != nil {
 		env.Fatal("controller", err)
 	}
 	copies := startCopies(env)
-	secrets := secretcache.New(mgr.GetCache(), apiReader)
 	newRehearsal = func() *workloads.RehearsalReconciler {
 		return &workloads.RehearsalReconciler{
 			Client: mgr.GetClient(), Reader: apiReader, Secrets: secrets, Clock: rehearsalClock, SignerImage: signerImage,
@@ -189,6 +196,7 @@ func TestMain(m *testing.M) {
 		env.Fatal("rehearsal", err)
 	}
 	env.StartManager(mgr)
+	time.Sleep(time.Until(enforced))
 	code := m.Run()
 	copies.Close()
 	os.Exit(env.Finish(code))

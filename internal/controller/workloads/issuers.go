@@ -99,10 +99,13 @@ type issuerInputs struct {
 	// url is the operator's discovery URL.
 	url string
 	// jwt are the issuer URLs of the spec's JWT authenticators.
-	jwt      []string
-	held     bool
-	revision string
-	now      time.Time
+	jwt []string
+	// unpublished says that the wanted issuer is the public one and the
+	// discovery server does not serve its documents.
+	unpublished bool
+	held        bool
+	revision    string
+	now         time.Time
 }
 
 // issuers is what a pass decides of the ServiceAccount issuers
@@ -129,11 +132,15 @@ type issuers struct {
 	leaves time.Time
 	// requeue is how soon an entry the pass waits on may leave, 0 for none.
 	requeue time.Duration
+	// documents says why the discovery documents of the public issuer are
+	// not served, empty while they are or none is wanted.
+	documents string
 }
 
 // planIssuers decides the render: while the stored template does not accept
-// the wanted issuer, it accepts it after the signing one; once it does and its
-// rollout is done, the wanted issuer signs. An entry that may leave leaves the
+// the wanted issuer, it accepts it after the signing one, a public one once
+// the discovery server serves its documents; once it does and its rollout is
+// done, the wanted issuer signs. An entry that may leave leaves the
 // render only on a pass that writes the template for a reason of its own,
 // one that takes a newly granted revision, accepts the wanted issuer or
 // drops one a JWT authenticator names, and never enters it while the stored
@@ -148,7 +155,7 @@ func planIssuers(in issuerInputs) *issuers {
 	p.list = p.join()
 	signing := p.list[0].URL
 	accepts := slices.Contains(p.stored, in.wanted)
-	incoming := in.wanted != "" && in.wanted != signing && !accepts
+	incoming := in.wanted != "" && in.wanted != signing && !accepts && !in.unpublished
 	signs := in.wanted != "" && in.wanted != signing && accepts && rolledOutWhole(in.stored)
 	if incoming && len(p.rendered(true, true)) > maxIssuers {
 		p.full, incoming = true, false
@@ -183,6 +190,17 @@ func planIssuers(in issuerInputs) *issuers {
 	}
 	p.checked = p.render
 	return p
+}
+
+// published is the plan once the pass has written the discovery documents: a
+// first step to the public issuer waits for documents the server serves, and
+// why it does not serve them is a note of DiscoveryUnsupported.
+func (p *issuers) published(pub *publication) *issuers {
+	in := p.in
+	in.unpublished = pub.waits
+	out := planIssuers(in)
+	out.documents = pub.unserved
+	return out
 }
 
 // join is the list a pass works from: the stored template's issuers, the
@@ -384,8 +402,10 @@ func (p *issuers) notes(cp *lodiav1alpha1.ControlPlane, c metav1.Condition, list
 		notes = append(notes, note)
 	}
 	var reasons []string
-	if unserved := p.unserved(cp); unserved != "" {
-		notes, reasons = append(notes, unserved), append(reasons, lodiav1alpha1.ReasonDiscoveryUnsupported)
+	for _, unserved := range []string{p.unserved(cp), p.documents} {
+		if unserved != "" {
+			notes, reasons = append(notes, unserved), append(reasons, lodiav1alpha1.ReasonDiscoveryUnsupported)
+		}
 	}
 	if p.full {
 		note := fmt.Sprintf("%s stays %s, not %s: the API server accepts %d, and a change of issuer adds none past %d", issuerNote, p.list[0].URL, p.in.wanted, len(p.checked), maxIssuers)

@@ -103,7 +103,7 @@ func main() {
 	if webhook != "" {
 		log.Info("the configuration's network section cannot be tried: "+apistatus.Unsupported(webhook), "webhook", webhook)
 	}
-	cache, err := operator.Cache(served.GatewayAPI)
+	cache, err := operator.Cache(served.GatewayAPI, config.Discovery)
 	if err != nil {
 		log.Error(err, "build the cache options")
 		os.Exit(1)
