@@ -38,8 +38,7 @@ type Key struct {
 	ID        string
 	Algorithm jose.SignatureAlgorithm
 	Public    crypto.PublicKey
-	// PKIX is the key's DER.
-	PKIX []byte
+	PKIX      []byte
 }
 
 // Set is what the entries of <cp>-sa-keys hold.

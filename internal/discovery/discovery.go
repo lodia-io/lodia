@@ -95,7 +95,6 @@ func reserved(r rune) bool {
 	}
 }
 
-// Issuer is the issuer of the ControlPlane of that UID under the base URL.
 func Issuer(url, uid string) string {
 	return url + "/" + uid
 }

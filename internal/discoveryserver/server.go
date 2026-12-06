@@ -42,9 +42,9 @@ const (
 	liveRetry    = time.Second
 )
 
-// The HTTP server's timeouts. idleTimeout outlasts the 600 seconds a Google
-// load balancer keeps an idle connection to a backend, so that it never sends
-// a request on a connection the server has just closed.
+// idleTimeout outlasts the 600 seconds a Google load balancer keeps an idle
+// connection to a backend, so that it never sends a request on a connection
+// the server has just closed.
 var (
 	readHeaderTimeout = 5 * time.Second
 	readTimeout       = 10 * time.Second
@@ -261,7 +261,6 @@ func latest[T any](p *atomic.Pointer[T]) cache.ResourceEventHandlerFuncs {
 	}
 }
 
-// getOrNil reads the object of resource and name, nil when it does not exist.
 func getOrNil[T any, P interface {
 	*T
 	runtime.Object
@@ -380,7 +379,6 @@ func (s *Server) decide(ctx context.Context) {
 	}
 }
 
-// unready says why the server is not ready, empty when it is.
 func (s *Server) unready() string {
 	switch {
 	case s.terminating.Load():

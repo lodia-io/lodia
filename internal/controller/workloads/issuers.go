@@ -95,8 +95,7 @@ type issuerInputs struct {
 	// unset is the issuer that signs first with neither status nor a stored
 	// Deployment while none is wanted.
 	unset string
-	// url is the operator's discovery URL.
-	url string
+	url   string
 	// jwt are the issuer URLs of the spec's JWT authenticators.
 	jwt []string
 	// unpublished says that the wanted issuer is the public one and the
@@ -118,8 +117,7 @@ type issuers struct {
 	// template's, the template's in its order, the one it signs with first,
 	// then status's others; neither the first nor the wanted issuer carries a
 	// time.
-	list []lodiav1alpha1.ServiceAccountIssuer
-	// stored are the stored template's issuers, nil without one.
+	list   []lodiav1alpha1.ServiceAccountIssuer
 	stored []string
 	// render is what the pass renders, the signing one first.
 	render []string
@@ -223,12 +221,10 @@ func (in issuerInputs) list() []lodiav1alpha1.ServiceAccountIssuer {
 	return out
 }
 
-// leavesAt is when e, which stopped signing, may leave the list.
 func leavesAt(e lodiav1alpha1.ServiceAccountIssuer) time.Time {
 	return e.StoppedSigningTime.Add(issuerKept)
 }
 
-// mayLeave says whether e stopped signing issuerKept ago, and is not wanted.
 func (p *issuers) mayLeave(e lodiav1alpha1.ServiceAccountIssuer) bool {
 	return e.StoppedSigningTime != nil && !p.in.now.Before(leavesAt(e)) && e.URL != p.in.wanted
 }
@@ -250,7 +246,6 @@ func (p *issuers) rendered(prune, incoming bool) []string {
 	return out
 }
 
-// signingFirst is list with url moved to its front.
 func signingFirst(list []string, url string) []string {
 	return append([]string{url}, slices.DeleteFunc(slices.Clone(list), func(u string) bool { return u == url })...)
 }

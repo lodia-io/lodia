@@ -221,7 +221,6 @@ func (r *Reconciler) replaced(ctx context.Context, doc, written *corev1.ConfigMa
 	return true, nil
 }
 
-// beingDeleted says that the documents wait for their ConfigMap to be gone.
 func (r *Reconciler) beingDeleted(unpublished, name string) string {
 	return fmt.Sprintf("%s while ConfigMap %s/%s is being deleted: Workloads writes it again once it is gone", unpublished, r.DiscoveryNamespace, name)
 }
@@ -280,7 +279,6 @@ func (r *Reconciler) replacesAfter(key types.NamespacedName) time.Time {
 	return r.replaceAfter[key]
 }
 
-// pace sets replacesAfter of key to after, and forgets it at the zero time.
 func (r *Reconciler) pace(key types.NamespacedName, after time.Time) {
 	r.replacing.Lock()
 	defer r.replacing.Unlock()
@@ -379,7 +377,6 @@ func (r *Reconciler) writeDocuments(ctx context.Context, doc *corev1.ConfigMap) 
 	return written, runtime.DefaultUnstructuredConverter.FromUnstructured(applied.Object, written)
 }
 
-// documentsOf maps a documents' ConfigMap to its ControlPlane by its labels.
 func (r *Reconciler) documentsOf(_ context.Context, doc client.Object) []reconcile.Request {
 	name, namespace := doc.GetLabels()[lodiav1alpha1.ControlPlaneLabel], doc.GetLabels()[publicdiscovery.ControlPlaneNamespaceLabel]
 	if doc.GetNamespace() != r.DiscoveryNamespace || name == "" || namespace == "" {
