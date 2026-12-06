@@ -675,10 +675,11 @@ func stopping(cp *lodiav1alpha1.ControlPlane, reasons []string, counts func(*met
 }
 
 // rolling names what keeps a change rolling: a component or an etcd member
-// not updated, a part not at the target, a renderer that has not reached the
-// granted revision, and an Etcd not at the granted class generation.
+// not updated, a change of ServiceAccount issuer under way, a part not at the
+// target, a renderer that has not reached the granted revision, and an Etcd
+// not at the granted class generation.
 func (c change) rolling(f facts, granted string) []string {
-	return slices.Concat(rollingOut(f.cp), notAtTarget(f.cp, c.target), behind(f.cp, granted, f.revision), classBehind(f.cp, c.class))
+	return slices.Concat(rollingOut(f.cp), issuerStep(f.cp), notAtTarget(f.cp, c.target), behind(f.cp, granted, f.revision), classBehind(f.cp, c.class))
 }
 
 // progressing writes the first of Progressing's reasons that applies, in the

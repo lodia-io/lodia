@@ -286,6 +286,23 @@ func rollingOut(cp *lodiav1alpha1.ControlPlane) []string {
 	return rolling
 }
 
+// issuerStep names a change of ServiceAccount issuer under way, an entry of
+// status.serviceAccount.issuers after the first without stoppedSigningTime,
+// which Workloads takes in two rollouts and stamps once the second is done.
+func issuerStep(cp *lodiav1alpha1.ControlPlane) []string {
+	issuers := cp.Status.ServiceAccount.Issuers
+	var stepping []string
+	for i := 1; i < len(issuers); i++ {
+		if issuers[i].StoppedSigningTime == nil {
+			stepping = append(stepping, issuers[i].URL)
+		}
+	}
+	if len(stepping) == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("kube-apiserver: a change of ServiceAccount issuer is under way, %s signing beside %s", issuers[0].URL, strings.Join(stepping, ", "))}
+}
+
 func lagging(cp *lodiav1alpha1.ControlPlane) []string {
 	var lag []string
 	for _, conditionType := range readiness(cp) {

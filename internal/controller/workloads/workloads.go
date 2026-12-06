@@ -270,12 +270,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if readErr != nil {
 		return ctrl.Result{}, errors.Join(err, readErr)
 	}
-	components, readErr := r.components(ctx, cp, controlled, out.rendered)
+	left := cmp.Or(out.template, plan.in.stored)
+	accounts := lodiav1alpha1.ServiceAccountStatus{Issuers: plan.left(left)}
+	components, readErr := r.components(ctx, cp, controlled, out.rendered, underWay(accounts.Issuers))
 	if readErr != nil {
 		return ctrl.Result{}, errors.Join(err, readErr)
 	}
-	left := cmp.Or(out.template, plan.in.stored)
-	accounts := lodiav1alpha1.ServiceAccountStatus{Issuers: plan.left(left)}
 	condition := plan.notes(cp, out.condition, accounts.Issuers, left)
 	if statusErr := r.applyStatus(ctx, cp, out.endpoint, components, accounts, condition, out.routes, out.balancer); statusErr != nil || err != nil {
 		return ctrl.Result{}, errors.Join(err, statusErr)
@@ -1830,8 +1830,14 @@ func (r *Reconciler) controlled(ctx context.Context, cp *lodiav1alpha1.ControlPl
 // report that would move its version or revision comes from the Deployment
 // the API server holds: a new leader's cache can lag the last roll, and a
 // report moved back renders the controller manager, the scheduler and the
-// addons back.
-func (r *Reconciler) components(ctx context.Context, cp *lodiav1alpha1.ControlPlane, controlled map[string]*appsv1.Deployment, rendered *lodiav1alpha1.EndpointStatus) (*lodiav1alpha1.ComponentsStatus, error) {
+// addons back. While an issuer step is under way, the API server's updated
+// count leaves out the replicas of older templates that still run or
+// terminate, since the step waits for every one of them, and a ReplicaSet
+// counts no terminating pod
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/replicaset/replica_set_utils.go#L138)
+// while a surge reports the new replicas updated beside the old ones
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/deployment/rolling.go#L38-L56).
+func (r *Reconciler) components(ctx context.Context, cp *lodiav1alpha1.ControlPlane, controlled map[string]*appsv1.Deployment, rendered *lodiav1alpha1.EndpointStatus, stepping bool) (*lodiav1alpha1.ComponentsStatus, error) {
 	var previous lodiav1alpha1.ComponentsStatus
 	if cp.Status.Components != nil {
 		previous = *cp.Status.Components
@@ -1839,13 +1845,18 @@ func (r *Reconciler) components(ctx context.Context, cp *lodiav1alpha1.ControlPl
 	out := &lodiav1alpha1.ComponentsStatus{}
 	for _, component := range components {
 		before := *slot(&previous, component)
-		report := rolledOut(controlled[component], component, before, rollsFor(cp, component))
+		d := controlled[component]
+		report := rolledOut(d, component, before, rollsFor(cp, component))
 		if before != (lodiav1alpha1.ComponentStatus{}) && report.Rendered != before.Rendered {
-			d, err := r.confirmed(ctx, cp, component)
-			if err != nil {
+			var err error
+			if d, err = r.confirmed(ctx, cp, component); err != nil {
 				return nil, err
 			}
 			report = rolledOut(d, component, before, rollsFor(cp, component))
+		}
+		if stepping && component == apiServer && d != nil && report.Updated != nil {
+			s := d.Status
+			report.Updated = new(max(0, *report.Updated-ptr.Deref(s.TerminatingReplicas, 0)-(s.Replicas-s.UpdatedReplicas)))
 		}
 		*slot(out, component) = report
 	}

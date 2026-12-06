@@ -17,6 +17,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -236,6 +237,37 @@ func TestDiscoveryUnsupportedStandsOnEveryPassAndHoldsNothing(t *testing.T) {
 	if after := lifecyclePass(t, cp, revision); after.Status.Target.OperatorRevision != revision {
 		t.Errorf("Lifecycle left status.target.operatorRevision at %s under DiscoveryUnsupported, want %s granted", after.Status.Target.OperatorRevision, revision)
 	}
+}
+
+func TestAReleaseBetweenTheTwoStepsIsGrantedAtOnceOnceNoOlderReplicaIsLeft(t *testing.T) {
+	const issuer = "https://issuer.example.com/dev"
+	cp := running(t, closedWindow)
+	pause(t, cp)
+	update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) {
+		s.ServiceAccount = &lodiav1alpha1.ServiceAccount{Issuer: issuer}
+	})
+	passOf(t, operatorAt(unpaused(), revision), cp)
+	applyStatus(t, cp, "test/datastore", map[string]any{"datastore": map[string]any{
+		"endpoints": []any{map[string]any{"host": "dev-etcd-client." + cp.Namespace + ".svc", "port": int64(2379)}},
+		"members":   map[string]any{"total": int64(1), "ready": int64(1), "updated": int64(1)},
+	}})
+	markAvailable(t, deployment(t, cp, "kube-apiserver"))
+	setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.TerminatingReplicas = new(int32(1)) })
+	passOf(t, operatorAt(unpaused(), next), cp)
+	expectIssuers(t, cp, []string{defaultIssuer, issuer}, defaultIssuer+", "+issuer)
+	if updated := get(t, cp).Status.Components.APIServer.Updated; updated == nil || *updated != 0 {
+		t.Errorf("status.components.apiServer.updated is %d while a replica of the older template terminates, want 0", ptr.Deref(updated, -1))
+	}
+	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != revision || after.Status.Target.ScheduledFor == nil {
+		t.Fatalf("Lifecycle left status.target at %+v in a closed window while a replica of the older template terminates, want %s scheduled for the window", after.Status.Target, revision)
+	}
+	markAvailable(t, deployment(t, cp, "kube-apiserver"))
+	passOf(t, operatorAt(unpaused(), next), cp)
+	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != next || after.Status.Target.ScheduledFor != nil {
+		t.Fatalf("Lifecycle left status.target at %+v in a closed window between the two steps, want %s at once", after.Status.Target, next)
+	}
+	passOf(t, operatorAt(unpaused(), next), cp)
+	expectIssuers(t, cp, []string{issuer, defaultIssuer}, issuer+", "+defaultIssuer)
 }
 
 func TestAHeldPassTriesTheIssuersTheGrantRenders(t *testing.T) {

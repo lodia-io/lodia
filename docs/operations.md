@@ -1036,9 +1036,10 @@ Look at the component's pods or the member's, and their nodes; a replica that st
 
 ### LodiaRolloutStuck
 
-Warning, after an hour of a roll that does not finish while the tenant holds no slot and runs no upgrade, which [`LodiaMaintenanceSlotHeldLong`](#lodiamaintenanceslotheldlong) and [`LodiaUpgradeStalled`](#lodiaupgradestalled) watch: `APIServerReady` reads `ProgressDeadlineExceeded`, or `status.datastore.members.updated` is absent or below `ready`.
+Warning, after an hour of a roll that does not finish while the tenant holds no slot and runs no upgrade, which [`LodiaMaintenanceSlotHeldLong`](#lodiamaintenanceslotheldlong) and [`LodiaUpgradeStalled`](#lodiaupgradestalled) watch: `APIServerReady` reads `ProgressDeadlineExceeded`, or `status.datastore.members.updated` is absent or below `ready`, or `Progressing` reads `RollingOut` or `LatestGenerationNotObserved`, the two read as one, since an owner's edit during a roll turns the first into the second.
 Until it finishes, the replicas and members it has not reached run on the certificates they started with.
 Look at the events of the Deployment `APIServerReady`'s message names, or of the StatefulSet `<cp>-etcd`; an absent `updated` means etcd-druid does not report the `Etcd`: its `status.lastErrors` and etcd-druid's log.
+A change of ServiceAccount issuer, `Progressing` naming `a change of ServiceAccount issuer is under way`, waits until no pod of an older template of the API server is left, a terminating one included, which `APIServerReady`'s message counts: a pod stuck terminating on a node that is gone keeps it waiting, and with it the grants of `AccessReady` and Tenant for every later edit of the tenant; mark the node that is gone with the taint `node.kubernetes.io/out-of-service`, so that its pods are deleted ([non-graceful node shutdown](https://kubernetes.io/docs/concepts/cluster-administration/node-shutdown/#non-graceful-node-shutdown)), or delete the pod with no grace period once the node is known to be down.
 
 ### LodiaCertificateExpiring
 
@@ -1121,6 +1122,7 @@ The [stuck upgrade](#stuck-upgrade) runbook for each tenant that holds a slot.
 Warning, once a tenant's slot was taken more than an hour ago, a paused tenant included, but for `MaintenanceFailed`, which [`LodiaUpgradeFailed`](#lodiaupgradefailed) names.
 A change Lodia started neither finishes nor fails: a tenant API that stops answering mid-rollout, or a Tenant that waits after the grant on a cause the grant did not remove, stays `Maintaining` with its slot ([upgrades-and-maintenance-windows](decisions/upgrades-and-maintenance-windows.md#decision)).
 Look at `Progressing`'s message and the conditions it names.
+A change of ServiceAccount issuer keeps the slot through both of its rollouts and the gap between them, and a pod of the API server stuck terminating keeps it longer: the remedy is [`LodiaRolloutStuck`](#lodiarolloutstuck)'s.
 
 ### LodiaReconcileErrors
 
