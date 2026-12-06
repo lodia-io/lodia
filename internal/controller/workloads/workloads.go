@@ -1529,8 +1529,7 @@ func atHosts(cp *lodiav1alpha1.ControlPlane, api, konnectivity string) *lodiav1a
 // are, each from its own Service and host: the spec's, or else the one
 // published, kept while an ingress entry of its Service still reports it, as a
 // host name or an IP, and while none reports an address, since the serving
-// certificates, the kubeconfigs, the ServiceAccount issuer and every joined
-// kubelet and agent name it. A new one is the first entry's host name, else
+// certificates, the kubeconfigs and every joined kubelet and agent name it. A new one is the first entry's host name, else
 // its IP, since apiserver-proxy and the agents dial either and a name outlives
 // its addresses.
 func loadBalancer(cp *lodiav1alpha1.ControlPlane, services []part) (*lodiav1alpha1.EndpointStatus, metav1.Condition, []string) {
@@ -1639,8 +1638,8 @@ func listed(addresses []string) string {
 
 // nodePortEndpoint keeps the address it was published with while any node
 // still reports it as an InternalIP of the family of the first service range,
-// Ready or not: the serving certificate, the kubeconfigs, the ServiceAccount
-// issuer and every joined kubelet name it. A new one is the first Ready node's
+// Ready or not: the serving certificate, the kubeconfigs and every joined
+// kubelet name it. A new one is the first Ready node's
 // by name, and without one the pass keeps the published one and waits as the
 // other waits do, so APIServerReady keeps the availability it reports. No
 // event reports a node, so the caller checks again every minute.

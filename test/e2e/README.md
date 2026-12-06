@@ -351,7 +351,7 @@ The test, in order:
 
 ## Public discovery
 
-`TestPublicDiscoveryOnKind` checks a tenant's ServiceAccount issuer made public on every pull request, behind the `gateway` build tag beside the gateway gate, whose setup installs Envoy Gateway; `make e2e-gateway` runs both.
+`TestPublicDiscoveryOnKind` checks a tenant's ServiceAccount issuer made public ([service-account-issuer](../../docs/decisions/service-account-issuer.md), [public-discovery](../../docs/decisions/public-discovery.md)) on every pull request, behind the `gateway` build tag beside the gateway gate, whose setup installs Envoy Gateway; `make e2e-gateway` runs both.
 Every suite installs the chart with `discovery.url` `https://oidc.lodia-discovery.test/lodia` from [`testdata/values.yaml`](testdata/values.yaml), so the discovery server runs in `lodia-discovery` and the operator runs with the URL in every suite.
 
 The test, in order:

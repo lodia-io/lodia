@@ -125,7 +125,7 @@ Scope, ahead, each feature designed first:
 - Rewind: a namespace or a resource type brought back from etcd's history.
 - Backups that are proven: a drill per tenant, its result in status.
 - No surprise rollouts: a digest of what each tenant renders, a canary, a report before an upgrade.
-- What a tenant's own users see: an audit policy, built ([audit](decisions/audit.md)), the ServiceAccount issuer's public discovery, built, a scheduler configuration, the control plane's logs.
+- What a tenant's own users see: an audit policy, built ([audit](decisions/audit.md)), the ServiceAccount issuer's public discovery, built ([public-discovery](decisions/public-discovery.md)), a scheduler configuration, the control plane's logs.
 - The cheapest idle tenant: hibernation with schedules, a class for small tenants.
 - The other rotations: the cluster CA, the ServiceAccount key, the encryption key, and the etcd, front-proxy and tunnel CAs ([staged-credential-rotation](decisions/staged-credential-rotation.md)).
 - A second version of the controller manager hold, which today leaves a tenant of one node alone, and its margin per minor.
