@@ -66,8 +66,7 @@ type Options struct {
 type Server struct {
 	Options
 
-	prefix string
-	// policyName names the write policy and its binding.
+	prefix     string
 	policyName string
 	live       func(context.Context) (*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding, error)
 

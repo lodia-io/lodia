@@ -3,7 +3,7 @@
 
 // Package admissionpolicy tells whether a ValidatingAdmissionPolicy that
 // guards a requester's writes is in place. It links neither controller-runtime
-// nor the API package, so that lodia-tunnel and every controller import it.
+// nor the API package, so that lodia-tunnel imports it as the controllers do.
 package admissionpolicy
 
 import (
