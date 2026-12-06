@@ -299,7 +299,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if readErr != nil {
 		return ctrl.Result{}, errors.Join(err, readErr)
 	}
-	condition := plan.notes(cp, out.condition, accounts.Issuers, left)
+	condition := plan.notes(cp, out.condition, accounts.Issuers, left, out.pending)
 	if statusErr := r.applyStatus(ctx, cp, out.endpoint, components, accounts, condition, out.routes, out.balancer); statusErr != nil || err != nil {
 		return ctrl.Result{}, errors.Join(err, statusErr)
 	}
@@ -324,7 +324,10 @@ type outcome struct {
 	rendered *lodiav1alpha1.EndpointStatus
 	// template is the API server's Deployment as the pass's write left it,
 	// nil when the pass sent none.
-	template     *appsv1.Deployment
+	template *appsv1.Deployment
+	// pending are the issuers whose JWT authenticators the pass leaves out of
+	// the file it writes, which the issuers' notes name.
+	pending      []string
 	condition    metav1.Condition
 	routes       *metav1.Condition
 	balancer     *metav1.Condition
@@ -467,13 +470,12 @@ func (r *Reconciler) rollout(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 		return report(newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, in.unknownReport)), nil
 	}
 	c := authenticated(r.availability(ctx, cp, deployments, in.note), in.refused+in.served)
-	if in.pending != "" {
-		c.Message += "; " + in.pending
-	}
-	if in.refused != "" || in.pending != "" {
+	if in.refused != "" {
 		c.ObservedGeneration = statusapply.Described(cp, c.Type)
 	}
-	return report(c), nil
+	out := report(c)
+	out.pending = in.pending
+	return out, nil
 }
 
 // authenticated is c with refused after its message, and True under
@@ -499,10 +501,10 @@ type inputs struct {
 	// served ends refused with what the API server serves, empty when the
 	// pass cannot tell.
 	served string
-	// pending names the JWT authenticators of the spec left out of the file
-	// Workloads writes while the API server may still accept their issuers as
-	// ServiceAccount issuers, empty when none is.
-	pending string
+	// pending are the issuers of the spec's JWT authenticators left out of
+	// the file Workloads writes while the API server may still accept them as
+	// ServiceAccount issuers.
+	pending []string
 	// waited says that a held wait for one of the two conditions renders
 	// past it to try the grant's writes, and writes nothing.
 	waited bool
@@ -614,7 +616,7 @@ func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		unknownReport: unknownReport,
 		refused:       refused,
 		served:        served,
-		pending:       pendingNote(pending, plan.in.stored),
+		pending:       pending,
 		waited:        waited,
 		checked:       plan.checked,
 	}, nil, nil
@@ -659,20 +661,6 @@ func pendingIssuers(plan *issuers, refused string) []string {
 		}
 	}
 	return out
-}
-
-// pendingNote names the issuers pendingIssuers holds back, and the replicas
-// of stored, the API server's Deployment, that terminate.
-func pendingNote(urls []string, stored *appsv1.Deployment) string {
-	if len(urls) == 0 {
-		return ""
-	}
-	note := "the JWT authenticators of spec.apiServer.authentication with the issuer " + strings.Join(urls, ", ") +
-		" are written once no replica of the API server accepts it as a ServiceAccount issuer"
-	if stored != nil && ptr.Deref(stored.Status.TerminatingReplicas, 0) > 0 {
-		note += fmt.Sprintf(", and %d replicas of an older template terminate", *stored.Status.TerminatingReplicas)
-	}
-	return note
 }
 
 const (

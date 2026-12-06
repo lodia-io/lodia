@@ -357,29 +357,33 @@ func (r *Reconciler) readIssuers(ctx context.Context, cp *lodiav1alpha1.ControlP
 
 // notes is c, APIServerReady as a pass built it, with what the issuers
 // list leaves it at the end of its message, each a sentence of its own that
-// starts with issuerNote: an issuer step under way, which also keeps c at the
-// generation it describes, and the two reasons that hold nothing,
-// DiscoveryUnsupported and TooManyIssuers, the first of which is c's reason
-// while c would read Ready. A note a condition kept as it is carries from an
-// earlier pass is replaced.
-func (p *issuers) notes(cp *lodiav1alpha1.ControlPlane, c metav1.Condition, list []lodiav1alpha1.ServiceAccountIssuer, d *appsv1.Deployment) metav1.Condition {
+// starts with issuerNote: the issuers pending, whose JWT authenticators the
+// pass leaves out of the file it writes, and an issuer step under way, each
+// of which also keeps c at the generation it describes, and the two reasons
+// that hold nothing, DiscoveryUnsupported and TooManyIssuers, the first of
+// which is c's reason while c would read Ready. A note a condition kept as it
+// is carries from an earlier pass is replaced.
+func (p *issuers) notes(cp *lodiav1alpha1.ControlPlane, c metav1.Condition, list []lodiav1alpha1.ServiceAccountIssuer, d *appsv1.Deployment, pending []string) metav1.Condition {
 	if i := strings.Index(c.Message, "; "+issuerNote); i >= 0 {
 		c.Message = c.Message[:i]
 	}
 	var notes []string
-	if len(contract.SteppingIssuers(list)) > 0 {
+	if len(pending) > 0 {
+		notes = append(notes, issuerNote+" "+strings.Join(pending, ", ")+" keeps out the JWT authenticators of spec.apiServer.authentication with that issuer until no replica of the API server accepts it"+terminating(p.in.stored))
+	}
+	stepping := len(contract.SteppingIssuers(list)) > 0
+	if stepping || len(pending) > 0 {
 		if c.ObservedGeneration == 0 {
 			c.ObservedGeneration = cp.Generation
 		}
 		c.ObservedGeneration = min(c.ObservedGeneration, statusapply.Described(cp, c.Type))
+	}
+	if stepping {
 		note := issuerNote + " " + list[0].URL + " signs once kube-apiserver has rolled out on every replica"
 		if p.in.wanted != "" && list[0].URL != p.in.wanted {
 			note = issuerNote + " " + p.in.wanted + " signs after two rollouts of kube-apiserver, the first to accept it on every replica"
 		}
-		if d != nil && ptr.Deref(d.Status.TerminatingReplicas, 0) > 0 {
-			note += fmt.Sprintf(", and %d replicas of an older template terminate", *d.Status.TerminatingReplicas)
-		}
-		notes = append(notes, note)
+		notes = append(notes, note+terminating(d))
 	}
 	var reasons []string
 	for _, unserved := range []string{p.unserved(cp), p.in.documents} {
@@ -405,6 +409,15 @@ func (p *issuers) notes(cp *lodiav1alpha1.ControlPlane, c metav1.Condition, list
 }
 
 const issuerNote = "the ServiceAccount issuer"
+
+// terminating counts the replicas of d, the API server's Deployment, of an
+// older template that terminate, empty for none.
+func terminating(d *appsv1.Deployment) string {
+	if d == nil || ptr.Deref(d.Status.TerminatingReplicas, 0) <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(", and %d replicas of an older template terminate", *d.Status.TerminatingReplicas)
+}
 
 // unserved says why the public discovery of the issuer the spec asks for is
 // not what the API server signs with, empty while it is or none is asked

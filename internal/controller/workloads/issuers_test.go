@@ -170,7 +170,7 @@ func TestAJWTAuthenticatorNamingAnIssuerAReplicaAcceptsIsWrittenOnceThatIssuerLe
 	taken := get(t, cp).Generation
 	update(t, cp, withJWT(jwt))
 	file := func() string { return authenticationConfig(t, cp).Data["authentication-config.yaml"] }
-	pending := allReady + "the JWT authenticators of spec.apiServer.authentication with the issuer " + kept + " are written once no replica of the API server accepts it as a ServiceAccount issuer"
+	pending := allReady + "the ServiceAccount issuer " + kept + " keeps out the JWT authenticators of spec.apiServer.authentication with that issuer until no replica of the API server accepts it"
 	passOf(t, r, cp)
 	if got := apiServerIssuers(t, cp); !slices.Equal(got, []string{defaultIssuer}) {
 		t.Errorf("the API server accepts %v, want the kept issuer pruned with the edit that names it", got)
