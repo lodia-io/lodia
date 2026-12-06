@@ -361,8 +361,8 @@ e2e-restore: ## gate G3, a Backup of a tenant and a restore from it, a deleted t
 .PHONY: e2e-gateway
 e2e-gateway: E2E_TAGS = e2e,gateway
 e2e-gateway: E2E_TIMEOUT = 40m
-e2e-gateway: E2E_RUN = TestGatewayGate
-e2e-gateway: ## the gateway gate: tenants behind Envoy Gateway by SNI, a node joined by hostname, pods reaching their API through apiserver-proxy, hostname ownership, on a kind cluster of its own that it deletes afterwards with the DNS container the gate starts
+e2e-gateway: E2E_RUN = (TestGatewayGate|TestPublicDiscoveryOnKind)
+e2e-gateway: ## the gateway gate: tenants behind Envoy Gateway by SNI, a node joined by hostname, pods reaching their API through apiserver-proxy, hostname ownership; and a running tenant's ServiceAccount issuer made public behind Envoy Gateway's HTTPRoute; on a kind cluster of its own that it deletes afterwards with the DNS container the gate starts
 	$(e2e-on-kind)
 
 .PHONY: e2e-gateway-g6
