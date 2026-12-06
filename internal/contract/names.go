@@ -63,6 +63,11 @@ func ParseEtcdCertificateSecretName(controlPlane, name string) (EtcdCertificateR
 // etcd certificates name and whose samples the metrics collector serves.
 func EtcdName(controlPlane string) string { return controlPlane + "-etcd" }
 
+// OperatorPods are the labels the chart gives the operator's pods, which the
+// etcd's NetworkPolicy and a rehearsal's copy's admit from the operator's
+// namespace.
+func OperatorPods() map[string]string { return map[string]string{"app.kubernetes.io/name": "lodia"} }
+
 // BackupSealKey is the etcd key the backup reconciler puts into the
 // source's etcd before it copies the Backup, and that the Datastore
 // controller requires in the restored etcd.

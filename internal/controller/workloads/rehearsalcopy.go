@@ -235,7 +235,10 @@ func copyPolicy(cp *lodiav1alpha1.ControlPlane, operatorNamespace string, networ
 			PodSelector: metav1.LabelSelector{MatchLabels: podLabels(cp.Name, lodiav1alpha1.RehearsalComponent)},
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
 			Ingress: []networkingv1.NetworkPolicyIngressRule{{
-				From:  []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: operatorNamespace}}}},
+				From: []networkingv1.NetworkPolicyPeer{{
+					NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: operatorNamespace}},
+					PodSelector:       &metav1.LabelSelector{MatchLabels: contract.OperatorPods()},
+				}},
 				Ports: []networkingv1.NetworkPolicyPort{{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(kubernetesPort))}},
 			}},
 			Egress: append(network.DNSOverUDP(), etcddruid.ClientEgress(cp)),

@@ -80,7 +80,8 @@ type RehearsalReconciler struct {
 	// SignerImage is lodia-signer's image, the copy's sidecar as the API
 	// server's.
 	SignerImage string
-	// OperatorNamespace is the namespace the copy's NetworkPolicy admits.
+	// OperatorNamespace is the namespace whose operator pods the copy's
+	// NetworkPolicy admits.
 	OperatorNamespace string
 	// Network is the operator configuration's network section, the egress of
 	// the copy's NetworkPolicy.

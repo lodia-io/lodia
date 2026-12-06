@@ -164,7 +164,7 @@ func transform(obj any) (any, error) {
 // mode and apiserver-proxy on the nodes of a gateway tenant and of a
 // loadBalancer tenant without an IP host, EtcdDruidVersion, EtcdDruidNamespace, EtcdDruidDeployment and
 // EtcdDruidStatusSync etcd-druid's,
-// OperatorNamespace the operator's, which each etcd's NetworkPolicy admits,
+// OperatorNamespace the operator's, whose operator pods each etcd's NetworkPolicy admits,
 // and Served what Discover found. Dial, when set, opens every
 // connection PKI, Tenant, Health and the rehearsal make to a tenant, whose
 // names nothing outside a cluster resolves; it is nil in production.

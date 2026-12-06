@@ -31,31 +31,49 @@ func membersPolicy(t *testing.T, cp *lodiav1alpha1.ControlPlane, etcd *druidv1al
 	return p
 }
 
-func TestTheOperatorsNamespaceIsAdmittedOnce(t *testing.T) {
+func TestTheOperatorAndEtcdDruidAreAdmittedByTheirPodsInEveryLayout(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
-	etcd := &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a"}}
-	for _, row := range []struct {
-		operator string
-		want     []string
-	}{
-		{"lodia-system", []string{"druid-system", "lodia-system"}},
-		{"druid-system", []string{"druid-system"}},
-	} {
-		var namespaces []string
-		for _, rule := range membersPolicy(t, cp, etcd, row.operator).Spec.Ingress {
-			for _, peer := range rule.From {
-				if peer.NamespaceSelector == nil {
-					continue
-				}
-				namespaces = append(namespaces, peer.NamespaceSelector.MatchLabels[corev1.LabelMetadataName])
-				if row.operator != "druid-system" && peer.NamespaceSelector.MatchLabels[corev1.LabelMetadataName] == row.operator &&
-					(len(rule.Ports) != 1 || rule.Ports[0].Port.IntValue() != 2379) {
-					t.Errorf("the operator's rule admits %+v, want the client port alone", rule.Ports)
+	for _, store := range []bool{false, true} {
+		etcd := &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a"}}
+		druidPorts := []int{2379}
+		if store {
+			etcd.Spec.Backup.Store = &druidv1alpha1.StoreSpec{}
+			druidPorts = append(druidPorts, 8080)
+		}
+		for _, operator := range []string{"lodia-system", "druid-system"} {
+			type admitted struct {
+				namespace, pods string
+				ports           []int
+			}
+			var got []admitted
+			for _, rule := range membersPolicy(t, cp, etcd, operator).Spec.Ingress {
+				for _, peer := range rule.From {
+					if peer.NamespaceSelector == nil {
+						continue
+					}
+					a := admitted{namespace: peer.NamespaceSelector.MatchLabels[corev1.LabelMetadataName]}
+					if len(peer.NamespaceSelector.MatchLabels) != 1 || peer.NamespaceSelector.MatchExpressions != nil || peer.PodSelector == nil || peer.PodSelector.MatchExpressions != nil || len(rule.From) != 1 {
+						t.Errorf("with the operator in %s a rule admits %+v", operator, rule.From)
+						continue
+					}
+					for key, value := range peer.PodSelector.MatchLabels {
+						a.pods += key + "=" + value + " "
+					}
+					for _, port := range rule.Ports {
+						a.ports = append(a.ports, port.Port.IntValue())
+					}
+					got = append(got, a)
 				}
 			}
-		}
-		if !slices.Equal(namespaces, row.want) {
-			t.Errorf("with the operator in %s the policy admits the namespaces %v, want %v", row.operator, namespaces, row.want)
+			want := []admitted{
+				{"druid-system", "gardener.cloud/role=etcd-druid ", druidPorts},
+				{operator, "app.kubernetes.io/name=lodia ", []int{2379}},
+			}
+			if !slices.EqualFunc(got, want, func(a, b admitted) bool {
+				return a.namespace == b.namespace && a.pods == b.pods && slices.Equal(a.ports, b.ports)
+			}) {
+				t.Errorf("with the operator in %s and a store %t the policy admits %+v, want %+v", operator, store, got, want)
+			}
 		}
 	}
 }
