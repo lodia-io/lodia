@@ -377,7 +377,11 @@ type APIServer struct {
 	// Every other flag and value is passed as
 	// written, and a flag or a value kube-apiserver refuses makes it exit,
 	// which APIServerReady names by its code and reason, the error in the
-	// container's log. enable-admission-plugins merges: its entries follow Lodia's.
+	// container's log. enable-admission-plugins and api-audiences merge: their
+	// entries follow Lodia's, NodeRestriction and
+	// https://kubernetes.default.svc.<network.clusterDomain>, and each entry of
+	// api-audiences becomes an audience of every token asked for without
+	// audiences.
 	// featureGates sets feature-gates.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=64
@@ -722,11 +726,14 @@ type Health struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.issuer) || !has(self.discovery)",message="set at most one of issuer and discovery: discovery: Public makes the issuer the operator's discovery URL with this ControlPlane's UID"
 type ServiceAccount struct {
 	// issuer is the tokens' issuer and the OIDC discovery URL, for a platform
-	// that serves the discovery documents itself; the public API URL by
-	// default. It is an https URL with a host that Go's url package parses,
-	// without a user, a query or a fragment: kube-apiserver exits on an issuer
-	// that does not parse, its discovery refuses a query or a fragment, and a
-	// URL that carries credentials is no identity to register.
+	// that serves the discovery documents itself;
+	// https://kubernetes.default.svc.<network.clusterDomain> by default. A
+	// change takes two rollouts of the API server, and the issuer it replaces
+	// stays accepted for 8784 hours (status.serviceAccount.issuers). It is an
+	// https URL with a host that Go's url package parses, without a user, a
+	// query or a fragment: kube-apiserver exits on an issuer that does not
+	// parse, its discovery refuses a query or a fragment, and a URL that
+	// carries credentials is no identity to register.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=512
@@ -986,8 +993,9 @@ type APIServerStatus struct {
 	ComponentStatus `json:",inline"`
 
 	// endpoint is the status.endpoint the granted operator revision has
-	// rendered the API server for. Workloads writes it beside the API server's
-	// rollout: on a pass that status.target.operatorRevision does not hold,
+	// rendered the API server for, in nodePort mode alone, where the API
+	// server's template follows it. Workloads writes it beside the API
+	// server's rollout: on a pass that status.target.operatorRevision does not hold,
 	// the status.endpoint the pass publishes in the same status write, once
 	// its write of the API server's Deployment for it has gone through, and
 	// otherwise the previous one, on a pass that waits for an input, meets a

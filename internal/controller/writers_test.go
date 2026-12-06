@@ -82,6 +82,7 @@ var fieldWriters = map[string]string{
 	"target":                "lodia/lifecycle",
 	"observedGeneration":    "lodia/lifecycle",
 	"rehearsal":             "lodia/rehearsal",
+	"serviceAccount":        "lodia/workloads",
 }
 
 func TestEveryStatusFieldHasOneWriter(t *testing.T) {

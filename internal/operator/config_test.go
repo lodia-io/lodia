@@ -96,6 +96,7 @@ func TestWithoutAFileTheDefaultsApply(t *testing.T) {
 			"etcd":                    figures("50m", "128Mi", "8Gi"),
 			"etcd-backup-restore":     figures("50m", "128Mi", "8Gi"),
 		}},
+		Discovery: operator.DiscoveryConfig{Namespace: "lodia-discovery"},
 	}
 	got, err := operator.LoadConfig("")
 	if err != nil || !semantic.DeepEqual(got, want) {
@@ -126,6 +127,7 @@ func TestTheChartsValuesAreTheDefaults(t *testing.T) {
 		Controllers operator.ControllersConfig `json:"controllers"`
 		Network     egress.Network             `json:"network"`
 		Defaults    operator.DefaultsConfig    `json:"defaults"`
+		Discovery   operator.DiscoveryConfig   `json:"discovery"`
 	}
 	if err := yaml.Unmarshal(raw, &values); err != nil {
 		t.Fatal(err)
@@ -144,6 +146,9 @@ func TestTheChartsValuesAreTheDefaults(t *testing.T) {
 	}
 	if want := operator.DefaultConfig().Defaults; !semantic.DeepEqual(values.Defaults, want) {
 		t.Errorf("the chart's defaults values are %+v, want the operator's defaults %+v", values.Defaults, want)
+	}
+	if want := operator.DefaultConfig().Discovery; values.Discovery != want {
+		t.Errorf("the chart's discovery url and namespace are %+v, want the operator's defaults %+v", values.Discovery, want)
 	}
 	fromChart, compiled := revisionInputs(), revisionInputs()
 	fromChart.Config, compiled.Config = operator.DefaultConfig(), operator.DefaultConfig()
@@ -573,5 +578,31 @@ func TestTheChartRendersTheDefaultResourcesEntryByEntry(t *testing.T) {
 	}
 	if _, err := render(t, "defaults:\n  resources:\n    kube-schedular:\n      requests:\n        cpu: 1m\n"); err == nil || !strings.Contains(err.Error(), "kube-schedular") {
 		t.Errorf("a misspelt container through the chart gives %v, want it refused", err)
+	}
+	got, err = render(t, "discovery:\n  url: https://oidc.example.com/lodia\n  namespace: lodia-oidc\n")
+	if want := (operator.DiscoveryConfig{URL: "https://oidc.example.com/lodia", Namespace: "lodia-oidc"}); err != nil || got.Discovery != want {
+		t.Errorf("the chart's discovery values give %+v, %v, want %+v", got.Discovery, err, want)
+	}
+}
+
+func TestTheDiscoveryURLComesFromTheFileAndIsCheckedAtStart(t *testing.T) {
+	got, err := load(t, "discovery:\n  url: https://oidc.example.com/lodia\n  namespace: lodia-oidc\n")
+	if err != nil || got.Discovery != (operator.DiscoveryConfig{URL: "https://oidc.example.com/lodia", Namespace: "lodia-oidc"}) {
+		t.Errorf("LoadConfig gives %+v, %v", got.Discovery, err)
+	}
+	got, err = load(t, "discovery:\n  url: \"\"\n  namespace: \"\"\n")
+	if err != nil || got.Discovery.URL != "" {
+		t.Errorf("without a URL LoadConfig gives %+v, %v, want no check of the namespace", got.Discovery, err)
+	}
+	for _, c := range []struct{ content, refused string }{
+		{"discovery:\n  url: https://oidc.example.com:8443\n", "discovery.url"},
+		{"discovery:\n  url: https://oidc.example.com/\n", "discovery.url"},
+		{"discovery:\n  url: http://oidc.example.com\n", "discovery.url"},
+		{"discovery:\n  url: https://oidc.example.com\n  namespace: \"\"\n", "discovery.namespace"},
+		{"discovery:\n  url: https://oidc.example.com\n  namespace: Lodia_Discovery\n", "discovery.namespace"},
+	} {
+		if got, err := load(t, c.content); err == nil || !strings.Contains(err.Error(), c.refused) {
+			t.Errorf("LoadConfig of %q gives %+v, %v, want a refusal naming %s", c.content, got.Discovery, err, c.refused)
+		}
 	}
 }

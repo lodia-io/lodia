@@ -157,7 +157,7 @@ func writeAtomically(t *testing.T, path string, data []byte) {
 	}
 }
 
-func startTenantAPIServer(t *testing.T, egress, authentication []byte, issuer string) (*tenantAPIServer, error) {
+func startTenantAPIServer(t *testing.T, egress, authentication []byte, issuers ...string) (*tenantAPIServer, error) {
 	t.Helper()
 	dir := t.TempDir()
 	s := &tenantAPIServer{file: filepath.Join(dir, "authentication-config.yaml"), log: &syncBuffer{}}
@@ -179,8 +179,8 @@ func startTenantAPIServer(t *testing.T, egress, authentication []byte, issuer st
 	api := env.ControlPlane.GetAPIServer()
 	api.Err = s.log
 	api.Configure().Set("authentication-config", s.file).Set("egress-selector-config-file", egressFile)
-	if issuer != "" {
-		api.Configure().Set("service-account-issuer", issuer)
+	if len(issuers) > 0 {
+		api.Configure().Set("service-account-issuer", issuers...)
 	}
 	s.config, err = env.Start()
 	t.Cleanup(func() {
@@ -275,7 +275,7 @@ func TestARealAPIServerLoadsAndReloadsTheRenderedConfiguration(t *testing.T) {
 	if file, err := authnconfig.Decode(written); err != nil || file.JWT[0].ClaimValidationRules[0].Message != refusedRunes {
 		t.Errorf("the file Workloads wrote reads back as %+v, %v", file, err)
 	}
-	tenant, err := startTenantAPIServer(t, egressData(t, cp), written, "")
+	tenant, err := startTenantAPIServer(t, egressData(t, cp), written)
 	if err != nil {
 		t.Fatalf("kube-apiserver %s does not start on the file Workloads wrote: %v\n%s", envtestMinor(t), err, tenant.log)
 	}
@@ -344,7 +344,7 @@ func TestWhatWouldStopKubeAPIServerNeverReachesTheConfigMap(t *testing.T) {
 	if err := authnconfig.Validate(unknown, nil, egress); err == nil || !strings.Contains(err.Error(), `unknown field "notAField"`) {
 		t.Errorf("the file with an unknown field validates: %v", err)
 	}
-	tenant, err := startTenantAPIServer(t, egress, unknown, "")
+	tenant, err := startTenantAPIServer(t, egress, unknown)
 	if err == nil {
 		t.Error("kube-apiserver starts on a file with an unknown field")
 	} else if failure := tenant.failure(); !strings.Contains(failure, `strict decoding error: unknown field \"notAField\"`) {
@@ -370,7 +370,7 @@ func TestWhatWouldStopKubeAPIServerNeverReachesTheConfigMap(t *testing.T) {
 	if err := authnconfig.Validate(controlPlane, nil, egress); err == nil || !strings.Contains(err.Error(), `jwt[0].issuer.egressSelectorType: Invalid value: "controlplane": egress lookup for "controlplane" is not configured`) {
 		t.Errorf("the file whose issuer is reached through an egress Workloads does not configure validates: %v", err)
 	}
-	tenant, err = startTenantAPIServer(t, egress, controlPlane, "")
+	tenant, err = startTenantAPIServer(t, egress, controlPlane)
 	if err == nil {
 		t.Error("kube-apiserver starts with an issuer reached through an egress it is not given")
 	} else if failure := tenant.failure(); !strings.Contains(failure, `egress lookup for \"controlplane\" is not configured`) {

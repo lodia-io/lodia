@@ -19,7 +19,7 @@ The Datastore controller's NetworkPolicy of the members, `<cp>-etcd`, admits the
 **The copy.**
 One Pod `<cp>-rehearsal-<suffix>` in the tenant namespace, named by `generateName`, owned by the `ControlPlane` and labelled with it and `app.kubernetes.io/name: rehearsal`, which nothing else selects; no Service and no route.
 A copy that is being deleted, as one on a node that is gone stays for good, counts neither toward the limit below nor against the next copy, which takes a name of its own.
-Its API server is the render of the tenant's at the step's version, with only these changes:
+Its API server is the render of the tenant's at the step's version, its ServiceAccount issuers the ones `status.serviceAccount.issuers` lists, read live as Workloads reads them, each `--service-account-issuer` in its order, with only these changes:
 
 | the render | the copy |
 |---|---|

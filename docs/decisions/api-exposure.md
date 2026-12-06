@@ -205,7 +205,7 @@ The kubelet's own listener address is a node flag (`--address`, `--node-ip`), wh
 - The tunnel adds a second TLS session to every in-cluster API connection, not to kubelets or users; the phase 2 gate measures the overhead.
 - A `ControlPlane` keeps its advertise address for life, and two whose hostnames collide stop the younger one's routes, not the Gateway.
 - `spec.endpoint` does not change after creation in `v1alpha1` but for a load balancer's `annotations` and `sourceRanges` and konnectivity's `annotations`; moving between modes, or to another `loadBalancer.host` or `loadBalancer.konnectivity.host`, changes the address in every kubeconfig and node.
-- A `loadBalancer` tenant without `host` follows its load balancer: one made again with another address moves the tenant's identity, which strands its nodes and tokens, so a tenant that must outlive its load balancer names `host`.
+- A `loadBalancer` tenant without `host` follows its load balancer: one made again with another address moves the tenant's endpoint, which strands its nodes, so a tenant that must outlive its load balancer names `host`; its ServiceAccount issuer names no endpoint, so its tokens stay valid.
 - Without `konnectivity.host` konnectivity follows its own load balancer: one made again with another address moves konnectivity alone, which reissues konnectivity's serving pair, rolls the API server and renders the agents again, and the tunnel is down until the agents have the new address.
 - A `kubernetes` Endpoints or EndpointSlice edited or deleted inside the tenant comes back within Tenant's apply period, not within the lease reconciler's 10 seconds.
 

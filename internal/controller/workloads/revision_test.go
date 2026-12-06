@@ -834,7 +834,7 @@ func TestAHeldPassReadsTheStoredRoutes(t *testing.T) {
 			return c.List(ctx, list, opts...)
 		},
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*lodiav1alpha1.ControlPlane); !ok {
+			if _, ok := obj.(*lodiav1alpha1.ControlPlane); !ok && key.Name != "dev-kube-apiserver" {
 				gets.Add(1)
 			}
 			return c.Get(ctx, key, obj, opts...)

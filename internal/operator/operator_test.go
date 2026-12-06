@@ -349,6 +349,16 @@ func TestSetupRefusesWithAnInformerGateOffBeforeItRegistersAnything(t *testing.T
 	}
 }
 
+func TestSetupRefusesADiscoveryNamespaceOfTheOperatorsOrEtcdDruids(t *testing.T) {
+	for _, namespace := range []string{testInputs.OperatorNamespace, testInputs.EtcdDruidNamespace} {
+		in := testInputs
+		in.Config.Discovery = operator.DiscoveryConfig{URL: "https://oidc.example.com", Namespace: namespace}
+		if _, err := operator.Setup(nil, in); err == nil || !strings.Contains(err.Error(), "discovery.namespace "+namespace) {
+			t.Errorf("Setup with the discovery namespace %s returned %v, want a refusal naming it", namespace, err)
+		}
+	}
+}
+
 type roundTripper func(*http.Request) (*http.Response, error)
 
 func (f roundTripper) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

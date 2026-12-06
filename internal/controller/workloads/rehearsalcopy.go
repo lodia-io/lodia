@@ -5,7 +5,6 @@ package workloads
 
 import (
 	"encoding/csv"
-	"maps"
 	"net"
 	"slices"
 	"strconv"
@@ -92,40 +91,47 @@ func (r rendering) rehearsalCopy(version string, generation int64, quota resourc
 	return &corev1.Pod{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"}, ObjectMeta: meta, Spec: pod}
 }
 
-// copyCommand is the API server's command on the copy's own etcd, with the
-// webhook plugins disabled, no compaction, so that a sweep's continue tokens
-// hold across its passes, and no audit log, so that no request of the copy is
-// recorded as the tenant's; it keeps the audit policy, which kube-apiserver
-// loads before any backend
+// copyCommand is the API server's command, a repeated flag's values in their
+// order, on the copy's own etcd, with the webhook plugins disabled, no
+// compaction, so that a sweep's continue tokens hold across its passes, and no
+// audit log, so that no request of the copy is recorded as the tenant's; it
+// keeps the audit policy, which kube-apiserver loads before any backend
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/server/options/audit.go#L282-L287).
 func copyCommand(command []string) []string {
-	flags := map[string]string{}
+	var flags [][2]string
+	value := func(name string) string {
+		if i := slices.IndexFunc(flags, func(f [2]string) bool { return f[0] == name }); i >= 0 {
+			return flags[i][1]
+		}
+		return ""
+	}
+	set := func(name, value string) {
+		flags = append(slices.DeleteFunc(flags, func(f [2]string) bool { return f[0] == name }), [2]string{name, value})
+	}
 	for _, arg := range command[1:] {
 		name, value, _ := strings.Cut(strings.TrimPrefix(arg, "--"), "=")
-		if strings.HasPrefix(name, "audit-log-") {
+		if strings.HasPrefix(name, "audit-log-") || slices.Contains([]string{"etcd-cafile", "etcd-certfile", "etcd-keyfile"}, name) {
 			continue
 		}
-		flags[name] = value
+		flags = append(flags, [2]string{name, value})
 	}
-	for _, name := range []string{"etcd-cafile", "etcd-certfile", "etcd-keyfile"} {
-		delete(flags, name)
+	set("etcd-servers", copyEtcd)
+	set("etcd-compaction-interval", "0")
+	if enabled, err := plugins(value("enable-admission-plugins")); err == nil {
+		set("enable-admission-plugins", pluginList(slices.DeleteFunc(enabled, func(p string) bool { return slices.Contains(webhookPlugins, p) })))
 	}
-	flags["etcd-servers"] = copyEtcd
-	flags["etcd-compaction-interval"] = "0"
-	if enabled, err := plugins(flags["enable-admission-plugins"]); err == nil {
-		flags["enable-admission-plugins"] = pluginList(slices.DeleteFunc(enabled, func(p string) bool { return slices.Contains(webhookPlugins, p) }))
-	}
-	if disabled, err := plugins(flags["disable-admission-plugins"]); err == nil {
+	if disabled, err := plugins(value("disable-admission-plugins")); err == nil {
 		for _, p := range webhookPlugins {
 			if !slices.Contains(disabled, p) {
 				disabled = append(disabled, p)
 			}
 		}
-		flags["disable-admission-plugins"] = pluginList(disabled)
+		set("disable-admission-plugins", pluginList(disabled))
 	}
+	slices.SortStableFunc(flags, func(a, b [2]string) int { return strings.Compare(a[0], b[0]) })
 	out := []string{command[0]}
-	for _, name := range slices.Sorted(maps.Keys(flags)) {
-		out = append(out, "--"+name+"="+flags[name])
+	for _, f := range flags {
+		out = append(out, "--"+f[0]+"="+f[1])
 	}
 	return out
 }

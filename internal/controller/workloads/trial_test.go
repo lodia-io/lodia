@@ -847,35 +847,63 @@ func TestAHeldPassOverTheGrantsWaitHoldsTheGrantUnderARefusalItsTrialFinds(t *te
 	}
 }
 
-func TestAHeldPassOverTheGrantsWaitHoldsTheGrantWhileTheAuthenticationConfigurationIsRefused(t *testing.T) {
-	jwt := oidc()
-	jwt[0].Issuer.URL = "https://" + lbAddress
-	cp := controlPlane(t, loadBalancer(), func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		spec.Paused = new(true)
-		withJWT(jwt)(spec)
+const (
+	heldFirst = "https://first.example.com/lodia"
+	heldMoved = "https://oidc.example.com/lodia"
+)
+
+func heldAt(url string) *workloads.Reconciler {
+	r := operatorAt(unpaused(), next)
+	r.DiscoveryURL = url
+	return r
+}
+
+func publishedHeld(t *testing.T, spec func(*lodiav1alpha1.ControlPlaneSpec), named bool) *lodiav1alpha1.ControlPlane {
+	t.Helper()
+	cp := controlPlane(t, loadBalancer(), func(s *lodiav1alpha1.ControlPlaneSpec) {
+		s.Paused = new(true)
+		spec(s)
 	}, closedWindow)
+	if named {
+		jwt := oidc()
+		jwt[0].Issuer.URL = heldMoved + "/" + string(cp.UID)
+		changeSpec(t, cp, withJWT(jwt))
+	}
 	setTargetAt(t, cp, version, previous)
-	held := operatorAt(unpaused(), next)
-	passOf(t, held, cp)
+	passOf(t, heldAt(heldFirst), cp)
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
 	inputsReadyBesidesTheTarget(t, cp)
-	passOf(t, held, cp)
+	passOf(t, heldAt(heldFirst), cp)
 	for _, component := range componentNames {
 		markAvailable(t, deployment(t, cp, component))
 	}
-	refused := waitingForTheGrant(previous) + "; " + notWritten + overlapErrors("https://"+lbAddress) + servesNone
+	return cp
+}
+
+func public(s *lodiav1alpha1.ControlPlaneSpec) {
+	s.ServiceAccount = &lodiav1alpha1.ServiceAccount{Discovery: lodiav1alpha1.ServiceAccountDiscoveryPublic}
+}
+
+func movedIssuerRefused(cp *lodiav1alpha1.ControlPlane) string {
+	moved := heldMoved + "/" + string(cp.UID)
+	return notWritten + overlapErrors(moved, heldFirst+"/"+string(cp.UID)) + unserved(heldFirst+"/"+string(cp.UID), moved)
+}
+
+func TestAHeldPassOverTheGrantsWaitHoldsTheGrantWhileTheAuthenticationConfigurationIsRefused(t *testing.T) {
+	cp := publishedHeld(t, public, true)
+	refused := waitingForTheGrant(previous) + "; " + movedIssuerRefused(cp)
+	g := get(t, cp).Generation
 	for _, pass := range []string{"a held pass", "the next held pass"} {
-		passOf(t, held, cp)
-		if err := expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonAuthenticationInvalid, refused); err != nil {
+		passOf(t, heldAt(heldMoved), cp)
+		if err := expectAt(cp, g, metav1.ConditionFalse, lodiav1alpha1.ReasonAuthenticationInvalid, refused); err != nil {
 			t.Fatalf("%s: %v", pass, err)
 		}
 	}
 	if got := lifecyclePassThrough(t, unpaused(), cp, next).Status.Target.OperatorRevision; got != previous {
 		t.Errorf("Lifecycle granted %s over the refusal", got)
 	}
-	setIngress(t, cp, corev1.LoadBalancerIngress{IP: "203.0.113.20"})
-	passOf(t, held, cp)
-	if err := expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, waitingForTheGrant(previous)); err != nil {
+	passOf(t, heldAt(heldFirst), cp)
+	if err := expectAt(cp, g, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, waitingForTheGrant(previous)); err != nil {
 		t.Fatal(err)
 	}
 	if got := lifecyclePassThrough(t, unpaused(), cp, next).Status.Target.OperatorRevision; got != next {
@@ -884,31 +912,32 @@ func TestAHeldPassOverTheGrantsWaitHoldsTheGrantWhileTheAuthenticationConfigurat
 }
 
 func TestAHeldWaitOverTheGrantsWaitUnderARefusalKeepsThatWait(t *testing.T) {
-	jwt := oidc()
-	jwt[0].Issuer.URL = "https://" + lbAddress
 	for _, c := range []struct {
 		name                  string
 		spec                  func(*lodiav1alpha1.ControlPlaneSpec)
-		refuse                func(t *testing.T, cp *lodiav1alpha1.ControlPlane) (end func())
+		named                 bool
+		refuse                func(t *testing.T, cp *lodiav1alpha1.ControlPlane, held *workloads.Reconciler) (refusal string, end func())
 		refuses               bool
 		input, lost, restored string
-		reason, refusal       string
+		reason                string
 	}{
 		{
-			name: "the authentication configuration",
-			spec: withJWT(jwt),
-			refuse: func(t *testing.T, cp *lodiav1alpha1.ControlPlane) func() {
-				return func() { setIngress(t, cp, corev1.LoadBalancerIngress{IP: "203.0.113.20"}) }
+			name:  "the authentication configuration",
+			spec:  public,
+			named: true,
+			refuse: func(_ *testing.T, cp *lodiav1alpha1.ControlPlane, held *workloads.Reconciler) (string, func()) {
+				held.DiscoveryURL = heldMoved
+				return movedIssuerRefused(cp), func() { held.DiscoveryURL = heldFirst }
 			},
 			input: lodiav1alpha1.ConditionCertificatesReady, lost: "Issuing", restored: "Issued",
-			reason: lodiav1alpha1.ReasonAuthenticationInvalid, refusal: notWritten + overlapErrors("https://"+lbAddress) + servesNone,
+			reason: lodiav1alpha1.ReasonAuthenticationInvalid,
 		},
 		{
 			name: "a refused dry run",
 			spec: func(*lodiav1alpha1.ControlPlaneSpec) {},
-			refuse: func(t *testing.T, cp *lodiav1alpha1.ControlPlane) func() {
+			refuse: func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *workloads.Reconciler) (string, func()) {
 				binding := refuseScheduler(t, cp.Namespace)
-				return func() {
+				return triedScheduler, func() {
 					if err := k8s.Delete(t.Context(), binding); err != nil {
 						t.Fatal(err)
 					}
@@ -916,24 +945,14 @@ func TestAHeldWaitOverTheGrantsWaitUnderARefusalKeepsThatWait(t *testing.T) {
 			},
 			refuses: true,
 			input:   lodiav1alpha1.ConditionDatastoreReady, lost: lodiav1alpha1.ReasonQuorumLost, restored: "Ready",
-			reason: lodiav1alpha1.ReasonRefused, refusal: triedScheduler,
+			reason: lodiav1alpha1.ReasonRefused,
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			cp := controlPlane(t, loadBalancer(), func(spec *lodiav1alpha1.ControlPlaneSpec) {
-				spec.Paused = new(true)
-				c.spec(spec)
-			}, closedWindow)
-			setTargetAt(t, cp, version, previous)
-			held := operatorAt(unpaused(), next)
-			passOf(t, held, cp)
-			setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
-			inputsReadyBesidesTheTarget(t, cp)
-			passOf(t, held, cp)
-			for _, component := range componentNames {
-				markAvailable(t, deployment(t, cp, component))
-			}
-			end := c.refuse(t, cp)
+			cp := publishedHeld(t, c.spec, c.named)
+			held := heldAt(heldFirst)
+			refusal, end := c.refuse(t, cp, held)
+			g := get(t, cp).Generation
 			for _, step := range []struct {
 				name string
 				set  func()
@@ -946,7 +965,7 @@ func TestAHeldWaitOverTheGrantsWaitUnderARefusalKeepsThatWait(t *testing.T) {
 				if err := heldPass(t, held, cp); c.refuses != apistatus.Refused(err) || !c.refuses && err != nil {
 					t.Fatalf("%s returned %v", step.name, err)
 				}
-				if err := expectAt(cp, 1, metav1.ConditionFalse, c.reason, waitingForTheGrant(previous)+"; "+c.refusal); err != nil {
+				if err := expectAt(cp, g, metav1.ConditionFalse, c.reason, waitingForTheGrant(previous)+"; "+refusal); err != nil {
 					t.Fatalf("%s: %v", step.name, err)
 				}
 			}
@@ -958,7 +977,7 @@ func TestAHeldWaitOverTheGrantsWaitUnderARefusalKeepsThatWait(t *testing.T) {
 				if err := heldPass(t, held, cp); err != nil {
 					return err
 				}
-				return expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, waitingForTheGrant(previous))
+				return expectAt(cp, g, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, waitingForTheGrant(previous))
 			})
 			if got := lifecyclePassThrough(t, unpaused(), cp, next).Status.Target.OperatorRevision; got != next {
 				t.Errorf("Lifecycle left status.target.operatorRevision at %s once the refusal ended, want %s at once", got, next)

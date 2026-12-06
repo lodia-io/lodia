@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -261,7 +262,7 @@ func TestARefusedPassKeepsOnlyThisControlPlanesFileThatLoadsAndSaysWhatTheAPISer
 		t.Fatal(err)
 	}
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "dev-uid"}}
-	endpoint := &lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "203.0.113.10", Port: lodiav1alpha1.APIServerServicePort}}
+	plan := planIssuers(issuerInputs{wanted: "https://kubernetes.default.svc.cluster.local", now: time.Now()})
 	jwt := acceptance()
 	cp.Spec.APIServer = &lodiav1alpha1.APIServer{Authentication: &lodiav1alpha1.Authentication{JWT: jwt}}
 	valid, _, err := configMaps(cp)
@@ -307,11 +308,11 @@ func TestARefusedPassKeepsOnlyThisControlPlanesFileThatLoadsAndSaysWhatTheAPISer
 			for _, revision := range []string{"", "held"} {
 				fake := fake.NewClientBuilder().WithScheme(scheme).WithObjects(c.stored...).Build()
 				r := &Reconciler{Client: fake, Reader: fake, Revision: revision}
-				refusal, err := r.refusal(cp, endpoint, config)
+				refusal, err := r.refusal(cp, plan.checked, config)
 				if err != nil {
 					t.Fatal(err)
 				}
-				written, served, err := r.validated(t.Context(), cp, endpoint, refusal, config, hashed)
+				written, served, err := r.validated(t.Context(), cp, plan, refusal, nil, config, hashed)
 				if err != nil {
 					t.Fatal(err)
 				}

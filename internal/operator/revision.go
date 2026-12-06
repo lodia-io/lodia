@@ -28,7 +28,7 @@ func (in Inputs) Revision() (string, error) {
 	if !utf8.ValidString(in.Version) {
 		return "", fmt.Errorf("the operator's version %q is not UTF-8, which status fields would not hold as written", in.Version)
 	}
-	rendered, err := json.Marshal([]any{in.Config.Network, in.Config.Defaults.Resources})
+	rendered, err := json.Marshal([]any{in.Config.Network, in.Config.Defaults.Resources, in.Config.Discovery.URL})
 	if err != nil {
 		return "", fmt.Errorf("encode the configuration for the operator revision: %w", err)
 	}

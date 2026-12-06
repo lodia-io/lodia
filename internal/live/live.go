@@ -5,8 +5,8 @@
 // status.snapshots, status.restore and status.memberRestore with
 // status.components, which it
 // ends MemberRestored on, Workloads' status.components and status.endpoint
-// with status.memberRestore, which it renders from, the
-// rehearsal's status.rehearsal, Tenant's status.addons with status.components,
+// with status.memberRestore and status.serviceAccount, which it renders from,
+// the rehearsal's status.rehearsal with status.serviceAccount, Tenant's status.addons with status.components,
 // which it renders from, PKI's
 // status.credentials and Health's status.nodes and status.health,
 // and for Lifecycle's decisions the whole object, as the API server holds
@@ -55,26 +55,27 @@ func Datastore(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.Cont
 }
 
 // Components replaces cp's status.components, status.endpoint,
-// status.memberRestore and its conditions of the given types with the API
-// server's, read through reader, which must not be a cache.
+// status.memberRestore, status.serviceAccount and its conditions of the given
+// types with the API server's, read through reader, which must not be a
+// cache.
 func Components(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane, conditionTypes ...string) error {
 	current, err := conditions(ctx, reader, cp, conditionTypes)
 	if err != nil {
 		return err
 	}
-	cp.Status.Components, cp.Status.Endpoint, cp.Status.MemberRestore = current.Status.Components, current.Status.Endpoint, current.Status.MemberRestore
+	cp.Status.Components, cp.Status.Endpoint, cp.Status.MemberRestore, cp.Status.ServiceAccount = current.Status.Components, current.Status.Endpoint, current.Status.MemberRestore, current.Status.ServiceAccount
 	return nil
 }
 
-// Rehearsal replaces cp's status.rehearsal and its conditions of the given
-// types with the API server's, read through reader, which must not be a
-// cache.
+// Rehearsal replaces cp's status.rehearsal, status.serviceAccount, which the
+// copy renders from, and its conditions of the given types with the API
+// server's, read through reader, which must not be a cache.
 func Rehearsal(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane, conditionTypes ...string) error {
 	current, err := conditions(ctx, reader, cp, conditionTypes)
 	if err != nil {
 		return err
 	}
-	cp.Status.Rehearsal = current.Status.Rehearsal
+	cp.Status.Rehearsal, cp.Status.ServiceAccount = current.Status.Rehearsal, current.Status.ServiceAccount
 	return nil
 }
 

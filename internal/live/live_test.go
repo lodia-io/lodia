@@ -50,7 +50,8 @@ func held(t *testing.T) (client.Reader, *lodiav1alpha1.ControlPlane) {
 				InCluster:    lodiav1alpha1.HostPort{Host: lodiav1alpha1.DefaultAdvertiseAddress, Port: 6443},
 				Tunnel:       lodiav1alpha1.HostPort{Host: "tunnel.dev.example.com", Port: 443},
 			},
-			Addons: &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: "v1.37.1"}},
+			Addons:         &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: "v1.37.1"}},
+			ServiceAccount: lodiav1alpha1.ServiceAccountStatus{Issuers: []lodiav1alpha1.ServiceAccountIssuer{{URL: "https://kubernetes.default.svc.cluster.local"}}},
 			Components: &lodiav1alpha1.ComponentsStatus{
 				APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{
 					RolloutCount: lodiav1alpha1.RolloutCount{Count: lodiav1alpha1.Count{Total: new(int32(2)), Ready: new(int32(2))}, Updated: new(int32(2))},
@@ -115,8 +116,8 @@ func TestComponentsTakesTheAPIServersStatus(t *testing.T) {
 	if err := live.Components(t.Context(), reader, cp, lodiav1alpha1.ConditionAPIServerReady); err != nil {
 		t.Fatal(err)
 	}
-	if !equality.Semantic.DeepEqual(cp.Status.Components, server.Status.Components) || !equality.Semantic.DeepEqual(cp.Status.Endpoint, server.Status.Endpoint) || !equality.Semantic.DeepEqual(cp.Status.MemberRestore, server.Status.MemberRestore) {
-		t.Errorf("status.components %+v, status.endpoint %+v and status.memberRestore %+v, want the API server's %+v, %+v and %+v", cp.Status.Components, cp.Status.Endpoint, cp.Status.MemberRestore, server.Status.Components, server.Status.Endpoint, server.Status.MemberRestore)
+	if !equality.Semantic.DeepEqual(cp.Status.Components, server.Status.Components) || !equality.Semantic.DeepEqual(cp.Status.Endpoint, server.Status.Endpoint) || !equality.Semantic.DeepEqual(cp.Status.MemberRestore, server.Status.MemberRestore) || !equality.Semantic.DeepEqual(cp.Status.ServiceAccount, server.Status.ServiceAccount) {
+		t.Errorf("status.components %+v, status.endpoint %+v, status.memberRestore %+v and status.serviceAccount %+v, want the API server's %+v, %+v, %+v and %+v", cp.Status.Components, cp.Status.Endpoint, cp.Status.MemberRestore, cp.Status.ServiceAccount, server.Status.Components, server.Status.Endpoint, server.Status.MemberRestore, server.Status.ServiceAccount)
 	}
 	for _, c := range []struct {
 		conditionType string
@@ -200,6 +201,17 @@ func TestNodesTakesTheAPIServersStatus(t *testing.T) {
 	}
 	if len(cp.Status.Datastore.Endpoints) > 0 || cp.Status.Endpoint != (lodiav1alpha1.EndpointStatus{}) {
 		t.Errorf("status.datastore %+v and status.endpoint %+v, want the cache's, none", cp.Status.Datastore, cp.Status.Endpoint)
+	}
+}
+
+func TestRehearsalTakesTheAPIServersStatus(t *testing.T) {
+	reader, server := held(t)
+	cp := cachedAs(server.UID)
+	if err := live.Rehearsal(t.Context(), reader, cp); err != nil {
+		t.Fatal(err)
+	}
+	if !equality.Semantic.DeepEqual(cp.Status.ServiceAccount, server.Status.ServiceAccount) || cp.Status.Endpoint != (lodiav1alpha1.EndpointStatus{}) {
+		t.Errorf("status.serviceAccount %+v and status.endpoint %+v, want the API server's %+v and the cache's, none", cp.Status.ServiceAccount, cp.Status.Endpoint, server.Status.ServiceAccount)
 	}
 }
 

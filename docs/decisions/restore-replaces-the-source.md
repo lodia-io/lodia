@@ -8,7 +8,7 @@ The `Backup`, its seal and its copy, the restore and the hold until the release 
 **A restore replaces.**
 A `ControlPlane` with `spec.restoreFrom` starts its etcd from a `Backup` of another `ControlPlane`, its source, and takes the source's place: the same objects, their UIDs, the volumes and load balancers they name.
 Cloning beside a live source is left to tools that restore through the API, such as Velero, which give every object a new UID ([restore.go](https://github.com/vmware-tanzu/velero/blob/v1.18.4/pkg/restore/restore.go#L2416-L2435)).
-The restored `ControlPlane` gets new CAs, a new ServiceAccount key and a new encryption key first in its configuration, so the source's nodes and tokens are not trusted, and nodes join it anew; a restore that keeps the source's CAs is phase 3's.
+The restored `ControlPlane` gets new CAs, a new ServiceAccount key and a new encryption key first in its configuration, so the source's nodes and tokens are not trusted, and nodes join it anew; under `serviceAccount.discovery: Public` its new UID makes it a new issuer, which the platform registers with its clouds again; a restore that keeps the source's CAs, or its issuer, is phase 3's.
 
 **Inert until released.**
 The controller manager runs only once `spec.restoreFrom.release` is `Released` and no `ControlPlane` with the Backup's source UID exists in the namespace.

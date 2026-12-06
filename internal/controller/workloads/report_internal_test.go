@@ -239,29 +239,39 @@ func TestTheAPIServerReportsTheEndpointItsDeploymentWasLastWrittenFor(t *testing
 		{"rendered, the Deployment gone before its first roll finished", &lodiav1alpha1.APIServerStatus{ComponentStatus: neverRolled, Endpoint: before}, nil, &moved, nil},
 		{"nothing reported without a Deployment or a report", nil, nil, &moved, nil},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			cp := &lodiav1alpha1.ControlPlane{}
-			if c.previous != nil {
-				cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: *c.previous}
-			}
-			controlled := map[string]*appsv1.Deployment{}
-			if c.deployment != nil {
-				controlled[apiServer] = c.deployment
-			}
-			got, err := (&Reconciler{}).components(t.Context(), cp, controlled, c.rendered)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var report lodiav1alpha1.APIServerStatus
-			if got != nil {
-				report = got.APIServer
-			}
-			switch {
-			case c.want == nil && report != (lodiav1alpha1.APIServerStatus{}):
-				t.Errorf("the API server reports %+v, want no report", report)
-			case c.want != nil && (report.ComponentStatus == (lodiav1alpha1.ComponentStatus{}) || report.Endpoint != *c.want):
-				t.Errorf("the API server reports %+v, want a report with the endpoint %+v", report, *c.want)
-			}
-		})
+		for mode, endpoint := range map[string]lodiav1alpha1.Endpoint{
+			"nodePort":     {NodePort: &lodiav1alpha1.NodePortEndpoint{}},
+			"loadBalancer": {LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
+			"gateway":      {Gateway: lodiav1alpha1.GatewayEndpoint{ParentRef: lodiav1alpha1.ParentReference{Name: "shared"}}},
+		} {
+			t.Run(c.name+" in "+mode+" mode", func(t *testing.T) {
+				cp := &lodiav1alpha1.ControlPlane{Spec: lodiav1alpha1.ControlPlaneSpec{Endpoint: endpoint}}
+				if c.previous != nil {
+					cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: *c.previous}
+				}
+				controlled := map[string]*appsv1.Deployment{}
+				if c.deployment != nil {
+					controlled[apiServer] = c.deployment
+				}
+				got, err := (&Reconciler{}).components(t.Context(), cp, controlled, c.rendered)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var report lodiav1alpha1.APIServerStatus
+				if got != nil {
+					report = got.APIServer
+				}
+				want := c.want
+				if want != nil && mode != "nodePort" {
+					want = &none
+				}
+				switch {
+				case want == nil && report != (lodiav1alpha1.APIServerStatus{}):
+					t.Errorf("the API server reports %+v, want no report", report)
+				case want != nil && (report.ComponentStatus == (lodiav1alpha1.ComponentStatus{}) || report.Endpoint != *want):
+					t.Errorf("the API server reports %+v, want a report with the endpoint %+v", report, *want)
+				}
+			})
+		}
 	}
 }

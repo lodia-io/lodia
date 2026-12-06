@@ -38,6 +38,7 @@ import (
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/controller/tenant"
 	"go.lodia.io/lodia/internal/controller/workloads"
+	"go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/envoygateway"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/fence"
@@ -234,7 +235,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 			Clock:               clock.RealClock{},
 			Dial:                in.Dial,
 		},
-		requests: &pki.KubeconfigRequestReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Clock: clock.RealClock{}, PolicyGrace: 10 * time.Second},
+		requests: &pki.KubeconfigRequestReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Clock: clock.RealClock{}, PolicyGrace: discovery.PolicyGrace},
 		datastore: &datastore.Reconciler{
 			Client:            mgr.GetClient(),
 			Reader:            mgr.GetAPIReader(),
@@ -254,7 +255,10 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 		tenant:    &tenant.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: secrets, ApplyPeriod: 10 * time.Minute, TunnelImage: in.TunnelImage, Revision: revision, Dial: in.Dial},
 		health:    newHealth(mgr.GetClient(), mgr.GetAPIReader(), secrets, in.Config.Health),
 		nodes:     newNodes(mgr.GetClient(), mgr.GetAPIReader(), secrets, in.Config.Health),
-		workloads: &workloads.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), SignerImage: in.SignerImage, TunnelImage: in.TunnelImage, GatewayAPI: in.Served.GatewayAPI, BackendTrafficPolicy: in.Served.BackendTrafficPolicy, Revision: revision, Network: in.Config.Network, Resources: in.Config.Defaults.Resources},
+		workloads: &workloads.Reconciler{
+			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), SignerImage: in.SignerImage, TunnelImage: in.TunnelImage, GatewayAPI: in.Served.GatewayAPI, BackendTrafficPolicy: in.Served.BackendTrafficPolicy,
+			Revision: revision, Network: in.Config.Network, Resources: in.Config.Defaults.Resources, DiscoveryURL: in.Config.Discovery.URL,
+		},
 		rehearsal: newRehearsal(mgr.GetClient(), mgr.GetAPIReader(), secrets, druid, in),
 	}
 	c.health.DialContext, c.nodes.DialContext = in.Dial, in.Dial
@@ -271,6 +275,9 @@ func Setup(mgr ctrl.Manager, in Inputs) (*Sources, error) {
 	revision, err := in.Revision()
 	if err != nil {
 		return nil, err
+	}
+	if d := in.Config.Discovery; d.URL != "" && (d.Namespace == in.OperatorNamespace || d.Namespace == in.EtcdDruidNamespace) {
+		return nil, fmt.Errorf("discovery.namespace %s is the operator's or etcd-druid's: the discovery documents and their server take a namespace of their own", d.Namespace)
 	}
 	workers := in.Config.Controllers
 	c := newControllers(mgr, in, revision)
@@ -340,7 +347,7 @@ func newLifecycle(c client.Client, reader client.Reader, cfg Config, statusSync 
 func newRehearsal(c client.Client, reader, secrets client.Reader, druid *etcddruid.Engine, in Inputs) *workloads.RehearsalReconciler {
 	return &workloads.RehearsalReconciler{
 		Client: c, Reader: reader, Secrets: secrets, Clock: clock.RealClock{}, SignerImage: in.SignerImage, OperatorNamespace: in.OperatorNamespace,
-		Network: in.Config.Network, Resources: in.Config.Defaults.Resources, Druid: druid,
+		Network: in.Config.Network, Resources: in.Config.Defaults.Resources, DiscoveryURL: in.Config.Discovery.URL, Druid: druid,
 		MaxConcurrent: in.Config.Fleet.MaxConcurrentRehearsals, Timeout: healthTimeout, Dial: in.Dial,
 	}
 }
