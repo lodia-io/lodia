@@ -875,7 +875,7 @@ func TestAHeldPassListsTheIssuersOfTheTemplateTheAPIServerHolds(t *testing.T) {
 	}
 	plan := planIssuers(issuerInputs{status: []lodiav1alpha1.ServiceAccountIssuer{{URL: sURL}, {URL: wURL}}, stored: stored, wanted: wURL, unset: defaultURL, held: true, revision: running, now: start})
 	render := at(plan.render)
-	_, template, err := r.writeObjects(t.Context(), cp, nil, []client.Object{render}, []client.Object{render}, &trial{}, true)
+	_, template, err := r.writeObjects(t.Context(), cp, nil, []client.Object{render}, nil, &trial{}, true)
 	if err != nil {
 		t.Fatal(err)
 	}

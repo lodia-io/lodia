@@ -16,8 +16,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -368,12 +371,9 @@ func (r *Reconciler) keySet(ctx context.Context, cp *lodiav1alpha1.ControlPlane)
 // writeDocuments applies doc, on a held pass too, and returns the ConfigMap
 // the API server stores.
 func (r *Reconciler) writeDocuments(ctx context.Context, doc *corev1.ConfigMap) (*corev1.ConfigMap, error) {
-	applied, err := applyConfiguration(doc)
+	applied, err := r.applied(ctx, doc)
 	if err != nil {
 		return nil, err
-	}
-	if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(applied), client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		return nil, fmt.Errorf("apply ConfigMap %s/%s: %w", doc.Namespace, doc.Name, err)
 	}
 	written := &corev1.ConfigMap{}
 	return written, runtime.DefaultUnstructuredConverter.FromUnstructured(applied.Object, written)
@@ -392,7 +392,7 @@ func (r *Reconciler) documentsOf(_ context.Context, doc client.Object) []reconci
 // ControlPlane whose public issuer the spec wants or status lists.
 func (r *Reconciler) publishing(ctx context.Context, _ client.Object) []reconcile.Request {
 	list := &lodiav1alpha1.ControlPlaneList{}
-	if err := r.List(ctx, list); err != nil {
+	if err := r.List(ctx, list, client.UnsafeDisableDeepCopy); err != nil {
 		logf.FromContext(ctx).Error(err, "list the ControlPlanes whose discovery documents the write policy guards")
 		return nil
 	}
@@ -405,4 +405,25 @@ func (r *Reconciler) publishing(ctx context.Context, _ client.Object) []reconcil
 		}
 	}
 	return out
+}
+
+// mappedOnce enqueues what fn maps an event's object to, an update's new
+// object alone.
+func mappedOnce(fn handler.MapFunc) handler.EventHandler {
+	enqueue := func(ctx context.Context, obj client.Object, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+		for _, req := range fn(ctx, obj) {
+			q.Add(req)
+		}
+	}
+	return handler.Funcs{
+		CreateFunc: func(ctx context.Context, e event.CreateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			enqueue(ctx, e.Object, q)
+		},
+		UpdateFunc: func(ctx context.Context, e event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			enqueue(ctx, e.ObjectNew, q)
+		},
+		DeleteFunc: func(ctx context.Context, e event.DeleteEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			enqueue(ctx, e.Object, q)
+		},
+	}
 }

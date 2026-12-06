@@ -5,6 +5,7 @@ package workloads
 
 import (
 	"encoding/csv"
+	"maps"
 	"net"
 	"slices"
 	"strconv"
@@ -98,40 +99,32 @@ func (r rendering) rehearsalCopy(version string, generation int64, quota resourc
 // keeps the audit policy, which kube-apiserver loads before any backend
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/server/options/audit.go#L282-L287).
 func copyCommand(command []string) []string {
-	var flags [][2]string
-	value := func(name string) string {
-		if i := slices.IndexFunc(flags, func(f [2]string) bool { return f[0] == name }); i >= 0 {
-			return flags[i][1]
-		}
-		return ""
-	}
-	set := func(name, value string) {
-		flags = append(slices.DeleteFunc(flags, func(f [2]string) bool { return f[0] == name }), [2]string{name, value})
-	}
+	flags := map[string][]string{}
 	for _, arg := range command[1:] {
 		name, value, _ := strings.Cut(strings.TrimPrefix(arg, "--"), "=")
 		if strings.HasPrefix(name, "audit-log-") || slices.Contains([]string{"etcd-cafile", "etcd-certfile", "etcd-keyfile"}, name) {
 			continue
 		}
-		flags = append(flags, [2]string{name, value})
+		flags[name] = append(flags[name], value)
 	}
-	set("etcd-servers", copyEtcd)
-	set("etcd-compaction-interval", "0")
-	if enabled, err := plugins(value("enable-admission-plugins")); err == nil {
-		set("enable-admission-plugins", pluginList(slices.DeleteFunc(enabled, func(p string) bool { return slices.Contains(webhookPlugins, p) })))
+	flags["etcd-servers"] = []string{copyEtcd}
+	flags["etcd-compaction-interval"] = []string{"0"}
+	if enabled, err := plugins(strings.Join(flags["enable-admission-plugins"], ",")); err == nil {
+		flags["enable-admission-plugins"] = []string{pluginList(slices.DeleteFunc(enabled, func(p string) bool { return slices.Contains(webhookPlugins, p) }))}
 	}
-	if disabled, err := plugins(value("disable-admission-plugins")); err == nil {
+	if disabled, err := plugins(strings.Join(flags["disable-admission-plugins"], ",")); err == nil {
 		for _, p := range webhookPlugins {
 			if !slices.Contains(disabled, p) {
 				disabled = append(disabled, p)
 			}
 		}
-		set("disable-admission-plugins", pluginList(disabled))
+		flags["disable-admission-plugins"] = []string{pluginList(disabled)}
 	}
-	slices.SortStableFunc(flags, func(a, b [2]string) int { return strings.Compare(a[0], b[0]) })
 	out := []string{command[0]}
-	for _, f := range flags {
-		out = append(out, "--"+f[0]+"="+f[1])
+	for _, name := range slices.Sorted(maps.Keys(flags)) {
+		for _, value := range flags[name] {
+			out = append(out, "--"+name+"="+value)
+		}
 	}
 	return out
 }

@@ -173,9 +173,10 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(controlPlaneOf), builder.WithPredicates(watched)).
 		Watches(&lodiav1alpha1.ControlPlane{}, handler.EnqueueRequestsFromMapFunc(r.replacements))
 	if r.DiscoveryURL != "" {
+		changed := builder.WithPredicates(predicate.ResourceVersionChangedPredicate{})
 		b = b.WatchesMetadata(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.documentsOf)).
-			Watches(&admissionregistrationv1.ValidatingAdmissionPolicy{}, handler.EnqueueRequestsFromMapFunc(r.publishing)).
-			Watches(&admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, handler.EnqueueRequestsFromMapFunc(r.publishing))
+			Watches(&admissionregistrationv1.ValidatingAdmissionPolicy{}, mappedOnce(r.publishing), changed).
+			Watches(&admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, mappedOnce(r.publishing), changed)
 	}
 	if r.GatewayAPI {
 		if err := mgr.GetFieldIndexer().IndexField(context.Background(), &gatewayv1.TLSRoute{}, hostnamesIndex, routeHostnames); err != nil {
@@ -444,8 +445,8 @@ func (r *Reconciler) rollout(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 	if waiting != nil {
 		return report(*waiting), nil
 	}
-	deployments, all, tries := objects(in)
-	stopped, template, err := r.writeObjects(ctx, cp, endpoint, all, tries, tried, !in.waited)
+	deployments, all, grant := objects(in, plan.checked)
+	stopped, template, err := r.writeObjects(ctx, cp, endpoint, all, grant, tried, !in.waited)
 	if stopped != nil || err != nil {
 		return stopped, err
 	}
@@ -508,9 +509,6 @@ type inputs struct {
 	// waited says that a held wait for one of the two conditions renders
 	// past it to try the grant's writes, and writes nothing.
 	waited bool
-	// checked are the ServiceAccount issuers the grant's first pass renders,
-	// which a held pass's dry run of the API server's Deployment sends.
-	checked []string
 }
 
 // inputs waits, in this order, for the target, the two conditions, the
@@ -618,7 +616,6 @@ func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		served:        served,
 		pending:       pending,
 		waited:        waited,
-		checked:       plan.checked,
 	}, nil, nil
 }
 
@@ -701,34 +698,34 @@ func (r *Reconciler) validated(ctx context.Context, cp *lodiav1alpha1.ControlPla
 	written := slices.Clone(config)
 	written[slices.IndexFunc(written, func(c *corev1.ConfigMap) bool { return c.Name == replacement.Name })] = replacement
 	kept := slices.DeleteFunc(slices.Clone(config), func(c *corev1.ConfigMap) bool { return c.Name == replacement.Name })
-	replaced, none, last := servesNone, servesNone, servesLast
-	switch {
-	case refused == "":
-		replaced, none, last = "", "", ""
-	case r.held(cp):
-		replaced = ""
+	serves := servesNone
+	if refused == "" {
+		serves = ""
 	}
 	stored := &corev1.ConfigMap{}
 	err := r.Reader.Get(ctx, client.ObjectKeyFromObject(replacement), stored)
 	switch {
 	case apierrors.IsNotFound(err):
-		return written, none, nil
+		return written, serves, nil
 	case err != nil:
 		return nil, "", fmt.Errorf("read ConfigMap %s: %w", replacement.Name, err)
-	case !metav1.IsControlledBy(stored, cp):
-		return written, replaced, nil
+	case metav1.IsControlledBy(stored, cp):
+		err := r.validate(cp, stored.Data[authenticationFile], plan.accepted(), named(config, cp, "egress-selector").Data[egressFile])
+		if _, invalid := errors.AsType[*authnconfig.Invalid](err); invalid {
+			break
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		if file, err := authnconfig.Decode([]byte(stored.Data[authenticationFile])); err == nil && len(file.JWT) > 0 && serves != "" {
+			serves = servesLast
+		}
+		return kept, serves, nil
 	}
-	err = r.validate(cp, stored.Data[authenticationFile], plan.accepted(), named(config, cp, "egress-selector").Data[egressFile])
-	if _, invalid := errors.AsType[*authnconfig.Invalid](err); invalid {
-		return written, replaced, nil
+	if r.held(cp) {
+		serves = ""
 	}
-	if err != nil {
-		return nil, "", err
-	}
-	if file, err := authnconfig.Decode([]byte(stored.Data[authenticationFile])); err == nil && len(file.JWT) > 0 {
-		return kept, last, nil
-	}
-	return kept, none, nil
+	return written, serves, nil
 }
 
 // storedPolicy is hashed with the audit policy's ConfigMap as stored, while
@@ -811,10 +808,11 @@ func imagesOf(cp *lodiav1alpha1.ControlPlane) (versions.Images, string, string) 
 }
 
 // objects renders what the pass applies, in that order, the Deployments among
-// them, which the apply fills with the API server's status, and what a held
-// pass tries of each by dry run: the same, but the API server's Deployment
-// with the ServiceAccount issuers the grant's first pass renders.
-func objects(in *inputs) ([]*appsv1.Deployment, []client.Object, []client.Object) {
+// them, which the apply fills with the API server's status, and the API
+// server's Deployment with checked, the ServiceAccount issuers the grant's
+// first pass renders, which a held pass tries by dry run in place of the
+// render's, nil when the two render the same issuers.
+func objects(in *inputs, checked []string) ([]*appsv1.Deployment, []client.Object, *appsv1.Deployment) {
 	cp := in.rendering.cp
 	deployments := in.rendering.deployments()
 	if in.unknownReport != "" {
@@ -833,13 +831,12 @@ func objects(in *inputs) ([]*appsv1.Deployment, []client.Object, []client.Object
 	for _, b := range podDisruptionBudgets(cp) {
 		all = append(all, b)
 	}
-	tries := slices.Clone(all)
-	if !slices.Equal(in.checked, in.rendering.issuers) {
-		grant := in.rendering
-		grant.issuers = in.checked
-		tries[slices.IndexFunc(tries, isAPIServer)] = grant.apiServer()
+	if slices.Equal(checked, in.rendering.issuers) {
+		return deployments, all, nil
 	}
-	return deployments, all, tries
+	grant := in.rendering
+	grant.issuers = checked
+	return deployments, all, grant.apiServer()
 }
 
 func isAPIServer(obj client.Object) bool {
@@ -851,14 +848,15 @@ func isAPIServer(obj client.Object) bool {
 // held pass only those that are missing, past each one the API server
 // refuses but for a Deployment that mounts a ConfigMap refused, whose
 // content its restart hash names; a failure that is no answer stops the pass.
-// A held pass that tries the grant sends, in place of every object it does
-// not find refused, the one of tries by dry run too, into tried, a Deployment
-// that mounts a ConfigMap whose dry run is refused aside, as the grant's pass
-// would; without write, a held wait's, it sends them by dry run alone. A
-// non-nil outcome stops the pass at what it reports, the endpoint rendered
-// once a pass the target grants has written the API server's Deployment
-// before the refusal.
-func (r *Reconciler) writeObjects(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpoint *lodiav1alpha1.EndpointStatus, objects, tries []client.Object, tried *trial, write bool) (*outcome, *appsv1.Deployment, error) {
+// A held pass that tries the grant sends every object it does not find
+// refused by dry run too, the API server's Deployment as grant when it is
+// not nil, into tried, a Deployment that mounts a ConfigMap whose dry run is
+// refused aside, as the grant's pass would; without write, a held wait's, it
+// sends them by dry run alone. A non-nil outcome stops the pass at what it
+// reports, the endpoint rendered once a pass the target grants has written
+// the API server's Deployment before the refusal, and the template the write
+// left.
+func (r *Reconciler) writeObjects(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpoint *lodiav1alpha1.EndpointStatus, objects []client.Object, grant *appsv1.Deployment, tried *trial, write bool) (*outcome, *appsv1.Deployment, error) {
 	if held, requeueAfter, err := r.controlledElsewhere(ctx, cp, objects...); err != nil || held != nil {
 		if err != nil {
 			return nil, nil, err
@@ -874,11 +872,14 @@ func (r *Reconciler) writeObjects(ctx context.Context, cp *lodiav1alpha1.Control
 	var rendered *lodiav1alpha1.EndpointStatus
 	var template *appsv1.Deployment
 	trying := r.trying(cp)
-	for i, obj := range objects {
+	for _, obj := range objects {
 		if mountsAny(obj, refused) {
 			continue
 		}
-		render := tries[i].DeepCopyObject().(client.Object)
+		render := obj.DeepCopyObject().(client.Object)
+		if grant != nil && isAPIServer(obj) {
+			render = grant
+		}
 		if write {
 			sent, err := r.apply(ctx, cp, obj)
 			if err != nil {
@@ -917,7 +918,7 @@ func (r *Reconciler) writeObjects(ctx context.Context, cp *lodiav1alpha1.Control
 		if countErr != nil {
 			return nil, nil, errors.Join(refusals, countErr)
 		}
-		return &outcome{endpoint: endpoint, rendered: rendered, template: template, condition: condition}, template, refusals
+		return &outcome{endpoint: endpoint, rendered: rendered, template: template, condition: condition}, nil, refusals
 	}
 	if write && cp.Spec.HighAvailability == (lodiav1alpha1.HighAvailability{}) {
 		if err := r.deletePodDisruptionBudgets(ctx, cp); err != nil {
@@ -2008,14 +2009,24 @@ func (r *Reconciler) apply(ctx context.Context, cp *lodiav1alpha1.ControlPlane, 
 			return false, r.repair(ctx, obj, repair)
 		}
 	}
-	applied, err := applyConfiguration(obj)
+	applied, err := r.applied(ctx, obj)
 	if err != nil {
 		return false, err
 	}
-	if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(applied), client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		return false, fmt.Errorf("apply %s %s: %w", applied.GetKind(), applied.GetName(), err)
-	}
 	return true, runtime.DefaultUnstructuredConverter.FromUnstructured(applied.Object, obj)
+}
+
+// applied writes obj, on a held pass too, and returns the object the API
+// server stores.
+func (r *Reconciler) applied(ctx context.Context, obj client.Object) (*unstructured.Unstructured, error) {
+	applied, err := applyConfiguration(obj)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(applied), client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		return nil, fmt.Errorf("apply %s %s: %w", applied.GetKind(), applied.GetName(), err)
+	}
+	return applied, nil
 }
 
 func restoreAnnotation(obj client.Object) string {

@@ -951,10 +951,7 @@ func command(binary string, flags map[string]string, repeated map[string][]strin
 	for name, extraValue := range extra {
 		value := string(extraValue)
 		own, set := flags[name]
-		_, repeats := repeated[name]
 		switch {
-		case repeats:
-			continue
 		case set && slices.Contains(merged, name):
 			entries := strings.Split(own, ",")
 			for entry := range strings.SplitSeq(value, ",") {
@@ -975,13 +972,11 @@ func command(binary string, flags map[string]string, repeated map[string][]strin
 		}
 		all["feature-gates"] = strings.Join(pairs, ",")
 	}
-	values := maps.Clone(repeated)
-	if values == nil {
-		values = map[string][]string{}
-	}
+	values := map[string][]string{}
 	for name, value := range all {
 		values[name] = []string{value}
 	}
+	maps.Copy(values, repeated)
 	out := []string{binary}
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		for _, value := range values[name] {
