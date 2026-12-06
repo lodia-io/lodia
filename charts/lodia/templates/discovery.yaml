@@ -1,0 +1,262 @@
+{{- if .Values.discovery.url }}
+{{- $namespace := required "discovery.namespace must name the namespace of the discovery documents while discovery.url is set" .Values.discovery.namespace }}
+{{- if eq $namespace .Release.Namespace }}
+{{- fail "discovery.namespace must be a namespace of its own, not the release's" }}
+{{- end }}
+{{- if eq $namespace (include "lodia.etcdDruidNamespace" .) }}
+{{- fail "discovery.namespace must be a namespace of its own, not etcd-druid's" }}
+{{- end }}
+{{- $name := printf "%s-discovery" .Release.Name }}
+{{- $policy := printf "discovery-documents.lodia.io-%s" $namespace }}
+{{- $operator := printf "system:serviceaccount:%s:%s" .Release.Namespace .Release.Name }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $namespace }}
+  labels:
+    {{- merge (dict "pod-security.kubernetes.io/enforce" "restricted") (include "lodia.discoveryLabels" . | fromYaml) (.Values.discovery.namespaceLabels | default dict) | toYaml | nindent 4 }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "lodia.discoveryLabels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "lodia.discoveryLabels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "lodia.discoveryLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-discovery-policy
+  labels:
+    {{- include "lodia.discoveryLabels" . | nindent 4 }}
+rules:
+  - apiGroups: [admissionregistration.k8s.io]
+    resources: [validatingadmissionpolicies, validatingadmissionpolicybindings]
+    resourceNames: [{{ $policy }}]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-discovery-policy
+  labels:
+    {{- include "lodia.discoveryLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Name }}-discovery-policy
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $namespace }}
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "lodia.discoveryLabels" . | nindent 4 }}
+  {{- with .Values.discovery.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "lodia.discoverySelectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "lodia.discoveryLabels" . | nindent 4 }}
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      {{- include "lodia.discoverySelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "lodia.discoverySelectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "lodia.discoverySelectorLabels" . | nindent 14 }}
+      containers:
+        - name: discovery
+          image: {{ include "lodia.image" (dict "image" .Values.tunnelImage "appVersion" .Chart.AppVersion) }}
+          args:
+            - discovery
+            - --url={{ .Values.discovery.url }}
+            - --namespace={{ $namespace }}
+            - --policy={{ $policy }}
+            - --listen=:8080
+            - --probe-listen=:8081
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: probes
+              containerPort: 8081
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probes
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probes
+          env:
+            - name: GOMEMLIMIT
+              value: {{ .Values.discovery.goMemLimit | quote }}
+          resources:
+            {{- toYaml .Values.discovery.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            readOnlyRootFilesystem: true
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "lodia.discoveryLabels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      {{- include "lodia.discoverySelectorLabels" . | nindent 6 }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "lodia.discoveryLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "lodia.discoverySelectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8080
+    - ports:
+        - protocol: TCP
+          port: 8081
+  egress:
+    {{- with .Values.network.managementAPIPorts }}
+    - ports:
+        {{- range . }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    {{- end }}
+    {{- with .Values.network.dnsPorts }}
+    - ports:
+        {{- range . }}
+        - protocol: UDP
+          port: {{ . }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    {{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $policy }}
+  labels:
+    {{- include "lodia.discoveryLabels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ $namespace }}
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [configmaps]
+  validations:
+    - expression: >-
+        request.userInfo.username == '{{ $operator }}' ||
+        !('lodia.io/control-plane' in object.metadata.?labels.orValue({}) ||
+        oldObject != null && 'lodia.io/control-plane' in oldObject.metadata.?labels.orValue({})) ||
+        oldObject != null &&
+        object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) &&
+        object.?data.orValue({}) == oldObject.?data.orValue({}) &&
+        object.?binaryData.orValue({}) == oldObject.?binaryData.orValue({})
+      message: only {{ $operator }} writes a ConfigMap labelled lodia.io/control-plane here, or changes its labels, data or binaryData
+      reason: Forbidden
+    - expression: >-
+        !object.?immutable.orValue(false) ||
+        oldObject != null && oldObject.?immutable.orValue(false)
+      message: no ConfigMap here is made immutable
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $policy }}
+  labels:
+    {{- include "lodia.discoveryLabels" . | nindent 4 }}
+spec:
+  policyName: {{ $policy }}
+  validationActions: [Deny]
+{{- end }}

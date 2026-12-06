@@ -33,3 +33,15 @@ etcd-druid
 {{ required "etcdDruidDeployment must name etcd-druid's Deployment while etcdDruid.enabled is false" .Values.etcdDruidDeployment }}
 {{- end -}}
 {{- end }}
+
+{{- define "lodia.discoverySelectorLabels" -}}
+app.kubernetes.io/name: lodia-discovery
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
+{{- define "lodia.discoveryLabels" -}}
+{{ include "lodia.discoverySelectorLabels" . }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
+{{- end }}

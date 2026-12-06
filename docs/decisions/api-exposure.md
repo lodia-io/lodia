@@ -132,8 +132,8 @@ No Service selects the `hostNetwork` pods, so a proxy that is not ready still se
    The readiness probe runs every 10 seconds with a timeout of 10, over the check's 8 seconds and the probe's own second.
 
 **One image.**
-`lodia-tunnel` is a Go binary on `crypto/tls`, built by ko like `lodia-signer`, that reloads its certificates from their mounted directories; its modes `serve`, `addr` and `proxy` are the sidecar and the node's two containers, `gate` an init container of the API server pod in every mode, the last but for an audited tenant's `audit`, below, and `audit` the sidecar that copies an audited API server's audit log to its stdout.
-Workloads and Tenant render it ([Installation](../README.md#installation)).
+`lodia-tunnel` is a Go binary on `crypto/tls`, built by ko like `lodia-signer`, that reloads its certificates from their mounted directories; its modes `serve`, `addr` and `proxy` are the sidecar and the node's two containers, `gate` an init container of the API server pod in every mode, the last but for an audited tenant's `audit`, below, `audit` the sidecar that copies an audited API server's audit log to its stdout, and `discovery` the server of the tenants' public OIDC discovery on the management cluster.
+Workloads and Tenant render it, and the chart renders `discovery` ([Installation](../README.md#installation)).
 
 **One owner per hostname.**
 Two `TLSRoute`s that claim one SNI on a shared listener are not a conflict to Gateway API, which gives the older the traffic ([gateway_types.go](https://github.com/kubernetes-sigs/gateway-api/blob/v1.6.3/apis/v1/gateway_types.go#L459-L469)), but Envoy Gateway v1.9.3 renders one filter chain per route ([route.go](https://github.com/envoyproxy/gateway/blob/v1.9.3/internal/gatewayapi/route.go#L2433-L2461)), Envoy refuses a listener with two chains that match alike ([filter_chain_manager_impl.cc](https://github.com/envoyproxy/envoy/blob/v1.39.5/source/common/listener_manager/filter_chain_manager_impl.cc#L188-L194)), and the tunnel's red team saw the shared listener stop taking every tenant's changes, and vanish when Envoy restarted.

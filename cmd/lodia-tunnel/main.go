@@ -10,7 +10,9 @@
 // holds kube-apiserver's start until the konnectivity-server beside it holds
 // the tenant's ready agents, or a bound has passed. audit, a native sidecar of
 // every audited API server pod, copies kube-apiserver's audit log to its
-// stdout and writes nothing else there or to stderr.
+// stdout and writes nothing else there or to stderr. discovery, on the
+// management cluster, serves every published tenant's OIDC discovery from the
+// documents the operator writes.
 package main
 
 import (
@@ -20,21 +22,26 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
 	"go.lodia.io/lodia/internal/auditcopy"
+	"go.lodia.io/lodia/internal/discovery"
+	"go.lodia.io/lodia/internal/discoveryserver"
 	"go.lodia.io/lodia/internal/konnectivitygate"
 	"go.lodia.io/lodia/internal/tenantclient"
 	"go.lodia.io/lodia/internal/tunnel"
 )
 
-const usage = "usage: lodia-tunnel serve|addr|proxy|probe|gate|audit [flags]"
+const usage = "usage: lodia-tunnel serve|addr|proxy|probe|gate|audit|discovery [flags]"
 
 const (
 	exitFailed = 1
@@ -77,6 +84,8 @@ func run(args []string, stderr io.Writer) int {
 		return gate(ctx, args[1:], stderr, log)
 	case "audit":
 		return audit(ctx, args[1:], stderr, log)
+	case "discovery":
+		return serveDiscovery(ctx, args[1:], stderr, log)
 	default:
 		_, _ = fmt.Fprintln(stderr, usage)
 		return exitUsage
@@ -212,6 +221,47 @@ func audit(ctx context.Context, args []string, stderr io.Writer, log *slog.Logge
 		return exitUsage
 	}
 	return finish(log, auditcopy.New(*file, *position, os.Stdout).Run(ctx))
+}
+
+// serveDiscovery reads the management API server as its pod's ServiceAccount
+// and exits on a --url the operator would refuse, so a bad value stalls its
+// rollout while the old replicas serve on.
+func serveDiscovery(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger) int {
+	flags := newFlags("discovery", stderr)
+	baseURL := flags.String("url", "", "The base URL of every published tenant's issuer, <url>/<ControlPlane UID>: https, a lowercase DNS host, no port. Required.")
+	namespace := flags.String("namespace", "", "The namespace of the documents' ConfigMaps. Required.")
+	policy := flags.String("policy", "", "The name of the documents' write policy and of its binding. Required.")
+	listen := flags.String("listen", ":8080", "Address the documents are served on.")
+	probeListen := flags.String("probe-listen", ":8081", "Address of /healthz and /readyz.")
+	if code, done := parse(flags, args); done {
+		return code
+	}
+	if *baseURL == "" || *namespace == "" || *policy == "" {
+		log.ErrorContext(ctx, "--url, --namespace and --policy are required")
+		return exitUsage
+	}
+	if err := discovery.ValidateURL(*baseURL); err != nil {
+		log.ErrorContext(ctx, "--url is no base URL of the public discovery", "error", err)
+		return exitUsage
+	}
+	cfg, err := rest.InClusterConfig()
+	if err != nil {
+		return finish(log, err)
+	}
+	server, err := discoveryserver.New(cfg, discoveryserver.Options{URL: *baseURL, Namespace: *namespace, Policy: *policy, ShutdownDelay: 15 * time.Second, Log: log})
+	if err != nil {
+		return finish(log, err)
+	}
+	public, err := (&net.ListenConfig{}).Listen(ctx, "tcp", *listen)
+	if err != nil {
+		return finish(log, err)
+	}
+	probes, err := (&net.ListenConfig{}).Listen(ctx, "tcp", *probeListen)
+	if err != nil {
+		_ = public.Close()
+		return finish(log, err)
+	}
+	return finish(log, server.Serve(ctx, public, probes))
 }
 
 func newFlags(mode string, stderr io.Writer) *flag.FlagSet {

@@ -35,6 +35,14 @@ const (
 	ConfigurationKey = "openid-configuration"
 	JWKSKey          = "jwks"
 
+	// ControlPlaneLabel and ControlPlaneUIDLabel are api/v1alpha1's, which a
+	// test pins: lodia-tunnel does not import the API package.
+	ControlPlaneLabel    = "lodia.io/control-plane"
+	ControlPlaneUIDLabel = "lodia.io/control-plane-uid"
+	// ControlPlaneNamespaceLabel on a documents' ConfigMap names the namespace
+	// of its ControlPlane.
+	ControlPlaneNamespaceLabel = "lodia.io/control-plane-namespace"
+
 	// maxURLLength leaves room for "/" and a UID of 36 characters within the
 	// 255 an AWS IAM OIDC provider's URL may hold.
 	maxURLLength = 218

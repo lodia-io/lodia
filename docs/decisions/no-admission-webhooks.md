@@ -1,7 +1,7 @@
 # Lodia runs no admission webhooks: validation and defaults live in the CRD schema, and the requester's check in an admission policy
 
 Decided 2026-10-25.
-The schema rules, the defaults, the controllers' conditions and the chart's admission policies for `KubeconfigRequest`s and for the delete of a `ControlPlane`, of a `Backup` a restore could use, and of their CRDs are built; the tenant write lock is not, and phase 3 does not build it ([roadmap](../roadmap.md)).
+The schema rules, the defaults, the controllers' conditions and the chart's admission policies for `KubeconfigRequest`s, for the delete of a `ControlPlane`, of a `Backup` a restore could use, and of their CRDs, and for the writes of the public discovery's documents are built; the tenant write lock is not, and phase 3 does not build it ([roadmap](../roadmap.md)).
 
 ## Decision
 
@@ -41,3 +41,4 @@ The schema rules, the defaults, the controllers' conditions and the chart's admi
 - `api/v1alpha1/*_types.go` — every rule and default as a `+kubebuilder:validation` or `+kubebuilder:default` marker; `api/crds/` is generated from them.
 - `test/api/validation_test.go` — the envtest table of accepted and rejected manifests.
 - `api/policies/` — the admission policies and their bindings, in the API module so that an importer tests against them, and copied into `charts/lodia/files/policies/` by `make generate`; `test/api/policy_test.go` holds them in envtest.
+- `charts/lodia/templates/discovery.yaml` — the write policy of the public discovery's documents and its binding, a template since it names the operator's ServiceAccount and the discovery namespace; `test/api/discovery_test.go` renders the chart and holds the policy in envtest clause by clause.

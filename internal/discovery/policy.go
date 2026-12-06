@@ -17,6 +17,12 @@ import (
 // (https://github.com/kubernetes/apiserver/blob/v0.37.3/pkg/admission/plugin/policy/generic/policy_source.go#L282-L325).
 const PolicyGrace = 10 * time.Second
 
+// PolicyName names the write policy of the documents in a namespace, and its
+// binding.
+func PolicyName(namespace string) string {
+	return "discovery-documents.lodia.io-" + namespace
+}
+
 // Unenforced says why the write policy is not in place, empty when it is: the
 // policy and a binding that names it, denies, and is narrowed by neither
 // matchResources nor a paramRef. A nil object is one that does not exist.
