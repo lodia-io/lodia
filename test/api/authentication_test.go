@@ -58,6 +58,7 @@ func TestJWTAuthenticators(t *testing.T) {
 		differ      = "discoveryURL must differ from url"
 		issuerOnce  = "each issuer.url appears once"
 		discoveryOn = "each issuer.discoveryURL appears once"
+		standard    = "kube-apiserver refuses a JWT issuer.url equal to the default ServiceAccount issuer"
 	)
 	issuer := func(o map[string]any) map[string]any { return under(o, "issuer") }
 	mappings := func(o map[string]any) map[string]any { return under(o, "claimMappings") }
@@ -238,6 +239,35 @@ func TestJWTAuthenticators(t *testing.T) {
 		{"the ServiceAccount issuer as the second issuer", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, second(t, o, "https://login.example.com/realms/team-b")["issuer"].(map[string]any)["url"], "spec", "serviceAccount", "issuer")
 		}, "kube-apiserver refuses a JWT issuer.url equal to serviceAccount.issuer"},
+		{"the default ServiceAccount issuer as an issuer", func(t *testing.T, o *unstructured.Unstructured) {
+			issuer(first(t, o))["url"] = "https://kubernetes.default.svc.cluster.local"
+		}, standard},
+		{"the default ServiceAccount issuer as the second issuer", func(t *testing.T, o *unstructured.Unstructured) {
+			second(t, o, "https://kubernetes.default.svc.cluster.local")
+		}, standard},
+		{"the default ServiceAccount issuer of the tenant's cluster domain", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "tenant.example", "spec", "network", "clusterDomain")
+			issuer(first(t, o))["url"] = "https://kubernetes.default.svc.tenant.example"
+		}, standard},
+		{"the default ServiceAccount issuer of another cluster domain", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "tenant.example", "spec", "network", "clusterDomain")
+			issuer(first(t, o))["url"] = "https://kubernetes.default.svc.cluster.local"
+		}, ""},
+		{"the default ServiceAccount issuer with a slash more", func(t *testing.T, o *unstructured.Unstructured) {
+			issuer(first(t, o))["url"] = "https://kubernetes.default.svc.cluster.local/"
+		}, ""},
+		{"the default ServiceAccount issuer beside a ServiceAccount issuer", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "https://id.example.com", "spec", "serviceAccount", "issuer")
+			issuer(first(t, o))["url"] = "https://kubernetes.default.svc.cluster.local"
+		}, ""},
+		{"the default ServiceAccount issuer beside public discovery", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "Public", "spec", "serviceAccount", "discovery")
+			issuer(first(t, o))["url"] = "https://kubernetes.default.svc.cluster.local"
+		}, ""},
+		{"the default ServiceAccount issuer beside an empty serviceAccount", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, map[string]any{}, "spec", "serviceAccount")
+			issuer(first(t, o))["url"] = "https://kubernetes.default.svc.cluster.local"
+		}, standard},
 		{"the egress selector's gate off", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, map[string]any{"StructuredAuthenticationConfigurationEgressSelector": false}, "spec", "apiServer", "featureGates")
 		}, gate},

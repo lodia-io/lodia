@@ -45,6 +45,7 @@ var controlPlaneStatusFilled = map[string]any{
 		"controllerManager": map[string]any{"total": int64(1), "ready": int64(1), "version": "v1.37.1", "operatorRevision": "v0.1.0+abc"},
 		"scheduler":         map[string]any{"total": int64(1), "ready": int64(1), "version": "v1.37.1", "operatorRevision": "v0.1.0+abc"},
 	},
+	"serviceAccount": map[string]any{"issuers": []any{map[string]any{"url": "https://kubernetes.default.svc.cluster.local"}}},
 	"datastore": map[string]any{
 		"endpoints":        []any{map[string]any{"host": "dev-etcd-client.team-a.svc", "port": int64(2379)}},
 		"members":          map[string]any{"total": int64(1), "ready": int64(1)},
@@ -118,7 +119,7 @@ func TestAnEmptyValueIsRefusedWhereLeavingTheFieldOutMeansTheSame(t *testing.T) 
 			{"status.components.scheduler.operatorRevision", ""}, {"status.components.scheduler.version", ""},
 			{"status.datastore.operatorRevision", ""}, {"status.snapshots.endpoint", ""}, {"status.snapshots.class", ""}, {"status.kubernetes.version", ""},
 			{"status.maintenance.lastHandled", ""}, {"status.nodes.oldestKubelet", ""}, {"status.target.operatorRevision", ""},
-			{"status.target.version", ""},
+			{"status.target.version", ""}, {"status.serviceAccount", map[string]any{}},
 		}},
 		{"backup.yaml", backupStatusFilled, []row{
 			{"status", map[string]any{}}, {"status.kubernetesVersion", ""}, {"status.snapshots.endpoint", ""}, {"status.snapshots.class", ""},

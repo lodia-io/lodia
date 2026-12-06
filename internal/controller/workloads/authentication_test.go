@@ -345,7 +345,7 @@ func TestAServiceAccountIssuerMovedOntoAJWTIssuerRemovesTheJWTAuthenticators(t *
 	}
 	head := controlPlanesCRD(t)
 	relaxed := head.DeepCopy()
-	withoutRule(t, relaxed, "self.serviceAccount.issuer")
+	withoutRule(t, relaxed, "a.issuer.url == self.serviceAccount.issuer")
 	t.Cleanup(func() {
 		if err := updateCRD(context.Background(), head.DeepCopy()); err != nil {
 			t.Error(err)

@@ -310,6 +310,69 @@ func TestControlPlaneValidation(t *testing.T) {
 		{"plain http issuer", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "http://id.example.com", "spec", "serviceAccount", "issuer")
 		}, "must be an https URL"},
+		{"an issuer with a user", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "https://alice@id.example.com", "spec", "serviceAccount", "issuer")
+		}, "must be an https URL without a user, a query or a fragment"},
+		{"an issuer with a user and a password", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "https://alice:secret@id.example.com/tenants/a", "spec", "serviceAccount", "issuer")
+		}, "must be an https URL without a user, a query or a fragment"},
+		{"an issuer with a query", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "https://id.example.com/tenants?name=a", "spec", "serviceAccount", "issuer")
+		}, "must be an https URL without a user, a query or a fragment"},
+		{"an issuer with a fragment", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "https://id.example.com/tenants#a", "spec", "serviceAccount", "issuer")
+		}, "must be an https URL without a user, a query or a fragment"},
+		{"an issuer with an upper-case scheme", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "HTTPS://id.example.com", "spec", "serviceAccount", "issuer")
+		}, "must be an https URL without a user, a query or a fragment"},
+		{"an issuer with an empty query and an empty fragment", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "https://id.example.com/tenants/a?#", "spec", "serviceAccount", "issuer")
+		}, "must be an https URL without a user, a query or a fragment"},
+		{"an issuer with a space in its host", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "https://id example.com/tenants/a", "spec", "serviceAccount", "issuer")
+		}, "must be an https URL without a user, a query or a fragment"},
+		{"an issuer with a port that is not a number", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "https://id.example.com:abc/tenants/a", "spec", "serviceAccount", "issuer")
+		}, "must be an https URL without a user, a query or a fragment"},
+		{"an issuer with a bad escape", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "https://id.example.com/tenants/a%zz", "spec", "serviceAccount", "issuer")
+		}, "must be an https URL without a user, a query or a fragment"},
+		{"an issuer with a control character", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "https://id.example.com/tenants/a\tb", "spec", "serviceAccount", "issuer")
+		}, "must be an https URL without a user, a query or a fragment"},
+		{"an issuer without a host", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "https://", "spec", "serviceAccount", "issuer")
+		}, "must be an https URL without a user, a query or a fragment"},
+		{"an issuer whose host is an IPv6 address without brackets", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "https://::1/a", "spec", "serviceAccount", "issuer")
+		}, "must be an https URL without a user, a query or a fragment"},
+		{"an issuer with a colon after its port", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "https://id.example.com:8443:1/a", "spec", "serviceAccount", "issuer")
+		}, "must be an https URL without a user, a query or a fragment"},
+		{"an issuer with a port and no host name", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "https://:443/a", "spec", "serviceAccount", "issuer")
+		}, "must be an https URL without a user, a query or a fragment"},
+		{"an issuer with an empty port and no host name", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "https://:/a", "spec", "serviceAccount", "issuer")
+		}, "must be an https URL without a user, a query or a fragment"},
+		{"an issuer with a [ inside its brackets", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "https://[[::1]/a", "spec", "serviceAccount", "issuer")
+		}, "must be an https URL without a user, a query or a fragment"},
+		{"an issuer whose host is a bracketed IPv6 address with a port", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "https://[2001:db8::1]:8443/tenants/a", "spec", "serviceAccount", "issuer")
+		}, ""},
+		{"an issuer with an @ in its path and a port", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "https://id.example.com:8443/tenants/a@acme", "spec", "serviceAccount", "issuer")
+		}, ""},
+		{"public discovery", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "Public", "spec", "serviceAccount", "discovery")
+		}, ""},
+		{"discovery of another kind", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "Private", "spec", "serviceAccount", "discovery")
+		}, `spec.serviceAccount.discovery: Unsupported value: "Private"`},
+		{"public discovery beside an issuer", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, map[string]any{"issuer": "https://id.example.com", "discovery": "Public"}, "spec", "serviceAccount")
+		}, "set at most one of issuer and discovery"},
 		{"window at 25:00", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, map[string]any{"begin": "25:00", "end": "04:00"}, "spec", "maintenance", "window")
 		}, "spec.maintenance.window.begin"},
@@ -434,6 +497,7 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 		pairs    = "runtime-config is pairs of an API or api/all, api/ga, api/beta or api/alpha and true or false"
 		relied   = "runtime-config cannot turn off api/all, api/ga, or a group version Lodia's controllers use or a resource of one"
 		named    = "controllers is names of controllers"
+		heard    = "api-audiences is audiences joined by commas, none empty and none holding a quote or a blank"
 		joining  = "controllers cannot turn off a controller nodes join by"
 		ready    = "runtime-config cannot turn off a group version kube-apiserver needs to become ready, or a resource of one"
 		leader   = "CoordinatedLeaderElection on the scheduler needs it on kube-apiserver too"
@@ -589,6 +653,16 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 		{"controllers turning on every default one", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"controllers": "*"})}, ""},
 		{"controllers turning on the bootstrap signer by its alias", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"controllers": "bootstrapsigner"})}, ""},
 		{"controllers ending in a comma", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"controllers": "-ttl,"})}, named},
+		{"api-audiences of two", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"api-audiences": "sts.amazonaws.com,api://AzureADTokenExchange"})}, ""},
+		{"api-audiences of a URL", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"api-audiences": "https://vault.example.com/v1/auth/kubernetes"})}, ""},
+		{"api-audiences ending in a comma", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"api-audiences": "sts.amazonaws.com,"})}, heard},
+		{"api-audiences beginning with a comma", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"api-audiences": ",sts.amazonaws.com"})}, heard},
+		{"api-audiences with an empty one", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"api-audiences": "sts.amazonaws.com,,vault"})}, heard},
+		{"api-audiences quoted", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"api-audiences": `"sts.amazonaws.com"`})}, heard},
+		{"api-audiences with a quote inside", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"api-audiences": `sts"amazonaws.com`})}, heard},
+		{"api-audiences with a space", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"api-audiences": "sts.amazonaws.com, vault"})}, heard},
+		{"api-audiences with a line break", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"api-audiences": "sts.amazonaws.com\nvault"})}, heard},
+		{"no api-audiences", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"api-audiences": ""})}, heard},
 		{"controllers with a space", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"controllers": "-ttl, -cronjob-controller"})}, named},
 		{"controllers quoted", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"controllers": `"-csrsigning"`})}, named},
 		{"controllers with two dashes", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"controllers": "--ttl"})}, named},
@@ -1900,6 +1974,66 @@ func TestRehearsalStatus(t *testing.T) {
 			set(t, written, c.rehearsal, "status", "rehearsal")
 			expect(t, k8s.Status().Update(context.Background(), written, client.DryRunAll), c.want)
 		})
+	}
+}
+
+func TestServiceAccountStatus(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	obj := example(t, "controlplane-single.yaml", "serviceaccount-status")
+	if err := k8s.Create(context.Background(), obj); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), obj) })
+	listed := func(n int) []any {
+		issuers := []any{map[string]any{"url": "https://kubernetes.default.svc.cluster.local"}}
+		for i := 1; i < n; i++ {
+			issuers = append(issuers, map[string]any{"url": fmt.Sprintf("https://id.example.com/%d", i), "stoppedSigningTime": "2026-12-05T10:00:00Z"})
+		}
+		return issuers
+	}
+	for _, c := range []struct {
+		name    string
+		issuers []any
+		want    string
+	}{
+		{"one that signs and one that stopped", listed(2), ""},
+		{"one that signs and one a change brings in", []any{map[string]any{"url": "https://kubernetes.default.svc.cluster.local"}, map[string]any{"url": "https://id.example.com"}}, ""},
+		{"twenty", listed(20), ""},
+		{"twenty-one", listed(21), "status.serviceAccount.issuers: Too many: 21: must have at most 20 items"},
+		{"one twice", []any{map[string]any{"url": "https://id.example.com"}, map[string]any{"url": "https://id.example.com", "stoppedSigningTime": "2026-12-05T10:00:00Z"}}, "Duplicate value"},
+		{"one without its url", []any{map[string]any{"stoppedSigningTime": "2026-12-05T10:00:00Z"}}, "status.serviceAccount.issuers[0].url: Required value"},
+		{"none", []any{}, "status.serviceAccount.issuers: Invalid value: 0: serviceAccount.issuers in body should have at least 1 items"},
+		{"a url of 512 characters", []any{map[string]any{"url": "https://" + strings.Repeat("a", 504)}}, ""},
+		{"a url of 513 characters", []any{map[string]any{"url": "https://" + strings.Repeat("a", 505)}}, "status.serviceAccount.issuers[0].url: Too long"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			written := obj.DeepCopy()
+			set(t, written, map[string]any{"issuers": c.issuers}, "status", "serviceAccount")
+			expect(t, k8s.Status().Update(context.Background(), written, client.DryRunAll), c.want)
+		})
+	}
+}
+
+func TestTheRuleOnTheIssuerReadsNoNetwork(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "api", "crds", "lodia.io_controlplanes.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var custom, standard int
+	for _, rule := range at(t, crdSchema(t, raw), "spec").XValidations {
+		switch {
+		case strings.HasPrefix(rule.Message, "kube-apiserver refuses a JWT issuer.url equal to serviceAccount.issuer"):
+			custom++
+			if strings.Contains(rule.Rule, "self.network") {
+				t.Errorf("the rule on serviceAccount.issuer reads self.network, so the Cluster API provider's template, which keeps every rule of spec but those, would lose it: %s", rule.Rule)
+			}
+		case strings.HasPrefix(rule.Message, "kube-apiserver refuses a JWT issuer.url equal to the default ServiceAccount issuer"):
+			standard++
+		}
+	}
+	if custom != 1 || standard != 1 {
+		t.Errorf("spec has %d rules on serviceAccount.issuer and %d on the default issuer, want one of each", custom, standard)
 	}
 }
 
