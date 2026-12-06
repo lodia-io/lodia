@@ -747,7 +747,7 @@ func TestAnIssuerStepKeepsAPIServerReadyAtTheGenerationItDescribes(t *testing.T)
 }
 
 func TestTheNoteOfJWTAuthenticatorsKeptOutHoldsTheConditionAndLeavesOneKeptAsItIs(t *testing.T) {
-	cp := publicTenant(4, 3)
+	cp := publicTenant(5, 4)
 	cp.Spec.ServiceAccount = &lodiav1alpha1.ServiceAccount{Issuer: sURL}
 	stored := apiServerAt([]string{sURL}, running)
 	stored.Status.TerminatingReplicas = new(int32(1))
@@ -755,8 +755,8 @@ func TestTheNoteOfJWTAuthenticatorsKeptOutHoldsTheConditionAndLeavesOneKeptAsItI
 	p := planIssuers(issuerInputs{status: status, stored: stored, wanted: sURL, unset: defaultURL, jwt: []string{wURL}, revision: running, now: start})
 	got := p.notes(cp, newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, allReplicas), p.left(stored), stored, []string{wURL})
 	want := allReplicas + "; " + issuerNote + " " + wURL + " keeps out the JWT authenticators of spec.apiServer.authentication with that issuer until no replica of the API server accepts it, and 1 replicas of an older template terminate"
-	if got.ObservedGeneration != 3 || got.Reason != lodiav1alpha1.ReasonReady || got.Message != want {
-		t.Errorf("APIServerReady is %+v, want Ready %q at generation 3", got, want)
+	if got.ObservedGeneration != 4 || got.Reason != lodiav1alpha1.ReasonReady || got.Message != want {
+		t.Errorf("APIServerReady is %+v, want Ready %q at generation 4", got, want)
 	}
 	if kept := p.notes(cp, got, p.left(stored), stored, nil); kept.Message != allReplicas {
 		t.Errorf("a condition kept as it is by a pass that keeps no authenticator out says %q, want %q", kept.Message, allReplicas)

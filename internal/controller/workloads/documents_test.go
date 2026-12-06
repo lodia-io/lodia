@@ -66,8 +66,6 @@ func writePolicyFor(ns string) (*admissionregistrationv1.ValidatingAdmissionPoli
 	}
 }
 
-// enforce creates the write policy of the documents in ns and its binding,
-// and returns the first creation time they check.
 func enforce(ctx context.Context, ns string) (time.Time, error) {
 	policy, binding := writePolicyFor(ns)
 	for _, obj := range []client.Object{policy, binding} {
