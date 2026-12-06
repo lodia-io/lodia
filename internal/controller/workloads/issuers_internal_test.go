@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 )
 
 const (
@@ -147,7 +148,7 @@ func TestAChangeOfIssuerTakesTwoRolloutsAndStampsTheIssuerItReplaces(t *testing.
 	s.wanted = wURL
 	s.pass(grantedPass)
 	s.expect(sURL+" "+wURL, sURL+" "+wURL)
-	if !underWay(s.status) {
+	if len(contract.SteppingIssuers(s.status)) == 0 {
 		t.Error("an issuer accepted after the signing one is no step under way")
 	}
 	s.pass(grantedPass)
@@ -156,14 +157,14 @@ func TestAChangeOfIssuerTakesTwoRolloutsAndStampsTheIssuerItReplaces(t *testing.
 	s.later(time.Minute)
 	s.pass(grantedPass)
 	s.expect(wURL+" "+sURL, wURL+" "+sURL)
-	if !underWay(s.status) {
+	if len(contract.SteppingIssuers(s.status)) == 0 {
 		t.Error("the issuer step 2 replaces carries a time before the rollout is done")
 	}
 	s.rollOut()
 	s.later(time.Minute)
 	s.pass(grantedPass)
 	s.expect(wURL+" "+sURL, wURL+" "+sURL+"@"+stampAt(s.now))
-	if underWay(s.status) {
+	if len(contract.SteppingIssuers(s.status)) > 0 {
 		t.Error("a step is under way once every entry after the first is stamped")
 	}
 }
@@ -282,7 +283,7 @@ func TestAnIssuerChosenAgainLosesItsTimeAndTakesTheSecondStepAlone(t *testing.T)
 		t.Errorf("the issuer chosen again keeps its time %s in the list the pass works from", p.list[1].StoppedSigningTime)
 	}
 	s.expect(sURL+" "+wURL, sURL+" "+wURL)
-	if !underWay(s.status) {
+	if len(contract.SteppingIssuers(s.status)) == 0 {
 		t.Error("Lifecycle sees no step while the issuer chosen again does not sign")
 	}
 }
@@ -404,7 +405,7 @@ func TestARefusedWriteChangesNoMembership(t *testing.T) {
 	s.wanted = wURL
 	s.pass(refusedPass)
 	s.expect(sURL, sURL)
-	if underWay(s.status) {
+	if len(contract.SteppingIssuers(s.status)) > 0 {
 		t.Error("a refused first step starts a step")
 	}
 }
@@ -599,7 +600,7 @@ func TestAJWTAuthenticatorNamingAKeptIssuerRequeuesForItsLeave(t *testing.T) {
 func TestANewControlPlaneSignsWithTheWantedIssuerAtOnce(t *testing.T) {
 	for wanted, signs := range map[string]string{wURL: wURL, "": defaultURL} {
 		p := planIssuers(issuerInputs{wanted: wanted, unset: defaultURL, revision: running, now: start})
-		if strings.Join(p.render, " ") != signs || underWay(p.left(nil)) {
+		if strings.Join(p.render, " ") != signs || len(contract.SteppingIssuers(p.left(nil))) > 0 {
 			t.Errorf("a new ControlPlane wanting %q renders %v", wanted, p.render)
 		}
 		if got := issuersListed(p.left(apiServerAt(p.render, running))); got != signs {

@@ -15,6 +15,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/statusapply"
 	"go.lodia.io/lodia/internal/versions"
 )
@@ -341,7 +342,7 @@ func endpointMoved(cp *lodiav1alpha1.ControlPlane) bool {
 // a step stamped after its second rollout reads the same until Workloads'
 // next pass.
 func issuerStepDue(cp *lodiav1alpha1.ControlPlane) bool {
-	return len(issuerStep(cp)) > 0 && len(rollingOut(cp)) == 0 && apiServerRenders(cp)
+	return len(contract.SteppingIssuers(cp.Status.ServiceAccount.Issuers)) > 0 && len(rollingOut(cp)) == 0 && apiServerRenders(cp)
 }
 
 // apiServerRenders says whether Workloads' render of the API server gets past

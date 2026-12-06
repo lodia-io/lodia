@@ -60,5 +60,5 @@ Built; `internal/controller/workloads` (`issuers.go`, `render.go`) and `internal
 ## Code
 
 - `internal/controller/workloads/issuers.go` — the issuer asked for, the record, the two steps, the stamp, the prune, the cap, the held pass's list and the notes of `APIServerReady`; `render.go` — the repeated flag, `--api-audiences` and `--service-account-jwks-uri`; `workloads.go` — the validation against the list, the cache keyed by the list's JSON, the updated count during a step and the dry run with the grant's list.
-- `internal/controller/lifecycle` — `issuerStep`, which `rolling` and the grant at once read.
+- `internal/contract` — `SteppingIssuers`, a step under way as Workloads and Lifecycle read it; `internal/controller/lifecycle` — `issuerStep`, which `rolling` reads, and `issuerStepDue`, the grant at once.
 - `api/v1alpha1` — the issuer's rules, `discovery`, the default issuer's rule on a JWT issuer, `status.serviceAccount.issuers` and the two reasons; `test/api` holds them.

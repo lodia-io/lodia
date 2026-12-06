@@ -274,15 +274,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 	now := time.Now()
-	plan, err := r.readIssuers(ctx, cp, now)
+	in, err := r.readIssuers(ctx, cp, now)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	pub, pubErr := r.publish(ctx, cp, plan, now)
+	pub, pubErr := r.publish(ctx, cp, in.wanted, in.list(), now)
 	if pub == nil {
 		return ctrl.Result{}, pubErr
 	}
-	plan = plan.published(pub)
+	in.unpublished, in.documents = pub.waits, pub.unserved
+	plan := planIssuers(in)
 	out, err := r.reconcile(ctx, cp, plan)
 	err = errors.Join(pubErr, err)
 	if out == nil {
@@ -294,7 +295,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	left := cmp.Or(out.template, plan.in.stored)
 	accounts := lodiav1alpha1.ServiceAccountStatus{Issuers: plan.left(left)}
-	components, readErr := r.components(ctx, cp, controlled, out.rendered, underWay(accounts.Issuers))
+	components, readErr := r.components(ctx, cp, controlled, out.rendered, len(contract.SteppingIssuers(accounts.Issuers)) > 0)
 	if readErr != nil {
 		return ctrl.Result{}, errors.Join(err, readErr)
 	}
@@ -303,13 +304,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, errors.Join(err, statusErr)
 	}
 	requeueAfter := out.requeueAfter
-	for _, again := range []time.Duration{plan.requeue, pub.requeue} {
+	for _, again := range []time.Duration{plan.requeue, pub.requeue, exitsAfter(slices.Collect(maps.Values(controlled)), time.Now())} {
 		if again > 0 && (requeueAfter == 0 || requeueAfter > again) {
 			requeueAfter = again
 		}
-	}
-	if again := exitsAfter(slices.Collect(maps.Values(controlled)), time.Now()); again > 0 && (requeueAfter == 0 || requeueAfter > again) {
-		requeueAfter = again
 	}
 	if out.routes != nil && out.routes.Status != metav1.ConditionTrue && (requeueAfter == 0 || requeueAfter > time.Minute) {
 		requeueAfter = time.Minute

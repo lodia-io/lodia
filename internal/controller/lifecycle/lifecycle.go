@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/statusapply"
 	"go.lodia.io/lodia/internal/versions"
@@ -286,17 +287,10 @@ func rollingOut(cp *lodiav1alpha1.ControlPlane) []string {
 	return rolling
 }
 
-// issuerStep names a change of ServiceAccount issuer under way, an entry of
-// status.serviceAccount.issuers after the first without stoppedSigningTime,
-// which Workloads takes in two rollouts and stamps once the second is done.
+// issuerStep names a change of ServiceAccount issuer under way.
 func issuerStep(cp *lodiav1alpha1.ControlPlane) []string {
 	issuers := cp.Status.ServiceAccount.Issuers
-	var stepping []string
-	for i := 1; i < len(issuers); i++ {
-		if issuers[i].StoppedSigningTime == nil {
-			stepping = append(stepping, issuers[i].URL)
-		}
-	}
+	stepping := contract.SteppingIssuers(issuers)
 	if len(stepping) == 0 {
 		return nil
 	}

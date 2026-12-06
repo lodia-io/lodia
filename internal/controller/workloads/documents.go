@@ -43,7 +43,7 @@ type publication struct {
 }
 
 // publish writes the discovery documents of cp's public issuer,
-// <discovery URL>/<UID>, while the spec wants it or the plan lists it, from the
+// <discovery URL>/<UID>, while it is the wanted issuer or list holds it, from the
 // key set lodia-signer loads, as the ConfigMap named by cp's UID in the
 // discovery namespace, and deletes every other document labelled with cp: a
 // namesake predecessor's, and its own once the issuer is neither wanted nor
@@ -60,14 +60,14 @@ type publication struct {
 // another URL's do not. An answer of the API server to a write is in unserved,
 // with the error for the backoff; a write without an answer returns no
 // publication and stops the pass.
-func (r *Reconciler) publish(ctx context.Context, cp *lodiav1alpha1.ControlPlane, plan *issuers, now time.Time) (*publication, error) {
+func (r *Reconciler) publish(ctx context.Context, cp *lodiav1alpha1.ControlPlane, wanted string, list []lodiav1alpha1.ServiceAccountIssuer, now time.Time) (*publication, error) {
 	if r.DiscoveryURL == "" {
 		return &publication{}, nil
 	}
 	issuer := publicdiscovery.Issuer(r.DiscoveryURL, string(cp.UID))
 	unpublished := issuerNote + " " + issuer + " has no public discovery documents"
-	pub := &publication{waits: plan.in.wanted == issuer}
-	listed := pub.waits || slices.ContainsFunc(plan.list, func(e lodiav1alpha1.ServiceAccountIssuer) bool { return e.URL == issuer })
+	pub := &publication{waits: wanted == issuer}
+	listed := pub.waits || slices.ContainsFunc(list, func(e lodiav1alpha1.ServiceAccountIssuer) bool { return e.URL == issuer })
 	docs, err := r.documents(ctx, client.ObjectKeyFromObject(cp))
 	if err != nil {
 		return nil, err

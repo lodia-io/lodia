@@ -87,6 +87,21 @@ func Refusals() []string {
 	}
 }
 
+// SteppingIssuers are the ServiceAccount issuers of a change under way in
+// list, status.serviceAccount.issuers, as Workloads writes it: each entry
+// after the first without stoppedSigningTime, which Workloads takes in two
+// rollouts of the API server and stamps once the second is done
+// (docs/decisions/service-account-issuer.md).
+func SteppingIssuers(list []lodiav1alpha1.ServiceAccountIssuer) []string {
+	var out []string
+	for i := 1; i < len(list); i++ {
+		if list[i].StoppedSigningTime == nil {
+			out = append(out, list[i].URL)
+		}
+	}
+	return out
+}
+
 // The values beside the names that one controller renders and another relies
 // on.
 const (

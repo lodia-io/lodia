@@ -13,12 +13,11 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 	publicdiscovery "go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/statusapply"
 )
@@ -103,9 +102,12 @@ type issuerInputs struct {
 	// unpublished says that the wanted issuer is the public one and the
 	// discovery server does not serve its documents.
 	unpublished bool
-	held        bool
-	revision    string
-	now         time.Time
+	// documents says why the discovery documents of the public issuer are
+	// not served, empty while they are or none is wanted.
+	documents string
+	held      bool
+	revision  string
+	now       time.Time
 }
 
 // issuers is what a pass decides of the ServiceAccount issuers
@@ -132,9 +134,6 @@ type issuers struct {
 	leaves time.Time
 	// requeue is how soon an entry the pass waits on may leave, 0 for none.
 	requeue time.Duration
-	// documents says why the discovery documents of the public issuer are
-	// not served, empty while they are or none is wanted.
-	documents string
 }
 
 // planIssuers decides the render: while the stored template does not accept
@@ -148,11 +147,10 @@ type issuers struct {
 // checked against what the grant's first pass, which takes a new revision,
 // would render.
 func planIssuers(in issuerInputs) *issuers {
-	p := &issuers{in: in}
+	p := &issuers{in: in, list: in.list()}
 	if in.stored != nil {
 		p.stored = templateIssuers(in.stored)
 	}
-	p.list = p.join()
 	signing := p.list[0].URL
 	accepts := slices.Contains(p.stored, in.wanted)
 	incoming := in.wanted != "" && in.wanted != signing && !accepts && !in.unpublished
@@ -171,7 +169,7 @@ func planIssuers(in issuerInputs) *issuers {
 		}
 		if p.mayLeave(e) {
 			named = named || slices.Contains(p.stored, e.URL)
-		} else if leave := e.StoppedSigningTime.Add(issuerKept).Sub(in.now); p.requeue == 0 || leave < p.requeue {
+		} else if leave := leavesAt(e).Sub(in.now); p.requeue == 0 || leave < p.requeue {
 			p.requeue = leave
 		}
 	}
@@ -192,51 +190,47 @@ func planIssuers(in issuerInputs) *issuers {
 	return p
 }
 
-// published is the plan once the pass has written the discovery documents: a
-// first step to the public issuer waits for documents the server serves, and
-// why it does not serve them is a note of DiscoveryUnsupported.
-func (p *issuers) published(pub *publication) *issuers {
-	in := p.in
-	in.unpublished = pub.waits
-	out := planIssuers(in)
-	out.documents = pub.unserved
-	return out
-}
-
-// join is the list a pass works from: the stored template's issuers, the
+// list is the list a pass works from: the stored template's issuers, the
 // first signing, with status's times, then status's others; with no stored
 // template status, whose first signs; with neither the wanted issuer, or the
 // unset one with none wanted. The wanted issuer, chosen again, loses its
 // time.
-func (p *issuers) join() []lodiav1alpha1.ServiceAccountIssuer {
+func (in issuerInputs) list() []lodiav1alpha1.ServiceAccountIssuer {
 	var out []lodiav1alpha1.ServiceAccountIssuer
-	for _, url := range p.stored {
-		e := lodiav1alpha1.ServiceAccountIssuer{URL: url}
-		if i := slices.IndexFunc(p.in.status, func(s lodiav1alpha1.ServiceAccountIssuer) bool { return s.URL == url }); i >= 0 {
-			e.StoppedSigningTime = p.in.status[i].StoppedSigningTime
+	if in.stored != nil {
+		for _, url := range templateIssuers(in.stored) {
+			e := lodiav1alpha1.ServiceAccountIssuer{URL: url}
+			if i := slices.IndexFunc(in.status, func(s lodiav1alpha1.ServiceAccountIssuer) bool { return s.URL == url }); i >= 0 {
+				e.StoppedSigningTime = in.status[i].StoppedSigningTime
+			}
+			out = append(out, e)
 		}
-		out = append(out, e)
 	}
-	for _, s := range p.in.status {
+	for _, s := range in.status {
 		if !slices.ContainsFunc(out, func(e lodiav1alpha1.ServiceAccountIssuer) bool { return e.URL == s.URL }) {
 			out = append(out, *s.DeepCopy())
 		}
 	}
 	if len(out) == 0 {
-		out = []lodiav1alpha1.ServiceAccountIssuer{{URL: cmp.Or(p.in.wanted, p.in.unset)}}
+		out = []lodiav1alpha1.ServiceAccountIssuer{{URL: cmp.Or(in.wanted, in.unset)}}
 	}
 	out[0].StoppedSigningTime = nil
 	for i := range out {
-		if out[i].URL == p.in.wanted {
+		if out[i].URL == in.wanted {
 			out[i].StoppedSigningTime = nil
 		}
 	}
 	return out
 }
 
+// leavesAt is when e, which stopped signing, may leave the list.
+func leavesAt(e lodiav1alpha1.ServiceAccountIssuer) time.Time {
+	return e.StoppedSigningTime.Add(issuerKept)
+}
+
 // mayLeave says whether e stopped signing issuerKept ago, and is not wanted.
 func (p *issuers) mayLeave(e lodiav1alpha1.ServiceAccountIssuer) bool {
-	return e.StoppedSigningTime != nil && !p.in.now.Before(e.StoppedSigningTime.Add(issuerKept)) && e.URL != p.in.wanted
+	return e.StoppedSigningTime != nil && !p.in.now.Before(leavesAt(e)) && e.URL != p.in.wanted
 }
 
 // rendered is the list's issuers without those that may leave, but for those
@@ -269,7 +263,7 @@ func (p *issuers) firstLeave() time.Time {
 		if e.StoppedSigningTime == nil || p.mayLeave(e) {
 			continue
 		}
-		if leave := e.StoppedSigningTime.Add(issuerKept); soonest.IsZero() || leave.Before(soonest) {
+		if leave := leavesAt(e); soonest.IsZero() || leave.Before(soonest) {
 			soonest = leave
 		}
 	}
@@ -331,37 +325,23 @@ func (p *issuers) left(d *appsv1.Deployment) []lodiav1alpha1.ServiceAccountIssue
 	return out
 }
 
-// underWay says whether an issuer step is under way in list: an entry after
-// the first has no time.
-func underWay(list []lodiav1alpha1.ServiceAccountIssuer) bool {
-	return len(list) > 1 && slices.ContainsFunc(list[1:], func(e lodiav1alpha1.ServiceAccountIssuer) bool { return e.StoppedSigningTime == nil })
-}
-
 // listedIssuers are the issuers status.serviceAccount lists, the signing one
 // first, or, while it lists none, the one a ControlPlane's first render signs
 // with.
 func listedIssuers(cp *lodiav1alpha1.ControlPlane, url string) []string {
 	var out []string
-	for _, e := range cp.Status.ServiceAccount.Issuers {
+	for _, e := range (issuerInputs{status: cp.Status.ServiceAccount.Issuers, wanted: wantedIssuer(cp, url), unset: defaultIssuer(cp)}).list() {
 		out = append(out, e.URL)
-	}
-	if len(out) == 0 {
-		out = []string{cmp.Or(wantedIssuer(cp, url), defaultIssuer(cp))}
 	}
 	return out
 }
 
-// readIssuers is the pass's plan of the ServiceAccount issuers, from status as
-// cp holds it, read live, and the API server's Deployment read live.
-func (r *Reconciler) readIssuers(ctx context.Context, cp *lodiav1alpha1.ControlPlane, now time.Time) (*issuers, error) {
-	var stored *appsv1.Deployment
-	d := &appsv1.Deployment{}
-	switch err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: deploymentName(cp.Name, apiServer)}, d); {
-	case apierrors.IsNotFound(err):
-	case err != nil:
-		return nil, fmt.Errorf("read Deployment %s: %w", deploymentName(cp.Name, apiServer), err)
-	case metav1.IsControlledBy(d, cp):
-		stored = d
+// readIssuers reads what a pass decides the ServiceAccount issuers from:
+// status as cp holds it, read live, and the API server's Deployment read live.
+func (r *Reconciler) readIssuers(ctx context.Context, cp *lodiav1alpha1.ControlPlane, now time.Time) (issuerInputs, error) {
+	stored, err := r.confirmed(ctx, cp, apiServer)
+	if err != nil {
+		return issuerInputs{}, fmt.Errorf("read Deployment %s: %w", deploymentName(cp.Name, apiServer), err)
 	}
 	var jwt []string
 	if a := cp.Spec.APIServer; a != nil && a.Authentication != nil {
@@ -369,10 +349,10 @@ func (r *Reconciler) readIssuers(ctx context.Context, cp *lodiav1alpha1.ControlP
 			jwt = append(jwt, j.Issuer.URL)
 		}
 	}
-	return planIssuers(issuerInputs{
+	return issuerInputs{
 		status: cp.Status.ServiceAccount.Issuers, stored: stored, wanted: wantedIssuer(cp, r.DiscoveryURL), unset: defaultIssuer(cp),
 		url: r.DiscoveryURL, jwt: jwt, held: r.held(cp), revision: r.Revision, now: now,
-	}), nil
+	}, nil
 }
 
 // notes is c, APIServerReady as a pass built it, with what the issuers
@@ -387,7 +367,7 @@ func (p *issuers) notes(cp *lodiav1alpha1.ControlPlane, c metav1.Condition, list
 		c.Message = c.Message[:i]
 	}
 	var notes []string
-	if underWay(list) {
+	if len(contract.SteppingIssuers(list)) > 0 {
 		if c.ObservedGeneration == 0 {
 			c.ObservedGeneration = cp.Generation
 		}
@@ -402,7 +382,7 @@ func (p *issuers) notes(cp *lodiav1alpha1.ControlPlane, c metav1.Condition, list
 		notes = append(notes, note)
 	}
 	var reasons []string
-	for _, unserved := range []string{p.unserved(cp), p.documents} {
+	for _, unserved := range []string{p.unserved(cp), p.in.documents} {
 		if unserved != "" {
 			notes, reasons = append(notes, unserved), append(reasons, lodiav1alpha1.ReasonDiscoveryUnsupported)
 		}
