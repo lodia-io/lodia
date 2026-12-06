@@ -32,6 +32,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
 
+	"go.lodia.io/lodia/internal/admissionpolicy"
 	"go.lodia.io/lodia/internal/discovery"
 )
 
@@ -387,7 +388,7 @@ func (s *Server) unready() string {
 	case !s.decided.Load():
 		return "the documents are not read yet"
 	}
-	if why := discovery.Unenforced(s.policy.Load(), s.binding.Load()); why != "" {
+	if why := admissionpolicy.Unenforced(s.policy.Load(), s.binding.Load()); why != "" {
 		return "the write policy " + s.Policy + ": " + why
 	}
 	return ""

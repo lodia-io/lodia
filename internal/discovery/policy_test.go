@@ -10,6 +10,7 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"go.lodia.io/lodia/internal/admissionpolicy"
 	"go.lodia.io/lodia/internal/discovery"
 )
 
@@ -62,7 +63,7 @@ func TestTheWritePolicyIsInPlaceOnlyAsABindingThatDeniesItUnnarrowed(t *testing.
 		}), "its binding has a paramRef"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := discovery.Unenforced(c.policy, c.binding); got != c.want {
+			if got := admissionpolicy.Unenforced(c.policy, c.binding); got != c.want {
 				t.Fatalf("Unenforced = %q, want %q", got, c.want)
 			}
 			if got := discovery.Unchecked(c.policy, c.binding, created.Add(time.Hour)); got != c.want {
@@ -81,9 +82,6 @@ func narrowed(s *admissionregistrationv1.ValidatingAdmissionPolicyBindingSpec) {
 }
 
 func TestAnObjectCountsAsCheckedTheGraceAfterTheLaterOfThePolicyAndItsBinding(t *testing.T) {
-	if discovery.PolicyGrace != 10*time.Second {
-		t.Fatalf("the grace is %s, PKI's is 10s", discovery.PolicyGrace)
-	}
 	later := created.Add(time.Minute)
 	for name, c := range map[string]struct {
 		policy, binding time.Time

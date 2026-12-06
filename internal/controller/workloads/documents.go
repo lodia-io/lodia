@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/admissionpolicy"
 	"go.lodia.io/lodia/internal/apistatus"
 	publicdiscovery "go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/sakeys"
@@ -94,7 +95,7 @@ func (r *Reconciler) publish(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 		return nil, err
 	}
 	name := publicdiscovery.PolicyName(r.DiscoveryNamespace)
-	if why := publicdiscovery.Unenforced(policy, binding); why != "" {
+	if why := admissionpolicy.Unenforced(policy, binding); why != "" {
 		pub.unserved = fmt.Sprintf("%s until the ValidatingAdmissionPolicy %s, which guards their writes, is in place: %s", unpublished, name, why)
 		return pub, nil
 	}

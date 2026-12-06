@@ -244,7 +244,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 			Clock:               clock.RealClock{},
 			Dial:                in.Dial,
 		},
-		requests: &pki.KubeconfigRequestReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Clock: clock.RealClock{}, PolicyGrace: discovery.PolicyGrace},
+		requests: &pki.KubeconfigRequestReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Clock: clock.RealClock{}, PolicyGrace: 10 * time.Second},
 		datastore: &datastore.Reconciler{
 			Client:            mgr.GetClient(),
 			Reader:            mgr.GetAPIReader(),

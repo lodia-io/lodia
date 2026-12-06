@@ -43,6 +43,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
 
+	"go.lodia.io/lodia/internal/admissionpolicy"
 	"go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/discoveryserver"
 	"go.lodia.io/lodia/internal/sakeys"
@@ -258,7 +259,7 @@ func TestTheChartRendersTheDiscoveryServer(t *testing.T) {
 		t.Errorf("the write policy is %+v", vap.Spec)
 	}
 	vapb := typed[admissionregistrationv1.ValidatingAdmissionPolicyBinding](t, objects, "ValidatingAdmissionPolicyBinding /"+policy)
-	if why := discovery.Unenforced(vap, vapb); why != "" {
+	if why := admissionpolicy.Unenforced(vap, vapb); why != "" {
 		t.Errorf("the rendered write policy is not in place: %s", why)
 	}
 }
