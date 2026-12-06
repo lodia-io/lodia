@@ -5,13 +5,9 @@ package workloads_test
 
 import (
 	"context"
-	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"maps"
@@ -37,6 +33,7 @@ import (
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/sakeys"
+	"go.lodia.io/lodia/internal/sakeys/sakeystest"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -69,10 +66,9 @@ func writePolicyFor(ns string) (*admissionregistrationv1.ValidatingAdmissionPoli
 	}
 }
 
-func publishTo(ctx context.Context, ns string) (time.Time, error) {
-	if err := k8s.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
-		return time.Time{}, err
-	}
+// enforce creates the write policy of the documents in ns and its binding,
+// and returns the first creation time they check.
+func enforce(ctx context.Context, ns string) (time.Time, error) {
 	policy, binding := writePolicyFor(ns)
 	for _, obj := range []client.Object{policy, binding} {
 		if err := k8s.Create(ctx, obj); err != nil {
@@ -116,13 +112,11 @@ func freshDiscoveryNamespace(t *testing.T) string {
 
 func enforcedIn(t *testing.T, ns string) {
 	t.Helper()
-	policy, binding := writePolicyFor(ns)
-	for _, obj := range []client.Object{policy, binding} {
-		if err := k8s.Create(t.Context(), obj); err != nil {
-			t.Fatal(err)
-		}
+	from, err := enforce(t.Context(), ns)
+	if err != nil {
+		t.Fatal(err)
 	}
-	time.Sleep(time.Until(discovery.EnforcedFrom(policy, binding)))
+	time.Sleep(time.Until(from))
 }
 
 func publishingIn(ns string) *workloads.Reconciler {
@@ -133,28 +127,12 @@ func publishingIn(ns string) *workloads.Reconciler {
 
 func p256(t *testing.T) []byte {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	return sakeystest.PrivatePEM(t, sakeystest.ECDSAKey(elliptic.P256()))
 }
 
 func publicKey(t *testing.T) []byte {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	der, err := x509.MarshalPKIXPublicKey(key.Public())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+	return sakeystest.PublicPEM(t, sakeystest.ECDSAKey(elliptic.P384()))
 }
 
 func setSigningKey(t *testing.T, cp *lodiav1alpha1.ControlPlane, signing []byte, verify ...[]byte) {
@@ -678,15 +656,7 @@ func TestAKeySetThatDoesNotLoadKeepsTheStoredDocumentsAndARefusedRenderIsNamed(t
 		t.Errorf("APIServerReady is %+v, want DiscoveryUnsupported starting with %q", c, unloaded)
 	}
 
-	key, err := rsa.GenerateKey(rand.Reader, 4160)
-	if err != nil {
-		t.Fatal(err)
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	setSigningKey(t, cp, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+	setSigningKey(t, cp, sakeystest.PrivatePEM(t, sakeystest.RSAKey(4160)))
 	passOf(t, r, cp)
 	refused := allReady + unpublishedNote(issuer) + ": Workloads refuses the documents it renders from Secret dev-sa-keys: jwks: "
 	if c := condition(t, cp); c.Reason != lodiav1alpha1.ReasonDiscoveryUnsupported || !strings.HasPrefix(c.Message, refused) {

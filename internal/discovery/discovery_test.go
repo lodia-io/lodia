@@ -5,16 +5,9 @@ package discovery_test
 
 import (
 	"context"
-	"crypto"
-	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/sha256"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"log/slog"
 	"net/url"
 	"os"
@@ -31,6 +24,7 @@ import (
 
 	"go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/sakeys"
+	"go.lodia.io/lodia/internal/sakeys/sakeystest"
 	"go.lodia.io/lodia/internal/signer"
 )
 
@@ -41,64 +35,20 @@ const (
 )
 
 var (
-	rsaKey       = mustRSA(2048)
-	p256Key      = mustECDSA(elliptic.P256())
-	otherP256Key = mustECDSA(elliptic.P256())
-	p384Key      = mustECDSA(elliptic.P384())
+	rsaKey       = sakeystest.RSAKey(2048)
+	p256Key      = sakeystest.ECDSAKey(elliptic.P256())
+	otherP256Key = sakeystest.ECDSAKey(elliptic.P256())
+	p384Key      = sakeystest.ECDSAKey(elliptic.P384())
 )
-
-func mustRSA(bits int) *rsa.PrivateKey {
-	k, err := rsa.GenerateKey(rand.Reader, bits)
-	if err != nil {
-		panic(err)
-	}
-	return k
-}
-
-func mustECDSA(c elliptic.Curve) *ecdsa.PrivateKey {
-	k, err := ecdsa.GenerateKey(c, rand.Reader)
-	if err != nil {
-		panic(err)
-	}
-	return k
-}
-
-func privatePEM(t *testing.T, key crypto.Signer) []byte {
-	t.Helper()
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
-}
-
-func publicPEM(t *testing.T, key crypto.Signer) []byte {
-	t.Helper()
-	der, err := x509.MarshalPKIXPublicKey(key.Public())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
-}
-
-func kid(t *testing.T, key crypto.Signer) string {
-	t.Helper()
-	der, err := x509.MarshalPKIXPublicKey(key.Public())
-	if err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256(der)
-	return base64.RawURLEncoding.EncodeToString(sum[:])
-}
 
 func keyFiles(t *testing.T) map[string][]byte {
 	t.Helper()
 	return map[string][]byte{
-		"signing.key":   privatePEM(t, rsaKey),
-		"verify-a.pub":  publicPEM(t, p256Key),
-		"verify-b.pub":  publicPEM(t, p384Key),
-		"verify-c.pub":  publicPEM(t, p256Key),
-		"verify-e.pub":  publicPEM(t, otherP256Key),
+		"signing.key":   sakeystest.PrivatePEM(t, rsaKey),
+		"verify-a.pub":  sakeystest.PublicPEM(t, p256Key),
+		"verify-b.pub":  sakeystest.PublicPEM(t, p384Key),
+		"verify-c.pub":  sakeystest.PublicPEM(t, p256Key),
+		"verify-e.pub":  sakeystest.PublicPEM(t, otherP256Key),
 		"verify-d.pem":  []byte("ignored"),
 		"not-a-key.txt": []byte("ignored"),
 	}
@@ -257,7 +207,7 @@ func TestTheDocumentsHoldTheIssuerAndEveryPublicKeyOfTheSet(t *testing.T) {
 			t.Fatalf("key %s: public %t, use %q", k.KeyID, k.IsPublic(), k.Use)
 		}
 	}
-	wantKIDs := []string{kid(t, rsaKey), kid(t, p256Key), kid(t, otherP256Key), kid(t, p384Key)}
+	wantKIDs := []string{sakeystest.KID(t, rsaKey), sakeystest.KID(t, p256Key), sakeystest.KID(t, otherP256Key), sakeystest.KID(t, p384Key)}
 	slices.Sort(wantKIDs)
 	if !slices.Equal(kids, wantKIDs) {
 		t.Fatalf("kids = %v, want %v", kids, wantKIDs)
@@ -342,10 +292,10 @@ func keySet(t *testing.T, keys ...json.RawMessage) string {
 func TestTheChecksRefuse(t *testing.T) {
 	issuer := discovery.Issuer(base, uid)
 	good := render(t, issuer)
-	public := jwk(t, rsaKey.Public(), kid(t, rsaKey), "RS256")
+	public := jwk(t, rsaKey.Public(), sakeystest.KID(t, rsaKey), "RS256")
 	rsaPrimes := withMember(t, withMember(t, public, "p", base64.RawURLEncoding.EncodeToString(rsaKey.Primes[0].Bytes())),
 		"q", base64.RawURLEncoding.EncodeToString(rsaKey.Primes[1].Bytes()))
-	small := mustRSA(1024)
+	small := sakeystest.RSAKey(1024)
 
 	withJWKS := func(jwks string) map[string]string {
 		return map[string]string{discovery.ConfigurationKey: good[discovery.ConfigurationKey], discovery.JWKSKey: jwks}
@@ -380,17 +330,17 @@ func TestTheChecksRefuse(t *testing.T) {
 		"a key set and junk after it":  withJWKS(good[discovery.JWKSKey] + "{"),
 		"a key set of no key":          withJWKS(`{"keys":[]}`),
 		"a null key set":               withJWKS(`null`),
-		"a private RSA key":            withJWKS(keySet(t, jwk(t, rsaKey, kid(t, rsaKey), "RS256"))),
-		"a private ECDSA key":          withJWKS(keySet(t, jwk(t, p256Key, kid(t, p256Key), "ES256"))),
+		"a private RSA key":            withJWKS(keySet(t, jwk(t, rsaKey, sakeystest.KID(t, rsaKey), "RS256"))),
+		"a private ECDSA key":          withJWKS(keySet(t, jwk(t, p256Key, sakeystest.KID(t, p256Key), "ES256"))),
 		"an RSA key with its primes":   withJWKS(keySet(t, rsaPrimes)),
 		"a private exponent alone":     withJWKS(keySet(t, withMember(t, public, "d", "AQAB"))),
 		"a symmetric key":              withJWKS(keySet(t, jwk(t, []byte("0123456789abcdef0123456789abcdef"), "k", "HS256"))),
 		"a public key beside a private": withJWKS(keySet(t, public,
-			jwk(t, p256Key, kid(t, p256Key), "ES256"))),
-		"an RSA key of 1024 bits":    withJWKS(keySet(t, jwk(t, small.Public(), kid(t, small), "RS256"))),
-		"an RSA key named ES256":     withJWKS(keySet(t, jwk(t, rsaKey.Public(), kid(t, rsaKey), "ES256"))),
-		"an ECDSA key named ES384":   withJWKS(keySet(t, jwk(t, p256Key.Public(), kid(t, p256Key), "ES384"))),
-		"a key with no algorithm":    withJWKS(keySet(t, jwk(t, rsaKey.Public(), kid(t, rsaKey), ""))),
+			jwk(t, p256Key, sakeystest.KID(t, p256Key), "ES256"))),
+		"an RSA key of 1024 bits":    withJWKS(keySet(t, jwk(t, small.Public(), sakeystest.KID(t, small), "RS256"))),
+		"an RSA key named ES256":     withJWKS(keySet(t, jwk(t, rsaKey.Public(), sakeystest.KID(t, rsaKey), "ES256"))),
+		"an ECDSA key named ES384":   withJWKS(keySet(t, jwk(t, p256Key.Public(), sakeystest.KID(t, p256Key), "ES384"))),
+		"a key with no algorithm":    withJWKS(keySet(t, jwk(t, rsaKey.Public(), sakeystest.KID(t, rsaKey), ""))),
 		"a key with a certificate":   withJWKS(keySet(t, withMember(t, public, "x5c", []string{"AAAA"}))),
 		"a member beside the keys":   withJWKS(`{"keys":[` + string(public) + `],"private":"x"}`),
 		"a key of an unknown type":   withJWKS(keySet(t, json.RawMessage(`{"kty":"XYZ","kid":"x","alg":"RS256"}`))),

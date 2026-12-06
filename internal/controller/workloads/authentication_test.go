@@ -377,7 +377,7 @@ func TestAServiceAccountIssuerMovedOntoAJWTIssuerRemovesTheJWTAuthenticatorsWhil
 			s.ServiceAccount = &lodiav1alpha1.ServiceAccount{Issuer: shared}
 		})
 	}, func() error {
-		if issuers := serviceAccountIssuers(deployment(t, cp, "kube-apiserver").Spec.Template.Spec.Containers[0].Command); !slices.Equal(issuers, []string{defaultIssuer, shared}) {
+		if issuers := apiServerIssuers(t, cp); !slices.Equal(issuers, []string{defaultIssuer, shared}) {
 			return fmt.Errorf("the API server's Deployment accepts %v", issuers)
 		}
 		if authn := authenticationConfig(t, cp).Data["authentication-config.yaml"]; !strings.Contains(authn, `"jwt":[]`) {
@@ -392,7 +392,7 @@ func TestAServiceAccountIssuerMovedOntoAJWTIssuerRemovesTheJWTAuthenticatorsWhil
 	}
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
 	testenv.Eventually(t, func() error {
-		if issuers := serviceAccountIssuers(deployment(t, cp, "kube-apiserver").Spec.Template.Spec.Containers[0].Command); !slices.Equal(issuers, []string{shared, defaultIssuer}) {
+		if issuers := apiServerIssuers(t, cp); !slices.Equal(issuers, []string{shared, defaultIssuer}) {
 			return fmt.Errorf("the API server's Deployment accepts %v", issuers)
 		}
 		return nil
@@ -460,7 +460,7 @@ func TestADiscoveryURLMovedOntoAJWTIssuerRemovesTheJWTAuthenticators(t *testing.
 	g := get(t, cp).Generation
 	hashed := hashes(t, cp)
 	passOf(t, publishing(moved), cp)
-	if issuers := serviceAccountIssuers(deployment(t, cp, "kube-apiserver").Spec.Template.Spec.Containers[0].Command); !slices.Equal(issuers, []string{issuer, jwt[0].Issuer.URL, defaultIssuer}) {
+	if issuers := apiServerIssuers(t, cp); !slices.Equal(issuers, []string{issuer, jwt[0].Issuer.URL, defaultIssuer}) {
 		t.Errorf("the API server's Deployment accepts %v", issuers)
 	}
 	if authn := authenticationConfig(t, cp).Data["authentication-config.yaml"]; !strings.Contains(authn, `"jwt":[]`) {
@@ -877,7 +877,7 @@ func TestAHeldPassOrAWaitCountsTheServedFileOnceTheIssuerMoves(t *testing.T) {
 			}
 
 			passOf(t, publishing(moved), cp)
-			if issuers := serviceAccountIssuers(deployment(t, cp, "kube-apiserver").Spec.Template.Spec.Containers[0].Command); !slices.Equal(issuers, []string{issuer, jwt[0].Issuer.URL, defaultIssuer}) {
+			if issuers := apiServerIssuers(t, cp); !slices.Equal(issuers, []string{issuer, jwt[0].Issuer.URL, defaultIssuer}) {
 				t.Errorf("the API server's Deployment accepts %v", issuers)
 			}
 			if authn := authenticationConfig(t, cp).Data["authentication-config.yaml"]; !strings.Contains(authn, `"jwt":[]`) {
@@ -931,7 +931,7 @@ func TestAHeldPassValidatesTheFieldWithWhatTheFileItKeepsServes(t *testing.T) {
 				if _, err := granted.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil {
 					t.Fatal("the granted revision's pass wrote its status")
 				}
-				if issuers := serviceAccountIssuers(deployment(t, cp, "kube-apiserver").Spec.Template.Spec.Containers[0].Command); !slices.Equal(issuers, accepted) {
+				if issuers := apiServerIssuers(t, cp); !slices.Equal(issuers, accepted) {
 					t.Fatalf("the API server's Deployment accepts %v, want %v", issuers, accepted)
 				}
 				if authn := authenticationConfig(t, cp).Data["authentication-config.yaml"]; !strings.Contains(authn, `"jwt":[]`) {

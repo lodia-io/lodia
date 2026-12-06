@@ -793,14 +793,9 @@ func TestTheIssuerFlagRepeatsInOrderAndTheAudienceIsFixed(t *testing.T) {
 		APIServer: &lodiav1alpha1.APIServer{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"api-audiences": "sts.amazonaws.com,https://kubernetes.default.svc.tenant.example", issuerFlag: "https://hand.example.com"}},
 	}}
 	r := rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, issuers: []string{"https://z.example.com/", "https://a.example.com"}}
-	command := r.apiServer().Spec.Template.Spec.Containers[0].Command
-	var issuers []string
-	for _, arg := range command {
-		if url, ok := strings.CutPrefix(arg, "--"+issuerFlag+"="); ok {
-			issuers = append(issuers, url)
-		}
-	}
-	if !slices.Equal(issuers, r.issuers) {
+	d := r.apiServer()
+	command := d.Spec.Template.Spec.Containers[0].Command
+	if issuers := templateIssuers(d); !slices.Equal(issuers, r.issuers) {
 		t.Errorf("the API server accepts %v, want %v in that order", issuers, r.issuers)
 	}
 	for _, flag := range []string{"--api-audiences=https://kubernetes.default.svc.tenant.example,sts.amazonaws.com", "--service-account-jwks-uri=https://z.example.com/openid/v1/jwks"} {
@@ -813,14 +808,8 @@ func TestTheIssuerFlagRepeatsInOrderAndTheAudienceIsFixed(t *testing.T) {
 	}) {
 		t.Errorf("the flags are not in the order of their names: %v", command)
 	}
-	copied := copyCommand(command)
-	issuers = nil
-	for _, arg := range copied {
-		if url, ok := strings.CutPrefix(arg, "--"+issuerFlag+"="); ok {
-			issuers = append(issuers, url)
-		}
-	}
-	if !slices.Equal(issuers, r.issuers) {
+	d.Spec.Template.Spec.Containers[0].Command = copyCommand(command)
+	if issuers := templateIssuers(d); !slices.Equal(issuers, r.issuers) {
 		t.Errorf("the copy accepts %v, want %v in that order", issuers, r.issuers)
 	}
 }

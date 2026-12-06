@@ -6,14 +6,10 @@ package sakeys_test
 import (
 	"bytes"
 	"crypto"
-	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/sha256"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/pem"
 	"slices"
 	"testing"
@@ -21,59 +17,15 @@ import (
 	"github.com/go-jose/go-jose/v4"
 
 	"go.lodia.io/lodia/internal/sakeys"
+	"go.lodia.io/lodia/internal/sakeys/sakeystest"
 )
 
 var (
-	rsaKey  = mustRSA(2048)
-	p256Key = mustECDSA(elliptic.P256())
-	p384Key = mustECDSA(elliptic.P384())
-	p521Key = mustECDSA(elliptic.P521())
+	rsaKey  = sakeystest.RSAKey(2048)
+	p256Key = sakeystest.ECDSAKey(elliptic.P256())
+	p384Key = sakeystest.ECDSAKey(elliptic.P384())
+	p521Key = sakeystest.ECDSAKey(elliptic.P521())
 )
-
-func mustRSA(bits int) *rsa.PrivateKey {
-	k, err := rsa.GenerateKey(rand.Reader, bits)
-	if err != nil {
-		panic(err)
-	}
-	return k
-}
-
-func mustECDSA(c elliptic.Curve) *ecdsa.PrivateKey {
-	k, err := ecdsa.GenerateKey(c, rand.Reader)
-	if err != nil {
-		panic(err)
-	}
-	return k
-}
-
-func privatePEM(t *testing.T, key crypto.Signer) []byte {
-	t.Helper()
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
-}
-
-func pkix(t *testing.T, key crypto.Signer) []byte {
-	t.Helper()
-	der, err := x509.MarshalPKIXPublicKey(key.Public())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return der
-}
-
-func publicPEM(t *testing.T, key crypto.Signer) []byte {
-	t.Helper()
-	return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pkix(t, key)})
-}
-
-func kid(t *testing.T, key crypto.Signer) string {
-	t.Helper()
-	sum := sha256.Sum256(pkix(t, key))
-	return base64.RawURLEncoding.EncodeToString(sum[:])
-}
 
 func ids(keys []sakeys.Key) []string {
 	out := make([]string, len(keys))
@@ -100,11 +52,11 @@ func TestEachKeyHasKubeAPIServersIDAndItsAlgorithm(t *testing.T) {
 		{"P-521", p521Key, jose.ES512},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			set, err := sakeys.Load(map[string][]byte{"signing.key": privatePEM(t, c.key)})
+			set, err := sakeys.Load(map[string][]byte{"signing.key": sakeystest.PrivatePEM(t, c.key)})
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := sakeys.Key{ID: kid(t, c.key), Algorithm: c.alg, Public: c.key.Public(), PKIX: pkix(t, c.key)}
+			want := sakeys.Key{ID: sakeystest.KID(t, c.key), Algorithm: c.alg, Public: c.key.Public(), PKIX: sakeystest.PKIX(t, c.key)}
 			got := set.SigningKey
 			if got.ID != want.ID || got.Algorithm != want.Algorithm || !bytes.Equal(got.PKIX, want.PKIX) {
 				t.Fatalf("signing key = %s %s, want %s %s", got.ID, got.Algorithm, want.ID, want.Algorithm)
@@ -132,8 +84,8 @@ func TestPrivateKeyFormats(t *testing.T) {
 		pem  []byte
 		key  crypto.Signer
 	}{
-		{"PKCS#8 RSA", privatePEM(t, rsaKey), rsaKey},
-		{"PKCS#8 ECDSA", privatePEM(t, p256Key), p256Key},
+		{"PKCS#8 RSA", sakeystest.PrivatePEM(t, rsaKey), rsaKey},
+		{"PKCS#8 ECDSA", sakeystest.PrivatePEM(t, p256Key), p256Key},
 		{"PKCS#1 RSA", pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rsaKey)}), rsaKey},
 		{"SEC1 ECDSA", pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: sec1}), p384Key},
 	} {
@@ -142,8 +94,8 @@ func TestPrivateKeyFormats(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if set.SigningKey.ID != kid(t, c.key) {
-				t.Fatalf("signing key %s, want %s", set.SigningKey.ID, kid(t, c.key))
+			if set.SigningKey.ID != sakeystest.KID(t, c.key) {
+				t.Fatalf("signing key %s, want %s", set.SigningKey.ID, sakeystest.KID(t, c.key))
 			}
 		})
 	}
@@ -151,11 +103,11 @@ func TestPrivateKeyFormats(t *testing.T) {
 
 func TestTheSetIsTheSigningKeyAndEveryVerificationKeyOncePerIDInIDOrder(t *testing.T) {
 	set, err := sakeys.Load(map[string][]byte{
-		"signing.key":    privatePEM(t, rsaKey),
-		"verify-k1.pub":  publicPEM(t, rsaKey),
-		"verify-k2.pub":  publicPEM(t, p256Key),
-		"verify-dup.pub": publicPEM(t, p256Key),
-		"verify-k3.pub":  publicPEM(t, p384Key),
+		"signing.key":    sakeystest.PrivatePEM(t, rsaKey),
+		"verify-k1.pub":  sakeystest.PublicPEM(t, rsaKey),
+		"verify-k2.pub":  sakeystest.PublicPEM(t, p256Key),
+		"verify-dup.pub": sakeystest.PublicPEM(t, p256Key),
+		"verify-k3.pub":  sakeystest.PublicPEM(t, p384Key),
 		"verify-k4.pem":  []byte("ignored"),
 		"k5.pub":         []byte("ignored"),
 		"README":         []byte("ignored"),
@@ -163,10 +115,10 @@ func TestTheSetIsTheSigningKeyAndEveryVerificationKeyOncePerIDInIDOrder(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := sorted(kid(t, rsaKey), kid(t, p256Key), kid(t, p384Key)); !slices.Equal(ids(set.Keys), want) {
+	if want := sorted(sakeystest.KID(t, rsaKey), sakeystest.KID(t, p256Key), sakeystest.KID(t, p384Key)); !slices.Equal(ids(set.Keys), want) {
 		t.Fatalf("keys = %v, want %v", ids(set.Keys), want)
 	}
-	if set.SigningKey.ID != kid(t, rsaKey) {
+	if set.SigningKey.ID != sakeystest.KID(t, rsaKey) {
 		t.Fatalf("signs with %s", set.SigningKey.ID)
 	}
 	for _, k := range set.Keys {
@@ -189,17 +141,17 @@ func TestASetThatDoesNotLoad(t *testing.T) {
 		name    string
 		entries map[string][]byte
 	}{
-		{"no signing key", map[string][]byte{"verify-k2.pub": publicPEM(t, p256Key)}},
+		{"no signing key", map[string][]byte{"verify-k2.pub": sakeystest.PublicPEM(t, p256Key)}},
 		{"garbage signing key", map[string][]byte{"signing.key": []byte("not a key")}},
-		{"two private keys", map[string][]byte{"signing.key": append(privatePEM(t, rsaKey), privatePEM(t, p256Key)...)}},
-		{"public key as signing key", map[string][]byte{"signing.key": publicPEM(t, rsaKey)}},
-		{"RSA 1024", map[string][]byte{"signing.key": privatePEM(t, mustRSA(1024))}},
-		{"P-224", map[string][]byte{"signing.key": privatePEM(t, mustECDSA(elliptic.P224()))}},
-		{"Ed25519", map[string][]byte{"signing.key": privatePEM(t, edPrivate)}},
-		{"garbage verification key", map[string][]byte{"signing.key": privatePEM(t, p256Key), "verify-k1.pub": []byte("-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n")}},
-		{"private key as verification key", map[string][]byte{"signing.key": privatePEM(t, p256Key), "verify-k1.pub": privatePEM(t, rsaKey)}},
-		{"Ed25519 verification key", map[string][]byte{"signing.key": privatePEM(t, p256Key), "verify-k1.pub": pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: edDER})}},
-		{"RSA 1024 verification key", map[string][]byte{"signing.key": privatePEM(t, p256Key), "verify-k1.pub": publicPEM(t, mustRSA(1024))}},
+		{"two private keys", map[string][]byte{"signing.key": append(sakeystest.PrivatePEM(t, rsaKey), sakeystest.PrivatePEM(t, p256Key)...)}},
+		{"public key as signing key", map[string][]byte{"signing.key": sakeystest.PublicPEM(t, rsaKey)}},
+		{"RSA 1024", map[string][]byte{"signing.key": sakeystest.PrivatePEM(t, sakeystest.RSAKey(1024))}},
+		{"P-224", map[string][]byte{"signing.key": sakeystest.PrivatePEM(t, sakeystest.ECDSAKey(elliptic.P224()))}},
+		{"Ed25519", map[string][]byte{"signing.key": sakeystest.PrivatePEM(t, edPrivate)}},
+		{"garbage verification key", map[string][]byte{"signing.key": sakeystest.PrivatePEM(t, p256Key), "verify-k1.pub": []byte("-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n")}},
+		{"private key as verification key", map[string][]byte{"signing.key": sakeystest.PrivatePEM(t, p256Key), "verify-k1.pub": sakeystest.PrivatePEM(t, rsaKey)}},
+		{"Ed25519 verification key", map[string][]byte{"signing.key": sakeystest.PrivatePEM(t, p256Key), "verify-k1.pub": pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: edDER})}},
+		{"RSA 1024 verification key", map[string][]byte{"signing.key": sakeystest.PrivatePEM(t, p256Key), "verify-k1.pub": sakeystest.PublicPEM(t, sakeystest.RSAKey(1024))}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if set, err := sakeys.Load(c.entries); err == nil {

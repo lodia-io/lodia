@@ -28,7 +28,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	clientv3 "go.etcd.io/etcd/client/v3"
-	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -190,11 +189,6 @@ func renderedPolicyRole(t *testing.T, published operator.DiscoveryConfig) *rbacv
 
 func asTheOperator(t *testing.T, cfg *rest.Config, extra *rbacv1.ClusterRole) *rest.Config {
 	t.Helper()
-	const user = "lodia-operator"
-	admin, err := client.New(cfg, client.Options{Scheme: operator.Scheme()})
-	if err != nil {
-		t.Fatal(err)
-	}
 	files, err := filepath.Glob(filepath.Join("..", "..", "charts", "lodia", "files", "rbac", "*.yaml"))
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no generated ClusterRole: %v", err)
@@ -214,33 +208,10 @@ func asTheOperator(t *testing.T, cfg *rest.Config, extra *rbacv1.ClusterRole) *r
 	if extra != nil {
 		roles = append(roles, extra)
 	}
-	for _, role := range roles {
-		role.ResourceVersion = ""
-		binding := &rbacv1.ClusterRoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: role.Name},
-			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role.Name},
-			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}},
-		}
-		for _, obj := range []client.Object{role, binding} {
-			if err := admin.Create(t.Context(), obj); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if err := wait.PollUntilContextTimeout(t.Context(), 100*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
-		review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
-			User:               user,
-			ResourceAttributes: &authorizationv1.ResourceAttributes{Group: lodiav1alpha1.GroupVersion.Group, Resource: "controlplanes", Verb: "watch"},
-		}}
-		if err := admin.Create(ctx, review); err != nil {
-			return false, err
-		}
-		return review.Status.Allowed, nil
-	}); err != nil {
+	as, err := testenv.Impersonate(t.Context(), cfg, "lodia-operator", roles...)
+	if err != nil {
 		t.Fatalf("the operator's roles never took effect: %v", err)
 	}
-	as := rest.CopyConfig(cfg)
-	as.Impersonate = rest.ImpersonationConfig{UserName: user}
 	return as
 }
 

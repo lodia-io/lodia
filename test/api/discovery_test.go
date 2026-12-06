@@ -7,12 +7,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -37,7 +34,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/uuid"
-	"k8s.io/apimachinery/pkg/util/wait"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -47,6 +43,7 @@ import (
 	"go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/discoveryserver"
 	"go.lodia.io/lodia/internal/sakeys"
+	"go.lodia.io/lodia/internal/sakeys/sakeystest"
 )
 
 const discoveryURL = "https://oidc.lodia.test/tenants"
@@ -403,12 +400,12 @@ func TestTheDiscoveryWritePolicyLeavesTheDocumentsToTheOperator(t *testing.T) {
 		t.Fatal(err)
 	}
 	installDiscovery(t, ns, "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding")
-	err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
-		return apierrors.IsForbidden(other.Create(ctx, configMap(ns, "probe", true), client.DryRunAll)), nil
+	eventually(t, func() error {
+		if !apierrors.IsForbidden(other.Create(ctx, configMap(ns, "probe", true), client.DryRunAll)) {
+			return errors.New("the write policy never refused another writer")
+		}
+		return nil
 	})
-	if err != nil {
-		t.Fatalf("the write policy never refused another writer: %v", err)
-	}
 
 	admitted := func(t *testing.T, err error) {
 		t.Helper()
@@ -511,20 +508,12 @@ func TestTheDiscoveryServerServesUnderItsRenderedRoles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stored := &admissionregistrationv1.ValidatingAdmissionPolicy{}
-	if err := k8s.Get(ctx, client.ObjectKey{Name: policy.Name}, stored); err != nil {
+	stored, binding := &admissionregistrationv1.ValidatingAdmissionPolicy{}, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
+	if err := errors.Join(k8s.Get(ctx, client.ObjectKey{Name: policy.Name}, stored), k8s.Get(ctx, client.ObjectKey{Name: policy.Name}, binding)); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(time.Until(stored.CreationTimestamp.Add(discovery.PolicyGrace + time.Second)))
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	set, err := sakeys.Load(map[string][]byte{"signing.key": pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})})
+	time.Sleep(time.Until(discovery.EnforcedFrom(stored, binding).Add(time.Second)))
+	set, err := sakeys.Load(map[string][]byte{"signing.key": sakeystest.PrivatePEM(t, sakeystest.ECDSAKey(elliptic.P256()))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -578,12 +567,12 @@ func TestTheDiscoveryServerServesUnderItsRenderedRoles(t *testing.T) {
 		body, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, string(body)
 	}
-	err = wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 30*time.Second, true, func(context.Context) (bool, error) {
+	eventually(t, func() error {
 		ready, _ := get("http://" + probes.Addr().String() + "/readyz")
 		status, body := get("http://" + public.Addr().String() + "/tenants/" + uid + discovery.JWKSPath)
-		return ready == http.StatusOK && status == http.StatusOK && body == data[discovery.JWKSKey], nil
+		if ready != http.StatusOK || status != http.StatusOK || body != data[discovery.JWKSKey] {
+			return fmt.Errorf("the server under its rendered roles answers /readyz %d and the document %d", ready, status)
+		}
+		return nil
 	})
-	if err != nil {
-		t.Fatalf("the server under its rendered roles never served the document: %v", err)
-	}
 }

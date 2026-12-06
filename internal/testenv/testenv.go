@@ -174,8 +174,6 @@ func (e *Env) AsController(name string) *rest.Config {
 }
 
 func (e *Env) impersonate(name string) (*rest.Config, error) {
-	user := "lodia-" + name
-	ctx := context.Background()
 	manifest, err := os.ReadFile(filepath.Join(e.root, "charts", "lodia", "files", "rbac", name+".yaml"))
 	if err != nil {
 		return nil, err
@@ -184,14 +182,28 @@ func (e *Env) impersonate(name string) (*rest.Config, error) {
 	if err := yaml.UnmarshalStrict(manifest, role); err != nil {
 		return nil, err
 	}
-	binding := &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: user},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role.Name},
-		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}},
+	return Impersonate(context.Background(), e.cfg, "lodia-"+name, role)
+}
+
+// Impersonate creates each of roles on the API server of cfg, as an
+// administrator, with a binding of the role's name to user, waits until user
+// may watch ControlPlanes, and returns a configuration that acts as user.
+func Impersonate(ctx context.Context, cfg *rest.Config, user string, roles ...*rbacv1.ClusterRole) (*rest.Config, error) {
+	admin, err := client.New(cfg, client.Options{})
+	if err != nil {
+		return nil, err
 	}
-	for _, obj := range []client.Object{role, binding} {
-		if err := e.Client.Create(ctx, obj); err != nil {
-			return nil, err
+	for _, role := range roles {
+		role.ResourceVersion = ""
+		binding := &rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: role.Name},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role.Name},
+			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}},
+		}
+		for _, obj := range []client.Object{role, binding} {
+			if err := admin.Create(ctx, obj); err != nil {
+				return nil, err
+			}
 		}
 	}
 	err = wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
@@ -199,7 +211,7 @@ func (e *Env) impersonate(name string) (*rest.Config, error) {
 			User:               user,
 			ResourceAttributes: &authorizationv1.ResourceAttributes{Group: lodiav1alpha1.GroupVersion.Group, Resource: "controlplanes", Verb: "watch"},
 		}}
-		if err := e.Client.Create(ctx, review); err != nil {
+		if err := admin.Create(ctx, review); err != nil {
 			return false, err
 		}
 		return review.Status.Allowed, nil
@@ -207,9 +219,9 @@ func (e *Env) impersonate(name string) (*rest.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	controller := rest.CopyConfig(e.cfg)
-	controller.Impersonate = rest.ImpersonationConfig{UserName: user}
-	return controller, nil
+	as := rest.CopyConfig(cfg)
+	as.Impersonate = rest.ImpersonationConfig{UserName: user}
+	return as, nil
 }
 
 // Manager returns a manager that acts as role, under the cache the operator

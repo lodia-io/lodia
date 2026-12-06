@@ -6,11 +6,7 @@ package discoveryserver
 import (
 	"bufio"
 	"context"
-	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -33,8 +29,10 @@ import (
 	"k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/sakeys"
+	"go.lodia.io/lodia/internal/sakeys/sakeystest"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -63,15 +61,11 @@ func needsEnvtest(t *testing.T) {
 }
 
 func mustKeys() map[string][]byte {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := certs.KeyPEM(sakeystest.ECDSAKey(elliptic.P256()))
 	if err != nil {
 		panic(err)
 	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		panic(err)
-	}
-	return map[string][]byte{"signing.key": pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})}
+	return map[string][]byte{"signing.key": key}
 }
 
 func rendered(t *testing.T, issuer string, entries map[string][]byte) map[string]string {
@@ -689,15 +683,7 @@ func TestItStaysReadyAndServesThroughALostManagementAPI(t *testing.T) {
 
 func publicPEM(t *testing.T) []byte {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	der, err := x509.MarshalPKIXPublicKey(key.Public())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+	return sakeystest.PublicPEM(t, sakeystest.ECDSAKey(elliptic.P384()))
 }
 
 func TestAtSIGTERMReadinessFailsFirstAndItStopsAfterTheDelay(t *testing.T) {

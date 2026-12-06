@@ -164,9 +164,12 @@ func TestMain(m *testing.M) {
 		EnforceOwnerReferences: true,
 	})
 	k8s, etcd = env.Client, env.Etcd()
-	enforced, err := publishTo(context.Background(), discoveryNamespace)
-	if err != nil {
+	if err := k8s.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: discoveryNamespace}}); err != nil {
 		env.Fatal("the discovery namespace", err)
+	}
+	enforced, err := enforce(context.Background(), discoveryNamespace)
+	if err != nil {
+		env.Fatal("the discovery namespace's write policy", err)
 	}
 	if err := readsThePolicy(context.Background(), "lodia-workloads"); err != nil {
 		env.Fatal("the discovery policy's ClusterRole", err)
