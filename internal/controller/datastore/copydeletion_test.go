@@ -6,6 +6,7 @@ package datastore_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -441,9 +442,9 @@ func TestACallThatDoesNotEmptyTheCopyHoldsIt(t *testing.T) {
 		requeue time.Duration
 		failed  bool
 	}{
-		{"objects left", storeAnswer{progress: objectstore.Progress{Deleted: 3}}, "3 objects, versions and uploads in the last call", time.Second, false},
+		{"objects left", storeAnswer{progress: objectstore.Progress{Deleted: 3}}, "deleting the copy at", time.Second, false},
 		{"every call slot taken", storeAnswer{err: objectstore.ErrBusy}, "once a call to a store is free", 10 * time.Second, false},
-		{"a failed call", storeAnswer{err: errors.New("injected: connection reset")}, "failed and is retried", 0, true},
+		{"a failed call", storeAnswer{err: errors.New("injected: connection reset")}, "failed and is retried: injected: connection reset", 0, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -467,6 +468,100 @@ func TestACallThatDoesNotEmptyTheCopyHoldsIt(t *testing.T) {
 			s.passUntilGone(t, r)
 			if n := s.storeCalls(t); n != 2 {
 				t.Errorf("the store was called %d times, want twice", n)
+			}
+		})
+	}
+}
+
+func TestTheMessageOfTheCopysDeletionChangesOnlyWithItsStepOrCause(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name          string
+		first, second storeAnswer
+		says          string
+	}{
+		{"a call that deleted more", storeAnswer{progress: objectstore.Progress{Deleted: 1000}}, storeAnswer{progress: objectstore.Progress{Deleted: 7}}, ""},
+		{"an API error of another request", storeAnswer{err: apiFailure{"InternalError", "we encountered an internal error", "request-1", "host-1"}}, storeAnswer{err: apiFailure{"InternalError", "we encountered an internal error", "request-2", "host-2"}},
+			" failed and is retried: InternalError: we encountered an internal error"},
+		{"an HTTP response error of another request", storeAnswer{err: responseFailure{http.StatusBadGateway, "request-1", "host-1"}}, storeAnswer{err: responseFailure{http.StatusBadGateway, "request-2", "host-2"}},
+			" failed and is retried: HTTP status 502"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSealedCopy(t, nil)
+			managerStore.answer(s.backup.Status.Snapshots.Prefix, c.first, c.second, storeAnswer{progress: objectstore.Progress{Empty: true}})
+			s.delete(t)
+			failing := c.first.err != nil
+			pass := func(r *datastore.BackupReconciler) {
+				t.Helper()
+				if _, err := reconcileBackup(r, s.ns, s.name); (err != nil) != failing {
+					t.Fatalf("a pass that called the store returned %v, want an error %t", err, failing)
+				}
+			}
+			s.pass(t, backupReconciler(cached))
+			s.noStoreCall(t)
+			pass(backupReconciler(cached))
+			want := "deleting the copy at " + where(s.backup.Status.Snapshots.SnapshotLocation) + c.says
+			if message := s.copyDeleted(t).Message; message != want {
+				t.Fatalf("CopyDeleted says %q, want %q", message, want)
+			}
+			applies := 0
+			pass(backupReconciler(interceptor.NewClient(k8s, interceptor.Funcs{
+				SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
+					applies++
+					return c.SubResource(subResource).Apply(ctx, obj, opts...)
+				},
+			})))
+			if n := s.storeCalls(t); n != 2 {
+				t.Fatalf("the store was called %d times, want twice", n)
+			}
+			if message := s.copyDeleted(t).Message; message != want || applies > 0 {
+				t.Errorf("a second call sent %d status applies and left %q, want none and %q", applies, message, want)
+			}
+		})
+	}
+}
+
+func TestEachCallsCountOfACopyIsLoggedAndAFailureKeepsItsRequestsIDs(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		answer storeAnswer
+		logged []string
+		failed bool
+	}{
+		{"a call that left objects", storeAnswer{progress: objectstore.Progress{Deleted: 1000}}, []string{`"msg"="deleting the copy"`, `"deleted"=1000`}, false},
+		{"a call that emptied the prefix", storeAnswer{progress: objectstore.Progress{Empty: true, Deleted: 3}}, []string{`"msg"="deleted the copy"`, `"deleted"=3`}, false},
+		{"a failed call", storeAnswer{progress: objectstore.Progress{Deleted: 4}, err: apiFailure{"InternalError", "we encountered an internal error", "request-41", "host-41"}},
+			[]string{`"msg"="deleting the copy failed"`, `"deleted"=4`}, true},
+		{"a refused call", storeAnswer{progress: objectstore.Progress{Deleted: 5}, err: &objectstore.Refused{Code: "AccessDenied", Message: "the fake store answers AccessDenied", Err: apiFailure{"AccessDenied", "the fake store answers AccessDenied", "request-51", "host-51"}}},
+			[]string{`"msg"="the store refuses to delete the copy"`, `"deleted"=5`, "RequestID: request-51"}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSealedCopy(t, nil)
+			managerStore.answer(s.backup.Status.Snapshots.Prefix, c.answer)
+			s.delete(t)
+			r := backupReconciler(cached)
+			var lines logLines
+			var err error
+			for range 5 {
+				lines = logLines{}
+				_, err = r.Reconcile(lines.into(t.Context()), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: s.ns, Name: s.name}})
+				if s.storeCalls(t) > 0 {
+					break
+				}
+			}
+			if s.storeCalls(t) == 0 {
+				t.Fatal("the store was never called")
+			}
+			for _, want := range c.logged {
+				if !strings.Contains(lines.text(), want) {
+					t.Errorf("the pass logged %q, want %s", lines.text(), want)
+				}
+			}
+			if c.failed && (err == nil || !strings.Contains(err.Error(), "RequestID: request-41")) {
+				t.Errorf("a failed call returned %v, want an error that keeps the IDs of its request", err)
 			}
 		})
 	}

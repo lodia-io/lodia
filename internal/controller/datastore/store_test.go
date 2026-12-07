@@ -5,9 +5,14 @@ package datastore_test
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
+
+	"github.com/go-logr/logr/funcr"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"go.lodia.io/lodia/internal/objectstore"
 )
@@ -60,4 +65,44 @@ func (s *fakeStore) callsTo(prefix string) []storeCall {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.calls[prefix])
+}
+
+type apiFailure struct{ code, message, requestID, hostID string }
+
+func (e apiFailure) Error() string {
+	return fmt.Sprintf("operation error S3: DeleteObjects, https response error StatusCode: 500, RequestID: %s, HostID: %s, api error %s: %s", e.requestID, e.hostID, e.code, e.message)
+}
+
+func (e apiFailure) ErrorCode() string { return e.code }
+
+func (e apiFailure) ErrorMessage() string { return e.message }
+
+type responseFailure struct {
+	status            int
+	requestID, hostID string
+}
+
+func (e responseFailure) Error() string {
+	return fmt.Sprintf("operation error S3: ListObjectsV2, https response error StatusCode: %d, RequestID: %s, HostID: %s, deserialization failed", e.status, e.requestID, e.hostID)
+}
+
+func (e responseFailure) HTTPStatusCode() int { return e.status }
+
+type logLines struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (l *logLines) into(ctx context.Context) context.Context {
+	return logf.IntoContext(ctx, funcr.New(func(_, args string) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.lines = append(l.lines, args)
+	}, funcr.Options{}))
+}
+
+func (l *logLines) text() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Join(l.lines, "\n")
 }

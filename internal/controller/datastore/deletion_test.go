@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -17,8 +18,10 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -482,7 +485,7 @@ func TestAStoreThatRefusesHoldsTheDeletionUntilItIsSetRight(t *testing.T) {
 	if _, err := passOf(t, d.reconciler(k8s), d.ns, doomedCP); err == nil || !strings.Contains(err.Error(), "the store did not answer") {
 		t.Errorf("a failed call returned %v, want its error", err)
 	}
-	if message := d.deleting(t); !strings.Contains(message, "failed and is retried: delete the snapshots at") {
+	if message := d.deleting(t); !strings.Contains(message, "failed and is retried: injected: the store did not answer") {
 		t.Errorf("DatastoreReady says %q, want the failure", message)
 	}
 	managerStore.answer(d.location.Prefix, storeAnswer{progress: objectstore.Progress{Deleted: 1000}}, storeAnswer{progress: objectstore.Progress{Empty: true, Deleted: 3}})
@@ -490,6 +493,100 @@ func TestAStoreThatRefusesHoldsTheDeletionUntilItIsSetRight(t *testing.T) {
 		t.Errorf("a pass that left the prefix not empty requeues after %s, want a second", result.RequeueAfter)
 	}
 	d.passUntilGone(t, d.reconciler(k8s))
+}
+
+func TestTheMessageOfTheStoresDeletionChangesOnlyWithItsStepOrCause(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name          string
+		first, second storeAnswer
+		says          string
+	}{
+		{"a call that deleted more", storeAnswer{progress: objectstore.Progress{Deleted: 1000}}, storeAnswer{progress: objectstore.Progress{Deleted: 7}}, ""},
+		{"an API error of another request", storeAnswer{err: apiFailure{"InternalError", "we encountered an internal error", "request-1", "host-1"}}, storeAnswer{err: apiFailure{"InternalError", "we encountered an internal error", "request-2", "host-2"}},
+			" failed and is retried: InternalError: we encountered an internal error"},
+		{"an HTTP response error of another request", storeAnswer{err: responseFailure{http.StatusBadGateway, "request-1", "host-1"}}, storeAnswer{err: responseFailure{http.StatusBadGateway, "request-2", "host-2"}},
+			" failed and is retried: HTTP status 502"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			d := newDoomed(t, true, nil)
+			managerStore.answer(d.location.Prefix, c.first, c.second, storeAnswer{progress: objectstore.Progress{Empty: true}})
+			d.delete(t)
+			failing := c.first.err != nil
+			pass := func(r *datastore.Reconciler) {
+				t.Helper()
+				if _, err := passOf(t, r, d.ns, doomedCP); (err != nil) != failing && len(managerStore.callsTo(d.location.Prefix)) > 0 {
+					t.Fatalf("a pass that called the store returned %v, want an error %t", err, failing)
+				}
+			}
+			r := d.reconciler(k8s)
+			pass(r)
+			pass(r)
+			want := "the ControlPlane is being deleted: deleting its snapshots at " + where(d.location) + c.says
+			if message := d.deleting(t); message != want {
+				t.Fatalf("DatastoreReady says %q, want %q", message, want)
+			}
+			applies := 0
+			pass(d.reconciler(interceptor.NewClient(k8s, interceptor.Funcs{
+				SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
+					applies++
+					return c.SubResource(subResource).Apply(ctx, obj, opts...)
+				},
+			})))
+			if n := len(managerStore.callsTo(d.location.Prefix)); n != 2 {
+				t.Fatalf("the store was called %d times, want twice", n)
+			}
+			if message := d.deleting(t); message != want || applies > 0 {
+				t.Errorf("a second call sent %d status applies and left %q, want none and %q", applies, message, want)
+			}
+		})
+	}
+}
+
+func TestEachCallsCountIsLoggedAndAFailureKeepsItsRequestsIDs(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		answer storeAnswer
+		logged []string
+		failed bool
+	}{
+		{"a call that left objects", storeAnswer{progress: objectstore.Progress{Deleted: 1000}}, []string{`"msg"="deleting the snapshots"`, `"deleted"=1000`}, false},
+		{"a call that emptied the prefix", storeAnswer{progress: objectstore.Progress{Empty: true, Deleted: 3}}, []string{`"msg"="deleted the snapshots"`, `"deleted"=3`}, false},
+		{"a failed call", storeAnswer{progress: objectstore.Progress{Deleted: 4}, err: apiFailure{"InternalError", "we encountered an internal error", "request-41", "host-41"}},
+			[]string{`"msg"="deleting the snapshots failed"`, `"deleted"=4`}, true},
+		{"a refused call", storeAnswer{progress: objectstore.Progress{Deleted: 5}, err: &objectstore.Refused{Code: "AccessDenied", Message: "the fake store answers AccessDenied", Err: apiFailure{"AccessDenied", "the fake store answers AccessDenied", "request-51", "host-51"}}},
+			[]string{`"msg"="the store refuses to delete the snapshots"`, `"deleted"=5`, "RequestID: request-51"}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			d := newDoomed(t, true, nil)
+			managerStore.answer(d.location.Prefix, c.answer)
+			d.delete(t)
+			r := d.reconciler(k8s)
+			var lines logLines
+			var err error
+			for range 5 {
+				lines = logLines{}
+				_, err = r.Reconcile(lines.into(t.Context()), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: d.ns, Name: doomedCP}})
+				if len(managerStore.callsTo(d.location.Prefix)) > 0 {
+					break
+				}
+			}
+			if len(managerStore.callsTo(d.location.Prefix)) == 0 {
+				t.Fatal("the store was never called")
+			}
+			for _, want := range c.logged {
+				if !strings.Contains(lines.text(), want) {
+					t.Errorf("the pass logged %q, want %s", lines.text(), want)
+				}
+			}
+			if c.failed && (err == nil || !strings.Contains(err.Error(), "RequestID: request-41")) {
+				t.Errorf("a failed call returned %v, want an error that keeps the IDs of its request", err)
+			}
+		})
+	}
 }
 
 func TestNoWorkerWaitsForAStoreCall(t *testing.T) {

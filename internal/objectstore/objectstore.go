@@ -10,10 +10,14 @@ package objectstore
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,14 +43,89 @@ type Progress struct {
 // Refused is a store that refuses the call, or credentials the client cannot
 // use: it holds until a person sets the store, its credentials or its policy
 // right. Code is the provider's error code, or Lodia's own for credentials it
-// refuses before any call.
+// refuses before any call. Err is the store's own error when a call brought the
+// refusal, whose text carries the IDs of the request that Error leaves out.
 type Refused struct {
 	Code    string
 	Message string
+	Err     error
 }
 
 func (r *Refused) Error() string {
 	return r.Code + ": " + r.Message
+}
+
+func (r *Refused) Unwrap() error {
+	return r.Err
+}
+
+// apiError and responseError are the methods of the SDK's S3 API error and
+// HTTP response error that Quote reads, so that a test of a controller, which
+// may not import the SDK, can build an error Quote knows.
+type (
+	apiError interface {
+		error
+		ErrorCode() string
+		ErrorMessage() string
+	}
+	responseError interface {
+		error
+		HTTPStatusCode() int
+	}
+)
+
+// Quote is a failed call as a condition quotes it: an S3 API error by its code
+// and message, an HTTP response error by its status when that is 300 or more,
+// a network error without the addresses of its connection, the cause of an
+// answer whose body failed, a certificate that is not valid by its validity and
+// not the current time, any other error as it is. The SDK's text carries the
+// RequestID and HostID of the request, which a retry changes.
+func Quote(err error) string {
+	if s, ok := errors.AsType[*stalled](err); ok {
+		return s.quote()
+	}
+	if api, ok := errors.AsType[apiError](err); ok {
+		return api.ErrorCode() + ": " + api.ErrorMessage()
+	}
+	if invalid, ok := errors.AsType[x509.CertificateInvalidError](err); ok && invalid.Reason == x509.Expired && invalid.Cert != nil {
+		return "x509: certificate has expired or is not yet valid: valid from " + invalid.Cert.NotBefore.UTC().Format(time.RFC3339) + " to " + invalid.Cert.NotAfter.UTC().Format(time.RFC3339)
+	}
+	response, ok := errors.AsType[responseError](err)
+	if !ok {
+		return err.Error()
+	}
+	status := response.HTTPStatusCode()
+	if status >= http.StatusMultipleChoices {
+		return "HTTP status " + strconv.Itoa(status)
+	}
+	if op, ok := errors.AsType[*net.OpError](err); ok {
+		bare := *op
+		bare.Source, bare.Addr = nil, nil
+		return bare.Error()
+	}
+	if cause := errors.Unwrap(response); status != 0 && cause != nil {
+		return cause.Error()
+	}
+	return err.Error()
+}
+
+// stalled is a call that ran out of its budget having deleted nothing. Quote
+// leaves out its cause, which Error and the log keep.
+type stalled struct {
+	budget time.Duration
+	cause  error
+}
+
+func (s *stalled) Error() string {
+	return s.quote() + ": " + s.cause.Error()
+}
+
+func (s *stalled) Unwrap() error {
+	return s.cause
+}
+
+func (s *stalled) quote() string {
+	return "the store deleted nothing within a call's " + s.budget.String()
 }
 
 // ErrBusy is a call that found every slot of the Store taken.

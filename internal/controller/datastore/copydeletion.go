@@ -256,18 +256,21 @@ func (r *BackupReconciler) deleteCopy(ctx context.Context, backup *lodiav1alpha1
 	case errors.Is(err, objectstore.ErrBusy):
 		return holds(lodiav1alpha1.ReasonDeleting, fmt.Sprintf("the copy at %s goes once a call to a store is free", at), 10*time.Second)
 	case errors.As(err, &refused):
-		logf.FromContext(ctx).Info("the store refuses to delete the copy", "location", at, "code", refused.Code, "message", refused.Message)
+		logf.FromContext(ctx).Info("the store refuses to delete the copy", "location", at, "deleted", progress.Deleted, "code", refused.Code, "message", refused.Message, "cause", refused.Err)
 		return holds(lodiav1alpha1.ReasonRefused, fmt.Sprintf("the store refuses to delete the copy at %s: %s; set the store, the credentials of DatastoreClass %s or the store's policy right%s", at, refused.Error(), class.Name, keep), time.Minute)
 	case err != nil:
+		message := fmt.Sprintf("deleting the copy at %s failed and is retried: %s", at, objectstore.Quote(err))
+		logf.FromContext(ctx).Info("deleting the copy failed", "location", at, "deleted", progress.Deleted)
 		err = fmt.Errorf("delete the copy at %s: %w", at, err)
-		if _, reportErr := r.copyDeleted(ctx, backup, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, fmt.Sprintf("deleting the copy at %s failed and is retried: %v", at, err)); reportErr != nil {
+		if _, reportErr := r.copyDeleted(ctx, backup, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, message); reportErr != nil {
 			err = errors.Join(err, reportErr)
 		}
 		return ctrl.Result{}, false, err
 	case !progress.Empty:
-		return holds(lodiav1alpha1.ReasonDeleting, fmt.Sprintf("deleting the copy at %s, %d objects, versions and uploads in the last call", at, progress.Deleted), time.Second)
+		logf.FromContext(ctx).Info("deleting the copy", "location", at, "deleted", progress.Deleted)
+		return holds(lodiav1alpha1.ReasonDeleting, "deleting the copy at "+at, time.Second)
 	}
-	logf.FromContext(ctx).Info("deleted the copy", "location", at)
+	logf.FromContext(ctx).Info("deleted the copy", "location", at, "deleted", progress.Deleted)
 	conflict, err := r.copyDeleted(ctx, backup, metav1.ConditionTrue, lodiav1alpha1.ReasonDeleted, fmt.Sprintf("the copy at %s is deleted", at))
 	return ctrl.Result{RequeueAfter: requeueOnConflict(conflict)}, err == nil && !conflict, err
 }

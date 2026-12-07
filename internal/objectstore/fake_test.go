@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -61,7 +62,11 @@ func newFakeS3(t *testing.T) *fakeS3 {
 	return f
 }
 
-const s3Namespace = "http://s3.amazonaws.com/doc/2006-03-01/"
+const (
+	s3Namespace     = "http://s3.amazonaws.com/doc/2006-03-01/"
+	deleteRequestID = "delete-answer-request"
+	deleteHostID    = "delete-answer-host"
+)
 
 func (f *fakeS3) put(keys ...string) {
 	f.mu.Lock()
@@ -212,10 +217,19 @@ func reply(w http.ResponseWriter, body string) {
 	_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>`+body)
 }
 
+var answers atomic.Int64
+
 func s3Error(w http.ResponseWriter, status int, code string) {
+	identify(w)
 	w.Header().Set("Content-Type", "application/xml")
 	w.WriteHeader(status)
 	_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>%s</Code><Message>the fake store answers %s</Message></Error>`, code, code)
+}
+
+func identify(w http.ResponseWriter) {
+	n := answers.Add(1)
+	w.Header().Set("X-Amz-Request-Id", "request-"+strconv.FormatInt(n, 10))
+	w.Header().Set("X-Amz-Id-2", "host-"+strconv.FormatInt(n, 10))
 }
 
 func escaped(s string) string {
@@ -327,6 +341,8 @@ func (f *fakeS3) deleteObjects(w http.ResponseWriter, r *http.Request) {
 		s3Error(w, http.StatusBadRequest, "MalformedXML")
 		return
 	}
+	w.Header().Set("X-Amz-Request-Id", deleteRequestID)
+	w.Header().Set("X-Amz-Id-2", deleteHostID)
 	var b strings.Builder
 	fmt.Fprintf(&b, `<DeleteResult xmlns="%s">`, s3Namespace)
 	for _, object := range request.Objects {

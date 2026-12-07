@@ -19,10 +19,12 @@ import (
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
+	"github.com/aws/smithy-go/middleware"
 )
 
 // S3Credentials are an S3 store's credentials as the sidecar of
@@ -253,15 +255,20 @@ func deleteObjects(ctx context.Context, client *s3.Client, bucket string, object
 		}
 		deleted += len(batch) - len(out.Errors)
 		if len(out.Errors) > 0 {
-			return deleted, keyErrors(out.Errors)
+			return deleted, keyErrors(out.Errors, out.ResultMetadata)
 		}
 	}
 	return deleted, nil
 }
 
 // keyErrors is the first refusal among a DeleteObjects answer's errors, or a
-// failure naming the first error.
-func keyErrors(errs []s3types.Error) error {
+// failure naming the first error. Neither message holds how many keys the
+// answer failed, which changes as keys go while the cause stays; Err and Error
+// hold it for the log, with the IDs of the answer, which its errors lack.
+func keyErrors(errs []s3types.Error, answer middleware.Metadata) error {
+	requestID, _ := awsmiddleware.GetRequestIDMetadata(answer)
+	hostID, _ := s3.GetHostIDMetadata(answer)
+	ids := fmt.Sprintf("RequestID: %s, HostID: %s", requestID, hostID)
 	describe := func(e s3types.Error) string {
 		key := aws.ToString(e.Key)
 		if version := aws.ToString(e.VersionId); version != "" {
@@ -271,11 +278,26 @@ func keyErrors(errs []s3types.Error) error {
 	}
 	for _, e := range errs {
 		if refusal(aws.ToString(e.Code), 0) {
-			return &Refused{Code: aws.ToString(e.Code), Message: fmt.Sprintf("%d of the keys were not deleted, the first refused %s", len(errs), describe(e))}
+			return &Refused{
+				Code:    aws.ToString(e.Code),
+				Message: "keys were not deleted, the first refused " + describe(e),
+				Err:     fmt.Errorf("%d of the keys were not deleted, the first refused %s (%s)", len(errs), describe(e), ids),
+			}
 		}
 	}
-	return fmt.Errorf("%d of the keys were not deleted, the first %s: %s", len(errs), aws.ToString(errs[0].Code), describe(errs[0]))
+	first := errs[0]
+	return &keyFailure{code: aws.ToString(first.Code), message: aws.ToString(first.Message), text: fmt.Sprintf("%d of the keys were not deleted, the first %s: %s (%s)", len(errs), aws.ToString(first.Code), describe(first), ids)}
 }
+
+// keyFailure is the first error of a DeleteObjects answer that is no refusal:
+// Quote reads its code and message, Error names the count and the key.
+type keyFailure struct {
+	code, message, text string
+}
+
+func (k *keyFailure) Error() string        { return k.text }
+func (k *keyFailure) ErrorCode() string    { return k.code }
+func (k *keyFailure) ErrorMessage() string { return k.message }
 
 // abortUploads aborts the incomplete multipart uploads under prefix, at
 // most a page of 1,000, and says how many.
@@ -307,11 +329,16 @@ func abortUploads(ctx context.Context, client *s3.Client, bucket, prefix string)
 // a refusal is Refused, and so is a listing answered with 400 whatever its
 // code, as a store answers a prefix it would refuse a key under, which no
 // retry changes; anything else is the error, which the reconciler retries
-// with its backoff. A call that ran out of its budget returns what it did.
+// with its backoff. A call that ran out of its budget returns what it did, or
+// an error when it did nothing, since a store that never answers would else
+// read as a deletion in progress.
 func done(ctx context.Context, progress Progress, err error) (Progress, error) {
 	select {
 	case <-ctx.Done():
 		if errors.Is(err, context.DeadlineExceeded) {
+			if progress.Deleted == 0 {
+				return progress, &stalled{budget: budget, cause: err}
+			}
 			return progress, nil
 		}
 	default:
@@ -327,9 +354,13 @@ func done(ctx context.Context, progress Progress, err error) (Progress, error) {
 	case errors.As(err, &api) && api.ErrorCode() == "NoSuchBucket":
 		return Progress{Empty: true, Deleted: progress.Deleted}, nil
 	case errors.As(err, &api) && (refusal(api.ErrorCode(), status) || badListing):
-		return progress, &Refused{Code: api.ErrorCode(), Message: api.ErrorMessage()}
+		return progress, &Refused{Code: api.ErrorCode(), Message: api.ErrorMessage(), Err: err}
 	case refusal("", status) || badListing:
-		return progress, &Refused{Code: strconv.Itoa(status), Message: err.Error()}
+		message := http.StatusText(status)
+		if message == "" {
+			message = "HTTP status " + strconv.Itoa(status)
+		}
+		return progress, &Refused{Code: strconv.Itoa(status), Message: message, Err: err}
 	}
 	return progress, err
 }
