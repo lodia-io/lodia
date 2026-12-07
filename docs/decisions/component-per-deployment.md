@@ -9,7 +9,7 @@ A tenant namespace holds:
 
 | workload | containers | replicas: single | replicas: HA | notes |
 |---|---|---|---|---|
-| Deployment `<name>-kube-apiserver` | `kube-apiserver`, `konnectivity-server`, `lodia-signer`, the init container `konnectivity-gate`, and with audit the sidecar `audit` | 1 | 2 | the sidecars talk to the API server over Unix sockets, and the copier reads the audit log it writes to an `emptyDir`, so they share its pod, and the gate holds the API server's start until konnectivity-server holds the agents; one PodDisruptionBudget, spread across nodes (or zones) |
+| Deployment `<name>-kube-apiserver` | `kube-apiserver`, `konnectivity-server`, `lodia-signer`, in `gateway` mode `lodia-tunnel`, the init container `konnectivity-gate`, and with audit the sidecar `audit` | 1 | 2 | the sidecars talk to the API server over Unix sockets, `lodia-tunnel` dials it on loopback, and the copier reads the audit log it writes to an `emptyDir`, so they share its pod, and the gate holds the API server's start until konnectivity-server holds the agents; one PodDisruptionBudget, spread across nodes (or zones) |
 | Deployment `<name>-kube-controller-manager` | `kube-controller-manager` | 1 | 2 | leader election; reaches the API through the namespace Service |
 | Deployment `<name>-kube-scheduler` | `kube-scheduler` | 1 | 2 | leader election; same path to the API |
 | etcd (a `StatefulSet` managed by etcd-druid) | `etcd`, `backup-restore` | 1 | 3 | own CA, quota, continuous snapshots to object storage |

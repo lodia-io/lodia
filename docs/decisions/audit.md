@@ -63,7 +63,7 @@ Built; `api/v1alpha1/audit_types.go`, `internal/auditpolicy`, `internal/auditcop
 - A collector more than one of the kubelet's rotations behind the copier's log loses lines to the kubelet's compression and removal of rotated files, with no record.
 - A copier that exits is restarted by the kubelet, and its pod is not ready meanwhile, as with every sidecar of the pod.
 - A tenant loses the line kube-apiserver, kube-controller-manager and konnectivity-server exit on from `APIServerReady`, which says where to read it: an `extraArgs` mistake, a failed post-start hook, an etcd unreachable at start.
-- `sourceIPs` holds what reaches the API server: a node's address in `loadBalancer` and `nodePort` modes, and the Gateway's or `127.0.0.1` in `gateway` mode and through the tunnel ([operations](../operations.md#audit)).
+- `sourceIPs` holds what reaches the API server, which the "Client addresses" paragraph of [operations](../operations.md#audit) gives per mode and per client.
 
 ## Code
 
