@@ -360,7 +360,7 @@ func TestExtraArgumentsRenderInTheOrderOfTheirNamesWhateverTheirOrderInTheList(t
 		{Name: "max-requests-inflight", Value: new(lodiav1alpha1.FlagValue("800"))},
 		{Name: "event-ttl", Value: new(lodiav1alpha1.FlagValue("2h"))},
 		{Name: "enable-admission-plugins", Value: new(lodiav1alpha1.FlagValue("PodSecurity"))},
-		{Name: "profiling", Value: new(lodiav1alpha1.FlagValue("false"))},
+		{Name: "max-mutating-requests-inflight", Value: new(lodiav1alpha1.FlagValue("400"))},
 	}
 	command := func(args []lodiav1alpha1.Arg) []string {
 		cp := &lodiav1alpha1.ControlPlane{
@@ -386,6 +386,29 @@ func TestExtraArgumentsRenderInTheOrderOfTheirNamesWhateverTheirOrderInTheList(t
 	}
 	if !slices.IsSorted(names) {
 		t.Errorf("kube-apiserver runs %v, its flags out of the order of their names", given)
+	}
+}
+
+func TestKubeAPIServerRunsWithoutProfilingWhateverItsReplicasAndSoDoesTheRehearsalsCopy(t *testing.T) {
+	for name, spec := range map[string]lodiav1alpha1.ControlPlaneSpec{
+		"a single replica": {},
+		"high availability": {
+			HighAvailability: lodiav1alpha1.HighAvailability{FailureTolerance: "Zone"},
+		},
+	} {
+		spec.Version = "v1.37.1"
+		spec.Endpoint = lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}
+		spec.Networking = lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}}
+		cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}, Spec: spec}
+		r := copyRendering(t, cp, lodiav1alpha1.EndpointStatus{})
+		for what, command := range map[string][]string{
+			"the API server": r.apiServer().Spec.Template.Spec.Containers[0].Command,
+			"the copy":       r.rehearsalCopy("v1.37.1", 3, resource.MustParse("4Gi"), members(t)).Spec.Containers[0].Command,
+		} {
+			if !slices.Contains(command, "--profiling=false") {
+				t.Errorf("%s of %s runs %v, without --profiling=false", what, name, command)
+			}
+		}
 	}
 }
 

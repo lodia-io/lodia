@@ -172,6 +172,18 @@ func TestPhase1Gate(t *testing.T) {
 			}
 			return ctx
 		}).
+		Assess("kube-apiserver serves neither /debug/flags/v nor /debug/pprof to an administrator of the tenant", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			admin, err := rest.HTTPClientFor(access.cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, c := range []struct{ method, path string }{{http.MethodPut, "/debug/flags/v"}, {http.MethodGet, "/debug/pprof/"}} {
+				if status := httpStatus(ctx, t, admin, c.method, access.cfg.Host+c.path); status != http.StatusNotFound {
+					t.Errorf("an administrator's %s %s answers %d, want %d", c.method, c.path, status, http.StatusNotFound)
+				}
+			}
+			return ctx
+		}).
 		Assess("a container of kind's node image joins with kubeadm join --token and its node turns Ready", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			node = joinOneNode(ctx, t, cfg, k8s, key, access)
 			return ctx
@@ -880,6 +892,20 @@ func dials(ctx context.Context, t *testing.T, address string) uint64 {
 		count += m.GetHistogram().GetSampleCount()
 	}
 	return count
+}
+
+func httpStatus(ctx context.Context, t *testing.T, c *http.Client, method, url string) int {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, method, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode
 }
 
 func httpGet(ctx context.Context, t *testing.T, c *http.Client, url string) (int, string) {

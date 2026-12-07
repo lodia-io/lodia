@@ -430,17 +430,18 @@ func TestExtraArgsRefuseTheFlagsLodiaSets(t *testing.T) {
 	)
 	for component, flags := range map[string]map[string]string{
 		"apiServer": {
-			"goaway-chance": sets, "service-account-jwks-uri": sets, "authentication-config": sets, "authorization-mode": sets,
+			"goaway-chance": sets, "service-account-jwks-uri": sets, "authentication-config": sets, "authorization-mode": sets, "profiling": sets,
 			"etcd-prefix": defaults, "etcd-servers-overrides": defaults, "shutdown-send-retry-after": defaults, "bind-address": defaults,
 			"request-timeout": defaults, "emulated-version": defaults, "emulation-forward-compatible": defaults,
-			"min-compatibility-version": defaults, "runtime-config-emulation-forward-compatible": defaults,
+			"min-compatibility-version": defaults, "runtime-config-emulation-forward-compatible": defaults, "enable-logs-handler": defaults,
 			"oidc-issuer-url": conflict, "oidc-client-id": conflict, "oidc-ca-file": conflict, "oidc-username-claim": conflict,
 			"oidc-username-prefix": conflict, "oidc-groups-claim": conflict, "oidc-groups-prefix": conflict, "oidc-signing-algs": conflict,
 			"oidc-required-claim": conflict, "anonymous-auth": conflict, "authorization-config": conflict, "authorization-policy-file": conflict,
 			"authorization-webhook-config-file": conflict, "authorization-webhook-version": conflict,
 			"authorization-webhook-cache-authorized-ttl": conflict, "authorization-webhook-cache-unauthorized-ttl": conflict,
 			"admission-control": conflict, "cert-dir": conflict, "service-account-key-file": conflict, "service-account-signing-key-file": conflict,
-			"apiserver-count": conflict, "show-hidden-metrics-for-version": "",
+			"contention-profiling": conflict,
+			"apiserver-count":      conflict, "show-hidden-metrics-for-version": "",
 			"admission-control-config-file": file, "allow-metric-labels-manifest": file, "kubelet-certificate-authority": file,
 			"tls-sni-cert-key": file, "token-auth-file": file, "tracing-config-file": file,
 			"audit-policy-file": audit, "audit-log-path": audit, "audit-webhook-config-file": audit, "audit-log-maxage": audit,
@@ -464,7 +465,7 @@ func TestExtraArgsRefuseTheFlagsLodiaSets(t *testing.T) {
 			"leader-migration-config": file, "pv-recycler-pod-template-filepath-hostpath": file, "pv-recycler-pod-template-filepath-nfs": file,
 			"tls-cert-file": file, "tls-private-key-file": file, "tls-sni-cert-key": file,
 			"cert-dir": writes, "enable-hostpath-provisioner": writes,
-			"terminated-pod-gc-threshold": "", "authentication-token-webhook-cache-ttl": "",
+			"terminated-pod-gc-threshold": "", "authentication-token-webhook-cache-ttl": "", "profiling": "",
 		},
 		"scheduler": {
 			"leader-elect-resource-lock": sets, "leader-elect-resource-name": sets, "leader-elect-resource-namespace": sets, "kubeconfig": sets,
@@ -473,13 +474,13 @@ func TestExtraArgsRefuseTheFlagsLodiaSets(t *testing.T) {
 			"allow-metric-labels-manifest": file, "client-ca-file": file, "requestheader-client-ca-file": file,
 			"tls-cert-file": file, "tls-private-key-file": file, "tls-sni-cert-key": file,
 			"help": exits, "version": exits, "write-config-to": exits, "cert-dir": writes,
-			"leader-elect-lease-duration": "", "authentication-token-webhook-cache-ttl": "",
+			"leader-elect-lease-duration": "", "authentication-token-webhook-cache-ttl": "", "profiling": "",
 		},
 	} {
 		for flag, want := range flags {
 			t.Run(component+"/"+flag, func(t *testing.T) {
 				obj := example(t, "controlplane-single.yaml", "flags")
-				set(t, obj, []any{map[string]any{"name": "profiling", "value": "false"}, map[string]any{"name": flag, "value": "1"}}, "spec", component, "extraArgs")
+				set(t, obj, []any{map[string]any{"name": "v", "value": "2"}, map[string]any{"name": flag, "value": "1"}}, "spec", component, "extraArgs")
 				expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), want)
 			})
 		}
@@ -502,12 +503,12 @@ func TestExtraArgsAreAListOfFlagsByName(t *testing.T) {
 		want      string
 	}{
 		{"a flag twice on the API server", "apiServer", []any{arg("max-requests-inflight", "800"), arg("max-requests-inflight", "900")}, "Duplicate value"},
-		{"a flag twice with one value", "apiServer", []any{arg("max-requests-inflight", "800"), arg("profiling", "false"), arg("max-requests-inflight", "800")}, "Duplicate value"},
+		{"a flag twice with one value", "apiServer", []any{arg("max-requests-inflight", "800"), arg("max-mutating-requests-inflight", "400"), arg("max-requests-inflight", "800")}, "Duplicate value"},
 		{"a flag twice on the controller manager", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("terminated-pod-gc-threshold", "200")}, "Duplicate value"},
 		{"a flag twice on the scheduler", "scheduler", []any{arg("leader-elect-lease-duration", "15s"), arg("leader-elect-lease-duration", "20s")}, "Duplicate value"},
 		{"two flags", "apiServer", []any{arg("max-requests-inflight", "800"), arg("max-mutating-requests-inflight", "400")}, ""},
 		{"a flag without a value", "apiServer", []any{arg("max-requests-inflight", nil)}, "value: Required value"},
-		{"a flag with an empty value", "apiServer", []any{arg("profiling", "")}, ""},
+		{"a flag with an empty value", "apiServer", []any{arg("max-requests-inflight", "")}, ""},
 		{"a name of 256 characters", "apiServer", []any{arg(strings.Repeat("a", 256), "1")}, ""},
 		{"a name of 257 characters", "apiServer", []any{arg(strings.Repeat("a", 257), "1")}, "Too long"},
 		{"an empty name", "apiServer", []any{arg("", "1")}, "name in body should be at least 1 chars long"},
