@@ -128,7 +128,7 @@ func TestAJWTEditReloadsAndAnInvalidOneIsNeverWritten(t *testing.T) {
 
 	update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) {
 		withJWT(oidc("user.nope == 'x'"))(s)
-		s.APIServer.ExtraArgs = map[string]lodiav1alpha1.FlagValue{"event-ttl": "2h"}
+		s.APIServer.ExtraArgs = []lodiav1alpha1.Arg{{Name: "event-ttl", Value: new(lodiav1alpha1.FlagValue("2h"))}}
 	})
 	testenv.Eventually(t, func() error {
 		if err := expectAuthenticationInvalid(cp, taken, "the authentication configuration of spec.apiServer.authentication is not written: kube-apiserver 1.37 refuses it: jwt[0].userValidationRules[0].expression: Invalid value: \"user.nope == 'x'\": compilation failed"); err != nil {
@@ -772,7 +772,7 @@ func TestARefusalBehindAWaitIsNamedAgainByThePassThatValidates(t *testing.T) {
 		return g
 	}
 	edit := func(s *lodiav1alpha1.ControlPlaneSpec) {
-		s.APIServer.ExtraArgs = map[string]lodiav1alpha1.FlagValue{"event-ttl": "2h"}
+		s.APIServer.ExtraArgs = []lodiav1alpha1.Arg{{Name: "event-ttl", Value: new(lodiav1alpha1.FlagValue("2h"))}}
 	}
 	for name, c := range map[string]struct {
 		refuse func(*testing.T, *lodiav1alpha1.ControlPlane) int64
@@ -965,7 +965,7 @@ func TestAWaitAtALaterGenerationCountsUnderTheRefusalOfTheGenerationItNames(t *t
 	refused := *condition(t, cp)
 
 	changeSpec(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) {
-		s.APIServer.ExtraArgs = map[string]lodiav1alpha1.FlagValue{"event-ttl": "2h"}
+		s.APIServer.ExtraArgs = []lodiav1alpha1.Arg{{Name: "event-ttl", Value: new(lodiav1alpha1.FlagValue("2h"))}}
 	})
 	reconcileNow(t, cp)
 	if err := expectAt(cp, g, metav1.ConditionTrue, lodiav1alpha1.ReasonAuthenticationInvalid, refused.Message); err != nil {
@@ -1074,7 +1074,7 @@ func TestAConfigurationWhoseEscapedFilePassesAConfigMapIsRefusedAndTheRestIsWrit
 	large := largeAuthenticators(3)
 	update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) {
 		withJWT(large)(s)
-		s.APIServer.ExtraArgs = map[string]lodiav1alpha1.FlagValue{"event-ttl": "2h"}
+		s.APIServer.ExtraArgs = []lodiav1alpha1.Arg{{Name: "event-ttl", Value: new(lodiav1alpha1.FlagValue("2h"))}}
 	})
 	spec, err := json.Marshal(get(t, cp).Spec.APIServer.Authentication)
 	if err != nil {

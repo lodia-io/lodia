@@ -129,6 +129,14 @@ func set(t *testing.T, obj *unstructured.Unstructured, value any, path ...string
 	}
 }
 
+func flagList(flags map[string]any) []any {
+	var out []any
+	for _, name := range slices.Sorted(maps.Keys(flags)) {
+		out = append(out, map[string]any{"name": name, "value": flags[name]})
+	}
+	return out
+}
+
 func needsEnvtest(t *testing.T) {
 	t.Helper()
 	if k8s == nil {
@@ -253,11 +261,11 @@ func TestControlPlaneValidation(t *testing.T) {
 			set(t, o, []any{"10.0.0.0/8"}, "spec", "networking", "podCIDRs")
 		}, ""},
 		{"a pod range of 2001:db8::1/32", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, map[string]any{"node-cidr-mask-size-ipv6": "48"}, "spec", "controllerManager", "extraArgs")
+			set(t, o, flagList(map[string]any{"node-cidr-mask-size-ipv6": "48"}), "spec", "controllerManager", "extraArgs")
 			set(t, o, []any{"2001:db8::1/32"}, "spec", "networking", "podCIDRs")
 		}, "must be a network in CIDR notation with no bits set beyond its prefix length"},
 		{"a pod range of 2001:db8::/32", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, map[string]any{"node-cidr-mask-size-ipv6": "48"}, "spec", "controllerManager", "extraArgs")
+			set(t, o, flagList(map[string]any{"node-cidr-mask-size-ipv6": "48"}), "spec", "controllerManager", "extraArgs")
 			set(t, o, []any{"2001:db8::/32"}, "spec", "networking", "podCIDRs")
 		}, ""},
 		{"a source range of 10.0.0.1/8", func(t *testing.T, o *unstructured.Unstructured) {
@@ -284,10 +292,10 @@ func TestControlPlaneValidation(t *testing.T) {
 			set(t, o, map[string]any{"failureTolerance": "Node"}, "spec", "highAvailability")
 		}, ""},
 		{"a flag Lodia sets", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, map[string]any{"etcd-servers": "https://elsewhere:2379"}, "spec", "apiServer", "extraArgs")
+			set(t, o, flagList(map[string]any{"etcd-servers": "https://elsewhere:2379"}), "spec", "apiServer", "extraArgs")
 		}, "Lodia sets this flag"},
 		{"a flag Lodia leaves alone", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, map[string]any{"max-requests-inflight": "800"}, "spec", "apiServer", "extraArgs")
+			set(t, o, flagList(map[string]any{"max-requests-inflight": "800"}), "spec", "apiServer", "extraArgs")
 		}, ""},
 		{"uppercase hostname", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, []any{"API.example.com"}, "spec", "apiServer", "certSANs")
@@ -471,10 +479,72 @@ func TestExtraArgsRefuseTheFlagsLodiaSets(t *testing.T) {
 		for flag, want := range flags {
 			t.Run(component+"/"+flag, func(t *testing.T) {
 				obj := example(t, "controlplane-single.yaml", "flags")
-				set(t, obj, map[string]any{flag: "1"}, "spec", component, "extraArgs")
+				set(t, obj, []any{map[string]any{"name": "profiling", "value": "false"}, map[string]any{"name": flag, "value": "1"}}, "spec", component, "extraArgs")
 				expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), want)
 			})
 		}
+	}
+}
+
+func TestExtraArgsAreAListOfFlagsByName(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	arg := func(name string, value any) map[string]any {
+		if value == nil {
+			return map[string]any{"name": name}
+		}
+		return map[string]any{"name": name, "value": value}
+	}
+	for _, c := range []struct {
+		name      string
+		component string
+		args      []any
+		want      string
+	}{
+		{"a flag twice on the API server", "apiServer", []any{arg("max-requests-inflight", "800"), arg("max-requests-inflight", "900")}, "Duplicate value"},
+		{"a flag twice with one value", "apiServer", []any{arg("max-requests-inflight", "800"), arg("profiling", "false"), arg("max-requests-inflight", "800")}, "Duplicate value"},
+		{"a flag twice on the controller manager", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("terminated-pod-gc-threshold", "200")}, "Duplicate value"},
+		{"a flag twice on the scheduler", "scheduler", []any{arg("leader-elect-lease-duration", "15s"), arg("leader-elect-lease-duration", "20s")}, "Duplicate value"},
+		{"two flags", "apiServer", []any{arg("max-requests-inflight", "800"), arg("max-mutating-requests-inflight", "400")}, ""},
+		{"a flag without a value", "apiServer", []any{arg("max-requests-inflight", nil)}, "value: Required value"},
+		{"a flag with an empty value", "apiServer", []any{arg("profiling", "")}, ""},
+		{"a name of 256 characters", "apiServer", []any{arg(strings.Repeat("a", 256), "1")}, ""},
+		{"a name of 257 characters", "apiServer", []any{arg(strings.Repeat("a", 257), "1")}, "Too long"},
+		{"an empty name", "apiServer", []any{arg("", "1")}, "name in body should be at least 1 chars long"},
+		{"NodeRestriction disabled after another flag", "apiServer", []any{arg("max-requests-inflight", "800"), arg("disable-admission-plugins", "NodeRestriction")}, "disable-admission-plugins cannot name NodeRestriction"},
+		{"an event-ttl under 1h after another flag", "apiServer", []any{arg("max-requests-inflight", "800"), arg("event-ttl", "30m")}, "event-ttl is at least 1h"},
+		{"merged flags beside others", "apiServer", []any{arg("max-requests-inflight", "800"), arg("enable-admission-plugins", "PodSecurity"), arg("api-audiences", "sts.amazonaws.com")}, ""},
+		{"controllers beside another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("controllers", "-ttl-controller")}, ""},
+		{"controllers turning off the signer beside another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("controllers", "-csrsigning")}, "controllers cannot turn off a controller nodes join by"},
+		{"a node mask size after another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("node-cidr-mask-size", "33")}, "node-cidr-mask-size beside an IPv4 pod range is at most 32"},
+		{"a node mask size wider than the pod range after another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("node-cidr-mask-size", "8")}, "kube-controller-manager refuses a pod range narrower than the node mask of its family"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			obj := example(t, "controlplane-single.yaml", "list")
+			set(t, obj, c.args, "spec", c.component, "extraArgs")
+			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
+		})
+	}
+}
+
+func TestCoordinatedLeaderElectionFindsRuntimeConfigAmongOtherFlags(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	const served = "CoordinatedLeaderElection on kube-apiserver needs apiServer.extraArgs' runtime-config to hold coordination.k8s.io/v1beta1=true"
+	for _, c := range []struct {
+		name string
+		args []any
+		want string
+	}{
+		{"after another flag", []any{map[string]any{"name": "max-requests-inflight", "value": "800"}, map[string]any{"name": "runtime-config", "value": "coordination.k8s.io/v1beta1=true"}}, ""},
+		{"without it among other flags", []any{map[string]any{"name": "max-requests-inflight", "value": "800"}}, served},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			obj := example(t, "controlplane-single.yaml", "elected")
+			set(t, obj, map[string]any{"CoordinatedLeaderElection": true}, "spec", "apiServer", "featureGates")
+			set(t, obj, c.args, "spec", "apiServer", "extraArgs")
+			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
+		})
 	}
 }
 
@@ -508,7 +578,9 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 		served   = "CoordinatedLeaderElection on kube-apiserver needs apiServer.extraArgs' runtime-config to hold coordination.k8s.io/v1beta1=true"
 	)
 	args := func(component string, flags map[string]any) func(*testing.T, *unstructured.Unstructured) {
-		return func(t *testing.T, o *unstructured.Unstructured) { set(t, o, flags, "spec", component, "extraArgs") }
+		return func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, flagList(flags), "spec", component, "extraArgs")
+		}
 	}
 	gates := func(component string, gates map[string]any) func(*testing.T, *unstructured.Unstructured) {
 		return func(t *testing.T, o *unstructured.Unstructured) { set(t, o, gates, "spec", component, "featureGates") }
@@ -518,6 +590,19 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 	pods := func(cidrs ...any) func(*testing.T, *unstructured.Unstructured) {
 		return func(t *testing.T, o *unstructured.Unstructured) { set(t, o, cidrs, "spec", "networking", "podCIDRs") }
 	}
+	everyGroupVersion := strings.Join([]string{
+		"v1", "admission.k8s.io/v1", "admission.k8s.io/v1beta1", "admissionregistration.k8s.io/v1", "admissionregistration.k8s.io/v1alpha1", "admissionregistration.k8s.io/v1beta1",
+		"apidiscovery.k8s.io/v2", "apidiscovery.k8s.io/v2beta1", "internal.apiserver.k8s.io/v1alpha1", "apps/v1", "apps/v1beta1", "apps/v1beta2",
+		"authentication.k8s.io/v1", "authentication.k8s.io/v1alpha1", "authentication.k8s.io/v1beta1", "authorization.k8s.io/v1", "authorization.k8s.io/v1beta1",
+		"autoscaling/v1", "autoscaling/v2", "batch/v1", "batch/v1beta1", "certificates.k8s.io/v1", "certificates.k8s.io/v1alpha1", "certificates.k8s.io/v1beta1",
+		"coordination.k8s.io/v1", "coordination.k8s.io/v1alpha2", "coordination.k8s.io/v1beta1", "discovery.k8s.io/v1", "discovery.k8s.io/v1beta1",
+		"events.k8s.io/v1", "events.k8s.io/v1beta1", "extensions/v1beta1", "flowcontrol.apiserver.k8s.io/v1", "flowcontrol.apiserver.k8s.io/v1beta1",
+		"flowcontrol.apiserver.k8s.io/v1beta2", "flowcontrol.apiserver.k8s.io/v1beta3", "lifecycle.k8s.io/v1alpha1", "networking.k8s.io/v1", "networking.k8s.io/v1beta1",
+		"node.k8s.io/v1", "node.k8s.io/v1alpha1", "node.k8s.io/v1beta1", "policy/v1", "policy/v1beta1", "rbac.authorization.k8s.io/v1", "rbac.authorization.k8s.io/v1alpha1",
+		"rbac.authorization.k8s.io/v1beta1", "resource.k8s.io/v1", "resource.k8s.io/v1alpha3", "resource.k8s.io/v1beta1", "resource.k8s.io/v1beta2",
+		"scheduling.k8s.io/v1", "scheduling.k8s.io/v1alpha3", "scheduling.k8s.io/v1beta1", "storage.k8s.io/v1", "storage.k8s.io/v1alpha1", "storage.k8s.io/v1beta1",
+		"storagemigration.k8s.io/v1", "storagemigration.k8s.io/v1beta1",
+	}, "=true,") + "=true"
 	for _, c := range []struct {
 		name   string
 		mutate []func(*testing.T, *unstructured.Unstructured)
@@ -637,12 +722,13 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 		{"the external signer's gate on", []func(*testing.T, *unstructured.Unstructured){func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, map[string]any{"ExternalServiceAccountTokenSigner": true}, "spec", "apiServer", "featureGates")
 		}}, ""},
-		{"an API server value of 4096 characters", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"max-requests-inflight": strings.Repeat("8", 4096)})}, ""},
-		{"an API server value of 4097 characters", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"max-requests-inflight": strings.Repeat("8", 4097)})}, "spec.apiServer.extraArgs.max-requests-inflight: Too long"},
-		{"a controller manager value of 4096 characters", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"terminated-pod-gc-threshold": strings.Repeat("8", 4096)})}, ""},
-		{"a controller manager value of 4097 characters", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"terminated-pod-gc-threshold": strings.Repeat("8", 4097)})}, "spec.controllerManager.extraArgs.terminated-pod-gc-threshold: Too long"},
-		{"a scheduler value of 4096 characters", []func(*testing.T, *unstructured.Unstructured){args("scheduler", map[string]any{"leader-elect-lease-duration": strings.Repeat("8", 4096)})}, ""},
-		{"a scheduler value of 4097 characters", []func(*testing.T, *unstructured.Unstructured){args("scheduler", map[string]any{"leader-elect-lease-duration": strings.Repeat("8", 4097)})}, "spec.scheduler.extraArgs.leader-elect-lease-duration: Too long"},
+		{"an API server value of 2048 characters", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"max-requests-inflight": strings.Repeat("8", 2048)})}, ""},
+		{"an API server value of 2049 characters", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"max-requests-inflight": strings.Repeat("8", 2049)})}, "spec.apiServer.extraArgs[0].value: Too long"},
+		{"a controller manager value of 2048 characters", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"terminated-pod-gc-threshold": strings.Repeat("8", 2048)})}, ""},
+		{"a controller manager value of 2049 characters", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"terminated-pod-gc-threshold": strings.Repeat("8", 2049)})}, "spec.controllerManager.extraArgs[0].value: Too long"},
+		{"a scheduler value of 2048 characters", []func(*testing.T, *unstructured.Unstructured){args("scheduler", map[string]any{"leader-elect-lease-duration": strings.Repeat("8", 2048)})}, ""},
+		{"a scheduler value of 2049 characters", []func(*testing.T, *unstructured.Unstructured){args("scheduler", map[string]any{"leader-elect-lease-duration": strings.Repeat("8", 2049)})}, "spec.scheduler.extraArgs[0].value: Too long"},
+		{"a runtime-config naming every group version of 1.37", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": everyGroupVersion})}, ""},
 		{"an IPv4 node mask of 32", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"node-cidr-mask-size-ipv4": "32"})}, ""},
 		{"an IPv4 node mask of 33", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"node-cidr-mask-size-ipv4": "33"})}, bound4},
 		{"an IPv6 node mask of 128", []func(*testing.T, *unstructured.Unstructured){pods("fd00:10:244::/113"), args("controllerManager", map[string]any{"node-cidr-mask-size-ipv6": "128"})}, ""},
@@ -832,7 +918,7 @@ func TestAControllerManagerGateHasTheSameValueOnKubeAPIServer(t *testing.T) {
 		return func(t *testing.T, o *unstructured.Unstructured) { set(t, o, gates, "spec", component, "featureGates") }
 	}
 	bare := func(t *testing.T, o *unstructured.Unstructured) {
-		set(t, o, map[string]any{"max-requests-inflight": "700"}, "spec", "apiServer", "extraArgs")
+		set(t, o, flagList(map[string]any{"max-requests-inflight": "700"}), "spec", "apiServer", "extraArgs")
 	}
 	agreeing := map[string]any{}
 	for i := range 63 {
@@ -928,7 +1014,7 @@ func TestAFeatureGateIsKeyedByItsBareName(t *testing.T) {
 func TestExtraArgsRefuseBindAddressInEverySpellingAndMode(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
-	const spelling = "a key must be a flag's name as the component spells it"
+	const spelling = "a name must be a flag's name as the component spells it"
 	for mode, endpoint := range map[string]map[string]any{
 		"gateway":      nil,
 		"loadBalancer": {"loadBalancer": map[string]any{}},
@@ -948,7 +1034,7 @@ func TestExtraArgsRefuseBindAddressInEverySpellingAndMode(t *testing.T) {
 					if endpoint != nil {
 						set(t, obj, endpoint, "spec", "endpoint")
 					}
-					set(t, obj, map[string]any{key: "127.0.0.1"}, "spec", component, "extraArgs")
+					set(t, obj, flagList(map[string]any{key: "127.0.0.1"}), "spec", component, "extraArgs")
 					expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), want)
 				})
 			}
@@ -1043,21 +1129,21 @@ func TestControlPlaneTransitions(t *testing.T) {
 	}
 }
 
-func TestExtraArgsStoredBeforeTheirRefusalStayUntilTheMapChanges(t *testing.T) {
+func TestExtraArgsStoredBeforeTheirRefusalStayUntilTheListChanges(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
 	stored := example(t, "controlplane-single.yaml", "ratcheting")
-	set(t, stored, map[string]any{"node-monitor-grace-period": "40s", "node_monitor_period": "5s"}, "spec", "controllerManager", "extraArgs")
+	set(t, stored, flagList(map[string]any{"node-monitor-grace-period": "40s", "node_monitor_period": "5s"}), "spec", "controllerManager", "extraArgs")
 	storeUnderAnOlderSchema(t, "extraargs.ratcheting.lodia.io", stored, "Lodia sets this flag", func(schema map[string]any) {
 		unstructured.RemoveNestedField(schema, "properties", "spec", "properties", "controllerManager", "properties", "extraArgs", "x-kubernetes-validations")
 	})
 
 	set(t, stored, true, "spec", "paused")
 	expect(t, k8s.Update(context.Background(), stored), "")
-	set(t, stored, map[string]any{"node-monitor-grace-period": "40s", "node_monitor_period": "5s", "terminated-pod-gc-threshold": "100"}, "spec", "controllerManager", "extraArgs")
+	set(t, stored, flagList(map[string]any{"node-monitor-grace-period": "40s", "node_monitor_period": "5s", "terminated-pod-gc-threshold": "100"}), "spec", "controllerManager", "extraArgs")
 	err := k8s.Update(context.Background(), stored)
 	expect(t, err, "Lodia sets this flag")
-	expect(t, err, "a key must be a flag's name as the component spells it")
+	expect(t, err, "a name must be a flag's name as the component spells it")
 }
 
 func TestAGatewayStoredWithoutATunnelStaysUntilItsHostnamesChange(t *testing.T) {

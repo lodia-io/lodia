@@ -552,14 +552,14 @@ func TestOnlyARestartOnlyInputRollsItsComponent(t *testing.T) {
 func TestTheSpecIsRendered(t *testing.T) {
 	cp := controlPlane(t, loadBalancer(), func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.APIServer = &lodiav1alpha1.APIServer{
-			ExtraArgs:    map[string]lodiav1alpha1.FlagValue{"max-requests-inflight": "700", "enable-admission-plugins": "PodSecurity,NodeRestriction"},
+			ExtraArgs:    []lodiav1alpha1.Arg{{Name: "max-requests-inflight", Value: new(lodiav1alpha1.FlagValue("700"))}, {Name: "enable-admission-plugins", Value: new(lodiav1alpha1.FlagValue("PodSecurity,NodeRestriction"))}},
 			FeatureGates: map[string]bool{"B": false, "A": true},
 			Resources: &lodiav1alpha1.Resources{
 				Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
 				Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("6Gi")},
 			},
 		}
-		spec.ControllerManager = &lodiav1alpha1.Component{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"terminated-pod-gc-threshold": "100", "controllers": "-ttl-controller"}}
+		spec.ControllerManager = &lodiav1alpha1.Component{ExtraArgs: []lodiav1alpha1.Arg{{Name: "terminated-pod-gc-threshold", Value: new(lodiav1alpha1.FlagValue("100"))}, {Name: "controllers", Value: new(lodiav1alpha1.FlagValue("-ttl-controller"))}}}
 		spec.ServiceAccount = &lodiav1alpha1.ServiceAccount{Issuer: "https://issuer.example.com"}
 		spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Version: "v0.37.2"}}
 		spec.Placement = &lodiav1alpha1.Placement{
@@ -600,20 +600,20 @@ func TestEveryFlagLodiaRendersIsRefusedOrMerged(t *testing.T) {
 	)
 	components := map[string]struct {
 		alsoRefused map[string]string
-		set         func(*lodiav1alpha1.ControlPlaneSpec, map[string]lodiav1alpha1.FlagValue)
+		set         func(*lodiav1alpha1.ControlPlaneSpec, []lodiav1alpha1.Arg)
 	}{
 		"kube-apiserver": {map[string]string{"anonymous-auth": conflict, "bind-address": defaults, "feature-gates": sets, "goaway-chance": sets,
 			"service-account-key-file": conflict, "service-account-signing-key-file": conflict, "shutdown-send-retry-after": defaults},
-			func(spec *lodiav1alpha1.ControlPlaneSpec, args map[string]lodiav1alpha1.FlagValue) {
+			func(spec *lodiav1alpha1.ControlPlaneSpec, args []lodiav1alpha1.Arg) {
 				spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: args}
 			}},
 		"kube-controller-manager": {map[string]string{"cluster-signing-cert-file": conflict, "cluster-signing-key-file": conflict, "feature-gates": sets,
 			"service-account-private-key-file": conflict, "secure-port": defaults},
-			func(spec *lodiav1alpha1.ControlPlaneSpec, args map[string]lodiav1alpha1.FlagValue) {
+			func(spec *lodiav1alpha1.ControlPlaneSpec, args []lodiav1alpha1.Arg) {
 				spec.ControllerManager = &lodiav1alpha1.Component{ExtraArgs: args}
 			}},
 		"kube-scheduler": {map[string]string{"config": conflict, "feature-gates": sets, "secure-port": defaults},
-			func(spec *lodiav1alpha1.ControlPlaneSpec, args map[string]lodiav1alpha1.FlagValue) {
+			func(spec *lodiav1alpha1.ControlPlaneSpec, args []lodiav1alpha1.Arg) {
 				spec.Scheduler = &lodiav1alpha1.Scheduler{ExtraArgs: args}
 			}},
 	}
@@ -626,7 +626,7 @@ func TestEveryFlagLodiaRendersIsRefusedOrMerged(t *testing.T) {
 		}
 		for flag, want := range flags {
 			spec := cp.Spec.DeepCopy()
-			c.set(spec, map[string]lodiav1alpha1.FlagValue{flag: "set by the tenant"})
+			c.set(spec, []lodiav1alpha1.Arg{{Name: flag, Value: new(lodiav1alpha1.FlagValue("set by the tenant"))}})
 			tenant := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "flags", Namespace: cp.Namespace}, Spec: *spec}
 			if err := k8s.Create(t.Context(), tenant, client.DryRunAll); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), want) {
 				t.Errorf("the extra arguments of %s take --%s, want %q: %v", component, flag, want, err)
@@ -1301,7 +1301,7 @@ func TestAPolicyThatRefusesADeploymentIsSaid(t *testing.T) {
 
 func TestAWaitCountsTheDeploymentsWorkloadsControls(t *testing.T) {
 	auditArgs := func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"max-requests-inflight": "700"}}
+		spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{{Name: "max-requests-inflight", Value: new(lodiav1alpha1.FlagValue("700"))}}}
 	}
 	for name, input := range map[string]struct {
 		lag, catchUp func(*testing.T, *lodiav1alpha1.ControlPlane)
@@ -1448,7 +1448,7 @@ func TestWithoutADeploymentOfItsOwnAWaitKeepsItsGeneration(t *testing.T) {
 	})
 
 	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"max-requests-inflight": "700"}}
+		spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{{Name: "max-requests-inflight", Value: new(lodiav1alpha1.FlagValue("700"))}}}
 	})
 	for _, step := range []struct {
 		name   string
@@ -1484,7 +1484,7 @@ func TestWithoutADeploymentOfItsOwnAWaitKeepsItsGeneration(t *testing.T) {
 func TestARefusalOverATenantThatServesKeepsItsAvailability(t *testing.T) {
 	inflight := func(requests lodiav1alpha1.FlagValue) func(*lodiav1alpha1.ControlPlaneSpec) {
 		return func(spec *lodiav1alpha1.ControlPlaneSpec) {
-			spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"max-requests-inflight": requests}}
+			spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{{Name: "max-requests-inflight", Value: new(requests)}}}
 		}
 	}
 	const refusal = "the API server refuses Deployment dev-kube-scheduler; the reason is in Lodia's log"
@@ -1569,7 +1569,7 @@ func TestAWaitKeepsTheEndpointAndItsRequeue(t *testing.T) {
 	}
 	inflight := func(requests lodiav1alpha1.FlagValue) func(*lodiav1alpha1.ControlPlaneSpec) {
 		return func(spec *lodiav1alpha1.ControlPlaneSpec) {
-			spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"max-requests-inflight": requests}}
+			spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{{Name: "max-requests-inflight", Value: new(requests)}}}
 		}
 	}
 
@@ -1594,7 +1594,7 @@ func TestAWaitKeepsTheEndpointAndItsRequeue(t *testing.T) {
 func TestAWaitThatCannotReadWritesNothing(t *testing.T) {
 	cp := running(t)
 	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"max-requests-inflight": "700"}}
+		spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{{Name: "max-requests-inflight", Value: new(lodiav1alpha1.FlagValue("700"))}}}
 	})
 	reconcileNow(t, cp)
 	if err := expectAt(cp, 1, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "every replica of kube-apiserver, kube-controller-manager and kube-scheduler is ready"); err != nil {

@@ -793,7 +793,7 @@ func TestTheIssuersReasonsReportAvailability(t *testing.T) {
 func TestTheIssuerFlagRepeatsInOrderAndTheAudienceIsFixed(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{Spec: lodiav1alpha1.ControlPlaneSpec{
 		Networking: lodiav1alpha1.Networking{ClusterDomain: "tenant.example", ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}},
-		APIServer:  &lodiav1alpha1.APIServer{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"api-audiences": "sts.amazonaws.com,https://kubernetes.default.svc.tenant.example", issuerFlag: "https://hand.example.com"}},
+		APIServer:  &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{{Name: "api-audiences", Value: new(lodiav1alpha1.FlagValue("sts.amazonaws.com,https://kubernetes.default.svc.tenant.example"))}, {Name: issuerFlag, Value: new(lodiav1alpha1.FlagValue("https://hand.example.com"))}}},
 	}}
 	r := rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, issuers: []string{"https://z.example.com/", "https://a.example.com"}}
 	command := r.apiServer().Spec.Template.Spec.Containers[0].Command

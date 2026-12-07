@@ -152,11 +152,11 @@ func TestTheCopyChangesOnlyWhatTheDecisionLists(t *testing.T) {
 			Endpoint:   lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
 			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 			APIServer: &lodiav1alpha1.APIServer{
-				ExtraArgs: map[string]lodiav1alpha1.FlagValue{
-					"enable-admission-plugins":  "AlwaysPullImages,ValidatingAdmissionWebhook",
-					"disable-admission-plugins": "DefaultStorageClass,MutatingAdmissionWebhook",
-					"etcd-compaction-interval":  "10m",
-					"max-requests-inflight":     "800",
+				ExtraArgs: []lodiav1alpha1.Arg{
+					{Name: "enable-admission-plugins", Value: new(lodiav1alpha1.FlagValue("AlwaysPullImages,ValidatingAdmissionWebhook"))},
+					{Name: "disable-admission-plugins", Value: new(lodiav1alpha1.FlagValue("DefaultStorageClass,MutatingAdmissionWebhook"))},
+					{Name: "etcd-compaction-interval", Value: new(lodiav1alpha1.FlagValue("10m"))},
+					{Name: "max-requests-inflight", Value: new(lodiav1alpha1.FlagValue("800"))},
 				},
 				FeatureGates: map[string]bool{"APIServerTracing": true},
 				Resources:    resources,
@@ -254,9 +254,9 @@ func TestTheCopyChangesOnlyWhatTheDecisionLists(t *testing.T) {
 }
 
 func TestTheCopyReadsTheAdmissionPluginsAsKubeAPIServerDoes(t *testing.T) {
-	for _, extra := range []map[string]lodiav1alpha1.FlagValue{
-		{"enable-admission-plugins": `AlwaysPullImages,"ValidatingAdmissionWebhook"`},
-		{"enable-admission-plugins": `AlwaysPullImages,"MutatingAdmissionWebhook"`, "disable-admission-plugins": `DefaultStorageClass`},
+	for _, extra := range [][]lodiav1alpha1.Arg{
+		{{Name: "enable-admission-plugins", Value: new(lodiav1alpha1.FlagValue(`AlwaysPullImages,"ValidatingAdmissionWebhook"`))}},
+		{{Name: "enable-admission-plugins", Value: new(lodiav1alpha1.FlagValue(`AlwaysPullImages,"MutatingAdmissionWebhook"`))}, {Name: "disable-admission-plugins", Value: new(lodiav1alpha1.FlagValue(`DefaultStorageClass`))}},
 	} {
 		cp := &lodiav1alpha1.ControlPlane{
 			ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001"},

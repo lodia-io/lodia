@@ -1722,7 +1722,7 @@ A tenant renders with the new release once Lifecycle grants it the operator revi
 A release that breaks tenants stops once as many are `MaintenanceFailed` as the limit, and the next release, a rollback included, reaches them at once.
 The release notes hold the chart's reference, the four digests and GitHub's list of the merged pull requests by their titles, a breaking change marked with `!` ([releases-and-support](decisions/releases-and-support.md)).
 Rolling back the chart is safe while the CRDs did not add a stored version; to the tenants it is one more revision.
-A `ControlPlane` stored with an `extraArgs` flag the new schema refuses keeps that map while it is unchanged, and the next change to the map must drop the flag.
+A `ControlPlane` stored with an `extraArgs` flag the new schema refuses keeps that list while it is unchanged, and the next change to the list must drop the flag.
 
 ## Support policy
 

@@ -397,7 +397,7 @@ func TestAHeldPassAtANewGenerationKeepsTheGenerationItDescribes(t *testing.T) {
 	grant(t, cp, previous)
 	settle(t, cp)
 	update(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"max-requests-inflight": "700"}}
+		spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{{Name: "max-requests-inflight", Value: new(lodiav1alpha1.FlagValue("700"))}}}
 	})
 	if get(t, cp).Generation == ready.ObservedGeneration {
 		t.Fatal("the spec change did not move the generation")

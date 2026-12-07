@@ -27,7 +27,7 @@ spec:
       provider: secretbox                 # identity | secretbox | aescbc
     featureGates: {}
     extraArgs:
-      max-requests-inflight: "800"
+    - {name: max-requests-inflight, value: "800"}
   scheduler: {}
   addons:
     konnectivity:

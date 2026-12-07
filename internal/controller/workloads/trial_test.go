@@ -592,7 +592,7 @@ func TestAHeldPassOverAKeptWaitAppendsNothingUnderTheManager(t *testing.T) {
 	})
 	kept := *condition(t, cp)
 	changeSpec(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) {
-		s.APIServer.ExtraArgs = map[string]lodiav1alpha1.FlagValue{"event-ttl": "2h"}
+		s.APIServer.ExtraArgs = []lodiav1alpha1.Arg{{Name: "event-ttl", Value: new(lodiav1alpha1.FlagValue("2h"))}}
 	})
 	setTargetAt(t, cp, version, previous)
 	inputsReadyBesidesTheTarget(t, cp)

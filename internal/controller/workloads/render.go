@@ -946,10 +946,10 @@ var merged = []string{"enable-admission-plugins", "controllers", "api-audiences"
 // ControlPlane renders the same pod template. An extra entry under the name
 // of a flag Lodia sets never replaces it: one the schema refused only after
 // it was stored stays valid until it changes.
-func command(binary string, flags map[string]string, repeated map[string][]string, extra map[string]lodiav1alpha1.FlagValue, gates map[string]bool) []string {
+func command(binary string, flags map[string]string, repeated map[string][]string, extra []lodiav1alpha1.Arg, gates map[string]bool) []string {
 	all := maps.Clone(flags)
-	for name, extraValue := range extra {
-		value := string(extraValue)
+	for _, arg := range extra {
+		name, value := arg.Name, string(ptr.Deref(arg.Value, ""))
 		own, set := flags[name]
 		switch {
 		case set && slices.Contains(merged, name):
