@@ -40,7 +40,7 @@ func TestTheRenderIsPinned(t *testing.T) {
 	table, _ := versions.For("v1.35.8")
 	tableTag := ":" + table.KonnectivityAgent[strings.LastIndex(table.KonnectivityAgent, ":")+1:]
 	const tableTagInGolden = ":$konnectivity"
-	network := lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}}
+	network := lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}}
 	direct := map[string]lodiav1alpha1.Endpoint{
 		"loadBalancer with an IP host": {LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: "203.0.113.10"}},
 		"nodePort":                     {NodePort: &lodiav1alpha1.NodePortEndpoint{}},
@@ -86,7 +86,7 @@ func TestTheRenderIsPinned(t *testing.T) {
 		for mode, endpoint := range c.endpoints {
 			cp := &lodiav1alpha1.ControlPlane{
 				ObjectMeta: metav1.ObjectMeta{Name: "dev"},
-				Spec:       lodiav1alpha1.ControlPlaneSpec{Endpoint: endpoint, Network: network, Addons: c.addons},
+				Spec:       lodiav1alpha1.ControlPlaneSpec{Endpoint: endpoint, Networking: network, Addons: c.addons},
 				Status:     lodiav1alpha1.ControlPlaneStatus{Target: &lodiav1alpha1.Target{Version: "v1.35.8"}, Endpoint: c.status},
 			}
 			v, waiting, err := newValues(cp, []byte("the cluster CA"))
@@ -130,9 +130,9 @@ func TestKubeProxyServesItsHealthOnTheAddressGiven(t *testing.T) {
 		cp := &lodiav1alpha1.ControlPlane{
 			ObjectMeta: metav1.ObjectMeta{Name: "dev"},
 			Spec: lodiav1alpha1.ControlPlaneSpec{
-				Endpoint: lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: "203.0.113.10"}},
-				Network:  lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
-				Addons:   &lodiav1alpha1.Addons{KubeProxy: &lodiav1alpha1.KubeProxy{HealthzBindAddress: address}},
+				Endpoint:   lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: "203.0.113.10"}},
+				Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+				Addons:     &lodiav1alpha1.Addons{KubeProxy: &lodiav1alpha1.KubeProxy{HealthzBindAddress: address}},
 			},
 			Status: lodiav1alpha1.ControlPlaneStatus{
 				Target:   &lodiav1alpha1.Target{Version: "v1.35.8"},
@@ -153,7 +153,7 @@ func TestTheKubernetesEndpointsAreRenderedFromInCluster(t *testing.T) {
 	for host, addressType := range map[string]discoveryv1.AddressType{"203.0.113.10": discoveryv1.AddressTypeIPv4, "2001:db8::10": discoveryv1.AddressTypeIPv6} {
 		cp := &lodiav1alpha1.ControlPlane{
 			ObjectMeta: metav1.ObjectMeta{Name: "dev"},
-			Spec:       lodiav1alpha1.ControlPlaneSpec{Network: lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}}},
+			Spec:       lodiav1alpha1.ControlPlaneSpec{Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}}},
 			Status: lodiav1alpha1.ControlPlaneStatus{
 				Target:   &lodiav1alpha1.Target{Version: "v1.35.8"},
 				Endpoint: lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "api.dev.example.test", Port: 443}, Konnectivity: lodiav1alpha1.HostPort{Host: "api.dev.example.test", Port: 8132}, InCluster: lodiav1alpha1.HostPort{Host: host, Port: 31443}},
@@ -210,7 +210,7 @@ func gatewayControlPlane(inCluster, tunnel string) *lodiav1alpha1.ControlPlane {
 				ParentRef: lodiav1alpha1.ParentReference{Name: "edge", Namespace: "gateways", SectionName: "tls"},
 				Hostnames: lodiav1alpha1.GatewayHostnames{APIServer: "api.dev.example.test", Konnectivity: "konnectivity.dev.example.test", Tunnel: "tunnel.dev.example.test"},
 			}},
-			Network: lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 		},
 		Status: lodiav1alpha1.ControlPlaneStatus{
 			Target: &lodiav1alpha1.Target{Version: "v1.35.8", OperatorRevision: "v0.0.0-test+running"},
@@ -228,8 +228,8 @@ func proxiedControlPlane(endpoint lodiav1alpha1.Endpoint, apiServer, inCluster s
 	return &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev"},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Endpoint: endpoint,
-			Network:  lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			Endpoint:   endpoint,
+			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 		},
 		Status: lodiav1alpha1.ControlPlaneStatus{
 			Target: &lodiav1alpha1.Target{Version: "v1.35.8", OperatorRevision: "v0.0.0-test+running"},
@@ -704,8 +704,8 @@ func reporting(target, apiServer, controllerManager, scheduler string) *lodiav1a
 	return &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev"},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Endpoint: lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: "203.0.113.10"}},
-			Network:  lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			Endpoint:   lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: "203.0.113.10"}},
+			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 		},
 		Status: lodiav1alpha1.ControlPlaneStatus{
 			Target:     &lodiav1alpha1.Target{Version: target},

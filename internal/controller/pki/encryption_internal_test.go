@@ -38,9 +38,9 @@ func TestPKIReadsTheConfigurationsOfItsShapeThatKubeAPIServerLoads(t *testing.T)
 	}{
 		{"secretbox as PKI writes it", asPKIWrites(t, providerSecretbox), true, true},
 		{"aescbc as PKI writes it", asPKIWrites(t, providerAESCBC), true, true},
-		{"identity as PKI writes it", asPKIWrites(t, providerNone), true, true},
-		{"a Backup's keys as the backup reconciler copies them, after two changes of provider", asPKIWrites(t, providerAESCBC, providerSecretbox, providerNone), true, true},
-		{"a restore's first configuration", asPKIWrites(t, providerSecretbox, providerAESCBC, providerSecretbox, providerNone), true, true},
+		{"identity as PKI writes it", asPKIWrites(t, providerIdentity), true, true},
+		{"a Backup's keys as the backup reconciler copies them, after two changes of provider", asPKIWrites(t, providerAESCBC, providerSecretbox, providerIdentity), true, true},
+		{"a restore's first configuration", asPKIWrites(t, providerSecretbox, providerAESCBC, providerSecretbox, providerIdentity), true, true},
 		{"an unknown field", head + secrets(secretbox("key1", key(32))) + "unknown: true\n", true, false},
 		{"an unknown field in a key", head + secrets(secretbox("key1", key(32))+"        unknown: true\n"), true, false},
 		{"a repeated field", head + secrets(secretbox("key1", key(32))+"        secret: "+key(32)+"\n"), true, false},

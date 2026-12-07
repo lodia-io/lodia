@@ -79,7 +79,7 @@ func TestDeletedTenantSnapshots(t *testing.T) {
 			}
 			for key, class := range map[client.ObjectKey]string{background: snapshotsClass, foreground: snapshotsClass, namespaced: snapshotsClass, versioned: snapshotsVersionedClass} {
 				spec := restoreSpec(t, lodiav1alpha1.RestoreFrom{})
-				spec.Datastore.ClassName = class
+				spec.DatastoreClassName = class
 				create(ctx, t, k8s, &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}, Spec: spec})
 			}
 			return ctx

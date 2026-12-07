@@ -11,7 +11,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// window is spec.maintenance.window: daily, from begin up to end, in minutes
+// window is spec.maintenance.timeWindow: daily, from begin up to end, in minutes
 // after midnight in zone, across midnight when end is not after begin.
 type window struct {
 	begin, end int
@@ -22,18 +22,18 @@ type window struct {
 // operator's zone database lacks. "Local" names the operator's own zone, not
 // one of the database's.
 func windowOf(cp *lodiav1alpha1.ControlPlane) (*window, error) {
-	if cp.Spec.Maintenance == nil || cp.Spec.Maintenance.Window == (lodiav1alpha1.MaintenanceWindow{}) {
+	if cp.Spec.Maintenance == nil || cp.Spec.Maintenance.TimeWindow == (lodiav1alpha1.MaintenanceWindow{}) {
 		return nil, nil
 	}
-	spec := cp.Spec.Maintenance.Window
+	spec := cp.Spec.Maintenance.TimeWindow
 	zone, err := time.UTC, error(nil)
 	switch spec.TimeZone {
 	case "":
 	case "Local":
-		err = fmt.Errorf("spec.maintenance.window.timeZone %s is not in the operator's zone database", spec.TimeZone)
+		err = fmt.Errorf("spec.maintenance.timeWindow.timeZone %s is not in the operator's zone database", spec.TimeZone)
 	default:
 		if zone, err = time.LoadLocation(spec.TimeZone); err != nil {
-			err = fmt.Errorf("spec.maintenance.window.timeZone %s is not in the operator's zone database", spec.TimeZone)
+			err = fmt.Errorf("spec.maintenance.timeWindow.timeZone %s is not in the operator's zone database", spec.TimeZone)
 		}
 	}
 	if err != nil {

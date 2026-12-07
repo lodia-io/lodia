@@ -21,10 +21,10 @@ func auditedTenant(audit lodiav1alpha1.Audit) rendering {
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version:   "v1.37.1",
-			Endpoint:  lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
-			Network:   lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
-			APIServer: &lodiav1alpha1.APIServer{Audit: audit},
+			Version:    "v1.37.1",
+			Endpoint:   lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
+			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			APIServer:  &lodiav1alpha1.APIServer{Audit: audit},
 		},
 	}
 	return rendering{cp: cp, tunnelImage: "registry.example/lodia-tunnel:test", endpoint: &lodiav1alpha1.EndpointStatus{}, etcd: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team.svc", Port: 2379}}, issuers: []string{defaultURL}}

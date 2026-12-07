@@ -866,12 +866,19 @@ func newReconciler(leafLifetime time.Duration) *pki.Reconciler {
 
 func controlPlane(t *testing.T, namespace string, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane {
 	t.Helper()
-	return controlPlaneAt(t, namespace, lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: endpointHost}, CertSANs: []lodiav1alpha1.Hostname{certSAN}}, change...)
+	return controlPlaneAt(t, namespace, lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: endpointHost}}, append(change, withCertSAN)...)
 }
 
 func discoveredControlPlane(t *testing.T, namespace string) *lodiav1alpha1.ControlPlane {
 	t.Helper()
-	return controlPlaneAt(t, namespace, lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}, CertSANs: []lodiav1alpha1.Hostname{certSAN}})
+	return controlPlaneAt(t, namespace, lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}}, withCertSAN)
+}
+
+func withCertSAN(spec *lodiav1alpha1.ControlPlaneSpec) {
+	if spec.APIServer == nil {
+		spec.APIServer = &lodiav1alpha1.APIServer{}
+	}
+	spec.APIServer.CertSANs = []lodiav1alpha1.Hostname{certSAN}
 }
 
 func controlPlaneAt(t *testing.T, namespace string, endpoint lodiav1alpha1.Endpoint, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane {
@@ -882,9 +889,9 @@ func controlPlaneAt(t *testing.T, namespace string, endpoint lodiav1alpha1.Endpo
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: namespace},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version:  "v1.37.1",
-			Endpoint: endpoint,
-			Network:  lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			Version:    "v1.37.1",
+			Endpoint:   endpoint,
+			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 		},
 	}
 	for _, c := range change {

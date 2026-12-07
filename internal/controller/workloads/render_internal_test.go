@@ -79,10 +79,10 @@ func TestTheRenderIsPinned(t *testing.T) {
 		cp := &lodiav1alpha1.ControlPlane{
 			ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001"},
 			Spec: lodiav1alpha1.ControlPlaneSpec{
-				Version:   "v1.37.1",
-				Endpoint:  c.endpoint,
-				Network:   lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}, ClusterDomain: "cluster.local"},
-				APIServer: &lodiav1alpha1.APIServer{Audit: c.audit},
+				Version:    "v1.37.1",
+				Endpoint:   c.endpoint,
+				Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}, ClusterDomain: "cluster.local"},
+				APIServer:  &lodiav1alpha1.APIServer{Audit: c.audit},
 			},
 		}
 		var objects []any
@@ -150,8 +150,8 @@ func TestEveryContainerOfEveryPodRunsRestrictedOnAReadOnlyRoot(t *testing.T) {
 			Endpoint: lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{
 				Hostnames: lodiav1alpha1.GatewayHostnames{APIServer: "api.dev.example.test", Konnectivity: "konnectivity.dev.example.test", Tunnel: "tunnel.dev.example.test"},
 			}},
-			Network:   lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
-			APIServer: &lodiav1alpha1.APIServer{Audit: designsPolicy()},
+			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			APIServer:  &lodiav1alpha1.APIServer{Audit: designsPolicy()},
 		},
 	}
 	r := copyRendering(t, cp, lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "api.dev.example.test", Port: 443}, InCluster: lodiav1alpha1.HostPort{Host: "240.0.0.1", Port: 6443}})
@@ -192,8 +192,8 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 			Endpoint: lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{
 				Hostnames: lodiav1alpha1.GatewayHostnames{APIServer: "api.dev.example.test", Konnectivity: "konnectivity.dev.example.test", Tunnel: "tunnel.dev.example.test"},
 			}},
-			Network:   lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
-			APIServer: &lodiav1alpha1.APIServer{Audit: designsPolicy()},
+			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			APIServer:  &lodiav1alpha1.APIServer{Audit: designsPolicy()},
 		},
 	}
 	r := copyRendering(t, cp, lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "api.dev.example.test", Port: 443}, InCluster: lodiav1alpha1.HostPort{Host: "240.0.0.1", Port: 6443}})
@@ -237,10 +237,10 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 
 func TestKonnectivityHasAServiceOfItsOwnInEveryModeThatPublishesEveryPod(t *testing.T) {
 	lb := &lodiav1alpha1.LoadBalancerEndpoint{
-		Class:        "example.com/l4",
-		SourceRanges: []lodiav1alpha1.CIDR{"203.0.113.0/24", "198.51.100.0/24"},
-		Annotations:  map[string]string{"example.com/api": "a"},
-		Konnectivity: &lodiav1alpha1.KonnectivityLoadBalancer{Annotations: map[string]string{"example.com/konnectivity": "k"}},
+		LoadBalancerClass:        "example.com/l4",
+		LoadBalancerSourceRanges: []lodiav1alpha1.CIDR{"203.0.113.0/24", "198.51.100.0/24"},
+		Annotations:              map[string]string{"example.com/api": "a"},
+		Konnectivity:             &lodiav1alpha1.KonnectivityLoadBalancer{Annotations: map[string]string{"example.com/konnectivity": "k"}},
 	}
 	for mode, c := range map[string]struct {
 		endpoint          lodiav1alpha1.Endpoint
@@ -330,7 +330,7 @@ func TestAnExtraArgumentNeverReplacesAFlagLodiaSets(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Network: lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 			APIServer: &lodiav1alpha1.APIServer{ExtraArgs: map[string]lodiav1alpha1.FlagValue{
 				"endpoint-reconciler-type": "lease",
 				"shutdown-delay-duration":  "70s",

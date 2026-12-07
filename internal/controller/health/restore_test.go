@@ -383,7 +383,7 @@ func restoredControlPlane(t *testing.T, release lodiav1alpha1.RestoreRelease) *l
 		Spec: lodiav1alpha1.ControlPlaneSpec{
 			Version:     "v1.35.0",
 			Endpoint:    lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
-			Network:     lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			Networking:  lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 			RestoreFrom: lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "prod-backup"}, Release: release},
 		},
 	}

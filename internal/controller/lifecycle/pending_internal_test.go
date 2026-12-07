@@ -16,7 +16,7 @@ func patches(f *facts) {
 	if f.cp.Spec.Maintenance == nil {
 		f.cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{}
 	}
-	f.cp.Spec.Maintenance.AutoUpdate = &lodiav1alpha1.AutoUpdate{KubernetesPatch: new(true)}
+	f.cp.Spec.Maintenance.AutoUpdate = &lodiav1alpha1.AutoUpdate{KubernetesVersion: new(true)}
 }
 
 func specAt(version string) func(*facts) { return func(f *facts) { f.cp.Spec.Version = version } }
@@ -123,7 +123,7 @@ func TestAPatchUpdateIsGrantedByItsOwnRules(t *testing.T) {
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonIdle}, versioned{version: latest137}},
 		{"none with patch updates off", held(running(revisionA), closedWindow),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonIdle}, stays},
-		{"none with patch updates set false", held(running(revisionA), closedWindow, patches, func(f *facts) { f.cp.Spec.Maintenance.AutoUpdate.KubernetesPatch = new(false) }),
+		{"none with patch updates set false", held(running(revisionA), closedWindow, patches, func(f *facts) { f.cp.Spec.Maintenance.AutoUpdate.KubernetesVersion = new(false) }),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonIdle}, stays},
 		{"none during a minor step", held(running(revisionA), closedWindow, patches, specAt("v1.37.1"), targetAt("v1.36.5"), runsAt("v1.36.5"), upgrading(lodiav1alpha1.UpgradeStepBackup)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUpgrading}, versioned{version: "v1.36.5", step: lodiav1alpha1.UpgradeStepBackup, since: started.Time}},

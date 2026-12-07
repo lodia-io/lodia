@@ -358,7 +358,7 @@ func TestLoadBalancerGate(t *testing.T) {
 func balancer(host, class string, annotations map[string]string) func(*lodiav1alpha1.ControlPlaneSpec) {
 	return func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.Endpoint = lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{
-			Host: lodiav1alpha1.EndpointHost(host), Class: class, Annotations: annotations,
+			Host: lodiav1alpha1.EndpointHost(host), LoadBalancerClass: class, Annotations: annotations,
 		}}
 	}
 }

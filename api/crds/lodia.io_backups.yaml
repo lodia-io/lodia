@@ -151,10 +151,10 @@ spec:
                 maxLength: 16
                 minLength: 1
                 type: string
-              network:
+              networking:
                 description: |-
-                  network is the source's network, which a ControlPlane restored from the
-                  Backup must have too.
+                  networking is the source's networking, which a ControlPlane restored
+                  from the Backup must have too.
                 properties:
                   clusterDomain:
                     default: cluster.local

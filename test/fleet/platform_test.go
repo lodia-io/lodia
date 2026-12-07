@@ -311,7 +311,7 @@ func controlPlane(i int) *lodiav1alpha1.ControlPlane {
 					Tunnel:       lodiav1alpha1.Hostname(pathTunnel + "." + ns + "." + hostSuffix),
 				},
 			}},
-			Network: lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 		},
 	}
 }

@@ -246,11 +246,11 @@ func TestJWTAuthenticators(t *testing.T) {
 			second(t, o, "https://kubernetes.default.svc.cluster.local")
 		}, standard},
 		{"the default ServiceAccount issuer of the tenant's cluster domain", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "tenant.example", "spec", "network", "clusterDomain")
+			set(t, o, "tenant.example", "spec", "networking", "clusterDomain")
 			issuer(first(t, o))["url"] = "https://kubernetes.default.svc.tenant.example"
 		}, standard},
 		{"the default ServiceAccount issuer of another cluster domain", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "tenant.example", "spec", "network", "clusterDomain")
+			set(t, o, "tenant.example", "spec", "networking", "clusterDomain")
 			issuer(first(t, o))["url"] = "https://kubernetes.default.svc.cluster.local"
 		}, ""},
 		{"the default ServiceAccount issuer with a slash more", func(t *testing.T, o *unstructured.Unstructured) {

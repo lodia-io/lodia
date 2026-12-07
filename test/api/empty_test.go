@@ -13,17 +13,17 @@ import (
 )
 
 var controlPlaneFilled = map[string]any{
-	"spec.version":                             "v1.37.1",
-	"spec.addons.konnectivity.version":         "v0.34.0",
-	"spec.addons.kubeProxy.healthzBindAddress": "::",
-	"spec.apiServer.advertiseAddress":          "192.0.2.10",
-	"spec.datastore.className":                 "fast-ssd",
-	"spec.endpoint.loadBalancer.class":         "example.com/load-balancer",
-	"spec.maintenance.window.begin":            "02:00",
-	"spec.maintenance.window.end":              "04:00",
-	"spec.maintenance.window.timeZone":         "Europe/Kyiv",
-	"spec.placement.priorityClassName":         "tenant-control-plane",
-	"spec.serviceAccount.issuer":               "https://issuer.example.test",
+	"spec.version":                                 "v1.37.1",
+	"spec.addons.konnectivity.version":             "v0.34.0",
+	"spec.addons.kubeProxy.healthzBindAddress":     "::",
+	"spec.apiServer.advertiseAddress":              "192.0.2.10",
+	"spec.datastoreClassName":                      "fast-ssd",
+	"spec.endpoint.loadBalancer.loadBalancerClass": "example.com/load-balancer",
+	"spec.maintenance.timeWindow.begin":            "02:00",
+	"spec.maintenance.timeWindow.end":              "04:00",
+	"spec.maintenance.timeWindow.timeZone":         "Europe/Kyiv",
+	"spec.placement.priorityClassName":             "tenant-control-plane",
+	"spec.serviceAccount.issuer":                   "https://issuer.example.test",
 }
 
 var classFilled = map[string]any{
@@ -85,9 +85,9 @@ func TestAnEmptyValueIsRefusedWhereLeavingTheFieldOutMeansTheSame(t *testing.T) 
 	}{
 		{"controlplane-single.yaml", controlPlaneFilled, []row{
 			{"spec.version", ""}, {"spec.addons.konnectivity.version", ""}, {"spec.addons.kubeProxy.healthzBindAddress", ""},
-			{"spec.apiServer.advertiseAddress", ""}, {"spec.datastore", map[string]any{}}, {"spec.datastore.className", ""},
-			{"spec.endpoint", map[string]any{}}, {"spec.endpoint.loadBalancer.class", ""}, {"spec.maintenance.window.begin", ""},
-			{"spec.maintenance.window.end", ""}, {"spec.maintenance.window.timeZone", ""}, {"spec.placement.priorityClassName", ""},
+			{"spec.apiServer.advertiseAddress", ""}, {"spec.datastoreClassName", ""},
+			{"spec.endpoint", map[string]any{}}, {"spec.endpoint.loadBalancer.loadBalancerClass", ""}, {"spec.maintenance.timeWindow.begin", ""},
+			{"spec.maintenance.timeWindow.end", ""}, {"spec.maintenance.timeWindow.timeZone", ""}, {"spec.placement.priorityClassName", ""},
 			{"spec.serviceAccount.issuer", ""},
 		}},
 		{"datastoreclass.yaml", classFilled, []row{

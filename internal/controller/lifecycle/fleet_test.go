@@ -39,9 +39,9 @@ func fleetTenant(t *testing.T, namespace string) *lodiav1alpha1.ControlPlane {
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: namespace},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version:  "v1.37.1",
-			Endpoint: lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
-			Network:  lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			Version:    "v1.37.1",
+			Endpoint:   lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
+			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 		},
 	}
 	if err := quiet.Create(t.Context(), cp); err != nil {
@@ -60,7 +60,7 @@ func fleetTenant(t *testing.T, namespace string) *lodiav1alpha1.ControlPlane {
 func autoUpdate(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
 	fresh := getQuiet(t, cp)
-	fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{AutoUpdate: &lodiav1alpha1.AutoUpdate{KubernetesPatch: new(true)}}
+	fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{AutoUpdate: &lodiav1alpha1.AutoUpdate{KubernetesVersion: new(true)}}
 	if err := quiet.Update(t.Context(), fresh); err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +361,7 @@ func TestARestartedOperatorCountsTheSlotsFromStatus(t *testing.T) {
 func TestARestartedOperatorReadsTheSlotWhateverProgressingSays(t *testing.T) {
 	x, y := fleetTenant(t, "restart-zone-x"), fleetTenant(t, "restart-zone-y")
 	fresh := getQuiet(t, x)
-	fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{Window: lodiav1alpha1.MaintenanceWindow{Begin: "20:00", End: "21:00", TimeZone: "Mars/Olympus_Mons"}}
+	fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: "20:00", End: "21:00", TimeZone: "Mars/Olympus_Mons"}}
 	if err := quiet.Update(t.Context(), fresh); err != nil {
 		t.Fatal(err)
 	}
@@ -397,7 +397,7 @@ func TestAnOwnersEditAndAPauseKeepTheSlotUntilTheChangeSettles(t *testing.T) {
 		reason string
 	}{
 		{"an edit of the window", func(cp *lodiav1alpha1.ControlPlane) {
-			cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{Window: lodiav1alpha1.MaintenanceWindow{Begin: "20:00", End: "21:00"}}
+			cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: "20:00", End: "21:00"}}
 		}, lodiav1alpha1.ReasonMaintaining},
 		{"a pause", func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) }, lodiav1alpha1.ReasonPaused},
 		{"an unpause", func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(false) }, lodiav1alpha1.ReasonMaintaining},
@@ -504,7 +504,7 @@ func TestAStaleCacheNeverRevokesAGrantOrASlot(t *testing.T) {
 		}},
 		{"a cache from before an owner's edit and the grant", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			fresh := getQuiet(t, cp)
-			fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{Window: lodiav1alpha1.MaintenanceWindow{Begin: "20:00", End: "21:00"}}
+			fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: "20:00", End: "21:00"}}
 			if err := quiet.Update(t.Context(), fresh); err != nil {
 				t.Fatal(err)
 			}
@@ -783,7 +783,7 @@ func TestTheWindowsRequeueAndATimeZoneChange(t *testing.T) {
 	cp := fleetTenant(t, "window")
 	setWindow := func(window *lodiav1alpha1.MaintenanceWindow) {
 		fresh := getQuiet(t, cp)
-		fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{Window: ptr.Deref(window, lodiav1alpha1.MaintenanceWindow{})}
+		fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: ptr.Deref(window, lodiav1alpha1.MaintenanceWindow{})}
 		if err := quiet.Update(t.Context(), fresh); err != nil {
 			t.Fatal(err)
 		}
@@ -810,7 +810,7 @@ func TestTheWindowsRequeueAndATimeZoneChange(t *testing.T) {
 	}
 
 	fresh := getQuiet(t, cp)
-	fresh.Spec.Maintenance.Window.TimeZone = "Europe/London"
+	fresh.Spec.Maintenance.TimeWindow.TimeZone = "Europe/London"
 	if err := quiet.Update(t.Context(), fresh); err != nil {
 		t.Fatal(err)
 	}
@@ -821,7 +821,7 @@ func TestTheWindowsRequeueAndATimeZoneChange(t *testing.T) {
 func TestAWindowEdgeCrossedBetweenTwoPasses(t *testing.T) {
 	cp := fleetTenant(t, "edge")
 	fresh := getQuiet(t, cp)
-	fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{Window: lodiav1alpha1.MaintenanceWindow{Begin: "11:00", End: "12:00"}}
+	fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: "11:00", End: "12:00"}}
 	if err := quiet.Update(t.Context(), fresh); err != nil {
 		t.Fatal(err)
 	}
@@ -836,7 +836,7 @@ func TestAWindowEdgeCrossedBetweenTwoPasses(t *testing.T) {
 
 	other := fleetTenant(t, "edge-end")
 	fresh = getQuiet(t, other)
-	fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{Window: lodiav1alpha1.MaintenanceWindow{Begin: "10:00", End: "11:00"}}
+	fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: "10:00", End: "11:00"}}
 	if err := quiet.Update(t.Context(), fresh); err != nil {
 		t.Fatal(err)
 	}
@@ -858,7 +858,7 @@ func TestATokenIsHandledOncePerValue(t *testing.T) {
 		}
 	}
 	fresh := getQuiet(t, cp)
-	fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{Window: lodiav1alpha1.MaintenanceWindow{Begin: "20:00", End: "21:00"}}
+	fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: "20:00", End: "21:00"}}
 	if err := quiet.Update(t.Context(), fresh); err != nil {
 		t.Fatal(err)
 	}

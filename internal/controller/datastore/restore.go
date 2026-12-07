@@ -235,20 +235,20 @@ func unsealed(backup *lodiav1alpha1.Backup) (string, string) {
 func incompatible(cp *lodiav1alpha1.ControlPlane, backup *lodiav1alpha1.Backup, rendered *etcddruid.Store) string {
 	recorded, _ := versions.Minor(backup.Status.KubernetesVersion)
 	minor, _ := versions.Minor(cp.Spec.Version)
-	network := backup.Status.Network
+	network := backup.Status.Networking
 	differs := func(field string, spec, recorded any) string {
-		return fmt.Sprintf("spec.network.%s is %v, and Backup %s was taken of a network with %v: use that", field, spec, backup.Name, recorded)
+		return fmt.Sprintf("spec.networking.%s is %v, and Backup %s was taken of a network with %v: use that", field, spec, backup.Name, recorded)
 	}
 	seal := backup.Status.Seal
 	switch {
 	case minor != recorded:
 		return fmt.Sprintf("Backup %s was taken at Kubernetes %q, and spec.version %s is of another minor: use the Backup's", backup.Name, backup.Status.KubernetesVersion, cp.Spec.Version)
-	case !slices.Equal(cp.Spec.Network.ServiceCIDRs, network.ServiceCIDRs):
-		return differs("serviceCIDRs", cp.Spec.Network.ServiceCIDRs, network.ServiceCIDRs)
-	case !slices.Equal(cp.Spec.Network.PodCIDRs, network.PodCIDRs):
-		return differs("podCIDRs", cp.Spec.Network.PodCIDRs, network.PodCIDRs)
-	case cp.Spec.Network.ClusterDomain != network.ClusterDomain:
-		return differs("clusterDomain", cp.Spec.Network.ClusterDomain, network.ClusterDomain)
+	case !slices.Equal(cp.Spec.Networking.ServiceCIDRs, network.ServiceCIDRs):
+		return differs("serviceCIDRs", cp.Spec.Networking.ServiceCIDRs, network.ServiceCIDRs)
+	case !slices.Equal(cp.Spec.Networking.PodCIDRs, network.PodCIDRs):
+		return differs("podCIDRs", cp.Spec.Networking.PodCIDRs, network.PodCIDRs)
+	case cp.Spec.Networking.ClusterDomain != network.ClusterDomain:
+		return differs("clusterDomain", cp.Spec.Networking.ClusterDomain, network.ClusterDomain)
 	case seal.QuotaBackendBytes != nil && rendered.Quota().Cmp(*seal.QuotaBackendBytes) < 0:
 		return fmt.Sprintf("Backup %s comes from an etcd with quota %s; this ControlPlane's class gives %s: use a class with at least %s",
 			backup.Name, seal.QuotaBackendBytes.String(), rendered.Quota().String(), seal.QuotaBackendBytes.String())

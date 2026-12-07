@@ -132,10 +132,10 @@ func podService(cp *lodiav1alpha1.ControlPlane, name string, port corev1.Service
 	}
 	if lb := cp.Spec.Endpoint.LoadBalancer; lb != nil {
 		svc.Spec.Type = corev1.ServiceTypeLoadBalancer
-		if lb.Class != "" {
-			svc.Spec.LoadBalancerClass = new(lb.Class)
+		if lb.LoadBalancerClass != "" {
+			svc.Spec.LoadBalancerClass = new(lb.LoadBalancerClass)
 		}
-		for _, cidr := range lb.SourceRanges {
+		for _, cidr := range lb.LoadBalancerSourceRanges {
 			svc.Spec.LoadBalancerSourceRanges = append(svc.Spec.LoadBalancerSourceRanges, string(cidr))
 		}
 	}
@@ -418,7 +418,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		"secure-port":                                 strconv.Itoa(kubernetesPort),
 		"service-account-jwks-uri":                    publicdiscovery.JWKSURI(r.issuers[0]),
 		"service-account-signing-endpoint":            signerSocket,
-		"service-cluster-ip-range":                    joined(cp.Spec.Network.ServiceCIDRs),
+		"service-cluster-ip-range":                    joined(cp.Spec.Networking.ServiceCIDRs),
 		"shutdown-delay-duration":                     "0s",
 		"shutdown-watch-termination-grace-period":     watchGrace.String(),
 		"tls-cert-file":                               "/etc/lodia/serving/" + lodiav1alpha1.TLSCertKey,
@@ -645,7 +645,7 @@ func (r rendering) controllerManager() *appsv1.Deployment {
 		"authorization-kubeconfig":                 kubeconfig,
 		"bind-address":                             "0.0.0.0",
 		"client-ca-file":                           "/etc/lodia/client-ca/" + lodiav1alpha1.CACertKey,
-		"cluster-cidr":                             joined(cp.Spec.Network.PodCIDRs),
+		"cluster-cidr":                             joined(cp.Spec.Networking.PodCIDRs),
 		"cluster-name":                             cp.Name,
 		"cluster-signing-duration":                 certs.KubeletClientLifetime.String(),
 		"cluster-signing-kubelet-client-cert-file": "/etc/lodia/kubelet-signer/" + lodiav1alpha1.TLSCertKey,
@@ -663,7 +663,7 @@ func (r rendering) controllerManager() *appsv1.Deployment {
 		"node-monitor-period":                      contract.NodeMonitorPeriod.String(),
 		"requestheader-client-ca-file":             "/etc/lodia/front-proxy-ca/" + lodiav1alpha1.CACertKey,
 		"root-ca-file":                             "/etc/lodia/ca-bundle/" + lodiav1alpha1.CACertKey,
-		"service-cluster-ip-range":                 joined(cp.Spec.Network.ServiceCIDRs),
+		"service-cluster-ip-range":                 joined(cp.Spec.Networking.ServiceCIDRs),
 		"use-service-account-credentials":          "true",
 	}
 	container := corev1.Container{

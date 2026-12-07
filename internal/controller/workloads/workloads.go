@@ -1637,7 +1637,7 @@ func (r *Reconciler) nodePortEndpoint(ctx context.Context, cp *lodiav1alpha1.Con
 	if e := cp.Status.Endpoint; e != (lodiav1alpha1.EndpointStatus{}) {
 		published = e.APIServer.Host
 	}
-	range0, err := netip.ParsePrefix(string(cp.Spec.Network.ServiceCIDRs[0]))
+	range0, err := netip.ParsePrefix(string(cp.Spec.Networking.ServiceCIDRs[0]))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1652,7 +1652,7 @@ func (r *Reconciler) nodePortEndpoint(ctx context.Context, cp *lodiav1alpha1.Con
 			family = "IPv6"
 		}
 		waiting, err := r.wait(ctx, cp, newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint,
-			"no Ready node of the management cluster has an "+family+" InternalIP, the family of network.serviceCIDRs[0]"), r.held(cp), tried)
+			"no Ready node of the management cluster has an "+family+" InternalIP, the family of networking.serviceCIDRs[0]"), r.held(cp), tried)
 		return new(cp.Status.Endpoint), waiting, err
 	}
 	return &lodiav1alpha1.EndpointStatus{

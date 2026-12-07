@@ -628,7 +628,7 @@ func TestTheTemplateIssuersLeaveOutWhatStatusCannotHold(t *testing.T) {
 }
 
 func TestWantedIssuer(t *testing.T) {
-	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{UID: "3f0c2d1e-0000-4000-8000-000000000001"}, Spec: lodiav1alpha1.ControlPlaneSpec{Network: lodiav1alpha1.Network{ClusterDomain: "tenant.example"}}}
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{UID: "3f0c2d1e-0000-4000-8000-000000000001"}, Spec: lodiav1alpha1.ControlPlaneSpec{Networking: lodiav1alpha1.Networking{ClusterDomain: "tenant.example"}}}
 	for _, c := range []struct {
 		sa   *lodiav1alpha1.ServiceAccount
 		url  string
@@ -650,7 +650,7 @@ func publicTenant(generation int64, described int64) *lodiav1alpha1.ControlPlane
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{UID: "3f0c2d1e-0000-4000-8000-000000000001", Generation: generation},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Network:        lodiav1alpha1.Network{ClusterDomain: "cluster.local"},
+			Networking:     lodiav1alpha1.Networking{ClusterDomain: "cluster.local"},
 			ServiceAccount: &lodiav1alpha1.ServiceAccount{Discovery: lodiav1alpha1.ServiceAccountDiscoveryPublic},
 		},
 	}
@@ -792,8 +792,8 @@ func TestTheIssuersReasonsReportAvailability(t *testing.T) {
 
 func TestTheIssuerFlagRepeatsInOrderAndTheAudienceIsFixed(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{Spec: lodiav1alpha1.ControlPlaneSpec{
-		Network:   lodiav1alpha1.Network{ClusterDomain: "tenant.example", ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}},
-		APIServer: &lodiav1alpha1.APIServer{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"api-audiences": "sts.amazonaws.com,https://kubernetes.default.svc.tenant.example", issuerFlag: "https://hand.example.com"}},
+		Networking: lodiav1alpha1.Networking{ClusterDomain: "tenant.example", ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}},
+		APIServer:  &lodiav1alpha1.APIServer{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"api-audiences": "sts.amazonaws.com,https://kubernetes.default.svc.tenant.example", issuerFlag: "https://hand.example.com"}},
 	}}
 	r := rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, issuers: []string{"https://z.example.com/", "https://a.example.com"}}
 	command := r.apiServer().Spec.Template.Spec.Containers[0].Command

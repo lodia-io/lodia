@@ -287,7 +287,7 @@ func sealedBackup(t *testing.T, ns, name string, source lodiav1alpha1.UIDReferen
 		}},
 		Source:            source,
 		KubernetesVersion: "v1.37.1",
-		Network:           lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}, ClusterDomain: "cluster.local"},
+		Networking:        lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}, ClusterDomain: "cluster.local"},
 		Snapshots: lodiav1alpha1.BackupSnapshotLocation{
 			SnapshotLocation: lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: prefix, Class: ns},
 			FromSecret:       &lodiav1alpha1.StoreSecretFields{Region: new("eu-central-1")},
@@ -714,13 +714,15 @@ func TestARestoreStartsOnlyFromASealedCompatibleBackupInTheClasssStore(t *testin
 		{"another minor", restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Version = "v1.36.4" }},
 			lodiav1alpha1.ReasonBackupIncompatible, `Backup a-1 was taken at Kubernetes "v1.37.1", and spec.version v1.36.4 is of another minor: use the Backup's`},
 		{"service ranges", restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) {
-			cp.Spec.Network.ServiceCIDRs = []lodiav1alpha1.CIDR{"10.97.0.0/16"}
+			cp.Spec.Networking.ServiceCIDRs = []lodiav1alpha1.CIDR{"10.97.0.0/16"}
 		}},
-			lodiav1alpha1.ReasonBackupIncompatible, "spec.network.serviceCIDRs is [10.97.0.0/16], and Backup a-1 was taken of a network with [10.96.0.0/16]: use that"},
-		{"pod ranges", restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Network.PodCIDRs = []lodiav1alpha1.CIDR{"10.245.0.0/16"} }},
-			lodiav1alpha1.ReasonBackupIncompatible, "spec.network.podCIDRs is [10.245.0.0/16], and Backup a-1 was taken of a network with [10.244.0.0/16]: use that"},
-		{"cluster domain", restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Network.ClusterDomain = "tenant.local" }},
-			lodiav1alpha1.ReasonBackupIncompatible, "spec.network.clusterDomain is tenant.local, and Backup a-1 was taken of a network with cluster.local: use that"},
+			lodiav1alpha1.ReasonBackupIncompatible, "spec.networking.serviceCIDRs is [10.97.0.0/16], and Backup a-1 was taken of a network with [10.96.0.0/16]: use that"},
+		{"pod ranges", restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) {
+			cp.Spec.Networking.PodCIDRs = []lodiav1alpha1.CIDR{"10.245.0.0/16"}
+		}},
+			lodiav1alpha1.ReasonBackupIncompatible, "spec.networking.podCIDRs is [10.245.0.0/16], and Backup a-1 was taken of a network with [10.244.0.0/16]: use that"},
+		{"cluster domain", restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Networking.ClusterDomain = "tenant.local" }},
+			lodiav1alpha1.ReasonBackupIncompatible, "spec.networking.clusterDomain is tenant.local, and Backup a-1 was taken of a network with cluster.local: use that"},
 		{"a smaller quota", restoreSetup{backup: func(b *lodiav1alpha1.Backup) { b.Status.Seal.QuotaBackendBytes = new(resource.MustParse("4Gi")) }},
 			lodiav1alpha1.ReasonBackupIncompatible, "Backup a-1 comes from an etcd with quota 4Gi; this ControlPlane's class gives 2Gi: use a class with at least 4Gi"},
 		{"another provider", restoreSetup{class: func(c *lodiav1alpha1.DatastoreClass) { c.Spec.Backup.Store.Provider = "GCS" }},

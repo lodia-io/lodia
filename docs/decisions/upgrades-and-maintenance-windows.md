@@ -39,7 +39,7 @@ A step that fails — a Deployment past its progress deadline (`APIServerReady`,
 Restoring the pre-upgrade `Backup` into a new `ControlPlane` at the old version is the documented rollback, and it replaces the cluster ([restore-replaces-the-source](restore-replaces-the-source.md)).
 
 **Patch updates.**
-Lodia never writes `spec`: `maintenance.autoUpdate.kubernetesPatch` moves `target.version` ([the field](../api/controlplane.md#spec)).
+Lodia never writes `spec`: `maintenance.autoUpdate.kubernetesVersion` moves `target.version` ([the field](../api/controlplane.md#spec)).
 A patch update is pending while `spec.version` is of the target's minor and the newer of it and the table's `latest` of that minor is newer than the target; the grant moves the target there as an owner's patch edit does.
 With patch updates the target only moves up: an owner's edit of `spec.version` within the minor still moves it at once, and one below a patch update leaves it where it is.
 `spec.version` takes any patch of a minor in the table: `latest` is what updates move to, not an allowlist.
@@ -124,7 +124,7 @@ Only the change settling and deletion end a slot: an owner's edit that the write
 |---|---|
 | the owner edits `spec` | now, and the pending revision with it; a change of ServiceAccount issuer, which takes two rollouts, finishes at once when a release lands between them (rule 5) |
 | the endpoint moves: a load balancer made again with another address, or the node of a `nodePort` endpoint gone | now, on a held tenant by the grant of the running revision once no refusal stands and the renderer that has not rendered it waits for none of its inputs (rule 5); kubelets already joined keep the address they joined with |
-| `maintenance.autoUpdate.kubernetesPatch` finds a newer patch | in the window |
+| `maintenance.autoUpdate.kubernetesVersion` finds a newer patch | in the window |
 | a ServiceAccount issuer that may leave the list, 8784 hours after it stopped signing | with the next write of the API server's template for a reason of its own: the grant of a new revision, the first step of a change of issuer or a JWT authenticator that names it ([fields](../api/controlplane.md#status)); a pass that writes nothing else never rolls for it |
 | a new operator revision renders something else | in the window once no refusal stands, also over `RefusedBeforeHold`, which the grant tries; a held renderer tries the grant's writes only while its condition holds a refusal or is not True, so this is no preflight of the release: a refusal the release brings meets its first tenants in their slots, and the fleet limit stops it there |
 | an edit of the tenant's `DatastoreClass` that reaches its `Etcd` | in the window: a class is shared, and the edit rolls every member on it |
@@ -133,7 +133,7 @@ Only the change settling and deletion end a slot: an owner's edit that the write
 | a member of the tenant's etcd restored from snapshots or started empty (`status.memberRestore`) | now, on a held tenant too, with no slot: a repair, not a change (above) |
 
 **Windows.**
-`spec.maintenance.window` ([the field](../api/controlplane.md#spec)) is read with the zone database embedded in the operator (`time/tzdata`); a window inside a repeated hour opens once.
+`spec.maintenance.timeWindow` ([the field](../api/controlplane.md#spec)) is read with the zone database embedded in the operator (`time/tzdata`); a window inside a repeated hour opens once.
 Without a window Lodia-initiated changes roll at any time, still within the fleet limit.
 
 **The fleet.**

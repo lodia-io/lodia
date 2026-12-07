@@ -114,7 +114,7 @@ func slotted(reason string, generation int64) func(*facts) {
 
 func inWindow(begin, end, zone string) func(*facts) {
 	return func(f *facts) {
-		f.cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{Window: lodiav1alpha1.MaintenanceWindow{Begin: begin, End: end, TimeZone: zone}}
+		f.cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: begin, End: end, TimeZone: zone}}
 	}
 }
 
@@ -263,7 +263,7 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 		{"1: a token of 256 characters of two bytes each is handled", held(closedWindow, requested(wide)),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut, lastHandled: wide}},
 		{"1: TimeZoneUnsupported whenever a window is set, nothing pending", held(running(revisionA), inWindow("13:00", "14:00", "Mars/Olympus_Mons")),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonTimeZoneUnsupported, message: "spec.maintenance.window.timeZone Mars/Olympus_Mons is not in the operator's zone database"}},
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonTimeZoneUnsupported, message: "spec.maintenance.timeWindow.timeZone Mars/Olympus_Mons is not in the operator's zone database"}},
 		{"2: nothing pending: nothing, whatever the window", held(running(revisionA), closedWindow),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonIdle}},
 		{"2: a revision that cannot render a report is granted on no path, a token's neither", held(requested("t1"), func(f *facts) { f.cp.Status.Addons.Version = "v1.34.9" }),
@@ -655,7 +655,7 @@ func TestTheOriginIsKeptAcrossPassesAtOneGeneration(t *testing.T) {
 	f := held(inWindow("12:00", "13:00", ""))
 	d := expectGrant(t, f, granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, takesSlot: true})
 	adopt(f.cp, d)
-	f.cp.Spec.Maintenance.Window = lodiav1alpha1.MaintenanceWindow{Begin: "13:00", End: "14:00"}
+	f.cp.Spec.Maintenance.TimeWindow = lodiav1alpha1.MaintenanceWindow{Begin: "13:00", End: "14:00"}
 	expectGrant(t, f, granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true})
 	reported(&f, revisionB)
 	d = expectGrant(t, f, granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, settlingSince: new(now.Rfc3339Copy().Time), requeue: settling})
@@ -987,7 +987,7 @@ func TestAWaitForASlotUnderAnEarlierReasonIsQueued(t *testing.T) {
 
 func TestASharedWindowStartGoesByTheQueue(t *testing.T) {
 	opens := func(f *facts) {
-		f.cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{Window: lodiav1alpha1.MaintenanceWindow{Begin: "12:30", End: "13:30"}}
+		f.cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: "12:30", End: "13:30"}}
 		f.cp.Status.Target.ScheduledFor = &metav1.Time{Time: present}
 		set(f, metav1.Condition{Type: lodiav1alpha1.ConditionProgressing, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForWindow, ObservedGeneration: 3})
 	}
@@ -1013,7 +1013,7 @@ func TestATenantNotReadyLeavesTheQueue(t *testing.T) {
 	reachable := condition(metav1.Condition{Type: lodiav1alpha1.ConditionReachable, Status: metav1.ConditionTrue, Reason: "Fine"})
 	t.Run("counted at its window's start until its own pass there finds it not Ready", func(t *testing.T) {
 		a := tenantIn("a", unreachable, func(f *facts) {
-			f.cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{Window: lodiav1alpha1.MaintenanceWindow{Begin: "12:30", End: "13:30"}}
+			f.cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: "12:30", End: "13:30"}}
 			f.cp.Status.Target.ScheduledFor = &metav1.Time{Time: present}
 		})
 		z := tenantIn("z")

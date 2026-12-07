@@ -23,6 +23,6 @@ spec:
         annotations:
           metallb.io/loadBalancerIPs: 203.0.113.10
           metallb.io/allow-shared-ip: edge
-  network:
+  networking:
     serviceCIDRs: [10.96.0.0/16]
     podCIDRs: [10.244.0.0/16]

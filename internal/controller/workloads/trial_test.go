@@ -709,7 +709,7 @@ func TestAHeldWaitOverAWaitAtTheObjectsGenerationReportsThatWait(t *testing.T) {
 
 func closedWindow(spec *lodiav1alpha1.ControlPlaneSpec) {
 	now := time.Now().UTC()
-	spec.Maintenance = &lodiav1alpha1.Maintenance{Window: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
+	spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
 }
 
 // A held nodePort pass without a Ready node at the endpoint waits as the other waits do, so over a tenant that serves it keeps the availability it reports and the next pass, with the node back, counts again: Lifecycle grants nothing at once outside the window, and the release is scheduled for its window at rest and waits for its cause under a refusal.

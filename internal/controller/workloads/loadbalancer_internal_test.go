@@ -20,8 +20,8 @@ import (
 
 func balancerPlane(host lodiav1alpha1.EndpointHost, published string, serviceCIDR lodiav1alpha1.CIDR) *lodiav1alpha1.ControlPlane {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev"}, Spec: lodiav1alpha1.ControlPlaneSpec{
-		Endpoint: lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: host}},
-		Network:  lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{serviceCIDR}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+		Endpoint:   lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: host}},
+		Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{serviceCIDR}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 	}}
 	if published != "" {
 		cp.Status.Endpoint = *atHosts(cp, published, published)

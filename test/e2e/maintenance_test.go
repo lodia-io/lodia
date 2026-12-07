@@ -78,7 +78,7 @@ func TestOperatorUpgradeInWindows(t *testing.T) {
 				window := windows[key]
 				createTenant(ctx, t, k8s, key, "e2e-"+key.Namespace, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 					if window != nil {
-						spec.Maintenance = &lodiav1alpha1.Maintenance{Window: *window}
+						spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: *window}
 					}
 				})
 				t.Logf("ControlPlane %s has the maintenance window %+v", key, window)

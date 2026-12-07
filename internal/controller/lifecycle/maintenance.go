@@ -233,7 +233,7 @@ func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, req
 	}
 	if w != nil {
 		if open, next := w.state(f.now); !open {
-			spec := cp.Spec.Maintenance.Window
+			spec := cp.Spec.Maintenance.TimeWindow
 			m.scheduledFor = &metav1.Time{Time: next}
 			m.waiting = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForWindow,
 				fmt.Sprintf("%s for the maintenance window %s-%s %s, which opens at %s", p.describe(f), spec.Begin, spec.End, w.zone, next.UTC().Format(time.RFC3339)))

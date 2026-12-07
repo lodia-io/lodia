@@ -249,7 +249,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		} else if source.Status.Target != nil {
 			status.KubernetesVersion = source.Status.Target.Version
 		}
-		status.Network = *source.Spec.Network.DeepCopy()
+		status.Networking = *source.Spec.Networking.DeepCopy()
 		status.Snapshots = location
 		status.StartedAt = new(metav1.Now())
 		return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "sealing", 0)

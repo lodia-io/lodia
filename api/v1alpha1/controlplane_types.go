@@ -48,25 +48,26 @@ type ControlPlaneList struct {
 // ControlPlaneSpec is what the owner of the cluster wants.
 // +kubebuilder:validation:XValidation:rule="!has(self.highAvailability) || !has(self.apiServer) || !has(self.apiServer.replicas) || self.apiServer.replicas >= 2",message="highAvailability runs at least two API servers"
 // +kubebuilder:validation:XValidation:rule="!has(self.apiServer) || !has(self.apiServer.advertiseAddress) || (has(self.endpoint.gateway) || has(self.endpoint.loadBalancer) && (!has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host)))",message="apiServer.advertiseAddress is set only where apiserver-proxy runs: with endpoint.gateway, or with endpoint.loadBalancer unless its host is an IP address"
-// +kubebuilder:validation:XValidation:rule="!has(self.apiServer) || !has(self.apiServer.advertiseAddress) || !isIP(self.apiServer.advertiseAddress) || !isCIDR(self.network.serviceCIDRs[0]) || ip(self.apiServer.advertiseAddress).family() == cidr(self.network.serviceCIDRs[0]).ip().family()",message="apiServer.advertiseAddress must be of the family of the first service range"
-// +kubebuilder:validation:XValidation:rule="!(has(self.endpoint.gateway) || has(self.endpoint.loadBalancer) && (!has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host))) || has(self.apiServer) && has(self.apiServer.advertiseAddress) || !isCIDR(self.network.serviceCIDRs[0]) || cidr(self.network.serviceCIDRs[0]).ip().family() == 4",message="an IPv6 first service range needs apiServer.advertiseAddress where apiserver-proxy runs, since the address has no IPv6 default"
-// +kubebuilder:validation:XValidation:rule="(has(self.apiServer) && has(self.apiServer.advertiseAddress) ? [self.apiServer.advertiseAddress] : (has(self.endpoint.gateway) || has(self.endpoint.loadBalancer) && (!has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host))) ? ['240.0.0.1'] : []).all(a, !isIP(a) || !(self.network.serviceCIDRs + self.network.podCIDRs).exists(c, isCIDR(c) && cidr(c).containsIP(a)))",message="the advertise address, apiServer.advertiseAddress or 240.0.0.1 where apiserver-proxy runs, must lie outside the service and pod ranges"
+// +kubebuilder:validation:XValidation:rule="!has(self.apiServer) || !has(self.apiServer.advertiseAddress) || !isIP(self.apiServer.advertiseAddress) || !isCIDR(self.networking.serviceCIDRs[0]) || ip(self.apiServer.advertiseAddress).family() == cidr(self.networking.serviceCIDRs[0]).ip().family()",message="apiServer.advertiseAddress must be of the family of the first service range"
+// +kubebuilder:validation:XValidation:rule="!(has(self.endpoint.gateway) || has(self.endpoint.loadBalancer) && (!has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host))) || has(self.apiServer) && has(self.apiServer.advertiseAddress) || !isCIDR(self.networking.serviceCIDRs[0]) || cidr(self.networking.serviceCIDRs[0]).ip().family() == 4",message="an IPv6 first service range needs apiServer.advertiseAddress where apiserver-proxy runs, since the address has no IPv6 default"
+// +kubebuilder:validation:XValidation:rule="(has(self.apiServer) && has(self.apiServer.advertiseAddress) ? [self.apiServer.advertiseAddress] : (has(self.endpoint.gateway) || has(self.endpoint.loadBalancer) && (!has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host))) ? ['240.0.0.1'] : []).all(a, !isIP(a) || !(self.networking.serviceCIDRs + self.networking.podCIDRs).exists(c, isCIDR(c) && cidr(c).containsIP(a)))",message="the advertise address, apiServer.advertiseAddress or 240.0.0.1 where apiserver-proxy runs, must lie outside the service and pod ranges"
 // +kubebuilder:validation:XValidation:rule="!(has(self.endpoint.gateway) || has(self.endpoint.loadBalancer) && (!has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host))) || (has(self.apiServer) && has(self.apiServer.advertiseAddress) ? has(oldSelf.apiServer) && has(oldSelf.apiServer.advertiseAddress) && oldSelf.apiServer.advertiseAddress == self.apiServer.advertiseAddress : !has(oldSelf.apiServer) || !has(oldSelf.apiServer.advertiseAddress))",message="apiServer.advertiseAddress is immutable"
-// +kubebuilder:validation:XValidation:rule="!has(self.endpoint.loadBalancer) || !has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host) || !isCIDR(self.network.serviceCIDRs[0]) || ip(self.endpoint.loadBalancer.host).family() == cidr(self.network.serviceCIDRs[0]).ip().family()",message="endpoint.loadBalancer.host, an IP address, must be of the family of the first service range"
-// +kubebuilder:validation:XValidation:rule="!has(self.endpoint.loadBalancer) || !has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host) || !(self.network.serviceCIDRs + self.network.podCIDRs).exists(c, isCIDR(c) && cidr(c).containsIP(self.endpoint.loadBalancer.host))",message="endpoint.loadBalancer.host, an IP address, must lie outside the service and pod ranges"
-// +kubebuilder:validation:XValidation:rule="!(has(self.endpoint.loadBalancer) && has(self.endpoint.loadBalancer.konnectivity) && has(self.endpoint.loadBalancer.konnectivity.host) && isIP(self.endpoint.loadBalancer.konnectivity.host)) || self.network.podCIDRs.exists(c, isCIDR(c) && cidr(c).ip().family() == ip(self.endpoint.loadBalancer.konnectivity.host).family())",message="endpoint.loadBalancer.konnectivity.host, an IP address, must be of the family of a pod range, which the agents dial it from"
-// +kubebuilder:validation:XValidation:rule="!(has(self.endpoint.loadBalancer) && has(self.endpoint.loadBalancer.konnectivity) && has(self.endpoint.loadBalancer.konnectivity.host) && isIP(self.endpoint.loadBalancer.konnectivity.host)) || !(self.network.serviceCIDRs + self.network.podCIDRs).exists(c, isCIDR(c) && cidr(c).containsIP(self.endpoint.loadBalancer.konnectivity.host))",message="endpoint.loadBalancer.konnectivity.host, an IP address, must lie outside the service and pod ranges"
+// +kubebuilder:validation:XValidation:rule="has(self.apiServer) && has(self.apiServer.certSANs) ? has(oldSelf.apiServer) && has(oldSelf.apiServer.certSANs) && oldSelf.apiServer.certSANs == self.apiServer.certSANs : !has(oldSelf.apiServer) || !has(oldSelf.apiServer.certSANs)",message="apiServer.certSANs is immutable in v1alpha1"
+// +kubebuilder:validation:XValidation:rule="!has(self.endpoint.loadBalancer) || !has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host) || !isCIDR(self.networking.serviceCIDRs[0]) || ip(self.endpoint.loadBalancer.host).family() == cidr(self.networking.serviceCIDRs[0]).ip().family()",message="endpoint.loadBalancer.host, an IP address, must be of the family of the first service range"
+// +kubebuilder:validation:XValidation:rule="!has(self.endpoint.loadBalancer) || !has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host) || !(self.networking.serviceCIDRs + self.networking.podCIDRs).exists(c, isCIDR(c) && cidr(c).containsIP(self.endpoint.loadBalancer.host))",message="endpoint.loadBalancer.host, an IP address, must lie outside the service and pod ranges"
+// +kubebuilder:validation:XValidation:rule="!(has(self.endpoint.loadBalancer) && has(self.endpoint.loadBalancer.konnectivity) && has(self.endpoint.loadBalancer.konnectivity.host) && isIP(self.endpoint.loadBalancer.konnectivity.host)) || self.networking.podCIDRs.exists(c, isCIDR(c) && cidr(c).ip().family() == ip(self.endpoint.loadBalancer.konnectivity.host).family())",message="endpoint.loadBalancer.konnectivity.host, an IP address, must be of the family of a pod range, which the agents dial it from"
+// +kubebuilder:validation:XValidation:rule="!(has(self.endpoint.loadBalancer) && has(self.endpoint.loadBalancer.konnectivity) && has(self.endpoint.loadBalancer.konnectivity.host) && isIP(self.endpoint.loadBalancer.konnectivity.host)) || !(self.networking.serviceCIDRs + self.networking.podCIDRs).exists(c, isCIDR(c) && cidr(c).containsIP(self.endpoint.loadBalancer.konnectivity.host))",message="endpoint.loadBalancer.konnectivity.host, an IP address, must lie outside the service and pod ranges"
 // +kubebuilder:validation:XValidation:rule="!(has(self.endpoint.loadBalancer) && has(self.endpoint.loadBalancer.konnectivity) && has(self.endpoint.loadBalancer.konnectivity.host) && isIP(self.endpoint.loadBalancer.konnectivity.host)) || !(has(self.apiServer) && has(self.apiServer.advertiseAddress) ? self.endpoint.loadBalancer.konnectivity.host == self.apiServer.advertiseAddress : (!has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host)) && self.endpoint.loadBalancer.konnectivity.host == '240.0.0.1')",message="endpoint.loadBalancer.konnectivity.host cannot be the advertise address, apiServer.advertiseAddress or 240.0.0.1 where apiserver-proxy runs, where the agents' own node answers on 6443 alone"
 // +kubebuilder:validation:XValidation:rule="has(self.restoreFrom) == has(oldSelf.restoreFrom)",message="restoreFrom can be set only when the ControlPlane is created, and never removed"
-// +kubebuilder:validation:XValidation:rule="has(self.datastore) == has(oldSelf.datastore) && (!has(self.datastore) || self.datastore.className == oldSelf.datastore.className)",message="datastore.className is immutable in v1alpha1"
-// +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.extraArgs) || !('node-cidr-mask-size' in self.controllerManager.extraArgs) || size(self.network.podCIDRs) == 1",message="kube-controller-manager refuses node-cidr-mask-size with two pod ranges: use node-cidr-mask-size-ipv4 and node-cidr-mask-size-ipv6"
-// +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.extraArgs) || !('node-cidr-mask-size-ipv4' in self.controllerManager.extraArgs) || size(self.network.podCIDRs) != 1 || !isCIDR(self.network.podCIDRs[0]) || cidr(self.network.podCIDRs[0]).ip().family() == 4",message="kube-controller-manager refuses node-cidr-mask-size-ipv4 with an IPv6 pod range alone"
-// +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.extraArgs) || !('node-cidr-mask-size-ipv6' in self.controllerManager.extraArgs) || size(self.network.podCIDRs) != 1 || !isCIDR(self.network.podCIDRs[0]) || cidr(self.network.podCIDRs[0]).ip().family() == 6",message="kube-controller-manager refuses node-cidr-mask-size-ipv6 with an IPv4 pod range alone"
-// +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.extraArgs) || !('node-cidr-mask-size' in self.controllerManager.extraArgs) || !isCIDR(self.network.podCIDRs[0]) || cidr(self.network.podCIDRs[0]).ip().family() == 6 || int(self.controllerManager.extraArgs['node-cidr-mask-size']) <= 32",message="node-cidr-mask-size beside an IPv4 pod range is at most 32, the length of an IPv4 address: kube-controller-manager allocates no node range from a longer mask, and says nothing"
-// +kubebuilder:validation:XValidation:rule="self.network.podCIDRs.all(c, !isCIDR(c) || (cidr(c).ip().family() == 4 ? cidr(c).prefixLength() <= (has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size-ipv4' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size-ipv4']) : has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size']) : 24) : cidr(c).prefixLength() <= (has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size-ipv6' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size-ipv6']) : has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size']) : 64) && (has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size-ipv6' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size-ipv6']) : has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size']) : 64) - cidr(c).prefixLength() <= 16))",message="kube-controller-manager refuses a pod range narrower than the node mask of its family, 24 for IPv4 and 64 for IPv6 unless controllerManager.extraArgs sets it, and an IPv6 range more than 16 bits wider than it"
+// +kubebuilder:validation:XValidation:rule="has(self.datastoreClassName) == has(oldSelf.datastoreClassName) && (!has(self.datastoreClassName) || self.datastoreClassName == oldSelf.datastoreClassName)",message="datastoreClassName is immutable in v1alpha1"
+// +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.extraArgs) || !('node-cidr-mask-size' in self.controllerManager.extraArgs) || size(self.networking.podCIDRs) == 1",message="kube-controller-manager refuses node-cidr-mask-size with two pod ranges: use node-cidr-mask-size-ipv4 and node-cidr-mask-size-ipv6"
+// +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.extraArgs) || !('node-cidr-mask-size-ipv4' in self.controllerManager.extraArgs) || size(self.networking.podCIDRs) != 1 || !isCIDR(self.networking.podCIDRs[0]) || cidr(self.networking.podCIDRs[0]).ip().family() == 4",message="kube-controller-manager refuses node-cidr-mask-size-ipv4 with an IPv6 pod range alone"
+// +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.extraArgs) || !('node-cidr-mask-size-ipv6' in self.controllerManager.extraArgs) || size(self.networking.podCIDRs) != 1 || !isCIDR(self.networking.podCIDRs[0]) || cidr(self.networking.podCIDRs[0]).ip().family() == 6",message="kube-controller-manager refuses node-cidr-mask-size-ipv6 with an IPv4 pod range alone"
+// +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.extraArgs) || !('node-cidr-mask-size' in self.controllerManager.extraArgs) || !isCIDR(self.networking.podCIDRs[0]) || cidr(self.networking.podCIDRs[0]).ip().family() == 6 || int(self.controllerManager.extraArgs['node-cidr-mask-size']) <= 32",message="node-cidr-mask-size beside an IPv4 pod range is at most 32, the length of an IPv4 address: kube-controller-manager allocates no node range from a longer mask, and says nothing"
+// +kubebuilder:validation:XValidation:rule="self.networking.podCIDRs.all(c, !isCIDR(c) || (cidr(c).ip().family() == 4 ? cidr(c).prefixLength() <= (has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size-ipv4' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size-ipv4']) : has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size']) : 24) : cidr(c).prefixLength() <= (has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size-ipv6' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size-ipv6']) : has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size']) : 64) && (has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size-ipv6' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size-ipv6']) : has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size']) : 64) - cidr(c).prefixLength() <= 16))",message="kube-controller-manager refuses a pod range narrower than the node mask of its family, 24 for IPv4 and 64 for IPv6 unless controllerManager.extraArgs sets it, and an IPv6 range more than 16 bits wider than it"
 // +kubebuilder:validation:XValidation:rule="(has(self.apiServer) && has(self.apiServer.encryption) && has(self.apiServer.encryption.provider) ? self.apiServer.encryption.provider : 'secretbox') == (has(oldSelf.apiServer) && has(oldSelf.apiServer.encryption) && has(oldSelf.apiServer.encryption.provider) ? oldSelf.apiServer.encryption.provider : 'secretbox')",message="apiServer.encryption.provider is immutable, an absent one counting as secretbox: with another provider first, an API server that has not reloaded the configuration cannot read what one that has writes"
 // +kubebuilder:validation:XValidation:rule="!has(self.serviceAccount) || !has(self.serviceAccount.issuer) || !has(self.apiServer) || !has(self.apiServer.authentication) || !has(self.apiServer.authentication.jwt) || !self.apiServer.authentication.jwt.exists(a, a.issuer.url == self.serviceAccount.issuer)",message="kube-apiserver refuses a JWT issuer.url equal to serviceAccount.issuer"
-// +kubebuilder:validation:XValidation:rule="has(self.serviceAccount) && (has(self.serviceAccount.issuer) || has(self.serviceAccount.discovery)) || !has(self.apiServer) || !has(self.apiServer.authentication) || !has(self.apiServer.authentication.jwt) || !self.apiServer.authentication.jwt.exists(a, a.issuer.url == 'https://kubernetes.default.svc.' + self.network.clusterDomain)",message="kube-apiserver refuses a JWT issuer.url equal to the default ServiceAccount issuer, https://kubernetes.default.svc.<network.clusterDomain>, which signs while serviceAccount sets neither issuer nor discovery"
+// +kubebuilder:validation:XValidation:rule="has(self.serviceAccount) && (has(self.serviceAccount.issuer) || has(self.serviceAccount.discovery)) || !has(self.apiServer) || !has(self.apiServer.authentication) || !has(self.apiServer.authentication.jwt) || !self.apiServer.authentication.jwt.exists(a, a.issuer.url == 'https://kubernetes.default.svc.' + self.networking.clusterDomain)",message="kube-apiserver refuses a JWT issuer.url equal to the default ServiceAccount issuer, https://kubernetes.default.svc.<networking.clusterDomain>, which signs while serviceAccount sets neither issuer nor discovery"
 // +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.featureGates) || self.controllerManager.featureGates.all(g, has(self.apiServer) && has(self.apiServer.featureGates) && g in self.apiServer.featureGates && self.apiServer.featureGates[g] == self.controllerManager.featureGates[g])",message="controllerManager.featureGates sets a gate that apiServer.featureGates does not set to the same value: a feature needs its gate on every component it spans, and kube-apiserver serves the APIs the controller manager reads",messageExpression="'controllerManager.featureGates sets ' + self.controllerManager.featureGates.filter(g, (!has(self.apiServer) || !has(self.apiServer.featureGates) || !(g in self.apiServer.featureGates) || self.apiServer.featureGates[g] != self.controllerManager.featureGates[g]) && !self.controllerManager.featureGates.exists(h, h < g && (!has(self.apiServer) || !has(self.apiServer.featureGates) || !(h in self.apiServer.featureGates) || self.apiServer.featureGates[h] != self.controllerManager.featureGates[h])))[0] + ', which apiServer.featureGates must set to the same value: a feature needs its gate on every component it spans, and kube-apiserver serves the APIs the controller manager reads'"
 // +kubebuilder:validation:XValidation:rule="!(has(self.scheduler) && has(self.scheduler.featureGates) && 'CoordinatedLeaderElection' in self.scheduler.featureGates && self.scheduler.featureGates['CoordinatedLeaderElection']) || has(self.apiServer) && has(self.apiServer.featureGates) && 'CoordinatedLeaderElection' in self.apiServer.featureGates && self.apiServer.featureGates['CoordinatedLeaderElection']",message="CoordinatedLeaderElection on the scheduler needs it on kube-apiserver too: a component with the gate only renews a Lease that kube-apiserver's election gives it, which kube-apiserver without the gate never does, so the component never leads"
 // +kubebuilder:validation:XValidation:rule="!(has(self.apiServer) && has(self.apiServer.featureGates) && 'CoordinatedLeaderElection' in self.apiServer.featureGates && self.apiServer.featureGates['CoordinatedLeaderElection']) || has(self.apiServer.extraArgs) && 'runtime-config' in self.apiServer.extraArgs && self.apiServer.extraArgs['runtime-config'].matches('(^|,)coordination[.]k8s[.]io/v1beta1=true(,|$)') && !self.apiServer.extraArgs['runtime-config'].matches('(^|,)coordination[.]k8s[.]io/v1beta1(/leasecandidates)?=false(,|$)')",message="CoordinatedLeaderElection on kube-apiserver needs apiServer.extraArgs' runtime-config to hold coordination.k8s.io/v1beta1=true and to turn neither it nor its leasecandidates off: kube-apiserver waits for its informer of LeaseCandidates, which that group version serves, and is never ready without it"
@@ -86,19 +87,21 @@ type ControlPlaneSpec struct {
 	// +optional
 	HighAvailability HighAvailability `json:"highAvailability,omitzero"`
 
-	// datastore is where the cluster's data lives: an etcd of the tenant's
-	// own.
+	// datastoreClassName names the DatastoreClass the tenant's own etcd is
+	// built from; absent, the default class.
 	// +optional
-	Datastore DatastoreSettings `json:"datastore,omitzero"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	DatastoreClassName string `json:"datastoreClassName,omitempty"`
 
 	// endpoint is how nodes, people and pods reach the API server.
 	// +required
 	Endpoint Endpoint `json:"endpoint,omitzero"`
 
-	// network holds the tenant cluster's address ranges.
+	// networking holds the tenant cluster's address ranges.
 	// +required
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="network is immutable"
-	Network Network `json:"network,omitzero"`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="networking is immutable"
+	Networking Networking `json:"networking,omitzero"`
 
 	// apiServer configures kube-apiserver.
 	// +optional
@@ -160,22 +163,12 @@ type HighAvailability struct {
 // +kubebuilder:validation:Enum=Node;Zone
 type FailureTolerance string
 
-// DatastoreSettings is how the tenant's etcd is built.
-// +kubebuilder:validation:MinProperties=1
-type DatastoreSettings struct {
-	// className names the DatastoreClass the etcd is built from.
-	// +optional
-	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=253
-	ClassName string `json:"className,omitempty"`
-}
-
 // Endpoint is exactly one of Gateway, LoadBalancer and NodePort. It cannot
 // change but for the load balancer's annotations and source ranges and
 // konnectivity's annotations.
 // +kubebuilder:validation:MinProperties=1
 // +kubebuilder:validation:XValidation:rule="[has(self.gateway), has(self.loadBalancer), has(self.nodePort)].filter(x, x).size() == 1",message="set exactly one of gateway, loadBalancer and nodePort"
-// +kubebuilder:validation:XValidation:rule="[has(self.gateway), has(self.loadBalancer), has(self.nodePort), has(self.certSANs)] == [has(oldSelf.gateway), has(oldSelf.loadBalancer), has(oldSelf.nodePort), has(oldSelf.certSANs)] && (!has(self.gateway) || self.gateway == oldSelf.gateway) && (!has(self.loadBalancer) || [has(self.loadBalancer.host), has(self.loadBalancer.class), has(self.loadBalancer.konnectivity) && has(self.loadBalancer.konnectivity.host)] == [has(oldSelf.loadBalancer.host), has(oldSelf.loadBalancer.class), has(oldSelf.loadBalancer.konnectivity) && has(oldSelf.loadBalancer.konnectivity.host)] && (!has(self.loadBalancer.host) || self.loadBalancer.host == oldSelf.loadBalancer.host) && (!has(self.loadBalancer.class) || self.loadBalancer.class == oldSelf.loadBalancer.class) && (!has(self.loadBalancer.konnectivity) || !has(self.loadBalancer.konnectivity.host) || self.loadBalancer.konnectivity.host == oldSelf.loadBalancer.konnectivity.host)) && (!has(self.certSANs) || self.certSANs == oldSelf.certSANs)",message="endpoint is immutable in v1alpha1 but for loadBalancer.annotations, loadBalancer.sourceRanges and loadBalancer.konnectivity.annotations"
+// +kubebuilder:validation:XValidation:rule="[has(self.gateway), has(self.loadBalancer), has(self.nodePort)] == [has(oldSelf.gateway), has(oldSelf.loadBalancer), has(oldSelf.nodePort)] && (!has(self.gateway) || self.gateway == oldSelf.gateway) && (!has(self.loadBalancer) || [has(self.loadBalancer.host), has(self.loadBalancer.loadBalancerClass), has(self.loadBalancer.konnectivity) && has(self.loadBalancer.konnectivity.host)] == [has(oldSelf.loadBalancer.host), has(oldSelf.loadBalancer.loadBalancerClass), has(oldSelf.loadBalancer.konnectivity) && has(oldSelf.loadBalancer.konnectivity.host)] && (!has(self.loadBalancer.host) || self.loadBalancer.host == oldSelf.loadBalancer.host) && (!has(self.loadBalancer.loadBalancerClass) || self.loadBalancer.loadBalancerClass == oldSelf.loadBalancer.loadBalancerClass) && (!has(self.loadBalancer.konnectivity) || !has(self.loadBalancer.konnectivity.host) || self.loadBalancer.konnectivity.host == oldSelf.loadBalancer.konnectivity.host))",message="endpoint is immutable in v1alpha1 but for loadBalancer.annotations, loadBalancer.loadBalancerSourceRanges and loadBalancer.konnectivity.annotations"
 type Endpoint struct {
 	// gateway attaches routes to a shared Gateway that routes by SNI.
 	// +optional
@@ -188,12 +181,6 @@ type Endpoint struct {
 	// nodePort creates a Service of type NodePort; for development.
 	// +optional
 	NodePort *NodePortEndpoint `json:"nodePort,omitempty"`
-
-	// certSANs are extra names on the API server's serving certificate.
-	// +optional
-	// +listType=set
-	// +kubebuilder:validation:MaxItems=16
-	CertSANs []Hostname `json:"certSANs,omitempty"`
 }
 
 // GatewayEndpoint is a shared Gateway and the hostnames this control plane takes on it.
@@ -256,17 +243,17 @@ type LoadBalancerEndpoint struct {
 	// +optional
 	Host EndpointHost `json:"host,omitempty"`
 
-	// class is the Service's loadBalancerClass.
+	// loadBalancerClass is the Service's loadBalancerClass.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
-	Class string `json:"class,omitempty"`
+	LoadBalancerClass string `json:"loadBalancerClass,omitempty"`
 
-	// sourceRanges limit who may connect.
+	// loadBalancerSourceRanges limit who may connect.
 	// +optional
 	// +listType=set
 	// +kubebuilder:validation:MaxItems=32
-	SourceRanges []CIDR `json:"sourceRanges,omitempty"`
+	LoadBalancerSourceRanges []CIDR `json:"loadBalancerSourceRanges,omitempty"`
 
 	// annotations are added to the Service, and not to konnectivity's.
 	// +optional
@@ -274,8 +261,8 @@ type LoadBalancerEndpoint struct {
 	Annotations map[string]string `json:"annotations,omitempty"`
 
 	// konnectivity configures the load balancer of konnectivity's own
-	// Service, <ControlPlane>-konnectivity, which the agents dial; its class
-	// and sourceRanges are the ones above.
+	// Service, <ControlPlane>-konnectivity, which the agents dial; its
+	// loadBalancerClass and loadBalancerSourceRanges are the ones above.
 	// +optional
 	Konnectivity *KonnectivityLoadBalancer `json:"konnectivity,omitempty"`
 }
@@ -305,8 +292,8 @@ type EndpointHost string
 // NodePortEndpoint has no settings yet.
 type NodePortEndpoint struct{}
 
-// Network holds the tenant cluster's address ranges.
-type Network struct {
+// Networking holds the tenant cluster's address ranges.
+type Networking struct {
 	// serviceCIDRs are the ranges Services get addresses from; the first
 	// address of the first range is the kubernetes Service, the tenth CoreDNS.
 	// +required
@@ -335,6 +322,12 @@ type APIServer struct {
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=5
 	Replicas int32 `json:"replicas,omitempty"`
+
+	// certSANs are extra names on the API server's serving certificate.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=16
+	CertSANs []Hostname `json:"certSANs,omitempty"`
 
 	// advertiseAddress is the address apiserver-proxy owns on every node,
 	// which it does in gateway mode and in loadBalancer mode unless
@@ -379,7 +372,7 @@ type APIServer struct {
 	// which APIServerReady names by its code and reason, the error in the
 	// container's log. enable-admission-plugins and api-audiences merge: their
 	// entries follow Lodia's, NodeRestriction and
-	// https://kubernetes.default.svc.<network.clusterDomain>, and each entry of
+	// https://kubernetes.default.svc.<networking.clusterDomain>, and each entry of
 	// api-audiences becomes an audience of every token asked for without
 	// audiences.
 	// featureGates sets feature-gates.
@@ -424,14 +417,14 @@ type APIServer struct {
 
 // Encryption is how Secrets are encrypted in the datastore.
 type Encryption struct {
-	// provider is None, secretbox or aescbc.
+	// provider is identity, secretbox or aescbc.
 	// +optional
 	// +kubebuilder:default=secretbox
 	Provider EncryptionProvider `json:"provider,omitempty"`
 }
 
 // EncryptionProvider is an encryption at rest provider.
-// +kubebuilder:validation:Enum=None;secretbox;aescbc
+// +kubebuilder:validation:Enum=identity;secretbox;aescbc
 type EncryptionProvider string
 
 // FlagValue is a flag's value as a component reads it.
@@ -672,9 +665,9 @@ func (p *Placement) PodTolerations() []corev1.Toleration {
 
 // Maintenance is when Lodia may roll the changes it initiates.
 type Maintenance struct {
-	// window is the daily maintenance window; without one, any time.
+	// timeWindow is the daily maintenance window; without one, any time.
 	// +optional
-	Window MaintenanceWindow `json:"window,omitzero"`
+	TimeWindow MaintenanceWindow `json:"timeWindow,omitzero"`
 
 	// autoUpdate opts into updates Lodia applies in the window.
 	// +optional
@@ -707,10 +700,10 @@ type MaintenanceWindow struct {
 
 // AutoUpdate lists the updates Lodia applies on its own.
 type AutoUpdate struct {
-	// kubernetesPatch moves to the newest patch of the running minor that
+	// kubernetesVersion moves to the newest patch of the running minor that
 	// the operator's version table names, in the window.
 	// +optional
-	KubernetesPatch *bool `json:"kubernetesPatch,omitempty"`
+	KubernetesVersion *bool `json:"kubernetesVersion,omitempty"`
 }
 
 // Health configures the protection of the tenant's workloads.
@@ -727,7 +720,7 @@ type Health struct {
 type ServiceAccount struct {
 	// issuer is the tokens' issuer and the OIDC discovery URL, for a platform
 	// that serves the discovery documents itself;
-	// https://kubernetes.default.svc.<network.clusterDomain> by default. A
+	// https://kubernetes.default.svc.<networking.clusterDomain> by default. A
 	// change takes two rollouts of the API server, and the issuer it replaces
 	// stays accepted for 8784 hours (status.serviceAccount.issuers). It is an
 	// https URL with a host that Go's url package parses, without a user, a
@@ -888,7 +881,7 @@ type ControlPlaneStatus struct {
 type Target struct {
 	// version is the Kubernetes version the API server rolls to now: one
 	// minor at a time towards spec.version, and with
-	// maintenance.autoUpdate.kubernetesPatch the newest patch of that minor,
+	// maintenance.autoUpdate.kubernetesVersion the newest patch of that minor,
 	// moved in the window.
 	// +optional
 	// +kubebuilder:validation:MinLength=1

@@ -20,6 +20,6 @@ spec:
         host: konnectivity.edge.k8s.example.com
         annotations:
           external-dns.kubernetes.io/hostname: konnectivity.edge.k8s.example.com
-  network:
+  networking:
     serviceCIDRs: [10.96.0.0/16]
     podCIDRs: [10.244.0.0/16]

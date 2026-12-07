@@ -717,12 +717,12 @@ func deleteBackup(ctx context.Context, t *testing.T, k8s client.Client, key clie
 func restoreSpec(t *testing.T, from lodiav1alpha1.RestoreFrom) lodiav1alpha1.ControlPlaneSpec {
 	t.Helper()
 	return lodiav1alpha1.ControlPlaneSpec{
-		Version:     kindNodeVersion(t),
-		Datastore:   lodiav1alpha1.DatastoreSettings{ClassName: restoreClass},
-		Endpoint:    lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
-		Network:     lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.32.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{gatePodCIDR}},
-		Addons:      &lodiav1alpha1.Addons{KubeProxy: &lodiav1alpha1.KubeProxy{Conntrack: &lodiav1alpha1.KubeProxyConntrack{MaxPerCore: new(int32(0))}}},
-		RestoreFrom: from,
+		Version:            kindNodeVersion(t),
+		DatastoreClassName: restoreClass,
+		Endpoint:           lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
+		Networking:         lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.32.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{gatePodCIDR}},
+		Addons:             &lodiav1alpha1.Addons{KubeProxy: &lodiav1alpha1.KubeProxy{Conntrack: &lodiav1alpha1.KubeProxyConntrack{MaxPerCore: new(int32(0))}}},
+		RestoreFrom:        from,
 	}
 }
 

@@ -210,9 +210,9 @@ func serveCRD(t *testing.T, crd *unstructured.Unstructured, ns string, probe fun
 		cp := &lodiav1alpha1.ControlPlane{
 			ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns},
 			Spec: lodiav1alpha1.ControlPlaneSpec{
-				Version:  version,
-				Endpoint: loadBalancer(),
-				Network:  lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+				Version:    version,
+				Endpoint:   loadBalancer(),
+				Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 			},
 		}
 		probe(&cp.Spec)

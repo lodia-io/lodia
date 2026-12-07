@@ -71,7 +71,7 @@ func TestAHeldTenantWhoseEndpointMovesIsGrantedAtOnceAndRendersIt(t *testing.T) 
 	cp, admin := heldTenant(t, "tenant-endpoint-moved")
 	update(t, cp, func(cp *lodiav1alpha1.ControlPlane) {
 		now := time.Now().UTC()
-		cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{Window: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
+		cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
 	})
 	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
 	heldPass(t, cp)
@@ -143,7 +143,7 @@ func TestAMoveWorkloadsRenderedBeforeAReleaseIsStillRenderedByTenantAtOnce(t *te
 	cp, admin := heldTenant(t, "tenant-rendered-move")
 	update(t, cp, func(cp *lodiav1alpha1.ControlPlane) {
 		now := time.Now().UTC()
-		cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{Window: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
+		cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
 	})
 	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
 	heldPass(t, cp)
@@ -196,7 +196,7 @@ func TestAReleaseWhileTenantWaitsAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t 
 			cp, admin := heldTenant(t, c.namespace)
 			update(t, cp, func(cp *lodiav1alpha1.ControlPlane) {
 				now := time.Now().UTC()
-				cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{Window: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
+				cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
 			})
 			setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
 			granted := runningOperator()

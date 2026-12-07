@@ -393,7 +393,7 @@ The four tenants run in order, each in a feature of its own that deletes the ten
 3. `team-lb-name`: `host` and `konnectivity.host` are `api.team-lb-name.lodia.test`, and both Services pin one address of the pool beside one sharing key, as the first tenant's do.
    `status.endpoint` is the name, in the cluster `240.0.0.1:6443`, before the DNS container has a record, and `LoadBalancerReady` is True, `Ready`, since MetalLB gave the Services the address and a name is not compared, while `Reachable` and `Ready` are False, `ExternalProbeFailed`.
    Once the test points the record at the address MetalLB gave, the tenant is `Ready` and `status.endpoint` is as it was.
-4. `team-lb-discovered`: no `host` and no `konnectivity.host`, and a `class` no controller serves, so both Services stay without an address and no endpoint is published: `LoadBalancerReady` is False, `WaitingForLoadBalancer`, `APIServerReady` is False, `WaitingForEndpoint`.
+4. `team-lb-discovered`: no `host` and no `konnectivity.host`, and a `loadBalancerClass` no controller serves, so both Services stay without an address and no endpoint is published: `LoadBalancerReady` is False, `WaitingForLoadBalancer`, `APIServerReady` is False, `WaitingForEndpoint`.
    The test creates a Service of its own of type LoadBalancer over the API server's pods, with the ports 443 and 8132, and MetalLB gives it an address.
    It points the record `api.team-lb-discovered.lodia.test` at that address and writes the name into both of the tenant's Services' `status.loadBalancer.ingress`, as a cloud's controller would.
    `status.endpoint` is the name at 443 and at 8132, `LoadBalancerReady` is True, `Ready`, and the tenant turns `Ready`.

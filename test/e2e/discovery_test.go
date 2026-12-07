@@ -453,7 +453,7 @@ func TestPublicDiscoveryOnKind(t *testing.T) {
 				return controlPlaneReady(ctx, k8s, key, cp)
 			})
 			uid, issuer = string(cp.UID), discovery.Issuer(discoveryURL, string(cp.UID))
-			defaultIssuer := "https://kubernetes.default.svc." + string(cp.Spec.Network.ClusterDomain)
+			defaultIssuer := "https://kubernetes.default.svc." + string(cp.Spec.Networking.ClusterDomain)
 			access = openTenant(ctx, t, k8s, key)
 			tenant = kubernetes.NewForConfigOrDie(access.cfg)
 			create(ctx, t, access.client, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: metav1.NamespaceDefault, Name: workload}})

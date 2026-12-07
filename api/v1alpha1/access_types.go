@@ -178,10 +178,10 @@ type BackupStatus struct {
 	// +kubebuilder:validation:MaxLength=16
 	KubernetesVersion string `json:"kubernetesVersion,omitempty"`
 
-	// network is the source's network, which a ControlPlane restored from the
-	// Backup must have too.
+	// networking is the source's networking, which a ControlPlane restored
+	// from the Backup must have too.
 	// +optional
-	Network Network `json:"network,omitzero"`
+	Networking Networking `json:"networking,omitzero"`
 
 	// snapshots is where the copy is: the store it was sealed in and the
 	// Backup's own prefix there.

@@ -91,7 +91,7 @@ func TestOneMemberRestoredThroughDeltas(t *testing.T) {
 			})
 			create(ctx, t, k8s, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: key.Namespace}})
 			spec := restoreSpec(t, lodiav1alpha1.RestoreFrom{})
-			spec.Datastore.ClassName = deltasClass
+			spec.DatastoreClassName = deltasClass
 			create(ctx, t, k8s, &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}, Spec: spec})
 			return ctx
 		}).

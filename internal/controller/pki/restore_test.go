@@ -494,7 +494,7 @@ func TestARestoreCopiesTheBackupsKeysBehindANewOne(t *testing.T) {
 
 func TestARestoreWithoutEncryptionHoldsIdentityOnce(t *testing.T) {
 	cp := controlPlane(t, "pki-restore-identity", restoring, func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		spec.APIServer = &lodiav1alpha1.APIServer{Encryption: &lodiav1alpha1.Encryption{Provider: "None"}}
+		spec.APIServer = &lodiav1alpha1.APIServer{Encryption: &lodiav1alpha1.Encryption{Provider: "identity"}}
 	})
 	publishEndpoint(t, cp)
 	identity := apiserverv1.ProviderConfiguration{Identity: &apiserverv1.IdentityConfiguration{}}

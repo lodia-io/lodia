@@ -86,7 +86,7 @@ The rule is [todo-holds-what-waits](docs/decisions/todo-holds-what-waits.md); no
   Until then such a value makes Workloads' apply of the Deployment that carries it refused, which `APIServerReady` reports as `Refused`, U+0085 reaches the component as a space, and the Cluster API provider's apply of a `ControlPlane` whose spec holds one is refused in the same way.
 - When a platform needs its clients' addresses in the audit events of a tenant in `loadBalancer` mode, measure a rollout of the API server under `externalTrafficPolicy: Local` on a real cloud's load balancer, whose health check drops a node as its last local pod turns terminating, and render that policy on the API server's Service if the rollout loses no request ([operations](docs/operations.md#audit)).
   Until then the Service is `Cluster`, and the events record a node's address.
-- When a platform needs a name added in front of a living tenant's address, let `endpoint.certSANs` change in the transition rule of `Endpoint` (`api/v1alpha1/controlplane_types.go`), as `annotations` and `sourceRanges` do: PKI issues the serving certificate again when its names change (`certs.Matches`, `internal/certs/certs.go`).
+- When a platform needs a name added in front of a living tenant's address, let `apiServer.certSANs` change in its transition rule on `ControlPlaneSpec` (`api/v1alpha1/controlplane_types.go`), as `endpoint.loadBalancer.annotations` and `loadBalancerSourceRanges` do: PKI issues the serving certificate again when its names change (`certs.Matches`, `internal/certs/certs.go`).
 
 ## Scale
 

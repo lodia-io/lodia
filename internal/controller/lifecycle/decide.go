@@ -313,7 +313,7 @@ func classGeneration(running *lodiav1alpha1.DatastoreClassStatus, g lodiav1alpha
 
 func patchUpdates(cp *lodiav1alpha1.ControlPlane) bool {
 	m := cp.Spec.Maintenance
-	return m != nil && m.AutoUpdate != nil && ptr.Deref(m.AutoUpdate.KubernetesPatch, false)
+	return m != nil && m.AutoUpdate != nil && ptr.Deref(m.AutoUpdate.KubernetesVersion, false)
 }
 
 // patchUpdate is the version a patch update moves c's target to: with patch

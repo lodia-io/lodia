@@ -13,7 +13,7 @@ import (
 
 func withWindow(begin, end, zone string) *lodiav1alpha1.ControlPlane {
 	return &lodiav1alpha1.ControlPlane{Spec: lodiav1alpha1.ControlPlaneSpec{Maintenance: &lodiav1alpha1.Maintenance{
-		Window: lodiav1alpha1.MaintenanceWindow{Begin: begin, End: end, TimeZone: zone},
+		TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: begin, End: end, TimeZone: zone},
 	}}}
 }
 
@@ -82,7 +82,7 @@ func TestTheWindowOpensAndNextOpens(t *testing.T) {
 
 func TestAZoneTheDatabaseLacksIsRefused(t *testing.T) {
 	for _, zone := range []string{"Mars/Olympus_Mons", "Local", "../etc/passwd"} {
-		if _, err := windowOf(withWindow("02:00", "04:00", zone)); err == nil || !strings.Contains(err.Error(), "spec.maintenance.window.timeZone "+zone) {
+		if _, err := windowOf(withWindow("02:00", "04:00", zone)); err == nil || !strings.Contains(err.Error(), "spec.maintenance.timeWindow.timeZone "+zone) {
 			t.Errorf("zone %q gives %v, want an error that names it", zone, err)
 		}
 	}

@@ -163,7 +163,7 @@ func TestAHeldPassCreatesKonnectivitysServiceOnlyWhenMissingAndTriesIt(t *testin
 	taken := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady).ObservedGeneration
 	pause(t, cp)
 	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		spec.Endpoint.LoadBalancer.SourceRanges = []lodiav1alpha1.CIDR{"198.51.100.0/24"}
+		spec.Endpoint.LoadBalancer.LoadBalancerSourceRanges = []lodiav1alpha1.CIDR{"198.51.100.0/24"}
 	})
 	refusing := refusingApplies(t, unpaused(), "Service", corev1.Resource("services"), "dev-konnectivity")
 	if err := heldPass(t, operatorAt(refusing, revision), cp); !apistatus.Refused(err) {

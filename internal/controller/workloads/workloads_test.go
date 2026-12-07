@@ -207,9 +207,9 @@ func TestMain(m *testing.M) {
 
 func TestTheEndpointIsPublishedBeforeAnythingWaits(t *testing.T) {
 	cp := controlPlane(t, lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{
-		Class:        "example.com/lb",
-		SourceRanges: []lodiav1alpha1.CIDR{"198.51.100.0/24"},
-		Annotations:  map[string]string{"example.com/tier": "control-plane"},
+		LoadBalancerClass:        "example.com/lb",
+		LoadBalancerSourceRanges: []lodiav1alpha1.CIDR{"198.51.100.0/24"},
+		Annotations:              map[string]string{"example.com/tier": "control-plane"},
 	}})
 	testenv.Eventually(t, func() error {
 		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint)
@@ -1822,9 +1822,9 @@ func create(t *testing.T, ns string, endpoint lodiav1alpha1.Endpoint, change ...
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: ns},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version:  version,
-			Endpoint: endpoint,
-			Network:  lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			Version:    version,
+			Endpoint:   endpoint,
+			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 		},
 	}
 	for _, c := range change {
