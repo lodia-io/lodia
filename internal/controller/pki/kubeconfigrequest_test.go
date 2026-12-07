@@ -463,13 +463,14 @@ func TestAPausedOrDeletingControlPlaneIsAnsweredAndNotWritten(t *testing.T) {
 
 func TestARequestTheAdmissionPolicyMayNotHaveCheckedIsNotEnforcedForGood(t *testing.T) {
 	for _, c := range []struct {
-		name, message string
-		grace         func(kr *lodiav1alpha1.KubeconfigRequest) time.Duration
-		before        func(t *testing.T)
-		after         func(t *testing.T, kr *lodiav1alpha1.KubeconfigRequest)
+		name, message, read string
+		grace               func(kr *lodiav1alpha1.KubeconfigRequest) time.Duration
+		before              func(t *testing.T)
+		after               func(t *testing.T, kr *lodiav1alpha1.KubeconfigRequest)
 	}{
 		{name: "the binding missing", message: "its binding does not exist", before: func(t *testing.T) { deletePolicy(t, false, true) }},
 		{name: "the policy missing", message: "the ValidatingAdmissionPolicy does not exist", before: func(t *testing.T) { deletePolicy(t, true, false) }},
+		{name: "the policy missing and its binding unreadable", message: "the ValidatingAdmissionPolicy does not exist", read: "the policy's binding", before: func(t *testing.T) { deletePolicy(t, true, false) }},
 		{name: "the binding in Warn", message: "its binding does not Deny", before: func(t *testing.T) {
 			replaceBinding(t, func(b *admissionregistrationv1.ValidatingAdmissionPolicyBinding) {
 				b.Spec.ValidationActions = []admissionregistrationv1.ValidationAction{admissionregistrationv1.Warn}
@@ -515,6 +516,9 @@ func TestARequestTheAdmissionPolicyMayNotHaveCheckedIsNotEnforcedForGood(t *test
 			r := requestReconciler(clocktesting.NewFakePassiveClock(kr.CreationTimestamp.Add(time.Minute)))
 			if c.grace != nil {
 				r.PolicyGrace = c.grace(kr)
+			}
+			if c.read != "" {
+				r.Reader = failingRead{Reader: apiReader, read: c.read}
 			}
 			if c.after != nil {
 				c.after(t, kr)

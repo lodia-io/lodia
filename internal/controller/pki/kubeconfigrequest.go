@@ -212,7 +212,7 @@ func (r *KubeconfigRequestReconciler) unenforced(ctx context.Context, kr *lodiav
 	key := client.ObjectKey{Name: lodiav1alpha1.KubeconfigRequestPolicy}
 	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
 	if err := r.Reader.Get(ctx, key, policy); apierrors.IsNotFound(err) {
-		policy = nil
+		return admissionpolicy.Unenforced(nil, nil), nil
 	} else if err != nil {
 		return "", err
 	}

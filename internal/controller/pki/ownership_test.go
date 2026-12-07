@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -483,7 +484,8 @@ func (f failingRead) List(ctx context.Context, list client.ObjectList, opts ...c
 
 func (f failingRead) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	_, controlPlane := obj.(*lodiav1alpha1.ControlPlane)
-	if (controlPlane && f.read == "the ControlPlane") || (!controlPlane && f.read == "a Secret by name") {
+	_, binding := obj.(*admissionregistrationv1.ValidatingAdmissionPolicyBinding)
+	if (controlPlane && f.read == "the ControlPlane") || (binding && f.read == "the policy's binding") || (!controlPlane && f.read == "a Secret by name") {
 		return errors.New("the API server is down")
 	}
 	return f.Reader.Get(ctx, key, obj, opts...)
