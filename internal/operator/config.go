@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
+	sigsjson "sigs.k8s.io/json"
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -75,25 +76,25 @@ type DefaultsConfig struct {
 	Resources map[string]lodiav1alpha1.Resources `json:"resources"`
 }
 
-// ControllersConfig holds each controller's settings, by the controller's
-// name.
+// ControllersConfig holds each controller's settings, under a key in
+// camelCase that names the controller.
 type ControllersConfig struct {
 	PKI               ControllerConfig `json:"pki"`
-	KubeconfigRequest ControllerConfig `json:"kubeconfigrequest"`
+	KubeconfigRequest ControllerConfig `json:"kubeconfigRequest"`
 	Datastore         ControllerConfig `json:"datastore"`
 	Backup            ControllerConfig `json:"backup"`
-	DatastoreSample   ControllerConfig `json:"datastore-sample"`
+	DatastoreSample   ControllerConfig `json:"datastoreSample"`
 	Lifecycle         ControllerConfig `json:"lifecycle"`
 	Tenant            ControllerConfig `json:"tenant"`
 	Health            ControllerConfig `json:"health"`
-	HealthNodes       ControllerConfig `json:"health-nodes"`
+	HealthNodes       ControllerConfig `json:"healthNodes"`
 	Workloads         ControllerConfig `json:"workloads"`
 	Rehearsal         ControllerConfig `json:"rehearsal"`
 }
 
 // ControllerConfig holds a controller's concurrent reconciles.
 type ControllerConfig struct {
-	Workers int `json:"workers"`
+	ConcurrentSyncs int `json:"concurrentSyncs"`
 }
 
 // FleetConfig holds the fleet limit and the rehearsals' own.
@@ -104,12 +105,12 @@ type FleetConfig struct {
 
 // HealthConfig holds Health's settings.
 type HealthConfig struct {
-	Period              metav1.Duration `json:"period"`
-	FailuresBeforeFalse int             `json:"failuresBeforeFalse"`
-	SilentAfter         metav1.Duration `json:"silentAfter"`
-	HoldFraction        Thousandths     `json:"holdFraction"`
-	ReleaseAfter        metav1.Duration `json:"releaseAfter"`
-	MaxNodes            int             `json:"maxNodes"`
+	Period                   metav1.Duration `json:"period"`
+	FailureThreshold         int             `json:"failureThreshold"`
+	SilentAfter              metav1.Duration `json:"silentAfter"`
+	NodeLeaseFailureFraction Thousandths     `json:"nodeLeaseFailureFraction"`
+	ReleaseAfter             metav1.Duration `json:"releaseAfter"`
+	MaxNodes                 int             `json:"maxNodes"`
 }
 
 // Thousandths is a fraction held as a whole number of thousandths, rounded
@@ -131,12 +132,12 @@ func (t *Thousandths) UnmarshalJSON(data []byte) error {
 func DefaultConfig() Config {
 	return Config{
 		Health: HealthConfig{
-			Period:              metav1.Duration{Duration: 5 * time.Second},
-			FailuresBeforeFalse: 3,
-			SilentAfter:         metav1.Duration{Duration: 20 * time.Second},
-			HoldFraction:        600,
-			ReleaseAfter:        metav1.Duration{Duration: 2 * time.Minute},
-			MaxNodes:            5000,
+			Period:                   metav1.Duration{Duration: 5 * time.Second},
+			FailureThreshold:         3,
+			SilentAfter:              metav1.Duration{Duration: 20 * time.Second},
+			NodeLeaseFailureFraction: 600,
+			ReleaseAfter:             metav1.Duration{Duration: 2 * time.Minute},
+			MaxNodes:                 5000,
 		},
 		Fleet: FleetConfig{MaxConcurrentRollouts: 5, MaxConcurrentRehearsals: 5},
 		Controllers: ControllersConfig{
@@ -168,8 +169,10 @@ func figures(cpu, memory, memoryLimit string) lodiav1alpha1.Resources {
 	}
 }
 
-// LoadConfig reads the file at path, strictly, over the defaults, and checks
-// the result. An empty path gives the defaults.
+// LoadConfig reads the file at path over the defaults, strictly and with each
+// key matched in case, as Kubernetes decodes an object and sigs.k8s.io/yaml's
+// UnmarshalStrict does not, and checks the result. An empty path gives the
+// defaults.
 func LoadConfig(path string) (Config, error) {
 	cfg := DefaultConfig()
 	if path != "" {
@@ -177,7 +180,15 @@ func LoadConfig(path string) (Config, error) {
 		if err != nil {
 			return Config{}, fmt.Errorf("read the configuration: %w", err)
 		}
-		if err := yaml.UnmarshalStrict(raw, &cfg); err != nil {
+		data, err := yaml.YAMLToJSONStrict(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("decode %s: %w", path, err)
+		}
+		strict, err := sigsjson.UnmarshalStrict(data, &cfg)
+		if err == nil {
+			err = errors.Join(strict...)
+		}
+		if err != nil {
 			return Config{}, fmt.Errorf("decode %s: %w", path, err)
 		}
 	}
@@ -269,12 +280,12 @@ func validateNetwork(n egress.Network) error {
 	if len(n.ManagementAPIPorts) == 0 {
 		return errors.New("network.managementAPIPorts is empty, want the ports the management API server serves on: without one etcd's sidecar and the compaction Job cannot reach it")
 	}
-	for i, prefix := range n.BlockedCIDRs {
+	for i, prefix := range n.BlockCIDRs {
 		if !prefix.IsValid() {
-			return fmt.Errorf("network.blockedCIDRs[%d] is empty, want a CIDR", i)
+			return fmt.Errorf("network.blockCIDRs[%d] is empty, want a CIDR", i)
 		}
 		if prefix.Addr().Is4In6() {
-			return fmt.Errorf("network.blockedCIDRs[%d] is %s, an IPv4-mapped IPv6 prefix: blocking it would leave IPv4-mapped prefixes in public networks, which name no address a packet carries; block the IPv4 range", i, prefix)
+			return fmt.Errorf("network.blockCIDRs[%d] is %s, an IPv4-mapped IPv6 prefix: blocking it would leave IPv4-mapped prefixes in public networks, which name no address a packet carries; block the IPv4 range", i, prefix)
 		}
 	}
 	for _, list := range []struct {
@@ -328,8 +339,8 @@ func (c ControllersConfig) validate() error {
 	controllers := reflect.ValueOf(c)
 	for i := range controllers.NumField() {
 		name, _, _ := strings.Cut(controllers.Type().Field(i).Tag.Get("json"), ",")
-		if n := controllers.Field(i).Interface().(ControllerConfig).Workers; n < 1 {
-			return fmt.Errorf("controllers.%s.workers is %d, want at least 1", name, n)
+		if n := controllers.Field(i).Interface().(ControllerConfig).ConcurrentSyncs; n < 1 {
+			return fmt.Errorf("controllers.%s.concurrentSyncs is %d, want at least 1", name, n)
 		}
 	}
 	return nil
@@ -342,12 +353,12 @@ func (h HealthConfig) validate() error {
 		return fmt.Errorf("health.period is %s, want a positive duration", period)
 	case h.ReleaseAfter.Duration <= 0:
 		return fmt.Errorf("health.releaseAfter is %s, want a positive duration", h.ReleaseAfter.Duration)
-	case h.FailuresBeforeFalse <= 0:
-		return fmt.Errorf("health.failuresBeforeFalse is %d, want a positive number", h.FailuresBeforeFalse)
+	case h.FailureThreshold <= 0:
+		return fmt.Errorf("health.failureThreshold is %d, want a positive number", h.FailureThreshold)
 	case h.MaxNodes <= 0:
 		return fmt.Errorf("health.maxNodes is %d, want a positive number: with none Lodia counts no tenant's nodes", h.MaxNodes)
-	case h.HoldFraction <= 500 || h.HoldFraction > 1000:
-		return fmt.Errorf("health.holdFraction is %d thousandths, want more than 500 and at most 1000: one dead machine of two must not start a hold", h.HoldFraction)
+	case h.NodeLeaseFailureFraction <= 500 || h.NodeLeaseFailureFraction > 1000:
+		return fmt.Errorf("health.nodeLeaseFailureFraction is %d thousandths, want more than 500 and at most 1000: one dead machine of two must not start a hold", h.NodeLeaseFailureFraction)
 	case max(period, silentAfter) > contract.NodeMonitorGracePeriod:
 		return fmt.Errorf("health.period %s and health.silentAfter %s must each fit the node monitor grace period %s", period, silentAfter, contract.NodeMonitorGracePeriod)
 	case silentAfter <= renewalSpread+period:

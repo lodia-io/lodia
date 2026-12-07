@@ -9,9 +9,9 @@ data:
   config.yaml: |
     health:
       period: {{ .Values.health.period | quote }}
-      failuresBeforeFalse: {{ .Values.health.failuresBeforeFalse }}
+      failureThreshold: {{ .Values.health.failureThreshold }}
       silentAfter: {{ .Values.health.silentAfter | quote }}
-      holdFraction: {{ float64 .Values.health.holdFraction }}
+      nodeLeaseFailureFraction: {{ float64 .Values.health.nodeLeaseFailureFraction }}
       releaseAfter: {{ .Values.health.releaseAfter | quote }}
       maxNodes: {{ int .Values.health.maxNodes }}
     fleet:
@@ -20,7 +20,7 @@ data:
     controllers:
       {{- range $name, $controller := .Values.controllers }}
       {{ $name }}:
-        workers: {{ int $controller.workers }}
+        concurrentSyncs: {{ int $controller.concurrentSyncs }}
       {{- end }}
     network:
       {{- toYaml .Values.network | nindent 6 }}

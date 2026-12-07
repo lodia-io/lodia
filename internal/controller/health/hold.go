@@ -192,8 +192,8 @@ func (r *NodesReconciler) selectRow(ctx context.Context, cp *lodiav1alpha1.Contr
 		return row{write: write, condition: condition, silent: silent, counted: counted, counts: true}, nil
 	}
 	share := strconv.Itoa(silent) + " of " + strconv.Itoa(counted) + " counted nodes are silent"
-	percent := strconv.FormatFloat(float64(r.HoldFraction)/10, 'f', -1, 64) + "%"
-	if counted >= 2 && silent*1000 >= r.HoldFraction*counted {
+	percent := strconv.FormatFloat(float64(r.NodeLeaseFailureFraction)/10, 'f', -1, 64) + "%"
+	if counted >= 2 && silent*1000 >= r.NodeLeaseFailureFraction*counted {
 		s.below = time.Time{}
 		share += ", at or above " + percent
 		if ours {

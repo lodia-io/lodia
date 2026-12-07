@@ -64,7 +64,7 @@ func TestTheStartTriesTheNetworkSectionByDryRun(t *testing.T) {
 	}{
 		{"the defaults", operator.DefaultConfig().Network},
 		{"both families blocked", with(func(n *egress.Network) {
-			n.BlockedCIDRs = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}
+			n.BlockCIDRs = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}
 		})},
 		{"a store in the cluster", with(func(n *egress.Network) {
 			n.StoreEgress = []networkingv1.NetworkPolicyEgressRule{{
@@ -80,7 +80,7 @@ func TestTheStartTriesTheNetworkSectionByDryRun(t *testing.T) {
 		})
 	}
 	blocked := with(func(n *egress.Network) {
-		n.BlockedCIDRs = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}
+		n.BlockCIDRs = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}
 	})
 	if rules := blocked.Public(); rules != nil {
 		t.Errorf("with both families blocked public networks are %+v, want no rule", rules)

@@ -65,7 +65,7 @@ func TestACopyOfAnAccessSecretThatLagsMakesNoPassWaitAndAPassThatWaitsReadsItLiv
 			})
 			name := c.secret.Name(f.cp.Name)
 			live, liveReads := readsOf(t)
-			r := &health.Reconciler{Client: k8s, Reader: live, Secrets: copyShowing{Reader: k8s, name: name, shown: c.shown}, FailuresBeforeFalse: failuresBeforeFalse, DialContext: dialService, Period: time.Hour, Timeout: 2 * time.Second, Clock: clock.RealClock{}}
+			r := &health.Reconciler{Client: k8s, Reader: live, Secrets: copyShowing{Reader: k8s, name: name, shown: c.shown}, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: 2 * time.Second, Clock: clock.RealClock{}}
 			reconcile(t, r, f.cp)
 			if got := *liveReads; !slices.Equal(got, []string{name}) {
 				t.Errorf("a pass whose copy of %s lags read the Secrets %v from the API server, want only it", name, got)

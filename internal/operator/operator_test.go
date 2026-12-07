@@ -368,10 +368,10 @@ func TestEachControllerRunsTheWorkersOfItsKey(t *testing.T) {
 	}
 	in := testInputs
 	in.Config.Controllers = operator.ControllersConfig{
-		PKI: operator.ControllerConfig{Workers: 21}, KubeconfigRequest: operator.ControllerConfig{Workers: 22}, Datastore: operator.ControllerConfig{Workers: 23},
-		Backup: operator.ControllerConfig{Workers: 24}, DatastoreSample: operator.ControllerConfig{Workers: 25}, Lifecycle: operator.ControllerConfig{Workers: 26},
-		Tenant: operator.ControllerConfig{Workers: 27}, Health: operator.ControllerConfig{Workers: 28}, HealthNodes: operator.ControllerConfig{Workers: 29},
-		Workloads: operator.ControllerConfig{Workers: 30}, Rehearsal: operator.ControllerConfig{Workers: 31},
+		PKI: operator.ControllerConfig{ConcurrentSyncs: 21}, KubeconfigRequest: operator.ControllerConfig{ConcurrentSyncs: 22}, Datastore: operator.ControllerConfig{ConcurrentSyncs: 23},
+		Backup: operator.ControllerConfig{ConcurrentSyncs: 24}, DatastoreSample: operator.ControllerConfig{ConcurrentSyncs: 25}, Lifecycle: operator.ControllerConfig{ConcurrentSyncs: 26},
+		Tenant: operator.ControllerConfig{ConcurrentSyncs: 27}, Health: operator.ControllerConfig{ConcurrentSyncs: 28}, HealthNodes: operator.ControllerConfig{ConcurrentSyncs: 29},
+		Workloads: operator.ControllerConfig{ConcurrentSyncs: 30}, Rehearsal: operator.ControllerConfig{ConcurrentSyncs: 31},
 	}
 	if _, err := operator.Setup(mgr, in); err != nil {
 		t.Fatal(err)

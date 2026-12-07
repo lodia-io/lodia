@@ -173,7 +173,7 @@ func blackHole(ctx context.Context, _, _ string) (net.Conn, error) {
 }
 
 func newReconciler(timeout time.Duration) *health.Reconciler {
-	return &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailuresBeforeFalse: failuresBeforeFalse, DialContext: dialService, Period: time.Hour, Timeout: timeout, Clock: clock.RealClock{}}
+	return &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: timeout, Clock: clock.RealClock{}}
 }
 
 func settled(t *testing.T, before int) {
@@ -245,7 +245,7 @@ func TestTheReasonNamesTheInternalPathWhenItFailed(t *testing.T) {
 						p.api.code.Store(http.StatusServiceUnavailable)
 					}
 					probe := newReconciler(time.Second)
-					for failed := 1; failed < failuresBeforeFalse; failed++ {
+					for failed := 1; failed < failureThreshold; failed++ {
 						reconcile(t, probe, p.cp)
 						if err := expect(t, p.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, p.answered); err != nil {
 							t.Fatalf("after %d failed passes: %v", failed, err)
@@ -267,7 +267,7 @@ func TestFailuresOnEitherPathCountTogether(t *testing.T) {
 			p := m.start(t)
 			probe := newReconciler(time.Second)
 			p.api.code.Store(http.StatusServiceUnavailable)
-			for failed := 1; failed < failuresBeforeFalse; failed++ {
+			for failed := 1; failed < failureThreshold; failed++ {
 				reconcile(t, probe, p.cp)
 				if err := expect(t, p.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, p.answered); err != nil {
 					t.Fatalf("after %d failed passes of the public endpoint: %v", failed, err)
@@ -277,7 +277,7 @@ func TestFailuresOnEitherPathCountTogether(t *testing.T) {
 			p.api.service.code.Store(http.StatusServiceUnavailable)
 			reconcile(t, probe, p.cp)
 			if err := expect(t, p.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonInternalProbeFailed, "internal: "+internalURL(p.cp)+" answered 503"); err != nil {
-				t.Fatalf("a failed pass of the Service after %d of the public endpoint: %v", failuresBeforeFalse-1, err)
+				t.Fatalf("a failed pass of the Service after %d of the public endpoint: %v", failureThreshold-1, err)
 			}
 
 			p.api.service.code.Store(http.StatusOK)
@@ -286,7 +286,7 @@ func TestFailuresOnEitherPathCountTogether(t *testing.T) {
 				t.Fatal(err)
 			}
 			p.api.code.Store(http.StatusServiceUnavailable)
-			for failed := 1; failed < failuresBeforeFalse; failed++ {
+			for failed := 1; failed < failureThreshold; failed++ {
 				reconcile(t, probe, p.cp)
 				if err := expect(t, p.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, p.answered); err != nil {
 					t.Fatalf("after %d failed passes following a pass in which every path answered: %v", failed, err)
@@ -308,7 +308,7 @@ func TestTheMessageNamesEveryFailedPathAndTheInternalOneFirst(t *testing.T) {
 	konnectivity := deadAddress(t)
 	publishEndpoint(t, f.cp, f.apiAddress(), konnectivity, f.tunnel.address)
 	probe := newReconciler(500 * time.Millisecond)
-	for range failuresBeforeFalse {
+	for range failureThreshold {
 		reconcile(t, probe, f.cp)
 	}
 	want := "internal: " + internalURL(f.cp) + " answered 500; api: " + f.api.url + " answered 500; tunnel: " + f.api.url + " through " + f.tunnel.address +
@@ -340,7 +340,7 @@ func TestTheInternalProbeVerifiesTheBundleAndSendsNoCredentials(t *testing.T) {
 				t.Fatal(err)
 			}
 			p.api.service = serveService(t, p.cp, other)
-			for range failuresBeforeFalse {
+			for range failureThreshold {
 				reconcile(t, probe, p.cp)
 			}
 			if err := expect(t, p.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonInternalProbeFailed, "internal: "+internalURL(p.cp)+" did not answer"); err != nil {
@@ -358,7 +358,7 @@ func TestARotatedBundleReachesTheInternalProbe(t *testing.T) {
 	}
 	p.api.service = serveService(t, p.cp, other)
 	probe := newReconciler(time.Second)
-	for range failuresBeforeFalse {
+	for range failureThreshold {
 		reconcile(t, probe, p.cp)
 	}
 	if err := expect(t, p.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonInternalProbeFailed, "internal: "+internalURL(p.cp)+" did not answer"); err != nil {

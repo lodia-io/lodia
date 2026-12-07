@@ -79,7 +79,7 @@ func TestTheRevisionChangesWithEachInputAndWithTheVersion(t *testing.T) {
 		{"the operator's namespace", func(in *operator.Inputs) { in.OperatorNamespace += "x" }},
 		{"the DNS ports", func(in *operator.Inputs) { in.Config.Network.DNSPorts = []int32{5353} }},
 		{"the blocked CIDRs", func(in *operator.Inputs) {
-			in.Config.Network.BlockedCIDRs = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}
+			in.Config.Network.BlockCIDRs = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}
 		}},
 		{"the store's rules", func(in *operator.Inputs) { in.Config.Network.StoreEgress = storeRules("10.0.0.0/8") }},
 		{"the default resources", func(in *operator.Inputs) { in.Config.Defaults.Resources = etcdLimit("2Gi") }},

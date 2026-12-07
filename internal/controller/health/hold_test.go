@@ -1527,7 +1527,7 @@ func TestAHolderLodiaReadsHeldAndAStaleSchedulerNotLeading(t *testing.T) {
 	cp := tenantControlPlane(t)
 	start := time.Now().Truncate(time.Second)
 	now := clocktesting.NewFakePassiveClock(start)
-	leaders := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailuresBeforeFalse: failuresBeforeFalse, DialContext: dialService, Period: 5 * time.Second, Timeout: 2 * time.Second, Clock: now}
+	leaders := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: 5 * time.Second, Timeout: 2 * time.Second, Clock: now}
 	renew(t, contract.ControllerManagerLease, contract.HoldHolderIdentity, start)
 	renew(t, contract.SchedulerLease, "dev-kube-scheduler-5c4_2", start)
 	reconcile(t, leaders, cp)
@@ -1546,7 +1546,7 @@ func TestAHeldLeaseOfNoRecentRenewalStaysHeld(t *testing.T) {
 	cp := tenantControlPlane(t)
 	start := time.Now().Truncate(time.Second)
 	now := clocktesting.NewFakePassiveClock(start)
-	leaders := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailuresBeforeFalse: failuresBeforeFalse, DialContext: dialService, Period: 5 * time.Second, Timeout: 2 * time.Second, Clock: now}
+	leaders := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: 5 * time.Second, Timeout: 2 * time.Second, Clock: now}
 	renew(t, contract.ControllerManagerLease, contract.HoldHolderIdentity, start)
 	renew(t, contract.SchedulerLease, "dev-kube-scheduler-5c4_2", start)
 	reconcile(t, leaders, cp)

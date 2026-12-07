@@ -504,7 +504,7 @@ func TestUpdatedCountsAvailableReplicasOfTheCurrentTemplate(t *testing.T) {
 func platformNetwork(blocked ...string) egress.Network {
 	n := egress.Default()
 	for _, cidr := range blocked {
-		n.BlockedCIDRs = append(n.BlockedCIDRs, netip.MustParsePrefix(cidr))
+		n.BlockCIDRs = append(n.BlockCIDRs, netip.MustParsePrefix(cidr))
 	}
 	n.APIServerEgress = []networkingv1.NetworkPolicyEgressRule{{
 		To:    []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: "issuer"}}}},

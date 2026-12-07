@@ -291,37 +291,37 @@ func Setup(mgr ctrl.Manager, in Inputs) (*Sources, error) {
 	}
 	workers := in.Config.Controllers
 	c := newControllers(mgr, in, revision)
-	if err := c.pki.SetupWithManager(mgr, workers.PKI.Workers); err != nil {
+	if err := c.pki.SetupWithManager(mgr, workers.PKI.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the pki controller: %w", err)
 	}
-	if err := c.requests.SetupWithManager(mgr, workers.KubeconfigRequest.Workers); err != nil {
+	if err := c.requests.SetupWithManager(mgr, workers.KubeconfigRequest.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the kubeconfig request reconciler: %w", err)
 	}
-	if err := c.datastore.SetupWithManager(mgr, workers.Datastore.Workers); err != nil {
+	if err := c.datastore.SetupWithManager(mgr, workers.Datastore.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the datastore controller: %w", err)
 	}
-	if err := c.backup.SetupWithManager(mgr, workers.Backup.Workers); err != nil {
+	if err := c.backup.SetupWithManager(mgr, workers.Backup.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the backup reconciler: %w", err)
 	}
-	if err := c.sampler.SetupWithManager(mgr, workers.DatastoreSample.Workers); err != nil {
+	if err := c.sampler.SetupWithManager(mgr, workers.DatastoreSample.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the etcd sampler: %w", err)
 	}
-	if err := c.lifecycle.SetupWithManager(mgr, workers.Lifecycle.Workers); err != nil {
+	if err := c.lifecycle.SetupWithManager(mgr, workers.Lifecycle.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the lifecycle controller: %w", err)
 	}
-	if err := c.tenant.SetupWithManager(mgr, workers.Tenant.Workers); err != nil {
+	if err := c.tenant.SetupWithManager(mgr, workers.Tenant.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the tenant controller: %w", err)
 	}
-	if err := c.health.SetupWithManager(mgr, workers.Health.Workers); err != nil {
+	if err := c.health.SetupWithManager(mgr, workers.Health.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the health controller: %w", err)
 	}
-	if err := c.nodes.SetupWithManager(mgr, workers.HealthNodes.Workers); err != nil {
+	if err := c.nodes.SetupWithManager(mgr, workers.HealthNodes.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the health nodes reconciler: %w", err)
 	}
-	if err := c.workloads.SetupWithManager(mgr, workers.Workloads.Workers); err != nil {
+	if err := c.workloads.SetupWithManager(mgr, workers.Workloads.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the workloads controller: %w", err)
 	}
-	if err := c.rehearsal.SetupWithManager(mgr, workers.Rehearsal.Workers); err != nil {
+	if err := c.rehearsal.SetupWithManager(mgr, workers.Rehearsal.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the rehearsal reconciler: %w", err)
 	}
 	return &Sources{Health: c.health, Nodes: c.nodes, Etcd: c.sampler, Druid: c.sampler.Druid}, nil
@@ -337,7 +337,7 @@ func Metrics(reader client.Reader, elected <-chan struct{}, in Inputs, sources *
 		return nil, err
 	}
 	return &metrics.Collector{
-		Reader: reader, Druid: sources.Druid, Elected: elected, Revision: revision, MaxConcurrentRollouts: in.Config.Fleet.MaxConcurrentRollouts, HoldFraction: sources.Nodes.HoldFraction,
+		Reader: reader, Druid: sources.Druid, Elected: elected, Revision: revision, MaxConcurrentRollouts: in.Config.Fleet.MaxConcurrentRollouts, NodeLeaseFailureFraction: sources.Nodes.NodeLeaseFailureFraction,
 		EtcdSample: sources.Etcd.Sample, NodeCounts: sources.Nodes.Counts, SampleLag: sources.Nodes.SampleLag, ProbeFailures: sources.Health.ProbeFailures,
 	}, nil
 }
@@ -350,7 +350,7 @@ func newLifecycle(c client.Client, reader client.Reader, cfg Config, statusSync 
 		Client: c, Reader: reader, Clock: clock.RealClock{}, Revision: revision,
 		MaxConcurrentRollouts:   cfg.Fleet.MaxConcurrentRollouts,
 		MaxConcurrentRehearsals: cfg.Fleet.MaxConcurrentRehearsals,
-		Settling:                time.Duration(cfg.Health.FailuresBeforeFalse)*(cfg.Health.Period.Duration+healthTimeout) + statusSync,
+		Settling:                time.Duration(cfg.Health.FailureThreshold)*(cfg.Health.Period.Duration+healthTimeout) + statusSync,
 	}
 }
 
@@ -363,13 +363,13 @@ func newRehearsal(c client.Client, reader, secrets client.Reader, druid *etcddru
 }
 
 func newHealth(c client.Client, reader, secrets client.Reader, cfg HealthConfig) *health.Reconciler {
-	return &health.Reconciler{Client: c, Reader: reader, Secrets: secrets, Period: cfg.Period.Duration, FailuresBeforeFalse: cfg.FailuresBeforeFalse, Timeout: healthTimeout, Clock: clock.RealClock{}, ProbeFailures: metrics.NewProbeFailures()}
+	return &health.Reconciler{Client: c, Reader: reader, Secrets: secrets, Period: cfg.Period.Duration, FailureThreshold: cfg.FailureThreshold, Timeout: healthTimeout, Clock: clock.RealClock{}, ProbeFailures: metrics.NewProbeFailures()}
 }
 
 func newNodes(c client.Client, reader, secrets client.Reader, cfg HealthConfig) *health.NodesReconciler {
 	return &health.NodesReconciler{
 		Client: c, Reader: reader, Secrets: secrets, Period: cfg.Period.Duration, Timeout: healthTimeout,
-		SilentAfter: cfg.SilentAfter.Duration, HoldFraction: int(cfg.HoldFraction), ReleaseAfter: cfg.ReleaseAfter.Duration, MaxNodes: cfg.MaxNodes, Clock: clock.RealClock{},
+		SilentAfter: cfg.SilentAfter.Duration, NodeLeaseFailureFraction: int(cfg.NodeLeaseFailureFraction), ReleaseAfter: cfg.ReleaseAfter.Duration, MaxNodes: cfg.MaxNodes, Clock: clock.RealClock{},
 		SampleLag: metrics.NewSampleLag(),
 	}
 }

@@ -81,35 +81,35 @@ func TestPublicNetworksLeaveOutThePrivateRangesAndTheirNAT64Images(t *testing.T)
 	}
 }
 
-func TestBlockedCIDRsAreTakenOutOfTheirOwnFamily(t *testing.T) {
+func TestBlockCIDRsAreTakenOutOfTheirOwnFamily(t *testing.T) {
 	n := Default()
-	n.BlockedCIDRs = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("2001:db8::/32")}
+	n.BlockCIDRs = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("2001:db8::/32")}
 	v4, v6 := blocks(t, n.Public())
 	all := slices.Concat(v4, v6)
 	for _, addr := range []string{"203.0.113.7", "2001:db8::7", "64:ff9b::cb00:7107"} {
 		if covers(all, addr) {
-			t.Errorf("with %v blocked, public networks admit %s", n.BlockedCIDRs, addr)
+			t.Errorf("with %v blocked, public networks admit %s", n.BlockCIDRs, addr)
 		}
 	}
 	for _, addr := range []string{"203.0.114.1", "2001:db9::1", "64:ff9b::cb00:7201", "::cb00:7107", "::ffff:cb00:7107"} {
 		if !covers(all, addr) {
-			t.Errorf("with %v blocked, public networks leave out %s", n.BlockedCIDRs, addr)
+			t.Errorf("with %v blocked, public networks leave out %s", n.BlockCIDRs, addr)
 		}
 	}
 }
 
 func TestABlockedCIDRWithBitsBeyondItsPrefixBlocksItsPrefix(t *testing.T) {
 	masked, unmasked := Default(), Default()
-	masked.BlockedCIDRs = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("2001:db8::/32")}
-	unmasked.BlockedCIDRs = []netip.Prefix{netip.MustParsePrefix("203.0.113.7/24"), netip.MustParsePrefix("2001:db8::1/32")}
+	masked.BlockCIDRs = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("2001:db8::/32")}
+	unmasked.BlockCIDRs = []netip.Prefix{netip.MustParsePrefix("203.0.113.7/24"), netip.MustParsePrefix("2001:db8::1/32")}
 	if got, want := unmasked.Public(), masked.Public(); !reflect.DeepEqual(got, want) {
-		t.Errorf("with %v blocked, public networks are %+v, want those of %v, %+v", unmasked.BlockedCIDRs, got, masked.BlockedCIDRs, want)
+		t.Errorf("with %v blocked, public networks are %+v, want those of %v, %+v", unmasked.BlockCIDRs, got, masked.BlockCIDRs, want)
 	}
 }
 
 func TestABlockedFamilyGivesNoBlocks(t *testing.T) {
 	n := Default()
-	n.BlockedCIDRs = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
+	n.BlockCIDRs = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
 	v4, v6 := blocks(t, n.Public())
 	if len(v4) != 0 || len(v6) == 0 {
 		t.Errorf("with 0.0.0.0/0 blocked, public networks are %d IPv4 and %d IPv6 blocks, want none and some", len(v4), len(v6))
@@ -117,7 +117,7 @@ func TestABlockedFamilyGivesNoBlocks(t *testing.T) {
 	if covers(v6, "64:ff9b::808:808") {
 		t.Error("with 0.0.0.0/0 blocked, public networks admit its NAT64 image")
 	}
-	n.BlockedCIDRs = append(n.BlockedCIDRs, netip.MustParsePrefix("::/0"))
+	n.BlockCIDRs = append(n.BlockCIDRs, netip.MustParsePrefix("::/0"))
 	if rules := n.Public(); rules != nil {
 		t.Errorf("with both families blocked, public networks are %+v, want no rule", rules)
 	}

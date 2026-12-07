@@ -1035,7 +1035,7 @@
     {
       "type": "timeseries",
       "title": "Silent nodes against the hold's fraction",
-      "description": "Nodes whose Lease Health has not seen change for health.silentAfter, as a share of the nodes that count, and health.holdFraction, the share at which Lodia holds the controller manager.",
+      "description": "Nodes whose Lease Health has not seen change for health.silentAfter, as a share of the nodes that count, and health.nodeLeaseFailureFraction, the share at which Lodia holds the controller manager.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

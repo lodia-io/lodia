@@ -94,12 +94,13 @@ type NodesReconciler struct {
 	// tenant is not counted. It is positive.
 	MaxNodes int
 	// SilentAfter is how long a node's Lease may stay unchanged before the node
-	// is silent, HoldFraction the share of the counted nodes that are silent,
-	// in thousandths, at which the controller manager is held, and ReleaseAfter
-	// how long the nodes have to stay below it before the hold ends.
-	SilentAfter  time.Duration
-	HoldFraction int
-	ReleaseAfter time.Duration
+	// is silent, NodeLeaseFailureFraction the share of the counted nodes that
+	// are silent, in thousandths, at which the controller manager is held, and
+	// ReleaseAfter how long the nodes have to stay below it before the hold
+	// ends.
+	SilentAfter              time.Duration
+	NodeLeaseFailureFraction int
+	ReleaseAfter             time.Duration
 	// Clock tells when a Lease was seen to change, and how old the last list of
 	// Nodes is.
 	Clock clock.PassiveClock

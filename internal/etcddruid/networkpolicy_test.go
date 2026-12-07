@@ -105,7 +105,7 @@ func TestTheRehearsalsCopyReachesTheClientPortAlone(t *testing.T) {
 func storeNetwork(blocked ...string) egress.Network {
 	n := egress.Default()
 	for _, cidr := range blocked {
-		n.BlockedCIDRs = append(n.BlockedCIDRs, netip.MustParsePrefix(cidr))
+		n.BlockCIDRs = append(n.BlockCIDRs, netip.MustParsePrefix(cidr))
 	}
 	n.StoreEgress = []networkingv1.NetworkPolicyEgressRule{{
 		To:    []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: "store"}}, PodSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "app", Operator: metav1.LabelSelectorOpIn, Values: []string{"s3"}}}}}},

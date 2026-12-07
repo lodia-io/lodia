@@ -22,8 +22,8 @@ import (
 type Network struct {
 	// DNSPorts are the target ports of the cluster's DNS, UDP and TCP.
 	DNSPorts []int32 `json:"dnsPorts,omitempty"`
-	// BlockedCIDRs are taken out of public networks, either family.
-	BlockedCIDRs []netip.Prefix `json:"blockedCIDRs,omitempty"`
+	// BlockCIDRs are taken out of public networks, either family.
+	BlockCIDRs []netip.Prefix `json:"blockCIDRs,omitempty"`
 	// APIServerEgress are the rules the API server gets beyond public
 	// networks.
 	APIServerEgress []networkingv1.NetworkPolicyEgressRule `json:"apiServerEgress,omitempty"`
@@ -117,7 +117,7 @@ func (n Network) public() []netip.Prefix {
 	var b netipx.IPSetBuilder
 	b.AddPrefix(netip.MustParsePrefix("0.0.0.0/0"))
 	b.AddPrefix(netip.MustParsePrefix("::/0"))
-	for _, prefix := range slices.Concat(private, n.BlockedCIDRs) {
+	for _, prefix := range slices.Concat(private, n.BlockCIDRs) {
 		b.RemovePrefix(prefix)
 		if prefix.Addr().Is4() {
 			b.RemovePrefix(image(prefix))

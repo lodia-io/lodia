@@ -99,7 +99,7 @@ var (
 	maxConcurrentRollouts = prometheus.NewDesc("lodia_fleet_max_concurrent_rollouts",
 		"fleet.maxConcurrentRollouts: how many tenants may hold a slot of the fleet at once.", nil, nil)
 	holdThresholdRatio = prometheus.NewDesc("lodia_health_hold_threshold_ratio",
-		"health.holdFraction: the share of the counted nodes that are silent at which Health holds a tenant's controller manager.", nil, nil)
+		"health.nodeLeaseFailureFraction: the share of the counted nodes that are silent at which Health holds a tenant's controller manager.", nil, nil)
 
 	descs = []*prometheus.Desc{
 		info, condition, conditionReason, conditionLastTransition, generation, observedGeneration,
@@ -143,24 +143,25 @@ func NewProbeFailures() *prometheus.CounterVec {
 // Collector builds the metrics from Reader, the manager's cache, which Druid
 // reads the etcds from, once Elected, the manager's, is closed, with Revision,
 // the running operator revision, MaxConcurrentRollouts,
-// fleet.maxConcurrentRollouts, HoldFraction, health.holdFraction in
-// thousandths, EtcdSample, the sample the etcd sampler
-// serves of a ControlPlane's etcd, by its name and UID, and NodeCounts, the
-// count of a ControlPlane's nodes health-nodes published, by its name and UID.
+// fleet.maxConcurrentRollouts, NodeLeaseFailureFraction,
+// health.nodeLeaseFailureFraction in thousandths, EtcdSample, the sample the
+// etcd sampler serves of a ControlPlane's etcd, by its name and UID, and
+// NodeCounts, the count of a ControlPlane's nodes health-nodes published, by
+// its name and UID.
 // It serves SampleLag and ProbeFailures, Health's, which no registry holds, so
 // that the standby serves neither. It keeps no state, so scrapes may run at
 // once.
 type Collector struct {
-	Reader                client.Reader
-	Druid                 *etcddruid.Engine
-	Elected               <-chan struct{}
-	Revision              string
-	MaxConcurrentRollouts int
-	HoldFraction          int
-	EtcdSample            func(types.NamespacedName, types.UID) (datastore.EtcdSample, bool)
-	NodeCounts            func(types.NamespacedName, types.UID) (silent, counted int, ok bool)
-	SampleLag             prometheus.Histogram
-	ProbeFailures         *prometheus.CounterVec
+	Reader                   client.Reader
+	Druid                    *etcddruid.Engine
+	Elected                  <-chan struct{}
+	Revision                 string
+	MaxConcurrentRollouts    int
+	NodeLeaseFailureFraction int
+	EtcdSample               func(types.NamespacedName, types.UID) (datastore.EtcdSample, bool)
+	NodeCounts               func(types.NamespacedName, types.UID) (silent, counted int, ok bool)
+	SampleLag                prometheus.Histogram
+	ProbeFailures            *prometheus.CounterVec
 }
 
 func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
@@ -193,7 +194,7 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		return
 	}
 	ch <- prometheus.MustNewConstMetric(maxConcurrentRollouts, prometheus.GaugeValue, float64(c.MaxConcurrentRollouts))
-	ch <- prometheus.MustNewConstMetric(holdThresholdRatio, prometheus.GaugeValue, float64(c.HoldFraction)/1000)
+	ch <- prometheus.MustNewConstMetric(holdThresholdRatio, prometheus.GaugeValue, float64(c.NodeLeaseFailureFraction)/1000)
 	c.SampleLag.Collect(ch)
 	c.ProbeFailures.Collect(ch)
 	for i := range list.Items {
