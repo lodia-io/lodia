@@ -593,12 +593,13 @@ type KubeProxy struct {
 	// +kubebuilder:default=iptables
 	Mode ProxyMode `json:"mode,omitempty"`
 
-	// healthzBindAddress is the IP address kube-proxy serves its health port,
-	// 10256, on: beyond loopback for cloud load balancers; loopback by default.
+	// healthzBindAddress is the IP address and the port kube-proxy serves its
+	// health check on, as kube-proxy takes them, an IPv6 address in brackets:
+	// beyond loopback for cloud load balancers; 127.0.0.1:10256 by default.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=45
-	// +kubebuilder:validation:XValidation:rule="isIP(self)",message="must be an IP address"
+	// +kubebuilder:validation:MaxLength=53
+	// +kubebuilder:validation:XValidation:rule="self.matches('^([^][:]+|[[][^][]+[]]):[1-9][0-9]{0,4}$') && isIP(self.startsWith('[') ? self.substring(1, self.lastIndexOf(']')) : self.substring(0, self.lastIndexOf(':'))) && int(self.substring(self.lastIndexOf(':') + 1)) <= 65535",message="must be an IP address and a port, an IPv6 address in brackets, as kube-proxy takes them: 0.0.0.0:10256 or [::]:10256"
 	HealthzBindAddress string `json:"healthzBindAddress,omitempty"`
 
 	// conntrack configures kube-proxy's connection tracking.

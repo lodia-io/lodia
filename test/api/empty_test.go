@@ -15,7 +15,7 @@ import (
 var controlPlaneFilled = map[string]any{
 	"spec.version":                                 "v1.37.1",
 	"spec.addons.konnectivity.version":             "v0.34.0",
-	"spec.addons.kubeProxy.healthzBindAddress":     "::",
+	"spec.addons.kubeProxy.healthzBindAddress":     "[::]:10256",
 	"spec.apiServer.advertiseAddress":              "192.0.2.10",
 	"spec.datastoreClassName":                      "fast-ssd",
 	"spec.endpoint.loadBalancer.loadBalancerClass": "example.com/load-balancer",

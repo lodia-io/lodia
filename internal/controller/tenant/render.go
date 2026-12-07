@@ -209,7 +209,7 @@ func newValues(cp *lodiav1alpha1.ControlPlane, clusterCA []byte) (*values, strin
 				v.ProxyMode = string(p.Mode)
 			}
 			if p.HealthzBindAddress != "" {
-				v.ProxyHealthz = net.JoinHostPort(p.HealthzBindAddress, "10256")
+				v.ProxyHealthz = p.HealthzBindAddress
 			}
 			if p.Conntrack != nil {
 				v.ConntrackMaxPerCore = p.Conntrack.MaxPerCore

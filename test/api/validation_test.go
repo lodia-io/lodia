@@ -2251,17 +2251,48 @@ func TestRemovedFieldsAreUnknown(t *testing.T) {
 func TestSmallerShapes(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
+	const healthz = "must be an IP address and a port, an IPv6 address in brackets, as kube-proxy takes them"
 	cases := []struct {
 		name   string
 		mutate func(*testing.T, *unstructured.Unstructured)
 		want   string
 	}{
-		{"kube-proxy's health address an IP", func(t *testing.T, o *unstructured.Unstructured) {
+		{"kube-proxy's health address an IP alone", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "0.0.0.0", "spec", "addons", "kubeProxy", "healthzBindAddress")
-		}, ""},
+		}, healthz},
 		{"kube-proxy's health address with a port", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "0.0.0.0:10256", "spec", "addons", "kubeProxy", "healthzBindAddress")
-		}, "must be an IP address"},
+		}, ""},
+		{"kube-proxy's health address an IPv6 address in brackets with a port", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "[::]:10256", "spec", "addons", "kubeProxy", "healthzBindAddress")
+		}, ""},
+		{"kube-proxy's health address of the longest IPv6 address", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "[ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255]:65535", "spec", "addons", "kubeProxy", "healthzBindAddress")
+		}, ""},
+		{"kube-proxy's health address an IPv6 address alone", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "::", "spec", "addons", "kubeProxy", "healthzBindAddress")
+		}, healthz},
+		{"kube-proxy's health address an IPv6 address with a port and no brackets", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "::1:10256", "spec", "addons", "kubeProxy", "healthzBindAddress")
+		}, healthz},
+		{"kube-proxy's health address a name with a port", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "localhost:10256", "spec", "addons", "kubeProxy", "healthzBindAddress")
+		}, healthz},
+		{"kube-proxy's health address with an empty port", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "0.0.0.0:", "spec", "addons", "kubeProxy", "healthzBindAddress")
+		}, healthz},
+		{"kube-proxy's health address with port 0", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "0.0.0.0:0", "spec", "addons", "kubeProxy", "healthzBindAddress")
+		}, healthz},
+		{"kube-proxy's health address with a port with a leading zero", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "0.0.0.0:010256", "spec", "addons", "kubeProxy", "healthzBindAddress")
+		}, healthz},
+		{"kube-proxy's health address with port 65536", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "0.0.0.0:65536", "spec", "addons", "kubeProxy", "healthzBindAddress")
+		}, healthz},
+		{"kube-proxy's health address with port 65535", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "127.0.0.1:65535", "spec", "addons", "kubeProxy", "healthzBindAddress")
+		}, ""},
 		{"kube-proxy's conntrack.maxPerCore 0", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, int64(0), "spec", "addons", "kubeProxy", "conntrack", "maxPerCore")
 		}, ""},

@@ -139,14 +139,20 @@ spec:
                         type: boolean
                       healthzBindAddress:
                         description: |-
-                          healthzBindAddress is the IP address kube-proxy serves its health port,
-                          10256, on: beyond loopback for cloud load balancers; loopback by default.
-                        maxLength: 45
+                          healthzBindAddress is the IP address and the port kube-proxy serves its
+                          health check on, as kube-proxy takes them, an IPv6 address in brackets:
+                          beyond loopback for cloud load balancers; 127.0.0.1:10256 by default.
+                        maxLength: 53
                         minLength: 1
                         type: string
                         x-kubernetes-validations:
-                        - message: must be an IP address
-                          rule: isIP(self)
+                        - message: 'must be an IP address and a port, an IPv6 address
+                            in brackets, as kube-proxy takes them: 0.0.0.0:10256 or
+                            [::]:10256'
+                          rule: 'self.matches(''^([^][:]+|[[][^][]+[]]):[1-9][0-9]{0,4}$'')
+                            && isIP(self.startsWith(''['') ? self.substring(1, self.lastIndexOf('']''))
+                            : self.substring(0, self.lastIndexOf('':''))) && int(self.substring(self.lastIndexOf('':'')
+                            + 1)) <= 65535'
                       mode:
                         default: iptables
                         description: mode is iptables, nftables or ipvs.
