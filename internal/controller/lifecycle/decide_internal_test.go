@@ -60,6 +60,8 @@ type world struct {
 	cond                 *metav1.Condition
 	rolling              bool
 	paused, deleting     bool
+	finalizers           []string
+	noDatastoreReady     bool
 	backupReason         string
 	backupStatus         metav1.ConditionStatus
 	backupAbsentReady    bool
@@ -85,6 +87,7 @@ func (w world) controlPlane() *lodiav1alpha1.ControlPlane {
 	if w.deleting {
 		cp.DeletionTimestamp = &started
 	}
+	cp.Finalizers = w.finalizers
 	if w.target != "" || w.revision != "" {
 		cp.Status.Target = &lodiav1alpha1.Target{Version: w.target, OperatorRevision: w.revision}
 	}
@@ -112,6 +115,9 @@ func (w world) controlPlane() *lodiav1alpha1.ControlPlane {
 		lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ConditionAPIServerReady,
 		lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ConditionReachable, lodiav1alpha1.ConditionControllersLeading,
 	} {
+		if conditionType == lodiav1alpha1.ConditionDatastoreReady && w.noDatastoreReady {
+			continue
+		}
 		c := metav1.Condition{Type: conditionType, Status: metav1.ConditionTrue, Reason: "Fine", ObservedGeneration: w.condGen}
 		if conditionType == lodiav1alpha1.ConditionDatastoreReady {
 			c.ObservedGeneration = w.generation
@@ -369,16 +375,91 @@ func TestDecide(t *testing.T) {
 		{"Paused carries the target and the step, and creates no Backup", world{spec: "v1.37.1", target: "v1.36.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.36.6"), paused: true},
 			want{target: "v1.36.6", reason: lodiav1alpha1.ReasonPaused, step: lodiav1alpha1.UpgradeStepBackup, since: t0, version: "v1.36.6"}},
 		{"Deleting carries the target and the step, and creates no Backup", world{spec: "v1.37.1", target: "v1.36.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.36.6"), deleting: true},
-			want{target: "v1.36.6", reason: "", step: lodiav1alpha1.UpgradeStepBackup, since: t0, version: "v1.36.6"}},
+			want{target: "v1.36.6", reason: lodiav1alpha1.ReasonDeleting, step: lodiav1alpha1.UpgradeStepBackup, since: t0, version: "v1.36.6"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			check(t, c.w.facts(), c.want)
+		})
+	}
+}
+
+func TestDecideNamesWhatHoldsADeletion(t *testing.T) {
+	const datastoreStep = "the ControlPlane is being deleted: deleting its snapshots at S3 bucket/prefix, then its claims as the class says, and the keys of cp-etcd-backup go last"
+	deletingStep := &metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonDeleting, Message: datastoreStep, ObservedGeneration: 3}
+	beforeDeletion := &metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonProvisioning, Message: "the Etcd is on its way", ObservedGeneration: 2}
+	long := *deletingStep
+	long.Message = "the ControlPlane is being deleted: " + strings.Repeat("its snapshots at a store that is slow to answer go once nothing writes there, ", 400)
+	const fixed = "the ControlPlane is being deleted"
+	for _, c := range []struct {
+		name string
+		w    world
+		want string
+	}{
+		{"before Datastore's first pass of the deletion", world{deleting: true, finalizers: []string{lodiav1alpha1.DatastoreFinalizer}}, fixed},
+		{"no DatastoreReady at all", world{deleting: true, finalizers: []string{lodiav1alpha1.DatastoreFinalizer}, noDatastoreReady: true}, fixed},
+		{"a DatastoreReady written before the deletion is no step", world{deleting: true, finalizers: []string{lodiav1alpha1.DatastoreFinalizer}, cond: beforeDeletion}, fixed},
+		{"a step of Datastore's", world{deleting: true, finalizers: []string{lodiav1alpha1.DatastoreFinalizer}, cond: deletingStep}, "DatastoreReady: " + datastoreStep},
+		{"a step of Datastore's whole", world{deleting: true, finalizers: []string{lodiav1alpha1.DatastoreFinalizer}, cond: &long}, "DatastoreReady: " + long.Message},
+		{"a step of Datastore's with other finalizers beside its own", world{deleting: true, finalizers: []string{"test.lodia.io/hold", lodiav1alpha1.DatastoreFinalizer}, cond: deletingStep}, "DatastoreReady: " + datastoreStep},
+		{"a pause before the step", world{deleting: true, paused: true, finalizers: []string{lodiav1alpha1.DatastoreFinalizer}, cond: deletingStep}, fixed + ": the deletion waits until spec.paused is false"},
+		{"a pause before Datastore's first pass", world{deleting: true, paused: true, finalizers: []string{lodiav1alpha1.DatastoreFinalizer}}, fixed + ": the deletion waits until spec.paused is false"},
+		{"the finalizers that remain, sorted", world{deleting: true, finalizers: []string{"test.lodia.io/hold", "foregroundDeletion", "a.example.com/hold"}},
+			fixed + ": the finalizer lodia.io/datastore is gone, and the ControlPlane stays until these finalizers are removed: a.example.com/hold, foregroundDeletion, test.lodia.io/hold"},
+		{"the finalizers before the step", world{deleting: true, finalizers: []string{"foregroundDeletion"}, cond: deletingStep},
+			fixed + ": the finalizer lodia.io/datastore is gone, and the ControlPlane stays until these finalizers are removed: foregroundDeletion"},
+		{"the finalizers before a pause", world{deleting: true, paused: true, finalizers: []string{"foregroundDeletion"}},
+			fixed + ": the finalizer lodia.io/datastore is gone, and the ControlPlane stays until these finalizers are removed: foregroundDeletion"},
+		{"no finalizer left", world{deleting: true}, fixed + ": the finalizer lodia.io/datastore is gone"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			f := c.w.facts()
-			if c.want.reason == "" {
-				f.cp.Status.Conditions = append(f.cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionProgressing, Reason: "Kept", Status: metav1.ConditionFalse})
-				c.want.reason = "Kept"
+			f.cp.Status.ObservedGeneration = new(int64(2))
+			ready := meta.FindStatusCondition(decide(f).status.Conditions, lodiav1alpha1.ConditionReady)
+			if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != lodiav1alpha1.ReasonDeleting || ready.Message != c.want || ready.ObservedGeneration != 3 {
+				t.Errorf("Ready is %+v, want False %s at generation 3 saying %q", ready, lodiav1alpha1.ReasonDeleting, c.want)
 			}
-			check(t, f, c.want)
+			if got := decide(f).status.ObservedGeneration; got == nil || *got != 2 {
+				t.Errorf("status.observedGeneration is %v, want it left at 2", got)
+			}
+		})
+	}
+}
+
+func TestProgressingDuringADeletion(t *testing.T) {
+	const (
+		paused = "spec.paused is true: Lodia reconciles nothing"
+		rolls  = "the ControlPlane is being deleted: no change rolls"
+	)
+	before := func(status metav1.ConditionStatus, reason string) *metav1.Condition {
+		return &metav1.Condition{Type: lodiav1alpha1.ConditionProgressing, Status: status, Reason: reason, Message: "from before the deletion", ObservedGeneration: 2}
+	}
+	for _, c := range []struct {
+		name    string
+		w       world
+		want    string
+		message string
+	}{
+		{"paused and deleted", world{paused: true, cond: before(metav1.ConditionTrue, lodiav1alpha1.ReasonUpgrading)}, lodiav1alpha1.ReasonPaused, paused},
+		{"paused, deleted and Paused before", world{paused: true, cond: before(metav1.ConditionFalse, lodiav1alpha1.ReasonPaused)}, lodiav1alpha1.ReasonPaused, paused},
+		{"not paused and Paused before", world{cond: before(metav1.ConditionFalse, lodiav1alpha1.ReasonPaused)}, lodiav1alpha1.ReasonDeleting, rolls},
+		{"not paused and Upgrading before", world{cond: before(metav1.ConditionTrue, lodiav1alpha1.ReasonUpgrading)}, lodiav1alpha1.ReasonDeleting, rolls},
+		{"not paused and Failed before", world{cond: before(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed)}, lodiav1alpha1.ReasonDeleting, rolls},
+		{"not paused and Deleting before", world{cond: before(metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting)}, lodiav1alpha1.ReasonDeleting, rolls},
+		{"not paused and never written", world{}, lodiav1alpha1.ReasonDeleting, rolls},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			c.w.spec, c.w.target, c.w.reports, c.w.deleting = "v1.37.1", "v1.37.1", at("v1.37.1"), true
+			f := c.w.facts()
+			d := decide(f)
+			got := meta.FindStatusCondition(d.status.Conditions, lodiav1alpha1.ConditionProgressing)
+			if got == nil || got.Status != metav1.ConditionFalse || got.Reason != c.want || got.Message != c.message || got.ObservedGeneration != 3 {
+				t.Fatalf("Progressing is %+v, want False %s at generation 3 saying %q", got, c.want, c.message)
+			}
+			adopt(f.cp, d)
+			if again := decide(f); again.differs(f.cp) {
+				t.Errorf("a second pass over what the first wrote still differs: %+v", again.status)
+			}
 		})
 	}
 }

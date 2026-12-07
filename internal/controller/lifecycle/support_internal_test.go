@@ -65,11 +65,11 @@ func TestTheEndOfSupportEndsProgressingsMessageOnEveryReason(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a deleting pass keeps Progressing as it is", func(t *testing.T) {
+	t.Run("a deleting pass says no change rolls, with no notice", func(t *testing.T) {
 		f := held(sixtyBefore, func(f *facts) { f.cp.DeletionTimestamp = &started })
-		stored := meta.FindStatusCondition(f.cp.Status.Conditions, lodiav1alpha1.ConditionProgressing).DeepCopy()
-		if got := meta.FindStatusCondition(decide(f).status.Conditions, lodiav1alpha1.ConditionProgressing); got == nil || *got != *stored {
-			t.Errorf("a deleting pass wrote Progressing %+v, want the stored %+v", got, stored)
+		const want = "the ControlPlane is being deleted: no change rolls"
+		if got := meta.FindStatusCondition(decide(f).status.Conditions, lodiav1alpha1.ConditionProgressing); got == nil || got.Reason != lodiav1alpha1.ReasonDeleting || got.Message != want {
+			t.Errorf("a deleting pass wrote Progressing %+v, want %s saying %q", got, lodiav1alpha1.ReasonDeleting, want)
 		}
 	})
 	t.Run("the minor is the oldest reported, not the target's", func(t *testing.T) {

@@ -98,7 +98,7 @@ type change struct {
 
 func decide(f facts) decision {
 	cp := f.cp
-	progressing := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionProgressing)
+	var progressing *metav1.Condition
 	readyNow := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionReady)
 	status := lodiav1alpha1.ControlPlaneStatus{
 		ObservedGeneration: cp.Status.ObservedGeneration,
@@ -109,9 +109,10 @@ func decide(f facts) decision {
 	var d decision
 	switch {
 	case !cp.DeletionTimestamp.IsZero():
-		readyNow = newCondition(cp, lodiav1alpha1.ConditionReady, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, "the ControlPlane is being deleted")
+		readyNow = deleting(cp)
+		progressing = deletingProgressing(cp)
 	case ptr.Deref(cp.Spec.Paused, false):
-		progressing = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, lodiav1alpha1.ReasonPaused, "spec.paused is true: Lodia reconciles nothing")
+		progressing = pausedProgressing(cp)
 		status.Maintenance = newMaintenance(lastHandledOf(cp), settlingOf(cp), slotOf(cp))
 	default:
 		c := f.versionChange()
@@ -140,6 +141,36 @@ func decide(f facts) decision {
 	}
 	d.status = status
 	return d
+}
+
+func pausedProgressing(cp *lodiav1alpha1.ControlPlane) *metav1.Condition {
+	return newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, lodiav1alpha1.ReasonPaused, "spec.paused is true: Lodia reconciles nothing")
+}
+
+func deletingProgressing(cp *lodiav1alpha1.ControlPlane) *metav1.Condition {
+	if ptr.Deref(cp.Spec.Paused, false) {
+		return pausedProgressing(cp)
+	}
+	return newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, "the ControlPlane is being deleted: no change rolls")
+}
+
+// deleting is Ready while cp is being deleted. DatastoreReady is the step
+// only while it reads Deleting, which only a deletion writes.
+func deleting(cp *lodiav1alpha1.ControlPlane) *metav1.Condition {
+	message := "the ControlPlane is being deleted"
+	datastore := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
+	switch {
+	case !slices.Contains(cp.Finalizers, lodiav1alpha1.DatastoreFinalizer):
+		message += ": the finalizer " + lodiav1alpha1.DatastoreFinalizer + " is gone"
+		if len(cp.Finalizers) > 0 {
+			message += ", and the ControlPlane stays until these finalizers are removed: " + strings.Join(slices.Sorted(slices.Values(cp.Finalizers)), ", ")
+		}
+	case ptr.Deref(cp.Spec.Paused, false):
+		message += ": the deletion waits until spec.paused is false"
+	case datastore != nil && datastore.Reason == lodiav1alpha1.ReasonDeleting:
+		message = named(datastore)
+	}
+	return newCondition(cp, lodiav1alpha1.ConditionReady, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, message)
 }
 
 // endOfSupportNotice is how many days before a minor's end of support

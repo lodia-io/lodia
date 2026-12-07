@@ -152,7 +152,7 @@ func TestKubernetesVersionFollowsTheReportsWhilePausedAndDeleting(t *testing.T) 
 		if c == nil || c.Reason != lodiav1alpha1.ReasonDeleting {
 			return fmt.Errorf("Ready is %+v, want %s", c, lodiav1alpha1.ReasonDeleting)
 		}
-		return nil
+		return expect(t, cp, "v1.37.1", lodiav1alpha1.ReasonPaused)
 	})
 	report(t, cp, "v1.37.1", "v1.37.1", "v1.37.1", "v1.37.0")
 	expectKubernetes(t, cp, "v1.37.0")
