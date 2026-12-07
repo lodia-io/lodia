@@ -120,6 +120,50 @@ func TestEveryLabelIsDocumented(t *testing.T) {
 	}
 }
 
+func TestTheReadmePromisesTheNamesOfTheTenantsContainers(t *testing.T) {
+	var row string
+	for _, r := range table(t, "README.md", "`api/v1alpha1/labels.go`:") {
+		if strings.HasPrefix(r, "| label `"+lodiav1alpha1.ComponentLabel+": ") {
+			row = r
+		}
+	}
+	if row == "" {
+		t.Fatalf("the labels table of docs/README.md has no row for %s", lodiav1alpha1.ComponentLabel)
+	}
+	for _, c := range []struct{ name, value string }{
+		{"APIServerComponent", lodiav1alpha1.APIServerComponent},
+		{"ControllerManagerComponent", lodiav1alpha1.ControllerManagerComponent},
+		{"SchedulerComponent", lodiav1alpha1.SchedulerComponent},
+		{"RehearsalComponent", lodiav1alpha1.RehearsalComponent},
+	} {
+		for _, want := range []string{"`" + c.value + "`", "`" + c.name + "`"} {
+			if !strings.Contains(row, want) {
+				t.Errorf("the %s row of docs/README.md has no %s for %s", lodiav1alpha1.ComponentLabel, want, c.name)
+			}
+		}
+	}
+
+	b, err := os.ReadFile(filepath.Join("..", "..", "docs", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sentence string
+	for line := range strings.Lines(string(b)) {
+		if strings.HasPrefix(line, "A platform's log collector may rely on the names of the containers:") {
+			sentence = line
+		}
+	}
+	if sentence == "" {
+		t.Fatal("docs/README.md has no sentence that promises the names of the tenant's containers")
+	}
+	promise, _, _ := strings.Cut(sentence, ";")
+	for _, name := range []string{lodiav1alpha1.APIServerComponent, lodiav1alpha1.ControllerManagerComponent, lodiav1alpha1.SchedulerComponent, lodiav1alpha1.AuditContainer} {
+		if !strings.Contains(promise, "`"+name+"`") {
+			t.Errorf("the sentence of docs/README.md that promises the tenant's containers has no `%s` before its semicolon", name)
+		}
+	}
+}
+
 func TestTheDefaultQuotaIsOneValue(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "api", "crds", "lodia.io_datastoreclasses.yaml"))
 	if err != nil {

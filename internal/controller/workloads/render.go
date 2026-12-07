@@ -41,8 +41,8 @@ import (
 
 const (
 	apiServer         = lodiav1alpha1.APIServerComponent
-	controllerManager = "kube-controller-manager"
-	scheduler         = "kube-scheduler"
+	controllerManager = lodiav1alpha1.ControllerManagerComponent
+	scheduler         = lodiav1alpha1.SchedulerComponent
 
 	kubernetesPort        = 6443
 	konnectivityPort      = 8132
@@ -597,12 +597,12 @@ func (r rendering) gate() corev1.Container {
 // its files, and passing a limit would evict the API server.
 func (r rendering) audit() corev1.Container {
 	return corev1.Container{
-		Name:                     "audit",
+		Name:                     lodiav1alpha1.AuditContainer,
 		Image:                    r.tunnelImage,
 		RestartPolicy:            new(corev1.ContainerRestartPolicyAlways),
 		Args:                     []string{"audit", "--file=" + auditLogDir + "/audit.log", "--position=" + auditLogDir + "/position.json"},
 		TerminationMessagePolicy: corev1.TerminationMessageReadFile,
-		Resources:                r.resources("audit", nil),
+		Resources:                r.resources(lodiav1alpha1.AuditContainer, nil),
 		VolumeMounts:             []corev1.VolumeMount{{Name: "audit-log", MountPath: auditLogDir}},
 	}
 }

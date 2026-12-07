@@ -16,7 +16,9 @@ import (
 const (
 	// ControlPlaneLabel marks every object Lodia creates for a control
 	// plane; its value is the ControlPlane's name. Every controller writes it
-	// on its objects; the operator's cache holds only labelled objects.
+	// on its objects; the operator's cache holds only labelled objects, and a
+	// platform's log collector routes the tenant's containers by it with
+	// ComponentLabel and the pod's namespace.
 	ControlPlaneLabel = "lodia.io/control-plane"
 
 	// ManagedByLabel: ManagedBy marks every object Lodia writes inside a
@@ -26,7 +28,9 @@ const (
 
 	// ComponentLabel, written by Workloads on the control plane's pods,
 	// names their component; the Datastore controller's etcd NetworkPolicy
-	// admits the pods of APIServerComponent and RehearsalComponent by it.
+	// admits the pods of APIServerComponent and RehearsalComponent by it, and
+	// a platform's log collector routes the tenant's containers by it with
+	// ControlPlaneLabel and the container's name.
 	ComponentLabel = "app.kubernetes.io/name"
 
 	// ControlPlaneUIDLabel on an etcd claim, written by the Datastore
