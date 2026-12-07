@@ -657,6 +657,7 @@ spec:
         - --kubelet-client-certificate=/etc/lodia/kubelet-client/tls.crt
         - --kubelet-client-key=/etc/lodia/kubelet-client/tls.key
         - --kubelet-preferred-address-types=InternalIP,ExternalIP,Hostname
+        - --profiling=false
         - --proxy-client-cert-file=/etc/lodia/front-proxy-client/tls.crt
         - --proxy-client-key-file=/etc/lodia/front-proxy-client/tls.key
         - --requestheader-allowed-names=front-proxy-client

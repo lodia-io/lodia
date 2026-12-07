@@ -41,8 +41,8 @@ import (
 
 const (
 	apiServer         = lodiav1alpha1.APIServerComponent
-	controllerManager = "kube-controller-manager"
-	scheduler         = "kube-scheduler"
+	controllerManager = lodiav1alpha1.ControllerManagerComponent
+	scheduler         = lodiav1alpha1.SchedulerComponent
 
 	kubernetesPort        = 6443
 	konnectivityPort      = 8132
@@ -408,6 +408,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		"kubelet-client-certificate":                  "/etc/lodia/kubelet-client/" + lodiav1alpha1.TLSCertKey,
 		"kubelet-client-key":                          "/etc/lodia/kubelet-client/" + lodiav1alpha1.TLSPrivateKeyKey,
 		"kubelet-preferred-address-types":             "InternalIP,ExternalIP,Hostname",
+		"profiling":                                   "false",
 		"proxy-client-cert-file":                      "/etc/lodia/front-proxy-client/" + lodiav1alpha1.TLSCertKey,
 		"proxy-client-key-file":                       "/etc/lodia/front-proxy-client/" + lodiav1alpha1.TLSPrivateKeyKey,
 		"requestheader-allowed-names":                 contract.FrontProxyClientCommonName,
@@ -597,12 +598,12 @@ func (r rendering) gate() corev1.Container {
 // its files, and passing a limit would evict the API server.
 func (r rendering) audit() corev1.Container {
 	return corev1.Container{
-		Name:                     "audit",
+		Name:                     lodiav1alpha1.AuditContainer,
 		Image:                    r.tunnelImage,
 		RestartPolicy:            new(corev1.ContainerRestartPolicyAlways),
 		Args:                     []string{"audit", "--file=" + auditLogDir + "/audit.log", "--position=" + auditLogDir + "/position.json"},
 		TerminationMessagePolicy: corev1.TerminationMessageReadFile,
-		Resources:                r.resources("audit", nil),
+		Resources:                r.resources(lodiav1alpha1.AuditContainer, nil),
 		VolumeMounts:             []corev1.VolumeMount{{Name: "audit-log", MountPath: auditLogDir}},
 	}
 }

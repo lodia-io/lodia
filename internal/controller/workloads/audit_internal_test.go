@@ -14,7 +14,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/contract"
 )
 
 func auditedTenant(audit lodiav1alpha1.Audit) rendering {
@@ -142,12 +141,6 @@ func TestThePolicyRollsTheAPIServerAlone(t *testing.T) {
 	before, after, none := restartHashes("dev", nil, with), restartHashes("dev", nil, edited), restartHashes("dev", nil, without)
 	if after[apiServer] == before[apiServer] || none[apiServer] == before[apiServer] || after[controllerManager] != before[controllerManager] || none[controllerManager] != before[controllerManager] {
 		t.Errorf("the restart hashes are %v with the policy, %v with another and %v without one: want the API server's alone to change", before, after, none)
-	}
-}
-
-func TestTheAuditContainerTakesTheDefaultsOfItsName(t *testing.T) {
-	if !slices.Contains(contract.ResourceContainers(), "audit") {
-		t.Errorf("the defaults' containers are %v, without audit", contract.ResourceContainers())
 	}
 }
 

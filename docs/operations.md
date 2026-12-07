@@ -410,6 +410,7 @@ kube-apiserver writes each event, one JSON line, to a file on an `emptyDir` of i
 
 **Reading the events.**
 Collect the log of the container `audit` of the API server's pods; the tenant is the pod's namespace and its `lodia.io/control-plane` label, which tells a restored `ControlPlane` from its source in one namespace, and nothing the tenant writes names it.
+The keys name a `ControlPlane` by namespace and name, not by UID: a platform that gives that name to another tenant in the same namespace waits until its collector has shipped the last lines of the pods of the one before, the copier's among them ([Control plane logs](#control-plane-logs), [control-plane-logs](decisions/control-plane-logs.md)).
 A container runtime splits a long line into partial entries, containerd at 16 KiB and CRI-O's conmon at each read of 8 KiB ([logger.go](https://github.com/containerd/containerd/blob/v2.4.3/internal/cri/io/logger.go#L114-L202), [ctr_logging.c](https://github.com/containers/conmon/blob/v2.2.1/src/ctr_logging.c#L486-L540)); since the copier's stdout carries events alone, a collector that joins partial entries, by file or by stream, gets each event whole, within one file: the kubelet rotates a container's log every 10 seconds by one worker per node by default ([defaults.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/apis/config/v1beta1/defaults.go#L256-L267)), and a rotation can cut an event between two files.
 - Keep a record of at least 100 KiB: an event over 100 KiB loses its request and response objects and keeps its metadata with the annotation `audit.k8s.io/truncated` ([truncate.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/plugin/pkg/audit/truncate/truncate.go#L74-L135)).
 - Parse an event with a depth bound that keeps the deeper levels raw; keep whole a record the parser refuses, and alert on it, as below: kube-apiserver records a request's body as it came, up to 10,000 levels deep, with invalid UTF-8 or a repeated key, and the copier never parses a line.
@@ -461,9 +462,55 @@ An exit at its memory limit reads `OOMKilled`, whose reason the log does not hol
 **Client addresses.**
 `sourceIPs` holds the entries of `X-Forwarded-For` and `X-Real-Ip`, which any client sets, and last the address the request came from ([http.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apimachinery/pkg/util/net/http.go#L309-L355), [request.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/audit/request.go#L54-L58)):
 - in `loadBalancer` and `nodePort` modes a node's address, since the API server's Service is `externalTrafficPolicy: Cluster`, for which kube-proxy masquerades every connection ([proxier.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/proxy/iptables/proxier.go#L1096-L1144)), or the client's own where Cilium's kube-proxy replacement delivers to a backend on the node that took the connection, or in its DSR mode ([kubeproxy-free](https://docs.cilium.io/en/v1.20/network/kubernetes/kubeproxy-free/));
-- in `gateway` mode the Gateway's address, and through the tunnel `127.0.0.1`, since the tunnel sidecar dials the API server on loopback.
+- in `gateway` mode the Gateway's address, and through the tunnel `127.0.0.1`, since the tunnel sidecar dials the API server on loopback;
+- for the tenant's own components, konnectivity-server and Lodia's clients, a management pod's or node's address, and for kube-apiserver's own requests to itself loopback, `127.0.0.1` or `::1` ([config_selfclient.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/server/config_selfclient.go#L36-L96)).
 
 A request is attributed by its user: a bound ServiceAccount token carries its pod and node into the user's extra fields, which the event records ([util.go](https://github.com/kubernetes/kubernetes/blob/v1.37.1/staging/src/k8s.io/apiserver/pkg/authentication/serviceaccount/util.go#L40-L47)).
+
+## Control plane logs
+
+A platform ships the logs of a tenant's control plane with the collector it already runs.
+Lodia builds no collector, no export field and no read path through the tenant's API: it promises which containers are the tenant's and the keys that route them, and keeps every other way to the files shut ([control-plane-logs](decisions/control-plane-logs.md)).
+
+**What to collect.**
+Select the pods of the tenant's namespace that carry `lodia.io/control-plane` with the `ControlPlane`'s name and `app.kubernetes.io/name` `kube-apiserver`, `kube-controller-manager` or `kube-scheduler`, in every replica, and keep their containers of those names and, with `apiServer.audit`, the API server's container `audit`.
+The tenant is told by the pod's namespace, its `lodia.io/control-plane` label and the container's name, which a collector takes from the kubelet's file path and the API and never from a line.
+The `app.kubernetes.io/name` label leaves out etcd's pods and the copy that rehearses a minor step, whose container is also named `kube-apiserver`.
+The API server's other containers, `konnectivity-server`, `lodia-signer`, `lodia-tunnel` and `konnectivity-gate`, and etcd's, `etcd` and `backup-restore`, are the platform's: their names are not promised.
+
+**Formats.**
+- kube-apiserver, kube-controller-manager and kube-scheduler write klog text, which `logging-format=json` in `extraArgs` turns into JSON ([register.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/component-base/logs/json/register/register.go#L26)).
+- In each of them the HTTP server's own error lines are plain text whatever `logging-format` is ([secure_serving.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/server/secure_serving.go#L211-L214)), but for TLS handshake errors, which go through klog from `v` 5 ([L303-L312](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/server/secure_serving.go#L303-L312)).
+- In kube-apiserver's also the etcd client's lines, JSON which it writes at every `v` ([etcd3.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/storage/storagebackend/factory/etcd3.go#L90-L94)).
+- `audit` writes one JSON record per line, but for the lines [Audit](#audit) names.
+
+**What the tenant's containers hold of the platform's.**
+At every `v` they hold the management Services they reach, those Services' addresses and the pod's paths, in their start and error lines, an etcd call or a lease call that fails and the HTTP server's error lines among them; the tenant also reads those in the API server's serving certificate and, from 1.36, at `/flagz` ([kube_features.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/component-base/zpages/features/kube_features.go#L41-L44)).
+From `v` 3 kube-apiserver logs a line per request with its source address ([httplog.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/server/httplog/httplog.go#L101), [L261-L299](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/server/httplog/httplog.go#L261-L299)): for the tenant's own components, konnectivity-server and Lodia's clients a management pod's or node's, for kube-apiserver's own requests to itself loopback, and for the rest what [Client addresses](#audit) gives per mode, which `audit` records last in each event's `sourceIPs`.
+
+**What `audit` records of the platform's.**
+With `apiServer.audit`, `audit` also records the platform's own requests that the policy matches:
+- those of Lodia's users, `lodia:operator`, `lodia:bootstrap` and `system:konnectivity-server`;
+- the anonymous `/readyz` and `/livez` of the kubelet's probes and of Health's, about one a second per replica, since the audit filter runs after authentication ([config.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/server/config.go#L1059-L1075)), the kubelet's under the user agent `kube-probe/<major>.<minor>` of the management cluster's kubelet ([request.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/probe/http/request.go#L72-L91)).
+
+A `level: None` rule for those users keeps the first out, and one for those paths and `system:anonymous` the second, the tenant's own anonymous reads of those paths with them.
+
+**Verbosity.**
+client-go logs each request and response body of a component's clients from `v` 8, the first 1,024 characters at 8, 10,240 at 9 and all of it at 10 ([request.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/client-go/rest/request.go#L1271-L1305)).
+- kube-apiserver calls a webhook through such a client ([dispatcher.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/validating/dispatcher.go#L283), [mutating](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/mutating/dispatcher.go#L282)), so it logs each `AdmissionReview`, a Secret's data among them.
+- kube-controller-manager, which runs with `use-service-account-credentials`, builds each controller's client from a TokenRequest whose response carries the token, valid an hour ([client_builder_dynamic.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/controller-manager/pkg/clientbuilder/client_builder_dynamic.go#L44-L45), [L201-L230](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/controller-manager/pkg/clientbuilder/client_builder_dynamic.go#L201-L230)), so from `v` 9 it logs the tokens of the tenant's controllers.
+
+So a platform that ships logs to the tenant keeps `v` and every `vmodule` level below 8.
+`v` and `logging-format` pass through `extraArgs` ([field reference](api/controlplane.md#spec)), where a change rolls the replicas.
+
+**With `logging-format=json`** `APIServerReady` quotes kube-scheduler's last line, and a minor step's rehearsal its copy's, in place of the fatal line they find as klog text ([A tenant namespace](README.md#a-tenant-namespace)).
+
+**Lines a tenant writes.**
+A line a tenant's request makes a component write can look like a klog line of its own in text, a webhook's error among them ([A tenant namespace](README.md#a-tenant-namespace)), or like a JSON object.
+Route and attribute by the keys above, never by a line's text, and keep a line's parsed fields apart from the keys, as Fluent Bit's `Merge_Log_Key` does ([kubernetes.c](https://github.com/fluent/fluent-bit/blob/v5.2.1/plugins/filter_kubernetes/kubernetes.c#L486-L541)).
+
+**Volume.**
+The kubelet keeps 5 files of 10 MiB per container by default ([defaults.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/apis/config/v1beta1/defaults.go#L256-L261)), so a collector that falls behind loses lines.
 
 ## Workload identity
 
