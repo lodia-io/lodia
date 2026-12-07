@@ -45,7 +45,10 @@ const (
 // condition holds a refusal: a dry run refused is Refused, and
 // RefusedBeforeHold, True, is a refusal that no dry run can try, since an
 // admission webhook does not support dry run, named in the message with the
-// webhook.
+// webhook. APIServerReady's DiscoveryUnsupported and TooManyIssuers are no
+// refusals: they say why the API server keeps signing with an issuer the
+// spec does not ask for, hold nothing, and are the reason, True, while the
+// condition would read Ready, and the end of the message under any other.
 const (
 	ReasonReconciling                = "Reconciling"
 	ReasonReady                      = "Ready"
@@ -109,6 +112,8 @@ const (
 	ReasonUnavailable              = "Unavailable"
 	ReasonProgressDeadlineExceeded = "ProgressDeadlineExceeded"
 	ReasonAuthenticationInvalid    = "AuthenticationInvalid"
+	ReasonDiscoveryUnsupported     = "DiscoveryUnsupported"
+	ReasonTooManyIssuers           = "TooManyIssuers"
 )
 
 // RoutesReady: Accepted, True, when every route of the ControlPlane is
@@ -284,6 +289,8 @@ var WarningReasons = map[string]WarningGroup{
 	ReasonAuthenticationInvalid:      WarningRefusal,
 	ReasonAddressMismatch:            WarningRefusal,
 	ReasonStoreUnsupported:           WarningRefusal,
+	ReasonDiscoveryUnsupported:       WarningRefusal,
+	ReasonTooManyIssuers:             WarningRefusal,
 
 	ReasonFailed:                   WarningFailure,
 	ReasonMaintenanceFailed:        WarningFailure,

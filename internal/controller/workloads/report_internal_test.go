@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
@@ -239,28 +240,70 @@ func TestTheAPIServerReportsTheEndpointItsDeploymentWasLastWrittenFor(t *testing
 		{"rendered, the Deployment gone before its first roll finished", &lodiav1alpha1.APIServerStatus{ComponentStatus: neverRolled, Endpoint: before}, nil, &moved, nil},
 		{"nothing reported without a Deployment or a report", nil, nil, &moved, nil},
 	} {
+		for mode, endpoint := range map[string]lodiav1alpha1.Endpoint{
+			"nodePort":     {NodePort: &lodiav1alpha1.NodePortEndpoint{}},
+			"loadBalancer": {LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
+			"gateway":      {Gateway: lodiav1alpha1.GatewayEndpoint{ParentRef: lodiav1alpha1.ParentReference{Name: "shared"}}},
+		} {
+			t.Run(c.name+" in "+mode+" mode", func(t *testing.T) {
+				cp := &lodiav1alpha1.ControlPlane{Spec: lodiav1alpha1.ControlPlaneSpec{Endpoint: endpoint}}
+				if c.previous != nil {
+					cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: *c.previous}
+				}
+				controlled := map[string]*appsv1.Deployment{}
+				if c.deployment != nil {
+					controlled[apiServer] = c.deployment
+				}
+				got, err := (&Reconciler{}).components(t.Context(), cp, controlled, c.rendered, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var report lodiav1alpha1.APIServerStatus
+				if got != nil {
+					report = got.APIServer
+				}
+				want := c.want
+				if want != nil && mode != "nodePort" {
+					want = &none
+				}
+				switch {
+				case want == nil && report != (lodiav1alpha1.APIServerStatus{}):
+					t.Errorf("the API server reports %+v, want no report", report)
+				case want != nil && (report.ComponentStatus == (lodiav1alpha1.ComponentStatus{}) || report.Endpoint != *want):
+					t.Errorf("the API server reports %+v, want a report with the endpoint %+v", report, *want)
+				}
+			})
+		}
+	}
+}
+
+func TestWhileAnIssuerStepIsUnderWayTheAPIServersUpdatedCountLeavesOutOlderReplicas(t *testing.T) {
+	const image = "registry.k8s.io/kube-apiserver:v1.37.1"
+	for _, c := range []struct {
+		name            string
+		status          appsv1.DeploymentStatus
+		updated, during int32
+	}{
+		{"a surge, the old replicas running", appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 4, UpdatedReplicas: 2, ReadyReplicas: 4, AvailableReplicas: 4}, 2, 0},
+		{"the old replicas terminating", appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2, TerminatingReplicas: new(int32(1))}, 2, 1},
+		{"rolled out", appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2}, 2, 2},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp := &lodiav1alpha1.ControlPlane{}
-			if c.previous != nil {
-				cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: *c.previous}
-			}
-			controlled := map[string]*appsv1.Deployment{}
-			if c.deployment != nil {
-				controlled[apiServer] = c.deployment
-			}
-			got, err := (&Reconciler{}).components(t.Context(), cp, controlled, c.rendered)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var report lodiav1alpha1.APIServerStatus
-			if got != nil {
-				report = got.APIServer
-			}
-			switch {
-			case c.want == nil && report != (lodiav1alpha1.APIServerStatus{}):
-				t.Errorf("the API server reports %+v, want no report", report)
-			case c.want != nil && (report.ComponentStatus == (lodiav1alpha1.ComponentStatus{}) || report.Endpoint != *c.want):
-				t.Errorf("the API server reports %+v, want a report with the endpoint %+v", report, *c.want)
+			for stepping, want := range map[bool]int32{false: c.updated, true: c.during} {
+				got, err := (&Reconciler{}).components(t.Context(), cp, map[string]*appsv1.Deployment{
+					apiServer:         deploymentOf(apiServer, image, 2, c.status),
+					controllerManager: deploymentOf(controllerManager, image, 2, c.status),
+				}, nil, stepping)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if u := got.APIServer.Updated; u == nil || *u != want {
+					t.Errorf("with a step under way %t the API server counts %d updated, want %d", stepping, ptr.Deref(u, -1), want)
+				}
+				if u := got.ControllerManager.Updated; u == nil || *u != c.updated {
+					t.Errorf("with a step under way %t the controller manager counts %d updated, want %d", stepping, ptr.Deref(u, -1), c.updated)
+				}
 			}
 		})
 	}

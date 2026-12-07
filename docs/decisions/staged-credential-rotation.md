@@ -39,7 +39,7 @@ The bundle keeps every replaced signer the client CA signed until it expires, th
 **ServiceAccount tokens** are signed by `lodia-signer`, a sidecar in the API server pod that implements the external JWT signer API over a Unix socket on an `emptyDir` (`--service-account-signing-endpoint`); it serves the signing key and the verification keys from a Secret the PKI controller writes.
 The external signer is beta and on by default in 1.35, and GA and locked on since 1.36, so it is on in every minor Lodia supports ([KEP-740](https://github.com/kubernetes/enhancements/blob/master/keps/sig-auth/740-service-account-external-signing/README.md), [`ExternalServiceAccountTokenSigner`](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/features/kube_features.go#L1612-L1616)).
 The controller manager gets no ServiceAccount key at all: its `--service-account-private-key-file` only enables legacy secret-based tokens.
-Each tenant has its own issuer, `https://<public API host>`.
+Each tenant signs with its own key under an issuer that names no endpoint: kubeadm's default, one the spec names, or `<discovery.url>/<metadata.uid>` under a public discovery ([service-account-issuer](service-account-issuer.md)).
 
 The Secret `<cp>-sa-keys` is the signer's whole input; a Secret key cannot contain `/`, so its files are flat:
 
@@ -65,7 +65,7 @@ Each renewal is a generation of five Secrets ([A tenant namespace](../README.md#
 | rotation | Preparing | Prepared → Completing | touches nodes | completes |
 |---|---|---|---|---|
 | client CA | CA₂ joins the API server's client bundle (reloaded); Lodia re-issues every client certificate it holds and the admin kubeconfig from CA₂; the kubelet signer moves under CA₂ (the controller manager reloads signing files) | after one signing duration (30 days) every kubelet has renewed under CA₂; CA₁ leaves the bundle | no | on its own, or at once when asked to complete if the owner accepts losing stale kubeconfigs |
-| ServiceAccount key | K₂ is published as a verification key; once every replica serves it, K₂ signs and K₁ only verifies | K₁ is dropped after the owner confirms that no client holds an old token | no | when asked to complete |
+| ServiceAccount key | K₂ is published as a verification key; once every replica serves it, and, for a tenant with a public issuer, once its discovery documents have served K₂ for their `max-age=3600`, so that a relying party that honours it holds no key set without K₂, as kube-apiserver waits for its own ([jwt.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/serviceaccount/jwt.go#L258-L261), [public-discovery](public-discovery.md)), K₂ signs and K₁ only verifies | K₁ is dropped after the owner confirms that no client holds an old token | no | when asked to complete |
 | etcd encryption key | E₂ is added, then made first (the API server reloads the configuration every minute); the Tenant controller rewrites every encrypted resource | E₁ is removed | no | on its own |
 | etcd CA, front-proxy CA, tunnel CA | the new CA joins the bundles; certificates are re-issued; etcd and the API server roll where a CA file is read once | the old CA leaves the bundles; the tunnel's sidecars then restart, since a live session is not re-checked when its certificate expires or its CA leaves the pool, and a stolen certificate's sessions would stay open | no | on its own |
 | request CA | CA₂ replaces CA₁ in the client bundle at once, without the 24 h a renewal keeps CA₁, and every `KubeconfigRequest` certificate stops working, which is how they are revoked | none | no | on its own |
@@ -120,7 +120,8 @@ It is meant for a compromised or expiring trust anchor, once in a decade; every 
 ## Code
 
 - `cmd/lodia-signer` — the sidecar: the socket, the keys directory, the probes, `--max-token-expiration` (8760h, so the API server keeps upstream's one-year extension) and `--refresh-hint` (1m).
-- `internal/signer` — the `ExternalJWTSigner` service of [`k8s.io/externaljwt/apis/v1`](https://github.com/kubernetes/externaljwt/blob/v0.37.1/apis/v1/api.proto), the file contract above, and the reload on a changed directory.
+- `internal/sakeys` — the file contract above and each key's ID, read from the Secret's entries; `sakeys_test.go` holds them.
+- `internal/signer` — the `ExternalJWTSigner` service of [`k8s.io/externaljwt/apis/v1`](https://github.com/kubernetes/externaljwt/blob/v0.37.1/apis/v1/api.proto), the key set of `internal/sakeys` read through the kubelet's `..data`, and the reload on a changed directory.
   `signer_test.go` holds each invariant for RSA and ECDSA keys; `TestRotationUnderARunningAPIServer` in `apiserver_test.go` runs the three stages against one envtest kube-apiserver whose only signer it is.
 - [The hard way, spike d](https://github.com/lodia-io/lodia/blob/005734e/docs/hard-way.md#d-spike-serviceaccount-tokens-from-an-external-signer) — the same rotation by hand in kind, with a pod calling the API throughout.
 - `internal/certs` — the CAs, leaves, bundles and kubeconfigs whose validity, renewal and order [A tenant namespace](../README.md#a-tenant-namespace) gives, from `crypto/x509`; PEM through client-go's `util/cert` and `util/keyutil`; every time is the caller's.

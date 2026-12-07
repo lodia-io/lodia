@@ -13,17 +13,16 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net"
 	"net/netip"
 	"reflect"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/distribution/reference"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -36,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -128,12 +128,23 @@ type Reconciler struct {
 	// Resources are the operator configuration's defaults.resources, which
 	// every container's resources merge over.
 	Resources map[string]lodiav1alpha1.Resources
+	// DiscoveryURL is the operator configuration's discovery.url, under
+	// which a ControlPlane with discovery Public is its issuer.
+	DiscoveryURL string
+	// DiscoveryNamespace is discovery.namespace, which holds the discovery
+	// documents while DiscoveryURL is set.
+	DiscoveryNamespace string
+	// Secrets reads <cp>-sa-keys, whose data the cache does not hold.
+	Secrets client.Reader
 
 	writes   sync.Mutex
 	gateways map[types.NamespacedName]*fence.Fence
 
 	validating  sync.Mutex
 	validations map[types.NamespacedName][]validation
+
+	replacing    sync.Mutex
+	replaceAfter map[types.NamespacedName]time.Time
 }
 
 // validation is the outcome of validating one authentication configuration.
@@ -146,9 +157,9 @@ type validation struct {
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	r.Events = mgr.GetEventRecorder("lodia.io/" + Name)
-	readOnce := predicate.NewPredicateFuncs(func(secret client.Object) bool {
+	watched := predicate.NewPredicateFuncs(func(secret client.Object) bool {
 		cp, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
-		return ok && slices.Contains(restartOnlyNames(cp), secret.GetName())
+		return ok && (slices.Contains(restartOnlyNames(cp), secret.GetName()) || r.DiscoveryURL != "" && secret.GetName() == lodiav1alpha1.ServiceAccountKeysSecret.Name(cp))
 	})
 	b := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
@@ -159,8 +170,14 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 		Owns(&corev1.ConfigMap{}, builder.OnlyMetadata).
 		Owns(&networkingv1.NetworkPolicy{}).
 		Owns(&policyv1.PodDisruptionBudget{}).
-		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(controlPlaneOf), builder.WithPredicates(readOnce)).
+		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(controlPlaneOf), builder.WithPredicates(watched)).
 		Watches(&lodiav1alpha1.ControlPlane{}, handler.EnqueueRequestsFromMapFunc(r.replacements))
+	if r.DiscoveryURL != "" {
+		changed := builder.WithPredicates(predicate.ResourceVersionChangedPredicate{})
+		b = b.WatchesMetadata(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.documentsOf)).
+			Watches(&admissionregistrationv1.ValidatingAdmissionPolicy{}, mappedOnce(r.publishing), changed).
+			Watches(&admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, mappedOnce(r.publishing), changed)
+	}
 	if r.GatewayAPI {
 		if err := mgr.GetFieldIndexer().IndexField(context.Background(), &gatewayv1.TLSRoute{}, hostnamesIndex, routeHostnames); err != nil {
 			return err
@@ -215,7 +232,7 @@ func restartOnlyNames(cp string) []string {
 // +kubebuilder:rbac:groups="",resources=services;configmaps,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;patch;delete
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=list;watch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=list
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=tlsroutes,verbs=get;list;watch;create;patch;delete
@@ -226,12 +243,13 @@ func restartOnlyNames(cp string) []string {
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	cp := &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
-		if apierrors.IsNotFound(err) {
-			r.validating.Lock()
-			delete(r.validations, req.NamespacedName)
-			r.validating.Unlock()
+		if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, err
 		}
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		r.validating.Lock()
+		delete(r.validations, req.NamespacedName)
+		r.validating.Unlock()
+		return ctrl.Result{}, r.unpublish(ctx, req.NamespacedName)
 	}
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
@@ -252,11 +270,23 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
 			routes = as(lodiav1alpha1.ConditionRoutesReady, first)
 		}
-		if err := r.applyStatus(ctx, cp, published(cp), cp.Status.Components, first, routes, balancerOf(cp, first)); err != nil {
+		if err := r.applyStatus(ctx, cp, published(cp), cp.Status.Components, cp.Status.ServiceAccount, first, routes, balancerOf(cp, first)); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
-	out, err := r.reconcile(ctx, cp)
+	now := time.Now()
+	in, err := r.readIssuers(ctx, cp, now)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	pub, pubErr := r.publish(ctx, cp, in.wanted, in.list(), now)
+	if pub == nil {
+		return ctrl.Result{}, pubErr
+	}
+	in.unpublished, in.documents = pub.waits, pub.unserved
+	plan := planIssuers(in)
+	out, err := r.reconcile(ctx, cp, plan)
+	err = errors.Join(pubErr, err)
 	if out == nil {
 		return ctrl.Result{}, err
 	}
@@ -264,16 +294,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if readErr != nil {
 		return ctrl.Result{}, errors.Join(err, readErr)
 	}
-	components, readErr := r.components(ctx, cp, controlled, out.rendered)
+	left := cmp.Or(out.template, plan.in.stored)
+	accounts := lodiav1alpha1.ServiceAccountStatus{Issuers: plan.left(left)}
+	components, readErr := r.components(ctx, cp, controlled, out.rendered, len(contract.SteppingIssuers(accounts.Issuers)) > 0)
 	if readErr != nil {
 		return ctrl.Result{}, errors.Join(err, readErr)
 	}
-	if statusErr := r.applyStatus(ctx, cp, out.endpoint, components, out.condition, out.routes, out.balancer); statusErr != nil || err != nil {
+	condition := plan.notes(cp, out.condition, accounts.Issuers, left, out.pending, out.decided)
+	if statusErr := r.applyStatus(ctx, cp, out.endpoint, components, accounts, condition, out.routes, out.balancer); statusErr != nil || err != nil {
 		return ctrl.Result{}, errors.Join(err, statusErr)
 	}
 	requeueAfter := out.requeueAfter
-	if again := exitsAfter(slices.Collect(maps.Values(controlled)), time.Now()); again > 0 && (requeueAfter == 0 || requeueAfter > again) {
-		requeueAfter = again
+	for _, again := range []time.Duration{plan.requeue, pub.requeue, exitsAfter(slices.Collect(maps.Values(controlled)), time.Now())} {
+		if again > 0 && (requeueAfter == 0 || requeueAfter > again) {
+			requeueAfter = again
+		}
 	}
 	if out.routes != nil && out.routes.Status != metav1.ConditionTrue && (requeueAfter == 0 || requeueAfter > time.Minute) {
 		requeueAfter = time.Minute
@@ -287,7 +322,15 @@ type outcome struct {
 	endpoint *lodiav1alpha1.EndpointStatus
 	// rendered is endpoint once a pass the target grants has written the API
 	// server's Deployment for it, nil otherwise.
-	rendered     *lodiav1alpha1.EndpointStatus
+	rendered *lodiav1alpha1.EndpointStatus
+	// template is the API server's Deployment as the pass's write left it,
+	// nil when the pass sent none.
+	template *appsv1.Deployment
+	// pending are the issuers whose JWT authenticators the pass leaves out of
+	// the file it writes, which the issuers' notes name, and decided says
+	// that the pass decided them.
+	pending      []string
+	decided      bool
 	condition    metav1.Condition
 	routes       *metav1.Condition
 	balancer     *metav1.Condition
@@ -300,7 +343,7 @@ type outcome struct {
 // reports RoutesReady, and in loadBalancer mode LoadBalancerReady, at the
 // generation it describes when a held pass leaves both Services as stored,
 // with what the pass's dry run of the Services found.
-func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*outcome, error) {
+func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPlane, plan *issuers) (*outcome, error) {
 	services := parts(cp)
 	objects := make([]client.Object, 0, len(services))
 	for _, p := range services {
@@ -360,7 +403,7 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		case len(unknown) > 1:
 			waiting = new(newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint, "waiting for addresses of the load balancers of Services "+strings.Join(unknown, ", ")+", which LoadBalancerReady says"))
 		}
-		out, err := r.rollout(ctx, cp, endpoint, waiting, 0, tried)
+		out, err := r.rollout(ctx, cp, plan, endpoint, waiting, 0, tried)
 		if out != nil {
 			out.balancer = &balancer
 		}
@@ -370,14 +413,14 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		if err != nil {
 			return nil, err
 		}
-		out, err := r.rollout(ctx, cp, endpoint, waiting, time.Minute, tried)
+		out, err := r.rollout(ctx, cp, plan, endpoint, waiting, time.Minute, tried)
 		return out, errors.Join(err, tried.refusals)
 	}
 	endpoint, waiting, routes, routesErr := r.gateway(ctx, cp)
 	if routes == nil {
 		return nil, routesErr
 	}
-	out, err := r.rollout(ctx, cp, endpoint, waiting, 0, tried)
+	out, err := r.rollout(ctx, cp, plan, endpoint, waiting, 0, tried)
 	if out != nil {
 		out.routes = routes
 	}
@@ -388,23 +431,24 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 // then renders and applies them, or, on a held wait that renders past its
 // inputs, sends them by dry run alone; tried holds what the pass's dry runs
 // have found so far.
-func (r *Reconciler) rollout(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpoint *lodiav1alpha1.EndpointStatus, waiting *metav1.Condition, requeueAfter time.Duration, tried *trial) (*outcome, error) {
+func (r *Reconciler) rollout(ctx context.Context, cp *lodiav1alpha1.ControlPlane, plan *issuers, endpoint *lodiav1alpha1.EndpointStatus, waiting *metav1.Condition, requeueAfter time.Duration, tried *trial) (*outcome, error) {
 	var rendered *lodiav1alpha1.EndpointStatus
+	var template *appsv1.Deployment
 	report := func(condition metav1.Condition) *outcome {
-		return &outcome{endpoint: endpoint, rendered: rendered, condition: condition, requeueAfter: requeueAfter}
+		return &outcome{endpoint: endpoint, rendered: rendered, template: template, condition: condition, requeueAfter: requeueAfter}
 	}
 	if waiting != nil {
 		return report(*waiting), nil
 	}
-	in, waiting, err := r.inputs(ctx, cp, endpoint, tried)
+	in, waiting, err := r.inputs(ctx, cp, plan, endpoint, tried)
 	if err != nil {
 		return nil, err
 	}
 	if waiting != nil {
 		return report(*waiting), nil
 	}
-	deployments, all := objects(in)
-	stopped, err := r.writeObjects(ctx, cp, endpoint, all, tried, !in.waited)
+	deployments, all, grant := objects(in, plan.checked)
+	stopped, template, err := r.writeObjects(ctx, cp, endpoint, all, grant, tried, !in.waited)
 	if stopped != nil || err != nil {
 		return stopped, err
 	}
@@ -432,7 +476,9 @@ func (r *Reconciler) rollout(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 	if in.refused != "" {
 		c.ObservedGeneration = statusapply.Described(cp, c.Type)
 	}
-	return report(c), nil
+	out := report(c)
+	out.pending, out.decided = in.pending, true
+	return out, nil
 }
 
 // authenticated is c with refused after its message, and True under
@@ -458,6 +504,10 @@ type inputs struct {
 	// served ends refused with what the API server serves, empty when the
 	// pass cannot tell.
 	served string
+	// pending are the issuers of the spec's JWT authenticators left out of
+	// the file Workloads writes while the API server may still accept them as
+	// ServiceAccount issuers.
+	pending []string
 	// waited says that a held wait for one of the two conditions renders
 	// past it to try the grant's writes, and writes nothing.
 	waited bool
@@ -470,7 +520,7 @@ type inputs struct {
 // that wait comes under the running revision. A held wait that tries the
 // grant's writes renders past the two conditions, as the grant's first pass
 // would once they are True.
-func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpoint *lodiav1alpha1.EndpointStatus, tried *trial) (*inputs, *metav1.Condition, error) {
+func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane, plan *issuers, endpoint *lodiav1alpha1.EndpointStatus, tried *trial) (*inputs, *metav1.Condition, error) {
 	if granted(cp) == "" {
 		return nil, new(newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, "waiting for Lifecycle to set status.target.operatorRevision")), nil
 	}
@@ -525,11 +575,12 @@ func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		waiting, err := r.wait(ctx, cp, newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, message), r.held(cp), tried)
 		return nil, waiting, err
 	}
-	refused, err := r.refusal(cp, endpoint, config)
+	refused, err := r.refusal(cp, plan.checked, config)
 	if err != nil {
 		return nil, nil, err
 	}
-	config, served, err := r.validated(ctx, cp, endpoint, refused, config, hashed)
+	pending := pendingIssuers(plan, refused)
+	config, served, err := r.validated(ctx, cp, plan, refused, pending, config, hashed)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -557,6 +608,7 @@ func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 			hashes:      hashes,
 			network:     r.Network,
 			defaults:    r.Resources,
+			issuers:     plan.render,
 			held:        held,
 		},
 		config:        config,
@@ -564,6 +616,7 @@ func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		unknownReport: unknownReport,
 		refused:       refused,
 		served:        served,
+		pending:       pending,
 		waited:        waited,
 	}, nil, nil
 }
@@ -575,19 +628,38 @@ const configMapData = 1 << 20
 // refusal says why the spec's authentication configuration cannot be written,
 // empty when it can: its file does not fit a ConfigMap, whose refusal would
 // keep the API server's Deployment, which mounts it, from being written, or
-// kube-apiserver would refuse it under the ServiceAccount issuer and the egress
-// selector configuration the pass renders.
-func (r *Reconciler) refusal(cp *lodiav1alpha1.ControlPlane, endpoint *lodiav1alpha1.EndpointStatus, config []*corev1.ConfigMap) (string, error) {
+// kube-apiserver would refuse it under issuers, the ServiceAccount issuers the
+// pass checks, and the egress selector configuration it renders.
+func (r *Reconciler) refusal(cp *lodiav1alpha1.ControlPlane, issuers []string, config []*corev1.ConfigMap) (string, error) {
 	file := named(config, cp, "authentication-config").Data[authenticationFile]
 	if size := len(file); size > configMapData {
 		return notWritten + fmt.Sprintf("its file of %d bytes does not fit the %d a ConfigMap holds", size, configMapData), nil
 	}
-	err := r.validate(cp, file, []string{issuer(cp, endpoint.APIServer)}, named(config, cp, "egress-selector").Data[egressFile])
+	err := r.validate(cp, file, issuers, named(config, cp, "egress-selector").Data[egressFile])
 	var invalid *authnconfig.Invalid
 	if !errors.As(err, &invalid) {
 		return "", err
 	}
 	return notWritten + invalid.Error(), nil
+}
+
+// pendingIssuers are the issuers the spec's JWT authenticators name that a replica
+// may still accept as ServiceAccount issuers, the stored template's and
+// status's, though the pass renders none of them, empty while the spec's file
+// is refused: kube-apiserver refuses a JWT issuer equal to one it accepts
+// (https://github.com/kubernetes/apiserver/blob/v0.37.3/pkg/apis/apiserver/validation/validation.go#L151-L156),
+// and they leave status once the template that drops them has rolled out.
+func pendingIssuers(plan *issuers, refused string) []string {
+	if refused != "" {
+		return nil
+	}
+	var out []string
+	for _, url := range plan.accepted() {
+		if !slices.Contains(plan.checked, url) && slices.Contains(plan.in.jwt, url) {
+			out = append(out, url)
+		}
+	}
+	return out
 }
 
 const (
@@ -600,46 +672,62 @@ const (
 )
 
 // validated is config with the authentication configuration Workloads writes:
-// the spec's unless refused, and otherwise the one stored while this
-// ControlPlane controls it and kube-apiserver would load it under the
-// ServiceAccount issuer and the egress selector configuration the pass
-// renders, or else one without JWT authenticators. The second result ends a
-// refusal with what the API server serves: the stored file when it is kept and
-// lists JWT authenticators, and otherwise none. A held pass writes over no
-// stored file, so it says nothing of one it would replace.
-func (r *Reconciler) validated(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpoint *lodiav1alpha1.EndpointStatus, refused string, config, hashed []*corev1.ConfigMap) ([]*corev1.ConfigMap, string, error) {
-	if refused == "" {
+// the spec's unless refused or pending, and otherwise the one stored while
+// this ControlPlane controls it and kube-apiserver would load it under every
+// ServiceAccount issuer a replica may accept and the egress selector
+// configuration the pass renders, or else, for a refusal, one without JWT
+// authenticators, and for issuers pending, the spec's without the JWT
+// authenticators that name them. The second result ends a refusal with what
+// the API server serves: the stored file when it is kept and lists JWT
+// authenticators, and otherwise none. A held pass writes over no stored file,
+// so it says nothing of one it would replace.
+func (r *Reconciler) validated(ctx context.Context, cp *lodiav1alpha1.ControlPlane, plan *issuers, refused string, pending []string, config, hashed []*corev1.ConfigMap) ([]*corev1.ConfigMap, string, error) {
+	if refused == "" && len(pending) == 0 {
 		return config, "", nil
 	}
-	anonymous := named(hashed, cp, "authentication-config")
+	replacement := named(hashed, cp, "authentication-config")
+	if len(pending) > 0 {
+		jwt, err := jwtAuthenticators(cp)
+		if err != nil {
+			return nil, "", err
+		}
+		data, err := authentication(slices.DeleteFunc(jwt, func(a apiserverv1.JWTAuthenticator) bool { return slices.Contains(pending, a.Issuer.URL) }))
+		if err != nil {
+			return nil, "", err
+		}
+		replacement = configMap(cp, "authentication-config", authenticationFile, data)
+	}
 	written := slices.Clone(config)
-	written[slices.IndexFunc(written, func(c *corev1.ConfigMap) bool { return c.Name == anonymous.Name })] = anonymous
-	kept := slices.DeleteFunc(slices.Clone(config), func(c *corev1.ConfigMap) bool { return c.Name == anonymous.Name })
-	replaced := servesNone
-	if r.held(cp) {
-		replaced = ""
+	written[slices.IndexFunc(written, func(c *corev1.ConfigMap) bool { return c.Name == replacement.Name })] = replacement
+	kept := slices.DeleteFunc(slices.Clone(config), func(c *corev1.ConfigMap) bool { return c.Name == replacement.Name })
+	serves := servesNone
+	if refused == "" {
+		serves = ""
 	}
 	stored := &corev1.ConfigMap{}
-	err := r.Reader.Get(ctx, client.ObjectKeyFromObject(anonymous), stored)
+	err := r.Reader.Get(ctx, client.ObjectKeyFromObject(replacement), stored)
 	switch {
 	case apierrors.IsNotFound(err):
-		return written, servesNone, nil
+		return written, serves, nil
 	case err != nil:
-		return nil, "", fmt.Errorf("read ConfigMap %s: %w", anonymous.Name, err)
-	case !metav1.IsControlledBy(stored, cp):
-		return written, replaced, nil
+		return nil, "", fmt.Errorf("read ConfigMap %s: %w", replacement.Name, err)
+	case metav1.IsControlledBy(stored, cp):
+		err := r.validate(cp, stored.Data[authenticationFile], plan.accepted(), named(config, cp, "egress-selector").Data[egressFile])
+		if _, invalid := errors.AsType[*authnconfig.Invalid](err); invalid {
+			break
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		if file, err := authnconfig.Decode([]byte(stored.Data[authenticationFile])); err == nil && len(file.JWT) > 0 && serves != "" {
+			serves = servesLast
+		}
+		return kept, serves, nil
 	}
-	err = r.validate(cp, stored.Data[authenticationFile], []string{issuer(cp, endpoint.APIServer)}, named(config, cp, "egress-selector").Data[egressFile])
-	if _, invalid := errors.AsType[*authnconfig.Invalid](err); invalid {
-		return written, replaced, nil
+	if r.held(cp) {
+		serves = ""
 	}
-	if err != nil {
-		return nil, "", err
-	}
-	if file, err := authnconfig.Decode([]byte(stored.Data[authenticationFile])); err == nil && len(file.JWT) > 0 {
-		return kept, servesLast, nil
-	}
-	return kept, servesNone, nil
+	return written, serves, nil
 }
 
 // storedPolicy is hashed with the audit policy's ConfigMap as stored, while
@@ -668,8 +756,12 @@ func (r *Reconciler) storedPolicy(ctx context.Context, cp *lodiav1alpha1.Control
 // validate is authnconfig.Validate, kept per ControlPlane for the content,
 // issuers and egress of its last two validations.
 func (r *Reconciler) validate(cp *lodiav1alpha1.ControlPlane, data string, issuers []string, egress string) error {
+	listed, err := json.Marshal(issuers)
+	if err != nil {
+		return err
+	}
 	sum, egressSum := sha256.Sum256([]byte(data)), sha256.Sum256([]byte(egress))
-	key := hex.EncodeToString(sum[:]) + "/" + strings.Join(issuers, ",") + "/" + hex.EncodeToString(egressSum[:])
+	key := hex.EncodeToString(sum[:]) + "/" + string(listed) + "/" + hex.EncodeToString(egressSum[:])
 	name := client.ObjectKeyFromObject(cp)
 	r.validating.Lock()
 	kept := r.validations[name]
@@ -678,7 +770,7 @@ func (r *Reconciler) validate(cp *lodiav1alpha1.ControlPlane, data string, issue
 	if i >= 0 {
 		return kept[i].err
 	}
-	err := authnconfig.Validate([]byte(data), issuers, []byte(egress))
+	err = authnconfig.Validate([]byte(data), issuers, []byte(egress))
 	r.validating.Lock()
 	defer r.validating.Unlock()
 	if r.validations == nil {
@@ -717,9 +809,12 @@ func imagesOf(cp *lodiav1alpha1.ControlPlane) (versions.Images, string, string) 
 	return images, "", ""
 }
 
-// objects renders what the pass applies, in that order, and the Deployments
-// among them, which the apply fills with the API server's status.
-func objects(in *inputs) ([]*appsv1.Deployment, []client.Object) {
+// objects renders what the pass applies, in that order, the Deployments among
+// them, which the apply fills with the API server's status, and the API
+// server's Deployment with checked, the ServiceAccount issuers the grant's
+// first pass renders, which a held pass tries by dry run in place of the
+// render's, nil when the two render the same issuers.
+func objects(in *inputs, checked []string) ([]*appsv1.Deployment, []client.Object, *appsv1.Deployment) {
 	cp := in.rendering.cp
 	deployments := in.rendering.deployments()
 	if in.unknownReport != "" {
@@ -738,7 +833,17 @@ func objects(in *inputs) ([]*appsv1.Deployment, []client.Object) {
 	for _, b := range podDisruptionBudgets(cp) {
 		all = append(all, b)
 	}
-	return deployments, all
+	if slices.Equal(checked, in.rendering.issuers) {
+		return deployments, all, nil
+	}
+	grant := in.rendering
+	grant.issuers = checked
+	return deployments, all, grant.apiServer()
+}
+
+func isAPIServer(obj client.Object) bool {
+	d, ok := obj.(*appsv1.Deployment)
+	return ok && d.Labels[lodiav1alpha1.ComponentLabel] == apiServer
 }
 
 // writeObjects applies objects once no other owner keeps one of them, on a
@@ -746,41 +851,53 @@ func objects(in *inputs) ([]*appsv1.Deployment, []client.Object) {
 // refuses but for a Deployment that mounts a ConfigMap refused, whose
 // content its restart hash names; a failure that is no answer stops the pass.
 // A held pass that tries the grant sends every object it does not find
-// refused by dry run too, into tried, a Deployment that mounts a ConfigMap
-// whose dry run is refused aside, as the grant's pass would; without write, a
-// held wait's, it sends them by dry run alone. A non-nil outcome stops the
-// pass at what it reports, the endpoint rendered once a pass the target
-// grants has written the API server's Deployment before the refusal.
-func (r *Reconciler) writeObjects(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpoint *lodiav1alpha1.EndpointStatus, objects []client.Object, tried *trial, write bool) (*outcome, error) {
+// refused by dry run too, the API server's Deployment as grant when it is
+// not nil, into tried, a Deployment that mounts a ConfigMap whose dry run is
+// refused aside, as the grant's pass would; without write, a held wait's, it
+// sends them by dry run alone. A non-nil outcome stops the pass at what it
+// reports, the endpoint rendered once a pass the target grants has written
+// the API server's Deployment before the refusal, and the template the write
+// left.
+func (r *Reconciler) writeObjects(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpoint *lodiav1alpha1.EndpointStatus, objects []client.Object, grant *appsv1.Deployment, tried *trial, write bool) (*outcome, *appsv1.Deployment, error) {
 	if held, requeueAfter, err := r.controlledElsewhere(ctx, cp, objects...); err != nil || held != nil {
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		condition, err := r.refusing(ctx, cp, *held, tried)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return &outcome{endpoint: endpoint, condition: condition, requeueAfter: requeueAfter}, nil
+		return &outcome{endpoint: endpoint, condition: condition, requeueAfter: requeueAfter}, nil, nil
 	}
 	var refused, triedRefused []client.Object
 	var refusals error
 	var rendered *lodiav1alpha1.EndpointStatus
+	var template *appsv1.Deployment
 	trying := r.trying(cp)
 	for _, obj := range objects {
 		if mountsAny(obj, refused) {
 			continue
 		}
 		render := obj.DeepCopyObject().(client.Object)
+		if grant != nil && isAPIServer(obj) {
+			render = grant
+		}
 		if write {
-			if _, err := r.apply(ctx, cp, obj); err != nil {
+			sent, err := r.apply(ctx, cp, obj)
+			if err != nil {
 				if !apistatus.Refused(err) {
-					return nil, errors.Join(refusals, err)
+					return nil, nil, errors.Join(refusals, err)
 				}
 				refused, refusals = append(refused, obj), errors.Join(refusals, err)
 				continue
 			}
-			if d, ok := render.(*appsv1.Deployment); ok && d.Labels[lodiav1alpha1.ComponentLabel] == apiServer && !r.held(cp) {
-				rendered = endpoint
+			if isAPIServer(obj) {
+				if sent {
+					template = obj.(*appsv1.Deployment)
+				}
+				if !r.held(cp) {
+					rendered = endpoint
+				}
 			}
 		}
 		if !trying || mountsAny(render, triedRefused) {
@@ -788,7 +905,7 @@ func (r *Reconciler) writeObjects(ctx context.Context, cp *lodiav1alpha1.Control
 		}
 		before := len(tried.refused)
 		if err := r.try(ctx, tried, render); err != nil {
-			return nil, errors.Join(refusals, err)
+			return nil, nil, errors.Join(refusals, err)
 		}
 		if len(tried.refused) > before {
 			triedRefused = append(triedRefused, render)
@@ -801,21 +918,21 @@ func (r *Reconciler) writeObjects(ctx context.Context, cp *lodiav1alpha1.Control
 		}
 		condition, countErr := r.refusing(ctx, cp, refusedObjects(names), tried)
 		if countErr != nil {
-			return nil, errors.Join(refusals, countErr)
+			return nil, nil, errors.Join(refusals, countErr)
 		}
-		return &outcome{endpoint: endpoint, rendered: rendered, condition: condition}, refusals
+		return &outcome{endpoint: endpoint, rendered: rendered, template: template, condition: condition}, nil, refusals
 	}
 	if write && cp.Spec.HighAvailability == (lodiav1alpha1.HighAvailability{}) {
 		if err := r.deletePodDisruptionBudgets(ctx, cp); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if write && !r.held(cp) && !audited(cp) {
 		if err := r.deleteAuditPolicy(ctx, cp, objects); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return nil, nil
+	return nil, template, nil
 }
 
 // deleteAuditPolicy deletes the audit policy's ConfigMap of an API server that
@@ -823,10 +940,7 @@ func (r *Reconciler) writeObjects(ctx context.Context, cp *lodiav1alpha1.Control
 // which does not mount it, as objects hold its Deployment after the apply: a
 // replica of an older template would not start without it.
 func (r *Reconciler) deleteAuditPolicy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, objects []client.Object) error {
-	i := slices.IndexFunc(objects, func(obj client.Object) bool {
-		d, ok := obj.(*appsv1.Deployment)
-		return ok && d.Labels[lodiav1alpha1.ComponentLabel] == apiServer
-	})
+	i := slices.IndexFunc(objects, isAPIServer)
 	if i < 0 {
 		return nil
 	}
@@ -1028,12 +1142,14 @@ func (r *Reconciler) heldAvailability(cp *lodiav1alpha1.ControlPlane, count func
 }
 
 // reportsAvailability says whether c counts the Deployments: an availability
-// reason, or a refusal's over a True; a False refusal is one that found none.
+// reason, or a refusal's or one of the issuers' reasons over a True; a False
+// refusal is one that found none.
 func reportsAvailability(c metav1.Condition) bool {
 	switch c.Reason {
 	case lodiav1alpha1.ReasonReady, lodiav1alpha1.ReasonUnavailable, lodiav1alpha1.ReasonProgressDeadlineExceeded, lodiav1alpha1.ReasonRefusedBeforeHold:
 		return true
-	case lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere, lodiav1alpha1.ReasonAuthenticationInvalid:
+	case lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere, lodiav1alpha1.ReasonAuthenticationInvalid,
+		lodiav1alpha1.ReasonDiscoveryUnsupported, lodiav1alpha1.ReasonTooManyIssuers:
 		return c.Status == metav1.ConditionTrue
 	}
 	return false
@@ -1402,8 +1518,7 @@ func atHosts(cp *lodiav1alpha1.ControlPlane, api, konnectivity string) *lodiav1a
 // are, each from its own Service and host: the spec's, or else the one
 // published, kept while an ingress entry of its Service still reports it, as a
 // host name or an IP, and while none reports an address, since the serving
-// certificates, the kubeconfigs, the ServiceAccount issuer and every joined
-// kubelet and agent name it. A new one is the first entry's host name, else
+// certificates, the kubeconfigs and every joined kubelet and agent name it. A new one is the first entry's host name, else
 // its IP, since apiserver-proxy and the agents dial either and a name outlives
 // its addresses.
 func loadBalancer(cp *lodiav1alpha1.ControlPlane, services []part) (*lodiav1alpha1.EndpointStatus, metav1.Condition, []string) {
@@ -1512,8 +1627,8 @@ func listed(addresses []string) string {
 
 // nodePortEndpoint keeps the address it was published with while any node
 // still reports it as an InternalIP of the family of the first service range,
-// Ready or not: the serving certificate, the kubeconfigs, the ServiceAccount
-// issuer and every joined kubelet name it. A new one is the first Ready node's
+// Ready or not: the serving certificate, the kubeconfigs and every joined
+// kubelet name it. A new one is the first Ready node's
 // by name, and without one the pass keeps the published one and waits as the
 // other waits do, so APIServerReady keeps the availability it reports. No
 // event reports a node, so the caller checks again every minute.
@@ -1579,17 +1694,6 @@ func nodePort(svc *corev1.Service, port int32) int32 {
 		return svc.Spec.Ports[i].NodePort
 	}
 	return 0
-}
-
-func issuer(cp *lodiav1alpha1.ControlPlane, api lodiav1alpha1.HostPort) string {
-	if sa := cp.Spec.ServiceAccount; sa != nil && sa.Issuer != "" {
-		return sa.Issuer
-	}
-	return publicURL(api)
-}
-
-func publicURL(api lodiav1alpha1.HostPort) string {
-	return "https://" + strings.TrimSuffix(net.JoinHostPort(api.Host, strconv.Itoa(int(api.Port))), ":"+strconv.Itoa(lodiav1alpha1.APIServerServicePort))
 }
 
 // hashes are each component's restart hashes, from the data hash PKI writes on
@@ -1738,8 +1842,14 @@ func (r *Reconciler) controlled(ctx context.Context, cp *lodiav1alpha1.ControlPl
 // report that would move its version or revision comes from the Deployment
 // the API server holds: a new leader's cache can lag the last roll, and a
 // report moved back renders the controller manager, the scheduler and the
-// addons back.
-func (r *Reconciler) components(ctx context.Context, cp *lodiav1alpha1.ControlPlane, controlled map[string]*appsv1.Deployment, rendered *lodiav1alpha1.EndpointStatus) (*lodiav1alpha1.ComponentsStatus, error) {
+// addons back. While an issuer step is under way, the API server's updated
+// count leaves out the replicas of older templates that still run or
+// terminate, since the step waits for every one of them, and a ReplicaSet
+// counts no terminating pod
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/replicaset/replica_set_utils.go#L138)
+// while a surge reports the new replicas updated beside the old ones
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/deployment/rolling.go#L38-L56).
+func (r *Reconciler) components(ctx context.Context, cp *lodiav1alpha1.ControlPlane, controlled map[string]*appsv1.Deployment, rendered *lodiav1alpha1.EndpointStatus, stepping bool) (*lodiav1alpha1.ComponentsStatus, error) {
 	var previous lodiav1alpha1.ComponentsStatus
 	if cp.Status.Components != nil {
 		previous = *cp.Status.Components
@@ -1747,17 +1857,22 @@ func (r *Reconciler) components(ctx context.Context, cp *lodiav1alpha1.ControlPl
 	out := &lodiav1alpha1.ComponentsStatus{}
 	for _, component := range components {
 		before := *slot(&previous, component)
-		report := rolledOut(controlled[component], component, before, rollsFor(cp, component))
+		d := controlled[component]
+		report := rolledOut(d, component, before, rollsFor(cp, component))
 		if before != (lodiav1alpha1.ComponentStatus{}) && report.Rendered != before.Rendered {
-			d, err := r.confirmed(ctx, cp, component)
-			if err != nil {
+			var err error
+			if d, err = r.confirmed(ctx, cp, component); err != nil {
 				return nil, err
 			}
 			report = rolledOut(d, component, before, rollsFor(cp, component))
 		}
+		if stepping && component == apiServer && d != nil && report.Updated != nil {
+			s := d.Status
+			report.Updated = new(max(0, *report.Updated-ptr.Deref(s.TerminatingReplicas, 0)-(s.Replicas-s.UpdatedReplicas)))
+		}
 		*slot(out, component) = report
 	}
-	if out.APIServer.ComponentStatus != (lodiav1alpha1.ComponentStatus{}) {
+	if out.APIServer.ComponentStatus != (lodiav1alpha1.ComponentStatus{}) && cp.Spec.Endpoint.NodePort != nil {
 		out.APIServer.Endpoint = ptr.Deref(rendered, previous.APIServer.Endpoint)
 	}
 	if *out == (lodiav1alpha1.ComponentsStatus{}) {
@@ -1896,14 +2011,24 @@ func (r *Reconciler) apply(ctx context.Context, cp *lodiav1alpha1.ControlPlane, 
 			return false, r.repair(ctx, obj, repair)
 		}
 	}
-	applied, err := applyConfiguration(obj)
+	applied, err := r.applied(ctx, obj)
 	if err != nil {
 		return false, err
 	}
-	if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(applied), client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
-		return false, fmt.Errorf("apply %s %s: %w", applied.GetKind(), applied.GetName(), err)
-	}
 	return true, runtime.DefaultUnstructuredConverter.FromUnstructured(applied.Object, obj)
+}
+
+// applied writes obj, on a held pass too, and returns the object the API
+// server stores.
+func (r *Reconciler) applied(ctx context.Context, obj client.Object) (*unstructured.Unstructured, error) {
+	applied, err := applyConfiguration(obj)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(applied), client.FieldOwner(FieldManager), client.ForceOwnership); err != nil {
+		return nil, fmt.Errorf("apply %s %s: %w", applied.GetKind(), applied.GetName(), err)
+	}
+	return applied, nil
 }
 
 func restoreAnnotation(obj client.Object) string {
@@ -1995,9 +2120,10 @@ func dropNulls(m map[string]any) {
 
 // applyStatus applies APIServerReady and, in gateway mode, RoutesReady or, in
 // loadBalancer mode, LoadBalancerReady, each at cp's generation unless it names
-// one, status.components and, once both addresses exist, status.endpoint
-// whole; a nil endpoint or components drops a published one.
-func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpoint *lodiav1alpha1.EndpointStatus, components *lodiav1alpha1.ComponentsStatus, condition metav1.Condition, routes, balancer *metav1.Condition) error {
+// one, status.components, status.serviceAccount and, once both addresses
+// exist, status.endpoint whole; a nil endpoint or components drops a
+// published one.
+func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpoint *lodiav1alpha1.EndpointStatus, components *lodiav1alpha1.ComponentsStatus, accounts lodiav1alpha1.ServiceAccountStatus, condition metav1.Condition, routes, balancer *metav1.Condition) error {
 	conditions := []metav1.Condition{condition}
 	for _, c := range []*metav1.Condition{routes, balancer} {
 		if c != nil {
@@ -2010,8 +2136,8 @@ func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlP
 		}
 	}
 	published := ptr.Deref(endpoint, lodiav1alpha1.EndpointStatus{})
-	changed := cp.Status.Endpoint != published || !equality.Semantic.DeepEqual(cp.Status.Components, components)
-	return statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events}.Apply(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions, Endpoint: published, Components: components}, changed)
+	changed := cp.Status.Endpoint != published || !equality.Semantic.DeepEqual(cp.Status.Components, components) || !equality.Semantic.DeepEqual(cp.Status.ServiceAccount, accounts)
+	return statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events}.Apply(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions, Endpoint: published, Components: components, ServiceAccount: accounts}, changed)
 }
 
 func newCondition(status metav1.ConditionStatus, reason, message string) metav1.Condition {

@@ -56,6 +56,7 @@ func TestTheRevisionIsTheVersionAndADigestOfTheRunTimeInputs(t *testing.T) {
 	other.Config.Health.Period.Duration++
 	other.Served = operator.Served{GatewayAPI: !other.Served.GatewayAPI, BackendTrafficPolicy: !other.Served.BackendTrafficPolicy}
 	other.EtcdDruidStatusSync++
+	other.Config.Discovery.Namespace = "elsewhere"
 	if got := revisionOf(t, other); got != revision {
 		t.Errorf("an input outside the digest changed the revision from %q to %q", revision, got)
 	}
@@ -83,6 +84,7 @@ func TestTheRevisionChangesWithEachInputAndWithTheVersion(t *testing.T) {
 		{"the store's rules", func(in *operator.Inputs) { in.Config.Network.StoreEgress = storeRules("10.0.0.0/8") }},
 		{"the default resources", func(in *operator.Inputs) { in.Config.Defaults.Resources = etcdLimit("2Gi") }},
 		{"a default figure", func(in *operator.Inputs) { in.Config.Defaults.Resources = etcdLimit("3Gi") }},
+		{"the discovery URL", func(in *operator.Inputs) { in.Config.Discovery.URL = "https://oidc.example.com" }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			in := revisionInputs()

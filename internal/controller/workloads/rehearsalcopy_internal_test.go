@@ -43,6 +43,7 @@ func copyRendering(t *testing.T, cp *lodiav1alpha1.ControlPlane, endpoint lodiav
 		etcd:        []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team-a.svc", Port: 2379}},
 		hashes:      map[string]string{apiServer: "api-hash", controllerManager: "cm-hash"},
 		defaults:    chartDefaults(t),
+		issuers:     []string{defaultURL},
 	}
 }
 
@@ -95,7 +96,7 @@ func TestTheCopyIsPinned(t *testing.T) {
 	} {
 		spec := c.spec
 		spec.Version = "v1.37.1"
-		spec.Network = lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}}
+		spec.Network = lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}, ClusterDomain: "cluster.local"}
 		cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001"}, Spec: spec}
 		var rendered bytes.Buffer
 		for _, obj := range []any{copyRendering(t, cp, c.endpoint).rehearsalCopy("v1.37.1", 3, resource.MustParse("4Gi"), members(t)), copyPolicy(cp, "lodia-system", egress.Default())} {
@@ -292,7 +293,8 @@ func TestTheCopysPolicyAdmitsTheOperatorAlone(t *testing.T) {
 		t.Fatalf("the copy's NetworkPolicy admits %+v", p.Spec.Ingress)
 	}
 	rule := p.Spec.Ingress[0]
-	if from := rule.From[0]; from.PodSelector != nil || from.IPBlock != nil || !maps.Equal(from.NamespaceSelector.MatchLabels, map[string]string{corev1.LabelMetadataName: "lodia-system"}) {
+	if from := rule.From[0]; from.PodSelector == nil || from.PodSelector.MatchExpressions != nil || !maps.Equal(from.PodSelector.MatchLabels, map[string]string{"app.kubernetes.io/name": "lodia"}) ||
+		from.IPBlock != nil || from.NamespaceSelector.MatchExpressions != nil || !maps.Equal(from.NamespaceSelector.MatchLabels, map[string]string{corev1.LabelMetadataName: "lodia-system"}) {
 		t.Errorf("the copy's NetworkPolicy admits %+v", from)
 	}
 	if port := rule.Ports[0]; port.Port.IntValue() != 6443 || *port.Protocol != corev1.ProtocolTCP || port.EndPort != nil {

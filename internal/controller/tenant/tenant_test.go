@@ -50,6 +50,7 @@ import (
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/controller/tenant"
+	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/secretcache"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -107,7 +108,7 @@ func TestMain(m *testing.M) {
 	}
 	env := testenv.Start(testenv.Options{})
 	k8s, scheme = env.Client, env.Scheme
-	mgr := env.Manager(env.AsController("tenant"), false)
+	mgr := env.Manager(env.AsController("tenant"), false, operator.DiscoveryConfig{})
 	dial.Store(&unreachable)
 	managerReads = &pausedReads{Client: mgr.GetClient(), paused: map[client.ObjectKey]int64{}}
 	r := &tenant.Reconciler{

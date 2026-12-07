@@ -35,8 +35,8 @@ import (
 // It returns the endpoint, the wait of APIServerReady while there is none,
 // and RoutesReady, nil on an error that stops the pass. A listener that
 // cannot take the routes leaves those that exist and a published endpoint as
-// they are: the endpoint never moves, since the ServiceAccount issuer follows
-// its port and every kubelet dials it.
+// they are: the endpoint never moves, since the serving certificate names it
+// and every kubelet dials it.
 func (r *Reconciler) gateway(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*lodiav1alpha1.EndpointStatus, *metav1.Condition, *metav1.Condition, error) {
 	known := published(cp)
 	gw, listener, problem, err := r.listener(ctx, cp, known)

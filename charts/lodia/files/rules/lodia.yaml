@@ -82,6 +82,8 @@ groups:
               > max without (pod, instance) (lodia_controlplane_datastore_members_updated)
             or
             max without (pod, instance, type, reason) (lodia_controlplane_condition_reason{type="APIServerReady",reason="ProgressDeadlineExceeded"})
+            or
+            max without (pod, instance, type, reason) (lodia_controlplane_condition_reason{type="Progressing",reason=~"RollingOut|LatestGenerationNotObserved"})
           )
           unless on (namespace, controlplane) lodia_controlplane_maintenance_slot_since_timestamp_seconds
           unless on (namespace, controlplane) lodia_controlplane_upgrade_started_timestamp_seconds
@@ -92,7 +94,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "A roll of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }}'s etcd or of a component's Deployment has not finished for an hour."
+          summary: "A roll of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }}'s etcd or of a component's Deployment, or a change it rolls outside a slot, has not finished for an hour."
           runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operations.md#lodiarolloutstuck
 
       - alert: LodiaCertificateExpiring

@@ -164,21 +164,31 @@ func TestMain(m *testing.M) {
 		EnforceOwnerReferences: true,
 	})
 	k8s, etcd = env.Client, env.Etcd()
-	mgr := env.Manager(env.AsController("workloads"), true)
+	if err := k8s.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: discoveryNamespace}}); err != nil {
+		env.Fatal("the discovery namespace", err)
+	}
+	enforced, err := enforce(context.Background(), discoveryNamespace)
+	if err != nil {
+		env.Fatal("the discovery namespace's write policy", err)
+	}
+	if err := readsThePolicy(context.Background(), "lodia-workloads"); err != nil {
+		env.Fatal("the discovery policy's ClusterRole", err)
+	}
+	mgr := env.Manager(env.AsController("workloads"), true, operator.DiscoveryConfig{URL: discoveryURL, Namespace: discoveryNamespace})
 	apiReader = mgr.GetAPIReader()
 	managerReads = &reads{
 		Client: mgr.GetClient(), paused: map[client.ObjectKey]int64{}, targets: map[client.ObjectKey]*lodiav1alpha1.Target{},
 		conditions: map[client.ObjectKey][]metav1.Condition{}, dataHashes: map[client.ObjectKey]string{}, datastores: map[client.ObjectKey][]lodiav1alpha1.HostPort{},
 	}
+	secrets := secretcache.New(mgr.GetCache(), apiReader)
 	reconciler := &workloads.Reconciler{
 		Client: managerReads, Reader: apiReader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, BackendTrafficPolicy: true,
-		Network: network, Resources: resources, Revision: revision,
+		Network: network, Resources: resources, Revision: revision, DiscoveryURL: discoveryURL, DiscoveryNamespace: discoveryNamespace, Secrets: secrets,
 	}
 	if err := reconciler.SetupWithManager(mgr, 1); err != nil {
 		env.Fatal("controller", err)
 	}
 	copies := startCopies(env)
-	secrets := secretcache.New(mgr.GetCache(), apiReader)
 	newRehearsal = func() *workloads.RehearsalReconciler {
 		return &workloads.RehearsalReconciler{
 			Client: mgr.GetClient(), Reader: apiReader, Secrets: secrets, Clock: rehearsalClock, SignerImage: signerImage,
@@ -189,6 +199,7 @@ func TestMain(m *testing.M) {
 		env.Fatal("rehearsal", err)
 	}
 	env.StartManager(mgr)
+	time.Sleep(time.Until(enforced))
 	code := m.Run()
 	copies.Close()
 	os.Exit(env.Finish(code))
@@ -288,7 +299,7 @@ func TestAHostIsPublishedOnTheFirstPassBeforeTheServiceHasAnIngress(t *testing.T
 			}
 			inputsReady(t, cp)
 			expectFlags(t, eventuallyDeployment(t, cp, "kube-apiserver").Spec.Template.Spec.Containers[0].Command,
-				"--advertise-address="+want.InCluster.Host, "--service-account-issuer=https://"+string(host))
+				"--advertise-address="+want.InCluster.Host, "--service-account-issuer="+defaultIssuer)
 		})
 	}
 }
@@ -319,10 +330,9 @@ func TestANodePortControlPlanePublishesItsNodePorts(t *testing.T) {
 
 	inputsReady(t, cp)
 	deployment := eventuallyDeployment(t, cp, "kube-apiserver")
-	port := strconv.Itoa(int(api))
 	expectFlags(t, deployment.Spec.Template.Spec.Containers[0].Command,
-		"--advertise-address=192.0.2.11", "--secure-port=6443", "--service-account-issuer=https://192.0.2.11:"+port,
-		"--service-account-jwks-uri=https://192.0.2.11:"+port+"/openid/v1/jwks")
+		"--advertise-address=192.0.2.11", "--secure-port=6443", "--service-account-issuer="+defaultIssuer,
+		"--service-account-jwks-uri="+defaultIssuer+"/openid/v1/jwks", "--api-audiences="+defaultIssuer)
 	if p := deployment.Spec.Template.Spec.Containers[0].Ports; len(p) != 1 || p[0].Name != "https" || p[0].ContainerPort != 6443 {
 		t.Errorf("the API server listens on %+v, want 6443", p)
 	}
@@ -413,8 +423,9 @@ func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
 		"--secure-port=6443",
 		"--etcd-servers=https://etcd-0.dev.example:2379,https://[2001:db8::5]:12379",
 		"--service-account-signing-endpoint=/run/signer/signer.sock",
-		"--service-account-issuer=https://"+lbAddress,
-		"--service-account-jwks-uri=https://"+lbAddress+"/openid/v1/jwks",
+		"--service-account-issuer="+defaultIssuer,
+		"--service-account-jwks-uri="+defaultIssuer+"/openid/v1/jwks",
+		"--api-audiences="+defaultIssuer,
 		"--client-ca-file=/etc/lodia/client-ca/ca.crt",
 		"--enable-bootstrap-token-auth=true",
 		"--authentication-config=/etc/lodia/authentication/authentication-config.yaml",
@@ -562,7 +573,7 @@ func TestTheSpecIsRendered(t *testing.T) {
 	api := eventuallyDeployment(t, cp, "kube-apiserver")
 	pod := api.Spec.Template.Spec
 	expectFlags(t, pod.Containers[0].Command, "--max-requests-inflight=700", "--feature-gates=A=true,B=false", "--service-account-issuer=https://issuer.example.com",
-		"--service-account-jwks-uri=https://"+lbAddress+"/openid/v1/jwks", "--enable-admission-plugins=NodeRestriction,PodSecurity")
+		"--service-account-jwks-uri=https://issuer.example.com/openid/v1/jwks", "--enable-admission-plugins=NodeRestriction,PodSecurity")
 	if konnectivity := initContainer(t, pod, "konnectivity-server"); pod.Containers[0].Resources.Requests.Memory().String() != "1Gi" || pod.Containers[0].Resources.Limits.Memory().String() != "6Gi" || !strings.HasSuffix(konnectivity.Image, ":v0.37.2") {
 		t.Errorf("the API server requests %v under %v, konnectivity %s", pod.Containers[0].Resources.Requests, pod.Containers[0].Resources.Limits, konnectivity.Image)
 	}
@@ -581,7 +592,7 @@ func TestTheSpecIsRendered(t *testing.T) {
 
 func TestEveryFlagLodiaRendersIsRefusedOrMerged(t *testing.T) {
 	cp := running(t)
-	merged := map[string]bool{"enable-admission-plugins": true, "controllers": true}
+	merged := map[string]bool{"enable-admission-plugins": true, "controllers": true, "api-audiences": true}
 	const (
 		sets     = "Lodia sets this flag"
 		defaults = "Lodia relies on this flag's default"

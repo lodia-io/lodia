@@ -132,8 +132,8 @@ No Service selects the `hostNetwork` pods, so a proxy that is not ready still se
    The readiness probe runs every 10 seconds with a timeout of 10, over the check's 8 seconds and the probe's own second.
 
 **One image.**
-`lodia-tunnel` is a Go binary on `crypto/tls`, built by ko like `lodia-signer`, that reloads its certificates from their mounted directories; its modes `serve`, `addr` and `proxy` are the sidecar and the node's two containers, `gate` an init container of the API server pod in every mode, the last but for an audited tenant's `audit`, below, and `audit` the sidecar that copies an audited API server's audit log to its stdout.
-Workloads and Tenant render it ([Installation](../README.md#installation)).
+`lodia-tunnel` is a Go binary on `crypto/tls`, built by ko like `lodia-signer`, that reloads its certificates from their mounted directories; its modes `serve`, `addr` and `proxy` are the sidecar and the node's two containers, `gate` an init container of the API server pod in every mode, the last but for an audited tenant's `audit`, below, `audit` the sidecar that copies an audited API server's audit log to its stdout, and `discovery` the server of the tenants' public OIDC discovery on the management cluster.
+Workloads and Tenant render it, and the chart renders `discovery` ([Installation](../README.md#installation)).
 
 **One owner per hostname.**
 Two `TLSRoute`s that claim one SNI on a shared listener are not a conflict to Gateway API, which gives the older the traffic ([gateway_types.go](https://github.com/kubernetes-sigs/gateway-api/blob/v1.6.3/apis/v1/gateway_types.go#L459-L469)), but Envoy Gateway v1.9.3 renders one filter chain per route ([route.go](https://github.com/envoyproxy/gateway/blob/v1.9.3/internal/gatewayapi/route.go#L2433-L2461)), Envoy refuses a listener with two chains that match alike ([filter_chain_manager_impl.cc](https://github.com/envoyproxy/envoy/blob/v1.39.5/source/common/listener_manager/filter_chain_manager_impl.cc#L188-L194)), and the tunnel's red team saw the shared listener stop taking every tenant's changes, and vanish when Envoy restarted.
@@ -205,7 +205,7 @@ The kubelet's own listener address is a node flag (`--address`, `--node-ip`), wh
 - The tunnel adds a second TLS session to every in-cluster API connection, not to kubelets or users; the phase 2 gate measures the overhead.
 - A `ControlPlane` keeps its advertise address for life, and two whose hostnames collide stop the younger one's routes, not the Gateway.
 - `spec.endpoint` does not change after creation in `v1alpha1` but for a load balancer's `annotations` and `sourceRanges` and konnectivity's `annotations`; moving between modes, or to another `loadBalancer.host` or `loadBalancer.konnectivity.host`, changes the address in every kubeconfig and node.
-- A `loadBalancer` tenant without `host` follows its load balancer: one made again with another address moves the tenant's identity, which strands its nodes and tokens, so a tenant that must outlive its load balancer names `host`.
+- A `loadBalancer` tenant without `host` follows its load balancer: one made again with another address moves the tenant's endpoint, which strands its nodes, so a tenant that must outlive its load balancer names `host`; its ServiceAccount issuer names no endpoint, so its tokens stay valid.
 - Without `konnectivity.host` konnectivity follows its own load balancer: one made again with another address moves konnectivity alone, which reissues konnectivity's serving pair, rolls the API server and renders the agents again, and the tunnel is down until the agents have the new address.
 - A `kubernetes` Endpoints or EndpointSlice edited or deleted inside the tenant comes back within Tenant's apply period, not within the lease reconciler's 10 seconds.
 

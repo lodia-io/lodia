@@ -262,6 +262,30 @@ func rolloutStuck() []testCase {
 				{3600, alert, []alertLabels{tenantAlert("etcd"), tenantAlert("unreported"), tenantAlert("apiserver")}},
 			},
 		},
+		{
+			name: alert + " on Progressing rolling an hour outside a slot",
+			series: join(
+				reason("rolling", "Progressing", "RollingOut", "1x130"),
+				reason("lagging", "Progressing", "LatestGenerationNotObserved", "1x130"),
+				reason("slot", "Progressing", "RollingOut", "1x130"), tenant(slotMetric, "slot", "0x130"),
+				reason("upgrading", "Progressing", "LatestGenerationNotObserved", "1x130"), tenant(upgradeMetric, "upgrading", "0x130", "step", "APIServer"),
+				reason("idle", "Progressing", "Idle", "1x130"),
+				join(reason("rolling", "Progressing", "RollingOut", "1x130"), tenant(slotMetric, "rolling", "0x130")).in("tenants-b"),
+			),
+			checks: []check{
+				{3570, alert, nil},
+				{3600, alert, []alertLabels{tenantAlert("rolling"), tenantAlert("lagging")}},
+			},
+		},
+		{
+			name: alert + " through a switch of Progressing between its two rolling reasons",
+			series: join(
+				reason("switching", "Progressing", "RollingOut", "1x59 _x71"),
+				reason("switching", "Progressing", "LatestGenerationNotObserved", "_x60 1x70"),
+			),
+			checks: []check{{3570, alert, nil}, {3600, alert, []alertLabels{tenantAlert("switching")}}},
+			asIs:   true,
+		},
 		failover(alert, tenantAlert("a"), 3600,
 			tenant("lodia_controlplane_datastore_members_ready", "a", "3"),
 			tenant("lodia_controlplane_datastore_members_updated", "a", "2"),

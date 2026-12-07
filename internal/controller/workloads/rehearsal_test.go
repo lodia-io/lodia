@@ -1401,3 +1401,20 @@ func TestAnAggregatedAPIAndAWebhookConvertedCRDAreReportedNotRead(t *testing.T) 
 		}
 	}
 }
+
+func TestTheCopyAcceptsTheIssuersStatusListsInTheirOrder(t *testing.T) {
+	cp := controlPlaneForRehearsal(t)
+	listed := []string{"https://z.example.com/dev", defaultIssuer}
+	applyStatus(t, cp, "test/issuers", map[string]any{"serviceAccount": map[string]any{"issuers": []any{
+		map[string]any{"url": listed[0]},
+		map[string]any{"url": listed[1], "stoppedSigningTime": "2026-12-01T00:00:00Z"},
+	}}})
+	startRehearsal(t, cp)
+	copied := eventuallyCopy(t, cp, get(t, cp).Generation)
+	if got := serviceAccountIssuers(copied.Spec.Containers[0].Command); !slices.Equal(got, listed) {
+		t.Errorf("the copy accepts %v, want status.serviceAccount.issuers %v in its order", got, listed)
+	}
+	if jwks := "--service-account-jwks-uri=" + listed[0] + "/openid/v1/jwks"; !slices.Contains(copied.Spec.Containers[0].Command, jwks) {
+		t.Errorf("the copy runs %v without %s", copied.Spec.Containers[0].Command, jwks)
+	}
+}

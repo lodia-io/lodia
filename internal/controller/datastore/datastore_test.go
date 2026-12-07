@@ -158,7 +158,7 @@ func TestMain(m *testing.M) {
 	if err := runDruid(context.Background()); err != nil {
 		env.Fatal("etcd-druid's Deployment", err)
 	}
-	mgr := env.Manager(asDatastore, false)
+	mgr := env.Manager(asDatastore, false, operator.DiscoveryConfig{})
 	managerReads = &reads{Client: mgr.GetClient(), etcdReady: map[client.ObjectKey]druidv1alpha1.Condition{}, paused: map[client.ObjectKey]int64{}, left: map[string]bool{}}
 	managerLatches = datastore.NewLatches()
 	if err := (&datastore.Reconciler{Client: managerReads, Reader: mgr.GetAPIReader(), Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: managerLatches, Store: managerStore}).SetupWithManager(mgr, 10); err != nil {
@@ -3060,11 +3060,17 @@ func policySpec(cp string, store bool) networkingv1.NetworkPolicySpec {
 			{From: []networkingv1.NetworkPolicyPeer{{PodSelector: rehearsal}}, Ports: []networkingv1.NetworkPolicyPort{tcp(2379)}},
 			{From: []networkingv1.NetworkPolicyPeer{{PodSelector: members}}, Ports: memberPorts},
 			{
-				From:  []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": druidNamespace}}}},
+				From: []networkingv1.NetworkPolicyPeer{{
+					NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": druidNamespace}},
+					PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"gardener.cloud/role": "etcd-druid"}},
+				}},
 				Ports: druidPorts,
 			},
 			{
-				From:  []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": operatorNamespace}}}},
+				From: []networkingv1.NetworkPolicyPeer{{
+					NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": operatorNamespace}},
+					PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": "lodia"}},
+				}},
 				Ports: []networkingv1.NetworkPolicyPort{tcp(2379)},
 			},
 		},

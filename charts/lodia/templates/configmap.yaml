@@ -34,3 +34,6 @@ data:
     defaults:
       resources:
         {{- toYaml $resources | nindent 8 }}
+    discovery:
+      url: {{ .Values.discovery.url | quote }}
+      namespace: {{ .Values.discovery.namespace | quote }}

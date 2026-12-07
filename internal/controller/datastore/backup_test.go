@@ -1167,7 +1167,7 @@ func TestTheCopyFollowsTheSourcesEtcdNotItsClass(t *testing.T) {
 
 func runBackupReconciler(t *testing.T, s *source) client.Reader {
 	t.Helper()
-	options, err := operator.Cache(false)
+	options, err := operator.Cache(false, operator.DiscoveryConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}

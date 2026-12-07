@@ -82,6 +82,7 @@ var fieldWriters = map[string]string{
 	"target":                "lodia/lifecycle",
 	"observedGeneration":    "lodia/lifecycle",
 	"rehearsal":             "lodia/rehearsal",
+	"serviceAccount":        "lodia/workloads",
 }
 
 func TestEveryStatusFieldHasOneWriter(t *testing.T) {
@@ -333,7 +334,7 @@ func serve(t *testing.T) (*rest.Config, client.WithWatch) {
 func run(t *testing.T, cfg *rest.Config) func() {
 	t.Helper()
 	scheme := operator.Scheme()
-	cache, err := operator.Cache(true)
+	cache, err := operator.Cache(true, operator.DiscoveryConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}

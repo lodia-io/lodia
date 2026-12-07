@@ -99,7 +99,9 @@ func operate(s operatorSettings) error {
 	if err != nil {
 		return err
 	}
-	cache, err := operator.Cache(served.GatewayAPI)
+	config := operator.DefaultConfig()
+	config.Fleet.MaxConcurrentRollouts = s.MaxConcurrentRollouts
+	cache, err := operator.Cache(served.GatewayAPI, config.Discovery)
 	if err != nil {
 		return err
 	}
@@ -110,8 +112,6 @@ func operate(s operatorSettings) error {
 	if err != nil {
 		return err
 	}
-	config := operator.DefaultConfig()
-	config.Fleet.MaxConcurrentRollouts = s.MaxConcurrentRollouts
 	in := operator.Inputs{
 		Config: config, Version: s.Version, SignerImage: "registry.example/lodia-signer:fleet", TunnelImage: "registry.example/lodia-tunnel:fleet",
 		EtcdDruidVersion: druidVersion, EtcdDruidNamespace: druidNamespace, EtcdDruidDeployment: druidDeployment, EtcdDruidStatusSync: 15 * time.Second, OperatorNamespace: operatorNamespace, Served: served,

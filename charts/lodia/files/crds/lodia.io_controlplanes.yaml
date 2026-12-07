@@ -707,11 +707,16 @@ spec:
                       replica at the one address Lodia advertises for all of them; help, which
                       ends the process; and version, which ends it or, given as vX.Y.Z, sets
                       the version it reports while it runs on. It checks the values of
-                      disable-admission-plugins, service-account-max-token-expiration,
-                      event-ttl and runtime-config. Every other flag and value is passed as
+                      api-audiences, disable-admission-plugins,
+                      service-account-max-token-expiration, event-ttl and runtime-config.
+                      Every other flag and value is passed as
                       written, and a flag or a value kube-apiserver refuses makes it exit,
                       which APIServerReady names by its code and reason, the error in the
-                      container's log. enable-admission-plugins merges: its entries follow Lodia's.
+                      container's log. enable-admission-plugins and api-audiences merge: their
+                      entries follow Lodia's, NodeRestriction and
+                      https://kubernetes.default.svc.<network.clusterDomain>, and each entry of
+                      api-audiences becomes an audience of every token asked for without
+                      audiences.
                       featureGates sets feature-gates.
                     maxProperties: 64
                     type: object
@@ -774,6 +779,10 @@ spec:
                     - message: disable-admission-plugins cannot name NodeRestriction,
                         which Lodia enables
                       rule: '!(''disable-admission-plugins'' in self) || !self[''disable-admission-plugins''].matches(''(^|,)NodeRestriction(,|$)'')'
+                    - message: api-audiences is audiences joined by commas, none empty
+                        and none holding a quote or a blank, since kube-apiserver
+                        reads it as CSV
+                      rule: '!(''api-audiences'' in self) || self[''api-audiences''].matches(r''^[^,\x22\s]+(,[^,\x22\s]+)*$'')'
                     - message: 'service-account-max-token-expiration is a duration
                         as Go prints it, without its zero units: hours, then minutes
                         and seconds under 60, as 720h or 1h30m'
@@ -1680,17 +1689,41 @@ spec:
               serviceAccount:
                 description: serviceAccount configures the tokens the API server issues.
                 properties:
+                  discovery:
+                    description: |-
+                      discovery Public makes the issuer the operator's discovery URL with this
+                      ControlPlane's UID as its last segment, <discovery.url>/<metadata.uid>,
+                      whose discovery document and key set the operator publishes to anyone.
+                      While the operator has no discovery URL, the API server keeps signing
+                      with the issuer it has, and APIServerReady says why
+                      (DiscoveryUnsupported).
+                    enum:
+                    - Public
+                    type: string
                   issuer:
                     description: |-
-                      issuer is the tokens' issuer and the OIDC discovery URL; the public API
-                      URL by default.
+                      issuer is the tokens' issuer and the OIDC discovery URL, for a platform
+                      that serves the discovery documents itself;
+                      https://kubernetes.default.svc.<network.clusterDomain> by default. A
+                      change takes two rollouts of the API server, and the issuer it replaces
+                      stays accepted for 8784 hours (status.serviceAccount.issuers). It is an
+                      https URL with a host that Go's url package parses, without a user, a
+                      query or a fragment: kube-apiserver exits on an issuer that does not
+                      parse, its discovery refuses a query or a fragment, and a URL that
+                      carries credentials is no identity to register.
                     maxLength: 512
                     minLength: 1
                     type: string
                     x-kubernetes-validations:
-                    - message: must be an https URL
-                      rule: self.startsWith('https://')
+                    - message: must be an https URL without a user, a query or a fragment
+                      rule: self.matches('^https://([^]/?#@:[]+|[[][^][/?#@]+[]])(:[0-9]*)?(/[^?#]*)?$')
+                        && isURL(self)
                 type: object
+                x-kubernetes-validations:
+                - message: 'set at most one of issuer and discovery: discovery: Public
+                    makes the issuer the operator''s discovery URL with this ControlPlane''s
+                    UID'
+                  rule: '!has(self.issuer) || !has(self.discovery)'
               version:
                 description: |-
                   version is the Kubernetes version, vMAJOR.MINOR.PATCH, any patch of a
@@ -1840,6 +1873,13 @@ spec:
                 || !has(self.apiServer) || !has(self.apiServer.authentication) ||
                 !has(self.apiServer.authentication.jwt) || !self.apiServer.authentication.jwt.exists(a,
                 a.issuer.url == self.serviceAccount.issuer)'
+            - message: kube-apiserver refuses a JWT issuer.url equal to the default
+                ServiceAccount issuer, https://kubernetes.default.svc.<network.clusterDomain>,
+                which signs while serviceAccount sets neither issuer nor discovery
+              rule: has(self.serviceAccount) && (has(self.serviceAccount.issuer) ||
+                has(self.serviceAccount.discovery)) || !has(self.apiServer) || !has(self.apiServer.authentication)
+                || !has(self.apiServer.authentication.jwt) || !self.apiServer.authentication.jwt.exists(a,
+                a.issuer.url == 'https://kubernetes.default.svc.' + self.network.clusterDomain)
             - message: 'controllerManager.featureGates sets a gate that apiServer.featureGates
                 does not set to the same value: a feature needs its gate on every
                 component it spans, and kube-apiserver serves the APIs the controller
@@ -2041,8 +2081,9 @@ spec:
                       endpoint:
                         description: |-
                           endpoint is the status.endpoint the granted operator revision has
-                          rendered the API server for. Workloads writes it beside the API server's
-                          rollout: on a pass that status.target.operatorRevision does not hold,
+                          rendered the API server for, in nodePort mode alone, where the API
+                          server's template follows it. Workloads writes it beside the API
+                          server's rollout: on a pass that status.target.operatorRevision does not hold,
                           the status.endpoint the pass publishes in the same status write, once
                           its write of the API server's Deployment for it has gone through, and
                           otherwise the previous one, on a pass that waits for an input, meets a
@@ -2858,6 +2899,50 @@ spec:
                 - backup
                 - completedAt
                 - source
+                type: object
+              serviceAccount:
+                description: serviceAccount is the ServiceAccount issuers the API
+                  server accepts.
+                minProperties: 1
+                properties:
+                  issuers:
+                    description: |-
+                      issuers are the ServiceAccount issuers the API server accepts, the one
+                      it signs with first, written by Workloads. An issuer stays for 8784
+                      hours after it stopped signing, longer than the longest token it signs,
+                      so that no token it signed is refused while it can be valid, and a
+                      change of issuer adds none past 10. A platform registers the tenant's
+                      public issuer alone, <discovery.url>/<metadata.uid>, with the clouds
+                      that trust the tenant once it is listed, and deletes the registration
+                      once it leaves: the default issuer is every kubeadm-family cluster's,
+                      and an issuer of serviceAccount.issuer is the platform's own to
+                      register.
+                    items:
+                      description: ServiceAccountIssuer is a ServiceAccount issuer
+                        the API server accepts.
+                      properties:
+                        stoppedSigningTime:
+                          description: |-
+                            stoppedSigningTime is when Workloads found that no replica of the API
+                            server signs with url any more; absent on the issuer that signs and on
+                            one a change brings in.
+                          format: date-time
+                          type: string
+                        url:
+                          description: url is the issuer, the iss claim of the tokens
+                            it signs.
+                          maxLength: 512
+                          minLength: 1
+                          type: string
+                      required:
+                      - url
+                      type: object
+                    maxItems: 20
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - url
+                    x-kubernetes-list-type: map
                 type: object
               snapshots:
                 description: |-

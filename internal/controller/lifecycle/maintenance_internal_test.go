@@ -78,6 +78,18 @@ func addonsAt(host string) func(*facts) {
 	return func(f *facts) { f.cp.Status.Addons.Endpoint = endpointAt(host) }
 }
 
+func issuers(stepping bool) func(*facts) {
+	return func(f *facts) {
+		incoming := lodiav1alpha1.ServiceAccountIssuer{URL: "https://w.example.com"}
+		if !stepping {
+			incoming.StoppedSigningTime = &metav1.Time{Time: present.Add(-time.Hour)}
+		}
+		f.cp.Status.ServiceAccount.Issuers = []lodiav1alpha1.ServiceAccountIssuer{{URL: "https://s.example.com"}, incoming}
+	}
+}
+
+const stepping = "kube-apiserver: a change of ServiceAccount issuer is under way, https://s.example.com signing beside https://w.example.com"
+
 func condition(c metav1.Condition) func(*facts) {
 	if c.ObservedGeneration == 0 {
 		c.ObservedGeneration = 3
@@ -367,6 +379,20 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduledFor: &nextStart, requeue: 30 * time.Minute}},
 		{"5: the API server's while Tenant waits", held(closedWindow, condition(binding), endpoints("203.0.113.10", "203.0.113.20"), addonsAt("203.0.113.10")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
+		{"5: a change of issuer whose second step may be due, at once outside the window", held(closedWindow, issuers(true)),
+			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut, message: stepping}},
+		{"5: not a change of issuer once its entries are stamped", held(closedWindow, issuers(false)),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduledFor: &nextStart, requeue: 30 * time.Minute}},
+		{"5: not a change of issuer while a component rolls", held(closedWindow, issuers(true), func(f *facts) { *f.cp.Status.Components.APIServer.Updated = 0 }),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: "kube-apiserver: 0 of", scheduledFor: &nextStart, requeue: 30 * time.Minute}},
+		{"5: not a change of issuer while Workloads waits for CertificatesReady", held(closedWindow, issuers(true), condition(caExpired)),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: stepping, scheduledFor: &nextStart, requeue: 30 * time.Minute}},
+		{"5: nor a change of issuer while Workloads waits for the Datastore's endpoints", held(closedWindow, issuers(true), func(f *facts) { f.cp.Status.Datastore.Endpoints = nil }),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: stepping, scheduledFor: &nextStart, requeue: 30 * time.Minute}},
+		{"5: nor a change of issuer over a refusal", held(closedWindow, issuers(true), condition(refused)),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "the tenant refuses"}},
+		{"5: nor a change of issuer over RefusedBeforeHold", held(closedWindow, issuers(true), condition(untriedRender)),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: untried, scheduledFor: &nextStart, requeue: 30 * time.Minute}},
 		{"6: TimeZoneUnsupported: no grant and no scheduledFor", held(inWindow("13:00", "14:00", "Mars/Olympus_Mons")),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonTimeZoneUnsupported}},
 		{"6: a closed window: WaitingForWindow, scheduledFor its next start", held(closedWindow),
@@ -596,6 +622,8 @@ func TestAChangeInASlotSettles(t *testing.T) {
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, settlingSince: new(present.Add(-time.Hour)), requeue: settling}},
 		{"S runs from Ready's later transition", held(inSlot, grantedB, reportsAll(revisionB), settlingAt(present.Add(-time.Hour)), condition(metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, ObservedGeneration: 3, LastTransitionTime: metav1.NewTime(tenSecondsAgo)})),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, settlingSince: new(present.Add(-time.Hour)), requeue: settling - 10*time.Second}},
+		{"a change of issuer keeps it rolling between its two steps", held(inSlot, grantedB, reportsAll(revisionB), issuers(true)),
+			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "the change Lodia started rolls: " + stepping}},
 		{"etcd not at the granted revision keeps it rolling", held(inSlot, grantedB, reportsAll(revisionB), func(f *facts) { f.cp.Status.Datastore.OperatorRevision = revisionA }),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "etcd: reports operator revision " + revisionA + ", not " + revisionB}},
 		{"a new grant clears settlingSince, even with nothing left to roll", held(slotted(lodiav1alpha1.ReasonMaintenanceFailed, 3), running(revisionC), reportsAll(revisionC), settlingAt(present.Add(-time.Hour))),

@@ -20,10 +20,12 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/egress"
 )
 
@@ -50,6 +52,17 @@ type Config struct {
 	Controllers ControllersConfig `json:"controllers"`
 	Network     egress.Network    `json:"network"`
 	Defaults    DefaultsConfig    `json:"defaults"`
+	Discovery   DiscoveryConfig   `json:"discovery"`
+}
+
+// DiscoveryConfig holds where the public discovery of the ServiceAccount
+// issuers of the ControlPlanes under discovery: Public is published.
+type DiscoveryConfig struct {
+	// URL is the public base URL each such ControlPlane's issuer is
+	// <url>/<metadata.uid> under; empty, no ControlPlane publishes.
+	URL string `json:"url"`
+	// Namespace holds the discovery documents and their server.
+	Namespace string `json:"namespace"`
 }
 
 // DefaultsConfig holds what every control plane runs with where its own
@@ -144,6 +157,7 @@ func DefaultConfig() Config {
 			contract.EtcdResources:          figures("50m", "128Mi", "8Gi"),
 			contract.BackupRestoreResources: figures("50m", "128Mi", "8Gi"),
 		}},
+		Discovery: DiscoveryConfig{Namespace: "lodia-discovery"},
 	}
 }
 
@@ -185,7 +199,23 @@ func LoadConfig(path string) (Config, error) {
 	if err := validateResources(cfg.Defaults.Resources); err != nil {
 		return Config{}, err
 	}
+	if err := cfg.Discovery.validate(); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
+}
+
+func (d DiscoveryConfig) validate() error {
+	if d.URL == "" {
+		return nil
+	}
+	if err := discovery.ValidateURL(d.URL); err != nil {
+		return fmt.Errorf("discovery.url %q is no public base URL: %w", d.URL, err)
+	}
+	if errs := validation.IsDNS1123Label(d.Namespace); len(errs) > 0 {
+		return fmt.Errorf("discovery.namespace %q is no namespace name: %s", d.Namespace, strings.Join(errs, "; "))
+	}
+	return nil
 }
 
 // validateResources refuses what a ControlPlane's resources refuse, a CPU

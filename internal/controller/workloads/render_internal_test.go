@@ -81,7 +81,7 @@ func TestTheRenderIsPinned(t *testing.T) {
 			Spec: lodiav1alpha1.ControlPlaneSpec{
 				Version:   "v1.37.1",
 				Endpoint:  c.endpoint,
-				Network:   lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+				Network:   lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}, ClusterDomain: "cluster.local"},
 				APIServer: &lodiav1alpha1.APIServer{Audit: c.audit},
 			},
 		}
@@ -112,6 +112,7 @@ func TestTheRenderIsPinned(t *testing.T) {
 			etcd:        []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team-a.svc", Port: 2379}},
 			hashes:      map[string]string{apiServer: "api-hash", controllerManager: "cm-hash"},
 			defaults:    chartDefaults(t),
+			issuers:     []string{defaultURL},
 		}).deployments() {
 			objects = append(objects, d)
 		}
@@ -339,7 +340,7 @@ func TestAnExtraArgumentNeverReplacesAFlagLodiaSets(t *testing.T) {
 			ControllerManager: &lodiav1alpha1.Component{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"leader-elect": "false", "node-monitor-grace-period": "40s", "controllers": "-ttl-controller"}},
 		},
 	}
-	r := rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, etcd: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team.svc", Port: 2379}}}
+	r := rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, etcd: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team.svc", Port: 2379}}, issuers: []string{defaultURL}}
 	for component, want := range map[string][]string{
 		"kube-apiserver":          {"--endpoint-reconciler-type=none", "--shutdown-delay-duration=0s", "--enable-admission-plugins=NodeRestriction,PodSecurity", "--event-ttl=2h"},
 		"kube-controller-manager": {"--leader-elect=true", "--node-monitor-grace-period=60s", "--controllers=*,bootstrap-signer-controller,token-cleaner-controller,-ttl-controller"},

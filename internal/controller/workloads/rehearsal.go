@@ -80,7 +80,8 @@ type RehearsalReconciler struct {
 	// SignerImage is lodia-signer's image, the copy's sidecar as the API
 	// server's.
 	SignerImage string
-	// OperatorNamespace is the namespace the copy's NetworkPolicy admits.
+	// OperatorNamespace is the namespace whose operator pods the copy's
+	// NetworkPolicy admits.
 	OperatorNamespace string
 	// Network is the operator configuration's network section, the egress of
 	// the copy's NetworkPolicy.
@@ -88,6 +89,9 @@ type RehearsalReconciler struct {
 	// Resources are the operator configuration's defaults.resources, which
 	// the copy's API server and signer take as the tenant's do.
 	Resources map[string]lodiav1alpha1.Resources
+	// DiscoveryURL is the operator configuration's discovery.url, which the
+	// issuer of a ControlPlane with discovery Public is under.
+	DiscoveryURL string
 	// Druid reads the tenant's Etcd, whose quota and etcd resources the
 	// copy's etcd takes.
 	Druid *etcddruid.Engine
@@ -247,7 +251,7 @@ func (r *RehearsalReconciler) start(ctx context.Context, cp *lodiav1alpha1.Contr
 	if q := etcd.Quota(); q != nil {
 		quota = q.DeepCopy()
 	}
-	rendered := rendering{cp: cp, images: images, signerImage: r.SignerImage, endpoint: &cp.Status.Endpoint, etcd: cp.Status.Datastore.Endpoints, defaults: r.Resources}
+	rendered := rendering{cp: cp, images: images, signerImage: r.SignerImage, endpoint: &cp.Status.Endpoint, etcd: cp.Status.Datastore.Endpoints, defaults: r.Resources, issuers: listedIssuers(cp, r.DiscoveryURL)}
 	pod := rendered.rehearsalCopy(version, cp.Generation, quota, etcd.Resources())
 	policy := copyPolicy(cp, r.OperatorNamespace, r.Network)
 	if held, err := r.policyHeld(ctx, cp, policy); err != nil || held != "" {

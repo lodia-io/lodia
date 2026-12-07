@@ -732,7 +732,7 @@ func formedControlPlane(t *testing.T, ns, name string) *lodiav1alpha1.ControlPla
 
 func runSampler(t *testing.T, ns string, dial func(context.Context, *etcddruid.Store) (*clientv3.Client, error)) *datastore.SampleReconciler {
 	t.Helper()
-	options, err := operator.Cache(false)
+	options, err := operator.Cache(false, operator.DiscoveryConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}

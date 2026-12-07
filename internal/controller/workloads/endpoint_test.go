@@ -7,9 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -90,16 +88,30 @@ func endpointFlags(t *testing.T, cp *lodiav1alpha1.ControlPlane) string {
 }
 
 func flagsFor(e lodiav1alpha1.EndpointStatus) string {
-	url := strings.TrimSuffix("https://"+net.JoinHostPort(e.APIServer.Host, strconv.Itoa(int(e.APIServer.Port))), ":443")
-	return "--advertise-address=" + e.InCluster.Host + " --service-account-issuer=" + url + " --service-account-jwks-uri=" + url + "/openid/v1/jwks"
+	return "--advertise-address=" + e.InCluster.Host + " --service-account-issuer=" + defaultIssuer + " --service-account-jwks-uri=" + defaultIssuer + "/openid/v1/jwks"
 }
 
-func expectUnrenderedMove(t *testing.T, cp *lodiav1alpha1.ControlPlane, before lodiav1alpha1.EndpointStatus, host string) lodiav1alpha1.EndpointStatus {
+const (
+	defaultIssuer = "https://kubernetes.default.svc.cluster.local"
+	movedHost     = "192.0.2.77"
+)
+
+func movedFrom(before lodiav1alpha1.EndpointStatus, reader client.Reader) movedTo {
+	return movedTo{Reader: reader, from: before.APIServer.Host, to: movedHost}
+}
+
+func operatorMoved(before lodiav1alpha1.EndpointStatus, rev string) *workloads.Reconciler {
+	r := operatorAt(unpaused(), rev)
+	r.Reader = movedFrom(before, apiReader)
+	return r
+}
+
+func expectUnrenderedMove(t *testing.T, cp *lodiav1alpha1.ControlPlane, before lodiav1alpha1.EndpointStatus) lodiav1alpha1.EndpointStatus {
 	t.Helper()
 	fresh := get(t, cp)
 	moved := fresh.Status.Endpoint
-	if moved.APIServer.Host != host {
-		t.Fatalf("status.endpoint is %+v before the move's render, want the API server at %s", moved, host)
+	if moved.APIServer.Host != movedHost {
+		t.Fatalf("status.endpoint is %+v before the move's render, want the API server at %s", moved, movedHost)
 	}
 	if got := endpointFlags(t, cp); got != flagsFor(before) {
 		t.Fatalf("the passes before the move's render left kube-apiserver with %s, want %s", got, flagsFor(before))
@@ -132,7 +144,7 @@ func TestAHeldNodePortEndpointThatMovesIsGrantedAtOnceAndRendered(t *testing.T) 
 	held.Reader = movedTo{Reader: apiReader, from: before.APIServer.Host, to: "192.0.2.77"}
 	passOf(t, held, cp)
 	passOf(t, held, cp)
-	moved := expectUnrenderedMove(t, cp, before, "192.0.2.77")
+	moved := expectUnrenderedMove(t, cp, before)
 	granted := operatorAt(unpaused(), next)
 	granted.Reader = held.Reader
 	expectGrantedAndRendered(t, cp, granted, moved)
@@ -154,29 +166,35 @@ func TestAHeldNodePortEndpointLostForAPassThenMovedIsGrantedAtOnce(t *testing.T)
 	held := operatorAt(unpaused(), next)
 	held.Reader = movedTo{Reader: apiReader, from: before.APIServer.Host, to: "192.0.2.77"}
 	passOf(t, held, cp)
-	moved := expectUnrenderedMove(t, cp, before, "192.0.2.77")
+	moved := expectUnrenderedMove(t, cp, before)
 	granted := operatorAt(unpaused(), next)
 	granted.Reader = held.Reader
 	expectGrantedAndRendered(t, cp, granted, moved)
 }
 
-func TestAHeldLoadBalancerEndpointThatMovesIsGrantedAtOnceAndRendered(t *testing.T) {
+func TestOutsideNodePortModeWorkloadsReportsNoEndpointAndAMoveWaitsForTheWindow(t *testing.T) {
 	cp := running(t, closedWindow)
-	before := reportsItsEndpoint(t, cp)
 	pause(t, cp)
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: "203.0.113.20"})
 	held := operatorAt(unpaused(), next)
 	passOf(t, held, cp)
 	passOf(t, held, cp)
-	moved := expectUnrenderedMove(t, cp, before, "203.0.113.20")
-	expectGrantedAndRendered(t, cp, operatorAt(unpaused(), next), moved)
+	fresh := get(t, cp)
+	if fresh.Status.Endpoint.APIServer.Host != "203.0.113.20" || renderedEndpoint(fresh) != (lodiav1alpha1.EndpointStatus{}) {
+		t.Fatalf("a held loadBalancer pass published %+v and reported %+v, want the move published and no report", fresh.Status.Endpoint, renderedEndpoint(fresh))
+	}
+	if got := endpointFlags(t, cp); got != "--advertise-address=240.0.0.1 --service-account-issuer="+defaultIssuer+" --service-account-jwks-uri="+defaultIssuer+"/openid/v1/jwks" {
+		t.Errorf("the API server's template follows the load balancer: %s", got)
+	}
+	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != revision || after.Status.Target.ScheduledFor == nil {
+		t.Errorf("Lifecycle left status.target at %+v in a closed window on a loadBalancer move Workloads does not report, want %s scheduled for the window", after.Status.Target, revision)
+	}
 }
 
-func movedByTheGrantedRevision(t *testing.T, cp *lodiav1alpha1.ControlPlane, status func(*appsv1.DeploymentStatus, int32)) {
+func movedByTheGrantedRevision(t *testing.T, cp *lodiav1alpha1.ControlPlane, before lodiav1alpha1.EndpointStatus, status func(*appsv1.DeploymentStatus, int32)) {
 	t.Helper()
 	pause(t, cp)
-	setIngress(t, cp, corev1.LoadBalancerIngress{IP: "203.0.113.20"})
-	granted := operatorAt(unpaused(), revision)
+	granted := operatorMoved(before, revision)
 	passOf(t, granted, cp)
 	setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) {
 		d := deployment(t, cp, "kube-apiserver")
@@ -186,8 +204,8 @@ func movedByTheGrantedRevision(t *testing.T, cp *lodiav1alpha1.ControlPlane, sta
 	passOf(t, granted, cp)
 	fresh := get(t, cp)
 	moved := fresh.Status.Endpoint
-	if moved.APIServer.Host != "203.0.113.20" {
-		t.Fatalf("status.endpoint is %+v, want the API server at 203.0.113.20", moved)
+	if moved.APIServer.Host != movedHost {
+		t.Fatalf("status.endpoint is %+v, want the API server at %s", moved, movedHost)
 	}
 	if got := endpointFlags(t, cp); got != flagsFor(moved) {
 		t.Fatalf("the granted pass rendered kube-apiserver with %s, want %s", got, flagsFor(moved))
@@ -198,9 +216,8 @@ func movedByTheGrantedRevision(t *testing.T, cp *lodiav1alpha1.ControlPlane, sta
 }
 
 func TestAReleaseDuringTheRollOfAMoveTheGrantedRevisionRenderedWaitsForItsWindow(t *testing.T) {
-	cp := running(t, closedWindow)
-	reportsItsEndpoint(t, cp)
-	movedByTheGrantedRevision(t, cp, func(s *appsv1.DeploymentStatus, total int32) {
+	cp := runningOnNodePort(t, closedWindow)
+	movedByTheGrantedRevision(t, cp, reportsItsEndpoint(t, cp), func(s *appsv1.DeploymentStatus, total int32) {
 		s.Replicas, s.UpdatedReplicas, s.ReadyReplicas, s.AvailableReplicas = 2*total, total, total, total
 	})
 	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != revision || after.Status.Target.ScheduledFor == nil {
@@ -209,9 +226,8 @@ func TestAReleaseDuringTheRollOfAMoveTheGrantedRevisionRenderedWaitsForItsWindow
 }
 
 func TestAReleaseOverAMovesRollPastItsDeadlineIsNotGranted(t *testing.T) {
-	cp := running(t, closedWindow)
-	reportsItsEndpoint(t, cp)
-	movedByTheGrantedRevision(t, cp, func(s *appsv1.DeploymentStatus, total int32) {
+	cp := runningOnNodePort(t, closedWindow)
+	movedByTheGrantedRevision(t, cp, reportsItsEndpoint(t, cp), func(s *appsv1.DeploymentStatus, total int32) {
 		s.Replicas, s.UpdatedReplicas, s.ReadyReplicas, s.AvailableReplicas = total+1, 1, total, total
 		s.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded"}}
 	})
@@ -226,18 +242,17 @@ func TestAHeldAPIServerDeploymentCreatedAgainAtAMovedEndpointIsStillGrantedAtOnc
 		rolled bool
 	}{{"Lifecycle right after the move", false}, {"Lifecycle once the created Deployment rolled", true}} {
 		t.Run(c.name, func(t *testing.T) {
-			cp := running(t, closedWindow)
+			cp := runningOnNodePort(t, closedWindow)
 			before := reportsItsEndpoint(t, cp)
 			pause(t, cp)
-			setIngress(t, cp, corev1.LoadBalancerIngress{IP: "203.0.113.20"})
 			if err := k8s.Delete(t.Context(), deployment(t, cp, "kube-apiserver")); err != nil {
 				t.Fatal(err)
 			}
-			held := operatorAt(unpaused(), next)
+			held := operatorMoved(before, next)
 			passOf(t, held, cp)
 			moved := get(t, cp).Status.Endpoint
-			if got := endpointFlags(t, cp); moved.APIServer.Host != "203.0.113.20" || got != flagsFor(moved) {
-				t.Fatalf("the held pass published %+v and created kube-apiserver with %s, want it created at the API server at 203.0.113.20", moved, got)
+			if got := endpointFlags(t, cp); moved.APIServer.Host != movedHost || got != flagsFor(moved) {
+				t.Fatalf("the held pass published %+v and created kube-apiserver with %s, want it created at the API server at %s", moved, got, movedHost)
 			}
 			if c.rolled {
 				markAvailable(t, deployment(t, cp, "kube-apiserver"))
@@ -247,14 +262,14 @@ func TestAHeldAPIServerDeploymentCreatedAgainAtAMovedEndpointIsStillGrantedAtOnc
 				t.Fatalf("status.components.apiServer.endpoint is %+v after the held passes, want %+v", got, before)
 			}
 			if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != next || after.Status.Target.ScheduledFor != nil {
-				t.Errorf("Lifecycle left status.target at %+v outside the window, while Tenant renders the endpoint before the move; want %s at once", after.Status.Target, next)
+				t.Errorf("Lifecycle left status.target at %+v outside the window, while the granted revision renders the endpoint before the move; want %s at once", after.Status.Target, next)
 			}
 		})
 	}
 }
 
 func TestAReleaseOverAMoveWhoseRenderIsRefusedIsGrantedAtOnceOnceTheRefusalEnds(t *testing.T) {
-	cp := running(t, closedWindow)
+	cp := runningOnNodePort(t, closedWindow)
 	before := reportsItsEndpoint(t, cp)
 	pause(t, cp)
 	configuration := testenv.RefusingWebhook(testenv.Uncallable(), admissionregistrationv1.RuleWithOperations{
@@ -274,14 +289,13 @@ func TestAReleaseOverAMoveWhoseRenderIsRefusedIsGrantedAtOnceOnceTheRefusalEnds(
 		}
 		return nil
 	})
-	setIngress(t, cp, corev1.LoadBalancerIngress{IP: "203.0.113.20"})
-	granted := operatorAt(unpaused(), revision)
+	granted := operatorMoved(before, revision)
 	if _, err := granted.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
 		t.Fatalf("a granted pass whose API server Deployment the webhook refuses returned %v, want the refusal", err)
 	}
 	fresh := get(t, cp)
-	if fresh.Status.Endpoint.APIServer.Host != "203.0.113.20" {
-		t.Fatalf("status.endpoint is %+v, want the API server at 203.0.113.20", fresh.Status.Endpoint)
+	if fresh.Status.Endpoint.APIServer.Host != movedHost {
+		t.Fatalf("status.endpoint is %+v, want the API server at %s", fresh.Status.Endpoint, movedHost)
 	}
 	if got := endpointFlags(t, cp); got != flagsFor(before) {
 		t.Fatalf("the refused pass left kube-apiserver with %s, want %s", got, flagsFor(before))
@@ -295,8 +309,8 @@ func TestAReleaseOverAMoveWhoseRenderIsRefusedIsGrantedAtOnceOnceTheRefusalEnds(
 	if err := k8s.Delete(t.Context(), configuration); err != nil {
 		t.Fatal(err)
 	}
-	refusalEnds(t, cp, operatorAt(unpaused(), next))
-	expectGrantedAndRendered(t, cp, operatorAt(unpaused(), next), fresh.Status.Endpoint)
+	refusalEnds(t, cp, operatorMoved(before, next))
+	expectGrantedAndRendered(t, cp, operatorMoved(before, next), fresh.Status.Endpoint)
 }
 
 func refusalEnds(t *testing.T, cp *lodiav1alpha1.ControlPlane, held *workloads.Reconciler) {
@@ -338,15 +352,14 @@ func TestAGrantedPassThatStopsAtItsServiceKeepsTheReportUntilTheReleaseRendersTh
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			cp := running(t, closedWindow)
+			cp := runningOnNodePort(t, closedWindow)
 			before := reportsItsEndpoint(t, cp)
 			pause(t, cp)
-			setIngress(t, cp, corev1.LoadBalancerIngress{IP: "203.0.113.20"})
-			passOf(t, operatorAt(unpaused(), next), cp)
-			moved := expectUnrenderedMove(t, cp, before, "203.0.113.20")
+			passOf(t, operatorMoved(before, next), cp)
+			moved := expectUnrenderedMove(t, cp, before)
 			grant(t, cp, next)
 			stops := interceptor.NewClient(unpaused(), c.funcs(cp))
-			r := &workloads.Reconciler{Client: stops, Reader: stops, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Resources: resources, Revision: next}
+			r := &workloads.Reconciler{Client: stops, Reader: movedFrom(before, stops), SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Resources: resources, Revision: next}
 			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil && !apistatus.Refused(err) {
 				t.Fatal(err)
 			}
@@ -360,8 +373,8 @@ func TestAGrantedPassThatStopsAtItsServiceKeepsTheReportUntilTheReleaseRendersTh
 			if after := lifecyclePassThrough(t, unpaused(), cp, later); after.Status.Target.OperatorRevision != next {
 				t.Fatalf("Lifecycle at %s granted %s at once over the refusal", later, after.Status.Target.OperatorRevision)
 			}
-			refusalEnds(t, cp, operatorAt(unpaused(), later))
-			expectGrantedAndRendered(t, cp, operatorAt(unpaused(), later), moved)
+			refusalEnds(t, cp, operatorMoved(before, later))
+			expectGrantedAndRendered(t, cp, operatorMoved(before, later), moved)
 		})
 	}
 }
@@ -374,19 +387,18 @@ func TestAMoveTheGrantedRevisionWaitedOnIsRenderedOnceAReleaseHoldsIt(t *testing
 		{lodiav1alpha1.ConditionCertificatesReady, "Issuing"},
 	} {
 		t.Run(input.condition, func(t *testing.T) {
-			cp := running(t, closedWindow)
+			cp := runningOnNodePort(t, closedWindow)
 			before := reportsItsEndpoint(t, cp)
 			pause(t, cp)
 			setFalse(t, cp, input.condition, input.reason)
-			setIngress(t, cp, corev1.LoadBalancerIngress{IP: "203.0.113.20"})
-			passOf(t, operatorAt(unpaused(), revision), cp)
-			moved := expectUnrenderedMove(t, cp, before, "203.0.113.20")
+			passOf(t, operatorMoved(before, revision), cp)
+			moved := expectUnrenderedMove(t, cp, before)
 			setTrue(t, cp, input.condition, "Fine")
-			held := operatorAt(unpaused(), next)
+			held := operatorMoved(before, next)
 			passOf(t, held, cp)
 			passOf(t, held, cp)
-			expectUnrenderedMove(t, cp, before, "203.0.113.20")
-			expectGrantedAndRendered(t, cp, operatorAt(unpaused(), next), moved)
+			expectUnrenderedMove(t, cp, before)
+			expectGrantedAndRendered(t, cp, operatorMoved(before, next), moved)
 		})
 	}
 }
@@ -419,39 +431,37 @@ func TestEveryReleaseDuringAWaitAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t *
 			}},
 	} {
 		t.Run(input.name, func(t *testing.T) {
-			cp := running(t, closedWindow)
+			cp := runningOnNodePort(t, closedWindow)
 			before := reportsItsEndpoint(t, cp)
 			pause(t, cp)
 			input.wait(t, cp)
-			setIngress(t, cp, corev1.LoadBalancerIngress{IP: "203.0.113.20"})
-			passOf(t, operatorAt(unpaused(), revision), cp)
-			moved := expectUnrenderedMove(t, cp, before, "203.0.113.20")
+			passOf(t, operatorMoved(before, revision), cp)
+			moved := expectUnrenderedMove(t, cp, before)
 			for _, release := range []string{next, later} {
 				if after := lifecyclePassThrough(t, unpaused(), cp, release); after.Status.Target.OperatorRevision != revision || after.Status.Target.ScheduledFor == nil {
 					t.Fatalf("Lifecycle at %s left status.target at %+v while the granted revision waits for %s, want %s scheduled for the window", release, after.Status.Target, input.name, revision)
 				}
 			}
 			input.ends(t, cp)
-			passOf(t, operatorAt(unpaused(), later), cp)
-			expectUnrenderedMove(t, cp, before, "203.0.113.20")
-			expectGrantedAndRendered(t, cp, operatorAt(unpaused(), later), moved)
+			passOf(t, operatorMoved(before, later), cp)
+			expectUnrenderedMove(t, cp, before)
+			expectGrantedAndRendered(t, cp, operatorMoved(before, later), moved)
 		})
 	}
 }
 
 func TestAGrantedPassRefusedPastTheAPIServersDeploymentTakesUpTheMove(t *testing.T) {
-	cp := running(t, closedWindow)
-	reportsItsEndpoint(t, cp)
+	cp := runningOnNodePort(t, closedWindow)
+	before := reportsItsEndpoint(t, cp)
 	pause(t, cp)
 	binding := refuseScheduler(t, cp.Namespace)
-	setIngress(t, cp, corev1.LoadBalancerIngress{IP: "203.0.113.20"})
-	if err := heldPass(t, operatorAt(unpaused(), revision), cp); !apistatus.Refused(err) {
+	if err := heldPass(t, operatorMoved(before, revision), cp); !apistatus.Refused(err) {
 		t.Fatalf("a pass whose scheduler Deployment is refused returned %v", err)
 	}
 	fresh := get(t, cp)
 	moved := fresh.Status.Endpoint
-	if got := endpointFlags(t, cp); moved.APIServer.Host != "203.0.113.20" || got != flagsFor(moved) {
-		t.Fatalf("the refused pass published %+v and rendered kube-apiserver with %s, want both at 203.0.113.20", moved, got)
+	if got := endpointFlags(t, cp); moved.APIServer.Host != movedHost || got != flagsFor(moved) {
+		t.Fatalf("the refused pass published %+v and rendered kube-apiserver with %s, want both at %s", moved, got, movedHost)
 	}
 	if got := renderedEndpoint(fresh); got != moved {
 		t.Fatalf("status.components.apiServer.endpoint is %+v after a pass refused past the API server's Deployment, want %+v", got, moved)
@@ -459,32 +469,31 @@ func TestAGrantedPassRefusedPastTheAPIServersDeploymentTakesUpTheMove(t *testing
 	if err := k8s.Delete(t.Context(), binding); err != nil {
 		t.Fatal(err)
 	}
-	refusalEnds(t, cp, operatorAt(unpaused(), next))
+	refusalEnds(t, cp, operatorMoved(before, next))
 	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != revision || after.Status.Target.ScheduledFor == nil {
 		t.Errorf("Lifecycle at %s left status.target at %+v in a closed window, over a move the granted revision rendered; want %s, scheduled for the window", next, after.Status.Target, revision)
 	}
 }
 
 func TestAHeldPassWhoseCreationIsRefusedKeepsTheReport(t *testing.T) {
-	cp := running(t, closedWindow)
+	cp := runningOnNodePort(t, closedWindow)
 	before := reportsItsEndpoint(t, cp)
 	pause(t, cp)
 	creates := refusePolicyCreates(t, cp.Namespace)
 	if err := k8s.Delete(t.Context(), &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: "dev-kube-scheduler"}}); err != nil {
 		t.Fatal(err)
 	}
-	setIngress(t, cp, corev1.LoadBalancerIngress{IP: "203.0.113.20"})
-	held := operatorAt(unpaused(), next)
+	held := operatorMoved(before, next)
 	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
 		t.Fatalf("a held pass whose creation is refused returned %v", err)
 	}
-	moved := expectUnrenderedMove(t, cp, before, "203.0.113.20")
+	moved := expectUnrenderedMove(t, cp, before)
 	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != revision {
 		t.Fatalf("Lifecycle at %s granted %s at once over a refused creation", next, after.Status.Target.OperatorRevision)
 	}
 	admitted(t, creates, cp.Namespace)
 	refusalEnds(t, cp, held)
-	expectGrantedAndRendered(t, cp, operatorAt(unpaused(), next), moved)
+	expectGrantedAndRendered(t, cp, operatorMoved(before, next), moved)
 }
 
 func TestAGrantedPassStoppedBeforeTheAPIServersDeploymentKeepsTheReport(t *testing.T) {
@@ -514,37 +523,35 @@ func TestAGrantedPassStoppedBeforeTheAPIServersDeploymentKeepsTheReport(t *testi
 		}, lodiav1alpha1.ReasonRefused},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			cp := running(t, closedWindow)
+			cp := runningOnNodePort(t, closedWindow)
 			before := reportsItsEndpoint(t, cp)
 			pause(t, cp)
-			setIngress(t, cp, corev1.LoadBalancerIngress{IP: "203.0.113.20"})
 			stops := interceptor.NewClient(unpaused(), c.funcs(cp))
-			r := &workloads.Reconciler{Client: stops, Reader: stops, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
+			r := &workloads.Reconciler{Client: stops, Reader: movedFrom(before, stops), SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
 			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil && !apistatus.Refused(err) {
 				t.Fatal(err)
 			}
 			if a := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionAPIServerReady); a == nil || a.Reason != c.reason {
 				t.Fatalf("APIServerReady is %+v, want %s", a, c.reason)
 			}
-			expectUnrenderedMove(t, cp, before, "203.0.113.20")
+			expectUnrenderedMove(t, cp, before)
 		})
 	}
 }
 
 func TestAGrantedPassThatWritesTheAPIServersDeploymentForAMoveTakesItUpWhateverItReports(t *testing.T) {
-	const moved = "203.0.113.20"
-	jwt := oidc()
-	jwt[0].Issuer.URL = "https://" + moved
 	for _, c := range []struct {
 		name   string
-		spec   []func(*lodiav1alpha1.ControlPlaneSpec)
+		before func(*testing.T, *lodiav1alpha1.ControlPlane)
 		reader func(*testing.T, *lodiav1alpha1.ControlPlane) client.Reader
 		reason string
 	}{
-		{"AuthenticationInvalid, a JWT issuer at the address the load balancer moves to", []func(*lodiav1alpha1.ControlPlaneSpec){withJWT(jwt), closedWindow}, func(*testing.T, *lodiav1alpha1.ControlPlane) client.Reader {
+		{"AuthenticationInvalid, a JWT authenticator kube-apiserver refuses", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			update(t, cp, withJWT(oidc("user.nope == 'x'")))
+		}, func(*testing.T, *lodiav1alpha1.ControlPlane) client.Reader {
 			return apiReader
 		}, lodiav1alpha1.ReasonAuthenticationInvalid},
-		{"WaitingForTarget, the API server's report outside the table", []func(*lodiav1alpha1.ControlPlaneSpec){closedWindow}, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) client.Reader {
+		{"WaitingForTarget, the API server's report outside the table", func(*testing.T, *lodiav1alpha1.ControlPlane) {}, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) client.Reader {
 			d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-kube-apiserver"}}
 			byHand(t, d, func() { d.Spec.Template.Spec.Containers[0].Image = "registry.k8s.io/kube-apiserver:v1.33.2" })
 			return interceptor.NewClient(k8s, interceptor.Funcs{Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -559,12 +566,12 @@ func TestAGrantedPassThatWritesTheAPIServersDeploymentForAMoveTakesItUpWhateverI
 		}, lodiav1alpha1.ReasonWaitingForTarget},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			cp := running(t, c.spec...)
-			reportsItsEndpoint(t, cp)
+			cp := runningOnNodePort(t, closedWindow)
+			before := reportsItsEndpoint(t, cp)
 			pause(t, cp)
+			c.before(t, cp)
 			r := operatorAt(unpaused(), revision)
-			r.Reader = c.reader(t, cp)
-			setIngress(t, cp, corev1.LoadBalancerIngress{IP: moved})
+			r.Reader = movedFrom(before, c.reader(t, cp))
 			if err := heldPass(t, r, cp); err != nil && !apistatus.Refused(err) {
 				t.Fatal(err)
 			}
@@ -572,8 +579,8 @@ func TestAGrantedPassThatWritesTheAPIServersDeploymentForAMoveTakesItUpWhateverI
 			if a := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady); a == nil || a.Reason != c.reason {
 				t.Fatalf("APIServerReady is %+v, want %s", a, c.reason)
 			}
-			if got := endpointFlags(t, cp); fresh.Status.Endpoint.APIServer.Host != moved || got != flagsFor(fresh.Status.Endpoint) {
-				t.Fatalf("the pass published %+v and rendered kube-apiserver with %s, want both at %s", fresh.Status.Endpoint, got, moved)
+			if got := endpointFlags(t, cp); fresh.Status.Endpoint.APIServer.Host != movedHost || got != flagsFor(fresh.Status.Endpoint) {
+				t.Fatalf("the pass published %+v and rendered kube-apiserver with %s, want both at %s", fresh.Status.Endpoint, got, movedHost)
 			}
 			if got := renderedEndpoint(fresh); got != fresh.Status.Endpoint {
 				t.Errorf("status.components.apiServer.endpoint is %+v under %s, whose pass wrote the API server's Deployment for %+v", got, c.reason, fresh.Status.Endpoint)

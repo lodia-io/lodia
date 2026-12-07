@@ -84,6 +84,12 @@ func TestUsageExitsTwo(t *testing.T) {
 		{"an unknown flag on audit", []string{"audit", "--nope"}, "-nope"},
 		{"audit without --file", []string{"audit", "--position=p"}, "--file"},
 		{"audit without --position", []string{"audit", "--file=f"}, "--position"},
+		{"an unknown flag on discovery", []string{"discovery", "--nope"}, "-nope"},
+		{"discovery without --url", []string{"discovery", "--namespace=n"}, "--url"},
+		{"discovery without --namespace", []string{"discovery", "--url=https://oidc.lodia.test"}, "--namespace"},
+		{"discovery with a port in --url", []string{"discovery", "--url=https://oidc.lodia.test:443", "--namespace=n"}, "--url"},
+		{"discovery with a trailing / in --url", []string{"discovery", "--url=https://oidc.lodia.test/", "--namespace=n"}, "--url"},
+		{"discovery with http in --url", []string{"discovery", "--url=http://oidc.lodia.test", "--namespace=n"}, "--url"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stderr strings.Builder
@@ -94,6 +100,15 @@ func TestUsageExitsTwo(t *testing.T) {
 				t.Fatalf("stderr %q does not name %q", stderr.String(), tc.want)
 			}
 		})
+	}
+}
+
+func TestDiscoveryOutsideAClusterExitsOne(t *testing.T) {
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	t.Setenv("KUBERNETES_SERVICE_PORT", "")
+	var stderr strings.Builder
+	if code := run([]string{"discovery", "--url=https://oidc.lodia.test", "--namespace=n"}, &stderr); code != exitFailed {
+		t.Fatalf("exit %d, want %d; %s", code, exitFailed, stderr.String())
 	}
 }
 

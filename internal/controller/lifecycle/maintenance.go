@@ -15,6 +15,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/statusapply"
 	"go.lodia.io/lodia/internal/versions"
 )
@@ -191,7 +192,8 @@ func (f facts) maintain(c *change, ready *metav1.Condition) maintenance {
 // each kind where waiting would stall the owner or keep the tenant from
 // Ready; then, unless the owner has something to fix, the revision at once
 // for a moved endpoint while no refusal stands and the renderer whose report
-// it moved past can render, and all that remain in the window, while the
+// it moved past can render, or for a change of issuer whose second step may
+// be due, and all that remain in the window, while the
 // tenant is Ready with no rollout past its deadline standing, in one free
 // slot. A refusal no dry run of a held writer can try is no such thing to
 // fix: only the grant tries it.
@@ -220,7 +222,7 @@ func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, req
 	}
 	// RefusedBeforeHold holds this grant too: a grant over a refusal rolls the
 	// rest of the release outside the window for a first write that is refused.
-	if p.revision && endpointMoved(cp) && c.failed(f, m.revision, nil) == "" {
+	if p.revision && (endpointMoved(cp) || issuerStepDue(cp)) && c.failed(f, m.revision, nil) == "" {
 		m.revision, p.revision = f.revision, false
 		if !p.any() {
 			return
@@ -330,6 +332,17 @@ func endpointMoved(cp *lodiav1alpha1.ControlPlane) bool {
 	}
 	c, a := cp.Status.Components, cp.Status.Addons
 	return c != nil && moved(c.APIServer.Endpoint) && apiServerRenders(cp) || a != nil && moved(a.Endpoint) && tenantRenders(cp)
+}
+
+// issuerStepDue says whether the second step of a change of ServiceAccount
+// issuer may be due: a step under way while no component rolls and
+// Workloads' render gets past its waits. A release that lands between the two
+// steps would otherwise hold the second until the window, since the owner's
+// edit that brought the first was granted on Lifecycle's first pass after it;
+// a step stamped after its second rollout reads the same until Workloads'
+// next pass.
+func issuerStepDue(cp *lodiav1alpha1.ControlPlane) bool {
+	return len(contract.SteppingIssuers(cp.Status.ServiceAccount.Issuers)) > 0 && len(rollingOut(cp)) == 0 && apiServerRenders(cp)
 }
 
 // apiServerRenders says whether Workloads' render of the API server gets past

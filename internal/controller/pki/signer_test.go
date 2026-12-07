@@ -1442,7 +1442,7 @@ func TestASecretQuotaHoldsTheStagedSignerUntilItGoes(t *testing.T) {
 	before := secretOf(t, cp, "dev-client-ca").Data[lodiav1alpha1.CACertKey]
 	quota := fillSecretQuota(t, cp)
 
-	options, err := operator.Cache(false)
+	options, err := operator.Cache(false, operator.DiscoveryConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}

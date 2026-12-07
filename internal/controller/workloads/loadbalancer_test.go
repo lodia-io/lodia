@@ -63,7 +63,7 @@ func TestAnAddressMismatchBuildsTheTenantMovesNothingAndIsRepairedInPlace(t *tes
 		t.Errorf("status.endpoint is %+v while the load balancer is elsewhere, want %+v", e, want)
 	}
 	expectFlags(t, deployment(t, cp, "kube-apiserver").Spec.Template.Spec.Containers[0].Command,
-		"--advertise-address="+lbAddress, "--service-account-issuer=https://"+lbAddress)
+		"--advertise-address="+lbAddress, "--service-account-issuer="+defaultIssuer)
 
 	update(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.Endpoint.LoadBalancer.Annotations = map[string]string{"example.com/ip": lbAddress}

@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/statusapply"
 	"go.lodia.io/lodia/internal/versions"
@@ -284,6 +285,16 @@ func rollingOut(cp *lodiav1alpha1.ControlPlane) []string {
 		}
 	}
 	return rolling
+}
+
+// issuerStep names a change of ServiceAccount issuer under way.
+func issuerStep(cp *lodiav1alpha1.ControlPlane) []string {
+	issuers := cp.Status.ServiceAccount.Issuers
+	stepping := contract.SteppingIssuers(issuers)
+	if len(stepping) == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("kube-apiserver: a change of ServiceAccount issuer is under way, %s signing beside %s", issuers[0].URL, strings.Join(stepping, ", "))}
 }
 
 func lagging(cp *lodiav1alpha1.ControlPlane) []string {

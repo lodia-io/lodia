@@ -60,7 +60,7 @@ func TestAReportMovesOnlyToWhatTheAPIServerHolds(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := r.components(context.Background(), cp, controlled, nil)
+		got, err := r.components(context.Background(), cp, controlled, nil, false)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -1,3 +1,5 @@
+discovery:
+  url: https://oidc.lodia-discovery.test/lodia
 network:
   storeEgress:
     - to:

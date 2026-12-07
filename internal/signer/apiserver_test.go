@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/sakeys/sakeystest"
 	"go.lodia.io/lodia/internal/signer"
 )
 
@@ -40,7 +41,7 @@ func TestRotationUnderARunningAPIServer(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
 	socket := filepath.Join(socketDir, "s.sock")
 	keysDir := t.TempDir()
-	writeSecretVolume(t, keysDir, map[string][]byte{lodiav1alpha1.SigningKeyKey: privatePEM(t, k1)})
+	writeSecretVolume(t, keysDir, map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, k1)})
 
 	s := signer.New(keysDir, 8760*time.Hour, refreshHint, slog.New(slog.NewTextHandler(t.Output(), nil)))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -129,27 +130,27 @@ func TestRotationUnderARunningAPIServer(t *testing.T) {
 	}
 
 	t1 := token()
-	if got := tokenKID(t, t1); got != kid(t, k1) {
-		t.Fatalf("token signed by %s, want K1 %s", got, kid(t, k1))
+	if got := tokenKID(t, t1); got != sakeystest.KID(t, k1) {
+		t.Fatalf("token signed by %s, want K1 %s", got, sakeystest.KID(t, k1))
 	}
 	if !authenticated(t1) {
 		t.Fatal("K1 token not authenticated")
 	}
 
-	writeSecretVolume(t, keysDir, map[string][]byte{lodiav1alpha1.SigningKeyKey: privatePEM(t, k1), "verify-k2.pub": publicPEM(t, k2)})
-	waitFor(t, 30*time.Second, func() bool { return slices.Equal(jwks(), sorted(kid(t, k1), kid(t, k2))) })
+	writeSecretVolume(t, keysDir, map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, k1), "verify-k2.pub": sakeystest.PublicPEM(t, k2)})
+	waitFor(t, 30*time.Second, func() bool { return slices.Equal(jwks(), sorted(sakeystest.KID(t, k1), sakeystest.KID(t, k2))) })
 	t1ForStage2, t1ForStage3 := token(), token()
 	for _, tok := range []string{t1ForStage2, t1ForStage3} {
-		if got := tokenKID(t, tok); got != kid(t, k1) {
+		if got := tokenKID(t, tok); got != sakeystest.KID(t, k1) {
 			t.Fatalf("stage 1: token signed by %s, want K1", got)
 		}
 	}
 
-	writeSecretVolume(t, keysDir, map[string][]byte{lodiav1alpha1.SigningKeyKey: privatePEM(t, k2), "verify-k1.pub": publicPEM(t, k1)})
+	writeSecretVolume(t, keysDir, map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, k2), "verify-k1.pub": sakeystest.PublicPEM(t, k1)})
 	var t2 string
 	waitFor(t, 30*time.Second, func() bool {
 		t2 = token()
-		return tokenKID(t, t2) == kid(t, k2)
+		return tokenKID(t, t2) == sakeystest.KID(t, k2)
 	})
 	t2ForStage3 := token()
 	if !authenticated(t1ForStage2) {
@@ -162,8 +163,8 @@ func TestRotationUnderARunningAPIServer(t *testing.T) {
 		t.Fatal("stage 2: K2 token rejected")
 	}
 
-	writeSecretVolume(t, keysDir, map[string][]byte{lodiav1alpha1.SigningKeyKey: privatePEM(t, k2)})
-	waitFor(t, 5*time.Second, func() bool { return slices.Equal(kids(fetch(t, s)), []string{kid(t, k2)}) })
+	writeSecretVolume(t, keysDir, map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, k2)})
+	waitFor(t, 5*time.Second, func() bool { return slices.Equal(kids(fetch(t, s)), []string{sakeystest.KID(t, k2)}) })
 	time.Sleep(2 * refreshHint)
 	if authenticated(t1ForStage3) {
 		t.Fatal("stage 3: K1 token authenticated after one refresh hint")
@@ -171,7 +172,7 @@ func TestRotationUnderARunningAPIServer(t *testing.T) {
 	if !authenticated(t2ForStage3) {
 		t.Fatal("stage 3: K2 token rejected")
 	}
-	if got := jwks(); !slices.Equal(got, []string{kid(t, k2)}) {
+	if got := jwks(); !slices.Equal(got, []string{sakeystest.KID(t, k2)}) {
 		t.Fatalf("stage 3: jwks lists %v", got)
 	}
 	start := time.Now()

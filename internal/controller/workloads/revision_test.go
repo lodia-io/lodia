@@ -49,7 +49,10 @@ func highAvailability(spec *lodiav1alpha1.ControlPlaneSpec) {
 }
 
 func operatorAt(c client.WithWatch, rev string) *workloads.Reconciler {
-	return &workloads.Reconciler{Client: c, Reader: apiReader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, BackendTrafficPolicy: true, Network: network, Resources: resources, Revision: rev}
+	return &workloads.Reconciler{
+		Client: c, Reader: apiReader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, BackendTrafficPolicy: true, Network: network, Resources: resources, Revision: rev,
+		DiscoveryNamespace: discoveryNamespace, Secrets: k8s,
+	}
 }
 
 func passOf(t *testing.T, r *workloads.Reconciler, cp *lodiav1alpha1.ControlPlane) {
@@ -834,7 +837,7 @@ func TestAHeldPassReadsTheStoredRoutes(t *testing.T) {
 			return c.List(ctx, list, opts...)
 		},
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*lodiav1alpha1.ControlPlane); !ok {
+			if _, ok := obj.(*lodiav1alpha1.ControlPlane); !ok && key.Name != "dev-kube-apiserver" {
 				gets.Add(1)
 			}
 			return c.Get(ctx, key, obj, opts...)

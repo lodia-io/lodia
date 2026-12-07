@@ -25,6 +25,7 @@ spec:
     - kube-apiserver
     - --advertise-address=192.0.2.11
     - --allow-privileged=true
+    - --api-audiences=https://kubernetes.default.svc.cluster.local
     - --authentication-config=/etc/lodia/authentication/authentication-config.yaml
     - --authorization-mode=Node,RBAC
     - --client-ca-file=/etc/lodia/client-ca/ca.crt
@@ -48,8 +49,8 @@ spec:
     - --requestheader-group-headers=X-Remote-Group
     - --requestheader-username-headers=X-Remote-User
     - --secure-port=6443
-    - --service-account-issuer=https://192.0.2.11:31443
-    - --service-account-jwks-uri=https://192.0.2.11:31443/openid/v1/jwks
+    - --service-account-issuer=https://kubernetes.default.svc.cluster.local
+    - --service-account-jwks-uri=https://kubernetes.default.svc.cluster.local/openid/v1/jwks
     - --service-account-signing-endpoint=/run/signer/signer.sock
     - --service-cluster-ip-range=10.96.0.0/16
     - --shutdown-delay-duration=0s
@@ -370,6 +371,9 @@ spec:
     - namespaceSelector:
         matchLabels:
           kubernetes.io/metadata.name: lodia-system
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: lodia
     ports:
     - port: 6443
       protocol: TCP

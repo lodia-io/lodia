@@ -30,6 +30,7 @@ import (
 	"go.lodia.io/lodia/internal/authnconfig"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
+	publicdiscovery "go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/envoygateway"
 	"go.lodia.io/lodia/internal/etcddruid"
@@ -55,9 +56,6 @@ const (
 	// requestTimeout is kube-apiserver's default --request-timeout
 	// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/staging/src/k8s.io/apiserver/pkg/server/config.go#L453).
 	requestTimeout = time.Minute
-	// jwksPath is where kube-apiserver serves the ServiceAccount issuer's keys
-	// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/serviceaccount/openidmetadata.go#L44-L47).
-	jwksPath = "/openid/v1/jwks"
 
 	restartHashAnnotation = "lodia.io/restart-hash"
 	signerSocket          = "/run/signer/signer.sock"
@@ -370,6 +368,9 @@ type rendering struct {
 	network     egress.Network
 	// defaults are the operator configuration's defaults.resources.
 	defaults map[string]lodiav1alpha1.Resources
+	// issuers are the ServiceAccount issuers the API server accepts, the one
+	// it signs with first.
+	issuers []string
 	// held keeps a restored ControlPlane's controller manager at 0 replicas,
 	// with the pod template it runs once released.
 	held bool
@@ -390,6 +391,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 	flags := map[string]string{
 		"advertise-address":                           r.endpoint.InCluster.Host,
 		"allow-privileged":                            "true",
+		"api-audiences":                               defaultIssuer(cp),
 		"authentication-config":                       "/etc/lodia/authentication/" + authenticationFile,
 		"authorization-mode":                          "Node,RBAC",
 		"client-ca-file":                              "/etc/lodia/client-ca/" + lodiav1alpha1.CACertKey,
@@ -414,8 +416,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		"requestheader-group-headers":                 "X-Remote-Group",
 		"requestheader-username-headers":              "X-Remote-User",
 		"secure-port":                                 strconv.Itoa(kubernetesPort),
-		"service-account-issuer":                      issuer(cp, r.endpoint.APIServer),
-		"service-account-jwks-uri":                    publicURL(r.endpoint.APIServer) + jwksPath,
+		"service-account-jwks-uri":                    publicdiscovery.JWKSURI(r.issuers[0]),
 		"service-account-signing-endpoint":            signerSocket,
 		"service-cluster-ip-range":                    joined(cp.Spec.Network.ServiceCIDRs),
 		"shutdown-delay-duration":                     "0s",
@@ -439,7 +440,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 	container := corev1.Container{
 		Name:                     apiServer,
 		Image:                    r.images.APIServer,
-		Command:                  command(apiServer, flags, settings.ExtraArgs, settings.FeatureGates),
+		Command:                  command(apiServer, flags, map[string][]string{issuerFlag: r.issuers}, settings.ExtraArgs, settings.FeatureGates),
 		Ports:                    []corev1.ContainerPort{{Name: "https", ContainerPort: kubernetesPort, Protocol: corev1.ProtocolTCP}},
 		ReadinessProbe:           readinessProbe(contract.APIServerReadyzPath, intstr.FromString("https")),
 		LivenessProbe:            livenessProbe("/livez", intstr.FromString("https")),
@@ -487,7 +488,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 			"lease-namespace":           metav1.NamespacePublic,
 			"graceful-shutdown-timeout": konnectivityGrace.String(),
 			"keepalive-time":            "30s",
-		}, nil, nil),
+		}, nil, nil, nil),
 		Ports: []corev1.ContainerPort{{Name: "konnectivity", ContainerPort: konnectivityPort, Protocol: corev1.ProtocolTCP}},
 		StartupProbe: &corev1.Probe{
 			ProbeHandler:     corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(8134)}},
@@ -668,7 +669,7 @@ func (r rendering) controllerManager() *appsv1.Deployment {
 	container := corev1.Container{
 		Name:                     controllerManager,
 		Image:                    r.images.ControllerManager,
-		Command:                  command(controllerManager, flags, settings.ExtraArgs, settings.FeatureGates),
+		Command:                  command(controllerManager, flags, nil, settings.ExtraArgs, settings.FeatureGates),
 		LivenessProbe:            livenessProbe("/healthz", intstr.FromInt32(10257)),
 		StartupProbe:             startupProbe("/healthz", intstr.FromInt32(10257)),
 		TerminationMessagePolicy: messagePolicy(controllerManager),
@@ -708,7 +709,7 @@ func (r rendering) scheduler() *appsv1.Deployment {
 	container := corev1.Container{
 		Name:                     scheduler,
 		Image:                    r.images.Scheduler,
-		Command:                  command(scheduler, flags, settings.ExtraArgs, settings.FeatureGates),
+		Command:                  command(scheduler, flags, nil, settings.ExtraArgs, settings.FeatureGates),
 		ReadinessProbe:           readinessProbe("/readyz", intstr.FromInt32(10259)),
 		LivenessProbe:            livenessProbe("/livez", intstr.FromInt32(10259)),
 		StartupProbe:             startupProbe("/livez", intstr.FromInt32(10259)),
@@ -938,13 +939,14 @@ func apiServersEgress(cp *lodiav1alpha1.ControlPlane) networkingv1.NetworkPolicy
 
 // merged are the list flags whose tenant entries follow Lodia's rather than
 // replace them; the schema refuses the tenant every other flag Lodia sets.
-var merged = []string{"enable-admission-plugins", "controllers"}
+var merged = []string{"enable-admission-plugins", "controllers", "api-audiences"}
 
-// command puts the flags Lodia sets and the tenant's extra ones in a fixed
-// order, so an unchanged ControlPlane renders the same pod template. An
-// extra entry under the name of a flag Lodia sets never replaces it: one the
-// schema refused only after it was stored stays valid until it changes.
-func command(binary string, flags map[string]string, extra map[string]lodiav1alpha1.FlagValue, gates map[string]bool) []string {
+// command puts the flags Lodia sets, those it repeats, each value in its
+// order, and the tenant's extra ones in a fixed order, so an unchanged
+// ControlPlane renders the same pod template. An extra entry under the name
+// of a flag Lodia sets never replaces it: one the schema refused only after
+// it was stored stays valid until it changes.
+func command(binary string, flags map[string]string, repeated map[string][]string, extra map[string]lodiav1alpha1.FlagValue, gates map[string]bool) []string {
 	all := maps.Clone(flags)
 	for name, extraValue := range extra {
 		value := string(extraValue)
@@ -970,9 +972,16 @@ func command(binary string, flags map[string]string, extra map[string]lodiav1alp
 		}
 		all["feature-gates"] = strings.Join(pairs, ",")
 	}
+	values := map[string][]string{}
+	for name, value := range all {
+		values[name] = []string{value}
+	}
+	maps.Copy(values, repeated)
 	out := []string{binary}
-	for _, name := range slices.Sorted(maps.Keys(all)) {
-		out = append(out, "--"+name+"="+all[name])
+	for _, name := range slices.Sorted(maps.Keys(values)) {
+		for _, value := range values[name] {
+			out = append(out, "--"+name+"="+value)
+		}
 	}
 	return out
 }

@@ -35,10 +35,10 @@ func main() {
 	flag.StringVar(&signerImage, "signer-image", "", "Image of lodia-signer, the API server's ServiceAccount token signer; required.")
 	flag.StringVar(&tunnelImage, "tunnel-image", "", "Image of lodia-tunnel, the gate before every API server, its sidecar in gateway mode and apiserver-proxy on the nodes of a gateway tenant and of a loadBalancer tenant without an IP host; required.")
 	flag.StringVar(&etcdDruidVersion, "etcd-druid-version", "", "Version of etcd-druid, what follows the repository and its colon in its image, a digest included, which the operator revision covers; required.")
-	flag.StringVar(&etcdDruidNamespace, "etcd-druid-namespace", "", "Namespace etcd-druid runs in, whose pods each etcd's NetworkPolicy admits to the backup-restore sidecar; required.")
+	flag.StringVar(&etcdDruidNamespace, "etcd-druid-namespace", "", "Namespace etcd-druid runs in, whose etcd-druid pods each etcd's NetworkPolicy admits to the client port and the backup-restore sidecar; required.")
 	flag.DurationVar(&etcdDruidStatusSync, "etcd-druid-status-sync-period", 0, "How often etcd-druid syncs an Etcd's status, its etcdStatusSyncPeriod, which the Datastore controller polls a rollout at and Lifecycle's settling time counts; required.")
 	flag.StringVar(&etcdDruidDeployment, "etcd-druid-deployment", "", "Name of etcd-druid's Deployment in --etcd-druid-namespace, which must run --etcd-druid-version in every replica before an etcd is handed to it under a new operator revision; required.")
-	flag.StringVar(&operatorNamespace, "operator-namespace", "", "Namespace the operator runs in, whose pods each etcd's NetworkPolicy admits to the client port; required.")
+	flag.StringVar(&operatorNamespace, "operator-namespace", "", "Namespace the operator runs in, whose operator pods each etcd's NetworkPolicy admits to the client port and a rehearsal's copy to its API server; required.")
 	opts := zap.Options{}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
@@ -103,7 +103,7 @@ func main() {
 	if webhook != "" {
 		log.Info("the configuration's network section cannot be tried: "+apistatus.Unsupported(webhook), "webhook", webhook)
 	}
-	cache, err := operator.Cache(served.GatewayAPI)
+	cache, err := operator.Cache(served.GatewayAPI, config.Discovery)
 	if err != nil {
 		log.Error(err, "build the cache options")
 		os.Exit(1)

@@ -63,6 +63,11 @@ func ParseEtcdCertificateSecretName(controlPlane, name string) (EtcdCertificateR
 // etcd certificates name and whose samples the metrics collector serves.
 func EtcdName(controlPlane string) string { return controlPlane + "-etcd" }
 
+// OperatorPods are the labels the chart gives the operator's pods, which the
+// etcd's NetworkPolicy and a rehearsal's copy's admit from the operator's
+// namespace.
+func OperatorPods() map[string]string { return map[string]string{"app.kubernetes.io/name": "lodia"} }
+
 // BackupSealKey is the etcd key the backup reconciler puts into the
 // source's etcd before it copies the Backup, and that the Datastore
 // controller requires in the restored etcd.
@@ -80,6 +85,21 @@ func Refusals() []string {
 		lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere, lodiav1alpha1.ReasonAuthenticationInvalid,
 		lodiav1alpha1.ReasonSecretNotFound, lodiav1alpha1.ReasonRefusedBeforeHold,
 	}
+}
+
+// SteppingIssuers are the ServiceAccount issuers of a change under way in
+// list, status.serviceAccount.issuers, as Workloads writes it: each entry
+// after the first without stoppedSigningTime, which Workloads takes in two
+// rollouts of the API server and stamps once the second is done
+// (docs/decisions/service-account-issuer.md).
+func SteppingIssuers(list []lodiav1alpha1.ServiceAccountIssuer) []string {
+	var out []string
+	for i := 1; i < len(list); i++ {
+		if list[i].StoppedSigningTime == nil {
+			out = append(out, list[i].URL)
+		}
+	}
+	return out
 }
 
 // The values beside the names that one controller renders and another relies

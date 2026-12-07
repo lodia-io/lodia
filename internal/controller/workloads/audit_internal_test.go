@@ -27,7 +27,7 @@ func auditedTenant(audit lodiav1alpha1.Audit) rendering {
 			APIServer: &lodiav1alpha1.APIServer{Audit: audit},
 		},
 	}
-	return rendering{cp: cp, tunnelImage: "registry.example/lodia-tunnel:test", endpoint: &lodiav1alpha1.EndpointStatus{}, etcd: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team.svc", Port: 2379}}}
+	return rendering{cp: cp, tunnelImage: "registry.example/lodia-tunnel:test", endpoint: &lodiav1alpha1.EndpointStatus{}, etcd: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team.svc", Port: 2379}}, issuers: []string{defaultURL}}
 }
 
 func TestAnAuditedAPIServerWritesItsEventsToAFileTheLastSidecarCopies(t *testing.T) {

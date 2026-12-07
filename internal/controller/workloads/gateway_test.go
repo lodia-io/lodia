@@ -106,8 +106,8 @@ func TestAGatewayControlPlaneRunsBehindItsListener(t *testing.T) {
 	}
 
 	pod := deployment(t, cp, "kube-apiserver").Spec.Template.Spec
-	expectFlags(t, pod.Containers[0].Command, "--advertise-address=240.0.0.1", "--service-account-issuer=https://api.dev."+zone,
-		"--service-account-jwks-uri=https://api.dev."+zone+"/openid/v1/jwks")
+	expectFlags(t, pod.Containers[0].Command, "--advertise-address=240.0.0.1", "--service-account-issuer="+defaultIssuer,
+		"--service-account-jwks-uri="+defaultIssuer+"/openid/v1/jwks")
 	var sidecars []string
 	for _, c := range pod.InitContainers {
 		sidecars = append(sidecars, c.Name)
@@ -195,7 +195,7 @@ func TestTheAdvertiseAddressAndTheListenersPortArePublished(t *testing.T) {
 		})
 	})
 	expectFlags(t, eventuallyDeployment(t, cp, "kube-apiserver").Spec.Template.Spec.Containers[0].Command, "--advertise-address=198.51.100.7",
-		"--service-account-issuer=https://api.dev."+zone+":8443", "--service-account-jwks-uri=https://api.dev."+zone+":8443/openid/v1/jwks")
+		"--service-account-issuer="+defaultIssuer, "--service-account-jwks-uri="+defaultIssuer+"/openid/v1/jwks")
 }
 
 func TestEveryListenerCheckIsGatewayUnsupported(t *testing.T) {

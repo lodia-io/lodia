@@ -1,13 +1,17 @@
 {{- define "lodia.selectorLabels" -}}
-app.kubernetes.io/name: {{ .Chart.Name }}
+app.kubernetes.io/name: lodia
 app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
+{{- define "lodia.releaseLabels" -}}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{- end }}
 
 {{- define "lodia.labels" -}}
 {{ include "lodia.selectorLabels" . }}
-app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
-app.kubernetes.io/managed-by: {{ .Release.Service }}
-helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
+{{ include "lodia.releaseLabels" . }}
 {{- end }}
 
 {{- define "lodia.image" -}}
@@ -32,4 +36,14 @@ etcd-druid
 {{- else -}}
 {{ required "etcdDruidDeployment must name etcd-druid's Deployment while etcdDruid.enabled is false" .Values.etcdDruidDeployment }}
 {{- end -}}
+{{- end }}
+
+{{- define "lodia.discoverySelectorLabels" -}}
+app.kubernetes.io/name: lodia-discovery
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
+{{- define "lodia.discoveryLabels" -}}
+{{ include "lodia.discoverySelectorLabels" . }}
+{{ include "lodia.releaseLabels" . }}
 {{- end }}

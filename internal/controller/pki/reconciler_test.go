@@ -82,7 +82,7 @@ func TestMain(m *testing.M) {
 
 func TestALoadBalancerControlPlaneWaitsForItsEndpoint(t *testing.T) {
 	cp := controlPlane(t, "pki-manager")
-	options, err := operator.Cache(false)
+	options, err := operator.Cache(false, operator.DiscoveryConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}

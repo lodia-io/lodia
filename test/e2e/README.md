@@ -349,6 +349,23 @@ The test, in order:
    `team-gw-c`, with hostnames of its own, then turns `Ready`, which Health's probe through the Gateway proves, while Envoy's `listener_manager.lds.update_rejected`, read through a port-forward from its admin interface on `127.0.0.1:19000` ([bootstrap.go](https://github.com/envoyproxy/gateway/blob/v1.9.3/internal/xds/bootstrap/bootstrap.go#L35-L38)), stays 0 and `update_success` rises; the test fails if either is missing.
    Deleting `team-gw-a` hands the hostnames to `team-gw-b`, whose `RoutesReady` turns True with its three routes, and which turns `Ready`.
 
+## Public discovery
+
+`TestPublicDiscoveryOnKind` checks a tenant's ServiceAccount issuer made public ([service-account-issuer](../../docs/decisions/service-account-issuer.md), [public-discovery](../../docs/decisions/public-discovery.md)) on every pull request, behind the `gateway` build tag beside the gateway gate, whose setup installs Envoy Gateway; `make e2e-gateway` runs both.
+Every suite installs the chart with `discovery.url` `https://oidc.lodia-discovery.test/lodia` from [`testdata/values.yaml`](testdata/values.yaml), so the discovery server runs in `lodia-discovery` and the operator runs with the URL in every suite.
+
+The test, in order:
+
+1. It exposes the discovery server as a platform does: a Gateway of its own in `lodia-e2e-discovery-gateway` at the kind node's address, with an `HTTPS` listener on 8443 for `oidc.lodia-discovery.test`, a host outside the tenants' `*.lodia.test`, its certificate from a CA of the test's, routes allowed from `lodia-discovery` alone, and an `HTTPRoute` there to the Service `lodia-discovery` on port 80 with no rewrite.
+   The test's relying party dials the Gateway's address for that host and trusts that CA, since nothing on the runner resolves it.
+2. The `ControlPlane` `team-discovery`, in `nodePort` mode as the phase 1 gate's, is created.
+3. A ServiceAccount `writer` in `lodia-e2e-discovery-writer`, granted `create` and `delete` on ConfigMaps in `lodia-discovery`, is refused a ConfigMap labelled `lodia.io/control-plane` there with the write policy's message, and creates and deletes an unlabelled one.
+4. Once the tenant is `Ready`, the test asks a token for the tenant's ServiceAccount `default/workload` through `TokenRequest`, which names the default issuer, and calls `SelfSubjectReview` with it five times a second while it sets `serviceAccount.discovery: Public`; at each of those ticks it also asks a new token and calls `SelfSubjectReview` with that one, each call on a connection of its own, so that a token one replica signs reaches old and new replicas alike, and a change in one rollout, whose new replicas sign with an issuer the old ones do not accept, shows as a `401`.
+   Once `status.serviceAccount.issuers` lists the public issuer signing and the default one stopped, and `Ready` is True at the new generation, it logs how long the two rollouts took and how the calls went, and fails on any `401`; it then reads the API server's ReplicaSets in the order of their revisions and fails unless a template that accepts both issuers with the default one signing comes before the first that signs with the public issuer.
+5. Through the `HTTPRoute`, anonymously, the discovery document names the issuer and its key set and is served with `Cache-Control: public, max-age=3600`, the key set is served, and another path is 404 with `no-store`; go-oidc v3.22.0, as a relying party does, fetches both and verifies a `TokenRequest`'s token of the audience `sts.oidc.lodia-discovery.test` against the served key set, its subject the ServiceAccount's; the token asked for before the change still logs in.
+6. It logs the CPU and memory of each discovery server pod, from its node's kubelet summary, before and after 1,000 fetches through the `HTTPRoute`.
+7. Deleting the `ControlPlane` deletes its documents.
+
 ## The loadBalancer gate
 
 `TestLoadBalancerGate` checks the `loadBalancer` mode of [api-exposure](../../docs/decisions/api-exposure.md) on every pull request: four tenants, one for each way a balancer's host comes about, each with a joined node and a pod that reaches its API through `kubernetes.default`.

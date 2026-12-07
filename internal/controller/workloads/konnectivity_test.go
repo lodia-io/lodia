@@ -196,10 +196,14 @@ func TestAHeldPassCreatesKonnectivitysServiceOnlyWhenMissingAndTriesIt(t *testin
 	}
 }
 
-// A load balancer made again with another address moves konnectivity's part of the endpoint alone; a held tenant is granted its release at once, and the granted pass reports the endpoint rendered.
-func TestAHeldTenantWhoseKonnectivityAloneMovesIsGrantedAtOnceAndRendered(t *testing.T) {
+func TestAHeldTenantWhoseKonnectivityAloneMovesIsGrantedAtOnceOnTenantsReport(t *testing.T) {
 	cp := running(t, closedWindow)
-	before := reportsItsEndpoint(t, cp)
+	before := get(t, cp).Status.Endpoint
+	applyStatus(t, cp, "test/addons", map[string]any{"addons": map[string]any{"version": version, "endpoint": map[string]any{
+		"apiServer":    map[string]any{"host": before.APIServer.Host, "port": int64(before.APIServer.Port)},
+		"konnectivity": map[string]any{"host": before.Konnectivity.Host, "port": int64(before.Konnectivity.Port)},
+		"inCluster":    map[string]any{"host": before.InCluster.Host, "port": int64(before.InCluster.Port)},
+	}}})
 	pause(t, cp)
 	setServiceIngresses(t, cp, "dev-konnectivity", corev1.LoadBalancerIngress{IP: "203.0.113.21"})
 	held := operatorAt(unpaused(), next)
@@ -208,14 +212,10 @@ func TestAHeldTenantWhoseKonnectivityAloneMovesIsGrantedAtOnceAndRendered(t *tes
 	if want := (lodiav1alpha1.EndpointStatus{APIServer: before.APIServer, Konnectivity: lodiav1alpha1.HostPort{Host: "203.0.113.21", Port: 8132}, InCluster: before.InCluster}); moved != want {
 		t.Fatalf("status.endpoint is %+v after konnectivity's load balancer moved, want %+v", moved, want)
 	}
-	if got := renderedEndpoint(get(t, cp)); got != before {
-		t.Fatalf("a held pass reported the endpoint rendered as %+v, want %+v", got, before)
+	if got := renderedEndpoint(get(t, cp)); got != (lodiav1alpha1.EndpointStatus{}) {
+		t.Fatalf("Workloads reports the endpoint rendered as %+v in loadBalancer mode, want none", got)
 	}
 	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != next || after.Status.Target.ScheduledFor != nil {
-		t.Fatalf("Lifecycle left status.target at %+v outside the window, want %s at once", after.Status.Target, next)
-	}
-	passOf(t, operatorAt(unpaused(), next), cp)
-	if got := renderedEndpoint(get(t, cp)); got != moved {
-		t.Errorf("status.components.apiServer.endpoint is %+v after the granted pass, want %+v", got, moved)
+		t.Fatalf("Lifecycle left status.target at %+v outside the window over Tenant's report of the endpoint before the move, want %s at once", after.Status.Target, next)
 	}
 }

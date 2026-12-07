@@ -66,6 +66,7 @@ type ControlPlaneList struct {
 // +kubebuilder:validation:XValidation:rule="self.network.podCIDRs.all(c, !isCIDR(c) || (cidr(c).ip().family() == 4 ? cidr(c).prefixLength() <= (has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size-ipv4' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size-ipv4']) : has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size']) : 24) : cidr(c).prefixLength() <= (has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size-ipv6' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size-ipv6']) : has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size']) : 64) && (has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size-ipv6' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size-ipv6']) : has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size']) : 64) - cidr(c).prefixLength() <= 16))",message="kube-controller-manager refuses a pod range narrower than the node mask of its family, 24 for IPv4 and 64 for IPv6 unless controllerManager.extraArgs sets it, and an IPv6 range more than 16 bits wider than it"
 // +kubebuilder:validation:XValidation:rule="(has(self.apiServer) && has(self.apiServer.encryption) && has(self.apiServer.encryption.provider) ? self.apiServer.encryption.provider : 'secretbox') == (has(oldSelf.apiServer) && has(oldSelf.apiServer.encryption) && has(oldSelf.apiServer.encryption.provider) ? oldSelf.apiServer.encryption.provider : 'secretbox')",message="apiServer.encryption.provider is immutable, an absent one counting as secretbox: with another provider first, an API server that has not reloaded the configuration cannot read what one that has writes"
 // +kubebuilder:validation:XValidation:rule="!has(self.serviceAccount) || !has(self.serviceAccount.issuer) || !has(self.apiServer) || !has(self.apiServer.authentication) || !has(self.apiServer.authentication.jwt) || !self.apiServer.authentication.jwt.exists(a, a.issuer.url == self.serviceAccount.issuer)",message="kube-apiserver refuses a JWT issuer.url equal to serviceAccount.issuer"
+// +kubebuilder:validation:XValidation:rule="has(self.serviceAccount) && (has(self.serviceAccount.issuer) || has(self.serviceAccount.discovery)) || !has(self.apiServer) || !has(self.apiServer.authentication) || !has(self.apiServer.authentication.jwt) || !self.apiServer.authentication.jwt.exists(a, a.issuer.url == 'https://kubernetes.default.svc.' + self.network.clusterDomain)",message="kube-apiserver refuses a JWT issuer.url equal to the default ServiceAccount issuer, https://kubernetes.default.svc.<network.clusterDomain>, which signs while serviceAccount sets neither issuer nor discovery"
 // +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.featureGates) || self.controllerManager.featureGates.all(g, has(self.apiServer) && has(self.apiServer.featureGates) && g in self.apiServer.featureGates && self.apiServer.featureGates[g] == self.controllerManager.featureGates[g])",message="controllerManager.featureGates sets a gate that apiServer.featureGates does not set to the same value: a feature needs its gate on every component it spans, and kube-apiserver serves the APIs the controller manager reads",messageExpression="'controllerManager.featureGates sets ' + self.controllerManager.featureGates.filter(g, (!has(self.apiServer) || !has(self.apiServer.featureGates) || !(g in self.apiServer.featureGates) || self.apiServer.featureGates[g] != self.controllerManager.featureGates[g]) && !self.controllerManager.featureGates.exists(h, h < g && (!has(self.apiServer) || !has(self.apiServer.featureGates) || !(h in self.apiServer.featureGates) || self.apiServer.featureGates[h] != self.controllerManager.featureGates[h])))[0] + ', which apiServer.featureGates must set to the same value: a feature needs its gate on every component it spans, and kube-apiserver serves the APIs the controller manager reads'"
 // +kubebuilder:validation:XValidation:rule="!(has(self.scheduler) && has(self.scheduler.featureGates) && 'CoordinatedLeaderElection' in self.scheduler.featureGates && self.scheduler.featureGates['CoordinatedLeaderElection']) || has(self.apiServer) && has(self.apiServer.featureGates) && 'CoordinatedLeaderElection' in self.apiServer.featureGates && self.apiServer.featureGates['CoordinatedLeaderElection']",message="CoordinatedLeaderElection on the scheduler needs it on kube-apiserver too: a component with the gate only renews a Lease that kube-apiserver's election gives it, which kube-apiserver without the gate never does, so the component never leads"
 // +kubebuilder:validation:XValidation:rule="!(has(self.apiServer) && has(self.apiServer.featureGates) && 'CoordinatedLeaderElection' in self.apiServer.featureGates && self.apiServer.featureGates['CoordinatedLeaderElection']) || has(self.apiServer.extraArgs) && 'runtime-config' in self.apiServer.extraArgs && self.apiServer.extraArgs['runtime-config'].matches('(^|,)coordination[.]k8s[.]io/v1beta1=true(,|$)') && !self.apiServer.extraArgs['runtime-config'].matches('(^|,)coordination[.]k8s[.]io/v1beta1(/leasecandidates)?=false(,|$)')",message="CoordinatedLeaderElection on kube-apiserver needs apiServer.extraArgs' runtime-config to hold coordination.k8s.io/v1beta1=true and to turn neither it nor its leasecandidates off: kube-apiserver waits for its informer of LeaseCandidates, which that group version serves, and is never ready without it"
@@ -371,11 +372,16 @@ type APIServer struct {
 	// replica at the one address Lodia advertises for all of them; help, which
 	// ends the process; and version, which ends it or, given as vX.Y.Z, sets
 	// the version it reports while it runs on. It checks the values of
-	// disable-admission-plugins, service-account-max-token-expiration,
-	// event-ttl and runtime-config. Every other flag and value is passed as
+	// api-audiences, disable-admission-plugins,
+	// service-account-max-token-expiration, event-ttl and runtime-config.
+	// Every other flag and value is passed as
 	// written, and a flag or a value kube-apiserver refuses makes it exit,
 	// which APIServerReady names by its code and reason, the error in the
-	// container's log. enable-admission-plugins merges: its entries follow Lodia's.
+	// container's log. enable-admission-plugins and api-audiences merge: their
+	// entries follow Lodia's, NodeRestriction and
+	// https://kubernetes.default.svc.<network.clusterDomain>, and each entry of
+	// api-audiences becomes an audience of every token asked for without
+	// audiences.
 	// featureGates sets feature-gates.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=64
@@ -390,6 +396,7 @@ type APIServer struct {
 	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['help', 'version'])",message="this flag makes the component exit, or report another version than the one it runs"
 	// +kubebuilder:validation:XValidation:rule="!('disable-admission-plugins' in self) || self['disable-admission-plugins'].matches('^[A-Za-z0-9]+(,[A-Za-z0-9]+)*$')",message="disable-admission-plugins is plugin names of letters and digits joined by commas, and nothing else, since kube-apiserver reads it as CSV"
 	// +kubebuilder:validation:XValidation:rule="!('disable-admission-plugins' in self) || !self['disable-admission-plugins'].matches('(^|,)NodeRestriction(,|$)')",message="disable-admission-plugins cannot name NodeRestriction, which Lodia enables"
+	// +kubebuilder:validation:XValidation:rule="!('api-audiences' in self) || self['api-audiences'].matches(r'^[^,\\x22\\s]+(,[^,\\x22\\s]+)*$')",message="api-audiences is audiences joined by commas, none empty and none holding a quote or a blank, since kube-apiserver reads it as CSV"
 	// +kubebuilder:validation:XValidation:rule="!('service-account-max-token-expiration' in self) || size(self['service-account-max-token-expiration']) > 0 && self['service-account-max-token-expiration'].matches('^([1-9][0-9]*h)?([1-9]m|[1-5][0-9]m)?([1-9]s|[1-5][0-9]s)?$')",message="service-account-max-token-expiration is a duration as Go prints it, without its zero units: hours, then minutes and seconds under 60, as 720h or 1h30m"
 	// +kubebuilder:validation:XValidation:rule="!('service-account-max-token-expiration' in self) || duration(self['service-account-max-token-expiration']) >= duration('1h') && duration(self['service-account-max-token-expiration']) <= duration('8760h')",message="kube-apiserver refuses a service-account-max-token-expiration other than 0 under 1h, and one above 8760h, the longest token lodia-signer signs; 0 means 8760h, so leave the flag out instead"
 	// +kubebuilder:validation:XValidation:rule="!('event-ttl' in self) || self['event-ttl'].matches('^[-+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$')",message="event-ttl is a duration as Go's time.ParseDuration reads it, such as 1h30m0s or 3600s"
@@ -716,15 +723,41 @@ type Health struct {
 }
 
 // ServiceAccount configures ServiceAccount tokens.
+// +kubebuilder:validation:XValidation:rule="!has(self.issuer) || !has(self.discovery)",message="set at most one of issuer and discovery: discovery: Public makes the issuer the operator's discovery URL with this ControlPlane's UID"
 type ServiceAccount struct {
-	// issuer is the tokens' issuer and the OIDC discovery URL; the public API
-	// URL by default.
+	// issuer is the tokens' issuer and the OIDC discovery URL, for a platform
+	// that serves the discovery documents itself;
+	// https://kubernetes.default.svc.<network.clusterDomain> by default. A
+	// change takes two rollouts of the API server, and the issuer it replaces
+	// stays accepted for 8784 hours (status.serviceAccount.issuers). It is an
+	// https URL with a host that Go's url package parses, without a user, a
+	// query or a fragment: kube-apiserver exits on an issuer that does not
+	// parse, its discovery refuses a query or a fragment, and a URL that
+	// carries credentials is no identity to register.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=512
-	// +kubebuilder:validation:XValidation:rule="self.startsWith('https://')",message="must be an https URL"
+	// +kubebuilder:validation:XValidation:rule="self.matches('^https://([^]/?#@:[]+|[[][^][/?#@]+[]])(:[0-9]*)?(/[^?#]*)?$') && isURL(self)",message="must be an https URL without a user, a query or a fragment"
 	Issuer string `json:"issuer,omitempty"`
+
+	// discovery Public makes the issuer the operator's discovery URL with this
+	// ControlPlane's UID as its last segment, <discovery.url>/<metadata.uid>,
+	// whose discovery document and key set the operator publishes to anyone.
+	// While the operator has no discovery URL, the API server keeps signing
+	// with the issuer it has, and APIServerReady says why
+	// (DiscoveryUnsupported).
+	// +optional
+	Discovery ServiceAccountDiscovery `json:"discovery,omitempty"`
 }
+
+// ServiceAccountDiscovery is who serves a ControlPlane's ServiceAccount
+// issuer discovery to the world: Public, the operator.
+// +kubebuilder:validation:Enum=Public
+type ServiceAccountDiscovery string
+
+// ServiceAccountDiscoveryPublic has the operator publish the issuer's
+// discovery documents.
+const ServiceAccountDiscoveryPublic ServiceAccountDiscovery = "Public"
 
 // RestoreFrom names the Backup a new control plane starts from. The
 // ControlPlane serves the Backup's data from the start, but runs no
@@ -793,6 +826,10 @@ type ControlPlaneStatus struct {
 	// and the scheduler, and the endpoint the API server is rendered for.
 	// +optional
 	Components *ComponentsStatus `json:"components,omitempty"`
+
+	// serviceAccount is the ServiceAccount issuers the API server accepts.
+	// +optional
+	ServiceAccount ServiceAccountStatus `json:"serviceAccount,omitzero"`
 
 	// addons is what Tenant last applied in full inside the tenant, and the
 	// endpoint the tenant is rendered for.
@@ -956,8 +993,9 @@ type APIServerStatus struct {
 	ComponentStatus `json:",inline"`
 
 	// endpoint is the status.endpoint the granted operator revision has
-	// rendered the API server for. Workloads writes it beside the API server's
-	// rollout: on a pass that status.target.operatorRevision does not hold,
+	// rendered the API server for, in nodePort mode alone, where the API
+	// server's template follows it. Workloads writes it beside the API
+	// server's rollout: on a pass that status.target.operatorRevision does not hold,
 	// the status.endpoint the pass publishes in the same status write, once
 	// its write of the API server's Deployment for it has gone through, and
 	// otherwise the previous one, on a pass that waits for an input, meets a
@@ -973,6 +1011,42 @@ type APIServerStatus struct {
 	// paused or deleting ControlPlane.
 	// +optional
 	Endpoint EndpointStatus `json:"endpoint,omitzero"`
+}
+
+// ServiceAccountStatus is the ServiceAccount issuers the API server accepts.
+// +kubebuilder:validation:MinProperties=1
+type ServiceAccountStatus struct {
+	// issuers are the ServiceAccount issuers the API server accepts, the one
+	// it signs with first, written by Workloads. An issuer stays for 8784
+	// hours after it stopped signing, longer than the longest token it signs,
+	// so that no token it signed is refused while it can be valid, and a
+	// change of issuer adds none past 10. A platform registers the tenant's
+	// public issuer alone, <discovery.url>/<metadata.uid>, with the clouds
+	// that trust the tenant once it is listed, and deletes the registration
+	// once it leaves: the default issuer is every kubeadm-family cluster's,
+	// and an issuer of serviceAccount.issuer is the platform's own to
+	// register.
+	// +optional
+	// +listType=map
+	// +listMapKey=url
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=20
+	Issuers []ServiceAccountIssuer `json:"issuers,omitempty"`
+}
+
+// ServiceAccountIssuer is a ServiceAccount issuer the API server accepts.
+type ServiceAccountIssuer struct {
+	// url is the issuer, the iss claim of the tokens it signs.
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=512
+	URL string `json:"url,omitempty"`
+
+	// stoppedSigningTime is when Workloads found that no replica of the API
+	// server signs with url any more; absent on the issuer that signs and on
+	// one a change brings in.
+	// +optional
+	StoppedSigningTime *metav1.Time `json:"stoppedSigningTime,omitempty"`
 }
 
 // AddonsStatus is what Tenant last applied in full inside the tenant, and the

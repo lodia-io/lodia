@@ -34,6 +34,15 @@ const (
 // task's podLabels, which their NetworkPolicy selects.
 const copyComponent = "etcd-copy"
 
+// druidRoleLabel: druidRole is the selector of etcd-druid's chart and the one
+// label Gardener's own install gives etcd-druid's pods
+// (etcd-druid@v0.39.2 charts/templates/deployment.yaml#L12-L19,
+// gardener@v1.155.2 pkg/component/etcd/etcd/bootstrap.go#L261-L263).
+const (
+	druidRoleLabel = "gardener.cloud/role"
+	druidRole      = "etcd-druid"
+)
+
 // PolicyNames are the names of the NetworkPolicies of cp's etcd: its
 // members', its compaction Job's and its copy Jobs'.
 func PolicyNames(cp string) []string {
@@ -137,8 +146,6 @@ func policy(cp *lodiav1alpha1.ControlPlane, name string) *networkingv1ac.Network
 // networkPolicy admits to the members of the Etcd what dials them, at any
 // member count (docs/README.md, A tenant namespace), and lets them dial each
 // other, DNS, the management API server, public networks and storeEgress.
-// The operator's namespace gets a rule of its own only when etcd-druid's rule
-// does not cover it.
 func networkPolicy(cp *lodiav1alpha1.ControlPlane, etcd *druidv1alpha1.Etcd, druidNamespace, operatorNamespace string, network egress.Network) (*networkingv1ac.NetworkPolicyApplyConfiguration, error) {
 	members := metav1ac.LabelSelector().WithMatchLabels(memberLabels(etcd))
 	component := func(name string) *metav1ac.LabelSelectorApplyConfiguration {
@@ -154,17 +161,17 @@ func networkPolicy(cp *lodiav1alpha1.ControlPlane, etcd *druidv1alpha1.Etcd, dru
 		memberPorts = append(memberPorts, tcp(etcdBackupRestorePort))
 		druidPorts = append(druidPorts, tcp(etcdBackupRestorePort))
 	}
-	namespace := func(name string) *metav1ac.LabelSelectorApplyConfiguration {
-		return metav1ac.LabelSelector().WithMatchLabels(map[string]string{corev1.LabelMetadataName: name})
+	pods := func(namespace string, labels map[string]string) *networkingv1ac.NetworkPolicyPeerApplyConfiguration {
+		return networkingv1ac.NetworkPolicyPeer().
+			WithNamespaceSelector(metav1ac.LabelSelector().WithMatchLabels(map[string]string{corev1.LabelMetadataName: namespace})).
+			WithPodSelector(metav1ac.LabelSelector().WithMatchLabels(labels))
 	}
 	rules := []*networkingv1ac.NetworkPolicyIngressRuleApplyConfiguration{
 		networkingv1ac.NetworkPolicyIngressRule().WithFrom(networkingv1ac.NetworkPolicyPeer().WithPodSelector(component(lodiav1alpha1.APIServerComponent))).WithPorts(tcp(clientPort)),
 		networkingv1ac.NetworkPolicyIngressRule().WithFrom(networkingv1ac.NetworkPolicyPeer().WithPodSelector(component(lodiav1alpha1.RehearsalComponent))).WithPorts(tcp(clientPort)),
 		networkingv1ac.NetworkPolicyIngressRule().WithFrom(networkingv1ac.NetworkPolicyPeer().WithPodSelector(members)).WithPorts(memberPorts...),
-		networkingv1ac.NetworkPolicyIngressRule().WithFrom(networkingv1ac.NetworkPolicyPeer().WithNamespaceSelector(namespace(druidNamespace))).WithPorts(druidPorts...),
-	}
-	if operatorNamespace != druidNamespace {
-		rules = append(rules, networkingv1ac.NetworkPolicyIngressRule().WithFrom(networkingv1ac.NetworkPolicyPeer().WithNamespaceSelector(namespace(operatorNamespace))).WithPorts(tcp(clientPort)))
+		networkingv1ac.NetworkPolicyIngressRule().WithFrom(pods(druidNamespace, map[string]string{druidRoleLabel: druidRole})).WithPorts(druidPorts...),
+		networkingv1ac.NetworkPolicyIngressRule().WithFrom(pods(operatorNamespace, contract.OperatorPods())).WithPorts(tcp(clientPort)),
 	}
 	egressRules, err := egressRules(network.DNS(), network.ManagementAPI(), network.Public(), network.StoreEgress)
 	if err != nil {

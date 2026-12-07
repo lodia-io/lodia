@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/admissionpolicy"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/statusapply"
 )
@@ -211,26 +212,21 @@ func (r *KubeconfigRequestReconciler) unenforced(ctx context.Context, kr *lodiav
 	key := client.ObjectKey{Name: lodiav1alpha1.KubeconfigRequestPolicy}
 	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
 	if err := r.Reader.Get(ctx, key, policy); apierrors.IsNotFound(err) {
-		return "the ValidatingAdmissionPolicy does not exist", nil
+		return admissionpolicy.Unenforced(nil, nil), nil
 	} else if err != nil {
 		return "", err
 	}
 	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
 	if err := r.Reader.Get(ctx, key, binding); apierrors.IsNotFound(err) {
-		return "its binding does not exist", nil
+		binding = nil
 	} else if err != nil {
 		return "", err
 	}
+	if why := admissionpolicy.Unenforced(policy, binding); why != "" {
+		return why, nil
+	}
 	created := kr.CreationTimestamp.Time
 	switch {
-	case binding.Spec.PolicyName != policy.Name:
-		return "its binding names the policy " + strconv.Quote(binding.Spec.PolicyName), nil
-	case !slices.Contains(binding.Spec.ValidationActions, admissionregistrationv1.Deny):
-		return "its binding does not Deny", nil
-	case binding.Spec.MatchResources != nil:
-		return "its binding narrows matchResources", nil
-	case binding.Spec.ParamRef != nil:
-		return "its binding has a paramRef", nil
 	case created.Before(policy.CreationTimestamp.Add(r.PolicyGrace)):
 		return "the request was created less than " + r.PolicyGrace.String() + " after the policy", nil
 	case created.Before(binding.CreationTimestamp.Add(r.PolicyGrace)):

@@ -13,9 +13,11 @@ import (
 	"time"
 
 	clientv3 "go.etcd.io/etcd/client/v3"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -38,6 +40,7 @@ import (
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/controller/tenant"
 	"go.lodia.io/lodia/internal/controller/workloads"
+	"go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/envoygateway"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/fence"
@@ -111,11 +114,13 @@ func Discover(cfg *rest.Config) (Served, error) {
 
 // Cache holds Lodia's own kinds whole, TLSRoutes and Gateways whole where
 // gatewayAPI says they are served, the Pods labelled as rehearsals' copies alone,
-// and of every other kind only the objects labelled with their ControlPlane,
+// the write policy of the discovery documents and its binding by name while
+// discovery has a URL, since the chart grants their read only then, and of
+// every other kind only the objects labelled with their ControlPlane,
 // without their managed fields, and a Secret without its data, typed or
 // unstructured, whichever informer holds it. The cache
 // maps every kind it holds when it is built, and fails on one not served.
-func Cache(gatewayAPI bool) (cache.Options, error) {
+func Cache(gatewayAPI bool, published DiscoveryConfig) (cache.Options, error) {
 	labelled, err := labels.NewRequirement(lodiav1alpha1.ControlPlaneLabel, selection.Exists, nil)
 	if err != nil {
 		return cache.Options{}, err
@@ -135,6 +140,11 @@ func Cache(gatewayAPI bool) (cache.Options, error) {
 	if gatewayAPI {
 		byObject[&gatewayv1.TLSRoute{}] = everything
 		byObject[&gatewayv1.Gateway{}] = everything
+	}
+	if published.URL != "" {
+		named := cache.ByObject{Label: labels.Everything(), Field: fields.OneTermEqualSelector("metadata.name", discovery.PolicyName(published.Namespace))}
+		byObject[&admissionregistrationv1.ValidatingAdmissionPolicy{}] = named
+		byObject[&admissionregistrationv1.ValidatingAdmissionPolicyBinding{}] = named
 	}
 	return cache.Options{
 		DefaultLabelSelector: labels.NewSelector().Add(*labelled),
@@ -164,7 +174,7 @@ func transform(obj any) (any, error) {
 // mode and apiserver-proxy on the nodes of a gateway tenant and of a
 // loadBalancer tenant without an IP host, EtcdDruidVersion, EtcdDruidNamespace, EtcdDruidDeployment and
 // EtcdDruidStatusSync etcd-druid's,
-// OperatorNamespace the operator's, which each etcd's NetworkPolicy admits,
+// OperatorNamespace the operator's, whose operator pods each etcd's NetworkPolicy admits,
 // and Served what Discover found. Dial, when set, opens every
 // connection PKI, Tenant, Health and the rehearsal make to a tenant, whose
 // names nothing outside a cluster resolves; it is nil in production.
@@ -254,7 +264,11 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 		tenant:    &tenant.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: secrets, ApplyPeriod: 10 * time.Minute, TunnelImage: in.TunnelImage, Revision: revision, Dial: in.Dial},
 		health:    newHealth(mgr.GetClient(), mgr.GetAPIReader(), secrets, in.Config.Health),
 		nodes:     newNodes(mgr.GetClient(), mgr.GetAPIReader(), secrets, in.Config.Health),
-		workloads: &workloads.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), SignerImage: in.SignerImage, TunnelImage: in.TunnelImage, GatewayAPI: in.Served.GatewayAPI, BackendTrafficPolicy: in.Served.BackendTrafficPolicy, Revision: revision, Network: in.Config.Network, Resources: in.Config.Defaults.Resources},
+		workloads: &workloads.Reconciler{
+			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), SignerImage: in.SignerImage, TunnelImage: in.TunnelImage, GatewayAPI: in.Served.GatewayAPI, BackendTrafficPolicy: in.Served.BackendTrafficPolicy,
+			Revision: revision, Network: in.Config.Network, Resources: in.Config.Defaults.Resources,
+			DiscoveryURL: in.Config.Discovery.URL, DiscoveryNamespace: in.Config.Discovery.Namespace, Secrets: secrets,
+		},
 		rehearsal: newRehearsal(mgr.GetClient(), mgr.GetAPIReader(), secrets, druid, in),
 	}
 	c.health.DialContext, c.nodes.DialContext = in.Dial, in.Dial
@@ -271,6 +285,9 @@ func Setup(mgr ctrl.Manager, in Inputs) (*Sources, error) {
 	revision, err := in.Revision()
 	if err != nil {
 		return nil, err
+	}
+	if d := in.Config.Discovery; d.URL != "" && (d.Namespace == in.OperatorNamespace || d.Namespace == in.EtcdDruidNamespace) {
+		return nil, fmt.Errorf("discovery.namespace %s is the operator's or etcd-druid's: the discovery documents and their server take a namespace of their own", d.Namespace)
 	}
 	workers := in.Config.Controllers
 	c := newControllers(mgr, in, revision)
@@ -340,7 +357,7 @@ func newLifecycle(c client.Client, reader client.Reader, cfg Config, statusSync 
 func newRehearsal(c client.Client, reader, secrets client.Reader, druid *etcddruid.Engine, in Inputs) *workloads.RehearsalReconciler {
 	return &workloads.RehearsalReconciler{
 		Client: c, Reader: reader, Secrets: secrets, Clock: clock.RealClock{}, SignerImage: in.SignerImage, OperatorNamespace: in.OperatorNamespace,
-		Network: in.Config.Network, Resources: in.Config.Defaults.Resources, Druid: druid,
+		Network: in.Config.Network, Resources: in.Config.Defaults.Resources, DiscoveryURL: in.Config.Discovery.URL, Druid: druid,
 		MaxConcurrent: in.Config.Fleet.MaxConcurrentRehearsals, Timeout: healthTimeout, Dial: in.Dial,
 	}
 }

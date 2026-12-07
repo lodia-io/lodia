@@ -81,7 +81,7 @@ func TestMain(m *testing.M) {
 }
 
 func newManager(scheme *runtime.Scheme, skipNameValidation bool, namespaces ...string) (ctrl.Manager, error) {
-	options, err := operator.Cache(false)
+	options, err := operator.Cache(false, operator.DiscoveryConfig{})
 	if err != nil {
 		return nil, err
 	}
