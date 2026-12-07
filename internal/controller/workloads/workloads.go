@@ -300,7 +300,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if readErr != nil {
 		return ctrl.Result{}, errors.Join(err, readErr)
 	}
-	condition := plan.notes(cp, out.condition, accounts.Issuers, left, out.pending)
+	condition := plan.notes(cp, out.condition, accounts.Issuers, left, out.pending, out.decided)
 	if statusErr := r.applyStatus(ctx, cp, out.endpoint, components, accounts, condition, out.routes, out.balancer); statusErr != nil || err != nil {
 		return ctrl.Result{}, errors.Join(err, statusErr)
 	}
@@ -327,8 +327,10 @@ type outcome struct {
 	// nil when the pass sent none.
 	template *appsv1.Deployment
 	// pending are the issuers whose JWT authenticators the pass leaves out of
-	// the file it writes, which the issuers' notes name.
+	// the file it writes, which the issuers' notes name, and decided says
+	// that the pass decided them.
 	pending      []string
+	decided      bool
 	condition    metav1.Condition
 	routes       *metav1.Condition
 	balancer     *metav1.Condition
@@ -475,7 +477,7 @@ func (r *Reconciler) rollout(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 		c.ObservedGeneration = statusapply.Described(cp, c.Type)
 	}
 	out := report(c)
-	out.pending = in.pending
+	out.pending, out.decided = in.pending, true
 	return out, nil
 }
 

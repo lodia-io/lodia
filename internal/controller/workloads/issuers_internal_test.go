@@ -692,11 +692,11 @@ func TestTheIssuersReasonsHoldNothingAndAreAddedInOnePlace(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			c.in.revision, c.in.now = running, start
 			p := planIssuers(c.in)
-			got := p.notes(cp, c.c, p.left(c.in.stored), c.in.stored, nil)
+			got := p.notes(cp, c.c, p.left(c.in.stored), c.in.stored, nil, true)
 			if got.Reason != c.reason || got.Message != c.message {
 				t.Errorf("APIServerReady is %s %q, want %s %q", got.Reason, got.Message, c.reason, c.message)
 			}
-			if again := p.notes(cp, got, p.left(c.in.stored), c.in.stored, nil); again != got {
+			if again := p.notes(cp, got, p.left(c.in.stored), c.in.stored, nil, true); again != got {
 				t.Errorf("the notes added to a condition kept as it is give %+v, want %+v", again, got)
 			}
 			if !reportsAvailability(got) && got.Status == metav1.ConditionTrue {
@@ -714,7 +714,7 @@ func TestAFullListThatAlsoMovedItsURLNamesBothDiscoveryUnsupportedFirst(t *testi
 	s.stored = apiServerAt(append([]string{old}, templateIssuers(s.stored)[1:]...), running)
 	s.status[0].URL = old
 	p := planIssuers(issuerInputs{status: s.status, stored: s.stored, wanted: newURL + "/" + string(cp.UID), url: newURL, unset: defaultURL, revision: running, now: start})
-	got := p.notes(cp, newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, allReplicas), p.left(s.stored), s.stored, nil)
+	got := p.notes(cp, newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, allReplicas), p.left(s.stored), s.stored, nil, true)
 	full := issuerNote + " stays " + old + ", not " + newURL + "/" + string(cp.UID) + ": the API server accepts 10, and a change of issuer adds none past 10, until the first that stopped signing may leave at " + stampAt(start.Add(time.Hour))
 	if got.Reason != lodiav1alpha1.ReasonDiscoveryUnsupported || !strings.HasSuffix(got.Message, "; "+full) {
 		t.Errorf("APIServerReady is %s %q, want DiscoveryUnsupported ending with %q", got.Reason, got.Message, full)
@@ -727,20 +727,20 @@ func TestAnIssuerStepKeepsAPIServerReadyAtTheGenerationItDescribes(t *testing.T)
 	stored := apiServerAt([]string{wURL, sURL}, running)
 	stored.Status.TerminatingReplicas = new(int32(2))
 	p := planIssuers(issuerInputs{status: []lodiav1alpha1.ServiceAccountIssuer{{URL: wURL}, {URL: sURL}}, stored: stored, wanted: wURL, unset: defaultURL, revision: running, now: start})
-	got := p.notes(cp, newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, allReplicas), p.left(stored), stored, nil)
+	got := p.notes(cp, newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, allReplicas), p.left(stored), stored, nil, true)
 	want := allReplicas + "; " + issuerNote + " " + wURL + " signs once kube-apiserver has rolled out on every replica, and 2 replicas of an older template terminate"
 	if got.ObservedGeneration != 3 || got.Reason != lodiav1alpha1.ReasonReady || got.Message != want {
 		t.Errorf("APIServerReady is %+v, want Ready %q at generation 3", got, want)
 	}
 	stored.Status.TerminatingReplicas = nil
-	settled := p.notes(cp, newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, allReplicas), p.left(stored), stored, nil)
+	settled := p.notes(cp, newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, allReplicas), p.left(stored), stored, nil, true)
 	if settled.ObservedGeneration != 0 || settled.Message != allReplicas {
 		t.Errorf("once the step is done APIServerReady is %+v, want the pass's own", settled)
 	}
 	incoming := planIssuers(issuerInputs{status: []lodiav1alpha1.ServiceAccountIssuer{{URL: sURL}}, stored: apiServerAt([]string{sURL}, running), wanted: wURL, unset: defaultURL, revision: running, now: start})
 	written := apiServerAt(incoming.render, running)
 	written.Generation = 2
-	first := incoming.notes(cp, newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, allReplicas), incoming.left(written), written, nil)
+	first := incoming.notes(cp, newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, allReplicas), incoming.left(written), written, nil, true)
 	if want := allReplicas + "; " + issuerNote + " " + wURL + " signs after two rollouts of kube-apiserver, the first to accept it on every replica"; first.ObservedGeneration != 3 || first.Message != want {
 		t.Errorf("on the first step APIServerReady is %+v, want %q at generation 3", first, want)
 	}
@@ -753,13 +753,16 @@ func TestTheNoteOfJWTAuthenticatorsKeptOutHoldsTheConditionAndLeavesOneKeptAsItI
 	stored.Status.TerminatingReplicas = new(int32(1))
 	status := []lodiav1alpha1.ServiceAccountIssuer{{URL: sURL}, {URL: wURL, StoppedSigningTime: new(metav1.NewTime(start.Add(-time.Hour)))}}
 	p := planIssuers(issuerInputs{status: status, stored: stored, wanted: sURL, unset: defaultURL, jwt: []string{wURL}, revision: running, now: start})
-	got := p.notes(cp, newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, allReplicas), p.left(stored), stored, []string{wURL})
+	got := p.notes(cp, newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, allReplicas), p.left(stored), stored, []string{wURL}, true)
 	want := allReplicas + "; " + issuerNote + " " + wURL + " keeps out the JWT authenticators of spec.apiServer.authentication with that issuer until no replica of the API server accepts it, and 1 replicas of an older template terminate"
 	if got.ObservedGeneration != 4 || got.Reason != lodiav1alpha1.ReasonReady || got.Message != want {
 		t.Errorf("APIServerReady is %+v, want Ready %q at generation 4", got, want)
 	}
-	if kept := p.notes(cp, got, p.left(stored), stored, nil); kept.Message != allReplicas {
+	if kept := p.notes(cp, got, p.left(stored), stored, nil, true); kept.Message != allReplicas {
 		t.Errorf("a condition kept as it is by a pass that keeps no authenticator out says %q, want %q", kept.Message, allReplicas)
+	}
+	if kept := p.notes(cp, got, p.left(stored), stored, nil, false); kept != got {
+		t.Errorf("a condition kept as it is by a wait that decides nothing is %+v, want %+v", kept, got)
 	}
 }
 

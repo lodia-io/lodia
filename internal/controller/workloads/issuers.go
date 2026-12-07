@@ -357,17 +357,22 @@ func (r *Reconciler) readIssuers(ctx context.Context, cp *lodiav1alpha1.ControlP
 // of which also keeps c at the generation it describes, and the two reasons
 // that hold nothing, DiscoveryUnsupported and TooManyIssuers, the first of
 // which is c's reason while c would read Ready. A note a condition kept as it
-// is carries from an earlier pass is replaced.
-func (p *issuers) notes(cp *lodiav1alpha1.ControlPlane, c metav1.Condition, list []lodiav1alpha1.ServiceAccountIssuer, d *appsv1.Deployment, pending []string) metav1.Condition {
+// is carries from an earlier pass is replaced, but that of the issuers
+// pending stays while decided is false, on a pass that returned before it
+// decided them.
+func (p *issuers) notes(cp *lodiav1alpha1.ControlPlane, c metav1.Condition, list []lodiav1alpha1.ServiceAccountIssuer, d *appsv1.Deployment, pending []string, decided bool) metav1.Condition {
+	var notes []string
 	if i := strings.Index(c.Message, "; "+issuerNote); i >= 0 {
+		if carried, _, _ := strings.Cut(c.Message[i+2:], "; "+issuerNote); !decided && strings.Contains(carried, keepsOut) {
+			notes = append(notes, carried)
+		}
 		c.Message = c.Message[:i]
 	}
-	var notes []string
 	if len(pending) > 0 {
-		notes = append(notes, issuerNote+" "+strings.Join(pending, ", ")+" keeps out the JWT authenticators of spec.apiServer.authentication with that issuer until no replica of the API server accepts it"+terminating(p.in.stored))
+		notes = append(notes, issuerNote+" "+strings.Join(pending, ", ")+keepsOut+terminating(p.in.stored))
 	}
 	stepping := len(contract.SteppingIssuers(list)) > 0
-	if stepping || len(pending) > 0 {
+	if stepping || len(notes) > 0 {
 		if c.ObservedGeneration == 0 {
 			c.ObservedGeneration = cp.Generation
 		}
@@ -403,7 +408,10 @@ func (p *issuers) notes(cp *lodiav1alpha1.ControlPlane, c metav1.Condition, list
 	return c
 }
 
-const issuerNote = "the ServiceAccount issuer"
+const (
+	issuerNote = "the ServiceAccount issuer"
+	keepsOut   = " keeps out the JWT authenticators of spec.apiServer.authentication with that issuer until no replica of the API server accepts it"
+)
 
 // terminating counts the replicas of d, the API server's Deployment, of an
 // older template that terminate, empty for none.

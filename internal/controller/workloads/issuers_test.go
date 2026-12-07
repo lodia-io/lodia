@@ -212,6 +212,43 @@ func TestAJWTAuthenticatorNamingAnIssuerAReplicaAcceptsIsWrittenOnceThatIssuerLe
 	}
 }
 
+func TestAHeldWaitKeepsTheNoteOfJWTAuthenticatorsKeptOut(t *testing.T) {
+	const kept = "https://kept.example.com/dev"
+	cp := running(t, withJWT(oidc()))
+	pause(t, cp)
+	r := operatorAt(unpaused(), revision)
+	stopped := func(at time.Time) {
+		t.Helper()
+		applyStatus(t, cp, "test/issuers", map[string]any{"serviceAccount": map[string]any{"issuers": []any{
+			map[string]any{"url": kept, "stoppedSigningTime": at.UTC().Format(time.RFC3339)},
+		}}})
+	}
+	stopped(time.Now().Add(-time.Hour))
+	passOf(t, r, cp)
+	markAvailable(t, deployment(t, cp, "kube-apiserver"))
+	passOf(t, r, cp)
+	expectIssuers(t, cp, []string{defaultIssuer, kept}, defaultIssuer+", "+kept+" stopped")
+	stopped(time.Now().Add(-8784*time.Hour - time.Hour))
+	jwt := append(oidc(), oidc()[0])
+	jwt[1].Issuer.URL = kept
+	update(t, cp, withJWT(jwt))
+	passOf(t, r, cp)
+	setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 0, 0 })
+	passOf(t, r, cp)
+	note := "the ServiceAccount issuer " + kept + " keeps out the JWT authenticators of spec.apiServer.authentication with that issuer until no replica of the API server accepts it"
+	unavailable := condition(t, cp)
+	if unavailable.Status != metav1.ConditionFalse || !strings.HasSuffix(unavailable.Message, "; "+note) {
+		t.Fatalf("APIServerReady is %+v, want False ending with %q", unavailable, note)
+	}
+
+	setTargetAt(t, cp, version, next)
+	applyStatus(t, cp, "test/datastore", map[string]any{})
+	passOf(t, r, cp)
+	if got := condition(t, cp); got.Status != unavailable.Status || got.Reason != unavailable.Reason || got.Message != unavailable.Message || got.ObservedGeneration != unavailable.ObservedGeneration {
+		t.Errorf("a held wait for status.datastore.endpoints left APIServerReady %+v, want it kept as it is, %+v", got, unavailable)
+	}
+}
+
 func TestDiscoveryUnsupportedStandsOnEveryPassAndHoldsNothing(t *testing.T) {
 	cp := running(t)
 	pause(t, cp)
