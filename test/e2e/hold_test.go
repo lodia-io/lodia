@@ -218,12 +218,12 @@ func TestControllerManagerHold(t *testing.T) {
 				}
 				return nil
 			})
-			t.Logf("ControllerManagerHeld turned True at %s: %s; status.health counts %d of %d nodes silent since %v", stamp(reported.at), reported.message, ptr.Deref(reported.hold.SilentNodes, 0), ptr.Deref(reported.hold.CountedNodes, 0), reported.hold.Since)
+			t.Logf("ControllerManagerHeld turned True at %s: %s; status.health counts %d of %d nodes silent since %v", stamp(reported.at), reported.message, ptr.Deref(reported.hold.SilentNodes, 0), ptr.Deref(reported.hold.CountedNodes, 0), reported.hold.AcquireTime)
 			if late := reported.at.Sub(taken.at); late > healthPeriod {
 				t.Errorf("ControllerManagerHeld came %s after the holder changed, want at most one period, %s", late, healthPeriod)
 			}
-			if h := reported.hold; ptr.Deref(h.SilentNodes, 0) != 2 || ptr.Deref(h.CountedNodes, 0) != 2 || h.Since == nil {
-				t.Errorf("status.health.controllerManagerHold counts %v of %v nodes silent since %v, want 2 of 2 since the Lease was taken", h.SilentNodes, h.CountedNodes, h.Since)
+			if h := reported.hold; ptr.Deref(h.SilentNodes, 0) != 2 || ptr.Deref(h.CountedNodes, 0) != 2 || h.AcquireTime == nil {
+				t.Errorf("status.health.controllerManagerHold counts %v of %v nodes silent since %v, want 2 of 2 since the Lease was taken", h.SilentNodes, h.CountedNodes, h.AcquireTime)
 			}
 
 			var finished time.Time

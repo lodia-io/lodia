@@ -128,7 +128,7 @@ func TestAJWTEditReloadsAndAnInvalidOneIsNeverWritten(t *testing.T) {
 
 	update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) {
 		withJWT(oidc("user.nope == 'x'"))(s)
-		s.APIServer.ExtraArgs = map[string]lodiav1alpha1.FlagValue{"event-ttl": "2h"}
+		s.APIServer.ExtraArgs = []lodiav1alpha1.Arg{{Name: "event-ttl", Value: new(lodiav1alpha1.FlagValue("2h"))}}
 	})
 	testenv.Eventually(t, func() error {
 		if err := expectAuthenticationInvalid(cp, taken, "the authentication configuration of spec.apiServer.authentication is not written: kube-apiserver 1.37 refuses it: jwt[0].userValidationRules[0].expression: Invalid value: \"user.nope == 'x'\": compilation failed"); err != nil {
@@ -210,9 +210,9 @@ func serveCRD(t *testing.T, crd *unstructured.Unstructured, ns string, probe fun
 		cp := &lodiav1alpha1.ControlPlane{
 			ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns},
 			Spec: lodiav1alpha1.ControlPlaneSpec{
-				Version:  version,
-				Endpoint: loadBalancer(),
-				Network:  lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+				Version:    version,
+				Endpoint:   loadBalancer(),
+				Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 			},
 		}
 		probe(&cp.Spec)
@@ -772,7 +772,7 @@ func TestARefusalBehindAWaitIsNamedAgainByThePassThatValidates(t *testing.T) {
 		return g
 	}
 	edit := func(s *lodiav1alpha1.ControlPlaneSpec) {
-		s.APIServer.ExtraArgs = map[string]lodiav1alpha1.FlagValue{"event-ttl": "2h"}
+		s.APIServer.ExtraArgs = []lodiav1alpha1.Arg{{Name: "event-ttl", Value: new(lodiav1alpha1.FlagValue("2h"))}}
 	}
 	for name, c := range map[string]struct {
 		refuse func(*testing.T, *lodiav1alpha1.ControlPlane) int64
@@ -965,7 +965,7 @@ func TestAWaitAtALaterGenerationCountsUnderTheRefusalOfTheGenerationItNames(t *t
 	refused := *condition(t, cp)
 
 	changeSpec(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) {
-		s.APIServer.ExtraArgs = map[string]lodiav1alpha1.FlagValue{"event-ttl": "2h"}
+		s.APIServer.ExtraArgs = []lodiav1alpha1.Arg{{Name: "event-ttl", Value: new(lodiav1alpha1.FlagValue("2h"))}}
 	})
 	reconcileNow(t, cp)
 	if err := expectAt(cp, g, metav1.ConditionTrue, lodiav1alpha1.ReasonAuthenticationInvalid, refused.Message); err != nil {
@@ -1074,7 +1074,7 @@ func TestAConfigurationWhoseEscapedFilePassesAConfigMapIsRefusedAndTheRestIsWrit
 	large := largeAuthenticators(3)
 	update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) {
 		withJWT(large)(s)
-		s.APIServer.ExtraArgs = map[string]lodiav1alpha1.FlagValue{"event-ttl": "2h"}
+		s.APIServer.ExtraArgs = []lodiav1alpha1.Arg{{Name: "event-ttl", Value: new(lodiav1alpha1.FlagValue("2h"))}}
 	})
 	spec, err := json.Marshal(get(t, cp).Spec.APIServer.Authentication)
 	if err != nil {

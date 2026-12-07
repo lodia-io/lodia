@@ -64,7 +64,7 @@ func taken(n, of int, percent string) string {
 func nodesReconciler(now clock.PassiveClock) *health.NodesReconciler {
 	return &health.NodesReconciler{
 		Client: k8s, Reader: k8s, Secrets: k8s, Period: 5 * time.Second, Timeout: 2 * time.Second,
-		SilentAfter: 20 * time.Second, HoldFraction: 600, ReleaseAfter: 2 * time.Minute, MaxNodes: 5000, Clock: now,
+		SilentAfter: 20 * time.Second, NodeLeaseFailureFraction: 600, ReleaseAfter: 2 * time.Minute, MaxNodes: 5000, Clock: now,
 	}
 }
 
@@ -177,7 +177,7 @@ func expectNodes(t *testing.T, cp *lodiav1alpha1.ControlPlane, want lodiav1alpha
 }
 
 func nodesOf(total, ready, outdated int32, oldest string) lodiav1alpha1.NodesStatus {
-	return lodiav1alpha1.NodesStatus{Count: lodiav1alpha1.Count{Total: new(total), Ready: new(ready)}, OutdatedKubelets: new(outdated), OldestKubelet: oldest}
+	return lodiav1alpha1.NodesStatus{Count: lodiav1alpha1.Count{Total: new(total), Ready: new(ready)}, OutdatedKubelets: new(outdated), OldestKubeletVersion: oldest}
 }
 
 func throughProxy(t *testing.T, intercept func(http.ResponseWriter, *http.Request) bool) []byte {
@@ -236,7 +236,7 @@ func TestOnlyAReadyNodeOrARecentlyUnknownOneWithALeaseCounts(t *testing.T) {
 	start := time.Now().Truncate(time.Second)
 	now := clocktesting.NewFakePassiveClock(start.Add(-20 * time.Second))
 	r := nodesReconciler(now)
-	r.HoldFraction = 1000
+	r.NodeLeaseFailureFraction = 1000
 	joined(t, "ready-silent", corev1.ConditionTrue, start)
 	joined(t, "ready-renewed", corev1.ConditionTrue, start)
 	joined(t, "unknown-recent", corev1.ConditionUnknown, start.Add(-5*time.Minute+time.Second))
@@ -261,7 +261,7 @@ func TestALeaseIsSilentOnceItHasNotChangedForSilentAfterByTheOperatorsClock(t *t
 	start := time.Now().Truncate(time.Second)
 	now := clocktesting.NewFakePassiveClock(start)
 	r := nodesReconciler(now)
-	r.HoldFraction = 1000
+	r.NodeLeaseFailureFraction = 1000
 	for _, name := range []string{"a", "b", "c"} {
 		joined(t, name, corev1.ConditionTrue, start)
 	}
@@ -305,7 +305,7 @@ func TestAFailedLeaseListRestartsTheClockOfEveryLease(t *testing.T) {
 	start := time.Now().Truncate(time.Second)
 	now := clocktesting.NewFakePassiveClock(start)
 	r := nodesReconciler(now)
-	r.HoldFraction = 1000
+	r.NodeLeaseFailureFraction = 1000
 	for _, name := range []string{"a", "b", "c"} {
 		joined(t, name, corev1.ConditionTrue, start)
 	}
@@ -336,8 +336,8 @@ func TestANodeNamedLikeALeaderLeaseSharesNoClockWithIt(t *testing.T) {
 	start := time.Now().Truncate(time.Second)
 	now := clocktesting.NewFakePassiveClock(start)
 	nodes := nodesReconciler(now)
-	nodes.HoldFraction = 1000
-	leaders := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailuresBeforeFalse: failuresBeforeFalse, DialContext: dialService, Period: 5 * time.Second, Timeout: 2 * time.Second, Clock: now}
+	nodes.NodeLeaseFailureFraction = 1000
+	leaders := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: 5 * time.Second, Timeout: 2 * time.Second, Clock: now}
 	joined(t, contract.SchedulerLease, corev1.ConditionTrue, start)
 	removeLeases(t)
 	renew(t, contract.ControllerManagerLease, "dev-kube-controller-manager-7d9_1", start)
@@ -393,7 +393,7 @@ func TestTheShareOfSilentNodesIsComparedInThousandths(t *testing.T) {
 		{1000, metav1.ConditionFalse, lodiav1alpha1.ReasonNotHeld, silent(3, 5)},
 	} {
 		removeLeases(t)
-		r.HoldFraction = c.fraction
+		r.NodeLeaseFailureFraction = c.fraction
 		sample(t, r, cp)
 		if err := expectHeld(t, cp, c.status, c.reason, c.want); err != nil {
 			t.Errorf("3 of 5 silent at %d thousandths: %v", c.fraction, err)
@@ -401,7 +401,7 @@ func TestTheShareOfSilentNodesIsComparedInThousandths(t *testing.T) {
 	}
 
 	removeLeases(t)
-	r.HoldFraction = 600
+	r.NodeLeaseFailureFraction = 600
 	renewNodeLease(t, "c", time.Now())
 	now.SetTime(start.Add(25 * time.Second))
 	sample(t, r, cp)
@@ -413,7 +413,7 @@ func TestFewerThanTwoCountedNodesIsBelowTheFractionWhateverTheShare(t *testing.T
 	start := time.Now().Truncate(time.Second)
 	now := clocktesting.NewFakePassiveClock(start)
 	r := nodesReconciler(now)
-	r.HoldFraction = 500
+	r.NodeLeaseFailureFraction = 500
 	sample(t, r, cp)
 	expectNotHeld(t, cp, silent(0, 0)+fewerThanTwo)
 	expectNodes(t, cp, nodesOf(0, 0, 0, ""))
@@ -605,7 +605,7 @@ func TestAWaitForAccessLeavesStatusNodesAndRestartsTheClock(t *testing.T) {
 	start := time.Now().Truncate(time.Second)
 	now := clocktesting.NewFakePassiveClock(start)
 	r := nodesReconciler(now)
-	r.HoldFraction = 1000
+	r.NodeLeaseFailureFraction = 1000
 	joined(t, "a", corev1.ConditionTrue, start)
 	joined(t, "b", corev1.ConditionTrue, start)
 	sample(t, r, cp)
@@ -969,7 +969,7 @@ func TestAPausedOrDeletedControlPlaneGetsNoPassAndNoRequeue(t *testing.T) {
 	start := time.Now().Truncate(time.Second)
 	now := clocktesting.NewFakePassiveClock(start)
 	r := nodesReconciler(now)
-	r.HoldFraction = 1000
+	r.NodeLeaseFailureFraction = 1000
 	joined(t, "a", corev1.ConditionTrue, start)
 	joined(t, "b", corev1.ConditionTrue, start)
 	sample(t, r, cp)
@@ -1013,7 +1013,7 @@ func TestAControlPlaneRecreatedUnderTheSameNameStartsAfresh(t *testing.T) {
 	start := time.Now().Truncate(time.Second)
 	now := clocktesting.NewFakePassiveClock(start)
 	r := nodesReconciler(now)
-	r.HoldFraction = 1000
+	r.NodeLeaseFailureFraction = 1000
 	joined(t, "a", corev1.ConditionTrue, start)
 	joined(t, "b", corev1.ConditionTrue, start)
 	sample(t, r, cp)
@@ -1133,7 +1133,7 @@ func TestATenantWhoseAPIServerHangsDoesNotStopAnothersSamples(t *testing.T) {
 			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(),
 			Secrets: kubeconfigOverride{Reader: mgr.GetAPIReader(), key: client.ObjectKey{Namespace: hung.Namespace, Name: lodiav1alpha1.LodiaKubeconfigSecret.Name(hung.Name)}, kubeconfig: kubeconfig},
 			Period:  100 * time.Millisecond, Timeout: timeout,
-			SilentAfter: time.Second, HoldFraction: 600, ReleaseAfter: time.Minute, MaxNodes: 5000, Clock: clock.RealClock{},
+			SilentAfter: time.Second, NodeLeaseFailureFraction: 600, ReleaseAfter: time.Minute, MaxNodes: 5000, Clock: clock.RealClock{},
 		}).SetupWithManager(mgr, 2)
 	})
 	testenv.Eventually(t, func() error {
@@ -1161,7 +1161,7 @@ func TestAPassDoesNotDependOnThePublicEndpoint(t *testing.T) {
 	var dialing, dialed atomic.Int32
 	startNodes(t, []string{ns}, func(mgr ctrl.Manager) error {
 		if err := (&health.Reconciler{
-			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: mgr.GetAPIReader(), FailuresBeforeFalse: failuresBeforeFalse,
+			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: mgr.GetAPIReader(), FailureThreshold: failureThreshold,
 			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 				dialing.Add(1)
 				defer dialed.Add(1)
@@ -1173,7 +1173,7 @@ func TestAPassDoesNotDependOnThePublicEndpoint(t *testing.T) {
 		}
 		return (&health.NodesReconciler{
 			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: mgr.GetAPIReader(), Period: time.Hour, Timeout: 10 * time.Second,
-			SilentAfter: 20 * time.Second, HoldFraction: 600, MaxNodes: 5000, Clock: clock.RealClock{},
+			SilentAfter: 20 * time.Second, NodeLeaseFailureFraction: 600, MaxNodes: 5000, Clock: clock.RealClock{},
 		}).SetupWithManager(mgr, 1)
 	})
 	testenv.Eventually(t, func() error {

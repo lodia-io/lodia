@@ -129,6 +129,14 @@ func set(t *testing.T, obj *unstructured.Unstructured, value any, path ...string
 	}
 }
 
+func flagList(flags map[string]any) []any {
+	var out []any
+	for _, name := range slices.Sorted(maps.Keys(flags)) {
+		out = append(out, map[string]any{"name": name, "value": flags[name]})
+	}
+	return out
+}
+
 func needsEnvtest(t *testing.T) {
 	t.Helper()
 	if k8s == nil {
@@ -200,7 +208,7 @@ func TestControlPlaneDefaults(t *testing.T) {
 	ensureNamespaces(t, "team-a")
 	obj := example(t, "controlplane-single.yaml", "defaults")
 	expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), "")
-	if domain, _, _ := unstructured.NestedString(obj.Object, "spec", "network", "clusterDomain"); domain != "cluster.local" {
+	if domain, _, _ := unstructured.NestedString(obj.Object, "spec", "networking", "clusterDomain"); domain != "cluster.local" {
 		t.Fatalf("clusterDomain = %q, want cluster.local", domain)
 	}
 }
@@ -217,63 +225,60 @@ func TestControlPlaneValidation(t *testing.T) {
 		{"major other than 1", func(t *testing.T, o *unstructured.Unstructured) { set(t, o, "v2.0.0", "spec", "version") }, "spec.version"},
 		{"a minor with a leading zero", func(t *testing.T, o *unstructured.Unstructured) { set(t, o, "v1.037.1", "spec", "version") }, "spec.version"},
 		{"a patch with a leading zero", func(t *testing.T, o *unstructured.Unstructured) { set(t, o, "v1.37.01", "spec", "version") }, "spec.version"},
-		{"an empty datastore", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, map[string]any{}, "spec", "datastore")
-		}, "spec.datastore in body should have at least 1 properties"},
 		{"an empty class name", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "", "spec", "datastore", "className")
-		}, "spec.datastore.className in body should be at least 1 chars long"},
+			set(t, o, "", "spec", "datastoreClassName")
+		}, "spec.datastoreClassName in body should be at least 1 chars long"},
 		{"a class name of 253 characters", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, strings.Repeat("c", 253), "spec", "datastore", "className")
+			set(t, o, strings.Repeat("c", 253), "spec", "datastoreClassName")
 		}, ""},
 		{"a class name of 254 characters", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, strings.Repeat("c", 254), "spec", "datastore", "className")
-		}, "spec.datastore.className: Too long"},
+			set(t, o, strings.Repeat("c", 254), "spec", "datastoreClassName")
+		}, "spec.datastoreClassName: Too long"},
 		{"two endpoints", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, map[string]any{"loadBalancer": map[string]any{}, "nodePort": map[string]any{}}, "spec", "endpoint")
 		}, "set exactly one of gateway, loadBalancer and nodePort"},
 		{"bad CIDR", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{"10.0.0.0/33"}, "spec", "network", "serviceCIDRs")
+			set(t, o, []any{"10.0.0.0/33"}, "spec", "networking", "serviceCIDRs")
 		}, "must be a network in CIDR notation"},
 		{"a service range of 10.0.0.1/8", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{"10.0.0.1/8"}, "spec", "network", "serviceCIDRs")
+			set(t, o, []any{"10.0.0.1/8"}, "spec", "networking", "serviceCIDRs")
 		}, "must be a network in CIDR notation with no bits set beyond its prefix length"},
 		{"a service range of 10.0.0.0/8", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{"10.0.0.0/8"}, "spec", "network", "serviceCIDRs")
+			set(t, o, []any{"10.0.0.0/8"}, "spec", "networking", "serviceCIDRs")
 		}, ""},
 		{"a service range of 2001:db8::1/32", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, map[string]any{"nodePort": map[string]any{}}, "spec", "endpoint")
-			set(t, o, []any{"2001:db8::1/32"}, "spec", "network", "serviceCIDRs")
+			set(t, o, []any{"2001:db8::1/32"}, "spec", "networking", "serviceCIDRs")
 		}, "must be a network in CIDR notation with no bits set beyond its prefix length"},
 		{"a service range of 2001:db8::/32", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, map[string]any{"nodePort": map[string]any{}}, "spec", "endpoint")
-			set(t, o, []any{"2001:db8::/32"}, "spec", "network", "serviceCIDRs")
+			set(t, o, []any{"2001:db8::/32"}, "spec", "networking", "serviceCIDRs")
 		}, ""},
 		{"a pod range of 10.0.0.1/8", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{"10.0.0.1/8"}, "spec", "network", "podCIDRs")
+			set(t, o, []any{"10.0.0.1/8"}, "spec", "networking", "podCIDRs")
 		}, "must be a network in CIDR notation with no bits set beyond its prefix length"},
 		{"a pod range of 10.0.0.0/8", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{"10.0.0.0/8"}, "spec", "network", "podCIDRs")
+			set(t, o, []any{"10.0.0.0/8"}, "spec", "networking", "podCIDRs")
 		}, ""},
 		{"a pod range of 2001:db8::1/32", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, map[string]any{"node-cidr-mask-size-ipv6": "48"}, "spec", "controllerManager", "extraArgs")
-			set(t, o, []any{"2001:db8::1/32"}, "spec", "network", "podCIDRs")
+			set(t, o, flagList(map[string]any{"node-cidr-mask-size-ipv6": "48"}), "spec", "controllerManager", "extraArgs")
+			set(t, o, []any{"2001:db8::1/32"}, "spec", "networking", "podCIDRs")
 		}, "must be a network in CIDR notation with no bits set beyond its prefix length"},
 		{"a pod range of 2001:db8::/32", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, map[string]any{"node-cidr-mask-size-ipv6": "48"}, "spec", "controllerManager", "extraArgs")
-			set(t, o, []any{"2001:db8::/32"}, "spec", "network", "podCIDRs")
+			set(t, o, flagList(map[string]any{"node-cidr-mask-size-ipv6": "48"}), "spec", "controllerManager", "extraArgs")
+			set(t, o, []any{"2001:db8::/32"}, "spec", "networking", "podCIDRs")
 		}, ""},
 		{"a source range of 10.0.0.1/8", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{"10.0.0.1/8"}, "spec", "endpoint", "loadBalancer", "sourceRanges")
+			set(t, o, []any{"10.0.0.1/8"}, "spec", "endpoint", "loadBalancer", "loadBalancerSourceRanges")
 		}, "must be a network in CIDR notation with no bits set beyond its prefix length"},
 		{"a source range of 10.0.0.0/8", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{"10.0.0.0/8"}, "spec", "endpoint", "loadBalancer", "sourceRanges")
+			set(t, o, []any{"10.0.0.0/8"}, "spec", "endpoint", "loadBalancer", "loadBalancerSourceRanges")
 		}, ""},
 		{"a source range of 2001:db8::1/32", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{"2001:db8::1/32"}, "spec", "endpoint", "loadBalancer", "sourceRanges")
+			set(t, o, []any{"2001:db8::1/32"}, "spec", "endpoint", "loadBalancer", "loadBalancerSourceRanges")
 		}, "must be a network in CIDR notation with no bits set beyond its prefix length"},
 		{"a source range of 2001:db8::/32", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{"2001:db8::/32"}, "spec", "endpoint", "loadBalancer", "sourceRanges")
+			set(t, o, []any{"2001:db8::/32"}, "spec", "endpoint", "loadBalancer", "loadBalancerSourceRanges")
 		}, ""},
 		{"high availability with one API server", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, map[string]any{"failureTolerance": "Node"}, "spec", "highAvailability")
@@ -287,25 +292,25 @@ func TestControlPlaneValidation(t *testing.T) {
 			set(t, o, map[string]any{"failureTolerance": "Node"}, "spec", "highAvailability")
 		}, ""},
 		{"a flag Lodia sets", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, map[string]any{"etcd-servers": "https://elsewhere:2379"}, "spec", "apiServer", "extraArgs")
+			set(t, o, flagList(map[string]any{"etcd-servers": "https://elsewhere:2379"}), "spec", "apiServer", "extraArgs")
 		}, "Lodia sets this flag"},
 		{"a flag Lodia leaves alone", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, map[string]any{"max-requests-inflight": "800"}, "spec", "apiServer", "extraArgs")
+			set(t, o, flagList(map[string]any{"max-requests-inflight": "800"}), "spec", "apiServer", "extraArgs")
 		}, ""},
 		{"uppercase hostname", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{"API.example.com"}, "spec", "endpoint", "certSANs")
-		}, "spec.endpoint.certSANs"},
+			set(t, o, []any{"API.example.com"}, "spec", "apiServer", "certSANs")
+		}, "spec.apiServer.certSANs"},
 		{"a hostname label of 63 characters", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{strings.Repeat("a", 63) + ".example.com"}, "spec", "endpoint", "certSANs")
+			set(t, o, []any{strings.Repeat("a", 63) + ".example.com"}, "spec", "apiServer", "certSANs")
 		}, ""},
 		{"a hostname label of 64 characters", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{strings.Repeat("a", 64) + ".example.com"}, "spec", "endpoint", "certSANs")
+			set(t, o, []any{strings.Repeat("a", 64) + ".example.com"}, "spec", "apiServer", "certSANs")
 		}, "must be a lowercase DNS name"},
 		{"a hostname of 256.256.256.256", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{"256.256.256.256"}, "spec", "endpoint", "certSANs")
+			set(t, o, []any{"256.256.256.256"}, "spec", "apiServer", "certSANs")
 		}, "must be a lowercase DNS name"},
 		{"a hostname of 1.2.3", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{"1.2.3"}, "spec", "endpoint", "certSANs")
+			set(t, o, []any{"1.2.3"}, "spec", "apiServer", "certSANs")
 		}, "must be a lowercase DNS name"},
 		{"plain http issuer", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "http://id.example.com", "spec", "serviceAccount", "issuer")
@@ -374,16 +379,22 @@ func TestControlPlaneValidation(t *testing.T) {
 			set(t, o, map[string]any{"issuer": "https://id.example.com", "discovery": "Public"}, "spec", "serviceAccount")
 		}, "set at most one of issuer and discovery"},
 		{"window at 25:00", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, map[string]any{"begin": "25:00", "end": "04:00"}, "spec", "maintenance", "window")
-		}, "spec.maintenance.window.begin"},
+			set(t, o, map[string]any{"begin": "25:00", "end": "04:00"}, "spec", "maintenance", "timeWindow")
+		}, "spec.maintenance.timeWindow.begin"},
 		{"a window that ends where it begins", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, map[string]any{"begin": "02:00", "end": "02:00"}, "spec", "maintenance", "window")
+			set(t, o, map[string]any{"begin": "02:00", "end": "02:00"}, "spec", "maintenance", "timeWindow")
 		}, "begin and end must differ"},
 		{"an encryption provider that is not built", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "kms", "spec", "apiServer", "encryption", "provider")
 		}, "spec.apiServer.encryption.provider: Unsupported value"},
+		{"the encryption provider identity", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "identity", "spec", "apiServer", "encryption", "provider")
+		}, ""},
+		{"the encryption provider None", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "None", "spec", "apiServer", "encryption", "provider")
+		}, `spec.apiServer.encryption.provider: Unsupported value: "None"`},
 		{"a window across midnight", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, map[string]any{"begin": "22:00", "end": "02:00", "timeZone": "Europe/Kyiv"}, "spec", "maintenance", "window")
+			set(t, o, map[string]any{"begin": "22:00", "end": "02:00", "timeZone": "Europe/Kyiv"}, "spec", "maintenance", "timeWindow")
 		}, ""},
 		{"konnectivity v0.33.0", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "v0.33.0", "spec", "addons", "konnectivity", "version")
@@ -468,10 +479,72 @@ func TestExtraArgsRefuseTheFlagsLodiaSets(t *testing.T) {
 		for flag, want := range flags {
 			t.Run(component+"/"+flag, func(t *testing.T) {
 				obj := example(t, "controlplane-single.yaml", "flags")
-				set(t, obj, map[string]any{flag: "1"}, "spec", component, "extraArgs")
+				set(t, obj, []any{map[string]any{"name": "profiling", "value": "false"}, map[string]any{"name": flag, "value": "1"}}, "spec", component, "extraArgs")
 				expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), want)
 			})
 		}
+	}
+}
+
+func TestExtraArgsAreAListOfFlagsByName(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	arg := func(name string, value any) map[string]any {
+		if value == nil {
+			return map[string]any{"name": name}
+		}
+		return map[string]any{"name": name, "value": value}
+	}
+	for _, c := range []struct {
+		name      string
+		component string
+		args      []any
+		want      string
+	}{
+		{"a flag twice on the API server", "apiServer", []any{arg("max-requests-inflight", "800"), arg("max-requests-inflight", "900")}, "Duplicate value"},
+		{"a flag twice with one value", "apiServer", []any{arg("max-requests-inflight", "800"), arg("profiling", "false"), arg("max-requests-inflight", "800")}, "Duplicate value"},
+		{"a flag twice on the controller manager", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("terminated-pod-gc-threshold", "200")}, "Duplicate value"},
+		{"a flag twice on the scheduler", "scheduler", []any{arg("leader-elect-lease-duration", "15s"), arg("leader-elect-lease-duration", "20s")}, "Duplicate value"},
+		{"two flags", "apiServer", []any{arg("max-requests-inflight", "800"), arg("max-mutating-requests-inflight", "400")}, ""},
+		{"a flag without a value", "apiServer", []any{arg("max-requests-inflight", nil)}, "value: Required value"},
+		{"a flag with an empty value", "apiServer", []any{arg("profiling", "")}, ""},
+		{"a name of 256 characters", "apiServer", []any{arg(strings.Repeat("a", 256), "1")}, ""},
+		{"a name of 257 characters", "apiServer", []any{arg(strings.Repeat("a", 257), "1")}, "Too long"},
+		{"an empty name", "apiServer", []any{arg("", "1")}, "name in body should be at least 1 chars long"},
+		{"NodeRestriction disabled after another flag", "apiServer", []any{arg("max-requests-inflight", "800"), arg("disable-admission-plugins", "NodeRestriction")}, "disable-admission-plugins cannot name NodeRestriction"},
+		{"an event-ttl under 1h after another flag", "apiServer", []any{arg("max-requests-inflight", "800"), arg("event-ttl", "30m")}, "event-ttl is at least 1h"},
+		{"merged flags beside others", "apiServer", []any{arg("max-requests-inflight", "800"), arg("enable-admission-plugins", "PodSecurity"), arg("api-audiences", "sts.amazonaws.com")}, ""},
+		{"controllers beside another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("controllers", "-ttl-controller")}, ""},
+		{"controllers turning off the signer beside another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("controllers", "-csrsigning")}, "controllers cannot turn off a controller nodes join by"},
+		{"a node mask size after another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("node-cidr-mask-size", "33")}, "node-cidr-mask-size beside an IPv4 pod range is at most 32"},
+		{"a node mask size wider than the pod range after another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("node-cidr-mask-size", "8")}, "kube-controller-manager refuses a pod range narrower than the node mask of its family"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			obj := example(t, "controlplane-single.yaml", "list")
+			set(t, obj, c.args, "spec", c.component, "extraArgs")
+			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
+		})
+	}
+}
+
+func TestCoordinatedLeaderElectionFindsRuntimeConfigAmongOtherFlags(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	const served = "CoordinatedLeaderElection on kube-apiserver needs apiServer.extraArgs' runtime-config to hold coordination.k8s.io/v1beta1=true"
+	for _, c := range []struct {
+		name string
+		args []any
+		want string
+	}{
+		{"after another flag", []any{map[string]any{"name": "max-requests-inflight", "value": "800"}, map[string]any{"name": "runtime-config", "value": "coordination.k8s.io/v1beta1=true"}}, ""},
+		{"without it among other flags", []any{map[string]any{"name": "max-requests-inflight", "value": "800"}}, served},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			obj := example(t, "controlplane-single.yaml", "elected")
+			set(t, obj, map[string]any{"CoordinatedLeaderElection": true}, "spec", "apiServer", "featureGates")
+			set(t, obj, c.args, "spec", "apiServer", "extraArgs")
+			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
+		})
 	}
 }
 
@@ -505,7 +578,9 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 		served   = "CoordinatedLeaderElection on kube-apiserver needs apiServer.extraArgs' runtime-config to hold coordination.k8s.io/v1beta1=true"
 	)
 	args := func(component string, flags map[string]any) func(*testing.T, *unstructured.Unstructured) {
-		return func(t *testing.T, o *unstructured.Unstructured) { set(t, o, flags, "spec", component, "extraArgs") }
+		return func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, flagList(flags), "spec", component, "extraArgs")
+		}
 	}
 	gates := func(component string, gates map[string]any) func(*testing.T, *unstructured.Unstructured) {
 		return func(t *testing.T, o *unstructured.Unstructured) { set(t, o, gates, "spec", component, "featureGates") }
@@ -513,8 +588,21 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 	beta := args("apiServer", map[string]any{"runtime-config": "coordination.k8s.io/v1beta1=true"})
 	elected := gates("apiServer", map[string]any{"CoordinatedLeaderElection": true})
 	pods := func(cidrs ...any) func(*testing.T, *unstructured.Unstructured) {
-		return func(t *testing.T, o *unstructured.Unstructured) { set(t, o, cidrs, "spec", "network", "podCIDRs") }
+		return func(t *testing.T, o *unstructured.Unstructured) { set(t, o, cidrs, "spec", "networking", "podCIDRs") }
 	}
+	everyGroupVersion := strings.Join([]string{
+		"v1", "admission.k8s.io/v1", "admission.k8s.io/v1beta1", "admissionregistration.k8s.io/v1", "admissionregistration.k8s.io/v1alpha1", "admissionregistration.k8s.io/v1beta1",
+		"apidiscovery.k8s.io/v2", "apidiscovery.k8s.io/v2beta1", "internal.apiserver.k8s.io/v1alpha1", "apps/v1", "apps/v1beta1", "apps/v1beta2",
+		"authentication.k8s.io/v1", "authentication.k8s.io/v1alpha1", "authentication.k8s.io/v1beta1", "authorization.k8s.io/v1", "authorization.k8s.io/v1beta1",
+		"autoscaling/v1", "autoscaling/v2", "batch/v1", "batch/v1beta1", "certificates.k8s.io/v1", "certificates.k8s.io/v1alpha1", "certificates.k8s.io/v1beta1",
+		"coordination.k8s.io/v1", "coordination.k8s.io/v1alpha2", "coordination.k8s.io/v1beta1", "discovery.k8s.io/v1", "discovery.k8s.io/v1beta1",
+		"events.k8s.io/v1", "events.k8s.io/v1beta1", "extensions/v1beta1", "flowcontrol.apiserver.k8s.io/v1", "flowcontrol.apiserver.k8s.io/v1beta1",
+		"flowcontrol.apiserver.k8s.io/v1beta2", "flowcontrol.apiserver.k8s.io/v1beta3", "lifecycle.k8s.io/v1alpha1", "networking.k8s.io/v1", "networking.k8s.io/v1beta1",
+		"node.k8s.io/v1", "node.k8s.io/v1alpha1", "node.k8s.io/v1beta1", "policy/v1", "policy/v1beta1", "rbac.authorization.k8s.io/v1", "rbac.authorization.k8s.io/v1alpha1",
+		"rbac.authorization.k8s.io/v1beta1", "resource.k8s.io/v1", "resource.k8s.io/v1alpha3", "resource.k8s.io/v1beta1", "resource.k8s.io/v1beta2",
+		"scheduling.k8s.io/v1", "scheduling.k8s.io/v1alpha3", "scheduling.k8s.io/v1beta1", "storage.k8s.io/v1", "storage.k8s.io/v1alpha1", "storage.k8s.io/v1beta1",
+		"storagemigration.k8s.io/v1", "storagemigration.k8s.io/v1beta1",
+	}, "=true,") + "=true"
 	for _, c := range []struct {
 		name   string
 		mutate []func(*testing.T, *unstructured.Unstructured)
@@ -634,12 +722,13 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 		{"the external signer's gate on", []func(*testing.T, *unstructured.Unstructured){func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, map[string]any{"ExternalServiceAccountTokenSigner": true}, "spec", "apiServer", "featureGates")
 		}}, ""},
-		{"an API server value of 4096 characters", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"max-requests-inflight": strings.Repeat("8", 4096)})}, ""},
-		{"an API server value of 4097 characters", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"max-requests-inflight": strings.Repeat("8", 4097)})}, "spec.apiServer.extraArgs.max-requests-inflight: Too long"},
-		{"a controller manager value of 4096 characters", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"terminated-pod-gc-threshold": strings.Repeat("8", 4096)})}, ""},
-		{"a controller manager value of 4097 characters", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"terminated-pod-gc-threshold": strings.Repeat("8", 4097)})}, "spec.controllerManager.extraArgs.terminated-pod-gc-threshold: Too long"},
-		{"a scheduler value of 4096 characters", []func(*testing.T, *unstructured.Unstructured){args("scheduler", map[string]any{"leader-elect-lease-duration": strings.Repeat("8", 4096)})}, ""},
-		{"a scheduler value of 4097 characters", []func(*testing.T, *unstructured.Unstructured){args("scheduler", map[string]any{"leader-elect-lease-duration": strings.Repeat("8", 4097)})}, "spec.scheduler.extraArgs.leader-elect-lease-duration: Too long"},
+		{"an API server value of 2048 characters", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"max-requests-inflight": strings.Repeat("8", 2048)})}, ""},
+		{"an API server value of 2049 characters", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"max-requests-inflight": strings.Repeat("8", 2049)})}, "spec.apiServer.extraArgs[0].value: Too long"},
+		{"a controller manager value of 2048 characters", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"terminated-pod-gc-threshold": strings.Repeat("8", 2048)})}, ""},
+		{"a controller manager value of 2049 characters", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"terminated-pod-gc-threshold": strings.Repeat("8", 2049)})}, "spec.controllerManager.extraArgs[0].value: Too long"},
+		{"a scheduler value of 2048 characters", []func(*testing.T, *unstructured.Unstructured){args("scheduler", map[string]any{"leader-elect-lease-duration": strings.Repeat("8", 2048)})}, ""},
+		{"a scheduler value of 2049 characters", []func(*testing.T, *unstructured.Unstructured){args("scheduler", map[string]any{"leader-elect-lease-duration": strings.Repeat("8", 2049)})}, "spec.scheduler.extraArgs[0].value: Too long"},
+		{"a runtime-config naming every group version of 1.37", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": everyGroupVersion})}, ""},
 		{"an IPv4 node mask of 32", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"node-cidr-mask-size-ipv4": "32"})}, ""},
 		{"an IPv4 node mask of 33", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"node-cidr-mask-size-ipv4": "33"})}, bound4},
 		{"an IPv6 node mask of 128", []func(*testing.T, *unstructured.Unstructured){pods("fd00:10:244::/113"), args("controllerManager", map[string]any{"node-cidr-mask-size-ipv6": "128"})}, ""},
@@ -829,7 +918,7 @@ func TestAControllerManagerGateHasTheSameValueOnKubeAPIServer(t *testing.T) {
 		return func(t *testing.T, o *unstructured.Unstructured) { set(t, o, gates, "spec", component, "featureGates") }
 	}
 	bare := func(t *testing.T, o *unstructured.Unstructured) {
-		set(t, o, map[string]any{"max-requests-inflight": "700"}, "spec", "apiServer", "extraArgs")
+		set(t, o, flagList(map[string]any{"max-requests-inflight": "700"}), "spec", "apiServer", "extraArgs")
 	}
 	agreeing := map[string]any{}
 	for i := range 63 {
@@ -925,7 +1014,7 @@ func TestAFeatureGateIsKeyedByItsBareName(t *testing.T) {
 func TestExtraArgsRefuseBindAddressInEverySpellingAndMode(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
-	const spelling = "a key must be a flag's name as the component spells it"
+	const spelling = "a name must be a flag's name as the component spells it"
 	for mode, endpoint := range map[string]map[string]any{
 		"gateway":      nil,
 		"loadBalancer": {"loadBalancer": map[string]any{}},
@@ -945,7 +1034,7 @@ func TestExtraArgsRefuseBindAddressInEverySpellingAndMode(t *testing.T) {
 					if endpoint != nil {
 						set(t, obj, endpoint, "spec", "endpoint")
 					}
-					set(t, obj, map[string]any{key: "127.0.0.1"}, "spec", component, "extraArgs")
+					set(t, obj, flagList(map[string]any{key: "127.0.0.1"}), "spec", component, "extraArgs")
 					expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), want)
 				})
 			}
@@ -972,13 +1061,13 @@ func TestTheEncryptionProviderCannotChange(t *testing.T) {
 		{"absent, then secretbox", nil, encryption("secretbox"), ""},
 		{"absent, then an empty encryption", nil, encryption(""), ""},
 		{"absent, then aescbc", nil, encryption("aescbc"), immutable},
-		{"absent, then None", nil, encryption("None"), immutable},
+		{"absent, then identity", nil, encryption("identity"), immutable},
 		{"aescbc, then encryption removed", encryption("aescbc"), map[string]any{}, immutable},
 		{"aescbc, then apiServer removed", encryption("aescbc"), nil, immutable},
 		{"aescbc, then an empty encryption", encryption("aescbc"), encryption(""), immutable},
 		{"aescbc kept beside another change", encryption("aescbc"), map[string]any{"replicas": int64(2), "encryption": map[string]any{"provider": "aescbc"}}, ""},
 		{"secretbox, then encryption removed", encryption("secretbox"), map[string]any{}, ""},
-		{"None, then secretbox", encryption("None"), encryption("secretbox"), immutable},
+		{"identity, then secretbox", encryption("identity"), encryption("secretbox"), immutable},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			obj := example(t, "controlplane-single.yaml", fmt.Sprintf("encryption-%d", i))
@@ -1022,9 +1111,9 @@ func TestControlPlaneTransitions(t *testing.T) {
 		{"minor down", func(t *testing.T, o *unstructured.Unstructured) { set(t, o, "v1.36.4", "spec", "version") }, "the Kubernetes minor version cannot decrease"},
 		{"patch down", func(t *testing.T, o *unstructured.Unstructured) { set(t, o, "v1.37.0", "spec", "version") }, ""},
 		{"minor up", func(t *testing.T, o *unstructured.Unstructured) { set(t, o, "v1.38.0", "spec", "version") }, ""},
-		{"network changed", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{"10.100.0.0/16"}, "spec", "network", "podCIDRs")
-		}, "network is immutable"},
+		{"networking changed", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, []any{"10.100.0.0/16"}, "spec", "networking", "podCIDRs")
+		}, "spec.networking: Invalid value: networking is immutable"},
 		{"restoreFrom added", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, map[string]any{"backupRef": map[string]any{"name": "nightly"}}, "spec", "restoreFrom")
 		}, "restoreFrom can be set only when the ControlPlane is created, and never removed"},
@@ -1040,21 +1129,21 @@ func TestControlPlaneTransitions(t *testing.T) {
 	}
 }
 
-func TestExtraArgsStoredBeforeTheirRefusalStayUntilTheMapChanges(t *testing.T) {
+func TestExtraArgsStoredBeforeTheirRefusalStayUntilTheListChanges(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
 	stored := example(t, "controlplane-single.yaml", "ratcheting")
-	set(t, stored, map[string]any{"node-monitor-grace-period": "40s", "node_monitor_period": "5s"}, "spec", "controllerManager", "extraArgs")
+	set(t, stored, flagList(map[string]any{"node-monitor-grace-period": "40s", "node_monitor_period": "5s"}), "spec", "controllerManager", "extraArgs")
 	storeUnderAnOlderSchema(t, "extraargs.ratcheting.lodia.io", stored, "Lodia sets this flag", func(schema map[string]any) {
 		unstructured.RemoveNestedField(schema, "properties", "spec", "properties", "controllerManager", "properties", "extraArgs", "x-kubernetes-validations")
 	})
 
 	set(t, stored, true, "spec", "paused")
 	expect(t, k8s.Update(context.Background(), stored), "")
-	set(t, stored, map[string]any{"node-monitor-grace-period": "40s", "node_monitor_period": "5s", "terminated-pod-gc-threshold": "100"}, "spec", "controllerManager", "extraArgs")
+	set(t, stored, flagList(map[string]any{"node-monitor-grace-period": "40s", "node_monitor_period": "5s", "terminated-pod-gc-threshold": "100"}), "spec", "controllerManager", "extraArgs")
 	err := k8s.Update(context.Background(), stored)
 	expect(t, err, "Lodia sets this flag")
-	expect(t, err, "a key must be a flag's name as the component spells it")
+	expect(t, err, "a name must be a flag's name as the component spells it")
 }
 
 func TestAGatewayStoredWithoutATunnelStaysUntilItsHostnamesChange(t *testing.T) {
@@ -1161,28 +1250,28 @@ func storeUnderAnOlderSchema(t *testing.T, group string, stored *unstructured.Un
 func TestTheDatastoreClassCannotChange(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
-	const immutable = "datastore.className is immutable in v1alpha1"
+	const immutable = "datastoreClassName is immutable in v1alpha1"
 	for i, c := range []struct {
 		name     string
-		from, to map[string]any
+		from, to string
 		want     string
 	}{
-		{"absent, then a class", nil, map[string]any{"className": "fast-ssd"}, immutable},
-		{"a class, then absent", map[string]any{"className": "fast-ssd"}, nil, immutable},
-		{"a class, then another", map[string]any{"className": "fast-ssd"}, map[string]any{"className": "slow-hdd"}, immutable},
-		{"a class kept", map[string]any{"className": "fast-ssd"}, map[string]any{"className": "fast-ssd"}, ""},
+		{"absent, then a class", "", "fast-ssd", immutable},
+		{"a class, then absent", "fast-ssd", "", immutable},
+		{"a class, then another", "fast-ssd", "slow-hdd", immutable},
+		{"a class kept", "fast-ssd", "fast-ssd", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			obj := example(t, "controlplane-single.yaml", fmt.Sprintf("datastore-%d", i))
-			if c.from != nil {
-				set(t, obj, c.from, "spec", "datastore")
+			if c.from != "" {
+				set(t, obj, c.from, "spec", "datastoreClassName")
 			}
 			update(t, obj, func(t *testing.T, o *unstructured.Unstructured) {
-				if c.to == nil {
-					unstructured.RemoveNestedField(o.Object, "spec", "datastore")
+				if c.to == "" {
+					unstructured.RemoveNestedField(o.Object, "spec", "datastoreClassName")
 					return
 				}
-				set(t, o, c.to, "spec", "datastore")
+				set(t, o, c.to, "spec", "datastoreClassName")
 			}, c.want)
 		})
 	}
@@ -1286,8 +1375,8 @@ const (
 
 func ipv6Ranges(t *testing.T, o *unstructured.Unstructured) {
 	t.Helper()
-	set(t, o, []any{"fd00:10:96::/112"}, "spec", "network", "serviceCIDRs")
-	set(t, o, []any{"fd00:10:244::/56"}, "spec", "network", "podCIDRs")
+	set(t, o, []any{"fd00:10:96::/112"}, "spec", "networking", "serviceCIDRs")
+	set(t, o, []any{"fd00:10:244::/56"}, "spec", "networking", "podCIDRs")
 }
 
 func TestAdvertiseAddress(t *testing.T) {
@@ -1323,7 +1412,7 @@ func TestAdvertiseAddress(t *testing.T) {
 		{"an IPv6 service range with a unique local address", []func(*testing.T, *unstructured.Unstructured){ipv6Ranges, address("fd12:3456:789a::1")}, ""},
 		{"an IPv4 address beside an IPv6 service range", []func(*testing.T, *unstructured.Unstructured){ipv6Ranges, address("240.0.0.1")}, family},
 		{"dual stack, IPv4 first, with the default", []func(*testing.T, *unstructured.Unstructured){func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{"10.96.0.0/16", "fd00:10:96::/112"}, "spec", "network", "serviceCIDRs")
+			set(t, o, []any{"10.96.0.0/16", "fd00:10:96::/112"}, "spec", "networking", "serviceCIDRs")
 		}}, ""},
 	}
 	for _, c := range cases {
@@ -1405,14 +1494,14 @@ func TestAdvertiseAddressScope(t *testing.T) {
 					if want := where(s.proxy, lodiav1alpha1.DefaultAdvertiseAddress, ""); advertise != want {
 						t.Fatalf("AdvertiseAddress() is %q, want %q", advertise, want)
 					}
-					set(t, o, []any{"240.0.0.0/16"}, "spec", "network", "podCIDRs")
+					set(t, o, []any{"240.0.0.0/16"}, "spec", "networking", "podCIDRs")
 				}, where(s.proxy, advertiseOutside, "")},
 				{"an address beside a pod range that holds it", false, func(t *testing.T, o *unstructured.Unstructured) {
 					set(t, o, "172.20.0.1", "spec", "apiServer", "advertiseAddress")
 					if advertise, want := typedSpec(t, o).AdvertiseAddress(), where(s.proxy, "172.20.0.1", ""); advertise != want {
 						t.Fatalf("AdvertiseAddress() is %q, want %q", advertise, want)
 					}
-					set(t, o, []any{"172.20.0.0/16"}, "spec", "network", "podCIDRs")
+					set(t, o, []any{"172.20.0.0/16"}, "spec", "networking", "podCIDRs")
 				}, where(s.proxy, advertiseOutside, proxyOnly)},
 				{"no address beside an IPv6 first service range", true, nil, where(s.proxy, ipv6NeedsAnAddress, "")},
 				{"an IPv6 address beside an IPv6 first service range", true, func(t *testing.T, o *unstructured.Unstructured) {
@@ -1540,8 +1629,8 @@ func TestLoadBalancerHost(t *testing.T) {
 	}
 	t.Run("dual stack, IPv4 first, with an IPv4 address", func(t *testing.T) {
 		obj := example(t, "controlplane-single.yaml", "host")
-		set(t, obj, []any{"10.96.0.0/16", "fd00:10:96::/112"}, "spec", "network", "serviceCIDRs")
-		set(t, obj, []any{"10.244.0.0/16", "fd00:10:244::/56"}, "spec", "network", "podCIDRs")
+		set(t, obj, []any{"10.96.0.0/16", "fd00:10:96::/112"}, "spec", "networking", "serviceCIDRs")
+		set(t, obj, []any{"10.244.0.0/16", "fd00:10:244::/56"}, "spec", "networking", "podCIDRs")
 		set(t, obj, "203.0.113.10", "spec", "endpoint", "loadBalancer", "host")
 		expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), "")
 	})
@@ -1589,7 +1678,7 @@ func TestKonnectivityHost(t *testing.T) {
 				ipv6Ranges(t, obj)
 			}
 			if c.dual {
-				set(t, obj, []any{"10.244.0.0/16", "fd00:10:244::/56"}, "spec", "network", "podCIDRs")
+				set(t, obj, []any{"10.244.0.0/16", "fd00:10:244::/56"}, "spec", "networking", "podCIDRs")
 			}
 			if c.host != "" {
 				set(t, obj, c.host, "spec", "endpoint", "loadBalancer", "host")
@@ -1621,7 +1710,7 @@ func TestAnEndpointHostTakesTheAdvertiseAddressAndHostnameRules(t *testing.T) {
 	}
 	schema := crdSchema(t, manifest)
 	advertise := rules(at(t, schema, "spec.apiServer.advertiseAddress"))
-	hostname := rules(at(t, schema, "spec.network.clusterDomain"))
+	hostname := rules(at(t, schema, "spec.networking.clusterDomain"))
 	for _, field := range []string{"spec.endpoint.loadBalancer.host", "spec.endpoint.loadBalancer.konnectivity.host"} {
 		host := rules(at(t, schema, field))
 		if len(advertise) != 1 || len(hostname) != 1 || !slices.Equal(host, []string{advertise[0] + " || " + hostname[0]}) {
@@ -1633,13 +1722,13 @@ func TestAnEndpointHostTakesTheAdvertiseAddressAndHostnameRules(t *testing.T) {
 func TestEndpointTransitions(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
-	const immutable = "endpoint is immutable in v1alpha1 but for loadBalancer.annotations, loadBalancer.sourceRanges and loadBalancer.konnectivity.annotations"
+	const immutable = "endpoint is immutable in v1alpha1 but for loadBalancer.annotations, loadBalancer.loadBalancerSourceRanges and loadBalancer.konnectivity.annotations"
 	loadBalancer := func(fields map[string]any) map[string]any {
 		lb := map[string]any{
-			"host":         "api.dev.example.com",
-			"class":        "example.com/l4",
-			"sourceRanges": []any{"203.0.113.0/24", "198.51.100.0/24"},
-			"annotations":  map[string]any{"example.com/address": "a"},
+			"host":                     "api.dev.example.com",
+			"loadBalancerClass":        "example.com/l4",
+			"loadBalancerSourceRanges": []any{"203.0.113.0/24", "198.51.100.0/24"},
+			"annotations":              map[string]any{"example.com/address": "a"},
 		}
 		for k, v := range fields {
 			if v == nil {
@@ -1648,7 +1737,7 @@ func TestEndpointTransitions(t *testing.T) {
 				lb[k] = v
 			}
 		}
-		return map[string]any{"loadBalancer": lb, "certSANs": []any{"dev.example.com", "dev.corp.example.com"}}
+		return map[string]any{"loadBalancer": lb}
 	}
 	gateway := example(t, "controlplane-ha.yaml", "gateway").Object["spec"].(map[string]any)["endpoint"].(map[string]any)
 	withGateway := func(mutate func(map[string]any)) map[string]any {
@@ -1673,11 +1762,11 @@ func TestEndpointTransitions(t *testing.T) {
 		{"loadBalancer.annotations", "changed", loadBalancer(nil), loadBalancer(map[string]any{"annotations": map[string]any{"example.com/address": "b"}}), ""},
 		{"loadBalancer.annotations", "removed", loadBalancer(nil), loadBalancer(map[string]any{"annotations": nil}), ""},
 		{"loadBalancer.annotations", "changed beside an IP host", loadBalancer(map[string]any{"host": "203.0.113.10"}), loadBalancer(map[string]any{"host": "203.0.113.10", "annotations": map[string]any{"example.com/address": "b"}}), ""},
-		{"loadBalancer.annotations", "changed with the class", loadBalancer(nil), loadBalancer(map[string]any{"class": "example.com/l7", "annotations": map[string]any{"example.com/address": "b"}}), immutable},
-		{"loadBalancer.sourceRanges", "added", loadBalancer(map[string]any{"sourceRanges": nil}), loadBalancer(nil), ""},
-		{"loadBalancer.sourceRanges", "narrowed", loadBalancer(nil), loadBalancer(map[string]any{"sourceRanges": []any{"203.0.113.0/24"}}), ""},
-		{"loadBalancer.sourceRanges", "reordered", loadBalancer(nil), loadBalancer(map[string]any{"sourceRanges": []any{"198.51.100.0/24", "203.0.113.0/24"}}), ""},
-		{"loadBalancer.sourceRanges", "removed", loadBalancer(nil), loadBalancer(map[string]any{"sourceRanges": nil}), ""},
+		{"loadBalancer.annotations", "changed with the class", loadBalancer(nil), loadBalancer(map[string]any{"loadBalancerClass": "example.com/l7", "annotations": map[string]any{"example.com/address": "b"}}), immutable},
+		{"loadBalancer.loadBalancerSourceRanges", "added", loadBalancer(map[string]any{"loadBalancerSourceRanges": nil}), loadBalancer(nil), ""},
+		{"loadBalancer.loadBalancerSourceRanges", "narrowed", loadBalancer(nil), loadBalancer(map[string]any{"loadBalancerSourceRanges": []any{"203.0.113.0/24"}}), ""},
+		{"loadBalancer.loadBalancerSourceRanges", "reordered", loadBalancer(nil), loadBalancer(map[string]any{"loadBalancerSourceRanges": []any{"198.51.100.0/24", "203.0.113.0/24"}}), ""},
+		{"loadBalancer.loadBalancerSourceRanges", "removed", loadBalancer(nil), loadBalancer(map[string]any{"loadBalancerSourceRanges": nil}), ""},
 		{"loadBalancer.host", "an IP address added", loadBalancer(map[string]any{"host": nil}), loadBalancer(map[string]any{"host": "203.0.113.10"}), immutable},
 		{"loadBalancer.host", "a name added", loadBalancer(map[string]any{"host": nil}), loadBalancer(nil), immutable},
 		{"loadBalancer.host", "an IP address changed", loadBalancer(map[string]any{"host": "203.0.113.10"}), loadBalancer(map[string]any{"host": "203.0.113.11"}), immutable},
@@ -1694,25 +1783,9 @@ func TestEndpointTransitions(t *testing.T) {
 		{"loadBalancer.konnectivity.annotations", "changed beside its host", loadBalancer(map[string]any{"konnectivity": map[string]any{"host": "203.0.113.11", "annotations": map[string]any{"example.com/address": "k"}}}), loadBalancer(map[string]any{"konnectivity": map[string]any{"host": "203.0.113.11", "annotations": map[string]any{"example.com/address": "l"}}}), ""},
 		{"loadBalancer.konnectivity.annotations", "added without a host", loadBalancer(nil), loadBalancer(map[string]any{"konnectivity": map[string]any{"annotations": map[string]any{"example.com/address": "k"}}}), ""},
 		{"loadBalancer.konnectivity.annotations", "removed with its object", loadBalancer(map[string]any{"konnectivity": map[string]any{"annotations": map[string]any{"example.com/address": "k"}}}), loadBalancer(nil), ""},
-		{"loadBalancer.class", "added", loadBalancer(map[string]any{"class": nil}), loadBalancer(nil), immutable},
-		{"loadBalancer.class", "changed", loadBalancer(nil), loadBalancer(map[string]any{"class": "example.com/l7"}), immutable},
-		{"loadBalancer.class", "removed", loadBalancer(nil), loadBalancer(map[string]any{"class": nil}), immutable},
-		{"certSANs", "added", map[string]any{"loadBalancer": map[string]any{}}, map[string]any{"loadBalancer": map[string]any{}, "certSANs": []any{"dev.example.com"}}, immutable},
-		{"certSANs", "changed", loadBalancer(nil), func() map[string]any {
-			e := loadBalancer(nil)
-			e["certSANs"] = []any{"dev.example.com", "dev2.corp.example.com"}
-			return e
-		}(), immutable},
-		{"certSANs", "reordered", loadBalancer(nil), func() map[string]any {
-			e := loadBalancer(nil)
-			e["certSANs"] = []any{"dev.corp.example.com", "dev.example.com"}
-			return e
-		}(), ""},
-		{"certSANs", "removed", loadBalancer(nil), func() map[string]any {
-			e := loadBalancer(nil)
-			delete(e, "certSANs")
-			return e
-		}(), immutable},
+		{"loadBalancer.loadBalancerClass", "added", loadBalancer(map[string]any{"loadBalancerClass": nil}), loadBalancer(nil), immutable},
+		{"loadBalancer.loadBalancerClass", "changed", loadBalancer(nil), loadBalancer(map[string]any{"loadBalancerClass": "example.com/l7"}), immutable},
+		{"loadBalancer.loadBalancerClass", "removed", loadBalancer(nil), loadBalancer(map[string]any{"loadBalancerClass": nil}), immutable},
 		{"loadBalancer", "for a node port", loadBalancer(nil), nodePort, immutable},
 		{"loadBalancer", "for a gateway", map[string]any{"loadBalancer": map[string]any{}}, gateway, immutable},
 		{"nodePort", "for a load balancer", nodePort, map[string]any{"loadBalancer": map[string]any{}}, immutable},
@@ -1756,6 +1829,40 @@ func TestEndpointTransitions(t *testing.T) {
 		if !covered[field] {
 			t.Errorf("spec.endpoint.%s has no transition case", field)
 		}
+	}
+}
+
+func TestCertSANsTransitions(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	const immutable = "apiServer.certSANs is immutable in v1alpha1"
+	sans := []any{"dev.example.com", "dev.corp.example.com"}
+	for i, c := range []struct {
+		name     string
+		from, to map[string]any
+		want     string
+	}{
+		{"added", map[string]any{}, map[string]any{"certSANs": []any{"dev.example.com"}}, immutable},
+		{"added with apiServer", nil, map[string]any{"certSANs": []any{"dev.example.com"}}, immutable},
+		{"changed", map[string]any{"certSANs": sans}, map[string]any{"certSANs": []any{"dev.example.com", "dev2.corp.example.com"}}, immutable},
+		{"reordered", map[string]any{"certSANs": sans}, map[string]any{"certSANs": []any{"dev.corp.example.com", "dev.example.com"}}, ""},
+		{"kept beside another change", map[string]any{"certSANs": sans}, map[string]any{"certSANs": sans, "replicas": int64(2)}, ""},
+		{"removed", map[string]any{"certSANs": sans}, map[string]any{}, immutable},
+		{"removed with apiServer", map[string]any{"certSANs": sans}, nil, immutable},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			obj := example(t, "controlplane-single.yaml", fmt.Sprintf("certsans-%d", i))
+			if c.from != nil {
+				set(t, obj, runtime.DeepCopyJSONValue(c.from), "spec", "apiServer")
+			}
+			update(t, obj, func(t *testing.T, o *unstructured.Unstructured) {
+				if c.to == nil {
+					unstructured.RemoveNestedField(o.Object, "spec", "apiServer")
+					return
+				}
+				set(t, o, runtime.DeepCopyJSONValue(c.to), "spec", "apiServer")
+			}, c.want)
+		})
 	}
 }
 
@@ -1856,16 +1963,16 @@ func TestBackupStatus(t *testing.T) {
 				"type": "Ready", "status": "True", "reason": "Completed", "message": "sealed at revision 184739",
 				"lastTransitionTime": "2026-10-27T02:00:07Z",
 			}},
-			"source":            map[string]any{"name": "prod-eu", "uid": "6f1c1b6e-58a4-4b8a-9f5e-2b0a5d3c7e91"},
+			"sourceRef":         map[string]any{"name": "prod-eu", "uid": "6f1c1b6e-58a4-4b8a-9f5e-2b0a5d3c7e91"},
 			"kubernetesVersion": "v1.37.1",
-			"network":           map[string]any{"serviceCIDRs": []any{"10.96.0.0/16"}, "podCIDRs": []any{"10.244.0.0/16"}},
+			"networking":        map[string]any{"serviceCIDRs": []any{"10.96.0.0/16"}, "podCIDRs": []any{"10.244.0.0/16"}},
 			"snapshots": map[string]any{
 				"provider": "S3", "bucket": "lodia-backups",
 				"prefix": "prod/8d2f2f7e-0c1a-4b7e-9d43-6a1f0b9e2c55/backups/3b9e0c2a-7d41-4f6e-8a5c-1e2d3f4a5b6c",
 			},
-			"seal":        map[string]any{"revision": revision, "quotaBackendBytes": "4Gi"},
-			"startedAt":   "2026-10-27T02:00:00Z",
-			"completedAt": "2026-10-27T02:00:07Z",
+			"seal":           map[string]any{"revision": revision, "quotaBackendBytes": "4Gi"},
+			"startTime":      "2026-10-27T02:00:00Z",
+			"completionTime": "2026-10-27T02:00:07Z",
 		}
 	}
 	for _, c := range []struct {
@@ -1880,6 +1987,37 @@ func TestBackupStatus(t *testing.T) {
 			written := obj.DeepCopy()
 			set(t, written, status(c.revision), "status")
 			expect(t, k8s.Status().Update(context.Background(), written, client.DryRunAll), c.want)
+		})
+	}
+}
+
+func TestDatastoreStatus(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	obj := example(t, "controlplane-single.yaml", "datastore-status")
+	if err := k8s.Create(context.Background(), obj); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), obj) })
+	servers := []any{map[string]any{"host": "datastore-status-etcd-client.team-a.svc", "port": int64(2379)}}
+	class := map[string]any{"name": "fast-ssd", "uid": "6a1f4c1e-2f47-4c58-9a40-0d2e31f6a7b1", "generation": int64(2)}
+	for _, c := range []struct {
+		name      string
+		datastore map[string]any
+		want      string
+	}{
+		{"its servers, class and counts", map[string]any{"etcdServers": servers, "classRef": class, "desiredReplicas": int64(3), "readyReplicas": int64(2), "updatedReplicas": int64(1)}, ""},
+		{"without updatedReplicas", map[string]any{"etcdServers": servers, "desiredReplicas": int64(1), "readyReplicas": int64(1)}, ""},
+		{"without its servers", map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1)}, "status.datastore.etcdServers: Required value"},
+		{"without servers in the list", map[string]any{"etcdServers": []any{}, "desiredReplicas": int64(1), "readyReplicas": int64(1)}, "status.datastore.etcdServers: Invalid value"},
+		{"without desiredReplicas", map[string]any{"etcdServers": servers, "readyReplicas": int64(1)}, "status.datastore.desiredReplicas: Required value"},
+		{"without readyReplicas", map[string]any{"etcdServers": servers, "desiredReplicas": int64(1)}, "status.datastore.readyReplicas: Required value"},
+		{"a negative count", map[string]any{"etcdServers": servers, "desiredReplicas": int64(1), "readyReplicas": int64(1), "updatedReplicas": int64(-1)}, "status.datastore.updatedReplicas: Invalid value"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			written := obj.DeepCopy()
+			set(t, written, c.datastore, "status", "datastore")
+			expect(t, k8s.Status().Update(context.Background(), written, client.DryRunAll, client.FieldValidation("Strict")), c.want)
 		})
 	}
 }
@@ -1938,10 +2076,10 @@ func TestKubernetesStatus(t *testing.T) {
 		upgrade map[string]any
 		want    string
 	}{
-		{"a step", map[string]any{"step": "ControllerManager", "startedAt": "2026-10-27T02:00:00Z"}, ""},
-		{"the rehearsal", map[string]any{"step": "Rehearsal", "startedAt": "2026-10-27T02:00:00Z"}, ""},
-		{"another step", map[string]any{"step": "Nodes", "startedAt": "2026-10-27T02:00:00Z"}, `supported values: "Rehearsal", "Backup", "APIServer", "ControllerManager", "Scheduler", "Addons"`},
-		{"no start", map[string]any{"step": "APIServer"}, "startedAt: Required value"},
+		{"a step", map[string]any{"step": "ControllerManager", "startTime": "2026-10-27T02:00:00Z"}, ""},
+		{"the rehearsal", map[string]any{"step": "Rehearsal", "startTime": "2026-10-27T02:00:00Z"}, ""},
+		{"another step", map[string]any{"step": "Nodes", "startTime": "2026-10-27T02:00:00Z"}, `supported values: "Rehearsal", "Backup", "APIServer", "ControllerManager", "Scheduler", "Addons"`},
+		{"no start", map[string]any{"step": "APIServer"}, "startTime: Required value"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			written := obj.DeepCopy()
@@ -2015,7 +2153,7 @@ func TestServiceAccountStatus(t *testing.T) {
 	}
 }
 
-func TestTheRuleOnTheIssuerReadsNoNetwork(t *testing.T) {
+func TestTheRuleOnTheIssuerReadsNoNetworking(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "api", "crds", "lodia.io_controlplanes.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -2025,8 +2163,8 @@ func TestTheRuleOnTheIssuerReadsNoNetwork(t *testing.T) {
 		switch {
 		case strings.HasPrefix(rule.Message, "kube-apiserver refuses a JWT issuer.url equal to serviceAccount.issuer"):
 			custom++
-			if strings.Contains(rule.Rule, "self.network") {
-				t.Errorf("the rule on serviceAccount.issuer reads self.network, so the Cluster API provider's template, which keeps every rule of spec but those, would lose it: %s", rule.Rule)
+			if strings.Contains(rule.Rule, "self.networking") {
+				t.Errorf("the rule on serviceAccount.issuer reads self.networking, so the Cluster API provider's template, which keeps every rule of spec but those, would lose it: %s", rule.Rule)
 			}
 		case strings.HasPrefix(rule.Message, "kube-apiserver refuses a JWT issuer.url equal to the default ServiceAccount issuer"):
 			standard++
@@ -2052,9 +2190,9 @@ func TestTheRestoreRecordIsWrittenWhole(t *testing.T) {
 		restore map[string]any
 		want    string
 	}{
-		{"completed", map[string]any{"backup": backup, "source": source, "completedAt": "2026-10-27T02:00:00Z"}, ""},
-		{"not completed", map[string]any{"backup": backup, "source": source}, "completedAt: Required value"},
-		{"without its source", map[string]any{"backup": backup, "completedAt": "2026-10-27T02:00:00Z"}, "source: Required value"},
+		{"completed", map[string]any{"backupRef": backup, "sourceRef": source, "completionTime": "2026-10-27T02:00:00Z"}, ""},
+		{"not completed", map[string]any{"backupRef": backup, "sourceRef": source}, "completionTime: Required value"},
+		{"without its source", map[string]any{"backupRef": backup, "completionTime": "2026-10-27T02:00:00Z"}, "sourceRef: Required value"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			written := obj.DeepCopy()
@@ -2070,7 +2208,7 @@ func TestAHostTakesTheHostnameRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	schema := crdSchema(t, manifest)
-	hostname := rules(at(t, schema, "spec.network.clusterDomain"))
+	hostname := rules(at(t, schema, "spec.networking.clusterDomain"))
 	host := rules(at(t, schema, "status.endpoint.apiServer.host"))
 	if len(hostname) != 1 || !slices.Equal(host, []string{"isIP(self) || " + hostname[0]}) {
 		t.Errorf("HostPort.host has the rules %q, want isIP(self) or the Hostname's %q", host, hostname)
@@ -2089,9 +2227,10 @@ func TestRemovedFieldsAreUnknown(t *testing.T) {
 		{"controlplane-single.yaml", map[string]any{"configRef": map[string]any{"name": "admission"}}, []string{"spec", "apiServer", "admission"}},
 		{"controlplane-single.yaml", map[string]any{"name": "profiles"}, []string{"spec", "scheduler", "configRef"}},
 		{"controlplane-single.yaml", true, []string{"spec", "serviceAccount", "publicDiscovery"}},
-		{"controlplane-ha.yaml", map[string]any{"name": "pool-a"}, []string{"spec", "datastore", "shared"}},
-		{"controlplane-ha.yaml", map[string]any{"className": "fast-ssd"}, []string{"spec", "datastore", "dedicated"}},
+		{"controlplane-ha.yaml", map[string]any{"className": "fast-ssd"}, []string{"spec", "datastore"}},
 		{"datastoreclass.yaml", "720h", []string{"spec", "backup", "retention", "afterDelete"}},
+		{"datastoreclass.yaml", map[string]any{"mode": "periodic", "retention": "15m"}, []string{"spec", "etcd", "autoCompaction"}},
+		{"datastoreclass.yaml", map[string]any{"schedule": "0 3 * * *"}, []string{"spec", "etcd", "defragmentation"}},
 	} {
 		field := strings.Join(c.path, ".")
 		t.Run(field, func(t *testing.T) {
@@ -2112,17 +2251,48 @@ func TestRemovedFieldsAreUnknown(t *testing.T) {
 func TestSmallerShapes(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
+	const healthz = "must be an IP address and a port, an IPv6 address in brackets, as kube-proxy takes them"
 	cases := []struct {
 		name   string
 		mutate func(*testing.T, *unstructured.Unstructured)
 		want   string
 	}{
-		{"kube-proxy's health address an IP", func(t *testing.T, o *unstructured.Unstructured) {
+		{"kube-proxy's health address an IP alone", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "0.0.0.0", "spec", "addons", "kubeProxy", "healthzBindAddress")
-		}, ""},
+		}, healthz},
 		{"kube-proxy's health address with a port", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "0.0.0.0:10256", "spec", "addons", "kubeProxy", "healthzBindAddress")
-		}, "must be an IP address"},
+		}, ""},
+		{"kube-proxy's health address an IPv6 address in brackets with a port", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "[::]:10256", "spec", "addons", "kubeProxy", "healthzBindAddress")
+		}, ""},
+		{"kube-proxy's health address of the longest IPv6 address", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "[ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255]:65535", "spec", "addons", "kubeProxy", "healthzBindAddress")
+		}, ""},
+		{"kube-proxy's health address an IPv6 address alone", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "::", "spec", "addons", "kubeProxy", "healthzBindAddress")
+		}, healthz},
+		{"kube-proxy's health address an IPv6 address with a port and no brackets", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "::1:10256", "spec", "addons", "kubeProxy", "healthzBindAddress")
+		}, healthz},
+		{"kube-proxy's health address a name with a port", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "localhost:10256", "spec", "addons", "kubeProxy", "healthzBindAddress")
+		}, healthz},
+		{"kube-proxy's health address with an empty port", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "0.0.0.0:", "spec", "addons", "kubeProxy", "healthzBindAddress")
+		}, healthz},
+		{"kube-proxy's health address with port 0", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "0.0.0.0:0", "spec", "addons", "kubeProxy", "healthzBindAddress")
+		}, healthz},
+		{"kube-proxy's health address with a port with a leading zero", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "0.0.0.0:010256", "spec", "addons", "kubeProxy", "healthzBindAddress")
+		}, healthz},
+		{"kube-proxy's health address with port 65536", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "0.0.0.0:65536", "spec", "addons", "kubeProxy", "healthzBindAddress")
+		}, healthz},
+		{"kube-proxy's health address with port 65535", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "127.0.0.1:65535", "spec", "addons", "kubeProxy", "healthzBindAddress")
+		}, ""},
 		{"kube-proxy's conntrack.maxPerCore 0", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, int64(0), "spec", "addons", "kubeProxy", "conntrack", "maxPerCore")
 		}, ""},
@@ -2221,31 +2391,31 @@ func TestKubeconfigRequestValidation(t *testing.T) {
 		{"two requests", request(block("CERTIFICATE REQUEST", csr), block("CERTIFICATE REQUEST", csr)), notARequest},
 		{"a request with CRLF line ends", request(bytes.ReplaceAll(block("CERTIFICATE REQUEST", csr), []byte("\n"), []byte("\r\n"))), ""},
 		{"no user", func(t *testing.T, o *unstructured.Unstructured) {
-			unstructured.RemoveNestedField(o.Object, "spec", "user")
-		}, "spec.user: Required value"},
+			unstructured.RemoveNestedField(o.Object, "spec", "username")
+		}, "spec.username: Required value"},
 		{"an empty user", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "", "spec", "user")
-		}, "spec.user"},
+			set(t, o, "", "spec", "username")
+		}, "spec.username"},
 		{"a user of 512 characters", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, strings.Repeat("u", 512), "spec", "user")
+			set(t, o, strings.Repeat("u", 512), "spec", "username")
 		}, ""},
 		{"a user of 513 characters", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, strings.Repeat("u", 513), "spec", "user")
-		}, "spec.user"},
+			set(t, o, strings.Repeat("u", 513), "spec", "username")
+		}, "spec.username"},
 		{"a user with a letter beyond ASCII", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "åsa@example.com", "spec", "user")
+			set(t, o, "åsa@example.com", "spec", "username")
 		}, ""},
 		{"a user with a DEL", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "alice\u007f", "spec", "user")
+			set(t, o, "alice\u007f", "spec", "username")
 		}, "must hold no control character"},
 		{"a user with a C1 control", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "alice\u0085", "spec", "user")
+			set(t, o, "alice\u0085", "spec", "username")
 		}, "must hold no control character"},
 		{"a user with U+FFFE", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "alice\ufffe", "spec", "user")
+			set(t, o, "alice\ufffe", "spec", "username")
 		}, "must hold no control character"},
 		{"a user with U+FFFF", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "alice\uffff", "spec", "user")
+			set(t, o, "alice\uffff", "spec", "username")
 		}, "must hold no control character"},
 	}
 	for _, c := range cases {
@@ -2265,6 +2435,33 @@ func TestDatastoreClassDefaults(t *testing.T) {
 	expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), "")
 	if seconds, _, _ := unstructured.NestedInt64(obj.Object, "spec", "backup", "deltaSnapshotPeriodSeconds"); seconds != 300 {
 		t.Fatalf("deltaSnapshotPeriodSeconds = %d, want 300", seconds)
+	}
+}
+
+func TestTheCompactionDefaultsComeWithEtcd(t *testing.T) {
+	needsEnvtest(t)
+	for _, c := range []struct {
+		name            string
+		etcd            map[string]any
+		mode, retention string
+	}{
+		{"an etcd without compaction", map[string]any{"quotaBackendBytes": "4Gi"}, "periodic", "15m"},
+		{"an etcd in revision mode", map[string]any{"autoCompactionMode": "revision", "autoCompactionRetention": "1000"}, "revision", "1000"},
+		{"no etcd", nil, "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			obj := example(t, "datastoreclass.yaml", "compaction")
+			unstructured.RemoveNestedField(obj.Object, "spec", "etcd")
+			if c.etcd != nil {
+				set(t, obj, c.etcd, "spec", "etcd")
+			}
+			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), "")
+			mode, _, _ := unstructured.NestedString(obj.Object, "spec", "etcd", "autoCompactionMode")
+			retention, _, _ := unstructured.NestedString(obj.Object, "spec", "etcd", "autoCompactionRetention")
+			if mode != c.mode || retention != c.retention {
+				t.Errorf("the class runs compaction %q with retention %q, want %q and %q", mode, retention, c.mode, c.retention)
+			}
+		})
 	}
 }
 
@@ -2310,7 +2507,7 @@ func TestRequestsAndBackupsCannotChange(t *testing.T) {
 		file, want string
 		path       []string
 	}{
-		{"kubeconfigrequest.yaml", "a KubeconfigRequest cannot change", []string{"spec", "user"}},
+		{"kubeconfigrequest.yaml", "a KubeconfigRequest cannot change", []string{"spec", "username"}},
 		{"backup.yaml", "a Backup cannot change", []string{"spec", "controlPlaneRef", "name"}},
 	}
 	for _, c := range cases {
@@ -2383,11 +2580,15 @@ func TestDatastoreClassValidation(t *testing.T) {
 		{"a zero quota", int64(0), []string{"spec", "etcd", "quotaBackendBytes"}, "must be greater than zero"},
 		{"a negative quota", "-1Gi", []string{"spec", "etcd", "quotaBackendBytes"}, "must be greater than zero"},
 		{"a quota in bytes", int64(4294967296), []string{"spec", "etcd", "quotaBackendBytes"}, ""},
-		{"periodic retention in hours", map[string]any{"mode": "periodic", "retention": "5"}, []string{"spec", "etcd", "autoCompaction"}, ""},
-		{"revision retention as a count", map[string]any{"mode": "revision", "retention": "1000"}, []string{"spec", "etcd", "autoCompaction"}, ""},
-		{"revision retention as a duration", map[string]any{"mode": "revision", "retention": "15m"}, []string{"spec", "etcd", "autoCompaction"}, "retention must be a number, or in periodic mode a duration"},
-		{"periodic retention in words", map[string]any{"mode": "periodic", "retention": "15 minutes"}, []string{"spec", "etcd", "autoCompaction"}, "retention must be a number, or in periodic mode a duration"},
-		{"negative periodic retention", map[string]any{"mode": "periodic", "retention": "-15m"}, []string{"spec", "etcd", "autoCompaction"}, "retention must be a number, or in periodic mode a duration"},
+		{"periodic retention in hours", map[string]any{"autoCompactionMode": "periodic", "autoCompactionRetention": "5"}, []string{"spec", "etcd"}, ""},
+		{"revision retention as a count", map[string]any{"autoCompactionMode": "revision", "autoCompactionRetention": "1000"}, []string{"spec", "etcd"}, ""},
+		{"revision retention as a duration", map[string]any{"autoCompactionMode": "revision", "autoCompactionRetention": "15m"}, []string{"spec", "etcd"}, "autoCompactionRetention must be a number, or in periodic mode a duration"},
+		{"revision mode beside the default retention", map[string]any{"autoCompactionMode": "revision"}, []string{"spec", "etcd"}, "autoCompactionRetention must be a number, or in periodic mode a duration"},
+		{"a retention as a duration beside the default mode", map[string]any{"autoCompactionRetention": "30m"}, []string{"spec", "etcd"}, ""},
+		{"periodic retention in words", map[string]any{"autoCompactionMode": "periodic", "autoCompactionRetention": "15 minutes"}, []string{"spec", "etcd"}, "autoCompactionRetention must be a number, or in periodic mode a duration"},
+		{"negative periodic retention", map[string]any{"autoCompactionMode": "periodic", "autoCompactionRetention": "-15m"}, []string{"spec", "etcd"}, "autoCompactionRetention must be a number, or in periodic mode a duration"},
+		{"a compaction mode of its own", "auto", []string{"spec", "etcd", "autoCompactionMode"}, `spec.etcd.autoCompactionMode: Unsupported value: "auto"`},
+		{"a retention of 33 characters", strings.Repeat("1", 33), []string{"spec", "etcd", "autoCompactionRetention"}, "spec.etcd.autoCompactionRetention: Too long"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -2457,7 +2658,7 @@ var schedules = []struct {
 
 func TestScheduleValidation(t *testing.T) {
 	needsEnvtest(t)
-	for _, path := range [][]string{{"spec", "etcd", "defragmentation", "schedule"}, {"spec", "backup", "fullSnapshotSchedule"}} {
+	for _, path := range [][]string{{"spec", "etcd", "defragmentationSchedule"}, {"spec", "backup", "fullSnapshotSchedule"}} {
 		for _, c := range schedules {
 			t.Run(strings.Join(path[1:], ".")+"/"+c.schedule, func(t *testing.T) {
 				obj := example(t, "datastoreclass.yaml", "schedule")

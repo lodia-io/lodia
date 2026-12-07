@@ -29,7 +29,7 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 )
 
-// maxClassName and maxClassUID are the MaxLength of status.datastore.class's
+// maxClassName and maxClassUID are the MaxLength of status.datastore.classRef's
 // name and uid, which the API server counts in characters.
 const maxClassName, maxClassUID = 253, 36
 
@@ -214,7 +214,7 @@ func (s *Store) ClassGeneration() string {
 }
 
 // RecordedClass is the class the Etcd was rendered from, as its annotations
-// record it, and whether they record one status.datastore.class takes: a
+// record it, and whether they record one status.datastore.classRef takes: a
 // person can edit them to any value.
 func (s *Store) RecordedClass() (lodiav1alpha1.DatastoreClassStatus, bool) {
 	return recordedClass(s.etcd)
@@ -231,7 +231,7 @@ func recordedClass(etcd *druidv1alpha1.Etcd) (lodiav1alpha1.DatastoreClassStatus
 		err == nil && generation >= 1
 }
 
-// ClassStatus is status.datastore.class as the Etcd's annotations record it,
+// ClassStatus is status.datastore.classRef as the Etcd's annotations record it,
 // nil while they record none.
 func (s *Store) ClassStatus() *lodiav1alpha1.DatastoreClassStatus {
 	if recorded, ok := recordedClass(s.etcd); ok {
@@ -439,7 +439,7 @@ func (s *Store) Snapshots() *lodiav1alpha1.SnapshotLocation {
 		Prefix:   store.Prefix,
 	}
 	if class, ok := recordedClass(s.etcd); ok {
-		location.Class = class.Name
+		location.DatastoreClassName = class.Name
 	}
 	return location
 }

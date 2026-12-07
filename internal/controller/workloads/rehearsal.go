@@ -233,7 +233,7 @@ func (r *RehearsalReconciler) copyOf(ctx context.Context, cp *lodiav1alpha1.Cont
 // copies run, its Pod, and says so unless a failed verdict stands for the
 // step, which stays while the rehearsal runs again.
 func (r *RehearsalReconciler) start(ctx context.Context, cp *lodiav1alpha1.ControlPlane, version string, verdict *metav1.Condition) (ctrl.Result, error) {
-	if cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) || len(cp.Status.Datastore.Endpoints) == 0 {
+	if cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) || len(cp.Status.Datastore.EtcdServers) == 0 {
 		return ctrl.Result{RequeueAfter: placeAgain}, nil
 	}
 	images, ok := versions.For(version)
@@ -251,7 +251,7 @@ func (r *RehearsalReconciler) start(ctx context.Context, cp *lodiav1alpha1.Contr
 	if q := etcd.Quota(); q != nil {
 		quota = q.DeepCopy()
 	}
-	rendered := rendering{cp: cp, images: images, signerImage: r.SignerImage, endpoint: &cp.Status.Endpoint, etcd: cp.Status.Datastore.Endpoints, defaults: r.Resources, issuers: listedIssuers(cp, r.DiscoveryURL)}
+	rendered := rendering{cp: cp, images: images, signerImage: r.SignerImage, endpoint: &cp.Status.Endpoint, etcd: cp.Status.Datastore.EtcdServers, defaults: r.Resources, issuers: listedIssuers(cp, r.DiscoveryURL)}
 	pod := rendered.rehearsalCopy(version, cp.Generation, quota, etcd.Resources())
 	policy := copyPolicy(cp, r.OperatorNamespace, r.Network)
 	if held, err := r.policyHeld(ctx, cp, policy); err != nil || held != "" {

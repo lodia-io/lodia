@@ -106,7 +106,7 @@ func requestKubeconfigs(ctx context.Context, t *testing.T, cfg *envconf.Config, 
 			ObjectMeta: metav1.ObjectMeta{GenerateName: name + "-", Namespace: key.Namespace},
 			Spec: lodiav1alpha1.KubeconfigRequestSpec{
 				ControlPlaneRef: lodiav1alpha1.LocalReference{Name: key.Name},
-				User:            user,
+				Username:        user,
 				Access:          access,
 				Request:         pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr}),
 			},
@@ -178,7 +178,7 @@ func requestKubeconfigs(ctx context.Context, t *testing.T, cfg *envconf.Config, 
 		return err
 	})
 	_, _, err = ask("system:serviceaccount:"+key.Namespace+":someone-else", "")
-	if err := refused(err, "spec.user must be the requester, "+username); err != nil {
+	if err := refused(err, "spec.username must be the requester, "+username); err != nil {
 		t.Errorf("a request naming another user: %v", err)
 	}
 	_, _, err = ask(username, "ClusterAdmin")

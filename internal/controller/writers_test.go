@@ -127,7 +127,7 @@ func TestEveryStatusFieldHasOneWriter(t *testing.T) {
 			"metadata":   map[string]any{"name": name, "namespace": ns.Name},
 			"status": map[string]any{
 				"target":     map[string]any{"version": "v1.35.0"},
-				"kubernetes": map[string]any{"upgrade": map[string]any{"step": string(lodiav1alpha1.UpgradeStepRehearsal), "startedAt": "2026-11-20T00:00:00Z"}},
+				"kubernetes": map[string]any{"upgrade": map[string]any{"step": string(lodiav1alpha1.UpgradeStepRehearsal), "startTime": "2026-11-20T00:00:00Z"}},
 			},
 		}}
 		if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(atRehearsal), client.FieldOwner("lodia/lifecycle"), client.ForceOwnership); err != nil {
@@ -229,14 +229,14 @@ func gatewayTenant(ns string) (*lodiav1alpha1.DatastoreClass, *gatewayv1.Gateway
 				ParentRef: lodiav1alpha1.ParentReference{Name: "shared", Namespace: ns, SectionName: "tls"},
 				Hostnames: lodiav1alpha1.GatewayHostnames{APIServer: "api.dev.example.com", Konnectivity: "konnectivity.dev.example.com", Tunnel: "tunnel.dev.example.com"},
 			}},
-			Network: lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 		},
 	}
 	return class, gateway, cp
 }
 
 func complete(cp *lodiav1alpha1.ControlPlane) bool {
-	if len(cp.Status.Datastore.Endpoints) == 0 || cp.Status.Snapshots == (lodiav1alpha1.SnapshotLocation{}) || cp.Status.Credentials == nil || cp.Status.Target == nil || cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) || cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) && cp.Status.Endpoint.Tunnel == (lodiav1alpha1.HostPort{}) {
+	if len(cp.Status.Datastore.EtcdServers) == 0 || cp.Status.Snapshots == (lodiav1alpha1.SnapshotLocation{}) || cp.Status.Credentials == nil || cp.Status.Target == nil || cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) || cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) && cp.Status.Endpoint.Tunnel == (lodiav1alpha1.HostPort{}) {
 		return false
 	}
 	for conditionType := range conditionWriters {

@@ -357,7 +357,7 @@ func (r *SampleReconciler) tell(ctx context.Context, cp *lodiav1alpha1.ControlPl
 	if etcddruid.RestoredFromSnapshots(answers[member].cluster) {
 		from = lodiav1alpha1.MemberRestoreFromSnapshots
 	}
-	r.Latches.tell(key, cp.UID, lodiav1alpha1.MemberRestoreStatus{Member: member, DetectedAt: metav1.NewTime(start).Rfc3339Copy(), From: from})
+	r.Latches.tell(key, cp.UID, lodiav1alpha1.MemberRestoreStatus{Member: member, DetectionTime: metav1.NewTime(start).Rfc3339Copy(), From: from})
 }
 
 // newest is the newest data life the API server records for cp, false when

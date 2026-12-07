@@ -172,7 +172,7 @@ func TestARestoreWaitsForItsBackup(t *testing.T) {
 		}, lodiav1alpha1.ReasonWaitingForBackup, quoted(lodiav1alpha1.ReasonControlPlaneNotFound)},
 		{"a Backup whose source is gone", func(t *testing.T, namespace string) {
 			b := newBackup(t, namespace)
-			b.Status.StartedAt = new(metav1.Now())
+			b.Status.StartTime = new(metav1.Now())
 			setReady(t, b, metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound)
 		}, lodiav1alpha1.ReasonRestoreFailed, failed(lodiav1alpha1.ReasonControlPlaneNotFound)},
 		{"a Backup that failed", func(t *testing.T, namespace string) {
@@ -494,7 +494,7 @@ func TestARestoreCopiesTheBackupsKeysBehindANewOne(t *testing.T) {
 
 func TestARestoreWithoutEncryptionHoldsIdentityOnce(t *testing.T) {
 	cp := controlPlane(t, "pki-restore-identity", restoring, func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		spec.APIServer = &lodiav1alpha1.APIServer{Encryption: &lodiav1alpha1.Encryption{Provider: "None"}}
+		spec.APIServer = &lodiav1alpha1.APIServer{Encryption: &lodiav1alpha1.Encryption{Provider: "identity"}}
 	})
 	publishEndpoint(t, cp)
 	identity := apiserverv1.ProviderConfiguration{Identity: &apiserverv1.IdentityConfiguration{}}
@@ -869,9 +869,9 @@ func restored(t *testing.T, cp *lodiav1alpha1.ControlPlane, b *lodiav1alpha1.Bac
 		"kind":       "ControlPlane",
 		"metadata":   map[string]any{"name": cp.Name, "namespace": cp.Namespace},
 		"status": map[string]any{"restore": map[string]any{
-			"backup":      map[string]any{"name": b.Name, "uid": string(b.UID)},
-			"source":      map[string]any{"name": "source", "uid": "5e1f7c3a-0000-4000-8000-000000000001"},
-			"completedAt": metav1.Now().UTC().Format(time.RFC3339),
+			"backupRef":      map[string]any{"name": b.Name, "uid": string(b.UID)},
+			"sourceRef":      map[string]any{"name": "source", "uid": "5e1f7c3a-0000-4000-8000-000000000001"},
+			"completionTime": metav1.Now().UTC().Format(time.RFC3339),
 		}},
 	}}
 	if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner("test/datastore"), client.ForceOwnership); err != nil {

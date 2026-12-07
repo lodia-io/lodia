@@ -96,7 +96,7 @@ func TestTheCopyIsPinned(t *testing.T) {
 	} {
 		spec := c.spec
 		spec.Version = "v1.37.1"
-		spec.Network = lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}, ClusterDomain: "cluster.local"}
+		spec.Networking = lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}, ClusterDomain: "cluster.local"}
 		cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001"}, Spec: spec}
 		var rendered bytes.Buffer
 		for _, obj := range []any{copyRendering(t, cp, c.endpoint).rehearsalCopy("v1.37.1", 3, resource.MustParse("4Gi"), members(t)), copyPolicy(cp, "lodia-system", egress.Default())} {
@@ -148,15 +148,15 @@ func TestTheCopyChangesOnlyWhatTheDecisionLists(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001"},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version:  "v1.37.1",
-			Endpoint: lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
-			Network:  lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			Version:    "v1.37.1",
+			Endpoint:   lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
+			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 			APIServer: &lodiav1alpha1.APIServer{
-				ExtraArgs: map[string]lodiav1alpha1.FlagValue{
-					"enable-admission-plugins":  "AlwaysPullImages,ValidatingAdmissionWebhook",
-					"disable-admission-plugins": "DefaultStorageClass,MutatingAdmissionWebhook",
-					"etcd-compaction-interval":  "10m",
-					"max-requests-inflight":     "800",
+				ExtraArgs: []lodiav1alpha1.Arg{
+					{Name: "enable-admission-plugins", Value: new(lodiav1alpha1.FlagValue("AlwaysPullImages,ValidatingAdmissionWebhook"))},
+					{Name: "disable-admission-plugins", Value: new(lodiav1alpha1.FlagValue("DefaultStorageClass,MutatingAdmissionWebhook"))},
+					{Name: "etcd-compaction-interval", Value: new(lodiav1alpha1.FlagValue("10m"))},
+					{Name: "max-requests-inflight", Value: new(lodiav1alpha1.FlagValue("800"))},
 				},
 				FeatureGates: map[string]bool{"APIServerTracing": true},
 				Resources:    resources,
@@ -254,17 +254,17 @@ func TestTheCopyChangesOnlyWhatTheDecisionLists(t *testing.T) {
 }
 
 func TestTheCopyReadsTheAdmissionPluginsAsKubeAPIServerDoes(t *testing.T) {
-	for _, extra := range []map[string]lodiav1alpha1.FlagValue{
-		{"enable-admission-plugins": `AlwaysPullImages,"ValidatingAdmissionWebhook"`},
-		{"enable-admission-plugins": `AlwaysPullImages,"MutatingAdmissionWebhook"`, "disable-admission-plugins": `DefaultStorageClass`},
+	for _, extra := range [][]lodiav1alpha1.Arg{
+		{{Name: "enable-admission-plugins", Value: new(lodiav1alpha1.FlagValue(`AlwaysPullImages,"ValidatingAdmissionWebhook"`))}},
+		{{Name: "enable-admission-plugins", Value: new(lodiav1alpha1.FlagValue(`AlwaysPullImages,"MutatingAdmissionWebhook"`))}, {Name: "disable-admission-plugins", Value: new(lodiav1alpha1.FlagValue(`DefaultStorageClass`))}},
 	} {
 		cp := &lodiav1alpha1.ControlPlane{
 			ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001"},
 			Spec: lodiav1alpha1.ControlPlaneSpec{
-				Version:   "v1.37.1",
-				Endpoint:  lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
-				Network:   lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
-				APIServer: &lodiav1alpha1.APIServer{ExtraArgs: extra},
+				Version:    "v1.37.1",
+				Endpoint:   lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
+				Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+				APIServer:  &lodiav1alpha1.APIServer{ExtraArgs: extra},
 			},
 		}
 		r := copyRendering(t, cp, lodiav1alpha1.EndpointStatus{InCluster: lodiav1alpha1.HostPort{Host: "192.0.2.11", Port: 31443}})

@@ -30,10 +30,10 @@ type LocalReference struct {
 	Name string `json:"name,omitempty"`
 }
 
-// UIDReference is an identity record: an object in the same namespace by its
-// name and the one object that had that name, since a name can be taken
-// again and a UID never. A reader does not follow it to the object, as it
-// follows a field named <x>Ref; the object may be gone.
+// UIDReference names an object in the same namespace by its name and the one
+// object that had that name, since a name can be taken again and a UID never;
+// the object may be gone. A field that holds one is named fooRef, as the API
+// conventions name a reference to another object.
 type UIDReference struct {
 	// name of the object.
 	// +required

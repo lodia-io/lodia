@@ -50,7 +50,7 @@ func TestAReportMovesOnlyToWhatTheAPIServerHolds(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "team", Namespace: "ns", UID: "uid-1"}}
 	one := int32(1)
 	rolled := lodiav1alpha1.ComponentStatus{
-		RolloutCount: lodiav1alpha1.RolloutCount{Count: lodiav1alpha1.Count{Total: new(int32(1)), Ready: new(int32(1))}, Updated: &one},
+		RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(1)), ReadyReplicas: new(int32(1)), UpdatedReplicas: &one},
 		Rendered:     lodiav1alpha1.Rendered{Version: "v1.37.2", OperatorRevision: "r2"},
 	}
 	cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: *rolled.DeepCopy()}, ControllerManager: *rolled.DeepCopy(), Scheduler: *rolled.DeepCopy()}

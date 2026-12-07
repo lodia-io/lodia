@@ -14,8 +14,8 @@ const (
 	conditionMetric  = "lodia_controlplane_condition"
 	reasonMetric     = conditionMetric + "_reason"
 	transitionMetric = conditionMetric + "_last_transition_timestamp_seconds"
-	slotMetric       = "lodia_controlplane_maintenance_slot_since_timestamp_seconds"
-	upgradeMetric    = "lodia_controlplane_upgrade_started_timestamp_seconds"
+	slotMetric       = "lodia_controlplane_maintenance_slot_acquire_timestamp_seconds"
+	upgradeMetric    = "lodia_controlplane_upgrade_start_timestamp_seconds"
 )
 
 type pod struct{ name, instance string }

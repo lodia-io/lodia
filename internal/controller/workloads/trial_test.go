@@ -592,7 +592,7 @@ func TestAHeldPassOverAKeptWaitAppendsNothingUnderTheManager(t *testing.T) {
 	})
 	kept := *condition(t, cp)
 	changeSpec(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) {
-		s.APIServer.ExtraArgs = map[string]lodiav1alpha1.FlagValue{"event-ttl": "2h"}
+		s.APIServer.ExtraArgs = []lodiav1alpha1.Arg{{Name: "event-ttl", Value: new(lodiav1alpha1.FlagValue("2h"))}}
 	})
 	setTargetAt(t, cp, version, previous)
 	inputsReadyBesidesTheTarget(t, cp)
@@ -709,7 +709,7 @@ func TestAHeldWaitOverAWaitAtTheObjectsGenerationReportsThatWait(t *testing.T) {
 
 func closedWindow(spec *lodiav1alpha1.ControlPlaneSpec) {
 	now := time.Now().UTC()
-	spec.Maintenance = &lodiav1alpha1.Maintenance{Window: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
+	spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
 }
 
 // A held nodePort pass without a Ready node at the endpoint waits as the other waits do, so over a tenant that serves it keeps the availability it reports and the next pass, with the node back, counts again: Lifecycle grants nothing at once outside the window, and the release is scheduled for its window at rest and waits for its cause under a refusal.
@@ -744,8 +744,8 @@ func TestAHeldNodePortPassWithoutANodeAtItsEndpointKeepsWhatServes(t *testing.T)
 			}
 			after := lifecyclePassThrough(t, unpaused(), cp, next)
 			p := meta.FindStatusCondition(after.Status.Conditions, lodiav1alpha1.ConditionProgressing)
-			if after.Status.Target.OperatorRevision != revision || refused != (p.Reason == lodiav1alpha1.ReasonFailed) || refused == (after.Status.Target.ScheduledFor != nil) {
-				t.Errorf("Lifecycle left status.target.operatorRevision at %s, scheduledFor %v, with Progressing %+v, want %s, scheduled for the window unless refused", after.Status.Target.OperatorRevision, after.Status.Target.ScheduledFor, p, revision)
+			if after.Status.Target.OperatorRevision != revision || refused != (p.Reason == lodiav1alpha1.ReasonFailed) || refused == (after.Status.Target.ScheduleTime != nil) {
+				t.Errorf("Lifecycle left status.target.operatorRevision at %s, scheduleTime %v, with Progressing %+v, want %s, scheduled for the window unless refused", after.Status.Target.OperatorRevision, after.Status.Target.ScheduleTime, p, revision)
 			}
 		})
 	}

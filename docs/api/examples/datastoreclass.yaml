@@ -10,9 +10,9 @@ metadata:
 spec:
   etcd:                                   # rendered into an etcd-druid Etcd resource
     quotaBackendBytes: 4Gi
-    autoCompaction: {mode: periodic, retention: 15m}
-    defragmentation:
-      schedule: "0 3 * * *"               # followers first, leader last
+    autoCompactionMode: periodic
+    autoCompactionRetention: 15m
+    defragmentationSchedule: "0 3 * * *"  # followers first, leader last
     resources:                            # merged by name over the operator's defaults.resources.etcd
       requests: {cpu: 30m, memory: 150M}  # Gardener's shoot defaults; the measured use is in docs/operations.md, Capacity
       limits: {memory: 8Gi}
@@ -20,7 +20,7 @@ spec:
       requests: {memory: 256Mi}
       limits: {memory: 8Gi}
   storage:
-    className: local-nvme
+    storageClassName: local-nvme
     size: 20Gi
     reclaimPolicy: Retain                 # Delete | Retain, for the volumes and the continuous snapshots of a deleted ControlPlane
   backup:

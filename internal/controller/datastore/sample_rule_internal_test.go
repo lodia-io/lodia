@@ -103,7 +103,7 @@ func TestANewLifeIsLatchedAtTheSecondOfThePassForTheFirstMemberByNameWithItsSour
 			answered(t, r, cp, members, map[string]answer{"dev-etcd-0": kept, "dev-etcd-1": kept, "dev-etcd-2": kept})
 			fresh := answer{cluster: c.cluster, term: 2, lower: -4, upper: -4}
 			answered(t, r, cp, members, map[string]answer{"dev-etcd-2": fresh, "dev-etcd-1": fresh, "dev-etcd-0": kept})
-			want := lodiav1alpha1.MemberRestoreStatus{Member: "dev-etcd-1", DetectedAt: metav1.NewTime(time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)), From: c.from}
+			want := lodiav1alpha1.MemberRestoreStatus{Member: "dev-etcd-1", DetectionTime: metav1.NewTime(time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)), From: c.from}
 			if got := told(t, r, cp); !same(got, want) {
 				t.Errorf("the latch is %+v, want %+v", got, want)
 			}
@@ -162,8 +162,8 @@ func TestAFireDropsTheAnswersOfTheMembersThatGaveNone(t *testing.T) {
 }
 
 func TestTheFirstAnswerUnderTheClusterIDOfARestoreIsANewLifeUnlessTheNewestKnownIsOne(t *testing.T) {
-	snapshots := lodiav1alpha1.MemberRestoreStatus{Member: "dev-etcd-0", DetectedAt: metav1.NewTime(toldAt.Add(-time.Hour).Truncate(time.Second)), From: lodiav1alpha1.MemberRestoreFromSnapshots}
-	empty := lodiav1alpha1.MemberRestoreStatus{Member: "dev-etcd-0", DetectedAt: snapshots.DetectedAt, From: lodiav1alpha1.MemberRestoreFromEmpty}
+	snapshots := lodiav1alpha1.MemberRestoreStatus{Member: "dev-etcd-0", DetectionTime: metav1.NewTime(toldAt.Add(-time.Hour).Truncate(time.Second)), From: lodiav1alpha1.MemberRestoreFromSnapshots}
+	empty := lodiav1alpha1.MemberRestoreStatus{Member: "dev-etcd-0", DetectionTime: snapshots.DetectionTime, From: lodiav1alpha1.MemberRestoreFromEmpty}
 	for _, c := range []struct {
 		name        string
 		restoreFrom bool
@@ -193,7 +193,7 @@ func TestTheFirstAnswerUnderTheClusterIDOfARestoreIsANewLifeUnlessTheNewestKnown
 			}
 			r := ruleSampler(t, live, interceptor.Funcs{})
 			if c.latch != "" {
-				r.Latches.tell(client.ObjectKeyFromObject(cp), cp.UID, lodiav1alpha1.MemberRestoreStatus{Member: "dev-etcd-0", DetectedAt: metav1.NewTime(toldAt.Add(-time.Minute).Truncate(time.Second)), From: c.latch})
+				r.Latches.tell(client.ObjectKeyFromObject(cp), cp.UID, lodiav1alpha1.MemberRestoreStatus{Member: "dev-etcd-0", DetectionTime: metav1.NewTime(toldAt.Add(-time.Minute).Truncate(time.Second)), From: c.latch})
 			}
 			before := told(t, r, cp)
 			answered(t, r, cp, []string{"dev-etcd-0"}, map[string]answer{"dev-etcd-0": {cluster: restoredCluster, term: 3, lower: 90, upper: 90}})
@@ -231,7 +231,7 @@ func TestAReadOfTheRecordThatFailsKeepsNoAnswerAndTellsNothingUntilOneReads(t *t
 
 func TestTheRecordIsReadOnlyForAFirstAnswerUnderTheClusterIDOfARestoreWithNoLatch(t *testing.T) {
 	cp := ruleControlPlane()
-	cp.Status.MemberRestore = lodiav1alpha1.MemberRestoreStatus{Member: "dev-etcd-0", DetectedAt: metav1.NewTime(toldAt.Add(-time.Hour).Truncate(time.Second)), From: lodiav1alpha1.MemberRestoreFromSnapshots}
+	cp.Status.MemberRestore = lodiav1alpha1.MemberRestoreStatus{Member: "dev-etcd-0", DetectionTime: metav1.NewTime(toldAt.Add(-time.Hour).Truncate(time.Second)), From: lodiav1alpha1.MemberRestoreFromSnapshots}
 	reads := 0
 	r := ruleSampler(t, cp, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 		reads++

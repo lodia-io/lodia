@@ -87,9 +87,9 @@ type Reconciler struct {
 	// Period is how often a control plane is probed and its leader Leases
 	// read, Timeout how long a probe or a read waits for an answer.
 	Period, Timeout time.Duration
-	// FailuresBeforeFalse consecutive failed probes turn a True Reachable
+	// FailureThreshold consecutive failed probes turn a True Reachable
 	// False, so that one blip does not drop Ready.
-	FailuresBeforeFalse int
+	FailureThreshold int
 	// Clock tells when a leader Lease was seen to change.
 	Clock clock.PassiveClock
 	// DialContext, when set, opens every connection to the tenant: the probes,
@@ -206,7 +206,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 }
 
 // reachable returns nil to keep the condition as the API server holds it: a
-// True after fewer than r.FailuresBeforeFalse failed probes in a row. It also
+// True after fewer than r.FailureThreshold failed probes in a row. It also
 // returns the reason of a failed probe, empty when none failed: a success
 // clears the count at once, and a failure counts only once the pass has
 // applied its conditions.
@@ -231,7 +231,7 @@ func (r *Reconciler) reachable(ctx context.Context, cp *lodiav1alpha1.ControlPla
 	if reason == "" {
 		return newCondition(cp, lodiav1alpha1.ConditionReachable, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, answer), "", nil
 	}
-	if r.failed(key)+1 < r.FailuresBeforeFalse {
+	if r.failed(key)+1 < r.FailureThreshold {
 		if err := live.Conditions(ctx, r.Reader, cp, lodiav1alpha1.ConditionReachable); err != nil {
 			return nil, "", err
 		}

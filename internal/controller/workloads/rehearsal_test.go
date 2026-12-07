@@ -327,7 +327,7 @@ func startRehearsal(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 }
 
 func step(s lodiav1alpha1.UpgradeStep) map[string]any {
-	return map[string]any{"kubernetes": map[string]any{"upgrade": map[string]any{"step": string(s), "startedAt": "2026-11-20T00:00:00Z"}}}
+	return map[string]any{"kubernetes": map[string]any{"upgrade": map[string]any{"step": string(s), "startTime": "2026-11-20T00:00:00Z"}}}
 }
 
 func endRehearsal(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
@@ -577,8 +577,8 @@ func TestACopyWaitsForTheTenantsEtcdAndRunsItsDefaultQuotaWhenItNamesNone(t *tes
 		"inCluster":    map[string]any{"host": "240.0.0.1", "port": int64(6443)},
 	}})
 	applyStatus(t, cp, "test/datastore", map[string]any{"datastore": map[string]any{
-		"endpoints": []any{map[string]any{"host": "dev-etcd-client." + cp.Namespace + ".svc", "port": int64(2379)}},
-		"members":   map[string]any{"total": int64(1), "ready": int64(1)},
+		"etcdServers":     []any{map[string]any{"host": "dev-etcd-client." + cp.Namespace + ".svc", "port": int64(2379)}},
+		"desiredReplicas": int64(1), "readyReplicas": int64(1),
 	}})
 	writeKubeconfig(t, cp)
 	startRehearsal(t, cp)
@@ -607,7 +607,7 @@ func TestACopyWaitsForTheTenantsEtcdAndRunsItsDefaultQuotaWhenItNamesNone(t *tes
 func TestTheCopysEtcdTakesTheTenantsEtcdFiguresWhenItsClassIsGone(t *testing.T) {
 	cp := controlPlaneForRehearsal(t)
 	applyStatus(t, cp, "test/datastore-class", map[string]any{"datastore": map[string]any{
-		"class": map[string]any{"name": "gone-" + cp.Namespace, "uid": "c1a55000-0000-4000-8000-000000000001", "generation": int64(3)},
+		"classRef": map[string]any{"name": "gone-" + cp.Namespace, "uid": "c1a55000-0000-4000-8000-000000000001", "generation": int64(3)},
 	}})
 	raised := corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("1Gi")},
@@ -1109,7 +1109,7 @@ func TestAChainsSecondMinorIsRehearsedAtTheGenerationTheFirstPassedAt(t *testing
 	}
 	passed(latest136)
 	setTargetAt(t, cp, latest136, "")
-	applyStatus(t, cp, "test/lifecycle", map[string]any{"kubernetes": map[string]any{"upgrade": map[string]any{"step": string(lodiav1alpha1.UpgradeStepRehearsal), "startedAt": "2026-11-20T01:00:00Z"}}})
+	applyStatus(t, cp, "test/lifecycle", map[string]any{"kubernetes": map[string]any{"upgrade": map[string]any{"step": string(lodiav1alpha1.UpgradeStepRehearsal), "startTime": "2026-11-20T01:00:00Z"}}})
 	passed(version)
 	if g := get(t, cp).Generation; g != generation {
 		t.Errorf("the generation moved to %d, want both minors at %d", g, generation)

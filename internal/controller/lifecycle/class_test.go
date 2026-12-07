@@ -54,10 +54,10 @@ func editClass(t *testing.T, c client.Client, name string) int64 {
 
 func runsClass(class *lodiav1alpha1.DatastoreClass, generation int64) map[string]any {
 	return map[string]any{"datastore": map[string]any{
-		"endpoints":        []any{map[string]any{"host": "dev-etcd-client.team.svc", "port": int64(2379)}},
-		"members":          map[string]any{"total": int64(1), "ready": int64(1), "updated": int64(1)},
+		"etcdServers":     []any{map[string]any{"host": "dev-etcd-client.team.svc", "port": int64(2379)}},
+		"desiredReplicas": int64(1), "readyReplicas": int64(1), "updatedReplicas": int64(1),
 		"operatorRevision": runningRevision,
-		"class":            map[string]any{"name": class.Name, "uid": string(class.UID), "generation": generation},
+		"classRef":         map[string]any{"name": class.Name, "uid": string(class.UID), "generation": generation},
 	}}
 }
 
@@ -79,7 +79,7 @@ func TestAClassEditReachesTheControlPlanesWhoseEtcdRunsIt(t *testing.T) {
 	for _, class := range []string{edited, kept} {
 		cp := controlPlane(t, "v1.37.1")
 		update(t, cp, func(cp *lodiav1alpha1.ControlPlane) {
-			cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{Window: lodiav1alpha1.MaintenanceWindow{Begin: "20:00", End: "21:00"}}
+			cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: "20:00", End: "21:00"}}
 		})
 		for _, conditionType := range readiness {
 			setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
@@ -106,20 +106,20 @@ func TestAClassEditReachesTheControlPlanesWhoseEtcdRunsIt(t *testing.T) {
 		}
 		return nil
 	})
-	if fresh := get(t, tenants[kept]); classTarget(fresh) != classAt(classes[kept], 1) || fresh.Status.Target.ScheduledFor != nil {
+	if fresh := get(t, tenants[kept]); classTarget(fresh) != classAt(classes[kept], 1) || fresh.Status.Target.ScheduleTime != nil {
 		t.Errorf("the tenant on the class not edited has target %+v", fresh.Status.Target)
 	}
 }
 
-func seedSlot(t *testing.T, cp *lodiav1alpha1.ControlPlane, target map[string]any, upgrade bool, settlingSince *time.Time) {
+func seedSlot(t *testing.T, cp *lodiav1alpha1.ControlPlane, target map[string]any, upgrade bool, settlingStartTime *time.Time) {
 	t.Helper()
 	fresh := getQuiet(t, cp)
 	condition := func(conditionType, status, reason string) map[string]any {
 		return map[string]any{"type": conditionType, "status": status, "reason": reason, "message": "seeded", "observedGeneration": fresh.Generation, "lastTransitionTime": startedAt.Format(time.RFC3339)}
 	}
-	maintenance := map[string]any{"slotSince": startedAt.Format(time.RFC3339)}
-	if settlingSince != nil {
-		maintenance["settlingSince"] = settlingSince.Format(time.RFC3339)
+	maintenance := map[string]any{"slotAcquireTime": startedAt.Format(time.RFC3339)}
+	if settlingStartTime != nil {
+		maintenance["settlingStartTime"] = settlingStartTime.Format(time.RFC3339)
 	}
 	status := map[string]any{
 		"observedGeneration": fresh.Generation,
@@ -128,7 +128,7 @@ func seedSlot(t *testing.T, cp *lodiav1alpha1.ControlPlane, target map[string]an
 		"maintenance":        maintenance,
 	}
 	if upgrade {
-		status["kubernetes"] = map[string]any{"upgrade": map[string]any{"step": string(lodiav1alpha1.UpgradeStepAPIServer), "startedAt": startedAt.Format(time.RFC3339)}}
+		status["kubernetes"] = map[string]any{"upgrade": map[string]any{"step": string(lodiav1alpha1.UpgradeStepAPIServer), "startTime": startedAt.Format(time.RFC3339)}}
 	}
 	applyQuiet(t, cp, lifecycle.FieldManager, status)
 }
@@ -155,8 +155,8 @@ func TestARestartedOperatorKeepsAClassEditInItsSlot(t *testing.T) {
 	if result := mustPass(t, fleetReconciler(quiet, quiet, later, 1), cp); result.RequeueAfter != settlingTime {
 		t.Errorf("a class edit rolled out is looked at again after %s, want the settling time", result.RequeueAfter)
 	}
-	if fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonMaintaining, runningRevision); fresh.Status.Maintenance.SettlingSince == nil || !fresh.Status.Maintenance.SettlingSince.Time.Equal(later) {
-		t.Errorf("maintenance is %+v, want settlingSince %s", fresh.Status.Maintenance, later)
+	if fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonMaintaining, runningRevision); fresh.Status.Maintenance.SettlingStartTime == nil || !fresh.Status.Maintenance.SettlingStartTime.Time.Equal(later) {
+		t.Errorf("maintenance is %+v, want settlingStartTime %s", fresh.Status.Maintenance, later)
 	}
 	mustPass(t, fleetReconciler(quiet, quiet, later.Add(settlingTime), 1), cp)
 	if fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonIdle, runningRevision); classTarget(fresh) != classAt(restart, 2) || fresh.Status.Maintenance != nil {
@@ -169,7 +169,7 @@ func TestAClassDeletedWhileItsEditWaitsLeavesNothingPendingUntilItIsCreatedAgain
 	deleted := datastoreClass(t, quiet, class)
 	cp := fleetTenant(t, "class-deleted")
 	fresh := getQuiet(t, cp)
-	fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{Window: lodiav1alpha1.MaintenanceWindow{Begin: "20:00", End: "21:00"}}
+	fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: "20:00", End: "21:00"}}
 	if err := quiet.Update(t.Context(), fresh); err != nil {
 		t.Fatal(err)
 	}
@@ -180,15 +180,15 @@ func TestAClassDeletedWhileItsEditWaitsLeavesNothingPendingUntilItIsCreatedAgain
 
 	r := fleetReconciler(quiet, quiet, later, 5)
 	mustPass(t, r, cp)
-	if fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonWaitingForWindow, runningRevision); classTarget(fresh) != classAt(deleted, 1) || fresh.Status.Target.ScheduledFor == nil {
-		t.Errorf("a class edit waiting for the window left target %+v, want generation 1 and a scheduledFor", fresh.Status.Target)
+	if fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonWaitingForWindow, runningRevision); classTarget(fresh) != classAt(deleted, 1) || fresh.Status.Target.ScheduleTime == nil {
+		t.Errorf("a class edit waiting for the window left target %+v, want generation 1 and a scheduleTime", fresh.Status.Target)
 	}
 	if err := quiet.Delete(t.Context(), deleted); err != nil {
 		t.Fatal(err)
 	}
 	mustPass(t, r, cp)
-	if fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonIdle, runningRevision); classTarget(fresh) != classAt(deleted, 1) || fresh.Status.Target.ScheduledFor != nil {
-		t.Errorf("once the class is gone the target is %+v, want generation 1 and no scheduledFor", fresh.Status.Target)
+	if fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonIdle, runningRevision); classTarget(fresh) != classAt(deleted, 1) || fresh.Status.Target.ScheduleTime != nil {
+		t.Errorf("once the class is gone the target is %+v, want generation 1 and no scheduleTime", fresh.Status.Target)
 	}
 
 	created := datastoreClass(t, quiet, class)
@@ -213,16 +213,16 @@ func TestAClassEditReachesAnEtcdThatNeverRolledOut(t *testing.T) {
 			class := datastoreClass(t, quiet, "lifecycle-unrolled-"+row.begin[:2])
 			cp := quietControlPlane(t)
 			fresh := getQuiet(t, cp)
-			fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{Window: lodiav1alpha1.MaintenanceWindow{Begin: row.begin, End: row.begin[:2] + ":59"}}
+			fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: row.begin, End: row.begin[:2] + ":59"}}
 			if err := quiet.Update(t.Context(), fresh); err != nil {
 				t.Fatal(err)
 			}
 			seedQuiet(t, getQuiet(t, cp), "v1.37.1", "", all("v1.37.1"), "")
 			seedLifecycle(t, cp, runningRevision, lodiav1alpha1.ReasonIdle, nil, nil)
 			applyQuiet(t, cp, "test/class", map[string]any{"datastore": map[string]any{
-				"endpoints": []any{map[string]any{"host": "dev-etcd-client.team.svc", "port": int64(2379)}},
-				"members":   map[string]any{"total": int64(3), "ready": int64(2), "updated": int64(2)},
-				"class":     map[string]any{"name": class.Name, "uid": string(class.UID), "generation": int64(1)},
+				"etcdServers":     []any{map[string]any{"host": "dev-etcd-client.team.svc", "port": int64(2379)}},
+				"desiredReplicas": int64(3), "readyReplicas": int64(2), "updatedReplicas": int64(2),
+				"classRef": map[string]any{"name": class.Name, "uid": string(class.UID), "generation": int64(1)},
 			}})
 			r := fleetReconciler(quiet, quiet, later, 5)
 			mustPass(t, r, cp)
@@ -234,8 +234,8 @@ func TestAClassEditReachesAnEtcdThatNeverRolledOut(t *testing.T) {
 			if row.token {
 				mustPass(t, r, cp)
 				fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonRollingOut, runningRevision)
-				if classTarget(fresh) != classAt(class, 1) || fresh.Status.Target.ScheduledFor == nil {
-					t.Errorf("a class edit outside the window left target %+v, want generation 1 and a scheduledFor", fresh.Status.Target)
+				if classTarget(fresh) != classAt(class, 1) || fresh.Status.Target.ScheduleTime == nil {
+					t.Errorf("a class edit outside the window left target %+v, want generation 1 and a scheduleTime", fresh.Status.Target)
 				}
 				fresh.Annotations = map[string]string{lodiav1alpha1.MaintainRequestedAtAnnotation: "2026-11-09T11:00:00Z"}
 				if err := quiet.Update(t.Context(), fresh); err != nil {
@@ -265,7 +265,7 @@ func TestAClassEditReachesAnEtcdCreatedAgainFromAnotherClass(t *testing.T) {
 			class := datastoreClass(t, quiet, "lifecycle-recreated-"+row.begin[:2])
 			cp := quietControlPlane(t)
 			fresh := getQuiet(t, cp)
-			fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{Window: lodiav1alpha1.MaintenanceWindow{Begin: row.begin, End: row.begin[:2] + ":59"}}
+			fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: row.begin, End: row.begin[:2] + ":59"}}
 			if err := quiet.Update(t.Context(), fresh); err != nil {
 				t.Fatal(err)
 			}
@@ -283,8 +283,8 @@ func TestAClassEditReachesAnEtcdCreatedAgainFromAnotherClass(t *testing.T) {
 			if row.token {
 				mustPass(t, r, cp)
 				fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonRollingOut, runningRevision)
-				if classTarget(fresh) != classAt(predecessor, 1) || fresh.Status.Target.ScheduledFor == nil {
-					t.Errorf("a class edit outside the window left target %+v, want generation 1 of UID %s and a scheduledFor", fresh.Status.Target, predecessor.UID)
+				if classTarget(fresh) != classAt(predecessor, 1) || fresh.Status.Target.ScheduleTime == nil {
+					t.Errorf("a class edit outside the window left target %+v, want generation 1 of UID %s and a scheduleTime", fresh.Status.Target, predecessor.UID)
 				}
 				fresh.Annotations = map[string]string{lodiav1alpha1.MaintainRequestedAtAnnotation: "2026-11-09T11:00:00Z"}
 				if err := quiet.Update(t.Context(), fresh); err != nil {

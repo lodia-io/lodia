@@ -50,7 +50,7 @@ Built; `internal/objectstore` holds it, for S3 and S3-compatible stores.
 - **A listing's prefix is the store's to honour.**
   A store or a gateway that ignored it would list other objects' keys, and a delete of what it listed would take them.
 - **A versioned bucket keeps what a delete without a version id leaves**, a delete marker over every version, which a listing of current objects does not show.
-- **Ten workers share the Datastore controller** (`controllers.datastore.workers` in the chart's values): a store that hangs, or a namespace of tenants deleted together, must not take them all.
+- **Ten workers share the Datastore controller** (`controllers.datastore.concurrentSyncs` in the chart's values): a store that hangs, or a namespace of tenants deleted together, must not take them all.
 
 ## Rejected
 

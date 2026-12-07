@@ -50,7 +50,7 @@ func failUntilFalse(t *testing.T, cp *lodiav1alpha1.ControlPlane, e *endpoint) *
 	failures := metrics.NewProbeFailures()
 	probe := newReconciler(500 * time.Millisecond)
 	probe.ProbeFailures = failures
-	for failed := 1; failed < failuresBeforeFalse; failed++ {
+	for failed := 1; failed < failureThreshold; failed++ {
 		reconcile(t, probe, cp)
 		if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
 			t.Fatalf("after %d failed passes: %v", failed, err)
@@ -100,7 +100,7 @@ func TestOutsideGatewayModeKonnectivityFailingAloneTurnsReachableFalse(t *testin
 					if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "konnectivity: "+konnectivity+" did not complete a TLS handshake"); err != nil {
 						t.Fatal(err)
 					}
-					expectPathFailures(t, failures, map[string]float64{lodiav1alpha1.MetricProbeKonnectivity: failuresBeforeFalse})
+					expectPathFailures(t, failures, map[string]float64{lodiav1alpha1.MetricProbeKonnectivity: failureThreshold})
 				})
 			}
 		})
@@ -116,7 +116,7 @@ func TestOutsideGatewayModeThePublicEndpointFailingAloneNamesItself(t *testing.T
 			if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "api: "+e.url+" answered 503"); err != nil {
 				t.Fatal(err)
 			}
-			expectPathFailures(t, failures, map[string]float64{lodiav1alpha1.MetricProbeAPI: failuresBeforeFalse})
+			expectPathFailures(t, failures, map[string]float64{lodiav1alpha1.MetricProbeAPI: failureThreshold})
 		})
 	}
 }

@@ -74,7 +74,7 @@ func TestTheVersionIsOfTheContainerNamedForTheComponent(t *testing.T) {
 func TestAComponentReportsTheVersionOnlyOnceEveryReplicaRunsIt(t *testing.T) {
 	const template = "registry.k8s.io/kube-controller-manager:v1.37.2"
 	previous := lodiav1alpha1.ComponentStatus{
-		RolloutCount: lodiav1alpha1.RolloutCount{Count: lodiav1alpha1.Count{Total: new(int32(9)), Ready: new(int32(9))}},
+		RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(9)), ReadyReplicas: new(int32(9))},
 		Rendered:     lodiav1alpha1.Rendered{Version: "v1.37.1", OperatorRevision: "kept"},
 	}
 	for _, c := range []struct {
@@ -155,8 +155,8 @@ func TestAComponentWhoseDeploymentIsGoneKeepsItsReportWithNoReplicas(t *testing.
 			lodiav1alpha1.ComponentStatus{RolloutCount: counts(0, 0, nil), Rendered: lodiav1alpha1.Rendered{Version: "v1.37.1"}}},
 		{"a revision", lodiav1alpha1.ComponentStatus{Rendered: lodiav1alpha1.Rendered{OperatorRevision: "v0.1.0+abc"}},
 			lodiav1alpha1.ComponentStatus{RolloutCount: counts(0, 0, nil), Rendered: lodiav1alpha1.Rendered{OperatorRevision: "v0.1.0+abc"}}},
-		{"a roll after a restored member", lodiav1alpha1.ComponentStatus{MemberRestoreDetectedAt: &restoreAt},
-			lodiav1alpha1.ComponentStatus{RolloutCount: counts(0, 0, nil), MemberRestoreDetectedAt: &restoreAt}},
+		{"a roll after a restored member", lodiav1alpha1.ComponentStatus{MemberRestoreDetectionTime: &restoreAt},
+			lodiav1alpha1.ComponentStatus{RolloutCount: counts(0, 0, nil), MemberRestoreDetectionTime: &restoreAt}},
 		{"counts alone", lodiav1alpha1.ComponentStatus{RolloutCount: counts(2, 2, new(int32(2)))}, lodiav1alpha1.ComponentStatus{}},
 		{"none", lodiav1alpha1.ComponentStatus{}, lodiav1alpha1.ComponentStatus{}},
 	} {
@@ -193,18 +193,18 @@ func TestARollAfterARestoredMemberIsReportedOnceEveryReplicaRunsTheValueRendered
 		t.Run(c.name, func(t *testing.T) {
 			d := deploymentOf(apiServer, "registry.k8s.io/kube-apiserver:v1.37.1", 2, c.status)
 			if c.annotation != "" {
-				d.Spec.Template.Annotations = map[string]string{lodiav1alpha1.MemberRestoreDetectedAtAnnotation: c.annotation}
+				d.Spec.Template.Annotations = map[string]string{lodiav1alpha1.MemberRestoreDetectionTimeAnnotation: c.annotation}
 			}
-			got := rolledOut(d, apiServer, lodiav1alpha1.ComponentStatus{MemberRestoreDetectedAt: &restoreAt}, &laterAt)
-			if !equality.Semantic.DeepEqual(got.MemberRestoreDetectedAt, c.want) {
-				t.Errorf("the report is %+v, want memberRestoreDetectedAt %v", got, c.want)
+			got := rolledOut(d, apiServer, lodiav1alpha1.ComponentStatus{MemberRestoreDetectionTime: &restoreAt}, &laterAt)
+			if !equality.Semantic.DeepEqual(got.MemberRestoreDetectionTime, c.want) {
+				t.Errorf("the report is %+v, want memberRestoreDetectionTime %v", got, c.want)
 			}
 		})
 	}
 }
 
 func counts(total, ready int32, updated *int32) lodiav1alpha1.RolloutCount {
-	return lodiav1alpha1.RolloutCount{Count: lodiav1alpha1.Count{Total: new(total), Ready: new(ready)}, Updated: updated}
+	return lodiav1alpha1.RolloutCount{DesiredReplicas: new(total), ReadyReplicas: new(ready), UpdatedReplicas: updated}
 }
 
 func TestTheAPIServerReportsTheEndpointItsDeploymentWasLastWrittenFor(t *testing.T) {
@@ -298,10 +298,10 @@ func TestWhileAnIssuerStepIsUnderWayTheAPIServersUpdatedCountLeavesOutOlderRepli
 				if err != nil {
 					t.Fatal(err)
 				}
-				if u := got.APIServer.Updated; u == nil || *u != want {
+				if u := got.APIServer.UpdatedReplicas; u == nil || *u != want {
 					t.Errorf("with a step under way %t the API server counts %d updated, want %d", stepping, ptr.Deref(u, -1), want)
 				}
-				if u := got.ControllerManager.Updated; u == nil || *u != c.updated {
+				if u := got.ControllerManager.UpdatedReplicas; u == nil || *u != c.updated {
 					t.Errorf("with a step under way %t the controller manager counts %d updated, want %d", stepping, ptr.Deref(u, -1), c.updated)
 				}
 			}

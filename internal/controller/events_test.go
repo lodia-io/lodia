@@ -62,7 +62,7 @@ func TestEachControllerRecordsItsTransitionsOnceUnderItsName(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "alice", Namespace: ns.Name},
 		Spec: lodiav1alpha1.KubeconfigRequestSpec{
 			ControlPlaneRef: lodiav1alpha1.LocalReference{Name: cp.Name},
-			User:            "alice",
+			Username:        "alice",
 			Request:         []byte("-----BEGIN CERTIFICATE REQUEST-----\nA\n-----END CERTIFICATE REQUEST-----\n"),
 		},
 	}

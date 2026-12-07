@@ -12,7 +12,7 @@ import (
 // lodia.io/is-default-class: "true" serves ControlPlanes that name none.
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Cluster,shortName=dsc
-// +kubebuilder:printcolumn:name="Storage",type=string,JSONPath=".spec.storage.className"
+// +kubebuilder:printcolumn:name="Storage",type=string,JSONPath=".spec.storage.storageClassName"
 // +kubebuilder:printcolumn:name="Backups",type=string,JSONPath=".spec.backup.store.provider"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
 type DatastoreClass struct {
@@ -60,6 +60,7 @@ type DatastoreClassSpec struct {
 }
 
 // EtcdSettings configure etcd members.
+// +kubebuilder:validation:XValidation:rule="!has(self.autoCompactionRetention) || self.autoCompactionRetention.matches('^[0-9]+$') || ((!has(self.autoCompactionMode) || self.autoCompactionMode == 'periodic') && duration(self.autoCompactionRetention) >= duration('0s'))",message="autoCompactionRetention must be a number, or in periodic mode a duration"
 type EtcdSettings struct {
 	// quotaBackendBytes is the database size limit, above zero: the backup
 	// sidecar refuses to start with zero or less.
@@ -68,13 +69,30 @@ type EtcdSettings struct {
 	// +kubebuilder:validation:XValidation:rule="quantity(string(self)).isGreaterThan(quantity('0'))",message="must be greater than zero"
 	QuotaBackendBytes *resource.Quantity `json:"quotaBackendBytes,omitempty"`
 
-	// autoCompaction is etcd's own compaction.
+	// autoCompactionMode is etcd's own compaction's mode, periodic or
+	// revision.
 	// +optional
-	AutoCompaction *AutoCompaction `json:"autoCompaction,omitempty"`
+	// +kubebuilder:default=periodic
+	// +kubebuilder:validation:Enum=periodic;revision
+	AutoCompactionMode string `json:"autoCompactionMode,omitempty"`
 
-	// defragmentation runs followers first, the leader last.
+	// autoCompactionRetention is a number of hours or a duration in periodic
+	// mode, a revision count in revision mode; etcd refuses to start with
+	// anything else.
 	// +optional
-	Defragmentation Defragmentation `json:"defragmentation,omitzero"`
+	// +kubebuilder:default="15m"
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=32
+	AutoCompactionRetention string `json:"autoCompactionRetention,omitempty"`
+
+	// defragmentationSchedule is a cron expression of five fields separated
+	// by single spaces, without lists, whose ranges ascend and whose days of
+	// the week run from 1 to 6, since etcd-druid refuses 0 and the backup
+	// sidecar 7; */7 selects Sunday. Defragmentation runs followers first,
+	// the leader last.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	DefragmentationSchedule CronSchedule `json:"defragmentationSchedule,omitempty"`
 
 	// resources of each member's etcd, merged by name over the operator's
 	// defaults.resources.etcd.
@@ -88,36 +106,6 @@ type EtcdSettings struct {
 	SidecarResources *Resources `json:"sidecarResources,omitempty"`
 }
 
-// AutoCompaction is etcd's compaction mode and retention.
-// +kubebuilder:validation:XValidation:rule="!has(self.retention) || self.retention.matches('^[0-9]+$') || ((!has(self.mode) || self.mode == 'periodic') && duration(self.retention) >= duration('0s'))",message="retention must be a number, or in periodic mode a duration"
-type AutoCompaction struct {
-	// mode is periodic or revision.
-	// +optional
-	// +kubebuilder:default=periodic
-	// +kubebuilder:validation:Enum=periodic;revision
-	Mode string `json:"mode,omitempty"`
-
-	// retention is a number of hours or a duration in periodic mode, a
-	// revision count in revision mode; etcd refuses to start with anything
-	// else.
-	// +optional
-	// +kubebuilder:default="15m"
-	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=32
-	Retention string `json:"retention,omitempty"`
-}
-
-// Defragmentation is a cron schedule.
-type Defragmentation struct {
-	// schedule is a cron expression of five fields separated by single
-	// spaces, without lists, whose ranges ascend and whose days of the week
-	// run from 1 to 6, since etcd-druid refuses 0 and the backup sidecar 7;
-	// */7 selects Sunday.
-	// +required
-	// +kubebuilder:validation:MinLength=1
-	Schedule CronSchedule `json:"schedule,omitempty"`
-}
-
 // CronSchedule is a cron expression both etcd-druid and the backup sidecar
 // accept.
 // +kubebuilder:validation:MaxLength=64
@@ -129,11 +117,12 @@ type CronSchedule string
 
 // EtcdStorage is the members' persistent volumes.
 type EtcdStorage struct {
-	// className is the StorageClass; absent means the cluster's default.
+	// storageClassName is the StorageClass; absent means the cluster's
+	// default.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
-	ClassName string `json:"className,omitempty"`
+	StorageClassName string `json:"storageClassName,omitempty"`
 
 	// size of each member's volume.
 	// +required
@@ -154,8 +143,8 @@ type EtcdBackup struct {
 	// +required
 	Store BackupStore `json:"store,omitzero"`
 
-	// fullSnapshotSchedule is a cron expression as defragmentation.schedule
-	// takes it.
+	// fullSnapshotSchedule is a cron expression as
+	// etcd.defragmentationSchedule takes it.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:default="0 0 * * *"

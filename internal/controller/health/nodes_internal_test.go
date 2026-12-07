@@ -32,7 +32,7 @@ func TestStatusNodesFollowsTheKubeletsVersions(t *testing.T) {
 		return nodes
 	}
 	status := func(total, ready, outdated int32, oldest string) *lodiav1alpha1.NodesStatus {
-		return &lodiav1alpha1.NodesStatus{Count: lodiav1alpha1.Count{Total: new(total), Ready: new(ready)}, OutdatedKubelets: new(outdated), OldestKubelet: oldest}
+		return &lodiav1alpha1.NodesStatus{Count: lodiav1alpha1.Count{Total: new(total), Ready: new(ready)}, OutdatedKubelets: new(outdated), OldestKubeletVersion: oldest}
 	}
 	for _, c := range []struct {
 		name    string

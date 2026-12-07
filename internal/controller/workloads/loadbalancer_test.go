@@ -67,7 +67,7 @@ func TestAnAddressMismatchBuildsTheTenantMovesNothingAndIsRepairedInPlace(t *tes
 
 	update(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.Endpoint.LoadBalancer.Annotations = map[string]string{"example.com/ip": lbAddress}
-		spec.Endpoint.LoadBalancer.SourceRanges = []lodiav1alpha1.CIDR{"198.51.100.0/24"}
+		spec.Endpoint.LoadBalancer.LoadBalancerSourceRanges = []lodiav1alpha1.CIDR{"198.51.100.0/24"}
 	})
 	testenv.Eventually(t, func() error {
 		if svc := getService(t, cp); svc.Annotations["example.com/ip"] != lbAddress || !slices.Equal(svc.Spec.LoadBalancerSourceRanges, []string{"198.51.100.0/24"}) {
@@ -271,7 +271,7 @@ func TestAHeldPassTriesARefusedServiceItLeavesAsStored(t *testing.T) {
 	taken := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady).ObservedGeneration
 	pause(t, cp)
 	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		spec.Endpoint.LoadBalancer.SourceRanges = []lodiav1alpha1.CIDR{"198.51.100.0/24"}
+		spec.Endpoint.LoadBalancer.LoadBalancerSourceRanges = []lodiav1alpha1.CIDR{"198.51.100.0/24"}
 	})
 	refusing := refusingApplies(t, unpaused(), "Service", corev1.Resource("services"), "dev-kube-apiserver")
 	if _, err := operatorAt(refusing, revision).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
@@ -319,7 +319,7 @@ func TestAHeldPassAfterTheServiceIsReleasedReportsItsLoadBalancer(t *testing.T) 
 	}
 	setOwners(nil)
 	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		spec.Endpoint.LoadBalancer.SourceRanges = []lodiav1alpha1.CIDR{"198.51.100.0/24"}
+		spec.Endpoint.LoadBalancer.LoadBalancerSourceRanges = []lodiav1alpha1.CIDR{"198.51.100.0/24"}
 	})
 	passOf(t, operatorAt(unpaused(), next), cp)
 	if svc := getService(t, cp); len(svc.OwnerReferences) != 0 {
@@ -339,7 +339,7 @@ func TestAHeldPassLeavesLoadBalancerReadyAtTheGenerationItDescribes(t *testing.T
 	described := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady).ObservedGeneration
 	pause(t, cp)
 	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		spec.Endpoint.LoadBalancer.SourceRanges = []lodiav1alpha1.CIDR{"198.51.100.0/24"}
+		spec.Endpoint.LoadBalancer.LoadBalancerSourceRanges = []lodiav1alpha1.CIDR{"198.51.100.0/24"}
 	})
 	lagging := unpaused(func(_ client.ObjectKey, obj client.Object) {
 		if cached, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
@@ -458,13 +458,13 @@ func TestAPredecessorsServiceHoldsTheLoadBalancerButNotTheEndpointAtAHost(t *tes
 
 func TestANodePortEndpointIsOfTheFamilyOfTheFirstServiceRange(t *testing.T) {
 	cp := controlPlane(t, lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}, func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		spec.Network = lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"fd00:10:96::/108"}, PodCIDRs: []lodiav1alpha1.CIDR{"fd00:10:244::/56"}}
+		spec.Networking = lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"fd00:10:96::/108"}, PodCIDRs: []lodiav1alpha1.CIDR{"fd00:10:244::/56"}}
 	})
 	testenv.Eventually(t, func() error {
 		if err := expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint); err != nil {
 			return err
 		}
-		if c := condition(t, cp); c.Message != "no Ready node of the management cluster has an IPv6 InternalIP, the family of network.serviceCIDRs[0]" {
+		if c := condition(t, cp); c.Message != "no Ready node of the management cluster has an IPv6 InternalIP, the family of networking.serviceCIDRs[0]" {
 			return fmt.Errorf("APIServerReady says %q", c.Message)
 		}
 		return nil

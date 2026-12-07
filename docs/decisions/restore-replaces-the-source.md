@@ -61,7 +61,7 @@ The registrations are made before the mark, by the backup reconciler for every `
 It holds `<backup>.encryption-config` as well, which the garbage collector deletes while a `Backup` deleted in the foreground still exists ([garbagecollector.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/controller/garbagecollector/garbagecollector.go#L634-L659)).
 A `ControlPlane` without that configuration holds the `Backup` only while those keys exist, whoever controls them: one created once they are gone could never get them, and would hold it for good.
 A `Backup` deleted before it is `Completed` waits for no restore, since none can use it, and goes once its partial copy is deleted, after its tasks.
-A deleted `Backup`'s copy goes with it on S3 and S3-compatible stores, with the credentials of the class it recorded in `status.snapshots.class` while that class names the store it recorded, unless `lodia.io/keep-snapshots: "true"` keeps it ([Backup](../api/controlplane.md#backup), [one-client-for-a-store](one-client-for-a-store.md)).
+A deleted `Backup`'s copy goes with it on S3 and S3-compatible stores, with the credentials of the class it recorded in `status.snapshots.datastoreClassName` while that class names the store it recorded, unless `lodia.io/keep-snapshots: "true"` keeps it ([Backup](../api/controlplane.md#backup), [one-client-for-a-store](one-client-for-a-store.md)).
 PKI adopts no Secret under its names for a restored `ControlPlane`: one that exists is `SecretsExist`, but one that names this `ControlPlane` as its controller, which is how a Secret of its own goes back after a loss.
 The platform backs up Lodia's Secrets, as it must for the CAs ([Keep a copy of the CA keys](../operations.md#keep-a-copy-of-the-ca-keys)); a KMS provider is the long-term path, its key wrapped beside the snapshots.
 
@@ -102,7 +102,7 @@ A ValidatingAdmissionPolicy could require a `restore` verb on the named `Backup`
 - Fencing across management clusters — Gardener built owner checks for it and removed them as "very difficult to manage in a multi-node ETCD setup" ([#6302](https://github.com/gardener/gardener/issues/6302)).
 - Holding the controller manager through the lease, as the hold does — it fails open by design and races the controller manager's first start.
 - A release annotation in the style of `lodia.io/maintain-requested-at` — see Why.
-- The record in `status.datastore` — Datastore writes that whole only while an `Etcd` exists, its `endpoints` and `members` required, so every pass without one would drop the record; with both optional, `status.datastore` present would no longer mean the store exists, as Lifecycle, Workloads and the metrics read it.
+- The record in `status.datastore` — Datastore writes that whole only while an `Etcd` exists, its `etcdServers` and counts required, so every pass without one would drop the record; with both optional, `status.datastore` present would no longer mean the store exists, as Lifecycle, Workloads and the metrics read it.
   For the same reason a `ControlPlane`'s snapshots are recorded in `status.snapshots`, beside it, which outlives the `Etcd`.
 - Guarding the cleanup with a status field — a status is lost with a move, a stale cache or an operator rollback; the key in etcd is not.
 - A fixed marker key — a `Backup` of the restored cluster would carry it, and restoring from that `Backup` would skip the cleanup.

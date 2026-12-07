@@ -34,7 +34,7 @@ func setComponents(t *testing.T, cp *lodiav1alpha1.ControlPlane, apiServer, cont
 	components := map[string]any{}
 	for name, r := range map[string]*reported{"apiServer": apiServer, "controllerManager": controllerManager, "scheduler": scheduler} {
 		if r != nil {
-			components[name] = map[string]any{"total": r.total, "ready": r.ready, "updated": r.updated, "version": r.version}
+			components[name] = map[string]any{"desiredReplicas": r.total, "readyReplicas": r.ready, "updatedReplicas": r.updated, "version": r.version}
 		}
 	}
 	if len(components) == 0 {

@@ -132,10 +132,10 @@ func podService(cp *lodiav1alpha1.ControlPlane, name string, port corev1.Service
 	}
 	if lb := cp.Spec.Endpoint.LoadBalancer; lb != nil {
 		svc.Spec.Type = corev1.ServiceTypeLoadBalancer
-		if lb.Class != "" {
-			svc.Spec.LoadBalancerClass = new(lb.Class)
+		if lb.LoadBalancerClass != "" {
+			svc.Spec.LoadBalancerClass = new(lb.LoadBalancerClass)
 		}
-		for _, cidr := range lb.SourceRanges {
+		for _, cidr := range lb.LoadBalancerSourceRanges {
 			svc.Spec.LoadBalancerSourceRanges = append(svc.Spec.LoadBalancerSourceRanges, string(cidr))
 		}
 	}
@@ -294,7 +294,7 @@ func jwtAuthenticators(cp *lodiav1alpha1.ControlPlane) ([]apiserverv1.JWTAuthent
 }
 
 // reservedNames keeps a token from being a node, a ServiceAccount, a member
-// of system:masters or a person's lodia:user:<user>.
+// of system:masters or a person's lodia:user:<username>.
 var reservedNames = apiserverv1.UserValidationRule{
 	Expression: "!user.username.startsWith('system:') && !user.username.startsWith('lodia:') && !user.groups.exists(g, g.startsWith('system:') || g.startsWith('lodia:'))",
 	Message:    "system: and lodia: names are reserved",
@@ -418,7 +418,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		"secure-port":                                 strconv.Itoa(kubernetesPort),
 		"service-account-jwks-uri":                    publicdiscovery.JWKSURI(r.issuers[0]),
 		"service-account-signing-endpoint":            signerSocket,
-		"service-cluster-ip-range":                    joined(cp.Spec.Network.ServiceCIDRs),
+		"service-cluster-ip-range":                    joined(cp.Spec.Networking.ServiceCIDRs),
 		"shutdown-delay-duration":                     "0s",
 		"shutdown-watch-termination-grace-period":     watchGrace.String(),
 		"tls-cert-file":                               "/etc/lodia/serving/" + lodiav1alpha1.TLSCertKey,
@@ -645,7 +645,7 @@ func (r rendering) controllerManager() *appsv1.Deployment {
 		"authorization-kubeconfig":                 kubeconfig,
 		"bind-address":                             "0.0.0.0",
 		"client-ca-file":                           "/etc/lodia/client-ca/" + lodiav1alpha1.CACertKey,
-		"cluster-cidr":                             joined(cp.Spec.Network.PodCIDRs),
+		"cluster-cidr":                             joined(cp.Spec.Networking.PodCIDRs),
 		"cluster-name":                             cp.Name,
 		"cluster-signing-duration":                 certs.KubeletClientLifetime.String(),
 		"cluster-signing-kubelet-client-cert-file": "/etc/lodia/kubelet-signer/" + lodiav1alpha1.TLSCertKey,
@@ -663,7 +663,7 @@ func (r rendering) controllerManager() *appsv1.Deployment {
 		"node-monitor-period":                      contract.NodeMonitorPeriod.String(),
 		"requestheader-client-ca-file":             "/etc/lodia/front-proxy-ca/" + lodiav1alpha1.CACertKey,
 		"root-ca-file":                             "/etc/lodia/ca-bundle/" + lodiav1alpha1.CACertKey,
-		"service-cluster-ip-range":                 joined(cp.Spec.Network.ServiceCIDRs),
+		"service-cluster-ip-range":                 joined(cp.Spec.Networking.ServiceCIDRs),
 		"use-service-account-credentials":          "true",
 	}
 	container := corev1.Container{
@@ -745,11 +745,11 @@ func (r rendering) deployment(component string, replicas int32, pod corev1.PodSp
 		template.Annotations = map[string]string{restartHashAnnotation: hash}
 	}
 	// @todo: stop this roll for a member restored from snapshots once etcd-backup-restore restores with RevisionBump and MarkCompacted; a member that starts empty keeps it (todo.md).
-	if detectedAt := rollsFor(cp, component); detectedAt != nil {
+	if detectionTime := rollsFor(cp, component); detectionTime != nil {
 		if template.Annotations == nil {
 			template.Annotations = map[string]string{}
 		}
-		template.Annotations[lodiav1alpha1.MemberRestoreDetectedAtAnnotation] = annotated(*detectedAt)
+		template.Annotations[lodiav1alpha1.MemberRestoreDetectionTimeAnnotation] = annotated(*detectionTime)
 	}
 	d := &appsv1.Deployment{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
@@ -807,7 +807,7 @@ func goRuntime(pod *corev1.PodSpec, component string) {
 	}
 }
 
-// rollsFor is the memberRestore.detectedAt the component's template carries:
+// rollsFor is the memberRestore.detectionTime the component's template carries:
 // the API server's is the record's, and the controller manager's and the
 // scheduler's the value every API server replica runs, as they run at its
 // version, so that they roll once it has rolled and never again for a later
@@ -817,12 +817,12 @@ func goRuntime(pod *corev1.PodSpec, component string) {
 func rollsFor(cp *lodiav1alpha1.ControlPlane, component string) *metav1.Time {
 	if component == apiServer {
 		if record := cp.Status.MemberRestore; record != (lodiav1alpha1.MemberRestoreStatus{}) {
-			return &record.DetectedAt
+			return &record.DetectionTime
 		}
 		return nil
 	}
 	if c := cp.Status.Components; c != nil {
-		return c.APIServer.MemberRestoreDetectedAt
+		return c.APIServer.MemberRestoreDetectionTime
 	}
 	return nil
 }
@@ -946,10 +946,10 @@ var merged = []string{"enable-admission-plugins", "controllers", "api-audiences"
 // ControlPlane renders the same pod template. An extra entry under the name
 // of a flag Lodia sets never replaces it: one the schema refused only after
 // it was stored stays valid until it changes.
-func command(binary string, flags map[string]string, repeated map[string][]string, extra map[string]lodiav1alpha1.FlagValue, gates map[string]bool) []string {
+func command(binary string, flags map[string]string, repeated map[string][]string, extra []lodiav1alpha1.Arg, gates map[string]bool) []string {
 	all := maps.Clone(flags)
-	for name, extraValue := range extra {
-		value := string(extraValue)
+	for _, arg := range extra {
+		name, value := arg.Name, string(ptr.Deref(arg.Value, ""))
 		own, set := flags[name]
 		switch {
 		case set && slices.Contains(merged, name):

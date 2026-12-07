@@ -227,8 +227,8 @@ func TestRestoreGate(t *testing.T) {
 				t.Fatal(err)
 			}
 			status := backup.Status
-			if status.Source == (lodiav1alpha1.UIDReference{}) || status.Source.UID != source.UID {
-				t.Errorf("status.source is %+v, want the source's UID %s", status.Source, source.UID)
+			if status.SourceRef == (lodiav1alpha1.UIDReference{}) || status.SourceRef.UID != source.UID {
+				t.Errorf("status.sourceRef is %+v, want the source's UID %s", status.SourceRef, source.UID)
 			}
 			if want := path.Join("e2e", string(ns.UID), "backups", string(backup.UID)); status.Snapshots == (lodiav1alpha1.BackupSnapshotLocation{}) || status.Snapshots.Prefix != want {
 				t.Errorf("status.snapshots is %+v, want the prefix %s", status.Snapshots, want)
@@ -717,12 +717,12 @@ func deleteBackup(ctx context.Context, t *testing.T, k8s client.Client, key clie
 func restoreSpec(t *testing.T, from lodiav1alpha1.RestoreFrom) lodiav1alpha1.ControlPlaneSpec {
 	t.Helper()
 	return lodiav1alpha1.ControlPlaneSpec{
-		Version:     kindNodeVersion(t),
-		Datastore:   lodiav1alpha1.DatastoreSettings{ClassName: restoreClass},
-		Endpoint:    lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
-		Network:     lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.32.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{gatePodCIDR}},
-		Addons:      &lodiav1alpha1.Addons{KubeProxy: &lodiav1alpha1.KubeProxy{Conntrack: &lodiav1alpha1.KubeProxyConntrack{MaxPerCore: new(int32(0))}}},
-		RestoreFrom: from,
+		Version:            kindNodeVersion(t),
+		DatastoreClassName: restoreClass,
+		Endpoint:           lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
+		Networking:         lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.32.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{gatePodCIDR}},
+		Addons:             &lodiav1alpha1.Addons{KubeProxy: &lodiav1alpha1.KubeProxy{Conntrack: &lodiav1alpha1.KubeProxyConntrack{MaxPerCore: new(int32(0))}}},
+		RestoreFrom:        from,
 	}
 }
 
@@ -740,7 +740,7 @@ func conditionOf(ctx context.Context, k8s client.Client, key client.ObjectKey, c
 
 func restoredFrom(cp *lodiav1alpha1.ControlPlane, backup *lodiav1alpha1.Backup, source types.UID) error {
 	restore := cp.Status.Restore
-	if restore == (lodiav1alpha1.RestoreStatus{}) || restore.Backup.Name != backup.Name || restore.Backup.UID != backup.UID || restore.Source.Name != restoreSource || restore.Source.UID != source || restore.CompletedAt.IsZero() {
+	if restore == (lodiav1alpha1.RestoreStatus{}) || restore.BackupRef.Name != backup.Name || restore.BackupRef.UID != backup.UID || restore.SourceRef.Name != restoreSource || restore.SourceRef.UID != source || restore.CompletionTime.IsZero() {
 		return fmt.Errorf("status.restore of %s is %+v, want Backup %s (UID %s) of ControlPlane %s (UID %s)", cp.Name, restore, backup.Name, backup.UID, restoreSource, source)
 	}
 	return nil

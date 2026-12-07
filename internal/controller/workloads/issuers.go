@@ -39,7 +39,7 @@ const (
 // defaultIssuer is the ServiceAccount issuer of a ControlPlane that asks for
 // none, and the one audience of its API: kubeadm's.
 func defaultIssuer(cp *lodiav1alpha1.ControlPlane) string {
-	return "https://kubernetes.default.svc." + string(cp.Spec.Network.ClusterDomain)
+	return "https://kubernetes.default.svc." + string(cp.Spec.Networking.ClusterDomain)
 }
 
 // wantedIssuer is the issuer the spec asks for: serviceAccount.issuer; under

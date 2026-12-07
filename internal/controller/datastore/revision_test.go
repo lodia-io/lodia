@@ -704,7 +704,7 @@ func TestARequestTheAPIServerRefusesIsRefused(t *testing.T) {
 	if ready.Status != metav1.ConditionTrue || ready.Reason != lodiav1alpha1.ReasonRefused || ready.Message != "Etcd "+cp+"-etcd has quorum, 1 of 1 members ready; "+want {
 		t.Errorf("a refused request over an etcd with quorum leaves DatastoreReady %s %s %q, want True %s %q", ready.Status, ready.Reason, ready.Message, lodiav1alpha1.ReasonRefused, want)
 	}
-	if datastore := plane.Status.Datastore; len(datastore.Endpoints) != 1 || datastore.OperatorRevision != previousRevision || datastore.Members.Updated == nil {
+	if datastore := plane.Status.Datastore; len(datastore.EtcdServers) != 1 || datastore.OperatorRevision != previousRevision || datastore.UpdatedReplicas == nil {
 		t.Errorf("a refused request leaves status.datastore %+v, want the applied Etcd's, members updated, and %s kept", datastore, previousRevision)
 	}
 	if backup := meta.FindStatusCondition(plane.Status.Conditions, lodiav1alpha1.ConditionBackupReady); backup.Reason != lodiav1alpha1.ReasonNoBackupStore {
@@ -774,8 +774,8 @@ func TestARefusedRequestReportsTheAppliedEtcd(t *testing.T) {
 		t.Fatalf("the grant's pass applied %d members of class generation %s, want 3 of 2", etcd.Spec.Replicas, etcd.Annotations[lodiav1alpha1.DatastoreClassGenerationAnnotation])
 	}
 	datastore := getControlPlane(t, ns, cp).Status.Datastore
-	if datastore.Class == (lodiav1alpha1.DatastoreClassStatus{}) || datastore.Class.Generation != 1 || ptr.Deref(datastore.Members.Total, 0) != 3 {
-		t.Errorf("a refused request reports class %+v and %d members, want class generation 1, which runs until etcd-druid serves a request, and the applied Etcd's 3 members", datastore.Class, ptr.Deref(datastore.Members.Total, -1))
+	if datastore.ClassRef == (lodiav1alpha1.DatastoreClassStatus{}) || datastore.ClassRef.Generation != 1 || ptr.Deref(datastore.DesiredReplicas, 0) != 3 {
+		t.Errorf("a refused request reports class %+v and %d members, want class generation 1, which runs until etcd-druid serves a request, and the applied Etcd's 3 members", datastore.ClassRef, ptr.Deref(datastore.DesiredReplicas, -1))
 	}
 }
 
@@ -908,7 +908,7 @@ func TestAnEtcdWithoutAStampOrARecordWaitsForEtcdDruid(t *testing.T) {
 func reportedRevision(t *testing.T, ns, cp string) string {
 	t.Helper()
 	datastore := getControlPlane(t, ns, cp).Status.Datastore
-	if len(datastore.Endpoints) == 0 {
+	if len(datastore.EtcdServers) == 0 {
 		t.Fatal("no status.datastore")
 	}
 	return datastore.OperatorRevision
@@ -949,7 +949,7 @@ func TestTheOperatorRevisionIsReportedOnceEtcdDruidRolledItOut(t *testing.T) {
 				if err := c.Get(ctx, key, obj, opts...); err != nil {
 					return err
 				}
-				if plane, ok := obj.(*lodiav1alpha1.ControlPlane); ok && len(plane.Status.Datastore.Endpoints) > 0 {
+				if plane, ok := obj.(*lodiav1alpha1.ControlPlane); ok && len(plane.Status.Datastore.EtcdServers) > 0 {
 					plane.Status.Datastore.OperatorRevision = "v0.0.0-test+older"
 				}
 				return nil
@@ -1036,8 +1036,8 @@ func TestTheRevisionIsReportedFromTheStatefulSetReadAfterTheRequest(t *testing.T
 			})
 			mustPass(t, operatorAt(racing, revision), ns, cp)
 			datastore := getControlPlane(t, ns, cp).Status.Datastore
-			if datastore.OperatorRevision != previousRevision || datastore.Members.Updated != nil {
-				t.Errorf("a pass that read the StatefulSet before etcd-druid rolled it reports revision %q and %v members updated, want %s kept and none counted", datastore.OperatorRevision, datastore.Members.Updated, previousRevision)
+			if datastore.OperatorRevision != previousRevision || datastore.UpdatedReplicas != nil {
+				t.Errorf("a pass that read the StatefulSet before etcd-druid rolled it reports revision %q and %v members updated, want %s kept and none counted", datastore.OperatorRevision, datastore.UpdatedReplicas, previousRevision)
 			}
 			mustPass(t, r, ns, cp)
 			if got := reportedRevision(t, ns, cp); got != previousRevision {
@@ -1539,7 +1539,7 @@ func TestARefusedRequestOnTheRestoresRaiseReportsTheRestore(t *testing.T) {
 	if n := getEtcd(t, r.ns, restoredCP).Spec.Replicas; n != 3 {
 		t.Errorf("the pass that completes the restore applied %d members, want 3", n)
 	}
-	if restore := r.controlPlane(t).Status.Restore; restore == (lodiav1alpha1.RestoreStatus{}) || restore.Backup.Name != backupName {
+	if restore := r.controlPlane(t).Status.Restore; restore == (lodiav1alpha1.RestoreStatus{}) || restore.BackupRef.Name != backupName {
 		t.Errorf("the pass that completes the restore and whose request is refused wrote status.restore %+v, want Backup %s", restore, backupName)
 	}
 }
@@ -1632,7 +1632,7 @@ func TestAHeldPassTriesTheEtcdsRender(t *testing.T) {
 	createClass(t, newClass(class, "Retain"))
 	heldTenant(t, ns, name, class, nil)
 	editClass(t, class, func(c *lodiav1alpha1.DatastoreClass) {
-		c.Spec.Etcd = &lodiav1alpha1.EtcdSettings{Defragmentation: lodiav1alpha1.Defragmentation{Schedule: schedule}}
+		c.Spec.Etcd = &lodiav1alpha1.EtcdSettings{DefragmentationSchedule: schedule}
 	})
 	grantClass(t, ns, name, class)
 	rule := admissionregistrationv1.Rule{APIGroups: []string{druidv1alpha1.SchemeGroupVersion.Group}, APIVersions: []string{"v1alpha1"}, Resources: []string{"etcds"}}

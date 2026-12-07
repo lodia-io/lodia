@@ -13,54 +13,54 @@ import (
 )
 
 var controlPlaneFilled = map[string]any{
-	"spec.version":                             "v1.37.1",
-	"spec.addons.konnectivity.version":         "v0.34.0",
-	"spec.addons.kubeProxy.healthzBindAddress": "::",
-	"spec.apiServer.advertiseAddress":          "192.0.2.10",
-	"spec.datastore.className":                 "fast-ssd",
-	"spec.endpoint.loadBalancer.class":         "example.com/load-balancer",
-	"spec.maintenance.window.begin":            "02:00",
-	"spec.maintenance.window.end":              "04:00",
-	"spec.maintenance.window.timeZone":         "Europe/Kyiv",
-	"spec.placement.priorityClassName":         "tenant-control-plane",
-	"spec.serviceAccount.issuer":               "https://issuer.example.test",
+	"spec.version":                                 "v1.37.1",
+	"spec.addons.konnectivity.version":             "v0.34.0",
+	"spec.addons.kubeProxy.healthzBindAddress":     "[::]:10256",
+	"spec.apiServer.advertiseAddress":              "192.0.2.10",
+	"spec.datastoreClassName":                      "fast-ssd",
+	"spec.endpoint.loadBalancer.loadBalancerClass": "example.com/load-balancer",
+	"spec.maintenance.timeWindow.begin":            "02:00",
+	"spec.maintenance.timeWindow.end":              "04:00",
+	"spec.maintenance.timeWindow.timeZone":         "Europe/Kyiv",
+	"spec.placement.priorityClassName":             "tenant-control-plane",
+	"spec.serviceAccount.issuer":                   "https://issuer.example.test",
 }
 
 var classFilled = map[string]any{
-	"spec.backup.fullSnapshotSchedule":   "0 */24 * * *",
-	"spec.backup.store.bucket":           "lodia-backups",
-	"spec.backup.store.endpoint":         "https://s3.eu-central-1.amazonaws.com",
-	"spec.backup.store.prefix":           "prod",
-	"spec.backup.store.region":           "eu-central-1",
-	"spec.etcd.autoCompaction.retention": "15m",
-	"spec.etcd.defragmentation.schedule": "0 3 * * *",
-	"spec.placement.priorityClassName":   "tenant-etcd",
-	"spec.storage.className":             "local-nvme",
+	"spec.backup.fullSnapshotSchedule":  "0 */24 * * *",
+	"spec.backup.store.bucket":          "lodia-backups",
+	"spec.backup.store.endpoint":        "https://s3.eu-central-1.amazonaws.com",
+	"spec.backup.store.prefix":          "prod",
+	"spec.backup.store.region":          "eu-central-1",
+	"spec.etcd.autoCompactionRetention": "15m",
+	"spec.etcd.defragmentationSchedule": "0 3 * * *",
+	"spec.placement.priorityClassName":  "tenant-etcd",
+	"spec.storage.storageClassName":     "local-nvme",
 }
 
 var controlPlaneStatusFilled = map[string]any{
 	"addons": map[string]any{"version": "v1.37.1", "operatorRevision": "v0.1.0+abc"},
 	"components": map[string]any{
-		"apiServer":         map[string]any{"total": int64(1), "ready": int64(1), "version": "v1.37.1", "operatorRevision": "v0.1.0+abc"},
-		"controllerManager": map[string]any{"total": int64(1), "ready": int64(1), "version": "v1.37.1", "operatorRevision": "v0.1.0+abc"},
-		"scheduler":         map[string]any{"total": int64(1), "ready": int64(1), "version": "v1.37.1", "operatorRevision": "v0.1.0+abc"},
+		"apiServer":         map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1), "version": "v1.37.1", "operatorRevision": "v0.1.0+abc"},
+		"controllerManager": map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1), "version": "v1.37.1", "operatorRevision": "v0.1.0+abc"},
+		"scheduler":         map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1), "version": "v1.37.1", "operatorRevision": "v0.1.0+abc"},
 	},
 	"serviceAccount": map[string]any{"issuers": []any{map[string]any{"url": "https://kubernetes.default.svc.cluster.local"}}},
 	"datastore": map[string]any{
-		"endpoints":        []any{map[string]any{"host": "dev-etcd-client.team-a.svc", "port": int64(2379)}},
-		"members":          map[string]any{"total": int64(1), "ready": int64(1)},
+		"etcdServers":     []any{map[string]any{"host": "dev-etcd-client.team-a.svc", "port": int64(2379)}},
+		"desiredReplicas": int64(1), "readyReplicas": int64(1),
 		"operatorRevision": "v0.1.0+abc",
 	},
-	"snapshots":   map[string]any{"provider": "S3", "bucket": "lodia-backups", "prefix": "prod", "endpoint": "https://s3.eu-central-1.amazonaws.com", "class": "fast-ssd"},
+	"snapshots":   map[string]any{"provider": "S3", "bucket": "lodia-backups", "prefix": "prod", "endpoint": "https://s3.eu-central-1.amazonaws.com", "datastoreClassName": "fast-ssd"},
 	"kubernetes":  map[string]any{"version": "v1.37.1"},
 	"maintenance": map[string]any{"lastHandled": "v0.1.0+abc"},
-	"nodes":       map[string]any{"total": int64(2), "ready": int64(2), "oldestKubelet": "v1.37.1"},
+	"nodes":       map[string]any{"total": int64(2), "ready": int64(2), "oldestKubeletVersion": "v1.37.1"},
 	"target":      map[string]any{"version": "v1.37.1", "operatorRevision": "v0.1.0+abc"},
 }
 
 var backupStatusFilled = map[string]any{
 	"kubernetesVersion": "v1.37.1",
-	"snapshots":         map[string]any{"provider": "S3", "bucket": "lodia-backups", "prefix": "prod", "endpoint": "https://s3.eu-central-1.amazonaws.com", "class": "fast-ssd"},
+	"snapshots":         map[string]any{"provider": "S3", "bucket": "lodia-backups", "prefix": "prod", "endpoint": "https://s3.eu-central-1.amazonaws.com", "datastoreClassName": "fast-ssd"},
 }
 
 // TestAnEmptyValueIsRefusedWhereLeavingTheFieldOutMeansTheSame refuses "" and {} on every optional string and object whose empty value is no choice of its own.
@@ -85,15 +85,15 @@ func TestAnEmptyValueIsRefusedWhereLeavingTheFieldOutMeansTheSame(t *testing.T) 
 	}{
 		{"controlplane-single.yaml", controlPlaneFilled, []row{
 			{"spec.version", ""}, {"spec.addons.konnectivity.version", ""}, {"spec.addons.kubeProxy.healthzBindAddress", ""},
-			{"spec.apiServer.advertiseAddress", ""}, {"spec.datastore", map[string]any{}}, {"spec.datastore.className", ""},
-			{"spec.endpoint", map[string]any{}}, {"spec.endpoint.loadBalancer.class", ""}, {"spec.maintenance.window.begin", ""},
-			{"spec.maintenance.window.end", ""}, {"spec.maintenance.window.timeZone", ""}, {"spec.placement.priorityClassName", ""},
+			{"spec.apiServer.advertiseAddress", ""}, {"spec.datastoreClassName", ""},
+			{"spec.endpoint", map[string]any{}}, {"spec.endpoint.loadBalancer.loadBalancerClass", ""}, {"spec.maintenance.timeWindow.begin", ""},
+			{"spec.maintenance.timeWindow.end", ""}, {"spec.maintenance.timeWindow.timeZone", ""}, {"spec.placement.priorityClassName", ""},
 			{"spec.serviceAccount.issuer", ""},
 		}},
 		{"datastoreclass.yaml", classFilled, []row{
 			{"spec.backup.fullSnapshotSchedule", ""}, {"spec.backup.store.bucket", ""}, {"spec.backup.store.endpoint", ""},
-			{"spec.backup.store.prefix", ""}, {"spec.backup.store.region", ""}, {"spec.etcd.autoCompaction.retention", ""},
-			{"spec.etcd.defragmentation.schedule", ""}, {"spec.placement.priorityClassName", ""}, {"spec.storage.className", ""},
+			{"spec.backup.store.prefix", ""}, {"spec.backup.store.region", ""}, {"spec.etcd.autoCompactionRetention", ""},
+			{"spec.etcd.defragmentationSchedule", ""}, {"spec.placement.priorityClassName", ""}, {"spec.storage.storageClassName", ""},
 		}},
 	} {
 		t.Run(c.file, func(t *testing.T) {
@@ -117,12 +117,12 @@ func TestAnEmptyValueIsRefusedWhereLeavingTheFieldOutMeansTheSame(t *testing.T) 
 			{"status.components.apiServer.operatorRevision", ""}, {"status.components.apiServer.version", ""},
 			{"status.components.controllerManager.operatorRevision", ""}, {"status.components.controllerManager.version", ""},
 			{"status.components.scheduler.operatorRevision", ""}, {"status.components.scheduler.version", ""},
-			{"status.datastore.operatorRevision", ""}, {"status.snapshots.endpoint", ""}, {"status.snapshots.class", ""}, {"status.kubernetes.version", ""},
-			{"status.maintenance.lastHandled", ""}, {"status.nodes.oldestKubelet", ""}, {"status.target.operatorRevision", ""},
+			{"status.datastore.operatorRevision", ""}, {"status.snapshots.endpoint", ""}, {"status.snapshots.datastoreClassName", ""}, {"status.kubernetes.version", ""},
+			{"status.maintenance.lastHandled", ""}, {"status.nodes.oldestKubeletVersion", ""}, {"status.target.operatorRevision", ""},
 			{"status.target.version", ""}, {"status.serviceAccount", map[string]any{}},
 		}},
 		{"backup.yaml", backupStatusFilled, []row{
-			{"status", map[string]any{}}, {"status.kubernetesVersion", ""}, {"status.snapshots.endpoint", ""}, {"status.snapshots.class", ""},
+			{"status", map[string]any{}}, {"status.kubernetesVersion", ""}, {"status.snapshots.endpoint", ""}, {"status.snapshots.datastoreClassName", ""},
 		}},
 		{"kubeconfigrequest.yaml", map[string]any{"kubeconfig": "a2luZDogQ29uZmlnCg=="}, []row{
 			{"status", map[string]any{}},

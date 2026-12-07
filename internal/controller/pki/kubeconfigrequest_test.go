@@ -889,7 +889,7 @@ func kubeconfigRequestFor(t *testing.T, namespace, controlPlane string, key cryp
 		ObjectMeta: metav1.ObjectMeta{GenerateName: "request-", Namespace: namespace},
 		Spec: lodiav1alpha1.KubeconfigRequestSpec{
 			ControlPlaneRef:   lodiav1alpha1.LocalReference{Name: controlPlane},
-			User:              requesterName(t),
+			Username:          requesterName(t),
 			ExpirationSeconds: 3600,
 		},
 	}

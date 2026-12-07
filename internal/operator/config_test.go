@@ -46,7 +46,7 @@ func load(t *testing.T, content string) (operator.Config, error) {
 	return operator.LoadConfig(path)
 }
 
-func workers(n int) operator.ControllerConfig { return operator.ControllerConfig{Workers: n} }
+func workers(n int) operator.ControllerConfig { return operator.ControllerConfig{ConcurrentSyncs: n} }
 
 var semantic = func() conversion.Equalities {
 	e := equality.Semantic.Copy()
@@ -70,12 +70,12 @@ func seconds(s float64) metav1.Duration {
 func TestWithoutAFileTheDefaultsApply(t *testing.T) {
 	want := operator.Config{
 		Health: operator.HealthConfig{
-			Period:              seconds(5),
-			FailuresBeforeFalse: 3,
-			SilentAfter:         seconds(20),
-			HoldFraction:        600,
-			ReleaseAfter:        seconds(120),
-			MaxNodes:            5000,
+			Period:                   seconds(5),
+			FailureThreshold:         3,
+			SilentAfter:              seconds(20),
+			NodeLeaseFailureFraction: 600,
+			ReleaseAfter:             seconds(120),
+			MaxNodes:                 5000,
 		},
 		Fleet: operator.FleetConfig{MaxConcurrentRollouts: 5, MaxConcurrentRehearsals: 5},
 		Controllers: operator.ControllersConfig{
@@ -158,12 +158,12 @@ func TestTheChartsValuesAreTheDefaults(t *testing.T) {
 	}
 }
 
-func TestEachControllersWorkersComeFromTheKeyOfItsName(t *testing.T) {
-	names := []string{"pki", "kubeconfigrequest", datastore.Name, datastore.BackupName, datastore.SampleName, lifecycle.Name, tenant.Name, health.Name, health.NodesName, workloads.Name}
+func TestEachControllersConcurrentSyncsComeFromItsKey(t *testing.T) {
+	names := []string{"pki", "kubeconfigRequest", datastore.Name, datastore.BackupName, "datastoreSample", lifecycle.Name, tenant.Name, health.Name, "healthNodes", workloads.Name}
 	var content strings.Builder
 	content.WriteString("controllers:\n")
 	for i, name := range names {
-		fmt.Fprintf(&content, "  %s:\n    workers: %d\n", name, 11+i)
+		fmt.Fprintf(&content, "  %s:\n    concurrentSyncs: %d\n", name, 11+i)
 	}
 	got, err := load(t, content.String())
 	if err != nil {
@@ -171,24 +171,26 @@ func TestEachControllersWorkersComeFromTheKeyOfItsName(t *testing.T) {
 	}
 	c := got.Controllers
 	for i, field := range []operator.ControllerConfig{c.PKI, c.KubeconfigRequest, c.Datastore, c.Backup, c.DatastoreSample, c.Lifecycle, c.Tenant, c.Health, c.HealthNodes, c.Workloads} {
-		if field.Workers != 11+i {
-			t.Errorf("controllers.%s.workers is %d, want %d", names[i], field.Workers, 11+i)
+		if field.ConcurrentSyncs != 11+i {
+			t.Errorf("controllers.%s.concurrentSyncs is %d, want %d", names[i], field.ConcurrentSyncs, 11+i)
 		}
 	}
-	got, err = load(t, "controllers:\n  health:\n    workers: 30\n  workloads: {}\n")
+	got, err = load(t, "controllers:\n  health:\n    concurrentSyncs: 30\n  workloads: {}\n")
 	want := operator.DefaultConfig()
-	want.Controllers.Health.Workers = 30
+	want.Controllers.Health.ConcurrentSyncs = 30
 	if err != nil || !semantic.DeepEqual(got, want) {
-		t.Errorf("a file that sets health's workers alone gives %+v, %v, want %+v", got, err, want)
+		t.Errorf("a file that sets health's concurrentSyncs alone gives %+v, %v, want %+v", got, err, want)
 	}
 }
 
-func TestAControllerWithoutWorkersOrOfNoNameRefusesToStart(t *testing.T) {
+func TestAControllerWithoutConcurrentSyncsOrOfNoNameRefusesToStart(t *testing.T) {
 	for _, c := range []struct{ name, content, refused string }{
-		{"no workers", "controllers:\n  health-nodes:\n    workers: 0\n", "controllers.health-nodes.workers"},
-		{"fewer than none", "controllers:\n  tenant:\n    workers: -1\n", "controllers.tenant.workers"},
-		{"a name no controller has", "controllers:\n  nodes:\n    workers: 10\n", `"nodes"`},
-		{"a key beside workers", "controllers:\n  health:\n    worker: 10\n", `"worker"`},
+		{"no concurrent syncs", "controllers:\n  healthNodes:\n    concurrentSyncs: 0\n", "controllers.healthNodes.concurrentSyncs"},
+		{"fewer than none", "controllers:\n  tenant:\n    concurrentSyncs: -1\n", "controllers.tenant.concurrentSyncs"},
+		{"a name no controller has", "controllers:\n  nodes:\n    concurrentSyncs: 10\n", `"controllers.nodes"`},
+		{"a controller's name in place of its key", "controllers:\n  health-nodes:\n    concurrentSyncs: 10\n", `"controllers.health-nodes"`},
+		{"a key beside concurrentSyncs", "controllers:\n  health:\n    workers: 10\n", `"controllers.health.workers"`},
+		{"a key that differs from its controller's only in case", "controllers:\n  kubeconfigrequest:\n    concurrentSyncs: 7\n", `"controllers.kubeconfigrequest"`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got, err := load(t, c.content); err == nil || !strings.Contains(err.Error(), c.refused) {
@@ -262,9 +264,10 @@ func TestTheMaxNodesComeFromTheFile(t *testing.T) {
 func TestAnUnknownKeyRefusesToStart(t *testing.T) {
 	for _, c := range []struct{ name, content, key string }{
 		{"a section no feature reads", "registry: mirror.example\n", `"registry"`},
-		{"a key of the health section", "health:\n  perod: 5s\n", `"perod"`},
+		{"a key of the health section", "health:\n  perod: 5s\n", `"health.perod"`},
+		{"a key of the health section that differs from one only in case", "health:\n  failurethreshold: 3\n", `"health.failurethreshold"`},
 		{"a key beside the health section", "health:\n  period: 5s\ntenant:\n  applyInterval: 10m\n", `"tenant"`},
-		{"a key of the fleet section", "fleet:\n  maxConcurrentRollout: 5\n", `"maxConcurrentRollout"`},
+		{"a key of the fleet section", "fleet:\n  maxConcurrentRollout: 5\n", `"fleet.maxConcurrentRollout"`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if _, err := load(t, c.content); err == nil || !strings.Contains(err.Error(), c.key) {
@@ -326,7 +329,7 @@ func TestTheHealthSettingsAreCheckedBeforeTheManagerStarts(t *testing.T) {
 		refused string
 		holds   operator.Thousandths
 	}{
-		{name: "the defaults written out", content: "health:\n  period: 5s\n  failuresBeforeFalse: 3\n  silentAfter: 20s\n  holdFraction: 0.6\n  releaseAfter: 2m\n  maxNodes: 5000\n", holds: 600},
+		{name: "the defaults written out", content: "health:\n  period: 5s\n  failureThreshold: 3\n  silentAfter: 20s\n  nodeLeaseFailureFraction: 0.6\n  releaseAfter: 2m\n  maxNodes: 5000\n", holds: 600},
 
 		{name: "a zero maxNodes", content: "health:\n  maxNodes: 0\n", refused: "health.maxNodes"},
 		{name: "a negative maxNodes", content: "health:\n  maxNodes: -1\n", refused: "health.maxNodes"},
@@ -340,20 +343,20 @@ func TestTheHealthSettingsAreCheckedBeforeTheManagerStarts(t *testing.T) {
 		{name: "a negative releaseAfter", content: "health:\n  releaseAfter: -1m\n", refused: "health.releaseAfter"},
 		{name: "the shortest releaseAfter that fits", content: "health:\n  releaseAfter: 1ns\n"},
 
-		{name: "zero failuresBeforeFalse", content: "health:\n  failuresBeforeFalse: 0\n", refused: "health.failuresBeforeFalse"},
-		{name: "negative failuresBeforeFalse", content: "health:\n  failuresBeforeFalse: -1\n", refused: "health.failuresBeforeFalse"},
-		{name: "one failure before False", content: "health:\n  failuresBeforeFalse: 1\n"},
+		{name: "zero failureThreshold", content: "health:\n  failureThreshold: 0\n", refused: "health.failureThreshold"},
+		{name: "negative failureThreshold", content: "health:\n  failureThreshold: -1\n", refused: "health.failureThreshold"},
+		{name: "a failure threshold of one", content: "health:\n  failureThreshold: 1\n"},
 
-		{name: "a holdFraction of one half", content: "health:\n  holdFraction: 0.5\n", refused: "health.holdFraction"},
-		{name: "a holdFraction that rounds down to one half", content: "health:\n  holdFraction: 0.5004\n", refused: "health.holdFraction"},
-		{name: "a holdFraction below one half", content: "health:\n  holdFraction: 0.4996\n", refused: "health.holdFraction"},
-		{name: "a zero holdFraction", content: "health:\n  holdFraction: 0\n", refused: "health.holdFraction"},
-		{name: "a negative holdFraction", content: "health:\n  holdFraction: -0.6\n", refused: "health.holdFraction"},
-		{name: "the least holdFraction above one half", content: "health:\n  holdFraction: 0.501\n", holds: 501},
-		{name: "a holdFraction that rounds up above one half", content: "health:\n  holdFraction: 0.5006\n", holds: 501},
-		{name: "a holdFraction of 1", content: "health:\n  holdFraction: 1\n", holds: 1000},
-		{name: "a holdFraction that rounds down to 1", content: "health:\n  holdFraction: 1.0004\n", holds: 1000},
-		{name: "a holdFraction above 1", content: "health:\n  holdFraction: 1.001\n", refused: "health.holdFraction"},
+		{name: "a nodeLeaseFailureFraction of one half", content: "health:\n  nodeLeaseFailureFraction: 0.5\n", refused: "health.nodeLeaseFailureFraction"},
+		{name: "a nodeLeaseFailureFraction that rounds down to one half", content: "health:\n  nodeLeaseFailureFraction: 0.5004\n", refused: "health.nodeLeaseFailureFraction"},
+		{name: "a nodeLeaseFailureFraction below one half", content: "health:\n  nodeLeaseFailureFraction: 0.4996\n", refused: "health.nodeLeaseFailureFraction"},
+		{name: "a zero nodeLeaseFailureFraction", content: "health:\n  nodeLeaseFailureFraction: 0\n", refused: "health.nodeLeaseFailureFraction"},
+		{name: "a negative nodeLeaseFailureFraction", content: "health:\n  nodeLeaseFailureFraction: -0.6\n", refused: "health.nodeLeaseFailureFraction"},
+		{name: "the least nodeLeaseFailureFraction above one half", content: "health:\n  nodeLeaseFailureFraction: 0.501\n", holds: 501},
+		{name: "a nodeLeaseFailureFraction that rounds up above one half", content: "health:\n  nodeLeaseFailureFraction: 0.5006\n", holds: 501},
+		{name: "a nodeLeaseFailureFraction of 1", content: "health:\n  nodeLeaseFailureFraction: 1\n", holds: 1000},
+		{name: "a nodeLeaseFailureFraction that rounds down to 1", content: "health:\n  nodeLeaseFailureFraction: 1.0004\n", holds: 1000},
+		{name: "a nodeLeaseFailureFraction above 1", content: "health:\n  nodeLeaseFailureFraction: 1.001\n", refused: "health.nodeLeaseFailureFraction"},
 
 		{name: "a silentAfter of one period and the renewals", content: "health:\n  silentAfter: 15.4s\n", refused: "health.silentAfter"},
 		{name: "a silentAfter just above them", content: "health:\n  silentAfter: 15.401s\n"},
@@ -380,8 +383,8 @@ func TestTheHealthSettingsAreCheckedBeforeTheManagerStarts(t *testing.T) {
 			if err != nil {
 				t.Fatalf("LoadConfig refused: %v", err)
 			}
-			if c.holds != 0 && got.Health.HoldFraction != c.holds {
-				t.Errorf("holdFraction is %d thousandths, want %d", got.Health.HoldFraction, c.holds)
+			if c.holds != 0 && got.Health.NodeLeaseFailureFraction != c.holds {
+				t.Errorf("nodeLeaseFailureFraction is %d thousandths, want %d", got.Health.NodeLeaseFailureFraction, c.holds)
 			}
 		})
 	}
@@ -390,7 +393,7 @@ func TestTheHealthSettingsAreCheckedBeforeTheManagerStarts(t *testing.T) {
 func TestTheNetworkSectionComesFromTheFile(t *testing.T) {
 	got, err := load(t, `network:
   dnsPorts: [53, 8053]
-  blockedCIDRs: [203.0.113.0/24, "2001:db8::/32"]
+  blockCIDRs: [203.0.113.0/24, "2001:db8::/32"]
   storeEgress:
   - to:
     - namespaceSelector:
@@ -405,7 +408,7 @@ func TestTheNetworkSectionComesFromTheFile(t *testing.T) {
 	}
 	want := operator.DefaultConfig()
 	want.Network.DNSPorts = []int32{53, 8053}
-	want.Network.BlockedCIDRs = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("2001:db8::/32")}
+	want.Network.BlockCIDRs = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("2001:db8::/32")}
 	want.Network.StoreEgress = []networkingv1.NetworkPolicyEgressRule{{
 		To:    []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: "store"}}}},
 		Ports: []networkingv1.NetworkPolicyPort{{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(7070))}},
@@ -413,33 +416,33 @@ func TestTheNetworkSectionComesFromTheFile(t *testing.T) {
 	if !semantic.DeepEqual(got, want) {
 		t.Errorf("the file gives %+v, want %+v", got.Network, want.Network)
 	}
-	if got, err := load(t, "network:\n  blockedCIDRs: [0.0.0.0/0, \"::/0\"]\n"); err != nil || len(got.Network.BlockedCIDRs) != 2 {
-		t.Errorf("both families blocked give %+v, %v, want them accepted", got.Network.BlockedCIDRs, err)
+	if got, err := load(t, "network:\n  blockCIDRs: [0.0.0.0/0, \"::/0\"]\n"); err != nil || len(got.Network.BlockCIDRs) != 2 {
+		t.Errorf("both families blocked give %+v, %v, want them accepted", got.Network.BlockCIDRs, err)
 	}
-	if got, err := load(t, "network:\n  blockedCIDRs: [203.0.113.7/24, \"2001:db8::1/32\"]\n"); err != nil || len(got.Network.BlockedCIDRs) != 2 {
-		t.Errorf("blocked CIDRs with bits beyond their prefixes give %+v, %v, want them accepted", got.Network.BlockedCIDRs, err)
+	if got, err := load(t, "network:\n  blockCIDRs: [203.0.113.7/24, \"2001:db8::1/32\"]\n"); err != nil || len(got.Network.BlockCIDRs) != 2 {
+		t.Errorf("blocked CIDRs with bits beyond their prefixes give %+v, %v, want them accepted", got.Network.BlockCIDRs, err)
 	}
 }
 
 func TestANetworkSectionThatWouldCutOrOpenThePodsRefusesToStart(t *testing.T) {
 	for _, c := range []struct{ name, content, refused string }{
-		{"a key of the network section", "network:\n  dnsPort: [53]\n", `"dnsPort"`},
-		{"a key of a rule", "network:\n  storeEgress:\n  - too: []\n", `"too"`},
+		{"a key of the network section", "network:\n  dnsPort: [53]\n", `"network.dnsPort"`},
+		{"a key of a rule", "network:\n  storeEgress:\n  - too: []\n", `"network.storeEgress[0].too"`},
 		{"no DNS ports", "network:\n  dnsPorts: []\n", "network.dnsPorts"},
 		{"no management API ports", "network:\n  managementAPIPorts: []\n", "network.managementAPIPorts"},
 		{"an empty rule", "network:\n  apiServerEgress: [{}]\n", "network.apiServerEgress[0] has no peer and no port"},
 		{"a rule of no peers and no ports", "network:\n  storeEgress:\n  - ports: [{port: 7070}]\n  - to: []\n    ports: []\n", "network.storeEgress[1] has no peer and no port"},
 		{"a rule of no peer and a port without a number", "network:\n  apiServerEgress:\n  - ports: [{protocol: TCP}]\n", "network.apiServerEgress[0] has no peer and no port"},
-		{"an empty blocked CIDR", "network:\n  blockedCIDRs: [\"\"]\n", "network.blockedCIDRs[0]"},
-		{"a blocked CIDR that is none", "network:\n  blockedCIDRs: [10.0.0.0]\n", "10.0.0.0"},
+		{"an empty blocked CIDR", "network:\n  blockCIDRs: [\"\"]\n", "network.blockCIDRs[0]"},
+		{"a blocked CIDR that is none", "network:\n  blockCIDRs: [10.0.0.0]\n", "10.0.0.0"},
 		{"an IPv4 /0 in apiServerEgress", "network:\n  apiServerEgress:\n  - to:\n    - ipBlock:\n        cidr: 0.0.0.0/0\n", "network.apiServerEgress[0].to[0].ipBlock.cidr is 0.0.0.0/0"},
 		{"an IPv6 /0 in storeEgress", "network:\n  storeEgress:\n  - ports: [{port: 443}]\n  - to:\n    - podSelector: {}\n    - ipBlock:\n        cidr: ::/0\n", "network.storeEgress[1].to[1].ipBlock.cidr is ::/0"},
 		{"a /0 with host bits", "network:\n  storeEgress:\n  - to:\n    - ipBlock:\n        cidr: 10.0.0.0/0\n", "network.storeEgress[0].to[0].ipBlock.cidr is 10.0.0.0/0"},
 		{"an except in apiServerEgress", "network:\n  apiServerEgress:\n  - to:\n    - ipBlock:\n        cidr: 10.0.0.0/8\n        except: [10.1.0.0/16]\n", "network.apiServerEgress[0].to[0].ipBlock.except"},
 		{"an except in storeEgress", "network:\n  storeEgress:\n  - to:\n    - ipBlock:\n        cidr: 10.0.0.0/8\n        except: [10.1.0.0/16]\n", "network.storeEgress[0].to[0].ipBlock.except"},
 		{"a CIDR that is none in a rule", "network:\n  storeEgress:\n  - to:\n    - ipBlock:\n        cidr: store\n", "network.storeEgress[0].to[0].ipBlock.cidr"},
-		{"a blocked CIDR with a leading zero", "network:\n  blockedCIDRs: [010.0.0.0/8]\n", "010.0.0.0/8"},
-		{"an IPv4-mapped blocked CIDR", "network:\n  blockedCIDRs: [\"::ffff:10.0.0.0/104\"]\n", "network.blockedCIDRs[0] is ::ffff:10.0.0.0/104, an IPv4-mapped IPv6 prefix: blocking it would leave IPv4-mapped prefixes in public networks"},
+		{"a blocked CIDR with a leading zero", "network:\n  blockCIDRs: [010.0.0.0/8]\n", "010.0.0.0/8"},
+		{"an IPv4-mapped blocked CIDR", "network:\n  blockCIDRs: [\"::ffff:10.0.0.0/104\"]\n", "network.blockCIDRs[0] is ::ffff:10.0.0.0/104, an IPv4-mapped IPv6 prefix: blocking it would leave IPv4-mapped prefixes in public networks"},
 		{"bits beyond the prefix in apiServerEgress", "network:\n  apiServerEgress:\n  - to:\n    - ipBlock:\n        cidr: 10.0.0.1/8\n", "network.apiServerEgress[0].to[0].ipBlock.cidr is 10.0.0.1/8, with bits set beyond its prefix length, which a management API server of 1.36 or later refuses in a NetworkPolicy: write 10.0.0.0/8"},
 		{"a leading zero in apiServerEgress", "network:\n  apiServerEgress:\n  - to:\n    - ipBlock:\n        cidr: 10.0.0.0/08\n", "network.apiServerEgress[0].to[0].ipBlock.cidr"},
 		{"an IPv4-mapped address in apiServerEgress", "network:\n  apiServerEgress:\n  - to:\n    - ipBlock:\n        cidr: \"::ffff:10.0.0.0/104\"\n", "network.apiServerEgress[0].to[0].ipBlock.cidr is ::ffff:10.0.0.0/104, an IPv4-mapped IPv6 address"},
@@ -489,8 +492,8 @@ func TestTheDefaultResourcesComeFromTheFileEntryByEntry(t *testing.T) {
 
 func TestDefaultResourcesThatPodsOrTheMergeWouldRefuseRefuseToStart(t *testing.T) {
 	for _, c := range []struct{ name, entry, refused string }{
-		{"claims", "claims: [{name: gpu}]", `"claims"`},
-		{"a misspelt key", "requets: {cpu: 1m}", `"requets"`},
+		{"claims", "claims: [{name: gpu}]", `"defaults.resources.etcd.claims"`},
+		{"a misspelt key", "requets: {cpu: 1m}", `"defaults.resources.etcd.requets"`},
 		{"a resource name", "requests: {nvidia.com/gpu: 1}", "defaults.resources.etcd.requests.nvidia.com/gpu: a control plane container takes cpu, memory and ephemeral-storage alone"},
 		{"a negative request", "requests: {memory: -1Mi}", "defaults.resources.etcd.requests.memory is -1Mi: a quantity cannot be negative"},
 		{"a negative limit", "limits: {memory: -1Mi}", "defaults.resources.etcd.limits.memory is -1Mi: a quantity cannot be negative"},
@@ -507,7 +510,7 @@ func TestDefaultResourcesThatPodsOrTheMergeWouldRefuseRefuseToStart(t *testing.T
 	if _, err := load(t, "defaults:\n  resources:\n    kube-schedular: {}\n"); err == nil || !strings.Contains(err.Error(), "defaults.resources.kube-schedular names no container") {
 		t.Errorf("a misspelt container gives %v, want it refused", err)
 	}
-	if _, err := load(t, "defaults:\n  resource: {}\n"); err == nil || !strings.Contains(err.Error(), `"resource"`) {
+	if _, err := load(t, "defaults:\n  resource: {}\n"); err == nil || !strings.Contains(err.Error(), `"defaults.resource"`) {
 		t.Errorf("a misspelt key of the defaults section gives %v, want it refused", err)
 	}
 }

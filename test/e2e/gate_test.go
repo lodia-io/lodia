@@ -392,7 +392,7 @@ func rollAPIServer(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s c
 	before := apiServerPods(ctx, t, k8s, key)
 	old := apiServerPod(ctx, t, k8s, key)
 	patch := client.MergeFrom(cp.DeepCopy())
-	cp.Spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"event-ttl": "1h0m0s"}}
+	cp.Spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{{Name: "event-ttl", Value: new(lodiav1alpha1.FlagValue("1h0m0s"))}}}
 	if err := k8s.Patch(ctx, cp, patch); err != nil {
 		t.Fatal(err)
 	}
@@ -514,11 +514,11 @@ func createTenant(ctx context.Context, t *testing.T, k8s client.Client, key clie
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version:   version,
-			Datastore: lodiav1alpha1.DatastoreSettings{ClassName: class},
-			Endpoint:  lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
-			Network:   lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.32.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{gatePodCIDR}},
-			Addons:    &lodiav1alpha1.Addons{KubeProxy: &lodiav1alpha1.KubeProxy{Conntrack: &lodiav1alpha1.KubeProxyConntrack{MaxPerCore: new(int32(0))}}},
+			Version:            version,
+			DatastoreClassName: class,
+			Endpoint:           lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
+			Networking:         lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.32.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{gatePodCIDR}},
+			Addons:             &lodiav1alpha1.Addons{KubeProxy: &lodiav1alpha1.KubeProxy{Conntrack: &lodiav1alpha1.KubeProxyConntrack{MaxPerCore: new(int32(0))}}},
 		},
 	}
 	for _, c := range change {

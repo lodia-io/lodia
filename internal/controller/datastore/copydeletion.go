@@ -118,13 +118,13 @@ type copyDecision struct {
 func (r *BackupReconciler) decideCopy(ctx context.Context, backup *lodiav1alpha1.Backup) (copyDecision, error) {
 	location := backup.Status.Snapshots.SnapshotLocation
 	switch {
-	case meta.IsStatusConditionTrue(backup.Status.Conditions, lodiav1alpha1.ConditionCopyDeleted), backup.Status.StartedAt == nil:
+	case meta.IsStatusConditionTrue(backup.Status.Conditions, lodiav1alpha1.ConditionCopyDeleted), backup.Status.StartTime == nil:
 		return copyDecision{}, nil
 	case backup.Annotations[lodiav1alpha1.KeepSnapshotsAnnotation] == "true":
 		return copyDecision{keep: lodiav1alpha1.KeepSnapshotsAnnotation + ` is "true"`}, nil
 	case location.Provider != "S3":
 		return copyDecision{keep: fmt.Sprintf("Lodia deletes copies on S3 and S3-compatible stores, not on %s", location.Provider)}, nil
-	case location.Class == "":
+	case location.DatastoreClassName == "":
 		return copyDecision{keep: "the Backup recorded no class whose credentials could delete it"}, nil
 	}
 	namespace := &corev1.Namespace{}
@@ -220,11 +220,11 @@ func (r *BackupReconciler) deleteCopy(ctx context.Context, backup *lodiav1alpha1
 		return holds(lodiav1alpha1.ReasonDeleting, fmt.Sprintf("the copy at %s goes once nothing writes there, and %s still may", at, strings.Join(waiting, ", ")), time.Minute)
 	}
 	class := &lodiav1alpha1.DatastoreClass{}
-	if err := r.Reader.Get(ctx, client.ObjectKey{Name: recorded.Class}, class); err != nil {
+	if err := r.Reader.Get(ctx, client.ObjectKey{Name: recorded.DatastoreClassName}, class); err != nil {
 		if apierrors.IsNotFound(err) {
-			return holds(lodiav1alpha1.ReasonDatastoreClassNotFound, fmt.Sprintf("DatastoreClass %s, whose credentials delete the copy at %s, is gone: create it again with that store%s", recorded.Class, at, keep), time.Minute)
+			return holds(lodiav1alpha1.ReasonDatastoreClassNotFound, fmt.Sprintf("DatastoreClass %s, whose credentials delete the copy at %s, is gone: create it again with that store%s", recorded.DatastoreClassName, at, keep), time.Minute)
 		}
-		return ctrl.Result{}, false, fmt.Errorf("read DatastoreClass %s: %w", recorded.Class, err)
+		return ctrl.Result{}, false, fmt.Errorf("read DatastoreClass %s: %w", recorded.DatastoreClassName, err)
 	}
 	store := class.Spec.Backup.Store
 	source := &corev1.Secret{}

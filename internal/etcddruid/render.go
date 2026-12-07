@@ -119,8 +119,8 @@ func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass,
 	metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, lodiav1alpha1.DatastoreClassAnnotation, class.Name)
 	metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, lodiav1alpha1.DatastoreClassUIDAnnotation, string(class.UID))
 	metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, lodiav1alpha1.DatastoreClassGenerationAnnotation, strconv.FormatInt(class.Generation, 10))
-	if spec.Storage.ClassName != "" {
-		etcd.Spec.StorageClass = new(spec.Storage.ClassName)
+	if spec.Storage.StorageClassName != "" {
+		etcd.Spec.StorageClass = new(spec.Storage.StorageClassName)
 	}
 	volume := spec.Storage.Size
 	if current != nil {
@@ -149,16 +149,14 @@ func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass,
 	settings := ptr.Deref(spec.Etcd, lodiav1alpha1.EtcdSettings{})
 	etcd.Spec.Etcd.Resources = new(settings.Resources.Requirements(defaults[contract.EtcdResources]))
 	etcd.Spec.Backup.Resources = new(settings.SidecarResources.Requirements(defaults[contract.BackupRestoreResources]))
-	if settings.Defragmentation != (lodiav1alpha1.Defragmentation{}) {
-		etcd.Spec.Etcd.DefragmentationSchedule = new(string(settings.Defragmentation.Schedule))
+	if settings.DefragmentationSchedule != "" {
+		etcd.Spec.Etcd.DefragmentationSchedule = new(string(settings.DefragmentationSchedule))
 	}
-	if compaction := settings.AutoCompaction; compaction != nil {
-		if compaction.Mode != "" {
-			etcd.Spec.Common.AutoCompactionMode = new(druidv1alpha1.CompactionMode(compaction.Mode))
-		}
-		if compaction.Retention != "" {
-			etcd.Spec.Common.AutoCompactionRetention = new(compaction.Retention)
-		}
+	if settings.AutoCompactionMode != "" {
+		etcd.Spec.Common.AutoCompactionMode = new(druidv1alpha1.CompactionMode(settings.AutoCompactionMode))
+	}
+	if settings.AutoCompactionRetention != "" {
+		etcd.Spec.Common.AutoCompactionRetention = new(settings.AutoCompactionRetention)
 	}
 	if backup := spec.Backup; backup != (lodiav1alpha1.EtcdBackup{}) {
 		etcd.Spec.Backup.Store = store(cp, backup, namespaceUID)

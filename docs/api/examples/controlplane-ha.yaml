@@ -9,8 +9,7 @@ spec:
   version: v1.37.1
   highAvailability:
     failureTolerance: Node          # Node | Zone
-  datastore:
-    className: fast-ssd             # a DatastoreClass; omitted → the default class
+  datastoreClassName: fast-ssd      # a DatastoreClass; omitted → the default class
   endpoint:
     gateway:
       parentRef: {name: tenants, namespace: gateway, sectionName: tls}
@@ -18,17 +17,17 @@ spec:
         apiServer: api.prod-eu.k8s.example.com
         konnectivity: konnectivity.prod-eu.k8s.example.com
         tunnel: tunnel.prod-eu.k8s.example.com   # in-cluster access through apiserver-proxy
-    certSANs: [prod-eu.corp.example.com]
-  network:
+  networking:
     serviceCIDRs: [10.96.0.0/16]
     podCIDRs: [10.244.0.0/16]
     clusterDomain: cluster.local
   apiServer:
+    certSANs: [prod-eu.corp.example.com]
     encryption:
-      provider: secretbox                 # None | secretbox | aescbc
+      provider: secretbox                 # identity | secretbox | aescbc
     featureGates: {}
     extraArgs:
-      max-requests-inflight: "800"
+    - {name: max-requests-inflight, value: "800"}
   scheduler: {}
   addons:
     konnectivity:
@@ -42,6 +41,6 @@ spec:
     nodeSelector: {node-role.example.com/control-planes: "true"}
     priorityClassName: tenant-control-plane
   maintenance:
-    window: {begin: "02:00", end: "04:00", timeZone: Europe/Kyiv}
+    timeWindow: {begin: "02:00", end: "04:00", timeZone: Europe/Kyiv}
     autoUpdate:
-      kubernetesPatch: true
+      kubernetesVersion: true

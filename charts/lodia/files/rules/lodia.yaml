@@ -55,11 +55,11 @@ groups:
             )
             or
             (
-              max without (pod, instance) (lodia_controlplane_datastore_members_ready)
-                >= floor(max without (pod, instance) (lodia_controlplane_datastore_members) / 2) + 1
+              max without (pod, instance) (lodia_controlplane_datastore_replicas_ready)
+                >= floor(max without (pod, instance) (lodia_controlplane_datastore_replicas) / 2) + 1
               and
-              max without (pod, instance) (lodia_controlplane_datastore_members_ready)
-                < max without (pod, instance) (lodia_controlplane_datastore_members)
+              max without (pod, instance) (lodia_controlplane_datastore_replicas_ready)
+                < max without (pod, instance) (lodia_controlplane_datastore_replicas)
             )
           )
           unless on (namespace, controlplane) lodia_controlplane_condition_reason{type="Progressing",reason="Paused"}
@@ -75,18 +75,18 @@ groups:
       - alert: LodiaRolloutStuck
         expr: |
           (
-            max without (pod, instance) (lodia_controlplane_datastore_members_ready)
-              unless on (namespace, controlplane) lodia_controlplane_datastore_members_updated
+            max without (pod, instance) (lodia_controlplane_datastore_replicas_ready)
+              unless on (namespace, controlplane) lodia_controlplane_datastore_replicas_updated
             or
-            max without (pod, instance) (lodia_controlplane_datastore_members_ready)
-              > max without (pod, instance) (lodia_controlplane_datastore_members_updated)
+            max without (pod, instance) (lodia_controlplane_datastore_replicas_ready)
+              > max without (pod, instance) (lodia_controlplane_datastore_replicas_updated)
             or
             max without (pod, instance, type, reason) (lodia_controlplane_condition_reason{type="APIServerReady",reason="ProgressDeadlineExceeded"})
             or
             max without (pod, instance, type, reason) (lodia_controlplane_condition_reason{type="Progressing",reason=~"RollingOut|LatestGenerationNotObserved"})
           )
-          unless on (namespace, controlplane) lodia_controlplane_maintenance_slot_since_timestamp_seconds
-          unless on (namespace, controlplane) lodia_controlplane_upgrade_started_timestamp_seconds
+          unless on (namespace, controlplane) lodia_controlplane_maintenance_slot_acquire_timestamp_seconds
+          unless on (namespace, controlplane) lodia_controlplane_upgrade_start_timestamp_seconds
           unless on (namespace, controlplane) lodia_controlplane_condition_reason{type="Progressing",reason="Paused"}
           unless on (namespace, controlplane) lodia_controlplane_condition_reason{type="Ready",reason="Deleting"}
         for: 1h
@@ -235,7 +235,7 @@ groups:
 
       - alert: LodiaUpgradeStalled
         expr: |
-          time() - max without (pod, instance, step) (lodia_controlplane_upgrade_started_timestamp_seconds) > 2 * 3600
+          time() - max without (pod, instance, step) (lodia_controlplane_upgrade_start_timestamp_seconds) > 2 * 3600
           unless on (namespace, controlplane) lodia_controlplane_condition_reason{type="Progressing",reason=~"Failed|MaintenanceFailed|Paused"}
           unless on (namespace, controlplane) lodia_controlplane_condition_reason{type="Ready",reason="Deleting"}
         keep_firing_for: 4m
@@ -248,7 +248,7 @@ groups:
       - alert: LodiaMaintenanceHalted
         expr: |
           count without (namespace, controlplane) (
-            max without (pod, instance) (lodia_controlplane_maintenance_slot_since_timestamp_seconds)
+            max without (pod, instance) (lodia_controlplane_maintenance_slot_acquire_timestamp_seconds)
             unless on (namespace, controlplane) lodia_controlplane_condition_reason{type="Progressing",reason=~"Maintaining|TimeZoneUnsupported"}
           )
           >= ignoring (namespace) max without (pod, instance) (lodia_fleet_max_concurrent_rollouts)
@@ -262,7 +262,7 @@ groups:
 
       - alert: LodiaMaintenanceSlotHeldLong
         expr: |
-          time() - max without (pod, instance) (lodia_controlplane_maintenance_slot_since_timestamp_seconds) > 3600
+          time() - max without (pod, instance) (lodia_controlplane_maintenance_slot_acquire_timestamp_seconds) > 3600
           unless on (namespace, controlplane) lodia_controlplane_condition_reason{type="Progressing",reason="MaintenanceFailed"}
         keep_firing_for: 4m
         labels:

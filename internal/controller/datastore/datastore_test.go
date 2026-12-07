@@ -292,9 +292,9 @@ func fullClass(name, credentialsNamespace string) *lodiav1alpha1.DatastoreClass 
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: lodiav1alpha1.DatastoreClassSpec{
 			Etcd: &lodiav1alpha1.EtcdSettings{
-				QuotaBackendBytes: new(resource.MustParse("2Gi")),
-				AutoCompaction:    &lodiav1alpha1.AutoCompaction{Mode: "revision", Retention: "1000"},
-				Defragmentation:   lodiav1alpha1.Defragmentation{Schedule: "0 3 * * *"},
+				QuotaBackendBytes:  new(resource.MustParse("2Gi")),
+				AutoCompactionMode: "revision", AutoCompactionRetention: "1000",
+				DefragmentationSchedule: "0 3 * * *",
 				Resources: &lodiav1alpha1.Resources{
 					Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("30m"), corev1.ResourceMemory: resource.MustParse("150M")},
 					Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
@@ -304,7 +304,7 @@ func fullClass(name, credentialsNamespace string) *lodiav1alpha1.DatastoreClass 
 					Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1536Mi")},
 				},
 			},
-			Storage: lodiav1alpha1.EtcdStorage{ClassName: "fast", Size: resource.MustParse("20Gi"), ReclaimPolicy: "Retain"},
+			Storage: lodiav1alpha1.EtcdStorage{StorageClassName: "fast", Size: resource.MustParse("20Gi"), ReclaimPolicy: "Retain"},
 			Backup: lodiav1alpha1.EtcdBackup{
 				Store: lodiav1alpha1.BackupStore{
 					Provider: "S3", Bucket: "lodia-backups", Prefix: "prod", Region: "eu-central-1", Endpoint: "https://s3.example.test",
@@ -327,10 +327,10 @@ func controlPlane(ns, name, className string) *lodiav1alpha1.ControlPlane {
 	return &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version:   "v1.37.1",
-			Datastore: lodiav1alpha1.DatastoreSettings{ClassName: className},
-			Endpoint:  lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
-			Network:   lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			Version:            "v1.37.1",
+			DatastoreClassName: className,
+			Endpoint:           lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
+			Networking:         lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 		},
 	}
 }
@@ -577,7 +577,7 @@ func TestFinalizerAndEtcdFromClass(t *testing.T) {
 	etcd := waitEtcd(t, ns, "dev", namesGeneration(1))
 	var cp *lodiav1alpha1.ControlPlane
 	testenv.Eventually(t, func() error {
-		if cp = getControlPlane(t, ns, "dev"); len(cp.Status.Datastore.Endpoints) == 0 {
+		if cp = getControlPlane(t, ns, "dev"); len(cp.Status.Datastore.EtcdServers) == 0 {
 			return errors.New("status.datastore is not written yet")
 		}
 		return nil
@@ -593,14 +593,14 @@ func TestFinalizerAndEtcdFromClass(t *testing.T) {
 	}{
 		{"spec.replicas", etcd.Spec.Replicas, int32(1)},
 		{"etcd.quotaBackendBytes → spec.etcd.quota", quantity(etcd.Spec.Etcd.Quota), "2Gi"},
-		{"etcd.autoCompaction.mode → spec.sharedConfig.autoCompactionMode", ptr.Deref(etcd.Spec.Common.AutoCompactionMode, ""), druidv1alpha1.Revision},
-		{"etcd.autoCompaction.retention → spec.sharedConfig.autoCompactionRetention", ptr.Deref(etcd.Spec.Common.AutoCompactionRetention, ""), "1000"},
-		{"etcd.defragmentation.schedule → spec.etcd.defragmentationSchedule", ptr.Deref(etcd.Spec.Etcd.DefragmentationSchedule, ""), "0 3 * * *"},
+		{"etcd.autoCompactionMode → spec.sharedConfig.autoCompactionMode", ptr.Deref(etcd.Spec.Common.AutoCompactionMode, ""), druidv1alpha1.Revision},
+		{"etcd.autoCompactionRetention → spec.sharedConfig.autoCompactionRetention", ptr.Deref(etcd.Spec.Common.AutoCompactionRetention, ""), "1000"},
+		{"etcd.defragmentationSchedule → spec.etcd.defragmentationSchedule", ptr.Deref(etcd.Spec.Etcd.DefragmentationSchedule, ""), "0 3 * * *"},
 		{"etcd.resources → spec.etcd.resources", resources(etcd.Spec.Etcd.Resources), "requests cpu=30m memory=150M limits memory=2Gi"},
 		{"etcd.sidecarResources over the defaults → spec.backup.resources", resources(etcd.Spec.Backup.Resources), "requests cpu=50m memory=200Mi limits memory=1536Mi"},
 		{"etcd.resources' memory limit → spec.etcd.env", etcd.Spec.Etcd.EnvVar, []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "1932735276"}, {Name: "GOGC", Value: "50"}}},
 		{"no GOMEMLIMIT → spec.backup.env", etcd.Spec.Backup.EnvVar, []corev1.EnvVar(nil)},
-		{"storage.className → spec.storageClass", ptr.Deref(etcd.Spec.StorageClass, ""), "fast"},
+		{"storage.storageClassName → spec.storageClass", ptr.Deref(etcd.Spec.StorageClass, ""), "fast"},
 		{"storage.size → spec.storageCapacity", quantity(etcd.Spec.StorageCapacity), "20Gi"},
 		{"backup.store.provider → spec.backup.store.provider", ptr.Deref(store.Provider, ""), druidv1alpha1.StorageProvider("S3")},
 		{"backup.store.bucket → spec.backup.store.container", ptr.Deref(store.Container, ""), "lodia-backups"},
@@ -628,12 +628,12 @@ func TestFinalizerAndEtcdFromClass(t *testing.T) {
 			APIVersion: "lodia.io/v1alpha1", Kind: "ControlPlane", Name: "dev", UID: cp.UID, Controller: new(true), BlockOwnerDeletion: new(true),
 		}}},
 		{"the Etcd → status.datastore", cp.Status.Datastore, lodiav1alpha1.DatastoreStatus{
-			Endpoints: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client." + ns + ".svc", Port: 2379}},
-			Class:     lodiav1alpha1.DatastoreClassStatus{Name: "mapped", DatastoreClassGeneration: lodiav1alpha1.DatastoreClassGeneration{UID: mapped.UID, Generation: 1}},
-			Members:   lodiav1alpha1.RolloutCount{Count: lodiav1alpha1.Count{Total: new(int32(1)), Ready: new(int32(0))}},
+			EtcdServers:  []lodiav1alpha1.HostPort{{Host: "dev-etcd-client." + ns + ".svc", Port: 2379}},
+			ClassRef:     lodiav1alpha1.DatastoreClassStatus{Name: "mapped", DatastoreClassGeneration: lodiav1alpha1.DatastoreClassGeneration{UID: mapped.UID, Generation: 1}},
+			RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(1)), ReadyReplicas: new(int32(0))},
 		}},
 		{"the Etcd's store and recorded class → status.snapshots", cp.Status.Snapshots, lodiav1alpha1.SnapshotLocation{
-			Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: store.Prefix, Class: "mapped",
+			Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: store.Prefix, DatastoreClassName: "mapped",
 		}},
 		{"the class → metadata.annotations[" + lodiav1alpha1.DatastoreClassAnnotation + "]", etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation], "mapped"},
 		{"the class's UID → metadata.annotations[" + lodiav1alpha1.DatastoreClassUIDAnnotation + "]", etcd.Annotations[lodiav1alpha1.DatastoreClassUIDAnnotation], string(mapped.UID)},
@@ -756,7 +756,7 @@ func TestARefusedApplyKeepsTheDatastoreThatRuns(t *testing.T) {
 	waitEtcd(t, ns, cp, namesGeneration(1))
 	readyOn(t, ns, cp, 1)
 	running := getControlPlane(t, ns, cp).Status.Datastore
-	if len(running.Endpoints) == 0 || len(running.Endpoints) != 1 {
+	if len(running.EtcdServers) == 0 || len(running.EtcdServers) != 1 {
 		t.Fatalf("a running Etcd left status.datastore %+v", running)
 	}
 
@@ -780,8 +780,8 @@ func TestARefusedApplyKeepsTheDatastoreThatRuns(t *testing.T) {
 		return nil
 	})
 	got := getControlPlane(t, ns, cp)
-	if len(got.Status.Datastore.Endpoints) == 0 || !reflect.DeepEqual(got.Status.Datastore.Endpoints, running.Endpoints) {
-		t.Errorf("a refused apply left status.datastore %+v, want the running Etcd's endpoints %+v", got.Status.Datastore, running.Endpoints)
+	if len(got.Status.Datastore.EtcdServers) == 0 || !reflect.DeepEqual(got.Status.Datastore.EtcdServers, running.EtcdServers) {
+		t.Errorf("a refused apply left status.datastore %+v, want the running Etcd's endpoints %+v", got.Status.Datastore, running.EtcdServers)
 	}
 	if backup := meta.FindStatusCondition(got.Status.Conditions, lodiav1alpha1.ConditionBackupReady); backup == nil || backup.Reason != lodiav1alpha1.ReasonNoBackupStore {
 		t.Errorf("a refused apply left BackupReady %+v, want the running Etcd's NoBackupStore", backup)
@@ -1335,8 +1335,8 @@ func TestSnapshotsFollowTheEtcdsStore(t *testing.T) {
 			if got := ptr.Deref(store.Container, ""); got != bucket {
 				return fmt.Errorf("the Etcd's store names bucket %q, want %q", got, bucket)
 			}
-			location = lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: bucket, Prefix: store.Prefix, Class: "snapshotting"}
-			if status := getControlPlane(t, ns, cp).Status; len(status.Datastore.Endpoints) == 0 || status.Snapshots != location {
+			location = lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: bucket, Prefix: store.Prefix, DatastoreClassName: "snapshotting"}
+			if status := getControlPlane(t, ns, cp).Status; len(status.Datastore.EtcdServers) == 0 || status.Snapshots != location {
 				return fmt.Errorf("status.datastore is %+v and status.snapshots %+v, want snapshots %+v", status.Datastore, status.Snapshots, location)
 			}
 			return nil
@@ -1379,7 +1379,7 @@ func TestSnapshotsFollowTheEtcdsStore(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		status := getControlPlane(t, ns, "storeless").Status
 		switch {
-		case len(status.Datastore.Endpoints) == 0:
+		case len(status.Datastore.EtcdServers) == 0:
 			return errors.New("no status.datastore yet")
 		case status.Snapshots != (lodiav1alpha1.SnapshotLocation{}):
 			return fmt.Errorf("a class without a store reports snapshots %+v", status.Snapshots)
@@ -1651,9 +1651,9 @@ func TestDatastoreReadyIsQuorum(t *testing.T) {
 		return nil
 	})
 	if got, want := getControlPlane(t, ns, cp).Status.Datastore, (lodiav1alpha1.DatastoreStatus{
-		Endpoints: []lodiav1alpha1.HostPort{{Host: "reported-etcd-client." + ns + ".svc", Port: 2379}},
-		Class:     lodiav1alpha1.DatastoreClassStatus{Name: "reported", DatastoreClassGeneration: lodiav1alpha1.DatastoreClassGeneration{UID: class.UID, Generation: 1}},
-		Members:   lodiav1alpha1.RolloutCount{Count: lodiav1alpha1.Count{Total: new(int32(1)), Ready: new(int32(1))}, Updated: new(int32(1))},
+		EtcdServers:  []lodiav1alpha1.HostPort{{Host: "reported-etcd-client." + ns + ".svc", Port: 2379}},
+		ClassRef:     lodiav1alpha1.DatastoreClassStatus{Name: "reported", DatastoreClassGeneration: lodiav1alpha1.DatastoreClassGeneration{UID: class.UID, Generation: 1}},
+		RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(1)), ReadyReplicas: new(int32(1)), UpdatedReplicas: new(int32(1))},
 	}); !reflect.DeepEqual(got, want) {
 		t.Errorf("status.datastore %+v, want %+v", got, want)
 	}
@@ -1678,11 +1678,11 @@ func TestDatastoreReadyIsQuorum(t *testing.T) {
 			waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "Etcd reported-etcd has quorum, 1 of 1 members ready")
 			testenv.Eventually(t, func() error {
 				updated := "absent"
-				if u := getControlPlane(t, ns, cp).Status.Datastore.Members.Updated; u != nil {
+				if u := getControlPlane(t, ns, cp).Status.Datastore.UpdatedReplicas; u != nil {
 					updated = strconv.Itoa(int(*u))
 				}
 				if updated != row.updated {
-					return fmt.Errorf("status.datastore.members.updated is %s, want %s", updated, row.updated)
+					return fmt.Errorf("status.datastore.updatedReplicas is %s, want %s", updated, row.updated)
 				}
 				return nil
 			})
@@ -2112,8 +2112,8 @@ func TestEtcdDruidKeepsTheClientPortThroughAScaleIn(t *testing.T) {
 			settle(t, ns, cp)
 			waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum")
 			sameSpec(t, getPolicy(t, ns, cp).Spec, policySpec(cp, false))
-			if m := getControlPlane(t, ns, cp).Status.Datastore.Members; ptr.Deref(m.Ready, 0) > ptr.Deref(m.Total, 0) {
-				t.Errorf("status.datastore.members counts %v ready of %v", m.Ready, m.Total)
+			if m := getControlPlane(t, ns, cp).Status.Datastore.RolloutCount; ptr.Deref(m.ReadyReplicas, 0) > ptr.Deref(m.DesiredReplicas, 0) {
+				t.Errorf("status.datastore counts %v ready of %v", m.ReadyReplicas, m.DesiredReplicas)
 			}
 			if etcd := getEtcd(t, ns, cp); etcd.Spec.Replicas != 1 {
 				t.Errorf("the Etcd asks for %d members, want the 1 etcd-druid scales it to", etcd.Spec.Replicas)
@@ -2229,8 +2229,8 @@ func TestRemovingHighAvailabilityWaitsForTheMemberEtcdDruidKeeps(t *testing.T) {
 		expectMembers(t, ns, cp, 3, true)
 		waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady,
 			"Etcd kept-etcd has quorum, 2 of 3 members ready; removing highAvailability waits for etcd-druid to list member kept-etcd-0, the one it keeps, as ready")
-		if m := getControlPlane(t, ns, cp).Status.Datastore.Members; ptr.Deref(m.Total, 0) != 3 || ptr.Deref(m.Ready, 0) != 2 {
-			t.Errorf("status.datastore.members counts %v ready of %v, want 2 of 3", m.Ready, m.Total)
+		if m := getControlPlane(t, ns, cp).Status.Datastore.RolloutCount; ptr.Deref(m.DesiredReplicas, 0) != 3 || ptr.Deref(m.ReadyReplicas, 0) != 2 {
+			t.Errorf("status.datastore counts %v ready of %v, want 2 of 3", m.ReadyReplicas, m.DesiredReplicas)
 		}
 	})
 	t.Run("missing from etcd-druid's member list, it holds it", func(t *testing.T) {
@@ -2448,7 +2448,7 @@ func TestForeignEtcd(t *testing.T) {
 				t.Errorf("a foreign Etcd requeues after %s, want a minute: nothing reports its deletion", after)
 			}
 			settle(t, ns, row.cp)
-			if datastore := getControlPlane(t, ns, row.cp).Status.Datastore; len(datastore.Endpoints) > 0 {
+			if datastore := getControlPlane(t, ns, row.cp).Status.Datastore; len(datastore.EtcdServers) > 0 {
 				t.Errorf("status.datastore %+v describes an Etcd of another ControlPlane", datastore)
 			}
 			if again := getEtcd(t, ns, row.cp); again.ResourceVersion != etcd.ResourceVersion {
@@ -2480,7 +2480,7 @@ func TestStorageAtCreation(t *testing.T) {
 	if err := k8s.Get(t.Context(), client.ObjectKey{Name: "grown"}, class); err != nil {
 		t.Fatal(err)
 	}
-	class.Spec.Storage = lodiav1alpha1.EtcdStorage{ClassName: "fast", Size: resource.MustParse("6Gi"), ReclaimPolicy: "Retain"}
+	class.Spec.Storage = lodiav1alpha1.EtcdStorage{StorageClassName: "fast", Size: resource.MustParse("6Gi"), ReclaimPolicy: "Retain"}
 	class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: new(resource.MustParse("3Gi"))}
 	if err := k8s.Update(t.Context(), class); err != nil {
 		t.Fatal(err)
@@ -2520,7 +2520,7 @@ func TestQuotaFitsTheVolume(t *testing.T) {
 			t.Fatal(err)
 		}
 		class.Spec.Storage.Size = resource.MustParse("24Gi")
-		class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: new(resource.MustParse(quota)), Defragmentation: lodiav1alpha1.Defragmentation{Schedule: "0 4 * * *"}}
+		class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: new(resource.MustParse(quota)), DefragmentationSchedule: "0 4 * * *"}
 		if err := k8s.Update(t.Context(), class); err != nil {
 			t.Fatal(err)
 		}

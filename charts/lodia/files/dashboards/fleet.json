@@ -425,7 +425,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_maintenance_slot_since_timestamp_seconds)) or vector(0)",
+          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_maintenance_slot_acquire_timestamp_seconds)) or vector(0)",
           "legendFormat": "slots in use",
           "refId": "A",
           "range": true
@@ -453,7 +453,7 @@
     {
       "type": "timeseries",
       "title": "Tenants waiting for a slot or a window",
-      "description": "ControlPlanes with a change to roll: those past status.target.scheduledFor wait for a slot, the others for their window.",
+      "description": "ControlPlanes with a change to roll: those past status.target.scheduleTime wait for a slot, the others for their window.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -514,7 +514,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_maintenance_scheduled_for_timestamp_seconds) <= time()) or vector(0)",
+          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_maintenance_schedule_timestamp_seconds) <= time()) or vector(0)",
           "legendFormat": "queued for a slot",
           "refId": "A",
           "range": true
@@ -525,7 +525,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_maintenance_scheduled_for_timestamp_seconds) > time()) or vector(0)",
+          "expr": "count(max by (namespace, controlplane) (lodia_controlplane_maintenance_schedule_timestamp_seconds) > time()) or vector(0)",
           "legendFormat": "waiting for the window",
           "refId": "B",
           "range": true
@@ -815,7 +815,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "time() - max by (namespace, controlplane, step) (lodia_controlplane_upgrade_started_timestamp_seconds)",
+          "expr": "time() - max by (namespace, controlplane, step) (lodia_controlplane_upgrade_start_timestamp_seconds)",
           "legendFormat": "",
           "refId": "A",
           "format": "table",

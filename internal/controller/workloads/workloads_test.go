@@ -109,7 +109,7 @@ func (r *reads) Get(ctx context.Context, key client.ObjectKey, obj client.Object
 	}
 	r.targets[key] = cp.Status.Target.DeepCopy()
 	r.conditions[key] = slices.Clone(cp.Status.Conditions)
-	r.datastores[key] = slices.Clone(cp.Status.Datastore.Endpoints)
+	r.datastores[key] = slices.Clone(cp.Status.Datastore.EtcdServers)
 	return nil
 }
 
@@ -207,9 +207,9 @@ func TestMain(m *testing.M) {
 
 func TestTheEndpointIsPublishedBeforeAnythingWaits(t *testing.T) {
 	cp := controlPlane(t, lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{
-		Class:        "example.com/lb",
-		SourceRanges: []lodiav1alpha1.CIDR{"198.51.100.0/24"},
-		Annotations:  map[string]string{"example.com/tier": "control-plane"},
+		LoadBalancerClass:        "example.com/lb",
+		LoadBalancerSourceRanges: []lodiav1alpha1.CIDR{"198.51.100.0/24"},
+		Annotations:              map[string]string{"example.com/tier": "control-plane"},
 	}})
 	testenv.Eventually(t, func() error {
 		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint)
@@ -373,8 +373,8 @@ func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
 	setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
 	testenv.Eventually(t, func() error {
 		c := condition(t, cp)
-		if c == nil || c.Reason != lodiav1alpha1.ReasonWaitingForDatastore || !strings.Contains(c.Message, "status.datastore.endpoints") {
-			return fmt.Errorf("APIServerReady is %+v, want status.datastore.endpoints awaited", c)
+		if c == nil || c.Reason != lodiav1alpha1.ReasonWaitingForDatastore || !strings.Contains(c.Message, "status.datastore.etcdServers") {
+			return fmt.Errorf("APIServerReady is %+v, want status.datastore.etcdServers awaited", c)
 		}
 		return nil
 	})
@@ -552,14 +552,14 @@ func TestOnlyARestartOnlyInputRollsItsComponent(t *testing.T) {
 func TestTheSpecIsRendered(t *testing.T) {
 	cp := controlPlane(t, loadBalancer(), func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.APIServer = &lodiav1alpha1.APIServer{
-			ExtraArgs:    map[string]lodiav1alpha1.FlagValue{"max-requests-inflight": "700", "enable-admission-plugins": "PodSecurity,NodeRestriction"},
+			ExtraArgs:    []lodiav1alpha1.Arg{{Name: "max-requests-inflight", Value: new(lodiav1alpha1.FlagValue("700"))}, {Name: "enable-admission-plugins", Value: new(lodiav1alpha1.FlagValue("PodSecurity,NodeRestriction"))}},
 			FeatureGates: map[string]bool{"B": false, "A": true},
 			Resources: &lodiav1alpha1.Resources{
 				Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
 				Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("6Gi")},
 			},
 		}
-		spec.ControllerManager = &lodiav1alpha1.Component{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"terminated-pod-gc-threshold": "100", "controllers": "-ttl-controller"}}
+		spec.ControllerManager = &lodiav1alpha1.Component{ExtraArgs: []lodiav1alpha1.Arg{{Name: "terminated-pod-gc-threshold", Value: new(lodiav1alpha1.FlagValue("100"))}, {Name: "controllers", Value: new(lodiav1alpha1.FlagValue("-ttl-controller"))}}}
 		spec.ServiceAccount = &lodiav1alpha1.ServiceAccount{Issuer: "https://issuer.example.com"}
 		spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Version: "v0.37.2"}}
 		spec.Placement = &lodiav1alpha1.Placement{
@@ -600,20 +600,20 @@ func TestEveryFlagLodiaRendersIsRefusedOrMerged(t *testing.T) {
 	)
 	components := map[string]struct {
 		alsoRefused map[string]string
-		set         func(*lodiav1alpha1.ControlPlaneSpec, map[string]lodiav1alpha1.FlagValue)
+		set         func(*lodiav1alpha1.ControlPlaneSpec, []lodiav1alpha1.Arg)
 	}{
 		"kube-apiserver": {map[string]string{"anonymous-auth": conflict, "bind-address": defaults, "feature-gates": sets, "goaway-chance": sets,
 			"service-account-key-file": conflict, "service-account-signing-key-file": conflict, "shutdown-send-retry-after": defaults},
-			func(spec *lodiav1alpha1.ControlPlaneSpec, args map[string]lodiav1alpha1.FlagValue) {
+			func(spec *lodiav1alpha1.ControlPlaneSpec, args []lodiav1alpha1.Arg) {
 				spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: args}
 			}},
 		"kube-controller-manager": {map[string]string{"cluster-signing-cert-file": conflict, "cluster-signing-key-file": conflict, "feature-gates": sets,
 			"service-account-private-key-file": conflict, "secure-port": defaults},
-			func(spec *lodiav1alpha1.ControlPlaneSpec, args map[string]lodiav1alpha1.FlagValue) {
+			func(spec *lodiav1alpha1.ControlPlaneSpec, args []lodiav1alpha1.Arg) {
 				spec.ControllerManager = &lodiav1alpha1.Component{ExtraArgs: args}
 			}},
 		"kube-scheduler": {map[string]string{"config": conflict, "feature-gates": sets, "secure-port": defaults},
-			func(spec *lodiav1alpha1.ControlPlaneSpec, args map[string]lodiav1alpha1.FlagValue) {
+			func(spec *lodiav1alpha1.ControlPlaneSpec, args []lodiav1alpha1.Arg) {
 				spec.Scheduler = &lodiav1alpha1.Scheduler{ExtraArgs: args}
 			}},
 	}
@@ -626,7 +626,7 @@ func TestEveryFlagLodiaRendersIsRefusedOrMerged(t *testing.T) {
 		}
 		for flag, want := range flags {
 			spec := cp.Spec.DeepCopy()
-			c.set(spec, map[string]lodiav1alpha1.FlagValue{flag: "set by the tenant"})
+			c.set(spec, []lodiav1alpha1.Arg{{Name: flag, Value: new(lodiav1alpha1.FlagValue("set by the tenant"))}})
 			tenant := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "flags", Namespace: cp.Namespace}, Spec: *spec}
 			if err := k8s.Create(t.Context(), tenant, client.DryRunAll); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), want) {
 				t.Errorf("the extra arguments of %s take --%s, want %q: %v", component, flag, want, err)
@@ -1301,7 +1301,7 @@ func TestAPolicyThatRefusesADeploymentIsSaid(t *testing.T) {
 
 func TestAWaitCountsTheDeploymentsWorkloadsControls(t *testing.T) {
 	auditArgs := func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"max-requests-inflight": "700"}}
+		spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{{Name: "max-requests-inflight", Value: new(lodiav1alpha1.FlagValue("700"))}}}
 	}
 	for name, input := range map[string]struct {
 		lag, catchUp func(*testing.T, *lodiav1alpha1.ControlPlane)
@@ -1326,7 +1326,7 @@ func TestAWaitCountsTheDeploymentsWorkloadsControls(t *testing.T) {
 				setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
 			},
 		},
-		"no status.datastore.endpoints": {
+		"no status.datastore.etcdServers": {
 			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 				applyStatus(t, cp, "test/datastore", map[string]any{})
 				datastoreSeen(t, cp)
@@ -1442,13 +1442,13 @@ func TestWithoutADeploymentOfItsOwnAWaitKeepsItsGeneration(t *testing.T) {
 	})
 	setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued")
 	setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
-	endpoints := "waiting for the Datastore controller to publish status.datastore.endpoints"
+	endpoints := "waiting for the Datastore controller to publish status.datastore.etcdServers"
 	testenv.Eventually(t, func() error {
 		return expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, endpoints)
 	})
 
 	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"max-requests-inflight": "700"}}
+		spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{{Name: "max-requests-inflight", Value: new(lodiav1alpha1.FlagValue("700"))}}}
 	})
 	for _, step := range []struct {
 		name   string
@@ -1457,7 +1457,7 @@ func TestWithoutADeploymentOfItsOwnAWaitKeepsItsGeneration(t *testing.T) {
 		{"the spec change", func() {}},
 		{"CertificatesReady at the new generation", func() { setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued") }},
 		{"DatastoreReady at the new generation", func() { setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready") }},
-		{"status.datastore.endpoints, the Secrets unhashed", func() {
+		{"status.datastore.etcdServers, the Secrets unhashed", func() {
 			setDatastore(t, cp, lodiav1alpha1.HostPort{Host: "dev-etcd-client." + ns + ".svc", Port: 2379})
 		}},
 	} {
@@ -1484,12 +1484,12 @@ func TestWithoutADeploymentOfItsOwnAWaitKeepsItsGeneration(t *testing.T) {
 func TestARefusalOverATenantThatServesKeepsItsAvailability(t *testing.T) {
 	inflight := func(requests lodiav1alpha1.FlagValue) func(*lodiav1alpha1.ControlPlaneSpec) {
 		return func(spec *lodiav1alpha1.ControlPlaneSpec) {
-			spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"max-requests-inflight": requests}}
+			spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{{Name: "max-requests-inflight", Value: new(requests)}}}
 		}
 	}
 	const refusal = "the API server refuses Deployment dev-kube-scheduler; the reason is in Lodia's log"
 	for name, change := range map[string]func(*testing.T, *lodiav1alpha1.ControlPlane){
-		"status.datastore.endpoints dropped": func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+		"status.datastore.etcdServers dropped": func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			applyStatus(t, cp, "test/datastore", map[string]any{})
 		},
 		"another spec change": func(t *testing.T, cp *lodiav1alpha1.ControlPlane) { changeSpec(t, cp, inflight("800")) },
@@ -1569,7 +1569,7 @@ func TestAWaitKeepsTheEndpointAndItsRequeue(t *testing.T) {
 	}
 	inflight := func(requests lodiav1alpha1.FlagValue) func(*lodiav1alpha1.ControlPlaneSpec) {
 		return func(spec *lodiav1alpha1.ControlPlaneSpec) {
-			spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"max-requests-inflight": requests}}
+			spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{{Name: "max-requests-inflight", Value: new(requests)}}}
 		}
 	}
 
@@ -1594,7 +1594,7 @@ func TestAWaitKeepsTheEndpointAndItsRequeue(t *testing.T) {
 func TestAWaitThatCannotReadWritesNothing(t *testing.T) {
 	cp := running(t)
 	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"max-requests-inflight": "700"}}
+		spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{{Name: "max-requests-inflight", Value: new(lodiav1alpha1.FlagValue("700"))}}}
 	})
 	reconcileNow(t, cp)
 	if err := expectAt(cp, 1, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "every replica of kube-apiserver, kube-controller-manager and kube-scheduler is ready"); err != nil {
@@ -1822,9 +1822,9 @@ func create(t *testing.T, ns string, endpoint lodiav1alpha1.Endpoint, change ...
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: ns},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version:  version,
-			Endpoint: endpoint,
-			Network:  lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			Version:    version,
+			Endpoint:   endpoint,
+			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 		},
 	}
 	for _, c := range change {
@@ -1994,8 +1994,8 @@ func setDatastore(t *testing.T, cp *lodiav1alpha1.ControlPlane, endpoints ...lod
 		list = append(list, map[string]any{"host": e.Host, "port": int64(e.Port)})
 	}
 	applyStatus(t, cp, "test/datastore", map[string]any{"datastore": map[string]any{
-		"endpoints": list,
-		"members":   map[string]any{"total": int64(1), "ready": int64(1)},
+		"etcdServers":     list,
+		"desiredReplicas": int64(1), "readyReplicas": int64(1),
 	}})
 	members := resources[contract.EtcdResources]
 	if err := druidtest.Etcd(t.Context(), k8s, cp.Namespace, cp.Name, nil, (*lodiav1alpha1.Resources)(nil).Requirements(members)); err != nil {
@@ -2005,10 +2005,10 @@ func setDatastore(t *testing.T, cp *lodiav1alpha1.ControlPlane, endpoints ...lod
 
 func datastoreSeen(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	set := get(t, cp).Status.Datastore.Endpoints
+	set := get(t, cp).Status.Datastore.EtcdServers
 	testenv.Eventually(t, func() error {
 		if read, ok := managerReads.datastoreOf(client.ObjectKeyFromObject(cp)); !ok || !equality.Semantic.DeepEqual(read, set) {
-			return fmt.Errorf("the suite's manager last read status.datastore.endpoints %+v, want %+v", read, set)
+			return fmt.Errorf("the suite's manager last read status.datastore.etcdServers %+v, want %+v", read, set)
 		}
 		return nil
 	})
@@ -2365,10 +2365,10 @@ func expectComponents(t *testing.T, cp *lodiav1alpha1.ControlPlane, want string)
 				continue
 			}
 			updated := "absent"
-			if s.Updated != nil {
-				updated = strconv.Itoa(int(*s.Updated))
+			if s.UpdatedReplicas != nil {
+				updated = strconv.Itoa(int(*s.UpdatedReplicas))
 			}
-			got = append(got, fmt.Sprintf("%d/%d/%s", ptr.Deref(s.Total, -1), ptr.Deref(s.Ready, -1), updated))
+			got = append(got, fmt.Sprintf("%d/%d/%s", ptr.Deref(s.DesiredReplicas, -1), ptr.Deref(s.ReadyReplicas, -1), updated))
 		}
 		if strings.Join(got, " ") != want {
 			return fmt.Errorf("status.components counts total/ready/updated %s, want %s", strings.Join(got, " "), want)

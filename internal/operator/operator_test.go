@@ -368,10 +368,10 @@ func TestEachControllerRunsTheWorkersOfItsKey(t *testing.T) {
 	}
 	in := testInputs
 	in.Config.Controllers = operator.ControllersConfig{
-		PKI: operator.ControllerConfig{Workers: 21}, KubeconfigRequest: operator.ControllerConfig{Workers: 22}, Datastore: operator.ControllerConfig{Workers: 23},
-		Backup: operator.ControllerConfig{Workers: 24}, DatastoreSample: operator.ControllerConfig{Workers: 25}, Lifecycle: operator.ControllerConfig{Workers: 26},
-		Tenant: operator.ControllerConfig{Workers: 27}, Health: operator.ControllerConfig{Workers: 28}, HealthNodes: operator.ControllerConfig{Workers: 29},
-		Workloads: operator.ControllerConfig{Workers: 30}, Rehearsal: operator.ControllerConfig{Workers: 31},
+		PKI: operator.ControllerConfig{ConcurrentSyncs: 21}, KubeconfigRequest: operator.ControllerConfig{ConcurrentSyncs: 22}, Datastore: operator.ControllerConfig{ConcurrentSyncs: 23},
+		Backup: operator.ControllerConfig{ConcurrentSyncs: 24}, DatastoreSample: operator.ControllerConfig{ConcurrentSyncs: 25}, Lifecycle: operator.ControllerConfig{ConcurrentSyncs: 26},
+		Tenant: operator.ControllerConfig{ConcurrentSyncs: 27}, Health: operator.ControllerConfig{ConcurrentSyncs: 28}, HealthNodes: operator.ControllerConfig{ConcurrentSyncs: 29},
+		Workloads: operator.ControllerConfig{ConcurrentSyncs: 30}, Rehearsal: operator.ControllerConfig{ConcurrentSyncs: 31},
 	}
 	if _, err := operator.Setup(mgr, in); err != nil {
 		t.Fatal(err)
@@ -591,7 +591,7 @@ func createControlPlane(t *testing.T, k8s client.Client) *lodiav1alpha1.ControlP
 				ParentRef: lodiav1alpha1.ParentReference{Name: "edge", Namespace: "gateways", SectionName: "tls"},
 				Hostnames: lodiav1alpha1.GatewayHostnames{APIServer: "api.dev.example.com", Konnectivity: "konnectivity.dev.example.com", Tunnel: "tunnel.dev.example.com"},
 			}},
-			Network: lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 		},
 	}
 	if err := k8s.Create(t.Context(), cp); err != nil {
@@ -699,9 +699,9 @@ func TestHealthsMetricsAreServedByLodiasCollectorAloneOnceElected(t *testing.T) 
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: ns.Name},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version:  "v1.37.1",
-			Endpoint: lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
-			Network:  lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			Version:    "v1.37.1",
+			Endpoint:   lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
+			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 		},
 	}
 	if err := k8s.Create(t.Context(), cp); err != nil {

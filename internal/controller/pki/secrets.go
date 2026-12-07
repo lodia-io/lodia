@@ -116,7 +116,7 @@ const (
 	serviceAccountKeyBits = 2048
 	encryptionKeyBytes    = 32
 
-	providerNone      lodiav1alpha1.EncryptionProvider = "None"
+	providerIdentity  lodiav1alpha1.EncryptionProvider = "identity"
 	providerSecretbox lodiav1alpha1.EncryptionProvider = "secretbox"
 	providerAESCBC    lodiav1alpha1.EncryptionProvider = "aescbc"
 
@@ -946,7 +946,7 @@ func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs
 
 func (t *tenant) servingProfile() certs.Profile {
 	cp := t.cp
-	domain := string(cp.Spec.Network.ClusterDomain)
+	domain := string(cp.Spec.Networking.ClusterDomain)
 	if domain == "" {
 		domain = "cluster.local"
 	}
@@ -955,7 +955,7 @@ func (t *tenant) servingProfile() certs.Profile {
 	for _, name := range []string{"kubernetes", "kubernetes.default", "kubernetes.default.svc", "kubernetes.default.svc." + domain} {
 		p.SAN(name)
 	}
-	for _, cidr := range cp.Spec.Network.ServiceCIDRs {
+	for _, cidr := range cp.Spec.Networking.ServiceCIDRs {
 		if prefix, err := netip.ParsePrefix(string(cidr)); err == nil {
 			p.SAN(prefix.Masked().Addr().Next().String())
 		}
@@ -963,8 +963,10 @@ func (t *tenant) servingProfile() certs.Profile {
 	for _, name := range []string{api, api + "." + cp.Namespace, api + "." + cp.Namespace + ".svc", "localhost", "127.0.0.1", t.endpoint.host, cp.Status.Endpoint.InCluster.Host} {
 		p.SAN(name)
 	}
-	for _, san := range cp.Spec.Endpoint.CertSANs {
-		p.SAN(string(san))
+	if api := cp.Spec.APIServer; api != nil {
+		for _, san := range api.CertSANs {
+			p.SAN(string(san))
+		}
 	}
 	return p
 }
@@ -1100,7 +1102,7 @@ func (r *Reconciler) encryptionConfig(ctx context.Context, t *tenant) error {
 		return nil
 	case t.cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}):
 		providers, labels = t.backupProviders, map[string]string{backupUIDLabel: string(t.backupUID)}
-		if want == providerNone {
+		if want == providerIdentity {
 			providers = slices.DeleteFunc(providers, func(p apiserverv1.ProviderConfiguration) bool { return p.Identity != nil })
 		}
 	}
@@ -1148,9 +1150,9 @@ func (r *Reconciler) backupKeys(ctx context.Context, t *tenant) error {
 			return nil
 		}
 		if restored != (lodiav1alpha1.RestoreStatus{}) {
-			if uid != string(restored.Backup.UID) {
+			if uid != string(restored.BackupRef.UID) {
 				t.waitingForBackup = fmt.Sprintf("%s holds the keys of Backup %s with UID %s, and the restore was of UID %s, whose keys the restored data needs; restore another Backup",
-					s.Name, name, uid, restored.Backup.UID)
+					s.Name, name, uid, restored.BackupRef.UID)
 			}
 			return nil
 		}
@@ -1170,10 +1172,10 @@ func (r *Reconciler) backupKeys(ctx context.Context, t *tenant) error {
 	ready := meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady)
 	switch {
 	case restored != (lodiav1alpha1.RestoreStatus{}) && backup.UID == "":
-		t.waitingForBackup = fmt.Sprintf("Backup %s with UID %s, which the restore was of, is gone, and its keys with it; restore another Backup", name, restored.Backup.UID)
+		t.waitingForBackup = fmt.Sprintf("Backup %s with UID %s, which the restore was of, is gone, and its keys with it; restore another Backup", name, restored.BackupRef.UID)
 		return nil
-	case restored != (lodiav1alpha1.RestoreStatus{}) && backup.UID != restored.Backup.UID:
-		t.waitingForBackup = fmt.Sprintf("Backup %s has UID %s, and the restore was of UID %s, whose keys the restored data needs; restore another Backup", name, backup.UID, restored.Backup.UID)
+	case restored != (lodiav1alpha1.RestoreStatus{}) && backup.UID != restored.BackupRef.UID:
+		t.waitingForBackup = fmt.Sprintf("Backup %s has UID %s, and the restore was of UID %s, whose keys the restored data needs; restore another Backup", name, backup.UID, restored.BackupRef.UID)
 		return nil
 	case backup.UID == "":
 		t.waitingForBackup = "no Backup " + name
@@ -1244,7 +1246,7 @@ func providerOf(p apiserverv1.ProviderConfiguration) lodiav1alpha1.EncryptionPro
 	case p.AESCBC != nil:
 		return providerAESCBC
 	case p.Identity != nil:
-		return providerNone
+		return providerIdentity
 	default:
 		return ""
 	}
@@ -1258,7 +1260,7 @@ func providerOf(p apiserverv1.ProviderConfiguration) lodiav1alpha1.EncryptionPro
 // staging/src/k8s.io/apiserver/pkg/storage/value/transformer.go#L102-L169,
 // encrypt/aes/aes.go#L224-L254).
 func newProvider(provider lodiav1alpha1.EncryptionProvider, now time.Time) (apiserverv1.ProviderConfiguration, error) {
-	if provider == providerNone {
+	if provider == providerIdentity {
 		return apiserverv1.ProviderConfiguration{Identity: &apiserverv1.IdentityConfiguration{}}, nil
 	}
 	secret := make([]byte, encryptionKeyBytes)

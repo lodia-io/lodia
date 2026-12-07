@@ -220,8 +220,8 @@ func (h *holdRun) expectHold(silent, counted *int32) {
 	if !ptr.Equal(hold.SilentNodes, silent) || !ptr.Equal(hold.CountedNodes, counted) {
 		h.t.Fatalf("status.health counts %s silent of %s, want %s of %s", counts(hold.SilentNodes), counts(hold.CountedNodes), counts(silent), counts(counted))
 	}
-	if lease.Spec.AcquireTime == nil || hold.Since == nil || !hold.Since.Equal(new(metav1.NewTime(lease.Spec.AcquireTime.Time).Rfc3339Copy())) {
-		h.t.Fatalf("status.health says since %v, the Lease %v", hold.Since, lease.Spec.AcquireTime)
+	if lease.Spec.AcquireTime == nil || hold.AcquireTime == nil || !hold.AcquireTime.Equal(new(metav1.NewTime(lease.Spec.AcquireTime.Time).Rfc3339Copy())) {
+		h.t.Fatalf("status.health says acquireTime %v, the Lease %v", hold.AcquireTime, lease.Spec.AcquireTime)
 	}
 }
 
@@ -578,16 +578,16 @@ func TestAnUnparsableKubeconfigRestartsTheClockAndCallsNothing(t *testing.T) {
 	}
 }
 
-func TestALeaseDeletedDuringAHoldIsCreatedAndSinceRestarts(t *testing.T) {
+func TestALeaseDeletedDuringAHoldIsCreatedAndAcquireTimeRestarts(t *testing.T) {
 	h := holding(t, "a", "b", "c")
-	first := get(t, h.cp).Status.Health.ControllerManagerHold.Since
+	first := get(t, h.cp).Status.Health.ControllerManagerHold.AcquireTime
 	removeLeases(t)
 	h.at(25)
 	h.expectSilent(taken(3, 3, "60"))
 	h.expectHealth(3, 3)
-	since := get(t, h.cp).Status.Health.ControllerManagerHold.Since
+	since := get(t, h.cp).Status.Health.ControllerManagerHold.AcquireTime
 	if !since.Time.Equal(h.start.Add(25*time.Second)) || since.Equal(first) {
-		t.Errorf("status.health says since %v, want the new Lease's acquireTime, not %v", since, first)
+		t.Errorf("status.health says acquireTime %v, want the new Lease's acquireTime, not %v", since, first)
 	}
 }
 
@@ -1527,7 +1527,7 @@ func TestAHolderLodiaReadsHeldAndAStaleSchedulerNotLeading(t *testing.T) {
 	cp := tenantControlPlane(t)
 	start := time.Now().Truncate(time.Second)
 	now := clocktesting.NewFakePassiveClock(start)
-	leaders := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailuresBeforeFalse: failuresBeforeFalse, DialContext: dialService, Period: 5 * time.Second, Timeout: 2 * time.Second, Clock: now}
+	leaders := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: 5 * time.Second, Timeout: 2 * time.Second, Clock: now}
 	renew(t, contract.ControllerManagerLease, contract.HoldHolderIdentity, start)
 	renew(t, contract.SchedulerLease, "dev-kube-scheduler-5c4_2", start)
 	reconcile(t, leaders, cp)
@@ -1546,7 +1546,7 @@ func TestAHeldLeaseOfNoRecentRenewalStaysHeld(t *testing.T) {
 	cp := tenantControlPlane(t)
 	start := time.Now().Truncate(time.Second)
 	now := clocktesting.NewFakePassiveClock(start)
-	leaders := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailuresBeforeFalse: failuresBeforeFalse, DialContext: dialService, Period: 5 * time.Second, Timeout: 2 * time.Second, Clock: now}
+	leaders := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: 5 * time.Second, Timeout: 2 * time.Second, Clock: now}
 	renew(t, contract.ControllerManagerLease, contract.HoldHolderIdentity, start)
 	renew(t, contract.SchedulerLease, "dev-kube-scheduler-5c4_2", start)
 	reconcile(t, leaders, cp)

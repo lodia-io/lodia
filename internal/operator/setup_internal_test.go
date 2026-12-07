@@ -39,13 +39,13 @@ import (
 func TestHealthRunsOnTheFilesValues(t *testing.T) {
 	cfg := DefaultConfig().Health
 	cfg.Period = metav1.Duration{Duration: 7 * time.Second}
-	cfg.FailuresBeforeFalse = 4
+	cfg.FailureThreshold = 4
 	got := newHealth(nil, nil, nil, cfg)
 	if got.Period != 7*time.Second {
 		t.Errorf("Period = %s, want 7s", got.Period)
 	}
-	if got.FailuresBeforeFalse != 4 {
-		t.Errorf("FailuresBeforeFalse = %d, want 4", got.FailuresBeforeFalse)
+	if got.FailureThreshold != 4 {
+		t.Errorf("FailureThreshold = %d, want 4", got.FailureThreshold)
 	}
 }
 
@@ -53,7 +53,7 @@ func TestHealthNodesRunOnTheFilesValues(t *testing.T) {
 	cfg := DefaultConfig().Health
 	cfg.Period = metav1.Duration{Duration: 7 * time.Second}
 	cfg.SilentAfter = metav1.Duration{Duration: 25 * time.Second}
-	cfg.HoldFraction = 750
+	cfg.NodeLeaseFailureFraction = 750
 	cfg.MaxNodes = 120
 	got := newNodes(nil, nil, nil, cfg)
 	if got.Period != 7*time.Second {
@@ -62,8 +62,8 @@ func TestHealthNodesRunOnTheFilesValues(t *testing.T) {
 	if got.SilentAfter != 25*time.Second {
 		t.Errorf("SilentAfter = %s, want 25s", got.SilentAfter)
 	}
-	if got.HoldFraction != 750 {
-		t.Errorf("HoldFraction = %d, want 750", got.HoldFraction)
+	if got.NodeLeaseFailureFraction != 750 {
+		t.Errorf("NodeLeaseFailureFraction = %d, want 750", got.NodeLeaseFailureFraction)
 	}
 	if got.MaxNodes != 120 {
 		t.Errorf("MaxNodes = %d, want 120", got.MaxNodes)
@@ -79,7 +79,7 @@ func TestLifecycleRunsOnTheFilesValues(t *testing.T) {
 	}
 	cfg := DefaultConfig()
 	cfg.Health.Period = metav1.Duration{Duration: 7 * time.Second}
-	cfg.Health.FailuresBeforeFalse = 4
+	cfg.Health.FailureThreshold = 4
 	cfg.Fleet.MaxConcurrentRollouts = 2
 	cfg.Fleet.MaxConcurrentRehearsals = 0
 	got := newLifecycle(nil, nil, cfg, 15*time.Second, "v1.0.0+0")
@@ -134,7 +134,7 @@ func TestTheRehearsalRunsOnTheFilesLimit(t *testing.T) {
 func TestTheNetworkSectionAndTheDefaultResourcesReachEveryRender(t *testing.T) {
 	in := Inputs{Config: DefaultConfig(), SignerImage: "signer", OperatorNamespace: "lodia"}
 	in.Config.Network.DNSPorts = []int32{5353}
-	in.Config.Network.BlockedCIDRs = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}
+	in.Config.Network.BlockCIDRs = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}
 	in.Config.Network.APIServerEgress = []networkingv1.NetworkPolicyEgressRule{{Ports: []networkingv1.NetworkPolicyPort{{Port: new(intstr.FromInt32(8443))}}}}
 	in.Config.Network.StoreEgress = []networkingv1.NetworkPolicyEgressRule{{Ports: []networkingv1.NetworkPolicyPort{{Port: new(intstr.FromInt32(7070))}}}}
 	in.Config.Network.ManagementAPIPorts = []int32{8443}
@@ -177,16 +177,16 @@ func TestTheMetricsRunOnTheFilesLimitAndTheRevisionLifecycleGrants(t *testing.T)
 	}
 }
 
-func TestTheMetricsServeTheHoldFractionOfTheSourcesHealthNodes(t *testing.T) {
+func TestTheMetricsServeTheNodeLeaseFailureFractionOfTheSourcesHealthNodes(t *testing.T) {
 	in := Inputs{Config: DefaultConfig(), Version: "v1.0.0"}
-	in.Config.Health.HoldFraction = 750
+	in.Config.Health.NodeLeaseFailureFraction = 750
 	sources := &Sources{Health: newHealth(nil, nil, nil, in.Config.Health), Nodes: newNodes(nil, nil, nil, in.Config.Health)}
 	got, err := Metrics(nil, nil, in, sources)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.HoldFraction != sources.Nodes.HoldFraction || got.HoldFraction != 750 {
-		t.Errorf("the metrics serve a hold fraction of %d thousandths, want health-nodes' %d and the file's 750", got.HoldFraction, sources.Nodes.HoldFraction)
+	if got.NodeLeaseFailureFraction != sources.Nodes.NodeLeaseFailureFraction || got.NodeLeaseFailureFraction != 750 {
+		t.Errorf("the metrics serve a hold fraction of %d thousandths, want health-nodes' %d and the file's 750", got.NodeLeaseFailureFraction, sources.Nodes.NodeLeaseFailureFraction)
 	}
 }
 

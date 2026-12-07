@@ -203,7 +203,7 @@ func (r *Reconciler) replacements(ctx context.Context, source client.Object) []r
 	}
 	var out []reconcile.Request
 	for i := range list.Items {
-		if list.Items[i].Status.Restore.Source.UID == source.GetUID() {
+		if list.Items[i].Status.Restore.SourceRef.UID == source.GetUID() {
 			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
 		}
 	}
@@ -553,8 +553,8 @@ func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		}
 		waited = true
 	}
-	if len(cp.Status.Datastore.Endpoints) == 0 {
-		waiting, err := r.wait(ctx, cp, newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "waiting for the Datastore controller to publish status.datastore.endpoints"), r.held(cp), tried)
+	if len(cp.Status.Datastore.EtcdServers) == 0 {
+		waiting, err := r.wait(ctx, cp, newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "waiting for the Datastore controller to publish status.datastore.etcdServers"), r.held(cp), tried)
 		return nil, waiting, err
 	}
 	config, hashed, err := configMaps(cp)
@@ -604,7 +604,7 @@ func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 			tunnelImage: r.TunnelImage,
 			revision:    r.Revision,
 			endpoint:    endpoint,
-			etcd:        cp.Status.Datastore.Endpoints,
+			etcd:        cp.Status.Datastore.EtcdServers,
 			hashes:      hashes,
 			network:     r.Network,
 			defaults:    r.Resources,
@@ -946,7 +946,7 @@ func (r *Reconciler) deleteAuditPolicy(ctx context.Context, cp *lodiav1alpha1.Co
 	}
 	policy := &corev1.ConfigMap{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}, ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-audit-policy"}}
 	d := objects[i].(*appsv1.Deployment)
-	if count := rolloutCount(d); count.Updated == nil || *count.Updated != *count.Total {
+	if count := rolloutCount(d); count.UpdatedReplicas == nil || *count.UpdatedReplicas != *count.DesiredReplicas {
 		return nil
 	}
 	return r.deleteControlled(ctx, cp, policy)
@@ -1180,7 +1180,7 @@ func (r *Reconciler) availability(ctx context.Context, cp *lodiav1alpha1.Control
 // them, once the Deployment controller has observed the template.
 func newReplicaUnavailable(d *appsv1.Deployment) bool {
 	count := rolloutCount(d)
-	return count.Updated != nil && *count.Updated < d.Status.UpdatedReplicas
+	return count.UpdatedReplicas != nil && *count.UpdatedReplicas < d.Status.UpdatedReplicas
 }
 
 // exitsAfter is how soon a pass follows one at now while a component has a
@@ -1637,7 +1637,7 @@ func (r *Reconciler) nodePortEndpoint(ctx context.Context, cp *lodiav1alpha1.Con
 	if e := cp.Status.Endpoint; e != (lodiav1alpha1.EndpointStatus{}) {
 		published = e.APIServer.Host
 	}
-	range0, err := netip.ParsePrefix(string(cp.Spec.Network.ServiceCIDRs[0]))
+	range0, err := netip.ParsePrefix(string(cp.Spec.Networking.ServiceCIDRs[0]))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1652,7 +1652,7 @@ func (r *Reconciler) nodePortEndpoint(ctx context.Context, cp *lodiav1alpha1.Con
 			family = "IPv6"
 		}
 		waiting, err := r.wait(ctx, cp, newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint,
-			"no Ready node of the management cluster has an "+family+" InternalIP, the family of network.serviceCIDRs[0]"), r.held(cp), tried)
+			"no Ready node of the management cluster has an "+family+" InternalIP, the family of networking.serviceCIDRs[0]"), r.held(cp), tried)
 		return new(cp.Status.Endpoint), waiting, err
 	}
 	return &lodiav1alpha1.EndpointStatus{
@@ -1829,7 +1829,7 @@ func (r *Reconciler) controlled(ctx context.Context, cp *lodiav1alpha1.ControlPl
 
 // components counts the replicas of the Deployments this ControlPlane
 // controls, by component, and reports the version each runs, the
-// memberRestore.detectedAt each rolled for, and, beside the API server's
+// memberRestore.detectionTime each rolled for, and, beside the API server's
 // report, the endpoint the granted revision has rendered: rendered, once the
 // pass the target grants has written the API server's Deployment for it, and
 // otherwise the previous one, on a wait, a refusal that stops that write and
@@ -1866,9 +1866,9 @@ func (r *Reconciler) components(ctx context.Context, cp *lodiav1alpha1.ControlPl
 			}
 			report = rolledOut(d, component, before, rollsFor(cp, component))
 		}
-		if stepping && component == apiServer && d != nil && report.Updated != nil {
+		if stepping && component == apiServer && d != nil && report.UpdatedReplicas != nil {
 			s := d.Status
-			report.Updated = new(max(0, *report.Updated-ptr.Deref(s.TerminatingReplicas, 0)-(s.Replicas-s.UpdatedReplicas)))
+			report.UpdatedReplicas = new(max(0, *report.UpdatedReplicas-ptr.Deref(s.TerminatingReplicas, 0)-(s.Replicas-s.UpdatedReplicas)))
 		}
 		*slot(out, component) = report
 	}
@@ -1909,7 +1909,7 @@ func slot(c *lodiav1alpha1.ComponentsStatus, component string) *lodiav1alpha1.Co
 // rolledOut is d's counts, with the version of its image and the revision of
 // its stamp once every replica runs the template, 0 of 0 included, and
 // previous's report until then, old pods that still terminate aside, as
-// kubectl's rollout status counts done. Its memberRestoreDetectedAt moves only
+// kubectl's rollout status counts done. Its memberRestoreDetectionTime moves only
 // to rendered, the value the pass renders for the component, once the
 // template carries it: a cache behind a finished roll shows an older template
 // rolled out, which moves no report back. A component with neither a
@@ -1917,14 +1917,14 @@ func slot(c *lodiav1alpha1.ComponentsStatus, component string) *lodiav1alpha1.Co
 // reported, as a hand-edited image is not.
 func rolledOut(d *appsv1.Deployment, component string, previous lodiav1alpha1.ComponentStatus, rendered *metav1.Time) lodiav1alpha1.ComponentStatus {
 	if d == nil {
-		if previous.Rendered == (lodiav1alpha1.Rendered{}) && previous.MemberRestoreDetectedAt == nil {
+		if previous.Rendered == (lodiav1alpha1.Rendered{}) && previous.MemberRestoreDetectionTime == nil {
 			return lodiav1alpha1.ComponentStatus{}
 		}
-		none := lodiav1alpha1.Count{Total: new(int32(0)), Ready: new(int32(0))}
-		return lodiav1alpha1.ComponentStatus{RolloutCount: lodiav1alpha1.RolloutCount{Count: none}, Rendered: previous.Rendered, MemberRestoreDetectedAt: previous.MemberRestoreDetectedAt}
+		none := lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(0)), ReadyReplicas: new(int32(0))}
+		return lodiav1alpha1.ComponentStatus{RolloutCount: none, Rendered: previous.Rendered, MemberRestoreDetectionTime: previous.MemberRestoreDetectionTime}
 	}
-	status := lodiav1alpha1.ComponentStatus{RolloutCount: rolloutCount(d), Rendered: previous.Rendered, MemberRestoreDetectedAt: previous.MemberRestoreDetectedAt}
-	if status.Updated != nil && *status.Updated == *status.Total {
+	status := lodiav1alpha1.ComponentStatus{RolloutCount: rolloutCount(d), Rendered: previous.Rendered, MemberRestoreDetectionTime: previous.MemberRestoreDetectionTime}
+	if status.UpdatedReplicas != nil && *status.UpdatedReplicas == *status.DesiredReplicas {
 		if version := imageVersion(d, component); version != "" {
 			status.Version = version
 		}
@@ -1932,8 +1932,8 @@ func rolledOut(d *appsv1.Deployment, component string, previous lodiav1alpha1.Co
 			status.OperatorRevision = stamp
 		}
 		// @todo: stop this roll for a member restored from snapshots once etcd-backup-restore restores with RevisionBump and MarkCompacted; a member that starts empty keeps it (todo.md).
-		if rendered != nil && d.Spec.Template.Annotations[lodiav1alpha1.MemberRestoreDetectedAtAnnotation] == annotated(*rendered) {
-			status.MemberRestoreDetectedAt = rendered
+		if rendered != nil && d.Spec.Template.Annotations[lodiav1alpha1.MemberRestoreDetectionTimeAnnotation] == annotated(*rendered) {
+			status.MemberRestoreDetectionTime = rendered
 		}
 	}
 	return status
@@ -1963,9 +1963,9 @@ func imageVersion(d *appsv1.Deployment, component string) string {
 // ones are.
 func rolloutCount(d *appsv1.Deployment) lodiav1alpha1.RolloutCount {
 	s, total := d.Status, ptr.Deref(d.Spec.Replicas, 1)
-	count := lodiav1alpha1.RolloutCount{Count: lodiav1alpha1.Count{Total: new(total), Ready: new(min(s.ReadyReplicas, total))}}
+	count := lodiav1alpha1.RolloutCount{DesiredReplicas: new(total), ReadyReplicas: new(min(s.ReadyReplicas, total))}
 	if s.ObservedGeneration == d.Generation {
-		count.Updated = new(max(0, min(s.UpdatedReplicas, s.AvailableReplicas-(s.Replicas-s.UpdatedReplicas))))
+		count.UpdatedReplicas = new(max(0, min(s.UpdatedReplicas, s.AvailableReplicas-(s.Replicas-s.UpdatedReplicas))))
 	}
 	return count
 }
@@ -2033,7 +2033,7 @@ func (r *Reconciler) applied(ctx context.Context, obj client.Object) (*unstructu
 
 func restoreAnnotation(obj client.Object) string {
 	if d, ok := obj.(*appsv1.Deployment); ok {
-		return d.Spec.Template.Annotations[lodiav1alpha1.MemberRestoreDetectedAtAnnotation]
+		return d.Spec.Template.Annotations[lodiav1alpha1.MemberRestoreDetectionTimeAnnotation]
 	}
 	return ""
 }
@@ -2045,10 +2045,10 @@ func restoreAnnotation(obj client.Object) string {
 // tenant too (docs/decisions/upgrades-and-maintenance-windows.md).
 func (r *Reconciler) repair(ctx context.Context, obj client.Object, value string) error {
 	d, ok := obj.(*appsv1.Deployment)
-	if !ok || value == "" || d.Spec.Template.Annotations[lodiav1alpha1.MemberRestoreDetectedAtAnnotation] == value {
+	if !ok || value == "" || d.Spec.Template.Annotations[lodiav1alpha1.MemberRestoreDetectionTimeAnnotation] == value {
 		return nil
 	}
-	patch, err := json.Marshal(map[string]any{"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{"annotations": map[string]string{lodiav1alpha1.MemberRestoreDetectedAtAnnotation: value}}}}})
+	patch, err := json.Marshal(map[string]any{"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{"annotations": map[string]string{lodiav1alpha1.MemberRestoreDetectionTimeAnnotation: value}}}}})
 	if err != nil {
 		return err
 	}

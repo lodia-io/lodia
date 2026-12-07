@@ -71,7 +71,7 @@ func TestAHeldTenantWhoseEndpointMovesIsGrantedAtOnceAndRendersIt(t *testing.T) 
 	cp, admin := heldTenant(t, "tenant-endpoint-moved")
 	update(t, cp, func(cp *lodiav1alpha1.ControlPlane) {
 		now := time.Now().UTC()
-		cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{Window: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
+		cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
 	})
 	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
 	heldPass(t, cp)
@@ -88,7 +88,7 @@ func TestAHeldTenantWhoseEndpointMovesIsGrantedAtOnceAndRendersIt(t *testing.T) 
 		"konnectivity": map[string]any{"host": endpointHost, "port": int64(konnectivityPort)},
 		"inCluster":    map[string]any{"host": endpointHost, "port": int64(inClusterPort)},
 	}
-	applyStatus(t, cp, "test/components", map[string]any{"components": map[string]any{"apiServer": map[string]any{"total": int64(1), "ready": int64(1), "endpoint": published}}})
+	applyStatus(t, cp, "test/components", map[string]any{"components": map[string]any{"apiServer": map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1), "endpoint": published}}})
 	applyStatus(t, cp, "test/endpoint", map[string]any{"endpoint": map[string]any{
 		"apiServer":    map[string]any{"host": "203.0.113.77", "port": int64(31443)},
 		"konnectivity": map[string]any{"host": "203.0.113.77", "port": int64(31132)},
@@ -107,7 +107,7 @@ func TestAHeldTenantWhoseEndpointMovesIsGrantedAtOnceAndRendersIt(t *testing.T) 
 	}
 
 	lifecyclePass(t, cp)
-	if cp.Status.Target.OperatorRevision != revision || cp.Status.Target.ScheduledFor != nil {
+	if cp.Status.Target.OperatorRevision != revision || cp.Status.Target.ScheduleTime != nil {
 		t.Fatalf("Lifecycle left status.target at %+v outside the window, want %s at once", cp.Status.Target, revision)
 	}
 	if err := passWith(t, runningOperator(), cp); err != nil {
@@ -143,7 +143,7 @@ func TestAMoveWorkloadsRenderedBeforeAReleaseIsStillRenderedByTenantAtOnce(t *te
 	cp, admin := heldTenant(t, "tenant-rendered-move")
 	update(t, cp, func(cp *lodiav1alpha1.ControlPlane) {
 		now := time.Now().UTC()
-		cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{Window: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
+		cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
 	})
 	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
 	heldPass(t, cp)
@@ -156,7 +156,7 @@ func TestAMoveWorkloadsRenderedBeforeAReleaseIsStillRenderedByTenantAtOnce(t *te
 		"konnectivity": map[string]any{"host": "203.0.113.77", "port": int64(31132)},
 		"inCluster":    map[string]any{"host": "203.0.113.77", "port": int64(31443)},
 	}
-	applyStatus(t, cp, "test/components", map[string]any{"components": map[string]any{"apiServer": map[string]any{"total": int64(1), "ready": int64(1), "endpoint": published}}})
+	applyStatus(t, cp, "test/components", map[string]any{"components": map[string]any{"apiServer": map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1), "endpoint": published}}})
 	applyStatus(t, cp, "test/endpoint", map[string]any{"endpoint": published})
 	heldPass(t, cp)
 	heldPass(t, cp)
@@ -164,7 +164,7 @@ func TestAMoveWorkloadsRenderedBeforeAReleaseIsStillRenderedByTenantAtOnce(t *te
 		t.Fatalf("AddonsApplied is %s %s after the held passes (%s), want True Applied", c.Status, c.Reason, c.Message)
 	}
 	lifecyclePass(t, cp)
-	if cp.Status.Target.OperatorRevision != revision || cp.Status.Target.ScheduledFor != nil {
+	if cp.Status.Target.OperatorRevision != revision || cp.Status.Target.ScheduleTime != nil {
 		t.Fatalf("Lifecycle left status.target at %+v outside the window, with the tenant at %s, want %s at once", cp.Status.Target, wiring(t, admin), revision)
 	}
 	if err := passWith(t, runningOperator(), cp); err != nil {
@@ -196,7 +196,7 @@ func TestAReleaseWhileTenantWaitsAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t 
 			cp, admin := heldTenant(t, c.namespace)
 			update(t, cp, func(cp *lodiav1alpha1.ControlPlane) {
 				now := time.Now().UTC()
-				cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{Window: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
+				cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
 			})
 			setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
 			granted := runningOperator()
@@ -212,7 +212,7 @@ func TestAReleaseWhileTenantWaitsAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t 
 				"konnectivity": map[string]any{"host": "203.0.113.77", "port": int64(31132)},
 				"inCluster":    map[string]any{"host": "203.0.113.77", "port": int64(31443)},
 			}
-			applyStatus(t, cp, "test/components", map[string]any{"components": map[string]any{"apiServer": map[string]any{"total": int64(1), "ready": int64(1), "endpoint": published}}})
+			applyStatus(t, cp, "test/components", map[string]any{"components": map[string]any{"apiServer": map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1), "endpoint": published}}})
 			applyStatus(t, cp, "test/endpoint", map[string]any{"endpoint": published})
 			refresh(t, cp)
 			c.waits(t, cp, granted)
@@ -226,13 +226,13 @@ func TestAReleaseWhileTenantWaitsAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t 
 				t.Fatalf("the granted pass's wait left the tenant with %s, want %s", got, at)
 			}
 			lifecyclePass(t, cp)
-			if cp.Status.Target.OperatorRevision != previous || cp.Status.Target.ScheduledFor == nil {
+			if cp.Status.Target.OperatorRevision != previous || cp.Status.Target.ScheduleTime == nil {
 				t.Fatalf("Lifecycle left status.target at %+v while Tenant waits for %s, want %s scheduled for the window", cp.Status.Target, c.name, previous)
 			}
 			c.ends(t, cp)
 			heldPass(t, cp)
 			lifecyclePass(t, cp)
-			if cp.Status.Target.OperatorRevision != revision || cp.Status.Target.ScheduledFor != nil {
+			if cp.Status.Target.OperatorRevision != revision || cp.Status.Target.ScheduleTime != nil {
 				t.Fatalf("Lifecycle left status.target at %+v once the wait ended, want %s at once", cp.Status.Target, revision)
 			}
 			if err := passWith(t, runningOperator(), cp); err != nil {

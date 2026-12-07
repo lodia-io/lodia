@@ -13,17 +13,17 @@ spec:
 # status:
 #   conditions:
 #     - {type: Ready, status: "True", reason: Completed}
-#   source: {name: prod-eu, uid: 6f1c1b6e-58a4-4b8a-9f5e-2b0a5d3c7e91}
+#   sourceRef: {name: prod-eu, uid: 6f1c1b6e-58a4-4b8a-9f5e-2b0a5d3c7e91}
 #   kubernetesVersion: v1.37.1
-#   network: {serviceCIDRs: [10.96.0.0/16], podCIDRs: [10.244.0.0/16], clusterDomain: cluster.local}
+#   networking: {serviceCIDRs: [10.96.0.0/16], podCIDRs: [10.244.0.0/16], clusterDomain: cluster.local}
 #   snapshots:
 #     provider: S3
 #     endpoint: https://s3.eu-central-1.amazonaws.com
 #     bucket: lodia-backups
 #     prefix: prod/<namespace UID>/backups/<Backup UID>
-#     class: fast-ssd                       # whose credentials delete the copy with the Backup
+#     datastoreClassName: fast-ssd          # whose credentials delete the copy with the Backup
 #   seal:
 #     revision: 184739                      # of /lodia.io/backups/<Backup UID> in prod-eu's etcd
 #     quotaBackendBytes: 4Gi                # prod-eu's etcd quota when sealed
-#   startedAt: "2026-10-23T02:00:00Z"
-#   completedAt: "2026-10-23T02:00:07Z"
+#   startTime: "2026-10-23T02:00:00Z"
+#   completionTime: "2026-10-23T02:00:07Z"

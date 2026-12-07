@@ -1598,7 +1598,7 @@ func startTenant(t *testing.T, cp *lodiav1alpha1.ControlPlane) *tenantClient {
 		Set("tls-private-key-file", file("dev-apiserver-serving", "tls.key")).
 		Set("service-account-signing-key-file", saKey).
 		Set("service-account-key-file", saKey).
-		Set("service-cluster-ip-range", string(cp.Spec.Network.ServiceCIDRs[0])).
+		Set("service-cluster-ip-range", string(cp.Spec.Networking.ServiceCIDRs[0])).
 		Set("endpoint-reconciler-type", "none")
 	cfg, err := env.Start()
 	if err != nil {
@@ -1673,9 +1673,9 @@ func controlPlane(t *testing.T, namespace string, change ...func(*lodiav1alpha1.
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: namespace},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version:  version,
-			Endpoint: lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: endpointHost}},
-			Network:  lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			Version:    version,
+			Endpoint:   lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: endpointHost}},
+			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 		},
 	}
 	for _, c := range change {

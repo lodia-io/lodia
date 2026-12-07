@@ -50,18 +50,18 @@ A metric changes in the three periods of `v1alpha1` that check 11 of the [review
 | `lodia_controlplane_condition_last_transition_timestamp_seconds` | `type` | each entry's `lastTransitionTime` | yes |
 | `lodia_controlplane_metadata_generation`, `lodia_controlplane_status_observed_generation` | | `metadata.generation`, `status.observedGeneration` | yes |
 | `lodia_controlplane_nodes`, `lodia_controlplane_nodes_ready`, `lodia_controlplane_nodes_outdated_kubelets` | | `status.nodes.total`, `.ready`, `.outdatedKubelets`, the last absent while `status.nodes.truncated` | yes |
-| `lodia_controlplane_component_replicas`, `lodia_controlplane_component_replicas_ready` | `component` (`apiServer`, `controllerManager`, `scheduler`) | `status.components.<component>.total`, `.ready`: lost redundancy, which `APIServerReady` leaves True | yes |
-| `lodia_controlplane_datastore_members`, `lodia_controlplane_datastore_members_ready`, `lodia_controlplane_datastore_members_updated` | | `status.datastore.members.total`, `.ready`, `.updated`: lost redundancy, which `DatastoreReady` leaves True while there is quorum, and a roll that stops | yes |
+| `lodia_controlplane_component_replicas`, `lodia_controlplane_component_replicas_ready` | `component` (`apiServer`, `controllerManager`, `scheduler`) | `status.components.<component>.desiredReplicas`, `.readyReplicas`: lost redundancy, which `APIServerReady` leaves True | yes |
+| `lodia_controlplane_datastore_replicas`, `lodia_controlplane_datastore_replicas_ready`, `lodia_controlplane_datastore_replicas_updated` | | `status.datastore.desiredReplicas`, `.readyReplicas`, `.updatedReplicas`: lost redundancy, which `DatastoreReady` leaves True while there is quorum, and a roll that stops | yes |
 | `lodia_controlplane_operator_revision_granted` | | 1 when `status.target.operatorRevision` is the running operator's revision, else 0: how far a release has reached | yes |
-| `lodia_controlplane_maintenance_slot_since_timestamp_seconds` | | `status.maintenance.slotSince`: the tenant's slot of the fleet | yes |
-| `lodia_controlplane_maintenance_scheduled_for_timestamp_seconds` | | `status.target.scheduledFor`: at or before now, the tenant is queued for a slot; later, it waits for its window | yes |
-| `lodia_controlplane_upgrade_started_timestamp_seconds` | `step` (`UpgradeStep`: `Rehearsal`, `Backup`, `APIServer`, `ControllerManager`, `Scheduler`, `Addons`) | `status.kubernetes.upgrade.startedAt` and `.step` | yes |
+| `lodia_controlplane_maintenance_slot_acquire_timestamp_seconds` | | `status.maintenance.slotAcquireTime`: the tenant's slot of the fleet | yes |
+| `lodia_controlplane_maintenance_schedule_timestamp_seconds` | | `status.target.scheduleTime`: at or before now, the tenant is queued for a slot; later, it waits for its window | yes |
+| `lodia_controlplane_upgrade_start_timestamp_seconds` | `step` (`UpgradeStep`: `Rehearsal`, `Backup`, `APIServer`, `ControllerManager`, `Scheduler`, `Addons`) | `status.kubernetes.upgrade.startTime` and `.step` | yes |
 | `lodia_controlplane_certificates_expiration_timestamp_seconds` | | `status.credentials.notAfter` | yes |
 | `lodia_controlplane_datastore_quota_bytes` | | the `Etcd`'s `spec.etcd.quota` | yes |
 | `lodia_controlplane_datastore_delta_snapshot_period_seconds` | | the `Etcd`'s `spec.backup.deltaSnapshotPeriod`, absent below 1 second or without a store | yes |
 | `lodia_controlplane_datastore_db_size_bytes` | | the largest `dbSize` among the members that answered the last sample; absent when none did and wherever `lodia_controlplane_datastore_has_leader` is | yes |
 | `lodia_controlplane_datastore_has_leader` | | the last sample: 1 when a quorum of the voting members answered naming one leader, else 0; absent while the `ControlPlane` is paused or being deleted, until its `Etcd` is formed, and after a pass that could not read the cache, or the client certificate in time, until one does | yes |
-| `lodia_controlplane_datastore_member_restore_timestamp_seconds` | `from` (`MemberRestoreFrom`: `Snapshots`, `Empty`) | `status.memberRestore.detectedAt` and `.from`: when Lodia found a member of the etcd restored from the store's snapshots or started empty, up to about two minutes after it happened; absent without a record | yes |
+| `lodia_controlplane_datastore_member_restore_timestamp_seconds` | `from` (`MemberRestoreFrom`: `Snapshots`, `Empty`) | `status.memberRestore.detectionTime` and `.from`: when Lodia found a member of the etcd restored from the store's snapshots or started empty, up to about two minutes after it happened; absent without a record | yes |
 | `lodia_controlplane_datastore_alarm` | `alarm` (`NOSPACE`, `CORRUPT`) | 1 per alarm armed in the last sample; none wherever `lodia_controlplane_datastore_has_leader` is absent | yes |
 | `lodia_controlplane_nodes_silent`, `lodia_controlplane_nodes_counted` | | Health's last Lease list, once its clock has run `silentAfter`: the silent nodes and those that count, the two sides of the hold's fraction ([controller-manager-hold](controller-manager-hold.md)); absent while `spec.health.holdControllerManager` is false and while a list stopped at a bound | yes |
 | `lodia_controlplane_kubernetes_end_of_support_timestamp_seconds` | | the end-of-support date, at 00:00 UTC, that the version table gives the minor of `status.kubernetes.version`, absent for a minor outside the table ([upgrades-and-maintenance-windows](upgrades-and-maintenance-windows.md)) | yes |
@@ -71,7 +71,7 @@ Of the operator, without a tenant's labels:
 | metric | labels | value | served |
 |---|---|---|---|
 | `lodia_fleet_max_concurrent_rollouts` | | `fleet.maxConcurrentRollouts`, the slots of the fleet | yes |
-| `lodia_health_hold_threshold_ratio` | | `health.holdFraction`, the share of the counted nodes that are silent at which Health holds a tenant's controller manager ([controller-manager-hold](controller-manager-hold.md)) | yes |
+| `lodia_health_hold_threshold_ratio` | | `health.nodeLeaseFailureFraction`, the share of the counted nodes that are silent at which Health holds a tenant's controller manager ([controller-manager-hold](controller-manager-hold.md)) | yes |
 | `lodia_health_nodes_sample_lag_seconds` | a histogram, buckets 0.25, 0.5, 1, 2.5, 5, 10 and 30 | how much later than its due time a `health-nodes` pass started: the watchdog of the hold's margin | yes |
 | `lodia_health_probe_failures_total` | `path` (`api`, `tunnel`, `konnectivity`, `internal`) | the probes that failed, whether or not three in a row turned `Reachable` False | yes |
 
@@ -89,7 +89,7 @@ Of the operator, without a tenant's labels:
 - A ServiceMonitor on every tenant's etcd by default — the full-data certificate and the sidecar's endpoints above.
 - `status.datastore.dbSizeBytes` and `status.datastore.lastBackup` — they change all the time, and every status write wakes six controllers; the size is a metric, and the backups' health is `BackupReady`.
 - Metrics of a `Backup` or a `KubeconfigRequest` — one-shot objects, whose creator waits on `Ready`; continuous backups are `BackupReady`, and a pre-upgrade `Backup` that fails is `Progressing` `Failed`.
-- `status.maintenance.settlingSince`, the revisions the renderers report and `status.components.<component>.updated` — the settling is shorter than two scrapes 30 seconds apart, and `Progressing` names its outcome and a renderer behind, `APIServerReady` a component's roll past its progress deadline.
+- `status.maintenance.settlingStartTime`, the revisions the renderers report and `status.components.<component>.updatedReplicas` — the settling is shorter than two scrapes 30 seconds apart, and `Progressing` names its outcome and a renderer behind, `APIServerReady` a component's roll past its progress deadline.
 - A list of the cache without its deep copies — it saves a copy of each `ControlPlane` a scrape, and a bug in the collector would write into the cache every controller reads.
 
 ## Consequences

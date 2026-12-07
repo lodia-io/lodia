@@ -35,9 +35,9 @@ etcdDruidStatusSyncPeriod: ""
 
 health:
   period: 5s
-  failuresBeforeFalse: 3
+  failureThreshold: 3
   silentAfter: 20s
-  holdFraction: 0.6
+  nodeLeaseFailureFraction: 0.6
   releaseAfter: 2m
   maxNodes: 5000
 
@@ -47,7 +47,7 @@ fleet:
 
 network:
   dnsPorts: [53]
-  blockedCIDRs: []
+  blockCIDRs: []
   apiServerEgress: []
   storeEgress: []
   managementAPIPorts: [443, 6443]
@@ -127,27 +127,27 @@ goMemLimit: 9GiB
 
 controllers:
   pki:
-    workers: 10
-  kubeconfigrequest:
-    workers: 10
+    concurrentSyncs: 10
+  kubeconfigRequest:
+    concurrentSyncs: 10
   datastore:
-    workers: 10
+    concurrentSyncs: 10
   backup:
-    workers: 10
-  datastore-sample:
-    workers: 10
+    concurrentSyncs: 10
+  datastoreSample:
+    concurrentSyncs: 10
   lifecycle:
-    workers: 10
+    concurrentSyncs: 10
   tenant:
-    workers: 10
+    concurrentSyncs: 10
   health:
-    workers: 100
-  health-nodes:
-    workers: 100
+    concurrentSyncs: 100
+  healthNodes:
+    concurrentSyncs: 100
   workloads:
-    workers: 10
+    concurrentSyncs: 10
   rehearsal:
-    workers: 10
+    concurrentSyncs: 10
 
 metrics:
   service:

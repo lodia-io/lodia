@@ -79,10 +79,10 @@ func TestTheRenderIsPinned(t *testing.T) {
 		cp := &lodiav1alpha1.ControlPlane{
 			ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001"},
 			Spec: lodiav1alpha1.ControlPlaneSpec{
-				Version:   "v1.37.1",
-				Endpoint:  c.endpoint,
-				Network:   lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}, ClusterDomain: "cluster.local"},
-				APIServer: &lodiav1alpha1.APIServer{Audit: c.audit},
+				Version:    "v1.37.1",
+				Endpoint:   c.endpoint,
+				Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}, ClusterDomain: "cluster.local"},
+				APIServer:  &lodiav1alpha1.APIServer{Audit: c.audit},
 			},
 		}
 		var objects []any
@@ -150,8 +150,8 @@ func TestEveryContainerOfEveryPodRunsRestrictedOnAReadOnlyRoot(t *testing.T) {
 			Endpoint: lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{
 				Hostnames: lodiav1alpha1.GatewayHostnames{APIServer: "api.dev.example.test", Konnectivity: "konnectivity.dev.example.test", Tunnel: "tunnel.dev.example.test"},
 			}},
-			Network:   lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
-			APIServer: &lodiav1alpha1.APIServer{Audit: designsPolicy()},
+			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			APIServer:  &lodiav1alpha1.APIServer{Audit: designsPolicy()},
 		},
 	}
 	r := copyRendering(t, cp, lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "api.dev.example.test", Port: 443}, InCluster: lodiav1alpha1.HostPort{Host: "240.0.0.1", Port: 6443}})
@@ -192,8 +192,8 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 			Endpoint: lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{
 				Hostnames: lodiav1alpha1.GatewayHostnames{APIServer: "api.dev.example.test", Konnectivity: "konnectivity.dev.example.test", Tunnel: "tunnel.dev.example.test"},
 			}},
-			Network:   lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
-			APIServer: &lodiav1alpha1.APIServer{Audit: designsPolicy()},
+			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			APIServer:  &lodiav1alpha1.APIServer{Audit: designsPolicy()},
 		},
 	}
 	r := copyRendering(t, cp, lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "api.dev.example.test", Port: 443}, InCluster: lodiav1alpha1.HostPort{Host: "240.0.0.1", Port: 6443}})
@@ -237,10 +237,10 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 
 func TestKonnectivityHasAServiceOfItsOwnInEveryModeThatPublishesEveryPod(t *testing.T) {
 	lb := &lodiav1alpha1.LoadBalancerEndpoint{
-		Class:        "example.com/l4",
-		SourceRanges: []lodiav1alpha1.CIDR{"203.0.113.0/24", "198.51.100.0/24"},
-		Annotations:  map[string]string{"example.com/api": "a"},
-		Konnectivity: &lodiav1alpha1.KonnectivityLoadBalancer{Annotations: map[string]string{"example.com/konnectivity": "k"}},
+		LoadBalancerClass:        "example.com/l4",
+		LoadBalancerSourceRanges: []lodiav1alpha1.CIDR{"203.0.113.0/24", "198.51.100.0/24"},
+		Annotations:              map[string]string{"example.com/api": "a"},
+		Konnectivity:             &lodiav1alpha1.KonnectivityLoadBalancer{Annotations: map[string]string{"example.com/konnectivity": "k"}},
 	}
 	for mode, c := range map[string]struct {
 		endpoint          lodiav1alpha1.Endpoint
@@ -330,14 +330,14 @@ func TestAnExtraArgumentNeverReplacesAFlagLodiaSets(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Network: lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
-			APIServer: &lodiav1alpha1.APIServer{ExtraArgs: map[string]lodiav1alpha1.FlagValue{
-				"endpoint-reconciler-type": "lease",
-				"shutdown-delay-duration":  "70s",
-				"enable-admission-plugins": "PodSecurity",
-				"event-ttl":                "2h",
+			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			APIServer: &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{
+				{Name: "endpoint-reconciler-type", Value: new(lodiav1alpha1.FlagValue("lease"))},
+				{Name: "shutdown-delay-duration", Value: new(lodiav1alpha1.FlagValue("70s"))},
+				{Name: "enable-admission-plugins", Value: new(lodiav1alpha1.FlagValue("PodSecurity"))},
+				{Name: "event-ttl", Value: new(lodiav1alpha1.FlagValue("2h"))},
 			}},
-			ControllerManager: &lodiav1alpha1.Component{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"leader-elect": "false", "node-monitor-grace-period": "40s", "controllers": "-ttl-controller"}},
+			ControllerManager: &lodiav1alpha1.Component{ExtraArgs: []lodiav1alpha1.Arg{{Name: "leader-elect", Value: new(lodiav1alpha1.FlagValue("false"))}, {Name: "node-monitor-grace-period", Value: new(lodiav1alpha1.FlagValue("40s"))}, {Name: "controllers", Value: new(lodiav1alpha1.FlagValue("-ttl-controller"))}}},
 		},
 	}
 	r := rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, etcd: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team.svc", Port: 2379}}, issuers: []string{defaultURL}}
@@ -352,6 +352,40 @@ func TestAnExtraArgumentNeverReplacesAFlagLodiaSets(t *testing.T) {
 				t.Errorf("%s runs %v, without %s", component, command, flag)
 			}
 		}
+	}
+}
+
+func TestExtraArgumentsRenderInTheOrderOfTheirNamesWhateverTheirOrderInTheList(t *testing.T) {
+	args := []lodiav1alpha1.Arg{
+		{Name: "max-requests-inflight", Value: new(lodiav1alpha1.FlagValue("800"))},
+		{Name: "event-ttl", Value: new(lodiav1alpha1.FlagValue("2h"))},
+		{Name: "enable-admission-plugins", Value: new(lodiav1alpha1.FlagValue("PodSecurity"))},
+		{Name: "profiling", Value: new(lodiav1alpha1.FlagValue("false"))},
+	}
+	command := func(args []lodiav1alpha1.Arg) []string {
+		cp := &lodiav1alpha1.ControlPlane{
+			ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"},
+			Spec: lodiav1alpha1.ControlPlaneSpec{
+				Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+				APIServer:  &lodiav1alpha1.APIServer{ExtraArgs: args},
+			},
+		}
+		r := rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, etcd: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team.svc", Port: 2379}}, issuers: []string{defaultURL}}
+		return r.apiServer().Spec.Template.Spec.Containers[0].Command
+	}
+	given := command(args)
+	reversed := slices.Clone(args)
+	slices.Reverse(reversed)
+	if got := command(reversed); !slices.Equal(given, got) {
+		t.Errorf("the list reversed renders %v, the list as given %v", got, given)
+	}
+	var names []string
+	for _, flag := range given[1:] {
+		name, _, _ := strings.Cut(strings.TrimPrefix(flag, "--"), "=")
+		names = append(names, name)
+	}
+	if !slices.IsSorted(names) {
+		t.Errorf("kube-apiserver runs %v, its flags out of the order of their names", given)
 	}
 }
 
@@ -458,10 +492,10 @@ func TestUpdatedCountsAvailableReplicasOfTheCurrentTemplate(t *testing.T) {
 		}
 		count := rolloutCount(d)
 		updated := "absent"
-		if count.Updated != nil {
-			updated = fmt.Sprint(*count.Updated)
+		if count.UpdatedReplicas != nil {
+			updated = fmt.Sprint(*count.UpdatedReplicas)
 		}
-		if got := fmt.Sprintf("%d/%d/%s", ptr.Deref(count.Total, -1), ptr.Deref(count.Ready, -1), updated); got != row.want {
+		if got := fmt.Sprintf("%d/%d/%s", ptr.Deref(count.DesiredReplicas, -1), ptr.Deref(count.ReadyReplicas, -1), updated); got != row.want {
 			t.Errorf("%s: total/ready/updated %s, want %s", row.name, got, row.want)
 		}
 	}
@@ -470,7 +504,7 @@ func TestUpdatedCountsAvailableReplicasOfTheCurrentTemplate(t *testing.T) {
 func platformNetwork(blocked ...string) egress.Network {
 	n := egress.Default()
 	for _, cidr := range blocked {
-		n.BlockedCIDRs = append(n.BlockedCIDRs, netip.MustParsePrefix(cidr))
+		n.BlockCIDRs = append(n.BlockCIDRs, netip.MustParsePrefix(cidr))
 	}
 	n.APIServerEgress = []networkingv1.NetworkPolicyEgressRule{{
 		To:    []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: "issuer"}}}},

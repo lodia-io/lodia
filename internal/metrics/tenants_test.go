@@ -79,17 +79,17 @@ func controlPlane(name string, uid int) *lodiav1alpha1.ControlPlane {
 	return &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "tenants", UID: types.UID(fmt.Sprintf("00000000-0000-0000-0000-%012d", uid)), Generation: 1},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version:  "v1.37.1",
-			Endpoint: lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
-			Network:  lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			Version:    "v1.37.1",
+			Endpoint:   lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
+			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 		},
 	}
 }
 
 func count(total, ready int32, updated ...int32) lodiav1alpha1.RolloutCount {
-	c := lodiav1alpha1.RolloutCount{Count: lodiav1alpha1.Count{Total: new(total), Ready: new(ready)}}
+	c := lodiav1alpha1.RolloutCount{DesiredReplicas: new(total), ReadyReplicas: new(ready)}
 	if len(updated) > 0 {
-		c.Updated = &updated[0]
+		c.UpdatedReplicas = &updated[0]
 	}
 	return c
 }
@@ -103,7 +103,7 @@ func components(apiServer, controllerManager, scheduler lodiav1alpha1.RolloutCou
 }
 
 func datastore(members lodiav1alpha1.RolloutCount) lodiav1alpha1.DatastoreStatus {
-	return lodiav1alpha1.DatastoreStatus{Endpoints: []lodiav1alpha1.HostPort{{Host: "etcd-client", Port: 2379}}, Members: members}
+	return lodiav1alpha1.DatastoreStatus{EtcdServers: []lodiav1alpha1.HostPort{{Host: "etcd-client", Port: 2379}}, RolloutCount: members}
 }
 
 func steady(cp *lodiav1alpha1.ControlPlane, version string) {
@@ -130,7 +130,7 @@ func gatewayHA(name string, uid int) *lodiav1alpha1.ControlPlane {
 	cp.Status.Components = components(count(3, 3, 3), count(2, 2, 2), count(2, 2, 1))
 	cp.Status.Datastore = datastore(count(3, 3, 3))
 	cp.Status.Nodes = lodiav1alpha1.NodesStatus{Count: lodiav1alpha1.Count{Total: new(int32(5)), Ready: new(int32(4))}}
-	cp.Status.Maintenance = &lodiav1alpha1.MaintenanceStatus{SlotSince: ago(10 * time.Minute)}
+	cp.Status.Maintenance = &lodiav1alpha1.MaintenanceStatus{SlotAcquireTime: ago(10 * time.Minute)}
 	return cp
 }
 
@@ -151,28 +151,28 @@ func golden() []client.Object {
 	})
 	restored.Status.Components = components(count(1, 1, 1), count(0, 0, 0), count(1, 1, 1))
 	restored.Status.Nodes = lodiav1alpha1.NodesStatus{Count: lodiav1alpha1.Count{Total: new(int32(0)), Ready: new(int32(0))}, OutdatedKubelets: new(int32(0))}
-	restored.Status.MemberRestore = lodiav1alpha1.MemberRestoreStatus{Member: "restored-etcd-0", DetectedAt: *ago(30 * time.Minute), From: lodiav1alpha1.MemberRestoreFromSnapshots}
+	restored.Status.MemberRestore = lodiav1alpha1.MemberRestoreStatus{Member: "restored-etcd-0", DetectionTime: *ago(30 * time.Minute), From: lodiav1alpha1.MemberRestoreFromSnapshots}
 
 	failed := controlPlane("failed", 4)
 	failed.Generation = 2
 	steady(failed, "v1.37.1")
 	failed.Status.Conditions = conditions(failed, map[string]state{lodiav1alpha1.ConditionProgressing: {metav1.ConditionFalse, lodiav1alpha1.ReasonMaintenanceFailed}})
 	failed.Status.Datastore = datastore(count(1, 1))
-	failed.Status.Maintenance = &lodiav1alpha1.MaintenanceStatus{SlotSince: ago(3 * time.Hour)}
-	failed.Status.MemberRestore = lodiav1alpha1.MemberRestoreStatus{Member: "failed-etcd-0", DetectedAt: *ago(2 * time.Hour), From: lodiav1alpha1.MemberRestoreFromEmpty, ReportedAt: ago(2 * time.Hour)}
+	failed.Status.Maintenance = &lodiav1alpha1.MaintenanceStatus{SlotAcquireTime: ago(3 * time.Hour)}
+	failed.Status.MemberRestore = lodiav1alpha1.MemberRestoreStatus{Member: "failed-etcd-0", DetectionTime: *ago(2 * time.Hour), From: lodiav1alpha1.MemberRestoreFromEmpty, ReportTime: ago(2 * time.Hour)}
 
 	queued := controlPlane("queued", 5)
 	steady(queued, "v1.37.1")
 	queued.Status.Conditions = conditions(queued, map[string]state{lodiav1alpha1.ConditionProgressing: {metav1.ConditionFalse, lodiav1alpha1.ReasonFleetLimit}})
 	queued.Status.Target.OperatorRevision = previous
-	queued.Status.Target.ScheduledFor = ago(20 * time.Minute)
+	queued.Status.Target.ScheduleTime = ago(20 * time.Minute)
 
 	upgrading := controlPlane("upgrading", 6)
 	upgrading.Generation = 4
 	steady(upgrading, "v1.36.4")
 	upgrading.Status.Conditions = conditions(upgrading, map[string]state{lodiav1alpha1.ConditionProgressing: {metav1.ConditionTrue, lodiav1alpha1.ReasonUpgrading}})
 	upgrading.Status.Target.Version = "v1.37.1"
-	upgrading.Status.Kubernetes.Upgrade = lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepAddons, StartedAt: *ago(40 * time.Minute)}
+	upgrading.Status.Kubernetes.Upgrade = lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepAddons, StartTime: *ago(40 * time.Minute)}
 	upgrading.Status.Nodes.OutdatedKubelets = new(int32(2))
 
 	paused := controlPlane("paused", 7)
@@ -181,7 +181,7 @@ func golden() []client.Object {
 	steady(paused, "v1.37.1")
 	paused.Status.ObservedGeneration = new(int64(4))
 	paused.Status.Conditions = conditions(paused, map[string]state{lodiav1alpha1.ConditionProgressing: {metav1.ConditionFalse, lodiav1alpha1.ReasonPaused}})
-	paused.Status.Maintenance = &lodiav1alpha1.MaintenanceStatus{SlotSince: ago(2 * time.Hour)}
+	paused.Status.Maintenance = &lodiav1alpha1.MaintenanceStatus{SlotAcquireTime: ago(2 * time.Hour)}
 
 	starting := controlPlane("starting", 10)
 	starting.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{RolloutCount: count(1, 0, 0)}}}
@@ -191,7 +191,7 @@ func golden() []client.Object {
 	steady(rolling, "v1.36.4")
 	rolling.Status.Conditions = conditions(rolling, map[string]state{lodiav1alpha1.ConditionProgressing: {metav1.ConditionTrue, lodiav1alpha1.ReasonUpgrading}})
 	rolling.Status.Target.Version = "v1.37.1"
-	rolling.Status.Kubernetes.Upgrade = lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepAPIServer, StartedAt: *ago(5 * time.Minute)}
+	rolling.Status.Kubernetes.Upgrade = lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepAPIServer, StartTime: *ago(5 * time.Minute)}
 	rolling.Status.Components = components(count(3, 2, 2), count(2, 1, 1), count(2, 2, 1))
 	rolling.Status.Datastore = datastore(count(3, 2, 1))
 
@@ -199,10 +199,10 @@ func golden() []client.Object {
 	steady(waiting, "v1.37.1")
 	waiting.Status.Conditions = conditions(waiting, map[string]state{lodiav1alpha1.ConditionProgressing: {metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForWindow}})
 	waiting.Status.Target.OperatorRevision = previous
-	waiting.Status.Target.ScheduledFor = &metav1.Time{Time: beyondAnyClock}
+	waiting.Status.Target.ScheduleTime = &metav1.Time{Time: beyondAnyClock}
 
 	overdue := controlPlane("overdue", 13)
-	overdue.Status.Target = &lodiav1alpha1.Target{Version: "v1.37.1", OperatorRevision: previous, ScheduledFor: ago(24 * time.Hour)}
+	overdue.Status.Target = &lodiav1alpha1.Target{Version: "v1.37.1", OperatorRevision: previous, ScheduleTime: ago(24 * time.Hour)}
 
 	deleting := controlPlane("deleting", 9)
 	deleting.DeletionTimestamp = ago(5 * time.Minute)

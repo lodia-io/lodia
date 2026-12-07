@@ -62,8 +62,8 @@ The Health controller protects a tenant's workloads from an outage between the c
   The operator refuses to start when:
   - the margin below is under 10 seconds, kept for a delay in Health's queue or the API: `silentAfter`, the period, 10.4 seconds, the renew deadline, the retry period and those 10 seconds add up to more than the grace period;
   - `silentAfter` is not above 10.4 seconds plus the period, which would call a healthy node silent;
-  - `holdFraction`, rounded to thousandths, is not above one half or is above one;
-  - the period, `releaseAfter` or `failuresBeforeFalse` is not positive.
+  - `nodeLeaseFailureFraction`, rounded to thousandths, is not above one half or is above one;
+  - the period, `releaseAfter` or `failureThreshold` is not positive.
 - **While Lodia holds the lease, `ControllersLeading` stays True**, reason `Held`: the hold is Lodia's own, so `Ready` does not drop for it.
 
 **The margin.**

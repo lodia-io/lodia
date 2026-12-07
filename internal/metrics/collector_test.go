@@ -81,7 +81,7 @@ func collectorOf(reader client.Reader, elected <-chan struct{}) *metrics.Collect
 	failures := metrics.NewProbeFailures()
 	failures.WithLabelValues(lodiav1alpha1.MetricProbeAPI).Add(3)
 	failures.WithLabelValues(lodiav1alpha1.MetricProbeTunnel).Inc()
-	return &metrics.Collector{Reader: reader, Druid: &etcddruid.Engine{}, Elected: elected, Revision: running, MaxConcurrentRollouts: 3, HoldFraction: 750, EtcdSample: samplesOf(nil), NodeCounts: goldenCounts, SampleLag: lag, ProbeFailures: failures}
+	return &metrics.Collector{Reader: reader, Druid: &etcddruid.Engine{}, Elected: elected, Revision: running, MaxConcurrentRollouts: 3, NodeLeaseFailureFraction: 750, EtcdSample: samplesOf(nil), NodeCounts: goldenCounts, SampleLag: lag, ProbeFailures: failures}
 }
 
 func TestEveryShapeOfControlPlaneMatchesTheGolden(t *testing.T) {
@@ -164,7 +164,7 @@ lodia_controlplane_condition{controlplane="young",namespace="tenants",status="Un
 func TestAnAbsentKubernetesVersionKeepsTheInfoSeries(t *testing.T) {
 	without := controlPlane("young", 10)
 	upgrading := controlPlane("stepping", 11)
-	upgrading.Status.Kubernetes = &lodiav1alpha1.KubernetesStatus{Upgrade: lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepAPIServer, StartedAt: *ago(time.Minute)}}
+	upgrading.Status.Kubernetes = &lodiav1alpha1.KubernetesStatus{Upgrade: lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepAPIServer, StartTime: *ago(time.Minute)}}
 	want := `
 # HELP lodia_controlplane_info 1 for every ControlPlane: its UID, status.kubernetes.version, empty while absent, and the member of spec.endpoint that is set.
 # TYPE lodia_controlplane_info gauge

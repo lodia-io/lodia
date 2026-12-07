@@ -30,7 +30,7 @@ import (
 
 func reports(apiServer string) map[string]any {
 	report := func(version string) map[string]any {
-		return map[string]any{"total": int64(2), "ready": int64(2), "updated": int64(2), "version": version}
+		return map[string]any{"desiredReplicas": int64(2), "readyReplicas": int64(2), "updatedReplicas": int64(2), "version": version}
 	}
 	return map[string]any{"components": map[string]any{
 		"apiServer":         report(apiServer),

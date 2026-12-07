@@ -9,7 +9,7 @@ spec:
   version: v1.37.1
   endpoint:
     loadBalancer: {}
-  network:
+  networking:
     serviceCIDRs: [10.96.0.0/16]
     podCIDRs: [10.244.0.0/16]
   apiServer:

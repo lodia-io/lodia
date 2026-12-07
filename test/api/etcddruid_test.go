@@ -18,12 +18,12 @@ import (
 
 var etcdFields = []struct{ class, etcd string }{
 	{"spec.etcd.quotaBackendBytes", "spec.etcd.quota"},
-	{"spec.etcd.autoCompaction.mode", "spec.sharedConfig.autoCompactionMode"},
-	{"spec.etcd.autoCompaction.retention", "spec.sharedConfig.autoCompactionRetention"},
-	{"spec.etcd.defragmentation.schedule", "spec.etcd.defragmentationSchedule"},
+	{"spec.etcd.autoCompactionMode", "spec.sharedConfig.autoCompactionMode"},
+	{"spec.etcd.autoCompactionRetention", "spec.sharedConfig.autoCompactionRetention"},
+	{"spec.etcd.defragmentationSchedule", "spec.etcd.defragmentationSchedule"},
 	{"spec.etcd.resources", "spec.etcd.resources"},
 	{"spec.etcd.sidecarResources", "spec.backup.resources"},
-	{"spec.storage.className", "spec.storageClass"},
+	{"spec.storage.storageClassName", "spec.storageClass"},
 	{"spec.storage.size", "spec.storageCapacity"},
 	{"spec.backup.store.provider", "spec.backup.store.provider"},
 	{"spec.backup.store.bucket", "spec.backup.store.container"},

@@ -148,18 +148,18 @@ Once each is `Ready` and `Idle`, every part reporting the suite's operator revis
 1. The suite builds the operator again under its `VERSION` with `-b`, from a copy of the tree with [`testdata/build-b.patch`](testdata/build-b.patch) applied, and fails if it no longer applies: B's Datastore renders the annotation `lodia.io/e2e-build` on the `Etcd`'s client Service, and B's Tenant puts it on the ClusterRole `kubeadm:get-nodes` in the tenant.
    It builds the signer under the tag `e2e-b`, since ko builds reproducibly and the same signer built again is the same image; the chart upgrades to both with `--reuse-values`, and a running replica of build B takes the Lease `lodia.io`.
 2. Within 3 minutes of that, `open` and `anytime` report revision B, `B`'s `VERSION` and a digest, in every `components.*`, `addons` and `datastore`, their API server's template runs signer B, they were seen `Maintaining` and are `Idle`, and their `Etcd` and that ClusterRole carry B's annotation.
-3. `closed` is `WaitingForWindow`, `target.scheduledFor` its window's start, its revision A and every part reporting revision A, from its first such status on and for 2 more minutes, and nothing recorded of it changed; no status of the three was seen with `Ready` other than True.
+3. `closed` is `WaitingForWindow`, `target.scheduleTime` its window's start, its revision A and every part reporting revision A, from its first such status on and for 2 more minutes, and nothing recorded of it changed; no status of the three was seen with `Ready` other than True.
 4. An edit of `closed`'s `addons.coreDNS.replicas` grants it revision B within 30 seconds, and its API server rolls to signer B, while it was never seen `Maintaining` by a watch that stayed unbroken.
 
 ## Nightly: the fleet limit
 
 `TestFleetLimitInQueueOrder` (`make e2e-maintenance E2E_MAINTENANCE_TEST=TestFleetLimitInQueueOrder`), in the same build tag, runs in [`nightly-upgrade.yml`](../../.github/workflows/nightly-upgrade.yml) as a job of its own.
 Four `ControlPlane`s without a window turn `Ready`; the chart upgrades to build B, as in G5, with `fleet.maxConcurrentRollouts` 1.
-The test wants all four at revision B and `Idle` within 20 minutes, the watch of every `ControlPlane` unbroken, and over the statuses it delivered, in the order they were written: never two holding a slot at once, `status.maintenance.slotSince` present, none `MaintenanceFailed`, one slot granted to each, and each grant to the first, by `target.scheduledFor`, namespace and name, of the tenants then waiting, a tenant waiting while its `target.scheduledFor` is present and at or before the time the watch delivered its status.
+The test wants all four at revision B and `Idle` within 20 minutes, the watch of every `ControlPlane` unbroken, and over the statuses it delivered, in the order they were written: never two holding a slot at once, `status.maintenance.slotAcquireTime` present, none `MaintenanceFailed`, one slot granted to each, and each grant to the first, by `target.scheduleTime`, namespace and name, of the tenants then waiting, a tenant waiting while its `target.scheduleTime` is present and at or before the time the watch delivered its status.
 The first grant finds none waiting: tenants without a window become eligible in their first passes, and the first to reach the semaphore takes the slot.
-A later grant finds none waiting only for a tenant seen waiting before, whose `Ready` dropped while it waited: that wait has no `target.scheduledFor`, and its pass once `Ready` is back takes a slot nobody else waits for.
-A `FleetLimit` status without a `target.scheduledFor` at or before its time fails the test, since every wait for a slot carries one.
-The four become eligible within one second, so the order by `target.scheduledFor` across seconds is held by the envtest `TestTheQueueGoesByScheduledForNamespaceAndName` in `internal/controller/lifecycle`.
+A later grant finds none waiting only for a tenant seen waiting before, whose `Ready` dropped while it waited: that wait has no `target.scheduleTime`, and its pass once `Ready` is back takes a slot nobody else waits for.
+A `FleetLimit` status without a `target.scheduleTime` at or before its time fails the test, since every wait for a slot carries one.
+The four become eligible within one second, so the order by `target.scheduleTime` across seconds is held by the envtest `TestTheQueueGoesByScheduleTimeNamespaceAndName` in `internal/controller/lifecycle`.
 
 ## Nightly: etcd-druid upgraded across a patch
 
@@ -229,7 +229,7 @@ The credentials go into `lodia-system` as `accessKeyID`, `secretAccessKey`, `reg
 1. The `ControlPlane` `a`, in `nodePort` mode, turns `Ready`, and `BackupReady` True, `BackupSucceeded`.
 2. In `a`, the test writes two namespaces with three Secrets of 32 random bytes and a ConfigMap each, whose data hashes it logs, a CRD and one object, a Role and its binding, and what binds a cluster to its world: a bootstrap token, a Node `source-node` with its Lease and a CSR, a LoadBalancer Service, a PersistentVolume with the `Delete` policy and a CronJob.
    It keeps `a`'s cluster and client CAs and a token of the ServiceAccount `restore-a/default`.
-3. The NetworkPolicy `a-etcd-copy` selects the pod of the `Backup`'s copy Job, and the `Backup` `a-1` turns `Ready`, `Completed`: its `status.source` is `a`'s UID, its prefix `e2e/<namespace UID>/backups/<Backup UID>`, its seal at a revision; it carries its UID in `lodia.io/sealed-uid` and the finalizer `lodia.io/restore-source`, `a-1.encryption-config` is immutable and controlled by it, and its two tasks are gone.
+3. The NetworkPolicy `a-etcd-copy` selects the pod of the `Backup`'s copy Job, and the `Backup` `a-1` turns `Ready`, `Completed`: its `status.sourceRef` is `a`'s UID, its prefix `e2e/<namespace UID>/backups/<Backup UID>`, its seal at a revision; it carries its UID in `lodia.io/sealed-uid` and the finalizer `lodia.io/restore-source`, `a-1.encryption-config` is immutable and controlled by it, and its two tasks are gone.
    An `amazon/aws-cli` Job lists the bucket under that prefix, which must hold a full snapshot whose last revision, the third field of the object name `Full-<start>-<last>-<time>` ([snapstore.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/types/snapstore.go#L119-L121)), is at least the seal's.
 4. The test writes the ConfigMap `restore-a/after-backup` in `a`.
 5. The `ControlPlane` `b`, with `a`'s namespace, class, version and network and `restoreFrom.backupRef` `a-1`, `Pending` by default, turns `DatastoreReady` True with `status.restore` naming `a-1` and `a`, and `APIServerReady` True with its controller manager held at 0 replicas; `AddonsApplied` turns True, `ControllersLeading` False, `AwaitingRelease`, naming the LoadBalancer Service, the PersistentVolume and the CronJob, and `Ready` is False.
@@ -310,9 +310,9 @@ It sets no `event-ttl`, so the Event below lives on its lease for an hour ([opti
    The test ends the restore at the initializer's line: the restorer logs `Restoration complete.` only past the first delta snapshot ([restorer.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapshot/restorer/restorer.go#L250-L253)).
 6. The tenant serves the marker and the Event with the UIDs and data they had.
    The test logs the time from the pod's start to its `Ready` and to the tenant's `Ready`, the number of delta snapshots and the span of the restore in the log.
-7. A get of `e2e-lost`, which etcd answers, is NotFound; `status.memberRestore` reads `from: Snapshots` with `reportedAt` set, and within five minutes of its `detectedAt` the tenant lists `e2e-lost` no more and `e2e-probe` has a ReplicaSet.
+7. A get of `e2e-lost`, which etcd answers, is NotFound; `status.memberRestore` reads `from: Snapshots` with `reportTime` set, and within five minutes of its `detectionTime` the tenant lists `e2e-lost` no more and `e2e-probe` has a ReplicaSet.
    Without the roll the API server lists `e2e-lost` from its watch cache, and the controller manager never sees `e2e-probe`.
-   A `Warning` event `MemberRestored` from `lodia.io/datastore` regards the `ControlPlane`, and then `DatastoreReady` reads `Ready` with the three `status.components.*.memberRestoreDetectedAt` at `detectedAt`.
+   A `Warning` event `MemberRestored` from `lodia.io/datastore` regards the `ControlPlane`, and then `DatastoreReady` reads `Ready` with the three `status.components.*.memberRestoreDetectionTime` at `detectionTime`.
 8. The member Lease's holder, `<member ID>:<cluster ID>:<role>` ([identity.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/member/identity.go#L41-L49)), names another member than before the loss, under the cluster ID of a restore from snapshots that `internal/etcddruid` holds: only a real etcd-druid shows which names its sidecar restores under.
 
 ## The gateway gate
@@ -393,7 +393,7 @@ The four tenants run in order, each in a feature of its own that deletes the ten
 3. `team-lb-name`: `host` and `konnectivity.host` are `api.team-lb-name.lodia.test`, and both Services pin one address of the pool beside one sharing key, as the first tenant's do.
    `status.endpoint` is the name, in the cluster `240.0.0.1:6443`, before the DNS container has a record, and `LoadBalancerReady` is True, `Ready`, since MetalLB gave the Services the address and a name is not compared, while `Reachable` and `Ready` are False, `ExternalProbeFailed`.
    Once the test points the record at the address MetalLB gave, the tenant is `Ready` and `status.endpoint` is as it was.
-4. `team-lb-discovered`: no `host` and no `konnectivity.host`, and a `class` no controller serves, so both Services stay without an address and no endpoint is published: `LoadBalancerReady` is False, `WaitingForLoadBalancer`, `APIServerReady` is False, `WaitingForEndpoint`.
+4. `team-lb-discovered`: no `host` and no `konnectivity.host`, and a `loadBalancerClass` no controller serves, so both Services stay without an address and no endpoint is published: `LoadBalancerReady` is False, `WaitingForLoadBalancer`, `APIServerReady` is False, `WaitingForEndpoint`.
    The test creates a Service of its own of type LoadBalancer over the API server's pods, with the ports 443 and 8132, and MetalLB gives it an address.
    It points the record `api.team-lb-discovered.lodia.test` at that address and writes the name into both of the tenant's Services' `status.loadBalancer.ingress`, as a cloud's controller would.
    `status.endpoint` is the name at 443 and at 8132, `LoadBalancerReady` is True, `Ready`, and the tenant turns `Ready`.

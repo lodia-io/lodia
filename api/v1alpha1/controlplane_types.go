@@ -48,28 +48,29 @@ type ControlPlaneList struct {
 // ControlPlaneSpec is what the owner of the cluster wants.
 // +kubebuilder:validation:XValidation:rule="!has(self.highAvailability) || !has(self.apiServer) || !has(self.apiServer.replicas) || self.apiServer.replicas >= 2",message="highAvailability runs at least two API servers"
 // +kubebuilder:validation:XValidation:rule="!has(self.apiServer) || !has(self.apiServer.advertiseAddress) || (has(self.endpoint.gateway) || has(self.endpoint.loadBalancer) && (!has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host)))",message="apiServer.advertiseAddress is set only where apiserver-proxy runs: with endpoint.gateway, or with endpoint.loadBalancer unless its host is an IP address"
-// +kubebuilder:validation:XValidation:rule="!has(self.apiServer) || !has(self.apiServer.advertiseAddress) || !isIP(self.apiServer.advertiseAddress) || !isCIDR(self.network.serviceCIDRs[0]) || ip(self.apiServer.advertiseAddress).family() == cidr(self.network.serviceCIDRs[0]).ip().family()",message="apiServer.advertiseAddress must be of the family of the first service range"
-// +kubebuilder:validation:XValidation:rule="!(has(self.endpoint.gateway) || has(self.endpoint.loadBalancer) && (!has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host))) || has(self.apiServer) && has(self.apiServer.advertiseAddress) || !isCIDR(self.network.serviceCIDRs[0]) || cidr(self.network.serviceCIDRs[0]).ip().family() == 4",message="an IPv6 first service range needs apiServer.advertiseAddress where apiserver-proxy runs, since the address has no IPv6 default"
-// +kubebuilder:validation:XValidation:rule="(has(self.apiServer) && has(self.apiServer.advertiseAddress) ? [self.apiServer.advertiseAddress] : (has(self.endpoint.gateway) || has(self.endpoint.loadBalancer) && (!has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host))) ? ['240.0.0.1'] : []).all(a, !isIP(a) || !(self.network.serviceCIDRs + self.network.podCIDRs).exists(c, isCIDR(c) && cidr(c).containsIP(a)))",message="the advertise address, apiServer.advertiseAddress or 240.0.0.1 where apiserver-proxy runs, must lie outside the service and pod ranges"
+// +kubebuilder:validation:XValidation:rule="!has(self.apiServer) || !has(self.apiServer.advertiseAddress) || !isIP(self.apiServer.advertiseAddress) || !isCIDR(self.networking.serviceCIDRs[0]) || ip(self.apiServer.advertiseAddress).family() == cidr(self.networking.serviceCIDRs[0]).ip().family()",message="apiServer.advertiseAddress must be of the family of the first service range"
+// +kubebuilder:validation:XValidation:rule="!(has(self.endpoint.gateway) || has(self.endpoint.loadBalancer) && (!has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host))) || has(self.apiServer) && has(self.apiServer.advertiseAddress) || !isCIDR(self.networking.serviceCIDRs[0]) || cidr(self.networking.serviceCIDRs[0]).ip().family() == 4",message="an IPv6 first service range needs apiServer.advertiseAddress where apiserver-proxy runs, since the address has no IPv6 default"
+// +kubebuilder:validation:XValidation:rule="(has(self.apiServer) && has(self.apiServer.advertiseAddress) ? [self.apiServer.advertiseAddress] : (has(self.endpoint.gateway) || has(self.endpoint.loadBalancer) && (!has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host))) ? ['240.0.0.1'] : []).all(a, !isIP(a) || !(self.networking.serviceCIDRs + self.networking.podCIDRs).exists(c, isCIDR(c) && cidr(c).containsIP(a)))",message="the advertise address, apiServer.advertiseAddress or 240.0.0.1 where apiserver-proxy runs, must lie outside the service and pod ranges"
 // +kubebuilder:validation:XValidation:rule="!(has(self.endpoint.gateway) || has(self.endpoint.loadBalancer) && (!has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host))) || (has(self.apiServer) && has(self.apiServer.advertiseAddress) ? has(oldSelf.apiServer) && has(oldSelf.apiServer.advertiseAddress) && oldSelf.apiServer.advertiseAddress == self.apiServer.advertiseAddress : !has(oldSelf.apiServer) || !has(oldSelf.apiServer.advertiseAddress))",message="apiServer.advertiseAddress is immutable"
-// +kubebuilder:validation:XValidation:rule="!has(self.endpoint.loadBalancer) || !has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host) || !isCIDR(self.network.serviceCIDRs[0]) || ip(self.endpoint.loadBalancer.host).family() == cidr(self.network.serviceCIDRs[0]).ip().family()",message="endpoint.loadBalancer.host, an IP address, must be of the family of the first service range"
-// +kubebuilder:validation:XValidation:rule="!has(self.endpoint.loadBalancer) || !has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host) || !(self.network.serviceCIDRs + self.network.podCIDRs).exists(c, isCIDR(c) && cidr(c).containsIP(self.endpoint.loadBalancer.host))",message="endpoint.loadBalancer.host, an IP address, must lie outside the service and pod ranges"
-// +kubebuilder:validation:XValidation:rule="!(has(self.endpoint.loadBalancer) && has(self.endpoint.loadBalancer.konnectivity) && has(self.endpoint.loadBalancer.konnectivity.host) && isIP(self.endpoint.loadBalancer.konnectivity.host)) || self.network.podCIDRs.exists(c, isCIDR(c) && cidr(c).ip().family() == ip(self.endpoint.loadBalancer.konnectivity.host).family())",message="endpoint.loadBalancer.konnectivity.host, an IP address, must be of the family of a pod range, which the agents dial it from"
-// +kubebuilder:validation:XValidation:rule="!(has(self.endpoint.loadBalancer) && has(self.endpoint.loadBalancer.konnectivity) && has(self.endpoint.loadBalancer.konnectivity.host) && isIP(self.endpoint.loadBalancer.konnectivity.host)) || !(self.network.serviceCIDRs + self.network.podCIDRs).exists(c, isCIDR(c) && cidr(c).containsIP(self.endpoint.loadBalancer.konnectivity.host))",message="endpoint.loadBalancer.konnectivity.host, an IP address, must lie outside the service and pod ranges"
+// +kubebuilder:validation:XValidation:rule="has(self.apiServer) && has(self.apiServer.certSANs) ? has(oldSelf.apiServer) && has(oldSelf.apiServer.certSANs) && oldSelf.apiServer.certSANs == self.apiServer.certSANs : !has(oldSelf.apiServer) || !has(oldSelf.apiServer.certSANs)",message="apiServer.certSANs is immutable in v1alpha1"
+// +kubebuilder:validation:XValidation:rule="!has(self.endpoint.loadBalancer) || !has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host) || !isCIDR(self.networking.serviceCIDRs[0]) || ip(self.endpoint.loadBalancer.host).family() == cidr(self.networking.serviceCIDRs[0]).ip().family()",message="endpoint.loadBalancer.host, an IP address, must be of the family of the first service range"
+// +kubebuilder:validation:XValidation:rule="!has(self.endpoint.loadBalancer) || !has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host) || !(self.networking.serviceCIDRs + self.networking.podCIDRs).exists(c, isCIDR(c) && cidr(c).containsIP(self.endpoint.loadBalancer.host))",message="endpoint.loadBalancer.host, an IP address, must lie outside the service and pod ranges"
+// +kubebuilder:validation:XValidation:rule="!(has(self.endpoint.loadBalancer) && has(self.endpoint.loadBalancer.konnectivity) && has(self.endpoint.loadBalancer.konnectivity.host) && isIP(self.endpoint.loadBalancer.konnectivity.host)) || self.networking.podCIDRs.exists(c, isCIDR(c) && cidr(c).ip().family() == ip(self.endpoint.loadBalancer.konnectivity.host).family())",message="endpoint.loadBalancer.konnectivity.host, an IP address, must be of the family of a pod range, which the agents dial it from"
+// +kubebuilder:validation:XValidation:rule="!(has(self.endpoint.loadBalancer) && has(self.endpoint.loadBalancer.konnectivity) && has(self.endpoint.loadBalancer.konnectivity.host) && isIP(self.endpoint.loadBalancer.konnectivity.host)) || !(self.networking.serviceCIDRs + self.networking.podCIDRs).exists(c, isCIDR(c) && cidr(c).containsIP(self.endpoint.loadBalancer.konnectivity.host))",message="endpoint.loadBalancer.konnectivity.host, an IP address, must lie outside the service and pod ranges"
 // +kubebuilder:validation:XValidation:rule="!(has(self.endpoint.loadBalancer) && has(self.endpoint.loadBalancer.konnectivity) && has(self.endpoint.loadBalancer.konnectivity.host) && isIP(self.endpoint.loadBalancer.konnectivity.host)) || !(has(self.apiServer) && has(self.apiServer.advertiseAddress) ? self.endpoint.loadBalancer.konnectivity.host == self.apiServer.advertiseAddress : (!has(self.endpoint.loadBalancer.host) || !isIP(self.endpoint.loadBalancer.host)) && self.endpoint.loadBalancer.konnectivity.host == '240.0.0.1')",message="endpoint.loadBalancer.konnectivity.host cannot be the advertise address, apiServer.advertiseAddress or 240.0.0.1 where apiserver-proxy runs, where the agents' own node answers on 6443 alone"
 // +kubebuilder:validation:XValidation:rule="has(self.restoreFrom) == has(oldSelf.restoreFrom)",message="restoreFrom can be set only when the ControlPlane is created, and never removed"
-// +kubebuilder:validation:XValidation:rule="has(self.datastore) == has(oldSelf.datastore) && (!has(self.datastore) || self.datastore.className == oldSelf.datastore.className)",message="datastore.className is immutable in v1alpha1"
-// +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.extraArgs) || !('node-cidr-mask-size' in self.controllerManager.extraArgs) || size(self.network.podCIDRs) == 1",message="kube-controller-manager refuses node-cidr-mask-size with two pod ranges: use node-cidr-mask-size-ipv4 and node-cidr-mask-size-ipv6"
-// +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.extraArgs) || !('node-cidr-mask-size-ipv4' in self.controllerManager.extraArgs) || size(self.network.podCIDRs) != 1 || !isCIDR(self.network.podCIDRs[0]) || cidr(self.network.podCIDRs[0]).ip().family() == 4",message="kube-controller-manager refuses node-cidr-mask-size-ipv4 with an IPv6 pod range alone"
-// +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.extraArgs) || !('node-cidr-mask-size-ipv6' in self.controllerManager.extraArgs) || size(self.network.podCIDRs) != 1 || !isCIDR(self.network.podCIDRs[0]) || cidr(self.network.podCIDRs[0]).ip().family() == 6",message="kube-controller-manager refuses node-cidr-mask-size-ipv6 with an IPv4 pod range alone"
-// +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.extraArgs) || !('node-cidr-mask-size' in self.controllerManager.extraArgs) || !isCIDR(self.network.podCIDRs[0]) || cidr(self.network.podCIDRs[0]).ip().family() == 6 || int(self.controllerManager.extraArgs['node-cidr-mask-size']) <= 32",message="node-cidr-mask-size beside an IPv4 pod range is at most 32, the length of an IPv4 address: kube-controller-manager allocates no node range from a longer mask, and says nothing"
-// +kubebuilder:validation:XValidation:rule="self.network.podCIDRs.all(c, !isCIDR(c) || (cidr(c).ip().family() == 4 ? cidr(c).prefixLength() <= (has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size-ipv4' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size-ipv4']) : has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size']) : 24) : cidr(c).prefixLength() <= (has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size-ipv6' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size-ipv6']) : has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size']) : 64) && (has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size-ipv6' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size-ipv6']) : has(self.controllerManager) && has(self.controllerManager.extraArgs) && 'node-cidr-mask-size' in self.controllerManager.extraArgs ? int(self.controllerManager.extraArgs['node-cidr-mask-size']) : 64) - cidr(c).prefixLength() <= 16))",message="kube-controller-manager refuses a pod range narrower than the node mask of its family, 24 for IPv4 and 64 for IPv6 unless controllerManager.extraArgs sets it, and an IPv6 range more than 16 bits wider than it"
+// +kubebuilder:validation:XValidation:rule="has(self.datastoreClassName) == has(oldSelf.datastoreClassName) && (!has(self.datastoreClassName) || self.datastoreClassName == oldSelf.datastoreClassName)",message="datastoreClassName is immutable in v1alpha1"
+// +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.extraArgs) || !self.controllerManager.extraArgs.exists(a, a.name == 'node-cidr-mask-size') || size(self.networking.podCIDRs) == 1",message="kube-controller-manager refuses node-cidr-mask-size with two pod ranges: use node-cidr-mask-size-ipv4 and node-cidr-mask-size-ipv6"
+// +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.extraArgs) || !self.controllerManager.extraArgs.exists(a, a.name == 'node-cidr-mask-size-ipv4') || size(self.networking.podCIDRs) != 1 || !isCIDR(self.networking.podCIDRs[0]) || cidr(self.networking.podCIDRs[0]).ip().family() == 4",message="kube-controller-manager refuses node-cidr-mask-size-ipv4 with an IPv6 pod range alone"
+// +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.extraArgs) || !self.controllerManager.extraArgs.exists(a, a.name == 'node-cidr-mask-size-ipv6') || size(self.networking.podCIDRs) != 1 || !isCIDR(self.networking.podCIDRs[0]) || cidr(self.networking.podCIDRs[0]).ip().family() == 6",message="kube-controller-manager refuses node-cidr-mask-size-ipv6 with an IPv4 pod range alone"
+// +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.extraArgs) || !self.controllerManager.extraArgs.exists(a, a.name == 'node-cidr-mask-size') || !isCIDR(self.networking.podCIDRs[0]) || cidr(self.networking.podCIDRs[0]).ip().family() == 6 || self.controllerManager.extraArgs.filter(a, a.name == 'node-cidr-mask-size').map(a, int(a.value))[0] <= 32",message="node-cidr-mask-size beside an IPv4 pod range is at most 32, the length of an IPv4 address: kube-controller-manager allocates no node range from a longer mask, and says nothing"
+// +kubebuilder:validation:XValidation:rule="self.networking.podCIDRs.all(c, !isCIDR(c) || (cidr(c).ip().family() == 4 ? cidr(c).prefixLength() <= (has(self.controllerManager) && has(self.controllerManager.extraArgs) && self.controllerManager.extraArgs.exists(a, a.name == 'node-cidr-mask-size-ipv4') ? self.controllerManager.extraArgs.filter(a, a.name == 'node-cidr-mask-size-ipv4').map(a, int(a.value))[0] : has(self.controllerManager) && has(self.controllerManager.extraArgs) && self.controllerManager.extraArgs.exists(a, a.name == 'node-cidr-mask-size') ? self.controllerManager.extraArgs.filter(a, a.name == 'node-cidr-mask-size').map(a, int(a.value))[0] : 24) : cidr(c).prefixLength() <= (has(self.controllerManager) && has(self.controllerManager.extraArgs) && self.controllerManager.extraArgs.exists(a, a.name == 'node-cidr-mask-size-ipv6') ? self.controllerManager.extraArgs.filter(a, a.name == 'node-cidr-mask-size-ipv6').map(a, int(a.value))[0] : has(self.controllerManager) && has(self.controllerManager.extraArgs) && self.controllerManager.extraArgs.exists(a, a.name == 'node-cidr-mask-size') ? self.controllerManager.extraArgs.filter(a, a.name == 'node-cidr-mask-size').map(a, int(a.value))[0] : 64) && (has(self.controllerManager) && has(self.controllerManager.extraArgs) && self.controllerManager.extraArgs.exists(a, a.name == 'node-cidr-mask-size-ipv6') ? self.controllerManager.extraArgs.filter(a, a.name == 'node-cidr-mask-size-ipv6').map(a, int(a.value))[0] : has(self.controllerManager) && has(self.controllerManager.extraArgs) && self.controllerManager.extraArgs.exists(a, a.name == 'node-cidr-mask-size') ? self.controllerManager.extraArgs.filter(a, a.name == 'node-cidr-mask-size').map(a, int(a.value))[0] : 64) - cidr(c).prefixLength() <= 16))",message="kube-controller-manager refuses a pod range narrower than the node mask of its family, 24 for IPv4 and 64 for IPv6 unless controllerManager.extraArgs sets it, and an IPv6 range more than 16 bits wider than it"
 // +kubebuilder:validation:XValidation:rule="(has(self.apiServer) && has(self.apiServer.encryption) && has(self.apiServer.encryption.provider) ? self.apiServer.encryption.provider : 'secretbox') == (has(oldSelf.apiServer) && has(oldSelf.apiServer.encryption) && has(oldSelf.apiServer.encryption.provider) ? oldSelf.apiServer.encryption.provider : 'secretbox')",message="apiServer.encryption.provider is immutable, an absent one counting as secretbox: with another provider first, an API server that has not reloaded the configuration cannot read what one that has writes"
 // +kubebuilder:validation:XValidation:rule="!has(self.serviceAccount) || !has(self.serviceAccount.issuer) || !has(self.apiServer) || !has(self.apiServer.authentication) || !has(self.apiServer.authentication.jwt) || !self.apiServer.authentication.jwt.exists(a, a.issuer.url == self.serviceAccount.issuer)",message="kube-apiserver refuses a JWT issuer.url equal to serviceAccount.issuer"
-// +kubebuilder:validation:XValidation:rule="has(self.serviceAccount) && (has(self.serviceAccount.issuer) || has(self.serviceAccount.discovery)) || !has(self.apiServer) || !has(self.apiServer.authentication) || !has(self.apiServer.authentication.jwt) || !self.apiServer.authentication.jwt.exists(a, a.issuer.url == 'https://kubernetes.default.svc.' + self.network.clusterDomain)",message="kube-apiserver refuses a JWT issuer.url equal to the default ServiceAccount issuer, https://kubernetes.default.svc.<network.clusterDomain>, which signs while serviceAccount sets neither issuer nor discovery"
+// +kubebuilder:validation:XValidation:rule="has(self.serviceAccount) && (has(self.serviceAccount.issuer) || has(self.serviceAccount.discovery)) || !has(self.apiServer) || !has(self.apiServer.authentication) || !has(self.apiServer.authentication.jwt) || !self.apiServer.authentication.jwt.exists(a, a.issuer.url == 'https://kubernetes.default.svc.' + self.networking.clusterDomain)",message="kube-apiserver refuses a JWT issuer.url equal to the default ServiceAccount issuer, https://kubernetes.default.svc.<networking.clusterDomain>, which signs while serviceAccount sets neither issuer nor discovery"
 // +kubebuilder:validation:XValidation:rule="!has(self.controllerManager) || !has(self.controllerManager.featureGates) || self.controllerManager.featureGates.all(g, has(self.apiServer) && has(self.apiServer.featureGates) && g in self.apiServer.featureGates && self.apiServer.featureGates[g] == self.controllerManager.featureGates[g])",message="controllerManager.featureGates sets a gate that apiServer.featureGates does not set to the same value: a feature needs its gate on every component it spans, and kube-apiserver serves the APIs the controller manager reads",messageExpression="'controllerManager.featureGates sets ' + self.controllerManager.featureGates.filter(g, (!has(self.apiServer) || !has(self.apiServer.featureGates) || !(g in self.apiServer.featureGates) || self.apiServer.featureGates[g] != self.controllerManager.featureGates[g]) && !self.controllerManager.featureGates.exists(h, h < g && (!has(self.apiServer) || !has(self.apiServer.featureGates) || !(h in self.apiServer.featureGates) || self.apiServer.featureGates[h] != self.controllerManager.featureGates[h])))[0] + ', which apiServer.featureGates must set to the same value: a feature needs its gate on every component it spans, and kube-apiserver serves the APIs the controller manager reads'"
 // +kubebuilder:validation:XValidation:rule="!(has(self.scheduler) && has(self.scheduler.featureGates) && 'CoordinatedLeaderElection' in self.scheduler.featureGates && self.scheduler.featureGates['CoordinatedLeaderElection']) || has(self.apiServer) && has(self.apiServer.featureGates) && 'CoordinatedLeaderElection' in self.apiServer.featureGates && self.apiServer.featureGates['CoordinatedLeaderElection']",message="CoordinatedLeaderElection on the scheduler needs it on kube-apiserver too: a component with the gate only renews a Lease that kube-apiserver's election gives it, which kube-apiserver without the gate never does, so the component never leads"
-// +kubebuilder:validation:XValidation:rule="!(has(self.apiServer) && has(self.apiServer.featureGates) && 'CoordinatedLeaderElection' in self.apiServer.featureGates && self.apiServer.featureGates['CoordinatedLeaderElection']) || has(self.apiServer.extraArgs) && 'runtime-config' in self.apiServer.extraArgs && self.apiServer.extraArgs['runtime-config'].matches('(^|,)coordination[.]k8s[.]io/v1beta1=true(,|$)') && !self.apiServer.extraArgs['runtime-config'].matches('(^|,)coordination[.]k8s[.]io/v1beta1(/leasecandidates)?=false(,|$)')",message="CoordinatedLeaderElection on kube-apiserver needs apiServer.extraArgs' runtime-config to hold coordination.k8s.io/v1beta1=true and to turn neither it nor its leasecandidates off: kube-apiserver waits for its informer of LeaseCandidates, which that group version serves, and is never ready without it"
+// +kubebuilder:validation:XValidation:rule="!(has(self.apiServer) && has(self.apiServer.featureGates) && 'CoordinatedLeaderElection' in self.apiServer.featureGates && self.apiServer.featureGates['CoordinatedLeaderElection']) || has(self.apiServer.extraArgs) && self.apiServer.extraArgs.exists(a, a.name == 'runtime-config' && a.value.matches('(^|,)coordination[.]k8s[.]io/v1beta1=true(,|$)') && !a.value.matches('(^|,)coordination[.]k8s[.]io/v1beta1(/leasecandidates)?=false(,|$)'))",message="CoordinatedLeaderElection on kube-apiserver needs apiServer.extraArgs' runtime-config to hold coordination.k8s.io/v1beta1=true and to turn neither it nor its leasecandidates off: kube-apiserver waits for its informer of LeaseCandidates, which that group version serves, and is never ready without it"
 type ControlPlaneSpec struct {
 	// version is the Kubernetes version, vMAJOR.MINOR.PATCH, any patch of a
 	// minor Lodia runs. The minor never decreases; Lodia upgrades one minor
@@ -86,19 +87,21 @@ type ControlPlaneSpec struct {
 	// +optional
 	HighAvailability HighAvailability `json:"highAvailability,omitzero"`
 
-	// datastore is where the cluster's data lives: an etcd of the tenant's
-	// own.
+	// datastoreClassName names the DatastoreClass the tenant's own etcd is
+	// built from; absent, the default class.
 	// +optional
-	Datastore DatastoreSettings `json:"datastore,omitzero"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	DatastoreClassName string `json:"datastoreClassName,omitempty"`
 
 	// endpoint is how nodes, people and pods reach the API server.
 	// +required
 	Endpoint Endpoint `json:"endpoint,omitzero"`
 
-	// network holds the tenant cluster's address ranges.
+	// networking holds the tenant cluster's address ranges.
 	// +required
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="network is immutable"
-	Network Network `json:"network,omitzero"`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="networking is immutable"
+	Networking Networking `json:"networking,omitzero"`
 
 	// apiServer configures kube-apiserver.
 	// +optional
@@ -160,22 +163,12 @@ type HighAvailability struct {
 // +kubebuilder:validation:Enum=Node;Zone
 type FailureTolerance string
 
-// DatastoreSettings is how the tenant's etcd is built.
-// +kubebuilder:validation:MinProperties=1
-type DatastoreSettings struct {
-	// className names the DatastoreClass the etcd is built from.
-	// +optional
-	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=253
-	ClassName string `json:"className,omitempty"`
-}
-
 // Endpoint is exactly one of Gateway, LoadBalancer and NodePort. It cannot
 // change but for the load balancer's annotations and source ranges and
 // konnectivity's annotations.
 // +kubebuilder:validation:MinProperties=1
 // +kubebuilder:validation:XValidation:rule="[has(self.gateway), has(self.loadBalancer), has(self.nodePort)].filter(x, x).size() == 1",message="set exactly one of gateway, loadBalancer and nodePort"
-// +kubebuilder:validation:XValidation:rule="[has(self.gateway), has(self.loadBalancer), has(self.nodePort), has(self.certSANs)] == [has(oldSelf.gateway), has(oldSelf.loadBalancer), has(oldSelf.nodePort), has(oldSelf.certSANs)] && (!has(self.gateway) || self.gateway == oldSelf.gateway) && (!has(self.loadBalancer) || [has(self.loadBalancer.host), has(self.loadBalancer.class), has(self.loadBalancer.konnectivity) && has(self.loadBalancer.konnectivity.host)] == [has(oldSelf.loadBalancer.host), has(oldSelf.loadBalancer.class), has(oldSelf.loadBalancer.konnectivity) && has(oldSelf.loadBalancer.konnectivity.host)] && (!has(self.loadBalancer.host) || self.loadBalancer.host == oldSelf.loadBalancer.host) && (!has(self.loadBalancer.class) || self.loadBalancer.class == oldSelf.loadBalancer.class) && (!has(self.loadBalancer.konnectivity) || !has(self.loadBalancer.konnectivity.host) || self.loadBalancer.konnectivity.host == oldSelf.loadBalancer.konnectivity.host)) && (!has(self.certSANs) || self.certSANs == oldSelf.certSANs)",message="endpoint is immutable in v1alpha1 but for loadBalancer.annotations, loadBalancer.sourceRanges and loadBalancer.konnectivity.annotations"
+// +kubebuilder:validation:XValidation:rule="[has(self.gateway), has(self.loadBalancer), has(self.nodePort)] == [has(oldSelf.gateway), has(oldSelf.loadBalancer), has(oldSelf.nodePort)] && (!has(self.gateway) || self.gateway == oldSelf.gateway) && (!has(self.loadBalancer) || [has(self.loadBalancer.host), has(self.loadBalancer.loadBalancerClass), has(self.loadBalancer.konnectivity) && has(self.loadBalancer.konnectivity.host)] == [has(oldSelf.loadBalancer.host), has(oldSelf.loadBalancer.loadBalancerClass), has(oldSelf.loadBalancer.konnectivity) && has(oldSelf.loadBalancer.konnectivity.host)] && (!has(self.loadBalancer.host) || self.loadBalancer.host == oldSelf.loadBalancer.host) && (!has(self.loadBalancer.loadBalancerClass) || self.loadBalancer.loadBalancerClass == oldSelf.loadBalancer.loadBalancerClass) && (!has(self.loadBalancer.konnectivity) || !has(self.loadBalancer.konnectivity.host) || self.loadBalancer.konnectivity.host == oldSelf.loadBalancer.konnectivity.host))",message="endpoint is immutable in v1alpha1 but for loadBalancer.annotations, loadBalancer.loadBalancerSourceRanges and loadBalancer.konnectivity.annotations"
 type Endpoint struct {
 	// gateway attaches routes to a shared Gateway that routes by SNI.
 	// +optional
@@ -188,12 +181,6 @@ type Endpoint struct {
 	// nodePort creates a Service of type NodePort; for development.
 	// +optional
 	NodePort *NodePortEndpoint `json:"nodePort,omitempty"`
-
-	// certSANs are extra names on the API server's serving certificate.
-	// +optional
-	// +listType=set
-	// +kubebuilder:validation:MaxItems=16
-	CertSANs []Hostname `json:"certSANs,omitempty"`
 }
 
 // GatewayEndpoint is a shared Gateway and the hostnames this control plane takes on it.
@@ -256,17 +243,17 @@ type LoadBalancerEndpoint struct {
 	// +optional
 	Host EndpointHost `json:"host,omitempty"`
 
-	// class is the Service's loadBalancerClass.
+	// loadBalancerClass is the Service's loadBalancerClass.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
-	Class string `json:"class,omitempty"`
+	LoadBalancerClass string `json:"loadBalancerClass,omitempty"`
 
-	// sourceRanges limit who may connect.
+	// loadBalancerSourceRanges limit who may connect.
 	// +optional
 	// +listType=set
 	// +kubebuilder:validation:MaxItems=32
-	SourceRanges []CIDR `json:"sourceRanges,omitempty"`
+	LoadBalancerSourceRanges []CIDR `json:"loadBalancerSourceRanges,omitempty"`
 
 	// annotations are added to the Service, and not to konnectivity's.
 	// +optional
@@ -274,8 +261,8 @@ type LoadBalancerEndpoint struct {
 	Annotations map[string]string `json:"annotations,omitempty"`
 
 	// konnectivity configures the load balancer of konnectivity's own
-	// Service, <ControlPlane>-konnectivity, which the agents dial; its class
-	// and sourceRanges are the ones above.
+	// Service, <ControlPlane>-konnectivity, which the agents dial; its
+	// loadBalancerClass and loadBalancerSourceRanges are the ones above.
 	// +optional
 	Konnectivity *KonnectivityLoadBalancer `json:"konnectivity,omitempty"`
 }
@@ -305,8 +292,8 @@ type EndpointHost string
 // NodePortEndpoint has no settings yet.
 type NodePortEndpoint struct{}
 
-// Network holds the tenant cluster's address ranges.
-type Network struct {
+// Networking holds the tenant cluster's address ranges.
+type Networking struct {
 	// serviceCIDRs are the ranges Services get addresses from; the first
 	// address of the first range is the kubernetes Service, the tenth CoreDNS.
 	// +required
@@ -335,6 +322,12 @@ type APIServer struct {
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=5
 	Replicas int32 `json:"replicas,omitempty"`
+
+	// certSANs are extra names on the API server's serving certificate.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=16
+	CertSANs []Hostname `json:"certSANs,omitempty"`
 
 	// advertiseAddress is the address apiserver-proxy owns on every node,
 	// which it does in gateway mode and in loadBalancer mode unless
@@ -379,32 +372,34 @@ type APIServer struct {
 	// which APIServerReady names by its code and reason, the error in the
 	// container's log. enable-admission-plugins and api-audiences merge: their
 	// entries follow Lodia's, NodeRestriction and
-	// https://kubernetes.default.svc.<network.clusterDomain>, and each entry of
+	// https://kubernetes.default.svc.<networking.clusterDomain>, and each entry of
 	// api-audiences becomes an audience of every token asked for without
 	// audiences.
 	// featureGates sets feature-gates.
 	// +optional
-	// +kubebuilder:validation:MaxProperties=64
-	// +kubebuilder:validation:XValidation:rule="self.all(k, k.matches('^[a-z0-9]+(-[a-z0-9]+)*$'))",message="a key must be a flag's name as the component spells it: lowercase letters and digits in words joined by single dashes"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['advertise-address', 'allow-privileged', 'authentication-config', 'authorization-mode', 'client-ca-file', 'egress-selector-config-file', 'enable-bootstrap-token-auth', 'encryption-provider-config', 'encryption-provider-config-automatic-reload', 'endpoint-reconciler-type', 'etcd-cafile', 'etcd-certfile', 'etcd-keyfile', 'etcd-servers', 'feature-gates', 'goaway-chance', 'kubelet-client-certificate', 'kubelet-client-key', 'kubelet-preferred-address-types', 'proxy-client-cert-file', 'proxy-client-key-file', 'requestheader-allowed-names', 'requestheader-client-ca-file', 'requestheader-extra-headers-prefix', 'requestheader-group-headers', 'requestheader-username-headers', 'secure-port', 'service-account-issuer', 'service-account-jwks-uri', 'service-account-signing-endpoint', 'service-cluster-ip-range', 'shutdown-delay-duration', 'shutdown-watch-termination-grace-period', 'tls-cert-file', 'tls-private-key-file'])",message="Lodia sets this flag"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['bind-address', 'emulated-version', 'emulation-forward-compatible', 'etcd-prefix', 'etcd-servers-overrides', 'min-compatibility-version', 'request-timeout', 'runtime-config-emulation-forward-compatible', 'shutdown-send-retry-after'])",message="Lodia relies on this flag's default"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['admission-control', 'anonymous-auth', 'apiserver-count', 'authorization-config', 'authorization-policy-file', 'authorization-webhook-cache-authorized-ttl', 'authorization-webhook-cache-unauthorized-ttl', 'authorization-webhook-config-file', 'authorization-webhook-version', 'cert-dir', 'service-account-key-file', 'service-account-signing-key-file'] || k.startsWith('oidc-'))",message="this flag conflicts with one Lodia sets"
-	// +kubebuilder:validation:XValidation:rule="!('debug-socket-path' in self)",message="this flag has the component write to its filesystem, whose root is read-only, and the pod holds no volume for it"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['admission-control-config-file', 'allow-metric-labels-manifest', 'kubelet-certificate-authority', 'tls-sni-cert-key', 'token-auth-file', 'tracing-config-file'] || k.startsWith('authentication-token-webhook-'))",message="this flag names a file, or acts only with one, and the pod holds no file a tenant chooses"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k.startsWith('audit-'))",message="Lodia renders audit from spec.apiServer.audit, and offers no other audit flag"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['peer-advertise-ip', 'peer-advertise-port', 'peer-ca-file'])",message="the mixed-version proxy would reach every replica of the API server at the one address Lodia advertises for all of them"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['help', 'version'])",message="this flag makes the component exit, or report another version than the one it runs"
-	// +kubebuilder:validation:XValidation:rule="!('disable-admission-plugins' in self) || self['disable-admission-plugins'].matches('^[A-Za-z0-9]+(,[A-Za-z0-9]+)*$')",message="disable-admission-plugins is plugin names of letters and digits joined by commas, and nothing else, since kube-apiserver reads it as CSV"
-	// +kubebuilder:validation:XValidation:rule="!('disable-admission-plugins' in self) || !self['disable-admission-plugins'].matches('(^|,)NodeRestriction(,|$)')",message="disable-admission-plugins cannot name NodeRestriction, which Lodia enables"
-	// +kubebuilder:validation:XValidation:rule="!('api-audiences' in self) || self['api-audiences'].matches(r'^[^,\\x22\\s]+(,[^,\\x22\\s]+)*$')",message="api-audiences is audiences joined by commas, none empty and none holding a quote or a blank, since kube-apiserver reads it as CSV"
-	// +kubebuilder:validation:XValidation:rule="!('service-account-max-token-expiration' in self) || size(self['service-account-max-token-expiration']) > 0 && self['service-account-max-token-expiration'].matches('^([1-9][0-9]*h)?([1-9]m|[1-5][0-9]m)?([1-9]s|[1-5][0-9]s)?$')",message="service-account-max-token-expiration is a duration as Go prints it, without its zero units: hours, then minutes and seconds under 60, as 720h or 1h30m"
-	// +kubebuilder:validation:XValidation:rule="!('service-account-max-token-expiration' in self) || duration(self['service-account-max-token-expiration']) >= duration('1h') && duration(self['service-account-max-token-expiration']) <= duration('8760h')",message="kube-apiserver refuses a service-account-max-token-expiration other than 0 under 1h, and one above 8760h, the longest token lodia-signer signs; 0 means 8760h, so leave the flag out instead"
-	// +kubebuilder:validation:XValidation:rule="!('event-ttl' in self) || self['event-ttl'].matches('^[-+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$')",message="event-ttl is a duration as Go's time.ParseDuration reads it, such as 1h30m0s or 3600s"
-	// +kubebuilder:validation:XValidation:rule="!('event-ttl' in self) || duration(self['event-ttl']) >= duration('1h')",message="event-ttl is at least 1h, kube-apiserver's default: with 0 Events never expire and fill the tenant's etcd to its quota, and an Event's lease that expires during a restore through deltas aborts it or drops a write (etcd-backup-restore#1045, #1046)"
-	// +kubebuilder:validation:XValidation:rule="!('runtime-config' in self) || self['runtime-config'].matches('^[a-z0-9]([-a-z0-9.]*[a-z0-9])?(/[a-z0-9]([-a-z0-9.]*[a-z0-9])?){0,2}=(true|false)(,[a-z0-9]([-a-z0-9.]*[a-z0-9])?(/[a-z0-9]([-a-z0-9.]*[a-z0-9])?){0,2}=(true|false))*$')",message="runtime-config is pairs of an API or api/all, api/ga, api/beta or api/alpha and true or false, joined by commas, and nothing else, since kube-apiserver trims spaces and reads an empty value, 1 and t as true"
-	// +kubebuilder:validation:XValidation:rule="!('runtime-config' in self) || !self['runtime-config'].matches('(^|,)(api/(all|ga)|((api/)?v1|(apps|rbac[.]authorization[.]k8s[.]io|discovery[.]k8s[.]io|coordination[.]k8s[.]io|certificates[.]k8s[.]io|authentication[.]k8s[.]io|authorization[.]k8s[.]io|apiregistration[.]k8s[.]io)/v1)(/[^,=]+)?)=false(,|$)')",message="runtime-config cannot turn off api/all, api/ga, or a group version Lodia's controllers use or a resource of one: v1, apps/v1, rbac.authorization.k8s.io/v1, discovery.k8s.io/v1, coordination.k8s.io/v1, certificates.k8s.io/v1, authentication.k8s.io/v1, authorization.k8s.io/v1 and apiregistration.k8s.io/v1"
-	// +kubebuilder:validation:XValidation:rule="!('runtime-config' in self) || !self['runtime-config'].matches('(^|,)(admissionregistration[.]k8s[.]io|apiextensions[.]k8s[.]io|networking[.]k8s[.]io|node[.]k8s[.]io|resource[.]k8s[.]io|scheduling[.]k8s[.]io|storage[.]k8s[.]io)/v1(/[^,=]+)?=false(,|$)')",message="runtime-config cannot turn off a group version kube-apiserver needs to become ready, or a resource of one: admissionregistration.k8s.io/v1, apiextensions.k8s.io/v1, networking.k8s.io/v1, node.k8s.io/v1, resource.k8s.io/v1, scheduling.k8s.io/v1 and storage.k8s.io/v1"
-	ExtraArgs map[string]FlagValue `json:"extraArgs,omitempty"`
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name.matches('^[a-z0-9]+(-[a-z0-9]+)*$'))",message="a name must be a flag's name as the component spells it: lowercase letters and digits in words joined by single dashes"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['advertise-address', 'allow-privileged', 'authentication-config', 'authorization-mode', 'client-ca-file', 'egress-selector-config-file', 'enable-bootstrap-token-auth', 'encryption-provider-config', 'encryption-provider-config-automatic-reload', 'endpoint-reconciler-type', 'etcd-cafile', 'etcd-certfile', 'etcd-keyfile', 'etcd-servers', 'feature-gates', 'goaway-chance', 'kubelet-client-certificate', 'kubelet-client-key', 'kubelet-preferred-address-types', 'proxy-client-cert-file', 'proxy-client-key-file', 'requestheader-allowed-names', 'requestheader-client-ca-file', 'requestheader-extra-headers-prefix', 'requestheader-group-headers', 'requestheader-username-headers', 'secure-port', 'service-account-issuer', 'service-account-jwks-uri', 'service-account-signing-endpoint', 'service-cluster-ip-range', 'shutdown-delay-duration', 'shutdown-watch-termination-grace-period', 'tls-cert-file', 'tls-private-key-file'])",message="Lodia sets this flag"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['bind-address', 'emulated-version', 'emulation-forward-compatible', 'etcd-prefix', 'etcd-servers-overrides', 'min-compatibility-version', 'request-timeout', 'runtime-config-emulation-forward-compatible', 'shutdown-send-retry-after'])",message="Lodia relies on this flag's default"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['admission-control', 'anonymous-auth', 'apiserver-count', 'authorization-config', 'authorization-policy-file', 'authorization-webhook-cache-authorized-ttl', 'authorization-webhook-cache-unauthorized-ttl', 'authorization-webhook-config-file', 'authorization-webhook-version', 'cert-dir', 'service-account-key-file', 'service-account-signing-key-file'] || a.name.startsWith('oidc-'))",message="this flag conflicts with one Lodia sets"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name == 'debug-socket-path')",message="this flag has the component write to its filesystem, whose root is read-only, and the pod holds no volume for it"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['admission-control-config-file', 'allow-metric-labels-manifest', 'kubelet-certificate-authority', 'tls-sni-cert-key', 'token-auth-file', 'tracing-config-file'] || a.name.startsWith('authentication-token-webhook-'))",message="this flag names a file, or acts only with one, and the pod holds no file a tenant chooses"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name.startsWith('audit-'))",message="Lodia renders audit from spec.apiServer.audit, and offers no other audit flag"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['peer-advertise-ip', 'peer-advertise-port', 'peer-ca-file'])",message="the mixed-version proxy would reach every replica of the API server at the one address Lodia advertises for all of them"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['help', 'version'])",message="this flag makes the component exit, or report another version than the one it runs"
+	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'disable-admission-plugins' || a.value.matches('^[A-Za-z0-9]+(,[A-Za-z0-9]+)*$'))",message="disable-admission-plugins is plugin names of letters and digits joined by commas, and nothing else, since kube-apiserver reads it as CSV"
+	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'disable-admission-plugins' || !a.value.matches('(^|,)NodeRestriction(,|$)'))",message="disable-admission-plugins cannot name NodeRestriction, which Lodia enables"
+	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'api-audiences' || a.value.matches(r'^[^,\\x22\\s]+(,[^,\\x22\\s]+)*$'))",message="api-audiences is audiences joined by commas, none empty and none holding a quote or a blank, since kube-apiserver reads it as CSV"
+	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'service-account-max-token-expiration' || size(a.value) > 0 && a.value.matches('^([1-9][0-9]*h)?([1-9]m|[1-5][0-9]m)?([1-9]s|[1-5][0-9]s)?$'))",message="service-account-max-token-expiration is a duration as Go prints it, without its zero units: hours, then minutes and seconds under 60, as 720h or 1h30m"
+	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'service-account-max-token-expiration' || duration(a.value) >= duration('1h') && duration(a.value) <= duration('8760h'))",message="kube-apiserver refuses a service-account-max-token-expiration other than 0 under 1h, and one above 8760h, the longest token lodia-signer signs; 0 means 8760h, so leave the flag out instead"
+	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'event-ttl' || a.value.matches('^[-+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$'))",message="event-ttl is a duration as Go's time.ParseDuration reads it, such as 1h30m0s or 3600s"
+	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'event-ttl' || duration(a.value) >= duration('1h'))",message="event-ttl is at least 1h, kube-apiserver's default: with 0 Events never expire and fill the tenant's etcd to its quota, and an Event's lease that expires during a restore through deltas aborts it or drops a write (etcd-backup-restore#1045, #1046)"
+	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'runtime-config' || a.value.matches('^[a-z0-9]([-a-z0-9.]*[a-z0-9])?(/[a-z0-9]([-a-z0-9.]*[a-z0-9])?){0,2}=(true|false)(,[a-z0-9]([-a-z0-9.]*[a-z0-9])?(/[a-z0-9]([-a-z0-9.]*[a-z0-9])?){0,2}=(true|false))*$'))",message="runtime-config is pairs of an API or api/all, api/ga, api/beta or api/alpha and true or false, joined by commas, and nothing else, since kube-apiserver trims spaces and reads an empty value, 1 and t as true"
+	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'runtime-config' || !a.value.matches('(^|,)(api/(all|ga)|((api/)?v1|(apps|rbac[.]authorization[.]k8s[.]io|discovery[.]k8s[.]io|coordination[.]k8s[.]io|certificates[.]k8s[.]io|authentication[.]k8s[.]io|authorization[.]k8s[.]io|apiregistration[.]k8s[.]io)/v1)(/[^,=]+)?)=false(,|$)'))",message="runtime-config cannot turn off api/all, api/ga, or a group version Lodia's controllers use or a resource of one: v1, apps/v1, rbac.authorization.k8s.io/v1, discovery.k8s.io/v1, coordination.k8s.io/v1, certificates.k8s.io/v1, authentication.k8s.io/v1, authorization.k8s.io/v1 and apiregistration.k8s.io/v1"
+	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'runtime-config' || !a.value.matches('(^|,)(admissionregistration[.]k8s[.]io|apiextensions[.]k8s[.]io|networking[.]k8s[.]io|node[.]k8s[.]io|resource[.]k8s[.]io|scheduling[.]k8s[.]io|storage[.]k8s[.]io)/v1(/[^,=]+)?=false(,|$)'))",message="runtime-config cannot turn off a group version kube-apiserver needs to become ready, or a resource of one: admissionregistration.k8s.io/v1, apiextensions.k8s.io/v1, networking.k8s.io/v1, node.k8s.io/v1, resource.k8s.io/v1, scheduling.k8s.io/v1 and storage.k8s.io/v1"
+	ExtraArgs []Arg `json:"extraArgs,omitempty"`
 
 	// featureGates are passed to kube-apiserver, each under its gate's bare
 	// name.
@@ -424,18 +419,31 @@ type APIServer struct {
 
 // Encryption is how Secrets are encrypted in the datastore.
 type Encryption struct {
-	// provider is None, secretbox or aescbc.
+	// provider is identity, secretbox or aescbc.
 	// +optional
 	// +kubebuilder:default=secretbox
 	Provider EncryptionProvider `json:"provider,omitempty"`
 }
 
 // EncryptionProvider is an encryption at rest provider.
-// +kubebuilder:validation:Enum=None;secretbox;aescbc
+// +kubebuilder:validation:Enum=identity;secretbox;aescbc
 type EncryptionProvider string
 
+// Arg is a flag of a component and its value.
+type Arg struct {
+	// name is the flag's name as the component spells it, without its dashes.
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	Name string `json:"name,omitempty"`
+
+	// value is the flag's value, passed as written.
+	// +required
+	Value *FlagValue `json:"value,omitempty"`
+}
+
 // FlagValue is a flag's value as a component reads it.
-// +kubebuilder:validation:MaxLength=4096
+// +kubebuilder:validation:MaxLength=2048
 type FlagValue string
 
 // Component configures kube-controller-manager.
@@ -454,20 +462,22 @@ type Component struct {
 	// the container's log. controllers merges: its entries follow Lodia's. featureGates sets
 	// feature-gates.
 	// +optional
-	// +kubebuilder:validation:MaxProperties=64
-	// +kubebuilder:validation:XValidation:rule="self.all(k, k.matches('^[a-z0-9]+(-[a-z0-9]+)*$'))",message="a key must be a flag's name as the component spells it: lowercase letters and digits in words joined by single dashes"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['allocate-node-cidrs', 'authentication-kubeconfig', 'authorization-kubeconfig', 'bind-address', 'client-ca-file', 'cluster-cidr', 'cluster-name', 'cluster-signing-duration', 'cluster-signing-kubelet-client-cert-file', 'cluster-signing-kubelet-client-key-file', 'feature-gates', 'kubeconfig', 'leader-elect', 'leader-elect-lease-duration', 'leader-elect-renew-deadline', 'leader-elect-resource-lock', 'leader-elect-resource-name', 'leader-elect-resource-namespace', 'leader-elect-retry-period', 'node-monitor-grace-period', 'node-monitor-period', 'requestheader-client-ca-file', 'root-ca-file', 'service-cluster-ip-range', 'use-service-account-credentials'])",message="Lodia sets this flag"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['authorization-always-allow-paths', 'cidr-allocator-type', 'emulated-version', 'min-compatibility-version', 'secure-port'])",message="Lodia relies on this flag's default"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['cluster-signing-cert-file', 'cluster-signing-key-file', 'master', 'service-account-private-key-file'])",message="this flag conflicts with one Lodia sets"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['allow-metric-labels-manifest', 'cloud-config', 'cluster-signing-kube-apiserver-client-cert-file', 'cluster-signing-kube-apiserver-client-key-file', 'cluster-signing-kubelet-serving-cert-file', 'cluster-signing-kubelet-serving-key-file', 'cluster-signing-legacy-unknown-cert-file', 'cluster-signing-legacy-unknown-key-file', 'leader-migration-config', 'pv-recycler-pod-template-filepath-hostpath', 'pv-recycler-pod-template-filepath-nfs', 'tls-cert-file', 'tls-private-key-file', 'tls-sni-cert-key'])",message="this flag names a file, and the pod holds no file a tenant chooses"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['cert-dir', 'enable-hostpath-provisioner'])",message="this flag has the component write to its filesystem, whose root is read-only, and the pod holds no volume for it"
-	// +kubebuilder:validation:XValidation:rule="['node-cidr-mask-size', 'node-cidr-mask-size-ipv4', 'node-cidr-mask-size-ipv6'].all(k, !(k in self) || self[k].matches('^[1-9][0-9]*$'))",message="a node mask size is a positive decimal number without a sign or a leading zero, since kube-controller-manager reads 024 as octal and 0 as unset"
-	// +kubebuilder:validation:XValidation:rule="!('node-cidr-mask-size-ipv4' in self) || int(self['node-cidr-mask-size-ipv4']) <= 32",message="node-cidr-mask-size-ipv4 is at most 32, the length of an IPv4 address: kube-controller-manager allocates no node range from a longer mask, and says nothing"
-	// +kubebuilder:validation:XValidation:rule="['node-cidr-mask-size', 'node-cidr-mask-size-ipv6'].all(k, !(k in self) || int(self[k]) <= 128)",message="a node mask size is at most 128, the length of an IPv6 address: kube-controller-manager allocates no node range from a longer mask, and says nothing"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['help', 'version'])",message="this flag makes the component exit, or report another version than the one it runs"
-	// +kubebuilder:validation:XValidation:rule="!('controllers' in self) || self['controllers'].matches('^([*]|-?[a-z0-9]+(-[a-z0-9]+)*)(,([*]|-?[a-z0-9]+(-[a-z0-9]+)*))*$')",message="controllers is names of controllers, each perhaps after a dash, or *, joined by commas, and nothing else, since kube-controller-manager reads it as CSV"
-	// +kubebuilder:validation:XValidation:rule="!('controllers' in self) || !self['controllers'].matches('(^|,)-(certificatesigningrequest-signing-controller|csrsigning|certificatesigningrequest-approving-controller|csrapproving|bootstrap-signer-controller|bootstrapsigner|token-cleaner-controller|tokencleaner|root-ca-certificate-publisher-controller|root-ca-cert-publisher)(,|$)')",message="controllers cannot turn off a controller nodes join by: the CSR signer and approver, the bootstrap signer, the token cleaner and the root CA publisher"
-	ExtraArgs map[string]FlagValue `json:"extraArgs,omitempty"`
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name.matches('^[a-z0-9]+(-[a-z0-9]+)*$'))",message="a name must be a flag's name as the component spells it: lowercase letters and digits in words joined by single dashes"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['allocate-node-cidrs', 'authentication-kubeconfig', 'authorization-kubeconfig', 'bind-address', 'client-ca-file', 'cluster-cidr', 'cluster-name', 'cluster-signing-duration', 'cluster-signing-kubelet-client-cert-file', 'cluster-signing-kubelet-client-key-file', 'feature-gates', 'kubeconfig', 'leader-elect', 'leader-elect-lease-duration', 'leader-elect-renew-deadline', 'leader-elect-resource-lock', 'leader-elect-resource-name', 'leader-elect-resource-namespace', 'leader-elect-retry-period', 'node-monitor-grace-period', 'node-monitor-period', 'requestheader-client-ca-file', 'root-ca-file', 'service-cluster-ip-range', 'use-service-account-credentials'])",message="Lodia sets this flag"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['authorization-always-allow-paths', 'cidr-allocator-type', 'emulated-version', 'min-compatibility-version', 'secure-port'])",message="Lodia relies on this flag's default"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['cluster-signing-cert-file', 'cluster-signing-key-file', 'master', 'service-account-private-key-file'])",message="this flag conflicts with one Lodia sets"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['allow-metric-labels-manifest', 'cloud-config', 'cluster-signing-kube-apiserver-client-cert-file', 'cluster-signing-kube-apiserver-client-key-file', 'cluster-signing-kubelet-serving-cert-file', 'cluster-signing-kubelet-serving-key-file', 'cluster-signing-legacy-unknown-cert-file', 'cluster-signing-legacy-unknown-key-file', 'leader-migration-config', 'pv-recycler-pod-template-filepath-hostpath', 'pv-recycler-pod-template-filepath-nfs', 'tls-cert-file', 'tls-private-key-file', 'tls-sni-cert-key'])",message="this flag names a file, and the pod holds no file a tenant chooses"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['cert-dir', 'enable-hostpath-provisioner'])",message="this flag has the component write to its filesystem, whose root is read-only, and the pod holds no volume for it"
+	// +kubebuilder:validation:XValidation:rule="self.all(a, !(a.name in ['node-cidr-mask-size', 'node-cidr-mask-size-ipv4', 'node-cidr-mask-size-ipv6']) || a.value.matches('^[1-9][0-9]*$'))",message="a node mask size is a positive decimal number without a sign or a leading zero, since kube-controller-manager reads 024 as octal and 0 as unset"
+	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'node-cidr-mask-size-ipv4' || int(a.value) <= 32)",message="node-cidr-mask-size-ipv4 is at most 32, the length of an IPv4 address: kube-controller-manager allocates no node range from a longer mask, and says nothing"
+	// +kubebuilder:validation:XValidation:rule="self.all(a, !(a.name in ['node-cidr-mask-size', 'node-cidr-mask-size-ipv6']) || int(a.value) <= 128)",message="a node mask size is at most 128, the length of an IPv6 address: kube-controller-manager allocates no node range from a longer mask, and says nothing"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['help', 'version'])",message="this flag makes the component exit, or report another version than the one it runs"
+	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'controllers' || a.value.matches('^([*]|-?[a-z0-9]+(-[a-z0-9]+)*)(,([*]|-?[a-z0-9]+(-[a-z0-9]+)*))*$'))",message="controllers is names of controllers, each perhaps after a dash, or *, joined by commas, and nothing else, since kube-controller-manager reads it as CSV"
+	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'controllers' || !a.value.matches('(^|,)-(certificatesigningrequest-signing-controller|csrsigning|certificatesigningrequest-approving-controller|csrapproving|bootstrap-signer-controller|bootstrapsigner|token-cleaner-controller|tokencleaner|root-ca-certificate-publisher-controller|root-ca-cert-publisher)(,|$)'))",message="controllers cannot turn off a controller nodes join by: the CSR signer and approver, the bootstrap signer, the token cleaner and the root CA publisher"
+	ExtraArgs []Arg `json:"extraArgs,omitempty"`
 
 	// featureGates are passed to the component, each under its gate's bare
 	// name and set to the same value in apiServer.featureGates.
@@ -496,15 +506,17 @@ type Scheduler struct {
 	// kube-scheduler refuses makes it exit, which APIServerReady names.
 	// featureGates sets feature-gates.
 	// +optional
-	// +kubebuilder:validation:MaxProperties=64
-	// +kubebuilder:validation:XValidation:rule="self.all(k, k.matches('^[a-z0-9]+(-[a-z0-9]+)*$'))",message="a key must be a flag's name as the component spells it: lowercase letters and digits in words joined by single dashes"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['authentication-kubeconfig', 'authorization-kubeconfig', 'bind-address', 'feature-gates', 'kubeconfig', 'leader-elect', 'leader-elect-resource-lock', 'leader-elect-resource-name', 'leader-elect-resource-namespace'])",message="Lodia sets this flag"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['authorization-always-allow-paths', 'emulated-version', 'min-compatibility-version', 'secure-port'])",message="Lodia relies on this flag's default"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['config', 'master'])",message="this flag conflicts with one Lodia sets"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['allow-metric-labels-manifest', 'client-ca-file', 'requestheader-client-ca-file', 'tls-cert-file', 'tls-private-key-file', 'tls-sni-cert-key'])",message="this flag names a file, and the pod holds no file a tenant chooses"
-	// +kubebuilder:validation:XValidation:rule="!('cert-dir' in self)",message="this flag has the component write to its filesystem, whose root is read-only, and the pod holds no volume for it"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k in ['help', 'version', 'write-config-to'])",message="this flag makes the component exit, or report another version than the one it runs"
-	ExtraArgs map[string]FlagValue `json:"extraArgs,omitempty"`
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name.matches('^[a-z0-9]+(-[a-z0-9]+)*$'))",message="a name must be a flag's name as the component spells it: lowercase letters and digits in words joined by single dashes"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['authentication-kubeconfig', 'authorization-kubeconfig', 'bind-address', 'feature-gates', 'kubeconfig', 'leader-elect', 'leader-elect-resource-lock', 'leader-elect-resource-name', 'leader-elect-resource-namespace'])",message="Lodia sets this flag"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['authorization-always-allow-paths', 'emulated-version', 'min-compatibility-version', 'secure-port'])",message="Lodia relies on this flag's default"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['config', 'master'])",message="this flag conflicts with one Lodia sets"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['allow-metric-labels-manifest', 'client-ca-file', 'requestheader-client-ca-file', 'tls-cert-file', 'tls-private-key-file', 'tls-sni-cert-key'])",message="this flag names a file, and the pod holds no file a tenant chooses"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name == 'cert-dir')",message="this flag has the component write to its filesystem, whose root is read-only, and the pod holds no volume for it"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['help', 'version', 'write-config-to'])",message="this flag makes the component exit, or report another version than the one it runs"
+	ExtraArgs []Arg `json:"extraArgs,omitempty"`
 
 	// featureGates are passed to kube-scheduler, each under its gate's bare
 	// name.
@@ -581,12 +593,13 @@ type KubeProxy struct {
 	// +kubebuilder:default=iptables
 	Mode ProxyMode `json:"mode,omitempty"`
 
-	// healthzBindAddress is the IP address kube-proxy serves its health port,
-	// 10256, on: beyond loopback for cloud load balancers; loopback by default.
+	// healthzBindAddress is the IP address and the port kube-proxy serves its
+	// health check on, as kube-proxy takes them, an IPv6 address in brackets:
+	// beyond loopback for cloud load balancers; 127.0.0.1:10256 by default.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=45
-	// +kubebuilder:validation:XValidation:rule="isIP(self)",message="must be an IP address"
+	// +kubebuilder:validation:MaxLength=53
+	// +kubebuilder:validation:XValidation:rule="self.matches('^([^][:]+|[[][^][]+[]]):[1-9][0-9]{0,4}$') && isIP(self.startsWith('[') ? self.substring(1, self.lastIndexOf(']')) : self.substring(0, self.lastIndexOf(':'))) && int(self.substring(self.lastIndexOf(':') + 1)) <= 65535",message="must be an IP address and a port, an IPv6 address in brackets, as kube-proxy takes them: 0.0.0.0:10256 or [::]:10256"
 	HealthzBindAddress string `json:"healthzBindAddress,omitempty"`
 
 	// conntrack configures kube-proxy's connection tracking.
@@ -672,9 +685,9 @@ func (p *Placement) PodTolerations() []corev1.Toleration {
 
 // Maintenance is when Lodia may roll the changes it initiates.
 type Maintenance struct {
-	// window is the daily maintenance window; without one, any time.
+	// timeWindow is the daily maintenance window; without one, any time.
 	// +optional
-	Window MaintenanceWindow `json:"window,omitzero"`
+	TimeWindow MaintenanceWindow `json:"timeWindow,omitzero"`
 
 	// autoUpdate opts into updates Lodia applies in the window.
 	// +optional
@@ -707,10 +720,10 @@ type MaintenanceWindow struct {
 
 // AutoUpdate lists the updates Lodia applies on its own.
 type AutoUpdate struct {
-	// kubernetesPatch moves to the newest patch of the running minor that
+	// kubernetesVersion moves to the newest patch of the running minor that
 	// the operator's version table names, in the window.
 	// +optional
-	KubernetesPatch *bool `json:"kubernetesPatch,omitempty"`
+	KubernetesVersion *bool `json:"kubernetesVersion,omitempty"`
 }
 
 // Health configures the protection of the tenant's workloads.
@@ -727,7 +740,7 @@ type Health struct {
 type ServiceAccount struct {
 	// issuer is the tokens' issuer and the OIDC discovery URL, for a platform
 	// that serves the discovery documents itself;
-	// https://kubernetes.default.svc.<network.clusterDomain> by default. A
+	// https://kubernetes.default.svc.<networking.clusterDomain> by default. A
 	// change takes two rollouts of the API server, and the issuer it replaces
 	// stays accepted for 8784 hours (status.serviceAccount.issuers). It is an
 	// https URL with a host that Go's url package parses, without a user, a
@@ -793,9 +806,9 @@ const (
 // ControlPlaneStatus is what Lodia observed and did.
 // +kubebuilder:validation:MinProperties=1
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.memberRestore) || has(self.memberRestore)",message="memberRestore cannot be removed once set"
-// +kubebuilder:validation:XValidation:rule="!oldSelf.?components.?apiServer.?memberRestoreDetectedAt.hasValue() || self.?components.?apiServer.?memberRestoreDetectedAt.hasValue()",message="components.apiServer.memberRestoreDetectedAt cannot be removed once set"
-// +kubebuilder:validation:XValidation:rule="!oldSelf.?components.?controllerManager.?memberRestoreDetectedAt.hasValue() || self.?components.?controllerManager.?memberRestoreDetectedAt.hasValue()",message="components.controllerManager.memberRestoreDetectedAt cannot be removed once set"
-// +kubebuilder:validation:XValidation:rule="!oldSelf.?components.?scheduler.?memberRestoreDetectedAt.hasValue() || self.?components.?scheduler.?memberRestoreDetectedAt.hasValue()",message="components.scheduler.memberRestoreDetectedAt cannot be removed once set"
+// +kubebuilder:validation:XValidation:rule="!oldSelf.?components.?apiServer.?memberRestoreDetectionTime.hasValue() || self.?components.?apiServer.?memberRestoreDetectionTime.hasValue()",message="components.apiServer.memberRestoreDetectionTime cannot be removed once set"
+// +kubebuilder:validation:XValidation:rule="!oldSelf.?components.?controllerManager.?memberRestoreDetectionTime.hasValue() || self.?components.?controllerManager.?memberRestoreDetectionTime.hasValue()",message="components.controllerManager.memberRestoreDetectionTime cannot be removed once set"
+// +kubebuilder:validation:XValidation:rule="!oldSelf.?components.?scheduler.?memberRestoreDetectionTime.hasValue() || self.?components.?scheduler.?memberRestoreDetectionTime.hasValue()",message="components.scheduler.memberRestoreDetectionTime cannot be removed once set"
 type ControlPlaneStatus struct {
 	// conditions are each written by the one controller that owns its type, and
 	// Progressing and Ready by Lifecycle.
@@ -888,7 +901,7 @@ type ControlPlaneStatus struct {
 type Target struct {
 	// version is the Kubernetes version the API server rolls to now: one
 	// minor at a time towards spec.version, and with
-	// maintenance.autoUpdate.kubernetesPatch the newest patch of that minor,
+	// maintenance.autoUpdate.kubernetesVersion the newest patch of that minor,
 	// moved in the window.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
@@ -904,18 +917,18 @@ type Target struct {
 	OperatorRevision string `json:"operatorRevision,omitempty"`
 
 	// datastoreClass is the UID and generation of the DatastoreClass that
-	// status.datastore.class names which the Etcd may run: an edit of the
+	// status.datastore.classRef names which the Etcd may run: an edit of the
 	// class, or a class created again under its name, reaches the Etcd once
 	// Lifecycle grants it, in the window.
 	// +optional
 	DatastoreClass DatastoreClassGeneration `json:"datastoreClass,omitzero"`
 
-	// scheduledFor is when a change Lodia initiates may roll: while it waits
+	// scheduleTime is when a change Lodia initiates may roll: while it waits
 	// for the window, the window's next start; while it waits for a slot of
 	// the fleet, when it became eligible, in its window and Ready, which
 	// orders the queue.
 	// +optional
-	ScheduledFor *metav1.Time `json:"scheduledFor,omitempty"`
+	ScheduleTime *metav1.Time `json:"scheduleTime,omitempty"`
 }
 
 // KubernetesStatus is the running version and the upgrade in progress.
@@ -952,9 +965,9 @@ type UpgradeStatus struct {
 	// +required
 	Step UpgradeStep `json:"step,omitempty"`
 
-	// startedAt is when the version change started.
+	// startTime is when the version change started.
 	// +required
-	StartedAt metav1.Time `json:"startedAt,omitzero"`
+	StartTime metav1.Time `json:"startTime,omitzero"`
 }
 
 // UpgradeStep is a step of a version change, in their order: the rehearsal
@@ -1007,7 +1020,7 @@ type APIServerStatus struct {
 	// Unsupported, for that revision or for spec.version, or Failed, a refusal
 	// standing, RefusedBeforeHold included, or a change under way stopped, nor
 	// while Workloads waits for CertificatesReady or DatastoreReady True at
-	// the object's generation or for status.datastore.endpoints, nor on a
+	// the object's generation or for status.datastore.etcdServers, nor on a
 	// paused or deleting ControlPlane.
 	// +optional
 	Endpoint EndpointStatus `json:"endpoint,omitzero"`
@@ -1082,16 +1095,16 @@ type ComponentStatus struct {
 
 	Rendered `json:",inline"`
 
-	// memberRestoreDetectedAt is the value of the annotation
-	// lodia.io/member-restore-detected-at that Workloads rendered for the
+	// memberRestoreDetectionTime is the value of the annotation
+	// lodia.io/member-restore-detection-time that Workloads rendered for the
 	// component, once every replica runs a template that carries it, its new
 	// replicas all available, old pods that still terminate aside, and the
 	// previous value until then. The API server's template carries
-	// memberRestore.detectedAt, and the controller manager's and the
-	// scheduler's the API server's memberRestoreDetectedAt.
+	// memberRestore.detectionTime, and the controller manager's and the
+	// scheduler's the API server's memberRestoreDetectionTime.
 	// +optional
-	// +kubebuilder:validation:XValidation:rule="self >= oldSelf",message="memberRestoreDetectedAt cannot move back"
-	MemberRestoreDetectedAt *metav1.Time `json:"memberRestoreDetectedAt,omitempty"`
+	// +kubebuilder:validation:XValidation:rule="self >= oldSelf",message="memberRestoreDetectionTime cannot move back"
+	MemberRestoreDetectionTime *metav1.Time `json:"memberRestoreDetectionTime,omitempty"`
 }
 
 // Rendered is what a renderer rolled out in full: for a component, its
@@ -1177,20 +1190,18 @@ type CredentialsStatus struct {
 // DatastoreStatus is the store the API server uses. The Datastore
 // controller writes it whole once the store exists.
 type DatastoreStatus struct {
-	// endpoints are where the API server reaches etcd.
+	// etcdServers are where the API server reaches etcd, its --etcd-servers.
 	// +required
 	// +listType=atomic
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=9
-	Endpoints []HostPort `json:"endpoints,omitempty"`
+	EtcdServers []HostPort `json:"etcdServers,omitempty"`
 
-	// class is the DatastoreClass a dedicated etcd was built from.
+	// classRef is the DatastoreClass a dedicated etcd was built from.
 	// +optional
-	Class DatastoreClassStatus `json:"class,omitzero"`
+	ClassRef DatastoreClassStatus `json:"classRef,omitzero"`
 
-	// members counts the etcd members.
-	// +required
-	Members RolloutCount `json:"members,omitzero"`
+	RolloutCount `json:",inline"`
 
 	// operatorRevision is the operator revision the Etcd was rendered with.
 	// +optional
@@ -1224,32 +1235,32 @@ type SnapshotLocation struct {
 	// +kubebuilder:validation:MaxLength=512
 	Prefix string `json:"prefix,omitempty"`
 
-	// class is the DatastoreClass whose store and credentials the snapshots
-	// were written with, as the Etcd records it; absent when the Etcd's
-	// record is not one status.datastore.class takes.
+	// datastoreClassName is the DatastoreClass whose store and credentials
+	// the snapshots were written with, as the Etcd records it; absent when the
+	// Etcd's record is not one status.datastore.classRef takes.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
-	Class string `json:"class,omitempty"`
+	DatastoreClassName string `json:"datastoreClassName,omitempty"`
 }
 
 // RestoreStatus is a completed restore from a Backup: the Datastore
 // controller writes it once the restored data is cleaned up and a full
 // snapshot of it is in the store.
 type RestoreStatus struct {
-	// backup is the Backup restored.
+	// backupRef is the Backup restored.
 	// +required
-	Backup UIDReference `json:"backup,omitzero"`
+	BackupRef UIDReference `json:"backupRef,omitzero"`
 
-	// source is the ControlPlane the Backup was taken of, which this one
+	// sourceRef is the ControlPlane the Backup was taken of, which this one
 	// replaces: while one with its UID exists in the namespace, the
 	// controller manager does not run.
 	// +required
-	Source UIDReference `json:"source,omitzero"`
+	SourceRef UIDReference `json:"sourceRef,omitzero"`
 
-	// completedAt is when the restored data was cleaned up and snapshotted.
+	// completionTime is when the restored data was cleaned up and snapshotted.
 	// +required
-	CompletedAt metav1.Time `json:"completedAt,omitzero"`
+	CompletionTime metav1.Time `json:"completionTime,omitzero"`
 }
 
 // MemberRestoreStatus is a member of the dedicated etcd that came back with a
@@ -1262,21 +1273,21 @@ type MemberRestoreStatus struct {
 	// +kubebuilder:validation:MaxLength=253
 	Member string `json:"member,omitempty"`
 
-	// detectedAt is when an operator replica found the new data life, up to
-	// about two minutes after it began, or one second after the detectedAt of
-	// the record it replaced when that is not earlier.
+	// detectionTime is when an operator replica found the new data life, up
+	// to about two minutes after it began, or one second after the
+	// detectionTime of the record it replaced when that is not earlier.
 	// +required
-	// +kubebuilder:validation:XValidation:rule="self >= oldSelf",message="memberRestore.detectedAt cannot move back"
-	DetectedAt metav1.Time `json:"detectedAt,omitzero"`
+	// +kubebuilder:validation:XValidation:rule="self >= oldSelf",message="memberRestore.detectionTime cannot move back"
+	DetectionTime metav1.Time `json:"detectionTime,omitzero"`
 
 	// from is Snapshots for a member restored from the store's snapshots, and
 	// Empty for one that started empty.
 	// +required
 	From MemberRestoreFrom `json:"from,omitempty"`
 
-	// reportedAt is when DatastoreReady first reported it, as MemberRestored.
+	// reportTime is when DatastoreReady first reported it, as MemberRestored.
 	// +optional
-	ReportedAt *metav1.Time `json:"reportedAt,omitempty"`
+	ReportTime *metav1.Time `json:"reportTime,omitempty"`
 }
 
 // MemberRestoreFrom is what a member's new data life came from.
@@ -1297,13 +1308,22 @@ const (
 // the spec asks for, how many of them are ready, and how many run the current
 // spec.
 type RolloutCount struct {
-	Count `json:",inline"`
+	// desiredReplicas is how many the spec asks for.
+	// +required
+	// +kubebuilder:validation:Minimum=0
+	DesiredReplicas *int32 `json:"desiredReplicas,omitempty"`
 
-	// updated run the current spec and are available; absent until the
+	// readyReplicas never exceeds desiredReplicas.
+	// +required
+	// +kubebuilder:validation:Minimum=0
+	ReadyReplicas *int32 `json:"readyReplicas,omitempty"`
+
+	// updatedReplicas run the current spec and are available, where a
+	// Deployment's counts every replica of the current spec; absent until the
 	// controllers that roll them out have observed that spec.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
-	Updated *int32 `json:"updated,omitempty"`
+	UpdatedReplicas *int32 `json:"updatedReplicas,omitempty"`
 }
 
 // DatastoreClassStatus is a DatastoreClass at the generation an etcd was
@@ -1356,15 +1376,15 @@ type NodesStatus struct {
 	// +optional
 	OutdatedKubelets *int32 `json:"outdatedKubelets,omitempty"`
 
-	// oldestKubelet is the oldest version a node's kubelet reports.
+	// oldestKubeletVersion is the oldest version a node's kubelet reports.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=64
-	OldestKubelet string `json:"oldestKubelet,omitempty"`
+	OldestKubeletVersion string `json:"oldestKubeletVersion,omitempty"`
 
 	// truncated is true when Health stopped listing the Nodes at a bound: total
-	// and ready count what it read, and outdatedKubelets and oldestKubelet are
-	// absent.
+	// and ready count what it read, and outdatedKubelets and
+	// oldestKubeletVersion are absent.
 	// +optional
 	Truncated *bool `json:"truncated,omitempty"`
 }
@@ -1386,24 +1406,24 @@ type MaintenanceStatus struct {
 	// +kubebuilder:validation:MaxLength=256
 	LastHandled string `json:"lastHandled,omitempty"`
 
-	// settlingSince is when Lifecycle first found the change it started in
+	// settlingStartTime is when Lifecycle first found the change it started in
 	// the tenant's slot of the fleet no longer rolling; the slot is kept for a
 	// settling time after it.
 	// +optional
-	SettlingSince *metav1.Time `json:"settlingSince,omitempty"`
+	SettlingStartTime *metav1.Time `json:"settlingStartTime,omitempty"`
 
-	// slotSince is when the change Lifecycle started took a slot of the
+	// slotAcquireTime is when the change Lifecycle started took a slot of the
 	// fleet: the tenant holds the slot while this is present, until the change
 	// settles or the ControlPlane is deleted.
 	// +optional
-	SlotSince *metav1.Time `json:"slotSince,omitempty"`
+	SlotAcquireTime *metav1.Time `json:"slotAcquireTime,omitempty"`
 }
 
 // ControllerManagerHold is one hold of the controller manager's leader lease.
 type ControllerManagerHold struct {
-	// since is the Lease's acquireTime.
+	// acquireTime is the Lease's acquireTime.
 	// +optional
-	Since *metav1.Time `json:"since,omitempty"`
+	AcquireTime *metav1.Time `json:"acquireTime,omitempty"`
 	// silentNodes is how many of the counted nodes are silent.
 	// +optional
 	SilentNodes *int32 `json:"silentNodes,omitempty"`

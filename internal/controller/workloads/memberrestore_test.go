@@ -26,10 +26,10 @@ var (
 	secondRestore = metav1.Date(2026, 11, 26, 11, 0, 0, 0, time.UTC)
 )
 
-func recordRestore(t *testing.T, cp *lodiav1alpha1.ControlPlane, detectedAt metav1.Time) {
+func recordRestore(t *testing.T, cp *lodiav1alpha1.ControlPlane, detectionTime metav1.Time) {
 	t.Helper()
 	applyStatus(t, cp, "test/memberRestore", map[string]any{"memberRestore": map[string]any{
-		"member": "dev-etcd-0", "detectedAt": detectedAt.UTC().Format(time.RFC3339), "from": string(lodiav1alpha1.MemberRestoreFromSnapshots),
+		"member": "dev-etcd-0", "detectionTime": detectionTime.UTC().Format(time.RFC3339), "from": string(lodiav1alpha1.MemberRestoreFromSnapshots),
 	}})
 }
 
@@ -37,7 +37,7 @@ func rollsOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) string {
 	t.Helper()
 	var got []string
 	for _, component := range componentNames {
-		value, ok := deployment(t, cp, component).Spec.Template.Annotations[lodiav1alpha1.MemberRestoreDetectedAtAnnotation]
+		value, ok := deployment(t, cp, component).Spec.Template.Annotations[lodiav1alpha1.MemberRestoreDetectionTimeAnnotation]
 		if !ok {
 			value = "none"
 		}
@@ -49,10 +49,10 @@ func rollsOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) string {
 func rolledFor(c *lodiav1alpha1.ComponentsStatus) string {
 	var got []string
 	for _, s := range []lodiav1alpha1.ComponentStatus{c.APIServer.ComponentStatus, c.ControllerManager, c.Scheduler} {
-		if s == (lodiav1alpha1.ComponentStatus{}) || s.MemberRestoreDetectedAt == nil {
+		if s == (lodiav1alpha1.ComponentStatus{}) || s.MemberRestoreDetectionTime == nil {
 			got = append(got, "none")
 		} else {
-			got = append(got, s.MemberRestoreDetectedAt.UTC().Format(time.RFC3339))
+			got = append(got, s.MemberRestoreDetectionTime.UTC().Format(time.RFC3339))
 		}
 	}
 	return strings.Join(got, " ")
@@ -144,9 +144,9 @@ func TestAHeldTenantRollsForARestoredMemberByAPatchOfTheAnnotationAlone(t *testi
 	markAvailable(t, deployment(t, cp, "kube-scheduler"))
 	eventuallyRolled(t, cp, at+" "+at+" "+at)
 	for component, template := range templatesOf(t, cp) {
-		delete(template.Annotations, lodiav1alpha1.MemberRestoreDetectedAtAnnotation)
+		delete(template.Annotations, lodiav1alpha1.MemberRestoreDetectionTimeAnnotation)
 		if !equality.Semantic.DeepEqual(template, stored[component]) {
-			t.Errorf("the held pass changed the pod template of %s beyond %s", component, lodiav1alpha1.MemberRestoreDetectedAtAnnotation)
+			t.Errorf("the held pass changed the pod template of %s beyond %s", component, lodiav1alpha1.MemberRestoreDetectionTimeAnnotation)
 		}
 	}
 	expectStamps(t, cp, previous)

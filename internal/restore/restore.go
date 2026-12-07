@@ -29,7 +29,7 @@ func Source(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.Control
 		return nil, err
 	}
 	for i := range list.Items {
-		if list.Items[i].UID == cp.Status.Restore.Source.UID {
+		if list.Items[i].UID == cp.Status.Restore.SourceRef.UID {
 			return &list.Items[i], nil
 		}
 	}
@@ -47,7 +47,7 @@ func Final(backup *lodiav1alpha1.Backup, ready *metav1.Condition) bool {
 	case lodiav1alpha1.ReasonNoBackupStore, lodiav1alpha1.ReasonFailed:
 		return true
 	case lodiav1alpha1.ReasonControlPlaneNotFound:
-		return backup.Status.StartedAt != nil
+		return backup.Status.StartTime != nil
 	}
 	return false
 }

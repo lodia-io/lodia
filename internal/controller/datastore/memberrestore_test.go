@@ -29,18 +29,18 @@ func recordForManager(t *testing.T, cp *lodiav1alpha1.ControlPlane, told lodiav1
 	tell(managerLatches, cp, told)
 	datastore.Send(t.Context(), managerLatches, cp)
 	testenv.Eventually(t, func() error {
-		if got := liveRecord(t, cp); got == (lodiav1alpha1.MemberRestoreStatus{}) || !got.DetectedAt.Equal(&told.DetectedAt) {
+		if got := liveRecord(t, cp); got == (lodiav1alpha1.MemberRestoreStatus{}) || !got.DetectionTime.Equal(&told.DetectionTime) {
 			return fmt.Errorf("status.memberRestore is %+v, want %+v", got, told)
 		}
 		return nil
 	})
 }
 
-func reportRoll(t *testing.T, cp *lodiav1alpha1.ControlPlane, detectedAt metav1.Time, components ...string) {
+func reportRoll(t *testing.T, cp *lodiav1alpha1.ControlPlane, detectionTime metav1.Time, components ...string) {
 	t.Helper()
 	status := map[string]any{}
 	for _, component := range components {
-		status[component] = map[string]any{"total": int64(1), "ready": int64(1), "memberRestoreDetectedAt": detectedAt.UTC().Format(time.RFC3339)}
+		status[component] = map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1), "memberRestoreDetectionTime": detectionTime.UTC().Format(time.RFC3339)}
 	}
 	u := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": lodiav1alpha1.GroupVersion.String(), "kind": "ControlPlane",
@@ -68,13 +68,13 @@ func warned(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	})
 }
 
-func reportedAt(t *testing.T, cp *lodiav1alpha1.ControlPlane) *metav1.Time {
+func reportTime(t *testing.T, cp *lodiav1alpha1.ControlPlane) *metav1.Time {
 	t.Helper()
 	record := liveRecord(t, cp)
 	if record == (lodiav1alpha1.MemberRestoreStatus{}) {
 		t.Fatal("no status.memberRestore")
 	}
-	return record.ReportedAt
+	return record.ReportTime
 }
 
 var rolledComponents = []string{"apiServer", "controllerManager", "scheduler"}
@@ -91,16 +91,16 @@ func TestARestoredMemberIsReportedUntilItsRollIsDone(t *testing.T) {
 			waitCondition(t, ns, cp.Name, metav1.ConditionTrue, lodiav1alpha1.ReasonMemberRestored,
 				"member rolling-etcd-0 was found restored from the store's snapshots at 2026-11-26T10:00:00Z: the writes etcd acknowledged after the last delta snapshot are lost; Lodia rolls the API server, then the controller manager and the scheduler")
 			warned(t, cp)
-			if reportedAt(t, cp) == nil {
-				t.Error("MemberRestored is reported and status.memberRestore.reportedAt absent")
+			if reportTime(t, cp) == nil {
+				t.Error("MemberRestored is reported and status.memberRestore.reportTime absent")
 			}
 			if got := datastore.Latched(managerLatches, client.ObjectKeyFromObject(cp)); got != nil {
 				t.Errorf("the latch %+v stays once its record has landed", got)
 			}
-			reportRoll(t, cp, told.DetectedAt, slices.DeleteFunc(slices.Clone(rolledComponents), func(c string) bool { return c == last })...)
+			reportRoll(t, cp, told.DetectionTime, slices.DeleteFunc(slices.Clone(rolledComponents), func(c string) bool { return c == last })...)
 			settle(t, ns, cp.Name)
 			waitCondition(t, ns, cp.Name, metav1.ConditionTrue, lodiav1alpha1.ReasonMemberRestored, "member rolling-etcd-0")
-			reportRoll(t, cp, told.DetectedAt, rolledComponents...)
+			reportRoll(t, cp, told.DetectionTime, rolledComponents...)
 			waitCondition(t, ns, cp.Name, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum, 1 of 1 members ready")
 			if _, err := pass(t, recorder(k8s, k8s, datastore.NewLatches()), cp); err != nil || liveRecord(t, cp) == (lodiav1alpha1.MemberRestoreStatus{}) {
 				t.Errorf("a restarted reconciler's pass returned %v and left status.memberRestore %+v, want it kept", err, liveRecord(t, cp))
@@ -126,7 +126,7 @@ func TestARestoreToldWhileQuorumIsLostIsReportedByTheFirstTrue(t *testing.T) {
 	waitCondition(t, ns, cp.Name, metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "0 of 1 members ready")
 	recordForManager(t, cp, toldAt("lost-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots))
 	waitCondition(t, ns, cp.Name, metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "0 of 1 members ready")
-	if got := reportedAt(t, cp); got != nil {
+	if got := reportTime(t, cp); got != nil {
 		t.Errorf("a record told while quorum is lost is reported at %s", got)
 	}
 	setEtcdStatus(t, ns, cp.Name)
@@ -152,17 +152,17 @@ func TestAHeldClassKeepsItsReasonAndTheRestoreIsReportedOnceTheHoldEnds(t *testi
 	cp := getControlPlane(t, ns, name)
 	told := toldAt("heldrestore-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots)
 	recordForManager(t, cp, told)
-	reportRoll(t, cp, told.DetectedAt, rolledComponents...)
+	reportRoll(t, cp, told.DetectionTime, rolledComponents...)
 	settle(t, ns, name)
 	waitCondition(t, ns, name, metav1.ConditionTrue, lodiav1alpha1.ReasonSecretNotFound, "is held: its credentials Secret")
-	if got := reportedAt(t, cp); got != nil {
+	if got := reportTime(t, cp); got != nil {
 		t.Errorf("a record told while the class is held is reported at %s", got)
 	}
 	create(t, credentials(credentialsNamespace))
 	settle(t, ns, name)
 	waitCondition(t, ns, name, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum, 1 of 1 members ready")
-	if reportedAt(t, cp) == nil {
-		t.Error("a restore whose roll ended during the hold has no status.memberRestore.reportedAt once the hold ends")
+	if reportTime(t, cp) == nil {
+		t.Error("a restore whose roll ended during the hold has no status.memberRestore.reportTime once the hold ends")
 	}
 	warned(t, cp)
 }
@@ -192,8 +192,8 @@ func TestAPassWhoseCacheLacksTheRecordCarriesItAndReportsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	recorded := getControlPlane(t, ns, cp.Name)
-	if c := meta.FindStatusCondition(recorded.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c == nil || c.Reason != lodiav1alpha1.ReasonMemberRestored || recorded.Status.MemberRestore.ReportedAt == nil {
-		t.Fatalf("DatastoreReady is %+v and status.memberRestore %+v after the previous leader's record, want MemberRestored and reportedAt", c, recorded.Status.MemberRestore)
+	if c := meta.FindStatusCondition(recorded.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c == nil || c.Reason != lodiav1alpha1.ReasonMemberRestored || recorded.Status.MemberRestore.ReportTime == nil {
+		t.Fatalf("DatastoreReady is %+v and status.memberRestore %+v after the previous leader's record, want MemberRestored and reportTime", c, recorded.Status.MemberRestore)
 	}
 	rewrite(t, cp)
 	if _, err := pass(t, recorder(caching(before), k8s, datastore.NewLatches()), cp); err != nil {
@@ -220,10 +220,10 @@ func TestANextLeaderWhoseCacheLagsTheReportsOfAFinishedRollKeepsReady(t *testing
 		t.Fatal(err)
 	}
 	stale := getControlPlane(t, ns, cp.Name)
-	if c := meta.FindStatusCondition(stale.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c == nil || c.Reason != lodiav1alpha1.ReasonMemberRestored || stale.Status.MemberRestore.ReportedAt == nil {
-		t.Fatalf("after the record DatastoreReady is %+v and status.memberRestore %+v, want MemberRestored and reportedAt", c, stale.Status.MemberRestore)
+	if c := meta.FindStatusCondition(stale.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c == nil || c.Reason != lodiav1alpha1.ReasonMemberRestored || stale.Status.MemberRestore.ReportTime == nil {
+		t.Fatalf("after the record DatastoreReady is %+v and status.memberRestore %+v, want MemberRestored and reportTime", c, stale.Status.MemberRestore)
 	}
-	reportRoll(t, cp, told.DetectedAt, rolledComponents...)
+	reportRoll(t, cp, told.DetectionTime, rolledComponents...)
 	if _, err := pass(t, recorder(k8s, k8s, latches), cp); err != nil {
 		t.Fatal(err)
 	}
@@ -238,14 +238,14 @@ func TestANextLeaderWhoseCacheLagsTheReportsOfAFinishedRollKeepsReady(t *testing
 	}
 	got := getControlPlane(t, ns, cp.Name)
 	if c := meta.FindStatusCondition(got.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c == nil || c.Reason != lodiav1alpha1.ReasonReady {
-		t.Errorf("a next leader whose cache lags the three reports wrote DatastoreReady %+v, want Ready, the API server holding the reports %+v at detectedAt %s", c, got.Status.Components, got.Status.MemberRestore.DetectedAt)
+		t.Errorf("a next leader whose cache lags the three reports wrote DatastoreReady %+v, want Ready, the API server holding the reports %+v at detectionTime %s", c, got.Status.Components, got.Status.MemberRestore.DetectionTime)
 	}
 	for len(recorded.Events) > 0 {
 		t.Errorf("a next leader whose cache lags the three reports recorded %q", <-recorded.Events)
 	}
 }
 
-func TestALaterPassBeforeTheRollKeepsReportedAtAndWritesNothing(t *testing.T) {
+func TestALaterPassBeforeTheRollKeepsReportTimeAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
 	cp := formedControlPlane(t, ns, "reported")
@@ -259,15 +259,15 @@ func TestALaterPassBeforeTheRollKeepsReportedAtAndWritesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := getControlPlane(t, ns, cp.Name)
-	if c := meta.FindStatusCondition(first.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c == nil || c.Reason != lodiav1alpha1.ReasonMemberRestored || first.Status.MemberRestore.ReportedAt == nil {
-		t.Fatalf("DatastoreReady is %+v and status.memberRestore %+v, want MemberRestored and reportedAt", c, first.Status.MemberRestore)
+	if c := meta.FindStatusCondition(first.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c == nil || c.Reason != lodiav1alpha1.ReasonMemberRestored || first.Status.MemberRestore.ReportTime == nil {
+		t.Fatalf("DatastoreReady is %+v and status.memberRestore %+v, want MemberRestored and reportTime", c, first.Status.MemberRestore)
 	}
 	clk.Step(time.Minute)
 	if _, err := pass(t, r, cp); err != nil {
 		t.Fatal(err)
 	}
 	got := getControlPlane(t, ns, cp.Name)
-	if !got.Status.MemberRestore.ReportedAt.Equal(first.Status.MemberRestore.ReportedAt) || got.ResourceVersion != first.ResourceVersion {
-		t.Errorf("a later pass before the roll moved reportedAt from %s to %s and the resourceVersion from %s to %s, want both kept", first.Status.MemberRestore.ReportedAt, got.Status.MemberRestore.ReportedAt, first.ResourceVersion, got.ResourceVersion)
+	if !got.Status.MemberRestore.ReportTime.Equal(first.Status.MemberRestore.ReportTime) || got.ResourceVersion != first.ResourceVersion {
+		t.Errorf("a later pass before the roll moved reportTime from %s to %s and the resourceVersion from %s to %s, want both kept", first.Status.MemberRestore.ReportTime, got.Status.MemberRestore.ReportTime, first.ResourceVersion, got.ResourceVersion)
 	}
 }

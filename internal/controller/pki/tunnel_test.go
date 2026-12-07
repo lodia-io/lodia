@@ -339,6 +339,7 @@ func (r unreadSecrets) Get(ctx context.Context, key client.ObjectKey, obj client
 
 type otherMode struct {
 	endpoint          lodiav1alpha1.Endpoint
+	certSANs          []lodiav1alpha1.Hostname
 	public, inCluster string
 	port, inClusterAt int64
 }
@@ -351,11 +352,17 @@ func (m otherMode) status() map[string]any {
 	}
 }
 
+func (m otherMode) withCertSANs(spec *lodiav1alpha1.ControlPlaneSpec) {
+	if len(m.certSANs) > 0 {
+		spec.APIServer = &lodiav1alpha1.APIServer{CertSANs: m.certSANs}
+	}
+}
+
 func otherModes() map[string]otherMode {
 	return map[string]otherMode{
-		"nodeport":          {lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}, endpointHost, endpointHost, 31443, 31443},
-		"loadbalancer-ip":   {lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: endpointHost}, CertSANs: []lodiav1alpha1.Hostname{certSAN}}, endpointHost, endpointHost, 443, 443},
-		"loadbalancer-name": {lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: apiHost}, CertSANs: []lodiav1alpha1.Hostname{certSAN}}, apiHost, lodiav1alpha1.DefaultAdvertiseAddress, 443, 6443},
+		"nodeport":          {lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}, nil, endpointHost, endpointHost, 31443, 31443},
+		"loadbalancer-ip":   {lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: endpointHost}}, []lodiav1alpha1.Hostname{certSAN}, endpointHost, endpointHost, 443, 443},
+		"loadbalancer-name": {lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: apiHost}}, []lodiav1alpha1.Hostname{certSAN}, apiHost, lodiav1alpha1.DefaultAdvertiseAddress, 443, 6443},
 	}
 }
 
@@ -364,7 +371,7 @@ func TestAnotherModeLeavesTheTunnelsNamesAlone(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			r := newReconciler(time.Hour)
-			cp := controlPlaneAt(t, "pki-other-mode-"+name, mode.endpoint)
+			cp := controlPlaneAt(t, "pki-other-mode-"+name, mode.endpoint, mode.withCertSANs)
 			applyStatus(t, cp, map[string]any{"endpoint": mode.status()})
 			reconcile(t, r, cp)
 			expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
@@ -433,7 +440,7 @@ func TestAnotherModesSecretsKeepTheirBytes(t *testing.T) {
 	for name, mode := range otherModes() {
 		t.Run(name, func(t *testing.T) {
 			r := longLived()
-			cp := controlPlaneAt(t, "pki-other-mode-bytes-"+name, mode.endpoint)
+			cp := controlPlaneAt(t, "pki-other-mode-bytes-"+name, mode.endpoint, mode.withCertSANs)
 			applyStatus(t, cp, map[string]any{"endpoint": mode.status()})
 			reconcile(t, r, cp)
 			secrets := secretsOf(t, cp)
@@ -443,7 +450,7 @@ func TestAnotherModesSecretsKeepTheirBytes(t *testing.T) {
 				"dev-kube-apiserver", "dev-kube-apiserver." + cp.Namespace, "dev-kube-apiserver." + cp.Namespace + ".svc", "localhost", "10.96.0.1", "127.0.0.1", mode.public, mode.inCluster} {
 				api.SAN(san)
 			}
-			for _, san := range mode.endpoint.CertSANs {
+			for _, san := range mode.certSANs {
 				api.SAN(string(san))
 			}
 			konnectivity := certs.Profile{CommonName: "konnectivity-server", Usages: serverAuth}

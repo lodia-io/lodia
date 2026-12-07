@@ -61,7 +61,7 @@ func TestSnapshotCompaction(t *testing.T) {
 			})
 			create(ctx, t, k8s, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: key.Namespace}})
 			spec := restoreSpec(t, lodiav1alpha1.RestoreFrom{})
-			spec.Datastore.ClassName = compactionClass
+			spec.DatastoreClassName = compactionClass
 			create(ctx, t, k8s, &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}, Spec: spec})
 			until(ctx, t, 5*time.Minute, "Ready=True", func(ctx context.Context) error {
 				return controlPlaneReady(ctx, k8s, key, &lodiav1alpha1.ControlPlane{})

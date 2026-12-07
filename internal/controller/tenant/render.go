@@ -159,7 +159,7 @@ func newValues(cp *lodiav1alpha1.ControlPlane, clusterCA []byte) (*values, strin
 	v := &values{
 		Name:             cp.Name,
 		Version:          oldest,
-		Domain:           string(cp.Spec.Network.ClusterDomain),
+		Domain:           string(cp.Spec.Networking.ClusterDomain),
 		Endpoint:         net.JoinHostPort(endpoint.APIServer.Host, strconv.Itoa(int(endpoint.APIServer.Port))),
 		KonnectivityHost: endpoint.Konnectivity.Host,
 		KonnectivityPort: endpoint.Konnectivity.Port,
@@ -190,10 +190,10 @@ func newValues(cp *lodiav1alpha1.ControlPlane, clusterCA []byte) (*values, strin
 		v.ProxyUpstream = net.JoinHostPort(endpoint.Tunnel.Host, strconv.Itoa(int(endpoint.Tunnel.Port)))
 	}
 	var services, pods []string
-	for _, cidr := range cp.Spec.Network.ServiceCIDRs {
+	for _, cidr := range cp.Spec.Networking.ServiceCIDRs {
 		services = append(services, string(cidr))
 	}
-	for _, cidr := range cp.Spec.Network.PodCIDRs {
+	for _, cidr := range cp.Spec.Networking.PodCIDRs {
 		pods = append(pods, string(cidr))
 	}
 	v.ServiceSubnet, v.PodSubnet = strings.Join(services, ","), strings.Join(pods, ",")
@@ -209,7 +209,7 @@ func newValues(cp *lodiav1alpha1.ControlPlane, clusterCA []byte) (*values, strin
 				v.ProxyMode = string(p.Mode)
 			}
 			if p.HealthzBindAddress != "" {
-				v.ProxyHealthz = net.JoinHostPort(p.HealthzBindAddress, "10256")
+				v.ProxyHealthz = p.HealthzBindAddress
 			}
 			if p.Conntrack != nil {
 				v.ConntrackMaxPerCore = p.Conntrack.MaxPerCore

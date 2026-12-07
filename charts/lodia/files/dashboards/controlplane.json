@@ -333,7 +333,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "time() - max(lodia_controlplane_maintenance_slot_since_timestamp_seconds{namespace=\"$namespace\",controlplane=\"$controlplane\"})",
+          "expr": "time() - max(lodia_controlplane_maintenance_slot_acquire_timestamp_seconds{namespace=\"$namespace\",controlplane=\"$controlplane\"})",
           "legendFormat": "slot held for",
           "refId": "A",
           "instant": true,
@@ -345,7 +345,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "time() - max by (step) (lodia_controlplane_upgrade_started_timestamp_seconds{namespace=\"$namespace\",controlplane=\"$controlplane\"})",
+          "expr": "time() - max by (step) (lodia_controlplane_upgrade_start_timestamp_seconds{namespace=\"$namespace\",controlplane=\"$controlplane\"})",
           "legendFormat": "upgrade at {{step}}, started",
           "refId": "B",
           "instant": true,
@@ -652,7 +652,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(lodia_controlplane_datastore_members{namespace=\"$namespace\",controlplane=\"$controlplane\"})",
+          "expr": "max(lodia_controlplane_datastore_replicas{namespace=\"$namespace\",controlplane=\"$controlplane\"})",
           "legendFormat": "members",
           "refId": "A",
           "range": true
@@ -663,7 +663,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(lodia_controlplane_datastore_members_ready{namespace=\"$namespace\",controlplane=\"$controlplane\"})",
+          "expr": "max(lodia_controlplane_datastore_replicas_ready{namespace=\"$namespace\",controlplane=\"$controlplane\"})",
           "legendFormat": "ready",
           "refId": "B",
           "range": true
@@ -674,7 +674,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(lodia_controlplane_datastore_members_updated{namespace=\"$namespace\",controlplane=\"$controlplane\"})",
+          "expr": "max(lodia_controlplane_datastore_replicas_updated{namespace=\"$namespace\",controlplane=\"$controlplane\"})",
           "legendFormat": "updated",
           "refId": "C",
           "range": true
@@ -1035,7 +1035,7 @@
     {
       "type": "timeseries",
       "title": "Silent nodes against the hold's fraction",
-      "description": "Nodes whose Lease Health has not seen change for health.silentAfter, as a share of the nodes that count, and health.holdFraction, the share at which Lodia holds the controller manager.",
+      "description": "Nodes whose Lease Health has not seen change for health.silentAfter, as a share of the nodes that count, and health.nodeLeaseFailureFraction, the share at which Lodia holds the controller manager.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

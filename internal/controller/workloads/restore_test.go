@@ -282,7 +282,7 @@ func TestAWaitKeepsTheHeldMessage(t *testing.T) {
 		return expectAt(cp, 1, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, heldUntil+unmet+"1")
 	})
 	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: map[string]lodiav1alpha1.FlagValue{"max-requests-inflight": "700"}}
+		spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{{Name: "max-requests-inflight", Value: new(lodiav1alpha1.FlagValue("700"))}}}
 	})
 	reconcileNow(t, cp)
 	if err := expectAt(cp, 1, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, heldUntil+unmet+"2"); err != nil {
@@ -368,10 +368,10 @@ func source(t *testing.T, ns string, finalizers ...string) *lodiav1alpha1.Contro
 	prod := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "prod", Namespace: ns, Finalizers: finalizers},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version:  version,
-			Endpoint: loadBalancer(),
-			Network:  lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
-			Paused:   new(true),
+			Version:    version,
+			Endpoint:   loadBalancer(),
+			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			Paused:     new(true),
 		},
 	}
 	if err := k8s.Create(t.Context(), prod); err != nil {
@@ -384,13 +384,13 @@ func setRestore(t *testing.T, cp *lodiav1alpha1.ControlPlane, of lodiav1alpha1.U
 	t.Helper()
 	applyStatus(t, cp, "test/datastore", map[string]any{
 		"datastore": map[string]any{
-			"endpoints": []any{map[string]any{"host": "dev-etcd-client." + cp.Namespace + ".svc", "port": int64(2379)}},
-			"members":   map[string]any{"total": int64(1), "ready": int64(1)},
+			"etcdServers":     []any{map[string]any{"host": "dev-etcd-client." + cp.Namespace + ".svc", "port": int64(2379)}},
+			"desiredReplicas": int64(1), "readyReplicas": int64(1),
 		},
 		"restore": map[string]any{
-			"backup":      map[string]any{"name": "prod-backup", "uid": "5f3a9c1e-2b7d-4e8f-a6c0-d4b1e9f27a35"},
-			"source":      map[string]any{"name": of.Name, "uid": string(of.UID)},
-			"completedAt": time.Now().UTC().Format(time.RFC3339),
+			"backupRef":      map[string]any{"name": "prod-backup", "uid": "5f3a9c1e-2b7d-4e8f-a6c0-d4b1e9f27a35"},
+			"sourceRef":      map[string]any{"name": of.Name, "uid": string(of.UID)},
+			"completionTime": time.Now().UTC().Format(time.RFC3339),
 		},
 	})
 }

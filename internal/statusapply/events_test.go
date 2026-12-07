@@ -339,7 +339,7 @@ func TestAKubeconfigRequestsFailureIsAWarning(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "alice", Namespace: namespace(t)},
 		Spec: lodiav1alpha1.KubeconfigRequestSpec{
 			ControlPlaneRef: lodiav1alpha1.LocalReference{Name: "dev"},
-			User:            "alice",
+			Username:        "alice",
 			Request:         []byte("-----BEGIN CERTIFICATE REQUEST-----\nA\n-----END CERTIFICATE REQUEST-----\n"),
 		},
 	}

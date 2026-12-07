@@ -47,7 +47,7 @@ const (
 	kubeconfigRequestFieldManager = "lodia/kubeconfigrequest"
 	controlPlaneRefField          = "spec.controlPlaneRef.name"
 
-	// userPrefix comes before spec.user in a request's certificate, which
+	// userPrefix comes before spec.username in a request's certificate, which
 	// keeps every requested name apart from Kubernetes' and Lodia's own.
 	userPrefix = "lodia:user:"
 )
@@ -181,7 +181,7 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	if kr.Spec.Access == lodiav1alpha1.KubeconfigAccessClusterAdmin {
 		groups = []string{clusterAdmins}
 	}
-	user := userPrefix + kr.Spec.User
+	user := userPrefix + kr.Spec.Username
 	cert, err := signer.Sign(certs.Profile{CommonName: user, Organizations: groups, Usages: clientAuth}, csr.PublicKey, now, deadline.Sub(now))
 	if err != nil {
 		return ctrl.Result{}, err

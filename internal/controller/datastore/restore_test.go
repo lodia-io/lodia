@@ -285,16 +285,16 @@ func sealedBackup(t *testing.T, ns, name string, source lodiav1alpha1.UIDReferen
 			Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted,
 			Message: "sealed at revision 5 and copied to lodia-backups/" + prefix, LastTransitionTime: now, ObservedGeneration: backup.Generation,
 		}},
-		Source:            source,
+		SourceRef:         source,
 		KubernetesVersion: "v1.37.1",
-		Network:           lodiav1alpha1.Network{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}, ClusterDomain: "cluster.local"},
+		Networking:        lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}, ClusterDomain: "cluster.local"},
 		Snapshots: lodiav1alpha1.BackupSnapshotLocation{
-			SnapshotLocation: lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: prefix, Class: ns},
+			SnapshotLocation: lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: prefix, DatastoreClassName: ns},
 			FromSecret:       &lodiav1alpha1.StoreSecretFields{Region: new("eu-central-1")},
 		},
-		Seal:        lodiav1alpha1.BackupSeal{Revision: 5, QuotaBackendBytes: new(resource.MustParse("2Gi"))},
-		StartedAt:   &now,
-		CompletedAt: &now,
+		Seal:           lodiav1alpha1.BackupSeal{Revision: 5, QuotaBackendBytes: new(resource.MustParse("2Gi"))},
+		StartTime:      &now,
+		CompletionTime: &now,
 	}
 	backup.Annotations = map[string]string{lodiav1alpha1.SealedUIDAnnotation: string(backup.UID)}
 	backup.Status = status
@@ -567,7 +567,7 @@ func TestARestoreCopiesChecksCleansUpAndSnapshots(t *testing.T) {
 	}
 
 	restored := r.complete(t, marker)
-	if got := restored.Status.Restore; got.Backup != (lodiav1alpha1.UIDReference{Name: backupName, UID: r.backup.UID}) || got.Source != r.source || got.CompletedAt.IsZero() {
+	if got := restored.Status.Restore; got.BackupRef != (lodiav1alpha1.UIDReference{Name: backupName, UID: r.backup.UID}) || got.SourceRef != r.source || got.CompletionTime.IsZero() {
 		t.Errorf("status.restore is %+v", got)
 	}
 	waitEtcd(t, r.ns, restoredCP, func(etcd *druidv1alpha1.Etcd) error {
@@ -582,13 +582,13 @@ func TestARestoreCopiesChecksCleansUpAndSnapshots(t *testing.T) {
 		}
 		return nil
 	})
-	completedAt := restored.Status.Restore.CompletedAt
-	time.Sleep(time.Until(completedAt.Add(1100 * time.Millisecond)))
+	completionTime := restored.Status.Restore.CompletionTime
+	time.Sleep(time.Until(completionTime.Add(1100 * time.Millisecond)))
 	poke(t, r.ns)
 	consistently(t, func() error {
 		cp := r.controlPlane(t)
-		if cp.Status.Restore == (lodiav1alpha1.RestoreStatus{}) || !cp.Status.Restore.CompletedAt.Equal(&completedAt) {
-			return fmt.Errorf("status.restore is %+v, want the restore completed at %v", cp.Status.Restore, completedAt)
+		if cp.Status.Restore == (lodiav1alpha1.RestoreStatus{}) || !cp.Status.Restore.CompletionTime.Equal(&completionTime) {
+			return fmt.Errorf("status.restore is %+v, want the restore completed at %v", cp.Status.Restore, completionTime)
 		}
 		return nil
 	})
@@ -694,7 +694,7 @@ func TestARestoreStartsOnlyFromASealedCompatibleBackupInTheClasssStore(t *testin
 			lodiav1alpha1.ReasonWaitingForBackup, "Backup a-1 is WaitingForDatastore: DatastoreReady of src is False"},
 		{"its source not created yet", restoreSetup{backup: func(b *lodiav1alpha1.Backup) {
 			readyAs(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane src")(b)
-			b.Status.StartedAt = nil
+			b.Status.StartTime = nil
 		}}, lodiav1alpha1.ReasonWaitingForBackup, "Backup a-1 is ControlPlaneNotFound: no ControlPlane src"},
 		{"its source gone", restoreSetup{backup: readyAs(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane src")},
 			lodiav1alpha1.ReasonRestoreFailed, "Backup a-1 is ControlPlaneNotFound: no ControlPlane src; restore another Backup"},
@@ -714,13 +714,15 @@ func TestARestoreStartsOnlyFromASealedCompatibleBackupInTheClasssStore(t *testin
 		{"another minor", restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Version = "v1.36.4" }},
 			lodiav1alpha1.ReasonBackupIncompatible, `Backup a-1 was taken at Kubernetes "v1.37.1", and spec.version v1.36.4 is of another minor: use the Backup's`},
 		{"service ranges", restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) {
-			cp.Spec.Network.ServiceCIDRs = []lodiav1alpha1.CIDR{"10.97.0.0/16"}
+			cp.Spec.Networking.ServiceCIDRs = []lodiav1alpha1.CIDR{"10.97.0.0/16"}
 		}},
-			lodiav1alpha1.ReasonBackupIncompatible, "spec.network.serviceCIDRs is [10.97.0.0/16], and Backup a-1 was taken of a network with [10.96.0.0/16]: use that"},
-		{"pod ranges", restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Network.PodCIDRs = []lodiav1alpha1.CIDR{"10.245.0.0/16"} }},
-			lodiav1alpha1.ReasonBackupIncompatible, "spec.network.podCIDRs is [10.245.0.0/16], and Backup a-1 was taken of a network with [10.244.0.0/16]: use that"},
-		{"cluster domain", restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Network.ClusterDomain = "tenant.local" }},
-			lodiav1alpha1.ReasonBackupIncompatible, "spec.network.clusterDomain is tenant.local, and Backup a-1 was taken of a network with cluster.local: use that"},
+			lodiav1alpha1.ReasonBackupIncompatible, "spec.networking.serviceCIDRs is [10.97.0.0/16], and Backup a-1 was taken of a network with [10.96.0.0/16]: use that"},
+		{"pod ranges", restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) {
+			cp.Spec.Networking.PodCIDRs = []lodiav1alpha1.CIDR{"10.245.0.0/16"}
+		}},
+			lodiav1alpha1.ReasonBackupIncompatible, "spec.networking.podCIDRs is [10.245.0.0/16], and Backup a-1 was taken of a network with [10.244.0.0/16]: use that"},
+		{"cluster domain", restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Networking.ClusterDomain = "tenant.local" }},
+			lodiav1alpha1.ReasonBackupIncompatible, "spec.networking.clusterDomain is tenant.local, and Backup a-1 was taken of a network with cluster.local: use that"},
 		{"a smaller quota", restoreSetup{backup: func(b *lodiav1alpha1.Backup) { b.Status.Seal.QuotaBackendBytes = new(resource.MustParse("4Gi")) }},
 			lodiav1alpha1.ReasonBackupIncompatible, "Backup a-1 comes from an etcd with quota 4Gi; this ControlPlane's class gives 2Gi: use a class with at least 4Gi"},
 		{"another provider", restoreSetup{class: func(c *lodiav1alpha1.DatastoreClass) { c.Spec.Backup.Store.Provider = "GCS" }},
@@ -1381,7 +1383,7 @@ func TestARestoreStatusRemovedComesBackFromTheMarker(t *testing.T) {
 		if cp.Status.Restore == (lodiav1alpha1.RestoreStatus{}) {
 			return errors.New("status.restore is not back")
 		}
-		if got := cp.Status.Restore; got.Backup.UID != r.backup.UID || got.Source != r.source {
+		if got := cp.Status.Restore; got.BackupRef.UID != r.backup.UID || got.SourceRef != r.source {
 			return fmt.Errorf("status.restore came back as %+v", got)
 		}
 		return nil
@@ -1640,7 +1642,7 @@ func TestACompletedRestoreKeepsItsRecordWithoutAnEtcd(t *testing.T) {
 		if err := kept(t, r, record, lodiav1alpha1.ReasonDeleting)(); err != nil {
 			t.Error(err)
 		}
-		if cp := r.controlPlane(t); len(cp.Status.Datastore.Endpoints) > 0 {
+		if cp := r.controlPlane(t); len(cp.Status.Datastore.EtcdServers) > 0 {
 			t.Errorf("status.datastore is %+v once the Etcd is gone", cp.Status.Datastore)
 		}
 		release(t, done)

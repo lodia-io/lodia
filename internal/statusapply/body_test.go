@@ -118,7 +118,7 @@ func TestTheRequestOfAStatusApplyIsTheOneInTestdata(t *testing.T) {
 				{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForAPIServer, Message: "", ObservedGeneration: 2, LastTransitionTime: later},
 			},
 			Components: &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{
-				RolloutCount: lodiav1alpha1.RolloutCount{Count: lodiav1alpha1.Count{Total: new(int32(0)), Ready: new(int32(0))}},
+				RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(0)), ReadyReplicas: new(int32(0))},
 				Rendered:     lodiav1alpha1.Rendered{Version: "v1.35.0"},
 			}}},
 			Credentials: &lodiav1alpha1.CredentialsStatus{
@@ -147,10 +147,10 @@ func TestTheRequestOfALockedApplyIsTheOneInTestdata(t *testing.T) {
 
 	backup := &lodiav1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "dev-1", Namespace: "team-a", ResourceVersion: "41"}}
 	status, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&lodiav1alpha1.BackupStatus{
-		Source:            lodiav1alpha1.UIDReference{Name: "dev", UID: "5e1f7c3a-0000-4000-8000-000000000001"},
+		SourceRef:         lodiav1alpha1.UIDReference{Name: "dev", UID: "5e1f7c3a-0000-4000-8000-000000000001"},
 		KubernetesVersion: "v1.35.0",
 		Seal:              lodiav1alpha1.BackupSeal{Revision: 184739, QuotaBackendBytes: new(resource.MustParse("8Gi"))},
-		StartedAt:         &earlier,
+		StartTime:         &earlier,
 	})
 	if err != nil {
 		t.Fatal(err)

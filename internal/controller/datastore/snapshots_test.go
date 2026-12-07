@@ -58,7 +58,7 @@ func TestAStoreTheStatusCannotHoldIsLeftOutAndSaid(t *testing.T) {
 				}
 				mustPass(t, operatorAt(unpaused(k8s), revision), ns, cp)
 				status := getControlPlane(t, ns, cp).Status
-				if len(status.Datastore.Endpoints) == 0 || status.Snapshots != (lodiav1alpha1.SnapshotLocation{}) {
+				if len(status.Datastore.EtcdServers) == 0 || status.Snapshots != (lodiav1alpha1.SnapshotLocation{}) {
 					t.Errorf("%s: status.datastore is %+v and status.snapshots %+v, want no snapshots", pass.name, status.Datastore, status.Snapshots)
 				}
 				if ready := meta.FindStatusCondition(status.Conditions, lodiav1alpha1.ConditionDatastoreReady); ready == nil || ready.Reason != pass.ready {
@@ -92,7 +92,7 @@ func TestABackupWaitsWhileItsSourceNamesAStoreItsStatusCannotHold(t *testing.T) 
 			if result, err := reconcileBackup(r, s.ns, "b"); err != nil || result.RequeueAfter != 10*time.Second {
 				t.Errorf("the waiting pass returned %+v, %v, want a retry in 10 seconds", result, err)
 			}
-			if backup := getBackup(t, s.ns, "b"); backup.Status.StartedAt != nil || backup.Status.Snapshots != (lodiav1alpha1.BackupSnapshotLocation{}) {
+			if backup := getBackup(t, s.ns, "b"); backup.Status.StartTime != nil || backup.Status.Snapshots != (lodiav1alpha1.BackupSnapshotLocation{}) {
 				t.Errorf("the Backup started on a store its status cannot hold: %+v", backup.Status)
 			}
 		})
@@ -132,7 +132,7 @@ func TestTheStatusTakesAStoreExactlyWhenTheCheckSaysItCan(t *testing.T) {
 	}
 	for _, n := range []int{0, 1, 253, 254} {
 		location := base
-		location.Class = strings.Repeat("c", n)
+		location.DatastoreClassName = strings.Repeat("c", n)
 		locations = append(locations, location)
 	}
 	for _, character := range []string{"b", "ü"} {
@@ -154,11 +154,11 @@ func TestTheStatusTakesAStoreExactlyWhenTheCheckSaysItCan(t *testing.T) {
 	}
 	for _, location := range locations {
 		why := datastore.Unrecordable(location)
-		if utf8.RuneCountInString(location.Class) > 253 {
+		if utf8.RuneCountInString(location.DatastoreClassName) > 253 {
 			why += "its class is longer than 253 characters"
 		}
 		described := fmt.Sprintf("provider %q, a bucket of %d characters, a prefix of %d, an endpoint of %d and a class of %d", location.Provider,
-			utf8.RuneCountInString(location.Bucket), utf8.RuneCountInString(location.Prefix), utf8.RuneCountInString(location.Endpoint), utf8.RuneCountInString(location.Class))
+			utf8.RuneCountInString(location.Bucket), utf8.RuneCountInString(location.Prefix), utf8.RuneCountInString(location.Endpoint), utf8.RuneCountInString(location.DatastoreClassName))
 		for kind, status := range map[string]any{
 			"ControlPlane": &lodiav1alpha1.ControlPlaneStatus{Snapshots: location},
 			"Backup":       &lodiav1alpha1.BackupStatus{Snapshots: lodiav1alpha1.BackupSnapshotLocation{SnapshotLocation: location}},
@@ -178,7 +178,7 @@ func TestARestoreRecordsWhereItCopiesBeforeItCreatesTheTask(t *testing.T) {
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			if task, ok := obj.(*druidv1alpha1.EtcdCopyBackupsTask); ok {
 				target := task.Spec.TargetStore
-				want := lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: ptr.Deref(target.EndpointOverride, ""), Bucket: ptr.Deref(target.Container, ""), Prefix: target.Prefix, Class: r.ns}
+				want := lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: ptr.Deref(target.EndpointOverride, ""), Bucket: ptr.Deref(target.Container, ""), Prefix: target.Prefix, DatastoreClassName: r.ns}
 				if recorded := getControlPlane(t, r.ns, restoredCP).Status.Snapshots; recorded != want {
 					t.Errorf("the copy task is created while status.snapshots is %+v, want its target %+v", recorded, want)
 				}
@@ -208,7 +208,7 @@ func TestTheSnapshotsOutliveTheEtcd(t *testing.T) {
 	createClass(t, class)
 	etcd := heldTenant(t, ns, cp, ns, nil)
 	location := getControlPlane(t, ns, cp).Status.Snapshots
-	if want := (lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: etcd.Spec.Backup.Store.Prefix, Class: ns}); location != want {
+	if want := (lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: etcd.Spec.Backup.Store.Prefix, DatastoreClassName: ns}); location != want {
 		t.Fatalf("status.snapshots is %+v, want %+v", location, want)
 	}
 	if err := k8s.Delete(t.Context(), class); err != nil {
@@ -222,7 +222,7 @@ func TestTheSnapshotsOutliveTheEtcd(t *testing.T) {
 	if ready := meta.FindStatusCondition(status.Conditions, lodiav1alpha1.ConditionDatastoreReady); ready == nil || ready.Reason != lodiav1alpha1.ReasonDatastoreClassNotFound {
 		t.Fatalf("DatastoreReady is %+v, want %s", ready, lodiav1alpha1.ReasonDatastoreClassNotFound)
 	}
-	if len(status.Datastore.Endpoints) != 0 || status.Snapshots != location {
+	if len(status.Datastore.EtcdServers) != 0 || status.Snapshots != location {
 		t.Errorf("without an Etcd status.datastore is %+v and status.snapshots %+v, want no datastore and the snapshots %+v kept", status.Datastore, status.Snapshots, location)
 	}
 }
