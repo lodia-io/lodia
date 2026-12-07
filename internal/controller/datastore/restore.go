@@ -433,7 +433,7 @@ func unanswered(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcdd
 func (r *Reconciler) cleanUp(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, c *clientv3.Client) (restoreMarker, int64, *restoreCheck, error) {
 	var value restoreMarker
 	if recorded := cp.Status.Restore; recorded != (lodiav1alpha1.RestoreStatus{}) {
-		value = restoreMarker{Backup: recorded.Backup, Source: recorded.Source}
+		value = restoreMarker{Backup: recorded.BackupRef, Source: recorded.SourceRef}
 	} else {
 		name := cp.Spec.RestoreFrom.BackupRef.Name
 		backup := &lodiav1alpha1.Backup{}
@@ -444,7 +444,7 @@ func (r *Reconciler) cleanUp(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 			}
 			return restoreMarker{}, 0, nil, fmt.Errorf("read Backup %s: %w", name, err)
 		}
-		value = restoreMarker{Backup: lodiav1alpha1.UIDReference{Name: backup.Name, UID: backup.UID}, Source: backup.Status.Source}
+		value = restoreMarker{Backup: lodiav1alpha1.UIDReference{Name: backup.Name, UID: backup.UID}, Source: backup.Status.SourceRef}
 	}
 	var seal *clientv3.GetResponse
 	if err := request(ctx, func(ctx context.Context) (err error) {
@@ -484,9 +484,9 @@ func (r *Reconciler) cleanUp(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 // restored is the status of a complete restore, from the marker's value; it
 // keeps the time it was first written for the same Backup.
 func restored(cp *lodiav1alpha1.ControlPlane, value restoreMarker) lodiav1alpha1.RestoreStatus {
-	status := lodiav1alpha1.RestoreStatus{Backup: value.Backup, Source: value.Source, CompletedAt: metav1.Now()}
-	if recorded := cp.Status.Restore; recorded != (lodiav1alpha1.RestoreStatus{}) && recorded.Backup.UID == value.Backup.UID {
-		status.CompletedAt = recorded.CompletedAt
+	status := lodiav1alpha1.RestoreStatus{BackupRef: value.Backup, SourceRef: value.Source, CompletionTime: metav1.Now()}
+	if recorded := cp.Status.Restore; recorded != (lodiav1alpha1.RestoreStatus{}) && recorded.BackupRef.UID == value.Backup.UID {
+		status.CompletionTime = recorded.CompletionTime
 	}
 	return status
 }

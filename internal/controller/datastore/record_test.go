@@ -27,7 +27,7 @@ import (
 var restoredAt = time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
 
 func toldAt(member string, at time.Time, from lodiav1alpha1.MemberRestoreFrom) lodiav1alpha1.MemberRestoreStatus {
-	return lodiav1alpha1.MemberRestoreStatus{Member: member, DetectedAt: metav1.NewTime(at), From: from}
+	return lodiav1alpha1.MemberRestoreStatus{Member: member, DetectionTime: metav1.NewTime(at), From: from}
 }
 
 func leftAlone(t *testing.T) string {
@@ -74,7 +74,7 @@ func liveRecord(t *testing.T, cp *lodiav1alpha1.ControlPlane) lodiav1alpha1.Memb
 func wantRecord(t *testing.T, cp *lodiav1alpha1.ControlPlane, want lodiav1alpha1.MemberRestoreStatus) {
 	t.Helper()
 	got := liveRecord(t, cp)
-	if got == (lodiav1alpha1.MemberRestoreStatus{}) || got.Member != want.Member || !got.DetectedAt.Equal(&want.DetectedAt) || got.From != want.From {
+	if got == (lodiav1alpha1.MemberRestoreStatus{}) || got.Member != want.Member || !got.DetectionTime.Equal(&want.DetectionTime) || got.From != want.From {
 		t.Fatalf("status.memberRestore is %+v, want %+v", got, want)
 	}
 }

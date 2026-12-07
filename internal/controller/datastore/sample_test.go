@@ -478,8 +478,8 @@ func TestWhatIsNotSampledIsForgotten(t *testing.T) {
 
 func TestTheRulesAnswersAndTheLatchGoWithTheControlPlaneAloneNotWithAPassThatReadsNone(t *testing.T) {
 	t.Parallel()
-	recorded := lodiav1alpha1.MemberRestoreStatus{Member: asSidecar.Name, DetectedAt: metav1.NewTime(sampledAt.Add(-2 * time.Hour)), From: lodiav1alpha1.MemberRestoreFromSnapshots}
-	earlier := lodiav1alpha1.MemberRestoreStatus{Member: asSidecar.Name, DetectedAt: metav1.NewTime(sampledAt.Add(-time.Hour)), From: lodiav1alpha1.MemberRestoreFromSnapshots}
+	recorded := lodiav1alpha1.MemberRestoreStatus{Member: asSidecar.Name, DetectionTime: metav1.NewTime(sampledAt.Add(-2 * time.Hour)), From: lodiav1alpha1.MemberRestoreFromSnapshots}
+	earlier := lodiav1alpha1.MemberRestoreStatus{Member: asSidecar.Name, DetectionTime: metav1.NewTime(sampledAt.Add(-time.Hour)), From: lodiav1alpha1.MemberRestoreFromSnapshots}
 	for _, c := range []struct {
 		name      string
 		between   func(cp *lodiav1alpha1.ControlPlane, etcd *druidv1alpha1.Etcd) []client.Object
@@ -554,7 +554,7 @@ func TestTheRulesAnswersAndTheLatchGoWithTheControlPlaneAloneNotWithAPassThatRea
 			clk.Step(time.Minute)
 			samplePass(t, r, key)
 			got := datastore.Latched(r.Latches, key)
-			if told := got != nil && got.DetectedAt.Equal(&metav1.Time{Time: clk.Now()}); told != c.kept || !c.kept && got != nil {
+			if told := got != nil && got.DetectionTime.Equal(&metav1.Time{Time: clk.Now()}); told != c.kept || !c.kept && got != nil {
 				t.Errorf("a member restored again after a pass on a ControlPlane %s left the latch %+v, want its new life told: %t", c.name, got, c.kept)
 			}
 		})

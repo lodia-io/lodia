@@ -26,7 +26,7 @@ import (
 )
 
 func component(version string) map[string]any {
-	c := map[string]any{"total": int64(1), "ready": int64(1), "updated": int64(1), "operatorRevision": runningRevision}
+	c := map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1), "updatedReplicas": int64(1), "operatorRevision": runningRevision}
 	if version != "" {
 		c["version"] = version
 	}

@@ -46,7 +46,7 @@ func TestAHeldPassReportsAWriteNoDryRunCanTry(t *testing.T) {
 		return expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefusedBeforeHold, allReady+"the grant's write of Deployment dev-kube-scheduler cannot be tried: "+apistatus.Unsupported(testenv.Webhook))
 	})
 	granted := lifecyclePassThrough(t, unpaused(), cp, next)
-	if granted.Status.Target.OperatorRevision != next || granted.Status.Maintenance == nil || granted.Status.Maintenance.SlotSince == nil {
+	if granted.Status.Target.OperatorRevision != next || granted.Status.Maintenance == nil || granted.Status.Maintenance.SlotAcquireTime == nil {
 		t.Errorf("Lifecycle wrote target %+v and maintenance %+v over a write no dry run can try, want %s granted in a slot", granted.Status.Target, granted.Status.Maintenance, next)
 	}
 }

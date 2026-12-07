@@ -190,8 +190,8 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane "+name, 0)
 	case err != nil:
 		return ctrl.Result{}, err
-	case status.Source != (lodiav1alpha1.UIDReference{}) && status.Source.UID != source.UID:
-		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, fmt.Sprintf("ControlPlane %s has UID %s, not %s, which this Backup started from", name, source.UID, status.Source.UID), 0)
+	case status.SourceRef != (lodiav1alpha1.UIDReference{}) && status.SourceRef.UID != source.UID:
+		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, fmt.Sprintf("ControlPlane %s has UID %s, not %s, which this Backup started from", name, source.UID, status.SourceRef.UID), 0)
 	}
 	etcd, err := r.sourceEtcd(ctx, source)
 	if err != nil {
@@ -243,7 +243,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		if why := unrecordable(location.SnapshotLocation); why != "" {
 			return report(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, fmt.Sprintf("the location of the Backup's copy in the store of Etcd %s is one status.snapshots cannot hold: %s", etcd.Name(), why), 10*time.Second)
 		}
-		status.Source = lodiav1alpha1.UIDReference{Name: source.Name, UID: source.UID}
+		status.SourceRef = lodiav1alpha1.UIDReference{Name: source.Name, UID: source.UID}
 		if source.Status.Kubernetes != nil && source.Status.Kubernetes.Version != "" {
 			status.KubernetesVersion = source.Status.Kubernetes.Version
 		} else if source.Status.Target != nil {
@@ -720,7 +720,7 @@ func (r *BackupReconciler) restoring(ctx context.Context, backup *lodiav1alpha1.
 	for i := range controlPlanes.Items {
 		cp := &controlPlanes.Items[i]
 		switch {
-		case !cp.DeletionTimestamp.IsZero(), cp.Status.Restore != (lodiav1alpha1.RestoreStatus{}) && cp.Status.Restore.Backup.UID != backup.UID:
+		case !cp.DeletionTimestamp.IsZero(), cp.Status.Restore != (lodiav1alpha1.RestoreStatus{}) && cp.Status.Restore.BackupRef.UID != backup.UID:
 			continue
 		case marked && cp.Status.Restore == (lodiav1alpha1.RestoreStatus{}) && !slices.Contains(registered, cp.UID):
 			continue

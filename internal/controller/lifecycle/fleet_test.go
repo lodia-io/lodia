@@ -70,14 +70,14 @@ func reportsOf(t *testing.T, cp *lodiav1alpha1.ControlPlane, revision string) {
 	t.Helper()
 	components := map[string]any{}
 	for _, key := range []string{"apiServer", "controllerManager", "scheduler"} {
-		components[key] = map[string]any{"total": int64(1), "ready": int64(1), "updated": int64(1), "version": "v1.37.1", "operatorRevision": revision}
+		components[key] = map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1), "updatedReplicas": int64(1), "version": "v1.37.1", "operatorRevision": revision}
 	}
 	applyQuiet(t, cp, "test/seed", map[string]any{
 		"components": components,
 		"addons":     map[string]any{"version": "v1.37.1", "operatorRevision": revision},
 		"datastore": map[string]any{
-			"endpoints":        []any{map[string]any{"host": "dev-etcd-client.team.svc", "port": int64(2379)}},
-			"members":          map[string]any{"total": int64(1), "ready": int64(1), "updated": int64(1)},
+			"etcdServers":     []any{map[string]any{"host": "dev-etcd-client.team.svc", "port": int64(2379)}},
+			"desiredReplicas": int64(1), "readyReplicas": int64(1), "updatedReplicas": int64(1),
 			"operatorRevision": revision,
 		},
 		"conditions": quietConditions(getQuiet(t, cp)),
@@ -85,12 +85,12 @@ func reportsOf(t *testing.T, cp *lodiav1alpha1.ControlPlane, revision string) {
 	})
 }
 
-func seedLifecycle(t *testing.T, cp *lodiav1alpha1.ControlPlane, granted, reason string, scheduledFor, settlingSince *time.Time) {
+func seedLifecycle(t *testing.T, cp *lodiav1alpha1.ControlPlane, granted, reason string, scheduleTime, settlingStartTime *time.Time) {
 	t.Helper()
-	seedStatus(t, cp, granted, reason, scheduledFor, settlingSince, reason == lodiav1alpha1.ReasonMaintaining || reason == lodiav1alpha1.ReasonMaintenanceFailed)
+	seedStatus(t, cp, granted, reason, scheduleTime, settlingStartTime, reason == lodiav1alpha1.ReasonMaintaining || reason == lodiav1alpha1.ReasonMaintenanceFailed)
 }
 
-func seedStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, granted, reason string, scheduledFor, settlingSince *time.Time, slot bool) {
+func seedStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, granted, reason string, scheduleTime, settlingStartTime *time.Time, slot bool) {
 	t.Helper()
 	generation := getQuiet(t, cp).Generation
 	status := "False"
@@ -101,8 +101,8 @@ func seedStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, granted, reason st
 		return map[string]any{"type": conditionType, "status": status, "reason": reason, "message": "seeded", "observedGeneration": generation, "lastTransitionTime": startedAt.Format(time.RFC3339)}
 	}
 	target := map[string]any{"version": "v1.37.1", "operatorRevision": granted}
-	if scheduledFor != nil {
-		target["scheduledFor"] = scheduledFor.Format(time.RFC3339)
+	if scheduleTime != nil {
+		target["scheduleTime"] = scheduleTime.Format(time.RFC3339)
 	}
 	fields := map[string]any{
 		"observedGeneration": generation,
@@ -110,11 +110,11 @@ func seedStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, granted, reason st
 		"conditions":         []any{condition(lodiav1alpha1.ConditionProgressing, status, reason), condition(lodiav1alpha1.ConditionReady, "True", lodiav1alpha1.ReasonReady)},
 	}
 	maintenance := map[string]any{}
-	if settlingSince != nil {
-		maintenance["settlingSince"] = settlingSince.Format(time.RFC3339)
+	if settlingStartTime != nil {
+		maintenance["settlingStartTime"] = settlingStartTime.Format(time.RFC3339)
 	}
 	if slot {
-		maintenance["slotSince"] = startedAt.Format(time.RFC3339)
+		maintenance["slotAcquireTime"] = startedAt.Format(time.RFC3339)
 	}
 	if len(maintenance) > 0 {
 		fields["maintenance"] = maintenance
@@ -147,7 +147,7 @@ func expectMaintenance(t *testing.T, cp *lodiav1alpha1.ControlPlane, reason, rev
 		t.Fatalf("%s: Progressing is %+v with revision %q, want %s with %q", cp.Namespace, c, revisionOn(fresh), reason, revision)
 	}
 	if slot := slotOn(fresh) != nil; slot != (reason == lodiav1alpha1.ReasonMaintaining || reason == lodiav1alpha1.ReasonMaintenanceFailed) {
-		t.Fatalf("%s: %s with maintenance.slotSince %v", cp.Namespace, reason, slotOn(fresh))
+		t.Fatalf("%s: %s with maintenance.slotAcquireTime %v", cp.Namespace, reason, slotOn(fresh))
 	}
 	return fresh
 }
@@ -156,7 +156,7 @@ func slotOn(cp *lodiav1alpha1.ControlPlane) *metav1.Time {
 	if cp.Status.Maintenance == nil {
 		return nil
 	}
-	return cp.Status.Maintenance.SlotSince
+	return cp.Status.Maintenance.SlotAcquireTime
 }
 
 func cacheShowing(change func(*lodiav1alpha1.ControlPlane)) client.WithWatch {
@@ -188,7 +188,7 @@ func idle(namespace string) func(*lodiav1alpha1.ControlPlane) {
 	return func(cp *lodiav1alpha1.ControlPlane) {
 		if cp.Namespace == namespace {
 			meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionProgressing, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonIdle})
-			cp.Status.Target.ScheduledFor, cp.Status.Maintenance = nil, nil
+			cp.Status.Target.ScheduleTime, cp.Status.Maintenance = nil, nil
 		}
 	}
 }
@@ -215,8 +215,8 @@ func TestASlotIsCountedFromTheCacheThenFromTheAPIServer(t *testing.T) {
 		},
 	})
 	mustPass(t, fleetReconciler(writes, listCounting(&lists), later, 1), z)
-	if fresh := expectMaintenance(t, z, lodiav1alpha1.ReasonFleetLimit, otherRevision); fresh.Status.Target.ScheduledFor == nil {
-		t.Error("the refused grant left no scheduledFor")
+	if fresh := expectMaintenance(t, z, lodiav1alpha1.ReasonFleetLimit, otherRevision); fresh.Status.Target.ScheduleTime == nil {
+		t.Error("the refused grant left no scheduleTime")
 	}
 	if lists != 1 || applies != 1 {
 		t.Errorf("a grant from a cache that has not seen the slot taken listed the fleet without the cache %d times and wrote %d times, want once each, the refusal", lists, applies)
@@ -226,7 +226,7 @@ func TestASlotIsCountedFromTheCacheThenFromTheAPIServer(t *testing.T) {
 	if result := mustPass(t, fleetReconciler(cacheShowing(func(cp *lodiav1alpha1.ControlPlane) {
 		if cp.Namespace == x.Namespace {
 			meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionProgressing, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonMaintaining})
-			cp.Status.Maintenance = &lodiav1alpha1.MaintenanceStatus{SlotSince: &metav1.Time{Time: startedAt}}
+			cp.Status.Maintenance = &lodiav1alpha1.MaintenanceStatus{SlotAcquireTime: &metav1.Time{Time: startedAt}}
 		}
 	}), quiet, later, 1), y); result.RequeueAfter != 30*time.Second {
 		t.Errorf("an over-count is looked at again after %s, want 30s", result.RequeueAfter)
@@ -343,8 +343,8 @@ func TestARestartedOperatorCountsTheSlotsFromStatus(t *testing.T) {
 	if result := mustPass(t, fleetReconciler(quiet, quiet, later, 1), x); result.RequeueAfter != settlingTime-10*time.Second {
 		t.Errorf("a restarted operator looks at a settling change again after %s, want %s", result.RequeueAfter, settlingTime-10*time.Second)
 	}
-	if fresh := expectMaintenance(t, x, lodiav1alpha1.ReasonMaintaining, runningRevision); fresh.Status.Maintenance == nil || !fresh.Status.Maintenance.SettlingSince.Time.Equal(settling) {
-		t.Errorf("maintenance is %+v, want settlingSince kept at %s", fresh.Status.Maintenance, settling)
+	if fresh := expectMaintenance(t, x, lodiav1alpha1.ReasonMaintaining, runningRevision); fresh.Status.Maintenance == nil || !fresh.Status.Maintenance.SettlingStartTime.Time.Equal(settling) {
+		t.Errorf("maintenance is %+v, want settlingStartTime kept at %s", fresh.Status.Maintenance, settling)
 	}
 	mustPass(t, fleetReconciler(quiet, quiet, later, 1), y)
 	expectMaintenance(t, y, lodiav1alpha1.ReasonFleetLimit, otherRevision)
@@ -372,8 +372,8 @@ func TestARestartedOperatorReadsTheSlotWhateverProgressingSays(t *testing.T) {
 	mustPass(t, fleetReconciler(quiet, quiet, later, 1), y)
 	expectMaintenance(t, y, lodiav1alpha1.ReasonFleetLimit, otherRevision)
 	mustPass(t, fleetReconciler(quiet, quiet, later, 1), x)
-	if fresh := getQuiet(t, x); slotOn(fresh) == nil || !slotOn(fresh).Time.Equal(startedAt) || fresh.Status.Maintenance.SettlingSince == nil || !fresh.Status.Maintenance.SettlingSince.Time.Equal(settling) {
-		t.Errorf("a restarted operator left maintenance %+v, want the slot and settlingSince kept", fresh.Status.Maintenance)
+	if fresh := getQuiet(t, x); slotOn(fresh) == nil || !slotOn(fresh).Time.Equal(startedAt) || fresh.Status.Maintenance.SettlingStartTime == nil || !fresh.Status.Maintenance.SettlingStartTime.Time.Equal(settling) {
+		t.Errorf("a restarted operator left maintenance %+v, want the slot and settlingStartTime kept", fresh.Status.Maintenance)
 	}
 
 	end := later.Add(settlingTime)
@@ -452,7 +452,7 @@ func TestADeletedTenantFreesItsSlot(t *testing.T) {
 	expectMaintenance(t, y, lodiav1alpha1.ReasonMaintaining, runningRevision)
 }
 
-func TestTheQueueGoesByScheduledForNamespaceAndName(t *testing.T) {
+func TestTheQueueGoesByScheduleTimeNamespaceAndName(t *testing.T) {
 	x := fleetTenant(t, "queue-x")
 	seedLifecycle(t, x, runningRevision, lodiav1alpha1.ReasonMaintaining, nil, nil)
 	first, second := startedAt, startedAt.Add(time.Minute)
@@ -465,8 +465,8 @@ func TestTheQueueGoesByScheduledForNamespaceAndName(t *testing.T) {
 	seedLifecycle(t, x, runningRevision, lodiav1alpha1.ReasonIdle, nil, nil)
 	for _, cp := range []*lodiav1alpha1.ControlPlane{q3, q2} {
 		mustPass(t, r, cp)
-		if fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonFleetLimit, otherRevision); !fresh.Status.Target.ScheduledFor.Time.Equal(second) {
-			t.Errorf("%s waits since %s, want its scheduledFor %s kept", cp.Namespace, fresh.Status.Target.ScheduledFor, second)
+		if fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonFleetLimit, otherRevision); !fresh.Status.Target.ScheduleTime.Time.Equal(second) {
+			t.Errorf("%s waits since %s, want its scheduleTime %s kept", cp.Namespace, fresh.Status.Target.ScheduleTime, second)
 		}
 	}
 	mustPass(t, r, q1)
@@ -498,7 +498,7 @@ func TestAStaleCacheNeverRevokesAGrantOrASlot(t *testing.T) {
 			seedLifecycle(t, cp, runningRevision, lodiav1alpha1.ReasonMaintaining, nil, nil)
 		}, func(cp *lodiav1alpha1.ControlPlane) {
 			cp.Status.Target.OperatorRevision = otherRevision
-			cp.Status.Target.ScheduledFor = &metav1.Time{Time: startedAt}
+			cp.Status.Target.ScheduleTime = &metav1.Time{Time: startedAt}
 			cp.Status.Maintenance = nil
 			meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionProgressing, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonFleetLimit, ObservedGeneration: cp.Generation})
 		}},
@@ -554,14 +554,14 @@ func TestAStaleCacheNeverRevokesAGrantOrASlot(t *testing.T) {
 			applyQuiet(t, cp, "test/class", runsClass(class, editClass(t, quiet, "stale-rollout")))
 			seedSlot(t, cp, classGrant(class, 2), false, &settling)
 		}, func(cp *lodiav1alpha1.ControlPlane) {
-			cp.Status.Datastore.Class.Generation = 1
-			cp.Status.Maintenance.SettlingSince = nil
+			cp.Status.Datastore.ClassRef.Generation = 1
+			cp.Status.Maintenance.SettlingStartTime = nil
 		}},
 		{"a cache that has not seen the change roll out", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			reportsOf(t, cp, runningRevision)
 			seedLifecycle(t, cp, runningRevision, lodiav1alpha1.ReasonMaintaining, nil, &settling)
 		}, func(cp *lodiav1alpha1.ControlPlane) {
-			cp.Status.Maintenance.SettlingSince = nil
+			cp.Status.Maintenance.SettlingStartTime = nil
 			cp.Status.Addons.OperatorRevision = otherRevision
 		}},
 	} {
@@ -774,8 +774,8 @@ func TestARecountOnAStaleCacheKeepsTheQueuePlace(t *testing.T) {
 		},
 	})
 	mustPass(t, fleetReconciler(cache, quiet, later, 1), z)
-	if after := expectMaintenance(t, z, lodiav1alpha1.ReasonFleetLimit, otherRevision); !after.Status.Target.ScheduledFor.Time.Equal(waitingSince) {
-		t.Errorf("a recount the API server refused left scheduledFor %v, want %s kept", after.Status.Target.ScheduledFor, waitingSince)
+	if after := expectMaintenance(t, z, lodiav1alpha1.ReasonFleetLimit, otherRevision); !after.Status.Target.ScheduleTime.Time.Equal(waitingSince) {
+		t.Errorf("a recount the API server refused left scheduleTime %v, want %s kept", after.Status.Target.ScheduleTime, waitingSince)
 	}
 }
 
@@ -797,16 +797,16 @@ func TestTheWindowsRequeueAndATimeZoneChange(t *testing.T) {
 			t.Errorf("a window that opens in 20 minutes is looked at again after %s", result.RequeueAfter)
 		}
 	}
-	if fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonWaitingForWindow, otherRevision); !fresh.Status.Target.ScheduledFor.Time.Equal(later.Add(20 * time.Minute)) {
-		t.Errorf("scheduledFor is %s, want the window's start", fresh.Status.Target.ScheduledFor)
+	if fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonWaitingForWindow, otherRevision); !fresh.Status.Target.ScheduleTime.Time.Equal(later.Add(20 * time.Minute)) {
+		t.Errorf("scheduleTime is %s, want the window's start", fresh.Status.Target.ScheduleTime)
 	}
 
 	setWindow(&lodiav1alpha1.MaintenanceWindow{Begin: "11:20", End: "12:00", TimeZone: "Asia/Tokyo"})
 	if result := mustPass(t, r, cp); result.RequeueAfter != time.Hour {
 		t.Errorf("a window that opens in hours is looked at again after %s, want an hour", result.RequeueAfter)
 	}
-	if fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonWaitingForWindow, otherRevision); !fresh.Status.Target.ScheduledFor.Time.Equal(time.Date(2026, 11, 10, 2, 20, 0, 0, time.UTC)) {
-		t.Errorf("scheduledFor is %s after the zone moved, want the next start in Tokyo", fresh.Status.Target.ScheduledFor)
+	if fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonWaitingForWindow, otherRevision); !fresh.Status.Target.ScheduleTime.Time.Equal(time.Date(2026, 11, 10, 2, 20, 0, 0, time.UTC)) {
+		t.Errorf("scheduleTime is %s after the zone moved, want the next start in Tokyo", fresh.Status.Target.ScheduleTime)
 	}
 
 	fresh := getQuiet(t, cp)
@@ -843,8 +843,8 @@ func TestAWindowEdgeCrossedBetweenTwoPasses(t *testing.T) {
 	reportsOf(t, other, otherRevision)
 	seedLifecycle(t, other, otherRevision, lodiav1alpha1.ReasonIdle, nil, nil)
 	mustPass(t, fleetReconciler(quiet, quiet, later, 5), other)
-	if fresh := expectMaintenance(t, other, lodiav1alpha1.ReasonWaitingForWindow, otherRevision); !fresh.Status.Target.ScheduledFor.Time.Equal(startedAt.Add(24 * time.Hour)) {
-		t.Errorf("at the window's end scheduledFor is %s, want the next day's start", fresh.Status.Target.ScheduledFor)
+	if fresh := expectMaintenance(t, other, lodiav1alpha1.ReasonWaitingForWindow, otherRevision); !fresh.Status.Target.ScheduleTime.Time.Equal(startedAt.Add(24 * time.Hour)) {
+		t.Errorf("at the window's end scheduleTime is %s, want the next day's start", fresh.Status.Target.ScheduleTime)
 	}
 }
 

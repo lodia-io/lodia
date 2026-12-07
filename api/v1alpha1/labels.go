@@ -96,12 +96,12 @@ const (
 	// they were rendered with.
 	OperatorRevisionAnnotation = "lodia.io/operator-revision"
 
-	// MemberRestoreDetectedAtAnnotation, written by Workloads in the pod
+	// MemberRestoreDetectionTimeAnnotation, written by Workloads in the pod
 	// templates of the API server, the controller manager and the scheduler,
-	// is the status.memberRestore.detectedAt each rolls for, which
-	// status.components.<component>.memberRestoreDetectedAt reports once
+	// is the status.memberRestore.detectionTime each rolls for, which
+	// status.components.<component>.memberRestoreDetectionTime reports once
 	// every replica runs it.
-	MemberRestoreDetectedAtAnnotation = "lodia.io/member-restore-detected-at"
+	MemberRestoreDetectionTimeAnnotation = "lodia.io/member-restore-detection-time"
 
 	// DatastoreFinalizer, held by the Datastore controller, keeps a
 	// ControlPlane until its etcd is deleted, its snapshots deleted or kept as

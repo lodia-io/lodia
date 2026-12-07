@@ -13,7 +13,7 @@ spec:
 # status:
 #   conditions:
 #     - {type: Ready, status: "True", reason: Completed}
-#   source: {name: prod-eu, uid: 6f1c1b6e-58a4-4b8a-9f5e-2b0a5d3c7e91}
+#   sourceRef: {name: prod-eu, uid: 6f1c1b6e-58a4-4b8a-9f5e-2b0a5d3c7e91}
 #   kubernetesVersion: v1.37.1
 #   networking: {serviceCIDRs: [10.96.0.0/16], podCIDRs: [10.244.0.0/16], clusterDomain: cluster.local}
 #   snapshots:

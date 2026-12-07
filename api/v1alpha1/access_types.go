@@ -165,9 +165,9 @@ type BackupStatus struct {
 	// +kubebuilder:validation:MaxItems=8
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
-	// source is the ControlPlane the Backup was taken of.
+	// sourceRef is the ControlPlane the Backup was taken of.
 	// +optional
-	Source UIDReference `json:"source,omitzero"`
+	SourceRef UIDReference `json:"sourceRef,omitzero"`
 
 	// kubernetesVersion is the version the source ran when the Backup was
 	// sealed: its status.kubernetes.version, or its status.target.version

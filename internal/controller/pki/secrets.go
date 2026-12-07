@@ -1150,9 +1150,9 @@ func (r *Reconciler) backupKeys(ctx context.Context, t *tenant) error {
 			return nil
 		}
 		if restored != (lodiav1alpha1.RestoreStatus{}) {
-			if uid != string(restored.Backup.UID) {
+			if uid != string(restored.BackupRef.UID) {
 				t.waitingForBackup = fmt.Sprintf("%s holds the keys of Backup %s with UID %s, and the restore was of UID %s, whose keys the restored data needs; restore another Backup",
-					s.Name, name, uid, restored.Backup.UID)
+					s.Name, name, uid, restored.BackupRef.UID)
 			}
 			return nil
 		}
@@ -1172,10 +1172,10 @@ func (r *Reconciler) backupKeys(ctx context.Context, t *tenant) error {
 	ready := meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady)
 	switch {
 	case restored != (lodiav1alpha1.RestoreStatus{}) && backup.UID == "":
-		t.waitingForBackup = fmt.Sprintf("Backup %s with UID %s, which the restore was of, is gone, and its keys with it; restore another Backup", name, restored.Backup.UID)
+		t.waitingForBackup = fmt.Sprintf("Backup %s with UID %s, which the restore was of, is gone, and its keys with it; restore another Backup", name, restored.BackupRef.UID)
 		return nil
-	case restored != (lodiav1alpha1.RestoreStatus{}) && backup.UID != restored.Backup.UID:
-		t.waitingForBackup = fmt.Sprintf("Backup %s has UID %s, and the restore was of UID %s, whose keys the restored data needs; restore another Backup", name, backup.UID, restored.Backup.UID)
+	case restored != (lodiav1alpha1.RestoreStatus{}) && backup.UID != restored.BackupRef.UID:
+		t.waitingForBackup = fmt.Sprintf("Backup %s has UID %s, and the restore was of UID %s, whose keys the restored data needs; restore another Backup", name, backup.UID, restored.BackupRef.UID)
 		return nil
 	case backup.UID == "":
 		t.waitingForBackup = "no Backup " + name

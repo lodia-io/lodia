@@ -109,7 +109,7 @@ func (r *reads) Get(ctx context.Context, key client.ObjectKey, obj client.Object
 	}
 	r.targets[key] = cp.Status.Target.DeepCopy()
 	r.conditions[key] = slices.Clone(cp.Status.Conditions)
-	r.datastores[key] = slices.Clone(cp.Status.Datastore.Endpoints)
+	r.datastores[key] = slices.Clone(cp.Status.Datastore.EtcdServers)
 	return nil
 }
 
@@ -373,8 +373,8 @@ func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
 	setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
 	testenv.Eventually(t, func() error {
 		c := condition(t, cp)
-		if c == nil || c.Reason != lodiav1alpha1.ReasonWaitingForDatastore || !strings.Contains(c.Message, "status.datastore.endpoints") {
-			return fmt.Errorf("APIServerReady is %+v, want status.datastore.endpoints awaited", c)
+		if c == nil || c.Reason != lodiav1alpha1.ReasonWaitingForDatastore || !strings.Contains(c.Message, "status.datastore.etcdServers") {
+			return fmt.Errorf("APIServerReady is %+v, want status.datastore.etcdServers awaited", c)
 		}
 		return nil
 	})
@@ -1326,7 +1326,7 @@ func TestAWaitCountsTheDeploymentsWorkloadsControls(t *testing.T) {
 				setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
 			},
 		},
-		"no status.datastore.endpoints": {
+		"no status.datastore.etcdServers": {
 			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 				applyStatus(t, cp, "test/datastore", map[string]any{})
 				datastoreSeen(t, cp)
@@ -1442,7 +1442,7 @@ func TestWithoutADeploymentOfItsOwnAWaitKeepsItsGeneration(t *testing.T) {
 	})
 	setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued")
 	setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
-	endpoints := "waiting for the Datastore controller to publish status.datastore.endpoints"
+	endpoints := "waiting for the Datastore controller to publish status.datastore.etcdServers"
 	testenv.Eventually(t, func() error {
 		return expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, endpoints)
 	})
@@ -1457,7 +1457,7 @@ func TestWithoutADeploymentOfItsOwnAWaitKeepsItsGeneration(t *testing.T) {
 		{"the spec change", func() {}},
 		{"CertificatesReady at the new generation", func() { setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued") }},
 		{"DatastoreReady at the new generation", func() { setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready") }},
-		{"status.datastore.endpoints, the Secrets unhashed", func() {
+		{"status.datastore.etcdServers, the Secrets unhashed", func() {
 			setDatastore(t, cp, lodiav1alpha1.HostPort{Host: "dev-etcd-client." + ns + ".svc", Port: 2379})
 		}},
 	} {
@@ -1489,7 +1489,7 @@ func TestARefusalOverATenantThatServesKeepsItsAvailability(t *testing.T) {
 	}
 	const refusal = "the API server refuses Deployment dev-kube-scheduler; the reason is in Lodia's log"
 	for name, change := range map[string]func(*testing.T, *lodiav1alpha1.ControlPlane){
-		"status.datastore.endpoints dropped": func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+		"status.datastore.etcdServers dropped": func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			applyStatus(t, cp, "test/datastore", map[string]any{})
 		},
 		"another spec change": func(t *testing.T, cp *lodiav1alpha1.ControlPlane) { changeSpec(t, cp, inflight("800")) },
@@ -1994,8 +1994,8 @@ func setDatastore(t *testing.T, cp *lodiav1alpha1.ControlPlane, endpoints ...lod
 		list = append(list, map[string]any{"host": e.Host, "port": int64(e.Port)})
 	}
 	applyStatus(t, cp, "test/datastore", map[string]any{"datastore": map[string]any{
-		"endpoints": list,
-		"members":   map[string]any{"total": int64(1), "ready": int64(1)},
+		"etcdServers":     list,
+		"desiredReplicas": int64(1), "readyReplicas": int64(1),
 	}})
 	members := resources[contract.EtcdResources]
 	if err := druidtest.Etcd(t.Context(), k8s, cp.Namespace, cp.Name, nil, (*lodiav1alpha1.Resources)(nil).Requirements(members)); err != nil {
@@ -2005,10 +2005,10 @@ func setDatastore(t *testing.T, cp *lodiav1alpha1.ControlPlane, endpoints ...lod
 
 func datastoreSeen(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	set := get(t, cp).Status.Datastore.Endpoints
+	set := get(t, cp).Status.Datastore.EtcdServers
 	testenv.Eventually(t, func() error {
 		if read, ok := managerReads.datastoreOf(client.ObjectKeyFromObject(cp)); !ok || !equality.Semantic.DeepEqual(read, set) {
-			return fmt.Errorf("the suite's manager last read status.datastore.endpoints %+v, want %+v", read, set)
+			return fmt.Errorf("the suite's manager last read status.datastore.etcdServers %+v, want %+v", read, set)
 		}
 		return nil
 	})
@@ -2365,10 +2365,10 @@ func expectComponents(t *testing.T, cp *lodiav1alpha1.ControlPlane, want string)
 				continue
 			}
 			updated := "absent"
-			if s.Updated != nil {
-				updated = strconv.Itoa(int(*s.Updated))
+			if s.UpdatedReplicas != nil {
+				updated = strconv.Itoa(int(*s.UpdatedReplicas))
 			}
-			got = append(got, fmt.Sprintf("%d/%d/%s", ptr.Deref(s.Total, -1), ptr.Deref(s.Ready, -1), updated))
+			got = append(got, fmt.Sprintf("%d/%d/%s", ptr.Deref(s.DesiredReplicas, -1), ptr.Deref(s.ReadyReplicas, -1), updated))
 		}
 		if strings.Join(got, " ") != want {
 			return fmt.Errorf("status.components counts total/ready/updated %s, want %s", strings.Join(got, " "), want)

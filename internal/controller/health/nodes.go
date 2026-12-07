@@ -61,7 +61,7 @@ const (
 	// Unknown it still counts.
 	unknownGrace = 5 * time.Minute
 
-	// maxKubeletVersion is status.nodes.oldestKubelet's schema bound.
+	// maxKubeletVersion is status.nodes.oldestKubeletVersion's schema bound.
 	maxKubeletVersion = 64
 
 	// maxContinue is the longest continue token Health reads, in raw bytes. The
@@ -578,7 +578,7 @@ func nodesStatus(nodes []node, running string, truncated bool) *lodiav1alpha1.No
 			continue
 		}
 		if oldest == nil || kubelet.LessThan(oldest) {
-			oldest, status.OldestKubelet = kubelet, n.kubelet
+			oldest, status.OldestKubeletVersion = kubelet, n.kubelet
 		}
 		if floor != nil && (kubelet.Major() < floor.Major() || kubelet.Major() == floor.Major() && kubelet.Minor() < floor.Minor()) {
 			*status.OutdatedKubelets++

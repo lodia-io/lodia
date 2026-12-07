@@ -58,7 +58,7 @@ func TestAStoreTheStatusCannotHoldIsLeftOutAndSaid(t *testing.T) {
 				}
 				mustPass(t, operatorAt(unpaused(k8s), revision), ns, cp)
 				status := getControlPlane(t, ns, cp).Status
-				if len(status.Datastore.Endpoints) == 0 || status.Snapshots != (lodiav1alpha1.SnapshotLocation{}) {
+				if len(status.Datastore.EtcdServers) == 0 || status.Snapshots != (lodiav1alpha1.SnapshotLocation{}) {
 					t.Errorf("%s: status.datastore is %+v and status.snapshots %+v, want no snapshots", pass.name, status.Datastore, status.Snapshots)
 				}
 				if ready := meta.FindStatusCondition(status.Conditions, lodiav1alpha1.ConditionDatastoreReady); ready == nil || ready.Reason != pass.ready {
@@ -222,7 +222,7 @@ func TestTheSnapshotsOutliveTheEtcd(t *testing.T) {
 	if ready := meta.FindStatusCondition(status.Conditions, lodiav1alpha1.ConditionDatastoreReady); ready == nil || ready.Reason != lodiav1alpha1.ReasonDatastoreClassNotFound {
 		t.Fatalf("DatastoreReady is %+v, want %s", ready, lodiav1alpha1.ReasonDatastoreClassNotFound)
 	}
-	if len(status.Datastore.Endpoints) != 0 || status.Snapshots != location {
+	if len(status.Datastore.EtcdServers) != 0 || status.Snapshots != location {
 		t.Errorf("without an Etcd status.datastore is %+v and status.snapshots %+v, want no datastore and the snapshots %+v kept", status.Datastore, status.Snapshots, location)
 	}
 }

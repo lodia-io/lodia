@@ -32,14 +32,15 @@ const (
 // (docs/decisions/upgrades-and-maintenance-windows.md).
 type maintenance struct {
 	// revision is target.operatorRevision after the pass.
-	revision      string
-	scheduledFor  *metav1.Time
-	lastHandled   string
-	settlingSince *metav1.Time
-	// slotSince is status.maintenance.slotSince after the pass, present while
-	// the tenant holds a slot, and takesSlot says the pass takes it.
-	slotSince *metav1.Time
-	takesSlot bool
+	revision          string
+	scheduleTime      *metav1.Time
+	lastHandled       string
+	settlingStartTime *metav1.Time
+	// slotAcquireTime is status.maintenance.slotAcquireTime after the pass,
+	// present while the tenant holds a slot, and takesSlot says the pass takes
+	// it.
+	slotAcquireTime *metav1.Time
+	takesSlot       bool
 	// unsupported, zone, failed and maintaining are Progressing's message for
 	// Unsupported, TimeZoneUnsupported, MaintenanceFailed and Maintaining.
 	unsupported, zone, failed, maintaining string
@@ -59,14 +60,14 @@ type member struct {
 
 // queueKey orders the tenants that wait for a slot.
 type queueKey struct {
-	scheduledFor    time.Time
+	scheduleTime    time.Time
 	namespace, name string
 }
 
 func (k queueKey) before(other queueKey) bool {
 	switch {
-	case !k.scheduledFor.Equal(other.scheduledFor):
-		return k.scheduledFor.Before(other.scheduledFor)
+	case !k.scheduleTime.Equal(other.scheduleTime):
+		return k.scheduleTime.Before(other.scheduleTime)
 	case k.namespace != other.namespace:
 		return k.namespace < other.namespace
 	}
@@ -76,7 +77,7 @@ func (k queueKey) before(other queueKey) bool {
 // fleetOf is the members among cps, cp and tenants being deleted left out:
 // those in a slot, paused ones included, so that unpausing one never takes the
 // fleet past its limit, and those not paused that are queued, whose
-// scheduledFor is at or before now, whatever Progressing says, since a wait
+// scheduleTime is at or before now, whatever Progressing says, since a wait
 // for a slot can sit under a reason ranked above FleetLimit.
 func fleetOf(cps []lodiav1alpha1.ControlPlane, cp *lodiav1alpha1.ControlPlane, now time.Time) []member {
 	var fleet []member
@@ -91,7 +92,7 @@ func fleetOf(cps []lodiav1alpha1.ControlPlane, cp *lodiav1alpha1.ControlPlane, n
 			fleet = append(fleet, member{slot: true, key: key})
 		case ptr.Deref(other.Spec.Paused, false):
 		case s != nil && !s.After(now):
-			key.scheduledFor = s.Time
+			key.scheduleTime = s.Time
 			fleet = append(fleet, member{key: key})
 		}
 	}
@@ -108,7 +109,7 @@ type pendingChanges struct {
 	patch string
 	// class is the UID and generation an edit of the DatastoreClass, or a
 	// class created again under its name, moves the target to: those of the
-	// class status.datastore.class names, while it exists.
+	// class status.datastore.classRef names, while it exists.
 	class lodiav1alpha1.DatastoreClassGeneration
 }
 
@@ -162,7 +163,7 @@ func (f facts) take(m *maintenance, c *change, p pendingChanges) {
 func (f facts) maintain(c *change, ready *metav1.Condition) maintenance {
 	cp := f.cp
 	granted := revisionOf(cp)
-	m := maintenance{revision: granted, lastHandled: lastHandledOf(cp), slotSince: slotOf(cp)}
+	m := maintenance{revision: granted, lastHandled: lastHandledOf(cp), slotAcquireTime: slotOf(cp)}
 	token := cp.Annotations[lodiav1alpha1.MaintainRequestedAtAnnotation]
 	switch {
 	case token == "":
@@ -181,7 +182,7 @@ func (f facts) maintain(c *change, ready *metav1.Condition) maintenance {
 	if p := f.pending(*c); p.any() {
 		f.grant(&m, c, p, w, token != "")
 	}
-	if m.slotSince != nil {
+	if m.slotAcquireTime != nil {
 		f.settle(&m, *c, ready, granted)
 	}
 	return m
@@ -203,7 +204,7 @@ func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, req
 		m.unsupported = fmt.Sprintf("operator revision %s does not run %s, of a minor outside %s; the ControlPlane stays at revision %s", f.revision, what, strings.Join(versions.Minors(), ", "), m.revision)
 		return
 	}
-	inSlot := m.slotSince != nil
+	inSlot := m.slotAcquireTime != nil
 	if p.revision && (inSlot || requested || f.atOnce(*c)) {
 		m.revision, p.revision = f.revision, false
 	}
@@ -234,7 +235,7 @@ func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, req
 	if w != nil {
 		if open, next := w.state(f.now); !open {
 			spec := cp.Spec.Maintenance.TimeWindow
-			m.scheduledFor = &metav1.Time{Time: next}
+			m.scheduleTime = &metav1.Time{Time: next}
 			m.waiting = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForWindow,
 				fmt.Sprintf("%s for the maintenance window %s-%s %s, which opens at %s", p.describe(f), spec.Begin, spec.End, w.zone, next.UTC().Format(time.RFC3339)))
 			m.requeue = min(next.Sub(f.now), time.Hour)
@@ -263,12 +264,12 @@ func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, req
 	if f.free(key) {
 		since := metav1.NewTime(f.now).Rfc3339Copy()
 		f.take(m, c, p)
-		m.slotSince, m.takesSlot = &since, true
+		m.slotAcquireTime, m.takesSlot = &since, true
 		return
 	}
-	m.scheduledFor = &metav1.Time{Time: key.scheduledFor}
+	m.scheduleTime = &metav1.Time{Time: key.scheduleTime}
 	m.waiting = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, lodiav1alpha1.ReasonFleetLimit,
-		fmt.Sprintf("%s for one of the fleet's %d slots, in the order of status.target.scheduledFor", p.describe(f), f.limit))
+		fmt.Sprintf("%s for one of the fleet's %d slots, in the order of status.target.scheduleTime", p.describe(f), f.limit))
 	m.requeue = fleetRequeue
 }
 
@@ -312,7 +313,7 @@ func (f facts) atOnce(c change) bool {
 	case (addons == nil || addons.Status != metav1.ConditionTrue) &&
 		(cp.Status.Addons == nil || cp.Status.Addons.Version == "" || addons != nil && addons.Reason == lodiav1alpha1.ReasonApplying):
 	case api != nil && api.Status == metav1.ConditionFalse && api.Reason == lodiav1alpha1.ReasonWaitingForTarget && api.ObservedGeneration == cp.Generation:
-	case cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}) && (cp.Status.Components == nil || cp.Status.Components.ControllerManager == (lodiav1alpha1.ComponentStatus{}) || ptr.Deref(cp.Status.Components.ControllerManager.Total, 0) == 0):
+	case cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}) && (cp.Status.Components == nil || cp.Status.Components.ControllerManager == (lodiav1alpha1.ComponentStatus{}) || ptr.Deref(cp.Status.Components.ControllerManager.DesiredReplicas, 0) == 0):
 	default:
 		return false
 	}
@@ -348,7 +349,7 @@ func issuerStepDue(cp *lodiav1alpha1.ControlPlane) bool {
 // apiServerRenders says whether Workloads' render of the API server gets past
 // its waits.
 func apiServerRenders(cp *lodiav1alpha1.ControlPlane) bool {
-	return statusapply.TrueAt(cp, lodiav1alpha1.ConditionCertificatesReady) && statusapply.TrueAt(cp, lodiav1alpha1.ConditionDatastoreReady) && len(cp.Status.Datastore.Endpoints) > 0
+	return statusapply.TrueAt(cp, lodiav1alpha1.ConditionCertificatesReady) && statusapply.TrueAt(cp, lodiav1alpha1.ConditionDatastoreReady) && len(cp.Status.Datastore.EtcdServers) > 0
 }
 
 // tenantRenders says whether Tenant gets past what its render waits for:
@@ -379,11 +380,11 @@ func readyForMaintenance(cp *lodiav1alpha1.ControlPlane) *metav1.Condition {
 }
 
 // key is cp's place in the queue for a slot: when it became eligible, which
-// its scheduledFor keeps once written, then its namespace and name.
+// its scheduleTime keeps once written, then its namespace and name.
 func (f facts) key() queueKey {
-	key := queueKey{scheduledFor: metav1.NewTime(f.now).Rfc3339Copy().Time, namespace: f.cp.Namespace, name: f.cp.Name}
+	key := queueKey{scheduleTime: metav1.NewTime(f.now).Rfc3339Copy().Time, namespace: f.cp.Namespace, name: f.cp.Name}
 	if s := scheduledOf(f.cp); s != nil && !s.After(f.now) {
-		key.scheduledFor = s.Time
+		key.scheduleTime = s.Time
 	}
 	return key
 }
@@ -402,31 +403,31 @@ func (f facts) free(key queueKey) bool {
 
 // settle decides the change Lodia started in cp's slot: failed by the rule
 // both origins share, rolling, or rolled out and kept in the slot for the
-// settling time from the later of settlingSince and Ready's last transition;
+// settling time from the later of settlingStartTime and Ready's last transition;
 // then the slot is free while Ready is True, and the change failed while it
 // is not.
 func (f facts) settle(m *maintenance, c change, ready *metav1.Condition, granted string) {
 	cp := f.cp
 	rolling := c.rolling(f, m.revision)
 	if m.revision == granted && len(rolling) == 0 {
-		m.settlingSince = settlingOf(cp)
-		if m.settlingSince == nil {
+		m.settlingStartTime = settlingOf(cp)
+		if m.settlingStartTime == nil {
 			since := metav1.NewTime(f.now).Rfc3339Copy()
-			m.settlingSince = &since
+			m.settlingStartTime = &since
 		}
 	}
 	if cause := c.cause(cp, nil); cause != "" {
 		m.failed = "the change Lodia started failed: " + cause
 		return
 	}
-	if m.settlingSince == nil {
+	if m.settlingStartTime == nil {
 		m.maintaining = "the change Lodia started rolls"
 		if len(rolling) > 0 {
 			m.maintaining += ": " + strings.Join(rolling, "; ")
 		}
 		return
 	}
-	since := m.settlingSince.Time
+	since := m.settlingStartTime.Time
 	if changed := readyChanged(cp, ready, f.now); changed.After(since) {
 		since = changed
 	}
@@ -436,7 +437,7 @@ func (f facts) settle(m *maintenance, c change, ready *metav1.Condition, granted
 		m.maintaining = "the change Lodia started has rolled out; the ControlPlane keeps its slot of the fleet until " + deadline.UTC().Format(time.RFC3339)
 		m.requeue = deadline.Sub(f.now)
 	case ready.Status == metav1.ConditionTrue:
-		m.slotSince, m.settlingSince = nil, nil
+		m.slotAcquireTime, m.settlingStartTime = nil, nil
 	default:
 		m.failed = fmt.Sprintf("Ready is not True %s after the change Lodia started rolled out: %s: %s", f.settling, ready.Reason, ready.Message)
 	}
@@ -469,7 +470,7 @@ func behind(cp *lodiav1alpha1.ControlPlane, granted, running string) []string {
 	if a := cp.Status.Addons; a != nil {
 		reports = append(reports, report{"the addons", a.OperatorRevision})
 	}
-	if d := cp.Status.Datastore; len(d.Endpoints) > 0 {
+	if d := cp.Status.Datastore; len(d.EtcdServers) > 0 {
 		reports = append(reports, report{"etcd", d.OperatorRevision})
 	}
 	var out []string

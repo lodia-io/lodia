@@ -240,7 +240,7 @@ spec:
                     description: |-
                       datastoreClassName is the DatastoreClass whose store and credentials
                       the snapshots were written with, as the Etcd records it; absent when the
-                      Etcd's record is not one status.datastore.class takes.
+                      Etcd's record is not one status.datastore.classRef takes.
                     maxLength: 253
                     minLength: 1
                     type: string
@@ -304,8 +304,8 @@ spec:
                 - prefix
                 - provider
                 type: object
-              source:
-                description: source is the ControlPlane the Backup was taken of.
+              sourceRef:
+                description: sourceRef is the ControlPlane the Backup was taken of.
                 properties:
                   name:
                     description: name of the object.

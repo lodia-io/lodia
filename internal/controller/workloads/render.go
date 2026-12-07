@@ -745,11 +745,11 @@ func (r rendering) deployment(component string, replicas int32, pod corev1.PodSp
 		template.Annotations = map[string]string{restartHashAnnotation: hash}
 	}
 	// @todo: stop this roll for a member restored from snapshots once etcd-backup-restore restores with RevisionBump and MarkCompacted; a member that starts empty keeps it (todo.md).
-	if detectedAt := rollsFor(cp, component); detectedAt != nil {
+	if detectionTime := rollsFor(cp, component); detectionTime != nil {
 		if template.Annotations == nil {
 			template.Annotations = map[string]string{}
 		}
-		template.Annotations[lodiav1alpha1.MemberRestoreDetectedAtAnnotation] = annotated(*detectedAt)
+		template.Annotations[lodiav1alpha1.MemberRestoreDetectionTimeAnnotation] = annotated(*detectionTime)
 	}
 	d := &appsv1.Deployment{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
@@ -807,7 +807,7 @@ func goRuntime(pod *corev1.PodSpec, component string) {
 	}
 }
 
-// rollsFor is the memberRestore.detectedAt the component's template carries:
+// rollsFor is the memberRestore.detectionTime the component's template carries:
 // the API server's is the record's, and the controller manager's and the
 // scheduler's the value every API server replica runs, as they run at its
 // version, so that they roll once it has rolled and never again for a later
@@ -817,12 +817,12 @@ func goRuntime(pod *corev1.PodSpec, component string) {
 func rollsFor(cp *lodiav1alpha1.ControlPlane, component string) *metav1.Time {
 	if component == apiServer {
 		if record := cp.Status.MemberRestore; record != (lodiav1alpha1.MemberRestoreStatus{}) {
-			return &record.DetectedAt
+			return &record.DetectionTime
 		}
 		return nil
 	}
 	if c := cp.Status.Components; c != nil {
-		return c.APIServer.MemberRestoreDetectedAt
+		return c.APIServer.MemberRestoreDetectionTime
 	}
 	return nil
 }

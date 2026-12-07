@@ -1963,7 +1963,7 @@ func TestBackupStatus(t *testing.T) {
 				"type": "Ready", "status": "True", "reason": "Completed", "message": "sealed at revision 184739",
 				"lastTransitionTime": "2026-10-27T02:00:07Z",
 			}},
-			"source":            map[string]any{"name": "prod-eu", "uid": "6f1c1b6e-58a4-4b8a-9f5e-2b0a5d3c7e91"},
+			"sourceRef":         map[string]any{"name": "prod-eu", "uid": "6f1c1b6e-58a4-4b8a-9f5e-2b0a5d3c7e91"},
 			"kubernetesVersion": "v1.37.1",
 			"networking":        map[string]any{"serviceCIDRs": []any{"10.96.0.0/16"}, "podCIDRs": []any{"10.244.0.0/16"}},
 			"snapshots": map[string]any{
@@ -1987,6 +1987,37 @@ func TestBackupStatus(t *testing.T) {
 			written := obj.DeepCopy()
 			set(t, written, status(c.revision), "status")
 			expect(t, k8s.Status().Update(context.Background(), written, client.DryRunAll), c.want)
+		})
+	}
+}
+
+func TestDatastoreStatus(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	obj := example(t, "controlplane-single.yaml", "datastore-status")
+	if err := k8s.Create(context.Background(), obj); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), obj) })
+	servers := []any{map[string]any{"host": "datastore-status-etcd-client.team-a.svc", "port": int64(2379)}}
+	class := map[string]any{"name": "fast-ssd", "uid": "6a1f4c1e-2f47-4c58-9a40-0d2e31f6a7b1", "generation": int64(2)}
+	for _, c := range []struct {
+		name      string
+		datastore map[string]any
+		want      string
+	}{
+		{"its servers, class and counts", map[string]any{"etcdServers": servers, "classRef": class, "desiredReplicas": int64(3), "readyReplicas": int64(2), "updatedReplicas": int64(1)}, ""},
+		{"without updatedReplicas", map[string]any{"etcdServers": servers, "desiredReplicas": int64(1), "readyReplicas": int64(1)}, ""},
+		{"without its servers", map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1)}, "status.datastore.etcdServers: Required value"},
+		{"without servers in the list", map[string]any{"etcdServers": []any{}, "desiredReplicas": int64(1), "readyReplicas": int64(1)}, "status.datastore.etcdServers: Invalid value"},
+		{"without desiredReplicas", map[string]any{"etcdServers": servers, "readyReplicas": int64(1)}, "status.datastore.desiredReplicas: Required value"},
+		{"without readyReplicas", map[string]any{"etcdServers": servers, "desiredReplicas": int64(1)}, "status.datastore.readyReplicas: Required value"},
+		{"a negative count", map[string]any{"etcdServers": servers, "desiredReplicas": int64(1), "readyReplicas": int64(1), "updatedReplicas": int64(-1)}, "status.datastore.updatedReplicas: Invalid value"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			written := obj.DeepCopy()
+			set(t, written, c.datastore, "status", "datastore")
+			expect(t, k8s.Status().Update(context.Background(), written, client.DryRunAll, client.FieldValidation("Strict")), c.want)
 		})
 	}
 }
@@ -2045,10 +2076,10 @@ func TestKubernetesStatus(t *testing.T) {
 		upgrade map[string]any
 		want    string
 	}{
-		{"a step", map[string]any{"step": "ControllerManager", "startedAt": "2026-10-27T02:00:00Z"}, ""},
-		{"the rehearsal", map[string]any{"step": "Rehearsal", "startedAt": "2026-10-27T02:00:00Z"}, ""},
-		{"another step", map[string]any{"step": "Nodes", "startedAt": "2026-10-27T02:00:00Z"}, `supported values: "Rehearsal", "Backup", "APIServer", "ControllerManager", "Scheduler", "Addons"`},
-		{"no start", map[string]any{"step": "APIServer"}, "startedAt: Required value"},
+		{"a step", map[string]any{"step": "ControllerManager", "startTime": "2026-10-27T02:00:00Z"}, ""},
+		{"the rehearsal", map[string]any{"step": "Rehearsal", "startTime": "2026-10-27T02:00:00Z"}, ""},
+		{"another step", map[string]any{"step": "Nodes", "startTime": "2026-10-27T02:00:00Z"}, `supported values: "Rehearsal", "Backup", "APIServer", "ControllerManager", "Scheduler", "Addons"`},
+		{"no start", map[string]any{"step": "APIServer"}, "startTime: Required value"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			written := obj.DeepCopy()
@@ -2159,9 +2190,9 @@ func TestTheRestoreRecordIsWrittenWhole(t *testing.T) {
 		restore map[string]any
 		want    string
 	}{
-		{"completed", map[string]any{"backup": backup, "source": source, "completedAt": "2026-10-27T02:00:00Z"}, ""},
-		{"not completed", map[string]any{"backup": backup, "source": source}, "completedAt: Required value"},
-		{"without its source", map[string]any{"backup": backup, "completedAt": "2026-10-27T02:00:00Z"}, "source: Required value"},
+		{"completed", map[string]any{"backupRef": backup, "sourceRef": source, "completionTime": "2026-10-27T02:00:00Z"}, ""},
+		{"not completed", map[string]any{"backupRef": backup, "sourceRef": source}, "completionTime: Required value"},
+		{"without its source", map[string]any{"backupRef": backup, "completionTime": "2026-10-27T02:00:00Z"}, "sourceRef: Required value"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			written := obj.DeepCopy()

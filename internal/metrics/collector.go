@@ -54,17 +54,17 @@ var (
 	nodesOutdatedKubelets = perControlPlane("lodia_controlplane_nodes_outdated_kubelets",
 		"status.nodes.outdatedKubelets: the tenant's nodes whose kubelet runs an older minor than status.kubernetes.version; absent while status.nodes.truncated is true.")
 	componentReplicas = perControlPlane("lodia_controlplane_component_replicas",
-		"status.components.<component>.total: the replicas the component's Deployment asks for.",
+		"status.components.<component>.desiredReplicas: the replicas the component's Deployment asks for.",
 		"component")
 	componentReplicasReady = perControlPlane("lodia_controlplane_component_replicas_ready",
-		"status.components.<component>.ready: those of them that are ready.",
+		"status.components.<component>.readyReplicas: those of them that are ready.",
 		"component")
-	datastoreMembers = perControlPlane("lodia_controlplane_datastore_members",
-		"status.datastore.members.total: the members the etcd asks for.")
-	datastoreMembersReady = perControlPlane("lodia_controlplane_datastore_members_ready",
-		"status.datastore.members.ready: those of them that are ready.")
-	datastoreMembersUpdated = perControlPlane("lodia_controlplane_datastore_members_updated",
-		"status.datastore.members.updated: those of them that run the Etcd's current spec and are available; absent while it is.")
+	datastoreReplicas = perControlPlane("lodia_controlplane_datastore_replicas",
+		"status.datastore.desiredReplicas: the members the etcd asks for.")
+	datastoreReplicasReady = perControlPlane("lodia_controlplane_datastore_replicas_ready",
+		"status.datastore.readyReplicas: those of them that are ready.")
+	datastoreReplicasUpdated = perControlPlane("lodia_controlplane_datastore_replicas_updated",
+		"status.datastore.updatedReplicas: those of them that run the Etcd's current spec and are available; absent while it is.")
 	datastoreQuota = perControlPlane("lodia_controlplane_datastore_quota_bytes",
 		"The Etcd's spec.etcd.quota: the database size at which etcd arms NOSPACE.")
 	datastoreDeltaSnapshotPeriod = perControlPlane("lodia_controlplane_datastore_delta_snapshot_period_seconds",
@@ -74,19 +74,19 @@ var (
 	datastoreHasLeader = perControlPlane("lodia_controlplane_datastore_has_leader",
 		"The last sample of the etcd: 1 when a quorum of the voting members answered naming one leader, else 0; absent while the ControlPlane is paused or being deleted, until its Etcd is formed, and after a pass that could not read the cache, or the client certificate in time, until one does.")
 	datastoreMemberRestore = perControlPlane("lodia_controlplane_datastore_member_restore_timestamp_seconds",
-		"status.memberRestore.detectedAt, labelled with its from: when Lodia found a member of the etcd restored from the store's snapshots (Snapshots) or started empty (Empty), up to about two minutes after it happened; absent without a record.",
+		"status.memberRestore.detectionTime, labelled with its from: when Lodia found a member of the etcd restored from the store's snapshots (Snapshots) or started empty (Empty), up to about two minutes after it happened; absent without a record.",
 		"from")
 	datastoreAlarm = perControlPlane("lodia_controlplane_datastore_alarm",
 		"1 for each alarm armed in the etcd in the last sample; none wherever lodia_controlplane_datastore_has_leader is absent.",
 		"alarm")
 	operatorRevisionGranted = perControlPlane("lodia_controlplane_operator_revision_granted",
 		"1 when status.target.operatorRevision is the running operator's revision, else 0.")
-	slotSince = perControlPlane("lodia_controlplane_maintenance_slot_since_timestamp_seconds",
-		"status.maintenance.slotSince: when the change Lodia started took a slot of the fleet, which the tenant holds while this series exists.")
-	scheduledFor = perControlPlane("lodia_controlplane_maintenance_scheduled_for_timestamp_seconds",
-		"status.target.scheduledFor: when a change Lodia initiates may roll; at or before now the tenant is queued for a slot, later it waits for its window.")
-	upgradeStarted = perControlPlane("lodia_controlplane_upgrade_started_timestamp_seconds",
-		"status.kubernetes.upgrade.startedAt, labelled with its step: when the version change in progress started.",
+	slotAcquireTime = perControlPlane("lodia_controlplane_maintenance_slot_acquire_timestamp_seconds",
+		"status.maintenance.slotAcquireTime: when the change Lodia started took a slot of the fleet, which the tenant holds while this series exists.")
+	scheduleTime = perControlPlane("lodia_controlplane_maintenance_schedule_timestamp_seconds",
+		"status.target.scheduleTime: when a change Lodia initiates may roll; at or before now the tenant is queued for a slot, later it waits for its window.")
+	upgradeStart = perControlPlane("lodia_controlplane_upgrade_start_timestamp_seconds",
+		"status.kubernetes.upgrade.startTime, labelled with its step: when the version change in progress started.",
 		"step")
 	certificatesExpiration = perControlPlane("lodia_controlplane_certificates_expiration_timestamp_seconds",
 		"status.credentials.notAfter: the earliest expiry among the certificates PKI's Secrets hold for the ControlPlane, its CAs among them. It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged kubelet signer and a previous etcd generation.")
@@ -104,9 +104,9 @@ var (
 	descs = []*prometheus.Desc{
 		info, condition, conditionReason, conditionLastTransition, generation, observedGeneration,
 		nodes, nodesReady, nodesOutdatedKubelets, componentReplicas, componentReplicasReady,
-		datastoreMembers, datastoreMembersReady, datastoreMembersUpdated,
+		datastoreReplicas, datastoreReplicasReady, datastoreReplicasUpdated,
 		datastoreQuota, datastoreDeltaSnapshotPeriod, datastoreDBSize, datastoreHasLeader, datastoreAlarm, datastoreMemberRestore, operatorRevisionGranted,
-		slotSince, scheduledFor, upgradeStarted, maxConcurrentRollouts, holdThresholdRatio,
+		slotAcquireTime, scheduleTime, upgradeStart, maxConcurrentRollouts, holdThresholdRatio,
 		certificatesExpiration, endOfSupport, nodesSilent, nodesCounted,
 	}
 
@@ -260,17 +260,17 @@ func (c *Collector) collect(ch chan<- prometheus.Metric, cp *lodiav1alpha1.Contr
 			{lodiav1alpha1.MetricComponentScheduler, components.Scheduler},
 		} {
 			if component.status != (lodiav1alpha1.ComponentStatus{}) {
-				emit(componentReplicas, float64(ptr.Deref(component.status.Total, 0)), component.name)
-				emit(componentReplicasReady, float64(ptr.Deref(component.status.Ready, 0)), component.name)
+				emit(componentReplicas, float64(ptr.Deref(component.status.DesiredReplicas, 0)), component.name)
+				emit(componentReplicasReady, float64(ptr.Deref(component.status.ReadyReplicas, 0)), component.name)
 			}
 		}
 	}
 
-	if d := status.Datastore; len(d.Endpoints) > 0 {
-		emit(datastoreMembers, float64(ptr.Deref(d.Members.Total, 0)))
-		emit(datastoreMembersReady, float64(ptr.Deref(d.Members.Ready, 0)))
-		if d.Members.Updated != nil {
-			emit(datastoreMembersUpdated, float64(*d.Members.Updated))
+	if d := status.Datastore; len(d.EtcdServers) > 0 {
+		emit(datastoreReplicas, float64(ptr.Deref(d.DesiredReplicas, 0)))
+		emit(datastoreReplicasReady, float64(ptr.Deref(d.ReadyReplicas, 0)))
+		if d.UpdatedReplicas != nil {
+			emit(datastoreReplicasUpdated, float64(*d.UpdatedReplicas))
 		}
 	}
 	if etcd != nil && etcd.ControlledBy(cp) {
@@ -292,18 +292,18 @@ func (c *Collector) collect(ch chan<- prometheus.Metric, cp *lodiav1alpha1.Contr
 	}
 
 	if r := status.MemberRestore; r != (lodiav1alpha1.MemberRestoreStatus{}) {
-		emit(datastoreMemberRestore, seconds(r.DetectedAt), string(r.From))
+		emit(datastoreMemberRestore, seconds(r.DetectionTime), string(r.From))
 	}
 
 	emit(operatorRevisionGranted, oneIf(status.Target != nil && status.Target.OperatorRevision == c.Revision))
-	if m := status.Maintenance; m != nil && m.SlotSince != nil {
-		emit(slotSince, seconds(*m.SlotSince))
+	if m := status.Maintenance; m != nil && m.SlotAcquireTime != nil {
+		emit(slotAcquireTime, seconds(*m.SlotAcquireTime))
 	}
-	if t := status.Target; t != nil && t.ScheduledFor != nil {
-		emit(scheduledFor, seconds(*t.ScheduledFor))
+	if t := status.Target; t != nil && t.ScheduleTime != nil {
+		emit(scheduleTime, seconds(*t.ScheduleTime))
 	}
 	if k := status.Kubernetes; k != nil && k.Upgrade != (lodiav1alpha1.UpgradeStatus{}) {
-		emit(upgradeStarted, seconds(k.Upgrade.StartedAt), string(k.Upgrade.Step))
+		emit(upgradeStart, seconds(k.Upgrade.StartTime), string(k.Upgrade.Step))
 	}
 	if c := status.Credentials; c != nil && c.NotAfter != nil {
 		emit(certificatesExpiration, seconds(*c.NotAfter))

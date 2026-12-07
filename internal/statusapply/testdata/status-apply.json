@@ -8,8 +8,8 @@
   "status": {
     "components": {
       "apiServer": {
-        "ready": 0,
-        "total": 0,
+        "desiredReplicas": 0,
+        "readyReplicas": 0,
         "version": "v1.35.0"
       }
     },

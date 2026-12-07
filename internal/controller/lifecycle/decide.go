@@ -23,7 +23,7 @@ import (
 
 // facts is everything a pass decides from. backup is the pre-upgrade Backup of
 // the minor step cp is at, by backupMinor: nil while it does not exist. class
-// is the UID and generation of the DatastoreClass status.datastore.class
+// is the UID and generation of the DatastoreClass status.datastore.classRef
 // names, noClass while none is named or it is gone. fleet holds the other
 // tenants that hold a slot of the fleet or wait for one, read only while a
 // change is pending; limit is how many may hold one, and settling how long a
@@ -121,8 +121,8 @@ func decide(f facts) decision {
 		if observed(cp) {
 			status.ObservedGeneration = new(cp.Generation)
 		}
-		status.Target = newTarget(c.target, m.revision, c.class, m.scheduledFor)
-		status.Maintenance = newMaintenance(m.lastHandled, m.settlingSince, m.slotSince)
+		status.Target = newTarget(c.target, m.revision, c.class, m.scheduleTime)
+		status.Maintenance = newMaintenance(m.lastHandled, m.settlingStartTime, m.slotAcquireTime)
 		upgrade = c.upgrade
 		d.createBackup, d.requeue, d.takesSlot, d.movesMinor = c.createBackup, m.requeue, m.takesSlot, c.movesMinor
 	}
@@ -161,18 +161,18 @@ func supportNotice(version string, now time.Time) string {
 	return fmt.Sprintf("Kubernetes %s reached its end of support on %s", minor, day.Format(time.DateOnly))
 }
 
-func newTarget(version, revision string, class lodiav1alpha1.DatastoreClassGeneration, scheduledFor *metav1.Time) *lodiav1alpha1.Target {
-	if version == "" && revision == "" && class == noClass && scheduledFor == nil {
+func newTarget(version, revision string, class lodiav1alpha1.DatastoreClassGeneration, scheduleTime *metav1.Time) *lodiav1alpha1.Target {
+	if version == "" && revision == "" && class == noClass && scheduleTime == nil {
 		return nil
 	}
-	return &lodiav1alpha1.Target{Version: version, OperatorRevision: revision, DatastoreClass: class, ScheduledFor: scheduledFor}
+	return &lodiav1alpha1.Target{Version: version, OperatorRevision: revision, DatastoreClass: class, ScheduleTime: scheduleTime}
 }
 
-func newMaintenance(lastHandled string, settlingSince, slotSince *metav1.Time) *lodiav1alpha1.MaintenanceStatus {
-	if lastHandled == "" && settlingSince == nil && slotSince == nil {
+func newMaintenance(lastHandled string, settlingStartTime, slotAcquireTime *metav1.Time) *lodiav1alpha1.MaintenanceStatus {
+	if lastHandled == "" && settlingStartTime == nil && slotAcquireTime == nil {
 		return nil
 	}
-	return &lodiav1alpha1.MaintenanceStatus{LastHandled: lastHandled, SettlingSince: settlingSince, SlotSince: slotSince}
+	return &lodiav1alpha1.MaintenanceStatus{LastHandled: lastHandled, SettlingStartTime: settlingStartTime, SlotAcquireTime: slotAcquireTime}
 }
 
 func targetOf(cp *lodiav1alpha1.ControlPlane) string {
@@ -198,7 +198,7 @@ func classTargetOf(cp *lodiav1alpha1.ControlPlane) lodiav1alpha1.DatastoreClassG
 
 // runningClass is the DatastoreClass the Etcd runs, as Datastore reports it.
 func runningClass(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.DatastoreClassStatus {
-	if c := &cp.Status.Datastore.Class; *c != (lodiav1alpha1.DatastoreClassStatus{}) {
+	if c := &cp.Status.Datastore.ClassRef; *c != (lodiav1alpha1.DatastoreClassStatus{}) {
 		return c
 	}
 	return nil
@@ -206,7 +206,7 @@ func runningClass(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.DatastoreClassS
 
 func scheduledOf(cp *lodiav1alpha1.ControlPlane) *metav1.Time {
 	if cp.Status.Target != nil {
-		return cp.Status.Target.ScheduledFor
+		return cp.Status.Target.ScheduleTime
 	}
 	return nil
 }
@@ -220,7 +220,7 @@ func lastHandledOf(cp *lodiav1alpha1.ControlPlane) string {
 
 func settlingOf(cp *lodiav1alpha1.ControlPlane) *metav1.Time {
 	if cp.Status.Maintenance != nil {
-		return cp.Status.Maintenance.SettlingSince
+		return cp.Status.Maintenance.SettlingStartTime
 	}
 	return nil
 }
@@ -230,7 +230,7 @@ func settlingOf(cp *lodiav1alpha1.ControlPlane) *metav1.Time {
 // owner's edit and a pause do not (docs/decisions/upgrades-and-maintenance-windows.md).
 func slotOf(cp *lodiav1alpha1.ControlPlane) *metav1.Time {
 	if cp.Status.Maintenance != nil {
-		return cp.Status.Maintenance.SlotSince
+		return cp.Status.Maintenance.SlotAcquireTime
 	}
 	return nil
 }
@@ -352,9 +352,9 @@ func (f facts) patch(c *change, version string) {
 func moved(upgrade *lodiav1alpha1.UpgradeStatus, now time.Time) *lodiav1alpha1.UpgradeStatus {
 	started := metav1.NewTime(now).Rfc3339Copy()
 	if upgrade != nil {
-		started = upgrade.StartedAt
+		started = upgrade.StartTime
 	}
-	return &lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepAPIServer, StartedAt: started}
+	return &lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepAPIServer, StartTime: started}
 }
 
 // settle derives the step from what runs: the first part not at the target,
@@ -366,7 +366,7 @@ func (c *change) settle(cp *lodiav1alpha1.ControlPlane) {
 	}
 	for _, part := range parts(cp) {
 		if part.version != c.target {
-			c.upgrade = &lodiav1alpha1.UpgradeStatus{Step: part.step, StartedAt: c.upgrade.StartedAt}
+			c.upgrade = &lodiav1alpha1.UpgradeStatus{Step: part.step, StartTime: c.upgrade.StartTime}
 			return
 		}
 	}
@@ -389,7 +389,7 @@ func (f facts) minorStep(c *change) {
 			return
 		}
 		if c.upgrade.Step == lodiav1alpha1.UpgradeStepRehearsal || !passedAt(cp, next) {
-			c.upgrade = &lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepRehearsal, StartedAt: c.upgrade.StartedAt}
+			c.upgrade = &lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepRehearsal, StartTime: c.upgrade.StartTime}
 			f.rehearse(c, next, nextMinor)
 			return
 		}
@@ -422,7 +422,7 @@ func (f facts) minorStep(c *change) {
 			fmt.Sprintf("the minor step to %s waits: the nodes could not all be counted", next))
 		return
 	}
-	if kubelet := cp.Status.Nodes.OldestKubelet; kubelet != "" {
+	if kubelet := cp.Status.Nodes.OldestKubeletVersion; kubelet != "" {
 		if behind, ok := versions.MinorsAhead(kubelet, nextMinor); ok && behind > maxKubeletSkew {
 			c.preflight = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForNodes,
 				fmt.Sprintf("the oldest kubelet, %s, is more than %d minors older than %s: upgrade the nodes first", kubelet, maxKubeletSkew, nextMinor))
@@ -434,7 +434,7 @@ func (f facts) minorStep(c *change) {
 			fmt.Sprintf("the minor step to %s waits until the controller manager is no longer held", next))
 		return
 	}
-	c.upgrade = &lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepRehearsal, StartedAt: metav1.NewTime(f.now).Rfc3339Copy()}
+	c.upgrade = &lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepRehearsal, StartTime: metav1.NewTime(f.now).Rfc3339Copy()}
 	f.rehearse(c, next, nextMinor)
 }
 
@@ -446,7 +446,7 @@ const noRehearsal = "no rehearsal ran: fleet.maxConcurrentRehearsals is 0"
 func (f facts) rehearse(c *change, next, minor string) {
 	cp := f.cp
 	if f.rehearsals == 0 || passedAt(cp, next) {
-		c.upgrade = &lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepBackup, StartedAt: c.upgrade.StartedAt}
+		c.upgrade = &lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepBackup, StartTime: c.upgrade.StartTime}
 		f.takeBackup(c, next, minor)
 		return
 	}
@@ -483,7 +483,7 @@ func passedAt(cp *lodiav1alpha1.ControlPlane, next string) bool {
 // (https://kubernetes.io/releases/version-skew-policy/#kubelet).
 const maxKubeletSkew = 3
 
-// clockSkew is how far the operator's clock, which writes upgrade.startedAt,
+// clockSkew is how far the operator's clock, which writes upgrade.startTime,
 // may be from the API server's, which writes a Backup's creationTimestamp.
 const clockSkew = time.Minute
 
@@ -703,7 +703,7 @@ func (c change) reason(f facts, m maintenance) *metav1.Condition {
 	case m.unsupported != "":
 		return progressing(metav1.ConditionFalse, lodiav1alpha1.ReasonUnsupported, m.unsupported)
 	}
-	if why := c.failed(f, m.revision, nil); why != "" && m.slotSince == nil {
+	if why := c.failed(f, m.revision, nil); why != "" && m.slotAcquireTime == nil {
 		return progressing(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, why)
 	}
 	switch {
@@ -749,10 +749,10 @@ func (c change) upgradingMessage(f facts, rolling []string) string {
 	if len(rolling) > 0 {
 		message += ": " + strings.Join(rolling, "; ")
 	}
-	if ready := backupReady(f.backup); noBackupStore(ready) && !f.backup.CreationTimestamp.Time.Before(c.upgrade.StartedAt.Add(-clockSkew)) {
+	if ready := backupReady(f.backup); noBackupStore(ready) && !f.backup.CreationTimestamp.Time.Before(c.upgrade.StartTime.Add(-clockSkew)) {
 		message += "; no pre-upgrade Backup was taken: " + ready.Message
 	}
-	if f.rehearsals == 0 && f.backup != nil && !f.backup.CreationTimestamp.Time.Before(c.upgrade.StartedAt.Add(-clockSkew)) && !passedAt(f.cp, c.target) {
+	if f.rehearsals == 0 && f.backup != nil && !f.backup.CreationTimestamp.Time.Before(c.upgrade.StartTime.Add(-clockSkew)) && !passedAt(f.cp, c.target) {
 		message += "; " + noRehearsal
 	}
 	return message

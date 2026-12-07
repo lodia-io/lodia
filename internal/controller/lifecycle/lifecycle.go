@@ -106,7 +106,7 @@ func backupsOwner(_ context.Context, obj client.Object) []reconcile.Request {
 }
 
 // controlPlanesOn maps a DatastoreClass to the ControlPlanes whose Etcd runs
-// it, as status.datastore.class names it: an edit of it is pending for them
+// it, as status.datastore.classRef names it: an edit of it is pending for them
 // alone.
 func (r *Reconciler) controlPlanesOn(ctx context.Context, class client.Object) []reconcile.Request {
 	list := &lodiav1alpha1.ControlPlaneList{}
@@ -253,7 +253,7 @@ func oldestReported(cp *lodiav1alpha1.ControlPlane) string {
 	return oldest
 }
 
-// rollingOut names what status.components and status.datastore.members count
+// rollingOut names what status.components and status.datastore count
 // as not updated; a count of updated not reported yet is a spec its writer's
 // controller has not observed, or a Deployment that is gone.
 func rollingOut(cp *lodiav1alpha1.ControlPlane) []string {
@@ -272,16 +272,16 @@ func rollingOut(cp *lodiav1alpha1.ControlPlane) []string {
 			}
 		}
 	}
-	if d := cp.Status.Datastore; len(d.Endpoints) > 0 {
-		counts = append(counts, rollout{"etcd", "members", d.Members})
+	if d := cp.Status.Datastore; len(d.EtcdServers) > 0 {
+		counts = append(counts, rollout{"etcd", "members", d.RolloutCount})
 	}
 	var rolling []string
 	for _, c := range counts {
 		switch {
-		case c.count.Updated == nil:
+		case c.count.UpdatedReplicas == nil:
 			rolling = append(rolling, fmt.Sprintf("%s: its updated %s are not reported yet", c.name, c.unit))
-		case *c.count.Updated < ptr.Deref(c.count.Total, 0):
-			rolling = append(rolling, fmt.Sprintf("%s: %d of %d %s updated", c.name, *c.count.Updated, ptr.Deref(c.count.Total, 0), c.unit))
+		case *c.count.UpdatedReplicas < ptr.Deref(c.count.DesiredReplicas, 0):
+			rolling = append(rolling, fmt.Sprintf("%s: %d of %d %s updated", c.name, *c.count.UpdatedReplicas, ptr.Deref(c.count.DesiredReplicas, 0), c.unit))
 		}
 	}
 	return rolling

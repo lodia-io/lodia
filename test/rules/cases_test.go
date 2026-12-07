@@ -192,8 +192,8 @@ func redundancyLost() []testCase {
 	}
 	mem := func(cp string, total, ready int) batch {
 		return join(
-			tenant("lodia_controlplane_datastore_members", cp, fmt.Sprintf("%dx40", total)),
-			tenant("lodia_controlplane_datastore_members_ready", cp, fmt.Sprintf("%dx40", ready)),
+			tenant("lodia_controlplane_datastore_replicas", cp, fmt.Sprintf("%dx40", total)),
+			tenant("lodia_controlplane_datastore_replicas_ready", cp, fmt.Sprintf("%dx40", ready)),
 		)
 	}
 	return []testCase{
@@ -230,11 +230,11 @@ func rolloutStuck() []testCase {
 	const alert = "LodiaRolloutStuck"
 	threeMembers := func(cp string, ready int, updated ...int) batch {
 		b := join(
-			tenant("lodia_controlplane_datastore_members", cp, "3x130"),
-			tenant("lodia_controlplane_datastore_members_ready", cp, fmt.Sprintf("%dx130", ready)),
+			tenant("lodia_controlplane_datastore_replicas", cp, "3x130"),
+			tenant("lodia_controlplane_datastore_replicas_ready", cp, fmt.Sprintf("%dx130", ready)),
 		)
 		for _, u := range updated {
-			b = join(b, tenant("lodia_controlplane_datastore_members_updated", cp, fmt.Sprintf("%dx130", u)))
+			b = join(b, tenant("lodia_controlplane_datastore_replicas_updated", cp, fmt.Sprintf("%dx130", u)))
 		}
 		return b
 	}
@@ -287,8 +287,8 @@ func rolloutStuck() []testCase {
 			asIs:   true,
 		},
 		failover(alert, tenantAlert("a"), 3600,
-			tenant("lodia_controlplane_datastore_members_ready", "a", "3"),
-			tenant("lodia_controlplane_datastore_members_updated", "a", "2"),
+			tenant("lodia_controlplane_datastore_replicas_ready", "a", "3"),
+			tenant("lodia_controlplane_datastore_replicas_updated", "a", "2"),
 		),
 	}
 }

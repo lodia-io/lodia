@@ -367,7 +367,7 @@ func revisions(cp *lodiav1alpha1.ControlPlane) map[string]string {
 	if a := cp.Status.Addons; a != nil {
 		parts["the addons"] = a.OperatorRevision
 	}
-	if d := cp.Status.Datastore; len(d.Endpoints) > 0 {
+	if d := cp.Status.Datastore; len(d.EtcdServers) > 0 {
 		parts["etcd"] = d.OperatorRevision
 	}
 	return parts
@@ -473,8 +473,8 @@ func waitingForWindow(o observation, revision string, opens time.Time) error {
 	switch {
 	case o.progressing != lodiav1alpha1.ReasonWaitingForWindow || o.progressingStatus != metav1.ConditionFalse:
 		return fmt.Errorf("Progressing is %s %s", o.progressingStatus, o.progressing)
-	case o.scheduledFor == nil || !o.scheduledFor.Time.Equal(opens):
-		return fmt.Errorf("target.scheduledFor is %v, want the window's next start %s", o.scheduledFor, opens.Format(time.RFC3339))
+	case o.scheduleTime == nil || !o.scheduleTime.Time.Equal(opens):
+		return fmt.Errorf("target.scheduleTime is %v, want the window's next start %s", o.scheduleTime, opens.Format(time.RFC3339))
 	case o.revision != revision:
 		return fmt.Errorf("target.operatorRevision is %q, want %q", o.revision, revision)
 	}
@@ -506,7 +506,7 @@ type observation struct {
 	progressingStatus metav1.ConditionStatus
 	progressing       string
 	revision          string
-	scheduledFor      *metav1.Time
+	scheduleTime      *metav1.Time
 	parts             map[string]string
 	slot              bool
 }
@@ -520,9 +520,9 @@ func observe(cp *lodiav1alpha1.ControlPlane, at time.Time) observation {
 		o.progressingStatus, o.progressing = c.Status, c.Reason
 	}
 	if target := cp.Status.Target; target != nil {
-		o.revision, o.scheduledFor = target.OperatorRevision, target.ScheduledFor
+		o.revision, o.scheduleTime = target.OperatorRevision, target.ScheduleTime
 	}
-	o.slot = cp.Status.Maintenance != nil && cp.Status.Maintenance.SlotSince != nil
+	o.slot = cp.Status.Maintenance != nil && cp.Status.Maintenance.SlotAcquireTime != nil
 	return o
 }
 
@@ -628,6 +628,6 @@ func (w *fleetWatch) log(t *testing.T) {
 		if seen && previous.ready == o.ready && previous.progressing == o.progressing && previous.revision == o.revision {
 			continue
 		}
-		t.Logf("%s %s: Ready=%s %s, Progressing=%s %s, revision %s, scheduledFor %v", o.at.Format(time.RFC3339), o.key.Namespace, o.ready, o.readyReason, o.progressingStatus, o.progressing, o.revision, o.scheduledFor)
+		t.Logf("%s %s: Ready=%s %s, Progressing=%s %s, revision %s, scheduleTime %v", o.at.Format(time.RFC3339), o.key.Namespace, o.ready, o.readyReason, o.progressingStatus, o.progressing, o.revision, o.scheduleTime)
 	}
 }

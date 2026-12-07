@@ -492,10 +492,10 @@ func TestUpdatedCountsAvailableReplicasOfTheCurrentTemplate(t *testing.T) {
 		}
 		count := rolloutCount(d)
 		updated := "absent"
-		if count.Updated != nil {
-			updated = fmt.Sprint(*count.Updated)
+		if count.UpdatedReplicas != nil {
+			updated = fmt.Sprint(*count.UpdatedReplicas)
 		}
-		if got := fmt.Sprintf("%d/%d/%s", ptr.Deref(count.Total, -1), ptr.Deref(count.Ready, -1), updated); got != row.want {
+		if got := fmt.Sprintf("%d/%d/%s", ptr.Deref(count.DesiredReplicas, -1), ptr.Deref(count.ReadyReplicas, -1), updated); got != row.want {
 			t.Errorf("%s: total/ready/updated %s, want %s", row.name, got, row.want)
 		}
 	}

@@ -285,7 +285,7 @@ func sealedBackup(t *testing.T, ns, name string, source lodiav1alpha1.UIDReferen
 			Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted,
 			Message: "sealed at revision 5 and copied to lodia-backups/" + prefix, LastTransitionTime: now, ObservedGeneration: backup.Generation,
 		}},
-		Source:            source,
+		SourceRef:         source,
 		KubernetesVersion: "v1.37.1",
 		Networking:        lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}, ClusterDomain: "cluster.local"},
 		Snapshots: lodiav1alpha1.BackupSnapshotLocation{
@@ -567,7 +567,7 @@ func TestARestoreCopiesChecksCleansUpAndSnapshots(t *testing.T) {
 	}
 
 	restored := r.complete(t, marker)
-	if got := restored.Status.Restore; got.Backup != (lodiav1alpha1.UIDReference{Name: backupName, UID: r.backup.UID}) || got.Source != r.source || got.CompletedAt.IsZero() {
+	if got := restored.Status.Restore; got.BackupRef != (lodiav1alpha1.UIDReference{Name: backupName, UID: r.backup.UID}) || got.SourceRef != r.source || got.CompletionTime.IsZero() {
 		t.Errorf("status.restore is %+v", got)
 	}
 	waitEtcd(t, r.ns, restoredCP, func(etcd *druidv1alpha1.Etcd) error {
@@ -582,13 +582,13 @@ func TestARestoreCopiesChecksCleansUpAndSnapshots(t *testing.T) {
 		}
 		return nil
 	})
-	completedAt := restored.Status.Restore.CompletedAt
-	time.Sleep(time.Until(completedAt.Add(1100 * time.Millisecond)))
+	completionTime := restored.Status.Restore.CompletionTime
+	time.Sleep(time.Until(completionTime.Add(1100 * time.Millisecond)))
 	poke(t, r.ns)
 	consistently(t, func() error {
 		cp := r.controlPlane(t)
-		if cp.Status.Restore == (lodiav1alpha1.RestoreStatus{}) || !cp.Status.Restore.CompletedAt.Equal(&completedAt) {
-			return fmt.Errorf("status.restore is %+v, want the restore completed at %v", cp.Status.Restore, completedAt)
+		if cp.Status.Restore == (lodiav1alpha1.RestoreStatus{}) || !cp.Status.Restore.CompletionTime.Equal(&completionTime) {
+			return fmt.Errorf("status.restore is %+v, want the restore completed at %v", cp.Status.Restore, completionTime)
 		}
 		return nil
 	})
@@ -1383,7 +1383,7 @@ func TestARestoreStatusRemovedComesBackFromTheMarker(t *testing.T) {
 		if cp.Status.Restore == (lodiav1alpha1.RestoreStatus{}) {
 			return errors.New("status.restore is not back")
 		}
-		if got := cp.Status.Restore; got.Backup.UID != r.backup.UID || got.Source != r.source {
+		if got := cp.Status.Restore; got.BackupRef.UID != r.backup.UID || got.SourceRef != r.source {
 			return fmt.Errorf("status.restore came back as %+v", got)
 		}
 		return nil
@@ -1642,7 +1642,7 @@ func TestACompletedRestoreKeepsItsRecordWithoutAnEtcd(t *testing.T) {
 		if err := kept(t, r, record, lodiav1alpha1.ReasonDeleting)(); err != nil {
 			t.Error(err)
 		}
-		if cp := r.controlPlane(t); len(cp.Status.Datastore.Endpoints) > 0 {
+		if cp := r.controlPlane(t); len(cp.Status.Datastore.EtcdServers) > 0 {
 			t.Errorf("status.datastore is %+v once the Etcd is gone", cp.Status.Datastore)
 		}
 		release(t, done)

@@ -10,7 +10,7 @@ lodia_controlplane_certificates_expiration_timestamp_seconds{controlplane="resto
 lodia_controlplane_certificates_expiration_timestamp_seconds{controlplane="rolling",namespace="tenants"} 1.80216e+09
 lodia_controlplane_certificates_expiration_timestamp_seconds{controlplane="upgrading",namespace="tenants"} 1.80216e+09
 lodia_controlplane_certificates_expiration_timestamp_seconds{controlplane="waiting",namespace="tenants"} 1.80216e+09
-# HELP lodia_controlplane_component_replicas status.components.<component>.total: the replicas the component's Deployment asks for.
+# HELP lodia_controlplane_component_replicas status.components.<component>.desiredReplicas: the replicas the component's Deployment asks for.
 # TYPE lodia_controlplane_component_replicas gauge
 lodia_controlplane_component_replicas{component="apiServer",controlplane="crowded",namespace="tenants"} 1
 lodia_controlplane_component_replicas{component="apiServer",controlplane="deleting",namespace="tenants"} 1
@@ -43,7 +43,7 @@ lodia_controlplane_component_replicas{component="scheduler",controlplane="restor
 lodia_controlplane_component_replicas{component="scheduler",controlplane="rolling",namespace="tenants"} 2
 lodia_controlplane_component_replicas{component="scheduler",controlplane="upgrading",namespace="tenants"} 1
 lodia_controlplane_component_replicas{component="scheduler",controlplane="waiting",namespace="tenants"} 1
-# HELP lodia_controlplane_component_replicas_ready status.components.<component>.ready: those of them that are ready.
+# HELP lodia_controlplane_component_replicas_ready status.components.<component>.readyReplicas: those of them that are ready.
 # TYPE lodia_controlplane_component_replicas_ready gauge
 lodia_controlplane_component_replicas_ready{component="apiServer",controlplane="crowded",namespace="tenants"} 1
 lodia_controlplane_component_replicas_ready{component="apiServer",controlplane="deleting",namespace="tenants"} 1
@@ -807,45 +807,10 @@ lodia_controlplane_datastore_has_leader{controlplane="restored",namespace="tenan
 lodia_controlplane_datastore_has_leader{controlplane="rolling",namespace="tenants"} 0
 lodia_controlplane_datastore_has_leader{controlplane="upgrading",namespace="tenants"} 1
 lodia_controlplane_datastore_has_leader{controlplane="waiting",namespace="tenants"} 0
-# HELP lodia_controlplane_datastore_member_restore_timestamp_seconds status.memberRestore.detectedAt, labelled with its from: when Lodia found a member of the etcd restored from the store's snapshots (Snapshots) or started empty (Empty), up to about two minutes after it happened; absent without a record.
+# HELP lodia_controlplane_datastore_member_restore_timestamp_seconds status.memberRestore.detectionTime, labelled with its from: when Lodia found a member of the etcd restored from the store's snapshots (Snapshots) or started empty (Empty), up to about two minutes after it happened; absent without a record.
 # TYPE lodia_controlplane_datastore_member_restore_timestamp_seconds gauge
 lodia_controlplane_datastore_member_restore_timestamp_seconds{controlplane="failed",from="Empty",namespace="tenants"} 1.7943768e+09
 lodia_controlplane_datastore_member_restore_timestamp_seconds{controlplane="restored",from="Snapshots",namespace="tenants"} 1.7943822e+09
-# HELP lodia_controlplane_datastore_members status.datastore.members.total: the members the etcd asks for.
-# TYPE lodia_controlplane_datastore_members gauge
-lodia_controlplane_datastore_members{controlplane="crowded",namespace="tenants"} 1
-lodia_controlplane_datastore_members{controlplane="deleting",namespace="tenants"} 1
-lodia_controlplane_datastore_members{controlplane="edge",namespace="tenants"} 3
-lodia_controlplane_datastore_members{controlplane="failed",namespace="tenants"} 1
-lodia_controlplane_datastore_members{controlplane="paused",namespace="tenants"} 1
-lodia_controlplane_datastore_members{controlplane="queued",namespace="tenants"} 1
-lodia_controlplane_datastore_members{controlplane="restored",namespace="tenants"} 1
-lodia_controlplane_datastore_members{controlplane="rolling",namespace="tenants"} 3
-lodia_controlplane_datastore_members{controlplane="upgrading",namespace="tenants"} 1
-lodia_controlplane_datastore_members{controlplane="waiting",namespace="tenants"} 1
-# HELP lodia_controlplane_datastore_members_ready status.datastore.members.ready: those of them that are ready.
-# TYPE lodia_controlplane_datastore_members_ready gauge
-lodia_controlplane_datastore_members_ready{controlplane="crowded",namespace="tenants"} 1
-lodia_controlplane_datastore_members_ready{controlplane="deleting",namespace="tenants"} 1
-lodia_controlplane_datastore_members_ready{controlplane="edge",namespace="tenants"} 3
-lodia_controlplane_datastore_members_ready{controlplane="failed",namespace="tenants"} 1
-lodia_controlplane_datastore_members_ready{controlplane="paused",namespace="tenants"} 1
-lodia_controlplane_datastore_members_ready{controlplane="queued",namespace="tenants"} 1
-lodia_controlplane_datastore_members_ready{controlplane="restored",namespace="tenants"} 1
-lodia_controlplane_datastore_members_ready{controlplane="rolling",namespace="tenants"} 2
-lodia_controlplane_datastore_members_ready{controlplane="upgrading",namespace="tenants"} 1
-lodia_controlplane_datastore_members_ready{controlplane="waiting",namespace="tenants"} 1
-# HELP lodia_controlplane_datastore_members_updated status.datastore.members.updated: those of them that run the Etcd's current spec and are available; absent while it is.
-# TYPE lodia_controlplane_datastore_members_updated gauge
-lodia_controlplane_datastore_members_updated{controlplane="crowded",namespace="tenants"} 1
-lodia_controlplane_datastore_members_updated{controlplane="deleting",namespace="tenants"} 1
-lodia_controlplane_datastore_members_updated{controlplane="edge",namespace="tenants"} 3
-lodia_controlplane_datastore_members_updated{controlplane="paused",namespace="tenants"} 1
-lodia_controlplane_datastore_members_updated{controlplane="queued",namespace="tenants"} 1
-lodia_controlplane_datastore_members_updated{controlplane="restored",namespace="tenants"} 1
-lodia_controlplane_datastore_members_updated{controlplane="rolling",namespace="tenants"} 1
-lodia_controlplane_datastore_members_updated{controlplane="upgrading",namespace="tenants"} 1
-lodia_controlplane_datastore_members_updated{controlplane="waiting",namespace="tenants"} 1
 # HELP lodia_controlplane_datastore_quota_bytes The Etcd's spec.etcd.quota: the database size at which etcd arms NOSPACE.
 # TYPE lodia_controlplane_datastore_quota_bytes gauge
 lodia_controlplane_datastore_quota_bytes{controlplane="deleting",namespace="tenants"} 4.294967296e+09
@@ -858,6 +823,41 @@ lodia_controlplane_datastore_quota_bytes{controlplane="rolling",namespace="tenan
 lodia_controlplane_datastore_quota_bytes{controlplane="starting",namespace="tenants"} 4.294967296e+09
 lodia_controlplane_datastore_quota_bytes{controlplane="upgrading",namespace="tenants"} 4.294967296e+09
 lodia_controlplane_datastore_quota_bytes{controlplane="waiting",namespace="tenants"} 4.294967296e+09
+# HELP lodia_controlplane_datastore_replicas status.datastore.desiredReplicas: the members the etcd asks for.
+# TYPE lodia_controlplane_datastore_replicas gauge
+lodia_controlplane_datastore_replicas{controlplane="crowded",namespace="tenants"} 1
+lodia_controlplane_datastore_replicas{controlplane="deleting",namespace="tenants"} 1
+lodia_controlplane_datastore_replicas{controlplane="edge",namespace="tenants"} 3
+lodia_controlplane_datastore_replicas{controlplane="failed",namespace="tenants"} 1
+lodia_controlplane_datastore_replicas{controlplane="paused",namespace="tenants"} 1
+lodia_controlplane_datastore_replicas{controlplane="queued",namespace="tenants"} 1
+lodia_controlplane_datastore_replicas{controlplane="restored",namespace="tenants"} 1
+lodia_controlplane_datastore_replicas{controlplane="rolling",namespace="tenants"} 3
+lodia_controlplane_datastore_replicas{controlplane="upgrading",namespace="tenants"} 1
+lodia_controlplane_datastore_replicas{controlplane="waiting",namespace="tenants"} 1
+# HELP lodia_controlplane_datastore_replicas_ready status.datastore.readyReplicas: those of them that are ready.
+# TYPE lodia_controlplane_datastore_replicas_ready gauge
+lodia_controlplane_datastore_replicas_ready{controlplane="crowded",namespace="tenants"} 1
+lodia_controlplane_datastore_replicas_ready{controlplane="deleting",namespace="tenants"} 1
+lodia_controlplane_datastore_replicas_ready{controlplane="edge",namespace="tenants"} 3
+lodia_controlplane_datastore_replicas_ready{controlplane="failed",namespace="tenants"} 1
+lodia_controlplane_datastore_replicas_ready{controlplane="paused",namespace="tenants"} 1
+lodia_controlplane_datastore_replicas_ready{controlplane="queued",namespace="tenants"} 1
+lodia_controlplane_datastore_replicas_ready{controlplane="restored",namespace="tenants"} 1
+lodia_controlplane_datastore_replicas_ready{controlplane="rolling",namespace="tenants"} 2
+lodia_controlplane_datastore_replicas_ready{controlplane="upgrading",namespace="tenants"} 1
+lodia_controlplane_datastore_replicas_ready{controlplane="waiting",namespace="tenants"} 1
+# HELP lodia_controlplane_datastore_replicas_updated status.datastore.updatedReplicas: those of them that run the Etcd's current spec and are available; absent while it is.
+# TYPE lodia_controlplane_datastore_replicas_updated gauge
+lodia_controlplane_datastore_replicas_updated{controlplane="crowded",namespace="tenants"} 1
+lodia_controlplane_datastore_replicas_updated{controlplane="deleting",namespace="tenants"} 1
+lodia_controlplane_datastore_replicas_updated{controlplane="edge",namespace="tenants"} 3
+lodia_controlplane_datastore_replicas_updated{controlplane="paused",namespace="tenants"} 1
+lodia_controlplane_datastore_replicas_updated{controlplane="queued",namespace="tenants"} 1
+lodia_controlplane_datastore_replicas_updated{controlplane="restored",namespace="tenants"} 1
+lodia_controlplane_datastore_replicas_updated{controlplane="rolling",namespace="tenants"} 1
+lodia_controlplane_datastore_replicas_updated{controlplane="upgrading",namespace="tenants"} 1
+lodia_controlplane_datastore_replicas_updated{controlplane="waiting",namespace="tenants"} 1
 # HELP lodia_controlplane_info 1 for every ControlPlane: its UID, status.kubernetes.version, empty while absent, and the member of spec.endpoint that is set.
 # TYPE lodia_controlplane_info gauge
 lodia_controlplane_info{controlplane="aging",endpoint_mode="loadBalancer",kubernetes_version="v1.35.10",namespace="tenants",uid="00000000-0000-0000-0000-000000000014"} 1
@@ -888,16 +888,16 @@ lodia_controlplane_kubernetes_end_of_support_timestamp_seconds{controlplane="res
 lodia_controlplane_kubernetes_end_of_support_timestamp_seconds{controlplane="rolling",namespace="tenants"} 1.8141408e+09
 lodia_controlplane_kubernetes_end_of_support_timestamp_seconds{controlplane="upgrading",namespace="tenants"} 1.8141408e+09
 lodia_controlplane_kubernetes_end_of_support_timestamp_seconds{controlplane="waiting",namespace="tenants"} 1.8246816e+09
-# HELP lodia_controlplane_maintenance_scheduled_for_timestamp_seconds status.target.scheduledFor: when a change Lodia initiates may roll; at or before now the tenant is queued for a slot, later it waits for its window.
-# TYPE lodia_controlplane_maintenance_scheduled_for_timestamp_seconds gauge
-lodia_controlplane_maintenance_scheduled_for_timestamp_seconds{controlplane="overdue",namespace="tenants"} 1.7942976e+09
-lodia_controlplane_maintenance_scheduled_for_timestamp_seconds{controlplane="queued",namespace="tenants"} 1.7943828e+09
-lodia_controlplane_maintenance_scheduled_for_timestamp_seconds{controlplane="waiting",namespace="tenants"} 4.1024556e+09
-# HELP lodia_controlplane_maintenance_slot_since_timestamp_seconds status.maintenance.slotSince: when the change Lodia started took a slot of the fleet, which the tenant holds while this series exists.
-# TYPE lodia_controlplane_maintenance_slot_since_timestamp_seconds gauge
-lodia_controlplane_maintenance_slot_since_timestamp_seconds{controlplane="edge",namespace="tenants"} 1.7943834e+09
-lodia_controlplane_maintenance_slot_since_timestamp_seconds{controlplane="failed",namespace="tenants"} 1.7943732e+09
-lodia_controlplane_maintenance_slot_since_timestamp_seconds{controlplane="paused",namespace="tenants"} 1.7943768e+09
+# HELP lodia_controlplane_maintenance_schedule_timestamp_seconds status.target.scheduleTime: when a change Lodia initiates may roll; at or before now the tenant is queued for a slot, later it waits for its window.
+# TYPE lodia_controlplane_maintenance_schedule_timestamp_seconds gauge
+lodia_controlplane_maintenance_schedule_timestamp_seconds{controlplane="overdue",namespace="tenants"} 1.7942976e+09
+lodia_controlplane_maintenance_schedule_timestamp_seconds{controlplane="queued",namespace="tenants"} 1.7943828e+09
+lodia_controlplane_maintenance_schedule_timestamp_seconds{controlplane="waiting",namespace="tenants"} 4.1024556e+09
+# HELP lodia_controlplane_maintenance_slot_acquire_timestamp_seconds status.maintenance.slotAcquireTime: when the change Lodia started took a slot of the fleet, which the tenant holds while this series exists.
+# TYPE lodia_controlplane_maintenance_slot_acquire_timestamp_seconds gauge
+lodia_controlplane_maintenance_slot_acquire_timestamp_seconds{controlplane="edge",namespace="tenants"} 1.7943834e+09
+lodia_controlplane_maintenance_slot_acquire_timestamp_seconds{controlplane="failed",namespace="tenants"} 1.7943732e+09
+lodia_controlplane_maintenance_slot_acquire_timestamp_seconds{controlplane="paused",namespace="tenants"} 1.7943768e+09
 # HELP lodia_controlplane_metadata_generation metadata.generation.
 # TYPE lodia_controlplane_metadata_generation gauge
 lodia_controlplane_metadata_generation{controlplane="aging",namespace="tenants"} 1
@@ -987,10 +987,10 @@ lodia_controlplane_status_observed_generation{controlplane="restored",namespace=
 lodia_controlplane_status_observed_generation{controlplane="rolling",namespace="tenants"} 2
 lodia_controlplane_status_observed_generation{controlplane="upgrading",namespace="tenants"} 4
 lodia_controlplane_status_observed_generation{controlplane="waiting",namespace="tenants"} 1
-# HELP lodia_controlplane_upgrade_started_timestamp_seconds status.kubernetes.upgrade.startedAt, labelled with its step: when the version change in progress started.
-# TYPE lodia_controlplane_upgrade_started_timestamp_seconds gauge
-lodia_controlplane_upgrade_started_timestamp_seconds{controlplane="rolling",namespace="tenants",step="APIServer"} 1.7943837e+09
-lodia_controlplane_upgrade_started_timestamp_seconds{controlplane="upgrading",namespace="tenants",step="Addons"} 1.7943816e+09
+# HELP lodia_controlplane_upgrade_start_timestamp_seconds status.kubernetes.upgrade.startTime, labelled with its step: when the version change in progress started.
+# TYPE lodia_controlplane_upgrade_start_timestamp_seconds gauge
+lodia_controlplane_upgrade_start_timestamp_seconds{controlplane="rolling",namespace="tenants",step="APIServer"} 1.7943837e+09
+lodia_controlplane_upgrade_start_timestamp_seconds{controlplane="upgrading",namespace="tenants",step="Addons"} 1.7943816e+09
 # HELP lodia_fleet_max_concurrent_rollouts fleet.maxConcurrentRollouts: how many tenants may hold a slot of the fleet at once.
 # TYPE lodia_fleet_max_concurrent_rollouts gauge
 lodia_fleet_max_concurrent_rollouts 3

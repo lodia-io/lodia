@@ -177,7 +177,7 @@ func expectNodes(t *testing.T, cp *lodiav1alpha1.ControlPlane, want lodiav1alpha
 }
 
 func nodesOf(total, ready, outdated int32, oldest string) lodiav1alpha1.NodesStatus {
-	return lodiav1alpha1.NodesStatus{Count: lodiav1alpha1.Count{Total: new(total), Ready: new(ready)}, OutdatedKubelets: new(outdated), OldestKubelet: oldest}
+	return lodiav1alpha1.NodesStatus{Count: lodiav1alpha1.Count{Total: new(total), Ready: new(ready)}, OutdatedKubelets: new(outdated), OldestKubeletVersion: oldest}
 }
 
 func throughProxy(t *testing.T, intercept func(http.ResponseWriter, *http.Request) bool) []byte {

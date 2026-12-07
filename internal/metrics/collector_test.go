@@ -164,7 +164,7 @@ lodia_controlplane_condition{controlplane="young",namespace="tenants",status="Un
 func TestAnAbsentKubernetesVersionKeepsTheInfoSeries(t *testing.T) {
 	without := controlPlane("young", 10)
 	upgrading := controlPlane("stepping", 11)
-	upgrading.Status.Kubernetes = &lodiav1alpha1.KubernetesStatus{Upgrade: lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepAPIServer, StartedAt: *ago(time.Minute)}}
+	upgrading.Status.Kubernetes = &lodiav1alpha1.KubernetesStatus{Upgrade: lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepAPIServer, StartTime: *ago(time.Minute)}}
 	want := `
 # HELP lodia_controlplane_info 1 for every ControlPlane: its UID, status.kubernetes.version, empty while absent, and the member of spec.endpoint that is set.
 # TYPE lodia_controlplane_info gauge

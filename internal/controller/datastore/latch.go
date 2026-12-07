@@ -44,20 +44,20 @@ type latch struct {
 	base  lodiav1alpha1.MemberRestoreStatus
 }
 
-// is compares by identity, never by time: detectedAt is read from the clock
+// is compares by identity, never by time: detectionTime is read from the clock
 // of the replica that told the restore.
 func (l *latch) is(other latch) bool {
 	return l.uid == other.uid && same(l.told, other.told)
 }
 
 // record is the latch as it is written over base: one second past base's
-// detectedAt when its own is not after it, so that every record that lands
+// detectionTime when its own is not after it, so that every record that lands
 // is after the one it replaces, whatever the replicas' clocks, and its
 // annotation moves.
 func (l latch) record(base lodiav1alpha1.MemberRestoreStatus) lodiav1alpha1.MemberRestoreStatus {
 	record := l.told
-	if base != (lodiav1alpha1.MemberRestoreStatus{}) && !record.DetectedAt.After(base.DetectedAt.Time) {
-		record.DetectedAt = metav1.NewTime(base.DetectedAt.Add(time.Second))
+	if base != (lodiav1alpha1.MemberRestoreStatus{}) && !record.DetectionTime.After(base.DetectionTime.Time) {
+		record.DetectionTime = metav1.NewTime(base.DetectionTime.Add(time.Second))
 	}
 	return record
 }
@@ -134,8 +134,8 @@ func (s *Latches) send(ctx context.Context, cp client.Object) {
 	}
 }
 
-// same says whether two records name one restore: member, detectedAt and
-// from, reportedAt aside.
+// same says whether two records name one restore: member, detectionTime and
+// from, reportTime aside.
 func same(a, b lodiav1alpha1.MemberRestoreStatus) bool {
-	return a.Member == b.Member && a.DetectedAt.Equal(&b.DetectedAt) && a.From == b.From
+	return a.Member == b.Member && a.DetectionTime.Equal(&b.DetectionTime) && a.From == b.From
 }

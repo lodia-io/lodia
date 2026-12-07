@@ -744,8 +744,8 @@ func TestAHeldNodePortPassWithoutANodeAtItsEndpointKeepsWhatServes(t *testing.T)
 			}
 			after := lifecyclePassThrough(t, unpaused(), cp, next)
 			p := meta.FindStatusCondition(after.Status.Conditions, lodiav1alpha1.ConditionProgressing)
-			if after.Status.Target.OperatorRevision != revision || refused != (p.Reason == lodiav1alpha1.ReasonFailed) || refused == (after.Status.Target.ScheduledFor != nil) {
-				t.Errorf("Lifecycle left status.target.operatorRevision at %s, scheduledFor %v, with Progressing %+v, want %s, scheduled for the window unless refused", after.Status.Target.OperatorRevision, after.Status.Target.ScheduledFor, p, revision)
+			if after.Status.Target.OperatorRevision != revision || refused != (p.Reason == lodiav1alpha1.ReasonFailed) || refused == (after.Status.Target.ScheduleTime != nil) {
+				t.Errorf("Lifecycle left status.target.operatorRevision at %s, scheduleTime %v, with Progressing %+v, want %s, scheduled for the window unless refused", after.Status.Target.OperatorRevision, after.Status.Target.ScheduleTime, p, revision)
 			}
 		})
 	}

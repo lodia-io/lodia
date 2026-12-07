@@ -805,9 +805,9 @@ const (
 // ControlPlaneStatus is what Lodia observed and did.
 // +kubebuilder:validation:MinProperties=1
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.memberRestore) || has(self.memberRestore)",message="memberRestore cannot be removed once set"
-// +kubebuilder:validation:XValidation:rule="!oldSelf.?components.?apiServer.?memberRestoreDetectedAt.hasValue() || self.?components.?apiServer.?memberRestoreDetectedAt.hasValue()",message="components.apiServer.memberRestoreDetectedAt cannot be removed once set"
-// +kubebuilder:validation:XValidation:rule="!oldSelf.?components.?controllerManager.?memberRestoreDetectedAt.hasValue() || self.?components.?controllerManager.?memberRestoreDetectedAt.hasValue()",message="components.controllerManager.memberRestoreDetectedAt cannot be removed once set"
-// +kubebuilder:validation:XValidation:rule="!oldSelf.?components.?scheduler.?memberRestoreDetectedAt.hasValue() || self.?components.?scheduler.?memberRestoreDetectedAt.hasValue()",message="components.scheduler.memberRestoreDetectedAt cannot be removed once set"
+// +kubebuilder:validation:XValidation:rule="!oldSelf.?components.?apiServer.?memberRestoreDetectionTime.hasValue() || self.?components.?apiServer.?memberRestoreDetectionTime.hasValue()",message="components.apiServer.memberRestoreDetectionTime cannot be removed once set"
+// +kubebuilder:validation:XValidation:rule="!oldSelf.?components.?controllerManager.?memberRestoreDetectionTime.hasValue() || self.?components.?controllerManager.?memberRestoreDetectionTime.hasValue()",message="components.controllerManager.memberRestoreDetectionTime cannot be removed once set"
+// +kubebuilder:validation:XValidation:rule="!oldSelf.?components.?scheduler.?memberRestoreDetectionTime.hasValue() || self.?components.?scheduler.?memberRestoreDetectionTime.hasValue()",message="components.scheduler.memberRestoreDetectionTime cannot be removed once set"
 type ControlPlaneStatus struct {
 	// conditions are each written by the one controller that owns its type, and
 	// Progressing and Ready by Lifecycle.
@@ -916,18 +916,18 @@ type Target struct {
 	OperatorRevision string `json:"operatorRevision,omitempty"`
 
 	// datastoreClass is the UID and generation of the DatastoreClass that
-	// status.datastore.class names which the Etcd may run: an edit of the
+	// status.datastore.classRef names which the Etcd may run: an edit of the
 	// class, or a class created again under its name, reaches the Etcd once
 	// Lifecycle grants it, in the window.
 	// +optional
 	DatastoreClass DatastoreClassGeneration `json:"datastoreClass,omitzero"`
 
-	// scheduledFor is when a change Lodia initiates may roll: while it waits
+	// scheduleTime is when a change Lodia initiates may roll: while it waits
 	// for the window, the window's next start; while it waits for a slot of
 	// the fleet, when it became eligible, in its window and Ready, which
 	// orders the queue.
 	// +optional
-	ScheduledFor *metav1.Time `json:"scheduledFor,omitempty"`
+	ScheduleTime *metav1.Time `json:"scheduleTime,omitempty"`
 }
 
 // KubernetesStatus is the running version and the upgrade in progress.
@@ -964,9 +964,9 @@ type UpgradeStatus struct {
 	// +required
 	Step UpgradeStep `json:"step,omitempty"`
 
-	// startedAt is when the version change started.
+	// startTime is when the version change started.
 	// +required
-	StartedAt metav1.Time `json:"startedAt,omitzero"`
+	StartTime metav1.Time `json:"startTime,omitzero"`
 }
 
 // UpgradeStep is a step of a version change, in their order: the rehearsal
@@ -1019,7 +1019,7 @@ type APIServerStatus struct {
 	// Unsupported, for that revision or for spec.version, or Failed, a refusal
 	// standing, RefusedBeforeHold included, or a change under way stopped, nor
 	// while Workloads waits for CertificatesReady or DatastoreReady True at
-	// the object's generation or for status.datastore.endpoints, nor on a
+	// the object's generation or for status.datastore.etcdServers, nor on a
 	// paused or deleting ControlPlane.
 	// +optional
 	Endpoint EndpointStatus `json:"endpoint,omitzero"`
@@ -1094,16 +1094,16 @@ type ComponentStatus struct {
 
 	Rendered `json:",inline"`
 
-	// memberRestoreDetectedAt is the value of the annotation
-	// lodia.io/member-restore-detected-at that Workloads rendered for the
+	// memberRestoreDetectionTime is the value of the annotation
+	// lodia.io/member-restore-detection-time that Workloads rendered for the
 	// component, once every replica runs a template that carries it, its new
 	// replicas all available, old pods that still terminate aside, and the
 	// previous value until then. The API server's template carries
-	// memberRestore.detectedAt, and the controller manager's and the
-	// scheduler's the API server's memberRestoreDetectedAt.
+	// memberRestore.detectionTime, and the controller manager's and the
+	// scheduler's the API server's memberRestoreDetectionTime.
 	// +optional
-	// +kubebuilder:validation:XValidation:rule="self >= oldSelf",message="memberRestoreDetectedAt cannot move back"
-	MemberRestoreDetectedAt *metav1.Time `json:"memberRestoreDetectedAt,omitempty"`
+	// +kubebuilder:validation:XValidation:rule="self >= oldSelf",message="memberRestoreDetectionTime cannot move back"
+	MemberRestoreDetectionTime *metav1.Time `json:"memberRestoreDetectionTime,omitempty"`
 }
 
 // Rendered is what a renderer rolled out in full: for a component, its
@@ -1189,20 +1189,18 @@ type CredentialsStatus struct {
 // DatastoreStatus is the store the API server uses. The Datastore
 // controller writes it whole once the store exists.
 type DatastoreStatus struct {
-	// endpoints are where the API server reaches etcd.
+	// etcdServers are where the API server reaches etcd, its --etcd-servers.
 	// +required
 	// +listType=atomic
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=9
-	Endpoints []HostPort `json:"endpoints,omitempty"`
+	EtcdServers []HostPort `json:"etcdServers,omitempty"`
 
-	// class is the DatastoreClass a dedicated etcd was built from.
+	// classRef is the DatastoreClass a dedicated etcd was built from.
 	// +optional
-	Class DatastoreClassStatus `json:"class,omitzero"`
+	ClassRef DatastoreClassStatus `json:"classRef,omitzero"`
 
-	// members counts the etcd members.
-	// +required
-	Members RolloutCount `json:"members,omitzero"`
+	RolloutCount `json:",inline"`
 
 	// operatorRevision is the operator revision the Etcd was rendered with.
 	// +optional
@@ -1238,7 +1236,7 @@ type SnapshotLocation struct {
 
 	// datastoreClassName is the DatastoreClass whose store and credentials
 	// the snapshots were written with, as the Etcd records it; absent when the
-	// Etcd's record is not one status.datastore.class takes.
+	// Etcd's record is not one status.datastore.classRef takes.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
@@ -1249,19 +1247,19 @@ type SnapshotLocation struct {
 // controller writes it once the restored data is cleaned up and a full
 // snapshot of it is in the store.
 type RestoreStatus struct {
-	// backup is the Backup restored.
+	// backupRef is the Backup restored.
 	// +required
-	Backup UIDReference `json:"backup,omitzero"`
+	BackupRef UIDReference `json:"backupRef,omitzero"`
 
-	// source is the ControlPlane the Backup was taken of, which this one
+	// sourceRef is the ControlPlane the Backup was taken of, which this one
 	// replaces: while one with its UID exists in the namespace, the
 	// controller manager does not run.
 	// +required
-	Source UIDReference `json:"source,omitzero"`
+	SourceRef UIDReference `json:"sourceRef,omitzero"`
 
-	// completedAt is when the restored data was cleaned up and snapshotted.
+	// completionTime is when the restored data was cleaned up and snapshotted.
 	// +required
-	CompletedAt metav1.Time `json:"completedAt,omitzero"`
+	CompletionTime metav1.Time `json:"completionTime,omitzero"`
 }
 
 // MemberRestoreStatus is a member of the dedicated etcd that came back with a
@@ -1274,21 +1272,21 @@ type MemberRestoreStatus struct {
 	// +kubebuilder:validation:MaxLength=253
 	Member string `json:"member,omitempty"`
 
-	// detectedAt is when an operator replica found the new data life, up to
-	// about two minutes after it began, or one second after the detectedAt of
-	// the record it replaced when that is not earlier.
+	// detectionTime is when an operator replica found the new data life, up
+	// to about two minutes after it began, or one second after the
+	// detectionTime of the record it replaced when that is not earlier.
 	// +required
-	// +kubebuilder:validation:XValidation:rule="self >= oldSelf",message="memberRestore.detectedAt cannot move back"
-	DetectedAt metav1.Time `json:"detectedAt,omitzero"`
+	// +kubebuilder:validation:XValidation:rule="self >= oldSelf",message="memberRestore.detectionTime cannot move back"
+	DetectionTime metav1.Time `json:"detectionTime,omitzero"`
 
 	// from is Snapshots for a member restored from the store's snapshots, and
 	// Empty for one that started empty.
 	// +required
 	From MemberRestoreFrom `json:"from,omitempty"`
 
-	// reportedAt is when DatastoreReady first reported it, as MemberRestored.
+	// reportTime is when DatastoreReady first reported it, as MemberRestored.
 	// +optional
-	ReportedAt *metav1.Time `json:"reportedAt,omitempty"`
+	ReportTime *metav1.Time `json:"reportTime,omitempty"`
 }
 
 // MemberRestoreFrom is what a member's new data life came from.
@@ -1309,13 +1307,22 @@ const (
 // the spec asks for, how many of them are ready, and how many run the current
 // spec.
 type RolloutCount struct {
-	Count `json:",inline"`
+	// desiredReplicas is how many the spec asks for.
+	// +required
+	// +kubebuilder:validation:Minimum=0
+	DesiredReplicas *int32 `json:"desiredReplicas,omitempty"`
 
-	// updated run the current spec and are available; absent until the
+	// readyReplicas never exceeds desiredReplicas.
+	// +required
+	// +kubebuilder:validation:Minimum=0
+	ReadyReplicas *int32 `json:"readyReplicas,omitempty"`
+
+	// updatedReplicas run the current spec and are available, where a
+	// Deployment's counts every replica of the current spec; absent until the
 	// controllers that roll them out have observed that spec.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
-	Updated *int32 `json:"updated,omitempty"`
+	UpdatedReplicas *int32 `json:"updatedReplicas,omitempty"`
 }
 
 // DatastoreClassStatus is a DatastoreClass at the generation an etcd was
@@ -1368,15 +1375,15 @@ type NodesStatus struct {
 	// +optional
 	OutdatedKubelets *int32 `json:"outdatedKubelets,omitempty"`
 
-	// oldestKubelet is the oldest version a node's kubelet reports.
+	// oldestKubeletVersion is the oldest version a node's kubelet reports.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=64
-	OldestKubelet string `json:"oldestKubelet,omitempty"`
+	OldestKubeletVersion string `json:"oldestKubeletVersion,omitempty"`
 
 	// truncated is true when Health stopped listing the Nodes at a bound: total
-	// and ready count what it read, and outdatedKubelets and oldestKubelet are
-	// absent.
+	// and ready count what it read, and outdatedKubelets and
+	// oldestKubeletVersion are absent.
 	// +optional
 	Truncated *bool `json:"truncated,omitempty"`
 }
@@ -1398,24 +1405,24 @@ type MaintenanceStatus struct {
 	// +kubebuilder:validation:MaxLength=256
 	LastHandled string `json:"lastHandled,omitempty"`
 
-	// settlingSince is when Lifecycle first found the change it started in
+	// settlingStartTime is when Lifecycle first found the change it started in
 	// the tenant's slot of the fleet no longer rolling; the slot is kept for a
 	// settling time after it.
 	// +optional
-	SettlingSince *metav1.Time `json:"settlingSince,omitempty"`
+	SettlingStartTime *metav1.Time `json:"settlingStartTime,omitempty"`
 
-	// slotSince is when the change Lifecycle started took a slot of the
+	// slotAcquireTime is when the change Lifecycle started took a slot of the
 	// fleet: the tenant holds the slot while this is present, until the change
 	// settles or the ControlPlane is deleted.
 	// +optional
-	SlotSince *metav1.Time `json:"slotSince,omitempty"`
+	SlotAcquireTime *metav1.Time `json:"slotAcquireTime,omitempty"`
 }
 
 // ControllerManagerHold is one hold of the controller manager's leader lease.
 type ControllerManagerHold struct {
-	// since is the Lease's acquireTime.
+	// acquireTime is the Lease's acquireTime.
 	// +optional
-	Since *metav1.Time `json:"since,omitempty"`
+	AcquireTime *metav1.Time `json:"acquireTime,omitempty"`
 	// silentNodes is how many of the counted nodes are silent.
 	// +optional
 	SilentNodes *int32 `json:"silentNodes,omitempty"`

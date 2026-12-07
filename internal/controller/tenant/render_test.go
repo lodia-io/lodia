@@ -827,7 +827,7 @@ func TestTheAddonsAreNeverNewerThanTheOldestComponent(t *testing.T) {
 
 func TestTheComponentVersionsAreInputsAndTheReplicaCountsAreNot(t *testing.T) {
 	cp := reporting("v1.36.2", "v1.36.2", "v1.36.1", "v1.36.0")
-	cp.Status.Components.APIServer.RolloutCount = lodiav1alpha1.RolloutCount{Count: lodiav1alpha1.Count{Total: new(int32(2)), Ready: new(int32(2))}, Updated: new(int32(2))}
+	cp.Status.Components.APIServer.RolloutCount = lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(2)), ReadyReplicas: new(int32(2)), UpdatedReplicas: new(int32(2))}
 	runs := func(changed *lodiav1alpha1.ControlPlane) bool {
 		return inputsChanged().Update(event.UpdateEvent{ObjectOld: cp, ObjectNew: changed})
 	}
@@ -848,10 +848,10 @@ func TestTheComponentVersionsAreInputsAndTheReplicaCountsAreNot(t *testing.T) {
 		}
 	}
 	for name, change := range map[string]func(*lodiav1alpha1.ComponentStatus){
-		"total":         func(c *lodiav1alpha1.ComponentStatus) { c.Total = new(int32(3)) },
-		"ready":         func(c *lodiav1alpha1.ComponentStatus) { c.Ready = new(int32(1)) },
-		"updated":       func(c *lodiav1alpha1.ComponentStatus) { c.Updated = new(int32(1)) },
-		"updated, gone": func(c *lodiav1alpha1.ComponentStatus) { c.Updated = nil },
+		"desiredReplicas":       func(c *lodiav1alpha1.ComponentStatus) { c.DesiredReplicas = new(int32(3)) },
+		"readyReplicas":         func(c *lodiav1alpha1.ComponentStatus) { c.ReadyReplicas = new(int32(1)) },
+		"updatedReplicas":       func(c *lodiav1alpha1.ComponentStatus) { c.UpdatedReplicas = new(int32(1)) },
+		"updatedReplicas, gone": func(c *lodiav1alpha1.ComponentStatus) { c.UpdatedReplicas = nil },
 	} {
 		changed := cp.DeepCopy()
 		change(&changed.Status.Components.APIServer.ComponentStatus)

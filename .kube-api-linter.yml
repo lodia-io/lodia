@@ -45,7 +45,7 @@ linters:
           - kubeapilinter
       # The linter takes metav1.Time's zero value as valid and asks for a pointer, but the zero marshals as null, which the schema refuses for a required field, and omitzero leaves it out.
       - path: controlplane_types\.go
-        text: "^requiredfields: field (UpgradeStatus\\.StartedAt|RestoreStatus\\.CompletedAt|MemberRestoreStatus\\.DetectedAt) "
+        text: "^requiredfields: field (UpgradeStatus\\.StartTime|RestoreStatus\\.CompletionTime|MemberRestoreStatus\\.DetectionTime) "
         linters:
           - kubeapilinter
       # A gate's value is a bool, not a subobject, and kubeadm and the kubelet take gates as map[string]bool (https://github.com/kubernetes/kubernetes/blob/v1.37.3/cmd/kubeadm/app/apis/kubeadm/v1beta4/types.go#L145).

@@ -216,10 +216,10 @@ func TestAGoneDeploymentKeepsItsReportOnBothPaths(t *testing.T) {
 	if got := reported(status.Components); got != "v1.37.1 v1.37.1 v1.37.1" {
 		t.Fatalf("a pass that finds the scheduler's Deployment gone reports %s, want every version kept", got)
 	}
-	if s := status.Components.Scheduler; ptr.Deref(s.Total, -1) != 0 || ptr.Deref(s.Ready, -1) != 0 || s.Updated != nil {
+	if s := status.Components.Scheduler; ptr.Deref(s.DesiredReplicas, -1) != 0 || ptr.Deref(s.ReadyReplicas, -1) != 0 || s.UpdatedReplicas != nil {
 		t.Errorf("the scheduler without a Deployment counts %+v, want no replicas and no updated count", s.RolloutCount)
 	}
-	if s := status.Components.APIServer; ptr.Deref(s.Total, -1) != 1 || ptr.Deref(s.Ready, -1) != 1 || s.Updated == nil || *s.Updated != 1 {
+	if s := status.Components.APIServer; ptr.Deref(s.DesiredReplicas, -1) != 1 || ptr.Deref(s.ReadyReplicas, -1) != 1 || s.UpdatedReplicas == nil || *s.UpdatedReplicas != 1 {
 		t.Errorf("the API server, whose Deployment is there, counts %+v, want 1 of 1 updated", s.RolloutCount)
 	}
 
@@ -228,7 +228,7 @@ func TestAGoneDeploymentKeepsItsReportOnBothPaths(t *testing.T) {
 		t.Fatalf("a pass that controls no Deployment reports %s, want every version kept", got)
 	}
 	for _, s := range []lodiav1alpha1.ComponentStatus{status.Components.APIServer.ComponentStatus, status.Components.ControllerManager, status.Components.Scheduler} {
-		if ptr.Deref(s.Total, -1) != 0 || ptr.Deref(s.Ready, -1) != 0 || s.Updated != nil {
+		if ptr.Deref(s.DesiredReplicas, -1) != 0 || ptr.Deref(s.ReadyReplicas, -1) != 0 || s.UpdatedReplicas != nil {
 			t.Errorf("a component without a Deployment counts %+v, want no replicas and no updated count", s.RolloutCount)
 		}
 	}
@@ -300,9 +300,9 @@ func TestThePreviousReportIsReadFromTheAPIServerNotTheCache(t *testing.T) {
 	cache := get(t, cp)
 
 	applyStatus(t, cp, workloads.FieldManager, map[string]any{"components": map[string]any{
-		"apiServer":         map[string]any{"total": int64(2), "ready": int64(2), "updated": int64(2), "version": "v1.37.2"},
-		"controllerManager": map[string]any{"total": int64(2), "ready": int64(2), "updated": int64(2), "version": "v1.37.1"},
-		"scheduler":         map[string]any{"total": int64(2), "ready": int64(2), "updated": int64(2), "version": "v1.37.1"},
+		"apiServer":         map[string]any{"desiredReplicas": int64(2), "readyReplicas": int64(2), "updatedReplicas": int64(2), "version": "v1.37.2"},
+		"controllerManager": map[string]any{"desiredReplicas": int64(2), "readyReplicas": int64(2), "updatedReplicas": int64(2), "version": "v1.37.1"},
+		"scheduler":         map[string]any{"desiredReplicas": int64(2), "readyReplicas": int64(2), "updatedReplicas": int64(2), "version": "v1.37.1"},
 	}})
 	setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) {
 		*s = appsv1.DeploymentStatus{ObservedGeneration: deployment(t, cp, "kube-apiserver").Generation, Replicas: 2, UpdatedReplicas: 1, ReadyReplicas: 2, AvailableReplicas: 2}
@@ -328,7 +328,7 @@ func TestThePreviousReportIsReadFromTheAPIServerNotTheCache(t *testing.T) {
 	if got := reported(status.Components); got != "v1.37.2 v1.37.1 v1.37.1" {
 		t.Errorf("a pass on a cache older than the API server applies the versions %s, want v1.37.2 v1.37.1 v1.37.1", got)
 	}
-	if a := status.Components.APIServer; a.Updated == nil || *a.Updated != 1 {
+	if a := status.Components.APIServer; a.UpdatedReplicas == nil || *a.UpdatedReplicas != 1 {
 		t.Errorf("the API server counts %+v, want 1 of 2 updated: the roll is under way", a.RolloutCount)
 	}
 }

@@ -224,7 +224,7 @@ func TestMinorUpgradeGate(t *testing.T) {
 				if err := k8s.Get(ctx, key, cp); err != nil {
 					return err
 				}
-				if n := cp.Status.Nodes; ptr.Deref(n.OutdatedKubelets, 0) != 1 || n.OldestKubelet != upgradeFrom {
+				if n := cp.Status.Nodes; ptr.Deref(n.OutdatedKubelets, 0) != 1 || n.OldestKubeletVersion != upgradeFrom {
 					return fmt.Errorf("status.nodes is %+v", n)
 				}
 				return nil

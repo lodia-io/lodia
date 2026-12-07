@@ -245,7 +245,7 @@ func TestAHeldWaitKeepsTheNoteOfJWTAuthenticatorsKeptOut(t *testing.T) {
 	applyStatus(t, cp, "test/datastore", map[string]any{})
 	passOf(t, r, cp)
 	if got := condition(t, cp); got.Status != unavailable.Status || got.Reason != unavailable.Reason || got.Message != unavailable.Message || got.ObservedGeneration != unavailable.ObservedGeneration {
-		t.Errorf("a held wait for status.datastore.endpoints left APIServerReady %+v, want it kept as it is, %+v", got, unavailable)
+		t.Errorf("a held wait for status.datastore.etcdServers left APIServerReady %+v, want it kept as it is, %+v", got, unavailable)
 	}
 }
 
@@ -288,22 +288,22 @@ func TestAReleaseBetweenTheTwoStepsIsGrantedAtOnceOnceNoOlderReplicaIsLeft(t *te
 	})
 	passOf(t, operatorAt(unpaused(), revision), cp)
 	applyStatus(t, cp, "test/datastore", map[string]any{"datastore": map[string]any{
-		"endpoints": []any{map[string]any{"host": "dev-etcd-client." + cp.Namespace + ".svc", "port": int64(2379)}},
-		"members":   map[string]any{"total": int64(1), "ready": int64(1), "updated": int64(1)},
+		"etcdServers":     []any{map[string]any{"host": "dev-etcd-client." + cp.Namespace + ".svc", "port": int64(2379)}},
+		"desiredReplicas": int64(1), "readyReplicas": int64(1), "updatedReplicas": int64(1),
 	}})
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
 	setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.TerminatingReplicas = new(int32(1)) })
 	passOf(t, operatorAt(unpaused(), next), cp)
 	expectIssuers(t, cp, []string{defaultIssuer, issuer}, defaultIssuer+", "+issuer)
-	if updated := get(t, cp).Status.Components.APIServer.Updated; updated == nil || *updated != 0 {
-		t.Errorf("status.components.apiServer.updated is %d while a replica of the older template terminates, want 0", ptr.Deref(updated, -1))
+	if updated := get(t, cp).Status.Components.APIServer.UpdatedReplicas; updated == nil || *updated != 0 {
+		t.Errorf("status.components.apiServer.updatedReplicas is %d while a replica of the older template terminates, want 0", ptr.Deref(updated, -1))
 	}
-	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != revision || after.Status.Target.ScheduledFor == nil {
+	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != revision || after.Status.Target.ScheduleTime == nil {
 		t.Fatalf("Lifecycle left status.target at %+v in a closed window while a replica of the older template terminates, want %s scheduled for the window", after.Status.Target, revision)
 	}
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
 	passOf(t, operatorAt(unpaused(), next), cp)
-	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != next || after.Status.Target.ScheduledFor != nil {
+	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != next || after.Status.Target.ScheduleTime != nil {
 		t.Fatalf("Lifecycle left status.target at %+v in a closed window between the two steps, want %s at once", after.Status.Target, next)
 	}
 	passOf(t, operatorAt(unpaused(), next), cp)

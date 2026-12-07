@@ -102,7 +102,7 @@ A ValidatingAdmissionPolicy could require a `restore` verb on the named `Backup`
 - Fencing across management clusters — Gardener built owner checks for it and removed them as "very difficult to manage in a multi-node ETCD setup" ([#6302](https://github.com/gardener/gardener/issues/6302)).
 - Holding the controller manager through the lease, as the hold does — it fails open by design and races the controller manager's first start.
 - A release annotation in the style of `lodia.io/maintain-requested-at` — see Why.
-- The record in `status.datastore` — Datastore writes that whole only while an `Etcd` exists, its `endpoints` and `members` required, so every pass without one would drop the record; with both optional, `status.datastore` present would no longer mean the store exists, as Lifecycle, Workloads and the metrics read it.
+- The record in `status.datastore` — Datastore writes that whole only while an `Etcd` exists, its `etcdServers` and counts required, so every pass without one would drop the record; with both optional, `status.datastore` present would no longer mean the store exists, as Lifecycle, Workloads and the metrics read it.
   For the same reason a `ControlPlane`'s snapshots are recorded in `status.snapshots`, beside it, which outlives the `Etcd`.
 - Guarding the cleanup with a status field — a status is lost with a move, a stale cache or an operator rollback; the key in etcd is not.
 - A fixed marker key — a `Backup` of the restored cluster would carry it, and restoring from that `Backup` would skip the cleanup.

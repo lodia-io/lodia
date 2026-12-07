@@ -354,7 +354,7 @@ func TestProgressingSumsTheRollout(t *testing.T) {
 		"components": map[string]any{
 			"apiServer":         versioned(v, 2, 3, 1),
 			"controllerManager": versioned(v, 2, 2, 2),
-			"scheduler":         map[string]any{"total": int64(2), "ready": int64(2), "version": v, "operatorRevision": runningRevision},
+			"scheduler":         map[string]any{"desiredReplicas": int64(2), "readyReplicas": int64(2), "version": v, "operatorRevision": runningRevision},
 		},
 		"addons": map[string]any{"version": v, "operatorRevision": runningRevision},
 	})
@@ -371,23 +371,23 @@ func TestProgressingSumsTheRollout(t *testing.T) {
 		"addons": map[string]any{"version": v, "operatorRevision": runningRevision},
 	})
 	applyStatus(t, cp, "test/datastore", map[string]any{"datastore": map[string]any{
-		"endpoints":        []any{map[string]any{"host": "dev-etcd-client.team.svc", "port": int64(2379)}},
-		"members":          map[string]any{"total": int64(3), "ready": int64(3), "updated": int64(2)},
+		"etcdServers":     []any{map[string]any{"host": "dev-etcd-client.team.svc", "port": int64(2379)}},
+		"desiredReplicas": int64(3), "readyReplicas": int64(3), "updatedReplicas": int64(2),
 		"operatorRevision": runningRevision,
 	}})
 	testenv.Eventually(t, func() error {
 		return expectProgressing(t, cp, lodiav1alpha1.ReasonRollingOut, "etcd: 2 of 3 members updated")
 	})
 	applyStatus(t, cp, "test/datastore", map[string]any{"datastore": map[string]any{
-		"endpoints":        []any{map[string]any{"host": "dev-etcd-client.team.svc", "port": int64(2379)}},
-		"members":          map[string]any{"total": int64(3), "ready": int64(2), "updated": int64(3)},
+		"etcdServers":     []any{map[string]any{"host": "dev-etcd-client.team.svc", "port": int64(2379)}},
+		"desiredReplicas": int64(3), "readyReplicas": int64(2), "updatedReplicas": int64(3),
 		"operatorRevision": runningRevision,
 	}})
 	testenv.Eventually(t, func() error { return expect(t, cp, "v1.37.1", lodiav1alpha1.ReasonIdle) })
 
 	applyStatus(t, cp, "test/datastore", map[string]any{"datastore": map[string]any{
-		"endpoints":        []any{map[string]any{"host": "dev-etcd-client.team.svc", "port": int64(2379)}},
-		"members":          map[string]any{"total": int64(3), "ready": int64(3)},
+		"etcdServers":     []any{map[string]any{"host": "dev-etcd-client.team.svc", "port": int64(2379)}},
+		"desiredReplicas": int64(3), "readyReplicas": int64(3),
 		"operatorRevision": runningRevision,
 	}})
 	testenv.Eventually(t, func() error {
@@ -638,7 +638,7 @@ func gateway() lodiav1alpha1.Endpoint {
 }
 
 func versioned(version string, total, ready, updated int64) map[string]any {
-	return map[string]any{"total": total, "ready": ready, "updated": updated, "version": version, "operatorRevision": runningRevision}
+	return map[string]any{"desiredReplicas": total, "readyReplicas": ready, "updatedReplicas": updated, "version": version, "operatorRevision": runningRevision}
 }
 
 func setFinalizers(t *testing.T, cp *lodiav1alpha1.ControlPlane, finalizers ...string) {

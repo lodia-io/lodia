@@ -334,16 +334,16 @@ func TestOneMemberRestoredThroughDeltas(t *testing.T) {
 				if err := k8s.Get(ctx, key, cp); err != nil {
 					return err
 				}
-				if record = cp.Status.MemberRestore; record.From != lodiav1alpha1.MemberRestoreFromSnapshots || record.ReportedAt == nil {
+				if record = cp.Status.MemberRestore; record.From != lodiav1alpha1.MemberRestoreFromSnapshots || record.ReportTime == nil {
 					return fmt.Errorf("status.memberRestore is %+v", record)
 				}
 				return nil
 			})
-			if record.DetectedAt.Time.Before(deletion.Truncate(time.Second)) {
-				t.Errorf("the restore was found at %s, before the member was lost at %s", record.DetectedAt.UTC(), deletion.UTC())
+			if record.DetectionTime.Time.Before(deletion.Truncate(time.Second)) {
+				t.Errorf("the restore was found at %s, before the member was lost at %s", record.DetectionTime.UTC(), deletion.UTC())
 			}
-			t.Logf("status.memberRestore %s from %s found %s after the deletion", record.Member, record.From, record.DetectedAt.Sub(deletion).Round(time.Second))
-			until(ctx, t, time.Until(record.DetectedAt.Add(5*time.Minute)), "within five minutes of detectedAt, e2e-lost is listed no more and e2e-probe has a ReplicaSet", func(ctx context.Context) error {
+			t.Logf("status.memberRestore %s from %s found %s after the deletion", record.Member, record.From, record.DetectionTime.Sub(deletion).Round(time.Second))
+			until(ctx, t, time.Until(record.DetectionTime.Add(5*time.Minute)), "within five minutes of detectionTime, e2e-lost is listed no more and e2e-probe has a ReplicaSet", func(ctx context.Context) error {
 				listed := &corev1.ConfigMapList{}
 				if err := access.client.List(ctx, listed, client.InNamespace(metav1.NamespaceDefault)); err != nil {
 					return err
@@ -378,7 +378,7 @@ func TestOneMemberRestoredThroughDeltas(t *testing.T) {
 				}
 				return fmt.Errorf("none among %d events", len(events.Items))
 			})
-			until(ctx, t, 5*time.Minute, "DatastoreReady Ready with the three components rolled for detectedAt", func(ctx context.Context) error {
+			until(ctx, t, 5*time.Minute, "DatastoreReady Ready with the three components rolled for detectionTime", func(ctx context.Context) error {
 				cp := &lodiav1alpha1.ControlPlane{}
 				if err := k8s.Get(ctx, key, cp); err != nil {
 					return err
@@ -387,7 +387,7 @@ func TestOneMemberRestoredThroughDeltas(t *testing.T) {
 					return fmt.Errorf("DatastoreReady is %+v", c)
 				}
 				for _, c := range []lodiav1alpha1.ComponentStatus{cp.Status.Components.APIServer.ComponentStatus, cp.Status.Components.ControllerManager, cp.Status.Components.Scheduler} {
-					if c == (lodiav1alpha1.ComponentStatus{}) || c.MemberRestoreDetectedAt == nil || !c.MemberRestoreDetectedAt.Equal(&record.DetectedAt) {
+					if c == (lodiav1alpha1.ComponentStatus{}) || c.MemberRestoreDetectionTime == nil || !c.MemberRestoreDetectionTime.Equal(&record.DetectionTime) {
 						return fmt.Errorf("status.components reports %+v", cp.Status.Components)
 					}
 				}

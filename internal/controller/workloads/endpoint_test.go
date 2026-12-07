@@ -124,7 +124,7 @@ func expectUnrenderedMove(t *testing.T, cp *lodiav1alpha1.ControlPlane, before l
 
 func expectGrantedAndRendered(t *testing.T, cp *lodiav1alpha1.ControlPlane, granted *workloads.Reconciler, moved lodiav1alpha1.EndpointStatus) {
 	t.Helper()
-	if after := lifecyclePassThrough(t, unpaused(), cp, granted.Revision); after.Status.Target.OperatorRevision != granted.Revision || after.Status.Target.ScheduledFor != nil {
+	if after := lifecyclePassThrough(t, unpaused(), cp, granted.Revision); after.Status.Target.OperatorRevision != granted.Revision || after.Status.Target.ScheduleTime != nil {
 		t.Fatalf("Lifecycle left status.target at %+v outside the window, want %s at once", after.Status.Target, granted.Revision)
 	}
 	passOf(t, granted, cp)
@@ -186,7 +186,7 @@ func TestOutsideNodePortModeWorkloadsReportsNoEndpointAndAMoveWaitsForTheWindow(
 	if got := endpointFlags(t, cp); got != "--advertise-address=240.0.0.1 --service-account-issuer="+defaultIssuer+" --service-account-jwks-uri="+defaultIssuer+"/openid/v1/jwks" {
 		t.Errorf("the API server's template follows the load balancer: %s", got)
 	}
-	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != revision || after.Status.Target.ScheduledFor == nil {
+	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != revision || after.Status.Target.ScheduleTime == nil {
 		t.Errorf("Lifecycle left status.target at %+v in a closed window on a loadBalancer move Workloads does not report, want %s scheduled for the window", after.Status.Target, revision)
 	}
 }
@@ -220,7 +220,7 @@ func TestAReleaseDuringTheRollOfAMoveTheGrantedRevisionRenderedWaitsForItsWindow
 	movedByTheGrantedRevision(t, cp, reportsItsEndpoint(t, cp), func(s *appsv1.DeploymentStatus, total int32) {
 		s.Replicas, s.UpdatedReplicas, s.ReadyReplicas, s.AvailableReplicas = 2*total, total, total, total
 	})
-	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != revision || after.Status.Target.ScheduledFor == nil {
+	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != revision || after.Status.Target.ScheduleTime == nil {
 		t.Errorf("Lifecycle at %s left status.target at %+v in a closed window, while the roll of a move the granted revision rendered is under way; want %s, scheduled for the window", next, after.Status.Target, revision)
 	}
 }
@@ -261,7 +261,7 @@ func TestAHeldAPIServerDeploymentCreatedAgainAtAMovedEndpointIsStillGrantedAtOnc
 			if got := renderedEndpoint(get(t, cp)); got != before {
 				t.Fatalf("status.components.apiServer.endpoint is %+v after the held passes, want %+v", got, before)
 			}
-			if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != next || after.Status.Target.ScheduledFor != nil {
+			if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != next || after.Status.Target.ScheduleTime != nil {
 				t.Errorf("Lifecycle left status.target at %+v outside the window, while the granted revision renders the endpoint before the move; want %s at once", after.Status.Target, next)
 			}
 		})
@@ -422,7 +422,7 @@ func TestEveryReleaseDuringAWaitAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t *
 			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 				setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued")
 			}},
-		{"datastore.endpoints",
+		{"datastore.etcdServers",
 			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 				applyStatus(t, cp, "test/datastore", map[string]any{})
 			},
@@ -438,7 +438,7 @@ func TestEveryReleaseDuringAWaitAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t *
 			passOf(t, operatorMoved(before, revision), cp)
 			moved := expectUnrenderedMove(t, cp, before)
 			for _, release := range []string{next, later} {
-				if after := lifecyclePassThrough(t, unpaused(), cp, release); after.Status.Target.OperatorRevision != revision || after.Status.Target.ScheduledFor == nil {
+				if after := lifecyclePassThrough(t, unpaused(), cp, release); after.Status.Target.OperatorRevision != revision || after.Status.Target.ScheduleTime == nil {
 					t.Fatalf("Lifecycle at %s left status.target at %+v while the granted revision waits for %s, want %s scheduled for the window", release, after.Status.Target, input.name, revision)
 				}
 			}
@@ -470,7 +470,7 @@ func TestAGrantedPassRefusedPastTheAPIServersDeploymentTakesUpTheMove(t *testing
 		t.Fatal(err)
 	}
 	refusalEnds(t, cp, operatorMoved(before, next))
-	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != revision || after.Status.Target.ScheduledFor == nil {
+	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != revision || after.Status.Target.ScheduleTime == nil {
 		t.Errorf("Lifecycle at %s left status.target at %+v in a closed window, over a move the granted revision rendered; want %s, scheduled for the window", next, after.Status.Target, revision)
 	}
 }

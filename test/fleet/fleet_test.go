@@ -637,7 +637,7 @@ func (f *fleet) wave() {
 	f.waitFor("every tenant on the next revision", f.op.started, 30*time.Minute, func(cp *lodiav1alpha1.ControlPlane) bool { return rolled(cp, revision) && readyAt(cp) })
 	rolledIn := time.Since(f.op.started)
 	f.waitFor("every slot free", f.op.started, 30*time.Minute, func(cp *lodiav1alpha1.ControlPlane) bool {
-		return readyAt(cp) && (cp.Status.Maintenance == nil || cp.Status.Maintenance.SlotSince == nil)
+		return readyAt(cp) && (cp.Status.Maintenance == nil || cp.Status.Maintenance.SlotAcquireTime == nil)
 	})
 	freed := time.Since(f.op.started) - rolledIn
 	after, changed := f.settle(30 * time.Minute)
@@ -740,7 +740,7 @@ func (f *fleet) defaultWave() {
 			switch {
 			case cp.Status.Target != nil && cp.Status.Target.OperatorRevision == revision:
 				g++
-			case cp.Status.Target != nil && cp.Status.Target.ScheduledFor != nil:
+			case cp.Status.Target != nil && cp.Status.Target.ScheduleTime != nil:
 				waiting++
 			}
 		}

@@ -384,13 +384,13 @@ func setRestore(t *testing.T, cp *lodiav1alpha1.ControlPlane, of lodiav1alpha1.U
 	t.Helper()
 	applyStatus(t, cp, "test/datastore", map[string]any{
 		"datastore": map[string]any{
-			"endpoints": []any{map[string]any{"host": "dev-etcd-client." + cp.Namespace + ".svc", "port": int64(2379)}},
-			"members":   map[string]any{"total": int64(1), "ready": int64(1)},
+			"etcdServers":     []any{map[string]any{"host": "dev-etcd-client." + cp.Namespace + ".svc", "port": int64(2379)}},
+			"desiredReplicas": int64(1), "readyReplicas": int64(1),
 		},
 		"restore": map[string]any{
-			"backup":      map[string]any{"name": "prod-backup", "uid": "5f3a9c1e-2b7d-4e8f-a6c0-d4b1e9f27a35"},
-			"source":      map[string]any{"name": of.Name, "uid": string(of.UID)},
-			"completedAt": time.Now().UTC().Format(time.RFC3339),
+			"backupRef":      map[string]any{"name": "prod-backup", "uid": "5f3a9c1e-2b7d-4e8f-a6c0-d4b1e9f27a35"},
+			"sourceRef":      map[string]any{"name": of.Name, "uid": string(of.UID)},
+			"completionTime": time.Now().UTC().Format(time.RFC3339),
 		},
 	})
 }

@@ -20,13 +20,13 @@ func TestTheRecordOfARestoredMemberAndItsReportsOnlyMoveForward(t *testing.T) {
 		at      = "2026-11-26T10:00:05Z"
 		later   = "2026-11-26T10:00:06Z"
 	)
-	record := func(detectedAt string) map[string]any {
-		return map[string]any{"member": "dev-etcd-0", "detectedAt": detectedAt, "from": "Snapshots"}
+	record := func(detectionTime string) map[string]any {
+		return map[string]any{"member": "dev-etcd-0", "detectionTime": detectionTime, "from": "Snapshots"}
 	}
-	component := func(detectedAt string) map[string]any {
-		c := map[string]any{"total": int64(1), "ready": int64(1)}
-		if detectedAt != "" {
-			c["memberRestoreDetectedAt"] = detectedAt
+	component := func(detectionTime string) map[string]any {
+		c := map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1)}
+		if detectionTime != "" {
+			c["memberRestoreDetectionTime"] = detectionTime
 		}
 		return c
 	}
@@ -53,18 +53,18 @@ func TestTheRecordOfARestoredMemberAndItsReportsOnlyMoveForward(t *testing.T) {
 	}{
 		{"the same", stored, ""},
 		{"a later record", with(record(later), "memberRestore"), ""},
-		{"a record reported", with(earlier, "memberRestore", "reportedAt"), ""},
+		{"a record reported", with(earlier, "memberRestore", "reportTime"), ""},
 		{"the record removed", without("memberRestore"), "memberRestore cannot be removed once set"},
-		{"the record moved back", with(record(earlier), "memberRestore"), "memberRestore.detectedAt cannot move back"},
+		{"the record moved back", with(record(earlier), "memberRestore"), "memberRestore.detectionTime cannot move back"},
 		{"a later report", with(components(later, later, later), "components"), ""},
-		{"the components removed", without("components"), "components.apiServer.memberRestoreDetectedAt cannot be removed once set"},
-		{"the API server's removed", without("components", "apiServer"), "components.apiServer.memberRestoreDetectedAt cannot be removed once set"},
-		{"the API server's report removed", with(components("", at, at), "components"), "components.apiServer.memberRestoreDetectedAt cannot be removed once set"},
-		{"the controller manager's report removed", with(components(at, "", at), "components"), "components.controllerManager.memberRestoreDetectedAt cannot be removed once set"},
-		{"the scheduler's report removed", with(components(at, at, ""), "components"), "components.scheduler.memberRestoreDetectedAt cannot be removed once set"},
-		{"the API server's report moved back", with(components(earlier, at, at), "components"), "memberRestoreDetectedAt cannot move back"},
-		{"the controller manager's report moved back", with(components(at, earlier, at), "components"), "memberRestoreDetectedAt cannot move back"},
-		{"the scheduler's report moved back", with(components(at, at, earlier), "components"), "memberRestoreDetectedAt cannot move back"},
+		{"the components removed", without("components"), "components.apiServer.memberRestoreDetectionTime cannot be removed once set"},
+		{"the API server's removed", without("components", "apiServer"), "components.apiServer.memberRestoreDetectionTime cannot be removed once set"},
+		{"the API server's report removed", with(components("", at, at), "components"), "components.apiServer.memberRestoreDetectionTime cannot be removed once set"},
+		{"the controller manager's report removed", with(components(at, "", at), "components"), "components.controllerManager.memberRestoreDetectionTime cannot be removed once set"},
+		{"the scheduler's report removed", with(components(at, at, ""), "components"), "components.scheduler.memberRestoreDetectionTime cannot be removed once set"},
+		{"the API server's report moved back", with(components(earlier, at, at), "components"), "memberRestoreDetectionTime cannot move back"},
+		{"the controller manager's report moved back", with(components(at, earlier, at), "components"), "memberRestoreDetectionTime cannot move back"},
+		{"the scheduler's report moved back", with(components(at, at, earlier), "components"), "memberRestoreDetectionTime cannot move back"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx := context.Background()

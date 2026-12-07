@@ -333,31 +333,31 @@ func (r *Reconciler) lock(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (
 
 // memberRestored is DatastoreReady over status.memberRestore: True Ready
 // becomes MemberRestored while the record is unreported or its roll is not
-// done, the pass that first reports it writing reportedAt. The three reports
+// done, the pass that first reports it writing reportTime. The three reports
 // come from lock's read: a next leader's cache can lack those of a roll the
 // previous leader saw done, and would report MemberRestored again.
 func (r *Reconciler) memberRestored(cp *lodiav1alpha1.ControlPlane, l *lock, ready metav1.Condition) metav1.Condition {
 	record := l.record
 	// @todo: end MemberRestored at its first report for a member restored from snapshots once etcd-backup-restore restores with RevisionBump and MarkCompacted; one that starts empty still waits for the roll (todo.md).
-	if record == (lodiav1alpha1.MemberRestoreStatus{}) || ready.Status != metav1.ConditionTrue || ready.Reason != lodiav1alpha1.ReasonReady || record.ReportedAt != nil && rolled(cp, record.DetectedAt) {
+	if record == (lodiav1alpha1.MemberRestoreStatus{}) || ready.Status != metav1.ConditionTrue || ready.Reason != lodiav1alpha1.ReasonReady || record.ReportTime != nil && rolled(cp, record.DetectionTime) {
 		return ready
 	}
-	if record.ReportedAt == nil {
+	if record.ReportTime == nil {
 		reported := record
-		reported.ReportedAt = new(metav1.NewTime(r.Clock.Now()).Rfc3339Copy())
+		reported.ReportTime = new(metav1.NewTime(r.Clock.Now()).Rfc3339Copy())
 		l.record = reported
 	}
 	ready.Reason, ready.Message = lodiav1alpha1.ReasonMemberRestored, restoredMessage(record)
 	return ready
 }
 
-func rolled(cp *lodiav1alpha1.ControlPlane, detectedAt metav1.Time) bool {
+func rolled(cp *lodiav1alpha1.ControlPlane, detectionTime metav1.Time) bool {
 	c := cp.Status.Components
 	if c == nil {
 		return false
 	}
 	for _, component := range []lodiav1alpha1.ComponentStatus{c.APIServer.ComponentStatus, c.ControllerManager, c.Scheduler} {
-		if component.MemberRestoreDetectedAt == nil || !component.MemberRestoreDetectedAt.Equal(&detectedAt) {
+		if component.MemberRestoreDetectionTime == nil || !component.MemberRestoreDetectionTime.Equal(&detectionTime) {
 			return false
 		}
 	}
@@ -365,7 +365,7 @@ func rolled(cp *lodiav1alpha1.ControlPlane, detectedAt metav1.Time) bool {
 }
 
 func restoredMessage(record lodiav1alpha1.MemberRestoreStatus) string {
-	at := record.DetectedAt.UTC().Format(time.RFC3339)
+	at := record.DetectionTime.UTC().Format(time.RFC3339)
 	const roll = "Lodia rolls the API server, then the controller manager and the scheduler"
 	if record.From == lodiav1alpha1.MemberRestoreFromEmpty {
 		return fmt.Sprintf("member %s was found started empty at %s: every write is lost and the tenant's cluster starts again from nothing; %s", record.Member, at, roll)
@@ -1190,17 +1190,17 @@ func datastoreStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, roll
 	}
 	host, port := etcd.Endpoint()
 	status := lodiav1alpha1.DatastoreStatus{
-		Endpoints: []lodiav1alpha1.HostPort{{Host: host, Port: port}},
-		Members:   lodiav1alpha1.RolloutCount{Count: lodiav1alpha1.Count{Total: new(etcd.Members()), Ready: new(etcd.ReadyMembers())}, Updated: etcd.UpdatedMembers(rollout)},
+		EtcdServers:  []lodiav1alpha1.HostPort{{Host: host, Port: port}},
+		RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(etcd.Members()), ReadyReplicas: new(etcd.ReadyMembers()), UpdatedReplicas: etcd.UpdatedMembers(rollout)},
 	}
 	class := ptr.Deref(etcd.ClassStatus(), lodiav1alpha1.DatastoreClassStatus{})
 	if stamp := etcd.Revision(); etcd.RolledOut(rollout) && len(stamp) <= maxRevision {
-		status.Class, status.OperatorRevision = class, stamp
+		status.ClassRef, status.OperatorRevision = class, stamp
 		return status
 	}
-	status.Class, status.OperatorRevision = cp.Status.Datastore.Class, cp.Status.Datastore.OperatorRevision
-	if applied && (status.OperatorRevision == "" || class != (lodiav1alpha1.DatastoreClassStatus{}) && status.Class.Name != class.Name) {
-		status.Class = class
+	status.ClassRef, status.OperatorRevision = cp.Status.Datastore.ClassRef, cp.Status.Datastore.OperatorRevision
+	if applied && (status.OperatorRevision == "" || class != (lodiav1alpha1.DatastoreClassStatus{}) && status.ClassRef.Name != class.Name) {
+		status.ClassRef = class
 	}
 	return status
 }

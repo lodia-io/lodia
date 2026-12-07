@@ -869,9 +869,9 @@ func restored(t *testing.T, cp *lodiav1alpha1.ControlPlane, b *lodiav1alpha1.Bac
 		"kind":       "ControlPlane",
 		"metadata":   map[string]any{"name": cp.Name, "namespace": cp.Namespace},
 		"status": map[string]any{"restore": map[string]any{
-			"backup":      map[string]any{"name": b.Name, "uid": string(b.UID)},
-			"source":      map[string]any{"name": "source", "uid": "5e1f7c3a-0000-4000-8000-000000000001"},
-			"completedAt": metav1.Now().UTC().Format(time.RFC3339),
+			"backupRef":      map[string]any{"name": b.Name, "uid": string(b.UID)},
+			"sourceRef":      map[string]any{"name": "source", "uid": "5e1f7c3a-0000-4000-8000-000000000001"},
+			"completionTime": metav1.Now().UTC().Format(time.RFC3339),
 		}},
 	}}
 	if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner("test/datastore"), client.ForceOwnership); err != nil {

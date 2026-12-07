@@ -29,7 +29,7 @@ func Source(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.Control
 		return nil, err
 	}
 	for i := range list.Items {
-		if list.Items[i].UID == cp.Status.Restore.Source.UID {
+		if list.Items[i].UID == cp.Status.Restore.SourceRef.UID {
 			return &list.Items[i], nil
 		}
 	}

@@ -309,7 +309,7 @@ func TestABackupIsSealedAndCopied(t *testing.T) {
 	prefix := "prod/" + string(namespaceUID(t, src.ns)) + "/backups/" + string(created.UID)
 	if want := (lodiav1alpha1.BackupStatus{
 		Conditions:        started.Status.Conditions,
-		Source:            lodiav1alpha1.UIDReference{Name: sourceName, UID: cp.UID},
+		SourceRef:         lodiav1alpha1.UIDReference{Name: sourceName, UID: cp.UID},
 		KubernetesVersion: "v1.37.1",
 		Networking:        cp.Spec.Networking,
 		Snapshots: lodiav1alpha1.BackupSnapshotLocation{
@@ -806,7 +806,7 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 			return nil
 		})
 		passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound,
-			fmt.Sprintf("ControlPlane src has UID %s, not %s, which this Backup started from", replacement.UID, started.Status.Source.UID)))
+			fmt.Sprintf("ControlPlane src has UID %s, not %s, which this Backup started from", replacement.UID, started.Status.SourceRef.UID)))
 		unmoved(t, r, src.ns, "b")
 	})
 	t.Run("WaitingForDatastore", func(t *testing.T) {
@@ -1550,7 +1550,7 @@ func TestABackupWaitsForTheCredentialsCopy(t *testing.T) {
 			t.Fatalf("a pass without the copy returned %+v, %v; want a requeue in 10s", result, err)
 		}
 		if backup := getBackup(t, src.ns, created.Name); (backup.Status.StartTime != nil) != sealedYet || (backup.Status.Seal != (lodiav1alpha1.BackupSeal{})) != sealedYet {
-			t.Fatalf("a pass without the copy left startedAt %v and seal %+v", backup.Status.StartTime, backup.Status.Seal)
+			t.Fatalf("a pass without the copy left startTime %v and seal %+v", backup.Status.StartTime, backup.Status.Seal)
 		}
 		passes(t, r, src.ns, created.Name, sealed)
 	}
@@ -1579,7 +1579,7 @@ func completeRestore(t *testing.T, cp *lodiav1alpha1.ControlPlane, backup *lodia
 	t.Helper()
 	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		fresh := getControlPlane(t, cp.Namespace, cp.Name)
-		fresh.Status.Restore = lodiav1alpha1.RestoreStatus{Backup: lodiav1alpha1.UIDReference{Name: backup.Name, UID: backup.UID}, Source: restoredSource, CompletedAt: metav1.Now()}
+		fresh.Status.Restore = lodiav1alpha1.RestoreStatus{BackupRef: lodiav1alpha1.UIDReference{Name: backup.Name, UID: backup.UID}, SourceRef: restoredSource, CompletionTime: metav1.Now()}
 		return k8s.Status().Update(t.Context(), fresh)
 	}); err != nil {
 		t.Fatal(err)
@@ -2108,7 +2108,7 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 		ownKeys(t, cp)
 		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 			fresh := getControlPlane(t, ns, cp.Name)
-			fresh.Status.Restore = lodiav1alpha1.RestoreStatus{Backup: lodiav1alpha1.UIDReference{Name: b.Name, UID: "7d1f0a52-3c2b-4f0e-8a6d-5b9c4e2f1a32"}, Source: restoredSource, CompletedAt: metav1.Now()}
+			fresh.Status.Restore = lodiav1alpha1.RestoreStatus{BackupRef: lodiav1alpha1.UIDReference{Name: b.Name, UID: "7d1f0a52-3c2b-4f0e-8a6d-5b9c4e2f1a32"}, SourceRef: restoredSource, CompletionTime: metav1.Now()}
 			return k8s.Status().Update(t.Context(), fresh)
 		}); err != nil {
 			t.Fatal(err)

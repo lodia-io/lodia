@@ -41,20 +41,20 @@ var classFilled = map[string]any{
 var controlPlaneStatusFilled = map[string]any{
 	"addons": map[string]any{"version": "v1.37.1", "operatorRevision": "v0.1.0+abc"},
 	"components": map[string]any{
-		"apiServer":         map[string]any{"total": int64(1), "ready": int64(1), "version": "v1.37.1", "operatorRevision": "v0.1.0+abc"},
-		"controllerManager": map[string]any{"total": int64(1), "ready": int64(1), "version": "v1.37.1", "operatorRevision": "v0.1.0+abc"},
-		"scheduler":         map[string]any{"total": int64(1), "ready": int64(1), "version": "v1.37.1", "operatorRevision": "v0.1.0+abc"},
+		"apiServer":         map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1), "version": "v1.37.1", "operatorRevision": "v0.1.0+abc"},
+		"controllerManager": map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1), "version": "v1.37.1", "operatorRevision": "v0.1.0+abc"},
+		"scheduler":         map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1), "version": "v1.37.1", "operatorRevision": "v0.1.0+abc"},
 	},
 	"serviceAccount": map[string]any{"issuers": []any{map[string]any{"url": "https://kubernetes.default.svc.cluster.local"}}},
 	"datastore": map[string]any{
-		"endpoints":        []any{map[string]any{"host": "dev-etcd-client.team-a.svc", "port": int64(2379)}},
-		"members":          map[string]any{"total": int64(1), "ready": int64(1)},
+		"etcdServers":     []any{map[string]any{"host": "dev-etcd-client.team-a.svc", "port": int64(2379)}},
+		"desiredReplicas": int64(1), "readyReplicas": int64(1),
 		"operatorRevision": "v0.1.0+abc",
 	},
 	"snapshots":   map[string]any{"provider": "S3", "bucket": "lodia-backups", "prefix": "prod", "endpoint": "https://s3.eu-central-1.amazonaws.com", "datastoreClassName": "fast-ssd"},
 	"kubernetes":  map[string]any{"version": "v1.37.1"},
 	"maintenance": map[string]any{"lastHandled": "v0.1.0+abc"},
-	"nodes":       map[string]any{"total": int64(2), "ready": int64(2), "oldestKubelet": "v1.37.1"},
+	"nodes":       map[string]any{"total": int64(2), "ready": int64(2), "oldestKubeletVersion": "v1.37.1"},
 	"target":      map[string]any{"version": "v1.37.1", "operatorRevision": "v0.1.0+abc"},
 }
 
@@ -118,7 +118,7 @@ func TestAnEmptyValueIsRefusedWhereLeavingTheFieldOutMeansTheSame(t *testing.T) 
 			{"status.components.controllerManager.operatorRevision", ""}, {"status.components.controllerManager.version", ""},
 			{"status.components.scheduler.operatorRevision", ""}, {"status.components.scheduler.version", ""},
 			{"status.datastore.operatorRevision", ""}, {"status.snapshots.endpoint", ""}, {"status.snapshots.datastoreClassName", ""}, {"status.kubernetes.version", ""},
-			{"status.maintenance.lastHandled", ""}, {"status.nodes.oldestKubelet", ""}, {"status.target.operatorRevision", ""},
+			{"status.maintenance.lastHandled", ""}, {"status.nodes.oldestKubeletVersion", ""}, {"status.target.operatorRevision", ""},
 			{"status.target.version", ""}, {"status.serviceAccount", map[string]any{}},
 		}},
 		{"backup.yaml", backupStatusFilled, []row{
