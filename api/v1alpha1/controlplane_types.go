@@ -1236,13 +1236,13 @@ type SnapshotLocation struct {
 	// +kubebuilder:validation:MaxLength=512
 	Prefix string `json:"prefix,omitempty"`
 
-	// class is the DatastoreClass whose store and credentials the snapshots
-	// were written with, as the Etcd records it; absent when the Etcd's
-	// record is not one status.datastore.class takes.
+	// datastoreClassName is the DatastoreClass whose store and credentials
+	// the snapshots were written with, as the Etcd records it; absent when the
+	// Etcd's record is not one status.datastore.class takes.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
-	Class string `json:"class,omitempty"`
+	DatastoreClassName string `json:"datastoreClassName,omitempty"`
 }
 
 // RestoreStatus is a completed restore from a Backup: the Datastore

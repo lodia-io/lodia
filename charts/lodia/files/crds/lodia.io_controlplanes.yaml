@@ -3000,11 +3000,11 @@ spec:
                     maxLength: 63
                     minLength: 1
                     type: string
-                  class:
+                  datastoreClassName:
                     description: |-
-                      class is the DatastoreClass whose store and credentials the snapshots
-                      were written with, as the Etcd records it; absent when the Etcd's
-                      record is not one status.datastore.class takes.
+                      datastoreClassName is the DatastoreClass whose store and credentials
+                      the snapshots were written with, as the Etcd records it; absent when the
+                      Etcd's record is not one status.datastore.class takes.
                     maxLength: 253
                     minLength: 1
                     type: string

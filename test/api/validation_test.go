@@ -1970,9 +1970,9 @@ func TestBackupStatus(t *testing.T) {
 				"provider": "S3", "bucket": "lodia-backups",
 				"prefix": "prod/8d2f2f7e-0c1a-4b7e-9d43-6a1f0b9e2c55/backups/3b9e0c2a-7d41-4f6e-8a5c-1e2d3f4a5b6c",
 			},
-			"seal":        map[string]any{"revision": revision, "quotaBackendBytes": "4Gi"},
-			"startedAt":   "2026-10-27T02:00:00Z",
-			"completedAt": "2026-10-27T02:00:07Z",
+			"seal":           map[string]any{"revision": revision, "quotaBackendBytes": "4Gi"},
+			"startTime":      "2026-10-27T02:00:00Z",
+			"completionTime": "2026-10-27T02:00:07Z",
 		}
 	}
 	for _, c := range []struct {
@@ -2198,6 +2198,8 @@ func TestRemovedFieldsAreUnknown(t *testing.T) {
 		{"controlplane-single.yaml", true, []string{"spec", "serviceAccount", "publicDiscovery"}},
 		{"controlplane-ha.yaml", map[string]any{"className": "fast-ssd"}, []string{"spec", "datastore"}},
 		{"datastoreclass.yaml", "720h", []string{"spec", "backup", "retention", "afterDelete"}},
+		{"datastoreclass.yaml", map[string]any{"mode": "periodic", "retention": "15m"}, []string{"spec", "etcd", "autoCompaction"}},
+		{"datastoreclass.yaml", map[string]any{"schedule": "0 3 * * *"}, []string{"spec", "etcd", "defragmentation"}},
 	} {
 		field := strings.Join(c.path, ".")
 		t.Run(field, func(t *testing.T) {
@@ -2327,31 +2329,31 @@ func TestKubeconfigRequestValidation(t *testing.T) {
 		{"two requests", request(block("CERTIFICATE REQUEST", csr), block("CERTIFICATE REQUEST", csr)), notARequest},
 		{"a request with CRLF line ends", request(bytes.ReplaceAll(block("CERTIFICATE REQUEST", csr), []byte("\n"), []byte("\r\n"))), ""},
 		{"no user", func(t *testing.T, o *unstructured.Unstructured) {
-			unstructured.RemoveNestedField(o.Object, "spec", "user")
-		}, "spec.user: Required value"},
+			unstructured.RemoveNestedField(o.Object, "spec", "username")
+		}, "spec.username: Required value"},
 		{"an empty user", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "", "spec", "user")
-		}, "spec.user"},
+			set(t, o, "", "spec", "username")
+		}, "spec.username"},
 		{"a user of 512 characters", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, strings.Repeat("u", 512), "spec", "user")
+			set(t, o, strings.Repeat("u", 512), "spec", "username")
 		}, ""},
 		{"a user of 513 characters", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, strings.Repeat("u", 513), "spec", "user")
-		}, "spec.user"},
+			set(t, o, strings.Repeat("u", 513), "spec", "username")
+		}, "spec.username"},
 		{"a user with a letter beyond ASCII", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "åsa@example.com", "spec", "user")
+			set(t, o, "åsa@example.com", "spec", "username")
 		}, ""},
 		{"a user with a DEL", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "alice\u007f", "spec", "user")
+			set(t, o, "alice\u007f", "spec", "username")
 		}, "must hold no control character"},
 		{"a user with a C1 control", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "alice\u0085", "spec", "user")
+			set(t, o, "alice\u0085", "spec", "username")
 		}, "must hold no control character"},
 		{"a user with U+FFFE", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "alice\ufffe", "spec", "user")
+			set(t, o, "alice\ufffe", "spec", "username")
 		}, "must hold no control character"},
 		{"a user with U+FFFF", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "alice\uffff", "spec", "user")
+			set(t, o, "alice\uffff", "spec", "username")
 		}, "must hold no control character"},
 	}
 	for _, c := range cases {
@@ -2371,6 +2373,33 @@ func TestDatastoreClassDefaults(t *testing.T) {
 	expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), "")
 	if seconds, _, _ := unstructured.NestedInt64(obj.Object, "spec", "backup", "deltaSnapshotPeriodSeconds"); seconds != 300 {
 		t.Fatalf("deltaSnapshotPeriodSeconds = %d, want 300", seconds)
+	}
+}
+
+func TestTheCompactionDefaultsComeWithEtcd(t *testing.T) {
+	needsEnvtest(t)
+	for _, c := range []struct {
+		name            string
+		etcd            map[string]any
+		mode, retention string
+	}{
+		{"an etcd without compaction", map[string]any{"quotaBackendBytes": "4Gi"}, "periodic", "15m"},
+		{"an etcd in revision mode", map[string]any{"autoCompactionMode": "revision", "autoCompactionRetention": "1000"}, "revision", "1000"},
+		{"no etcd", nil, "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			obj := example(t, "datastoreclass.yaml", "compaction")
+			unstructured.RemoveNestedField(obj.Object, "spec", "etcd")
+			if c.etcd != nil {
+				set(t, obj, c.etcd, "spec", "etcd")
+			}
+			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), "")
+			mode, _, _ := unstructured.NestedString(obj.Object, "spec", "etcd", "autoCompactionMode")
+			retention, _, _ := unstructured.NestedString(obj.Object, "spec", "etcd", "autoCompactionRetention")
+			if mode != c.mode || retention != c.retention {
+				t.Errorf("the class runs compaction %q with retention %q, want %q and %q", mode, retention, c.mode, c.retention)
+			}
+		})
 	}
 }
 
@@ -2416,7 +2445,7 @@ func TestRequestsAndBackupsCannotChange(t *testing.T) {
 		file, want string
 		path       []string
 	}{
-		{"kubeconfigrequest.yaml", "a KubeconfigRequest cannot change", []string{"spec", "user"}},
+		{"kubeconfigrequest.yaml", "a KubeconfigRequest cannot change", []string{"spec", "username"}},
 		{"backup.yaml", "a Backup cannot change", []string{"spec", "controlPlaneRef", "name"}},
 	}
 	for _, c := range cases {
@@ -2489,11 +2518,15 @@ func TestDatastoreClassValidation(t *testing.T) {
 		{"a zero quota", int64(0), []string{"spec", "etcd", "quotaBackendBytes"}, "must be greater than zero"},
 		{"a negative quota", "-1Gi", []string{"spec", "etcd", "quotaBackendBytes"}, "must be greater than zero"},
 		{"a quota in bytes", int64(4294967296), []string{"spec", "etcd", "quotaBackendBytes"}, ""},
-		{"periodic retention in hours", map[string]any{"mode": "periodic", "retention": "5"}, []string{"spec", "etcd", "autoCompaction"}, ""},
-		{"revision retention as a count", map[string]any{"mode": "revision", "retention": "1000"}, []string{"spec", "etcd", "autoCompaction"}, ""},
-		{"revision retention as a duration", map[string]any{"mode": "revision", "retention": "15m"}, []string{"spec", "etcd", "autoCompaction"}, "retention must be a number, or in periodic mode a duration"},
-		{"periodic retention in words", map[string]any{"mode": "periodic", "retention": "15 minutes"}, []string{"spec", "etcd", "autoCompaction"}, "retention must be a number, or in periodic mode a duration"},
-		{"negative periodic retention", map[string]any{"mode": "periodic", "retention": "-15m"}, []string{"spec", "etcd", "autoCompaction"}, "retention must be a number, or in periodic mode a duration"},
+		{"periodic retention in hours", map[string]any{"autoCompactionMode": "periodic", "autoCompactionRetention": "5"}, []string{"spec", "etcd"}, ""},
+		{"revision retention as a count", map[string]any{"autoCompactionMode": "revision", "autoCompactionRetention": "1000"}, []string{"spec", "etcd"}, ""},
+		{"revision retention as a duration", map[string]any{"autoCompactionMode": "revision", "autoCompactionRetention": "15m"}, []string{"spec", "etcd"}, "autoCompactionRetention must be a number, or in periodic mode a duration"},
+		{"revision mode beside the default retention", map[string]any{"autoCompactionMode": "revision"}, []string{"spec", "etcd"}, "autoCompactionRetention must be a number, or in periodic mode a duration"},
+		{"a retention as a duration beside the default mode", map[string]any{"autoCompactionRetention": "30m"}, []string{"spec", "etcd"}, ""},
+		{"periodic retention in words", map[string]any{"autoCompactionMode": "periodic", "autoCompactionRetention": "15 minutes"}, []string{"spec", "etcd"}, "autoCompactionRetention must be a number, or in periodic mode a duration"},
+		{"negative periodic retention", map[string]any{"autoCompactionMode": "periodic", "autoCompactionRetention": "-15m"}, []string{"spec", "etcd"}, "autoCompactionRetention must be a number, or in periodic mode a duration"},
+		{"a compaction mode of its own", "auto", []string{"spec", "etcd", "autoCompactionMode"}, `spec.etcd.autoCompactionMode: Unsupported value: "auto"`},
+		{"a retention of 33 characters", strings.Repeat("1", 33), []string{"spec", "etcd", "autoCompactionRetention"}, "spec.etcd.autoCompactionRetention: Too long"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -2563,7 +2596,7 @@ var schedules = []struct {
 
 func TestScheduleValidation(t *testing.T) {
 	needsEnvtest(t)
-	for _, path := range [][]string{{"spec", "etcd", "defragmentation", "schedule"}, {"spec", "backup", "fullSnapshotSchedule"}} {
+	for _, path := range [][]string{{"spec", "etcd", "defragmentationSchedule"}, {"spec", "backup", "fullSnapshotSchedule"}} {
 		for _, c := range schedules {
 			t.Run(strings.Join(path[1:], ".")+"/"+c.schedule, func(t *testing.T) {
 				obj := example(t, "datastoreclass.yaml", "schedule")

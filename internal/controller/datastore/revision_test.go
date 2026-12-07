@@ -1632,7 +1632,7 @@ func TestAHeldPassTriesTheEtcdsRender(t *testing.T) {
 	createClass(t, newClass(class, "Retain"))
 	heldTenant(t, ns, name, class, nil)
 	editClass(t, class, func(c *lodiav1alpha1.DatastoreClass) {
-		c.Spec.Etcd = &lodiav1alpha1.EtcdSettings{Defragmentation: lodiav1alpha1.Defragmentation{Schedule: schedule}}
+		c.Spec.Etcd = &lodiav1alpha1.EtcdSettings{DefragmentationSchedule: schedule}
 	})
 	grantClass(t, ns, name, class)
 	rule := admissionregistrationv1.Rule{APIGroups: []string{druidv1alpha1.SchemeGroupVersion.Group}, APIVersions: []string{"v1alpha1"}, Resources: []string{"etcds"}}

@@ -15,7 +15,7 @@ import (
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=kcr
 // +kubebuilder:printcolumn:name="ControlPlane",type=string,JSONPath=".spec.controlPlaneRef.name"
-// +kubebuilder:printcolumn:name="User",type=string,JSONPath=".spec.user"
+// +kubebuilder:printcolumn:name="User",type=string,JSONPath=".spec.username"
 // +kubebuilder:printcolumn:name="Access",type=string,JSONPath=".spec.access"
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="Expires",type=string,JSONPath=".status.expirationTime"
@@ -51,14 +51,14 @@ type KubeconfigRequestSpec struct {
 	// +required
 	ControlPlaneRef LocalReference `json:"controlPlaneRef,omitzero"`
 
-	// user is the requester's own username, which the admission policy
+	// username is the requester's own username, which the admission policy
 	// kubeconfigrequests.lodia.io requires; the certificate's user is
-	// lodia:user:<user>.
+	// lodia:user:<username>.
 	// +required
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=512
 	// +kubebuilder:validation:XValidation:rule="!self.matches(r'[\\p{Cc}\\x{FFFE}\\x{FFFF}]')",message="must hold no control character"
-	User string `json:"user,omitempty"`
+	Username string `json:"username,omitempty"`
 
 	// access ClusterAdmin puts the certificate in lodia:cluster-admins, for
 	// which the admission policy requires create on
@@ -192,12 +192,12 @@ type BackupStatus struct {
 	// +optional
 	Seal BackupSeal `json:"seal,omitzero"`
 
-	// startedAt is when the Backup started.
+	// startTime is when the Backup started.
 	// +optional
-	StartedAt *metav1.Time `json:"startedAt,omitempty"`
-	// completedAt is when the Backup was complete.
+	StartTime *metav1.Time `json:"startTime,omitempty"`
+	// completionTime is when the Backup was complete.
 	// +optional
-	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
+	CompletionTime *metav1.Time `json:"completionTime,omitempty"`
 }
 
 // BackupSnapshotLocation is where a Backup's copy is.

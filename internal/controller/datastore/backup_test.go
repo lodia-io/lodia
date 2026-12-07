@@ -313,11 +313,11 @@ func TestABackupIsSealedAndCopied(t *testing.T) {
 		KubernetesVersion: "v1.37.1",
 		Networking:        cp.Spec.Networking,
 		Snapshots: lodiav1alpha1.BackupSnapshotLocation{
-			SnapshotLocation: lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: prefix, Class: etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation]},
+			SnapshotLocation: lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: prefix, DatastoreClassName: etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation]},
 			FromSecret:       &lodiav1alpha1.StoreSecretFields{Region: new("eu-central-1")},
 		},
-		StartedAt: started.Status.StartedAt,
-	}); started.Status.StartedAt == nil || !reflect.DeepEqual(started.Status, want) {
+		StartTime: started.Status.StartTime,
+	}); started.Status.StartTime == nil || !reflect.DeepEqual(started.Status, want) {
 		t.Fatalf("the started status is\n%+v\nwant\n%+v", started.Status, want)
 	}
 	if key := src.sealKey(t, created.UID); key != nil || getFlush(t, src.ns, created.UID) != nil {
@@ -390,7 +390,7 @@ func TestABackupIsSealedAndCopied(t *testing.T) {
 	finishCopy(t, src.ns, task(created.UID), druidv1alpha1.EtcdCopyBackupsTaskSucceeded, "")
 	completed := passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted,
 		fmt.Sprintf("sealed at revision %d and copied to lodia-backups/%s", revision, prefix)))
-	if completed.Status.CompletedAt == nil || completed.Status.Seal.Revision != revision || completed.Status.StartedAt.Time != started.Status.StartedAt.Time {
+	if completed.Status.CompletionTime == nil || completed.Status.Seal.Revision != revision || completed.Status.StartTime.Time != started.Status.StartTime.Time {
 		t.Errorf("the completed status lost a recorded field: %+v", completed.Status)
 	}
 	keys := &corev1.Secret{}
@@ -464,7 +464,7 @@ func TestAFlushThatEndsShortOfTheSealIsSentAgain(t *testing.T) {
 				}
 				return nil
 			})
-			started := backup.Status.StartedAt.Time
+			started := backup.Status.StartTime.Time
 			flush := getFlush(t, src.ns, created.UID)
 			for _, round := range []struct{ finished, interval time.Duration }{{10 * time.Minute, 10 * time.Minute}, {3 * time.Hour, time.Hour}} {
 				finished := started.Add(round.finished)
@@ -511,7 +511,7 @@ func TestAFinishedFlushReplacedBeforeItsDeleteStays(t *testing.T) {
 		}
 		return nil
 	})
-	finished := backup.Status.StartedAt.Add(10 * time.Minute)
+	finished := backup.Status.StartTime.Add(10 * time.Minute)
 	finishFlush(t, src.ns, task(created.UID), druidv1alpha1.TaskStateSucceeded, finished)
 	now.SetTime(finished.Add(10 * time.Minute))
 	racing := &replacing{WithWatch: k8s, t: t, kind: &druidv1alpha1.EtcdOpsTask{}}
@@ -542,7 +542,7 @@ func TestALeaseThatReachesTheSealWhileTheNextFlushWaitsStartsTheCopy(t *testing.
 		return nil
 	})
 	revision := backup.Status.Seal.Revision
-	finished := backup.Status.StartedAt.Add(10 * time.Minute)
+	finished := backup.Status.StartTime.Add(10 * time.Minute)
 	finishFlush(t, src.ns, task(created.UID), druidv1alpha1.TaskStateSucceeded, finished)
 	now.SetTime(finished.Add(time.Minute))
 	passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "; the next goes at "))
@@ -681,7 +681,7 @@ func seal(t *testing.T, src *source, name string, nth int) int {
 		}
 		if readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, "")(backup) == nil && backup.Annotations[lodiav1alpha1.SealedUIDAnnotation] == string(created.UID) &&
 			getFlush(t, src.ns, created.UID) == nil && getCopyTask(t, src.ns, created.UID) == nil {
-			if len(copies) != 1 || backup.Status.CompletedAt == nil {
+			if len(copies) != 1 || backup.Status.CompletionTime == nil {
 				t.Fatalf("sealed with %d copy tasks: %+v", len(copies), backup.Status)
 			}
 			return writes
@@ -778,7 +778,7 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 		r := (&source{ns: ns}).reconciler(cached)
 		createBackup(t, ns, "b", nil)
 		passes(t, r, ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane src"))
-		if getBackup(t, ns, "b").Status.StartedAt != nil {
+		if getBackup(t, ns, "b").Status.StartTime != nil {
 			t.Fatal("a Backup of no ControlPlane started")
 		}
 	})
@@ -817,7 +817,7 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 		r := (&source{ns: ns}).reconciler(cached)
 		createBackup(t, ns, "b", nil)
 		passes(t, r, ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady of src is False (WaitingForCertificates)"))
-		if getBackup(t, ns, "b").Status.StartedAt != nil {
+		if getBackup(t, ns, "b").Status.StartTime != nil {
 			t.Fatal("a Backup of a ControlPlane without a ready etcd started")
 		}
 	})
@@ -832,7 +832,7 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 		}
 		created := createBackup(t, src.ns, "b", nil)
 		passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, fmt.Sprintf("DatastoreReady of src is True (Ready) for generation %d", ready.ObservedGeneration)))
-		if getBackup(t, src.ns, "b").Status.StartedAt != nil || src.sealKey(t, created.UID) != nil {
+		if getBackup(t, src.ns, "b").Status.StartTime != nil || src.sealKey(t, created.UID) != nil {
 			t.Fatal("a Backup of a ControlPlane whose DatastoreReady describes an older generation started")
 		}
 	})
@@ -856,7 +856,7 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 		r := src.reconciler(cached)
 		created := createBackup(t, src.ns, "b", nil)
 		passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "ControlPlane src controls no Etcd src-etcd"))
-		if getBackup(t, src.ns, "b").Status.StartedAt != nil || src.sealKeys(t) != 0 || getFlush(t, src.ns, created.UID) != nil {
+		if getBackup(t, src.ns, "b").Status.StartTime != nil || src.sealKeys(t) != 0 || getFlush(t, src.ns, created.UID) != nil {
 			t.Fatal("a Backup started on an Etcd its source does not control")
 		}
 	})
@@ -887,7 +887,7 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 func finalBackup(t *testing.T, ns string, r *datastore.BackupReconciler, check func(*lodiav1alpha1.Backup) error) {
 	t.Helper()
 	createBackup(t, ns, "b", nil)
-	if backup := passes(t, r, ns, "b", check); backup.Status.StartedAt != nil {
+	if backup := passes(t, r, ns, "b", check); backup.Status.StartTime != nil {
 		t.Fatalf("the Backup started: %+v", backup.Status)
 	}
 	unmoved(t, r, ns, "b")
@@ -921,7 +921,7 @@ func TestASealThatDidNotComeBack(t *testing.T) {
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonSealLost,
 			"the Backup was sealed as "+backup.Annotations[lodiav1alpha1.SealedUIDAnnotation]+"; its status, which says where the copy is, did not come back with it, so it is never sealed again"))
 		unmoved(t, r, src.ns, backup.Name)
-		if got := getBackup(t, src.ns, backup.Name).Status; got.StartedAt != nil || got.Seal != (lodiav1alpha1.BackupSeal{}) {
+		if got := getBackup(t, src.ns, backup.Name).Status; got.StartTime != nil || got.Seal != (lodiav1alpha1.BackupSeal{}) {
 			t.Errorf("%s started: %+v", backup.Name, got)
 		}
 		if getFlush(t, src.ns, backup.UID) != nil || getCopyTask(t, src.ns, backup.UID) != nil {
@@ -1247,12 +1247,12 @@ func TestTheWatchesBringTheNextPass(t *testing.T) {
 	})
 	createBackup(t, src.ns, "held", nil)
 	awaitBackup(t, src.ns, "held", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, fmt.Sprintf("DatastoreReady of src is True (Ready) for generation %d", ready.ObservedGeneration)))
-	if getBackup(t, src.ns, "held").Status.StartedAt != nil {
+	if getBackup(t, src.ns, "held").Status.StartTime != nil {
 		t.Fatal("the held Backup started while the ControlPlane is paused")
 	}
 	setPaused(t, src.ns, sourceName, false)
 	awaitBackup(t, src.ns, "held", func(b *lodiav1alpha1.Backup) error {
-		if b.Status.StartedAt == nil {
+		if b.Status.StartTime == nil {
 			return errors.New("not started")
 		}
 		return nil
@@ -1549,8 +1549,8 @@ func TestABackupWaitsForTheCredentialsCopy(t *testing.T) {
 		if err != nil || result.RequeueAfter != 10*time.Second {
 			t.Fatalf("a pass without the copy returned %+v, %v; want a requeue in 10s", result, err)
 		}
-		if backup := getBackup(t, src.ns, created.Name); (backup.Status.StartedAt != nil) != sealedYet || (backup.Status.Seal != (lodiav1alpha1.BackupSeal{})) != sealedYet {
-			t.Fatalf("a pass without the copy left startedAt %v and seal %+v", backup.Status.StartedAt, backup.Status.Seal)
+		if backup := getBackup(t, src.ns, created.Name); (backup.Status.StartTime != nil) != sealedYet || (backup.Status.Seal != (lodiav1alpha1.BackupSeal{})) != sealedYet {
+			t.Fatalf("a pass without the copy left startedAt %v and seal %+v", backup.Status.StartTime, backup.Status.Seal)
 		}
 		passes(t, r, src.ns, created.Name, sealed)
 	}

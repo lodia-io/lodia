@@ -292,9 +292,9 @@ func TestACopyIsKeptWithoutACall(t *testing.T) {
 		name string
 		edit func(*lodiav1alpha1.Backup)
 	}{
-		{"of a Backup that records no class", func(b *lodiav1alpha1.Backup) { b.Status.Snapshots.Class = "" }},
+		{"of a Backup that records no class", func(b *lodiav1alpha1.Backup) { b.Status.Snapshots.DatastoreClassName = "" }},
 		{"of a Backup that never started", func(b *lodiav1alpha1.Backup) {
-			b.Annotations, b.Status.StartedAt, b.Status.CompletedAt = nil, nil, nil
+			b.Annotations, b.Status.StartTime, b.Status.CompletionTime = nil, nil, nil
 			readyAs(metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, "no store")(b)
 		}},
 		{"recorded on GCS", func(b *lodiav1alpha1.Backup) { b.Status.Snapshots.Provider = "GCS" }},

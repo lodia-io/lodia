@@ -146,15 +146,15 @@ func (r *Reconciler) decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	if location.Prefix != own && !strings.HasSuffix(location.Prefix, "/"+own) {
 		return decision{keep: fmt.Sprintf("the prefix does not end in %s, this ControlPlane's own", own)}, nil
 	}
-	if location.Class == "" {
+	if location.DatastoreClassName == "" {
 		return decision{keep: "the Etcd recorded no class whose credentials could delete them"}, nil
 	}
 	class := &lodiav1alpha1.DatastoreClass{}
-	if err := r.Reader.Get(ctx, client.ObjectKey{Name: location.Class}, class); err != nil {
+	if err := r.Reader.Get(ctx, client.ObjectKey{Name: location.DatastoreClassName}, class); err != nil {
 		if apierrors.IsNotFound(err) {
-			return decision{keep: fmt.Sprintf("DatastoreClass %s, which they were written under, is gone", location.Class)}, nil
+			return decision{keep: fmt.Sprintf("DatastoreClass %s, which they were written under, is gone", location.DatastoreClassName)}, nil
 		}
-		return decision{}, fmt.Errorf("read DatastoreClass %s: %w", location.Class, err)
+		return decision{}, fmt.Errorf("read DatastoreClass %s: %w", location.DatastoreClassName, err)
 	}
 	if policy := class.Spec.Storage.ReclaimPolicy; policy != "Delete" {
 		return decision{keep: fmt.Sprintf("DatastoreClass %s's storage.reclaimPolicy is %s", class.Name, policy)}, nil
@@ -234,7 +234,7 @@ func (r *Reconciler) refreshCopy(ctx context.Context, cp *lodiav1alpha1.ControlP
 		return nil
 	}
 	named := r.Druid.Location(cp, class.Spec.Backup, namespaceUID)
-	if named.Class = location.Class; named != location {
+	if named.DatastoreClassName = location.DatastoreClassName; named != location {
 		return nil
 	}
 	store := class.Spec.Backup.Store

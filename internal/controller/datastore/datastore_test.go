@@ -292,9 +292,9 @@ func fullClass(name, credentialsNamespace string) *lodiav1alpha1.DatastoreClass 
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: lodiav1alpha1.DatastoreClassSpec{
 			Etcd: &lodiav1alpha1.EtcdSettings{
-				QuotaBackendBytes: new(resource.MustParse("2Gi")),
-				AutoCompaction:    &lodiav1alpha1.AutoCompaction{Mode: "revision", Retention: "1000"},
-				Defragmentation:   lodiav1alpha1.Defragmentation{Schedule: "0 3 * * *"},
+				QuotaBackendBytes:  new(resource.MustParse("2Gi")),
+				AutoCompactionMode: "revision", AutoCompactionRetention: "1000",
+				DefragmentationSchedule: "0 3 * * *",
 				Resources: &lodiav1alpha1.Resources{
 					Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("30m"), corev1.ResourceMemory: resource.MustParse("150M")},
 					Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
@@ -304,7 +304,7 @@ func fullClass(name, credentialsNamespace string) *lodiav1alpha1.DatastoreClass 
 					Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1536Mi")},
 				},
 			},
-			Storage: lodiav1alpha1.EtcdStorage{ClassName: "fast", Size: resource.MustParse("20Gi"), ReclaimPolicy: "Retain"},
+			Storage: lodiav1alpha1.EtcdStorage{StorageClassName: "fast", Size: resource.MustParse("20Gi"), ReclaimPolicy: "Retain"},
 			Backup: lodiav1alpha1.EtcdBackup{
 				Store: lodiav1alpha1.BackupStore{
 					Provider: "S3", Bucket: "lodia-backups", Prefix: "prod", Region: "eu-central-1", Endpoint: "https://s3.example.test",
@@ -593,14 +593,14 @@ func TestFinalizerAndEtcdFromClass(t *testing.T) {
 	}{
 		{"spec.replicas", etcd.Spec.Replicas, int32(1)},
 		{"etcd.quotaBackendBytes → spec.etcd.quota", quantity(etcd.Spec.Etcd.Quota), "2Gi"},
-		{"etcd.autoCompaction.mode → spec.sharedConfig.autoCompactionMode", ptr.Deref(etcd.Spec.Common.AutoCompactionMode, ""), druidv1alpha1.Revision},
-		{"etcd.autoCompaction.retention → spec.sharedConfig.autoCompactionRetention", ptr.Deref(etcd.Spec.Common.AutoCompactionRetention, ""), "1000"},
-		{"etcd.defragmentation.schedule → spec.etcd.defragmentationSchedule", ptr.Deref(etcd.Spec.Etcd.DefragmentationSchedule, ""), "0 3 * * *"},
+		{"etcd.autoCompactionMode → spec.sharedConfig.autoCompactionMode", ptr.Deref(etcd.Spec.Common.AutoCompactionMode, ""), druidv1alpha1.Revision},
+		{"etcd.autoCompactionRetention → spec.sharedConfig.autoCompactionRetention", ptr.Deref(etcd.Spec.Common.AutoCompactionRetention, ""), "1000"},
+		{"etcd.defragmentationSchedule → spec.etcd.defragmentationSchedule", ptr.Deref(etcd.Spec.Etcd.DefragmentationSchedule, ""), "0 3 * * *"},
 		{"etcd.resources → spec.etcd.resources", resources(etcd.Spec.Etcd.Resources), "requests cpu=30m memory=150M limits memory=2Gi"},
 		{"etcd.sidecarResources over the defaults → spec.backup.resources", resources(etcd.Spec.Backup.Resources), "requests cpu=50m memory=200Mi limits memory=1536Mi"},
 		{"etcd.resources' memory limit → spec.etcd.env", etcd.Spec.Etcd.EnvVar, []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "1932735276"}, {Name: "GOGC", Value: "50"}}},
 		{"no GOMEMLIMIT → spec.backup.env", etcd.Spec.Backup.EnvVar, []corev1.EnvVar(nil)},
-		{"storage.className → spec.storageClass", ptr.Deref(etcd.Spec.StorageClass, ""), "fast"},
+		{"storage.storageClassName → spec.storageClass", ptr.Deref(etcd.Spec.StorageClass, ""), "fast"},
 		{"storage.size → spec.storageCapacity", quantity(etcd.Spec.StorageCapacity), "20Gi"},
 		{"backup.store.provider → spec.backup.store.provider", ptr.Deref(store.Provider, ""), druidv1alpha1.StorageProvider("S3")},
 		{"backup.store.bucket → spec.backup.store.container", ptr.Deref(store.Container, ""), "lodia-backups"},
@@ -633,7 +633,7 @@ func TestFinalizerAndEtcdFromClass(t *testing.T) {
 			Members:   lodiav1alpha1.RolloutCount{Count: lodiav1alpha1.Count{Total: new(int32(1)), Ready: new(int32(0))}},
 		}},
 		{"the Etcd's store and recorded class → status.snapshots", cp.Status.Snapshots, lodiav1alpha1.SnapshotLocation{
-			Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: store.Prefix, Class: "mapped",
+			Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: store.Prefix, DatastoreClassName: "mapped",
 		}},
 		{"the class → metadata.annotations[" + lodiav1alpha1.DatastoreClassAnnotation + "]", etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation], "mapped"},
 		{"the class's UID → metadata.annotations[" + lodiav1alpha1.DatastoreClassUIDAnnotation + "]", etcd.Annotations[lodiav1alpha1.DatastoreClassUIDAnnotation], string(mapped.UID)},
@@ -1335,7 +1335,7 @@ func TestSnapshotsFollowTheEtcdsStore(t *testing.T) {
 			if got := ptr.Deref(store.Container, ""); got != bucket {
 				return fmt.Errorf("the Etcd's store names bucket %q, want %q", got, bucket)
 			}
-			location = lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: bucket, Prefix: store.Prefix, Class: "snapshotting"}
+			location = lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: bucket, Prefix: store.Prefix, DatastoreClassName: "snapshotting"}
 			if status := getControlPlane(t, ns, cp).Status; len(status.Datastore.Endpoints) == 0 || status.Snapshots != location {
 				return fmt.Errorf("status.datastore is %+v and status.snapshots %+v, want snapshots %+v", status.Datastore, status.Snapshots, location)
 			}
@@ -2480,7 +2480,7 @@ func TestStorageAtCreation(t *testing.T) {
 	if err := k8s.Get(t.Context(), client.ObjectKey{Name: "grown"}, class); err != nil {
 		t.Fatal(err)
 	}
-	class.Spec.Storage = lodiav1alpha1.EtcdStorage{ClassName: "fast", Size: resource.MustParse("6Gi"), ReclaimPolicy: "Retain"}
+	class.Spec.Storage = lodiav1alpha1.EtcdStorage{StorageClassName: "fast", Size: resource.MustParse("6Gi"), ReclaimPolicy: "Retain"}
 	class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: new(resource.MustParse("3Gi"))}
 	if err := k8s.Update(t.Context(), class); err != nil {
 		t.Fatal(err)
@@ -2520,7 +2520,7 @@ func TestQuotaFitsTheVolume(t *testing.T) {
 			t.Fatal(err)
 		}
 		class.Spec.Storage.Size = resource.MustParse("24Gi")
-		class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: new(resource.MustParse(quota)), Defragmentation: lodiav1alpha1.Defragmentation{Schedule: "0 4 * * *"}}
+		class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: new(resource.MustParse(quota)), DefragmentationSchedule: "0 4 * * *"}
 		if err := k8s.Update(t.Context(), class); err != nil {
 			t.Fatal(err)
 		}

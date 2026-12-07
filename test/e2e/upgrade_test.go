@@ -332,8 +332,8 @@ func expectBackupCompleted(ctx context.Context, t *testing.T, k8s client.Client,
 	})
 	if moved := upgrade.targetMoved(to); moved.IsZero() {
 		t.Errorf("no status with target %s was observed", to)
-	} else if backup.Status.CompletedAt == nil || moved.Before(backup.Status.CompletedAt.Add(-time.Second)) {
-		t.Errorf("the target moved at %s, before the Backup completed at %v", moved, backup.Status.CompletedAt)
+	} else if backup.Status.CompletionTime == nil || moved.Before(backup.Status.CompletionTime.Add(-time.Second)) {
+		t.Errorf("the target moved at %s, before the Backup completed at %v", moved, backup.Status.CompletionTime)
 	}
 	return backup
 }

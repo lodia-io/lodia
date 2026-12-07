@@ -439,7 +439,7 @@ func (s *Store) Snapshots() *lodiav1alpha1.SnapshotLocation {
 		Prefix:   store.Prefix,
 	}
 	if class, ok := recordedClass(s.etcd); ok {
-		location.Class = class.Name
+		location.DatastoreClassName = class.Name
 	}
 	return location
 }

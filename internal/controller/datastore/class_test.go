@@ -169,22 +169,22 @@ func TestAGrantedClassEditThatEmptiesAnObjectOfTheEtcdRemovesIt(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name, cp string
-		edit     func(*lodiav1alpha1.EtcdSettings)
+		edit     func(*lodiav1alpha1.DatastoreClassSpec)
 		removed  func(*druidv1alpha1.Etcd) bool
 	}{
-		{"autoCompaction removed", "emptied-compaction",
-			func(settings *lodiav1alpha1.EtcdSettings) { settings.AutoCompaction = nil },
+		{"autoCompactionMode and autoCompactionRetention removed with etcd", "emptied-compaction",
+			func(spec *lodiav1alpha1.DatastoreClassSpec) { spec.Etcd = nil },
 			func(etcd *druidv1alpha1.Etcd) bool { return etcd.Spec.Common == druidv1alpha1.SharedConfig{} }},
 		{"resources emptied", "emptied-resources",
-			func(settings *lodiav1alpha1.EtcdSettings) { settings.Resources = &lodiav1alpha1.Resources{} },
+			func(spec *lodiav1alpha1.DatastoreClassSpec) { spec.Etcd.Resources = &lodiav1alpha1.Resources{} },
 			func(etcd *druidv1alpha1.Etcd) bool { return etcd.Spec.Etcd.Resources == nil }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ns := namespace(t)
 			class := newClass(c.cp, "Retain")
 			class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{
-				AutoCompaction: &lodiav1alpha1.AutoCompaction{Mode: "revision", Retention: "1000"},
-				Resources:      &lodiav1alpha1.Resources{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("30m")}},
+				AutoCompactionMode: "revision", AutoCompactionRetention: "1000",
+				Resources: &lodiav1alpha1.Resources{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("30m")}},
 			}
 			createClass(t, class)
 			r := withoutEtcdDefaults(classTenant(t, ns, c.cp, c.cp))
@@ -192,7 +192,7 @@ func TestAGrantedClassEditThatEmptiesAnObjectOfTheEtcdRemovesIt(t *testing.T) {
 				t.Fatalf("the Etcd of the class's first generation lacks the field: %+v", etcd.Spec)
 			}
 
-			editClass(t, c.cp, func(class *lodiav1alpha1.DatastoreClass) { c.edit(class.Spec.Etcd) })
+			editClass(t, c.cp, func(class *lodiav1alpha1.DatastoreClass) { c.edit(&class.Spec) })
 			grantClass(t, ns, c.cp, c.cp)
 			mustPass(t, r, ns, c.cp)
 			rollOut(t, r, ns, c.cp)
@@ -235,9 +235,9 @@ func withoutManagedFields(c client.WithWatch) client.WithWatch {
 func TestAnObjectTheClassEmptiesWhileAnotherManagerHoldsItNamesThatManager(t *testing.T) {
 	t.Parallel()
 	compaction := func(class *lodiav1alpha1.DatastoreClass) {
-		class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{AutoCompaction: &lodiav1alpha1.AutoCompaction{Mode: "revision", Retention: "1000"}}
+		class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{AutoCompactionMode: "revision", AutoCompactionRetention: "1000"}
 	}
-	noCompaction := func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Etcd.AutoCompaction = nil }
+	noCompaction := func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Etcd = nil }
 	cpu := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("30m")}
 	for _, c := range []struct {
 		cp, field, manager string
@@ -1039,7 +1039,7 @@ func TestTheCapNoteStaysWhileAClassEditWaits(t *testing.T) {
 	}
 
 	editClass(t, cp, func(class *lodiav1alpha1.DatastoreClass) {
-		class.Spec.Etcd.Defragmentation = lodiav1alpha1.Defragmentation{Schedule: "0 4 * * *"}
+		class.Spec.Etcd.DefragmentationSchedule = "0 4 * * *"
 	})
 	mustPass(t, r, ns, cp)
 	want := "; DatastoreClass " + cp + " generation 3 waits for status.target.datastoreClass; " + capped

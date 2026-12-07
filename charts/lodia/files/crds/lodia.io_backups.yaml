@@ -77,8 +77,8 @@ spec:
             description: status is the copy's progress and where it is.
             minProperties: 1
             properties:
-              completedAt:
-                description: completedAt is when the Backup was complete.
+              completionTime:
+                description: completionTime is when the Backup was complete.
                 format: date-time
                 type: string
               conditions:
@@ -236,11 +236,11 @@ spec:
                     maxLength: 63
                     minLength: 1
                     type: string
-                  class:
+                  datastoreClassName:
                     description: |-
-                      class is the DatastoreClass whose store and credentials the snapshots
-                      were written with, as the Etcd records it; absent when the Etcd's
-                      record is not one status.datastore.class takes.
+                      datastoreClassName is the DatastoreClass whose store and credentials
+                      the snapshots were written with, as the Etcd records it; absent when the
+                      Etcd's record is not one status.datastore.class takes.
                     maxLength: 253
                     minLength: 1
                     type: string
@@ -321,8 +321,8 @@ spec:
                 - name
                 - uid
                 type: object
-              startedAt:
-                description: startedAt is when the Backup started.
+              startTime:
+                description: startTime is when the Backup started.
                 format: date-time
                 type: string
             type: object

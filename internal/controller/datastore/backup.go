@@ -220,7 +220,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		// its Job reads the credentials Secret when it starts. A pass that
 		// waits for the datastore compares too, since a move restarts a single
 		// member.
-		if status.StartedAt != nil && !noCredentials {
+		if status.StartTime != nil && !noCredentials {
 			if key, from, to := storeMoved(status.Snapshots, location); from != "" {
 				if key != "" {
 					from = fmt.Sprintf("Secret %s's %s %s", credentials, key, from)
@@ -236,7 +236,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, fmt.Sprintf("no Secret %s, whose keys name part of the store", credentials), 10*time.Second)
 	}
 
-	if status.StartedAt == nil {
+	if status.StartTime == nil {
 		if why := unrecordable(*etcd.Snapshots()); why != "" {
 			return report(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, fmt.Sprintf("Etcd %s names a backup store that status.snapshots cannot hold: %s", etcd.Name(), why), 10*time.Second)
 		}
@@ -251,7 +251,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 		status.Networking = *source.Spec.Networking.DeepCopy()
 		status.Snapshots = location
-		status.StartedAt = new(metav1.Now())
+		status.StartTime = new(metav1.Now())
 		return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "sealing", 0)
 	}
 	if status.Seal == (lodiav1alpha1.BackupSeal{}) {
@@ -309,7 +309,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 		return report(metav1.ConditionFalse, reason, message, requeueAfter)
 	}
-	status.CompletedAt = new(metav1.Now())
+	status.CompletionTime = new(metav1.Now())
 	return report(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, fmt.Sprintf("sealed at revision %d and copied to %s", status.Seal.Revision, destination), 0)
 }
 
@@ -510,7 +510,7 @@ func (r *BackupReconciler) flush(ctx context.Context, backup *lodiav1alpha1.Back
 		return "", 0, err
 	}
 	name := backupTaskPrefix + string(backup.UID)
-	state, wait, err := r.Druid.FullSnapshot(ctx, r.Client, r.Clock, BackupFieldManager, taskMeta(backup, source, name), etcd, backup.Status.StartedAt.Time)
+	state, wait, err := r.Druid.FullSnapshot(ctx, r.Client, r.Clock, BackupFieldManager, taskMeta(backup, source, name), etcd, backup.Status.StartTime.Time)
 	if err != nil {
 		return "", 0, err
 	}

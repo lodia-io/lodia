@@ -172,7 +172,7 @@ func TestARestoreWaitsForItsBackup(t *testing.T) {
 		}, lodiav1alpha1.ReasonWaitingForBackup, quoted(lodiav1alpha1.ReasonControlPlaneNotFound)},
 		{"a Backup whose source is gone", func(t *testing.T, namespace string) {
 			b := newBackup(t, namespace)
-			b.Status.StartedAt = new(metav1.Now())
+			b.Status.StartTime = new(metav1.Now())
 			setReady(t, b, metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound)
 		}, lodiav1alpha1.ReasonRestoreFailed, failed(lodiav1alpha1.ReasonControlPlaneNotFound)},
 		{"a Backup that failed", func(t *testing.T, namespace string) {

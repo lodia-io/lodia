@@ -47,7 +47,7 @@ func Final(backup *lodiav1alpha1.Backup, ready *metav1.Condition) bool {
 	case lodiav1alpha1.ReasonNoBackupStore, lodiav1alpha1.ReasonFailed:
 		return true
 	case lodiav1alpha1.ReasonControlPlaneNotFound:
-		return backup.Status.StartedAt != nil
+		return backup.Status.StartTime != nil
 	}
 	return false
 }

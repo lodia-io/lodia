@@ -93,7 +93,7 @@ func TestKubeconfigRequestPolicy(t *testing.T) {
 	request := func(namespace, user, controlPlane, access string) *unstructured.Unstructured {
 		obj := example(t, "kubeconfigrequest.yaml", "policy")
 		obj.SetNamespace(namespace)
-		set(t, obj, user, "spec", "user")
+		set(t, obj, user, "spec", "username")
 		set(t, obj, controlPlane, "spec", "controlPlaneRef", "name")
 		unstructured.RemoveNestedField(obj.Object, "spec", "access")
 		if access != "" {
@@ -123,7 +123,7 @@ func TestKubeconfigRequestPolicy(t *testing.T) {
 	})
 	err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
 		err := clients["alice"].Create(ctx, request("team-a", "bob", "prod-eu", ""), client.DryRunAll)
-		return err != nil && strings.Contains(err.Error(), "spec.user must be the requester, alice"), nil
+		return err != nil && strings.Contains(err.Error(), "spec.username must be the requester, alice"), nil
 	})
 	if err != nil {
 		t.Fatalf("the policy never refused alice asking for bob: %v", err)
@@ -148,10 +148,10 @@ func TestKubeconfigRequestPolicy(t *testing.T) {
 		name, as, namespace, user, controlPlane, access, want string
 	}{
 		{"alice for alice", "alice", "team-a", "alice", "prod-eu", "", ""},
-		{"alice for bob", "alice", "team-a", "bob", "prod-eu", "", "spec.user must be the requester, alice"},
-		{"alice for Alice", "alice", "team-a", "Alice", "prod-eu", "", "spec.user must be the requester, alice"},
-		{"alice for alice2", "alice", "team-a", "alice2", "prod-eu", "", "spec.user must be the requester, alice"},
-		{"alice for ali", "alice", "team-a", "ali", "prod-eu", "", "spec.user must be the requester, alice"},
+		{"alice for bob", "alice", "team-a", "bob", "prod-eu", "", "spec.username must be the requester, alice"},
+		{"alice for Alice", "alice", "team-a", "Alice", "prod-eu", "", "spec.username must be the requester, alice"},
+		{"alice for alice2", "alice", "team-a", "alice2", "prod-eu", "", "spec.username must be the requester, alice"},
+		{"alice for ali", "alice", "team-a", "ali", "prod-eu", "", "spec.username must be the requester, alice"},
 		{"alice as a cluster admin of prod-eu", "alice", "team-a", "alice", "prod-eu", "ClusterAdmin", "alice may not create controlplanes/adminkubeconfig for prod-eu"},
 		{"carol as a cluster admin of prod-eu", "carol", "team-a", "carol", "prod-eu", "ClusterAdmin", ""},
 		{"carol as a cluster admin of prod-us", "carol", "team-a", "carol", "prod-us", "ClusterAdmin", "carol may not create controlplanes/adminkubeconfig for prod-us"},

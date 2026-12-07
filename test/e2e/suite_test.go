@@ -186,7 +186,7 @@ func TestExamplesOnAKindCluster(t *testing.T) {
 			}
 			asRequester := decoder.MutateOption(func(obj k8s.Object) error {
 				if request, ok := obj.(*unstructured.Unstructured); ok && request.GetKind() == "KubeconfigRequest" {
-					return unstructured.SetNestedField(request.Object, review.Status.UserInfo.Username, "spec", "user")
+					return unstructured.SetNestedField(request.Object, review.Status.UserInfo.Username, "spec", "username")
 				}
 				return nil
 			})

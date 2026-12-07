@@ -289,12 +289,12 @@ func sealedBackup(t *testing.T, ns, name string, source lodiav1alpha1.UIDReferen
 		KubernetesVersion: "v1.37.1",
 		Networking:        lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}, ClusterDomain: "cluster.local"},
 		Snapshots: lodiav1alpha1.BackupSnapshotLocation{
-			SnapshotLocation: lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: prefix, Class: ns},
+			SnapshotLocation: lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: prefix, DatastoreClassName: ns},
 			FromSecret:       &lodiav1alpha1.StoreSecretFields{Region: new("eu-central-1")},
 		},
-		Seal:        lodiav1alpha1.BackupSeal{Revision: 5, QuotaBackendBytes: new(resource.MustParse("2Gi"))},
-		StartedAt:   &now,
-		CompletedAt: &now,
+		Seal:           lodiav1alpha1.BackupSeal{Revision: 5, QuotaBackendBytes: new(resource.MustParse("2Gi"))},
+		StartTime:      &now,
+		CompletionTime: &now,
 	}
 	backup.Annotations = map[string]string{lodiav1alpha1.SealedUIDAnnotation: string(backup.UID)}
 	backup.Status = status
@@ -694,7 +694,7 @@ func TestARestoreStartsOnlyFromASealedCompatibleBackupInTheClasssStore(t *testin
 			lodiav1alpha1.ReasonWaitingForBackup, "Backup a-1 is WaitingForDatastore: DatastoreReady of src is False"},
 		{"its source not created yet", restoreSetup{backup: func(b *lodiav1alpha1.Backup) {
 			readyAs(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane src")(b)
-			b.Status.StartedAt = nil
+			b.Status.StartTime = nil
 		}}, lodiav1alpha1.ReasonWaitingForBackup, "Backup a-1 is ControlPlaneNotFound: no ControlPlane src"},
 		{"its source gone", restoreSetup{backup: readyAs(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane src")},
 			lodiav1alpha1.ReasonRestoreFailed, "Backup a-1 is ControlPlaneNotFound: no ControlPlane src; restore another Backup"},
