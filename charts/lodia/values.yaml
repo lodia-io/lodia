@@ -125,6 +125,10 @@ resources:
 
 goMemLimit: 9GiB
 
+nodeSelector: {}
+affinity: {}
+tolerations: []
+
 controllers:
   pki:
     concurrentSyncs: 10
@@ -177,3 +181,6 @@ discovery:
     limits:
       memory: 64Mi
   goMemLimit: 48MiB
+  nodeSelector: {}
+  affinity: {}
+  tolerations: []
