@@ -155,8 +155,8 @@ func TestAViewRequestIsInTheViewersGroupAlone(t *testing.T) {
 	kr := kubeconfigRequest(t, cp, p256(t), func(s *lodiav1alpha1.KubeconfigRequestSpec) { s.Access = "View" })
 	reconcileRequest(t, requestReconciler(clocktesting.NewFakePassiveClock(kr.CreationTimestamp.Time)), kr)
 	cert, _ := issued(t, freshRequest(t, kr))
-	if cert.Subject.CommonName != "lodia:user:"+requesterName(t) || !slices.Equal(cert.Subject.Organization, []string{lodiav1alpha1.KubeconfigViewersGroup}) {
-		t.Errorf("the certificate is for %s in %v, want lodia:user:%s in %s alone", cert.Subject.CommonName, cert.Subject.Organization, requesterName(t), lodiav1alpha1.KubeconfigViewersGroup)
+	if cert.Subject.CommonName != "lodia:viewer:"+requesterName(t) || !slices.Equal(cert.Subject.Organization, []string{lodiav1alpha1.KubeconfigViewersGroup}) {
+		t.Errorf("the certificate is for %s in %v, want lodia:viewer:%s in %s alone", cert.Subject.CommonName, cert.Subject.Organization, requesterName(t), lodiav1alpha1.KubeconfigViewersGroup)
 	}
 }
 

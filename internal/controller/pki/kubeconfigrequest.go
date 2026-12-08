@@ -47,9 +47,12 @@ const (
 	kubeconfigRequestFieldManager = "lodia/kubeconfigrequest"
 	controlPlaneRefField          = "spec.controlPlaneRef.name"
 
-	// userPrefix comes before spec.username in a request's certificate, which
-	// keeps every requested name apart from Kubernetes' and Lodia's own.
-	userPrefix = "lodia:user:"
+	// userPrefix, or viewerPrefix with View, comes before spec.username in a
+	// request's certificate, which keeps every requested name apart from
+	// Kubernetes' and Lodia's own. View has its own, since RBAC would add what
+	// the tenant binds to the person's lodia:user: name to what viewers read.
+	userPrefix   = "lodia:user:"
+	viewerPrefix = "lodia:viewer:"
 )
 
 // KubeconfigRequestReconciler answers KubeconfigRequests with certificates
@@ -177,14 +180,15 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		return notReady(lodiav1alpha1.ReasonWaitingForCertificates, "waiting for PKI to write the request CA "+cp.Name+"-cakey-"+requestCA+", the client CA bundle "+lodiav1alpha1.ClientCASecret.Name(cp.Name)+" that trusts it, and the cluster CA bundle "+lodiav1alpha1.CABundleSecret.Name(cp.Name))
 	}
 
+	user := userPrefix + kr.Spec.Username
 	var groups []string
 	switch kr.Spec.Access {
 	case lodiav1alpha1.KubeconfigAccessClusterAdmin:
 		groups = []string{clusterAdmins}
 	case lodiav1alpha1.KubeconfigAccessView:
+		user = viewerPrefix + kr.Spec.Username
 		groups = []string{lodiav1alpha1.KubeconfigViewersGroup}
 	}
-	user := userPrefix + kr.Spec.Username
 	cert, err := signer.Sign(certs.Profile{CommonName: user, Organizations: groups, Usages: clientAuth}, csr.PublicKey, now, deadline.Sub(now))
 	if err != nil {
 		return ctrl.Result{}, err

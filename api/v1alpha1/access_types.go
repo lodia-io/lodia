@@ -54,7 +54,8 @@ type KubeconfigRequestSpec struct {
 	// username is the requester's own username, or any user's for a requester
 	// that may create controlplanes/userkubeconfig for the ControlPlane, as the
 	// admission policy kubeconfigrequests.lodia.io requires; the certificate's
-	// user is lodia:user:<username>.
+	// user is lodia:viewer:<username> with access View and lodia:user:<username>
+	// otherwise.
 	// +required
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=512
@@ -63,10 +64,14 @@ type KubeconfigRequestSpec struct {
 
 	// access ClusterAdmin puts the certificate in lodia:cluster-admins, bound to
 	// cluster-admin, for which the admission policy requires create on
-	// controlplanes/adminkubeconfig for the ControlPlane; View puts it in
-	// lodia:viewers, bound to a role that reads the tenant and changes nothing,
-	// for which the policy requires create on controlplanes/viewerkubeconfig
-	// for the ControlPlane; without it the certificate carries the user only.
+	// controlplanes/adminkubeconfig for the ControlPlane; View makes its user
+	// lodia:viewer:<username>, so that what the tenant binds to
+	// lodia:user:<username> does not add to it, and puts it in lodia:viewers,
+	// bound to a role that reads what upstream's view reads, and nodes,
+	// persistent volumes, storage classes and CRDs, but no Secrets, and changes
+	// nothing, for which the policy requires create on
+	// controlplanes/viewerkubeconfig for the ControlPlane; without access the
+	// certificate carries the user only.
 	// +optional
 	Access KubeconfigAccess `json:"access,omitempty"`
 
@@ -85,11 +90,12 @@ type KubeconfigRequestSpec struct {
 	ExpirationSeconds int64 `json:"expirationSeconds,omitempty"`
 }
 
-// KubeconfigAccess is what a KubeconfigRequest's certificate carries beyond its
-// user: ClusterAdmin the group lodia:cluster-admins, for which the admission
-// policy requires create on controlplanes/adminkubeconfig for the
-// ControlPlane, and View the group lodia:viewers, for which it requires create
-// on controlplanes/viewerkubeconfig; neither permission admits the other level.
+// KubeconfigAccess is what a KubeconfigRequest's certificate carries beyond the
+// user lodia:user:<username>: ClusterAdmin the group lodia:cluster-admins, for
+// which the admission policy requires create on controlplanes/adminkubeconfig
+// for the ControlPlane, and View the group lodia:viewers, with the user
+// lodia:viewer:<username> instead, for which it requires create on
+// controlplanes/viewerkubeconfig; neither permission admits the other level.
 // +kubebuilder:validation:Enum=ClusterAdmin;View
 type KubeconfigAccess string
 
@@ -100,9 +106,12 @@ const (
 	KubeconfigAccessView KubeconfigAccess = "View"
 )
 
-// KubeconfigViewersGroup is the group of a View request's certificate. Inside
-// the tenant, Tenant binds it to its ClusterRole lodia:viewer, which reads the
-// tenant and changes nothing; a platform may bind it to more.
+// KubeconfigViewersGroup is the group of a View request's certificate, whose
+// user is lodia:viewer:<username>, so that what the tenant binds to
+// lodia:user:<username> does not add to it. Inside the tenant, Tenant binds the
+// group to its ClusterRole lodia:viewer, which reads what upstream's view
+// reads, and nodes, persistent volumes, storage classes and CRDs, but no
+// Secrets, and changes nothing; a platform may bind it to more.
 const KubeconfigViewersGroup = "lodia:viewers"
 
 // KubeconfigRequestStatus is the issued kubeconfig. The kubeconfig request

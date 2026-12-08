@@ -853,7 +853,7 @@ func TestAViewerReadsTheTenantAndChangesNothing(t *testing.T) {
 		var wrong []string
 		for _, c := range cases {
 			review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
-				User:               "lodia:user:v",
+				User:               "lodia:viewer:v",
 				Groups:             []string{lodiav1alpha1.KubeconfigViewersGroup, "system:authenticated"},
 				ResourceAttributes: &c.attributes,
 			}}

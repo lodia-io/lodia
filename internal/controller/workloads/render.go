@@ -294,7 +294,7 @@ func jwtAuthenticators(cp *lodiav1alpha1.ControlPlane) ([]apiserverv1.JWTAuthent
 }
 
 // reservedNames keeps a token from being a node, a ServiceAccount, a member
-// of system:masters or a person's lodia:user:<username>.
+// of system:masters or the user of a KubeconfigRequest's certificate.
 var reservedNames = apiserverv1.UserValidationRule{
 	Expression: "!user.username.startsWith('system:') && !user.username.startsWith('lodia:') && !user.groups.exists(g, g.startsWith('system:') || g.startsWith('lodia:'))",
 	Message:    "system: and lodia: names are reserved",

@@ -249,8 +249,8 @@ func requestKubeconfigs(ctx context.Context, t *testing.T, cfg *envconf.Config, 
 		return err
 	})
 	tenant, tenantCfg, user := answered(kr, privateKey)
-	if user.Username != "lodia:user:"+username || !slices.Contains(user.Groups, lodiav1alpha1.KubeconfigViewersGroup) || slices.Contains(user.Groups, "lodia:cluster-admins") {
-		t.Errorf("the View kubeconfig authenticates as %s in %v, want lodia:user:%s in %s and outside lodia:cluster-admins", user.Username, user.Groups, username, lodiav1alpha1.KubeconfigViewersGroup)
+	if user.Username != "lodia:viewer:"+username || !slices.Contains(user.Groups, lodiav1alpha1.KubeconfigViewersGroup) || slices.Contains(user.Groups, "lodia:cluster-admins") {
+		t.Errorf("the View kubeconfig authenticates as %s in %v, want lodia:viewer:%s in %s and outside lodia:cluster-admins", user.Username, user.Groups, username, lodiav1alpha1.KubeconfigViewersGroup)
 	}
 	pods := &corev1.PodList{}
 	if err := tenant.List(ctx, pods); err != nil {

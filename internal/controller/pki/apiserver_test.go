@@ -20,6 +20,7 @@ import (
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -102,6 +103,16 @@ func TestATenantAPIServerStartedFromTheCertificates(t *testing.T) {
 	enforce(t)
 	publishEndpoint(t, cp)
 	for _, access := range []lodiav1alpha1.KubeconfigAccess{"", "ClusterAdmin", "View"} {
+		username := "lodia:user:" + requesterName(t)
+		groups := []string{"system:authenticated"}
+		switch access {
+		case "ClusterAdmin":
+			groups = []string{"lodia:cluster-admins", "system:authenticated"}
+		case "View":
+			bindToClusterAdmin(t, admin, username)
+			username = "lodia:viewer:" + requesterName(t)
+			groups = []string{lodiav1alpha1.KubeconfigViewersGroup, "system:authenticated"}
+		}
 		key := p256(t)
 		kr := kubeconfigRequest(t, cp, key, func(s *lodiav1alpha1.KubeconfigRequestSpec) { s.Access = access })
 		logs := &logLines{}
@@ -113,7 +124,7 @@ func TestATenantAPIServerStartedFromTheCertificates(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if kubeconfig.AuthInfos["lodia:user:"+requesterName(t)].ClientKeyData, err = certs.KeyPEM(key); err != nil {
+		if kubeconfig.AuthInfos[kubeconfig.Contexts[kubeconfig.CurrentContext].AuthInfo].ClientKeyData, err = certs.KeyPEM(key); err != nil {
 			t.Fatal(err)
 		}
 		requestCfg, err := clientcmd.NewDefaultClientConfig(*kubeconfig, nil).ClientConfig()
@@ -131,15 +142,11 @@ func TestATenantAPIServerStartedFromTheCertificates(t *testing.T) {
 			t.Fatal(err)
 		}
 		user := review.Status.UserInfo
-		groups := []string{"system:authenticated"}
-		switch access {
-		case "ClusterAdmin":
-			groups = []string{"lodia:cluster-admins", "system:authenticated"}
-		case "View":
-			groups = []string{lodiav1alpha1.KubeconfigViewersGroup, "system:authenticated"}
+		if user.Username != username || !slices.Equal(user.Groups, groups) {
+			t.Errorf("a %q request's kubeconfig authenticates as %s in %v, want %s in %v", access, user.Username, user.Groups, username, groups)
 		}
-		if user.Username != "lodia:user:"+requesterName(t) || !slices.Equal(user.Groups, groups) {
-			t.Errorf("a %q request's kubeconfig authenticates as %s in %v, want lodia:user:%s in %v", access, user.Username, user.Groups, requesterName(t), groups)
+		if name := kubeconfig.Contexts[kubeconfig.CurrentContext].AuthInfo; name != username {
+			t.Errorf("a %q request's kubeconfig names its user %s, want %s", access, name, username)
 		}
 		credential := user.Extra["authentication.kubernetes.io/credential-id"]
 		if len(credential) != 1 {
@@ -303,6 +310,24 @@ func TestATenantAPIServerStartedFromTheCertificates(t *testing.T) {
 		})
 		expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
 	}
+}
+
+func bindToClusterAdmin(t *testing.T, admin *kubernetes.Clientset, user string) {
+	t.Helper()
+	if _, err := admin.RbacV1().ClusterRoleBindings().Create(t.Context(), &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "person"},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster-admin"},
+		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 10*time.Second, func() bool {
+		review, err := admin.AuthorizationV1().SubjectAccessReviews().Create(t.Context(), &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
+			User:               user,
+			ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "list", Resource: "nodes"},
+		}}, metav1.CreateOptions{})
+		return err == nil && review.Status.Allowed
+	})
 }
 
 // tenantFrom starts a tenant kube-apiserver from the certificates PKI wrote, and returns its admin's config and client.
