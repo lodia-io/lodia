@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -453,6 +454,325 @@ func TestAListedKeyOutsideThePrefixRefusesTheCall(t *testing.T) {
 			}
 			if left := remaining(f, foreign); len(left) != 1 {
 				t.Errorf("the key outside the prefix keeps %v, want what was planted", left)
+			}
+		})
+	}
+}
+
+type listing struct {
+	name, operation, root, versioning, element string
+}
+
+var listings = []listing{
+	{"ListObjectsV2", "ListObjectsV2", "ListBucketResult", "", "Name"},
+	{"ListObjectVersions", "ListObjectVersions", "ListVersionsResult", "Enabled", "Name"},
+	{"ListMultipartUploads of an unversioned bucket", "ListMultipartUploads", "ListMultipartUploadsResult", "", "Bucket"},
+	{"ListMultipartUploads of a versioned bucket", "ListMultipartUploads", "ListMultipartUploadsResult", "Enabled", "Bucket"},
+}
+
+func (l listing) store(t *testing.T) *fakeS3 {
+	t.Helper()
+	clean(t)
+	f := newFakeS3(t)
+	f.versioning = l.versioning
+	l.plant(f, ownPrefix+"/v2/Full-00000000-00000010-1")
+	return f
+}
+
+func (l listing) plant(f *fakeS3, key string) {
+	if l.operation == "ListMultipartUploads" {
+		f.startUpload(key)
+		return
+	}
+	f.put(key)
+}
+
+func (l listing) refusedAndUntouched(t *testing.T, f *fakeS3, progress objectstore.Progress, err error, found string) {
+	t.Helper()
+	refused(t, err, "ListingNotAsked")
+	var r *objectstore.Refused
+	errors.As(err, &r)
+	if want := fmt.Sprintf("%s under %q was not answered with a %s: %s", l.operation, ownPrefix+"/", l.root, found); r.Message != want {
+		t.Errorf("the refusal says %q, want %q", r.Message, want)
+	}
+	if strings.Contains(err.Error(), "RequestID") || r.Err == nil || !strings.Contains(r.Err.Error(), "RequestID: request-") {
+		t.Errorf("the refusal says %q and keeps %v, want its text without the IDs of the request and the call's error with them", err, r.Err)
+	}
+	if progress != (objectstore.Progress{}) {
+		t.Errorf("Delete says %+v after an answer that is not the listing asked", progress)
+	}
+	untouched(t, f)
+}
+
+func untouched(t *testing.T, f *fakeS3) {
+	t.Helper()
+	for _, call := range f.calls() {
+		if strings.HasPrefix(call, http.MethodPost+" ") || strings.HasPrefix(call, http.MethodDelete+" ") {
+			t.Errorf("the store was asked to delete after an answer that is not the listing asked: %s", call)
+		}
+	}
+	if left := remaining(f, ownPrefix+"/"); len(left) != 1 {
+		t.Errorf("the prefix keeps %v, want what was planted", left)
+	}
+}
+
+func echoing(element string, name, prefix *string) func(string) string {
+	set := func(body, element string, value *string) string {
+		pattern := regexp.MustCompile(`<` + element + `>[^<]*</` + element + `>`)
+		if value == nil {
+			return pattern.ReplaceAllLiteralString(body, "")
+		}
+		return pattern.ReplaceAllLiteralString(body, "<"+element+">"+escaped(*value)+"</"+element+">")
+	}
+	return func(body string) string {
+		return set(set(body, element, name), "Prefix", prefix)
+	}
+}
+
+func TestAnAnswerThatIsNotTheListingAskedIsRefused(t *testing.T) {
+	asked := ownPrefix + "/"
+	snapshot := ownPrefix + "/v2/Full-00000000-00000010-1"
+	document := func(root, body string) string {
+		return `<?xml version="1.0" encoding="UTF-8"?><` + root + ` xmlns="` + s3Namespace + `">` + body + `</` + root + `>`
+	}
+	carrying := func(element, entries string) string {
+		return `<` + element + `>` + bucket + `</` + element + `><Prefix>` + asked + `</Prefix>` + entries
+	}
+	for _, answer := range []struct {
+		name, body, root string
+	}{
+		{"an empty body", "", ""},
+		{"text", "OK", ""},
+		{"JSON", `{"status":"ok"}`, ""},
+		{"an XHTML page", `<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Welcome</title></head><body><p>It works</p></body></html>`, "html"},
+		{"a ListAllMyBucketsResult that carries the prefix asked", document("ListAllMyBucketsResult", `<Owner><ID>owner</ID></Owner><Buckets><Bucket><Name>`+bucket+`</Name></Bucket></Buckets><Prefix>`+asked+`</Prefix>`), "ListAllMyBucketsResult"},
+		{"a listing whose root is spelled in another case", document("listbucketresult", carrying("Name", `<Contents><Key>`+snapshot+`</Key><Size>1</Size></Contents>`)), "listbucketresult"},
+		{"an object listing", document("ListBucketResult", carrying("Name", `<Contents><Key>`+snapshot+`</Key><Size>1</Size></Contents>`)), "ListBucketResult"},
+		{"a versions listing", document("ListVersionsResult", carrying("Name", `<Version><Key>`+snapshot+`</Key><VersionId>null</VersionId><IsLatest>true</IsLatest></Version>`)), "ListVersionsResult"},
+		{"an uploads listing", document("ListMultipartUploadsResult", carrying("Bucket", `<Upload><Key>`+snapshot+`</Key><UploadId>upload-1</UploadId></Upload>`)), "ListMultipartUploadsResult"},
+	} {
+		for _, l := range listings {
+			if answer.root == l.root {
+				continue
+			}
+			t.Run(l.name+" answered with "+answer.name, func(t *testing.T) {
+				f := l.store(t)
+				f.replace[l.operation] = func(string) string { return answer.body }
+				progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
+				found := "it holds no XML element"
+				if answer.root != "" {
+					found = fmt.Sprintf("its root is %q", answer.root)
+				}
+				l.refusedAndUntouched(t, f, progress, err, found)
+			})
+		}
+	}
+}
+
+func TestAnAnswerWithTheRootAskedIsTakenWhateverItNames(t *testing.T) {
+	asked := ownPrefix + "/"
+	for _, c := range []struct {
+		name   string
+		answer func(l listing) func(string) string
+	}{
+		{"its root in no namespace", func(listing) func(string) string {
+			return func(body string) string { return strings.Replace(body, ` xmlns="`+s3Namespace+`"`, "", 1) }
+		}},
+		{"an XML declaration and a comment before its root", func(listing) func(string) string {
+			return func(body string) string { return `<?xml version="1.0" encoding="UTF-8"?><!-- a gateway --> ` + body }
+		}},
+		{"another bucket", func(l listing) func(string) string { return echoing(l.element, new("another-bucket"), new(asked)) }},
+		{"the bucket in another case", func(l listing) func(string) string {
+			return echoing(l.element, new(strings.ToUpper(bucket)), new(asked))
+		}},
+		{"no bucket", func(l listing) func(string) string { return echoing(l.element, nil, new(asked)) }},
+		{"an empty bucket", func(l listing) func(string) string { return echoing(l.element, new(""), new(asked)) }},
+		{"another prefix", func(l listing) func(string) string {
+			return echoing(l.element, new(bucket), new("prod/"+namespaceUID+"/controlplanes/other/"))
+		}},
+		{"the prefix in another case", func(l listing) func(string) string {
+			return echoing(l.element, new(bucket), new(strings.ToUpper(asked)))
+		}},
+		{"an empty prefix", func(l listing) func(string) string { return echoing(l.element, new(bucket), new("")) }},
+		{"no prefix", func(l listing) func(string) string { return echoing(l.element, new(bucket), nil) }},
+	} {
+		for _, l := range listings {
+			t.Run(l.name+" answered with "+c.name, func(t *testing.T) {
+				f := l.store(t)
+				f.replace[l.operation] = c.answer(l)
+				deleteAll(t, f, location(f, ownPrefix), secret(""))
+				if left := remaining(f, ownPrefix+"/"); len(left) != 0 {
+					t.Errorf("the prefix keeps %v, want nothing", left)
+				}
+			})
+		}
+	}
+}
+
+func TestAKeyOutsideThePrefixIsRefusedWhateverTheListingNames(t *testing.T) {
+	foreign := "prod/" + namespaceUID + "/controlplanes/other/v2/Full-00000000-00000010-1"
+	for _, c := range []struct {
+		name   string
+		prefix *string
+	}{
+		{"another prefix", new("prod/" + namespaceUID + "/controlplanes/other/")},
+		{"no prefix", nil},
+	} {
+		for _, l := range listings {
+			t.Run(l.name+" answered with "+c.name, func(t *testing.T) {
+				f := l.store(t)
+				f.ignorePrefix = true
+				l.plant(f, foreign)
+				f.replace[l.operation] = echoing(l.element, new(bucket), c.prefix)
+				progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
+				refused(t, err, "KeyOutsideThePrefix")
+				if progress != (objectstore.Progress{}) {
+					t.Errorf("Delete says %+v after a listing outside the prefix", progress)
+				}
+				if left := remaining(f, foreign); len(left) != 1 {
+					t.Errorf("the key outside the prefix keeps %v, want what was planted", left)
+				}
+			})
+		}
+	}
+}
+
+func TestAnErrorAnswerToAListingKeepsItsCodeAndItsClass(t *testing.T) {
+	for _, c := range []struct {
+		answer  failure
+		refused bool
+	}{
+		{failure{http.StatusForbidden, "AccessDenied"}, true},
+		{failure{http.StatusBadRequest, "InvalidArgument"}, true},
+		{failure{http.StatusInternalServerError, "InternalError"}, false},
+	} {
+		for _, l := range listings {
+			t.Run(fmt.Sprintf("%s answered %d %s", l.name, c.answer.status, c.answer.code), func(t *testing.T) {
+				f := l.store(t)
+				f.failing[l.operation] = c.answer
+				progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
+				if progress.Empty {
+					t.Fatalf("Delete says the prefix is empty after %s was answered %d", l.operation, c.answer.status)
+				}
+				if c.refused {
+					refused(t, err, c.answer.code)
+					return
+				}
+				var r *objectstore.Refused
+				if err == nil || errors.As(err, &r) || !strings.Contains(err.Error(), c.answer.code) {
+					t.Fatalf("got %v, want a failure naming %s", err, c.answer.code)
+				}
+			})
+		}
+	}
+}
+
+func TestAnErrorRootIsLeftToTheSDK(t *testing.T) {
+	for _, c := range []struct {
+		name, root, code string
+		refused          bool
+	}{
+		{"an InternalError", "Error", "InternalError", false},
+		{"an AccessDenied", "Error", "AccessDenied", true},
+		{"an InternalError under a root in capitals", "ERROR", "InternalError", false},
+	} {
+		for _, l := range listings {
+			t.Run(l.name+" answered 200 with "+c.name, func(t *testing.T) {
+				f := l.store(t)
+				f.replace[l.operation] = func(string) string {
+					return `<?xml version="1.0" encoding="UTF-8"?><` + c.root + `><Code>` + c.code + `</Code><Message>the fake store answers ` + c.code + `</Message></` + c.root + `>`
+				}
+				progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
+				if progress.Empty {
+					t.Fatalf("Delete says the prefix is empty after %s was answered with an error", l.operation)
+				}
+				var r *objectstore.Refused
+				switch {
+				case c.refused:
+					refused(t, err, c.code)
+				case err == nil || errors.As(err, &r) || !strings.Contains(err.Error(), c.code):
+					t.Fatalf("got %v, want a failure naming %s", err, c.code)
+				}
+				untouched(t, f)
+			})
+		}
+	}
+}
+
+func TestOnlyAnAnswerOf2xxIsCheckedForItsRoot(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		answer  canned
+		code    string
+		refused bool
+	}{
+		{"204 with an empty body", canned{http.StatusNoContent, ""}, "ListingNotAsked", true},
+		{"503 with an empty body", canned{http.StatusServiceUnavailable, ""}, "ServiceUnavailable", false},
+		{"403 with an HTML page", canned{http.StatusForbidden, `<html><head><title>403 Forbidden</title></head><body><h1>Forbidden</h1></body></html>`}, "Forbidden", true},
+	} {
+		for _, l := range listings {
+			t.Run(l.name+" answered "+c.name, func(t *testing.T) {
+				f := l.store(t)
+				f.canned[l.operation] = c.answer
+				progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
+				if progress.Empty {
+					t.Fatalf("Delete says the prefix is empty after %s was answered %d", l.operation, c.answer.status)
+				}
+				var r *objectstore.Refused
+				switch {
+				case c.code == "ListingNotAsked":
+					l.refusedAndUntouched(t, f, progress, err, "it holds no XML element")
+					return
+				case c.refused:
+					refused(t, err, c.code)
+				case err == nil || errors.As(err, &r) || !strings.Contains(err.Error(), c.code):
+					t.Fatalf("got %v, want a failure naming %s", err, c.code)
+				}
+				untouched(t, f)
+			})
+		}
+	}
+}
+
+func TestAPageLongerThanTheDecodersFirstReadIsDeletedWhole(t *testing.T) {
+	for _, l := range listings {
+		t.Run(l.name, func(t *testing.T) {
+			f := l.store(t)
+			keys := []string{ownPrefix + "/v2/Full-00000000-00000010-1"}
+			for i := 2; i <= 40; i++ {
+				keys = append(keys, fmt.Sprintf("%s/v2/Incr-%08d-%08d-%d", ownPrefix, i*10+1, i*10+10, i))
+			}
+			if size := len(strings.Join(keys, "")); size <= 4096 {
+				t.Fatalf("the keys come to %d bytes, want a page longer than the 4,096 the XML decoder reads first", size)
+			}
+			for _, key := range keys[1:] {
+				l.plant(f, key)
+			}
+			progress := deleteAll(t, f, location(f, ownPrefix), secret(""))
+			if progress.Deleted != len(keys) {
+				t.Errorf("Delete says it deleted %d, want %d", progress.Deleted, len(keys))
+			}
+			if left := remaining(f, ownPrefix+"/"); len(left) != 0 {
+				t.Errorf("the prefix keeps %v, want nothing", left)
+			}
+		})
+	}
+}
+
+func TestAnAnswerThatDoesNotParseBeforeItsRootIsAFailureAndNotARefusal(t *testing.T) {
+	for _, l := range listings {
+		t.Run(l.name, func(t *testing.T) {
+			f := l.store(t)
+			f.replace[l.operation] = func(body string) string {
+				return `<?xml version="1.0" encoding="ISO-8859-1"?>` + body
+			}
+			progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
+			var r *objectstore.Refused
+			if err == nil || errors.As(err, &r) || !strings.Contains(err.Error(), "ISO-8859-1") {
+				t.Fatalf("got %v, want the failure to decode the answer", err)
+			}
+			if progress.Empty {
+				t.Error("Delete says the prefix is empty after an answer it could not read")
 			}
 		})
 	}

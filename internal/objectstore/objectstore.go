@@ -42,8 +42,8 @@ type Progress struct {
 
 // Refused is a store that refuses the call, or credentials the client cannot
 // use: it holds until a person sets the store, its credentials or its policy
-// right. Code is the provider's error code, or Lodia's own for credentials it
-// refuses before any call. Err is the store's own error when a call brought the
+// right. Code is the provider's error code, or Lodia's own for what Lodia
+// refuses itself. Err is the store's own error when a call brought the
 // refusal, whose text carries the IDs of the request that Error leaves out.
 type Refused struct {
 	Code    string
@@ -208,10 +208,11 @@ func OwnPrefix(prefix string) (namespace, object string, ok bool) {
 
 // Delete deletes what lies under location.Prefix + "/" within one call's
 // budget and says whether the prefix was found empty. It refuses a prefix
-// that is not an object's own, a provider other than S3, a listed key outside
-// the prefix, and credentials that would need anything but the Secret: it
-// never takes a default credential chain, which would reach the operator's
-// own identity.
+// that is not an object's own, a provider other than S3, an answer that is
+// neither the listing asked nor an error answer, a listed key outside the
+// prefix, and credentials that would need anything but the Secret: it never
+// takes a default credential chain, which would reach the operator's own
+// identity.
 func Delete(ctx context.Context, location Location, credentials Credentials) (Progress, error) {
 	if _, _, ok := OwnPrefix(location.Prefix); !ok {
 		return Progress{}, &Refused{Code: "NotAnObjectsPrefix", Message: fmt.Sprintf("prefix %q begins with / or a .. segment, or holds a control character, U+FFFE or U+FFFF, or is not spelled as path.Clean spells it, or does not end in <namespace UID>/controlplanes/<UID> or <namespace UID>/backups/<UID>", location.Prefix)}

@@ -31,9 +31,11 @@ type fakeS3 struct {
 	refuseStatus int
 	refuseCode   string
 	failing      map[string]failure
+	canned       map[string]canned
 	keyErrors    map[string]string
 	sticky       map[string]bool
 	ignorePrefix bool
+	replace      map[string]func(string) string
 	block        chan struct{}
 	requests     []string
 	signed       []string
@@ -54,9 +56,14 @@ type failure struct {
 	code   string
 }
 
+type canned struct {
+	status int
+	body   string
+}
+
 func newFakeS3(t *testing.T) *fakeS3 {
 	t.Helper()
-	f := &fakeS3{bucket: bucket, page: 1000, keyErrors: map[string]string{}, sticky: map[string]bool{}, failing: map[string]failure{}}
+	f := &fakeS3{bucket: bucket, page: 1000, keyErrors: map[string]string{}, sticky: map[string]bool{}, failing: map[string]failure{}, canned: map[string]canned{}, replace: map[string]func(string) string{}}
 	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.Close)
 	return f
@@ -166,11 +173,18 @@ func (f *fakeS3) serve(w http.ResponseWriter, r *http.Request) {
 		s3Error(w, failure.status, failure.code)
 		return
 	}
+	if answer, ok := f.canned[operation(r.Method, query)]; ok {
+		identify(w)
+		w.WriteHeader(answer.status)
+		_, _ = io.WriteString(w, answer.body)
+		return
+	}
 	_, versioning := query["versioning"]
 	_, versions := query["versions"]
 	_, deletes := query["delete"]
 	_, uploads := query["uploads"]
-	prefix := query.Get("prefix")
+	asked := query.Get("prefix")
+	prefix := asked
 	if f.ignorePrefix {
 		prefix = ""
 	}
@@ -182,11 +196,11 @@ func (f *fakeS3) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(w, `<VersioningConfiguration xmlns="`+s3Namespace+`">`+status+`</VersioningConfiguration>`)
 	case r.Method == http.MethodGet && query.Get("list-type") == "2":
-		f.listObjects(w, prefix)
+		f.listObjects(w, asked, prefix)
 	case r.Method == http.MethodGet && versions:
-		f.listVersions(w, prefix)
+		f.listVersions(w, asked, prefix)
 	case r.Method == http.MethodGet && uploads:
-		f.listUploads(w, prefix)
+		f.listUploads(w, asked, prefix)
 	case r.Method == http.MethodPost && deletes:
 		f.deleteObjects(w, r)
 	case r.Method == http.MethodDelete && query.Get("uploadId") != "":
@@ -215,6 +229,17 @@ func operation(method string, query url.Values) string {
 func reply(w http.ResponseWriter, body string) {
 	w.Header().Set("Content-Type", "application/xml")
 	_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>`+body)
+}
+
+func (f *fakeS3) replyList(w http.ResponseWriter, operation, body string) {
+	replace, ok := f.replace[operation]
+	if !ok {
+		reply(w, body)
+		return
+	}
+	identify(w)
+	w.Header().Set("Content-Type", "application/xml")
+	_, _ = io.WriteString(w, replace(body))
 }
 
 var answers atomic.Int64
@@ -260,12 +285,12 @@ func (f *fakeS3) current(prefix string) []string {
 	return current
 }
 
-func (f *fakeS3) listObjects(w http.ResponseWriter, prefix string) {
+func (f *fakeS3) listObjects(w http.ResponseWriter, asked, prefix string) {
 	keys := f.current(prefix)
 	truncated := len(keys) > f.page
 	keys = keys[:min(len(keys), f.page)]
 	var b strings.Builder
-	fmt.Fprintf(&b, `<ListBucketResult xmlns="%s"><Name>%s</Name><Prefix>%s</Prefix><KeyCount>%d</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>%t</IsTruncated>`, s3Namespace, f.bucket, escaped(prefix), len(keys), truncated)
+	fmt.Fprintf(&b, `<ListBucketResult xmlns="%s"><Name>%s</Name><Prefix>%s</Prefix><KeyCount>%d</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>%t</IsTruncated>`, s3Namespace, f.bucket, escaped(asked), len(keys), truncated)
 	for _, key := range keys {
 		fmt.Fprintf(&b, `<Contents><Key>%s</Key><Size>1</Size><StorageClass>STANDARD</StorageClass></Contents>`, escaped(key))
 	}
@@ -273,10 +298,10 @@ func (f *fakeS3) listObjects(w http.ResponseWriter, prefix string) {
 		b.WriteString(`<NextContinuationToken>next</NextContinuationToken>`)
 	}
 	b.WriteString(`</ListBucketResult>`)
-	reply(w, b.String())
+	f.replyList(w, "ListObjectsV2", b.String())
 }
 
-func (f *fakeS3) listVersions(w http.ResponseWriter, prefix string) {
+func (f *fakeS3) listVersions(w http.ResponseWriter, asked, prefix string) {
 	var under []entry
 	latest := map[string]int{}
 	for i, e := range f.entries {
@@ -288,7 +313,7 @@ func (f *fakeS3) listVersions(w http.ResponseWriter, prefix string) {
 	truncated := len(under) > f.page
 	under = under[:min(len(under), f.page)]
 	var b strings.Builder
-	fmt.Fprintf(&b, `<ListVersionsResult xmlns="%s"><Name>%s</Name><Prefix>%s</Prefix><MaxKeys>1000</MaxKeys><IsTruncated>%t</IsTruncated>`, s3Namespace, f.bucket, escaped(prefix), truncated)
+	fmt.Fprintf(&b, `<ListVersionsResult xmlns="%s"><Name>%s</Name><Prefix>%s</Prefix><MaxKeys>1000</MaxKeys><IsTruncated>%t</IsTruncated>`, s3Namespace, f.bucket, escaped(asked), truncated)
 	for _, e := range under {
 		isLatest := f.entries[latest[e.key]] == e
 		element := "Version"
@@ -301,10 +326,10 @@ func (f *fakeS3) listVersions(w http.ResponseWriter, prefix string) {
 		b.WriteString(`<NextKeyMarker>next</NextKeyMarker><NextVersionIdMarker>next</NextVersionIdMarker>`)
 	}
 	b.WriteString(`</ListVersionsResult>`)
-	reply(w, b.String())
+	f.replyList(w, "ListObjectVersions", b.String())
 }
 
-func (f *fakeS3) listUploads(w http.ResponseWriter, prefix string) {
+func (f *fakeS3) listUploads(w http.ResponseWriter, asked, prefix string) {
 	var under []upload
 	for _, u := range f.uploads {
 		if strings.HasPrefix(u.key, prefix) {
@@ -314,12 +339,12 @@ func (f *fakeS3) listUploads(w http.ResponseWriter, prefix string) {
 	truncated := len(under) > f.page
 	under = under[:min(len(under), f.page)]
 	var b strings.Builder
-	fmt.Fprintf(&b, `<ListMultipartUploadsResult xmlns="%s"><Bucket>%s</Bucket><Prefix>%s</Prefix><MaxUploads>1000</MaxUploads><IsTruncated>%t</IsTruncated>`, s3Namespace, f.bucket, escaped(prefix), truncated)
+	fmt.Fprintf(&b, `<ListMultipartUploadsResult xmlns="%s"><Bucket>%s</Bucket><Prefix>%s</Prefix><MaxUploads>1000</MaxUploads><IsTruncated>%t</IsTruncated>`, s3Namespace, f.bucket, escaped(asked), truncated)
 	for _, u := range under {
 		fmt.Fprintf(&b, `<Upload><Key>%s</Key><UploadId>%s</UploadId></Upload>`, escaped(u.key), u.id)
 	}
 	b.WriteString(`</ListMultipartUploadsResult>`)
-	reply(w, b.String())
+	f.replyList(w, "ListMultipartUploads", b.String())
 }
 
 type deleteRequest struct {

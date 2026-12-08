@@ -4,12 +4,15 @@
 package objectstore
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"path"
@@ -24,7 +27,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
+	smithyxml "github.com/aws/smithy-go/encoding/xml"
 	"github.com/aws/smithy-go/middleware"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
 // S3Credentials are an S3 store's credentials as the sidecar of
@@ -207,7 +212,7 @@ func deleteS3(ctx context.Context, location Location, credentials Credentials) (
 func listObjects(ctx context.Context, client *s3.Client, bucket, prefix string, versioned bool) ([]s3types.ObjectIdentifier, error) {
 	var objects []s3types.ObjectIdentifier
 	if versioned {
-		page, err := client.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: &bucket, Prefix: &prefix})
+		page, err := client.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: &bucket, Prefix: &prefix}, answersWith("ListVersionsResult", prefix))
 		if err != nil {
 			return nil, err
 		}
@@ -218,7 +223,7 @@ func listObjects(ctx context.Context, client *s3.Client, bucket, prefix string, 
 			objects = append(objects, s3types.ObjectIdentifier{Key: marker.Key, VersionId: marker.VersionId})
 		}
 	} else {
-		page, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: &bucket, Prefix: &prefix})
+		page, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: &bucket, Prefix: &prefix}, answersWith("ListBucketResult", prefix))
 		if err != nil {
 			return nil, err
 		}
@@ -233,6 +238,62 @@ func listObjects(ctx context.Context, client *s3.Client, bucket, prefix string, 
 	}
 	return objects, nil
 }
+
+// answersWith adds a middleware to one listing call that refuses a 2xx answer
+// whose XML root is neither root nor Error: the SDK reads an answer by the
+// names of its elements whatever its root, Error aside, which it takes for a
+// 500, so an empty, text or JSON body, or XML of another kind, reads as an
+// empty page.
+func answersWith(root, prefix string) func(*s3.Options) {
+	return func(options *s3.Options) {
+		options.APIOptions = append(options.APIOptions, func(stack *middleware.Stack) error {
+			return stack.Deserialize.Add(&listingRoot{root: root, prefix: prefix}, middleware.After)
+		})
+	}
+}
+
+// listingRoot is added at the end of the deserialize step, which runs from its
+// end back, so that it reads the answer before the operation's deserializer.
+// A 2xx answer whose root is Error is left to the SDK, which takes it for a 500.
+type listingRoot struct {
+	root, prefix string
+}
+
+func (*listingRoot) ID() string { return "ListingRoot" }
+
+func (m *listingRoot) HandleDeserialize(ctx context.Context, in middleware.DeserializeInput, next middleware.DeserializeHandler) (middleware.DeserializeOutput, middleware.Metadata, error) {
+	out, metadata, err := next.HandleDeserialize(ctx, in)
+	response, ok := out.RawResponse.(*smithyhttp.Response)
+	if err != nil || !ok || response.StatusCode < 200 || response.StatusCode >= 300 {
+		return out, metadata, err
+	}
+	var read bytes.Buffer
+	start, err := smithyxml.FetchRootElement(xml.NewDecoder(io.TeeReader(response.Body, &read)))
+	response.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(&read, response.Body), response.Body}
+	var found string
+	switch {
+	case err == nil && (start.Name.Local == m.root || strings.EqualFold(start.Name.Local, "Error")):
+		return out, metadata, nil
+	case err == nil:
+		found = fmt.Sprintf("its root is %q", start.Name.Local)
+	case errors.Is(err, io.EOF):
+		found = "it holds no XML element"
+	default:
+		// An answer that breaks off or is not well formed before its first
+		// element is the SDK's to fail, as a failure and not a refusal.
+		return out, metadata, nil
+	}
+	return out, metadata, notListing(fmt.Sprintf("%s under %q was not answered with a %s: %s", middleware.GetOperationName(ctx), m.prefix, m.root, found))
+}
+
+// notListing is an answer that is neither the listing asked nor an error
+// answer; done turns it into a refusal.
+type notListing string
+
+func (n notListing) Error() string { return string(n) }
 
 // under refuses a listed key outside prefix, so that a store or a gateway
 // that ignores a listing's prefix has nothing of another object deleted.
@@ -302,7 +363,7 @@ func (k *keyFailure) ErrorMessage() string { return k.message }
 // abortUploads aborts the incomplete multipart uploads under prefix, at
 // most a page of 1,000, and says how many.
 func abortUploads(ctx context.Context, client *s3.Client, bucket, prefix string) (int, error) {
-	page, err := client.ListMultipartUploads(ctx, &s3.ListMultipartUploadsInput{Bucket: &bucket, Prefix: &prefix})
+	page, err := client.ListMultipartUploads(ctx, &s3.ListMultipartUploadsInput{Bucket: &bucket, Prefix: &prefix}, answersWith("ListMultipartUploadsResult", prefix))
 	if err != nil {
 		return 0, err
 	}
@@ -328,8 +389,9 @@ func abortUploads(ctx context.Context, client *s3.Client, bucket, prefix string)
 // (gardener-extension-provider-aws@v1.76.2 pkg/aws/client/client.go#L354-L366);
 // a refusal is Refused, and so is a listing answered with 400 whatever its
 // code, as a store answers a prefix it would refuse a key under, which no
-// retry changes; anything else is the error, which the reconciler retries
-// with its backoff. A call that ran out of its budget returns what it did, or
+// retry changes, and so is an answer that is neither the listing asked nor an
+// error answer; anything else is the error, which the reconciler retries with
+// its backoff. A call that ran out of its budget returns what it did, or
 // an error when it did nothing, since a store that never answers would else
 // read as a deletion in progress.
 func done(ctx context.Context, progress Progress, err error) (Progress, error) {
@@ -342,6 +404,9 @@ func done(ctx context.Context, progress Progress, err error) (Progress, error) {
 			return progress, nil
 		}
 	default:
+	}
+	if n, ok := errors.AsType[notListing](err); ok {
+		return progress, &Refused{Code: "ListingNotAsked", Message: n.Error(), Err: err}
 	}
 	var api smithy.APIError
 	status := 0
