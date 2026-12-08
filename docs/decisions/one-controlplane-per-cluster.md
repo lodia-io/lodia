@@ -21,7 +21,8 @@ Rules that hold across all of them:
 - Everything a `ControlPlane` creates in its namespace carries an `ownerReference` to it and the label `lodia.io/control-plane: <name>`; deleting the `ControlPlane` garbage-collects it.
   The dedicated etcd's volumes and continuous snapshots follow the `DatastoreClass` reclaim policy ([dedicated-etcd-by-default](dedicated-etcd-by-default.md)), and a `Backup`'s copy goes with the `Backup` ([restore-replaces-the-source](restore-replaces-the-source.md)).
 - A `ControlPlane` has one finalizer, `lodia.io/datastore`, which the Datastore controller holds ([deletion](../README.md#deletion)).
-- Imperative operations that are not desired state — starting or completing a credential rotation — are objects of their own, as a `Backup` and a `KubeconfigRequest` are: a right of their own in RBAC, CEL validation, and a status that records who asked and what happened.
+- Imperative operations that are not desired state — starting or completing a credential rotation — are objects of their own, as a `Backup` and a `KubeconfigRequest` are: a right of their own in RBAC, CEL validation, and a status that records what happened.
+  Such an operation's status also records who asked; a `Backup`'s does not, nor does a `KubeconfigRequest`'s, whose `spec.username` may name another user than the requester.
   Whether there is one kind per operation or one for all is for the design of the first rotation ([roadmap](../roadmap.md)).
 - Validation and defaults live in the CRD schema (CEL and defaults), not in a webhook ([no-admission-webhooks](no-admission-webhooks.md)).
 
