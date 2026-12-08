@@ -1850,7 +1850,7 @@ The operator's memory:
 Name the version, since Helm resolves a chart that no `--version` names to the newest release and skips pre-releases, and every release is one for now ([constraints.go](https://github.com/Masterminds/semver/blob/v3.5.0/constraints.go#L521-L526)):
 
 ```sh
-helm upgrade lodia oci://ghcr.io/lodia-io/charts/lodia --version 0.1.0-alpha.2 -n lodia-system
+helm upgrade lodia oci://ghcr.io/lodia-io/charts/lodia --version 0.1.0-alpha.3 -n lodia-system
 ```
 
 The chart upgrades the CRDs first (served versions are only added, never removed, within a major), then the operator.
