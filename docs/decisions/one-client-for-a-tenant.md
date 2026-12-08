@@ -28,8 +28,8 @@ Built; `internal/tenantclient` and `internal/secretcache` hold it.
   A pass sends its requests one after another and ends at controller-runtime's minute, and the status write has `internal/statusapply`'s own 10 s after it, so a pass that is not held still reports after the minute, and a held pass that a deadline cuts, in its reads or its applies, returns its error and writes no status.
   A pass that a deadline cuts stops where a failed request stops it, which the inventory allows anywhere ([tenant-resources-by-inventory](tenant-resources-by-inventory.md#consequences)).
   A pass completes while the tenant answers each request in under 60 s over the requests it sends.
-  At rest the defaults send 41 where the tenant's pods dial an IP `host` or a node port (the inventory's read, 37 applies, 3 reads of workloads), so 1.46 s each; 44 where `apiserver-proxy` runs without the tunnel (1, 39 and 4), so 1.36 s; a gateway tenant sends 47 (the delivery's 2, then 1, 40 and 4), so 1.28 s.
-  A fresh tenant's first pass writes the inventory with its request 39, 41 with `apiserver-proxy`, or 43 with the delivery's too, and its second is a pass at rest: it converges in two passes within the same figures.
+  At rest the defaults send 43 where the tenant's pods dial an IP `host` or a node port (the inventory's read, 39 applies, 3 reads of workloads), so 1.40 s each; 46 where `apiserver-proxy` runs without the tunnel (1, 41 and 4), so 1.30 s; a gateway tenant sends 49 (the delivery's 2, then 1, 42 and 4), so 1.22 s.
+  A fresh tenant's first pass writes the inventory with its request 41, 43 with `apiserver-proxy`, or 45 with the delivery's too, and its second is a pass at rest: it converges in two passes within the same figures.
   A tenant slower than that has every pass cut at the same object, since the render's order is fixed, so the objects after it are never applied, and a True `AddonsApplied` stays as it was.
   `TestAPassSendsTheRequestsTheTimeoutsAreSizedFor` holds the counts.
 

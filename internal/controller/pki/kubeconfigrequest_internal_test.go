@@ -19,6 +19,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"sigs.k8s.io/yaml"
 
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
 )
 
@@ -72,17 +73,25 @@ func TestTheLargestRequestKubeconfigFitsItsStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := &rsa.PublicKey{N: modulus.SetBit(modulus, 11022, 1).SetBit(modulus, 0, 1), E: 3}
-	user := userPrefix + strings.Repeat("\U0001F600", 512)
-	cert := longest(func() (*x509.Certificate, error) {
-		return signer.Sign(certs.Profile{CommonName: user, Organizations: []string{clusterAdmins}, Usages: clientAuth}, key, now, certs.KubeconfigRequestLifetime)
-	})
-	kubeconfig, err := requestKubeconfig(strings.Repeat("a", 32), &endpoint{host: strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 61), port: 65535}, bundle, user, cert)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if encoded := int64(base64.StdEncoding.EncodedLen(len(kubeconfig))); encoded > *bound {
-		t.Errorf("the largest kubeconfig is %d characters of base64, above status.kubeconfig's %d", encoded, *bound)
-	} else {
-		t.Logf("the largest kubeconfig is %d characters of base64, status.kubeconfig holds %d", encoded, *bound)
+	for _, level := range []struct {
+		access        lodiav1alpha1.KubeconfigAccess
+		prefix, group string
+	}{
+		{lodiav1alpha1.KubeconfigAccessClusterAdmin, userPrefix, clusterAdmins},
+		{lodiav1alpha1.KubeconfigAccessView, viewerPrefix, lodiav1alpha1.KubeconfigViewersGroup},
+	} {
+		user := level.prefix + strings.Repeat("\U0001F600", 512)
+		cert := longest(func() (*x509.Certificate, error) {
+			return signer.Sign(certs.Profile{CommonName: user, Organizations: []string{level.group}, Usages: clientAuth}, key, now, certs.KubeconfigRequestLifetime)
+		})
+		kubeconfig, err := requestKubeconfig(strings.Repeat("a", 32), &endpoint{host: strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 61), port: 65535}, bundle, user, cert)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if encoded := int64(base64.StdEncoding.EncodedLen(len(kubeconfig))); encoded > *bound {
+			t.Errorf("the largest %s kubeconfig is %d characters of base64, above status.kubeconfig's %d", level.access, encoded, *bound)
+		} else {
+			t.Logf("the largest %s kubeconfig is %d characters of base64, status.kubeconfig holds %d", level.access, encoded, *bound)
+		}
 	}
 }

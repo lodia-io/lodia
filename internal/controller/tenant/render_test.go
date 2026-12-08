@@ -18,6 +18,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -857,6 +858,57 @@ func TestTheComponentVersionsAreInputsAndTheReplicaCountsAreNot(t *testing.T) {
 		change(&changed.Status.Components.APIServer.ComponentStatus)
 		if runs(changed) {
 			t.Errorf("a pass runs for a change of the replica count %s", name)
+		}
+	}
+}
+
+func TestTheViewerRoleReadsAndChangesNothing(t *testing.T) {
+	builtIn := []string{"", "events.k8s.io", "discovery.k8s.io", "apps", "autoscaling", "batch", "extensions", "policy", "networking.k8s.io", "resource.k8s.io", "scheduling.k8s.io", "lifecycle.k8s.io", "storage.k8s.io", "apiextensions.k8s.io"}
+	for mode, cp := range map[string]*lodiav1alpha1.ControlPlane{
+		"direct":  directControlPlane(nameHost("203.0.113.10"), "203.0.113.10"),
+		"proxied": proxiedControlPlane(nameHost("api.dev.example.test"), "api.dev.example.test", "240.0.0.1"),
+		"gateway": gatewayControlPlane("240.0.0.1", "tunnel.dev.example.test"),
+	} {
+		objects := rendered(t, cp)
+		role := &rbacv1.ClusterRole{}
+		renderedObject(t, objects, entry{Group: rbacv1.GroupName, Version: "v1", Kind: "ClusterRole", Name: "lodia:viewer"}, role)
+		if role.AggregationRule != nil {
+			t.Errorf("%s: lodia:viewer aggregates %+v", mode, role.AggregationRule)
+		}
+		if len(role.Rules) == 0 {
+			t.Errorf("%s: lodia:viewer has no rule", mode)
+		}
+		for _, rule := range role.Rules {
+			if len(rule.NonResourceURLs) > 0 {
+				t.Errorf("%s: lodia:viewer names the URLs %v", mode, rule.NonResourceURLs)
+			}
+			if slices.ContainsFunc(slices.Concat(rule.Verbs, rule.APIGroups, rule.Resources, rule.ResourceNames), func(s string) bool { return strings.Contains(s, "*") }) {
+				t.Errorf("%s: lodia:viewer has a wildcard in %+v", mode, rule)
+			}
+			if !slices.Equal(rule.Verbs, []string{"get", "list", "watch"}) {
+				t.Errorf("%s: lodia:viewer may %v %v", mode, rule.Verbs, rule.Resources)
+			}
+			for _, group := range rule.APIGroups {
+				if !slices.Contains(builtIn, group) {
+					t.Errorf("%s: lodia:viewer reads the group %q, not one upstream's view names, storage.k8s.io or apiextensions.k8s.io", mode, group)
+				}
+			}
+			if slices.Contains(rule.APIGroups, "apiextensions.k8s.io") && !slices.Equal(rule.Resources, []string{"customresourcedefinitions"}) {
+				t.Errorf("%s: lodia:viewer reads %v in apiextensions.k8s.io, want customresourcedefinitions alone", mode, rule.Resources)
+			}
+			for _, resource := range rule.Resources {
+				if resource == "secrets" {
+					t.Errorf("%s: lodia:viewer reads secrets in %v", mode, rule.APIGroups)
+				}
+				if strings.Contains(resource, "/") && (resource != "pods/log" || !slices.Equal(rule.APIGroups, []string{""})) {
+					t.Errorf("%s: lodia:viewer reads the subresource %s in %v, want pods/log of the core group alone", mode, resource, rule.APIGroups)
+				}
+			}
+		}
+		binding := &rbacv1.ClusterRoleBinding{}
+		renderedObject(t, objects, entry{Group: rbacv1.GroupName, Version: "v1", Kind: "ClusterRoleBinding", Name: "lodia:viewers"}, binding)
+		if want := []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.GroupKind, Name: lodiav1alpha1.KubeconfigViewersGroup}}; binding.RoleRef != (rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role.Name}) || !slices.Equal(binding.Subjects, want) {
+			t.Errorf("%s: lodia:viewers binds %+v to %+v, want %+v to lodia:viewer", mode, binding.Subjects, binding.RoleRef, want)
 		}
 	}
 }

@@ -1,0 +1,69 @@
+# What a View request's certificate reads: get, list and watch on every
+# top-level resource upstream's view reads at v1.37.3, its feature-gated rules
+# included, and on pods/log
+# (https://github.com/kubernetes/kubernetes/blob/v1.37.3/plugin/pkg/auth/authorizer/rbac/bootstrappolicy/policy.go#L113-L160),
+# a rule on a resource that a minor or a gate does not serve taking no effect,
+# and on nodes, persistentvolumes, storageclasses and customresourcedefinitions.
+# No secrets, which list and watch return whole as get does
+# (https://kubernetes.io/docs/concepts/security/rbac-good-practices/#listing-secrets);
+# no other subresource, since get on nodes/proxy runs commands in the node's
+# containers
+# (https://kubernetes.io/docs/reference/access-authn-authz/kubelet-authn-authz/),
+# and no wildcard, since a resource * matches every subresource
+# (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/rbac/v1/evaluation_helpers.go#L52-L57);
+# no custom resource's objects, which may hold credentials.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: lodia:viewer
+rules:
+- apiGroups: [""]
+  resources: [bindings, configmaps, endpoints, events, limitranges, namespaces, nodes, persistentvolumeclaims, persistentvolumes, pods, pods/log, replicationcontrollers, resourcequotas, serviceaccounts, services]
+  verbs: [get, list, watch]
+- apiGroups: [apiextensions.k8s.io]
+  resources: [customresourcedefinitions]
+  verbs: [get, list, watch]
+- apiGroups: [apps]
+  resources: [controllerrevisions, daemonsets, deployments, replicasets, statefulsets]
+  verbs: [get, list, watch]
+- apiGroups: [autoscaling]
+  resources: [horizontalpodautoscalers]
+  verbs: [get, list, watch]
+- apiGroups: [batch]
+  resources: [cronjobs, jobs]
+  verbs: [get, list, watch]
+- apiGroups: [discovery.k8s.io]
+  resources: [endpointslices]
+  verbs: [get, list, watch]
+- apiGroups: [events.k8s.io]
+  resources: [events]
+  verbs: [get, list, watch]
+- apiGroups: [extensions]
+  resources: [daemonsets, deployments, ingresses, networkpolicies, replicasets]
+  verbs: [get, list, watch]
+- apiGroups: [lifecycle.k8s.io]
+  resources: [evictionrequests, evictions]
+  verbs: [get, list, watch]
+- apiGroups: [networking.k8s.io]
+  resources: [ingresses, networkpolicies]
+  verbs: [get, list, watch]
+- apiGroups: [policy]
+  resources: [poddisruptionbudgets]
+  verbs: [get, list, watch]
+- apiGroups: [resource.k8s.io]
+  resources: [resourceclaims, resourceclaimtemplates]
+  verbs: [get, list, watch]
+- apiGroups: [scheduling.k8s.io]
+  resources: [compositepodgroups, podgroups, workloads]
+  verbs: [get, list, watch]
+- apiGroups: [storage.k8s.io]
+  resources: [storageclasses]
+  verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: lodia:viewers
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: lodia:viewer}
+subjects:
+- {apiGroup: rbac.authorization.k8s.io, kind: Group, name: {{ quote .ViewersGroup }}}

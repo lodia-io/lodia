@@ -228,12 +228,56 @@ EOF
 )
 kubectl wait -n team-a "$request" --for=condition=Ready --timeout=1m
 kubectl get -n team-a "$request" -o jsonpath='{.status.kubeconfig}' | base64 -d > prod-eu.kubeconfig
-kubectl config set-credentials "lodia:user:$user" --client-key=prod-eu.key --embed-certs --kubeconfig=prod-eu.kubeconfig
+name=$(kubectl config view --kubeconfig=prod-eu.kubeconfig -o jsonpath='{.users[0].name}')
+kubectl config set-credentials "$name" --client-key=prod-eu.key --embed-certs --kubeconfig=prod-eu.kubeconfig
 kubectl get nodes --kubeconfig=prod-eu.kubeconfig
 ```
 
-Without `access` the certificate carries no group, and the tenant's RBAC on `lodia:user:<username>` decides.
-`ClusterAdmin` needs `create` on `controlplanes/adminkubeconfig` for that `ControlPlane`; a request that is not `Ready` says why in its condition ([reasons](api/controlplane.md#kubeconfigrequest)).
+With `access: View` the certificate's user is `lodia:viewer:<username>`, so what the tenant binds to `lodia:user:<username>` does not add to it, and its group is `lodia:viewers`, which reads what upstream's `view` reads, and nodes, PersistentVolumes, StorageClasses and CRDs, but no Secrets, no custom resource's objects and no subresource but `pods/log`, and changes nothing ([Inside the tenant](README.md#inside-the-tenant)); without `access` it carries no group, and the tenant's RBAC on `lodia:user:<username>` decides.
+`ClusterAdmin` needs `create` on `controlplanes/adminkubeconfig` for that `ControlPlane`, and `View` `create` on `controlplanes/viewerkubeconfig`; neither admits the other level, so a platform grants both to whoever may have both.
+A request that is not `Ready` says why in its condition ([reasons](api/controlplane.md#kubeconfigrequest)).
+The Role below lets its subjects ask for a `View` kubeconfig of `prod-eu` alone, and wait for it and read it as above.
+Its `create` on `kubeconfigrequests` also admits requests without `access`, in the subject's own name, for every `ControlPlane` of `team-a`, and the tenant's RBAC on `lodia:user:<username>` decides what those kubeconfigs may do.
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: prod-eu-viewers
+  namespace: team-a
+rules:
+- apiGroups: [lodia.io]
+  resources: [kubeconfigrequests]
+  verbs: [create, get, list, watch]
+- apiGroups: [lodia.io]
+  resources: [controlplanes/viewerkubeconfig]
+  resourceNames: [prod-eu]
+  verbs: [create]
+```
+
+A platform's backend may ask in its users' names: `spec.username` may name any user once the backend may `create` `controlplanes/userkubeconfig` for that `ControlPlane`, and the level's permission is checked against the backend too.
+Whoever holds `userkubeconfig` acts as any `lodia:user:*` in that tenant, and with `viewerkubeconfig` beside it as any `lodia:viewer:*`, whatever the tenant's RBAC gives those names, so grant it by `resourceNames`, per `ControlPlane`, to the backend that answers for those users alone.
+The Role below is for a backend that asks for `View` kubeconfigs of `prod-eu` in its users' names.
+It also admits requests without `access`, in any user's name for `prod-eu` and in the backend's own for every `ControlPlane` of `team-a`.
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: prod-eu-backend
+  namespace: team-a
+rules:
+- apiGroups: [lodia.io]
+  resources: [kubeconfigrequests]
+  verbs: [create, get, list, watch]
+- apiGroups: [lodia.io]
+  resources: [controlplanes/userkubeconfig, controlplanes/viewerkubeconfig]
+  resourceNames: [prod-eu]
+  verbs: [create]
+```
+
+The kubeconfig carries no key: whoever holds the private key of the request's public key adds it, the user when the platform's client made the key and handed the backend its request.
+
 The request is deleted at its deadline; deleting it earlier revokes nothing, the certificate works until `status.expirationTime`.
 
 ### Logging in with an OIDC provider

@@ -196,18 +196,18 @@ The `Backup`'s conditions:
 
 ## KubeconfigRequest
 
-`lodia.io/v1alpha1`, namespaced: a short-lived kubeconfig for a key of the requester's own, in their own name ([short-lived-kubeconfigs](../decisions/short-lived-kubeconfigs.md)).
+`lodia.io/v1alpha1`, namespaced: a short-lived kubeconfig for the request's public key, whoever made it, in the requester's own name or, for a requester that may create `controlplanes/userkubeconfig`, in another user's ([short-lived-kubeconfigs](../decisions/short-lived-kubeconfigs.md)).
 The kubeconfig request reconciler of the PKI controller, field manager `lodia/kubeconfigrequest`, writes the status and deletes the request at its deadline.
-The chart's admission policy `kubeconfigrequests.lodia.io` and the permission `create` on `controlplanes/adminkubeconfig` decide who may create one, and with `ClusterAdmin` ([the rules](../decisions/short-lived-kubeconfigs.md#decision)).
+The chart's admission policy `kubeconfigrequests.lodia.io` decides who may create one, with the permission `create` on `controlplanes/userkubeconfig` for another user's name, on `controlplanes/adminkubeconfig` for `ClusterAdmin` and on `controlplanes/viewerkubeconfig` for `View`, each for the `ControlPlane` ([the rules](../decisions/short-lived-kubeconfigs.md#decision)).
 
 | field | written by | meaning |
 |---|---|---|
 | `spec.controlPlaneRef.name` | the requester | the `ControlPlane`, in the same namespace; the spec never changes (CEL) |
-| `spec.username` | the requester | their own username, 1 to 512 characters, with no control character, U+FFFE or U+FFFF (CEL), so a kubeconfig's YAML holds it; the certificate's user is `lodia:user:<username>` |
-| `spec.access` | the requester | `ClusterAdmin` puts the certificate in `lodia:cluster-admins`; without it, it carries no group |
+| `spec.username` | the requester | the user's name: the requester's own, or any user's for a requester with `create` on `controlplanes/userkubeconfig` for the `ControlPlane`; 1 to 512 characters, with no control character, U+FFFE or U+FFFF (CEL), so a kubeconfig's YAML holds it; the certificate's user is `lodia:viewer:<username>` with `access: View` and `lodia:user:<username>` otherwise |
+| `spec.access` | the requester | `ClusterAdmin` puts the certificate in `lodia:cluster-admins`, bound to `cluster-admin`; `View` makes its user `lodia:viewer:<username>`, so that what the tenant binds to `lodia:user:<username>` does not add to it, and puts it in `lodia:viewers`, bound to Tenant's ClusterRole `lodia:viewer`, which reads what upstream's `view` reads, and nodes, persistent volumes, storage classes and CRDs, but no Secrets, and changes nothing ([Inside the tenant](../README.md#inside-the-tenant)); without `access` it carries no group |
 | `spec.request` | the requester | a PEM PKCS#10 request, at most 5120 characters of base64, enough for an RSA-8192 key's; it is exactly one PEM block of that type (CEL), so no private key is stored with it; Lodia uses only its public key, which must be RSA of 2048 to 8192 bits, ECDSA P-256, P-384 or P-521, or Ed25519: the API server refuses a client certificate with a larger RSA key ([handshake_server.go](https://github.com/golang/go/blob/go1.26.10/src/crypto/tls/handshake_server.go#L955-L960), the Go that builds kube-apiserver 1.35 to 1.37) |
 | `spec.expirationSeconds` | the requester | 600 to 86400, 3600 by default; the request's deadline is `metadata.creationTimestamp` plus this |
-| `status.kubeconfig` | kubeconfig request reconciler | the public endpoint, the cluster CA bundle and the certificate, with no key: the requester adds theirs |
+| `status.kubeconfig` | kubeconfig request reconciler | the public endpoint, the cluster CA bundle and the certificate, with no key: the key's holder adds theirs |
 | `status.expirationTime` | kubeconfig request reconciler | the certificate's `NotAfter`: the deadline, or the request CA's `NotAfter` if that comes first |
 | `status.conditions[]` | kubeconfig request reconciler | `Ready`, below |
 

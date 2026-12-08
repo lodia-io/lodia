@@ -823,6 +823,54 @@ func TestTheTenantGetsItsObjects(t *testing.T) {
 	})
 }
 
+func TestAViewerReadsTheTenantAndChangesNothing(t *testing.T) {
+	cp, admin := servedTenant(t, "tenant-viewer")
+	testenv.Eventually(t, func() error {
+		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
+	})
+	cases := []struct {
+		attributes authorizationv1.ResourceAttributes
+		allowed    bool
+	}{
+		{authorizationv1.ResourceAttributes{Verb: "list", Resource: "pods"}, true},
+		{authorizationv1.ResourceAttributes{Verb: "get", Resource: "nodes"}, true},
+		{authorizationv1.ResourceAttributes{Verb: "get", Resource: "namespaces"}, true},
+		{authorizationv1.ResourceAttributes{Verb: "get", Resource: "persistentvolumes"}, true},
+		{authorizationv1.ResourceAttributes{Verb: "get", Group: "storage.k8s.io", Resource: "storageclasses"}, true},
+		{authorizationv1.ResourceAttributes{Verb: "get", Group: "apiextensions.k8s.io", Resource: "customresourcedefinitions"}, true},
+		{authorizationv1.ResourceAttributes{Verb: "get", Namespace: "kube-system", Resource: "pods", Subresource: "log"}, true},
+		{authorizationv1.ResourceAttributes{Verb: "get", Namespace: "kube-system", Resource: "secrets"}, false},
+		{authorizationv1.ResourceAttributes{Verb: "list", Resource: "secrets"}, false},
+		{authorizationv1.ResourceAttributes{Verb: "create", Namespace: "kube-system", Resource: "pods"}, false},
+		{authorizationv1.ResourceAttributes{Verb: "get", Resource: "nodes", Subresource: "proxy"}, false},
+		{authorizationv1.ResourceAttributes{Verb: "get", Namespace: "kube-system", Resource: "pods", Subresource: "exec"}, false},
+		{authorizationv1.ResourceAttributes{Verb: "create", Namespace: "kube-system", Resource: "pods", Subresource: "exec"}, false},
+		{authorizationv1.ResourceAttributes{Verb: "create", Namespace: "kube-system", Resource: "serviceaccounts", Subresource: "token"}, false},
+		{authorizationv1.ResourceAttributes{Verb: "get", Group: "rbac.authorization.k8s.io", Resource: "clusterroles"}, false},
+		{authorizationv1.ResourceAttributes{Verb: "impersonate", Resource: "users"}, false},
+	}
+	testenv.Eventually(t, func() error {
+		var wrong []string
+		for _, c := range cases {
+			review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
+				User:               "lodia:viewer:v",
+				Groups:             []string{lodiav1alpha1.KubeconfigViewersGroup, "system:authenticated"},
+				ResourceAttributes: &c.attributes,
+			}}
+			if err := admin.Create(t.Context(), review); err != nil {
+				return err
+			}
+			if review.Status.Allowed != c.allowed {
+				wrong = append(wrong, fmt.Sprintf("%+v allowed %t, want %t", c.attributes, review.Status.Allowed, c.allowed))
+			}
+		}
+		if len(wrong) > 0 {
+			return errors.New(strings.Join(wrong, "; "))
+		}
+		return nil
+	})
+}
+
 func setInventory(t *testing.T, c client.Client, objects string) {
 	t.Helper()
 	inventory := get(t, c, &corev1.ConfigMap{}, "kube-system", "lodia-inventory")

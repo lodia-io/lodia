@@ -56,12 +56,12 @@ const waitPeriod = time.Minute
 // its minute, ReconciliationTimeout, and statusapply gives the status write 10 s
 // of its own after it.
 // A pass completes while the tenant answers each request in under 60 s over
-// the requests it sends. At rest those are 41 for the defaults where the pods
-// dial an IP host or a node port (the inventory's read, 37 applies, 3 reads of
-// workloads), 1.46 s each, 44 where apiserver-proxy runs without the tunnel (1,
-// 39 and 4), 1.36 s, and 47 for a gateway tenant (the delivery's 2, then 1, 40
-// and 4), 1.28 s. A fresh tenant's first pass writes the inventory with its
-// request 39, 41 or 43, and its second is a pass at rest, so it converges in
+// the requests it sends. At rest those are 43 for the defaults where the pods
+// dial an IP host or a node port (the inventory's read, 39 applies, 3 reads of
+// workloads), 1.40 s each, 46 where apiserver-proxy runs without the tunnel (1,
+// 41 and 4), 1.30 s, and 49 for a gateway tenant (the delivery's 2, then 1, 42
+// and 4), 1.22 s. A fresh tenant's first pass writes the inventory with its
+// request 41, 43 or 45, and its second is a pass at rest, so it converges in
 // two passes within the same figures.
 const (
 	deliveryTimeout = 10 * time.Second

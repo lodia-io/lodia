@@ -2423,7 +2423,7 @@ func TestKubeconfigRequestValidation(t *testing.T) {
 			unstructured.RemoveNestedField(o.Object, "spec", "controlPlaneRef")
 		}, "spec.controlPlaneRef: Required value"},
 		{"an unknown access", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "View", "spec", "access")
+			set(t, o, "Edit", "spec", "access")
 		}, "spec.access"},
 		{"no request", func(t *testing.T, o *unstructured.Unstructured) {
 			unstructured.RemoveNestedField(o.Object, "spec", "request")
