@@ -765,6 +765,7 @@ func TestAnAnswerNotWellFormedBeforeItsRootIsRefused(t *testing.T) {
 		{"minified HTML", `<!doctype html><html lang=en>`},
 		{"text holding &", "OK & fine"},
 		{"text holding <", "1 < 2"},
+		{"XML that ends inside a token before its root", `<?xml version="1.0"?><ListBucketResult xmlns="`},
 	} {
 		for _, l := range listings {
 			t.Run(l.name+" answered with "+answer.name, func(t *testing.T) {
