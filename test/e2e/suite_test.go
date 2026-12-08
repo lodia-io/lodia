@@ -21,11 +21,9 @@ import (
 
 	"github.com/distribution/reference"
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
-	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -179,18 +177,8 @@ func TestExamplesOnAKindCluster(t *testing.T) {
 			}
 			return ctx
 		}).
-		Assess("every example is accepted by the installed CRDs, the KubeconfigRequest from its own user", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			review := &authenticationv1.SelfSubjectReview{}
-			if err := newClient(t, cfg).Create(ctx, review); err != nil {
-				t.Fatal(err)
-			}
-			asRequester := decoder.MutateOption(func(obj k8s.Object) error {
-				if request, ok := obj.(*unstructured.Unstructured); ok && request.GetKind() == "KubeconfigRequest" {
-					return unstructured.SetNestedField(request.Object, review.Status.UserInfo.Username, "spec", "username")
-				}
-				return nil
-			})
-			if err := decoder.DecodeEachFile(ctx, os.DirFS(examples), "*.yaml", decoder.CreateHandler(cfg.Client().Resources()), asRequester); err != nil {
+		Assess("every example is accepted by the installed CRDs", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			if err := decoder.DecodeEachFile(ctx, os.DirFS(examples), "*.yaml", decoder.CreateHandler(cfg.Client().Resources())); err != nil {
 				t.Fatal(err)
 			}
 			return ctx

@@ -53,7 +53,7 @@ func TestKubeconfigRequestPolicy(t *testing.T) {
 		&rbacv1.RoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "kubeconfig-requesters", Namespace: "team-a"},
 			RoleRef:    role("kubeconfig-requesters"),
-			Subjects:   []rbacv1.Subject{user("alice"), user("carol"), user("erin")},
+			Subjects:   []rbacv1.Subject{user("alice"), user("carol"), user("erin"), user("frank"), user("grace")},
 		},
 		&rbacv1.Role{
 			ObjectMeta: metav1.ObjectMeta{Name: "kubeconfig-requesters", Namespace: "team-b"},
@@ -71,7 +71,7 @@ func TestKubeconfigRequestPolicy(t *testing.T) {
 		&rbacv1.RoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "prod-eu-admins", Namespace: "team-a"},
 			RoleRef:    role("prod-eu-admins"),
-			Subjects:   []rbacv1.Subject{user("carol")},
+			Subjects:   []rbacv1.Subject{user("carol"), user("grace")},
 		},
 		&rbacv1.Role{
 			ObjectMeta: metav1.ObjectMeta{Name: "prod-eu-viewers", Namespace: "team-a"},
@@ -80,7 +80,16 @@ func TestKubeconfigRequestPolicy(t *testing.T) {
 		&rbacv1.RoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "prod-eu-viewers", Namespace: "team-a"},
 			RoleRef:    role("prod-eu-viewers"),
-			Subjects:   []rbacv1.Subject{user("erin")},
+			Subjects:   []rbacv1.Subject{user("erin"), user("grace")},
+		},
+		&rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{Name: "prod-eu-users", Namespace: "team-a"},
+			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{lodiav1alpha1.GroupVersion.Group}, Resources: []string{"controlplanes/userkubeconfig"}, ResourceNames: []string{"prod-eu"}, Verbs: []string{"create"}}},
+		},
+		&rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "prod-eu-users", Namespace: "team-a"},
+			RoleRef:    role("prod-eu-users"),
+			Subjects:   []rbacv1.Subject{user("frank"), user("grace")},
 		},
 	} {
 		if err := k8s.Create(ctx, obj); err != nil {
@@ -90,7 +99,7 @@ func TestKubeconfigRequestPolicy(t *testing.T) {
 	}
 
 	clients := map[string]client.Client{}
-	for _, name := range []string{"alice", "carol", "dave", "erin"} {
+	for _, name := range []string{"alice", "carol", "dave", "erin", "frank", "grace"} {
 		authenticated, err := env.AddUser(envtest.User{Name: name}, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -124,15 +133,15 @@ func TestKubeconfigRequestPolicy(t *testing.T) {
 			}
 		}
 		err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
-			return k8s.Create(ctx, example(t, "kubeconfigrequest.yaml", "policy-removed"), client.DryRunAll) == nil, nil
+			return clients["alice"].Create(ctx, request("team-a", "bob", "prod-eu", ""), client.DryRunAll) == nil, nil
 		})
 		if err != nil {
-			t.Errorf("the envtest admin's request is still refused after the policy was deleted: %v", err)
+			t.Errorf("alice's request in bob's name is still refused after the policy was deleted: %v", err)
 		}
 	})
 	err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
 		err := clients["alice"].Create(ctx, request("team-a", "bob", "prod-eu", ""), client.DryRunAll)
-		return err != nil && strings.Contains(err.Error(), "spec.username must be the requester, alice"), nil
+		return err != nil && strings.Contains(err.Error(), "spec.username must be the requester, alice, who may not create controlplanes/userkubeconfig for prod-eu"), nil
 	})
 	if err != nil {
 		t.Fatalf("the policy never refused alice asking for bob: %v", err)
@@ -145,6 +154,10 @@ func TestKubeconfigRequestPolicy(t *testing.T) {
 		{"carol", authorizationv1.ResourceAttributes{Namespace: "team-b", Group: lodiav1alpha1.GroupVersion.Group, Resource: "kubeconfigrequests", Verb: "create"}},
 		{"erin", authorizationv1.ResourceAttributes{Namespace: "team-a", Group: lodiav1alpha1.GroupVersion.Group, Resource: "controlplanes", Subresource: "viewerkubeconfig", Name: "prod-eu", Verb: "create"}},
 		{"erin", authorizationv1.ResourceAttributes{Namespace: "team-a", Group: lodiav1alpha1.GroupVersion.Group, Resource: "kubeconfigrequests", Verb: "create"}},
+		{"frank", authorizationv1.ResourceAttributes{Namespace: "team-a", Group: lodiav1alpha1.GroupVersion.Group, Resource: "controlplanes", Subresource: "userkubeconfig", Name: "prod-eu", Verb: "create"}},
+		{"grace", authorizationv1.ResourceAttributes{Namespace: "team-a", Group: lodiav1alpha1.GroupVersion.Group, Resource: "controlplanes", Subresource: "userkubeconfig", Name: "prod-eu", Verb: "create"}},
+		{"grace", authorizationv1.ResourceAttributes{Namespace: "team-a", Group: lodiav1alpha1.GroupVersion.Group, Resource: "controlplanes", Subresource: "adminkubeconfig", Name: "prod-eu", Verb: "create"}},
+		{"grace", authorizationv1.ResourceAttributes{Namespace: "team-a", Group: lodiav1alpha1.GroupVersion.Group, Resource: "controlplanes", Subresource: "viewerkubeconfig", Name: "prod-eu", Verb: "create"}},
 	} {
 		err = wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
 			review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{User: c.user, ResourceAttributes: &c.attributes}}
@@ -162,10 +175,10 @@ func TestKubeconfigRequestPolicy(t *testing.T) {
 		name, as, namespace, user, controlPlane, access, want string
 	}{
 		{"alice for alice", "alice", "team-a", "alice", "prod-eu", "", ""},
-		{"alice for bob", "alice", "team-a", "bob", "prod-eu", "", "spec.username must be the requester, alice"},
-		{"alice for Alice", "alice", "team-a", "Alice", "prod-eu", "", "spec.username must be the requester, alice"},
-		{"alice for alice2", "alice", "team-a", "alice2", "prod-eu", "", "spec.username must be the requester, alice"},
-		{"alice for ali", "alice", "team-a", "ali", "prod-eu", "", "spec.username must be the requester, alice"},
+		{"alice for bob", "alice", "team-a", "bob", "prod-eu", "", "spec.username must be the requester, alice, who may not create controlplanes/userkubeconfig for prod-eu"},
+		{"alice for Alice", "alice", "team-a", "Alice", "prod-eu", "", "spec.username must be the requester, alice, who may not create controlplanes/userkubeconfig for prod-eu"},
+		{"alice for alice2", "alice", "team-a", "alice2", "prod-eu", "", "spec.username must be the requester, alice, who may not create controlplanes/userkubeconfig for prod-eu"},
+		{"alice for ali", "alice", "team-a", "ali", "prod-eu", "", "spec.username must be the requester, alice, who may not create controlplanes/userkubeconfig for prod-eu"},
 		{"alice as a cluster admin of prod-eu", "alice", "team-a", "alice", "prod-eu", "ClusterAdmin", "alice may not create controlplanes/adminkubeconfig for prod-eu"},
 		{"carol as a cluster admin of prod-eu", "carol", "team-a", "carol", "prod-eu", "ClusterAdmin", ""},
 		{"carol as a cluster admin of prod-us", "carol", "team-a", "carol", "prod-us", "ClusterAdmin", "carol may not create controlplanes/adminkubeconfig for prod-us"},
@@ -175,6 +188,14 @@ func TestKubeconfigRequestPolicy(t *testing.T) {
 		{"carol as a viewer of prod-eu", "carol", "team-a", "carol", "prod-eu", "View", "carol may not create controlplanes/viewerkubeconfig for prod-eu"},
 		{"erin as a viewer of prod-us", "erin", "team-a", "erin", "prod-us", "View", "erin may not create controlplanes/viewerkubeconfig for prod-us"},
 		{"erin as a cluster admin of prod-eu", "erin", "team-a", "erin", "prod-eu", "ClusterAdmin", "erin may not create controlplanes/adminkubeconfig for prod-eu"},
+		{"frank for bob", "frank", "team-a", "bob", "prod-eu", "", ""},
+		{"frank for bob of prod-us", "frank", "team-a", "bob", "prod-us", "", "spec.username must be the requester, frank, who may not create controlplanes/userkubeconfig for prod-us"},
+		{"frank for bob as a cluster admin of prod-eu", "frank", "team-a", "bob", "prod-eu", "ClusterAdmin", "frank may not create controlplanes/adminkubeconfig for prod-eu"},
+		{"frank for bob as a viewer of prod-eu", "frank", "team-a", "bob", "prod-eu", "View", "frank may not create controlplanes/viewerkubeconfig for prod-eu"},
+		{"carol for bob as a cluster admin of prod-eu", "carol", "team-a", "bob", "prod-eu", "ClusterAdmin", "spec.username must be the requester, carol, who may not create controlplanes/userkubeconfig for prod-eu"},
+		{"erin for bob as a viewer of prod-eu", "erin", "team-a", "bob", "prod-eu", "View", "spec.username must be the requester, erin, who may not create controlplanes/userkubeconfig for prod-eu"},
+		{"grace for bob as a cluster admin of prod-eu", "grace", "team-a", "bob", "prod-eu", "ClusterAdmin", ""},
+		{"grace for bob as a viewer of prod-eu", "grace", "team-a", "bob", "prod-eu", "View", ""},
 		{"dave for dave", "dave", "team-a", "dave", "prod-eu", "", `User "dave" cannot create resource "kubeconfigrequests" in API group "lodia.io" in the namespace "team-a"`},
 	}
 	for _, c := range cases {

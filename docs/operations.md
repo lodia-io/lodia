@@ -253,6 +253,28 @@ rules:
   verbs: [create]
 ```
 
+A platform's backend may ask in its users' names: `spec.username` may name any user once the backend may `create` `controlplanes/userkubeconfig` for that `ControlPlane`, and the level's permission is checked against the backend too.
+Whoever holds `userkubeconfig` acts as any `lodia:user:*` in that tenant, whatever the tenant's RBAC gives those names, so grant it by `resourceNames`, per `ControlPlane`, to the backend that answers for those users alone.
+A Role for a backend that asks for `View` kubeconfigs of `prod-eu` in its users' names:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: prod-eu-backend
+  namespace: team-a
+rules:
+- apiGroups: [lodia.io]
+  resources: [kubeconfigrequests]
+  verbs: [create, get, list, watch]
+- apiGroups: [lodia.io]
+  resources: [controlplanes/userkubeconfig, controlplanes/viewerkubeconfig]
+  resourceNames: [prod-eu]
+  verbs: [create]
+```
+
+The kubeconfig carries no key: whoever holds the private key of the request's public key adds it, the user when the platform's client made the key and handed the backend its request.
+
 The request is deleted at its deadline; deleting it earlier revokes nothing, the certificate works until `status.expirationTime`.
 
 ### Logging in with an OIDC provider

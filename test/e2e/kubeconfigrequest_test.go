@@ -84,9 +84,20 @@ func requestKubeconfigs(ctx context.Context, t *testing.T, cfg *envconf.Config, 
 			Subjects:   subject,
 		},
 	}
+	users := []client.Object{
+		&rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{Name: key.Name + "-users", Namespace: key.Namespace},
+			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{lodiav1alpha1.GroupVersion.Group}, Resources: []string{"controlplanes/userkubeconfig"}, ResourceNames: []string{key.Name}, Verbs: []string{"create"}}},
+		},
+		&rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: key.Name + "-users", Namespace: key.Namespace},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: key.Name + "-users"},
+			Subjects:   subject,
+		},
+	}
 	var requests []client.Object
 	defer func() {
-		for _, obj := range slices.Concat(requests, objects, admin, viewer) {
+		for _, obj := range slices.Concat(requests, objects, admin, viewer, users) {
 			if err := client.IgnoreNotFound(k8s.Delete(context.Background(), obj)); err != nil {
 				t.Error(err)
 			}
@@ -190,9 +201,10 @@ func requestKubeconfigs(ctx context.Context, t *testing.T, cfg *envconf.Config, 
 		kr, privateKey, err = ask(username, "")
 		return err
 	})
-	_, _, err = ask("system:serviceaccount:"+key.Namespace+":someone-else", "")
-	if err := refused(err, "spec.username must be the requester, "+username); err != nil {
-		t.Errorf("a request naming another user: %v", err)
+	someoneElse := "system:serviceaccount:" + key.Namespace + ":someone-else"
+	_, _, err = ask(someoneElse, "")
+	if err := refused(err, "spec.username must be the requester, "+username+", who may not create controlplanes/userkubeconfig for "+key.Name); err != nil {
+		t.Errorf("a request naming another user without the permission: %v", err)
 	}
 	_, _, err = ask(username, "ClusterAdmin")
 	if err := refused(err, username+" may not create controlplanes/adminkubeconfig for "+key.Name); err != nil {
@@ -261,6 +273,18 @@ func requestKubeconfigs(ctx context.Context, t *testing.T, cfg *envconf.Config, 
 		VersionedParams(&corev1.PodExecOptions{Command: []string{"true"}, Stdout: true}, scheme.ParameterCodec)
 	if err := exec.Do(ctx).Error(); !apierrors.IsForbidden(err) {
 		t.Errorf("the View kubeconfig's exec in pod %s/%s: %v, want Forbidden", pods.Items[0].Namespace, pods.Items[0].Name, err)
+	}
+
+	for _, obj := range users {
+		create(ctx, t, k8s, obj)
+	}
+	until(ctx, t, time.Minute, username+" asks for a kubeconfig in another user's name", func(context.Context) error {
+		kr, privateKey, err = ask(someoneElse, "")
+		return err
+	})
+	_, _, user = answered(kr, privateKey)
+	if user.Username != "lodia:user:"+someoneElse || slices.Contains(user.Groups, "lodia:cluster-admins") || slices.Contains(user.Groups, lodiav1alpha1.KubeconfigViewersGroup) {
+		t.Errorf("the kubeconfig in another user's name authenticates as %s in %v, want lodia:user:%s in neither of Lodia's groups", user.Username, user.Groups, someoneElse)
 	}
 
 	rendered := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}

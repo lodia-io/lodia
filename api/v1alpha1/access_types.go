@@ -8,9 +8,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// KubeconfigRequest asks for a short-lived kubeconfig for a key of the
-// requester's own. Lodia answers in status and deletes the request at its
-// deadline.
+// KubeconfigRequest asks for a short-lived kubeconfig in a user's name for the
+// request's public key, whoever made it. Lodia answers in status and deletes
+// the request at its deadline.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=kcr
@@ -43,17 +43,18 @@ type KubeconfigRequestList struct {
 	Items           []KubeconfigRequest `json:"items"`
 }
 
-// KubeconfigRequestSpec is who asks for access to which ControlPlane, with
-// which key, and for how long.
+// KubeconfigRequestSpec is whose access to which ControlPlane is asked for,
+// with which key, and for how long.
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="a KubeconfigRequest cannot change; create another"
 type KubeconfigRequestSpec struct {
 	// controlPlaneRef names a ControlPlane in this namespace.
 	// +required
 	ControlPlaneRef LocalReference `json:"controlPlaneRef,omitzero"`
 
-	// username is the requester's own username, which the admission policy
-	// kubeconfigrequests.lodia.io requires; the certificate's user is
-	// lodia:user:<username>.
+	// username is the requester's own username, or any user's for a requester
+	// that may create controlplanes/userkubeconfig for the ControlPlane, as the
+	// admission policy kubeconfigrequests.lodia.io requires; the certificate's
+	// user is lodia:user:<username>.
 	// +required
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=512
