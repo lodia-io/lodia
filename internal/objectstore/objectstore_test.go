@@ -759,22 +759,62 @@ func TestAPageLongerThanTheDecodersFirstReadIsDeletedWhole(t *testing.T) {
 	}
 }
 
-func TestAnAnswerThatDoesNotParseBeforeItsRootIsAFailureAndNotARefusal(t *testing.T) {
+func TestAnAnswerNotWellFormedBeforeItsRootIsRefused(t *testing.T) {
+	for _, answer := range []struct{ name, body string }{
+		{"JSON holding &", `{"next":"/x?a=1&b=2"}`},
+		{"minified HTML", `<!doctype html><html lang=en>`},
+		{"text holding &", "OK & fine"},
+		{"text holding <", "1 < 2"},
+	} {
+		for _, l := range listings {
+			t.Run(l.name+" answered with "+answer.name, func(t *testing.T) {
+				f := l.store(t)
+				f.replace[l.operation] = func(string) string { return answer.body }
+				progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
+				l.refusedAndUntouched(t, f, progress, err, "it is not well-formed XML before its root")
+			})
+		}
+	}
+}
+
+func TestABodyTheTransportCutsBeforeItsRootIsAFailureAndNotARefusal(t *testing.T) {
 	for _, l := range listings {
 		t.Run(l.name, func(t *testing.T) {
 			f := l.store(t)
-			f.replace[l.operation] = func(body string) string {
-				return `<?xml version="1.0" encoding="ISO-8859-1"?>` + body
-			}
+			f.replace[l.operation] = func(string) string { return `<?xml version="1.0" encoding="UTF-8"?><` + l.root + ` xmlns="` }
+			f.declared[l.operation] = 1024
 			progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
 			var r *objectstore.Refused
-			if err == nil || errors.As(err, &r) || !strings.Contains(err.Error(), "ISO-8859-1") {
-				t.Fatalf("got %v, want the failure to decode the answer", err)
+			if err == nil || errors.As(err, &r) || !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("got %v, want a failure to read the answer", err)
 			}
 			if progress.Empty {
 				t.Error("Delete says the prefix is empty after an answer it could not read")
 			}
+			untouched(t, f)
 		})
+	}
+}
+
+func TestAnXMLDeclarationTheDecoderRefusesIsAFailureAndNotARefusal(t *testing.T) {
+	for _, declaration := range []struct{ name, text, cause string }{
+		{"an encoding it cannot read", `<?xml version="1.0" encoding="ISO-8859-1"?>`, "ISO-8859-1"},
+		{"version 1.1", `<?xml version="1.1"?>`, "unsupported version"},
+	} {
+		for _, l := range listings {
+			t.Run(l.name+" answered with "+declaration.name, func(t *testing.T) {
+				f := l.store(t)
+				f.replace[l.operation] = func(body string) string { return declaration.text + body }
+				progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
+				var r *objectstore.Refused
+				if err == nil || errors.As(err, &r) || !strings.Contains(err.Error(), declaration.cause) {
+					t.Fatalf("got %v, want the failure to decode the answer", err)
+				}
+				if progress.Empty {
+					t.Error("Delete says the prefix is empty after an answer it could not read")
+				}
+			})
+		}
 	}
 }
 

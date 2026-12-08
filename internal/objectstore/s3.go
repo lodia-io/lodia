@@ -240,10 +240,11 @@ func listObjects(ctx context.Context, client *s3.Client, bucket, prefix string, 
 }
 
 // answersWith adds a middleware to one listing call that refuses a 2xx answer
-// whose XML root is neither root nor Error: the SDK reads an answer by the
-// names of its elements whatever its root, Error aside, which it takes for a
-// 500, so an empty, text or JSON body, or XML of another kind, reads as an
-// empty page.
+// that is not well-formed XML before its root, or whose XML root is neither
+// root nor Error: the SDK reads an answer by the names of its elements
+// whatever its root, Error aside, which it takes for a 500, so an empty body,
+// text or JSON without < or &, or XML of another kind, reads as an empty page,
+// and it fails one that is not well formed before its root.
 func answersWith(root, prefix string) func(*s3.Options) {
 	return func(options *s3.Options) {
 		options.APIOptions = append(options.APIOptions, func(stack *middleware.Stack) error {
@@ -254,7 +255,10 @@ func answersWith(root, prefix string) func(*s3.Options) {
 
 // listingRoot is added at the end of the deserialize step, which runs from its
 // end back, so that it reads the answer before the operation's deserializer.
-// A 2xx answer whose root is Error is left to the SDK, which takes it for a 500.
+// A 2xx answer whose root is Error is left to the SDK, which takes it for a
+// 500, and so is one whose body fails to read or whose XML declaration the
+// decoder refuses, an encoding it cannot read or a version other than 1.0;
+// one that is not well formed before its root is refused.
 type listingRoot struct {
 	root, prefix string
 }
@@ -269,6 +273,7 @@ func (m *listingRoot) HandleDeserialize(ctx context.Context, in middleware.Deser
 	}
 	var read bytes.Buffer
 	start, err := smithyxml.FetchRootElement(xml.NewDecoder(io.TeeReader(response.Body, &read)))
+	_, malformed := errors.AsType[*xml.SyntaxError](err)
 	response.Body = struct {
 		io.Reader
 		io.Closer
@@ -281,9 +286,9 @@ func (m *listingRoot) HandleDeserialize(ctx context.Context, in middleware.Deser
 		found = fmt.Sprintf("its root is %q", start.Name.Local)
 	case errors.Is(err, io.EOF):
 		found = "it holds no XML element"
+	case malformed:
+		found = "it is not well-formed XML before its root"
 	default:
-		// An answer that breaks off or is not well formed before its first
-		// element is the SDK's to fail, as a failure and not a refusal.
 		return out, metadata, nil
 	}
 	return out, metadata, notListing(fmt.Sprintf("%s under %q was not answered with a %s: %s", middleware.GetOperationName(ctx), m.prefix, m.root, found))

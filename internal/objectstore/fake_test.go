@@ -36,6 +36,7 @@ type fakeS3 struct {
 	sticky       map[string]bool
 	ignorePrefix bool
 	replace      map[string]func(string) string
+	declared     map[string]int
 	block        chan struct{}
 	requests     []string
 	signed       []string
@@ -63,7 +64,7 @@ type canned struct {
 
 func newFakeS3(t *testing.T) *fakeS3 {
 	t.Helper()
-	f := &fakeS3{bucket: bucket, page: 1000, keyErrors: map[string]string{}, sticky: map[string]bool{}, failing: map[string]failure{}, canned: map[string]canned{}, replace: map[string]func(string) string{}}
+	f := &fakeS3{bucket: bucket, page: 1000, keyErrors: map[string]string{}, sticky: map[string]bool{}, failing: map[string]failure{}, canned: map[string]canned{}, replace: map[string]func(string) string{}, declared: map[string]int{}}
 	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.Close)
 	return f
@@ -239,6 +240,9 @@ func (f *fakeS3) replyList(w http.ResponseWriter, operation, body string) {
 	}
 	identify(w)
 	w.Header().Set("Content-Type", "application/xml")
+	if length, ok := f.declared[operation]; ok {
+		w.Header().Set("Content-Length", strconv.Itoa(length))
+	}
 	_, _ = io.WriteString(w, replace(body))
 }
 
