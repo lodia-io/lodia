@@ -6,7 +6,7 @@ Lodia runs Kubernetes control planes as pods on a management cluster, one per te
 Each control plane is an ordinary set of Deployments with an etcd of its own, described by one `ControlPlane` object; six independent controllers keep it certified, stored, running, reachable and up to date, and keep the tenant's workloads alive when the path to its nodes breaks.
 
 ```sh
-helm install lodia oci://ghcr.io/lodia-io/charts/lodia --version 0.1.0-alpha.2 -n lodia-system --create-namespace
+helm install lodia oci://ghcr.io/lodia-io/charts/lodia --version 0.1.0-alpha.3 -n lodia-system --create-namespace
 ```
 
 [Installation](docs/README.md#installation) lists what the management cluster needs first and how to verify the release.

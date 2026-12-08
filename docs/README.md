@@ -570,7 +570,7 @@ A release publishes it at `oci://ghcr.io/lodia-io/charts/lodia`, at the release'
 Helm resolves a chart that no `--version` names to the newest release and skips every pre-release ([tag.go](https://github.com/helm/helm/blob/v4.3.1/pkg/registry/tag.go#L27-L29), [constraints.go](https://github.com/Masterminds/semver/blob/v3.5.0/constraints.go#L521-L526)), so the command names the version:
 
 ```sh
-helm install lodia oci://ghcr.io/lodia-io/charts/lodia --version 0.1.0-alpha.2 -n lodia-system --create-namespace
+helm install lodia oci://ghcr.io/lodia-io/charts/lodia --version 0.1.0-alpha.3 -n lodia-system --create-namespace
 ```
 
 On GKE, create the namespace and a ResourceQuota in it before the install, since the operator runs at `system-cluster-critical`.
