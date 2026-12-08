@@ -451,6 +451,72 @@ func TestReadyDuringDeletion(t *testing.T) {
 	setFinalizers(t, cp)
 }
 
+func TestReadyNamesWhatHoldsADeletion(t *testing.T) {
+	const (
+		hold    = "test.lodia.io/hold"
+		deleted = "the ControlPlane is being deleted"
+		etcd    = deleted + ": the Etcd goes first, then its snapshots and its claims as the class says"
+		store   = deleted + ": deleting its snapshots at S3 store.example.com/bucket/prefix"
+	)
+	cp := controlPlane(t, "v1.35.0")
+	progressing := func(reason string) error {
+		if c := condition(t, cp, lodiav1alpha1.ConditionProgressing); c == nil || c.Status != metav1.ConditionFalse || c.Reason != reason {
+			return fmt.Errorf("Progressing is %+v, want False %s", c, reason)
+		}
+		return nil
+	}
+	setFinalizers(t, cp, lodiav1alpha1.DatastoreFinalizer, hold)
+	for _, conditionType := range readiness {
+		setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
+	}
+	testenv.Eventually(t, func() error {
+		return expectReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady,
+			"CertificatesReady, DatastoreReady, APIServerReady, AccessReady, AddonsApplied, Reachable and ControllersLeading are True", 1, 1)
+	})
+
+	if err := k8s.Delete(t.Context(), get(t, cp)); err != nil {
+		t.Fatal(err)
+	}
+	testenv.Eventually(t, func() error {
+		if err := expectReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, deleted, 2, 1); err != nil {
+			return err
+		}
+		return progressing(lodiav1alpha1.ReasonDeleting)
+	})
+
+	setCondition(t, cp, lodiav1alpha1.ConditionDatastoreReady, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, etcd)
+	testenv.Eventually(t, func() error {
+		return expectReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, "DatastoreReady: "+etcd, 2, 1)
+	})
+	setCondition(t, cp, lodiav1alpha1.ConditionDatastoreReady, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, store)
+	testenv.Eventually(t, func() error {
+		return expectReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, "DatastoreReady: "+store, 2, 1)
+	})
+	setCondition(t, cp, lodiav1alpha1.ConditionDatastoreReady, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, store)
+	expectNoWrite(t, cp, lodiav1alpha1.ConditionReady, lodiav1alpha1.ReasonDeleting)
+
+	update(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) })
+	testenv.Eventually(t, func() error {
+		if err := expectReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, deleted+": the deletion waits until spec.paused is false", 3, 1); err != nil {
+			return err
+		}
+		return progressing(lodiav1alpha1.ReasonPaused)
+	})
+	update(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(false) })
+	testenv.Eventually(t, func() error {
+		if err := expectReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, "DatastoreReady: "+store, 4, 1); err != nil {
+			return err
+		}
+		return progressing(lodiav1alpha1.ReasonDeleting)
+	})
+
+	setFinalizers(t, cp, hold)
+	testenv.Eventually(t, func() error {
+		return expectReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, deleted+": the finalizer lodia.io/datastore is gone, and the ControlPlane stays until these finalizers are removed: "+hold, 4, 1)
+	})
+	setFinalizers(t, cp)
+}
+
 func TestReadyInGatewayModeTakesRoutesReadyFirst(t *testing.T) {
 	const allTrue = "RoutesReady, CertificatesReady, DatastoreReady, APIServerReady, AccessReady, AddonsApplied, Reachable and ControllersLeading are True"
 	cp := controlPlaneBehind(t, "v1.37.1", gateway())

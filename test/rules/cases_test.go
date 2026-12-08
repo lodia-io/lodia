@@ -171,12 +171,21 @@ func controlPlaneDeletionStuck() []testCase {
 		{
 			name: alert + " at its for, and never while paused",
 			series: join(
-				reason("deleting", "Ready", "Deleting", "1x70"),
+				reason("deleting", "Ready", "Deleting", "1x70"), reason("deleting", "Progressing", "Deleting", "1x70"),
 				reason("paused", "Ready", "Deleting", "1x70"), reason("paused", "Progressing", "Paused", "1x70"),
 				reason("ready", "Ready", "Ready", "1x70"),
 				join(reason("deleting", "Ready", "Deleting", "1x70"), reason("deleting", "Progressing", "Paused", "1x70")).in("tenants-b"),
 			),
 			checks: []check{{1770, alert, nil}, {1800, alert, []alertLabels{tenantAlert("deleting")}}},
+		},
+		{
+			name: alert + " fires 30 minutes after a pause ends during the deletion",
+			series: join(
+				reason("unpaused", "Ready", "Deleting", "1x110"),
+				reason("unpaused", "Progressing", "Paused", "1x40 stale"), reason("unpaused", "Progressing", "Deleting", "_x41 1x69"),
+			),
+			checks: []check{{3000, alert, nil}, {3030, alert, []alertLabels{tenantAlert("unpaused")}}},
+			asIs:   true,
 		},
 		failover(alert, tenantAlert("a"), 1800, reason("a", "Ready", "Deleting", "1")),
 	}

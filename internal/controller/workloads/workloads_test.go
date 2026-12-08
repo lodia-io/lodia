@@ -590,9 +590,10 @@ func TestTheSpecIsRendered(t *testing.T) {
 		"--controllers=*,bootstrap-signer-controller,token-cleaner-controller,-ttl-controller")
 }
 
-func TestEveryFlagLodiaRendersIsRefusedOrMerged(t *testing.T) {
+func TestEveryFlagLodiaRendersIsRefusedMergedOrOverridden(t *testing.T) {
 	cp := running(t)
 	merged := map[string]bool{"enable-admission-plugins": true, "controllers": true, "api-audiences": true}
+	overridden := map[string]bool{"cluster-signing-duration": true}
 	const (
 		sets     = "Lodia sets this flag"
 		defaults = "Lodia relies on this flag's default"
@@ -620,7 +621,7 @@ func TestEveryFlagLodiaRendersIsRefusedOrMerged(t *testing.T) {
 	for component, c := range components {
 		flags := maps.Clone(c.alsoRefused)
 		for _, arg := range deployment(t, cp, component).Spec.Template.Spec.Containers[0].Command[1:] {
-			if name, _, _ := strings.Cut(strings.TrimPrefix(arg, "--"), "="); !merged[name] {
+			if name, _, _ := strings.Cut(strings.TrimPrefix(arg, "--"), "="); !merged[name] && !overridden[name] {
 				flags[name] = sets
 			}
 		}

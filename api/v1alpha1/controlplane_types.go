@@ -455,18 +455,25 @@ type Component struct {
 	// cert-dir and enable-hostpath-provisioner, which write to the pod's
 	// filesystem, whose root is read-only; help, which ends the process; and
 	// version, which ends it or, given as vX.Y.Z, sets the version it reports
-	// while it runs on. It checks the values of the node mask sizes and of
-	// controllers. Every other flag and value is
+	// while it runs on. It checks the values of the node mask sizes, of
+	// controllers and of cluster-signing-duration. Every other flag and value is
 	// passed as written, and a flag or a value the component refuses makes it
 	// exit, which APIServerReady names by its code and reason, the error in
-	// the container's log. controllers merges: its entries follow Lodia's. featureGates sets
-	// feature-gates.
+	// the container's log. controllers merges: its entries follow Lodia's, and
+	// may turn off csrapproving, the approver of kubelet client certificates:
+	// with it off, a kubelet client certificate, a new node's or a renewal, is
+	// approved only by a subject the tenant's RBAC lets approve one, the
+	// platform's approver or a cluster-admin of the tenant, and the controller
+	// manager signs what either approves. cluster-signing-duration is how long
+	// the controller manager signs kubelet client certificates for, 720h
+	// without it, and a platform may only shorten it, to 10m at the least.
+	// featureGates sets feature-gates.
 	// +optional
 	// +listType=map
 	// +listMapKey=name
 	// +kubebuilder:validation:MaxItems=64
 	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name.matches('^[a-z0-9]+(-[a-z0-9]+)*$'))",message="a name must be a flag's name as the component spells it: lowercase letters and digits in words joined by single dashes"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['allocate-node-cidrs', 'authentication-kubeconfig', 'authorization-kubeconfig', 'bind-address', 'client-ca-file', 'cluster-cidr', 'cluster-name', 'cluster-signing-duration', 'cluster-signing-kubelet-client-cert-file', 'cluster-signing-kubelet-client-key-file', 'feature-gates', 'kubeconfig', 'leader-elect', 'leader-elect-lease-duration', 'leader-elect-renew-deadline', 'leader-elect-resource-lock', 'leader-elect-resource-name', 'leader-elect-resource-namespace', 'leader-elect-retry-period', 'node-monitor-grace-period', 'node-monitor-period', 'requestheader-client-ca-file', 'root-ca-file', 'service-cluster-ip-range', 'use-service-account-credentials'])",message="Lodia sets this flag"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['allocate-node-cidrs', 'authentication-kubeconfig', 'authorization-kubeconfig', 'bind-address', 'client-ca-file', 'cluster-cidr', 'cluster-name', 'cluster-signing-kubelet-client-cert-file', 'cluster-signing-kubelet-client-key-file', 'feature-gates', 'kubeconfig', 'leader-elect', 'leader-elect-lease-duration', 'leader-elect-renew-deadline', 'leader-elect-resource-lock', 'leader-elect-resource-name', 'leader-elect-resource-namespace', 'leader-elect-retry-period', 'node-monitor-grace-period', 'node-monitor-period', 'requestheader-client-ca-file', 'root-ca-file', 'service-cluster-ip-range', 'use-service-account-credentials'])",message="Lodia sets this flag"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['authorization-always-allow-paths', 'cidr-allocator-type', 'emulated-version', 'min-compatibility-version', 'secure-port'])",message="Lodia relies on this flag's default"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['cluster-signing-cert-file', 'cluster-signing-key-file', 'master', 'service-account-private-key-file'])",message="this flag conflicts with one Lodia sets"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['allow-metric-labels-manifest', 'cloud-config', 'cluster-signing-kube-apiserver-client-cert-file', 'cluster-signing-kube-apiserver-client-key-file', 'cluster-signing-kubelet-serving-cert-file', 'cluster-signing-kubelet-serving-key-file', 'cluster-signing-legacy-unknown-cert-file', 'cluster-signing-legacy-unknown-key-file', 'leader-migration-config', 'pv-recycler-pod-template-filepath-hostpath', 'pv-recycler-pod-template-filepath-nfs', 'tls-cert-file', 'tls-private-key-file', 'tls-sni-cert-key'])",message="this flag names a file, and the pod holds no file a tenant chooses"
@@ -476,7 +483,8 @@ type Component struct {
 	// +kubebuilder:validation:XValidation:rule="self.all(a, !(a.name in ['node-cidr-mask-size', 'node-cidr-mask-size-ipv6']) || int(a.value) <= 128)",message="a node mask size is at most 128, the length of an IPv6 address: kube-controller-manager allocates no node range from a longer mask, and says nothing"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['help', 'version'])",message="this flag makes the component exit, or report another version than the one it runs"
 	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'controllers' || a.value.matches('^([*]|-?[a-z0-9]+(-[a-z0-9]+)*)(,([*]|-?[a-z0-9]+(-[a-z0-9]+)*))*$'))",message="controllers is names of controllers, each perhaps after a dash, or *, joined by commas, and nothing else, since kube-controller-manager reads it as CSV"
-	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'controllers' || !a.value.matches('(^|,)-(certificatesigningrequest-signing-controller|csrsigning|certificatesigningrequest-approving-controller|csrapproving|bootstrap-signer-controller|bootstrapsigner|token-cleaner-controller|tokencleaner|root-ca-certificate-publisher-controller|root-ca-cert-publisher)(,|$)'))",message="controllers cannot turn off a controller nodes join by: the CSR signer and approver, the bootstrap signer, the token cleaner and the root CA publisher"
+	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'controllers' || !a.value.matches('(^|,)-(certificatesigningrequest-signing-controller|csrsigning|bootstrap-signer-controller|bootstrapsigner|token-cleaner-controller|tokencleaner|root-ca-certificate-publisher-controller|root-ca-cert-publisher)(,|$)'))",message="controllers cannot turn off a controller nodes join by: the CSR signer, the bootstrap signer, the token cleaner and the root CA publisher"
+	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'cluster-signing-duration' || a.value.matches('^[-+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$') && duration(a.value) >= duration('10m') && duration(a.value) <= duration('720h'))",message="cluster-signing-duration is a duration as Go's time.ParseDuration reads it, at least 10m, the least certificates.k8s.io/v1 takes for a CSR's expirationSeconds, and at most 720h, the 30 days Lodia signs kubelet client certificates for without it"
 	ExtraArgs []Arg `json:"extraArgs,omitempty"`
 
 	// featureGates are passed to the component, each under its gate's bare

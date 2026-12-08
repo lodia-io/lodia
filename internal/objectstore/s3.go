@@ -4,12 +4,15 @@
 package objectstore
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"path"
@@ -19,10 +22,14 @@ import (
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
+	smithyxml "github.com/aws/smithy-go/encoding/xml"
+	"github.com/aws/smithy-go/middleware"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
 // S3Credentials are an S3 store's credentials as the sidecar of
@@ -205,7 +212,7 @@ func deleteS3(ctx context.Context, location Location, credentials Credentials) (
 func listObjects(ctx context.Context, client *s3.Client, bucket, prefix string, versioned bool) ([]s3types.ObjectIdentifier, error) {
 	var objects []s3types.ObjectIdentifier
 	if versioned {
-		page, err := client.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: &bucket, Prefix: &prefix})
+		page, err := client.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: &bucket, Prefix: &prefix}, answersWith("ListVersionsResult", prefix))
 		if err != nil {
 			return nil, err
 		}
@@ -216,7 +223,7 @@ func listObjects(ctx context.Context, client *s3.Client, bucket, prefix string, 
 			objects = append(objects, s3types.ObjectIdentifier{Key: marker.Key, VersionId: marker.VersionId})
 		}
 	} else {
-		page, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: &bucket, Prefix: &prefix})
+		page, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: &bucket, Prefix: &prefix}, answersWith("ListBucketResult", prefix))
 		if err != nil {
 			return nil, err
 		}
@@ -231,6 +238,67 @@ func listObjects(ctx context.Context, client *s3.Client, bucket, prefix string, 
 	}
 	return objects, nil
 }
+
+// answersWith adds a middleware to one listing call that refuses a 2xx answer
+// that is not well-formed XML before its root, or whose XML root is neither
+// root nor Error: the SDK reads an answer by the names of its elements
+// whatever its root, Error aside, which it takes for a 500, so an empty body,
+// text or JSON without < or &, or XML of another kind, reads as an empty page,
+// and it fails one that is not well formed before its root.
+func answersWith(root, prefix string) func(*s3.Options) {
+	return func(options *s3.Options) {
+		options.APIOptions = append(options.APIOptions, func(stack *middleware.Stack) error {
+			return stack.Deserialize.Add(&listingRoot{root: root, prefix: prefix}, middleware.After)
+		})
+	}
+}
+
+// listingRoot is added at the end of the deserialize step, which runs from its
+// end back, so that it reads the answer before the operation's deserializer.
+// A 2xx answer whose root is Error is left to the SDK, which takes it for a
+// 500, and so is one whose body fails to read or whose XML declaration the
+// decoder refuses, an encoding it cannot read or a version other than 1.0;
+// one that is not well formed before its root is refused.
+type listingRoot struct {
+	root, prefix string
+}
+
+func (*listingRoot) ID() string { return "ListingRoot" }
+
+func (m *listingRoot) HandleDeserialize(ctx context.Context, in middleware.DeserializeInput, next middleware.DeserializeHandler) (middleware.DeserializeOutput, middleware.Metadata, error) {
+	out, metadata, err := next.HandleDeserialize(ctx, in)
+	response, ok := out.RawResponse.(*smithyhttp.Response)
+	if err != nil || !ok || response.StatusCode < 200 || response.StatusCode >= 300 {
+		return out, metadata, err
+	}
+	var read bytes.Buffer
+	start, err := smithyxml.FetchRootElement(xml.NewDecoder(io.TeeReader(response.Body, &read)))
+	_, malformed := errors.AsType[*xml.SyntaxError](err)
+	response.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(&read, response.Body), response.Body}
+	var found string
+	switch {
+	case err == nil && (start.Name.Local == m.root || strings.EqualFold(start.Name.Local, "Error")):
+		return out, metadata, nil
+	case err == nil:
+		found = fmt.Sprintf("its root is %q", start.Name.Local)
+	case errors.Is(err, io.EOF):
+		found = "it holds no XML element"
+	case malformed:
+		found = "it is not well-formed XML before its root"
+	default:
+		return out, metadata, nil
+	}
+	return out, metadata, notListing(fmt.Sprintf("%s under %q was not answered with a %s: %s", middleware.GetOperationName(ctx), m.prefix, m.root, found))
+}
+
+// notListing is an answer that is neither the listing asked nor an error
+// answer; done turns it into a refusal.
+type notListing string
+
+func (n notListing) Error() string { return string(n) }
 
 // under refuses a listed key outside prefix, so that a store or a gateway
 // that ignores a listing's prefix has nothing of another object deleted.
@@ -253,15 +321,20 @@ func deleteObjects(ctx context.Context, client *s3.Client, bucket string, object
 		}
 		deleted += len(batch) - len(out.Errors)
 		if len(out.Errors) > 0 {
-			return deleted, keyErrors(out.Errors)
+			return deleted, keyErrors(out.Errors, out.ResultMetadata)
 		}
 	}
 	return deleted, nil
 }
 
 // keyErrors is the first refusal among a DeleteObjects answer's errors, or a
-// failure naming the first error.
-func keyErrors(errs []s3types.Error) error {
+// failure naming the first error. Neither message holds how many keys the
+// answer failed, which changes as keys go while the cause stays; Err and Error
+// hold it for the log, with the IDs of the answer, which its errors lack.
+func keyErrors(errs []s3types.Error, answer middleware.Metadata) error {
+	requestID, _ := awsmiddleware.GetRequestIDMetadata(answer)
+	hostID, _ := s3.GetHostIDMetadata(answer)
+	ids := fmt.Sprintf("RequestID: %s, HostID: %s", requestID, hostID)
 	describe := func(e s3types.Error) string {
 		key := aws.ToString(e.Key)
 		if version := aws.ToString(e.VersionId); version != "" {
@@ -271,16 +344,31 @@ func keyErrors(errs []s3types.Error) error {
 	}
 	for _, e := range errs {
 		if refusal(aws.ToString(e.Code), 0) {
-			return &Refused{Code: aws.ToString(e.Code), Message: fmt.Sprintf("%d of the keys were not deleted, the first refused %s", len(errs), describe(e))}
+			return &Refused{
+				Code:    aws.ToString(e.Code),
+				Message: "keys were not deleted, the first refused " + describe(e),
+				Err:     fmt.Errorf("%d of the keys were not deleted, the first refused %s (%s)", len(errs), describe(e), ids),
+			}
 		}
 	}
-	return fmt.Errorf("%d of the keys were not deleted, the first %s: %s", len(errs), aws.ToString(errs[0].Code), describe(errs[0]))
+	first := errs[0]
+	return &keyFailure{code: aws.ToString(first.Code), message: aws.ToString(first.Message), text: fmt.Sprintf("%d of the keys were not deleted, the first %s: %s (%s)", len(errs), aws.ToString(first.Code), describe(first), ids)}
 }
+
+// keyFailure is the first error of a DeleteObjects answer that is no refusal:
+// Quote reads its code and message, Error names the count and the key.
+type keyFailure struct {
+	code, message, text string
+}
+
+func (k *keyFailure) Error() string        { return k.text }
+func (k *keyFailure) ErrorCode() string    { return k.code }
+func (k *keyFailure) ErrorMessage() string { return k.message }
 
 // abortUploads aborts the incomplete multipart uploads under prefix, at
 // most a page of 1,000, and says how many.
 func abortUploads(ctx context.Context, client *s3.Client, bucket, prefix string) (int, error) {
-	page, err := client.ListMultipartUploads(ctx, &s3.ListMultipartUploadsInput{Bucket: &bucket, Prefix: &prefix})
+	page, err := client.ListMultipartUploads(ctx, &s3.ListMultipartUploadsInput{Bucket: &bucket, Prefix: &prefix}, answersWith("ListMultipartUploadsResult", prefix))
 	if err != nil {
 		return 0, err
 	}
@@ -306,15 +394,24 @@ func abortUploads(ctx context.Context, client *s3.Client, bucket, prefix string)
 // (gardener-extension-provider-aws@v1.76.2 pkg/aws/client/client.go#L354-L366);
 // a refusal is Refused, and so is a listing answered with 400 whatever its
 // code, as a store answers a prefix it would refuse a key under, which no
-// retry changes; anything else is the error, which the reconciler retries
-// with its backoff. A call that ran out of its budget returns what it did.
+// retry changes, and so is an answer that is neither the listing asked nor an
+// error answer; anything else is the error, which the reconciler retries with
+// its backoff. A call that ran out of its budget returns what it did, or
+// an error when it did nothing, since a store that never answers would else
+// read as a deletion in progress.
 func done(ctx context.Context, progress Progress, err error) (Progress, error) {
 	select {
 	case <-ctx.Done():
 		if errors.Is(err, context.DeadlineExceeded) {
+			if progress.Deleted == 0 {
+				return progress, &stalled{budget: budget, cause: err}
+			}
 			return progress, nil
 		}
 	default:
+	}
+	if n, ok := errors.AsType[notListing](err); ok {
+		return progress, &Refused{Code: "ListingNotAsked", Message: n.Error(), Err: err}
 	}
 	var api smithy.APIError
 	status := 0
@@ -327,9 +424,13 @@ func done(ctx context.Context, progress Progress, err error) (Progress, error) {
 	case errors.As(err, &api) && api.ErrorCode() == "NoSuchBucket":
 		return Progress{Empty: true, Deleted: progress.Deleted}, nil
 	case errors.As(err, &api) && (refusal(api.ErrorCode(), status) || badListing):
-		return progress, &Refused{Code: api.ErrorCode(), Message: api.ErrorMessage()}
+		return progress, &Refused{Code: api.ErrorCode(), Message: api.ErrorMessage(), Err: err}
 	case refusal("", status) || badListing:
-		return progress, &Refused{Code: strconv.Itoa(status), Message: err.Error()}
+		message := http.StatusText(status)
+		if message == "" {
+			message = "HTTP status " + strconv.Itoa(status)
+		}
+		return progress, &Refused{Code: strconv.Itoa(status), Message: message, Err: err}
 	}
 	return progress, err
 }

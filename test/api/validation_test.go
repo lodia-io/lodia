@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/certs"
 )
 
 var (
@@ -517,6 +518,9 @@ func TestExtraArgsAreAListOfFlagsByName(t *testing.T) {
 		{"merged flags beside others", "apiServer", []any{arg("max-requests-inflight", "800"), arg("enable-admission-plugins", "PodSecurity"), arg("api-audiences", "sts.amazonaws.com")}, ""},
 		{"controllers beside another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("controllers", "-ttl-controller")}, ""},
 		{"controllers turning off the signer beside another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("controllers", "-csrsigning")}, "controllers cannot turn off a controller nodes join by"},
+		{"controllers turning off csrapproving beside another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("controllers", "-csrapproving")}, ""},
+		{"a signing duration within its bounds beside another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("cluster-signing-duration", "24h")}, ""},
+		{"a signing duration out of its bounds beside another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("cluster-signing-duration", "721h")}, "cluster-signing-duration is a duration as Go's time.ParseDuration reads it"},
 		{"a node mask size after another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("node-cidr-mask-size", "33")}, "node-cidr-mask-size beside an IPv4 pod range is at most 32"},
 		{"a node mask size wider than the pod range after another flag", "controllerManager", []any{arg("terminated-pod-gc-threshold", "100"), arg("node-cidr-mask-size", "8")}, "kube-controller-manager refuses a pod range narrower than the node mask of its family"},
 	} {
@@ -573,6 +577,8 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 		named    = "controllers is names of controllers"
 		heard    = "api-audiences is audiences joined by commas, none empty and none holding a quote or a blank"
 		joining  = "controllers cannot turn off a controller nodes join by"
+		signing  = "cluster-signing-duration is a duration as Go's time.ParseDuration reads it, at least 10m, the least certificates.k8s.io/v1 takes for a CSR's expirationSeconds, and at most 720h"
+		reaches  = "evaluating rule: " + signing
 		ready    = "runtime-config cannot turn off a group version kube-apiserver needs to become ready, or a resource of one"
 		leader   = "CoordinatedLeaderElection on the scheduler needs it on kube-apiserver too"
 		elects   = "controllerManager.featureGates sets CoordinatedLeaderElection, which apiServer.featureGates must set to the same value"
@@ -762,14 +768,53 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 		{"controllers turning off the signer before another", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"controllers": "-certificatesigningrequest-signing-controller,-ttl"})}, joining},
 		{"controllers turning off certificatesigningrequest-signing-controller", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"controllers": "-certificatesigningrequest-signing-controller"})}, joining},
 		{"controllers turning off csrsigning", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"controllers": "-csrsigning"})}, joining},
-		{"controllers turning off certificatesigningrequest-approving-controller", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"controllers": "-certificatesigningrequest-approving-controller"})}, joining},
-		{"controllers turning off csrapproving", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"controllers": "-csrapproving"})}, joining},
+		{"controllers turning off certificatesigningrequest-approving-controller", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"controllers": "-certificatesigningrequest-approving-controller"})}, ""},
+		{"controllers turning off csrapproving", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"controllers": "-csrapproving"})}, ""},
 		{"controllers turning off bootstrap-signer-controller", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"controllers": "-bootstrap-signer-controller"})}, joining},
 		{"controllers turning off bootstrapsigner", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"controllers": "-bootstrapsigner"})}, joining},
 		{"controllers turning off token-cleaner-controller", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"controllers": "-token-cleaner-controller"})}, joining},
 		{"controllers turning off tokencleaner", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"controllers": "-tokencleaner"})}, joining},
 		{"controllers turning off root-ca-certificate-publisher-controller", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"controllers": "-root-ca-certificate-publisher-controller"})}, joining},
 		{"controllers turning off root-ca-cert-publisher", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"controllers": "-root-ca-cert-publisher"})}, joining},
+		{"controllers turning off csrapproving before csrsigning", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"controllers": "-csrapproving,-csrsigning"})}, joining},
+		{"controllers turning off csrsigning before csrapproving", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"controllers": "-csrsigning,-csrapproving"})}, joining},
+		{"controllers turning off csrapproving and the TTL controller", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"controllers": "-csrapproving,-ttl"})}, ""},
+		{"cluster-signing-duration of the least a CSR may ask for", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "10m"})}, ""},
+		{"cluster-signing-duration of a day", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "24h"})}, ""},
+		{"cluster-signing-duration of a day with a sign", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "+24h"})}, ""},
+		{"cluster-signing-duration of a day in seconds", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "86400s"})}, ""},
+		{"cluster-signing-duration of two hours and a half as a fraction", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "2.5h"})}, ""},
+		{"cluster-signing-duration of the least a CSR may ask for in milliseconds", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "600000ms"})}, ""},
+		{"cluster-signing-duration of the least a CSR may ask for in microseconds", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "600000000us"})}, ""},
+		{"cluster-signing-duration of the least a CSR may ask for in microseconds spelled with the micro sign", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "600000000µs"})}, ""},
+		{"cluster-signing-duration of the least a CSR may ask for in microseconds spelled with the Greek mu", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "600000000μs"})}, ""},
+		{"cluster-signing-duration of the least a CSR may ask for in nanoseconds", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "600000000000ns"})}, ""},
+		{"cluster-signing-duration of half an hour as a fraction without a leading digit", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": ".5h"})}, ""},
+		{"cluster-signing-duration of the 30 days Lodia signs for", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "720h"})}, ""},
+		{"cluster-signing-duration of the 30 days as Go prints them", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "720h0m0s"})}, ""},
+		{"cluster-signing-duration of the 30 days in minutes", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "43200m"})}, ""},
+		{"cluster-signing-duration of Lodia's own lifetime", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": certs.KubeletClientLifetime.String()})}, ""},
+		{"cluster-signing-duration of a second short of the least a CSR may ask for", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "9m59s"})}, signing},
+		{"cluster-signing-duration of nine minutes", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "9m"})}, signing},
+		{"cluster-signing-duration of a millisecond short of the least a CSR may ask for", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "599999ms"})}, signing},
+		{"cluster-signing-duration of a nanosecond short of the least a CSR may ask for", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "599999999999ns"})}, signing},
+		{"cluster-signing-duration of six minutes as a fraction without a leading digit", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": ".1h"})}, signing},
+		{"cluster-signing-duration of zero", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "0"})}, signing},
+		{"cluster-signing-duration of a negative hour", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "-1h"})}, signing},
+		{"cluster-signing-duration of a negative lifetime of Lodia's own size", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "-720h"})}, signing},
+		{"cluster-signing-duration of an hour over the 30 days", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "721h"})}, signing},
+		{"cluster-signing-duration of a second over the 30 days", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "720h0m1s"})}, signing},
+		{"cluster-signing-duration of a year", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "8760h"})}, signing},
+		{"cluster-signing-duration of more than a Go duration holds", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "2562048h"})}, reaches},
+		{"cluster-signing-duration of a day as a unit", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "1d"})}, signing},
+		{"cluster-signing-duration of a week as a unit", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "1w"})}, signing},
+		{"cluster-signing-duration of an empty duration", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": ""})}, signing},
+		{"cluster-signing-duration of a word", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "soon"})}, signing},
+		{"cluster-signing-duration of an hour without a unit", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "3600"})}, signing},
+		{"cluster-signing-duration of a quoted hour", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "\"1h\""})}, signing},
+		{"cluster-signing-duration of an hour and a half with a space", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "1h 30m"})}, signing},
+		{"cluster-signing-duration of capitals", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": "1H"})}, signing},
+		{"cluster-signing-duration of Lodia's own lifetime and a second", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"cluster-signing-duration": (certs.KubeletClientLifetime + time.Second).String()})}, signing},
 		{"runtime-config apps/v1=true", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "apps/v1=true"})}, ""},
 		{"runtime-config batch/v1=false,api/beta=true", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "batch/v1=false,api/beta=true"})}, ""},
 		{"runtime-config api/alpha=false", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "api/alpha=false"})}, ""},
@@ -875,6 +920,9 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 			expect(t, err, c.want)
 			if c.want == floor && strings.Contains(err.Error(), grammar) {
 				t.Fatalf("the format refused a value the floor refuses: %v", err)
+			}
+			if c.want == signing && strings.Contains(err.Error(), "type conversion error") {
+				t.Fatalf("a value that is no duration reached duration(): %v", err)
 			}
 		})
 	}

@@ -204,18 +204,21 @@ func (r *Reconciler) deleteSnapshots(ctx context.Context, cp *lodiav1alpha1.Cont
 	case errors.Is(err, objectstore.ErrBusy):
 		return 10 * time.Second, report(fmt.Sprintf("its snapshots at %s go once a call to a store is free", at), location)
 	case errors.As(err, &refused):
-		logf.FromContext(ctx).Info("the store refuses to delete the snapshots", "location", at, "code", refused.Code, "message", refused.Message)
+		logf.FromContext(ctx).Info("the store refuses to delete the snapshots", "location", at, "deleted", progress.Deleted, "code", refused.Code, "message", refused.Message, "cause", refused.Err)
 		return time.Minute, report(fmt.Sprintf("the store refuses to delete its snapshots at %s: %s; set the store, its credentials in %s or its policy right%s", at, refused.Error(), name, keep), location)
 	case err != nil:
+		message := fmt.Sprintf("deleting its snapshots at %s failed and is retried: %s", at, objectstore.Quote(err))
+		logf.FromContext(ctx).Info("deleting the snapshots failed", "location", at, "deleted", progress.Deleted)
 		err = fmt.Errorf("delete the snapshots at %s: %w", at, err)
-		if reportErr := report(fmt.Sprintf("deleting its snapshots at %s failed and is retried: %v", at, err), location); reportErr != nil && !errors.As(reportErr, new(conflicted)) {
+		if reportErr := report(message, location); reportErr != nil && !errors.As(reportErr, new(conflicted)) {
 			err = errors.Join(err, reportErr)
 		}
 		return 0, err
 	case !progress.Empty:
-		return time.Second, report(fmt.Sprintf("deleting its snapshots at %s, %d objects, versions and uploads in the last call", at, progress.Deleted), location)
+		logf.FromContext(ctx).Info("deleting the snapshots", "location", at, "deleted", progress.Deleted)
+		return time.Second, report("deleting its snapshots at "+at, location)
 	}
-	logf.FromContext(ctx).Info("deleted the snapshots", "location", at)
+	logf.FromContext(ctx).Info("deleted the snapshots", "location", at, "deleted", progress.Deleted)
 	return 0, report(fmt.Sprintf("its snapshots at %s are deleted, and its claims go as the class says", at), lodiav1alpha1.SnapshotLocation{})
 }
 

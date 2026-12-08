@@ -19,7 +19,7 @@ Each tenant has:
 
 The controller manager signs kubelet client certificates with the kubelet signer intermediate only, through the per-signer flags `--cluster-signing-kubelet-client-cert-file` and `-key-file`; no root CA key is ever mounted into a control plane pod.
 It does not sign other signers' requests.
-kubelet client certificates live 30 days (`--cluster-signing-duration=720h`), and kubelets rotate them on their own ([kube-controller-manager](https://kubernetes.io/docs/reference/command-line-tools-reference/kube-controller-manager/)).
+kubelet client certificates live 30 days (`--cluster-signing-duration=720h`), or less where the platform shortens them ([kubelet-client-certificates](kubelet-client-certificates.md)), and kubelets rotate them on their own ([kube-controller-manager](https://kubernetes.io/docs/reference/command-line-tools-reference/kube-controller-manager/)).
 
 **The kubelet signer** is renewed at two thirds, and replaced when `<cp>-kubelet-signer` holds no usable signer, in three passes of PKI:
 
@@ -64,7 +64,7 @@ Each renewal is a generation of five Secrets ([A tenant namespace](../README.md#
 
 | rotation | Preparing | Prepared → Completing | touches nodes | completes |
 |---|---|---|---|---|
-| client CA | CA₂ joins the API server's client bundle (reloaded); Lodia re-issues every client certificate it holds and the admin kubeconfig from CA₂; the kubelet signer moves under CA₂ (the controller manager reloads signing files) | after one signing duration (30 days) every kubelet has renewed under CA₂; CA₁ leaves the bundle | no | on its own, or at once when asked to complete if the owner accepts losing stale kubeconfigs |
+| client CA | CA₂ joins the API server's client bundle (reloaded); Lodia re-issues every client certificate it holds and the admin kubeconfig from CA₂; the kubelet signer moves under CA₂ (the controller manager reloads signing files) | after 30 days, the longest a kubelet client certificate lives, every kubelet has renewed under CA₂; CA₁ leaves the bundle | no | on its own, or at once when asked to complete if the owner accepts losing stale kubeconfigs |
 | ServiceAccount key | K₂ is published as a verification key; once every replica serves it, and, for a tenant with a public issuer, once its discovery documents have served K₂ for their `max-age=3600`, so that a relying party that honours it holds no key set without K₂, as kube-apiserver waits for its own ([jwt.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/serviceaccount/jwt.go#L258-L261), [public-discovery](public-discovery.md)), K₂ signs and K₁ only verifies | K₁ is dropped after the owner confirms that no client holds an old token | no | when asked to complete |
 | etcd encryption key | E₂ is added, then made first (the API server reloads the configuration every minute); the Tenant controller rewrites every encrypted resource | E₁ is removed | no | on its own |
 | etcd CA, front-proxy CA, tunnel CA | the new CA joins the bundles; certificates are re-issued; etcd and the API server roll where a CA file is read once | the old CA leaves the bundles; the tunnel's sidecars then restart, since a live session is not re-checked when its certificate expires or its CA leaves the pool, and a stolen certificate's sessions would stay open | no | on its own |
