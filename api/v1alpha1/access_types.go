@@ -60,10 +60,12 @@ type KubeconfigRequestSpec struct {
 	// +kubebuilder:validation:XValidation:rule="!self.matches(r'[\\p{Cc}\\x{FFFE}\\x{FFFF}]')",message="must hold no control character"
 	Username string `json:"username,omitempty"`
 
-	// access ClusterAdmin puts the certificate in lodia:cluster-admins, for
-	// which the admission policy requires create on
-	// controlplanes/adminkubeconfig for the ControlPlane; without it the
-	// certificate carries the user only.
+	// access ClusterAdmin puts the certificate in lodia:cluster-admins, bound to
+	// cluster-admin, for which the admission policy requires create on
+	// controlplanes/adminkubeconfig for the ControlPlane; View puts it in
+	// lodia:viewers, bound to a role that reads the tenant and changes nothing,
+	// for which the policy requires create on controlplanes/viewerkubeconfig
+	// for the ControlPlane; without it the certificate carries the user only.
 	// +optional
 	Access KubeconfigAccess `json:"access,omitempty"`
 
@@ -82,12 +84,25 @@ type KubeconfigRequestSpec struct {
 	ExpirationSeconds int64 `json:"expirationSeconds,omitempty"`
 }
 
-// KubeconfigAccess is what a KubeconfigRequest's certificate carries beyond its user.
-// +kubebuilder:validation:Enum=ClusterAdmin
+// KubeconfigAccess is what a KubeconfigRequest's certificate carries beyond its
+// user: ClusterAdmin the group lodia:cluster-admins, for which the admission
+// policy requires create on controlplanes/adminkubeconfig for the
+// ControlPlane, and View the group lodia:viewers, for which it requires create
+// on controlplanes/viewerkubeconfig; neither permission admits the other level.
+// +kubebuilder:validation:Enum=ClusterAdmin;View
 type KubeconfigAccess string
 
-// KubeconfigAccessClusterAdmin puts the certificate in lodia:cluster-admins.
-const KubeconfigAccessClusterAdmin KubeconfigAccess = "ClusterAdmin"
+const (
+	// KubeconfigAccessClusterAdmin puts the certificate in lodia:cluster-admins.
+	KubeconfigAccessClusterAdmin KubeconfigAccess = "ClusterAdmin"
+	// KubeconfigAccessView puts the certificate in KubeconfigViewersGroup.
+	KubeconfigAccessView KubeconfigAccess = "View"
+)
+
+// KubeconfigViewersGroup is the group of a View request's certificate. Inside
+// the tenant, Tenant binds it to its ClusterRole lodia:viewer, which reads the
+// tenant and changes nothing; a platform may bind it to more.
+const KubeconfigViewersGroup = "lodia:viewers"
 
 // KubeconfigRequestStatus is the issued kubeconfig. The kubeconfig request
 // reconciler of the PKI controller writes it.

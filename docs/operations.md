@@ -232,8 +232,27 @@ kubectl config set-credentials "lodia:user:$user" --client-key=prod-eu.key --emb
 kubectl get nodes --kubeconfig=prod-eu.kubeconfig
 ```
 
-Without `access` the certificate carries no group, and the tenant's RBAC on `lodia:user:<username>` decides.
-`ClusterAdmin` needs `create` on `controlplanes/adminkubeconfig` for that `ControlPlane`; a request that is not `Ready` says why in its condition ([reasons](api/controlplane.md#kubeconfigrequest)).
+With `access: View` the certificate is in `lodia:viewers`, which reads what upstream's `view` reads, and nodes, PersistentVolumes, StorageClasses and CRDs, but no Secrets, no custom resource's objects and no subresource but `pods/log`, and changes nothing ([Inside the tenant](README.md#inside-the-tenant)); without `access` it carries no group, and the tenant's RBAC on `lodia:user:<username>` decides.
+`ClusterAdmin` needs `create` on `controlplanes/adminkubeconfig` for that `ControlPlane`, and `View` `create` on `controlplanes/viewerkubeconfig`; neither admits the other level, so a platform grants both to whoever may have both.
+A request that is not `Ready` says why in its condition ([reasons](api/controlplane.md#kubeconfigrequest)).
+A Role that lets its subjects ask for a `View` kubeconfig of `prod-eu` alone, and wait for it and read it as above:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: prod-eu-viewers
+  namespace: team-a
+rules:
+- apiGroups: [lodia.io]
+  resources: [kubeconfigrequests]
+  verbs: [create, get, list, watch]
+- apiGroups: [lodia.io]
+  resources: [controlplanes/viewerkubeconfig]
+  resourceNames: [prod-eu]
+  verbs: [create]
+```
+
 The request is deleted at its deadline; deleting it earlier revokes nothing, the certificate works until `status.expirationTime`.
 
 ### Logging in with an OIDC provider

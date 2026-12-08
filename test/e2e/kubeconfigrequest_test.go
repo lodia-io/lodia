@@ -31,6 +31,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	certutil "k8s.io/client-go/util/cert"
@@ -71,9 +73,20 @@ func requestKubeconfigs(ctx context.Context, t *testing.T, cfg *envconf.Config, 
 			Subjects:   subject,
 		},
 	}
+	viewer := []client.Object{
+		&rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{Name: key.Name + "-viewers", Namespace: key.Namespace},
+			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{lodiav1alpha1.GroupVersion.Group}, Resources: []string{"controlplanes/viewerkubeconfig"}, ResourceNames: []string{key.Name}, Verbs: []string{"create"}}},
+		},
+		&rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: key.Name + "-viewers", Namespace: key.Namespace},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: key.Name + "-viewers"},
+			Subjects:   subject,
+		},
+	}
 	var requests []client.Object
 	defer func() {
-		for _, obj := range slices.Concat(requests, objects, admin) {
+		for _, obj := range slices.Concat(requests, objects, admin, viewer) {
 			if err := client.IgnoreNotFound(k8s.Delete(context.Background(), obj)); err != nil {
 				t.Error(err)
 			}
@@ -126,7 +139,7 @@ func requestKubeconfigs(ctx context.Context, t *testing.T, cfg *envconf.Config, 
 		}
 		return nil
 	}
-	answered := func(kr *lodiav1alpha1.KubeconfigRequest, privateKey *ecdsa.PrivateKey) (client.Client, authenticationv1.UserInfo) {
+	answered := func(kr *lodiav1alpha1.KubeconfigRequest, privateKey *ecdsa.PrivateKey) (client.Client, *rest.Config, authenticationv1.UserInfo) {
 		t.Helper()
 		until(ctx, t, time.Minute, "KubeconfigRequest "+kr.Name+" is Ready", func(ctx context.Context) error {
 			if err := requester.Get(ctx, client.ObjectKeyFromObject(kr), kr); err != nil {
@@ -168,7 +181,7 @@ func requestKubeconfigs(ctx context.Context, t *testing.T, cfg *envconf.Config, 
 		if id := review.Status.UserInfo.Extra["authentication.kubernetes.io/credential-id"]; !slices.Equal(id, []string{"X509SHA256=" + hex.EncodeToString(fingerprint[:])}) {
 			t.Errorf("the tenant names the credential %v, want its certificate's fingerprint", id)
 		}
-		return tenant, review.Status.UserInfo
+		return tenant, tenantCfg, review.Status.UserInfo
 	}
 
 	var kr *lodiav1alpha1.KubeconfigRequest
@@ -185,7 +198,11 @@ func requestKubeconfigs(ctx context.Context, t *testing.T, cfg *envconf.Config, 
 	if err := refused(err, username+" may not create controlplanes/adminkubeconfig for "+key.Name); err != nil {
 		t.Errorf("a ClusterAdmin request without the permission: %v", err)
 	}
-	tenant, user := answered(kr, privateKey)
+	_, _, err = ask(username, "View")
+	if err := refused(err, username+" may not create controlplanes/viewerkubeconfig for "+key.Name); err != nil {
+		t.Errorf("a View request without the permission: %v", err)
+	}
+	tenant, _, user := answered(kr, privateKey)
 	if user.Username != "lodia:user:"+username || slices.Contains(user.Groups, "lodia:cluster-admins") {
 		t.Errorf("the kubeconfig authenticates as %s in %v, want lodia:user:%s outside lodia:cluster-admins", user.Username, user.Groups, username)
 	}
@@ -200,7 +217,7 @@ func requestKubeconfigs(ctx context.Context, t *testing.T, cfg *envconf.Config, 
 		kr, privateKey, err = ask(username, "ClusterAdmin")
 		return err
 	})
-	tenant, user = answered(kr, privateKey)
+	tenant, _, user = answered(kr, privateKey)
 	if user.Username != "lodia:user:"+username || !slices.Contains(user.Groups, "lodia:cluster-admins") {
 		t.Errorf("the ClusterAdmin kubeconfig authenticates as %s in %v, want lodia:user:%s in lodia:cluster-admins", user.Username, user.Groups, username)
 	}
@@ -210,6 +227,40 @@ func requestKubeconfigs(ctx context.Context, t *testing.T, cfg *envconf.Config, 
 	}
 	if !slices.ContainsFunc(nodes.Items, func(n corev1.Node) bool { return n.Name == node }) {
 		t.Errorf("the ClusterAdmin kubeconfig lists %d nodes, without %s", len(nodes.Items), node)
+	}
+
+	for _, obj := range viewer {
+		create(ctx, t, k8s, obj)
+	}
+	until(ctx, t, time.Minute, username+" asks for a View kubeconfig", func(context.Context) error {
+		kr, privateKey, err = ask(username, "View")
+		return err
+	})
+	tenant, tenantCfg, user := answered(kr, privateKey)
+	if user.Username != "lodia:user:"+username || !slices.Contains(user.Groups, lodiav1alpha1.KubeconfigViewersGroup) || slices.Contains(user.Groups, "lodia:cluster-admins") {
+		t.Errorf("the View kubeconfig authenticates as %s in %v, want lodia:user:%s in %s and outside lodia:cluster-admins", user.Username, user.Groups, username, lodiav1alpha1.KubeconfigViewersGroup)
+	}
+	pods := &corev1.PodList{}
+	if err := tenant.List(ctx, pods); err != nil {
+		t.Fatalf("the View kubeconfig lists no pods: %v", err)
+	}
+	if len(pods.Items) == 0 {
+		t.Fatal("the View kubeconfig lists no pod in any namespace")
+	}
+	nodes = &corev1.NodeList{}
+	if err := tenant.List(ctx, nodes); err != nil {
+		t.Fatalf("the View kubeconfig lists no nodes: %v", err)
+	}
+	if !slices.ContainsFunc(nodes.Items, func(n corev1.Node) bool { return n.Name == node }) {
+		t.Errorf("the View kubeconfig lists %d nodes, without %s", len(nodes.Items), node)
+	}
+	if err := tenant.List(ctx, &corev1.SecretList{}); !apierrors.IsForbidden(err) {
+		t.Errorf("the View kubeconfig lists Secrets: %v", err)
+	}
+	exec := kubernetes.NewForConfigOrDie(tenantCfg).CoreV1().RESTClient().Post().Resource("pods").Namespace(pods.Items[0].Namespace).Name(pods.Items[0].Name).SubResource("exec").
+		VersionedParams(&corev1.PodExecOptions{Command: []string{"true"}, Stdout: true}, scheme.ParameterCodec)
+	if err := exec.Do(ctx).Error(); !apierrors.IsForbidden(err) {
+		t.Errorf("the View kubeconfig's exec in pod %s/%s: %v, want Forbidden", pods.Items[0].Namespace, pods.Items[0].Name, err)
 	}
 
 	rendered := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}

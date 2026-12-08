@@ -178,8 +178,11 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	}
 
 	var groups []string
-	if kr.Spec.Access == lodiav1alpha1.KubeconfigAccessClusterAdmin {
+	switch kr.Spec.Access {
+	case lodiav1alpha1.KubeconfigAccessClusterAdmin:
 		groups = []string{clusterAdmins}
+	case lodiav1alpha1.KubeconfigAccessView:
+		groups = []string{lodiav1alpha1.KubeconfigViewersGroup}
 	}
 	user := userPrefix + kr.Spec.Username
 	cert, err := signer.Sign(certs.Profile{CommonName: user, Organizations: groups, Usages: clientAuth}, csr.PublicKey, now, deadline.Sub(now))

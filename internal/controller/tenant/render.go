@@ -115,6 +115,7 @@ type values struct {
 	TunnelImage              string
 	ProxyListen              string
 	ProxyUpstream            string
+	ViewersGroup             string
 	tunnelCert, tunnelKey    []byte
 	kubeProxy, coreDNS       bool
 }
@@ -173,6 +174,7 @@ func newValues(cp *lodiav1alpha1.ControlPlane, clusterCA []byte) (*values, strin
 		CoreDNSReplicas:  2,
 		AgentImage:       images.KonnectivityAgent,
 		AgentReplicas:    1,
+		ViewersGroup:     lodiav1alpha1.KubeconfigViewersGroup,
 		kubeProxy:        true,
 		coreDNS:          true,
 	}
@@ -285,7 +287,7 @@ func tenthAddress(cidr string) (netip.Addr, error) {
 }
 
 func render(v *values) ([]*unstructured.Unstructured, error) {
-	files := []string{"bootstrap.yaml", "endpoints.yaml", "konnectivity.yaml"}
+	files := []string{"bootstrap.yaml", "endpoints.yaml", "konnectivity.yaml", "viewer.yaml"}
 	if v.kubeProxy {
 		files = append(files, "kube-proxy.yaml")
 	}

@@ -188,7 +188,7 @@ func TestPhase1Gate(t *testing.T) {
 			node = joinOneNode(ctx, t, cfg, k8s, key, access)
 			return ctx
 		}).
-		Assess("a ServiceAccount gets kubeconfigs for a key of its own, in its own name, and in lodia:cluster-admins only with the permission", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("a ServiceAccount gets kubeconfigs for a key of its own, in its own name, and in lodia:cluster-admins or lodia:viewers only with each one's permission", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			requestKubeconfigs(ctx, t, cfg, k8s, key, node)
 			return ctx
 		}).

@@ -101,7 +101,7 @@ func TestATenantAPIServerStartedFromTheCertificates(t *testing.T) {
 
 	enforce(t)
 	publishEndpoint(t, cp)
-	for _, access := range []lodiav1alpha1.KubeconfigAccess{"", "ClusterAdmin"} {
+	for _, access := range []lodiav1alpha1.KubeconfigAccess{"", "ClusterAdmin", "View"} {
 		key := p256(t)
 		kr := kubeconfigRequest(t, cp, key, func(s *lodiav1alpha1.KubeconfigRequestSpec) { s.Access = access })
 		logs := &logLines{}
@@ -132,8 +132,11 @@ func TestATenantAPIServerStartedFromTheCertificates(t *testing.T) {
 		}
 		user := review.Status.UserInfo
 		groups := []string{"system:authenticated"}
-		if access != "" {
+		switch access {
+		case "ClusterAdmin":
 			groups = []string{"lodia:cluster-admins", "system:authenticated"}
+		case "View":
+			groups = []string{lodiav1alpha1.KubeconfigViewersGroup, "system:authenticated"}
 		}
 		if user.Username != "lodia:user:"+requesterName(t) || !slices.Equal(user.Groups, groups) {
 			t.Errorf("a %q request's kubeconfig authenticates as %s in %v, want lodia:user:%s in %v", access, user.Username, user.Groups, requesterName(t), groups)
@@ -144,7 +147,7 @@ func TestATenantAPIServerStartedFromTheCertificates(t *testing.T) {
 		}
 		logs.expect(t, "issued a certificate", "credential-id", credential[0])
 		_, err = person.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
-		if access == "" && !apierrors.IsForbidden(err) || access != "" && err != nil {
+		if access == "ClusterAdmin" && err != nil || access != "ClusterAdmin" && !apierrors.IsForbidden(err) {
 			t.Errorf("a %q request's kubeconfig lists nodes: %v", access, err)
 		}
 	}
