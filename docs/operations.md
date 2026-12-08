@@ -11,10 +11,11 @@ Installation is in [`README.md`](README.md#installation).
 | Get access for automation | grant `get` on the Secret `<cp>-admin-kubeconfig` by `resourceNames`, never on the namespace's Secrets, which hold the class's backup credentials in `<cp>-etcd-backup`; read it; every copy is revoked by the client CA rotation (phase 3), not by deleting the ClusterRoleBinding `lodia:cluster-admins` in the tenant, which PKI applies again on its next pass |
 | Let people log in with an OIDC provider's tokens | set `spec.apiServer.authentication.jwt` ([example](api/examples/controlplane-oidc.yaml)) and bind the users and groups it maps inside the tenant ([steps](#logging-in-with-an-oidc-provider)); an edit reloads without a restart |
 | Join a node | with an admin kubeconfig: `kubeadm token create --print-join-command --kubeconfig admin.kubeconfig`; run the printed `kubeadm join …` on the machine; it needs outbound 443 to the endpoint and nothing inbound |
+| Approve kubelet client certificates with the platform's own approver, or shorten their lifetime | in `spec.controllerManager.extraArgs`, `controllers` with `-csrapproving` turns the controller manager's approval off and `cluster-signing-duration`, from 10 minutes to 720 hours, sets the lifetime; the platform then runs an approver in the tenant ([steps](#approving-kubelet-client-certificates), [kubelet-client-certificates](decisions/kubelet-client-certificates.md)) |
 | Upgrade Kubernetes | set `spec.version`; watch `status.kubernetes.upgrade` and `Progressing`; nodes follow at the owner's pace, at most three minors behind; Lodia goes one minor at a time, through a preflight and a `Backup` ([upgrades-and-maintenance-windows](decisions/upgrades-and-maintenance-windows.md)) |
 | Get patch updates automatically | `spec.maintenance.autoUpdate.kubernetesVersion: true` and a `maintenance.timeWindow` ([the field](api/controlplane.md#spec)) |
 | Roll pending maintenance now | `kubectl annotate controlplane <cp> lodia.io/maintain-requested-at="$(date -u +%FT%TZ)" --overwrite`; `status.maintenance.lastHandled` shows the value handled ([the annotation](api/controlplane.md#spec)) |
-| Rotate client identities (yearly, or after a leaked kubeconfig) | phase 3, not built: an operation object starts it ([one-controlplane-per-cluster](decisions/one-controlplane-per-cluster.md)); it completes on its own after one kubelet signing duration (30 days), nodes untouched |
+| Rotate client identities (yearly, or after a leaked kubeconfig) | phase 3, not built: an operation object starts it ([one-controlplane-per-cluster](decisions/one-controlplane-per-cluster.md)); it completes on its own after 30 days, the longest a kubelet client certificate lives, nodes untouched |
 | Rotate the ServiceAccount key | phase 3, not built: start it; when `status.credentials.rotation.serviceAccountKey.phase` is `Prepared` and no client holds an old token, complete it |
 | Rotate the etcd encryption key, the etcd CA, the front-proxy CA, the tunnel CA in `gateway` mode | phase 3, not built: start each; each completes on its own |
 | Rotate the trust anchor (the cluster CA) | phase 3, not built: start it; when the phase is `Prepared`, add the new bundle (`<cp>-ca-bundle`) to every node's `/etc/kubernetes/pki/ca.crt` and kubelet kubeconfig, then complete it |
@@ -268,6 +269,87 @@ A `Backup` holds no CA key and no ServiceAccount key, and a restore takes new CA
 - `<cp>-client-ca` changes with every kubelet signer and request CA, and `<cp>-cakey-kubeconfig-requests` with every request CA, so copy both on a schedule: one of `<cp>-cakey-kubeconfig-requests` gives back, after a delete of every Secret of the tenant, the request CAs it holds, whose `KubeconfigRequest` kubeconfigs are refused without it, and one of `<cp>-client-ca` serves a loss that takes it with `<cp>-kubelet-signer` only where the tenant's API cannot be read, and only if taken after the newest signer joined it, the tenant's `client-ca-file` giving it back otherwise;
 - the kubelet signer needs no copy: PKI stages a new one under the client CA;
 - whoever holds the copy holds the tenant's root keys.
+
+### Approving kubelet client certificates
+
+The controller manager's `csrapproving` approves every kubelet client certificate: a new node's, which a bootstrap token's user asks for, and each renewal, which the node asks for in its own name, since the two bindings of [Inside the tenant](README.md#inside-the-tenant) let the bootstrap token's group create the `nodeclient` subresource of `certificatesigningrequests` and `system:nodes` create `selfnodeclient` ([sarapprove.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/certificates/approver/sarapprove.go#L62-L75), [L151-L162](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/certificates/approver/sarapprove.go#L151-L162)).
+It never reads the Node ([sarapprove.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/certificates/approver/sarapprove.go#L78-L117)), and NodeRestriction does not check that the Node exists, as a TODO in its code says ([admission.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/plugin/pkg/admission/noderestriction/admission.go#L207)).
+A kubelet renews its certificate at 70 to 90% of its lifetime ([certificate_manager.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/client-go/util/certificate/certificate_manager.go#L706-L738)) and registers its Node once per process: with its Node deleted, its status updates fail with "error getting node" ([kubelet_node_status.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/kubelet_node_status.go#L489-L506)) until its next start registers the Node again ([kubelet_node_status.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/kubelet_node_status.go#L49-L83)); the Node authorizer and NodeRestriction let a node create its own Node ([node_authorizer.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/plugin/pkg/auth/authorizer/node/node_authorizer.go#L427-L433), [admission.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/plugin/pkg/admission/noderestriction/admission.go#L550-L574)).
+So a machine removed from a cluster whose kubelet keeps running renews its certificate for as long as it runs, and gets its Node back at a restart.
+Where the machine goes with its node, nothing remains; where machines outlive their membership of a cluster, the platform decides which certificates are approved, and for how long they live.
+
+Both are `spec.controllerManager.extraArgs`:
+
+```yaml
+spec:
+  controllerManager:
+    extraArgs:
+    - name: controllers
+      value: -csrapproving
+    - name: cluster-signing-duration
+      value: 24h
+```
+
+- `controllers` merges with Lodia's own, so the entry turns off that one controller; `-certificatesigningrequest-approving-controller` is the same controller by its long name.
+  `csrapproving` approves no request but a kubelet client certificate's ([sarapprove.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/certificates/approver/sarapprove.go#L62-L75)), so turning it off changes no other.
+  `csrsigning` stays on and Lodia keeps refusing to turn it off: it signs any approved request of its signer, whoever approved it ([signer.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/certificates/signer/signer.go#L157-L161)).
+- `cluster-signing-duration` is how long the controller manager signs kubelet client certificates for, 720 hours without it.
+  It takes a duration from `10m`, the least a CSR may ask for ([validation.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/certificates/validation/validation.go#L214-L215)), to `720h`: a platform may shorten the lifetime and never lengthen it, since the client CA rotation waits 30 days for every kubelet to renew ([staged-credential-rotation](decisions/staged-credential-rotation.md)).
+  The kubelet asks for no lifetime ([bootstrap.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/certificate/bootstrap/bootstrap.go#L351), [kubelet.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/certificate/kubelet.go#L229-L245)) and a CSR's spec cannot change after its creation, not even through the approval subresource ([strategy.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/registry/certificates/certificates/strategy.go#L104-L110), [strategy.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/registry/certificates/certificates/strategy.go#L280-L292)), so this flag is the lifetime.
+  Lodia's controller manager signs kubelet client certificates alone ([staged-credential-rotation](decisions/staged-credential-rotation.md)), so the flag changes nothing else.
+  A shorter lifetime alone removes no access while renewals are approved: it bounds how long a node keeps its access after its last approved renewal.
+
+With `csrapproving` off, the platform's approver runs against the tenant's API and approves or denies every pending CSR of the signer `kubernetes.io/kube-apiserver-client-kubelet`.
+Lodia writes no approver and none of its RBAC.
+What the CSR carries for it to check:
+
+- The signer, `kubernetes.io/kube-apiserver-client-kubelet`, and a subject of organization `system:nodes` and common name `system:node:<name>`, with no SAN and the usages digital signature and client auth, with key encipherment beside them for an RSA key ([helpers.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/certificates/helpers.go#L96-L138)); the controller manager signs a request of that shape and no other, whoever approved it ([signer.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/certificates/signer/signer.go#L266-L271)).
+- Who asks.
+  For a new node it is the user of a bootstrap token, which is no node, so NodeRestriction does not apply to its request ([admission.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/plugin/pkg/admission/noderestriction/admission.go#L191-L197)) and, once approved, it gets a certificate for any node name it asked for, so the name is the approver's to check.
+  For a renewal it is the node itself, which can ask only for its own name: NodeRestriction refuses a kubelet client CSR whose common name is not `system:node:<its name>` ([admission.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/plugin/pkg/admission/noderestriction/admission.go#L1111-L1137)), unless the feature gate `AllowInsecureKubeletCertificateSigningRequests` is on, which it is not by default since 1.31 ([admission.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/plugin/pkg/admission/noderestriction/admission.go#L248-L252), [kube_features.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/features/kube_features.go#L1351-L1354)).
+
+The approver's identity in the tenant needs `update` on `certificatesigningrequests/approval`, `approve` on the `signers` it approves, and reading the CSRs ([admission.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/plugin/pkg/admission/certificates/approval/admission.go#L75-L96), [certauthorization.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/certauthorization/certauthorization.go#L34-L76)):
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubelet-client-approver
+rules:
+- apiGroups: [certificates.k8s.io]
+  resources: [certificatesigningrequests]
+  verbs: [get, list, watch]
+- apiGroups: [certificates.k8s.io]
+  resources: [certificatesigningrequests/approval]
+  verbs: [update]
+- apiGroups: [certificates.k8s.io]
+  resources: [signers]
+  resourceNames: [kubernetes.io/kube-apiserver-client-kubelet]
+  verbs: [approve]
+```
+
+The controller manager's own role holds all three, and more ([controller_policy.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/plugin/pkg/auth/authorizer/rbac/bootstrappolicy/controller_policy.go#L456-L470)), and Kubernetes' default ClusterRole `system:certificates.k8s.io:kube-apiserver-client-kubelet-approver` holds the last one alone ([policy.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/plugin/pkg/auth/authorizer/rbac/bootstrappolicy/policy.go#L574-L578)).
+The platform's approver is not the only subject that can approve: any subject the tenant's RBAC gives them can, and `cluster-admin` is a rule for every verb on every resource ([policy.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/plugin/pkg/auth/authorizer/rbac/bootstrappolicy/policy.go#L339-L344)).
+Lodia binds `lodia:cluster-admins` to it in the tenant, the group of the admin kubeconfig and of every `KubeconfigRequest` with access `ClusterAdmin` ([Inside the tenant](README.md#inside-the-tenant)), so with `csrapproving` off an administrator of the tenant can approve a kubelet client CSR too, one for a machine of their own among them, and the controller manager signs what either approves.
+A rule that names `certificatesigningrequests` does not grant its `approval` subresource: RBAC matches a subresource by its full name or `*/subresource` ([rbac.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/plugin/pkg/auth/authorizer/rbac/rbac.go#L191-L201), [evaluation_helpers.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/rbac/v1/evaluation_helpers.go#L52-L77)).
+
+An approval cannot be taken back: `Approved` and `Denied` are set only through the approval subresource, exclude each other and are never removed by an update ([validation.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/certificates/validation/validation.go#L254-L265), [validation.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/certificates/validation/validation.go#L291-L322)), so the first approver to write decides.
+Keeping `csrapproving` on beside the platform's approver therefore leaves a denial to a race: the controller manager's approver approves a CSR the two bindings allow, and the platform's denial of that CSR holds only if it is written first.
+
+What a stopped approver costs:
+
+- A new node's CSR stays pending, so no node joins.
+- A running kubelet asks to renew with 10 to 30% of its certificate's lifetime left, 3 to 9 days of 30 and 2.4 to 7.2 hours of 24, and its certificate expires after that if no approval comes.
+  The certificate manager returns no certificate once the one it holds has expired ([certificate_manager.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/client-go/util/certificate/certificate_manager.go#L392-L400)); a kubelet still running since it bootstrapped then asks again with its bootstrap token, a request that waits for the approver while the token works, and any other kubelet with its expired certificate, which the API server refuses ([server.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/cmd/kubelet/app/server.go#L1150-L1159), [bootstrap.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/certificate/bootstrap/bootstrap.go#L59-L103)).
+  Either may exit, about 5 minutes after the expiry at the soonest, depending on the answers its certificate manager has had from the API server ([transport.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/certificate/transport.go#L116-L125), [server.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/cmd/kubelet/app/server.go#L1072-L1075), [certificate_manager.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/client-go/util/certificate/certificate_manager.go#L742-L771)).
+  A kubelet that starts without a valid certificate needs a bootstrap kubeconfig whose token still works ([bootstrap.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/certificate/bootstrap/bootstrap.go#L59-L103), [bootstrap.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/certificate/bootstrap/bootstrap.go#L266-L267)), a file `kubeadm join` deletes when it has waited for the kubelet's TLS bootstrap ([kubelet.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/cmd/kubeadm/app/cmd/phases/join/kubelet.go#L255-L259)): on a node it joined, a restart throws away the token that a kubelet still running since it bootstrapped holds.
+- If the nodes that go silent are at least the share of the nodes that count that `health.nodeLeaseFailureFraction` sets, 60% by default ([installation](README.md#installation)), as when many certificates expire together, Health holds the controller manager's leader Lease ([controller-manager-hold](decisions/controller-manager-hold.md)), so the controller manager signs nothing, what the approver approves once it is back included, and the nodes cannot return without new certificates.
+  The nodes whose certificates expired stay silent, so the hold has no end of its own while they are that share; `spec.health.holdControllerManager: false` on the `ControlPlane` releases it at once ([field](api/controlplane.md#spec)), and such a node can ask for a new certificate only with a bootstrap credential ([nodes cut off](#nodes-cut-off-from-the-control-plane)).
+- The shorter the lifetime, the shorter an outage of the approver a running node survives.
+
+How a node leaves: the approver stops approving its CSRs, and its Node is deleted.
+Its access then ends with its certificate, at most one lifetime after its last approved renewal; until then a kubelet that restarts registers its Node again.
+A bootstrap token that still works lets it ask for a new certificate, which is the approver's to deny.
 
 ## What a control plane's pods need
 
@@ -1057,6 +1139,10 @@ Phase 3, not built: the operation objects that start and complete a rotation do 
 2. Find the broken path: the Gateway listener and routes, DNS of the API hostname, the network between the nodes and the Gateway.
    Kubelets log their failed lease renewals.
 3. When the nodes reach the API again, Health releases the lease two minutes later and the controller manager starts afresh; no node was tainted, no pod evicted.
+   A node whose kubelet client certificate expired during the cut does not come back this way, since the controller manager that signs a new one is the one held.
+   A kubelet renews at 70 to 90% of its certificate's lifetime, so a cut longer than a tenth of it, 3 days of the 30 without a shorter `cluster-signing-duration`, can expire the certificate of a node whose renewal fell due in the cut ([Approving kubelet client certificates](#approving-kubelet-client-certificates)).
+   Such a node stays silent, so while those nodes are at least the share of the nodes that count that `health.nodeLeaseFailureFraction` sets, 60% by default, the hold has no end of its own: `spec.health.holdControllerManager: false` (step 4) releases it.
+   The node can then ask for a new certificate only with a bootstrap credential, and comes back once that request is approved and signed: a kubelet still running since it bootstrapped asks with the token it bootstrapped with while that token works and the kubelet runs, and a restart drops that token unless its bootstrap kubeconfig is still on disk, which `kubeadm join` deletes; any other kubelet needs a bootstrap kubeconfig whose token still works at its next start ([Approving kubelet client certificates](#approving-kubelet-client-certificates)).
 4. If the nodes really are gone (a site lost for good), turn the hold off with `spec.health.holdControllerManager: false`, so the controller manager can mark them and move their pods to the nodes that remain ([controller-manager-hold](decisions/controller-manager-hold.md)).
 
 ### Operator down

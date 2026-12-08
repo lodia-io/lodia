@@ -648,7 +648,6 @@ func (r rendering) controllerManager() *appsv1.Deployment {
 		"client-ca-file":                           "/etc/lodia/client-ca/" + lodiav1alpha1.CACertKey,
 		"cluster-cidr":                             joined(cp.Spec.Networking.PodCIDRs),
 		"cluster-name":                             cp.Name,
-		"cluster-signing-duration":                 certs.KubeletClientLifetime.String(),
 		"cluster-signing-kubelet-client-cert-file": "/etc/lodia/kubelet-signer/" + lodiav1alpha1.TLSCertKey,
 		"cluster-signing-kubelet-client-key-file":  "/etc/lodia/kubelet-signer/" + lodiav1alpha1.TLSPrivateKeyKey,
 		"controllers":                              "*,bootstrap-signer-controller,token-cleaner-controller",
@@ -666,6 +665,9 @@ func (r rendering) controllerManager() *appsv1.Deployment {
 		"root-ca-file":                             "/etc/lodia/ca-bundle/" + lodiav1alpha1.CACertKey,
 		"service-cluster-ip-range":                 joined(cp.Spec.Networking.ServiceCIDRs),
 		"use-service-account-credentials":          "true",
+	}
+	if !slices.ContainsFunc(settings.ExtraArgs, func(a lodiav1alpha1.Arg) bool { return a.Name == "cluster-signing-duration" }) {
+		flags["cluster-signing-duration"] = certs.KubeletClientLifetime.String()
 	}
 	container := corev1.Container{
 		Name:                     controllerManager,

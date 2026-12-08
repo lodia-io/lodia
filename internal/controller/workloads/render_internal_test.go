@@ -355,6 +355,36 @@ func TestAnExtraArgumentNeverReplacesAFlagLodiaSets(t *testing.T) {
 	}
 }
 
+func TestTheControllerManagerSignsForTheLifetimeExtraArgsGivesElseForLodias(t *testing.T) {
+	for name, c := range map[string]struct {
+		args []lodiav1alpha1.Arg
+		want string
+	}{
+		"no extra arguments":      {want: "--cluster-signing-duration=720h0m0s"},
+		"an unrelated argument":   {args: []lodiav1alpha1.Arg{{Name: "terminated-pod-gc-threshold", Value: new(lodiav1alpha1.FlagValue("100"))}}, want: "--cluster-signing-duration=720h0m0s"},
+		"a shorter lifetime":      {args: []lodiav1alpha1.Arg{{Name: "cluster-signing-duration", Value: new(lodiav1alpha1.FlagValue("24h"))}}, want: "--cluster-signing-duration=24h"},
+		"the least a CSR may ask": {args: []lodiav1alpha1.Arg{{Name: "terminated-pod-gc-threshold", Value: new(lodiav1alpha1.FlagValue("100"))}, {Name: "cluster-signing-duration", Value: new(lodiav1alpha1.FlagValue("10m"))}}, want: "--cluster-signing-duration=10m"},
+	} {
+		cp := &lodiav1alpha1.ControlPlane{
+			ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"},
+			Spec: lodiav1alpha1.ControlPlaneSpec{
+				Networking:        lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+				ControllerManager: &lodiav1alpha1.Component{ExtraArgs: c.args},
+			},
+		}
+		r := rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, etcd: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team.svc", Port: 2379}}, issuers: []string{defaultURL}}
+		var got []string
+		for _, flag := range r.controllerManager().Spec.Template.Spec.Containers[0].Command {
+			if strings.HasPrefix(flag, "--cluster-signing-duration") {
+				got = append(got, flag)
+			}
+		}
+		if !slices.Equal(got, []string{c.want}) {
+			t.Errorf("%s: the controller manager runs with %v, want %s once", name, got, c.want)
+		}
+	}
+}
+
 func TestExtraArgumentsRenderInTheOrderOfTheirNamesWhateverTheirOrderInTheList(t *testing.T) {
 	args := []lodiav1alpha1.Arg{
 		{Name: "max-requests-inflight", Value: new(lodiav1alpha1.FlagValue("800"))},

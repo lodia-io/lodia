@@ -31,7 +31,9 @@ import (
 const Backdate = 5 * time.Minute
 
 // KubeletClientLifetime is how long the controller manager signs kubelet
-// client certificates for.
+// client certificates for unless controllerManager.extraArgs shortens it.
+// The schema's upper bound for cluster-signing-duration is this value, which
+// the api module cannot import.
 const KubeletClientLifetime = 30 * 24 * time.Hour
 
 // TunnelClientLifetime is how long the in-cluster tunnel's client certificate

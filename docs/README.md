@@ -385,7 +385,7 @@ The kubeadm objects use kubeadm's own names, so `kubeadm join` and `kubeadm toke
 | objects | purpose |
 |---|---|
 | ConfigMap `kube-public/cluster-info` (a kubeconfig with the endpoint and the cluster CA, no users); Role and RoleBinding `kubeadm:bootstrap-signer-clusterinfo` for `system:anonymous` | discovery: `kubeadm join` reads it without credentials; the controller manager's bootstrap signer adds a `jws-kubeconfig-<token id>` signature for every bootstrap token |
-| ClusterRoleBindings `kubeadm:kubelet-bootstrap` (→ `system:node-bootstrapper`) and `kubeadm:node-autoapprove-bootstrap` (→ `…:nodeclient`) for the group `system:bootstrappers:kubeadm:default-node-token`; `kubeadm:node-autoapprove-certificate-rotation` (→ `…:selfnodeclient`) for `system:nodes`; ClusterRole and binding `kubeadm:get-nodes` | TLS bootstrap of a kubelet with a bootstrap token, and its later certificate rotation |
+| ClusterRoleBindings `kubeadm:kubelet-bootstrap` (→ `system:node-bootstrapper`) and `kubeadm:node-autoapprove-bootstrap` (→ `…:nodeclient`) for the group `system:bootstrappers:kubeadm:default-node-token`; `kubeadm:node-autoapprove-certificate-rotation` (→ `…:selfnodeclient`) for `system:nodes`; ClusterRole and binding `kubeadm:get-nodes` | TLS bootstrap of a kubelet with a bootstrap token, and its later certificate rotation, which the controller manager's `csrapproving` approves through the two bindings unless the platform [turns it off and approves them itself](operations.md#approving-kubelet-client-certificates) |
 | ConfigMap `kube-system/kubeadm-config` (`ClusterConfiguration` v1beta4); Role and RoleBinding `kubeadm:nodes-kubeadm-config` | what a joining node reads about the cluster |
 | ConfigMap `kube-system/kubelet-config` (`KubeletConfiguration`); Role and RoleBinding `kubeadm:kubelet-config` | the kubelet configuration every node starts with |
 | kube-proxy: ServiceAccount, ConfigMap `kube-proxy`, DaemonSet, ClusterRoleBinding `kubeadm:node-proxier`, Role and RoleBinding `kube-proxy` | Services on nodes; off with `addons.kubeProxy.enabled: false`. The DaemonSet's pod template carries a hash of the ConfigMap's data (`lodia.io/config-hash`), so that its pods roll when the ConfigMap changes, on a move of the endpoint among others: kube-proxy exits to be restarted only on a write or a rename of its `config.conf` ([options.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/cmd/kube-proxy/app/options.go#L294-L313)), which the kubelet's update of a ConfigMap volume, a symlink swapped to a new directory, is not ([atomic_writer.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/volume/util/atomic_writer.go#L97-L140)) |
@@ -450,7 +450,7 @@ The client CA's rotation:
 stateDiagram-v2
   Idle --> Preparing: a rotation is asked for
   Preparing --> Prepared: CA₂ in the API server's client bundle, every client certificate re-issued, the kubelet signer under CA₂
-  Prepared --> Completing: one signing duration later (30 days), every kubelet renewed
+  Prepared --> Completing: 30 days later, the longest a kubelet client certificate lives, every kubelet renewed
   Completing --> Idle: CA₁ dropped from the bundle
 ```
 
@@ -797,4 +797,5 @@ Each controller records an event for every transition of a condition it writes (
 - [service-account-issuer](decisions/service-account-issuer.md) — a tenant's ServiceAccount issuer is kubeadm's default unless the spec names one or asks for a public one, its API has one fixed audience, and a change takes two rollouts and keeps every issuer it signed with accepted for 366 days.
 - [public-discovery](decisions/public-discovery.md) — a published tenant's discovery documents are ConfigMaps Workloads writes in a namespace of their own behind a write policy, served to anyone by `lodia-tunnel discovery` behind the platform's proxy.
 - [control-plane-logs](decisions/control-plane-logs.md) — a platform's collector ships a tenant's control plane logs by the pod's namespace, its two labels and the container's name, which Lodia promises as API; kube-apiserver runs with `profiling=false` and `extraArgs` refuses `profiling`, `contention-profiling` and `enable-logs-handler`, so the tenant has no path to the files or to the verbosity.
+- [kubelet-client-certificates](decisions/kubelet-client-certificates.md) — a platform may turn off the controller manager's approval of kubelet client certificates and approve them itself, and may shorten their lifetime from 30 days to 10 minutes; nothing lengthens it.
 - [todo-holds-what-waits](decisions/todo-holds-what-waits.md) — `todo.md` holds only what waits on a condition, each item opening with it; work that can start goes to the task's author, and the change that fixes an item removes it.
