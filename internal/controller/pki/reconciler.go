@@ -91,6 +91,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/status,verbs=patch
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/finalizers,verbs=update
 // +kubebuilder:rbac:groups=lodia.io,resources=backups,verbs=get;list;watch
+// +kubebuilder:rbac:groups=lodia.io,resources=credentialrotations,verbs=list;watch;patch
+// +kubebuilder:rbac:groups=lodia.io,resources=credentialrotations/status,verbs=patch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 

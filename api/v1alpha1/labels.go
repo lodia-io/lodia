@@ -133,6 +133,13 @@ const (
 	// is never sealed again.
 	SealedUIDAnnotation = "lodia.io/sealed-uid"
 
+	// DecidedUIDAnnotation, written by the PKI controller on a
+	// CredentialRotation once it has decided the object, by starting or taking
+	// over a rotation or refusing the object, holds the object's UID. An object
+	// that carries it asks for nothing again, whatever UID it holds, since a
+	// restore through the API gives every object a new UID and no status.
+	DecidedUIDAnnotation = "lodia.io/decided-uid"
+
 	// RestoreSourceFinalizer, held by the backup reconciler of the Datastore
 	// controller, keeps a sealed Backup and its <backup>.encryption-config
 	// until every ControlPlane that still needs it, registered on it once

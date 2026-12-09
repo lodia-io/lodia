@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package v1alpha1 is the Lodia API: control planes, the stores they keep
-// their data in, short-lived access and snapshots.
+// their data in, short-lived access, snapshots and credential rotations.
 // +kubebuilder:object:generate=true
 // +groupName=lodia.io
 package v1alpha1
@@ -30,6 +30,7 @@ func addKnownTypes(s *runtime.Scheme) error {
 		&DatastoreClass{}, &DatastoreClassList{},
 		&KubeconfigRequest{}, &KubeconfigRequestList{},
 		&Backup{}, &BackupList{},
+		&CredentialRotation{}, &CredentialRotationList{},
 	)
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return nil

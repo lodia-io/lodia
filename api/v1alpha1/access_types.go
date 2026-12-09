@@ -290,3 +290,136 @@ type BackupSeal struct {
 	// +optional
 	QuotaBackendBytes *resource.Quantity `json:"quotaBackendBytes,omitempty"`
 }
+
+// CredentialRotation asks for one credential of a ControlPlane to be replaced,
+// and records how the replacement stands. Nothing acts on it yet: it is
+// admitted and kept as written.
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:validation:XValidation:rule="self.spec == oldSelf.spec || !(has(oldSelf.status) && has(oldSelf.status.conditions) && oldSelf.status.conditions.exists(c, c.type == 'Ready' && (c.status == 'True' || c.reason in ['Completing', 'ControlPlaneNotFound', 'PolicyNotEnforced', 'RecordLost', 'RotationInProgress'])))",message="spec cannot change once Ready is True or its reason is Completing, ControlPlaneNotFound, PolicyNotEnforced, RecordLost or RotationInProgress",fieldPath=".spec"
+// +kubebuilder:printcolumn:name="ControlPlane",type=string,JSONPath=".spec.controlPlaneRef.name"
+// +kubebuilder:printcolumn:name="Credential",type=string,JSONPath=".spec.credential"
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"
+// +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].reason"
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
+type CredentialRotation struct {
+	metav1.TypeMeta `json:",inline"`
+
+	// metadata is the standard object metadata.
+	// +optional
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// spec is the credential to replace, who asked, and how long the old one
+	// stays trusted.
+	// +required
+	Spec CredentialRotationSpec `json:"spec,omitzero"`
+
+	// status is where the rotation stands.
+	// +optional
+	Status CredentialRotationStatus `json:"status,omitzero"`
+}
+
+// CredentialRotationList is a list of CredentialRotations.
+// +kubebuilder:object:root=true
+type CredentialRotationList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []CredentialRotation `json:"items"`
+}
+
+// CredentialRotationSpec is which credential of which ControlPlane is
+// replaced, who asked, and how long the old credential stays trusted. Only the
+// grace changes after creation, and only downwards; the whole spec stays as it
+// is once Ready is True or its reason is Completing, ControlPlaneNotFound,
+// PolicyNotEnforced, RecordLost or RotationInProgress.
+// +kubebuilder:validation:XValidation:rule="has(self.kubeletCertificates) == has(oldSelf.kubeletCertificates) && (!has(self.kubeletCertificates) || self.kubeletCertificates == oldSelf.kubeletCertificates)",message="kubeletCertificates cannot be set, unset or changed after creation"
+type CredentialRotationSpec struct {
+	// controlPlaneRef names a ControlPlane in this namespace.
+	// +required
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="controlPlaneRef cannot change"
+	ControlPlaneRef LocalReference `json:"controlPlaneRef,omitzero"`
+
+	// credential is the credential to replace.
+	// +required
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="credential cannot change"
+	Credential RotationCredential `json:"credential,omitempty"`
+
+	// requestedBy is the username of whoever asks for the rotation.
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=512
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="requestedBy cannot change"
+	RequestedBy string `json:"requestedBy,omitempty"`
+
+	// gracePeriodSeconds is how long after the rotation's start the old
+	// credential stays trusted: 0 to 30 days. It may only be lowered, which
+	// hurries the rotation; the old credential leaves no sooner than Lodia's
+	// own clients run on the new one.
+	// +required
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=2592000
+	// +kubebuilder:validation:XValidation:rule="self <= oldSelf",message="gracePeriodSeconds can only be lowered"
+	GracePeriodSeconds *int64 `json:"gracePeriodSeconds,omitempty"`
+
+	// kubeletCertificates is what becomes of the kubelet signers the old client
+	// CA signed, and of the certificates of the nodes they signed: Keep, also
+	// when absent, certifies each signer again under the new CA for thirty
+	// days and an hour, so that the nodes keep working until their kubelets
+	// renew; Revoke lets the signers leave with the old CA, and every node
+	// whose certificate one of them signed joins again. It is set at
+	// creation or never, since what it decides cannot be taken back.
+	// +optional
+	KubeletCertificates KubeletCertificates `json:"kubeletCertificates,omitempty"`
+}
+
+// RotationCredential is the credential a CredentialRotation replaces: ClientCA
+// is the CA that signs the identities the tenant's API server trusts, the
+// admin kubeconfig and Lodia's own clients among them.
+// +kubebuilder:validation:Enum=ClientCA
+type RotationCredential string
+
+const (
+	// RotationCredentialClientCA is the tenant's client CA.
+	RotationCredentialClientCA RotationCredential = "ClientCA"
+)
+
+// KubeletCertificates says whether the kubelet signers of the old client CA
+// are kept past it, certified again by the new one, or leave with it.
+// +kubebuilder:validation:Enum=Keep;Revoke
+type KubeletCertificates string
+
+const (
+	// KubeletCertificatesKeep certifies each old kubelet signer again.
+	KubeletCertificatesKeep KubeletCertificates = "Keep"
+	// KubeletCertificatesRevoke lets the old kubelet signers leave with the
+	// old client CA.
+	KubeletCertificatesRevoke KubeletCertificates = "Revoke"
+)
+
+// CredentialRotationStatus is where the rotation stands. The PKI controller
+// writes it.
+// +kubebuilder:validation:MinProperties=1
+type CredentialRotationStatus struct {
+	// conditions include Ready.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	// +kubebuilder:validation:MaxItems=8
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	// startTime is when the new credential was issued: its NotBefore plus the
+	// backdate of Lodia's certificates. The grace counts from it.
+	// +optional
+	StartTime *metav1.Time `json:"startTime,omitempty"`
+
+	// distrustTime is when the old credential leaves the bundle: while the
+	// rotation is Prepared, the later of the time its Secret records and the
+	// end of the floor before which Lodia's own clients may not be left on the
+	// old one; from then on, the time it left.
+	// +optional
+	DistrustTime *metav1.Time `json:"distrustTime,omitempty"`
+
+	// completionTime is when nothing trusted the old credential any more.
+	// +optional
+	CompletionTime *metav1.Time `json:"completionTime,omitempty"`
+}

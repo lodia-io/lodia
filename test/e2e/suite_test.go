@@ -21,10 +21,13 @@ import (
 
 	"github.com/distribution/reference"
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/e2e-framework/klient/decoder"
@@ -178,7 +181,17 @@ func TestExamplesOnAKindCluster(t *testing.T) {
 			return ctx
 		}).
 		Assess("every example is accepted by the installed CRDs", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			if err := decoder.DecodeEachFile(ctx, os.DirFS(examples), "*.yaml", decoder.CreateHandler(cfg.Client().Resources())); err != nil {
+			review, err := kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig()).AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			requestedBy := decoder.MutateOption(func(obj k8s.Object) error {
+				if obj.GetObjectKind().GroupVersionKind().Kind != "CredentialRotation" {
+					return nil
+				}
+				return unstructured.SetNestedField(obj.(*unstructured.Unstructured).Object, review.Status.UserInfo.Username, "spec", "requestedBy")
+			})
+			if err := decoder.DecodeEachFile(ctx, os.DirFS(examples), "*.yaml", decoder.CreateHandler(cfg.Client().Resources()), requestedBy); err != nil {
 				t.Fatal(err)
 			}
 			return ctx

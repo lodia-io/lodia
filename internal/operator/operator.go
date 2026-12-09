@@ -131,11 +131,12 @@ func Cache(gatewayAPI bool, published DiscoveryConfig) (cache.Options, error) {
 	}
 	everything := cache.ByObject{Label: labels.Everything()}
 	byObject := map[client.Object]cache.ByObject{
-		&corev1.Pod{}:                      {Label: labels.NewSelector().Add(*labelled, *rehearsals)},
-		&lodiav1alpha1.ControlPlane{}:      everything,
-		&lodiav1alpha1.DatastoreClass{}:    everything,
-		&lodiav1alpha1.KubeconfigRequest{}: everything,
-		&lodiav1alpha1.Backup{}:            everything,
+		&corev1.Pod{}:                       {Label: labels.NewSelector().Add(*labelled, *rehearsals)},
+		&lodiav1alpha1.ControlPlane{}:       everything,
+		&lodiav1alpha1.DatastoreClass{}:     everything,
+		&lodiav1alpha1.KubeconfigRequest{}:  everything,
+		&lodiav1alpha1.Backup{}:             everything,
+		&lodiav1alpha1.CredentialRotation{}: everything,
 	}
 	if gatewayAPI {
 		byObject[&gatewayv1.TLSRoute{}] = everything

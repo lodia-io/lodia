@@ -120,6 +120,30 @@ func TestTheCacheHoldsTheRehearsalsCopiesAloneOfThePods(t *testing.T) {
 	}
 }
 
+func TestTheCacheHoldsEveryKindOfLodiaWhole(t *testing.T) {
+	options, err := operator.Cache(false, operator.DiscoveryConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := map[reflect.Type]labels.Selector{}
+	for obj, byObject := range options.ByObject {
+		held[reflect.TypeOf(obj)] = byObject.Label
+	}
+	kinds := 0
+	for gvk, typ := range operator.Scheme().AllKnownTypes() {
+		if _, ok := reflect.TypeAssert[client.Object](reflect.New(typ)); !ok || gvk.Group != lodiav1alpha1.GroupVersion.Group {
+			continue
+		}
+		kinds++
+		if selector := held[reflect.PointerTo(typ)]; selector == nil || !selector.Empty() {
+			t.Errorf("the cache holds %s by the label selector %v, want every object", gvk.Kind, selector)
+		}
+	}
+	if kinds == 0 {
+		t.Fatal("the scheme holds no kind of lodia.io")
+	}
+}
+
 const cacheSyncTimeout = 3 * time.Second
 
 const gatewayUnsupported = "the management cluster did not serve TLSRoute and Gateway at gateway.networking.k8s.io/v1 when the operator started, the only time it looks: restart the operator once they are served"

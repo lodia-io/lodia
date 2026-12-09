@@ -1,0 +1,368 @@
+// Copyright 2026 The Lodia Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package api
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+)
+
+func rotation(t *testing.T, name string) *unstructured.Unstructured {
+	t.Helper()
+	return example(t, "credentialrotation.yaml", name)
+}
+
+func readyCondition(status, reason string) map[string]any {
+	return map[string]any{"type": "Ready", "status": status, "reason": reason, "message": reason, "lastTransitionTime": "2026-12-09T10:05:00Z"}
+}
+
+func storedRotation(t *testing.T, obj *unstructured.Unstructured, conditions ...any) *unstructured.Unstructured {
+	t.Helper()
+	ctx := context.Background()
+	if err := k8s.Create(ctx, obj); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), obj) })
+	if len(conditions) > 0 {
+		set(t, obj, map[string]any{"conditions": conditions}, "status")
+		if err := k8s.Status().Update(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return obj
+}
+
+func TestCredentialRotationValidation(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	cases := []struct {
+		name   string
+		mutate func(*testing.T, *unstructured.Unstructured)
+		want   string
+	}{
+		{"the example", func(t *testing.T, o *unstructured.Unstructured) {}, ""},
+		{"a controlPlaneRef to a ControlPlane that does not exist", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "nowhere", "spec", "controlPlaneRef", "name")
+		}, ""},
+		{"no controlPlaneRef", func(t *testing.T, o *unstructured.Unstructured) {
+			unstructured.RemoveNestedField(o.Object, "spec", "controlPlaneRef")
+		}, "spec.controlPlaneRef: Required value"},
+		{"an empty controlPlaneRef name", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "", "spec", "controlPlaneRef", "name")
+		}, "spec.controlPlaneRef.name"},
+		{"a controlPlaneRef name of 253 characters", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, strings.Repeat("n", 253), "spec", "controlPlaneRef", "name")
+		}, ""},
+		{"a controlPlaneRef name of 254 characters", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, strings.Repeat("n", 254), "spec", "controlPlaneRef", "name")
+		}, "spec.controlPlaneRef.name"},
+		{"no credential", func(t *testing.T, o *unstructured.Unstructured) {
+			unstructured.RemoveNestedField(o.Object, "spec", "credential")
+		}, "spec.credential: Required value"},
+		{"an empty credential", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "", "spec", "credential")
+		}, "spec.credential"},
+		{"the request CA", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "KubeconfigRequestCA", "spec", "credential")
+		}, `spec.credential: Unsupported value: "KubeconfigRequestCA"`},
+		{"a credential in lower case", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "clientca", "spec", "credential")
+		}, `spec.credential: Unsupported value: "clientca"`},
+		{"no requester", func(t *testing.T, o *unstructured.Unstructured) {
+			unstructured.RemoveNestedField(o.Object, "spec", "requestedBy")
+		}, "spec.requestedBy: Required value"},
+		{"an empty requester", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "", "spec", "requestedBy")
+		}, "spec.requestedBy"},
+		{"a requester of 512 characters", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, strings.Repeat("u", 512), "spec", "requestedBy")
+		}, ""},
+		{"a requester of 513 characters", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, strings.Repeat("u", 513), "spec", "requestedBy")
+		}, "spec.requestedBy"},
+		{"no grace", func(t *testing.T, o *unstructured.Unstructured) {
+			unstructured.RemoveNestedField(o.Object, "spec", "gracePeriodSeconds")
+		}, "spec.gracePeriodSeconds: Required value"},
+		{"a grace of -1", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, int64(-1), "spec", "gracePeriodSeconds")
+		}, "spec.gracePeriodSeconds in body should be greater than or equal to 0"},
+		{"a grace of 0", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, int64(0), "spec", "gracePeriodSeconds")
+		}, ""},
+		{"a grace of 30 days", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, int64(2592000), "spec", "gracePeriodSeconds")
+		}, ""},
+		{"a grace of 30 days and a second", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, int64(2592001), "spec", "gracePeriodSeconds")
+		}, "spec.gracePeriodSeconds in body should be less than or equal to 2592000"},
+		{"kubeletCertificates left out", func(t *testing.T, o *unstructured.Unstructured) {
+			unstructured.RemoveNestedField(o.Object, "spec", "kubeletCertificates")
+		}, ""},
+		{"kubeletCertificates Revoke", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "Revoke", "spec", "kubeletCertificates")
+		}, ""},
+		{"an empty kubeletCertificates", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "", "spec", "kubeletCertificates")
+		}, "spec.kubeletCertificates"},
+		{"kubeletCertificates in lower case", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "keep", "spec", "kubeletCertificates")
+		}, `spec.kubeletCertificates: Unsupported value: "keep"`},
+		{"another kubeletCertificates", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "Cut", "spec", "kubeletCertificates")
+		}, `spec.kubeletCertificates: Unsupported value: "Cut"`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			obj := rotation(t, "validation")
+			c.mutate(t, obj)
+			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
+		})
+	}
+}
+
+func TestCredentialRotationStatus(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	obj := storedRotation(t, rotation(t, "status"))
+	conditions := func(n int) []any {
+		var out []any
+		for i := range n {
+			out = append(out, map[string]any{"type": fmt.Sprintf("Condition%d", i), "status": "True", "reason": "Reason", "message": "", "lastTransitionTime": "2026-12-09T10:05:00Z"})
+		}
+		return out
+	}
+	for _, c := range []struct {
+		name   string
+		status map[string]any
+		want   string
+	}{
+		{"the times of a rotation under way", map[string]any{
+			"conditions":   []any{readyCondition("False", "Prepared")},
+			"startTime":    "2026-12-09T10:05:00Z",
+			"distrustTime": "2026-12-16T10:05:00Z",
+		}, ""},
+		{"a completed rotation", map[string]any{
+			"conditions":     []any{readyCondition("True", "Completed")},
+			"startTime":      "2026-12-09T10:05:00Z",
+			"distrustTime":   "2026-12-16T10:05:00Z",
+			"completionTime": "2026-12-16T10:30:00Z",
+		}, ""},
+		{"8 conditions", map[string]any{"conditions": conditions(8)}, ""},
+		{"9 conditions", map[string]any{"conditions": conditions(9)}, "status.conditions: Too many"},
+		{"a time that is no time", map[string]any{"startTime": "tomorrow"}, "status.startTime"},
+		{"an empty status", map[string]any{}, "should have at least 1 properties"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			written := obj.DeepCopy()
+			set(t, written, c.status, "status")
+			expect(t, k8s.Status().Update(context.Background(), written, client.DryRunAll), c.want)
+		})
+	}
+}
+
+func TestCredentialRotationTransitions(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	const (
+		kubelet = "kubeletCertificates cannot be set, unset or changed after creation"
+		lowered = "gracePeriodSeconds can only be lowered"
+	)
+	kubeletAt := func(value string) func(*testing.T, *unstructured.Unstructured) {
+		return func(t *testing.T, o *unstructured.Unstructured) {
+			if value == "" {
+				unstructured.RemoveNestedField(o.Object, "spec", "kubeletCertificates")
+				return
+			}
+			set(t, o, value, "spec", "kubeletCertificates")
+		}
+	}
+	graceAt := func(seconds int64) func(*testing.T, *unstructured.Unstructured) {
+		return func(t *testing.T, o *unstructured.Unstructured) { set(t, o, seconds, "spec", "gracePeriodSeconds") }
+	}
+	cases := []struct {
+		name          string
+		created, then func(*testing.T, *unstructured.Unstructured)
+		want          string
+	}{
+		{"the control plane changed", nil, func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "prod-us", "spec", "controlPlaneRef", "name")
+		}, "controlPlaneRef cannot change"},
+		{"the requester changed", nil, func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "someone-else", "spec", "requestedBy")
+		}, "requestedBy cannot change"},
+		{"the grace lowered", nil, graceAt(3600), ""},
+		{"the grace lowered to 0", nil, graceAt(0), ""},
+		{"the grace kept beside a label", nil, func(t *testing.T, o *unstructured.Unstructured) {
+			o.SetLabels(map[string]string{"owner": "team-a"})
+		}, ""},
+		{"the grace raised", nil, graceAt(604801), lowered},
+		{"the grace raised from 0", graceAt(0), graceAt(1), lowered},
+		{"the grace kept at 0", graceAt(0), graceAt(0), ""},
+		{"kubeletCertificates set after it was left out", kubeletAt(""), kubeletAt("Keep"), kubelet},
+		{"kubeletCertificates set to Revoke after it was left out", kubeletAt(""), kubeletAt("Revoke"), kubelet},
+		{"kubeletCertificates unset from Keep", nil, kubeletAt(""), kubelet},
+		{"kubeletCertificates unset from Revoke", kubeletAt("Revoke"), kubeletAt(""), kubelet},
+		{"kubeletCertificates changed from Keep", nil, kubeletAt("Revoke"), kubelet},
+		{"kubeletCertificates changed from Revoke", kubeletAt("Revoke"), kubeletAt("Keep"), kubelet},
+		{"kubeletCertificates Revoke kept beside a lowered grace", kubeletAt("Revoke"), graceAt(3600), ""},
+		{"kubeletCertificates left out beside a lowered grace", kubeletAt(""), graceAt(3600), ""},
+		{"kubeletCertificates left out beside a label", kubeletAt(""), func(t *testing.T, o *unstructured.Unstructured) {
+			o.SetLabels(map[string]string{"owner": "team-a"})
+		}, ""},
+	}
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			obj := rotation(t, fmt.Sprintf("transition-%d", i))
+			if c.created != nil {
+				c.created(t, obj)
+			}
+			storedRotation(t, obj)
+			c.then(t, obj)
+			expect(t, k8s.Update(context.Background(), obj), c.want)
+		})
+	}
+}
+
+func TestCredentialRotationSpecIsFrozenOnceReadyOrEnded(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	const frozen = "spec cannot change once Ready is True or its reason is Completing, ControlPlaneNotFound, PolicyNotEnforced, RecordLost or RotationInProgress"
+	other := map[string]any{"type": "Other", "status": "True", "reason": lodiav1alpha1.ReasonCompleting, "message": "", "lastTransitionTime": "2026-12-09T10:05:00Z"}
+	cases := []struct {
+		name       string
+		conditions []any
+		want       string
+	}{
+		{"no status", nil, ""},
+		{"only another condition, True under a freezing reason", []any{other}, ""},
+		{"Preparing", []any{readyCondition("False", lodiav1alpha1.ReasonPreparing)}, ""},
+		{"Prepared", []any{readyCondition("False", lodiav1alpha1.ReasonPrepared)}, ""},
+		{"Paused", []any{readyCondition("False", lodiav1alpha1.ReasonPaused)}, ""},
+		{"WaitingForCertificates", []any{readyCondition("False", lodiav1alpha1.ReasonWaitingForCertificates)}, ""},
+		{"Unknown", []any{readyCondition("Unknown", lodiav1alpha1.ReasonReconciling)}, ""},
+		{"Completed", []any{readyCondition("True", lodiav1alpha1.ReasonCompleted)}, frozen},
+		{"True under a reason of no stage", []any{readyCondition("True", "Whatever")}, frozen},
+		{"Completing", []any{readyCondition("False", lodiav1alpha1.ReasonCompleting)}, frozen},
+		{"ControlPlaneNotFound", []any{readyCondition("False", lodiav1alpha1.ReasonControlPlaneNotFound)}, frozen},
+		{"PolicyNotEnforced", []any{readyCondition("False", lodiav1alpha1.ReasonPolicyNotEnforced)}, frozen},
+		{"RotationInProgress", []any{readyCondition("False", lodiav1alpha1.ReasonRotationInProgress)}, frozen},
+		{"RecordLost", []any{readyCondition("False", lodiav1alpha1.ReasonRecordLost)}, frozen},
+		{"RecordLost beside another condition", []any{other, readyCondition("False", lodiav1alpha1.ReasonRecordLost)}, frozen},
+	}
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			obj := storedRotation(t, rotation(t, fmt.Sprintf("frozen-%d", i)), c.conditions...)
+			set(t, obj, int64(3600), "spec", "gracePeriodSeconds")
+			expect(t, k8s.Update(context.Background(), obj), c.want)
+		})
+	}
+}
+
+func TestAFrozenCredentialRotationTakesWhatChangesNoSpec(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	ctx := context.Background()
+	obj := storedRotation(t, rotation(t, "record"), readyCondition("True", lodiav1alpha1.ReasonCompleted))
+	apply := func(grace int64) error {
+		applied := rotation(t, "record")
+		set(t, applied, grace, "spec", "gracePeriodSeconds")
+		return k8s.Apply(ctx, client.ApplyConfigurationFromUnstructured(applied), client.FieldOwner("gitops"), client.ForceOwnership)
+	}
+
+	t.Run("a label", func(t *testing.T) {
+		obj.SetLabels(map[string]string{"owner": "team-a"})
+		expect(t, k8s.Update(ctx, obj), "")
+	})
+	t.Run("an annotation", func(t *testing.T) {
+		obj.SetAnnotations(map[string]string{lodiav1alpha1.DecidedUIDAnnotation: string(obj.GetUID())})
+		expect(t, k8s.Update(ctx, obj), "")
+	})
+	t.Run("a status", func(t *testing.T) {
+		set(t, obj, map[string]any{"conditions": []any{readyCondition("True", lodiav1alpha1.ReasonCompleted)}, "completionTime": "2026-12-16T10:30:00Z"}, "status")
+		expect(t, k8s.Status().Update(ctx, obj), "")
+	})
+	t.Run("an apply that repeats the stored spec", func(t *testing.T) {
+		expect(t, apply(604800), "")
+	})
+	t.Run("an apply that lowers the grace", func(t *testing.T) {
+		if err := apply(3600); err == nil || !strings.Contains(err.Error(), "spec cannot change once Ready is True") {
+			t.Fatalf("want the apply refused as a change of a frozen spec, got %v", err)
+		}
+	})
+}
+
+func TestACredentialRotationWhoseStatusIsEmptiedByHandIsNotFrozen(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	ctx := context.Background()
+	obj := storedRotation(t, rotation(t, "emptied"), readyCondition("True", lodiav1alpha1.ReasonCompleted))
+	unstructured.RemoveNestedField(obj.Object, "status")
+	if err := k8s.Status().Update(ctx, obj); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, _ := unstructured.NestedFieldNoCopy(obj.Object, "status"); found {
+		t.Fatalf("the status is still %v after it was emptied", obj.Object["status"])
+	}
+	set(t, obj, int64(3600), "spec", "gracePeriodSeconds")
+	expect(t, k8s.Update(ctx, obj), "")
+	set(t, obj, int64(3601), "spec", "gracePeriodSeconds")
+	expect(t, k8s.Update(ctx, obj), "gracePeriodSeconds can only be lowered")
+}
+
+func TestACredentialRotationWithAStatusOfNoConditionsIsNotFrozen(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	ctx := context.Background()
+	obj := storedRotation(t, rotation(t, "started"))
+	set(t, obj, map[string]any{"startTime": "2026-12-09T10:05:00Z"}, "status")
+	if err := k8s.Status().Update(ctx, obj); err != nil {
+		t.Fatal(err)
+	}
+	set(t, obj, int64(3600), "spec", "gracePeriodSeconds")
+	expect(t, k8s.Update(ctx, obj), "")
+}
+
+func TestACredentialRotationsCredentialCannotChange(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	ctx := context.Background()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "api", "crds", "lodia.io_credentialrotations.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	crd := decode(t, string(raw))
+	const group = "wider.lodia.io"
+	crd.SetName("credentialrotations." + group)
+	set(t, crd, group, "spec", "group")
+	versions, _, err := unstructured.NestedSlice(crd.Object, "spec", "versions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential, _, err := unstructured.NestedFieldNoCopy(versions[0].(map[string]any), "schema", "openAPIV3Schema", "properties", "spec", "properties", "credential")
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential.(map[string]any)["enum"] = append(credential.(map[string]any)["enum"].([]any), "KubeconfigRequestCA")
+	set(t, crd, versions, "spec", "versions")
+	if err := k8s.Create(ctx, crd); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), crd) })
+
+	obj := rotation(t, "credential")
+	obj.SetAPIVersion(group + "/v1alpha1")
+	eventually(t, func() error { return k8s.Create(ctx, obj) })
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), obj) })
+	set(t, obj, "KubeconfigRequestCA", "spec", "credential")
+	expect(t, k8s.Update(ctx, obj), "credential cannot change")
+}

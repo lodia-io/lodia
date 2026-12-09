@@ -15,7 +15,7 @@ A wave or a phase named beside a feature is where it is built, and until then it
 |---|---|
 | `ControlPlane` | the desired and observed state of one tenant control plane ([field reference](api/controlplane.md)) |
 | `DatastoreClass` | how a dedicated etcd is built |
-| `KubeconfigRequest`, `Backup` | a short-lived credential for a person; a sealed copy of a tenant's etcd, from which a new `ControlPlane` replaces it |
+| `KubeconfigRequest`, `Backup`, `CredentialRotation` | a short-lived credential for a person; a sealed copy of a tenant's etcd, from which a new `ControlPlane` replaces it; the request to replace a credential of a `ControlPlane`, which nothing acts on until phase 3 |
 | the tenant namespace's control plane objects | Deployments, Services, PodDisruptionBudgets, NetworkPolicies, Gateway routes, Secrets, ConfigMaps, the etcd resource; all owned by the `ControlPlane` and labelled `lodia.io/control-plane` |
 | the PKI of every tenant | CAs, leaf certificates, kubeconfigs, ServiceAccount keys, encryption keys, their renewal and staged rotation |
 | the bootstrap of the tenant cluster | what `kubeadm join` reads and the RBAC it needs, kube-proxy, CoreDNS, konnectivity-agent, apiserver-proxy, the admin group's binding |
@@ -32,6 +32,7 @@ flowchart LR
   CP[("ControlPlane<br/>namespaced")] -- datastoreClassName --> DSC[DatastoreClass<br/>cluster-scoped]
   KR[KubeconfigRequest] --> CP
   BK[Backup] --> CP
+  CR[CredentialRotation] --> CP
   CP -. restoreFrom .-> BK
 ```
 
@@ -42,7 +43,7 @@ The field reference with every rule is [`api/controlplane.md`](api/controlplane.
 
 | controller | writes | condition | needs |
 |---|---|---|---|
-| PKI | Secrets with certificates, keys and kubeconfigs; the tenant's bindings for Lodia, the admin group and the kubelet client; the answers to `KubeconfigRequest`s, which it deletes at their deadline | `CertificatesReady`, `AccessReady`; `CAValidityAcceptable` outside `Ready`; a `KubeconfigRequest`'s `Ready` | `status.endpoint`; `APIServerReady` for the bindings; the admission policy `kubeconfigrequests.lodia.io` for requests; for a restore, its `Backup` and `status.restore` |
+| PKI | Secrets with certificates, keys and kubeconfigs; the tenant's bindings for Lodia, the admin group and the kubelet client; the answers to `KubeconfigRequest`s, which it deletes at their deadline | `CertificatesReady`, `AccessReady`; `CAValidityAcceptable` outside `Ready`; a `KubeconfigRequest`'s `Ready`; a `CredentialRotation`'s `Ready`, written from phase 3 | `status.endpoint`; `APIServerReady` for the bindings; the admission policy `kubeconfigrequests.lodia.io` for requests; for a restore, its `Backup` and `status.restore` |
 | Datastore | the `Etcd` of a dedicated etcd and its three NetworkPolicies; backups and defragmentation; a `Backup`'s seal, its copy and its encryption keys | `DatastoreReady`; `BackupReady` outside `Ready`; a `Backup`'s `Ready` | a complete generation of PKI's etcd certificates; for a `Backup`, its source's `DatastoreReady` |
 | Workloads | Deployments, Services, PDBs, NetworkPolicies, ConfigMaps, routes and, on Envoy Gateway, the konnectivity route's `BackendTrafficPolicy`; `status.serviceAccount`; the public discovery documents in `discovery.namespace`; a minor step's copy of the API server, by its second reconciler `rehearsal` | `APIServerReady`; `RoutesReady` in `gateway` mode; `LoadBalancerReady` in `loadBalancer` mode; `Rehearsed` outside `Ready` | `status.target`, `status.datastore`, `CertificatesReady`, `DatastoreReady`; `status.restore` and `AddonsApplied` before it starts a restored `ControlPlane`'s controller manager; for the documents, `<cp>-sa-keys` and the write policy of the discovery namespace with its binding |
 | Tenant | objects inside the tenant cluster, with an inventory | `AddonsApplied`, `AddonsAvailable` | `AccessReady` |
@@ -195,6 +196,7 @@ The labels, annotations and the finalizer they share are defined in `api/v1alpha
 | annotation `lodia.io/keep-snapshots: "true"` | a `ControlPlane` or a `Backup` | a person: keeps its snapshots in the store when it is deleted | Datastore and the backup reconciler, which read it when they decide whether a deleted object's prefix goes, and then let the deletion finish without it ([Deletion](#deletion)) |
 | annotation `lodia.io/restores` | a `Backup` | the backup reconciler of the Datastore controller and the Datastore controller: the comma-separated UIDs of the `ControlPlane`s restoring from it whose restore its deletion waits for, each write a patch locked on the `Backup`'s `resourceVersion` | the backup reconciler, which counts them once the copy's deletion began ([Backup](api/controlplane.md#backup)) |
 | annotation `lodia.io/sealed-uid` | a `Backup` | the backup reconciler of the Datastore controller: the `Backup`'s UID, once it is `Completed` | the backup reconciler, which never seals a `Backup` that carries it under another UID or without its `Completed` status (`SealLost`, [restore-replaces-the-source](decisions/restore-replaces-the-source.md)) |
+| annotation `lodia.io/decided-uid` | a `CredentialRotation` | PKI: the object's UID, once it has decided the object by starting or taking over a rotation or refusing it | PKI, for which a marked object asks for nothing again, whatever UID the mark holds, and one that no Secret names is `RecordLost` ([CredentialRotation](api/controlplane.md#credentialrotation)) |
 | finalizer `lodia.io/datastore` | a `ControlPlane` and its `<cp>-etcd-backup` | Datastore | the API server, which deletes the `ControlPlane` once it is gone, and `<cp>-etcd-backup` once Datastore lets it go, last in the `ControlPlane`'s deletion, or once the `ControlPlane` it belongs to is gone ([Deletion](#deletion)) |
 | finalizer `lodia.io/restore-source` | a `Backup` and its `<backup>.encryption-config` | the backup reconciler of the Datastore controller | the API server, which deletes a sealed `Backup` once every `ControlPlane` that still needs it has an encryption configuration of its own and a completed restore, or lacks the configuration once the `Backup`'s keys are gone, and its copy in the store is deleted or kept, after its keys are let go; one deleted before it is `Completed` once its copy is ([Backup](api/controlplane.md#backup)) |
 
@@ -771,7 +773,7 @@ Each controller records an event for every transition of a condition it writes (
 ## Decisions
 
 - [project-home](decisions/project-home.md) — Lodia, Apache-2.0, `go.lodia.io/lodia`, API group `lodia.io`.
-- [one-controlplane-per-cluster](decisions/one-controlplane-per-cluster.md) — four kinds; `ControlPlane` is the whole cluster; operations are objects of their own.
+- [one-controlplane-per-cluster](decisions/one-controlplane-per-cluster.md) — five kinds; `ControlPlane` is the whole cluster; operations are objects of their own, a kind per family.
 - [independent-controllers](decisions/independent-controllers.md) — six controllers, one object, conditions as the only coupling.
 - [component-per-deployment](decisions/component-per-deployment.md) — a Deployment per component, konnectivity as the API server's sidecar, 4 or 9 pods.
 - [dedicated-etcd-by-default](decisions/dedicated-etcd-by-default.md) — an etcd per tenant through etcd-druid.
