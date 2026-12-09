@@ -10,8 +10,8 @@ A consumer of a phase's contract may be built in that phase, since it is what te
 | 0 · Foundations | the repository can build, test and ship; one control plane built by hand | `make verify` green in CI; the hand-built control plane runs a pod; the etcd spike has numbers |
 | 1 · Walking skeleton | a single-replica `ControlPlane` a real kubeadm node joins | e2e: `Ready` in under 90 seconds, node `Ready`, `kubectl logs` and `exec` through the tunnel, conformance passes |
 | 2 · Production | HA, Gateway exposure with in-cluster access, backups with `Backup` and restore, upgrades, maintenance windows, Health, metrics | zero failed API requests during a rollout and an upgrade; restore from backup passes conformance; nodes cut off for 10 minutes lose no pod |
-| 3 · Released, hardened, ahead | a first release and an API ready to freeze; control planes hardened for tenants whose administrators are untrusted; rehearsed upgrades, templates, rewind, proven backups, staged rotations, hibernation, a tenant that can move; a Cluster API provider | an upgrade stops at its rehearsal, not at a broken API server; control plane pods reach only their own paths; rotations keep nodes `Ready`; sleep and wake keep data; a restore keeps its nodes |
-| 4 · Scale and community | sharding across operator replicas, zone spread, `v1beta1`, docs site, supply-chain badges | OpenSSF Scorecard ≥ 8 |
+| 3 · Released, hardened, ahead | a first release and an API ready to freeze; control planes hardened for tenants whose administrators are untrusted; rehearsed upgrades, templates, rewind, proven backups, staged rotations, hibernation, a tenant that can move; a Cluster API provider; a documentation site | an upgrade stops at its rehearsal, not at a broken API server; control plane pods reach only their own paths; rotations keep nodes `Ready`; sleep and wake keep data; a restore keeps its nodes |
+| 4 · Scale and community | sharding across operator replicas, zone spread, `v1beta1`, supply-chain badges | OpenSSF Scorecard ≥ 8 |
 
 ## Phase 0 · Foundations
 
@@ -121,6 +121,7 @@ Scope, ahead, each feature designed first:
 
 - A credential of its own for the Cluster API provider and for each extension, and a status field that says whether a cluster may act outside itself.
 - Operations as objects, and the client CA rotation ([one-controlplane-per-cluster](decisions/one-controlplane-per-cluster.md)).
+- A site: lodia.io, and the documentation at docs.lodia.io, built from `docs/`: a first cluster on kind, then the reference, and a plain word on what may still change.
 - Templates: a new cluster from a prepared one, every object under a new UID.
 - Rewind: a namespace or a resource type brought back from etcd's history.
 - Backups that are proven: a drill per tenant, its result in status.
@@ -166,7 +167,7 @@ Done: Health's bounded reads, with the tenant clients of [tenant-clients-speak-h
 
 ## Phase 4 · Scale and community
 
-Scope: label-based sharding of tenants across operator replicas; zone spread; `v1beta1`, of `v1alpha1`'s frozen shape; the documentation site; OpenSSF Scorecard; the first adopters.
+Scope: label-based sharding of tenants across operator replicas; zone spread; `v1beta1`, of `v1alpha1`'s frozen shape; OpenSSF Scorecard; the first adopters.
 
 Gate:
 

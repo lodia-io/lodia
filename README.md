@@ -20,7 +20,7 @@ Measured, each by its test:
 - One idle control plane with an etcd of its own takes about 60 millicores and 400 MiB ([Capacity](docs/operations.md#capacity), every night).
 - One operator brings a synthetic fleet of 1,000 tenants to `Ready` within 5 minutes of its creation ([Scale](docs/operations.md#scale)).
 
-**Status: phase 3 of the [roadmap](docs/roadmap.md); phase 2's gate is built, and the first release is `v0.1.0-alpha.1`.**
+**Status: phase 3 of the [roadmap](docs/roadmap.md); phase 2's gate is built, and every release so far is a pre-release ([releases](https://github.com/lodia-io/lodia/releases)).**
 The six controllers are built, high availability included, and the Helm chart in [`charts/lodia`](charts/lodia) installs them.
 
 - [`docs/README.md`](docs/README.md) — what Lodia is: the objects, the controllers, the shape of a tenant namespace, networking, lifecycle, installation and operations.
