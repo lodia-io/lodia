@@ -121,7 +121,7 @@ Scope, ahead, each feature designed first:
 
 - A credential of its own for the Cluster API provider and for each extension, and a status field that says whether a cluster may act outside itself.
 - Operations as objects, and the client CA rotation ([one-controlplane-per-cluster](decisions/one-controlplane-per-cluster.md)).
-- A documentation site at lodia.io, built from `docs/`: a first cluster on kind, then the reference, and a plain word on what may still change.
+- A site: lodia.io, and the documentation at docs.lodia.io, built from `docs/`: a first cluster on kind, then the reference, and a plain word on what may still change.
 - Templates: a new cluster from a prepared one, every object under a new UID.
 - Rewind: a namespace or a resource type brought back from etcd's history.
 - Backups that are proven: a drill per tenant, its result in status.
