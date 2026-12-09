@@ -21,8 +21,8 @@ type ScoringStrategy struct {
 	// type is LeastAllocated, which prefers the nodes with the most of the
 	// resources left and spreads pods across nodes, kube-scheduler's default,
 	// or MostAllocated, which prefers the nodes with the least of the resources
-	// left: it packs pods of different workloads onto fewer nodes and leaves
-	// one workload's replicas to the scheduler's default spreading.
+	// left and packs pods onto fewer nodes. The scheduler's default spreading
+	// of one workload's replicas is scored beside either and can outweigh it.
 	// +required
 	Type ScoringStrategyType `json:"type,omitempty"`
 
@@ -30,9 +30,9 @@ type ScoringStrategy struct {
 	// weight against the others, each name once. A resource other than cpu,
 	// memory and ephemeral-storage weighs nothing for a pod that does not
 	// request it. The API server writes cpu and memory, each at weight 1, when
-	// the field is left out. The list is atomic, so that an apply that names
-	// resources replaces the ones the API server wrote, which belong to no
-	// field manager.
+	// the field is left out. The list is atomic, so that a server-side apply
+	// that names resources replaces the ones the API server wrote after an
+	// apply that left them out, which belong to no field manager.
 	// +optional
 	// +listType=atomic
 	// +kubebuilder:default={{name: "cpu", weight: 1}, {name: "memory", weight: 1}}
