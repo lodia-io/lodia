@@ -584,7 +584,7 @@ func (r *Reconciler) ca(ctx context.Context, t *tenant, name string, bundle lodi
 	}
 	t.cas[name] = c
 	r.notice(t, c.Cert)
-	r.applySecret(ctx, t, secret, corev1.SecretTypeTLS, map[string][]byte{lodiav1alpha1.TLSCertKey: key.Data[lodiav1alpha1.TLSCertKey], lodiav1alpha1.TLSPrivateKeyKey: key.Data[lodiav1alpha1.TLSPrivateKeyKey]}, nil, false)
+	r.applySecret(ctx, t, secret, corev1.SecretTypeTLS, map[string][]byte{lodiav1alpha1.TLSCertKey: key.Data[lodiav1alpha1.TLSCertKey], lodiav1alpha1.TLSPrivateKeyKey: key.Data[lodiav1alpha1.TLSPrivateKeyKey]}, nil, nil, false)
 	return nil
 }
 
@@ -689,7 +689,7 @@ func (r *Reconciler) clientCAs(ctx context.Context, t *tenant) error {
 			return err
 		}
 	}
-	kept := t.clientBundle(bundle, signer, pending, stored)
+	kept, past := t.clientBundle(bundle, signer, pending, stored)
 	t.record(kept, signer)
 	if signer != nil && !t.promote {
 		if err := r.applyRecording(ctx, t, signerName, signer, t.replacedSigners); err != nil {
@@ -697,7 +697,37 @@ func (r *Reconciler) clientCAs(ctx context.Context, t *tenant) error {
 		}
 		t.renew(signer.Cert, t.cas[clientCA].Cert)
 	}
-	return r.bundle(ctx, t, t.secret(lodiav1alpha1.ClientCASecret), kept...)
+	pem, err := certs.Bundle(kept...)
+	if err != nil {
+		return err
+	}
+	reduction := map[string]string{lodiav1alpha1.ClientTrustReductionTimeAnnotation: t.reduction(bundle, kept, past)}
+	r.applySecret(ctx, t, t.secret(lodiav1alpha1.ClientCASecret), corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: pem}, nil, reduction, false)
+	return nil
+}
+
+// reduction is the time the client CA bundle carries once the pass writes
+// kept: the pass's own where kept drops a root of the stored bundle but a
+// request CA past its day, since a root is a trust anchor whose connections
+// only a restart of the API server ends, or where no stored bundle carries a
+// time, since nothing would tell whether it dropped one; the stored one
+// otherwise.
+func (t *tenant) reduction(stored *corev1.Secret, kept, past []*x509.Certificate) string {
+	now := t.now.UTC().Format(time.RFC3339)
+	value := ""
+	if stored != nil {
+		value = stored.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation]
+	}
+	if _, err := time.Parse(time.RFC3339, value); err != nil {
+		return now
+	}
+	previous, _ := certs.ParseCerts(data(stored, lodiav1alpha1.CACertKey))
+	for _, c := range previous {
+		if c.CheckSignatureFrom(c) == nil && !slices.ContainsFunc(kept, c.Equal) && !slices.ContainsFunc(past, c.Equal) {
+			return now
+		}
+	}
+	return value
 }
 
 // record takes from the bundle the pass writes the signers and request CAs
@@ -799,7 +829,7 @@ func (r *Reconciler) kubeletSigner(ctx context.Context, t *tenant) error {
 		return nil
 	}
 	if kept := t.signer(s); kept != nil && kept.Cert.Equal(t.next.Cert) {
-		r.applySecret(ctx, t, name, corev1.SecretTypeTLS, map[string][]byte{lodiav1alpha1.TLSCertKey: s.Data[lodiav1alpha1.TLSCertKey], lodiav1alpha1.TLSPrivateKeyKey: s.Data[lodiav1alpha1.TLSPrivateKeyKey]}, nil, false)
+		r.applySecret(ctx, t, name, corev1.SecretTypeTLS, map[string][]byte{lodiav1alpha1.TLSCertKey: s.Data[lodiav1alpha1.TLSCertKey], lodiav1alpha1.TLSPrivateKeyKey: s.Data[lodiav1alpha1.TLSPrivateKeyKey]}, nil, nil, false)
 		return nil
 	}
 	if s != nil && !overwritable(s) {
@@ -829,7 +859,7 @@ func (r *Reconciler) applyTLS(ctx context.Context, t *tenant, name string, c *ce
 	if err != nil {
 		return err
 	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, labels, immutable)
+	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, labels, nil, immutable)
 	return nil
 }
 
@@ -845,7 +875,7 @@ func (r *Reconciler) applyRecording(ctx context.Context, t *tenant, name string,
 			return err
 		}
 	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, nil, false)
+	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, nil, nil, false)
 	return nil
 }
 
@@ -866,7 +896,7 @@ func (r *Reconciler) bundle(ctx context.Context, t *tenant, name string, bundle 
 	if err != nil {
 		return err
 	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: pem}, nil, false)
+	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: pem}, nil, nil, false)
 	return nil
 }
 
@@ -882,8 +912,9 @@ func (r *Reconciler) bundle(ctx context.Context, t *tenant, name string, bundle 
 // writes, and one more is kept, so that a lost request CA drops no kept one
 // before its successor is stored. The replaced ones come from the old bundle
 // and from the records of <cp>-kubelet-signer and the request CA's Secret,
-// under the same rules.
-func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs.Certificate) []*x509.Certificate {
+// under the same rules. It also returns the replaced request CAs past that
+// time, whatever the limit.
+func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs.Certificate) ([]*x509.Certificate, []*x509.Certificate) {
 	bundle := []*x509.Certificate{t.cas[clientCA].Cert}
 	for _, c := range []*certs.Certificate{signer, pending, stored} {
 		if c != nil {
@@ -934,14 +965,18 @@ func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs
 	if stored == nil {
 		limit++
 	}
-	for _, c := range predecessors[:min(len(predecessors), limit)] {
+	var past []*x509.Certificate
+	for i, c := range predecessors {
 		if issued := successor.NotBefore.Add(certs.Backdate); !t.now.Before(issued.Add(certs.KubeconfigRequestLifetime + certs.Backdate)) {
+			past = predecessors[i:]
 			break
 		}
-		bundle = append(bundle, c)
+		if i < limit {
+			bundle = append(bundle, c)
+		}
 		successor = c
 	}
-	return bundle
+	return bundle, past
 }
 
 func (t *tenant) servingProfile() certs.Profile {
@@ -1026,7 +1061,7 @@ func (r *Reconciler) kubeconfig(ctx context.Context, t *tenant, k kubeconfig) er
 	if !k.embed {
 		content[lodiav1alpha1.CACertKey], content[lodiav1alpha1.TLSCertKey], content[lodiav1alpha1.TLSPrivateKeyKey] = ca, cert, key
 	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, content, nil, false)
+	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, content, nil, nil, false)
 	return nil
 }
 
@@ -1040,7 +1075,7 @@ func (r *Reconciler) serviceAccountKey(ctx context.Context, t *tenant) error {
 			t.unreadable = append(t.unreadable, name)
 			return nil
 		}
-		r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, maps.Clone(s.Data), nil, false)
+		r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, maps.Clone(s.Data), nil, nil, false)
 		return nil
 	}
 	if t.controlledEtcdGeneration() > 0 {
@@ -1055,7 +1090,7 @@ func (r *Reconciler) serviceAccountKey(ctx context.Context, t *tenant) error {
 	if err != nil {
 		return err
 	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.SigningKeyKey: pem}, nil, false)
+	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.SigningKeyKey: pem}, nil, nil, false)
 	return nil
 }
 
@@ -1094,7 +1129,7 @@ func (r *Reconciler) encryptionConfig(ctx context.Context, t *tenant) error {
 			labels = map[string]string{backupUIDLabel: uid}
 		}
 		if providers = existing.Resources[0].Providers; providerOf(providers[0]) == want {
-			r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.EncryptionConfigKey: s.Data[lodiav1alpha1.EncryptionConfigKey]}, labels, false)
+			r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.EncryptionConfigKey: s.Data[lodiav1alpha1.EncryptionConfigKey]}, labels, nil, false)
 			return nil
 		}
 	case t.controlledEtcdGeneration() > 0:
@@ -1118,7 +1153,7 @@ func (r *Reconciler) encryptionConfig(ctx context.Context, t *tenant) error {
 	if err != nil {
 		return err
 	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.EncryptionConfigKey: rendered}, labels, false)
+	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.EncryptionConfigKey: rendered}, labels, nil, false)
 	return nil
 }
 
@@ -1342,7 +1377,7 @@ func (r *Reconciler) adopt(ctx context.Context, t *tenant, g int) {
 	labels := map[string]string{lodiav1alpha1.EtcdCertificatesLabel: strconv.Itoa(g)}
 	for _, role := range contract.EtcdCertificateRoles() {
 		if s := t.existing[t.etcdName(role, g)]; s != nil && s.DeletionTimestamp == nil {
-			r.applySecret(ctx, t, s.Name, s.Type, s.Data, labels, true)
+			r.applySecret(ctx, t, s.Name, s.Type, s.Data, labels, nil, true)
 		}
 	}
 }
@@ -1355,7 +1390,7 @@ func (r *Reconciler) issueEtcd(ctx context.Context, t *tenant, g int, ca *certs.
 		return err
 	}
 	labels := map[string]string{lodiav1alpha1.EtcdCertificatesLabel: strconv.Itoa(g)}
-	r.applySecret(ctx, t, t.etcdName(contract.EtcdCARole, g), corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: caPEM}, labels, true)
+	r.applySecret(ctx, t, t.etcdName(contract.EtcdCARole, g), corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: caPEM}, labels, nil, true)
 	for _, p := range profiles {
 		c, err := ca.Issue(p.profile, t.now, r.LeafLifetime)
 		if err != nil {
@@ -1452,32 +1487,37 @@ func (t *tenant) etcdProfiles() []etcdProfile {
 	}
 }
 
-// applySecret writes a Secret unless it already holds what PKI writes. While
-// writeErr holds a failed write it writes nothing, and records a Secret whose
-// type or data had to change, or a generation whose labels or owner had to:
-// the Datastore sees a generation by them.
-func (r *Reconciler) applySecret(ctx context.Context, t *tenant, name string, typ corev1.SecretType, content map[string][]byte, labels map[string]string, immutable bool) {
+// applySecret writes a Secret unless it already holds what PKI writes: its
+// data, labels and annotations, the data hash among them. While writeErr
+// holds a failed write it writes nothing, and records a Secret whose type or
+// data had to change, or a generation whose labels or owner had to: the
+// Datastore sees a generation by them.
+func (r *Reconciler) applySecret(ctx context.Context, t *tenant, name string, typ corev1.SecretType, content map[string][]byte, labels, annotations map[string]string, immutable bool) {
 	cp := t.cp
 	labels = maps.Clone(labels)
 	if labels == nil {
 		labels = map[string]string{}
 	}
 	labels[lodiav1alpha1.ControlPlaneLabel] = cp.Name
+	annotations = maps.Clone(annotations)
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	annotations[lodiav1alpha1.DataHashAnnotation] = lodiav1alpha1.DataHash(content)
 	s := t.existing[name]
-	hash := lodiav1alpha1.DataHash(content)
 	changes := s == nil || s.Type != typ || !maps.EqualFunc(s.Data, content, bytes.Equal)
-	if !changes && t.owns(s) && hasLabels(s, labels) && s.Annotations[lodiav1alpha1.DataHashAnnotation] == hash && (!immutable || isImmutable(s)) {
+	if !changes && t.owns(s) && holds(s.Labels, labels) && holds(s.Annotations, annotations) && (!immutable || isImmutable(s)) {
 		return
 	}
 	if t.writeErr == nil {
-		t.writeErr = r.write(ctx, t, name, typ, content, labels, hash, immutable)
+		t.writeErr = r.write(ctx, t, name, typ, content, labels, annotations, immutable)
 	}
 	if t.writeErr != nil && (changes || labels[lodiav1alpha1.EtcdCertificatesLabel] != "") {
 		t.pending = append(t.pending, name)
 	}
 }
 
-func (r *Reconciler) write(ctx context.Context, t *tenant, name string, typ corev1.SecretType, content map[string][]byte, labels map[string]string, hash string, immutable bool) error {
+func (r *Reconciler) write(ctx context.Context, t *tenant, name string, typ corev1.SecretType, content map[string][]byte, labels, annotations map[string]string, immutable bool) error {
 	cp := t.cp
 	owner := metav1ac.OwnerReference().
 		WithAPIVersion(lodiav1alpha1.GroupVersion.String()).
@@ -1486,7 +1526,6 @@ func (r *Reconciler) write(ctx context.Context, t *tenant, name string, typ core
 		WithUID(cp.UID).
 		WithController(true).
 		WithBlockOwnerDeletion(true)
-	annotations := map[string]string{lodiav1alpha1.DataHashAnnotation: hash}
 	secret := corev1ac.Secret(name, cp.Namespace).WithLabels(labels).WithAnnotations(annotations).WithOwnerReferences(owner).WithType(typ).WithData(content)
 	if immutable {
 		secret.WithImmutable(true)
@@ -1510,9 +1549,9 @@ func (t *tenant) owns(s *corev1.Secret) bool {
 	})
 }
 
-func hasLabels(s *corev1.Secret, labels map[string]string) bool {
-	for k, v := range labels {
-		if s.Labels[k] != v {
+func holds(stored, want map[string]string) bool {
+	for k, v := range want {
+		if stored[k] != v {
 			return false
 		}
 	}

@@ -1,0 +1,235 @@
+// Copyright 2026 The Lodia Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package pki_test
+
+import (
+	"crypto/x509"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	clocktesting "k8s.io/utils/clock/testing"
+
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/controller/pki"
+)
+
+func reductionOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) string {
+	t.Helper()
+	return secretOf(t, cp, "dev-client-ca").Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation]
+}
+
+func stampOf(at time.Time) string {
+	return at.UTC().Format(time.RFC3339)
+}
+
+func stampedTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, *pki.Reconciler, *clocktesting.FakePassiveClock, time.Time) {
+	t.Helper()
+	start := time.Now().Add(-time.Minute).Truncate(time.Second)
+	now := clocktesting.NewFakePassiveClock(start)
+	r := newReconciler(time.Hour)
+	r.Clock = now
+	cp := controlPlane(t, namespace)
+	publishEndpoint(t, cp)
+	reconcile(t, r, cp)
+	if got := reductionOf(t, cp); got != stampOf(start) {
+		t.Fatalf("the tenant's first bundle carries %s %q, want the time of its pass, %s", lodiav1alpha1.ClientTrustReductionTimeAnnotation, got, stampOf(start))
+	}
+	return cp, r, now, start
+}
+
+func storeBundle(t *testing.T, cp *lodiav1alpha1.ControlPlane, list ...*x509.Certificate) {
+	t.Helper()
+	s := secretOf(t, cp, "dev-client-ca")
+	s.Data = map[string][]byte{lodiav1alpha1.CACertKey: mustBundle(t, list...)}
+	if err := k8s.Update(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestATenantsFirstBundleIsStampedAndAPassThatChangesNothingKeepsItsStamp(t *testing.T) {
+	cp, r, now, start := stampedTenant(t, "trust-first")
+	version := secretOf(t, cp, "dev-client-ca").ResourceVersion
+	now.SetTime(start.Add(time.Minute))
+	reconcileOnce(t, r, cp)
+	if s := secretOf(t, cp, "dev-client-ca"); s.ResourceVersion != version || reductionOf(t, cp) != stampOf(start) {
+		t.Errorf("a pass that changes nothing left the bundle at resourceVersion %s with %q, want %s with %q", s.ResourceVersion, reductionOf(t, cp), version, stampOf(start))
+	}
+}
+
+func TestOnlyARootLeavingTheBundleMovesItsStamp(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		extra   func(*testing.T, *certs.Certificate, *x509.Certificate, time.Time) []*x509.Certificate
+		dropped int
+		stamps  bool
+	}{
+		{"a root of another client CA", func(t *testing.T, _ *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
+			return []*x509.Certificate{newCA(t, "client-ca@1", at, time.Hour)}
+		}, 1, true},
+		{"an expired root", func(t *testing.T, _ *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
+			return []*x509.Certificate{newCA(t, "client-ca@1", at.Add(-2*time.Hour), time.Hour)}
+		}, 1, true},
+		{"a request CA inside its day past the newest ten", func(t *testing.T, _ *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
+			var list []*x509.Certificate
+			for i := 2; i <= 12; i++ {
+				list = append(list, newCA(t, "kubeconfig-requests-ca@"+strconv.Itoa(i), at, time.Hour))
+			}
+			return list
+		}, 1, true},
+		{"a request CA newer than the stored one", func(t *testing.T, _ *certs.Certificate, current *x509.Certificate, at time.Time) []*x509.Certificate {
+			stamp, err := strconv.ParseInt(strings.TrimPrefix(current.Subject.CommonName, "kubeconfig-requests-ca@"), 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return []*x509.Certificate{newCA(t, "kubeconfig-requests-ca@"+strconv.FormatInt(stamp+1, 10), at, time.Hour)}
+		}, 1, true},
+		{"a request CA past its day", func(t *testing.T, _ *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
+			return []*x509.Certificate{newCA(t, "kubeconfig-requests-ca@1", at.Add(-31*time.Hour), 100*time.Hour), newCA(t, "kubeconfig-requests-ca@2", at.Add(-30*time.Hour), 100*time.Hour)}
+		}, 1, false},
+		{"an expired kubelet signer", func(t *testing.T, clientCA *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
+			return []*x509.Certificate{issue(t, clientCA, certs.Profile{CommonName: "kubelet-signer@1", CA: true}, at.Add(-2*time.Hour), time.Hour)}
+		}, 1, false},
+		{"a leaf of the client CA", func(t *testing.T, clientCA *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
+			return []*x509.Certificate{issue(t, clientCA, certs.Profile{CommonName: "leaf", Usages: clientAuth}, at, time.Hour)}
+		}, 1, false},
+		{"a signer of another CA", func(t *testing.T, _ *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
+			root, err := certs.NewCA("someone-ca@1", at, time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return []*x509.Certificate{issue(t, root, certs.Profile{CommonName: "kubelet-signer@3", CA: true}, at, time.Hour)}
+		}, 1, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cp, r, now, start := stampedTenant(t, "trust-"+strings.ReplaceAll(strings.ToLower(c.name), " ", "-"))
+			stored := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
+			clientCA := parseTLS(t, secretOf(t, cp, "dev-cakey-client"))
+			current := parseTLS(t, secretOf(t, cp, "dev-cakey-kubeconfig-requests")).Cert
+			extra := c.extra(t, clientCA, current, start)
+			storeBundle(t, cp, append(stored, extra...)...)
+			later := start.Add(time.Minute)
+			now.SetTime(later)
+			reconcileOnce(t, r, cp)
+			bundle := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
+			dropped := 0
+			for _, e := range extra {
+				if !containsCert(bundle, e) {
+					dropped++
+				}
+			}
+			if dropped != c.dropped {
+				t.Fatalf("the pass dropped %d of %v, want %d", dropped, subjects(extra), c.dropped)
+			}
+			want := stampOf(start)
+			if c.stamps {
+				want = stampOf(later)
+			}
+			if got := reductionOf(t, cp); got != want {
+				t.Errorf("a bundle that dropped %s carries %q, want %q", c.name, got, want)
+			}
+		})
+	}
+}
+
+func TestNoCertificateJoiningTheBundleMovesItsStamp(t *testing.T) {
+	cp, r, now, start := stampedTenant(t, "trust-joining")
+	before := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
+	now.SetTime(start.Add(41 * time.Minute))
+	for range 3 {
+		reconcileOnce(t, r, cp)
+	}
+	after := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
+	if len(after) != len(before)+2 {
+		t.Fatalf("the bundle holds %v after a renewal, want %v with the new signer and request CA", subjects(after), subjects(before))
+	}
+	if got := reductionOf(t, cp); got != stampOf(start) {
+		t.Errorf("a bundle that a renewal grew carries %q, want %q", got, stampOf(start))
+	}
+}
+
+func TestABundleWrittenAgainOrWithoutItsStampIsStamped(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		write func(*testing.T, *lodiav1alpha1.ControlPlane)
+	}{
+		{"a bundle put back without the annotation", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			s := secretOf(t, cp, "dev-client-ca")
+			delete(s.Annotations, lodiav1alpha1.ClientTrustReductionTimeAnnotation)
+			if err := k8s.Update(t.Context(), s); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a bundle whose annotation is no time", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			s := secretOf(t, cp, "dev-client-ca")
+			s.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] = "yesterday"
+			if err := k8s.Update(t.Context(), s); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a bundle lost", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			deleteSecrets(t, cp, "dev-client-ca")
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cp, r, now, start := stampedTenant(t, "trust-"+strings.ReplaceAll(strings.ToLower(c.name), " ", "-"))
+			before := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
+			c.write(t, cp)
+			later := start.Add(time.Minute)
+			now.SetTime(later)
+			reconcileOnce(t, r, cp)
+			expectBundle(t, cp, before...)
+			if got := reductionOf(t, cp); got != stampOf(later) {
+				t.Errorf("%s carries %q after a pass, want %q", c.name, got, stampOf(later))
+			}
+		})
+	}
+}
+
+func TestAStampSurvivesARestartAndAFailedWriteOfTheBundle(t *testing.T) {
+	cp, r, now, start := stampedTenant(t, "trust-restart")
+	stored := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
+	storeBundle(t, cp, append(stored, newCA(t, "client-ca@1", start, time.Hour))...)
+	now.SetTime(start.Add(time.Minute))
+	r.Client = failingApply{Client: controller, secret: "dev-client-ca"}
+	reconcileFails(t, r, cp)
+	if got := reductionOf(t, cp); got != stampOf(start) {
+		t.Fatalf("a refused write of the bundle left %q, want %q", got, stampOf(start))
+	}
+	later := start.Add(2 * time.Minute)
+	now.SetTime(later)
+	r.Client = controller
+	reconcileOnce(t, r, cp)
+	expectBundle(t, cp, stored...)
+	if got := reductionOf(t, cp); got != stampOf(later) {
+		t.Fatalf("the pass after a refused write left %q, want %q", got, stampOf(later))
+	}
+	version := secretOf(t, cp, "dev-client-ca").ResourceVersion
+	restarted := newReconciler(time.Hour)
+	restarted.Clock = clocktesting.NewFakePassiveClock(start.Add(3 * time.Minute))
+	reconcileOnce(t, restarted, cp)
+	if s := secretOf(t, cp, "dev-client-ca"); s.ResourceVersion != version || reductionOf(t, cp) != stampOf(later) {
+		t.Errorf("a restarted reconciler left the bundle at resourceVersion %s with %q, want %s with %q", s.ResourceVersion, reductionOf(t, cp), version, stampOf(later))
+	}
+}
+
+func newCA(t *testing.T, name string, at time.Time, lifetime time.Duration) *x509.Certificate {
+	t.Helper()
+	c, err := certs.NewCA(name, at, lifetime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.Cert
+}
+
+func issue(t *testing.T, ca *certs.Certificate, p certs.Profile, at time.Time, lifetime time.Duration) *x509.Certificate {
+	t.Helper()
+	c, err := ca.Issue(p, at, lifetime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.Cert
+}
