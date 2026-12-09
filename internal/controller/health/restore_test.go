@@ -311,14 +311,14 @@ func startTenant(t *testing.T, configure func(*envtest.APIServer)) ([]byte, clie
 	env := &envtest.Environment{UseExistingCluster: new(false)}
 	configure(env.ControlPlane.GetAPIServer())
 	cfg, err := env.Start()
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() {
 		if err := env.Stop(); err != nil {
 			t.Error(err)
 		}
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, apiregistrationv1.AddToScheme} {
 		if err := add(scheme); err != nil {

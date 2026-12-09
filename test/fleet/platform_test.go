@@ -87,14 +87,14 @@ func startManagement(t *testing.T) (*rest.Config, client.Client) {
 	// one for each tenant.
 	env.ControlPlane.GetAPIServer().Configure().Set("service-cluster-ip-range", "10.0.0.0/16")
 	cfg, err := env.Start()
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() {
 		if err := env.Stop(); err != nil {
 			t.Error(err)
 		}
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	cfg.QPS = -1
 	admin, err := client.New(cfg, client.Options{Scheme: operator.Scheme()})
 	if err != nil {

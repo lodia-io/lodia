@@ -106,6 +106,7 @@ func Start(opts Options) *Env {
 	}
 	cfg, err := env.Start()
 	if err != nil {
+		_ = env.Stop()
 		exit("start envtest", err)
 	}
 	e := &Env{Scheme: opts.Scheme, env: env, cfg: cfg, root: root}

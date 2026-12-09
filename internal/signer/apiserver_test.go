@@ -68,14 +68,14 @@ func TestRotationUnderARunningAPIServer(t *testing.T) {
 		Disable("service-account-signing-key-file").
 		Set("service-account-signing-endpoint", socket)
 	cfg, err := env.Start()
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() {
 		if err := env.Stop(); err != nil {
 			t.Error(err)
 		}
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	k8s, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		t.Fatal(err)

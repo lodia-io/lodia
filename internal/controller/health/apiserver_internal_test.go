@@ -39,14 +39,14 @@ func startKubeAPIServer(t *testing.T) (*rest.Config, []byte) {
 	t.Helper()
 	env := &envtest.Environment{UseExistingCluster: new(false)}
 	cfg, err := env.Start()
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() {
 		if err := env.Stop(); err != nil {
 			t.Error(err)
 		}
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	kubeconfig, err := clientcmd.Write(clientcmdapi.Config{
 		Clusters:       map[string]*clientcmdapi.Cluster{"tenant": {Server: cfg.Host, CertificateAuthorityData: cfg.CAData}},
 		AuthInfos:      map[string]*clientcmdapi.AuthInfo{"lodia": {ClientCertificateData: cfg.CertData, ClientKeyData: cfg.KeyData}},
