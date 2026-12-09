@@ -23,7 +23,7 @@ import (
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/promql/parser"
 	"go.lodia.io/lodia/internal/metrics"
-	yamlv3 "go.yaml.in/yaml/v3"
+	yamlv4 "go.yaml.in/yaml/v4"
 	"k8s.io/client-go/tools/leaderelection"
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
 	"k8s.io/client-go/util/workqueue"
@@ -352,7 +352,7 @@ type dashboard struct {
 
 func decodeDashboard(raw []byte) (dashboard, error) {
 	var d dashboard
-	err := yamlv3.Unmarshal(raw, &d)
+	err := yamlv4.Unmarshal(raw, &d)
 	return d, err
 }
 
@@ -490,7 +490,7 @@ func lintExclusions(raw []byte) (map[string][]string, error) {
 			} `yaml:"entries"`
 		} `yaml:"exclusions"`
 	}
-	if err := yamlv3.Unmarshal(raw, &lint); err != nil {
+	if err := yamlv4.Unmarshal(raw, &lint); err != nil {
 		return nil, err
 	}
 	excluded := map[string][]string{}
