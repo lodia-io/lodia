@@ -4,7 +4,7 @@ go 1.27.0
 
 toolchain go1.27.4
 
-require k8s.io/apiserver v0.37.3
+require k8s.io/apiserver v0.37.4
 
 require (
 	github.com/beorn7/perks v1.0.1 // indirect
@@ -30,9 +30,9 @@ require (
 	golang.org/x/text v0.43.0 // indirect
 	google.golang.org/protobuf v1.36.12-0.20260120151049-f2248ac996af // indirect
 	gopkg.in/inf.v0 v0.9.1 // indirect
-	k8s.io/api v0.37.3 // indirect
-	k8s.io/apimachinery v0.37.3 // indirect
-	k8s.io/component-base v0.37.3 // indirect
+	k8s.io/api v0.37.4 // indirect
+	k8s.io/apimachinery v0.37.4 // indirect
+	k8s.io/component-base v0.37.4 // indirect
 	k8s.io/klog/v2 v2.140.0 // indirect
 	k8s.io/kube-openapi v0.0.0-20260721132016-d427ff9ee9ad // indirect
 	k8s.io/utils v0.0.0-20260626114624-be93311217bd // indirect
