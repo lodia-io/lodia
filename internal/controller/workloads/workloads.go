@@ -562,7 +562,7 @@ func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		return nil, nil, err
 	}
 	if r.held(cp) {
-		if hashed, err = r.storedPolicy(ctx, cp, hashed); err != nil {
+		if hashed, err = r.storedFiles(ctx, cp, hashed); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -583,6 +583,11 @@ func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	config, served, err := r.validated(ctx, cp, plan, refused, pending, config, hashed)
 	if err != nil {
 		return nil, nil, err
+	}
+	if unknownReport != "" {
+		if config, err = r.withoutStoredSchedulerFile(ctx, cp, config); err != nil {
+			return nil, nil, err
+		}
 	}
 	unmet, note, err := r.release(ctx, cp)
 	if err != nil {
@@ -730,27 +735,45 @@ func (r *Reconciler) validated(ctx context.Context, cp *lodiav1alpha1.ControlPla
 	return written, serves, nil
 }
 
-// storedPolicy is hashed with the audit policy's ConfigMap as stored, while
-// this ControlPlane controls it, for a held pass: an API server Deployment it
-// creates mounts the stored file, which a held pass does not write, and the
-// grant's write of the spec's then rolls its replicas.
-func (r *Reconciler) storedPolicy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, hashed []*corev1.ConfigMap) ([]*corev1.ConfigMap, error) {
-	policy := named(hashed, cp, "audit-policy")
-	if policy == nil {
-		return hashed, nil
-	}
-	stored := &corev1.ConfigMap{}
-	switch err := r.Reader.Get(ctx, client.ObjectKeyFromObject(policy), stored); {
-	case apierrors.IsNotFound(err):
-		return hashed, nil
-	case err != nil:
-		return nil, fmt.Errorf("read ConfigMap %s: %w", policy.Name, err)
-	case !metav1.IsControlledBy(stored, cp):
-		return hashed, nil
-	}
+// storedFiles is hashed with the ConfigMaps of the audit policy and the
+// scheduler's file as stored, while this ControlPlane controls them, for a
+// held pass: a Deployment it creates mounts the stored file, which a held pass
+// does not write, and the grant's write of the spec's then rolls its replicas.
+func (r *Reconciler) storedFiles(ctx context.Context, cp *lodiav1alpha1.ControlPlane, hashed []*corev1.ConfigMap) ([]*corev1.ConfigMap, error) {
 	out := slices.Clone(hashed)
-	out[slices.Index(out, policy)] = stored
+	for _, suffix := range []string{"audit-policy", "scheduler-config"} {
+		file := named(out, cp, suffix)
+		if file == nil {
+			continue
+		}
+		stored := &corev1.ConfigMap{}
+		switch err := r.Reader.Get(ctx, client.ObjectKeyFromObject(file), stored); {
+		case apierrors.IsNotFound(err):
+		case err != nil:
+			return nil, fmt.Errorf("read ConfigMap %s: %w", file.Name, err)
+		case metav1.IsControlledBy(stored, cp):
+			out[slices.Index(out, file)] = stored
+		}
+	}
 	return out, nil
+}
+
+// withoutStoredSchedulerFile is config without the scheduler's file while one
+// is stored, for a pass with a report outside the table, which leaves the
+// scheduler where it is: that scheduler runs a version whose load of the file
+// nothing checks and would read a changed file at its next restart, and a
+// held pass's dry run of a write the grant never makes would hold the grant
+// for nothing.
+func (r *Reconciler) withoutStoredSchedulerFile(ctx context.Context, cp *lodiav1alpha1.ControlPlane, config []*corev1.ConfigMap) ([]*corev1.ConfigMap, error) {
+	file := named(config, cp, "scheduler-config")
+	stored, err := r.stored(ctx, cp, file.DeepCopy())
+	if err != nil {
+		return nil, err
+	}
+	if !stored {
+		return config, nil
+	}
+	return slices.DeleteFunc(slices.Clone(config), func(c *corev1.ConfigMap) bool { return c == file }), nil
 }
 
 // validate is authnconfig.Validate, kept per ControlPlane for the content,
@@ -1720,23 +1743,24 @@ func (r *Reconciler) hashes(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	return restartHashes(cp.Name, data, config), unhashed, nil
 }
 
-// restartHashes are each component's hash of its restart-only Secrets by
-// their data hashes and, for the API server, its ConfigMaps as configMaps
-// hashes them, so that a change to one rolls the component that has it and
-// nothing else.
+// restartHashes are each component's hash of the ConfigMaps its pods mount,
+// in the order configMaps returns them and as it hashes them, and of its
+// restart-only Secrets by their data hashes, so that a change to one rolls
+// the component that has it and nothing else.
 func restartHashes(cp string, data map[string]string, config []*corev1.ConfigMap) map[string]string {
 	out := map[string]string{}
-	for component, secrets := range restartOnly {
+	for _, component := range components {
 		h := sha256.New()
-		if component == apiServer {
-			for _, c := range config {
-				for _, key := range slices.Sorted(maps.Keys(c.Data)) {
-					sum := sha256.Sum256([]byte(c.Data[key]))
-					h.Write([]byte(c.Name + "/" + key + "=" + hex.EncodeToString(sum[:]) + "\n"))
-				}
+		for _, c := range config {
+			if mountedBy(cp, c) != component {
+				continue
+			}
+			for _, key := range slices.Sorted(maps.Keys(c.Data)) {
+				sum := sha256.Sum256([]byte(c.Data[key]))
+				h.Write([]byte(c.Name + "/" + key + "=" + hex.EncodeToString(sum[:]) + "\n"))
 			}
 		}
-		for _, s := range secrets {
+		for _, s := range restartOnly[component] {
 			h.Write([]byte(s.Name(cp) + "=" + data[s.Name(cp)] + "\n"))
 		}
 		out[component] = hex.EncodeToString(h.Sum(nil))

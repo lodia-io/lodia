@@ -58,6 +58,23 @@ spec:
 status:
   loadBalancer: {}
 ---
+apiVersion: v1
+data:
+  scheduler-config.json: '{"apiVersion":"kubescheduler.config.k8s.io/v1","kind":"KubeSchedulerConfiguration","clientConnection":{"kubeconfig":"/etc/lodia/kubeconfig/kubeconfig"}}'
+kind: ConfigMap
+metadata:
+  labels:
+    lodia.io/control-plane: dev
+  name: dev-scheduler-config
+  namespace: team-a
+  ownerReferences:
+  - apiVersion: lodia.io/v1alpha1
+    blockOwnerDeletion: true
+    controller: true
+    kind: ControlPlane
+    name: dev
+    uid: 5e1f7c3a-0000-4000-8000-000000000001
+---
 apiVersion: gateway.networking.k8s.io/v1
 kind: TLSRoute
 metadata:
@@ -1266,6 +1283,8 @@ spec:
     type: RollingUpdate
   template:
     metadata:
+      annotations:
+        lodia.io/restart-hash: scheduler-hash
       labels:
         app.kubernetes.io/name: kube-scheduler
         lodia.io/control-plane: dev
@@ -1277,7 +1296,7 @@ spec:
         - --authentication-kubeconfig=/etc/lodia/kubeconfig/kubeconfig
         - --authorization-kubeconfig=/etc/lodia/kubeconfig/kubeconfig
         - --bind-address=0.0.0.0
-        - --kubeconfig=/etc/lodia/kubeconfig/kubeconfig
+        - --config=/etc/lodia/config/scheduler-config.json
         - --leader-elect=true
         - --leader-elect-resource-lock=leases
         - --leader-elect-resource-name=kube-scheduler
@@ -1332,6 +1351,9 @@ spec:
         - mountPath: /etc/lodia/kubeconfig
           name: kubeconfig
           readOnly: true
+        - mountPath: /etc/lodia/config
+          name: config
+          readOnly: true
       enableServiceLinks: false
       securityContext:
         runAsGroup: 65532
@@ -1343,4 +1365,7 @@ spec:
       - name: kubeconfig
         secret:
           secretName: dev-scheduler-kubeconfig
+      - configMap:
+          name: dev-scheduler-config
+        name: config
 status: {}

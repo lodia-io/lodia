@@ -87,13 +87,14 @@ func TestTheRenderIsPinned(t *testing.T) {
 		}
 		var objects []any
 		objects = append(objects, service(cp), konnectivityService(cp))
+		written, _, err := configMaps(cp)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if audited(cp) {
-			written, _, err := configMaps(cp)
-			if err != nil {
-				t.Fatal(err)
-			}
 			objects = append(objects, named(written, cp, "audit-policy"))
 		}
+		objects = append(objects, named(written, cp, "scheduler-config"))
 		if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
 			for _, route := range routes(cp) {
 				objects = append(objects, route)
@@ -110,7 +111,7 @@ func TestTheRenderIsPinned(t *testing.T) {
 			revision:    "v0.0.0-test+golden",
 			endpoint:    &c.status,
 			etcd:        []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team-a.svc", Port: 2379}},
-			hashes:      map[string]string{apiServer: "api-hash", controllerManager: "cm-hash"},
+			hashes:      map[string]string{apiServer: "api-hash", controllerManager: "cm-hash", scheduler: "scheduler-hash"},
 			defaults:    chartDefaults(t),
 			issuers:     []string{defaultURL},
 		}).deployments() {
@@ -301,28 +302,90 @@ func TestTheKonnectivityRouteIsBackedByKonnectivitysService(t *testing.T) {
 	}
 }
 
-func TestEveryConfigMapRollsTheAPIServerAlone(t *testing.T) {
+func TestEachConfigMapRollsTheComponentThatMountsItAndNoOther(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}, Spec: lodiav1alpha1.ControlPlaneSpec{APIServer: &lodiav1alpha1.APIServer{Audit: designsPolicy()}}}
 	_, config, err := configMaps(cp)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"dev-egress-selector", "dev-authentication-config", "dev-audit-policy"} {
+	for _, name := range []string{"dev-egress-selector", "dev-authentication-config", "dev-audit-policy", "dev-scheduler-config"} {
 		if !slices.ContainsFunc(config, func(c *corev1.ConfigMap) bool { return c.Name == name }) {
 			t.Fatalf("the ConfigMaps are %v, without %s", config, name)
 		}
 	}
+	mounted := map[string][]string{}
+	for _, d := range (rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, etcd: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team.svc", Port: 2379}}, issuers: []string{defaultURL}}).deployments() {
+		for _, v := range d.Spec.Template.Spec.Volumes {
+			if v.ConfigMap != nil {
+				mounted[v.ConfigMap.Name] = append(mounted[v.ConfigMap.Name], d.Labels[lodiav1alpha1.ComponentLabel])
+			}
+		}
+	}
 	before := restartHashes(cp.Name, nil, config)
 	for i, c := range config {
+		if len(mounted[c.Name]) == 0 {
+			t.Errorf("no Deployment mounts %s", c.Name)
+		}
 		changed := slices.Clone(config)
 		changed[i] = c.DeepCopy()
 		for key := range changed[i].Data {
 			changed[i].Data[key] += "\n"
 		}
 		after := restartHashes(cp.Name, nil, changed)
-		if after[apiServer] == before[apiServer] || after[controllerManager] != before[controllerManager] {
-			t.Errorf("a change to %s gives the restart hashes %v, then %v: want the API server's alone to change", c.Name, before, after)
+		for _, component := range components {
+			if rolls, mounts := after[component] != before[component], slices.Contains(mounted[c.Name], component); rolls != mounts {
+				t.Errorf("a change to %s rolls %s: %t, while its pods mount it: %t", c.Name, component, rolls, mounts)
+			}
 		}
+	}
+}
+
+func TestTheSchedulerReadsItsFileAndItsKubeconfigWhereItsPodsMountThemAndTakesNoKubeconfigFlag(t *testing.T) {
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}}
+	written, _, err := configMaps(cp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := named(written, cp, "scheduler-config")
+	if file == nil || written[len(written)-1] != file || len(file.Data) != 1 {
+		t.Fatalf("the ConfigMaps are %v, want dev-scheduler-config last, with one key", written)
+	}
+	pod := (rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}}).scheduler().Spec.Template.Spec
+	mountedAt := func(source func(corev1.Volume) bool) string {
+		for _, v := range pod.Volumes {
+			if !source(v) {
+				continue
+			}
+			for _, m := range pod.Containers[0].VolumeMounts {
+				if m.Name == v.Name {
+					return m.MountPath
+				}
+			}
+		}
+		return ""
+	}
+	kubeconfigDir := mountedAt(func(v corev1.Volume) bool {
+		return v.Secret != nil && v.Secret.SecretName == lodiav1alpha1.SchedulerKubeconfigSecret.Name(cp.Name)
+	})
+	configDir := mountedAt(func(v corev1.Volume) bool { return v.ConfigMap != nil && v.ConfigMap.Name == file.Name })
+	var config struct {
+		ClientConnection struct {
+			Kubeconfig string `json:"kubeconfig"`
+		} `json:"clientConnection"`
+	}
+	for key, data := range file.Data {
+		if err := yaml.Unmarshal([]byte(data), &config); err != nil {
+			t.Fatal(err)
+		}
+		if kubeconfigDir == "" || config.ClientConnection.Kubeconfig != kubeconfigDir+"/"+lodiav1alpha1.KubeconfigKey {
+			t.Errorf("the file names the kubeconfig %q, while the pods mount its Secret at %q", config.ClientConnection.Kubeconfig, kubeconfigDir)
+		}
+		if command := pod.Containers[0].Command; configDir == "" || !slices.Contains(command, "--config="+configDir+"/"+key) {
+			t.Errorf("kube-scheduler runs %v, while the pods mount its file at %q", command, configDir)
+		}
+	}
+	if i := slices.IndexFunc(pod.Containers[0].Command, func(arg string) bool { return strings.HasPrefix(arg, "--kubeconfig=") }); i >= 0 {
+		t.Errorf("kube-scheduler runs %s, which it ignores beside --config", pod.Containers[0].Command[i])
 	}
 }
 

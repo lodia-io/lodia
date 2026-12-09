@@ -18,6 +18,8 @@ FLEET_HANGING ?= 0.1
 FLEET_DIR ?= $(CURDIR)/work/fleet
 ETCD_DIR ?= $(CURDIR)/work/etcd
 ETCD_BINARY = LODIA_ETCD_BINARY="$$(go run ./test/etcdbinary $(ETCD_DIR))"
+KUBE_SCHEDULER_DIR ?= $(CURDIR)/work/kube-scheduler
+KUBE_SCHEDULER_BINARIES = LODIA_KUBE_SCHEDULER_DIR="$$(go run ./test/schedulerbinary $(KUBE_SCHEDULER_DIR))"
 CHART = charts/lodia
 AUDIT_POLICY_MODULES = $(wildcard test/auditpolicy/*)
 CONTROLLERS = datastore health lifecycle pki tenant workloads
@@ -115,9 +117,13 @@ kube-api-linter: ## kube-api-linter on api/, with the rules .kube-api-linter.yml
 etcd: ## fetch etcd's release binary at the version etcd-wrapper runs into ETCD_DIR, after checking it against the SHA-256 versions.EtcdArchives pins, unless it is there, and print its path
 	go run ./test/etcdbinary $(ETCD_DIR)
 
+.PHONY: kube-scheduler
+kube-scheduler: ## build kube-scheduler from each module of test/schedulerconfig into KUBE_SCHEDULER_DIR, unless a binary is there whose build info names every module at the version its module's go.mod gives it, each in caches of its own that it then deletes, and print the directory
+	go run ./test/schedulerbinary $(KUBE_SCHEDULER_DIR)
+
 .PHONY: test
-test: etcd ## unit and envtest tests, those of RACE_PACKAGES with the race detector, and the test of health that counts a tenant of 5,000 Nodes at the operator's Timeout without it; envtest runs a real API server and etcd, and the tests of Lodia's calls to etcd run the binary that make etcd fetches
-	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" $(ETCD_BINARY) go test -timeout 20m $$(go list ./... | grep -vxF "$$(go list $(RACE_PACKAGES))")
+test: etcd kube-scheduler ## unit and envtest tests, those of RACE_PACKAGES with the race detector, and the test of health that counts a tenant of 5,000 Nodes at the operator's Timeout without it; envtest runs a real API server and etcd, the tests of Lodia's calls to etcd run the binary that make etcd fetches, and the tests of the scheduler's file run the binaries that make kube-scheduler builds
+	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" $(ETCD_BINARY) $(KUBE_SCHEDULER_BINARIES) go test -timeout 20m $$(go list ./... | grep -vxF "$$(go list $(RACE_PACKAGES))")
 	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" go test -race -skip '^($(APART_TESTS))$$' $(RACE_PACKAGES)
 	out="$$(mktemp)" && st="$$(mktemp)" && { LODIA_HEALTH_TEST_WITHOUT_ENVTEST=1 go test -race -count=1 -v -run '^($(APART_TESTS))$$' ./internal/controller/health; echo $$? > "$$st"; } 2>&1 | tee "$$out"; \
 	status="$$(cat "$$st")"; [ -n "$$status" ] || status=1; \

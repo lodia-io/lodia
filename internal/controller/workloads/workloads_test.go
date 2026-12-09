@@ -471,7 +471,7 @@ func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
 		"--node-monitor-grace-period=60s",
 		"--node-monitor-period=5s",
 	)
-	expectFlags(t, deployment(t, cp, "kube-scheduler").Spec.Template.Spec.Containers[0].Command, "--kubeconfig=/etc/lodia/kubeconfig/kubeconfig",
+	expectFlags(t, deployment(t, cp, "kube-scheduler").Spec.Template.Spec.Containers[0].Command, "--config=/etc/lodia/config/scheduler-config.json",
 		"--leader-elect=true", "--leader-elect-resource-lock=leases", "--leader-elect-resource-name=kube-scheduler", "--leader-elect-resource-namespace=kube-system")
 
 	authn := &corev1.ConfigMap{}
@@ -518,7 +518,7 @@ func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
 func TestOnlyARestartOnlyInputRollsItsComponent(t *testing.T) {
 	cp := running(t)
 	before := hashes(t, cp)
-	if before["kube-apiserver"] == "" || before["kube-controller-manager"] == "" || before["kube-scheduler"] != "" {
+	if before["kube-apiserver"] == "" || before["kube-controller-manager"] == "" || before["kube-scheduler"] == "" {
 		t.Fatalf("restart hashes %v", before)
 	}
 	generations := generationsOf(t, cp)
@@ -533,7 +533,7 @@ func TestOnlyARestartOnlyInputRollsItsComponent(t *testing.T) {
 
 	setSecret(t, cp, lodiav1alpha1.KonnectivityKubeconfigSecret, "renewed")
 	testenv.Eventually(t, func() error {
-		if after := hashes(t, cp); after["kube-apiserver"] == before["kube-apiserver"] || after["kube-controller-manager"] != before["kube-controller-manager"] {
+		if after := hashes(t, cp); after["kube-apiserver"] == before["kube-apiserver"] || after["kube-controller-manager"] != before["kube-controller-manager"] || after["kube-scheduler"] != before["kube-scheduler"] {
 			return fmt.Errorf("restart hashes %v, then %v: want the API server's alone to change", before, after)
 		}
 		return nil
@@ -542,7 +542,7 @@ func TestOnlyARestartOnlyInputRollsItsComponent(t *testing.T) {
 	middle := hashes(t, cp)
 	setSecret(t, cp, lodiav1alpha1.CABundleSecret, "renewed")
 	testenv.Eventually(t, func() error {
-		if after := hashes(t, cp); after["kube-controller-manager"] == middle["kube-controller-manager"] || after["kube-apiserver"] != middle["kube-apiserver"] {
+		if after := hashes(t, cp); after["kube-controller-manager"] == middle["kube-controller-manager"] || after["kube-apiserver"] != middle["kube-apiserver"] || after["kube-scheduler"] != middle["kube-scheduler"] {
 			return fmt.Errorf("restart hashes %v, then %v: want the controller manager's alone to change", middle, after)
 		}
 		return nil
@@ -598,6 +598,7 @@ func TestEveryFlagLodiaRendersIsRefusedMergedOrOverridden(t *testing.T) {
 		sets     = "Lodia sets this flag"
 		defaults = "Lodia relies on this flag's default"
 		conflict = "this flag conflicts with one Lodia sets"
+		ignored  = "kube-scheduler ignores this flag beside the configuration file Lodia passes"
 	)
 	components := map[string]struct {
 		alsoRefused map[string]string
@@ -613,7 +614,8 @@ func TestEveryFlagLodiaRendersIsRefusedMergedOrOverridden(t *testing.T) {
 			func(spec *lodiav1alpha1.ControlPlaneSpec, args []lodiav1alpha1.Arg) {
 				spec.ControllerManager = &lodiav1alpha1.Component{ExtraArgs: args}
 			}},
-		"kube-scheduler": {map[string]string{"config": conflict, "feature-gates": sets, "secure-port": defaults},
+		"kube-scheduler": {map[string]string{"feature-gates": sets, "secure-port": defaults,
+			"kubeconfig": ignored, "profiling": ignored, "contention-profiling": ignored, "kube-api-qps": ignored, "kube-api-burst": ignored, "kube-api-content-type": ignored},
 			func(spec *lodiav1alpha1.ControlPlaneSpec, args []lodiav1alpha1.Arg) {
 				spec.Scheduler = &lodiav1alpha1.Scheduler{ExtraArgs: args}
 			}},

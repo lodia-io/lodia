@@ -428,6 +428,7 @@ func TestExtraArgsRefuseTheFlagsLodiaSets(t *testing.T) {
 		peer     = "the mixed-version proxy would reach every replica of the API server at the one address Lodia advertises for all of them"
 		writes   = "this flag has the component write to its filesystem, whose root is read-only, and the pod holds no volume for it"
 		audit    = "Lodia renders audit from spec.apiServer.audit, and offers no other audit flag"
+		ignored  = "kube-scheduler ignores this flag beside the configuration file Lodia passes"
 	)
 	for component, flags := range map[string]map[string]string{
 		"apiServer": {
@@ -469,13 +470,15 @@ func TestExtraArgsRefuseTheFlagsLodiaSets(t *testing.T) {
 			"terminated-pod-gc-threshold": "", "authentication-token-webhook-cache-ttl": "", "profiling": "",
 		},
 		"scheduler": {
-			"leader-elect-resource-lock": sets, "leader-elect-resource-name": sets, "leader-elect-resource-namespace": sets, "kubeconfig": sets,
-			"secure-port": defaults, "authorization-always-allow-paths": defaults, "config": conflict, "master": conflict,
+			"leader-elect-resource-lock": sets, "leader-elect-resource-name": sets, "leader-elect-resource-namespace": sets, "config": sets,
+			"secure-port": defaults, "authorization-always-allow-paths": defaults, "master": conflict,
 			"emulated-version": defaults, "min-compatibility-version": defaults,
+			"kubeconfig": ignored, "profiling": ignored, "contention-profiling": ignored,
+			"kube-api-qps": ignored, "kube-api-burst": ignored, "kube-api-content-type": ignored,
 			"allow-metric-labels-manifest": file, "client-ca-file": file, "requestheader-client-ca-file": file,
 			"tls-cert-file": file, "tls-private-key-file": file, "tls-sni-cert-key": file,
 			"help": exits, "version": exits, "write-config-to": exits, "cert-dir": writes,
-			"leader-elect-lease-duration": "", "authentication-token-webhook-cache-ttl": "", "profiling": "",
+			"leader-elect-lease-duration": "", "authentication-token-webhook-cache-ttl": "",
 		},
 	} {
 		for flag, want := range flags {
