@@ -340,6 +340,41 @@ func TestEachConfigMapRollsTheComponentThatMountsItAndNoOther(t *testing.T) {
 	}
 }
 
+func TestAScoringStrategyRollsTheSchedulerAloneAndOnlyAChangeOfItDoes(t *testing.T) {
+	strategy := func(kind lodiav1alpha1.ScoringStrategyType, weight int64) lodiav1alpha1.NodeResourcesFit {
+		return lodiav1alpha1.NodeResourcesFit{ScoringStrategy: lodiav1alpha1.ScoringStrategy{Type: kind, Resources: []lodiav1alpha1.ScoringResource{{Name: "cpu", Weight: weight}, {Name: "memory", Weight: 1}}}}
+	}
+	hashesOf := func(fit lodiav1alpha1.NodeResourcesFit) map[string]string {
+		cp := &lodiav1alpha1.ControlPlane{
+			ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"},
+			Spec:       lodiav1alpha1.ControlPlaneSpec{APIServer: &lodiav1alpha1.APIServer{Audit: designsPolicy()}, Scheduler: &lodiav1alpha1.Scheduler{NodeResourcesFit: fit}},
+		}
+		_, config, err := configMaps(cp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return restartHashes(cp.Name, nil, config)
+	}
+	none, most := hashesOf(lodiav1alpha1.NodeResourcesFit{}), hashesOf(strategy("MostAllocated", 1))
+	for name, c := range map[string]struct {
+		before, after map[string]string
+		rolls         bool
+	}{
+		"a strategy named":          {none, most, true},
+		"the type changed":          {most, hashesOf(strategy("LeastAllocated", 1)), true},
+		"a weight changed":          {most, hashesOf(strategy("MostAllocated", 2)), true},
+		"the same strategy again":   {most, hashesOf(strategy("MostAllocated", 1)), false},
+		"the strategy taken away":   {most, hashesOf(lodiav1alpha1.NodeResourcesFit{}), true},
+		"no strategy before or now": {none, hashesOf(lodiav1alpha1.NodeResourcesFit{}), false},
+	} {
+		for _, component := range components {
+			if rolled, only := c.after[component] != c.before[component], component == scheduler && c.rolls; rolled != only {
+				t.Errorf("%s: %s rolls: %t, want %t", name, component, rolled, only)
+			}
+		}
+	}
+}
+
 func TestTheSchedulerReadsItsFileAndItsKubeconfigWhereItsPodsMountThemAndTakesNoKubeconfigFlag(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}}
 	written, _, err := configMaps(cp)
@@ -386,6 +421,29 @@ func TestTheSchedulerReadsItsFileAndItsKubeconfigWhereItsPodsMountThemAndTakesNo
 	}
 	if i := slices.IndexFunc(pod.Containers[0].Command, func(arg string) bool { return strings.HasPrefix(arg, "--kubeconfig=") }); i >= 0 {
 		t.Errorf("kube-scheduler runs %s, which it ignores beside --config", pod.Containers[0].Command[i])
+	}
+}
+
+func TestTheSchedulersFileWithoutAScoringStrategyIsTheKubeconfigAloneWhateverElseTheSpecSetsOfIt(t *testing.T) {
+	const want = `{"apiVersion":"kubescheduler.config.k8s.io/v1","kind":"KubeSchedulerConfiguration","clientConnection":{"kubeconfig":"/etc/lodia/kubeconfig/kubeconfig"}}`
+	for name, scheduler := range map[string]*lodiav1alpha1.Scheduler{
+		"no scheduler":       nil,
+		"an empty scheduler": {},
+		"its other fields": {
+			ExtraArgs:    []lodiav1alpha1.Arg{{Name: "v", Value: new(lodiav1alpha1.FlagValue("2"))}},
+			FeatureGates: map[string]bool{"A": true},
+		},
+	} {
+		cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}, Spec: lodiav1alpha1.ControlPlaneSpec{Scheduler: scheduler}}
+		written, hashed, err := configMaps(cp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, configs := range [][]*corev1.ConfigMap{written, hashed} {
+			if got := named(configs, cp, "scheduler-config").Data["scheduler-config.json"]; got != want {
+				t.Errorf("%s: the scheduler's file is\n%s\nwant\n%s", name, got, want)
+			}
+		}
 	}
 }
 

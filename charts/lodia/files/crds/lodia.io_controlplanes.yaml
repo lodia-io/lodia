@@ -1697,6 +1697,78 @@ spec:
                         need an API kube-apiserver does not serve by default and AllBeta:
                         false turning off those on by default; name each gate instead'
                       rule: '!(''AllAlpha'' in self) && !(''AllBeta'' in self)'
+                  nodeResourcesFit:
+                    description: |-
+                      nodeResourcesFit configures the plugin of that name on the default
+                      profile, the one of the pods that name no scheduler. A change rolls the
+                      scheduler's pods, and no other component's.
+                    properties:
+                      scoringStrategy:
+                        description: |-
+                          scoringStrategy is how the plugin scores the nodes a pod fits on, for
+                          the pods that run under the default scheduler.
+                        properties:
+                          resources:
+                            default:
+                            - name: cpu
+                              weight: 1
+                            - name: memory
+                              weight: 1
+                            description: |-
+                              resources are the resources whose use a node's score counts, each with a
+                              weight against the others. A resource that a pod does not request weighs
+                              nothing for that pod when it is an extended resource; cpu and memory
+                              weigh for every pod. The API server writes cpu and memory, each at
+                              weight 1, when the field is left out.
+                            items:
+                              description: ScoringResource is a resource a node's
+                                score counts, and its weight.
+                              properties:
+                                name:
+                                  description: |-
+                                    name is the resource's name, as a pod's request names it: cpu, memory,
+                                    ephemeral-storage or an extended resource such as nvidia.com/gpu.
+                                  maxLength: 317
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: must be a qualified name, as the name
+                                      of a resource a pod requests is
+                                    rule: '!format.qualifiedName().validate(self).hasValue()'
+                                weight:
+                                  default: 1
+                                  description: |-
+                                    weight is the resource's weight against the others', 1 to 100. The API
+                                    server writes 1 when the field is left out.
+                                  format: int64
+                                  maximum: 100
+                                  minimum: 1
+                                  type: integer
+                              required:
+                              - name
+                              type: object
+                            maxItems: 32
+                            minItems: 1
+                            type: array
+                            x-kubernetes-list-map-keys:
+                            - name
+                            x-kubernetes-list-type: map
+                          type:
+                            description: |-
+                              type is LeastAllocated, which prefers the nodes with the most of the
+                              resources left and spreads pods across nodes, kube-scheduler's default,
+                              or MostAllocated, which prefers the nodes with the least left and packs
+                              pods onto fewer nodes.
+                            enum:
+                            - LeastAllocated
+                            - MostAllocated
+                            type: string
+                        required:
+                        - type
+                        type: object
+                    required:
+                    - scoringStrategy
+                    type: object
                   resources:
                     description: |-
                       resources merge by name over the operator's defaults.resources for

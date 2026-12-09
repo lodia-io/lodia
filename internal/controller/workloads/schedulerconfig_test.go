@@ -21,6 +21,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/schedulerconfig"
+	"go.lodia.io/lodia/internal/testenv"
 )
 
 const anotherFile = `{"apiVersion":"kubescheduler.config.k8s.io/v1","kind":"KubeSchedulerConfiguration","clientConnection":{"kubeconfig":"/etc/lodia/kubeconfig/kubeconfig"},"percentageOfNodesToScore":50}`
@@ -143,13 +144,43 @@ func TestAPassWithAReportOutsideTheTableLeavesAStoredSchedulerFileAndCreatesAMis
 	if err := expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget); err != nil {
 		t.Error(err)
 	}
-	want, err := schedulerconfig.File("/etc/lodia/kubeconfig/" + lodiav1alpha1.KubeconfigKey)
+	want, err := schedulerconfig.File("/etc/lodia/kubeconfig/"+lodiav1alpha1.KubeconfigKey, lodiav1alpha1.NodeResourcesFit{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	created := &corev1.ConfigMap{}
 	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(file), created); err != nil || created.Data["scheduler-config.json"] != string(want) || !metav1.IsControlledBy(created, get(t, cp)) {
 		t.Errorf("a pass with a report outside the table over a missing scheduler file wrote %v, controlled by %v: %v", created.Data, metav1.GetControllerOf(created), err)
+	}
+}
+
+func TestAScoringStrategyEditedIntoARunningControlPlaneRollsTheSchedulerAloneOnTheFileWithTheDefaultsTheAPIServerWrote(t *testing.T) {
+	cp := running(t)
+	before, generations := hashes(t, cp), generationsOf(t, cp)
+	update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) {
+		s.Scheduler = &lodiav1alpha1.Scheduler{NodeResourcesFit: lodiav1alpha1.NodeResourcesFit{ScoringStrategy: lodiav1alpha1.ScoringStrategy{Type: "MostAllocated"}}}
+	})
+	testenv.Eventually(t, func() error {
+		if hashes(t, cp)["kube-scheduler"] == before["kube-scheduler"] {
+			return fmt.Errorf("the scheduler still hashes %s", before["kube-scheduler"])
+		}
+		return nil
+	})
+	after := hashes(t, cp)
+	if after["kube-apiserver"] != before["kube-apiserver"] || after["kube-controller-manager"] != before["kube-controller-manager"] {
+		t.Errorf("restart hashes %v, then %v: want the scheduler's alone to change", before, after)
+	}
+	rolled := generationsOf(t, cp)
+	if rolled["kube-apiserver"] != generations["kube-apiserver"] || rolled["kube-controller-manager"] != generations["kube-controller-manager"] || rolled["kube-scheduler"] == generations["kube-scheduler"] {
+		t.Errorf("generations %v, then %v: want the scheduler's alone to move", generations, rolled)
+	}
+	file := schedulerFile(cp)
+	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(file), file); err != nil {
+		t.Fatal(err)
+	}
+	want := `"profiles":[{"schedulerName":"default-scheduler","pluginConfig":[{"name":"NodeResourcesFit","args":{"scoringStrategy":{"type":"MostAllocated","resources":[{"name":"cpu","weight":1},{"name":"memory","weight":1}]}}}]}]`
+	if got := file.Data["scheduler-config.json"]; !strings.Contains(got, want) {
+		t.Errorf("the scheduler's file is\n%s\nwant it to hold\n%s", got, want)
 	}
 }
 

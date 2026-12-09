@@ -639,6 +639,65 @@ Route and attribute by the keys above, never by a line's text, and keep a line's
 **Volume.**
 The kubelet keeps 5 files of 10 MiB per container by default ([defaults.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/apis/config/v1beta1/defaults.go#L256-L261)), so a collector that falls behind loses lines.
 
+## Packing pods by a scarce resource
+
+A `ControlPlane` with `scheduler.nodeResourcesFit.scoringStrategy` has its scheduler score the nodes a pod fits on by the resources the strategy names ([field reference](api/controlplane.md#spec), [scheduler-configuration](decisions/scheduler-configuration.md)).
+`MostAllocated` prefers the nodes that already have the most of those resources allocated, which packs pods onto fewer nodes; `LeastAllocated` prefers the nodes with the least allocated and spreads them ([control plane configuration](https://docs.aws.amazon.com/eks/latest/userguide/control-plane-configuration.html), read 2026-12-08).
+kube-scheduler runs `LeastAllocated` on `cpu` and `memory` where no strategy is set ([defaults.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/scheduler/apis/config/v1/defaults.go#L231-L247)).
+The strategy applies to the pods that name no `schedulerName`, since it is the default profile's.
+
+EKS says that where GPUs are the scarce resource, weighting `nvidia.com/gpu` above `cpu` and `memory` concentrates the pods that request one onto nodes already partly occupied ([control plane configuration](https://docs.aws.amazon.com/eks/latest/userguide/control-plane-configuration.html), read 2026-12-08); the same weights in a `ControlPlane`:
+
+```yaml
+spec:
+  scheduler:
+    nodeResourcesFit:
+      scoringStrategy:
+        type: MostAllocated
+        resources:
+        - name: nvidia.com/gpu
+          weight: 100
+        - name: cpu
+          weight: 1
+        - name: memory
+          weight: 1
+```
+
+**An edit** of the strategy rolls the scheduler's pods and no other component's.
+
+**Weights are relative.**
+A node's score is the sum of each resource's score times its weight, over the sum of the weights ([most_allocated.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/scheduler/framework/plugins/noderesources/most_allocated.go#L29-L45)), so only the ratio between the weights of one strategy matters.
+Left out, `resources` is `cpu` and `memory` at 1 each, and a weight is 1.
+
+**Which pods a resource counts for.**
+An extended resource, a GPU among them, that a pod does not request weighs nothing for that pod ([resource_allocation.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/scheduler/framework/plugins/noderesources/resource_allocation.go#L176-L191)).
+`cpu` and `memory`, where the strategy lists them, weigh for every pod, a container that names neither counted as 100m and 200Mi ([L245-L250](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/scheduler/framework/plugins/noderesources/resource_allocation.go#L245-L250)), and so does `ephemeral-storage` where the strategy lists it ([L214-L215](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/scheduler/framework/plugins/noderesources/resource_allocation.go#L214-L215)).
+
+**What packs and what does not**, as measured, and at the sizes measured.
+The runs were kube-scheduler v1.35.11, v1.36.7 and v1.37.3, each against an API server of its own minor, three runs of each row.
+The nodes had 8 CPUs, 32 Gi and 4 GPUs and were objects alone, in one zone when three and in two when ten; the pods asked 1 CPU and 1 Gi, a GPU pod one GPU more, and were created one at a time; no kubelet ran, so no pod started.
+A workload's replicas are the pods one Service selects, as a Deployment's or a StatefulSet's pods are to the scheduler, and each cell is the pods a node got.
+The three minors placed alike in every row below.
+
+| nodes and pods | no strategy | `MostAllocated` |
+|---|---|---|
+| 3 nodes, 6 replicas of one workload | 2-2-2 | 2-2-2 |
+| 10 nodes, 10 replicas of one workload | one each | one each |
+| 10 nodes, 20 replicas of one workload | two each | two each |
+| 10 nodes, 8 GPU replicas of one workload | one each | one each, with or without a GPU at 100 |
+| 10 nodes, 10 pods of no workload | one each | 8-2 |
+| 3 nodes, 6 workloads of one pod | 2-2-2 | 6 on one node |
+| 10 nodes, 10 workloads of one pod | one each | 8-2 |
+| 10 nodes, 5 workloads of two replicas | one each | 5-5, no node with two pods of one workload |
+| 10 nodes, 2 workloads of five replicas | one each | 2-2-2-2-2, no node with two pods of one workload |
+| 2 nodes, a pod beside another workload's pod | apart | together |
+
+On two nodes the replicas of one workload also stayed as they land without a strategy, but for four GPU replicas with a GPU at 100, which landed three and one where they land two and two without it, at every minor.
+So the strategy packs pods of different workloads, and pods of no workload, onto each other, and in these runs it left one workload's own replicas where they land without it.
+What holds the replicas apart is a second scorer: for pods that a Service, a ReplicaSet, a StatefulSet or a ReplicationController selects and that name no constraint of their own, kube-scheduler spreads over hostnames at a skew of 3 and over zones at 5 ([plugin.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/scheduler/framework/plugins/podtopologyspread/plugin.go#L46-L57)), and adds that score at weight 2 against `NodeResourcesFit`'s 1 ([default_plugins.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/scheduler/apis/config/v1/default_plugins.go#L40-L52)).
+How far it pulls depends on the count of nodes, on the zones and on the replicas already placed ([scoring.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/scheduler/framework/plugins/podtopologyspread/scoring.go#L106-L113), [L213-L226](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/scheduler/framework/plugins/podtopologyspread/scoring.go#L213-L226), [L255-L266](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/scheduler/framework/plugins/podtopologyspread/scoring.go#L255-L266)), so the rows are cases and not a rule.
+The field has no switch for stacking one workload's own replicas, and the same runs show what would: with `NodeResourcesFit` scored at weight 10 or 100, or with the default spreading off, the replicas stacked, 6 on one of three nodes, 8-2 of ten, 8-8-4 of twenty and 4-4 for eight GPU replicas of ten nodes, and at weight 5 they stacked in part: 5-1 for six replicas on three nodes, 5-3-1-1 for ten and 8-8-3-1 for twenty on ten nodes at v1.37.3, over more nodes at v1.35.11.
+
 ## Workload identity
 
 A tenant's pods prove who they are to a cloud or to Vault with their ServiceAccount tokens once the cloud trusts the tenant's issuer, which reads the issuer's two documents, the discovery document and its key set, from a public URL ([service-account-issuer](decisions/service-account-issuer.md), [public-discovery](decisions/public-discovery.md)).

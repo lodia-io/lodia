@@ -7,18 +7,34 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"golang.org/x/mod/modfile"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/version"
+	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/discovery"
+	watchtools "k8s.io/client-go/tools/watch"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
 
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/schedulerbinary"
 	"go.lodia.io/lodia/internal/schedulerconfig"
@@ -214,7 +230,7 @@ func TestEachSchedulerBinaryNamesEveryModuleAtTheVersionItsModuleGivesIt(t *test
 func TestEveryMinorCompletesTheFileOfAControlPlaneAsItCompletedTheFlagsItReplaces(t *testing.T) {
 	binaries := schedulers(t)
 	kubeconfig := closedKubeconfig(t)
-	data, err := schedulerconfig.File(kubeconfig)
+	data, err := schedulerconfig.File(kubeconfig, lodiav1alpha1.NodeResourcesFit{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +263,7 @@ func TestEveryMinorCompletesTheFileOfAControlPlaneAsItCompletedTheFlagsItReplace
 
 func TestEveryMinorIgnoresTheSixFlagsTheSchemaRefusesBesideTheFileAndAppliesTheLeaderElectionFlags(t *testing.T) {
 	binaries := schedulers(t)
-	data, err := schedulerconfig.File(closedKubeconfig(t))
+	data, err := schedulerconfig.File(closedKubeconfig(t), lodiav1alpha1.NodeResourcesFit{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,5 +284,342 @@ func TestEveryMinorIgnoresTheSixFlagsTheSchemaRefusesBesideTheFileAndAppliesTheL
 		if got, _ := complete(t, binaries[minor], append(slices.Clone(base), "--leader-elect-resource-name=lodia-x")...); reflect.DeepEqual(got, want) {
 			t.Errorf("%s with --leader-elect-resource-name=lodia-x writes the configuration it writes without it", minor)
 		}
+	}
+}
+
+const (
+	weightOfZero       = "a weight of 0"
+	emptyResources     = "an empty list of resources"
+	noQualifiedName    = "a name that is no qualified name"
+	nameTwice          = "a name twice"
+	moreThanThirtyTwo  = "more than 32 resources"
+	requestedToCapRate = "RequestedToCapacityRatio"
+)
+
+type strategyCase struct {
+	name  string
+	fit   map[string]any
+	field string
+	own   string
+}
+
+func strategyCases() []strategyCase {
+	prefix := strings.Repeat("a", 63) + "." + strings.Repeat("a", 63) + "." + strings.Repeat("a", 63) + "." + strings.Repeat("a", 61)
+	strategy := func(kind string, resources ...any) map[string]any {
+		s := map[string]any{"type": kind}
+		if resources != nil {
+			s["resources"] = resources
+		}
+		return nodeResourcesFit(s)
+	}
+	cpu := func(weight int64) any { return scoredResource("cpu", weight) }
+	named := func(name string) map[string]any { return strategy("MostAllocated", scoredResource(name, 1)) }
+	const (
+		kind   = "scoringStrategy.type"
+		weight = "scoringStrategy.resources[0].weight"
+	)
+	out := []strategyCase{
+		{name: "MostAllocated on cpu and memory", fit: strategy("MostAllocated", cpu(1), scoredResource("memory", 1))},
+		{name: "LeastAllocated on a GPU at 100", fit: strategy("LeastAllocated", scoredResource("nvidia.com/gpu", 100), cpu(1))},
+		{name: "MostAllocated without resources", fit: strategy("MostAllocated")},
+		{name: "LeastAllocated without resources", fit: strategy("LeastAllocated")},
+		{name: "no weight", fit: strategy("MostAllocated", map[string]any{"name": "cpu"})},
+		{name: "a weight of 1", fit: strategy("MostAllocated", cpu(1))},
+		{name: "a weight of 100", fit: strategy("MostAllocated", cpu(100))},
+		{name: "weights apart", fit: strategy("LeastAllocated", scoredResource("memory", 7), scoredResource("example.com/gpu", 100), map[string]any{"name": "cpu"})},
+		{name: "ephemeral-storage and a huge page", fit: strategy("MostAllocated", scoredResource("ephemeral-storage", 3), scoredResource("hugepages-2Mi", 2))},
+		{name: "32 resources", fit: nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": manyResources(32)})},
+		{name: "a name of 317 characters", fit: named(prefix + "/" + strings.Repeat("b", 63))},
+		{name: "a name with a prefix", fit: named("example.com/gpu")},
+		{name: "a name with a dot, an underscore and a dash", fit: named("a.b_c-d")},
+		{name: "a name part in capitals", fit: named("example.com/GPU")},
+		{name: "no type", fit: nodeResourcesFit(map[string]any{"resources": []any{cpu(1)}}), field: kind},
+		{name: "an empty type", fit: strategy("", cpu(1)), field: kind},
+		{name: "a type that is no strategy", fit: strategy("Bogus", cpu(1)), field: kind},
+		{name: "a type in lower case", fit: strategy("mostallocated", cpu(1)), field: kind},
+		{name: "a weight of 101", fit: strategy("MostAllocated", cpu(101)), field: weight},
+		{name: "a weight of -1", fit: strategy("MostAllocated", cpu(-1)), field: weight},
+		{name: "a weight of 101 on the second resource", fit: strategy("MostAllocated", cpu(1), scoredResource("memory", 101)), field: "scoringStrategy.resources[1].weight"},
+		{name: "a weight of 0", fit: strategy("MostAllocated", cpu(0)), field: weight, own: weightOfZero},
+		{name: "a weight of 0 on the second resource", fit: strategy("MostAllocated", cpu(1), scoredResource("memory", 0)), field: "scoringStrategy.resources[1].weight", own: weightOfZero},
+		{name: "an empty list of resources", fit: strategy("MostAllocated", []any{}...), field: "scoringStrategy.resources", own: emptyResources},
+		{name: "an empty name", fit: named(""), field: "scoringStrategy.resources[0].name", own: noQualifiedName},
+		{name: "no name", fit: strategy("MostAllocated", map[string]any{"weight": int64(1)}), field: "scoringStrategy.resources[0].name", own: noQualifiedName},
+		{name: "a name no resource can have", fit: named("not a/valid//name!"), field: "scoringStrategy.resources[0].name", own: noQualifiedName},
+		{name: "a name with a line break", fit: named("a\nb"), field: "scoringStrategy.resources[0].name", own: noQualifiedName},
+		{name: "a name with a capital in its prefix", fit: named("Example.com/gpu"), field: "scoringStrategy.resources[0].name", own: noQualifiedName},
+		{name: "a name of 318 characters", fit: named(prefix + "/" + strings.Repeat("b", 64)), field: "scoringStrategy.resources[0].name", own: noQualifiedName},
+		{name: "a name twice", fit: strategy("MostAllocated", cpu(1), cpu(2)), field: "scoringStrategy.resources[1].name", own: nameTwice},
+		{name: "33 resources", fit: nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": manyResources(33)}), field: "scoringStrategy.resources", own: moreThanThirtyTwo},
+		{name: "200 resources", fit: nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": manyResources(200)}), field: "scoringStrategy.resources", own: moreThanThirtyTwo},
+		{name: "RequestedToCapacityRatio without its shape", fit: strategy("RequestedToCapacityRatio", cpu(1)), field: kind, own: requestedToCapRate},
+		{name: "RequestedToCapacityRatio on the defaults", fit: strategy("RequestedToCapacityRatio"), field: kind, own: requestedToCapRate},
+	}
+	return out
+}
+
+func TestEveryMinorLoadsWhatTheSchemaAdmitsAsTheStrategyItHoldsAndRefusesTheRestAtItsFieldBesideTheSixOfLodiasOwn(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	binaries := schedulers(t)
+	kubeconfig := closedKubeconfig(t)
+	own := map[string]int{}
+	for _, c := range strategyCases() {
+		t.Run(c.name, func(t *testing.T) {
+			obj := example(t, "controlplane-single.yaml", "differential")
+			set(t, obj, c.fit, "spec", "scheduler", "nodeResourcesFit")
+			sent := obj.DeepCopy()
+			admitted := k8s.Create(context.Background(), obj, client.DryRunAll) == nil
+			if !admitted {
+				obj = sent
+			}
+			var cp lodiav1alpha1.ControlPlane
+			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &cp); err != nil {
+				t.Fatal(err)
+			}
+			data, err := schedulerconfig.File(kubeconfig, cp.Spec.Scheduler.NodeResourcesFit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			held, _, err := unstructured.NestedMap(obj.Object, "spec", "scheduler", "nodeResourcesFit", "scoringStrategy")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]any{}
+			if raw, err := json.Marshal(held); err != nil {
+				t.Fatal(err)
+			} else if err := json.Unmarshal(raw, &want); err != nil {
+				t.Fatal(err)
+			}
+			file := writtenFile(t, "scheduler-config.json", data)
+			refusedAtItsField := 0
+			for _, minor := range versions.Minors() {
+				got, failure := complete(t, binaries[minor], append([]string{"--config=" + file}, leaderElection...)...)
+				switch {
+				case admitted && got == nil:
+					t.Errorf("the schema admits it, kube-scheduler %s refuses the file\n%s\n%s", minor, data, failure)
+				case admitted && !reflect.DeepEqual(scoringStrategy(got), any(want)):
+					t.Errorf("the schema admits it as %v, kube-scheduler %s scores nodes by %v\n%s", want, minor, scoringStrategy(got), data)
+				case !admitted && got == nil && strings.Contains(failure, c.field):
+					refusedAtItsField++
+				case !admitted && c.own == "":
+					t.Errorf("the schema refuses it, kube-scheduler %s does not refuse it at %s\n%s\n%s", minor, c.field, data, failure)
+				}
+			}
+			if c.own == "" {
+				return
+			}
+			if admitted {
+				t.Fatalf("the case is one of Lodia's own, %q, and the schema admits it", c.own)
+			}
+			if refusedAtItsField == len(versions.Minors()) {
+				t.Errorf("the case is one of Lodia's own, %q, and every minor refuses it at %s", c.own, c.field)
+			}
+			own[c.own]++
+		})
+	}
+	if want := slices.Sorted(slices.Values([]string{emptyResources, moreThanThirtyTwo, nameTwice, noQualifiedName, requestedToCapRate, weightOfZero})); !slices.Equal(slices.Sorted(maps.Keys(own)), want) {
+		t.Errorf("the schema refuses what kube-scheduler of some minor does not refuse at the field in %v, want the six of Lodia's own, %v", own, want)
+	}
+}
+
+const (
+	placementLabel    = "lodia.io/placement-test"
+	placementDeadline = time.Minute
+)
+
+type schedulerProcess struct {
+	cancel context.CancelFunc
+	exited chan struct{}
+	stderr bytes.Buffer
+}
+
+func startScheduler(t *testing.T, binary string, args ...string) *schedulerProcess {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	s := &schedulerProcess{cancel: cancel, exited: make(chan struct{})}
+	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 10 * time.Second
+	cmd.Stderr = &s.stderr
+	if err := cmd.Start(); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	go func() {
+		_ = cmd.Wait()
+		close(s.exited)
+	}()
+	t.Cleanup(s.stop)
+	return s
+}
+
+func (s *schedulerProcess) stop() {
+	s.cancel()
+	<-s.exited
+}
+
+func (s *schedulerProcess) place(t *testing.T, c client.WithWatch, pod *corev1.Pod) string {
+	t.Helper()
+	if err := c.Create(t.Context(), pod); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), placementDeadline)
+	defer cancel()
+	go func() {
+		select {
+		case <-s.exited:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	pods, err := c.Watch(ctx, &corev1.PodList{}, client.InNamespace(pod.Namespace), client.MatchingFields{"metadata.name": pod.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	event, err := watchtools.UntilWithoutRetry(ctx, pods, func(e watch.Event) (bool, error) {
+		p, ok := e.Object.(*corev1.Pod)
+		return ok && p.Spec.NodeName != "", nil
+	})
+	if err != nil {
+		reason := "had not bound it within " + placementDeadline.String()
+		select {
+		case <-s.exited:
+			reason = "exited before it bound it"
+		default:
+		}
+		s.stop()
+		t.Fatalf("kube-scheduler %s (%s): %v\nits stderr:\n%s", reason, pod.Name, err, s.stderr.String())
+	}
+	return event.Object.(*corev1.Pod).Spec.NodeName
+}
+
+func placementSetup(t *testing.T) (namespace string, nodes []string) {
+	t.Helper()
+	ctx := context.WithoutCancel(t.Context())
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "placement-"}}
+	if err := k8s.Create(ctx, ns); err != nil {
+		t.Fatal(err)
+	}
+	group := client.MatchingLabels{placementLabel: ns.Name}
+	t.Cleanup(func() {
+		if err := k8s.DeleteAllOf(ctx, &corev1.Pod{}, client.InNamespace(ns.Name), client.GracePeriodSeconds(0)); err != nil {
+			t.Errorf("remove the pods of %s: %v", ns.Name, err)
+		}
+		if err := k8s.DeleteAllOf(ctx, &corev1.Node{}, group); err != nil {
+			t.Errorf("remove the nodes of %s: %v", ns.Name, err)
+		}
+		if err := k8s.Delete(ctx, ns); err != nil {
+			t.Errorf("remove %s: %v", ns.Name, err)
+		}
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(ns), ns); err != nil {
+			t.Errorf("read %s: %v", ns.Name, err)
+		}
+		ns.Spec.Finalizers = nil
+		if err := k8s.SubResource("finalize").Update(ctx, ns); err != nil {
+			t.Errorf("finalize %s: %v", ns.Name, err)
+		}
+		var left corev1.NodeList
+		if err := k8s.List(ctx, &left, group); err != nil || len(left.Items) != 0 {
+			t.Errorf("the nodes of %s that are left: %d, %v", ns.Name, len(left.Items), err)
+		}
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(ns), &corev1.Namespace{}); !apierrors.IsNotFound(err) {
+			t.Errorf("%s is left: %v", ns.Name, err)
+		}
+	})
+	for _, suffix := range []string{"a", "b"} {
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: ns.Name + "-" + suffix, Labels: map[string]string{placementLabel: ns.Name}}}
+		if err := k8s.Create(ctx, node); err != nil {
+			t.Fatal(err)
+		}
+		node.Spec.Taints = nil
+		if err := k8s.Update(ctx, node); err != nil {
+			t.Fatal(err)
+		}
+		capacity := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("8"), corev1.ResourceMemory: resource.MustParse("32Gi"), corev1.ResourcePods: resource.MustParse("110")}
+		node.Status = corev1.NodeStatus{Capacity: capacity, Allocatable: capacity, Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}
+		if err := k8s.Status().Update(ctx, node); err != nil {
+			t.Fatal(err)
+		}
+		nodes = append(nodes, node.Name)
+	}
+	return ns.Name, nodes
+}
+
+func placementPod(namespace, name string) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+		Spec: corev1.PodSpec{
+			NodeSelector: map[string]string{placementLabel: namespace},
+			Containers: []corev1.Container{{
+				Name:      "c",
+				Image:     "registry.k8s.io/pause:3.10",
+				Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("4Gi")}},
+			}},
+		},
+	}
+}
+
+func TestTheStrategyInTheFileReachesKubeSchedulerWhichPlacesAPodWithAnotherUnderMostAllocatedAndApartOtherwise(t *testing.T) {
+	needsEnvtest(t)
+	discovered, err := discovery.NewDiscoveryClientForConfig(env.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := discovered.ServerVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	served, err := version.ParseSemantic(info.GitVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	minor := fmt.Sprintf("%d.%d", served.Major(), served.Minor())
+	binary, ok := schedulers(t)[minor]
+	if !ok {
+		t.Fatalf("the suite's API server is %s, whose minor Lodia does not run: %v", info.GitVersion, versions.Minors())
+	}
+	t.Logf("kube-scheduler %s against the API server %s", minor, info.GitVersion)
+	user, err := env.AddUser(envtest.User{Name: "system:kube-scheduler"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kubeconfig, err := user.KubeConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kubeconfigFile := writtenFile(t, "kubeconfig", kubeconfig)
+	watcher, err := client.NewWithWatch(env.Config, client.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	strategy := func(kind lodiav1alpha1.ScoringStrategyType) lodiav1alpha1.NodeResourcesFit {
+		return lodiav1alpha1.NodeResourcesFit{ScoringStrategy: lodiav1alpha1.ScoringStrategy{Type: kind, Resources: []lodiav1alpha1.ScoringResource{{Name: "cpu", Weight: 1}, {Name: "memory", Weight: 1}}}}
+	}
+	for _, c := range []struct {
+		name     string
+		fit      lodiav1alpha1.NodeResourcesFit
+		together bool
+	}{
+		{"MostAllocated", strategy("MostAllocated"), true},
+		{"LeastAllocated", strategy("LeastAllocated"), false},
+		{"no strategy", lodiav1alpha1.NodeResourcesFit{}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			namespace, nodes := placementSetup(t)
+			data, err := schedulerconfig.File(kubeconfigFile, c.fit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := startScheduler(t, binary, append([]string{"--config=" + writtenFile(t, "scheduler-config.json", data), "--secure-port=0"}, leaderElection...)...)
+			first := s.place(t, watcher, placementPod(namespace, "first"))
+			second := s.place(t, watcher, placementPod(namespace, "second"))
+			if !slices.Contains(nodes, first) || !slices.Contains(nodes, second) {
+				t.Fatalf("the pods are bound to %s and %s, want two of %v", first, second, nodes)
+			}
+			if together := first == second; together != c.together {
+				t.Errorf("the second pod is on %s beside the first's %s: %t, want %t", second, first, together, c.together)
+			}
+		})
 	}
 }

@@ -334,7 +334,7 @@ func configMaps(cp *lodiav1alpha1.ControlPlane) (written, hashed []*corev1.Confi
 		c := configMap(cp, "audit-policy", auditPolicyFile, policy)
 		written, hashed = append(written, c), append(hashed, c)
 	}
-	file, err := schedulerconfig.File("/etc/lodia/kubeconfig/" + lodiav1alpha1.KubeconfigKey)
+	file, err := schedulerconfig.File("/etc/lodia/kubeconfig/"+lodiav1alpha1.KubeconfigKey, ptr.Deref(cp.Spec.Scheduler, lodiav1alpha1.Scheduler{}).NodeResourcesFit)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -542,6 +542,12 @@ type Scheduler struct {
 	// the component's container.
 	// +optional
 	Resources *Resources `json:"resources,omitempty"`
+
+	// nodeResourcesFit configures the plugin of that name on the default
+	// profile, the one of the pods that name no scheduler. A change rolls the
+	// scheduler's pods, and no other component's.
+	// +optional
+	NodeResourcesFit NodeResourcesFit `json:"nodeResourcesFit,omitzero"`
 }
 
 // Addons are the components Lodia runs inside the tenant cluster.
