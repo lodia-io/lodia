@@ -1612,15 +1612,18 @@ spec:
                   extraArgs:
                     description: |-
                       extraArgs are flags passed to kube-scheduler, each under its name as
-                      kube-scheduler spells it. The schema refuses the flags Lodia sets; those
-                      whose defaults it relies on; the flags that conflict with one Lodia
-                      sets; those that name a file, which no tenant can put in the pod;
-                      cert-dir, which writes to the pod's filesystem, whose root is read-only;
-                      help and write-config-to, which end the process; and version, which ends it
-                      or, given as vX.Y.Z, sets the version it reports while it runs on. Every
-                      other flag and value is passed as written, and a flag or a value
-                      kube-scheduler refuses makes it exit, which APIServerReady names.
-                      featureGates sets feature-gates.
+                      kube-scheduler spells it. The schema refuses the flags Lodia sets, config
+                      among them; those whose defaults it relies on; the flags that conflict
+                      with one Lodia sets; kubeconfig, profiling, contention-profiling,
+                      kube-api-qps, kube-api-burst and kube-api-content-type, which
+                      kube-scheduler ignores beside the configuration file Lodia passes, so its
+                      client keeps its defaults and profiling stays on; those that name a file,
+                      which no tenant can put in the pod; cert-dir, which writes to the pod's
+                      filesystem, whose root is read-only; help and write-config-to, which end
+                      the process; and version, which ends it or, given as vX.Y.Z, sets the
+                      version it reports while it runs on. Every other flag and value is passed
+                      as written, and a flag or a value kube-scheduler refuses makes it exit,
+                      which APIServerReady names. featureGates sets feature-gates.
                     items:
                       description: Arg is a flag of a component and its value.
                       properties:
@@ -1650,14 +1653,19 @@ spec:
                       rule: self.all(a, a.name.matches('^[a-z0-9]+(-[a-z0-9]+)*$'))
                     - message: Lodia sets this flag
                       rule: '!self.exists(a, a.name in [''authentication-kubeconfig'',
-                        ''authorization-kubeconfig'', ''bind-address'', ''feature-gates'',
-                        ''kubeconfig'', ''leader-elect'', ''leader-elect-resource-lock'',
+                        ''authorization-kubeconfig'', ''bind-address'', ''config'',
+                        ''feature-gates'', ''leader-elect'', ''leader-elect-resource-lock'',
                         ''leader-elect-resource-name'', ''leader-elect-resource-namespace''])'
                     - message: Lodia relies on this flag's default
                       rule: '!self.exists(a, a.name in [''authorization-always-allow-paths'',
                         ''emulated-version'', ''min-compatibility-version'', ''secure-port''])'
                     - message: this flag conflicts with one Lodia sets
-                      rule: '!self.exists(a, a.name in [''config'', ''master''])'
+                      rule: '!self.exists(a, a.name == ''master'')'
+                    - message: kube-scheduler ignores this flag beside the configuration
+                        file Lodia passes
+                      rule: '!self.exists(a, a.name in [''contention-profiling'',
+                        ''kube-api-burst'', ''kube-api-content-type'', ''kube-api-qps'',
+                        ''kubeconfig'', ''profiling''])'
                     - message: this flag names a file, and the pod holds no file a
                         tenant chooses
                       rule: '!self.exists(a, a.name in [''allow-metric-labels-manifest'',
@@ -1689,6 +1697,82 @@ spec:
                         need an API kube-apiserver does not serve by default and AllBeta:
                         false turning off those on by default; name each gate instead'
                       rule: '!(''AllAlpha'' in self) && !(''AllBeta'' in self)'
+                  nodeResourcesFit:
+                    description: |-
+                      nodeResourcesFit configures the plugin of that name on the default
+                      profile, the one of the pods that name no scheduler. A change rolls the
+                      scheduler's pods, and no other component's.
+                    properties:
+                      scoringStrategy:
+                        description: |-
+                          scoringStrategy is how the plugin scores the nodes a pod fits on, for
+                          the pods that run under the default scheduler.
+                        properties:
+                          resources:
+                            default:
+                            - name: cpu
+                              weight: 1
+                            - name: memory
+                              weight: 1
+                            description: |-
+                              resources are the resources whose use a node's score counts, each with a
+                              weight against the others, each name once. A resource other than cpu,
+                              memory and ephemeral-storage weighs nothing for a pod that does not
+                              request it. The API server writes cpu and memory, each at weight 1, when
+                              the field is left out. The list is atomic, so that a server-side apply
+                              that names resources replaces the ones the API server wrote after an
+                              apply that left them out, which belong to no field manager.
+                            items:
+                              description: ScoringResource is a resource a node's
+                                score counts, and its weight.
+                              properties:
+                                name:
+                                  description: |-
+                                    name is the resource's name, as a pod's request names it: cpu, memory,
+                                    ephemeral-storage or an extended resource such as nvidia.com/gpu.
+                                  maxLength: 317
+                                  minLength: 1
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: must be a qualified name, as the name
+                                      of a resource a pod requests is
+                                    rule: '!format.qualifiedName().validate(self).hasValue()'
+                                weight:
+                                  default: 1
+                                  description: |-
+                                    weight is the resource's weight against the others', 1 to 100. The API
+                                    server writes 1 when the field is left out.
+                                  format: int64
+                                  maximum: 100
+                                  minimum: 1
+                                  type: integer
+                              required:
+                              - name
+                              type: object
+                            maxItems: 32
+                            minItems: 1
+                            type: array
+                            x-kubernetes-list-type: atomic
+                            x-kubernetes-validations:
+                            - message: each name appears once
+                              rule: self.all(r, self.exists_one(s, s.name == r.name))
+                          type:
+                            description: |-
+                              type is LeastAllocated, which prefers the nodes with the most of the
+                              resources left and spreads pods across nodes, kube-scheduler's default,
+                              or MostAllocated, which prefers the nodes with the least of the resources
+                              left and packs pods onto fewer nodes. The scheduler's default spreading
+                              of one workload's replicas is scored beside either and can outweigh it.
+                            enum:
+                            - LeastAllocated
+                            - MostAllocated
+                            type: string
+                        required:
+                        - type
+                        type: object
+                    required:
+                    - scoringStrategy
+                    type: object
                   resources:
                     description: |-
                       resources merge by name over the operator's defaults.resources for

@@ -504,23 +504,27 @@ type Component struct {
 // Scheduler configures kube-scheduler.
 type Scheduler struct {
 	// extraArgs are flags passed to kube-scheduler, each under its name as
-	// kube-scheduler spells it. The schema refuses the flags Lodia sets; those
-	// whose defaults it relies on; the flags that conflict with one Lodia
-	// sets; those that name a file, which no tenant can put in the pod;
-	// cert-dir, which writes to the pod's filesystem, whose root is read-only;
-	// help and write-config-to, which end the process; and version, which ends it
-	// or, given as vX.Y.Z, sets the version it reports while it runs on. Every
-	// other flag and value is passed as written, and a flag or a value
-	// kube-scheduler refuses makes it exit, which APIServerReady names.
-	// featureGates sets feature-gates.
+	// kube-scheduler spells it. The schema refuses the flags Lodia sets, config
+	// among them; those whose defaults it relies on; the flags that conflict
+	// with one Lodia sets; kubeconfig, profiling, contention-profiling,
+	// kube-api-qps, kube-api-burst and kube-api-content-type, which
+	// kube-scheduler ignores beside the configuration file Lodia passes, so its
+	// client keeps its defaults and profiling stays on; those that name a file,
+	// which no tenant can put in the pod; cert-dir, which writes to the pod's
+	// filesystem, whose root is read-only; help and write-config-to, which end
+	// the process; and version, which ends it or, given as vX.Y.Z, sets the
+	// version it reports while it runs on. Every other flag and value is passed
+	// as written, and a flag or a value kube-scheduler refuses makes it exit,
+	// which APIServerReady names. featureGates sets feature-gates.
 	// +optional
 	// +listType=map
 	// +listMapKey=name
 	// +kubebuilder:validation:MaxItems=64
 	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name.matches('^[a-z0-9]+(-[a-z0-9]+)*$'))",message="a name must be a flag's name as the component spells it: lowercase letters and digits in words joined by single dashes"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['authentication-kubeconfig', 'authorization-kubeconfig', 'bind-address', 'feature-gates', 'kubeconfig', 'leader-elect', 'leader-elect-resource-lock', 'leader-elect-resource-name', 'leader-elect-resource-namespace'])",message="Lodia sets this flag"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['authentication-kubeconfig', 'authorization-kubeconfig', 'bind-address', 'config', 'feature-gates', 'leader-elect', 'leader-elect-resource-lock', 'leader-elect-resource-name', 'leader-elect-resource-namespace'])",message="Lodia sets this flag"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['authorization-always-allow-paths', 'emulated-version', 'min-compatibility-version', 'secure-port'])",message="Lodia relies on this flag's default"
-	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['config', 'master'])",message="this flag conflicts with one Lodia sets"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name == 'master')",message="this flag conflicts with one Lodia sets"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['contention-profiling', 'kube-api-burst', 'kube-api-content-type', 'kube-api-qps', 'kubeconfig', 'profiling'])",message="kube-scheduler ignores this flag beside the configuration file Lodia passes"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['allow-metric-labels-manifest', 'client-ca-file', 'requestheader-client-ca-file', 'tls-cert-file', 'tls-private-key-file', 'tls-sni-cert-key'])",message="this flag names a file, and the pod holds no file a tenant chooses"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name == 'cert-dir')",message="this flag has the component write to its filesystem, whose root is read-only, and the pod holds no volume for it"
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['help', 'version', 'write-config-to'])",message="this flag makes the component exit, or report another version than the one it runs"
@@ -538,6 +542,12 @@ type Scheduler struct {
 	// the component's container.
 	// +optional
 	Resources *Resources `json:"resources,omitempty"`
+
+	// nodeResourcesFit configures the plugin of that name on the default
+	// profile, the one of the pods that name no scheduler. A change rolls the
+	// scheduler's pods, and no other component's.
+	// +optional
+	NodeResourcesFit NodeResourcesFit `json:"nodeResourcesFit,omitzero"`
 }
 
 // Addons are the components Lodia runs inside the tenant cluster.

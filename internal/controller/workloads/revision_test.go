@@ -129,7 +129,7 @@ func editEveryObject(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 		svc := &corev1.Service{ObjectMeta: named(name)}
 		byHand(t, svc, func() { svc.Spec.Selector[lodiav1alpha1.ComponentLabel] = "edited" })
 	}
-	for _, name := range []string{cp.Name + "-egress-selector", cp.Name + "-authentication-config"} {
+	for _, name := range []string{cp.Name + "-egress-selector", cp.Name + "-authentication-config", cp.Name + "-scheduler-config"} {
 		c := &corev1.ConfigMap{ObjectMeta: named(name)}
 		byHand(t, c, func() {
 			for key := range c.Data {
@@ -730,7 +730,7 @@ func TestAPassAppliesPastARefusalWhatDoesNotDependOnIt(t *testing.T) {
 	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: "dev-kube-scheduler"}, &networkingv1.NetworkPolicy{}); err != nil {
 		t.Errorf("the pass did not create the NetworkPolicy again: %v", err)
 	}
-	for _, want := range []string{"ConfigMap dev-authentication-config", "NetworkPolicy dev-kube-scheduler", "Deployment dev-kube-controller-manager", "Deployment dev-kube-scheduler"} {
+	for _, want := range []string{"ConfigMap dev-authentication-config", "ConfigMap dev-scheduler-config", "NetworkPolicy dev-kube-scheduler", "Deployment dev-kube-controller-manager", "Deployment dev-kube-scheduler"} {
 		if !slices.Contains(sent, want) {
 			t.Errorf("the pass sent %v, not %s", sent, want)
 		}
@@ -739,6 +739,35 @@ func TestAPassAppliesPastARefusalWhatDoesNotDependOnIt(t *testing.T) {
 		t.Errorf("the pass sent the API server's Deployment, which mounts the refused ConfigMap: %v", sent)
 	}
 	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+"the API server refuses ConfigMap dev-egress-selector; the reason is in Lodia's log"); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestARefusedSchedulerFileLeavesTheSchedulerUnwrittenAndWritesTheOtherDeployments(t *testing.T) {
+	cp := running(t)
+	taken := get(t, cp).Generation
+	pause(t, cp)
+	var sent []string
+	refusing := interceptor.NewClient(unpaused(), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+		key := kindOf(t, obj) + " " + keyOf(t, obj).Name
+		sent = append(sent, key)
+		if key == "ConfigMap dev-scheduler-config" {
+			return apierrors.NewForbidden(corev1.Resource("configmaps"), "dev-scheduler-config", errors.New("denied by a policy"))
+		}
+		return c.Apply(ctx, obj, opts...)
+	}})
+	if err := heldPass(t, operatorAt(refusing, revision), cp); !apistatus.Refused(err) {
+		t.Fatalf("a pass whose scheduler file is refused returned %v", err)
+	}
+	for _, want := range []string{"Deployment dev-kube-apiserver", "Deployment dev-kube-controller-manager"} {
+		if !slices.Contains(sent, want) {
+			t.Errorf("the pass sent %v, not %s", sent, want)
+		}
+	}
+	if slices.Contains(sent, "Deployment dev-kube-scheduler") {
+		t.Errorf("the pass sent the scheduler's Deployment, which mounts the refused ConfigMap: %v", sent)
+	}
+	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+"the API server refuses ConfigMap dev-scheduler-config; the reason is in Lodia's log"); err != nil {
 		t.Error(err)
 	}
 }
@@ -837,7 +866,7 @@ func TestAHeldPassReadsTheStoredRoutes(t *testing.T) {
 			return c.List(ctx, list, opts...)
 		},
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*lodiav1alpha1.ControlPlane); !ok && key.Name != "dev-kube-apiserver" {
+			if _, ok := obj.(*lodiav1alpha1.ControlPlane); !ok && key.Name != "dev-kube-apiserver" && key.Name != "dev-scheduler-config" {
 				gets.Add(1)
 			}
 			return c.Get(ctx, key, obj, opts...)

@@ -35,6 +35,7 @@ import (
 	"go.lodia.io/lodia/internal/envoygateway"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/goruntime"
+	"go.lodia.io/lodia/internal/schedulerconfig"
 	"go.lodia.io/lodia/internal/versions"
 	"go.lodia.io/lodia/internal/yamlsafe"
 )
@@ -63,6 +64,7 @@ const (
 	egressFile            = "egress-selector.yaml"
 	authenticationFile    = "authentication-config.yaml"
 	auditPolicyFile       = "audit-policy.json"
+	schedulerConfigFile   = "scheduler-config.json"
 	auditLogDir           = "/var/log/kube-apiserver"
 	auditLogMaxSize       = "100"
 	auditLogMaxBackup     = "4"
@@ -300,10 +302,11 @@ var reservedNames = apiserverv1.UserValidationRule{
 	Message:    "system: and lodia: names are reserved",
 }
 
-// configMaps are the API server's ConfigMaps as Workloads writes them, and as
-// its restart hash reads them: there the authentication configuration has no
-// JWT authenticator, since kube-apiserver reloads them and never the anonymous
-// section, and the audit policy, which it loads once at start, is as written.
+// configMaps are the ConfigMaps of the API server and then the scheduler as
+// Workloads writes them, and as their restart hashes read them: there the
+// authentication configuration has no JWT authenticator, since kube-apiserver
+// reloads them and never the anonymous section, and the audit policy and the
+// scheduler's file, which each loads once at start, are as written.
 func configMaps(cp *lodiav1alpha1.ControlPlane) (written, hashed []*corev1.ConfigMap, err error) {
 	egress, err := egressSelector()
 	if err != nil {
@@ -331,7 +334,20 @@ func configMaps(cp *lodiav1alpha1.ControlPlane) (written, hashed []*corev1.Confi
 		c := configMap(cp, "audit-policy", auditPolicyFile, policy)
 		written, hashed = append(written, c), append(hashed, c)
 	}
-	return written, hashed, nil
+	file, err := schedulerconfig.File("/etc/lodia/kubeconfig/"+lodiav1alpha1.KubeconfigKey, ptr.Deref(cp.Spec.Scheduler, lodiav1alpha1.Scheduler{}).NodeResourcesFit)
+	if err != nil {
+		return nil, nil, err
+	}
+	c := configMap(cp, "scheduler-config", schedulerConfigFile, file)
+	return append(written, c), append(hashed, c), nil
+}
+
+// mountedBy is the component whose pods mount c, one of cp's configMaps.
+func mountedBy(cp string, c *corev1.ConfigMap) string {
+	if c.Name == cp+"-scheduler-config" {
+		return scheduler
+	}
+	return apiServer
 }
 
 // audited says whether cp's API server records its requests.
@@ -703,7 +719,7 @@ func (r rendering) scheduler() *appsv1.Deployment {
 		"authentication-kubeconfig":       kubeconfig,
 		"authorization-kubeconfig":        kubeconfig,
 		"bind-address":                    "0.0.0.0",
-		"kubeconfig":                      kubeconfig,
+		"config":                          "/etc/lodia/config/" + schedulerConfigFile,
 		"leader-elect":                    "true",
 		"leader-elect-resource-lock":      resourcelock.LeasesResourceLock,
 		"leader-elect-resource-name":      contract.SchedulerLease,
@@ -718,11 +734,12 @@ func (r rendering) scheduler() *appsv1.Deployment {
 		StartupProbe:             startupProbe("/livez", intstr.FromInt32(10259)),
 		TerminationMessagePolicy: messagePolicy(scheduler),
 		Resources:                r.resources(scheduler, settings.Resources),
-		VolumeMounts:             mounts("kubeconfig"),
+		VolumeMounts:             mounts("kubeconfig", "config"),
 	}
 	return r.deployment(scheduler, defaultReplicas(cp), corev1.PodSpec{
 		Containers: []corev1.Container{container},
-		Volumes:    secretVolumes(cp.Name, map[string]lodiav1alpha1.Secret{"kubeconfig": lodiav1alpha1.SchedulerKubeconfigSecret}),
+		Volumes: append(secretVolumes(cp.Name, map[string]lodiav1alpha1.Secret{"kubeconfig": lodiav1alpha1.SchedulerKubeconfigSecret}),
+			configMapVolume("config", cp.Name+"-scheduler-config")),
 	})
 }
 

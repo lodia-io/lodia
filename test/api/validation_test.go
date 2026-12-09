@@ -18,6 +18,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -428,6 +429,7 @@ func TestExtraArgsRefuseTheFlagsLodiaSets(t *testing.T) {
 		peer     = "the mixed-version proxy would reach every replica of the API server at the one address Lodia advertises for all of them"
 		writes   = "this flag has the component write to its filesystem, whose root is read-only, and the pod holds no volume for it"
 		audit    = "Lodia renders audit from spec.apiServer.audit, and offers no other audit flag"
+		ignored  = "kube-scheduler ignores this flag beside the configuration file Lodia passes"
 	)
 	for component, flags := range map[string]map[string]string{
 		"apiServer": {
@@ -469,13 +471,15 @@ func TestExtraArgsRefuseTheFlagsLodiaSets(t *testing.T) {
 			"terminated-pod-gc-threshold": "", "authentication-token-webhook-cache-ttl": "", "profiling": "",
 		},
 		"scheduler": {
-			"leader-elect-resource-lock": sets, "leader-elect-resource-name": sets, "leader-elect-resource-namespace": sets, "kubeconfig": sets,
-			"secure-port": defaults, "authorization-always-allow-paths": defaults, "config": conflict, "master": conflict,
+			"leader-elect-resource-lock": sets, "leader-elect-resource-name": sets, "leader-elect-resource-namespace": sets, "config": sets,
+			"secure-port": defaults, "authorization-always-allow-paths": defaults, "master": conflict,
 			"emulated-version": defaults, "min-compatibility-version": defaults,
+			"kubeconfig": ignored, "profiling": ignored, "contention-profiling": ignored,
+			"kube-api-qps": ignored, "kube-api-burst": ignored, "kube-api-content-type": ignored,
 			"allow-metric-labels-manifest": file, "client-ca-file": file, "requestheader-client-ca-file": file,
 			"tls-cert-file": file, "tls-private-key-file": file, "tls-sni-cert-key": file,
 			"help": exits, "version": exits, "write-config-to": exits, "cert-dir": writes,
-			"leader-elect-lease-duration": "", "authentication-token-webhook-cache-ttl": "", "profiling": "",
+			"leader-elect-lease-duration": "", "authentication-token-webhook-cache-ttl": "",
 		},
 	} {
 		for flag, want := range flags {
@@ -1056,6 +1060,134 @@ func TestAFeatureGateIsKeyedByItsBareName(t *testing.T) {
 				mutate(t, obj)
 			}
 			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
+		})
+	}
+}
+
+func nodeResourcesFit(strategy any) map[string]any {
+	return map[string]any{"scoringStrategy": strategy}
+}
+
+func scoredResource(name string, weight int64) map[string]any {
+	return map[string]any{"name": name, "weight": weight}
+}
+
+func manyResources(n int) []any {
+	var out []any
+	for i := range n {
+		out = append(out, scoredResource(fmt.Sprintf("example.com/r%d", i), 1))
+	}
+	return out
+}
+
+func TestAScoringStrategyIsBoundedWhereKubeSchedulerLoadsItAsWrittenAndRefusedWhereItReplacesIt(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	qualified := "must be a qualified name"
+	prefix := strings.Repeat("a", 63) + "." + strings.Repeat("a", 63) + "." + strings.Repeat("a", 63) + "." + strings.Repeat("a", 61)
+	one := func(name string, weight int64) []any { return []any{scoredResource(name, weight)} }
+	for _, c := range []struct {
+		name string
+		fit  any
+		want string
+	}{
+		{"MostAllocated without resources", nodeResourcesFit(map[string]any{"type": "MostAllocated"}), ""},
+		{"LeastAllocated without resources", nodeResourcesFit(map[string]any{"type": "LeastAllocated"}), ""},
+		{"a GPU at 100 beside cpu", nodeResourcesFit(map[string]any{"type": "LeastAllocated", "resources": []any{scoredResource("nvidia.com/gpu", 100), scoredResource("cpu", 1)}}), ""},
+		{"no scoring strategy", map[string]any{}, "spec.scheduler.nodeResourcesFit.scoringStrategy: Required value"},
+		{"no type", nodeResourcesFit(map[string]any{"resources": one("cpu", 1)}), "spec.scheduler.nodeResourcesFit.scoringStrategy.type: Required value"},
+		{"an empty type", nodeResourcesFit(map[string]any{"type": "", "resources": one("cpu", 1)}), `Unsupported value: ""`},
+		{"a type in lower case", nodeResourcesFit(map[string]any{"type": "mostallocated", "resources": one("cpu", 1)}), `Unsupported value: "mostallocated"`},
+		{"a type that is no strategy", nodeResourcesFit(map[string]any{"type": "Bogus", "resources": one("cpu", 1)}), `Unsupported value: "Bogus"`},
+		{"RequestedToCapacityRatio", nodeResourcesFit(map[string]any{"type": "RequestedToCapacityRatio", "resources": one("cpu", 1)}), `Unsupported value: "RequestedToCapacityRatio"`},
+		{"a weight of 1", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("cpu", 1)}), ""},
+		{"a weight of 100", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("cpu", 100)}), ""},
+		{"a weight of 0", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("cpu", 0)}), "should be greater than or equal to 1"},
+		{"a weight of -1", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("cpu", -1)}), "should be greater than or equal to 1"},
+		{"a weight of 101", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("cpu", 101)}), "should be less than or equal to 100"},
+		{"a weight with a fraction", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": []any{map[string]any{"name": "cpu", "weight": 1.5}}}), "must be of type integer"},
+		{"a weight as a string", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": []any{map[string]any{"name": "cpu", "weight": "1"}}}), "must be of type integer"},
+		{"an empty list of resources", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": []any{}}), "should have at least 1 items"},
+		{"32 resources", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": manyResources(32)}), ""},
+		{"33 resources", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": manyResources(33)}), "Too many: 33: must have at most 32 items"},
+		{"a name twice", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": []any{scoredResource("cpu", 1), scoredResource("cpu", 2)}}), "spec.scheduler.nodeResourcesFit.scoringStrategy.resources: Invalid value: each name appears once"},
+		{"no name", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": []any{map[string]any{"weight": int64(1)}}}), "name: Required value"},
+		{"an empty name", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("", 1)}), "should be at least 1 chars long"},
+		{"a name with a line break", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("a\nb", 1)}), qualified},
+		{"a name with two slashes", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("example.com/a/b", 1)}), qualified},
+		{"a name that ends in a dash", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("example.com/gpu-", 1)}), qualified},
+		{"a name with a capital in its prefix", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("Example.com/gpu", 1)}), qualified},
+		{"a name with a prefix of 253 characters and a name of 63", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one(prefix+"/"+strings.Repeat("b", 63), 1)}), ""},
+		{"a name of 64 characters after its prefix", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("example.com/"+strings.Repeat("b", 64), 1)}), qualified},
+		{"a name of 318 characters", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one(prefix+"/"+strings.Repeat("b", 64), 1)}), "Too long"},
+		{"ephemeral-storage", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("ephemeral-storage", 1)}), ""},
+		{"hugepages-2Mi", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("hugepages-2Mi", 1)}), ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			obj := example(t, "controlplane-single.yaml", "strategy")
+			set(t, obj, c.fit, "spec", "scheduler", "nodeResourcesFit")
+			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
+		})
+	}
+}
+
+func TestAScoringStrategyIsWrittenWithTheDefaultsKubeSchedulerWouldFillIn(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	for _, c := range []struct {
+		name      string
+		strategy  map[string]any
+		resources []any
+	}{
+		{"resources left out", map[string]any{"type": "MostAllocated"}, []any{scoredResource("cpu", 1), scoredResource("memory", 1)}},
+		{"weights left out", map[string]any{"type": "LeastAllocated", "resources": []any{map[string]any{"name": "cpu"}, scoredResource("example.com/gpu", 100), map[string]any{"name": "memory"}}}, []any{scoredResource("cpu", 1), scoredResource("example.com/gpu", 100), scoredResource("memory", 1)}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			obj := example(t, "controlplane-single.yaml", "strategy")
+			set(t, obj, nodeResourcesFit(c.strategy), "spec", "scheduler", "nodeResourcesFit")
+			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), "")
+			got, _, _ := unstructured.NestedSlice(obj.Object, "spec", "scheduler", "nodeResourcesFit", "scoringStrategy", "resources")
+			if !reflect.DeepEqual(got, c.resources) {
+				t.Errorf("the API server wrote the resources %v, want %v", got, c.resources)
+			}
+		})
+	}
+}
+
+func TestAnApplyOfAScoringStrategyHoldsTheResourcesItNamesOrTheDefaultsWithoutThem(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	gpu := []any{scoredResource("nvidia.com/gpu", 100)}
+	for _, c := range []struct {
+		name    string
+		applied []map[string]any
+		want    []any
+	}{
+		{"the type alone, then a GPU", []map[string]any{{"type": "MostAllocated"}, {"type": "MostAllocated", "resources": gpu}}, gpu},
+		{"a GPU, then the type alone", []map[string]any{{"type": "MostAllocated", "resources": gpu}, {"type": "MostAllocated"}}, []any{scoredResource("cpu", 1), scoredResource("memory", 1)}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			obj := example(t, "controlplane-single.yaml", "applied-strategy")
+			t.Cleanup(func() {
+				if err := client.IgnoreNotFound(k8s.Delete(context.Background(), obj.DeepCopy())); err != nil {
+					t.Errorf("remove the ControlPlane: %v", err)
+				}
+			})
+			for _, strategy := range c.applied {
+				set(t, obj, nodeResourcesFit(strategy), "spec", "scheduler", "nodeResourcesFit")
+				if err := k8s.Apply(context.Background(), client.ApplyConfigurationFromUnstructured(obj.DeepCopy()), client.FieldOwner("lodia.io/test"), client.ForceOwnership); err != nil {
+					t.Fatalf("apply %v: %v", strategy, err)
+				}
+			}
+			stored := &unstructured.Unstructured{}
+			stored.SetGroupVersionKind(obj.GroupVersionKind())
+			if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(obj), stored); err != nil {
+				t.Fatal(err)
+			}
+			got, _, _ := unstructured.NestedSlice(stored.Object, "spec", "scheduler", "nodeResourcesFit", "scoringStrategy", "resources")
+			if !reflect.DeepEqual(got, c.want) {
+				t.Errorf("the object holds the resources %v, want %v", got, c.want)
+			}
 		})
 	}
 }

@@ -30,6 +30,7 @@ import (
 const (
 	anonymousAPIServerHash         = "376593a9900377996789d88dad133ca023709575b0d95dd012a57117436a198c"
 	anonymousControllerManagerHash = "bdb8f6f104f4b5818271c0ee79534da435cfcaef02014aa315c84852e998b182"
+	auditedAPIServerHash           = "de42669c71e1b8ab326091a9a8e733bb9c9f15154a2e281da2819e3a068d2ba1"
 	anonymousAuthentication        = `{"kind":"AuthenticationConfiguration","apiVersion":"apiserver.config.k8s.io/v1","jwt":[],"anonymous":{"enabled":true,"conditions":[{"path":"/healthz"},{"path":"/livez"},{"path":"/readyz"},{"path":"/api/v1/namespaces/kube-public/configmaps/cluster-info"}]}}`
 )
 
@@ -99,6 +100,19 @@ func TestTheRestartHashIsTheSameWhateverTheJWTAuthenticators(t *testing.T) {
 	cp.Spec.APIServer = nil
 	if written, _, err := configMaps(cp); err != nil || written[1].Data[authenticationFile] != anonymousAuthentication {
 		t.Errorf("without apiServer Workloads writes %v, %v", written, err)
+	}
+}
+
+func TestTheRestartHashesOfAnAuditedTenantArePinned(t *testing.T) {
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
+	cp.Spec.APIServer = &lodiav1alpha1.APIServer{Audit: designsPolicy()}
+	_, hashed, err := configMaps(cp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := restartHashes(cp.Name, restartInputs(cp.Name), hashed)
+	if got[apiServer] != auditedAPIServerHash || got[controllerManager] != anonymousControllerManagerHash {
+		t.Errorf("an audited tenant's restart hashes are %v, want %s and %s", got, auditedAPIServerHash, anonymousControllerManagerHash)
 	}
 }
 
@@ -323,11 +337,15 @@ func TestARefusedPassKeepsOnlyThisControlPlanesFileThatLoadsAndSaysWhatTheAPISer
 				if refusal != refused || served != want {
 					t.Errorf("a pass held %v says\n%s%s\nwant\n%s%s", r.held(cp), refusal, served, refused, want)
 				}
+				var names []string
+				for _, w := range written {
+					names = append(names, w.Name)
+				}
 				switch {
-				case c.kept && len(written) != 1:
-					t.Errorf("Workloads writes %d ConfigMaps, want the egress selector's alone", len(written))
-				case !c.kept && (len(written) != 2 || written[1].Data[authenticationFile] != anonymousAuthentication):
-					t.Errorf("Workloads writes %v, want the authentication configuration without JWT authenticators", written)
+				case c.kept && !slices.Equal(names, []string{"dev-egress-selector", "dev-scheduler-config"}):
+					t.Errorf("Workloads writes %v, want every ConfigMap but the authentication configuration", names)
+				case !c.kept && (!slices.Equal(names, []string{"dev-egress-selector", "dev-authentication-config", "dev-scheduler-config"}) || written[1].Data[authenticationFile] != anonymousAuthentication):
+					t.Errorf("Workloads writes %v, want every ConfigMap, the authentication configuration without JWT authenticators", written)
 				}
 			}
 		})
