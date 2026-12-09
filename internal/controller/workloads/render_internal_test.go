@@ -350,8 +350,8 @@ func TestTheWatchAdmitsTheSecretsAPassReadsAndNoOther(t *testing.T) {
 		lodiav1alpha1.EtcdBackupSecret,
 	}
 	for discovery, want := range map[string][]string{
-		"":                           {"dev-ca-bundle", "dev-etcd-ca", "dev-konnectivity-server"},
-		"https://issuer.example.com": {"dev-ca-bundle", "dev-etcd-ca", "dev-konnectivity-server", "dev-sa-keys"},
+		"":                           {"dev-ca-bundle", "dev-client-ca", "dev-etcd-ca", "dev-konnectivity-server"},
+		"https://issuer.example.com": {"dev-ca-bundle", "dev-client-ca", "dev-etcd-ca", "dev-konnectivity-server", "dev-sa-keys"},
 	} {
 		r := &Reconciler{DiscoveryURL: discovery}
 		var admitted []string

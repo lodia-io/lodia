@@ -827,6 +827,7 @@ const (
 // +kubebuilder:validation:XValidation:rule="!oldSelf.?components.?apiServer.?memberRestoreDetectionTime.hasValue() || self.?components.?apiServer.?memberRestoreDetectionTime.hasValue()",message="components.apiServer.memberRestoreDetectionTime cannot be removed once set"
 // +kubebuilder:validation:XValidation:rule="!oldSelf.?components.?controllerManager.?memberRestoreDetectionTime.hasValue() || self.?components.?controllerManager.?memberRestoreDetectionTime.hasValue()",message="components.controllerManager.memberRestoreDetectionTime cannot be removed once set"
 // +kubebuilder:validation:XValidation:rule="!oldSelf.?components.?scheduler.?memberRestoreDetectionTime.hasValue() || self.?components.?scheduler.?memberRestoreDetectionTime.hasValue()",message="components.scheduler.memberRestoreDetectionTime cannot be removed once set"
+// +kubebuilder:validation:XValidation:rule="!oldSelf.?components.?apiServer.?clientTrustReductionTime.hasValue() || self.?components.?apiServer.?clientTrustReductionTime.hasValue()",message="components.apiServer.clientTrustReductionTime cannot be removed once set"
 type ControlPlaneStatus struct {
 	// conditions are each written by the one controller that owns its type, and
 	// Progressing and Ready by Lifecycle.
@@ -1042,6 +1043,16 @@ type APIServerStatus struct {
 	// paused or deleting ControlPlane.
 	// +optional
 	Endpoint EndpointStatus `json:"endpoint,omitzero"`
+
+	// clientTrustReductionTime is the value of the annotation
+	// lodia.io/client-trust-reduction-time that Workloads rendered for the API
+	// server, the later of the one PKI sets on <cp>-client-ca when a write
+	// drops a root of the bundle and this field, once every replica runs a
+	// template that carries it, available, and no pod of an older template is
+	// left, a terminating one included; the previous value until then.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="self >= oldSelf",message="clientTrustReductionTime cannot move back"
+	ClientTrustReductionTime *metav1.Time `json:"clientTrustReductionTime,omitempty"`
 }
 
 // ServiceAccountStatus is the ServiceAccount issuers the API server accepts.

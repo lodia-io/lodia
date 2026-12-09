@@ -94,6 +94,10 @@ It is meant for a compromised or expiring trust anchor, once in a decade; every 
   The front-proxy and tunnel CAs, which a new CA would mend on its own once aggregated API servers and `apiserver-proxy` take it, stay under the rule as well, so that a loss of every CA is put back from one copy and is reported, not mended silently.
   Both caps of ten, this one and the kubelet signers', keep a Secret deleted again and again from growing the bundle without bound.
   A lost request CA keeps every kept predecessor until its successor is stored, as a renewal does: without a stored request CA the bundle keeps one more, so the lost one pushes no kept one out before anything replaces it.
+- **A root that leaves the client bundle stops being trusted only with a roll of the API server.**
+  kube-apiserver verifies a client certificate on every request, against the bundle it holds then ([x509.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/authentication/request/x509/x509.go#L147-L203)), and serves a watch, `exec`, `attach`, `portforward`, `log` or `proxy` as one long-running request ([config.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controlplane/apiserver/config.go#L198-L200)), so one authenticated under a root that has left runs on until the replica serving it stops.
+  PKI stamps `<cp>-client-ca` when a write drops a root, or finds no bundle or one without a stamp, since such a bundle may itself be the reduction and nothing else would tell, and Workloads rolls the API server for the stamp ([upgrades-and-maintenance-windows](upgrades-and-maintenance-windows.md)).
+  A renewal never stamps: a replaced signer is no root, and a replaced request CA leaves only once every certificate it signed has expired.
 - **Stages with both credentials valid** are how Gardener rotates without outage ([credentials rotation](https://github.com/gardener/gardener/blob/master/docs/usage/shoot-operations/shoot_credentials_rotation.md)); Lodia keeps the stages and their names.
 
 ## Rejected

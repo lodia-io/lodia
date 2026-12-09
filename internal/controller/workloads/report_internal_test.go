@@ -254,7 +254,7 @@ func TestTheAPIServerReportsTheEndpointItsDeploymentWasLastWrittenFor(t *testing
 				if c.deployment != nil {
 					controlled[apiServer] = c.deployment
 				}
-				got, err := (&Reconciler{}).components(t.Context(), cp, controlled, c.rendered, false)
+				got, err := (&Reconciler{}).components(t.Context(), cp, controlled, c.rendered, nil, false)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -294,7 +294,7 @@ func TestWhileAnIssuerStepIsUnderWayTheAPIServersUpdatedCountLeavesOutOlderRepli
 				got, err := (&Reconciler{}).components(t.Context(), cp, map[string]*appsv1.Deployment{
 					apiServer:         deploymentOf(apiServer, image, 2, c.status),
 					controllerManager: deploymentOf(controllerManager, image, 2, c.status),
-				}, nil, stepping)
+				}, nil, nil, stepping)
 				if err != nil {
 					t.Fatal(err)
 				}

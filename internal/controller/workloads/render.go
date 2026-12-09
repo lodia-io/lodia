@@ -388,6 +388,9 @@ type rendering struct {
 	// held keeps a restored ControlPlane's controller manager at 0 replicas,
 	// with the pod template it runs once released.
 	held bool
+	// reduction is the time of the last reduction of the client CA bundle's
+	// trust that the API server restarts for.
+	reduction *metav1.Time
 }
 
 func (r rendering) deployments() []*appsv1.Deployment {
@@ -768,6 +771,12 @@ func (r rendering) deployment(component string, replicas int32, pod corev1.PodSp
 			template.Annotations = map[string]string{}
 		}
 		template.Annotations[lodiav1alpha1.MemberRestoreDetectionTimeAnnotation] = annotated(*detectionTime)
+	}
+	if component == apiServer && r.reduction != nil {
+		if template.Annotations == nil {
+			template.Annotations = map[string]string{}
+		}
+		template.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] = annotated(*r.reduction)
 	}
 	d := &appsv1.Deployment{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
