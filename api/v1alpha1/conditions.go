@@ -207,6 +207,19 @@ const (
 	ReasonPolicyNotEnforced = "PolicyNotEnforced"
 )
 
+// A CredentialRotation's Ready: Preparing, Prepared and Completing are the
+// stages, False, and Completed, True, is the end; Paused, WaitingForCertificates,
+// ControlPlaneNotFound and PolicyNotEnforced as above; RotationInProgress is an
+// object refused while another rotation of its credential is under way, and
+// RecordLost one that was decided and that no Secret names any more.
+const (
+	ReasonPreparing          = "Preparing"
+	ReasonPrepared           = "Prepared"
+	ReasonCompleting         = "Completing"
+	ReasonRotationInProgress = "RotationInProgress"
+	ReasonRecordLost         = "RecordLost"
+)
+
 // ControllerManagerHeld.
 const (
 	ReasonNodesSilent  = "NodesSilent"
@@ -291,6 +304,7 @@ var WarningReasons = map[string]WarningGroup{
 	ReasonStoreUnsupported:           WarningRefusal,
 	ReasonDiscoveryUnsupported:       WarningRefusal,
 	ReasonTooManyIssuers:             WarningRefusal,
+	ReasonRotationInProgress:         WarningRefusal,
 
 	ReasonFailed:                   WarningFailure,
 	ReasonMaintenanceFailed:        WarningFailure,
@@ -317,4 +331,5 @@ var WarningReasons = map[string]WarningGroup{
 	ReasonCAExpired:                   WarningLoss,
 	ReasonSecretUnreadable:            WarningLoss,
 	ReasonCAExpiring:                  WarningLoss,
+	ReasonRecordLost:                  WarningLoss,
 }

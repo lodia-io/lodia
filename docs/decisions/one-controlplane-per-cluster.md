@@ -1,11 +1,11 @@
-# One ControlPlane object describes one tenant cluster; three small objects describe storage classes, access and snapshots
+# One ControlPlane object describes one tenant cluster; four small objects describe storage classes, access, snapshots and credential rotations
 
 Decided 2026-10-25.
-The four kinds are built as types and CRDs; the six controllers act on `ControlPlane`, the Datastore controller also on `DatastoreClass` and `Backup`, PKI on `KubeconfigRequest`.
+The five kinds are built as types and CRDs; the six controllers act on `ControlPlane`, the Datastore controller also on `DatastoreClass` and `Backup`, PKI on `KubeconfigRequest`; nothing acts on `CredentialRotation` yet.
 
 ## Decision
 
-Four custom resources in `lodia.io/v1alpha1`:
+Five custom resources in `lodia.io/v1alpha1`:
 
 | kind | scope | one per | holds |
 |---|---|---|---|
@@ -13,6 +13,7 @@ Four custom resources in `lodia.io/v1alpha1`:
 | `DatastoreClass` | cluster | kind of dedicated etcd | the template a dedicated etcd is built from: members, storage, quota, backup store and schedules, defragmentation |
 | `KubeconfigRequest` | namespaced | request | a short-lived kubeconfig for the request's key, in a user's name, in its status; the request is deleted when it expires |
 | `Backup` | namespaced | snapshot | an on-demand full snapshot of a tenant's etcd, named so a new `ControlPlane` can be restored from it |
+| `CredentialRotation` | namespaced | rotation | one credential of a `ControlPlane` to replace, who asked and how long the old one stays trusted; its status says where the rotation stands |
 
 Rules that hold across all of them:
 
@@ -21,9 +22,9 @@ Rules that hold across all of them:
 - Everything a `ControlPlane` creates in its namespace carries an `ownerReference` to it and the label `lodia.io/control-plane: <name>`; deleting the `ControlPlane` garbage-collects it.
   The dedicated etcd's volumes and continuous snapshots follow the `DatastoreClass` reclaim policy ([dedicated-etcd-by-default](dedicated-etcd-by-default.md)), and a `Backup`'s copy goes with the `Backup` ([restore-replaces-the-source](restore-replaces-the-source.md)).
 - A `ControlPlane` has one finalizer, `lodia.io/datastore`, which the Datastore controller holds ([deletion](../README.md#deletion)).
-- Imperative operations that are not desired state — starting or completing a credential rotation — are objects of their own, as a `Backup` and a `KubeconfigRequest` are: a right of their own in RBAC, CEL validation, and a status that records what happened.
-  Such an operation's status also records who asked; a `Backup`'s does not, nor does a `KubeconfigRequest`'s, whose `spec.username` may name another user than the requester.
-  Whether there is one kind per operation or one for all is for the design of the first rotation ([roadmap](../roadmap.md)).
+- Imperative operations that are not desired state, such as replacing a credential, are objects of their own, as a `Backup` and a `KubeconfigRequest` are: a right of their own in RBAC, CEL validation, and a status that records what happened.
+  There is a kind per family of operation, with a closed list of what it may ask for: a `CredentialRotation` names its credential in `spec.credential`, and an operation of another shape gets a kind of its own.
+  Who asked is in `spec.requestedBy`, since a status cannot be written when an object is created ([field reference](../api/controlplane.md#credentialrotation)); a `Backup` records nobody, and a `KubeconfigRequest`'s `spec.username` may name another user than the requester.
 - Validation and defaults live in the CRD schema (CEL and defaults), not in a webhook ([no-admission-webhooks](no-admission-webhooks.md)).
 
 The field reference is [`docs/api/controlplane.md`](../api/controlplane.md); examples are in [`docs/api/examples/`](../api/examples/).
@@ -49,4 +50,4 @@ The field reference is [`docs/api/controlplane.md`](../api/controlplane.md); exa
 
 ## Code
 
-- `api/v1alpha1/controlplane_types.go`, `datastore_types.go` and `access_types.go` — the four kinds; `api/crds/` is generated from them.
+- `api/v1alpha1/controlplane_types.go`, `datastore_types.go` and `access_types.go` — the five kinds; `api/crds/` is generated from them.
