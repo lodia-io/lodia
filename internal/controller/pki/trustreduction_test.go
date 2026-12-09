@@ -5,6 +5,7 @@ package pki_test
 
 import (
 	"crypto/x509"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -213,6 +214,50 @@ func TestAStampSurvivesARestartAndAFailedWriteOfTheBundle(t *testing.T) {
 	reconcileOnce(t, restarted, cp)
 	if s := secretOf(t, cp, "dev-client-ca"); s.ResourceVersion != version || reductionOf(t, cp) != stampOf(later) {
 		t.Errorf("a restarted reconciler left the bundle at resourceVersion %s with %q, want %s with %q", s.ResourceVersion, reductionOf(t, cp), version, stampOf(later))
+	}
+}
+
+func TestAStampMovesPastTheStoredOne(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		stored   func(time.Time) string
+		at, want time.Duration
+	}{
+		{"a stored stamp ahead of the clock", func(start time.Time) string { return stampOf(start.Add(time.Hour)) }, time.Minute, time.Hour + time.Second},
+		{"a stored stamp that is no time", func(time.Time) string { return "yesterday" }, time.Minute, time.Minute},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cp, r, now, start := stampedTenant(t, "trust-"+strings.ReplaceAll(c.name, " ", "-"))
+			stored := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
+			s := secretOf(t, cp, "dev-client-ca")
+			s.Data = map[string][]byte{lodiav1alpha1.CACertKey: mustBundle(t, append(stored, newCA(t, "client-ca@1", start, time.Hour))...)}
+			s.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] = c.stored(start)
+			if err := k8s.Update(t.Context(), s); err != nil {
+				t.Fatal(err)
+			}
+			now.SetTime(start.Add(c.at))
+			reconcileOnce(t, r, cp)
+			expectBundle(t, cp, stored...)
+			if got, want := reductionOf(t, cp), stampOf(start.Add(c.want)); got != want {
+				t.Errorf("a root dropped over %s leaves %q, want %q", c.name, got, want)
+			}
+		})
+	}
+}
+
+func TestTwoReductionsWithinASecondGiveTwoStamps(t *testing.T) {
+	cp, r, now, start := stampedTenant(t, "trust-same-second")
+	stored := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
+	var stamps []string
+	for i, at := range []time.Duration{100 * time.Millisecond, 600 * time.Millisecond} {
+		storeBundle(t, cp, append(stored, newCA(t, "client-ca@"+strconv.Itoa(i+1), start, time.Hour))...)
+		now.SetTime(start.Add(at))
+		reconcileOnce(t, r, cp)
+		expectBundle(t, cp, stored...)
+		stamps = append(stamps, reductionOf(t, cp))
+	}
+	if want := []string{stampOf(start.Add(time.Second)), stampOf(start.Add(2 * time.Second))}; !slices.Equal(stamps, want) {
+		t.Errorf("two roots dropped within the second of the first stamp leave %v, want %v", stamps, want)
 	}
 }
 

@@ -85,8 +85,9 @@ const (
 	// is the time, RFC 3339 in UTC, of the last pass whose write dropped a
 	// root of the stored bundle, the client CA's or another, expired or not,
 	// but for a request CA 24 h 5 min or more after its successor's issuance,
-	// or found no stored bundle or one without the annotation; every other
-	// write carries it on.
+	// or a second past the stored time when that is later, or of the last
+	// pass that found no stored bundle or one without the annotation; every
+	// other write carries it on.
 	ClientTrustReductionTimeAnnotation = "lodia.io/client-trust-reduction-time"
 
 	// MaintainRequestedAtAnnotation, set by the platform on a ControlPlane,

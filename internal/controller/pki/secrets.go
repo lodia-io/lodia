@@ -707,24 +707,29 @@ func (r *Reconciler) clientCAs(ctx context.Context, t *tenant) error {
 }
 
 // reduction is the time the client CA bundle carries once the pass writes
-// kept: the pass's own where kept drops a root of the stored bundle but a
-// request CA past its day, since a root is a trust anchor whose connections
-// only a restart of the API server ends, or where no stored bundle carries a
-// time, since nothing would tell whether it dropped one; the stored one
-// otherwise.
+// kept: where kept drops a root of the stored bundle but a request CA past its
+// day, since a root is a trust anchor whose connections only a restart of the
+// API server ends, the pass's own or a second past the stored one when that is
+// later, since the API server's template never takes an earlier time; where no
+// stored bundle carries a time, since nothing would tell whether it dropped
+// one, the pass's own; the stored one otherwise.
 func (t *tenant) reduction(stored *corev1.Secret, kept, past []*x509.Certificate) string {
-	now := t.now.UTC().Format(time.RFC3339)
+	now := t.now.UTC()
 	value := ""
 	if stored != nil {
 		value = stored.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation]
 	}
-	if _, err := time.Parse(time.RFC3339, value); err != nil {
-		return now
+	at, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		return now.Format(time.RFC3339)
 	}
 	previous, _ := certs.ParseCerts(data(stored, lodiav1alpha1.CACertKey))
 	for _, c := range previous {
 		if c.CheckSignatureFrom(c) == nil && !slices.ContainsFunc(kept, c.Equal) && !slices.ContainsFunc(past, c.Equal) {
-			return now
+			if next := at.Add(time.Second).UTC(); next.After(now) {
+				now = next
+			}
+			return now.Format(time.RFC3339)
 		}
 	}
 	return value
