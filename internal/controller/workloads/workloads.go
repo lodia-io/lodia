@@ -1759,8 +1759,8 @@ func (r *Reconciler) hashes(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 // trustReduction is the time the API server's pod template carries: the later
 // of <cp>-client-ca's annotation, read from its metadata in the cache, and
 // status.components.apiServer.clientTrustReductionTime, so that a bundle gone
-// for a pass, one without the annotation or a cache behind it rolls nothing
-// back.
+// for a pass, one without the annotation or a cache behind it never renders a
+// time before the report.
 func (r *Reconciler) trustReduction(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*metav1.Time, error) {
 	var reported *metav1.Time
 	if c := cp.Status.Components; c != nil {

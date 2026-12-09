@@ -60,7 +60,8 @@ A held tenant whose target is of a minor the running revision does not run, whic
 **A roll after a reduction of client trust.**
 A root that leaves `<cp>-client-ca` stays trusted by the requests an API server replica authenticated under it until that replica stops ([staged-credential-rotation](staged-credential-rotation.md)), so Workloads rolls the API server for the time PKI stamps on the bundle, `lodia.io/client-trust-reduction-time`, whether a rotation the owner started dropped the root or a bundle written again after a loss may have.
 It rolls now, on a tenant Workloads holds too, where a pass past its waits writes only that annotation into the stored API server's pod template, and it takes no slot of the fleet; the controller manager and the scheduler, which admit no ingress, do not roll.
-The template carries the later of the stamp and `status.components.apiServer.clientTrustReductionTime`, so a bundle gone for a pass, one without the stamp or a cache behind it rolls nothing back, and the report moves to it once every replica runs that template and no pod of an older one is left, a terminating one included.
+The template carries the later of the stamp and `status.components.apiServer.clientTrustReductionTime`, so a bundle gone for a pass, one without the stamp or a cache behind it never renders a time before the report, and the report moves to it once every replica runs that template and no pod of an older one is left, a terminating one included.
+During a roll not reported yet, such a pass renders an earlier time, or none, and the next one the stamp's again: two rolls more.
 A held tenant whose target is of a minor the running revision does not run has no such pass, as it has no repair, and rolls at its grant.
 
 **End of support.**
