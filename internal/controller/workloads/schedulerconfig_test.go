@@ -52,40 +52,58 @@ func unchanged(t *testing.T, file *corev1.ConfigMap, what string) {
 }
 
 func TestAHeldPassCreatesTheSchedulerOnTheStoredFileWhichTheGrantRolls(t *testing.T) {
-	cp := running(t)
-	spec := hashes(t, cp)["kube-scheduler"]
-	pause(t, cp)
-	grant(t, cp, previous)
-	file := storedOutsideTheCache(t, cp)
-	if err := k8s.Delete(t.Context(), deployment(t, cp, "kube-scheduler")); err != nil {
-		t.Fatal(err)
-	}
+	for _, c := range []struct {
+		name  string
+		strip func(*corev1.ConfigMap)
+	}{
+		{"outside the cache", func(file *corev1.ConfigMap) { delete(file.Labels, lodiav1alpha1.ControlPlaneLabel) }},
+		{"without an owner", func(file *corev1.ConfigMap) { file.OwnerReferences = nil }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cp := running(t)
+			stored := hashes(t, cp)["kube-scheduler"]
+			pause(t, cp)
+			grant(t, cp, previous)
+			update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) {
+				s.Scheduler = &lodiav1alpha1.Scheduler{NodeResourcesFit: lodiav1alpha1.NodeResourcesFit{ScoringStrategy: lodiav1alpha1.ScoringStrategy{Type: "MostAllocated"}}}
+			})
+			file := schedulerFile(cp)
+			byHand(t, file, func() { c.strip(file) })
+			if err := k8s.Delete(t.Context(), deployment(t, cp, "kube-scheduler")); err != nil {
+				t.Fatal(err)
+			}
 
-	unanswered := operatorAt(labelledOnly(), next)
-	unanswered.Reader = interceptor.NewClient(k8s, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-		if key.Name == file.Name {
-			return apierrors.NewServiceUnavailable("the API server is starting")
-		}
-		return c.Get(ctx, key, obj, opts...)
-	}})
-	if err := heldPass(t, unanswered, cp); err == nil || apistatus.Refused(err) {
-		t.Fatalf("a held pass whose read of the stored file got no answer returned %v", err)
-	}
-	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: "dev-kube-scheduler"}, &appsv1.Deployment{}); !apierrors.IsNotFound(err) {
-		t.Errorf("a held pass whose read of the stored file got no answer created the scheduler: %v", err)
-	}
+			unanswered := operatorAt(labelledOnly(), next)
+			unanswered.Reader = interceptor.NewClient(k8s, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if key.Name == file.Name {
+					return apierrors.NewServiceUnavailable("the API server is starting")
+				}
+				return c.Get(ctx, key, obj, opts...)
+			}})
+			if err := heldPass(t, unanswered, cp); err == nil || apistatus.Refused(err) {
+				t.Fatalf("a held pass whose read of the stored file got no answer returned %v", err)
+			}
+			if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: "dev-kube-scheduler"}, &appsv1.Deployment{}); !apierrors.IsNotFound(err) {
+				t.Errorf("a held pass whose read of the stored file got no answer created the scheduler: %v", err)
+			}
 
-	held := operatorAt(labelledOnly(), next)
-	passOf(t, held, cp)
-	if created := hashes(t, cp)["kube-scheduler"]; created == spec {
-		t.Errorf("the Deployment a held pass created hashes the spec's file, %s, while its pods mount the stored one", created)
-	}
-	unchanged(t, file, "a held pass")
+			held := operatorAt(labelledOnly(), next)
+			passOf(t, held, cp)
+			if created := hashes(t, cp)["kube-scheduler"]; created != stored {
+				t.Errorf("the Deployment a held pass created hashes %s, want %s, the stored file's, which its pods mount", created, stored)
+			}
+			unchanged(t, file, "a held pass")
 
-	grant(t, cp, next)
-	passOf(t, held, cp)
-	if granted := hashes(t, cp)["kube-scheduler"]; granted != spec {
-		t.Errorf("the grant's write of the spec's file leaves the restart hash at %s, want the spec's, %s", granted, spec)
+			grant(t, cp, next)
+			passOf(t, held, cp)
+			written := schedulerFile(cp)
+			if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(written), written); err != nil || !strings.Contains(written.Data["scheduler-config.json"], `"type":"MostAllocated"`) {
+				t.Errorf("the grant's pass wrote the scheduler's file %v, %v", written.Data, err)
+			}
+			if granted := hashes(t, cp)["kube-scheduler"]; granted == stored {
+				t.Errorf("the grant's write of the spec's file leaves the restart hash at %s", granted)
+			}
+		})
 	}
 }
 

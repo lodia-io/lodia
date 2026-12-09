@@ -736,9 +736,10 @@ func (r *Reconciler) validated(ctx context.Context, cp *lodiav1alpha1.ControlPla
 }
 
 // storedFiles is hashed with the ConfigMaps of the audit policy and the
-// scheduler's file as stored, while this ControlPlane controls them, for a
-// held pass: a Deployment it creates mounts the stored file, which a held pass
-// does not write, and the grant's write of the spec's then rolls its replicas.
+// scheduler's file as stored, unless another owner keeps them, for a held
+// pass, which leaves such a file as it is (stored): a Deployment it creates
+// mounts the stored file, and the grant's write of the spec's then rolls its
+// replicas.
 func (r *Reconciler) storedFiles(ctx context.Context, cp *lodiav1alpha1.ControlPlane, hashed []*corev1.ConfigMap) ([]*corev1.ConfigMap, error) {
 	out := slices.Clone(hashed)
 	for _, suffix := range []string{"audit-policy", "scheduler-config"} {
@@ -751,7 +752,7 @@ func (r *Reconciler) storedFiles(ctx context.Context, cp *lodiav1alpha1.ControlP
 		case apierrors.IsNotFound(err):
 		case err != nil:
 			return nil, fmt.Errorf("read ConfigMap %s: %w", file.Name, err)
-		case metav1.IsControlledBy(stored, cp):
+		case ownership.ControlledElsewhere(stored, cp) == nil:
 			out[slices.Index(out, file)] = stored
 		}
 	}

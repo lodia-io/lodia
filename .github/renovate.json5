@@ -81,8 +81,7 @@
       matchManagers: ["gomod"],
       matchFileNames: ["test/schedulerconfig/**/go.mod"],
       matchPackageNames: ["k8s.io/*"],
-      matchUpdateTypes: ["minor", "major"],
-      enabled: false,
+      allowedVersions: "<{{major}}.{{add minor 1}}",
     },
     {
       matchManagers: ["github-actions"],

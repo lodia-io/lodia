@@ -149,34 +149,46 @@ func TestThePolicyIsWrittenBesideAnAuthenticationConfigurationWithoutJWTAuthenti
 }
 
 func TestAHeldPassCreatesTheAPIServerOnTheStoredPolicyWhichTheGrantRolls(t *testing.T) {
-	cp := running(t, withAudit(policyOf("Metadata")))
-	stored := hashes(t, cp)["kube-apiserver"]
-	pause(t, cp)
-	grant(t, cp, previous)
-	update(t, cp, withAudit(policyOf("RequestResponse")))
-	if err := k8s.Delete(t.Context(), deployment(t, cp, "kube-apiserver")); err != nil {
-		t.Fatal(err)
-	}
-	held := operatorAt(unpaused(), next)
-	passOf(t, held, cp)
-	if created := hashes(t, cp)["kube-apiserver"]; created != stored {
-		t.Errorf("the Deployment a held pass created hashes %s, want %s, the stored policy's, which its pods mount", created, stored)
-	}
-	written, err := storedPolicy(t, cp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(written.Data["audit-policy.json"], `"level":"Metadata","resources"`) {
-		t.Errorf("a held pass wrote the policy\n%s", written.Data["audit-policy.json"])
-	}
+	for _, c := range []struct {
+		name  string
+		strip func(*corev1.ConfigMap)
+	}{
+		{"controlled by its ControlPlane", func(*corev1.ConfigMap) {}},
+		{"without an owner", func(policy *corev1.ConfigMap) { policy.OwnerReferences = nil }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cp := running(t, withAudit(policyOf("Metadata")))
+			stored := hashes(t, cp)["kube-apiserver"]
+			pause(t, cp)
+			grant(t, cp, previous)
+			update(t, cp, withAudit(policyOf("RequestResponse")))
+			policy := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-audit-policy"}}
+			byHand(t, policy, func() { c.strip(policy) })
+			if err := k8s.Delete(t.Context(), deployment(t, cp, "kube-apiserver")); err != nil {
+				t.Fatal(err)
+			}
+			held := operatorAt(unpaused(), next)
+			passOf(t, held, cp)
+			if created := hashes(t, cp)["kube-apiserver"]; created != stored {
+				t.Errorf("the Deployment a held pass created hashes %s, want %s, the stored policy's, which its pods mount", created, stored)
+			}
+			written, err := storedPolicy(t, cp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(written.Data["audit-policy.json"], `"level":"Metadata","resources"`) {
+				t.Errorf("a held pass wrote the policy\n%s", written.Data["audit-policy.json"])
+			}
 
-	grant(t, cp, next)
-	passOf(t, held, cp)
-	if written, err = storedPolicy(t, cp); err != nil || !strings.Contains(written.Data["audit-policy.json"], `"level":"RequestResponse","resources"`) {
-		t.Errorf("the grant's pass wrote the policy %v, %v", written.Data, err)
-	}
-	if granted := hashes(t, cp)["kube-apiserver"]; granted == stored {
-		t.Errorf("the grant's write of the spec's policy leaves the restart hash at %s", granted)
+			grant(t, cp, next)
+			passOf(t, held, cp)
+			if written, err = storedPolicy(t, cp); err != nil || !strings.Contains(written.Data["audit-policy.json"], `"level":"RequestResponse","resources"`) {
+				t.Errorf("the grant's pass wrote the policy %v, %v", written.Data, err)
+			}
+			if granted := hashes(t, cp)["kube-apiserver"]; granted == stored {
+				t.Errorf("the grant's write of the spec's policy leaves the restart hash at %s", granted)
+			}
+		})
 	}
 }
 

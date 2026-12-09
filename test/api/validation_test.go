@@ -1110,7 +1110,7 @@ func TestAScoringStrategyIsBoundedWhereKubeSchedulerLoadsItAsWrittenAndRefusedWh
 		{"an empty list of resources", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": []any{}}), "should have at least 1 items"},
 		{"32 resources", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": manyResources(32)}), ""},
 		{"33 resources", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": manyResources(33)}), "Too many: 33: must have at most 32 items"},
-		{"a name twice", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": []any{scoredResource("cpu", 1), scoredResource("cpu", 2)}}), "Duplicate value"},
+		{"a name twice", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": []any{scoredResource("cpu", 1), scoredResource("cpu", 2)}}), "spec.scheduler.nodeResourcesFit.scoringStrategy.resources: Invalid value: each name appears once"},
 		{"no name", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": []any{map[string]any{"weight": int64(1)}}}), "name: Required value"},
 		{"an empty name", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("", 1)}), "should be at least 1 chars long"},
 		{"a name with a line break", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("a\nb", 1)}), qualified},
@@ -1149,6 +1149,44 @@ func TestAScoringStrategyIsWrittenWithTheDefaultsKubeSchedulerWouldFillIn(t *tes
 			got, _, _ := unstructured.NestedSlice(obj.Object, "spec", "scheduler", "nodeResourcesFit", "scoringStrategy", "resources")
 			if !reflect.DeepEqual(got, c.resources) {
 				t.Errorf("the API server wrote the resources %v, want %v", got, c.resources)
+			}
+		})
+	}
+}
+
+func TestAnApplyOfAScoringStrategyHoldsTheResourcesItNamesOrTheDefaultsWithoutThem(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	gpu := []any{scoredResource("nvidia.com/gpu", 100)}
+	for _, c := range []struct {
+		name    string
+		applied []map[string]any
+		want    []any
+	}{
+		{"the type alone, then a GPU", []map[string]any{{"type": "MostAllocated"}, {"type": "MostAllocated", "resources": gpu}}, gpu},
+		{"a GPU, then the type alone", []map[string]any{{"type": "MostAllocated", "resources": gpu}, {"type": "MostAllocated"}}, []any{scoredResource("cpu", 1), scoredResource("memory", 1)}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			obj := example(t, "controlplane-single.yaml", "applied-strategy")
+			t.Cleanup(func() {
+				if err := client.IgnoreNotFound(k8s.Delete(context.Background(), obj.DeepCopy())); err != nil {
+					t.Errorf("remove the ControlPlane: %v", err)
+				}
+			})
+			for _, strategy := range c.applied {
+				set(t, obj, nodeResourcesFit(strategy), "spec", "scheduler", "nodeResourcesFit")
+				if err := k8s.Apply(context.Background(), client.ApplyConfigurationFromUnstructured(obj.DeepCopy()), client.FieldOwner("lodia.io/test"), client.ForceOwnership); err != nil {
+					t.Fatalf("apply %v: %v", strategy, err)
+				}
+			}
+			stored := &unstructured.Unstructured{}
+			stored.SetGroupVersionKind(obj.GroupVersionKind())
+			if err := k8s.Get(context.Background(), client.ObjectKeyFromObject(obj), stored); err != nil {
+				t.Fatal(err)
+			}
+			got, _, _ := unstructured.NestedSlice(stored.Object, "spec", "scheduler", "nodeResourcesFit", "scoringStrategy", "resources")
+			if !reflect.DeepEqual(got, c.want) {
+				t.Errorf("the object holds the resources %v, want %v", got, c.want)
 			}
 		})
 	}

@@ -20,22 +20,25 @@ type NodeResourcesFit struct {
 type ScoringStrategy struct {
 	// type is LeastAllocated, which prefers the nodes with the most of the
 	// resources left and spreads pods across nodes, kube-scheduler's default,
-	// or MostAllocated, which prefers the nodes with the least left and packs
-	// pods onto fewer nodes.
+	// or MostAllocated, which prefers the nodes with the least of the resources
+	// left: it packs pods of different workloads onto fewer nodes and leaves
+	// one workload's replicas to the scheduler's default spreading.
 	// +required
 	Type ScoringStrategyType `json:"type,omitempty"`
 
 	// resources are the resources whose use a node's score counts, each with a
-	// weight against the others. A resource that a pod does not request weighs
-	// nothing for that pod when it is an extended resource; cpu and memory
-	// weigh for every pod. The API server writes cpu and memory, each at
-	// weight 1, when the field is left out.
+	// weight against the others, each name once. A resource other than cpu,
+	// memory and ephemeral-storage weighs nothing for a pod that does not
+	// request it. The API server writes cpu and memory, each at weight 1, when
+	// the field is left out. The list is atomic, so that an apply that names
+	// resources replaces the ones the API server wrote, which belong to no
+	// field manager.
 	// +optional
-	// +listType=map
-	// +listMapKey=name
+	// +listType=atomic
 	// +kubebuilder:default={{name: "cpu", weight: 1}, {name: "memory", weight: 1}}
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:XValidation:rule="self.all(r, self.exists_one(s, s.name == r.name))",message="each name appears once"
 	Resources []ScoringResource `json:"resources,omitempty"`
 }
 

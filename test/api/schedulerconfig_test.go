@@ -281,8 +281,11 @@ func TestEveryMinorIgnoresTheSixFlagsTheSchemaRefusesBesideTheFileAndAppliesTheL
 				t.Errorf("%s with %s writes\n%v\nwant\n%v\n%s", minor, flag, got, want, failure)
 			}
 		}
-		if got, _ := complete(t, binaries[minor], append(slices.Clone(base), "--leader-elect-resource-name=lodia-x")...); reflect.DeepEqual(got, want) {
-			t.Errorf("%s with --leader-elect-resource-name=lodia-x writes the configuration it writes without it", minor)
+		got, failure := complete(t, binaries[minor], append(slices.Clone(base), "--leader-elect-resource-name=lodia-x")...)
+		if got == nil {
+			t.Errorf("%s refuses --leader-elect-resource-name=lodia-x: %s", minor, failure)
+		} else if election, _ := got["leaderElection"].(map[string]any); election["resourceName"] != "lodia-x" {
+			t.Errorf("%s with --leader-elect-resource-name=lodia-x writes the leader election %v", minor, got["leaderElection"])
 		}
 	}
 }
@@ -294,6 +297,7 @@ const (
 	nameTwice          = "a name twice"
 	moreThanThirtyTwo  = "more than 32 resources"
 	requestedToCapRate = "RequestedToCapacityRatio"
+	noScoringStrategy  = "nodeResourcesFit without a scoring strategy"
 )
 
 type strategyCase struct {
@@ -349,16 +353,17 @@ func strategyCases() []strategyCase {
 		{name: "a name with a line break", fit: named("a\nb"), field: "scoringStrategy.resources[0].name", own: noQualifiedName},
 		{name: "a name with a capital in its prefix", fit: named("Example.com/gpu"), field: "scoringStrategy.resources[0].name", own: noQualifiedName},
 		{name: "a name of 318 characters", fit: named(prefix + "/" + strings.Repeat("b", 64)), field: "scoringStrategy.resources[0].name", own: noQualifiedName},
-		{name: "a name twice", fit: strategy("MostAllocated", cpu(1), cpu(2)), field: "scoringStrategy.resources[1].name", own: nameTwice},
+		{name: "a name twice", fit: strategy("MostAllocated", cpu(1), cpu(2)), field: "scoringStrategy.resources", own: nameTwice},
 		{name: "33 resources", fit: nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": manyResources(33)}), field: "scoringStrategy.resources", own: moreThanThirtyTwo},
 		{name: "200 resources", fit: nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": manyResources(200)}), field: "scoringStrategy.resources", own: moreThanThirtyTwo},
 		{name: "RequestedToCapacityRatio without its shape", fit: strategy("RequestedToCapacityRatio", cpu(1)), field: kind, own: requestedToCapRate},
 		{name: "RequestedToCapacityRatio on the defaults", fit: strategy("RequestedToCapacityRatio"), field: kind, own: requestedToCapRate},
+		{name: "no scoring strategy", fit: map[string]any{}, field: "scoringStrategy", own: noScoringStrategy},
 	}
 	return out
 }
 
-func TestEveryMinorLoadsWhatTheSchemaAdmitsAsTheStrategyItHoldsAndRefusesTheRestAtItsFieldBesideTheSixOfLodiasOwn(t *testing.T) {
+func TestEveryMinorLoadsWhatTheSchemaAdmitsAsTheStrategyItHoldsAndRefusesTheRestAtItsFieldBesideTheSevenOfLodiasOwn(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
 	binaries := schedulers(t)
@@ -418,8 +423,8 @@ func TestEveryMinorLoadsWhatTheSchemaAdmitsAsTheStrategyItHoldsAndRefusesTheRest
 			own[c.own]++
 		})
 	}
-	if want := slices.Sorted(slices.Values([]string{emptyResources, moreThanThirtyTwo, nameTwice, noQualifiedName, requestedToCapRate, weightOfZero})); !slices.Equal(slices.Sorted(maps.Keys(own)), want) {
-		t.Errorf("the schema refuses what kube-scheduler of some minor does not refuse at the field in %v, want the six of Lodia's own, %v", own, want)
+	if want := slices.Sorted(slices.Values([]string{emptyResources, moreThanThirtyTwo, nameTwice, noQualifiedName, noScoringStrategy, requestedToCapRate, weightOfZero})); !slices.Equal(slices.Sorted(maps.Keys(own)), want) {
+		t.Errorf("the schema refuses what kube-scheduler of some minor does not refuse at the field in %v, want the seven of Lodia's own, %v", own, want)
 	}
 }
 
