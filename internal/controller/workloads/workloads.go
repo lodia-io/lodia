@@ -1768,14 +1768,15 @@ func (r *Reconciler) trustReduction(ctx context.Context, cp *lodiav1alpha1.Contr
 	}
 	bundle := &metav1.PartialObjectMetadata{}
 	bundle.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
-	if err := r.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: lodiav1alpha1.ClientCASecret.Name(cp.Name)}, bundle); client.IgnoreNotFound(err) != nil {
+	err := r.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: lodiav1alpha1.ClientCASecret.Name(cp.Name)}, bundle)
+	if client.IgnoreNotFound(err) != nil {
 		return nil, err
 	}
 	stamp, err := time.Parse(time.RFC3339, bundle.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation])
-	if err != nil || reported != nil && !stamp.After(reported.Time) {
-		return reported, nil
+	if err == nil && (reported == nil || stamp.After(reported.Time)) {
+		return &metav1.Time{Time: stamp}, nil
 	}
-	return &metav1.Time{Time: stamp}, nil
+	return reported, nil
 }
 
 // restartHashes are each component's hash of the ConfigMaps its pods mount,
