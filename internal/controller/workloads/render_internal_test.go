@@ -340,6 +340,37 @@ func TestEachConfigMapRollsTheComponentThatMountsItAndNoOther(t *testing.T) {
 	}
 }
 
+func TestTheWatchAdmitsTheSecretsAPassReadsAndNoOther(t *testing.T) {
+	all := []lodiav1alpha1.Secret{
+		lodiav1alpha1.CABundleSecret, lodiav1alpha1.ClientCASecret, lodiav1alpha1.FrontProxyCASecret, lodiav1alpha1.EtcdCASecret,
+		lodiav1alpha1.KubeletSignerSecret, lodiav1alpha1.APIServerServingSecret, lodiav1alpha1.APIServerKubeletClientSecret, lodiav1alpha1.APIServerEtcdClientSecret,
+		lodiav1alpha1.FrontProxyClientSecret, lodiav1alpha1.KonnectivityServerSecret, lodiav1alpha1.TunnelServingSecret, lodiav1alpha1.TunnelCASecret, lodiav1alpha1.TunnelClientSecret,
+		lodiav1alpha1.KonnectivityKubeconfigSecret, lodiav1alpha1.ControllerManagerKubeconfigSecret, lodiav1alpha1.SchedulerKubeconfigSecret,
+		lodiav1alpha1.LodiaKubeconfigSecret, lodiav1alpha1.AdminKubeconfigSecret, lodiav1alpha1.ServiceAccountKeysSecret, lodiav1alpha1.EncryptionConfigSecret,
+		lodiav1alpha1.EtcdBackupSecret,
+	}
+	for discovery, want := range map[string][]string{
+		"":                           {"dev-ca-bundle", "dev-etcd-ca", "dev-konnectivity-server"},
+		"https://issuer.example.com": {"dev-ca-bundle", "dev-etcd-ca", "dev-konnectivity-server", "dev-sa-keys"},
+	} {
+		r := &Reconciler{DiscoveryURL: discovery}
+		var admitted []string
+		for _, s := range all {
+			secret := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: s.Name("dev"), Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: "dev"}}}
+			if r.watches(secret) {
+				admitted = append(admitted, secret.Name)
+			}
+			secret.Labels = nil
+			if r.watches(secret) {
+				t.Errorf("the watch admits %s without its label", secret.Name)
+			}
+		}
+		if slices.Sort(admitted); !slices.Equal(admitted, want) {
+			t.Errorf("with discovery.url %q the watch admits %v, want %v", discovery, admitted, want)
+		}
+	}
+}
+
 func TestAScoringStrategyRollsTheSchedulerAloneAndOnlyAChangeOfItDoes(t *testing.T) {
 	strategy := func(kind lodiav1alpha1.ScoringStrategyType, weight int64) lodiav1alpha1.NodeResourcesFit {
 		return lodiav1alpha1.NodeResourcesFit{ScoringStrategy: lodiav1alpha1.ScoringStrategy{Type: kind, Resources: []lodiav1alpha1.ScoringResource{{Name: "cpu", Weight: weight}, {Name: "memory", Weight: 1}}}}

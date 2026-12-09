@@ -28,9 +28,10 @@ import (
 )
 
 const (
-	anonymousAPIServerHash         = "376593a9900377996789d88dad133ca023709575b0d95dd012a57117436a198c"
+	anonymousAPIServerHash         = "8b4dd991b765da06671bbcaec31345c4da4e270ca625f4db9ae13c2d3b850dc9"
 	anonymousControllerManagerHash = "bdb8f6f104f4b5818271c0ee79534da435cfcaef02014aa315c84852e998b182"
-	auditedAPIServerHash           = "de42669c71e1b8ab326091a9a8e733bb9c9f15154a2e281da2819e3a068d2ba1"
+	anonymousSchedulerHash         = "a465f6c4557327227c755b9b2a86ada2ee83b33905a1b5b156f3491ce22e119c"
+	auditedAPIServerHash           = "a8542f2b2663b90665e42636d6055266cb5960f4c6e5d96cce733b20c0c7f647"
 	anonymousAuthentication        = `{"kind":"AuthenticationConfiguration","apiVersion":"apiserver.config.k8s.io/v1","jwt":[],"anonymous":{"enabled":true,"conditions":[{"path":"/healthz"},{"path":"/livez"},{"path":"/readyz"},{"path":"/api/v1/namespaces/kube-public/configmaps/cluster-info"}]}}`
 )
 
@@ -90,8 +91,8 @@ func TestTheRestartHashIsTheSameWhateverTheJWTAuthenticators(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := restartHashes(cp.Name, restartInputs(cp.Name), hashed)
-		if got[apiServer] != anonymousAPIServerHash || got[controllerManager] != anonymousControllerManagerHash {
-			t.Errorf("with %d JWT authenticators the restart hashes are %v, want %s and %s", len(jwt), got, anonymousAPIServerHash, anonymousControllerManagerHash)
+		if got[apiServer] != anonymousAPIServerHash || got[controllerManager] != anonymousControllerManagerHash || got[scheduler] != anonymousSchedulerHash {
+			t.Errorf("with %d JWT authenticators the restart hashes are %v, want %s, %s and %s", len(jwt), got, anonymousAPIServerHash, anonymousControllerManagerHash, anonymousSchedulerHash)
 		}
 		if authn := written[1].Data[authenticationFile]; (len(jwt) == 0) != (authn == anonymousAuthentication) {
 			t.Errorf("with %d JWT authenticators Workloads writes\n%s", len(jwt), authn)
@@ -111,8 +112,8 @@ func TestTheRestartHashesOfAnAuditedTenantArePinned(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := restartHashes(cp.Name, restartInputs(cp.Name), hashed)
-	if got[apiServer] != auditedAPIServerHash || got[controllerManager] != anonymousControllerManagerHash {
-		t.Errorf("an audited tenant's restart hashes are %v, want %s and %s", got, auditedAPIServerHash, anonymousControllerManagerHash)
+	if got[apiServer] != auditedAPIServerHash || got[controllerManager] != anonymousControllerManagerHash || got[scheduler] != anonymousSchedulerHash {
+		t.Errorf("an audited tenant's restart hashes are %v, want %s, %s and %s", got, auditedAPIServerHash, anonymousControllerManagerHash, anonymousSchedulerHash)
 	}
 }
 

@@ -157,10 +157,7 @@ type validation struct {
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	r.Events = mgr.GetEventRecorder("lodia.io/" + Name)
-	watched := predicate.NewPredicateFuncs(func(secret client.Object) bool {
-		cp, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
-		return ok && (slices.Contains(restartOnlyNames(cp), secret.GetName()) || r.DiscoveryURL != "" && secret.GetName() == lodiav1alpha1.ServiceAccountKeysSecret.Name(cp))
-	})
+	watched := predicate.NewPredicateFuncs(r.watches)
 	b := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
@@ -212,6 +209,11 @@ func (r *Reconciler) replacements(ctx context.Context, source client.Object) []r
 
 func controlPlaneOf(_ context.Context, secret client.Object) []reconcile.Request {
 	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: secret.GetNamespace(), Name: secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]}}}
+}
+
+func (r *Reconciler) watches(secret client.Object) bool {
+	cp, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
+	return ok && (slices.Contains(restartOnlyNames(cp), secret.GetName()) || r.DiscoveryURL != "" && secret.GetName() == lodiav1alpha1.ServiceAccountKeysSecret.Name(cp))
 }
 
 func restartOnlyNames(cp string) []string {
