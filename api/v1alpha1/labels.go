@@ -90,6 +90,13 @@ const (
 	// other write carries it on.
 	ClientTrustReductionTimeAnnotation = "lodia.io/client-trust-reduction-time"
 
+	// ClientTrustPublishedTimeAnnotation, written by PKI on <cp>-client-ca,
+	// is the time, RFC 3339 in UTC, of the last pass that found client-ca-file
+	// of the tenant's kube-system/extension-apiserver-authentication holding
+	// the bundle's certificates alone, or wrote them there; every other write
+	// carries it on.
+	ClientTrustPublishedTimeAnnotation = "lodia.io/client-trust-published-time"
+
 	// MaintainRequestedAtAnnotation, set by the platform on a ControlPlane,
 	// asks Lifecycle for the maintenance pending now, outside the window:
 	// each new value once, recorded in status.maintenance.lastHandled.

@@ -701,8 +701,11 @@ func (r *Reconciler) clientCAs(ctx context.Context, t *tenant) error {
 	if err != nil {
 		return err
 	}
-	reduction := map[string]string{lodiav1alpha1.ClientTrustReductionTimeAnnotation: t.reduction(bundle, kept, past)}
-	r.applySecret(ctx, t, t.secret(lodiav1alpha1.ClientCASecret), corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: pem}, nil, reduction, false)
+	annotations := map[string]string{lodiav1alpha1.ClientTrustReductionTimeAnnotation: t.reduction(bundle, kept, past)}
+	if bundle != nil && bundle.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation] != "" {
+		annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation] = bundle.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation]
+	}
+	r.applySecret(ctx, t, t.secret(lodiav1alpha1.ClientCASecret), corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: pem}, nil, annotations, false)
 	return nil
 }
 

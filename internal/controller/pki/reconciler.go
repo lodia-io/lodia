@@ -315,12 +315,15 @@ func listed(items []string) string {
 }
 
 // access counts a refusal from the tenant as an answer: Refused, naming every
-// binding refused, True over a True AccessReady while lodia:operator reads
-// each of them, at the generation the condition describes, and False
-// otherwise; no answer keeps a True, since whether the tenant can be reached
-// is Health's to report, and leaves anything else Binding, and a read of a
-// refused binding that gets none keeps AccessReady as it was. While it waits
-// it keeps AccessReady at an older generation.
+// binding refused and then the check of its ConfigMap (trust), which a tenant
+// that answered the bindings gets; True over a True AccessReady while
+// lodia:operator reads each binding refused, at the generation the condition
+// describes, False while one is not read, and True over the bindings, at the
+// generation they are applied at, while the check alone is refused. No answer
+// keeps a True, since whether the tenant can be reached is Health's to
+// report, and leaves anything else Binding; a read of a refused binding or a
+// check that gets none keeps AccessReady as it was. While it waits it keeps
+// AccessReady at an older generation.
 func (r *Reconciler) access(ctx context.Context, t *tenant) (metav1.Condition, error) {
 	c := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForAPIServer, Message: "APIServerReady is not True for this generation"}
 	kept := meta.FindStatusCondition(t.cp.Status.Conditions, c.Type)
@@ -332,36 +335,47 @@ func (r *Reconciler) access(ctx context.Context, t *tenant) (metav1.Condition, e
 		return statusapply.Wait(t.cp, kept, c), nil
 	}
 	refused, err := r.bind(ctx, t)
-	bound := metav1.Condition{Type: c.Type, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonBound, Message: "lodia:operator, lodia:cluster-admins and lodia:kubelet-api-admins are bound"}
-	if err == nil {
-		return bound, nil
-	}
-	if len(refused) > 0 {
-		messages := make([]string, 0, len(refused))
-		for _, f := range refused {
-			messages = append(messages, "ClusterRoleBinding "+f.name+" "+tenantclient.Refused(f.err))
+	if err != nil && len(refused) == 0 {
+		if kept != nil && kept.Status == metav1.ConditionTrue {
+			return *kept, err
 		}
-		c.Reason, c.Message = lodiav1alpha1.ReasonRefused, strings.Join(messages, "; ")+"; the reason is in Lodia's log"
-		if kept == nil || kept.Status != metav1.ConditionTrue {
-			return c, err
-		}
-		for _, f := range refused {
-			held, answered, readErr := r.held(ctx, t, f.name)
-			switch {
-			case !answered:
-				return *kept, errors.Join(err, readErr)
-			case !held:
-				return c, errors.Join(err, readErr)
-			}
-		}
-		c = statusapply.Refusing(bound, c)
-		c.ObservedGeneration = kept.ObservedGeneration
+		c.Reason, c.Message = lodiav1alpha1.ReasonBinding, "the tenant has not confirmed the bindings since its API server became ready; the error is in the log"
 		return c, err
 	}
-	if kept != nil && kept.Status == metav1.ConditionTrue {
+	distrusted, answered, trustErr := r.trust(ctx, t)
+	err = errors.Join(err, trustErr)
+	if !answered && kept != nil && kept.Status == metav1.ConditionTrue {
 		return *kept, err
 	}
-	c.Reason, c.Message = lodiav1alpha1.ReasonBinding, "the tenant has not confirmed the bindings since its API server became ready; the error is in the log"
+	messages := make([]string, 0, len(refused)+1)
+	for _, f := range refused {
+		messages = append(messages, "ClusterRoleBinding "+f.name+" "+tenantclient.Refused(f.err))
+	}
+	if distrusted != "" {
+		messages = append(messages, "ConfigMap "+metav1.NamespaceSystem+"/"+trustConfigMap+" "+distrusted)
+	}
+	bound := metav1.Condition{Type: c.Type, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonBound, Message: "lodia:operator, lodia:cluster-admins and lodia:kubelet-api-admins are bound"}
+	if len(messages) == 0 {
+		return bound, err
+	}
+	c.Reason, c.Message = lodiav1alpha1.ReasonRefused, strings.Join(messages, "; ")+"; the reason is in Lodia's log"
+	if len(refused) == 0 {
+		return statusapply.Refusing(bound, c), err
+	}
+	if kept == nil || kept.Status != metav1.ConditionTrue {
+		return c, err
+	}
+	for _, f := range refused {
+		held, answered, readErr := r.held(ctx, t, f.name)
+		switch {
+		case !answered:
+			return *kept, errors.Join(err, readErr)
+		case !held:
+			return c, errors.Join(err, readErr)
+		}
+	}
+	c = statusapply.Refusing(bound, c)
+	c.ObservedGeneration = kept.ObservedGeneration
 	return c, err
 }
 
