@@ -34,9 +34,9 @@ type Images struct {
 // latest is the minor's newest patch, https://dl.k8s.io/release/stable-<minor>.txt;
 // endOfSupport is the minor's End of Life, https://kubernetes.io/releases/.
 var minors = map[string]struct{ coreDNS, konnectivity, latest, endOfSupport string }{
-	"1.35": {"v1.13.1", "v0.35.0", "v1.35.11", "2027-02-28"},
-	"1.36": {"v1.14.2", "v0.36.0", "v1.36.7", "2027-06-28"},
-	"1.37": {"v1.14.6", "v0.37.2", "v1.37.3", "2027-10-28"},
+	"1.35": {"v1.13.1", "v0.35.0", "v1.35.12", "2027-02-28"},
+	"1.36": {"v1.14.2", "v0.36.0", "v1.36.8", "2027-06-28"},
+	"1.37": {"v1.14.6", "v0.37.2", "v1.37.4", "2027-10-28"},
 }
 
 // EtcdVersion is the etcd that etcd-druid's etcd-wrapper runs
