@@ -50,14 +50,14 @@ func TestTheCleanupDeletesWhatBindsTheDataToItsSource(t *testing.T) {
 	}
 	env := &envtest.Environment{UseExistingCluster: new(false)}
 	cfg, err := env.Start()
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() {
 		if err := env.Stop(); err != nil {
 			t.Error(err)
 		}
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	discovered, err := discovery.NewDiscoveryClientForConfig(cfg)
 	if err != nil {
 		t.Fatal(err)

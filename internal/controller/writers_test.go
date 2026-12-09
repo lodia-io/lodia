@@ -320,10 +320,10 @@ func serve(t *testing.T) (*rest.Config, client.WithWatch) {
 		UseExistingCluster:    new(false),
 	}
 	cfg, err := env.Start()
+	t.Cleanup(func() { _ = env.Stop() })
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = env.Stop() })
 	k8s, err := client.NewWithWatch(cfg, client.Options{Scheme: operator.Scheme()})
 	if err != nil {
 		t.Fatal(err)

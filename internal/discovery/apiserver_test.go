@@ -75,14 +75,14 @@ func TestTheDocumentsAreKubeAPIServersOwnAndAKeptIssuersTokenPasses(t *testing.T
 		Set("service-account-jwks-uri", discovery.JWKSURI(signing)).
 		Set("api-audiences", audience)
 	cfg, err := env.Start()
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() {
 		if err := env.Stop(); err != nil {
 			t.Error(err)
 		}
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	k8s, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		t.Fatal(err)

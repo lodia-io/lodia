@@ -470,10 +470,11 @@ func startEnv(t *testing.T, extra ...*apiextensionsv1.CustomResourceDefinition) 
 	}
 	// @todo Drop with testenv.Start's flag of the same gate.
 	env.ControlPlane.GetAPIServer().Configure().Set("feature-gates", "StrictIPCIDRValidation=true")
-	if _, err := env.Start(); err != nil {
+	_, err = env.Start()
+	t.Cleanup(func() { _ = env.Stop() })
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = env.Stop() })
 	return env
 }
 

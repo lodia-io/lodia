@@ -27,10 +27,10 @@ func TestTheDeleteOfASecretInTheClusterDropsItsCopyAndARecreatedOneIsReadAgain(t
 	}
 	env := &envtest.Environment{UseExistingCluster: new(false)}
 	cfg, err := env.Start()
+	t.Cleanup(func() { _ = env.Stop() })
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = env.Stop() })
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)

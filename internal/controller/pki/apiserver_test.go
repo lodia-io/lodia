@@ -364,14 +364,14 @@ func tenantFrom(t *testing.T, secrets map[string]*corev1.Secret) (*rest.Config, 
 		Set("service-account-signing-key-file", saKey).
 		Set("service-account-key-file", saKey)
 	cfg, err := env.Start()
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() {
 		if err := env.Stop(); err != nil {
 			t.Error(err)
 		}
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	admin, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		t.Fatal(err)

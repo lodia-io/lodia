@@ -72,6 +72,7 @@ func suite(m *testing.M) int {
 	cfg, err := env.Start()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "start envtest:", err)
+		_ = env.Stop()
 		return 1
 	}
 	k8s, err = client.New(cfg, client.Options{})

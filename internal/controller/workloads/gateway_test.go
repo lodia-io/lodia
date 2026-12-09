@@ -1039,10 +1039,10 @@ func TestUseDefaultGatewaysOnTheExperimentalCRDIsLeftAlone(t *testing.T) {
 		UseExistingCluster:    new(false),
 	}
 	cfg, err := env.Start()
+	t.Cleanup(func() { _ = env.Stop() })
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = env.Stop() })
 	experimental, err := client.NewWithWatch(cfg, client.Options{Scheme: operator.Scheme()})
 	if err != nil {
 		t.Fatal(err)

@@ -46,6 +46,7 @@ func TestMain(m *testing.M) {
 	var err error
 	if cfg, err = env.Start(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		_ = env.Stop()
 		os.Exit(1)
 	}
 	scheme := runtime.NewScheme()
@@ -63,6 +64,7 @@ func TestMain(m *testing.M) {
 	}
 	if k8s, err = client.New(cfg, client.Options{Scheme: scheme}); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		_ = env.Stop()
 		os.Exit(1)
 	}
 	code := m.Run()
