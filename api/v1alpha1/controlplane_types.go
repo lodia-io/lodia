@@ -1046,10 +1046,11 @@ type APIServerStatus struct {
 
 	// clientTrustReductionTime is the value of the annotation
 	// lodia.io/client-trust-reduction-time that Workloads rendered for the API
-	// server, the later of the one PKI sets on <cp>-client-ca when a write
-	// drops a root of the bundle and this field, once every replica runs a
-	// template that carries it, available, and no pod of an older template is
-	// left, a terminating one included; the previous value until then.
+	// server, the latest of the one PKI sets on <cp>-client-ca when a write
+	// drops a root of the bundle, this field and the one the stored template
+	// carries, once every replica runs a template that carries it, available,
+	// and no pod of an older template is left, a terminating one included; the
+	// previous value until then.
 	// +optional
 	// +kubebuilder:validation:XValidation:rule="self >= oldSelf",message="clientTrustReductionTime cannot move back"
 	ClientTrustReductionTime *metav1.Time `json:"clientTrustReductionTime,omitempty"`

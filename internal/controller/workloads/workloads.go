@@ -297,7 +297,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if readErr != nil {
 		return ctrl.Result{}, errors.Join(err, readErr)
 	}
-	reduction, readErr := r.trustReduction(ctx, cp)
+	reduction, readErr := r.trustReduction(ctx, cp, plan.in.stored)
 	if readErr != nil {
 		return ctrl.Result{}, errors.Join(err, readErr)
 	}
@@ -582,7 +582,7 @@ func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		waiting, err := r.wait(ctx, cp, newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, message), r.held(cp), tried)
 		return nil, waiting, err
 	}
-	reduction, err := r.trustReduction(ctx, cp)
+	reduction, err := r.trustReduction(ctx, cp, plan.in.stored)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1756,15 +1756,16 @@ func (r *Reconciler) hashes(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	return restartHashes(cp.Name, data, config), unhashed, nil
 }
 
-// trustReduction is the time the API server's pod template carries: the later
-// of <cp>-client-ca's annotation, read from its metadata in the cache, and
-// status.components.apiServer.clientTrustReductionTime, so that a bundle gone
-// for a pass, one without the annotation or a cache behind it never renders a
-// time before the report.
-func (r *Reconciler) trustReduction(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*metav1.Time, error) {
-	var reported *metav1.Time
+// trustReduction is the time the API server's pod template carries: the latest
+// of <cp>-client-ca's annotation, read from its metadata in the cache,
+// status.components.apiServer.clientTrustReductionTime and the annotation of
+// stored, the API server's Deployment as the API server holds it, so that a
+// bundle gone or read behind, during a roll or after it, never moves the
+// template back.
+func (r *Reconciler) trustReduction(ctx context.Context, cp *lodiav1alpha1.ControlPlane, stored *appsv1.Deployment) (*metav1.Time, error) {
+	var latest *metav1.Time
 	if c := cp.Status.Components; c != nil {
-		reported = c.APIServer.ClientTrustReductionTime
+		latest = c.APIServer.ClientTrustReductionTime
 	}
 	bundle := &metav1.PartialObjectMetadata{}
 	bundle.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
@@ -1772,11 +1773,16 @@ func (r *Reconciler) trustReduction(ctx context.Context, cp *lodiav1alpha1.Contr
 	if client.IgnoreNotFound(err) != nil {
 		return nil, err
 	}
-	stamp, err := time.Parse(time.RFC3339, bundle.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation])
-	if err == nil && (reported == nil || stamp.After(reported.Time)) {
-		return &metav1.Time{Time: stamp}, nil
+	values := []string{bundle.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation]}
+	if stored != nil {
+		values = append(values, stored.Spec.Template.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation])
 	}
-	return reported, nil
+	for _, value := range values {
+		if at, err := time.Parse(time.RFC3339, value); err == nil && (latest == nil || at.After(latest.Time)) {
+			latest = &metav1.Time{Time: at}
+		}
+	}
+	return latest, nil
 }
 
 // restartHashes are each component's hash of the ConfigMaps its pods mount,

@@ -222,6 +222,76 @@ func TestACacheBehindTheBundleAndAFinishedRollRollsNothingBack(t *testing.T) {
 	}
 }
 
+func TestABundleLostOrReadBehindDuringARollMovesNoTemplateBack(t *testing.T) {
+	for name, pass := range map[string]func(*testing.T, *lodiav1alpha1.ControlPlane){
+		"a bundle deleted, then written again": func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			if err := k8s.Delete(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: lodiav1alpha1.ClientCASecret.Name(cp.Name), Namespace: cp.Namespace}}); err != nil {
+				t.Fatal(err)
+			}
+			reconcileThrough(t, cp, unpaused())
+			if got := reductionsOf(t, cp); got != secondReduction+" none none" {
+				t.Errorf("a pass without the bundle left templates carrying %s", got)
+			}
+			stampBundle(t, cp, secondReduction)
+			reconcileThrough(t, cp, unpaused())
+		},
+		"a cache behind the stamp": func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			reconcileThrough(t, cp, unpaused(func(key client.ObjectKey, obj client.Object) {
+				if o, ok := obj.(*metav1.PartialObjectMetadata); ok && key.Name == lodiav1alpha1.ClientCASecret.Name(cp.Name) {
+					o.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] = firstReduction
+				}
+			}))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cp := reducedOnce(t)
+			stampBundle(t, cp, secondReduction)
+			eventuallyReduces(t, cp, secondReduction+" none none")
+			pause(t, cp)
+			before := generationsOf(t, cp)
+			pass(t, cp)
+			if got := reductionsOf(t, cp); got != secondReduction+" none none" {
+				t.Errorf("after %s the templates carry %s", name, got)
+			}
+			if after := generationsOf(t, cp); !maps.Equal(after, before) {
+				t.Errorf("%s during a roll moved the generations from %v to %v", name, before, after)
+			}
+			if got := reportedReduction(t, cp); got != firstReduction {
+				t.Errorf("after %s the report is %s, want %s until the roll is done", name, got, firstReduction)
+			}
+		})
+	}
+}
+
+func TestADeploymentGoneRendersFromTheStampAndTheReportAlone(t *testing.T) {
+	const thirdReduction = "2026-12-09T12:00:00Z"
+	for name, c := range map[string]struct{ bundle, want string }{
+		"a bundle stamped after the report": {secondReduction, secondReduction},
+		"a bundle gone":                     {"", firstReduction},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cp := reducedOnce(t)
+			stampBundle(t, cp, thirdReduction)
+			eventuallyReduces(t, cp, thirdReduction+" none none")
+			pause(t, cp)
+			if c.bundle == "" {
+				if err := k8s.Delete(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: lodiav1alpha1.ClientCASecret.Name(cp.Name), Namespace: cp.Namespace}}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				stampBundle(t, cp, c.bundle)
+			}
+			if err := k8s.Delete(t.Context(), deployment(t, cp, "kube-apiserver")); err != nil {
+				t.Fatal(err)
+			}
+			reconcileThrough(t, cp, unpaused())
+			if got := reductionsOf(t, cp); got != c.want+" none none" {
+				t.Errorf("with %s the API server's Deployment made again carries %s, want %s", name, got, c.want)
+			}
+		})
+	}
+}
+
 func TestAHeldTenantRollsForAReductionByAPatchOfTheAnnotationAlone(t *testing.T) {
 	cp := running(t)
 	grant(t, cp, previous)
