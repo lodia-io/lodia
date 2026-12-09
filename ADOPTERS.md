@@ -5,7 +5,7 @@ For what counts as an adopter, see the [CNCF TOC FAQ](https://github.com/cncf/to
 
 | Organization | Type | Adoption level | Description |
 |---|---|---|---|
-| [Segla](https://segla.io) | Service Provider | Evaluating | Hosted Kubernetes; evaluating Lodia for its customers' control planes. |
+| [Segla](https://segla.io) | Service Provider | Dev/Test | Hosted Kubernetes; runs the control planes of its clusters on Lodia. |
 
 **Type:** End-User Organization (uses it internally), Service Provider (offers it as part of a service), Project (integrates with it), or Consultancy.
 **Adoption level:** Production, Dev/Test, Trialing or Evaluating.
