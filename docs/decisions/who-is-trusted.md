@@ -10,7 +10,7 @@ The bounded reads of a tenant, Health's, Tenant's and PKI's, and the chart's pol
 - **A tenant's administrator is untrusted inside the tenant.**
   Lodia reads whatever a tenant's cluster serves as written by an adversary: within bounds that hold whatever it sends, and within a time that ends.
 - **Lodia's objects are not given to tenants.**
-  A platform that offers self-service puts an API of its own in front of `ControlPlane`, `Backup` and `KubeconfigRequest`; writing them with a tenant's credentials is not supported.
+  A platform that offers self-service puts an API of its own in front of `ControlPlane`, `Backup`, `KubeconfigRequest` and `CredentialRotation`; writing them with a tenant's credentials is not supported.
 - **Deleting a `ControlPlane` needs a confirmation:** the annotation `lodia.io/deletion-confirmed: "true"` on it, without which the chart's admission policy `controlplanes.lodia.io` refuses the delete.
   Lodia's Cluster API provider sets it when its `Cluster` is deleted.
   A delete while the `ControlPlane`'s namespace is being deleted passes; no other exception exists: a collection's objects, a dry run and the garbage collector's delete of a `ControlPlane` whose owner is gone are refused like any delete ([what each does](../operations.md#delete-a-cluster)).

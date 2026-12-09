@@ -18,6 +18,15 @@ rules:
 - apiGroups:
   - admissionregistration.k8s.io
   resourceNames:
+  - credentialrotations.lodia.io
+  resources:
+  - validatingadmissionpolicies
+  - validatingadmissionpolicybindings
+  verbs:
+  - get
+- apiGroups:
+  - admissionregistration.k8s.io
+  resourceNames:
   - kubeconfigrequests.lodia.io
   resources:
   - validatingadmissionpolicies

@@ -344,7 +344,10 @@ type CredentialRotationSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="credential cannot change"
 	Credential RotationCredential `json:"credential,omitempty"`
 
-	// requestedBy is the username of whoever asks for the rotation.
+	// requestedBy is the username of whoever asks for the rotation, which the
+	// admission policy credentialrotations.lodia.io requires to be the
+	// requester's own, who must also be allowed to create
+	// controlplanes/credentialrotation for the ControlPlane.
 	// +required
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=512

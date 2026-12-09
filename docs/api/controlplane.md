@@ -222,6 +222,12 @@ The `KubeconfigRequest`'s condition:
 Only the client CA can be asked for.
 It is a kind of its own, and not a field of `ControlPlane`, so that who may ask is a right in RBAC, the request is checked by the schema, and its status records what happened ([one-controlplane-per-cluster](../decisions/one-controlplane-per-cluster.md)).
 Nothing acts on a `CredentialRotation` yet, which is phase 3: it is admitted and kept as written, and no condition is written to it.
+The chart's admission policy `credentialrotations.lodia.io` decides who may ask, and the right is per `ControlPlane`, as the kubeconfig rights are ([who-is-trusted](../decisions/who-is-trusted.md)):
+
+- on create, `spec.requestedBy` is the requester's username, and the requester holds `create` on `controlplanes/credentialrotation` of the named `ControlPlane`, which need not exist;
+- an update that changes `spec` needs `update` on the same, and lowering the grace of an object is a right apart from starting it;
+- no update changes or removes `lodia.io/decided-uid` once it is set, and its first write is admitted;
+- a write of `status`, of a label or of another annotation, and a server-side apply that repeats the stored `spec`, need neither right.
 
 | field | written by | meaning |
 |---|---|---|
@@ -238,8 +244,8 @@ Nothing acts on a `CredentialRotation` yet, which is phase 3: it is admitted and
 
 The schema refuses a change of `spec` once `Ready` is True or its reason is `Completing`, `ControlPlaneNotFound`, `PolicyNotEnforced`, `RecordLost` or `RotationInProgress`; an object with no status is never frozen.
 An update of the status or of the metadata, and a server-side apply that repeats the stored `spec`, are not a change of `spec`.
-The rule for `kubeletCertificates` is written on `spec` and not on the field, since a transition rule on an optional field does not run when the field is set or unset.
-The create strategy of a custom resource drops its status ([strategy.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiextensions-apiserver/pkg/registry/customresource/strategy.go#L144-L152)), so who asked is in `spec`, as Kubernetes records it for a `CertificateSigningRequest`, whose `spec.username` the API server fills ([types.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/api/certificates/v1/types.go#L129-L132)).
+The rule for `kubeletCertificates` is written on `spec` and not on the field, since a transition rule on an optional field does not run when the field is set or unset ([custom-resource-definitions.md](https://github.com/kubernetes/website/blob/snapshot-initial-v1.37/content/en/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions.md#L1239-L1242)).
+The create strategy of a custom resource with a status subresource drops its status ([strategy.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiextensions-apiserver/pkg/registry/customresource/strategy.go#L144-L152)), so who asked is in `spec`, as Kubernetes records it for a `CertificateSigningRequest`, whose `spec.username` the API server fills ([types.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/api/certificates/v1/types.go#L129-L132)).
 
 The `CredentialRotation`'s condition:
 

@@ -128,6 +128,12 @@ func BackupEncryptionConfigSecretName(backup string) string { return backup + ".
 // writes and the kubeconfig request reconciler of PKI reads.
 const KubeconfigRequestPolicy = "kubeconfigrequests.lodia.io"
 
+// CredentialRotationPolicy names both the ValidatingAdmissionPolicy that
+// decides who may create a CredentialRotation, who may change its spec and
+// whether its DecidedUIDAnnotation may change, and its binding, which the
+// chart writes.
+const CredentialRotationPolicy = "credentialrotations.lodia.io"
+
 // The values beside the names that one controller renders and another relies
 // on.
 const (
