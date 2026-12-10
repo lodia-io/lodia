@@ -412,6 +412,51 @@ func TestAHalfDonePromotionIsFinishedBeforeAnythingIsIssuedUnderTheNewCA(t *test
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 }
 
+func TestAHalfDonePromotionThatFindsTheBundleGoneKeepsTheSignerInUse(t *testing.T) {
+	for _, way := range []lodiav1alpha1.KubeletCertificates{lodiav1alpha1.KubeletCertificatesKeep, lodiav1alpha1.KubeletCertificatesRevoke} {
+		t.Run(string(way), func(t *testing.T) {
+			t.Parallel()
+			cp, r, clock := rotatingTenant(t, "rotation-half-bundle-"+strings.ToLower(string(way)))
+			first := readClientCAs(t, cp)
+			node, err := parseTLS(t, secretOf(t, cp, "dev-kubelet-signer")).Issue(certs.Profile{CommonName: "system:node:n1", Organizations: []string{"system:nodes"}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, time.Now(), time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			o := newRotation(t, cp, "rotate", 3600, func(s *lodiav1alpha1.CredentialRotationSpec) { s.KubeletCertificates = way })
+			s := staged(t, r, clock, cp, o)
+			backdateSecret(t, cp, "dev-client-ca", propagation+2*time.Second)
+			r.Client = failingApply{Client: controller, secret: "dev-kubelet-signer"}
+			reconcileFails(t, r, cp)
+			r.Client = controller
+			if half := readClientCAs(t, cp); !half.ca.Equal(s.staged) || half.next == nil || !half.signer.Equal(first.signer) {
+				t.Fatal("the refused signer write did not leave the promotion half done")
+			}
+			deleteSecrets(t, cp, "dev-client-ca")
+			pass(t, r, clock, cp)
+			after := readClientCAs(t, cp)
+			if after.next != nil || !after.signer.Equal(s.stagedSigner) {
+				t.Fatal("the pass did not finish the promotion")
+			}
+			for name, list := range map[string][]*x509.Certificate{"bundle": after.bundle, "record": after.record} {
+				if !containsCert(list, first.signer) {
+					t.Errorf("the %s written again holds %v, want the signer in use until the promotion, %s", name, subjects(list), first.signer.Subject.CommonName)
+				}
+			}
+			if !slices.ContainsFunc(after.bundle, func(root *x509.Certificate) bool { return certs.Verify(node.Cert, root, clock.Now()) == nil }) {
+				t.Errorf("a node certificate of the signer in use verifies under nothing the bundle written again holds: %v", subjects(after.bundle))
+			}
+			want := 0
+			if way == lodiav1alpha1.KubeletCertificatesKeep {
+				want = 1
+			}
+			if certified := ofKey(signedBy(after.bundle, after.ca, clock.Now()), first.signer); len(certified) != want {
+				t.Errorf("the bundle holds %v of the first signer's key under the new client CA, want %d under %s", subjects(certified), want, way)
+			}
+			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+		})
+	}
+}
+
 func TestEveryOldKubeletSignerIsCertifiedOnceUntilThirtyDaysAfterThePromotionOrItsOwnEnd(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-certified")
 	first := readClientCAs(t, cp)

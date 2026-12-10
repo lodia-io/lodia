@@ -999,9 +999,10 @@ func (r *Reconciler) bundle(ctx context.Context, t *tenant, name string, bundle 
 // requestCAPredecessors.
 // Without a stored request CA, the newest one's successor is the one the pass
 // writes, and one more is kept, so that a lost request CA drops no kept one
-// before its successor is stored. The replaced ones come from the old bundle
-// and from the records of <cp>-kubelet-signer and the request CA's Secret,
-// under the same rules. It also returns the replaced request CAs past that
+// before its successor is stored. The replaced ones come from the old bundle,
+// the signer <cp>-kubelet-signer holds, which a promotion left half done
+// still signs with, and the records of <cp>-kubelet-signer and the request
+// CA's Secret, under the same rules. It also returns the replaced request CAs past that
 // time, whatever the limit.
 func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs.Certificate) ([]*x509.Certificate, []*x509.Certificate) {
 	bundle := []*x509.Certificate{t.cas[clientCA].Cert}
@@ -1022,8 +1023,9 @@ func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs
 	}
 	previous, _ := certs.ParseCerts(data(old, lodiav1alpha1.CACertKey))
 	previous = append(previous, rot.certified...)
-	for _, name := range []string{t.secret(lodiav1alpha1.KubeletSignerSecret), t.name("cakey-" + requestCA)} {
-		recorded, _ := certs.ParseCerts(data(t.existing[name], replacedKey))
+	signerSecret := t.existing[t.secret(lodiav1alpha1.KubeletSignerSecret)]
+	for _, pem := range [][]byte{data(signerSecret, lodiav1alpha1.TLSCertKey), data(signerSecret, replacedKey), data(t.existing[t.name("cakey-"+requestCA)], replacedKey)} {
+		recorded, _ := certs.ParseCerts(pem)
 		for _, c := range recorded {
 			if !slices.ContainsFunc(previous, c.Equal) {
 				previous = append(previous, c)
