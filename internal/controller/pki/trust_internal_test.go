@@ -4,6 +4,7 @@
 package pki
 
 import (
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -19,6 +20,39 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
 )
+
+func TestARootDroppedBehindAPublishedTimeAheadOfTheClockOwesACheck(t *testing.T) {
+	now := time.Date(2026, 12, 10, 10, 10, 0, 0, time.UTC)
+	published := now.Add(10 * time.Minute).Format(time.RFC3339)
+	kept, err := certs.NewCA("client-ca@2", now, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropped, err := certs.NewCA("client-ca@1", now, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pem, err := certs.Bundle(kept.Cert, dropped.Cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tn := &tenant{cp: &lodiav1alpha1.ControlPlane{}, now: now}
+	stored := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+			lodiav1alpha1.ClientTrustReductionTimeAnnotation: now.Add(-10 * time.Minute).Format(time.RFC3339),
+			lodiav1alpha1.ClientTrustPublishedTimeAnnotation: published,
+		}},
+		Data: map[string][]byte{lodiav1alpha1.CACertKey: pem},
+	}
+	stamp := tn.reduction(stored, []*x509.Certificate{kept.Cert}, nil)
+	bundle := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+		lodiav1alpha1.ClientTrustReductionTimeAnnotation: stamp,
+		lodiav1alpha1.ClientTrustPublishedTimeAnnotation: published,
+	}}}
+	if _, owed := tn.trustOwed(bundle); !owed {
+		t.Errorf("a root dropped at %s under the published time %s is stamped %s, which owes no check of the tenant's ConfigMap", now.Format(time.RFC3339), published, stamp)
+	}
+}
 
 func TestACheckOfTheConfigMapDecidesAccessReadyOnlyOnAnAnswer(t *testing.T) {
 	stamp := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)

@@ -219,12 +219,14 @@ func TestAStampSurvivesARestartAndAFailedWriteOfTheBundle(t *testing.T) {
 
 func TestAStampMovesPastTheStoredOne(t *testing.T) {
 	for _, c := range []struct {
-		name     string
-		stored   func(time.Time) string
-		at, want time.Duration
+		name              string
+		stored, published func(time.Time) string
+		at, want          time.Duration
 	}{
-		{"a stored stamp ahead of the clock", func(start time.Time) string { return stampOf(start.Add(time.Hour)) }, time.Minute, time.Hour + time.Second},
-		{"a stored stamp that is no time", func(time.Time) string { return "yesterday" }, time.Minute, time.Minute},
+		{"a stored stamp ahead of the clock", func(start time.Time) string { return stampOf(start.Add(time.Hour)) }, nil, time.Minute, time.Hour + time.Second},
+		{"a stored stamp that is no time", func(time.Time) string { return "yesterday" }, nil, time.Minute, time.Minute},
+		{"a stored published time ahead", stampOf, func(start time.Time) string { return stampOf(start.Add(20 * time.Minute)) }, 10 * time.Minute, 20*time.Minute + time.Second},
+		{"a published time ahead and no stamp", func(time.Time) string { return "yesterday" }, func(start time.Time) string { return stampOf(start.Add(20 * time.Minute)) }, 10 * time.Minute, 20*time.Minute + time.Second},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp, r, now, start := stampedTenant(t, "trust-"+strings.ReplaceAll(c.name, " ", "-"))
@@ -232,6 +234,9 @@ func TestAStampMovesPastTheStoredOne(t *testing.T) {
 			s := secretOf(t, cp, "dev-client-ca")
 			s.Data = map[string][]byte{lodiav1alpha1.CACertKey: mustBundle(t, append(stored, newCA(t, "client-ca@1", start, time.Hour))...)}
 			s.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] = c.stored(start)
+			if c.published != nil {
+				s.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation] = c.published(start)
+			}
 			if err := k8s.Update(t.Context(), s); err != nil {
 				t.Fatal(err)
 			}
