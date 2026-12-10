@@ -160,7 +160,7 @@ func TestATakeOverByAnObjectThatAsksOtherwiseIsRefused(t *testing.T) {
 	pass(t, r, clock, cp)
 	expectRotation(t, revoke, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
 	expectMarked(t, revoke)
-	if next := readClientCAs(t, cp).next; uidOn(t, next) != o.UID || string(next.Data["rotation-kubelet-certificates"]) != "" {
+	if next := readClientCAs(t, cp).next; uidOn(t, next) != o.UID || len(next.Data["rotation-kubelet-certificates"]) != 0 {
 		t.Error("an object that asks for other kubelet certificates took the rotation over")
 	}
 }
