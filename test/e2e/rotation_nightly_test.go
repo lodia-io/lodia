@@ -70,6 +70,7 @@ func TestClientCARotation(t *testing.T) {
 		ended     <-chan streamEnd
 		history   *recorder
 		rotation  *lodiav1alpha1.CredentialRotation
+		recorded  time.Time
 		started   time.Time
 		left      time.Time
 		completed time.Time
@@ -103,6 +104,7 @@ func TestClientCARotation(t *testing.T) {
 		Assess("a CredentialRotation of the client CA with no grace is Preparing, then Prepared once the bundle has trusted the new CA for five minutes, with the old and the new admin kubeconfigs both answered", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			rotationPolicyInForce(ctx, t, k8s)
 			history = record(ctx, t, k8s, key)
+			recorded = time.Now()
 			rotation = createRotation(ctx, t, cfg, k8s, key)
 			started = rotation.CreationTimestamp.Time
 			rotationReads(ctx, t, k8s, rotation, lodiav1alpha1.ReasonPreparing, time.Minute)
@@ -153,8 +155,8 @@ func TestClientCARotation(t *testing.T) {
 			loops[0].api = kubernetes.NewForConfigOrDie(current.cfg)
 			after, logs := readLoopsPast(ctx, t, completed, loops)
 			checkLoops(t, loops, before, after, logs)
-			history.log(t, started, completed)
-			if gap := history.longestNotTrue(lodiav1alpha1.ConditionCertificatesReady, started, completed); gap > 0 {
+			history.log(t, recorded, completed)
+			if gap := history.longestNotTrue(lodiav1alpha1.ConditionCertificatesReady, recorded, completed); gap > 0 {
 				t.Errorf("CertificatesReady was not True for %s during the rotation", gap)
 			}
 			until(ctx, t, 2*time.Minute, "the logs of pod web come through the konnectivity tunnel", func(ctx context.Context) error {
@@ -299,7 +301,7 @@ func rotationReads(ctx context.Context, t *testing.T, k8s client.Client, rotatio
 		}
 		return nil
 	})
-	t.Logf("%s since %s: %s", reason, ready.LastTransitionTime.UTC().Format(time.RFC3339), ready.Message)
+	t.Logf("%s: %s", reason, ready.Message)
 }
 
 func holdsTheBundleAlone(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, access *tenantAccess) {
