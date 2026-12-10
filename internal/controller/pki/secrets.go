@@ -470,6 +470,8 @@ func (r *Reconciler) issue(ctx context.Context, t *tenant) error {
 		if err := r.clientCAs(ctx, t); err != nil {
 			return err
 		}
+	} else if err := r.trustStaged(ctx, t); err != nil {
+		return err
 	}
 	if cl != nil && cluster != nil {
 		for _, k := range t.kubeconfigs() {
@@ -512,10 +514,7 @@ func (r *Reconciler) issue(ctx context.Context, t *tenant) error {
 	if err := r.encryptionConfig(ctx, t); err != nil {
 		return err
 	}
-	var late []func(context.Context, *tenant) error
-	if cl != nil {
-		late = append(late, r.stagedCA)
-	}
+	late := []func(context.Context, *tenant) error{r.stagedCA}
 	if t.requests != nil {
 		late = append(late, r.kubeletSigner, func(ctx context.Context, t *tenant) error {
 			return r.applyRecording(ctx, t, t.name("cakey-"+requestCA), t.requests, t.replacedRequestCAs)
@@ -572,6 +571,12 @@ func (r *Reconciler) ca(ctx context.Context, t *tenant, name string, bundle lodi
 		return nil
 	}
 	c := readCA(key)
+	if name == clientCA {
+		var err error
+		if c, err = r.clientCA(ctx, t, secret, key, c); err != nil {
+			return err
+		}
+	}
 	if c == nil {
 		t.missingCAs = append(t.missingCAs, name)
 		return nil
@@ -581,13 +586,7 @@ func (r *Reconciler) ca(ctx context.Context, t *tenant, name string, bundle lodi
 		t.expiredCAs = append(t.expiredCAs, name)
 		return nil
 	}
-	if name == clientCA {
-		var err error
-		if c, err = r.clientCA(ctx, t, secret, key, c); err != nil {
-			return err
-		}
-		t.caCerts[name] = c.Cert
-	} else {
+	if name != clientCA {
 		r.applySecret(ctx, t, secret, corev1.SecretTypeTLS, map[string][]byte{lodiav1alpha1.TLSCertKey: key.Data[lodiav1alpha1.TLSCertKey], lodiav1alpha1.TLSPrivateKeyKey: key.Data[lodiav1alpha1.TLSPrivateKeyKey]}, nil, nil, false)
 	}
 	t.cas[name] = c
@@ -719,13 +718,19 @@ func (r *Reconciler) clientCAs(ctx context.Context, t *tenant) error {
 	if rot.promoting {
 		r.promote(ctx, t)
 	}
+	return r.writeClientBundle(ctx, t, bundle, kept, past)
+}
+
+// writeClientBundle writes kept as <cp>-client-ca over stored, stamped by
+// reduction, with the stored published time.
+func (r *Reconciler) writeClientBundle(ctx context.Context, t *tenant, stored *corev1.Secret, kept, past []*x509.Certificate) error {
 	pem, err := certs.Bundle(kept...)
 	if err != nil {
 		return err
 	}
-	annotations := map[string]string{lodiav1alpha1.ClientTrustReductionTimeAnnotation: t.reduction(bundle, kept, past)}
-	if bundle != nil && bundle.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation] != "" {
-		annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation] = bundle.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation]
+	annotations := map[string]string{lodiav1alpha1.ClientTrustReductionTimeAnnotation: t.reduction(stored, kept, past)}
+	if stored != nil && stored.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation] != "" {
+		annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation] = stored.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation]
 	}
 	r.applySecret(ctx, t, t.secret(lodiav1alpha1.ClientCASecret), corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: pem}, nil, annotations, false)
 	return nil
@@ -844,7 +849,7 @@ func (t *tenant) signer(s *corev1.Secret) *certs.Certificate {
 // kubelet signer: one the client CA signed, or, while the CA a promotion
 // replaced is on the record, one that CA signed, which then leaves with it.
 func (t *tenant) isSigner(c *x509.Certificate) bool {
-	return t.signs(t.cas[clientCA].Cert, c) || t.rotation.replaced != nil && t.signs(t.rotation.replaced, c)
+	return t.signs(t.cas[clientCA].Cert, c) || slices.ContainsFunc(t.rotation.replaced, func(old *x509.Certificate) bool { return t.signs(old, c) })
 }
 
 func (t *tenant) signs(ca, c *x509.Certificate) bool {
@@ -1010,9 +1015,7 @@ func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs
 			bundle = append(bundle, c.Cert)
 		}
 	}
-	if rot.replaced != nil {
-		bundle = append(bundle, rot.replaced)
-	}
+	bundle = append(bundle, rot.replaced...)
 	successor := t.requests.Cert
 	if stored != nil {
 		successor = stored.Cert

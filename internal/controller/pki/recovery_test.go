@@ -467,8 +467,11 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 				if row.bundle != "" {
 					lost = append(lost, row.bundle)
 					reason = lodiav1alpha1.ReasonCAMissing
-					message = fmt.Sprintf("missing or unreadable CA key: %s; restore it or rotate the CA, nothing it signs is written; %s and %s are gone while etcd generation 2 exists, %s: restore %s from a copy",
-						row.name, row.key, row.bundle, row.trustedBy, row.key)
+					message = "missing or unreadable CA key: " + row.name + "; restore it, nothing it signs is written"
+					if row.name == "client" {
+						message += "; a CredentialRotation of the client CA replaces it once dev-client-ca is back, and a copy of dev-cakey-client taken before its last rotation is not the way back"
+					}
+					message += fmt.Sprintf("; %s and %s are gone while etcd generation 2 exists, %s: restore %s from a copy", row.key, row.bundle, row.trustedBy, row.key)
 					if row.name == "client" {
 						message += ", and PKI then writes dev-client-ca again from its records or names what it needs"
 					}
@@ -645,7 +648,8 @@ func TestNoCAIsCreatedBesideAnEtcdGenerationBeingDeleted(t *testing.T) {
 		return fmt.Sprintf("; %s and %s are gone while etcd generation 2 exists, %s: restore %s from a copy", key, bundle, trustedBy, key)
 	}
 	etcd := clause("dev-cakey-etcd", "dev-etcd-ca", "whose members trust only that CA")
-	all := "missing or unreadable CA key: cluster, client, front-proxy, etcd, tunnel; restore it or rotate the CA, nothing it signs is written" +
+	all := "missing or unreadable CA key: cluster, client, front-proxy, etcd, tunnel; restore it, nothing it signs is written" +
+		"; a CredentialRotation of the client CA replaces it once dev-client-ca is back, and a copy of dev-cakey-client taken before its last rotation is not the way back" +
 		clause("dev-cakey-cluster", "dev-ca-bundle", "which every node and every kubeconfig handed out trusts") +
 		clause("dev-cakey-client", "dev-client-ca", "whose certificates every kubelet and every copy of the admin kubeconfig present") + ", and PKI then writes dev-client-ca again from its records or names what it needs" +
 		clause("dev-cakey-front-proxy", "dev-front-proxy-ca", "which the tenant's aggregated API servers trust") + etcd +
@@ -668,12 +672,12 @@ func TestNoCAIsCreatedBesideAnEtcdGenerationBeingDeleted(t *testing.T) {
 	}
 	before, _ := resourceVersions(t, cp)
 	reconcileOnce(t, r, cp)
-	held := "missing or unreadable CA key: etcd, kubelet-signer; restore it or rotate the CA, nothing it signs is written" + etcd +
+	held := "missing or unreadable CA key: etcd, kubelet-signer; restore it, nothing it signs is written" + etcd +
 		"; dev-kubelet-signer holds no usable signer and dev-client-ca is gone or holds no certificate while etcd generation 2 exists, whose certificates every kubelet presents: restore dev-client-ca from the tenant's client-ca-file, or, for a client CA of one's own, write that CA's certificate into it"
 	if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != held+wayBack(cp) {
 		t.Errorf("with every key but the etcd CA's back, CertificatesReady is %s: %q, want %q", c.Reason, c.Message, held+wayBack(cp))
 	}
-	alone := "missing or unreadable CA key: etcd; restore it or rotate the CA, nothing it signs is written" + etcd
+	alone := "missing or unreadable CA key: etcd; restore it, nothing it signs is written" + etcd
 	if v := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable); v.Reason != lodiav1alpha1.ReasonCAMissing || v.Message != alone {
 		t.Errorf("with every key but the etcd CA's back, CAValidityAcceptable is %s: %q, want %q", v.Reason, v.Message, alone)
 	}
@@ -796,7 +800,7 @@ func TestAHandWrittenCAIsTakenInPlaceOfALostOne(t *testing.T) {
 				written := mustPEM(t, own)
 				putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-client-ca"}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{lodiav1alpha1.CACertKey: written}})
 				reconcileOnce(t, r, cp)
-				want := "missing or unreadable CA key: client; restore it or rotate the CA, nothing it signs is written" + wayBack(cp)
+				want := "missing or unreadable CA key: client; restore it, nothing it signs is written; a CredentialRotation of the client CA replaces it, and a copy of dev-cakey-client taken before its last rotation is not the way back" + wayBack(cp)
 				if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonCAMissing || c.Message != want {
 					t.Errorf("CertificatesReady is %s: %q, want CAMissing %q", c.Reason, c.Message, want)
 				}

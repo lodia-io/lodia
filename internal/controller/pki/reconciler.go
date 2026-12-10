@@ -206,7 +206,10 @@ func (t *tenant) missingCAMessage(signer bool) string {
 		missing = append(slices.Clone(missing), "kubelet-signer")
 	}
 	var message strings.Builder
-	message.WriteString("missing or unreadable CA key: " + strings.Join(missing, ", ") + "; restore it or rotate the CA, nothing it signs is written")
+	message.WriteString("missing or unreadable CA key: " + strings.Join(missing, ", ") + "; restore it, nothing it signs is written")
+	if slices.Contains(t.missingCAs, clientCA) {
+		message.WriteString(t.clientCARotation() + ", and a copy of " + t.name("cakey-"+clientCA) + " taken before its last rotation is not the way back")
+	}
 	for _, ca := range t.bareCAs {
 		key := t.name("cakey-" + ca.ca)
 		fmt.Fprintf(&message, "; %s and %s are gone while etcd generation %d exists, %s: restore %s from a copy", key, t.secret(ca.bundle), t.bareGeneration, trustedBy[ca.ca], key)
@@ -220,6 +223,15 @@ func (t *tenant) missingCAMessage(signer bool) string {
 			t.secret(lodiav1alpha1.KubeletSignerSecret), bundle, t.signerWithoutBundle, bundle)
 	}
 	return message.String()
+}
+
+// clientCARotation offers the one rotation built, of the client CA, which
+// stages nothing while <cp>-client-ca is gone or holds no certificate.
+func (t *tenant) clientCARotation() string {
+	if !t.bundleStored() {
+		return "; a CredentialRotation of the client CA replaces it once " + t.secret(lodiav1alpha1.ClientCASecret) + " is back"
+	}
+	return "; a CredentialRotation of the client CA replaces it"
 }
 
 func (t *tenant) unreadableMessage() string {
@@ -244,7 +256,10 @@ func (t *tenant) certificatesReady() metav1.Condition {
 		}
 		c.Message += t.putBack()
 	case len(t.expiredCAs) > 0:
-		c.Reason, c.Message = lodiav1alpha1.ReasonCAExpired, "expired CA: "+strings.Join(t.expiredCAs, ", ")+"; rotate it, nothing it signs is written"
+		c.Reason, c.Message = lodiav1alpha1.ReasonCAExpired, "expired CA: "+strings.Join(t.expiredCAs, ", ")+"; nothing it signs is written"
+		if slices.Contains(t.expiredCAs, clientCA) {
+			c.Message += t.clientCARotation() + ", and every node joins again"
+		}
 	case len(t.unreadable) > 0:
 		c.Reason, c.Message = lodiav1alpha1.ReasonSecretUnreadable, t.unreadableMessage()+t.putBack()
 	case len(t.pending) > 0 || t.signerLost:

@@ -310,7 +310,7 @@ A `Backup` holds no CA key and no ServiceAccount key, and a restore takes new CA
 - a restored tenant's `<cp>-encryption-config` holds a key of its own before its source's, which the source's `Backup` lacks, so its own copy, or a `Backup` of it, is the only one;
 - `<cp>-client-ca` changes with every kubelet signer and request CA, and `<cp>-cakey-kubeconfig-requests` with every request CA, so copy both on a schedule: one of `<cp>-cakey-kubeconfig-requests` gives back, after a delete of every Secret of the tenant, the request CAs it holds, whose `KubeconfigRequest` kubeconfigs are refused without it, and one of `<cp>-client-ca` serves a loss that takes it with `<cp>-kubelet-signer` only where the tenant's API cannot be read, and only if taken after the newest signer joined it, the tenant's `client-ca-file` giving it back otherwise;
 - the kubelet signer needs no copy: PKI stages a new one under the client CA;
-- `<cp>-cakey-client` holds a rotation's request and the CA it replaced beside its key, so the CA key Secrets are copied and put back whole, every key, and the steps read the Secret, since the object may be gone: take a new copy of `<cp>-cakey-client` once it holds `replaced.crt` (its object reads `Prepared`), and again once `<cp>-cakey-client-next` is gone and it holds no `replaced.crt` (`Completing`); from then on put back no earlier copy, since one from before the promotion makes the old CA the client CA again, which cuts what the new one signed, and one that holds `replaced.crt` trusts the old CA again until the time it holds; a copy put back while a rotation is under way brings back the time it held, which its driver lowers again from its grace, and where no object drives it a new object with the grace wanted takes the rotation over;
+- `<cp>-cakey-client` holds a rotation's request and the CA it replaced beside its key, so the CA key Secrets are copied and put back whole, every key, and the steps read the Secret, since the object may be gone: take a new copy of `<cp>-cakey-client` once it holds `replaced.crt` (its object reads `Prepared`), and again once `<cp>-cakey-client-next` is gone and it holds no `replaced.crt` (`Completing`, which a rotation that keeps nothing of a lost or expired CA reaches at its promotion); from then on put back no earlier copy, since one from before the promotion makes the old CA the client CA again, which cuts what the new one signed, and one that holds `replaced.crt` trusts the old CA again until the time it holds; a copy put back while a rotation is under way brings back the time it held, which its driver lowers again from its grace, and where no object drives it a new object with the grace wanted takes the rotation over;
 - whoever holds the copy holds the tenant's root keys.
 
 ### Approving kubelet client certificates
@@ -393,6 +393,42 @@ What a stopped approver costs:
 How a node leaves: the approver stops approving its CSRs, and its Node is deleted.
 Its access then ends with its certificate, at most one lifetime after its last approved renewal; until then a kubelet that restarts registers its Node again.
 A bootstrap token that still works lets it ask for a new certificate, which is the approver's to deny.
+
+To cut one node off sooner, where its machine cannot be wiped, the tenant refuses it: Kubernetes revokes no certificate ([authentication.md](https://github.com/kubernetes/website/blob/31a8aead47e2/content/en/docs/reference/access-authn-authz/authentication.md?plain=1#L177-L178)), and Lodia has no field for one node.
+A `ValidatingAdmissionPolicy` and its binding, created in the tenant with the admin kubeconfig, refuse every request of the node's user that admission sees, here `system:node:n1`, its renewal and its registration among them; once they are in place, delete its Node, which it can then not register again:
+
+```yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: removed-nodes
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["*"]
+      apiVersions: ["*"]
+      operations: ["*"]
+      resources: ["*/*"]
+  validations:
+  - expression: "!(request.userInfo.username in ['system:node:n1'])"
+    message: this node was removed from the cluster
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: removed-nodes
+spec:
+  policyName: removed-nodes
+  validationActions: [Deny]
+```
+
+What it leaves the node until its certificate expires, the lifetime `cluster-signing-duration` sets at most:
+
+- the reads its RBAC allows, such as the list of Services, since admission sees no read ([admission-controllers.md](https://github.com/kubernetes/website/blob/snapshot-initial-v1.37/content/en/docs/reference/access-authn-authz/admission-controllers.md?plain=1#L34-L38));
+- `TokenReview`s and the other reviews, which no admission policy sees ([plugin.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/generic/plugin.go#L311-L316)).
+
+The tenant's administrators can delete the policy, as they can approve a CSR; cutting a node off wholly and at once is a rotation of the client CA with `kubeletCertificates: Revoke`, which cuts off every node of the old kubelet signers ([Forced CA rotation](#forced-ca-rotation)).
 
 ## What a control plane's pods need
 
@@ -974,8 +1010,8 @@ Both rows ran in `gateway` mode; `TestLoadBalancerGate` runs the path without th
 | `LoadBalancerReady=True`, `Unverified` | nothing is broken: `host`, or `konnectivity.host`, is an IP address and its load balancer reports only host names, so the two cannot be compared |
 | `ControllersLeading=False`, `ControllerManagerNotLeading` or `SchedulerNotLeading` | the component's pods and logs; its leader Lease inside the tenant, `kube-system/kube-controller-manager` or `kube-system/kube-scheduler`, names the last holder |
 | `CAValidityAcceptable=False`, `CAExpiring` | a CA expires within a year; the message names it and when; for the client CA a [rotation](#forced-ca-rotation) mends it, and `CAValidityAcceptable` turns True with its promotion; the other CAs' rotations are not built ([roadmap](roadmap.md)) |
-| `CertificatesReady=False`, `CAExpired` | a CA is past its `NotAfter`, and every certificate it signed with it; nothing is issued under it until a [CA rotation](#forced-ca-rotation), from phase 3 |
-| `CertificatesReady=False`, `CAMissing` | a CA's key Secret `<cp>-cakey-<ca>` is unreadable, or missing while its bundle exists, or a CA's key Secret and bundle are both gone while an etcd generation of the `ControlPlane` exists, `<cp>-kubelet-signer` without a usable signer and `<cp>-client-ca`, gone or holding no certificate, among them; the message names each, what trusts it, the generation, the keys `SecretUnreadable` would name and the way back: [the runbook](#a-ca-key-or-a-tenants-key-is-lost); or a [CA rotation](#forced-ca-rotation) mends it, from phase 3; PKI never replaces it on its own |
+| `CertificatesReady=False`, `CAExpired` | a CA is past its `NotAfter`, and every certificate it signed with it; nothing is issued under it; for the client CA a [rotation](#forced-ca-rotation) replaces it once `<cp>-client-ca` is stored, which the message says, every node joining again ([the bundle](#a-ca-key-or-a-tenants-key-is-lost) first where it is gone); the other CAs' rotations are not built ([roadmap](roadmap.md)) |
+| `CertificatesReady=False`, `CAMissing` | a CA's key Secret `<cp>-cakey-<ca>` is unreadable, or missing while its bundle exists, or a CA's key Secret and bundle are both gone while an etcd generation of the `ControlPlane` exists, `<cp>-kubelet-signer` without a usable signer and `<cp>-client-ca`, gone or holding no certificate, among them; the message names each, what trusts it, the generation, the keys `SecretUnreadable` would name and the way back: [the runbook](#a-ca-key-or-a-tenants-key-is-lost); for the client CA's key a [rotation](#forced-ca-rotation) mends it too once `<cp>-client-ca` is stored, never for the kubelet signer alone; PKI never replaces it on its own |
 | `CertificatesReady=False`, `SecretsControlledElsewhere` | the message names each Secret under PKI's names that another owner keeps, and the owner; PKI writes no Secret until they are gone. A previous `ControlPlane` of the same name: the garbage collector deletes its Secrets, except those an `Etcd` still references, on which etcd-druid holds its finalizer ([runbook](#a-secret-the-etcd-mounts-is-gone)). Any other owner: release the Secret or delete it; PKI's names are its own |
 | `CertificatesReady=False`, `SecretUnreadable` | `<cp>-encryption-config` or `<cp>-sa-keys` is missing or cannot be read; PKI never replaces it, nor makes a missing one again beside an etcd generation ([A tenant namespace](README.md#a-tenant-namespace)): [the runbook](#a-ca-key-or-a-tenants-key-is-lost) |
 | `CertificatesReady=False`, `Issuing` | a Secret PKI has to change could not be written; the message names it and Lodia's log (`controller="pki"`) has the error; PKI retries with backoff |
@@ -1049,10 +1085,14 @@ If someone did and the Secrets are gone, a member that starts again cannot: the 
 PKI makes no CA, no ServiceAccount key and no encryption configuration again once an etcd generation of the `ControlPlane` exists ([staged-credential-rotation](decisions/staged-credential-rotation.md)): a new CA would cut off what trusts the lost one, every node and kubeconfig for the cluster and client CAs, a new ServiceAccount key every token, and a new configuration every Secret in the tenant's etcd.
 `CertificatesReady=False`, `CAMissing`, names each CA whose key Secret `<cp>-cakey-<ca>` and bundle are both gone, the generation beside them and what trusts the CA, and `<cp>-kubelet-signer` when it holds no usable signer while `<cp>-client-ca` is gone or holds no certificate; it, or `SecretUnreadable`, names `<cp>-sa-keys` and `<cp>-encryption-config` when they are missing or cannot be read, and each ends with the way back below.
 A lost `<cp>-client-ca` alone needs nothing: PKI writes it again as it was, from its records.
+A lost or unreadable key of the client CA, and an expired client CA, is also mended by a [rotation](#forced-ca-rotation) once `<cp>-client-ca` is stored with a certificate in it, which `CertificatesReady`'s message says.
+The rotation keeps the nodes of a CA whose key alone is lost, by its certificate in `<cp>-cakey-client` or, where that cannot be read, in the bundle; an expired CA ended every node certificate with itself, so its nodes join again whatever is done.
+Where the bundle is gone too it comes back first, by the steps for the bundle at the end of this section, since a rotation adds to the bundle as stored and never writes one of its own.
+After a promotion a copy of `<cp>-cakey-client` from before it is not the way back ([keep a copy](#keep-a-copy-of-the-ca-keys)), and the kubelet signer's `CAMissing` stays the runbook's alone, below.
 Meanwhile nothing the lost CA signs is renewed and no spec change is applied, since Workloads waits on `CertificatesReady`.
 Running pods keep the files of a missing Secret, as the kubelet does not update the volume of a missing Secret that is not optional ([secret.go](https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/volume/secret/secret.go#L186-L192)), but a replica that starts cannot mount it: until both keys are back, restart no API server replica and drain no node of the management cluster, since where nothing else holds the keys the running pods are their last copy.
 
-Put the Secrets back in this order: `<cp>-encryption-config`, the one loss that destroys data and which a `Backup` needs to complete; `<cp>-sa-keys`; the CA keys with `<cp>-cakey-kubeconfig-requests`; and `<cp>-client-ca` last, only where the kubelet signer's `CAMissing` below asks for it.
+Put the Secrets back in this order: `<cp>-encryption-config`, the one loss that destroys data and which a `Backup` needs to complete; `<cp>-sa-keys`; the CA keys with `<cp>-cakey-kubeconfig-requests`; and `<cp>-client-ca` last, only where the kubelet signer's `CAMissing` below, or a rotation of a lost or expired client CA, asks for it.
 After a delete of every Secret of the tenant, the etcd CA's key, once back, writes the next etcd generation, onto which the `Etcd` rolls once ([A tenant namespace](README.md#a-tenant-namespace)).
 
 **The command** is the same for every tenant, a restored one included, and writes a Secret whether it exists or not, `<manifest>` being one of the steps below:
@@ -1123,6 +1163,7 @@ Build it from the tenant's own `client-ca-file`, into which kube-apiserver merge
 ```sh
 cd "$(mktemp -d)"
 kubectl -n <namespace> get secret <cp>-cakey-client -o jsonpath='{.data.tls\.crt}' | base64 -d > client-ca.crt
+kubectl -n <namespace> get secret <cp>-cakey-client -o jsonpath='{.data.replaced\.crt}' | base64 -d >> client-ca.crt
 kubectl --kubeconfig admin.kubeconfig -n kube-system get configmap extension-apiserver-authentication -o jsonpath='{.data.client-ca-file}' > client-ca-file.pem
 awk '/BEGIN CERTIFICATE/{n++} {print > ("cert-" n ".pem")}' client-ca-file.pem
 for f in cert-*.pem; do openssl verify -CAfile client-ca.crt "$f" > /dev/null 2>&1 && cat "$f"; done > ca.crt
@@ -1132,10 +1173,42 @@ grep -c 'BEGIN CERTIFICATE' client-ca-file.pem ca.crt
 and then, once the last line counts at least one certificate in each file, the command with the manifest `kubectl -n <namespace> create secret generic <cp>-client-ca --from-file=ca.crt --dry-run=client -o yaml`, from the same directory.
 The directory is a new one, so that no `cert-*.pem` of an earlier run joins the bundle when this read fails.
 At 0, a read failed, the tenant's API not reached or `client-ca.crt` read before `<cp>-cakey-client` was back: stop, and read again in a new directory; PKI counts a `<cp>-client-ca` that holds no certificate as gone, so the `CAMissing` stays and nothing is written.
-The filter keeps the client CA and the signers it signed that have not expired: the tenant's administrators can write that ConfigMap, so request CAs, roots of their own, are left out there, and PKI adds the stored one and those `<cp>-cakey-kubeconfig-requests` records; it then stages a new signer and keeps the lost one in the bundle.
+The filter keeps the client CA, the CA a rotation replaced while `<cp>-cakey-client` records it under `replaced.crt`, and the signers they signed that have not expired, so that a rotation's old signers come back with the rest while it reads `Prepared`: the tenant's administrators can write that ConfigMap, so request CAs, roots of their own, are left out there, and PKI adds the stored one and those `<cp>-cakey-kubeconfig-requests` records; it then stages a new signer, keeps the lost one in the bundle, and drops at its next write what its rules do not keep.
 A copy of `<cp>-client-ca` serves only where the tenant's API cannot be read, since one taken before the newest signer joined it lacks that signer and nothing tells; `<cp>-kubelet-signer` goes back from a copy, if at all, only after `<cp>-client-ca`.
 After a client CA of your own went into `<cp>-cakey-client`, that CA's certificate goes into `<cp>-client-ca` instead.
 Restart no API server replica meanwhile.
+
+**The client CA bundle beside a lost key or an expired CA**, `<cp>-client-ca` gone or holding no certificate while the client CA cannot sign: PKI writes neither the bundle nor the request CA, and a rotation stages nothing until the bundle is back, so that it never writes one of its own making over what the running API servers trust.
+The recipe above filters by the certificate in `<cp>-cakey-client`, which a lost Secret no longer holds and under which nothing of an expired CA verifies any more.
+Each step below builds `ca.crt` with the request CAs of `<cp>-cakey-kubeconfig-requests`, its `tls.crt` and `replaced.crt`, since PKI adds none while the client CA cannot sign, and is followed, once its last line counts at least one certificate in each file it names, by the command with the manifest `kubectl -n <namespace> create secret generic <cp>-client-ca --from-file=ca.crt --dry-run=client -o yaml`, from the same directory, a new one as above.
+
+- Beside a lost key, the anchor is the root of the tenant's `client-ca-file` that the certificate of `<cp>-admin-kubeconfig` verifies against, and the filter is the recipe's:
+
+  ```sh
+  cd "$(mktemp -d)"
+  kubectl -n <namespace> get secret <cp>-admin-kubeconfig -o jsonpath='{.data.kubeconfig}' | base64 -d > admin.kubeconfig
+  kubectl --kubeconfig admin.kubeconfig config view --raw -o jsonpath='{.users[0].user.client-certificate-data}' | base64 -d > admin.crt
+  kubectl --kubeconfig admin.kubeconfig -n kube-system get configmap extension-apiserver-authentication -o jsonpath='{.data.client-ca-file}' > client-ca-file.pem
+  awk '/BEGIN CERTIFICATE/{n++} {print > ("cert-" n ".pem")}' client-ca-file.pem
+  for f in cert-*.pem; do openssl verify -CAfile "$f" admin.crt > /dev/null 2>&1 && cat "$f"; done > client-ca.crt
+  for f in cert-*.pem; do openssl verify -CAfile client-ca.crt "$f" > /dev/null 2>&1 && cat "$f"; done > ca.crt
+  kubectl -n <namespace> get secret <cp>-cakey-kubeconfig-requests -o jsonpath='{.data.tls\.crt}' | base64 -d >> ca.crt
+  kubectl -n <namespace> get secret <cp>-cakey-kubeconfig-requests -o jsonpath='{.data.replaced\.crt}' | base64 -d >> ca.crt
+  grep -c 'BEGIN CERTIFICATE' client-ca.crt ca.crt
+  ```
+
+  At 0 the read failed, or the admin kubeconfig's certificate verifies under no root the tenant holds: stop, and read again in a new directory.
+- Beside an expired CA, nothing of it is alive but its certificate in `<cp>-cakey-client`, since kube-apiserver drops expired certificates from `client-ca-file` and every signer of the CA ended with it, so the bundle is written from that certificate:
+
+  ```sh
+  cd "$(mktemp -d)"
+  kubectl -n <namespace> get secret <cp>-cakey-client -o jsonpath='{.data.tls\.crt}' | base64 -d > ca.crt
+  kubectl -n <namespace> get secret <cp>-cakey-kubeconfig-requests -o jsonpath='{.data.tls\.crt}' | base64 -d >> ca.crt
+  kubectl -n <namespace> get secret <cp>-cakey-kubeconfig-requests -o jsonpath='{.data.replaced\.crt}' | base64 -d >> ca.crt
+  grep -c 'BEGIN CERTIFICATE' ca.crt
+  ```
+
+PKI then stages the rotation's CA, adds it and its signer to that bundle as stored, and the rotation goes on; nothing of an expired CA is kept at the promotion.
 
 ### etcd space quota
 
@@ -1243,6 +1316,9 @@ Deleted by hand after the promotion's first write, while `<cp>-cakey-client` alr
   From then on every node whose certificate one of them signed is refused, and joins again with a bootstrap credential ([nodes cut off](#nodes-cut-off-from-the-control-plane), step 3); a node whose kubelet renewed under the new signer, which signs from the promotion on, is not cut.
   While those nodes are the share of the nodes that count that `health.nodeLeaseFailureFraction` sets, 60% by default, Health holds the controller manager, which signs the certificates of the nodes that join, and the hold has no end of its own while they are silent ([controller-manager-hold](decisions/controller-manager-hold.md)): set `spec.health.holdControllerManager: false` on the `ControlPlane` before the old CA leaves, and back once the nodes have joined.
   The object's message says so from `Prepared` on, and `CertificatesReady`'s message while no object drives the rotation.
+- **The client CA's key is lost, or the client CA expired:** rotate it as above once `<cp>-client-ca` is stored, bringing the bundle back first where it is gone ([the runbook](#a-ca-key-or-a-tenants-key-is-lost)).
+  A CA whose key alone is lost keeps its nodes, by its certificate on the record and `Keep`.
+  Of an expired CA nothing is kept: every node was refused once its certificate ended with the CA, and joins again; the rotation has no `Prepared`, going from `Preparing` to `Completing` at its promotion, after which Health, reading the tenant again with Lodia's new kubeconfig, holds the controller manager while those nodes are silent, so set `spec.health.holdControllerManager: false` before the promotion, and back once the nodes have joined, as the object's message says while it reads `Preparing`.
 - **A tunnel client certificate leaked:** rotate the tunnel CA, which also restarts the sidecars to cut the sessions already open ([staged-credential-rotation](decisions/staged-credential-rotation.md)); not built.
 - **The cluster CA key leaked or the CA expires:** rotate the trust anchor, not built.
   Start it, add the new bundle to every node (`/etc/kubernetes/pki/ca.crt` and the certificate authority in `/etc/kubernetes/kubelet.conf`), complete it.
