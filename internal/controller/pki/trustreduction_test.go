@@ -235,6 +235,7 @@ func TestAStampMovesPastTheStoredOne(t *testing.T) {
 		at, want          time.Duration
 	}{
 		{"a stored stamp ahead of the clock", func(start time.Time) string { return stampOf(start.Add(time.Hour)) }, nil, time.Minute, time.Hour + time.Second},
+		{"a stamp ahead over an earlier published time", func(start time.Time) string { return stampOf(start.Add(time.Hour)) }, stampOf, time.Minute, time.Hour + time.Second},
 		{"a stored stamp that is no time", func(time.Time) string { return "yesterday" }, nil, time.Minute, time.Minute},
 		{"a stored published time ahead", stampOf, func(start time.Time) string { return stampOf(start.Add(20 * time.Minute)) }, 10 * time.Minute, 20*time.Minute + time.Second},
 		{"a published time ahead and no stamp", func(time.Time) string { return "yesterday" }, func(start time.Time) string { return stampOf(start.Add(20 * time.Minute)) }, 10 * time.Minute, 20*time.Minute + time.Second},
