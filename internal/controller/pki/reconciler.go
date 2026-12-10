@@ -20,6 +20,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
@@ -28,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/live"
@@ -64,6 +66,10 @@ type Reconciler struct {
 	// signer, unchanged, before the controller manager gets it: the kubelet's
 	// update of the mounted bundle and the API server's reload.
 	SignerPropagation time.Duration
+	// PolicyGrace is how long after the admission policy and its binding a
+	// CredentialRotation must have been created to start a rotation or take
+	// one over: each API server enforces a binding only once it has loaded it.
+	PolicyGrace time.Duration
 	// Clock is the time of a pass, which issues and verifies everything at it.
 	Clock clock.PassiveClock
 	// Dial, when set, opens every connection to a tenant's API server; tests
@@ -83,6 +89,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 		// A Backup turns Completed only once its <backup>.encryption-config is
 		// written, so its own events are the ones a restore waits for.
 		Watches(&lodiav1alpha1.Backup{}, handler.EnqueueRequestsFromMapFunc(restore.RestoresOf(r.Client))).
+		Watches(&lodiav1alpha1.CredentialRotation{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []reconcile.Request {
+			return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: o.GetNamespace(), Name: o.(*lodiav1alpha1.CredentialRotation).Spec.ControlPlaneRef.Name}}}
+		})).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
 		Complete(r)
 }
@@ -102,11 +111,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.forget(req.NamespacedName)
+			return ctrl.Result{}, r.controlPlaneGone(ctx, req.NamespacedName)
 		}
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		return ctrl.Result{}, err
 	}
-	if cp.DeletionTimestamp != nil || ptr.Deref(cp.Spec.Paused, false) {
-		return ctrl.Result{}, nil
+	objects, err := rotationsIn(ctx, r.Client, cp.Namespace, cp.Name)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	switch {
+	case cp.DeletionTimestamp != nil:
+		return ctrl.Result{}, r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonControlPlaneNotFound, "ControlPlane "+cp.Name+" is being deleted, and its Secrets with it")
+	case ptr.Deref(cp.Spec.Paused, false):
+		return ctrl.Result{}, r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonPaused, "ControlPlane "+cp.Name+" is paused: PKI writes none of its Secrets, and the rotation goes on once spec.paused is false")
 	}
 	now := r.Clock.Now()
 	owned := []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable, lodiav1alpha1.ConditionAccessReady}
@@ -134,7 +151,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err := r.applyStatus(ctx, cp, now, credentialRefs(cp.Status.Credentials), blocked, previous(cp, lodiav1alpha1.ConditionCAValidityAcceptable), previous(cp, lodiav1alpha1.ConditionAccessReady)); err != nil {
 			return ctrl.Result{}, err
 		}
-		return ctrl.Result{RequeueAfter: t.foreignRequeue()}, nil
+		return ctrl.Result{RequeueAfter: t.foreignRequeue()}, r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonWaitingForCertificates, "PKI writes none of ControlPlane "+cp.Name+"'s Secrets: CertificatesReady is "+blocked.Reason)
+	}
+	t.readRotation()
+	if err := r.decide(ctx, t, objects); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	if err := r.backupKeys(ctx, t); err != nil {
@@ -152,7 +173,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.applyStatus(ctx, cp, now, t.credentials(), certificates, validity, access); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := errors.Join(t.writeErr, bindErr); err != nil {
+	if err := errors.Join(t.writeErr, bindErr, r.reportRotations(ctx, t)); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: t.requeueAfter()}, nil
@@ -185,7 +206,10 @@ func (t *tenant) missingCAMessage(signer bool) string {
 		missing = append(slices.Clone(missing), "kubelet-signer")
 	}
 	var message strings.Builder
-	message.WriteString("missing or unreadable CA key: " + strings.Join(missing, ", ") + "; restore it or rotate the CA, nothing it signs is written")
+	message.WriteString("missing or unreadable CA key: " + strings.Join(missing, ", ") + "; restore it, nothing it signs is written")
+	if slices.Contains(t.missingCAs, clientCA) {
+		message.WriteString(t.clientCAWay(true) + ", and a copy of " + t.name("cakey-"+clientCA) + " taken before its last rotation is not the way back")
+	}
 	for _, ca := range t.bareCAs {
 		key := t.name("cakey-" + ca.ca)
 		fmt.Fprintf(&message, "; %s and %s are gone while etcd generation %d exists, %s: restore %s from a copy", key, t.secret(ca.bundle), t.bareGeneration, trustedBy[ca.ca], key)
@@ -199,6 +223,38 @@ func (t *tenant) missingCAMessage(signer bool) string {
 			t.secret(lodiav1alpha1.KubeletSignerSecret), bundle, t.signerWithoutBundle, bundle)
 	}
 	return message.String()
+}
+
+// clientCAWay is what mends the client CA whose key is lost, or that has
+// expired or is about to, read from the rotation as the pass leaves it: while
+// none is under way and no object drives one, a CredentialRotation of the
+// client CA, the one rotation built, which stages nothing while
+// <cp>-client-ca is gone or holds no certificate; the rotation whose staged
+// CA replaces it; past that rotation's promotion, for its new CA's lost key,
+// the copy of <cp>-cakey-client taken once it held replaced.crt, or, once the
+// old CA has left while an object still drives the rotation, the copy taken
+// then, since a new object would be refused beside it; and otherwise another
+// rotation once that one has ended.
+func (t *tenant) clientCAWay(lost bool) string {
+	left := t.rotated()
+	back := ""
+	if !t.bundleStored() {
+		back = " once " + t.secret(lodiav1alpha1.ClientCASecret) + " is back"
+	}
+	driver := slices.IndexFunc(t.rotation.objects, func(o lodiav1alpha1.CredentialRotation) bool {
+		return o.UID == left.request.uid && !final(&o, t.cp)
+	})
+	switch {
+	case left.staged != nil:
+		return "; the rotation of the client CA under way replaces it" + back
+	case len(left.replaced) > 0 && lost:
+		return "; the rotation of the client CA under way waits for the copy of " + t.name("cakey-"+clientCA) + " taken once it held replaced.crt, when the rotation read Prepared: put that copy back"
+	case driver >= 0 && lost:
+		return "; the rotation of the client CA, which CredentialRotation " + t.rotation.objects[driver].Name + " drives, waits for the copy of " + t.name("cakey-"+clientCA) + " taken once it held the new client CA and no replaced.crt, when the rotation read Completing: put that copy back"
+	case len(left.replaced) > 0 || driver >= 0:
+		return "; a CredentialRotation of the client CA replaces it once the rotation under way has ended"
+	}
+	return "; a CredentialRotation of the client CA replaces it" + back
 }
 
 func (t *tenant) unreadableMessage() string {
@@ -223,7 +279,10 @@ func (t *tenant) certificatesReady() metav1.Condition {
 		}
 		c.Message += t.putBack()
 	case len(t.expiredCAs) > 0:
-		c.Reason, c.Message = lodiav1alpha1.ReasonCAExpired, "expired CA: "+strings.Join(t.expiredCAs, ", ")+"; rotate it, nothing it signs is written"
+		c.Reason, c.Message = lodiav1alpha1.ReasonCAExpired, "expired CA: "+strings.Join(t.expiredCAs, ", ")+"; nothing it signs is written"
+		if slices.Contains(t.expiredCAs, clientCA) {
+			c.Message += t.clientCAWay(false) + ", and every node joins again"
+		}
 	case len(t.unreadable) > 0:
 		c.Reason, c.Message = lodiav1alpha1.ReasonSecretUnreadable, t.unreadableMessage()+t.putBack()
 	case len(t.pending) > 0 || t.signerLost:
@@ -242,7 +301,7 @@ func (t *tenant) certificatesReady() metav1.Condition {
 	case t.waitingForBackup != "":
 		c.Reason, c.Message = lodiav1alpha1.ReasonWaitingForBackup, t.waitingForBackup
 	default:
-		c.Status, c.Reason, c.Message = metav1.ConditionTrue, lodiav1alpha1.ReasonIssued, "every certificate verifies and is valid beyond its renewal time"
+		c.Status, c.Reason, c.Message = metav1.ConditionTrue, lodiav1alpha1.ReasonIssued, "every certificate verifies and is valid beyond its renewal time"+t.rotationNote()
 	}
 	return c
 }
@@ -256,15 +315,19 @@ func (t *tenant) caValidity(notice time.Duration) (metav1.Condition, bool) {
 		return c, true
 	}
 	var expiring []string
+	way := ""
 	bundles := caBundles(t.cp)
 	for _, ca := range bundles {
 		if cert := t.caCerts[ca.ca]; cert != nil && cert.NotAfter.Sub(t.now) <= notice {
 			expiring = append(expiring, ca.ca+" CA at "+cert.NotAfter.UTC().Format(time.RFC3339))
+			if ca.ca == clientCA {
+				way = t.clientCAWay(false)
+			}
 		}
 	}
 	switch {
 	case len(expiring) > 0:
-		c.Status, c.Reason, c.Message = metav1.ConditionFalse, lodiav1alpha1.ReasonCAExpiring, "expiring within "+notice.String()+": "+strings.Join(expiring, ", ")+"; start its rotation"
+		c.Status, c.Reason, c.Message = metav1.ConditionFalse, lodiav1alpha1.ReasonCAExpiring, "expiring within "+notice.String()+": "+strings.Join(expiring, ", ")+way
 	case len(t.missingCAs) > 0:
 		c.Status, c.Reason, c.Message = metav1.ConditionUnknown, lodiav1alpha1.ReasonCAMissing, t.missingCAMessage(false)
 	}

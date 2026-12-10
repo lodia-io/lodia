@@ -502,7 +502,7 @@ func TestARequestTheAdmissionPolicyMayNotHaveCheckedIsNotEnforcedForGood(t *test
 				b.Spec.PolicyName = "kubeconfigrequests.example.test"
 			})
 		}},
-		{name: "the binding created after the request", message: "after its binding", grace: func(kr *lodiav1alpha1.KubeconfigRequest) time.Duration {
+		{name: "the binding created after the request", message: "after its binding as it stands, or before it", grace: func(kr *lodiav1alpha1.KubeconfigRequest) time.Duration {
 			policy, _ := chartPolicy(t)
 			if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(policy), policy); err != nil {
 				t.Fatal(err)
@@ -512,7 +512,7 @@ func TestARequestTheAdmissionPolicyMayNotHaveCheckedIsNotEnforcedForGood(t *test
 			time.Sleep(time.Until(kr.CreationTimestamp.Add(time.Second)))
 			replaceBinding(t, func(*admissionregistrationv1.ValidatingAdmissionPolicyBinding) {})
 		}},
-		{name: "the policy created within the grace", message: "the request was created less than 10s after the policy", grace: func(*lodiav1alpha1.KubeconfigRequest) time.Duration { return 10 * time.Second }, before: func(t *testing.T) {
+		{name: "the policy created within the grace", message: "the request was created less than 10s after the policy as it stands, or before it", grace: func(*lodiav1alpha1.KubeconfigRequest) time.Duration { return 10 * time.Second }, before: func(t *testing.T) {
 			deletePolicy(t, true, false)
 			enforce(t)
 		}},
@@ -537,8 +537,8 @@ func TestARequestTheAdmissionPolicyMayNotHaveCheckedIsNotEnforcedForGood(t *test
 			reconcileRequest(t, r, kr)
 			kr = freshRequest(t, kr)
 			expectReady(t, kr, metav1.ConditionFalse, lodiav1alpha1.ReasonPolicyNotEnforced)
-			if got := meta.FindStatusCondition(kr.Status.Conditions, lodiav1alpha1.ConditionReady).Message; !strings.Contains(got, c.message+";") {
-				t.Errorf("Ready says %q, want %q", got, c.message)
+			if got := meta.FindStatusCondition(kr.Status.Conditions, lodiav1alpha1.ConditionReady).Message; !strings.HasPrefix(got, "PKI cannot tell whether the admission policy kubeconfigrequests.lodia.io checked this request: ") || !strings.Contains(got, c.message+"; nothing is issued for it, create another once the policy is in place") {
+				t.Errorf("Ready says %q, want that PKI cannot tell whether the policy checked the request, as %q says", got, c.message)
 			}
 
 			restorePolicy(t)

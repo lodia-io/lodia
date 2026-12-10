@@ -105,6 +105,7 @@ lint:
 	golangci-lint run --build-tags e2e,loadbalancer ./test/e2e/...
 	golangci-lint run --build-tags e2e,upgrade ./test/e2e/...
 	golangci-lint run --build-tags e2e,maintenance ./test/e2e/...
+	golangci-lint run --build-tags e2e,rotation ./test/e2e/...
 	cd api && golangci-lint run ./...
 	cd test/monitoring && golangci-lint run ./...
 	for module in $(AUDIT_POLICY_MODULES); do (cd $$module && golangci-lint run ./...) || exit 1; done
@@ -413,6 +414,13 @@ e2e-maintenance: E2E_TAGS = e2e,maintenance
 e2e-maintenance: E2E_TIMEOUT = 40m
 e2e-maintenance: E2E_RUN = $(E2E_MAINTENANCE_TEST)
 e2e-maintenance: ## gate G5, an operator upgrade that re-renders tenants only in their windows, on a kind cluster of its own that it deletes afterwards; E2E_MAINTENANCE_TEST=TestFleetLimitInQueueOrder or TestEtcdDruidPatchUpgradeUnderAHeldTenant runs a nightly instead
+	$(e2e-on-kind)
+
+.PHONY: e2e-rotation
+e2e-rotation: E2E_TAGS = e2e,rotation
+e2e-rotation: E2E_TIMEOUT = 60m
+e2e-rotation: E2E_RUN = TestClientCARotation
+e2e-rotation: ## a client CA rotation with no grace under a tenant with two nodes, a pod calling with its ServiceAccount token and an exec of the old admin kubeconfig, on a kind cluster of its own that it deletes afterwards
 	$(e2e-on-kind)
 
 .PHONY: conformance-gateway

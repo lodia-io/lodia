@@ -158,7 +158,7 @@ const (
 	// that carries it asks for nothing again, whatever UID it holds, since a
 	// restore through the API gives every object a new UID and no status. Once
 	// set, the admission policy credentialrotations.lodia.io refuses to change
-	// or remove it. Nothing writes it yet.
+	// or remove it.
 	DecidedUIDAnnotation = "lodia.io/decided-uid"
 
 	// RestoreSourceFinalizer, held by the backup reconciler of the Datastore

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
 )
 
 const internalError = `{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"etcdserver: leader changed","code":500}`
@@ -102,6 +103,33 @@ func TestAWriteIsAMergePatchOfTheConfigMapAndItsAnswerIsNeverAnEmptySlice(t *tes
 	if want := "PATCH /api/v1/namespaces/w/configmaps/apiloop application/merge-patch+json " + writePatch; len(got) != 1 || got[0] != want {
 		t.Errorf("the server was asked %q, want only %q", got, want)
 	}
+}
+
+func TestBothLoopsSendTheConfigurationsToken(t *testing.T) {
+	server, asked := authorized(t)
+	fresh, reused, err := clients(&rest.Config{Host: server.URL, BearerToken: "token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]*http.Client{"fresh": fresh, "reused": reused} {
+		if _, _, err := call(t.Context(), c, request{url: server.URL + slicePath}, time.Second); err != nil {
+			t.Fatalf("the %s loop: %v", name, err)
+		}
+		if got := <-asked; got != "Bearer token" {
+			t.Errorf("the %s loop sent Authorization %q, want the token", name, got)
+		}
+	}
+}
+
+func authorized(t *testing.T) (*httptest.Server, chan string) {
+	t.Helper()
+	asked := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked <- r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"kind":"EndpointSlice","apiVersion":"discovery.k8s.io/v1","metadata":{"name":"kubernetes"},"addressType":"IPv4","endpoints":[{"addresses":["10.0.0.1"]}]}`))
+	}))
+	t.Cleanup(server.Close)
+	return server, asked
 }
 
 func TestAFailedWriteNamesItsBodyInTheFormTheSuiteReads(t *testing.T) {

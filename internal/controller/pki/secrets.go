@@ -11,6 +11,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -100,7 +101,7 @@ var written = []lodiav1alpha1.Secret{
 // foreign Secret under a name a ControlPlane can never use, as the endpoint's
 // mode is immutable, stops none of its issuance.
 func names(cp *lodiav1alpha1.ControlPlane) []string {
-	names := []string{"cakey-cluster", "cakey-client", "cakey-front-proxy", "cakey-etcd", "cakey-kubeconfig-requests", kubeletSignerNext}
+	names := []string{"cakey-cluster", "cakey-client", clientCANext, "cakey-front-proxy", "cakey-etcd", "cakey-kubeconfig-requests", kubeletSignerNext}
 	for _, s := range written {
 		names = append(names, string(s))
 	}
@@ -127,8 +128,9 @@ const (
 	// requestCAPredecessors is how many replaced request CAs the client CA
 	// bundle keeps at most beside a stored one.
 	requestCAPredecessors = 10
-	// signerPredecessors is how many replaced kubelet signers the client CA
-	// bundle keeps at most beside a usable one.
+	// signerPredecessors is how many keys of replaced kubelet signers the
+	// client CA bundle keeps at most beside a usable one: an old signer and
+	// its certificate under the client CA that replaced its own count once.
 	signerPredecessors = 10
 )
 
@@ -194,6 +196,10 @@ type tenant struct {
 	// that the pass found while neither a usable kubelet signer nor a client
 	// CA bundle that holds a certificate exists, 0 for none.
 	signerWithoutBundle int
+	// rotation is the client CA's, and check what the check of the tenant's
+	// ConfigMap waits for, or how it was refused.
+	rotation rotation
+	check    string
 	// writeErr is the pass's first failed write, joined with the failed late
 	// writes'. No write follows it but the other late writes, and pending
 	// names what the pass had to change but did not write.
@@ -362,8 +368,8 @@ func (t *tenant) credentials() *lodiav1alpha1.CredentialsStatus {
 // a replaced kubelet signer until it expires and a replaced request CA until
 // 24 h 5 min after its successor's issuance (clientBundle), and of the etcd
 // generations the newest complete one alone, since no member runs the
-// previous one once the roll ends. The staged kubelet signer is mounted
-// nowhere.
+// previous one once the roll ends. The staged kubelet signer and client CA
+// are mounted nowhere.
 func (t *tenant) notAfter() *metav1.Time {
 	newest := 0
 	for name := range t.existing {
@@ -373,7 +379,7 @@ func (t *tenant) notAfter() *metav1.Time {
 	}
 	var earliest *metav1.Time
 	for name, s := range t.existing {
-		if _, g, ok := contract.ParseEtcdCertificateSecretName(t.cp.Name, name); ok && g != newest || name == t.name(kubeletSignerNext) {
+		if _, g, ok := contract.ParseEtcdCertificateSecretName(t.cp.Name, name); ok && g != newest || name == t.name(kubeletSignerNext) || name == t.name(clientCANext) {
 			continue
 		}
 		pem := data(s, lodiav1alpha1.TLSCertKey)
@@ -464,19 +470,11 @@ func (r *Reconciler) issue(ctx context.Context, t *tenant) error {
 		if err := r.clientCAs(ctx, t); err != nil {
 			return err
 		}
+	} else if err := r.trustStaged(ctx, t); err != nil {
+		return err
 	}
 	if cl != nil && cluster != nil {
-		internal := lodiav1alpha1.APIServerServiceURL(t.cp.Namespace, t.cp.Name)
-		kubeconfigs := []kubeconfig{
-			{lodiav1alpha1.KonnectivityKubeconfigSecret, "system:konnectivity-server", nil, internal, false},
-			{lodiav1alpha1.ControllerManagerKubeconfigSecret, "system:kube-controller-manager", nil, internal, false},
-			{lodiav1alpha1.SchedulerKubeconfigSecret, "system:kube-scheduler", nil, internal, false},
-			{lodiav1alpha1.LodiaKubeconfigSecret, "lodia:operator", nil, internal, true},
-		}
-		if t.endpoint != nil {
-			kubeconfigs = append(kubeconfigs, kubeconfig{lodiav1alpha1.AdminKubeconfigSecret, "kubernetes-admin", []string{clusterAdmins}, t.endpoint.url(), true})
-		}
-		for _, k := range kubeconfigs {
+		for _, k := range t.kubeconfigs() {
 			if err := r.kubeconfig(ctx, t, k); err != nil {
 				return err
 			}
@@ -516,7 +514,7 @@ func (r *Reconciler) issue(ctx context.Context, t *tenant) error {
 	if err := r.encryptionConfig(ctx, t); err != nil {
 		return err
 	}
-	var late []func(context.Context, *tenant) error
+	late := []func(context.Context, *tenant) error{r.stagedCA}
 	if t.requests != nil {
 		late = append(late, r.kubeletSigner, func(ctx context.Context, t *tenant) error {
 			return r.applyRecording(ctx, t, t.name("cakey-"+requestCA), t.requests, t.replacedRequestCAs)
@@ -573,6 +571,12 @@ func (r *Reconciler) ca(ctx context.Context, t *tenant, name string, bundle lodi
 		return nil
 	}
 	c := readCA(key)
+	if name == clientCA {
+		var err error
+		if c, err = r.clientCA(ctx, t, secret, key, c); err != nil {
+			return err
+		}
+	}
 	if c == nil {
 		t.missingCAs = append(t.missingCAs, name)
 		return nil
@@ -582,9 +586,11 @@ func (r *Reconciler) ca(ctx context.Context, t *tenant, name string, bundle lodi
 		t.expiredCAs = append(t.expiredCAs, name)
 		return nil
 	}
+	if name != clientCA {
+		r.applySecret(ctx, t, secret, corev1.SecretTypeTLS, map[string][]byte{lodiav1alpha1.TLSCertKey: key.Data[lodiav1alpha1.TLSCertKey], lodiav1alpha1.TLSPrivateKeyKey: key.Data[lodiav1alpha1.TLSPrivateKeyKey]}, nil, nil, false)
+	}
 	t.cas[name] = c
 	r.notice(t, c.Cert)
-	r.applySecret(ctx, t, secret, corev1.SecretTypeTLS, map[string][]byte{lodiav1alpha1.TLSCertKey: key.Data[lodiav1alpha1.TLSCertKey], lodiav1alpha1.TLSPrivateKeyKey: key.Data[lodiav1alpha1.TLSPrivateKeyKey]}, nil, nil, false)
 	return nil
 }
 
@@ -658,6 +664,10 @@ func (r *Reconciler) notice(t *tenant, ca *x509.Certificate) {
 func (r *Reconciler) clientCAs(ctx context.Context, t *tenant) error {
 	signerName := t.secret(lodiav1alpha1.KubeletSignerSecret)
 	signer := t.signer(t.existing[signerName])
+	rot := &t.rotation
+	if rot.promoting {
+		signer = rot.stagedSigner
+	}
 	bundle := t.existing[t.secret(lodiav1alpha1.ClientCASecret)]
 	if trusted, _ := certs.ParseCerts(data(bundle, lodiav1alpha1.CACertKey)); len(trusted) == 0 && signer == nil {
 		if t.signerWithoutBundle = t.controlledEtcdGeneration(); t.signerWithoutBundle > 0 {
@@ -667,7 +677,7 @@ func (r *Reconciler) clientCAs(ctx context.Context, t *tenant) error {
 	current := signer != nil && t.current(signer, t.cas[clientCA], certs.Profile{CommonName: signer.Cert.Subject.CommonName, CA: true})
 	next := t.existing[t.name(kubeletSignerNext)]
 	pending := t.signer(next)
-	if current || pending != nil && next.Type != corev1.SecretTypeTLS {
+	if current || pending != nil && next.Type != corev1.SecretTypeTLS || rot.promoting {
 		pending = nil
 	}
 	t.next = pending
@@ -680,12 +690,20 @@ func (r *Reconciler) clientCAs(ctx context.Context, t *tenant) error {
 		}
 	}
 	t.wakeAt(certs.RenewalTime(t.requests.Cert))
-	if bundle == nil && signer == nil && pending == nil {
+	switch {
+	case rot.staged != nil && !rot.promoting || rot.stage:
+		t.signerLost, t.promotion = signer == nil, rot.promotion
+	case bundle == nil && signer == nil && pending == nil:
 		if signer, err = r.newSigner(t); err != nil {
 			return err
 		}
-	} else if !current {
+	case !current:
 		if err := r.stage(t, signer, pending, bundle); err != nil {
+			return err
+		}
+	}
+	if held := t.signer(t.existing[signerName]); rot.promoting && !rot.request().revoke && (held == nil || !held.Cert.Equal(signer.Cert)) {
+		if rot.certified, err = r.certify(t, bundle); err != nil {
 			return err
 		}
 	}
@@ -697,13 +715,22 @@ func (r *Reconciler) clientCAs(ctx context.Context, t *tenant) error {
 		}
 		t.renew(signer.Cert, t.cas[clientCA].Cert)
 	}
+	if rot.promoting {
+		r.promote(ctx, t)
+	}
+	return r.writeClientBundle(ctx, t, bundle, kept, past)
+}
+
+// writeClientBundle writes kept as <cp>-client-ca over stored, stamped by
+// reduction, with the stored published time.
+func (r *Reconciler) writeClientBundle(ctx context.Context, t *tenant, stored *corev1.Secret, kept, past []*x509.Certificate) error {
 	pem, err := certs.Bundle(kept...)
 	if err != nil {
 		return err
 	}
-	annotations := map[string]string{lodiav1alpha1.ClientTrustReductionTimeAnnotation: t.reduction(bundle, kept, past)}
-	if bundle != nil && bundle.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation] != "" {
-		annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation] = bundle.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation]
+	annotations := map[string]string{lodiav1alpha1.ClientTrustReductionTimeAnnotation: t.reduction(stored, kept, past)}
+	if stored != nil && stored.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation] != "" {
+		annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation] = stored.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation]
 	}
 	r.applySecret(ctx, t, t.secret(lodiav1alpha1.ClientCASecret), corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: pem}, nil, annotations, false)
 	return nil
@@ -773,7 +800,7 @@ func (t *tenant) record(bundle []*x509.Certificate, signer *certs.Certificate) {
 			t.replacedSigners = append(t.replacedSigners, c)
 		}
 	}
-	t.replacedSigners = t.replacedSigners[:min(len(t.replacedSigners), signerPredecessors)]
+	t.replacedSigners = newestKeys(t.replacedSigners, signerPredecessors)
 	t.replacedRequestCAs = t.replacedRequestCAs[:min(len(t.replacedRequestCAs), requestCAPredecessors)]
 }
 
@@ -812,14 +839,21 @@ func (r *Reconciler) newSigner(t *tenant) (*certs.Certificate, error) {
 // client CA signed, valid now, that signs no further CA.
 func (t *tenant) signer(s *corev1.Secret) *certs.Certificate {
 	c, err := certs.Parse(data(s, lodiav1alpha1.TLSCertKey), data(s, lodiav1alpha1.TLSPrivateKeyKey))
-	if err != nil || !t.isSigner(c.Cert) {
+	if err != nil || !t.signs(t.cas[clientCA].Cert, c.Cert) {
 		return nil
 	}
 	return c
 }
 
+// isSigner says whether the bundle and the signer's record keep c as a
+// kubelet signer: one the client CA signed, or, while the CA a promotion
+// replaced is on the record, one that CA signed, which then leaves with it.
 func (t *tenant) isSigner(c *x509.Certificate) bool {
-	return c.IsCA && c.MaxPathLenZero && certs.Verify(c, t.cas[clientCA].Cert, t.now) == nil
+	return t.signs(t.cas[clientCA].Cert, c) || slices.ContainsFunc(t.rotation.replaced, func(old *x509.Certificate) bool { return t.signs(old, c) })
+}
+
+func (t *tenant) signs(ca, c *x509.Certificate) bool {
+	return c.IsCA && c.MaxPathLenZero && certs.Verify(c, ca, t.now) == nil
 }
 
 // appliedAt is when PKI last changed s, the time the API server keeps in PKI's
@@ -857,8 +891,7 @@ func (r *Reconciler) kubeletSigner(ctx context.Context, t *tenant) error {
 		r.applySecret(ctx, t, name, corev1.SecretTypeTLS, map[string][]byte{lodiav1alpha1.TLSCertKey: s.Data[lodiav1alpha1.TLSCertKey], lodiav1alpha1.TLSPrivateKeyKey: s.Data[lodiav1alpha1.TLSPrivateKeyKey]}, nil, nil, false)
 		return nil
 	}
-	if s != nil && !overwritable(s) {
-		r.remove(ctx, t, s)
+	if s != nil && !overwritable(s) && r.remove(ctx, t, s) {
 		delete(t.existing, name)
 	}
 	return r.applyTLS(ctx, t, name, t.next, nil, false)
@@ -889,7 +922,7 @@ func (r *Reconciler) applyTLS(ctx context.Context, t *tenant, name string, c *ce
 }
 
 // applyRecording writes a signer or a request CA with the certificates of the
-// ones it replaced, under replacedKey.
+// ones it replaced, under replacedKey, and nothing else.
 func (r *Reconciler) applyRecording(ctx context.Context, t *tenant, name string, c *certs.Certificate, replaced []*x509.Certificate) error {
 	content, err := tlsContent(c)
 	if err != nil {
@@ -900,8 +933,47 @@ func (r *Reconciler) applyRecording(ctx context.Context, t *tenant, name string,
 			return err
 		}
 	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, nil, nil, false)
+	r.applyExactly(ctx, t, name, content)
 	return nil
+}
+
+// applyExactly writes a Secret that carries a record, which holds exactly the
+// data PKI writes: an apply leaves a key that another field manager holds too,
+// and the runbook puts a Secret back with kubectl apply --server-side, which
+// holds every key of the copy, so a key PKI no longer writes is first removed
+// by a patch under the resourceVersion the pass read. The patch also carries
+// every value the pass changes, so that they land in one write with the
+// removal, a departure's time with the record it ends; the apply then takes
+// them over with the data hash, which on these Secrets only PKI's next apply
+// reads.
+func (r *Reconciler) applyExactly(ctx context.Context, t *tenant, name string, content map[string][]byte) {
+	if s := t.existing[name]; s != nil && s.ResourceVersion != "" && t.writeErr == nil {
+		dropped := map[string]any{}
+		for key := range s.Data {
+			if _, ok := content[key]; !ok {
+				dropped[key] = nil
+			}
+		}
+		if len(dropped) > 0 {
+			data := maps.Clone(dropped)
+			for key, value := range content {
+				if !bytes.Equal(s.Data[key], value) {
+					data[key] = value
+				}
+			}
+			patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": s.ResourceVersion}, "data": data})
+			patched := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: s.Namespace}}
+			if err == nil {
+				err = r.Patch(ctx, patched, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(fieldManager))
+			}
+			if err != nil {
+				t.writeErr = fmt.Errorf("remove %s from Secret %s: %w", strings.Join(slices.Sorted(maps.Keys(dropped)), ", "), name, err)
+			} else {
+				t.existing[name] = patched
+			}
+		}
+	}
+	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, nil, nil, false)
 }
 
 func tlsContent(c *certs.Certificate) (map[string][]byte, error) {
@@ -926,33 +998,43 @@ func (r *Reconciler) bundle(ctx context.Context, t *tenant, name string, bundle 
 }
 
 // clientBundle holds the client CA, the signers and the request CAs. It keeps
-// every replaced signer the client CA signed until it expires, as the
-// controller manager ends each certificate a signer signs with it, the newest
-// signerPredecessors at most; without a usable signer, the one the controller
-// manager loaded is among them, and one more is kept. A replaced request CA, a
-// root of its own known by its subject, is kept until the longest request
-// created before its successor was issued has expired, plus the backdate for a
-// verifier's clock that lags; at most the newest requestCAPredecessors.
+// every replaced signer isSigner takes until it expires, as the controller
+// manager ends each certificate a signer signs with it, those of the newest
+// signerPredecessors keys at most; without a usable signer, the one the
+// controller manager loaded is among them, and one more key is kept. A
+// replaced request CA, a root of its own known by its subject, is kept until
+// the longest request created before its successor was issued has expired,
+// plus the backdate for a verifier's clock that lags; at most the newest
+// requestCAPredecessors.
 // Without a stored request CA, the newest one's successor is the one the pass
 // writes, and one more is kept, so that a lost request CA drops no kept one
-// before its successor is stored. The replaced ones come from the old bundle
-// and from the records of <cp>-kubelet-signer and the request CA's Secret,
-// under the same rules. It also returns the replaced request CAs past that
+// before its successor is stored. The replaced ones come from the old bundle,
+// the signer <cp>-kubelet-signer holds, which a promotion left half done
+// still signs with, and the records of <cp>-kubelet-signer and the request
+// CA's Secret, under the same rules. It also returns the replaced request CAs past that
 // time, whatever the limit.
 func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs.Certificate) ([]*x509.Certificate, []*x509.Certificate) {
 	bundle := []*x509.Certificate{t.cas[clientCA].Cert}
-	for _, c := range []*certs.Certificate{signer, pending, stored} {
+	rot := &t.rotation
+	held := []*certs.Certificate{signer, pending, stored}
+	if !rot.promoting {
+		held = append(held, rot.staged, rot.stagedSigner)
+	}
+	for _, c := range held {
 		if c != nil {
 			bundle = append(bundle, c.Cert)
 		}
 	}
+	bundle = append(bundle, rot.replaced...)
 	successor := t.requests.Cert
 	if stored != nil {
 		successor = stored.Cert
 	}
 	previous, _ := certs.ParseCerts(data(old, lodiav1alpha1.CACertKey))
-	for _, name := range []string{t.secret(lodiav1alpha1.KubeletSignerSecret), t.name("cakey-" + requestCA)} {
-		recorded, _ := certs.ParseCerts(data(t.existing[name], replacedKey))
+	previous = append(previous, rot.certified...)
+	signerSecret := t.existing[t.secret(lodiav1alpha1.KubeletSignerSecret)]
+	for _, pem := range [][]byte{data(signerSecret, lodiav1alpha1.TLSCertKey), data(signerSecret, replacedKey), data(t.existing[t.name("cakey-"+requestCA)], replacedKey)} {
+		recorded, _ := certs.ParseCerts(pem)
 		for _, c := range recorded {
 			if !slices.ContainsFunc(previous, c.Equal) {
 				previous = append(previous, c)
@@ -980,7 +1062,7 @@ func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs
 	if signer == nil {
 		kept++
 	}
-	bundle = append(bundle, replaced[:min(len(replaced), kept)]...)
+	bundle = append(bundle, newestKeys(replaced, kept)...)
 	slices.SortFunc(predecessors, func(a, b *x509.Certificate) int {
 		stampA, _ := requestCAStamp(a)
 		stampB, _ := requestCAStamp(b)
@@ -1002,6 +1084,22 @@ func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs
 		successor = c
 	}
 	return bundle, past
+}
+
+// newestKeys keeps of list, newest first, the certificates of its first n
+// keys.
+func newestKeys(list []*x509.Certificate, n int) []*x509.Certificate {
+	var keys [][]byte
+	return slices.DeleteFunc(list, func(c *x509.Certificate) bool {
+		if slices.ContainsFunc(keys, func(k []byte) bool { return bytes.Equal(k, c.RawSubjectPublicKeyInfo) }) {
+			return false
+		}
+		if len(keys) == n {
+			return true
+		}
+		keys = append(keys, c.RawSubjectPublicKeyInfo)
+		return false
+	})
 }
 
 func (t *tenant) servingProfile() certs.Profile {
@@ -1043,6 +1141,21 @@ func (t *tenant) tunnelServingProfile() certs.Profile {
 	p := certs.Profile{CommonName: "lodia-tunnel", Usages: serverAuth}
 	p.SAN(t.tunnelHost)
 	return p
+}
+
+// kubeconfigs are the kubeconfigs PKI writes under the client CA.
+func (t *tenant) kubeconfigs() []kubeconfig {
+	internal := lodiav1alpha1.APIServerServiceURL(t.cp.Namespace, t.cp.Name)
+	kubeconfigs := []kubeconfig{
+		{lodiav1alpha1.KonnectivityKubeconfigSecret, "system:konnectivity-server", nil, internal, false},
+		{lodiav1alpha1.ControllerManagerKubeconfigSecret, "system:kube-controller-manager", nil, internal, false},
+		{lodiav1alpha1.SchedulerKubeconfigSecret, "system:kube-scheduler", nil, internal, false},
+		{lodiav1alpha1.LodiaKubeconfigSecret, "lodia:operator", nil, internal, true},
+	}
+	if t.endpoint != nil {
+		kubeconfigs = append(kubeconfigs, kubeconfig{lodiav1alpha1.AdminKubeconfigSecret, "kubernetes-admin", []string{clusterAdmins}, t.endpoint.url(), true})
+	}
+	return kubeconfigs
 }
 
 type kubeconfig struct {
@@ -1382,16 +1495,20 @@ func (r *Reconciler) etcd(ctx context.Context, t *tenant) error {
 	return nil
 }
 
-// remove deletes s as PKI read it, unless a write of the pass failed.
-func (r *Reconciler) remove(ctx context.Context, t *tenant, s *corev1.Secret) {
+// remove deletes s as PKI read it, unless a write of the pass failed or s is
+// being deleted, and reports whether it deleted s or found it gone: only then
+// may the pass forget s.
+func (r *Reconciler) remove(ctx context.Context, t *tenant, s *corev1.Secret) bool {
 	if s == nil || s.DeletionTimestamp != nil || t.writeErr != nil {
-		return
+		return false
 	}
 	err := r.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: s.Name, Namespace: s.Namespace}},
 		client.Preconditions{UID: &s.UID, ResourceVersion: &s.ResourceVersion})
 	if client.IgnoreNotFound(err) != nil {
 		t.writeErr = fmt.Errorf("delete Secret %s: %w", s.Name, err)
+		return false
 	}
+	return true
 }
 
 // adopt applies a kept generation whole, its data unchanged, wherever it
@@ -1560,7 +1677,8 @@ func (r *Reconciler) write(ctx context.Context, t *tenant, name string, typ core
 	}
 	t.existing[name] = &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cp.Namespace, Labels: labels, Annotations: annotations,
-			OwnerReferences: []metav1.OwnerReference{{APIVersion: *owner.APIVersion, Kind: kind, Name: cp.Name, UID: cp.UID, Controller: owner.Controller}}},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: *owner.APIVersion, Kind: kind, Name: cp.Name, UID: cp.UID, Controller: owner.Controller}},
+			ManagedFields:   []metav1.ManagedFieldsEntry{{Manager: fieldManager, Operation: metav1.ManagedFieldsOperationApply, Time: &metav1.Time{Time: t.now.Truncate(time.Second)}}}},
 		Type:      typ,
 		Data:      content,
 		Immutable: secret.Immutable,

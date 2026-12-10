@@ -12,7 +12,7 @@ Built; `api/v1alpha1/controlplane_types.go`, `internal/controller/workloads/rend
 - **`cluster-signing-duration` is admitted from `10m` to `720h`.**
   Workloads renders the value `extraArgs` gives, else 720 hours, `certs.KubeletClientLifetime`.
   A platform may shorten the lifetime and never lengthen it.
-- **The client CA rotation keeps waiting `certs.KubeletClientLifetime`**, the longest lifetime admitted ([staged-credential-rotation](staged-credential-rotation.md)).
+- **A client CA rotation that keeps the old kubelet signers certifies each under the new CA for `certs.KubeletClientLifetime`, an hour and `SignerPropagation` after its promotion, or until the signer's own end if that is sooner**, the longest lifetime admitted, with an hour of slack and the time the controller manager may still sign with the old signer, and no longer ([staged-credential-rotation](staged-credential-rotation.md)).
 - **Nothing else changes.**
   There is no field of Lodia's for it, Tenant applies kubeadm's two bindings as before, and Lodia writes no approver and none of its RBAC.
 
@@ -28,7 +28,7 @@ Built; `api/v1alpha1/controlplane_types.go`, `internal/controller/workloads/rend
 - **The flags are upstream's, and a field would be Lodia's to keep.**
   A platform that needs the approver off needs one entry in `controllers`, which `extraArgs` already carries, and Lodia adds no field to follow across minors; the controller manager's approver approves nothing but kubelet client CSRs, so turning it off changes no other approval ([sarapprove.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/certificates/approver/sarapprove.go#L62-L75)).
 - **The lifetime may only be shortened.**
-  The 30 days are how long the client CA rotation waits for every kubelet to renew under the new CA, and a replaced kubelet signer stays in the bundle until it expires ([staged-credential-rotation](staged-credential-rotation.md)): a lifetime no longer than 30 days keeps that wait sufficient.
+  The 30 days are how long a client CA rotation that keeps the old kubelet signers certifies each under the new CA, after which a kubelet certificate one of them signed is refused, and a replaced kubelet signer stays in the bundle until it expires ([staged-credential-rotation](staged-credential-rotation.md)): a lifetime no longer than 30 days lets every kubelet renew under the new signer before its old certificate stops working.
   Lodia's controller manager signs kubelet client certificates alone, so the flag changes nothing else.
   The flag is the only lifetime there is: the kubelet asks for none ([kubelet.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/certificate/kubelet.go#L229-L245), [bootstrap.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/certificate/bootstrap/bootstrap.go#L351)), no kubelet setting asks for one ([types.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/kubelet/config/v1beta1/types.go#L210-L215)), and a CSR's spec cannot change after its creation, not even through the approval subresource, so an approver cannot shorten a request ([strategy.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/registry/certificates/certificates/strategy.go#L104-L110), [#L280-L292](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/registry/certificates/certificates/strategy.go#L280-L292)).
   A shorter lifetime alone ends nothing while renewals are approved: it bounds how long a node keeps its access after its last approved renewal.
@@ -58,7 +58,7 @@ Built; `api/v1alpha1/controlplane_types.go`, `internal/controller/workloads/rend
   An approval cannot be taken back, so beside a binding that still covers a node, a platform's approver can deny only by winning a race with `csrapproving` ([validation.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/certificates/validation/validation.go#L254-L265), [#L291-L322](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/certificates/validation/validation.go#L291-L322)).
 - **A lifetime a platform may lengthen.**
   No project restricts the direction: Gardener and OpenShift fix 720h and HyperShift 17520h, while kubeadm, Cluster API, Kamaji and k0s leave a year and take any value.
-  A longer lifetime would outlast the client CA rotation's 30-day wait, and nothing asks for it.
+  A longer lifetime would outlast the 30 days a client CA rotation that keeps the old kubelet signers certifies each under the new CA, and nothing asks for it.
 - **A node identity the cloud vouches for.**
   It needs a cloud identity per machine: GKE checks the vTPM and the instance group, AKS's bootstrap request carries the VM's resource ID and IMDS attested data ([credential.proto](https://github.com/Azure/aks-secure-tls-bootstrap/blob/eae0e5d9b59b60f812a0a95373c6aa82304a1de1/service/proto/akssecuretlsbootstrap/v1/credential.proto#L12-L29)), and EKS gives a node no certificate at all, only tokens from the instance's role.
 - **Nodes created by the control plane instead of the kubelet.**
@@ -77,7 +77,7 @@ Built; `api/v1alpha1/controlplane_types.go`, `internal/controller/workloads/rend
   The controller manager that signs a new one is the one held, so such a node cannot come back while the hold lasts, and the hold has no end of its own while the nodes whose certificates expired are at least the share `health.nodeLeaseFailureFraction` sets of the nodes that count; `spec.health.holdControllerManager: false` ends it, and such a node can ask for a new certificate only with a bootstrap credential ([operations](../operations.md#nodes-cut-off-from-the-control-plane)).
   A cut longer than a tenth of a certificate's lifetime can do it, 3 days of the 30, and a shorter lifetime shortens the cut a node survives.
 - **A node leaves** when its CSRs are no longer approved and its Node is deleted; its access ends with its certificate, at most one lifetime after its last approved renewal, and until then a kubelet that restarts registers its Node again.
-- **The client CA rotation waits `certs.KubeletClientLifetime`**, 30 days, whatever lifetime a platform sets, since the wait is the longest lifetime admitted.
+- **A client CA rotation that keeps the old kubelet signers certifies each for `certs.KubeletClientLifetime`, an hour and `SignerPropagation`, or until the signer's own end if that is sooner**, whatever lifetime a platform sets, since 30 days is the longest lifetime admitted.
 
 ## Code
 

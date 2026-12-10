@@ -24,7 +24,7 @@ The admin kubeconfig in `lodia:cluster-admins`, Lodia's own credential, the thre
   The request is deleted at `creationTimestamp + expirationSeconds`, issued or not, and the certificate expires then; deleting the request earlier revokes nothing.
 - Lodia logs each certificate's SHA-256 fingerprint with the request's namespace, name and UID when it issues; the tenant's audit log records the same fingerprint as the user's `authentication.kubernetes.io/credential-id` ([x509.go](https://github.com/kubernetes/kubernetes/blob/v1.35.10/staging/src/k8s.io/apiserver/pkg/authentication/request/x509/x509.go#L285-L299), [request.go](https://github.com/kubernetes/kubernetes/blob/v1.35.10/staging/src/k8s.io/apiserver/pkg/audit/request.go#L61-L69)), which joins the two logs.
 - Every `ControlPlane` also gets `<name>-admin-kubeconfig`: a client certificate in the group `lodia:cluster-admins`, bound to `cluster-admin` by a ClusterRoleBinding PKI maintains, the one writer of that binding.
-  Deleting the binding revokes nothing for long: PKI applies it again on its next pass; every admin kubeconfig is revoked by the client CA rotation (phase 3).
+  Deleting the binding revokes nothing for long: PKI applies it again on its next pass; every admin kubeconfig is revoked by a rotation of the client CA, a `CredentialRotation` with `gracePeriodSeconds: 0` ([Forced CA rotation](../operations.md#forced-ca-rotation)).
   Platforms on top use this credential for automation (registering the cluster in Argo CD, Sveltos or their own services); people use requests.
 - No stored certificate carries `system:masters`.
   The API server's kubelet client certificate is in `lodia:kubelet-api-admins`, bound to the built-in `system:kubelet-api-admin` role.

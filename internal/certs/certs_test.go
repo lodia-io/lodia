@@ -172,6 +172,53 @@ func TestACASignsAKeyItDoesNotHoldWithinItsOwnLifetime(t *testing.T) {
 	}
 }
 
+func TestACertifiedSignerVerifiesWhatItSignedUnderTheNewCAUntilItsEnd(t *testing.T) {
+	now := time.Now()
+	old, err := certs.NewCA("client-ca@1", now.Add(-time.Hour), 48*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := old.Issue(certs.Profile{CommonName: "kubelet-signer@1", CA: true}, now.Add(-time.Hour), 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := signer.Issue(certs.Profile{CommonName: "system:node:a", Organizations: []string{"system:nodes"}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, now, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := certs.NewCA("client-ca@2", now, 48*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certified, err := ca.Certify(signer.Cert, now.Add(2*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(certified.RawSubject, signer.Cert.RawSubject) || !bytes.Equal(certified.SubjectKeyId, signer.Cert.SubjectKeyId) ||
+		!certified.NotBefore.Equal(signer.Cert.NotBefore) || !certified.MaxPathLenZero || !certified.IsCA || certified.SerialNumber.Cmp(signer.Cert.SerialNumber) == 0 {
+		t.Errorf("the certificate is not the signer's own under a new serial: %+v", certified)
+	}
+	if !certified.NotAfter.Equal(now.Add(2 * time.Hour).Truncate(time.Second)) {
+		t.Errorf("the certificate ends at %s, want %s", certified.NotAfter, now.Add(2*time.Hour))
+	}
+	if err := certs.Verify(certified, ca.Cert, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := certs.Verify(node.Cert, certified, now); err != nil {
+		t.Errorf("a node the signer signed does not verify under its certificate of the new CA: %v", err)
+	}
+	if err := certs.Verify(node.Cert, certified, now.Add(3*time.Hour)); err == nil {
+		t.Error("a node verified past the certificate's end")
+	}
+	capped, err := ca.Certify(signer.Cert, now.Add(100*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !capped.NotAfter.Equal(ca.Cert.NotAfter) {
+		t.Errorf("the certificate ends at %s, want the CA's end %s", capped.NotAfter, ca.Cert.NotAfter)
+	}
+}
+
 func TestTheLongestRequestIsTheSchemas(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "api", "crds", "lodia.io_kubeconfigrequests.yaml"))
 	if err != nil {

@@ -1,7 +1,7 @@
 # One ControlPlane object describes one tenant cluster; four small objects describe storage classes, access, snapshots and credential rotations
 
 Decided 2026-10-25.
-The five kinds are built as types and CRDs; the six controllers act on `ControlPlane`, the Datastore controller also on `DatastoreClass` and `Backup`, PKI on `KubeconfigRequest`; nothing acts on `CredentialRotation` yet.
+The five kinds are built as types and CRDs; the six controllers act on `ControlPlane`, the Datastore controller also on `DatastoreClass` and `Backup`, PKI on `KubeconfigRequest` and `CredentialRotation`, whose client CA it rotates.
 
 ## Decision
 

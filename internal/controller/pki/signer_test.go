@@ -792,7 +792,7 @@ func TestABundleLostWhileASignerIsStagedTrustsTheStagedOne(t *testing.T) {
 
 func TestALostKubeletSignerAndBundleAreCAMissing(t *testing.T) {
 	const clause = "dev-kubelet-signer holds no usable signer and dev-client-ca is gone or holds no certificate while etcd generation 2 exists, whose certificates every kubelet presents: restore dev-client-ca from the tenant's client-ca-file, or, for a client CA of one's own, write that CA's certificate into it"
-	const signerAlone = "missing or unreadable CA key: kubelet-signer; restore it or rotate the CA, nothing it signs is written; " + clause
+	const signerAlone = "missing or unreadable CA key: kubelet-signer; restore it, nothing it signs is written; " + clause
 	beside := func(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, *pki.Reconciler) {
 		t.Helper()
 		r := newReconciler(time.Hour)
@@ -933,8 +933,8 @@ func TestALostKubeletSignerAndBundleAreCAMissing(t *testing.T) {
 		deleteSecrets(t, cp, "dev-kubelet-signer", "dev-client-ca", "dev-cakey-front-proxy", "dev-front-proxy-ca")
 		reconcileOnce(t, r, cp)
 		frontProxy := "; dev-cakey-front-proxy and dev-front-proxy-ca are gone while etcd generation 2 exists, which the tenant's aggregated API servers trust: restore dev-cakey-front-proxy from a copy"
-		expectLost(t, cp, "missing or unreadable CA key: front-proxy, kubelet-signer; restore it or rotate the CA, nothing it signs is written"+frontProxy+"; "+clause)
-		want := "missing or unreadable CA key: front-proxy; restore it or rotate the CA, nothing it signs is written" + frontProxy
+		expectLost(t, cp, "missing or unreadable CA key: front-proxy, kubelet-signer; restore it, nothing it signs is written"+frontProxy+"; "+clause)
+		want := "missing or unreadable CA key: front-proxy; restore it, nothing it signs is written" + frontProxy
 		if v := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable); v.Status != metav1.ConditionUnknown || v.Reason != lodiav1alpha1.ReasonCAMissing || v.Message != want {
 			t.Errorf("CAValidityAcceptable is %s %s: %q, want Unknown CAMissing %q", v.Status, v.Reason, v.Message, want)
 		}

@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-//go:build e2e && (ha || hold || upgrade)
+//go:build e2e && (ha || hold || rotation || upgrade)
 
 package e2e
 

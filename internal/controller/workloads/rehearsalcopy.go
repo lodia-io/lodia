@@ -30,7 +30,7 @@ import (
 const (
 	// copyDeadline is how long after its creation a copy ends with a verdict,
 	// and when its containers end if the operator is gone.
-	copyDeadline = 15 * time.Minute
+	copyDeadline = contract.KubeconfigDrain
 	copyGrace    = 5 * time.Second
 	copyDir      = "/var/rehearsal"
 	copyEtcd     = "http://127.0.0.1:2379"

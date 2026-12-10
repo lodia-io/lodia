@@ -126,6 +126,15 @@ const (
 	HoldHolderIdentity = "lodia"
 )
 
+// KubeconfigDrain is the longest a client of Lodia's own runs on a kubeconfig
+// after PKI wrote another: a mounted one reaches its pod within PKI's
+// SignerPropagation and client-go reloads it within five minutes more, and the
+// clients a rehearsal's sweep builds once from <cp>-lodia-kubeconfig live as
+// long as its copy, which Workloads ends this long after its creation. PKI
+// keeps a replaced client CA trusted this long after it last wrote a
+// kubeconfig.
+const KubeconfigDrain = 15 * time.Minute
+
 // The controller manager's timings, which Workloads renders as its flags and
 // the operator checks Health's thresholds against when it starts.
 const (

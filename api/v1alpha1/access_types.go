@@ -292,8 +292,9 @@ type BackupSeal struct {
 }
 
 // CredentialRotation asks for one credential of a ControlPlane to be replaced,
-// and records how the replacement stands. Nothing acts on it yet: it is
-// admitted and kept as written.
+// and records how the replacement stands. The PKI controller replaces it from
+// its own Secrets, which hold what was asked, so a replacement that has
+// started runs to its end whatever becomes of the object.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:validation:XValidation:rule="self.spec == oldSelf.spec || !(has(oldSelf.status) && has(oldSelf.status.conditions) && oldSelf.status.conditions.exists(c, c.type == 'Ready' && (c.status == 'True' || c.reason in ['Completing', 'ControlPlaneNotFound', 'PolicyNotEnforced', 'RecordLost', 'RotationInProgress'])))",message="spec cannot change once Ready is True or its reason is Completing, ControlPlaneNotFound, PolicyNotEnforced, RecordLost or RotationInProgress",fieldPath=".spec"
@@ -366,11 +367,24 @@ type CredentialRotationSpec struct {
 
 	// kubeletCertificates is what becomes of the kubelet signers the old client
 	// CA signed, and of the certificates of the nodes they signed: Keep, also
-	// when absent, certifies each signer again under the new CA for thirty
-	// days and an hour, so that the nodes keep working until their kubelets
-	// renew; Revoke lets the signers leave with the old CA, and every node
-	// whose certificate one of them signed joins again. It is set at
-	// creation or never, since what it decides cannot be taken back.
+	// when absent, certifies each signer again under the new CA until thirty
+	// days, an hour and five minutes after the promotion, or until the
+	// signer's own end if that is sooner, so that the nodes keep working until
+	// their kubelets renew; Revoke lets the signers leave with the old CA, and
+	// every node whose certificate one of them signed is refused until it
+	// joins again, by a token from kubeadm token create, then kubeadm reset
+	// and kubeadm join on the node: its kubelet presents that certificate
+	// until it expires, and then, restarted since its join, needs the
+	// bootstrap kubeconfig kubeadm join deletes, while one not restarted since
+	// asks with the join token it started with, so its node comes back by
+	// itself while that token is valid, as one made with --ttl 0 stays, if
+	// its new certificate is signed before the kubelet exits, about five
+	// minutes after the expiry at the soonest. While those nodes are most of
+	// the nodes, Health holds the controller manager, which signs the
+	// certificates of the nodes that join: with Revoke, set the ControlPlane's
+	// spec.health.holdControllerManager to false before the old CA leaves,
+	// and back once the nodes have joined. It is set at creation or never,
+	// since what it decides cannot be taken back.
 	// +optional
 	KubeletCertificates KubeletCertificates `json:"kubeletCertificates,omitempty"`
 }

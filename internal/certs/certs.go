@@ -106,6 +106,35 @@ func (c *Certificate) Sign(p Profile, public crypto.PublicKey, now time.Time, li
 	return create(tmpl, c.Cert, public, c.Key)
 }
 
+// Certify issues a certificate of another CA's intermediate for its key: its
+// subject, subject key identifier, first day, usages and constraints, under a
+// new serial, ending at notAfter, or at the CA's end if that is sooner. A
+// certificate the intermediate signed names its issuer by that subject and
+// key identifier, so it verifies against this one too.
+func (c *Certificate) Certify(old *x509.Certificate, notAfter time.Time) (*x509.Certificate, error) {
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return nil, err
+	}
+	if c.Cert.NotAfter.Before(notAfter) {
+		notAfter = c.Cert.NotAfter
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial,
+		RawSubject:            old.RawSubject,
+		SubjectKeyId:          old.SubjectKeyId,
+		NotBefore:             old.NotBefore,
+		NotAfter:              notAfter,
+		KeyUsage:              old.KeyUsage,
+		ExtKeyUsage:           old.ExtKeyUsage,
+		BasicConstraintsValid: old.BasicConstraintsValid,
+		IsCA:                  old.IsCA,
+		MaxPathLen:            old.MaxPathLen,
+		MaxPathLenZero:        old.MaxPathLenZero,
+	}
+	return create(tmpl, c.Cert, old.PublicKey, c.Key)
+}
+
 func template(p Profile, now time.Time, lifetime time.Duration) (*x509.Certificate, error) {
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {

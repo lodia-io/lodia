@@ -338,6 +338,12 @@ func bindToClusterAdmin(t *testing.T, admin *kubernetes.Clientset, user string) 
 // tenantFrom starts a tenant kube-apiserver from the certificates PKI wrote, and returns its admin's config and client.
 func tenantFrom(t *testing.T, secrets map[string]*corev1.Secret) (*rest.Config, *kubernetes.Clientset) {
 	t.Helper()
+	cfg, admin, _ := tenantReading(t, secrets)
+	return cfg, admin
+}
+
+func tenantReading(t *testing.T, secrets map[string]*corev1.Secret) (*rest.Config, *kubernetes.Clientset, string) {
+	t.Helper()
 	dir := t.TempDir()
 	file := func(secret, key string) string {
 		t.Helper()
@@ -349,11 +355,12 @@ func tenantFrom(t *testing.T, secrets map[string]*corev1.Secret) (*rest.Config, 
 	}
 	env := &envtest.Environment{UseExistingCluster: new(false)}
 	api := env.ControlPlane.GetAPIServer()
+	bundle := file("dev-client-ca", lodiav1alpha1.CACertKey)
 	api.Authn = &tenantAuthn{
 		api:       api,
 		clientCA:  parseTLS(t, secrets["dev-cakey-client"]),
 		clusterCA: secrets["dev-ca-bundle"].Data[lodiav1alpha1.CACertKey],
-		bundle:    file("dev-client-ca", lodiav1alpha1.CACertKey),
+		bundle:    bundle,
 	}
 	saKey := file("dev-sa-keys", lodiav1alpha1.SigningKeyKey)
 	api.Configure().
@@ -381,7 +388,7 @@ func tenantFrom(t *testing.T, secrets map[string]*corev1.Secret) (*rest.Config, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return cfg, admin
+	return cfg, admin, bundle
 }
 
 // boundTenant is a ControlPlane whose AccessReady is True over a tenant kube-apiserver, with that tenant's admin and the reconciler that dials it.
@@ -915,4 +922,124 @@ func (a *tenantAuthn) AddUser(user envtest.User, base *rest.Config) (*rest.Confi
 	}
 	out.KeyData, err = certs.KeyPEM(c.Key)
 	return out, err
+}
+
+func TestAClientCARotationUnderATenantAPIServer(t *testing.T) {
+	for _, way := range []lodiav1alpha1.KubeletCertificates{lodiav1alpha1.KubeletCertificatesKeep, lodiav1alpha1.KubeletCertificatesRevoke} {
+		t.Run(string(way), func(t *testing.T) {
+			t.Parallel()
+			cp, r, clock := rotatingTenant(t, "pki-rotation-tenant-"+strings.ToLower(string(way)))
+			secrets := secretsOf(t, cp)
+			cfg, _, bundleFile := tenantReading(t, secrets)
+			follow := func() {
+				t.Helper()
+				next := bundleFile + ".next"
+				if err := os.WriteFile(next, secretOf(t, cp, "dev-client-ca").Data[lodiav1alpha1.CACertKey], 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(next, bundleFile); err != nil {
+					t.Fatal(err)
+				}
+			}
+			applyStatusAs(t, cp, "test/apiserver", map[string]any{"conditions": []any{map[string]any{
+				"type": lodiav1alpha1.ConditionAPIServerReady, "status": string(metav1.ConditionTrue), "reason": lodiav1alpha1.ReasonReady, "message": "",
+				"observedGeneration": cp.Generation, "lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
+			}}})
+			r.Dial = dialer(t, cfg.Host)
+			pass(t, r, clock, cp)
+			expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
+			signer := parseTLS(t, secrets["dev-kubelet-signer"])
+			leaf, err := signer.Issue(certs.Profile{CommonName: "system:node:n1", Organizations: []string{"system:nodes"}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, time.Now(), time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			node := presenting(t, cfg, leaf)
+			oldAdmin := fromKubeconfig(t, cfg, secrets["dev-admin-kubeconfig"])
+			expectUser(t, node, "system:node:n1")
+			expectUser(t, oldAdmin, "kubernetes-admin")
+
+			o := newRotation(t, cp, "rotate", 0, func(s *lodiav1alpha1.CredentialRotationSpec) { s.KubeletCertificates = way })
+			s := staged(t, r, clock, cp, o)
+			follow()
+			staging := parseTLS(t, s.next)
+			probe, err := staging.Issue(certs.Profile{CommonName: "probe", Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, time.Now(), time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, 30*time.Second, func() bool { return userOf(t, presenting(t, cfg, probe)) == "probe" })
+			promoted(t, r, clock, cp, s)
+			follow()
+			newAdmin := fromKubeconfig(t, cfg, secretOf(t, cp, "dev-admin-kubeconfig"))
+			expectUser(t, newAdmin, "kubernetes-admin")
+			expectUser(t, oldAdmin, "kubernetes-admin")
+			expectUser(t, node, "system:node:n1")
+
+			clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
+			reconcileOnce(t, r, cp)
+			follow()
+			waitFor(t, 30*time.Second, func() bool { return userOf(t, oldAdmin) == "" })
+			switch way {
+			case lodiav1alpha1.KubeletCertificatesKeep:
+				expectUser(t, node, "system:node:n1")
+			default:
+				expectUser(t, node, "")
+			}
+
+			stamp, err := time.Parse(time.RFC3339, reductionOf(t, cp))
+			if err != nil {
+				t.Fatal(err)
+			}
+			reportRolledFor(t, cp, stamp, nil)
+			clock.SetTime(stamp.Add(propagation + time.Second))
+			reconcileOnce(t, r, cp)
+			admin, err := kubernetes.NewForConfig(newAdmin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expectTheConfigMapHolds(t, admin, certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)...)
+			reconcileOnce(t, r, cp)
+			expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+		})
+	}
+}
+
+func presenting(t *testing.T, cfg *rest.Config, c *certs.Certificate) *rest.Config {
+	t.Helper()
+	out := rest.AnonymousClientConfig(cfg)
+	out.CertData, out.KeyData = mustPEM(t, c.Cert), mustKeyPEM(t, c.Key)
+	return out
+}
+
+func fromKubeconfig(t *testing.T, cfg *rest.Config, s *corev1.Secret) *rest.Config {
+	t.Helper()
+	out, err := clientcmd.RESTConfigFromKubeConfig(s.Data[lodiav1alpha1.KubeconfigKey])
+	if err != nil {
+		t.Fatal(err)
+	}
+	out.Dial = dialer(t, cfg.Host)
+	out.Proxy = http.ProxyURL(nil)
+	return out
+}
+
+func userOf(t *testing.T, cfg *rest.Config) string {
+	t.Helper()
+	clientset, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	review, err := clientset.AuthenticationV1().SelfSubjectReviews().Create(t.Context(), &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
+	switch {
+	case apierrors.IsUnauthorized(err):
+		return ""
+	case err != nil:
+		t.Fatal(err)
+	}
+	return review.Status.UserInfo.Username
+}
+
+func expectUser(t *testing.T, cfg *rest.Config, want string) {
+	t.Helper()
+	if got := userOf(t, cfg); got != want {
+		t.Errorf("the tenant takes the certificate for %q, want %q", got, want)
+	}
 }

@@ -242,6 +242,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 			TrustAnchorLifetime: 10 * 365 * 24 * time.Hour,
 			CAExpiryNotice:      365 * 24 * time.Hour,
 			SignerPropagation:   5 * time.Minute,
+			PolicyGrace:         10 * time.Second,
 			Clock:               clock.RealClock{},
 			Dial:                in.Dial,
 		},
