@@ -339,6 +339,38 @@ func TestAHeldTenantWhoseTargetTheRevisionDoesNotRunIsNotPatched(t *testing.T) {
 	if after := generationsOf(t, cp); !maps.Equal(after, before) {
 		t.Errorf("a held pass on a target the revision does not run rolled %v to %v", before, after)
 	}
+	if got := reportedReduction(t, cp); got != "none" {
+		t.Errorf("a held pass that patched nothing reports %s, want none", got)
+	}
+}
+
+func TestAHeldTenantRestoredOnceRollsForAReduction(t *testing.T) {
+	cp := running(t)
+	grant(t, cp, previous)
+	for _, component := range componentNames {
+		d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-" + component}}
+		byHand(t, d, func() {
+			d.Annotations[lodiav1alpha1.OperatorRevisionAnnotation] = previous
+			d.Spec.Template.Spec.Containers[0].Image = "registry.example/edited:" + version
+		})
+	}
+	settle(t, cp)
+	at := firstRestore.UTC().Format(time.RFC3339)
+	recordRestore(t, cp, firstRestore)
+	eventuallyRolls(t, cp, at+" none none")
+	markAvailable(t, deployment(t, cp, "kube-apiserver"))
+	eventuallyRolls(t, cp, at+" "+at+" "+at)
+	markAvailable(t, deployment(t, cp, "kube-controller-manager"))
+	markAvailable(t, deployment(t, cp, "kube-scheduler"))
+	eventuallyRolled(t, cp, at+" "+at+" "+at)
+	stampBundle(t, cp, firstReduction)
+	eventuallyReduces(t, cp, firstReduction+" none none")
+	markAvailable(t, deployment(t, cp, "kube-apiserver"))
+	eventuallyReported(t, cp, firstReduction)
+	if got := rollsOf(t, cp); got != at+" "+at+" "+at {
+		t.Errorf("the roll for the reduction left templates carrying the restore's %s, want %s", got, at+" "+at+" "+at)
+	}
+	expectStamps(t, cp, previous)
 }
 
 func TestAFailedWriteOfTheRollIsMadeByTheNextPass(t *testing.T) {
