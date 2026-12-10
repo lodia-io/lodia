@@ -60,6 +60,9 @@ func TestARotationReplacesALostClientCAKeyAndKeepsItsNodes(t *testing.T) {
 			pass(t, r, clock, cp)
 			staged, signer := stagedPair(t, cp)
 			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+			for _, conditionType := range []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable} {
+				expectMessage(t, cp, conditionType, lodiav1alpha1.ReasonCAMissing, "; the rotation of the client CA under way replaces it, and a copy of dev-cakey-client taken before its last rotation is not the way back")
+			}
 			pass(t, r, clock, cp)
 			trusted := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)
 			if !bytes.Equal(mustBundle(t, trusted...), mustBundle(t, append(slices.Clone(first.bundle), staged, signer)...)) {
@@ -130,6 +133,7 @@ func TestARotationReplacesAnExpiredClientCAAndKeepsNothing(t *testing.T) {
 	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing); !strings.Contains(message, "nothing of the old client CA is kept") || !strings.Contains(message, "set spec.health.holdControllerManager to false before the promotion") {
 		t.Errorf("Preparing says %q, want nothing kept and the hold's step", message)
 	}
+	expectMessage(t, cp, lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ReasonCAExpired, "expired CA: client; nothing it signs is written; the rotation of the client CA under way replaces it, and every node joins again")
 	reconcileOnce(t, r, cp)
 	if trusted := certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey); !bytes.Equal(mustBundle(t, trusted...), mustBundle(t, append(slices.Clone(first.bundle), staged, signer)...)) {
 		t.Fatalf("the bundle holds %v, want %v as stored and the staged CA and signer", subjects(trusted), subjects(first.bundle))
@@ -237,6 +241,41 @@ func TestAPromotionThatKeepsNothingWithItsBundleWriteRefusedIsCompletedOnlyOnceT
 	fresh := expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	if fresh.Status.CompletionTime == nil || !fresh.Status.CompletionTime.After(fresh.Status.StartTime.Time) {
 		t.Errorf("completionTime is %v, want after startTime %v", fresh.Status.CompletionTime, fresh.Status.StartTime)
+	}
+}
+
+func TestCAExpiringOffersARotationOfTheClientCAAloneAndNamesTheOneUnderWay(t *testing.T) {
+	clock := clocktesting.NewFakePassiveClock(time.Now())
+	r := longLived()
+	r.Clock, r.SignerPropagation = clock, propagation
+	cp := controlPlane(t, "rotation-expiring-messages")
+	ends := map[string]string{}
+	for _, name := range []string{"cluster", "client"} {
+		expiring, err := certs.NewCA(name+"-ca@1", time.Now(), 300*day)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := k8s.Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-cakey-" + name, Namespace: cp.Namespace}, Type: corev1.SecretTypeTLS,
+			Data: map[string][]byte{lodiav1alpha1.TLSCertKey: mustPEM(t, expiring.Cert), lodiav1alpha1.TLSPrivateKeyKey: mustKeyPEM(t, expiring.Key)}}); err != nil {
+			t.Fatal(err)
+		}
+		ends[name] = expiring.Cert.NotAfter.UTC().Format(time.RFC3339)
+	}
+	publishEndpoint(t, cp)
+	reconcile(t, r, cp)
+	listed := "expiring within 8760h0m0s: cluster CA at " + ends["cluster"] + ", client CA at " + ends["client"]
+	if c := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable); c.Reason != lodiav1alpha1.ReasonCAExpiring || c.Message != listed+"; a CredentialRotation of the client CA replaces it" {
+		t.Errorf("CAValidityAcceptable is %s: %q, want CAExpiring offering a rotation of the client CA alone", c.Reason, c.Message)
+	}
+	o := newRotation(t, cp, "rotate", 0)
+	r.CALifetime = 300 * day
+	s := staged(t, r, clock, cp, o)
+	if c := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable); c.Message != listed+"; the rotation of the client CA under way replaces it" {
+		t.Errorf("CAValidityAcceptable says %q while a rotation is staged, want the rotation under way named", c.Message)
+	}
+	p := promoted(t, r, clock, cp, s)
+	if c := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable); c.Message != "expiring within 8760h0m0s: cluster CA at "+ends["cluster"]+", client CA at "+p.ca.NotAfter.UTC().Format(time.RFC3339)+"; a CredentialRotation of the client CA replaces it once the rotation under way has ended" {
+		t.Errorf("CAValidityAcceptable says %q past the promotion, want another rotation offered once the one under way has ended", c.Message)
 	}
 }
 

@@ -208,7 +208,7 @@ func (t *tenant) missingCAMessage(signer bool) string {
 	var message strings.Builder
 	message.WriteString("missing or unreadable CA key: " + strings.Join(missing, ", ") + "; restore it, nothing it signs is written")
 	if slices.Contains(t.missingCAs, clientCA) {
-		message.WriteString(t.clientCARotation() + ", and a copy of " + t.name("cakey-"+clientCA) + " taken before its last rotation is not the way back")
+		message.WriteString(t.clientCAWay(true) + ", and a copy of " + t.name("cakey-"+clientCA) + " taken before its last rotation is not the way back")
 	}
 	for _, ca := range t.bareCAs {
 		key := t.name("cakey-" + ca.ca)
@@ -225,13 +225,29 @@ func (t *tenant) missingCAMessage(signer bool) string {
 	return message.String()
 }
 
-// clientCARotation offers the one rotation built, of the client CA, which
-// stages nothing while <cp>-client-ca is gone or holds no certificate.
-func (t *tenant) clientCARotation() string {
+// clientCAWay is what mends the client CA whose key is lost, or that has
+// expired or is about to, read from the rotation as the pass leaves it: while
+// none is under way, a CredentialRotation of the client CA, the one rotation
+// built, which stages nothing while <cp>-client-ca is gone or holds no
+// certificate; the rotation whose staged CA replaces it; and past that
+// rotation's promotion, for its new CA's lost key, the copy of
+// <cp>-cakey-client taken once it held replaced.crt, and otherwise another
+// rotation once that one has ended.
+func (t *tenant) clientCAWay(lost bool) string {
+	left := t.rotated()
+	back := ""
 	if !t.bundleStored() {
-		return "; a CredentialRotation of the client CA replaces it once " + t.secret(lodiav1alpha1.ClientCASecret) + " is back"
+		back = " once " + t.secret(lodiav1alpha1.ClientCASecret) + " is back"
 	}
-	return "; a CredentialRotation of the client CA replaces it"
+	switch {
+	case left.staged != nil:
+		return "; the rotation of the client CA under way replaces it" + back
+	case len(left.replaced) > 0 && lost:
+		return "; the rotation of the client CA under way waits for the copy of " + t.name("cakey-"+clientCA) + " taken once it held replaced.crt, when the rotation read Prepared: put that copy back"
+	case len(left.replaced) > 0:
+		return "; a CredentialRotation of the client CA replaces it once the rotation under way has ended"
+	}
+	return "; a CredentialRotation of the client CA replaces it" + back
 }
 
 func (t *tenant) unreadableMessage() string {
@@ -258,7 +274,7 @@ func (t *tenant) certificatesReady() metav1.Condition {
 	case len(t.expiredCAs) > 0:
 		c.Reason, c.Message = lodiav1alpha1.ReasonCAExpired, "expired CA: "+strings.Join(t.expiredCAs, ", ")+"; nothing it signs is written"
 		if slices.Contains(t.expiredCAs, clientCA) {
-			c.Message += t.clientCARotation() + ", and every node joins again"
+			c.Message += t.clientCAWay(false) + ", and every node joins again"
 		}
 	case len(t.unreadable) > 0:
 		c.Reason, c.Message = lodiav1alpha1.ReasonSecretUnreadable, t.unreadableMessage()+t.putBack()
@@ -292,15 +308,19 @@ func (t *tenant) caValidity(notice time.Duration) (metav1.Condition, bool) {
 		return c, true
 	}
 	var expiring []string
+	way := ""
 	bundles := caBundles(t.cp)
 	for _, ca := range bundles {
 		if cert := t.caCerts[ca.ca]; cert != nil && cert.NotAfter.Sub(t.now) <= notice {
 			expiring = append(expiring, ca.ca+" CA at "+cert.NotAfter.UTC().Format(time.RFC3339))
+			if ca.ca == clientCA {
+				way = t.clientCAWay(false)
+			}
 		}
 	}
 	switch {
 	case len(expiring) > 0:
-		c.Status, c.Reason, c.Message = metav1.ConditionFalse, lodiav1alpha1.ReasonCAExpiring, "expiring within "+notice.String()+": "+strings.Join(expiring, ", ")+"; start its rotation"
+		c.Status, c.Reason, c.Message = metav1.ConditionFalse, lodiav1alpha1.ReasonCAExpiring, "expiring within "+notice.String()+": "+strings.Join(expiring, ", ")+way
 	case len(t.missingCAs) > 0:
 		c.Status, c.Reason, c.Message = metav1.ConditionUnknown, lodiav1alpha1.ReasonCAMissing, t.missingCAMessage(false)
 	}
