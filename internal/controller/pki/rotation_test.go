@@ -4,6 +4,7 @@
 package pki_test
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/x509"
@@ -441,10 +442,11 @@ func TestEveryOldKubeletSignerIsCertifiedOnceUntilThirtyDaysAfterThePromotionOrI
 	if p.next == nil || !p.signer.Equal(s.stagedSigner) {
 		t.Fatal("a refused delete of the staged Secret did not leave the promotion half done after the signer's write")
 	}
-	if len(p.record) != 2 {
-		t.Fatalf("the signer's record holds %v, want the two valid old signers certified again", subjects(p.record))
+	certified := signedBy(p.record, p.ca, clock.Now())
+	if len(certified) != 2 || len(p.record) != 4 || !containsCert(p.record, first.signer) || !containsCert(p.record, sooner.Cert) {
+		t.Fatalf("the signer's record holds %v, want the two valid old signers and each certified again", subjects(p.record))
 	}
-	for _, c := range p.record {
+	for _, c := range certified {
 		original := first.signer
 		want := promotion.Add(30*day + time.Hour + propagation).Truncate(time.Second)
 		if c.Subject.CommonName == sooner.Cert.Subject.CommonName {
@@ -463,10 +465,10 @@ func TestEveryOldKubeletSignerIsCertifiedOnceUntilThirtyDaysAfterThePromotionOrI
 	pass(t, r, clock, cp)
 	for range 2 {
 		again := readClientCAs(t, cp)
-		if again.next != nil || !slices.EqualFunc(again.record, p.record, (*x509.Certificate).Equal) {
+		if again.next != nil || !slices.EqualFunc(signedBy(again.record, p.ca, clock.Now()), certified, (*x509.Certificate).Equal) {
 			t.Fatalf("the old signers were certified again: %v", subjects(again.record))
 		}
-		for _, c := range p.record {
+		for _, c := range certified {
 			if !containsCert(again.bundle, c) {
 				t.Errorf("the bundle lacks %s certified by the new client CA", c.Subject.CommonName)
 			}
@@ -492,11 +494,12 @@ func TestASignerCertificateThatFailedToWriteIsIssuedAnewFromItsOwnPass(t *testin
 	clock.SetTime(time.Now().Add(time.Hour))
 	reconcileOnce(t, r, cp)
 	p := readClientCAs(t, cp)
-	if len(p.record) != 1 || p.record[0].SubjectKeyId == nil || !slices.Equal(p.record[0].SubjectKeyId, first.signer.SubjectKeyId) {
+	certified := signedBy(p.record, p.ca, clock.Now())
+	if len(certified) != 1 || certified[0].SubjectKeyId == nil || !slices.Equal(certified[0].SubjectKeyId, first.signer.SubjectKeyId) {
 		t.Fatalf("the signer's record holds %v, want the old signer certified", subjects(p.record))
 	}
-	if want := clock.Now().Add(30*day + time.Hour + propagation).Truncate(time.Second); !p.record[0].NotAfter.Equal(want) {
-		t.Errorf("the old signer is certified until %s, want %s from the pass that stored it", p.record[0].NotAfter, want)
+	if want := clock.Now().Add(30*day + time.Hour + propagation).Truncate(time.Second); !certified[0].NotAfter.Equal(want) {
+		t.Errorf("the old signer is certified until %s, want %s from the pass that stored it", certified[0].NotAfter, want)
 	}
 }
 
@@ -748,10 +751,10 @@ func TestASecondRotationCertifiesTheFirstsSignersNoLongerThanTheirEnd(t *testing
 	first := readClientCAs(t, cp)
 	one := newRotation(t, cp, "one", 0)
 	p := promoted(t, r, clock, cp, staged(t, r, clock, cp, one))
-	if len(p.record) != 1 {
+	if len(signedBy(p.record, p.ca, clock.Now())) != 1 {
 		t.Fatalf("the first rotation's record holds %v", subjects(p.record))
 	}
-	certified := p.record[0]
+	certified := signedBy(p.record, p.ca, clock.Now())[0]
 	clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
 	reconcileOnce(t, r, cp)
 	setPublished(t, cp, stampOf(clock.Now().Add(time.Hour)))
@@ -773,6 +776,7 @@ func TestASecondRotationCertifiesTheFirstsSignersNoLongerThanTheirEnd(t *testing
 			if !c.NotAfter.Equal(certified.NotAfter) {
 				t.Errorf("the first signer is certified again until %s, past its certificate's end %s", c.NotAfter, certified.NotAfter)
 			}
+		case c.Equal(p.signer):
 		case slices.Equal(c.SubjectKeyId, p.signer.SubjectKeyId):
 			if want := clock.Now().Add(30*day + time.Hour + propagation).Truncate(time.Second); !c.NotAfter.Equal(want) {
 				t.Errorf("the first rotation's signer is certified until %s, want %s", c.NotAfter, want)
@@ -781,8 +785,8 @@ func TestASecondRotationCertifiesTheFirstsSignersNoLongerThanTheirEnd(t *testing
 			t.Errorf("the record holds %s, no old signer", c.Subject.CommonName)
 		}
 	}
-	if len(q.record) != 2 {
-		t.Errorf("the record holds %v, want both old signers", subjects(q.record))
+	if len(q.record) != 4 {
+		t.Errorf("the record holds %v, want both old signers under the first rotation's CA and each certified again", subjects(q.record))
 	}
 	expectRotation(t, two, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 }
@@ -898,7 +902,7 @@ func rotateRefusing(t *testing.T, namespace string, nth int) int {
 			}
 		}
 		for _, c := range after.record {
-			if slices.Equal(c.SubjectKeyId, first.signer.SubjectKeyId) && c.NotAfter.After(now.Add(30*day+time.Hour+propagation)) {
+			if !c.Equal(first.signer) && slices.Equal(c.SubjectKeyId, first.signer.SubjectKeyId) && c.NotAfter.After(now.Add(30*day+time.Hour+propagation)) {
 				t.Errorf("after pass %d the first signer is certified until %s", p, c.NotAfter)
 			}
 		}
@@ -933,17 +937,209 @@ func TestTheOldClientCAWaitsForTheBundleToBeStored(t *testing.T) {
 	}
 }
 
-func TestAPromotionThatKeepsTheOldSignersStampsTheBundleForTheirFirstCertificates(t *testing.T) {
+func TestAKeepingPromotionLeavesTheStampAndTheOldCAsDepartureMovesItOnce(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-keep-stamp")
 	first := readClientCAs(t, cp)
 	o := newRotation(t, cp, "rotate", 0)
 	s := staged(t, r, clock, cp, o)
 	before := reductionOf(t, cp)
 	p := promoted(t, r, clock, cp, s)
-	if containsCert(p.bundle, first.signer) {
-		t.Fatal("the first signer's certificate of the old CA stayed in the bundle")
+	if got := reductionOf(t, cp); got != before {
+		t.Errorf("the promotion moved the bundle's stamp from %s to %s", before, got)
 	}
-	if reductionOf(t, cp) == before {
-		t.Error("the promotion dropped the first signer's certificate of the old CA and left the bundle's stamp")
+	certified := ofKey(signedBy(p.record, p.ca, clock.Now()), first.signer)
+	if len(certified) != 1 {
+		t.Fatalf("the signer's record holds %v, want the first signer certified once", subjects(p.record))
 	}
+	for name, list := range map[string][]*x509.Certificate{"bundle": p.bundle, "record": p.record} {
+		if !containsCert(list, first.signer) || !containsCert(list, certified[0]) {
+			t.Errorf("the %s holds %v, want the first signer under both client CAs", name, subjects(list))
+		}
+	}
+	clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
+	reconcileOnce(t, r, cp)
+	d := readClientCAs(t, cp)
+	for name, list := range map[string][]*x509.Certificate{"bundle": d.bundle, "record": d.record} {
+		if left := append(signedBy(list, first.ca, clock.Now()), ofKey(list, first.ca)...); len(left) > 0 {
+			t.Errorf("the %s keeps %v of the old client CA after it left", name, subjects(left))
+		}
+		if !containsCert(list, certified[0]) {
+			t.Errorf("the %s lost the first signer's certificate under the new client CA", name)
+		}
+	}
+	moved := reductionOf(t, cp)
+	if moved == before {
+		t.Fatal("the old client CA left and the bundle's stamp stayed")
+	}
+	clock.SetTime(clock.Now().Add(time.Hour))
+	reconcileOnce(t, r, cp)
+	if got := reductionOf(t, cp); got != moved {
+		t.Errorf("a pass after the old client CA left moved the stamp again, from %s to %s", moved, got)
+	}
+}
+
+func revoking(s *lodiav1alpha1.CredentialRotationSpec) {
+	s.KubeletCertificates = lodiav1alpha1.KubeletCertificatesRevoke
+}
+
+func readyMessage(t *testing.T, o *lodiav1alpha1.CredentialRotation, status metav1.ConditionStatus, reason string) string {
+	t.Helper()
+	return meta.FindStatusCondition(expectRotation(t, o, status, reason).Status.Conditions, lodiav1alpha1.ConditionReady).Message
+}
+
+func TestARevokingRotationCertifiesNothingAndTheOldSignersLeaveWithTheOldCA(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-revoke")
+	first := readClientCAs(t, cp)
+	o := newRotation(t, cp, "rotate", 0, revoking)
+	s := staged(t, r, clock, cp, o)
+	if string(s.next.Data["rotation-kubelet-certificates"]) != "Revoke" {
+		t.Fatalf("the staged Secret records %q", s.next.Data["rotation-kubelet-certificates"])
+	}
+	before := reductionOf(t, cp)
+	p := promoted(t, r, clock, cp, s)
+	if got := reductionOf(t, cp); got != before {
+		t.Errorf("the promotion moved the bundle's stamp from %s to %s", before, got)
+	}
+	for name, list := range map[string][]*x509.Certificate{"bundle": p.bundle, "record": p.record} {
+		if !containsCert(list, first.signer) {
+			t.Errorf("the %s holds %v, want the first signer as the old client CA signed it", name, subjects(list))
+		}
+		if certified := ofKey(signedBy(list, p.ca, clock.Now()), first.signer); len(certified) > 0 {
+			t.Errorf("the %s holds the first signer certified by the new client CA", name)
+		}
+	}
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared); !strings.Contains(message, "set spec.health.holdControllerManager to false before then") {
+		t.Errorf("Prepared says %q, want the hold's step", message)
+	}
+	clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
+	reconcileOnce(t, r, cp)
+	d := readClientCAs(t, cp)
+	for name, list := range map[string][]*x509.Certificate{"bundle": d.bundle, "record": d.record} {
+		if left := append(ofKey(list, first.signer), ofKey(list, first.ca)...); len(left) > 0 {
+			t.Errorf("the %s keeps %v after the old client CA left", name, subjects(left))
+		}
+	}
+	moved := reductionOf(t, cp)
+	if moved == before {
+		t.Fatal("the old client CA left and the bundle's stamp stayed")
+	}
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.Contains(message, "set spec.health.holdControllerManager to false if it is not") {
+		t.Errorf("Completing says %q, want the hold's step", message)
+	}
+	clock.SetTime(clock.Now().Add(time.Hour))
+	reconcileOnce(t, r, cp)
+	if got := reductionOf(t, cp); got != moved {
+		t.Errorf("a pass after the old client CA left moved the stamp again, from %s to %s", moved, got)
+	}
+	stamp, err := time.Parse(time.RFC3339, moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setPublished(t, cp, stampOf(stamp.Add(time.Second)))
+	reconcileOnce(t, r, cp)
+	if message := readyMessage(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted); !strings.Contains(message, "spec.health.holdControllerManager goes back to true") {
+		t.Errorf("Completed says %q, want the hold's end", message)
+	}
+}
+
+func TestARevokingRotationNoObjectDrivesNamesTheHoldsStep(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-revoke-alone")
+	o := newRotation(t, cp, "rotate", 0, revoking)
+	staged(t, r, clock, cp, o)
+	if err := k8s.Delete(t.Context(), o); err != nil {
+		t.Fatal(err)
+	}
+	pass(t, r, clock, cp)
+	c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
+	if c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "no CredentialRotation drives") || !strings.Contains(c.Message, "set spec.health.holdControllerManager to false before then") {
+		t.Errorf("CertificatesReady is %s: %s, want the rotation that nothing drives and the hold's step", c.Status, c.Message)
+	}
+}
+
+func TestTheKeptOldSignersAreCountedByKey(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-by-key")
+	first := readClientCAs(t, cp)
+	clientCA := parseTLS(t, first.key)
+	old := []*x509.Certificate{first.signer}
+	for i := range 9 {
+		c, err := clientCA.Issue(certs.Profile{CommonName: "kubelet-signer@" + strconv.Itoa(i+1), CA: true}, time.Now().Add(-time.Duration(i+1)*day), 300*day)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old = append(old, c.Cert)
+	}
+	storeBundle(t, cp, append(slices.Clone(first.bundle), old[1:]...)...)
+	pass(t, r, clock, cp)
+	if record := readClientCAs(t, cp).record; len(record) != 9 {
+		t.Fatalf("the signer's record holds %v before the rotation, want the nine replaced signers", subjects(record))
+	}
+	o := newRotation(t, cp, "rotate", 0)
+	s := staged(t, r, clock, cp, o)
+	before := reductionOf(t, cp)
+	p := promoted(t, r, clock, cp, s)
+	for _, c := range old {
+		for name, list := range map[string][]*x509.Certificate{"bundle": p.bundle, "record": p.record} {
+			if !containsCert(list, c) || len(ofKey(signedBy(list, p.ca, clock.Now()), c)) != 1 {
+				t.Errorf("the %s lacks %s under one of the two client CAs", name, c.Subject.CommonName)
+			}
+		}
+	}
+	if got := reductionOf(t, cp); got != before {
+		t.Errorf("the promotion of a rotation that keeps ten old signers moved the bundle's stamp from %s to %s", before, got)
+	}
+}
+
+func TestAStagedSecretDeletedByHandMidPromotionLeavesTheOldSignersToTheOldCA(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-next-deleted")
+	first := readClientCAs(t, cp)
+	o := newRotation(t, cp, "rotate", 0)
+	s := staged(t, r, clock, cp, o)
+	backdateSecret(t, cp, "dev-client-ca", propagation+2*time.Second)
+	var writes []string
+	r.Client = writeLog{Client: controller, writes: &writes, refuse: "dev-kubelet-signer"}
+	reconcileFails(t, r, cp)
+	r.Client = controller
+	half := readClientCAs(t, cp)
+	if !half.ca.Equal(s.staged) || half.next == nil || !half.signer.Equal(first.signer) {
+		t.Fatal("a refused signer write did not leave the promotion half done")
+	}
+	if err := k8s.Delete(t.Context(), half.next); err != nil {
+		t.Fatal(err)
+	}
+	pass(t, r, clock, cp)
+	c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
+	if c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonIssuing || !strings.Contains(c.Message, "dev-kubelet-signer holds no usable signer") {
+		t.Errorf("CertificatesReady is %s %s: %s, want the signer of the old client CA unusable", c.Status, c.Reason, c.Message)
+	}
+	pending := secretsOf(t, cp)["dev-kubelet-signer-next"]
+	if pending == nil || certs.Verify(parseTLS(t, pending).Cert, s.staged, clock.Now()) != nil {
+		t.Fatal("no signer of the new client CA is staged")
+	}
+	after := readClientCAs(t, cp)
+	if !containsCert(after.bundle, first.signer) || len(ofKey(signedBy(after.bundle, s.staged, clock.Now()), first.signer)) > 0 {
+		t.Errorf("the bundle holds %v, want the first signer as the old client CA signed it and nothing certified", subjects(after.bundle))
+	}
+	pass(t, r, clock, cp)
+	backdateSecret(t, cp, "dev-client-ca", propagation+2*time.Second)
+	pass(t, r, clock, cp)
+	if signer := readClientCAs(t, cp).signer; certs.Verify(signer, s.staged, clock.Now()) != nil {
+		t.Fatalf("dev-kubelet-signer holds %s, want a signer of the new client CA", signer.Subject.CommonName)
+	}
+	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
+	reconcileOnce(t, r, cp)
+	d := readClientCAs(t, cp)
+	if left := append(ofKey(d.bundle, first.signer), ofKey(d.bundle, first.ca)...); len(left) > 0 {
+		t.Errorf("the bundle keeps %v after the old client CA left", subjects(left))
+	}
+}
+
+func ofKey(list []*x509.Certificate, of *x509.Certificate) []*x509.Certificate {
+	var out []*x509.Certificate
+	for _, c := range list {
+		if bytes.Equal(c.RawSubjectPublicKeyInfo, of.RawSubjectPublicKeyInfo) {
+			out = append(out, c)
+		}
+	}
+	return out
 }

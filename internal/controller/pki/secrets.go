@@ -128,8 +128,9 @@ const (
 	// requestCAPredecessors is how many replaced request CAs the client CA
 	// bundle keeps at most beside a stored one.
 	requestCAPredecessors = 10
-	// signerPredecessors is how many replaced kubelet signers the client CA
-	// bundle keeps at most beside a usable one.
+	// signerPredecessors is how many keys of replaced kubelet signers the
+	// client CA bundle keeps at most beside a usable one: an old signer and
+	// its certificate under the client CA that replaced its own count once.
 	signerPredecessors = 10
 )
 
@@ -794,7 +795,7 @@ func (t *tenant) record(bundle []*x509.Certificate, signer *certs.Certificate) {
 			t.replacedSigners = append(t.replacedSigners, c)
 		}
 	}
-	t.replacedSigners = t.replacedSigners[:min(len(t.replacedSigners), signerPredecessors)]
+	t.replacedSigners = newestKeys(t.replacedSigners, signerPredecessors)
 	t.replacedRequestCAs = t.replacedRequestCAs[:min(len(t.replacedRequestCAs), requestCAPredecessors)]
 }
 
@@ -833,14 +834,21 @@ func (r *Reconciler) newSigner(t *tenant) (*certs.Certificate, error) {
 // client CA signed, valid now, that signs no further CA.
 func (t *tenant) signer(s *corev1.Secret) *certs.Certificate {
 	c, err := certs.Parse(data(s, lodiav1alpha1.TLSCertKey), data(s, lodiav1alpha1.TLSPrivateKeyKey))
-	if err != nil || !t.isSigner(c.Cert) {
+	if err != nil || !t.signs(t.cas[clientCA].Cert, c.Cert) {
 		return nil
 	}
 	return c
 }
 
+// isSigner says whether the bundle and the signer's record keep c as a
+// kubelet signer: one the client CA signed, or, while the CA a promotion
+// replaced is on the record, one that CA signed, which then leaves with it.
 func (t *tenant) isSigner(c *x509.Certificate) bool {
-	return c.IsCA && c.MaxPathLenZero && certs.Verify(c, t.cas[clientCA].Cert, t.now) == nil
+	return t.signs(t.cas[clientCA].Cert, c) || t.rotation.replaced != nil && t.signs(t.rotation.replaced, c)
+}
+
+func (t *tenant) signs(ca, c *x509.Certificate) bool {
+	return c.IsCA && c.MaxPathLenZero && certs.Verify(c, ca, t.now) == nil
 }
 
 // appliedAt is when PKI last changed s, the time the API server keeps in PKI's
@@ -976,13 +984,14 @@ func (r *Reconciler) bundle(ctx context.Context, t *tenant, name string, bundle 
 }
 
 // clientBundle holds the client CA, the signers and the request CAs. It keeps
-// every replaced signer the client CA signed until it expires, as the
-// controller manager ends each certificate a signer signs with it, the newest
-// signerPredecessors at most; without a usable signer, the one the controller
-// manager loaded is among them, and one more is kept. A replaced request CA, a
-// root of its own known by its subject, is kept until the longest request
-// created before its successor was issued has expired, plus the backdate for a
-// verifier's clock that lags; at most the newest requestCAPredecessors.
+// every replaced signer isSigner takes until it expires, as the controller
+// manager ends each certificate a signer signs with it, those of the newest
+// signerPredecessors keys at most; without a usable signer, the one the
+// controller manager loaded is among them, and one more key is kept. A
+// replaced request CA, a root of its own known by its subject, is kept until
+// the longest request created before its successor was issued has expired,
+// plus the backdate for a verifier's clock that lags; at most the newest
+// requestCAPredecessors.
 // Without a stored request CA, the newest one's successor is the one the pass
 // writes, and one more is kept, so that a lost request CA drops no kept one
 // before its successor is stored. The replaced ones come from the old bundle
@@ -1039,7 +1048,7 @@ func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs
 	if signer == nil {
 		kept++
 	}
-	bundle = append(bundle, replaced[:min(len(replaced), kept)]...)
+	bundle = append(bundle, newestKeys(replaced, kept)...)
 	slices.SortFunc(predecessors, func(a, b *x509.Certificate) int {
 		stampA, _ := requestCAStamp(a)
 		stampB, _ := requestCAStamp(b)
@@ -1061,6 +1070,22 @@ func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs
 		successor = c
 	}
 	return bundle, past
+}
+
+// newestKeys keeps of list, newest first, the certificates of its first n
+// keys.
+func newestKeys(list []*x509.Certificate, n int) []*x509.Certificate {
+	var keys [][]byte
+	return slices.DeleteFunc(list, func(c *x509.Certificate) bool {
+		if slices.ContainsFunc(keys, func(k []byte) bool { return bytes.Equal(k, c.RawSubjectPublicKeyInfo) }) {
+			return false
+		}
+		if len(keys) == n {
+			return true
+		}
+		keys = append(keys, c.RawSubjectPublicKeyInfo)
+		return false
+	})
 }
 
 func (t *tenant) servingProfile() certs.Profile {

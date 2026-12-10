@@ -1233,10 +1233,16 @@ Its `Ready` reads `Preparing` while the new CA is staged and trusted and Lodia's
 Lowering `gracePeriodSeconds` hurries it; the old CA leaves no sooner than fifteen minutes after PKI last wrote one of its kubeconfigs, each verifying under the new CA, so with no grace a rotation takes about half an hour.
 Deleting the object changes nothing: the rotation runs to the end it last asked for, from PKI's Secrets, and a finished object is a record to delete.
 While the `ControlPlane` is paused the rotation waits where it stands, and reads `Paused`.
+Never delete `<cp>-cakey-client-next`: PKI deletes it at the end of the promotion.
+Deleted by hand after the promotion's first write, while `<cp>-cakey-client` already holds `replaced.crt` beside it, it leaves `<cp>-kubelet-signer` with a signer the new CA did not sign: PKI stages a new signer under the new CA, `CertificatesReady` reads `Issuing` until it is written, and nothing certifies the old signers, so with `Keep` too their nodes keep working while the old CA stays and are refused once it leaves, as with `Revoke` below, the hold's step included.
 
 - **A kubeconfig or client certificate leaked**, an admin kubeconfig or the certificate of the controller manager, the scheduler, konnectivity-server or Lodia: rotate the client CA with `gracePeriodSeconds: 0`.
   Every kubeconfig Lodia writes is issued again under the new CA, the old CA leaves the bundle, and the API server rolls for it, which ends every stream the leaked certificate opened.
   With `kubeletCertificates: Keep`, or none, the nodes keep working: each kubelet signer of the old CA is certified by the new one for thirty days and an hour after the promotion, so a node's certificate works until its kubelet renews under the new signer.
+- **A kubelet signer leaked:** rotate the client CA with `kubeletCertificates: Revoke`, which certifies nothing: the old signers stay in the bundle while the old CA does, and leave with it at `status.distrustTime`.
+  From then on every node whose certificate one of them signed is refused, and joins again with a bootstrap credential ([nodes cut off](#nodes-cut-off-from-the-control-plane), step 3); a node whose kubelet renewed under the new signer, which signs from the promotion on, is not cut.
+  While those nodes are the share of the nodes that count that `health.nodeLeaseFailureFraction` sets, 60% by default, Health holds the controller manager, which signs the certificates of the nodes that join, and the hold has no end of its own while they are silent ([controller-manager-hold](decisions/controller-manager-hold.md)): set `spec.health.holdControllerManager: false` on the `ControlPlane` before the old CA leaves, and back once the nodes have joined.
+  The object's message says so from `Prepared` on, and `CertificatesReady`'s message while no object drives the rotation.
 - **A tunnel client certificate leaked:** rotate the tunnel CA, which also restarts the sidecars to cut the sessions already open ([staged-credential-rotation](decisions/staged-credential-rotation.md)); not built.
 - **The cluster CA key leaked or the CA expires:** rotate the trust anchor, not built.
   Start it, add the new bundle to every node (`/etc/kubernetes/pki/ca.crt` and the certificate authority in `/etc/kubernetes/kubelet.conf`), complete it.

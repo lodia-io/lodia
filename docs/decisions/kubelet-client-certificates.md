@@ -58,7 +58,7 @@ Built; `api/v1alpha1/controlplane_types.go`, `internal/controller/workloads/rend
   An approval cannot be taken back, so beside a binding that still covers a node, a platform's approver can deny only by winning a race with `csrapproving` ([validation.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/certificates/validation/validation.go#L254-L265), [#L291-L322](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/certificates/validation/validation.go#L291-L322)).
 - **A lifetime a platform may lengthen.**
   No project restricts the direction: Gardener and OpenShift fix 720h and HyperShift 17520h, while kubeadm, Cluster API, Kamaji and k0s leave a year and take any value.
-  A longer lifetime would outlast the client CA rotation's 30-day wait, and nothing asks for it.
+  A longer lifetime would outlast the 30 days a client CA rotation that keeps the old kubelet signers certifies each under the new CA, and nothing asks for it.
 - **A node identity the cloud vouches for.**
   It needs a cloud identity per machine: GKE checks the vTPM and the instance group, AKS's bootstrap request carries the VM's resource ID and IMDS attested data ([credential.proto](https://github.com/Azure/aks-secure-tls-bootstrap/blob/eae0e5d9b59b60f812a0a95373c6aa82304a1de1/service/proto/akssecuretlsbootstrap/v1/credential.proto#L12-L29)), and EKS gives a node no certificate at all, only tokens from the instance's role.
 - **Nodes created by the control plane instead of the kubelet.**
@@ -77,7 +77,7 @@ Built; `api/v1alpha1/controlplane_types.go`, `internal/controller/workloads/rend
   The controller manager that signs a new one is the one held, so such a node cannot come back while the hold lasts, and the hold has no end of its own while the nodes whose certificates expired are at least the share `health.nodeLeaseFailureFraction` sets of the nodes that count; `spec.health.holdControllerManager: false` ends it, and such a node can ask for a new certificate only with a bootstrap credential ([operations](../operations.md#nodes-cut-off-from-the-control-plane)).
   A cut longer than a tenth of a certificate's lifetime can do it, 3 days of the 30, and a shorter lifetime shortens the cut a node survives.
 - **A node leaves** when its CSRs are no longer approved and its Node is deleted; its access ends with its certificate, at most one lifetime after its last approved renewal, and until then a kubelet that restarts registers its Node again.
-- **The client CA rotation waits `certs.KubeletClientLifetime`**, 30 days, whatever lifetime a platform sets, since the wait is the longest lifetime admitted.
+- **A client CA rotation that keeps the old kubelet signers certifies each for `certs.KubeletClientLifetime` and an hour**, whatever lifetime a platform sets, since 30 days is the longest lifetime admitted.
 
 ## Code
 

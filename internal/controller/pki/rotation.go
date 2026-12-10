@@ -419,7 +419,7 @@ func (r *Reconciler) certify(t *tenant, bundle *corev1.Secret) ([]*x509.Certific
 	for _, pem := range [][]byte{data(stored, lodiav1alpha1.TLSCertKey), data(stored, replacedKey), data(bundle, lodiav1alpha1.CACertKey)} {
 		list, _ := certs.ParseCerts(pem)
 		for _, c := range list {
-			if c.IsCA && c.MaxPathLenZero && certs.Verify(c, old, t.now) == nil && !slices.ContainsFunc(signers, c.Equal) {
+			if t.signs(old, c) && !slices.ContainsFunc(signers, c.Equal) {
 				signers = append(signers, c)
 			}
 		}
@@ -664,6 +664,9 @@ func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rota
 		status.distrust = at(distrust)
 		status.ready.Reason = lodiav1alpha1.ReasonPrepared
 		status.ready.Message = fmt.Sprintf("everything Lodia issues is of the new client CA %s; both CAs are trusted until %s", ca.Subject.CommonName, distrust.UTC().Format(time.RFC3339))
+		if left.request.revoke {
+			status.ready.Message += ", when the old kubelet signers leave with the old CA: " + revokedNodes("before then")
+		}
 	default:
 		status.start = at(ca.NotBefore.Add(certs.Backdate))
 		if !left.request.distrust.IsZero() {
@@ -674,12 +677,26 @@ func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rota
 		if err == nil && published.After(stamp) && !owed {
 			status.completion = at(published)
 			status.ready = metav1.Condition{Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted, Message: "nothing trusts the old client CA; kubelet certificates issued before work until their kubelets renew them, thirty days at most"}
+			if left.request.revoke {
+				status.ready.Message = "nothing trusts the old client CA or the kubelet signers it signed; every node whose certificate one of them signed joins again, and spec.health.holdControllerManager goes back to true once they have"
+			}
 			break
 		}
 		status.ready.Reason = lodiav1alpha1.ReasonCompleting
 		status.ready.Message = "the old client CA has left " + t.secret(lodiav1alpha1.ClientCASecret) + "; " + t.checkState()
+		if left.request.revoke {
+			status.ready.Message = "the old client CA has left " + t.secret(lodiav1alpha1.ClientCASecret) + " with the old kubelet signers: " + revokedNodes("if it is not") + "; " + t.checkState()
+		}
 	}
 	return status
+}
+
+// revokedNodes is what a rotation that revokes the old kubelet signers asks
+// of the ControlPlane's owner: Health holds the controller manager, which
+// signs the certificates of the nodes that join again, while most nodes are
+// silent, as those the old signers signed are once they leave.
+func revokedNodes(when string) string {
+	return "every node whose certificate one of them signed is refused until it joins again, and while those are most of the nodes Health holds the controller manager, which signs the certificates of the nodes that join, so set spec.health.holdControllerManager to false " + when + ", and back to true once they have joined"
 }
 
 // checkState says what the check of the tenant's ConfigMap waits for, from
@@ -755,10 +772,15 @@ func (r *Reconciler) controlPlaneGone(ctx context.Context, key types.NamespacedN
 }
 
 // rotationNote is what CertificatesReady's True message adds while a rotation
-// is under way that no object drives: it runs to its end from the Secrets.
+// is under way that no object drives: it runs to its end from the Secrets,
+// and one that revokes the old kubelet signers says what that asks.
 func (t *tenant) rotationNote() string {
 	if !t.unattended() {
 		return ""
 	}
-	return "; a rotation of the client CA is under way that no CredentialRotation drives: it runs to its end from " + strings.Join([]string{t.name(clientCANext), t.name("cakey-" + clientCA)}, " and ")
+	note := "; a rotation of the client CA is under way that no CredentialRotation drives: it runs to its end from " + strings.Join([]string{t.name(clientCANext), t.name("cakey-" + clientCA)}, " and ")
+	if t.rotated().request.revoke {
+		note += ", and the old kubelet signers leave with the old CA: " + revokedNodes("before then")
+	}
+	return note
 }
