@@ -62,7 +62,7 @@ func (r *Reconciler) trust(ctx context.Context, t *tenant) (string, bool, error)
 	if len(trusted) == 0 {
 		return "", true, nil
 	}
-	refused, missing, err := r.publish(ctx, t, encoded, trusted)
+	refused, missing, err := r.publish(ctx, t, trusted)
 	switch {
 	case refused != "":
 		return refused, true, err
@@ -79,14 +79,14 @@ func (r *Reconciler) trust(ctx context.Context, t *tenant) (string, bool, error)
 	return "", true, nil
 }
 
-// publish writes encoded, the bundle, into client-ca-file of the tenant's
-// ConfigMap as lodia:operator where that holds other certificates than
-// trusted, with a merge patch of that key alone, and never deletes the
-// ConfigMap, whose readers keep the trust they last loaded while it is absent
-// (https://github.com/kubernetes/kubernetes/issues/140130). It returns the
-// tenant's refusal, and whether the ConfigMap is missing, which kube-apiserver
-// writes again and which leaves the check owed.
-func (r *Reconciler) publish(ctx context.Context, t *tenant, encoded []byte, trusted []*x509.Certificate) (string, bool, error) {
+// publish writes trusted, the bundle's certificates and nothing else of it,
+// into client-ca-file of the tenant's ConfigMap as lodia:operator where that
+// does not hold exactly them, with a merge patch of that key alone, and never
+// deletes the ConfigMap, whose readers keep the trust they last loaded while
+// it is absent (https://github.com/kubernetes/kubernetes/issues/140130). It
+// returns the tenant's refusal, and whether the ConfigMap is missing, which
+// kube-apiserver writes again and which leaves the check owed.
+func (r *Reconciler) publish(ctx context.Context, t *tenant, trusted []*x509.Certificate) (string, bool, error) {
 	operator, err := r.clientOf(client.ObjectKeyFromObject(t.cp), t.existing[t.secret(lodiav1alpha1.LodiaKubeconfigSecret)].Data[lodiav1alpha1.KubeconfigKey])
 	if err != nil {
 		return "", false, err
@@ -95,8 +95,11 @@ func (r *Reconciler) publish(ctx context.Context, t *tenant, encoded []byte, tru
 	defer cancel()
 	body, err := operator.Do(ctx, operator.Get().Prefix("api", "v1").Namespace(metav1.NamespaceSystem).Resource("configmaps").Name(trustConfigMap))
 	if err == nil && !holdsExactly(body, trusted) {
-		var patch []byte
-		if patch, err = json.Marshal(map[string]any{"data": map[string]string{clientCAFile: string(encoded)}}); err != nil {
+		var file, patch []byte
+		if file, err = cert.EncodeCertificates(trusted...); err != nil {
+			return "", false, err
+		}
+		if patch, err = json.Marshal(map[string]any{"data": map[string]string{clientCAFile: string(file)}}); err != nil {
 			return "", false, err
 		}
 		_, err = operator.Do(ctx, operator.Patch(types.MergePatchType).Prefix("api", "v1").Namespace(metav1.NamespaceSystem).Resource("configmaps").Name(trustConfigMap).

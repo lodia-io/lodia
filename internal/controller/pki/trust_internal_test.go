@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -79,6 +80,10 @@ func TestACheckOfTheConfigMapDecidesAccessReadyOnlyOnAnAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	key, err := certs.KeyPEM(ca.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
 	holding := func(file string) func(http.ResponseWriter) {
 		return func(w http.ResponseWriter) {
 			w.Header().Set("Content-Type", "application/json")
@@ -99,9 +104,11 @@ func TestACheckOfTheConfigMapDecidesAccessReadyOnlyOnAnAnswer(t *testing.T) {
 		{"the ConfigMap missing", status(http.StatusNotFound, metav1.StatusReasonNotFound), nil, boundNow, false},
 		{"the write without an answer", another, unanswered, kept, true},
 		{"the write refused", another, status(http.StatusUnprocessableEntity, metav1.StatusReasonInvalid), refusedNow, true},
+		{"the write made", another, holding(string(pem)), boundNow, false},
 		{"the ConfigMap holding the bundle", holding(string(pem)), nil, boundNow, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			var written []string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case strings.Contains(r.URL.Path, "/clusterrolebindings/"):
@@ -110,6 +117,13 @@ func TestACheckOfTheConfigMapDecidesAccessReadyOnlyOnAnAnswer(t *testing.T) {
 				case r.Method == http.MethodGet:
 					c.read(w)
 				case r.Method == http.MethodPatch && c.patch != nil:
+					var patch struct {
+						Data map[string]string `json:"data"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+						t.Error(err)
+					}
+					written = append(written, patch.Data["client-ca-file"])
 					c.patch(w)
 				default:
 					t.Errorf("the check sent %s %s", r.Method, r.URL.Path)
@@ -122,7 +136,7 @@ func TestACheckOfTheConfigMapDecidesAccessReadyOnlyOnAnAnswer(t *testing.T) {
 			cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ClientTrustReductionTime: &metav1.Time{Time: stamp}}}
 			bundle := &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{lodiav1alpha1.ClientTrustReductionTimeAnnotation: stamp.Format(time.RFC3339)}},
-				Data:       map[string][]byte{lodiav1alpha1.CACertKey: pem},
+				Data:       map[string][]byte{lodiav1alpha1.CACertKey: append(slices.Clone(pem), key...)},
 			}
 			tn := &tenant{cp: cp, now: stamp.Add(time.Hour), writeErr: errors.New("an earlier write failed"), existing: map[string]*corev1.Secret{
 				lodiav1alpha1.LodiaKubeconfigSecret.Name(cp.Name): {Data: map[string][]byte{lodiav1alpha1.KubeconfigKey: kubeconfigFor(t, server.URL)}},
@@ -134,6 +148,11 @@ func TestACheckOfTheConfigMapDecidesAccessReadyOnlyOnAnAnswer(t *testing.T) {
 			}
 			if !equality.Semantic.DeepEqual(got, c.want) {
 				t.Errorf("AccessReady is %+v, want %+v", got, c.want)
+			}
+			for _, file := range written {
+				if file != string(pem) {
+					t.Errorf("the check wrote %q into client-ca-file, want the bundle's certificates alone, %q", file, pem)
+				}
 			}
 		})
 	}
