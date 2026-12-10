@@ -710,14 +710,15 @@ func (r *Reconciler) clientCAs(ctx context.Context, t *tenant) error {
 }
 
 // reduction is the time the client CA bundle carries once the pass writes
-// kept: where kept drops a root of the stored bundle but a request CA past its
-// day, since a root is a trust anchor whose connections only a restart of the
-// API server ends, or where no stored bundle carries a time, since nothing
-// would tell whether it dropped one, the pass's own or a second past the
-// later of the stored one and the stored published time when that is later,
-// since the API server's template never takes an earlier time and a
-// published time later than the stamp owes no check; the stored one
-// otherwise.
+// kept: where kept drops a root, a self-issued certificate, of the stored
+// bundle but a request CA past its day, since a root is a trust anchor whose
+// connections only a restart of the API server ends, and kube-apiserver
+// trusts one without checking its self-signature, or where no stored bundle
+// carries a time, since nothing would tell whether it dropped one, the pass's
+// own or a second past the later of the stored one and the stored published
+// time when that is later, since the API server's template never takes an
+// earlier time and a published time later than the stamp owes no check; the
+// stored one otherwise.
 func (t *tenant) reduction(stored *corev1.Secret, kept, past []*x509.Certificate) string {
 	now := t.now.UTC()
 	if stored == nil {
@@ -727,7 +728,7 @@ func (t *tenant) reduction(stored *corev1.Secret, kept, past []*x509.Certificate
 	at, err := time.Parse(time.RFC3339, value)
 	previous, _ := certs.ParseCerts(data(stored, lodiav1alpha1.CACertKey))
 	if err == nil && !slices.ContainsFunc(previous, func(c *x509.Certificate) bool {
-		return c.CheckSignatureFrom(c) == nil && !slices.ContainsFunc(kept, c.Equal) && !slices.ContainsFunc(past, c.Equal)
+		return bytes.Equal(c.RawIssuer, c.RawSubject) && !slices.ContainsFunc(kept, c.Equal) && !slices.ContainsFunc(past, c.Equal)
 	}) {
 		return value
 	}
