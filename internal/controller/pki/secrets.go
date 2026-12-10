@@ -196,10 +196,10 @@ type tenant struct {
 	// that the pass found while neither a usable kubelet signer nor a client
 	// CA bundle that holds a certificate exists, 0 for none.
 	signerWithoutBundle int
-	// rotation is the client CA's, and check what the check of the tenant's
-	// ConfigMap waits for, or how it was refused.
-	rotation rotation
-	check    string
+	// clientRotation is the client CA's rotation, and check what the check of
+	// the tenant's ConfigMap waits for, or how it was refused.
+	clientRotation rotation
+	check          string
 	// writeErr is the pass's first failed write, joined with the failed late
 	// writes'. No write follows it but the other late writes, and pending
 	// names what the pass had to change but did not write.
@@ -664,7 +664,7 @@ func (r *Reconciler) notice(t *tenant, ca *x509.Certificate) {
 func (r *Reconciler) clientCAs(ctx context.Context, t *tenant) error {
 	signerName := t.secret(lodiav1alpha1.KubeletSignerSecret)
 	signer := t.signer(t.existing[signerName])
-	rot := &t.rotation
+	rot := &t.clientRotation
 	if rot.promoting {
 		signer = rot.stagedSigner
 	}
@@ -849,7 +849,7 @@ func (t *tenant) signer(s *corev1.Secret) *certs.Certificate {
 // kubelet signer: one the client CA signed, or, while the CA a promotion
 // replaced is on the record, one that CA signed, which then leaves with it.
 func (t *tenant) isSigner(c *x509.Certificate) bool {
-	return t.signs(t.cas[clientCA].Cert, c) || slices.ContainsFunc(t.rotation.replaced, func(old *x509.Certificate) bool { return t.signs(old, c) })
+	return t.signs(t.cas[clientCA].Cert, c) || slices.ContainsFunc(t.clientRotation.replaced, func(old *x509.Certificate) bool { return t.signs(old, c) })
 }
 
 func (t *tenant) signs(ca, c *x509.Certificate) bool {
@@ -1015,7 +1015,7 @@ func (r *Reconciler) bundle(ctx context.Context, t *tenant, name string, bundle 
 // time, whatever the limit.
 func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs.Certificate) ([]*x509.Certificate, []*x509.Certificate) {
 	bundle := []*x509.Certificate{t.cas[clientCA].Cert}
-	rot := &t.rotation
+	rot := &t.clientRotation
 	held := []*certs.Certificate{signer, pending, stored}
 	if !rot.promoting {
 		held = append(held, rot.staged, rot.stagedSigner)

@@ -90,11 +90,13 @@ func (q request) lowered(start time.Time, grace *int64) request {
 	return q
 }
 
-// rotation is the rotation of a ControlPlane's client CA: what the pass found
-// and what it does.
+// rotation is the rotation of one credential of a ControlPlane: what the pass
+// found and what it does.
 type rotation struct {
-	// objects are the ControlPlane's CredentialRotations of the client CA.
-	objects []lodiav1alpha1.CredentialRotation
+	// credential is the credential it replaces, and objects the ControlPlane's
+	// CredentialRotations of that credential.
+	credential lodiav1alpha1.RotationCredential
+	objects    []lodiav1alpha1.CredentialRotation
 	// staged and stagedSigner are the CA and the kubelet signer
 	// <cp>-cakey-client-next holds, nil unless both can be used, and next the
 	// request it carries; held is the request <cp>-cakey-client carries.
@@ -160,8 +162,8 @@ func marked(o *lodiav1alpha1.CredentialRotation) bool {
 	return ok
 }
 
-// rotationsIn lists the CredentialRotations of the client CA that name the
-// ControlPlane, through reader: the manager's cache, which holds the kind
+// rotationsIn lists the CredentialRotations that name the ControlPlane, of
+// every credential, through reader: the manager's cache, which holds the kind
 // whole, or the API server.
 func rotationsIn(ctx context.Context, reader client.Reader, namespace, name string) ([]lodiav1alpha1.CredentialRotation, error) {
 	var list lodiav1alpha1.CredentialRotationList
@@ -169,14 +171,28 @@ func rotationsIn(ctx context.Context, reader client.Reader, namespace, name stri
 		return nil, err
 	}
 	return slices.DeleteFunc(list.Items, func(o lodiav1alpha1.CredentialRotation) bool {
-		return o.Spec.ControlPlaneRef.Name != name || o.Spec.Credential != lodiav1alpha1.RotationCredentialClientCA
+		return o.Spec.ControlPlaneRef.Name != name
 	}), nil
 }
 
-// readRotation reads the rotation from <cp>-cakey-client-next and
+// of keeps the objects of credential: a rotation of one credential never
+// drives, starts, takes over or refuses an object of another.
+func of(objects []lodiav1alpha1.CredentialRotation, credential lodiav1alpha1.RotationCredential) []lodiav1alpha1.CredentialRotation {
+	return slices.DeleteFunc(slices.Clone(objects), func(o lodiav1alpha1.CredentialRotation) bool {
+		return o.Spec.Credential != credential
+	})
+}
+
+// rotations are the ControlPlane's rotations, one per credential.
+func (t *tenant) rotations() []*rotation {
+	return []*rotation{&t.clientRotation}
+}
+
+// readRotation reads the client CA's rotation from <cp>-cakey-client-next and
 // <cp>-cakey-client as the pass found them.
 func (t *tenant) readRotation() {
-	rot := &t.rotation
+	rot := &t.clientRotation
+	rot.credential = lodiav1alpha1.RotationCredentialClientCA
 	next := t.existing[t.name(clientCANext)]
 	rot.staged, rot.stagedSigner = t.readStaged(next)
 	rot.next = readRequest(next)
@@ -225,33 +241,34 @@ func (t *tenant) replacedBy(key *corev1.Secret, staged *x509.Certificate) []*x50
 	})
 }
 
-// decide decides which object drives the rotation, the one a Secret names
-// with no final condition, and, with none, which starts one or takes the one
-// under way over: the oldest candidate, an object of no final condition and
-// no mark that no Secret names, created no earlier than the ControlPlane, that
-// the admission policy checked, and, for a take-over, that asks for the same
+// decide decides, among the objects of rot's credential, which drives the
+// rotation, the one a Secret of that credential names with no final
+// condition, and, with none, which starts one or takes the one under way
+// over: the oldest candidate, an object of no final condition and no mark
+// that no Secret names, created no earlier than the ControlPlane, that the
+// admission policy checked, and, for a take-over, that asks for the same
 // kubelet certificates. A start or a take-over is decided on a list read
 // live, so that an object whose final condition or mark the cache does not
 // show yet starts nothing.
-func (r *Reconciler) decide(ctx context.Context, t *tenant, objects []lodiav1alpha1.CredentialRotation) error {
-	rot := &t.rotation
-	rot.objects = objects
-	if t.findDriver(); rot.driver != nil || !slices.ContainsFunc(objects, t.candidate) {
+func (r *Reconciler) decide(ctx context.Context, t *tenant, rot *rotation, objects []lodiav1alpha1.CredentialRotation) error {
+	rot.objects = of(objects, rot.credential)
+	candidate := func(o lodiav1alpha1.CredentialRotation) bool { return t.candidate(rot, o) }
+	if t.findDriver(rot); rot.driver != nil || !slices.ContainsFunc(rot.objects, candidate) {
 		return nil
 	}
 	live, err := rotationsIn(ctx, r.Reader, t.cp.Namespace, t.cp.Name)
 	if err != nil {
 		return err
 	}
-	rot.objects = live
-	if t.findDriver(); rot.driver != nil {
+	rot.objects = of(live, rot.credential)
+	if t.findDriver(rot); rot.driver != nil {
 		return nil
 	}
 	revoke := rot.request().revoke
 	var oldest *lodiav1alpha1.CredentialRotation
 	for i := range rot.objects {
 		o := &rot.objects[i]
-		if !t.candidate(*o) {
+		if !candidate(*o) {
 			continue
 		}
 		why, err := unenforced(ctx, r.Reader, lodiav1alpha1.CredentialRotationPolicy, "the object", o.CreationTimestamp.Time, r.PolicyGrace)
@@ -279,8 +296,7 @@ func (r *Reconciler) decide(ctx context.Context, t *tenant, objects []lodiav1alp
 	return nil
 }
 
-func (t *tenant) findDriver() {
-	rot := &t.rotation
+func (t *tenant) findDriver(rot *rotation) {
 	rot.driver = nil
 	q := rot.request()
 	for i := range rot.objects {
@@ -290,8 +306,8 @@ func (t *tenant) findDriver() {
 	}
 }
 
-func (t *tenant) candidate(o lodiav1alpha1.CredentialRotation) bool {
-	return !final(&o, t.cp) && !marked(&o) && o.UID != t.rotation.next.uid && o.UID != t.rotation.held.uid
+func (t *tenant) candidate(rot *rotation, o lodiav1alpha1.CredentialRotation) bool {
+	return !final(&o, t.cp) && !marked(&o) && o.UID != rot.next.uid && o.UID != rot.held.uid
 }
 
 func older(a, b *lodiav1alpha1.CredentialRotation) bool {
@@ -330,7 +346,7 @@ func (t *tenant) readStaged(s *corev1.Secret) (*certs.Certificate, *certs.Certif
 // writes Revoke into the request, since no old kubelet signer was kept. A
 // client CA that cannot sign is not written.
 func (r *Reconciler) clientCA(ctx context.Context, t *tenant, name string, key *corev1.Secret, c *certs.Certificate) (*certs.Certificate, error) {
-	rot := &t.rotation
+	rot := &t.clientRotation
 	var content map[string][]byte
 	if c != nil && t.now.Before(c.Cert.NotAfter) {
 		content = map[string][]byte{lodiav1alpha1.TLSCertKey: key.Data[lodiav1alpha1.TLSCertKey], lodiav1alpha1.TLSPrivateKeyKey: key.Data[lodiav1alpha1.TLSPrivateKeyKey]}
@@ -409,7 +425,7 @@ func (r *Reconciler) clientCA(ctx context.Context, t *tenant, name string, key *
 // API servers trust, which a rotation adds to and never writes of its own
 // making.
 func (r *Reconciler) trustStaged(ctx context.Context, t *tenant) error {
-	rot := &t.rotation
+	rot := &t.clientRotation
 	stored := t.existing[t.secret(lodiav1alpha1.ClientCASecret)]
 	kept, _ := certs.ParseCerts(data(stored, lodiav1alpha1.CACertKey))
 	if rot.staged == nil || len(kept) == 0 {
@@ -495,7 +511,7 @@ func (r *Reconciler) certify(t *tenant, bundle *corev1.Secret) ([]*x509.Certific
 	for _, pem := range [][]byte{data(stored, lodiav1alpha1.TLSCertKey), data(stored, replacedKey), data(bundle, lodiav1alpha1.CACertKey)} {
 		list, _ := certs.ParseCerts(pem)
 		for _, c := range list {
-			if slices.ContainsFunc(t.rotation.replaced, func(old *x509.Certificate) bool { return t.signs(old, c) }) && !slices.ContainsFunc(signers, c.Equal) {
+			if slices.ContainsFunc(t.clientRotation.replaced, func(old *x509.Certificate) bool { return t.signs(old, c) }) && !slices.ContainsFunc(signers, c.Equal) {
 				signers = append(signers, c)
 			}
 		}
@@ -531,7 +547,7 @@ func (r *Reconciler) promote(ctx context.Context, t *tenant) {
 // deleted it already, and one that holds no CA and signer PKI can use is
 // deleted while no rotation starts.
 func (r *Reconciler) stagedCA(ctx context.Context, t *tenant) error {
-	rot := &t.rotation
+	rot := &t.clientRotation
 	name := t.name(clientCANext)
 	s := t.existing[name]
 	var content map[string][]byte
@@ -600,7 +616,7 @@ func (t *tenant) rotated() rotated {
 // unattended says whether a rotation is under way that no object drives.
 func (t *tenant) unattended() bool {
 	left := t.rotated()
-	return (left.staged != nil || len(left.replaced) > 0) && !slices.ContainsFunc(t.rotation.objects, func(o lodiav1alpha1.CredentialRotation) bool {
+	return (left.staged != nil || len(left.replaced) > 0) && !slices.ContainsFunc(t.clientRotation.objects, func(o lodiav1alpha1.CredentialRotation) bool {
 		return o.UID == left.request.uid && !final(&o, t.cp)
 	})
 }
@@ -618,17 +634,26 @@ func waiting(reason, message string, o *lodiav1alpha1.CredentialRotation) rotati
 	}
 }
 
-// reportRotations writes the Ready of each object with no final condition:
-// the driver's from the Secrets as the pass leaves them; RecordLost to one
-// decided before that no Secret names; and, to the others, the refusal that
-// is theirs, or the wait of the one that would start a rotation the pass could
-// not stage, or take one over that the pass could not record on
-// <cp>-cakey-client, whose key cannot be read; a take-over whose write failed
-// is the next pass's. Only an object that asks for other kubelet certificates
-// than the rotation under way is refused for it. PKI marks an object before it
-// writes it a final refusal, and the driver once a Secret names it.
+// reportRotations writes the Ready of the objects of each credential.
 func (r *Reconciler) reportRotations(ctx context.Context, t *tenant) error {
-	rot := &t.rotation
+	var errs []error
+	for _, rot := range t.rotations() {
+		errs = append(errs, r.reportRotation(ctx, t, rot))
+	}
+	return errors.Join(errs...)
+}
+
+// reportRotation writes the Ready of each object of rot's credential with no
+// final condition: the driver's from the Secrets as the pass leaves them;
+// RecordLost to one decided before that no Secret names; and, to the others,
+// the refusal that is theirs, or the wait of the one that would start a
+// rotation the pass could not stage, or take one over that the pass could not
+// record on <cp>-cakey-client, whose key cannot be read; a take-over whose
+// write failed is the next pass's. Only an object that asks for other kubelet
+// certificates than the rotation under way is refused for it. PKI marks an
+// object before it writes it a final refusal, and the driver once a Secret
+// names it.
+func (r *Reconciler) reportRotation(ctx context.Context, t *tenant, rot *rotation) error {
 	left := t.rotated()
 	driver := slices.IndexFunc(rot.objects, func(o lodiav1alpha1.CredentialRotation) bool {
 		return o.UID == left.request.uid && !final(&o, t.cp)
@@ -727,8 +752,8 @@ func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rota
 		trusted, _ := certs.ParseCerts(data(bundle, lodiav1alpha1.CACertKey))
 		if slices.ContainsFunc(trusted, left.staged.Cert.Equal) && slices.ContainsFunc(trusted, left.stagedSigner.Cert.Equal) {
 			status.ready.Message = fmt.Sprintf("%s trusts the new client CA %s and its kubelet signer; the new CA takes the old one's place once the bundle has held both unchanged long enough for every API server to trust them", t.secret(lodiav1alpha1.ClientCASecret), left.staged.Cert.Subject.CommonName)
-			if !t.rotation.promotion.IsZero() {
-				status.ready.Message = fmt.Sprintf("%s trusts the new client CA %s and its kubelet signer; the new CA takes the old one's place at %s", t.secret(lodiav1alpha1.ClientCASecret), left.staged.Cert.Subject.CommonName, t.rotation.promotion.UTC().Format(time.RFC3339))
+			if !t.clientRotation.promotion.IsZero() {
+				status.ready.Message = fmt.Sprintf("%s trusts the new client CA %s and its kubelet signer; the new CA takes the old one's place at %s", t.secret(lodiav1alpha1.ClientCASecret), left.staged.Cert.Subject.CommonName, t.clientRotation.promotion.UTC().Format(time.RFC3339))
 			}
 		} else {
 			status.ready.Message = fmt.Sprintf("the new client CA %s and its kubelet signer are staged in %s; %s trusts them next", left.staged.Cert.Subject.CommonName, t.name(clientCANext), t.secret(lodiav1alpha1.ClientCASecret))
