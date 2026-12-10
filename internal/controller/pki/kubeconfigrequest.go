@@ -148,7 +148,7 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	if why, err := unenforced(ctx, r.Reader, lodiav1alpha1.KubeconfigRequestPolicy, "the request", kr.CreationTimestamp.Time, r.PolicyGrace); err != nil {
 		return ctrl.Result{}, err
 	} else if why != "" {
-		return notReady(lodiav1alpha1.ReasonPolicyNotEnforced, "the admission policy "+lodiav1alpha1.KubeconfigRequestPolicy+" was not enforced when this request was created: "+why+"; nothing is issued for it, create another once the policy is in place")
+		return notReady(lodiav1alpha1.ReasonPolicyNotEnforced, "PKI cannot tell whether the admission policy "+lodiav1alpha1.KubeconfigRequestPolicy+" checked this request: "+why+"; nothing is issued for it, create another once the policy is in place")
 	}
 	csr, why := parseRequest(kr.Spec.Request)
 	if why != "" {

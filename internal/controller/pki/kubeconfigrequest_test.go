@@ -537,8 +537,8 @@ func TestARequestTheAdmissionPolicyMayNotHaveCheckedIsNotEnforcedForGood(t *test
 			reconcileRequest(t, r, kr)
 			kr = freshRequest(t, kr)
 			expectReady(t, kr, metav1.ConditionFalse, lodiav1alpha1.ReasonPolicyNotEnforced)
-			if got := meta.FindStatusCondition(kr.Status.Conditions, lodiav1alpha1.ConditionReady).Message; !strings.Contains(got, c.message+";") {
-				t.Errorf("Ready says %q, want %q", got, c.message)
+			if got := meta.FindStatusCondition(kr.Status.Conditions, lodiav1alpha1.ConditionReady).Message; !strings.HasPrefix(got, "PKI cannot tell whether the admission policy kubeconfigrequests.lodia.io checked this request: ") || !strings.Contains(got, c.message+"; nothing is issued for it, create another once the policy is in place") {
+				t.Errorf("Ready says %q, want that PKI cannot tell whether the policy checked the request, as %q says", got, c.message)
 			}
 
 			restorePolicy(t)
