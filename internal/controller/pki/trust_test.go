@@ -370,7 +370,7 @@ func TestACheckOwedToATimeAheadOfTheClockEnds(t *testing.T) {
 }
 
 func TestNoCheckIsMadeForABundleGoneOrWithoutACertificate(t *testing.T) {
-	cp, admin, r, now, stamp, _, _ := owingTenant(t, "pki-trust-no-bundle")
+	cp, admin, r, now, stamp, bundle, _ := owingTenant(t, "pki-trust-no-bundle")
 	reportRolledFor(t, cp, stamp, nil)
 	now.SetTime(stamp.Add(time.Hour))
 	r.Client = failingApply{Client: controller, secret: "dev-client-ca"}
@@ -379,6 +379,13 @@ func TestNoCheckIsMadeForABundleGoneOrWithoutACertificate(t *testing.T) {
 		name   string
 		change func()
 	}{
+		{"a bundle whose certificates do not all parse", func() {
+			s := secretOf(t, cp, "dev-client-ca")
+			s.Data = map[string][]byte{lodiav1alpha1.CACertKey: append(mustBundle(t, bundle...), "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"...)}
+			if err := k8s.Update(t.Context(), s); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{"a bundle without a certificate", func() {
 			s := secretOf(t, cp, "dev-client-ca")
 			s.Data = map[string][]byte{lodiav1alpha1.CACertKey: nil}

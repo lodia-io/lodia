@@ -4,9 +4,10 @@
 package pki
 
 import (
+	"context"
 	"crypto/x509"
 	"encoding/json"
-	"errors"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -17,6 +18,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/util/cert"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
@@ -91,21 +97,26 @@ func TestACheckOfTheConfigMapDecidesAccessReadyOnlyOnAnAnswer(t *testing.T) {
 		}
 	}
 	another := holding("")
+	binding := metav1.Condition{Type: kept.Type, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonBinding, Message: "the tenant has not confirmed the bindings since its API server became ready; the error is in the log", ObservedGeneration: 2}
 	refusedNow := metav1.Condition{Type: kept.Type, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: bound + "; " + refused}
 	boundNow := metav1.Condition{Type: kept.Type, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonBound, Message: bound}
 	for _, c := range []struct {
 		name        string
+		kept        []metav1.Condition
 		read, patch func(http.ResponseWriter)
 		want        metav1.Condition
 		fails       bool
+		published   int
 	}{
-		{"the read without an answer", unanswered, nil, kept, true},
-		{"the read refused", status(http.StatusForbidden, metav1.StatusReasonForbidden), nil, refusedNow, true},
-		{"the ConfigMap missing", status(http.StatusNotFound, metav1.StatusReasonNotFound), nil, boundNow, false},
-		{"the write without an answer", another, unanswered, kept, true},
-		{"the write refused", another, status(http.StatusUnprocessableEntity, metav1.StatusReasonInvalid), refusedNow, true},
-		{"the write made", another, holding(string(pem)), boundNow, false},
-		{"the ConfigMap holding the bundle", holding(string(pem)), nil, boundNow, false},
+		{"the read without an answer", []metav1.Condition{kept}, unanswered, nil, kept, true, 0},
+		{"the read without an answer over a False AccessReady", []metav1.Condition{binding}, unanswered, nil, boundNow, true, 0},
+		{"the read without an answer and no AccessReady", nil, unanswered, nil, boundNow, true, 0},
+		{"the read refused", []metav1.Condition{kept}, status(http.StatusForbidden, metav1.StatusReasonForbidden), nil, refusedNow, true, 0},
+		{"the ConfigMap missing", []metav1.Condition{kept}, status(http.StatusNotFound, metav1.StatusReasonNotFound), nil, boundNow, false, 0},
+		{"the write without an answer", []metav1.Condition{kept}, another, unanswered, kept, true, 0},
+		{"the write refused", []metav1.Condition{kept}, another, status(http.StatusUnprocessableEntity, metav1.StatusReasonInvalid), refusedNow, true, 0},
+		{"the write made", []metav1.Condition{kept}, another, holding(string(pem)), boundNow, false, 1},
+		{"the ConfigMap holding the bundle", []metav1.Condition{kept}, holding(string(pem)), nil, boundNow, false, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var written []string
@@ -132,27 +143,79 @@ func TestACheckOfTheConfigMapDecidesAccessReadyOnlyOnAnAnswer(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", Generation: 2}}
-			cp.Status.Conditions = []metav1.Condition{kept, {Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, ObservedGeneration: 2}}
+			cp.Status.Conditions = append(slices.Clone(c.kept), metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, ObservedGeneration: 2})
 			cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ClientTrustReductionTime: &metav1.Time{Time: stamp}}}
 			bundle := &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{lodiav1alpha1.ClientTrustReductionTimeAnnotation: stamp.Format(time.RFC3339)}},
 				Data:       map[string][]byte{lodiav1alpha1.CACertKey: append(slices.Clone(pem), key...)},
 			}
-			tn := &tenant{cp: cp, now: stamp.Add(time.Hour), writeErr: errors.New("an earlier write failed"), existing: map[string]*corev1.Secret{
+			tn := &tenant{cp: cp, now: stamp.Add(time.Hour), existing: map[string]*corev1.Secret{
 				lodiav1alpha1.LodiaKubeconfigSecret.Name(cp.Name): {Data: map[string][]byte{lodiav1alpha1.KubeconfigKey: kubeconfigFor(t, server.URL)}},
 				lodiav1alpha1.ClientCASecret.Name(cp.Name):        bundle,
 			}}
-			got, err := (&Reconciler{SignerPropagation: 5 * time.Minute}).access(t.Context(), tn)
+			published := 0
+			applies := interceptor.NewClient(fake.NewClientBuilder().Build(), interceptor.Funcs{Apply: func(context.Context, client.WithWatch, runtime.ApplyConfiguration, ...client.ApplyOption) error {
+				published++
+				return nil
+			}})
+			got, err := (&Reconciler{Client: applies, SignerPropagation: 5 * time.Minute}).access(t.Context(), tn)
 			if (err != nil) != c.fails {
 				t.Errorf("the pass returned %v", err)
 			}
 			if !equality.Semantic.DeepEqual(got, c.want) {
 				t.Errorf("AccessReady is %+v, want %+v", got, c.want)
 			}
+			if published != c.published {
+				t.Errorf("the pass applied the bundle %d times, want %d", published, c.published)
+			}
 			for _, file := range written {
 				if file != string(pem) {
 					t.Errorf("the check wrote %q into client-ca-file, want the bundle's certificates alone, %q", file, pem)
 				}
+			}
+		})
+	}
+}
+
+func TestHoldsExactlyReadsClientCAFileAsKubeAPIServerDoes(t *testing.T) {
+	var cas []*certs.Certificate
+	for _, name := range []string{"client-ca@1", "kubelet-signer@1", "someone-ca@1"} {
+		ca, err := certs.NewCA(name, time.Now(), time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cas = append(cas, ca)
+	}
+	trusted := []*x509.Certificate{cas[0].Cert, cas[1].Cert}
+	block := func(c *x509.Certificate, headers map[string]string) string {
+		return string(pem.EncodeToMemory(&pem.Block{Type: cert.CertificateBlockType, Headers: headers, Bytes: c.Raw}))
+	}
+	bundle := block(cas[0].Cert, nil) + block(cas[1].Cert, nil)
+	key, err := certs.KeyPEM(cas[2].Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		file string
+		want bool
+	}{
+		{"the bundle alone", bundle, true},
+		{"the bundle with a certificate twice", block(cas[1].Cert, nil) + bundle, true},
+		{"the bundle and a block of another type", bundle + string(key), true},
+		{"part of the bundle", block(cas[1].Cert, nil), false},
+		{"a certificate of the bundle in a headered block", block(cas[0].Cert, map[string]string{"Proc-Type": "4,ENCRYPTED"}) + block(cas[1].Cert, nil), false},
+		{"the bundle and another certificate", bundle + block(cas[2].Cert, nil), false},
+		{"the bundle and a certificate that does not parse", bundle + "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n", false},
+		{"the bundle past the size PKI reads", bundle + strings.Repeat(" ", 1<<20), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]any{"data": map[string]string{clientCAFile: c.file}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := holdsExactly(body, trusted); got != c.want {
+				t.Errorf("holdsExactly is %t, want %t", got, c.want)
 			}
 		})
 	}
