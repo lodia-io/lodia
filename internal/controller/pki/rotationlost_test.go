@@ -170,6 +170,24 @@ func TestARotationReplacesAnExpiredClientCAAndKeepsNothing(t *testing.T) {
 	if want := staged.NotBefore.Add(certs.Backdate); fresh.Status.StartTime == nil || !fresh.Status.StartTime.Time.Equal(want) {
 		t.Errorf("startTime is %v, want %s", fresh.Status.StartTime, want)
 	}
+	if got := string(p.key.Data["rotation-kubelet-certificates"]); got != string(lodiav1alpha1.KubeletCertificatesRevoke) {
+		t.Errorf("dev-cakey-client carries kubelet certificates %q, want Revoke, since nothing of the old CA was kept", got)
+	}
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.Contains(message, "set spec.health.holdControllerManager to false if it is not") {
+		t.Errorf("Completing says %q, want the hold's step", message)
+	}
+	stamp, err := time.Parse(time.RFC3339, reductionOf(t, cp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	setPublished(t, cp, stampOf(stamp.Add(time.Second)))
+	reconcileOnce(t, r, cp)
+	if message := readyMessage(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted); !strings.Contains(message, "spec.health.holdControllerManager goes back to true") {
+		t.Errorf("Completed says %q, want Revoke's, with the hold's end", message)
+	}
+	if got := string(readClientCAs(t, cp).key.Data["rotation-kubelet-certificates"]); got != string(lodiav1alpha1.KubeletCertificatesRevoke) {
+		t.Errorf("a pass after the promotion left dev-cakey-client carrying kubelet certificates %q, want Revoke", got)
+	}
 }
 
 func TestNoRotationIsStagedForALostClientCAWhileTheBundleIsGone(t *testing.T) {

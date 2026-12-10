@@ -312,8 +312,9 @@ func (t *tenant) readStaged(s *corev1.Secret) (*certs.Certificate, *certs.Certif
 // time on the Secret has come and every kubeconfig PKI writes verifies under
 // the client CA and has stood KubeconfigDrain since PKI last wrote it, while
 // the bundle is stored, and at the promotion where nothing of it is recorded;
-// the time then says when it left. A client CA that cannot sign is not
-// written.
+// the time then says when it left, and a promotion that recorded nothing
+// writes Revoke into the request, since no old kubelet signer was kept. A
+// client CA that cannot sign is not written.
 func (r *Reconciler) clientCA(ctx context.Context, t *tenant, name string, key *corev1.Secret, c *certs.Certificate) (*certs.Certificate, error) {
 	rot := &t.rotation
 	var content map[string][]byte
@@ -367,7 +368,7 @@ func (r *Reconciler) clientCA(ctx context.Context, t *tenant, name string, key *
 	}
 	switch {
 	case rot.promoting && len(rot.replaced) == 0:
-		held.distrust = t.now.UTC().Truncate(time.Second)
+		held.distrust, held.revoke = t.now.UTC().Truncate(time.Second), true
 	case content != nil && rot.staged == nil && len(rot.replaced) > 0 && t.bundleStored() && t.departs(c.Cert, held):
 		rot.replaced = nil
 		held.distrust = t.now.UTC().Truncate(time.Second)
