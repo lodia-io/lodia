@@ -105,7 +105,8 @@ type rotation struct {
 	replaced []*x509.Certificate
 	// promotion is when the staged CA takes the client CA's place once the
 	// bundle holds it; promoting says the pass promotes it, or finishes a
-	// promotion a restart or a failed write left.
+	// promotion a restart or a failed write left, which the pass reads from
+	// <cp>-cakey-client holding the staged CA.
 	promotion time.Time
 	promoting bool
 	// certified are the old kubelet signers the new client CA certified in the
@@ -122,7 +123,8 @@ type rotation struct {
 }
 
 // request is the rotation's request: the staged Secret's while it holds a
-// staged CA, <cp>-cakey-client's otherwise.
+// staged CA that <cp>-cakey-client does not hold yet, <cp>-cakey-client's
+// otherwise.
 func (r *rotation) request() request {
 	if r.staged != nil && !r.promoting {
 		return r.next
@@ -181,6 +183,14 @@ func (t *tenant) readRotation() {
 	key := t.existing[t.name("cakey-"+clientCA)]
 	rot.held = readRequest(key)
 	rot.replaced = readReplaced(key)
+	rot.promoting = holdsStaged(key, rot.staged)
+}
+
+// holdsStaged says whether key holds the staged CA: the promotion's first
+// write is done, and from it key alone holds the request.
+func holdsStaged(key *corev1.Secret, staged *certs.Certificate) bool {
+	c := readCA(key)
+	return staged != nil && c != nil && c.Cert.Equal(staged.Cert)
 }
 
 // readReplaced reads what <cp>-cakey-client records of the client CA it
@@ -306,8 +316,9 @@ func (t *tenant) readStaged(s *corev1.Secret) (*certs.Certificate, *certs.Certif
 // A staged CA the bundle has held unchanged for SignerPropagation takes c's
 // place, whether c can sign or not, with what replacedBy finds of c recorded
 // as the CA it replaced and the staged Secret's request: the first of the
-// promotion's writes, which a pass that finds the staged CA there already
-// finishes before it issues anything under it. A Secret an apply cannot
+// promotion's writes, from which <cp>-cakey-client alone holds the request,
+// and which a pass that finds the staged CA there already finishes before it
+// issues anything under it. A Secret an apply cannot
 // overwrite is deleted first. The CA it replaced leaves the record once the
 // time on the Secret has come and every kubeconfig PKI writes verifies under
 // the client CA and has stood KubeconfigDrain since PKI last wrote it, while
@@ -331,14 +342,13 @@ func (r *Reconciler) clientCA(ctx context.Context, t *tenant, name string, key *
 			rot.promotion = appliedAt(bundle).Add(time.Second + r.SignerPropagation)
 		}
 		switch {
-		case content != nil && staged.Cert.Equal(c.Cert):
-			rot.promoting = true
+		case rot.promoting:
 		case !rot.promotion.IsZero() && !t.now.Before(rot.promotion):
 			var err error
 			if content, err = tlsContent(staged); err != nil {
 				return nil, err
 			}
-			rot.promoting, rot.replaced, c = true, t.replacedBy(key, staged.Cert), staged
+			rot.promoting, rot.replaced, c, held = true, t.replacedBy(key, staged.Cert), staged, rot.next
 			if key != nil && !overwritable(key) {
 				r.remove(ctx, t, key)
 				delete(t.existing, name)
@@ -347,9 +357,6 @@ func (r *Reconciler) clientCA(ctx context.Context, t *tenant, name string, key *
 			t.wakeAt(rot.promotion)
 		default:
 			t.wakeAt(t.now.Add(r.SignerPropagation))
-		}
-		if rot.promoting {
-			held = rot.next
 		}
 	}
 	if rot.takeOver {
@@ -579,7 +586,7 @@ func (t *tenant) rotated() rotated {
 	left.staged, left.stagedSigner = t.readStaged(next)
 	key := t.existing[t.name("cakey-"+clientCA)]
 	left.request = readRequest(key)
-	if left.staged != nil {
+	if left.staged != nil && !holdsStaged(key, left.staged) {
 		left.request = readRequest(next)
 	}
 	left.replaced = readReplaced(key)

@@ -147,6 +147,75 @@ func TestATakeOverOnlyLowersTheTime(t *testing.T) {
 	}
 }
 
+func TestAPassThatFinishesAPromotionKeepsTheTakeOverItsFirstWriteRecorded(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "driver-half-take-over")
+	o := newRotation(t, cp, "rotate", 3600)
+	s := staged(t, r, clock, cp, o)
+	start := s.staged.NotBefore.Add(certs.Backdate)
+	if err := k8s.Delete(t.Context(), o); err != nil {
+		t.Fatal(err)
+	}
+	hurry := newRotation(t, cp, "hurry", 600)
+	backdateSecret(t, cp, "dev-client-ca", propagation+2*time.Second)
+	r.Client = failingApply{Client: controller, secret: "dev-kubelet-signer"}
+	reconcileFails(t, r, cp)
+	r.Client = controller
+	half := readClientCAs(t, cp)
+	if !half.ca.Equal(s.staged) || half.next == nil {
+		t.Fatal("the refused signer write did not leave the promotion half done")
+	}
+	if uidOn(t, half.key) != hurry.UID || !distrustOn(t, half.key).Equal(start.Add(10*time.Minute)) {
+		t.Fatalf("the promotion's first write recorded UID %s and time %s, want %s and %s", uidOn(t, half.key), distrustOn(t, half.key), hurry.UID, start.Add(10*time.Minute))
+	}
+	expectRotation(t, hurry, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+	expectMarked(t, hurry)
+	lowerGrace(t, hurry, 0)
+	pass(t, r, clock, cp)
+	done := readClientCAs(t, cp)
+	if done.next != nil || !done.signer.Equal(s.stagedSigner) {
+		t.Fatal("the next pass did not finish the promotion")
+	}
+	if uidOn(t, done.key) != hurry.UID || !distrustOn(t, done.key).Equal(start) {
+		t.Errorf("the pass that finished the promotion left UID %s and time %s, want the taker %s, lowered to %s", uidOn(t, done.key), distrustOn(t, done.key), hurry.UID, start)
+	}
+	expectRotation(t, hurry, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+	expectMarked(t, hurry)
+	if err := k8s.Delete(t.Context(), hurry); err != nil {
+		t.Fatal(err)
+	}
+	pass(t, r, clock, cp)
+	if got := distrustOn(t, readClientCAs(t, cp).key); !got.Equal(start) {
+		t.Errorf("with the taker deleted the rotation runs to %s, want %s", got, start)
+	}
+}
+
+func TestAPassThatFinishesAPromotionKeepsTheLoweringItsFirstWriteRecorded(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "driver-half-lowered")
+	o := newRotation(t, cp, "rotate", 3600)
+	s := staged(t, r, clock, cp, o)
+	start := s.staged.NotBefore.Add(certs.Backdate)
+	lowerGrace(t, o, 0)
+	backdateSecret(t, cp, "dev-client-ca", propagation+2*time.Second)
+	r.Client = failingApply{Client: controller, secret: "dev-kubelet-signer"}
+	reconcileFails(t, r, cp)
+	r.Client = controller
+	half := readClientCAs(t, cp)
+	if !half.ca.Equal(s.staged) || half.next == nil || !distrustOn(t, half.key).Equal(start) || !distrustOn(t, half.next).Equal(start.Add(time.Hour)) {
+		t.Fatal("the refused signer write did not leave the promotion half done with the lowered time on dev-cakey-client alone")
+	}
+	if err := k8s.Delete(t.Context(), o); err != nil {
+		t.Fatal(err)
+	}
+	pass(t, r, clock, cp)
+	done := readClientCAs(t, cp)
+	if done.next != nil {
+		t.Fatal("the next pass did not finish the promotion")
+	}
+	if got := distrustOn(t, done.key); !got.Equal(start) {
+		t.Errorf("the pass that finished the promotion raised the time on dev-cakey-client from %s to %s", start, got)
+	}
+}
+
 func TestATakeOverByAnObjectThatAsksOtherwiseIsRefused(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "driver-otherwise")
 	o := newRotation(t, cp, "rotate", 600)
