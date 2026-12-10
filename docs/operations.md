@@ -1302,7 +1302,7 @@ Pre-upgrade `Backup`s have no owner, so they outlive their `ControlPlane`, one p
 ### Forced CA rotation
 
 A `CredentialRotation` of the client CA replaces it ([field reference](api/controlplane.md#credentialrotation), [example](api/examples/credentialrotation.yaml)); the other CAs' rotations are not built ([roadmap](roadmap.md)).
-Its `Ready` reads `Preparing` while the new CA is staged and trusted and Lodia's kubeconfigs move to it, `Prepared` with `status.distrustTime` while both CAs are trusted, `Completing` once the old one has left `<cp>-client-ca` and until the API server has rolled and the tenant's `extension-apiserver-authentication` holds the bundle alone, and `Completed` at the end.
+Its `Ready` reads `Preparing` while the new CA is staged and trusted and Lodia's kubeconfigs move to it, `Prepared` with `status.distrustTime` while both CAs are trusted, `Completing` once the old one is off the record of `<cp>-cakey-client` and until it has left `<cp>-client-ca`, the API server has rolled and the tenant's `extension-apiserver-authentication` holds the bundle alone, and `Completed` at the end.
 Lowering `gracePeriodSeconds` hurries it; the old CA leaves no sooner than fifteen minutes after PKI last wrote one of its kubeconfigs, each verifying under the new CA, so with no grace a rotation takes about half an hour.
 Deleting the object changes nothing: the rotation runs to the end it last asked for, from PKI's Secrets, and a finished object is a record to delete.
 While the `ControlPlane` is paused the rotation waits where it stands, and reads `Paused`.

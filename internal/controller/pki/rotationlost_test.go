@@ -190,6 +190,56 @@ func TestARotationReplacesAnExpiredClientCAAndKeepsNothing(t *testing.T) {
 	}
 }
 
+func TestAPromotionThatKeepsNothingWithItsBundleWriteRefusedIsCompletedOnlyOnceTheBundleIsChecked(t *testing.T) {
+	clock := clocktesting.NewFakePassiveClock(time.Now())
+	r := longLived()
+	r.Clock, r.SignerPropagation = clock, propagation
+	cp := controlPlane(t, "rotation-expired-refused")
+	expiring, err := certs.NewCA("client-ca@1", time.Now(), 2*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-cakey-client", Namespace: cp.Namespace}, Type: corev1.SecretTypeTLS,
+		Data: map[string][]byte{lodiav1alpha1.TLSCertKey: mustPEM(t, expiring.Cert), lodiav1alpha1.TLSPrivateKeyKey: mustKeyPEM(t, expiring.Key)}}); err != nil {
+		t.Fatal(err)
+	}
+	publishEndpoint(t, cp)
+	reconcile(t, r, cp)
+	first := readClientCAs(t, cp)
+	stamp, err := time.Parse(time.RFC3339, reductionOf(t, cp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	setPublished(t, cp, stampOf(stamp.Add(time.Second)))
+	clock.SetTime(time.Now().Add(3 * time.Hour))
+	reconcileOnce(t, r, cp)
+	o := newRotation(t, cp, "rotate", 600)
+	reconcileOnce(t, r, cp)
+	reconcileOnce(t, r, cp)
+	r.Client = failingApply{Client: controller, secret: "dev-client-ca"}
+	reconcileFails(t, r, cp)
+	r.Client = controller
+	if p := readClientCAs(t, cp); p.next != nil || !containsCert(p.bundle, first.ca) {
+		t.Fatal("the refused bundle write did not leave the promotion done and the expired CA in the bundle")
+	}
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+	reconcileOnce(t, r, cp)
+	if containsCert(readClientCAs(t, cp).bundle, first.ca) {
+		t.Fatal("the next pass left the expired client CA in the bundle")
+	}
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+	moved, err := time.Parse(time.RFC3339, reductionOf(t, cp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	setPublished(t, cp, stampOf(moved.Add(time.Second)))
+	reconcileOnce(t, r, cp)
+	fresh := expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+	if fresh.Status.CompletionTime == nil || !fresh.Status.CompletionTime.After(fresh.Status.StartTime.Time) {
+		t.Errorf("completionTime is %v, want after startTime %v", fresh.Status.CompletionTime, fresh.Status.StartTime)
+	}
+}
+
 func TestNoRotationIsStagedForALostClientCAWhileTheBundleIsGone(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-lost-bundle")
 	first := readClientCAs(t, cp)

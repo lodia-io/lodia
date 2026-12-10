@@ -834,6 +834,48 @@ func TestARotationSurvivesEachRefusedWrite(t *testing.T) {
 	}
 }
 
+func TestADepartureWhoseWriteFailsIsCompletedOnlyOnceTheBundleWithoutTheOldCAIsChecked(t *testing.T) {
+	for _, refused := range []string{"dev-cakey-client", "dev-kubelet-signer", "dev-client-ca"} {
+		t.Run(refused, func(t *testing.T) {
+			t.Parallel()
+			cp, r, clock := rotatingTenant(t, "rotation-departure-"+strings.TrimPrefix(refused, "dev-"))
+			first := readClientCAs(t, cp)
+			stamp, err := time.Parse(time.RFC3339, reductionOf(t, cp))
+			if err != nil {
+				t.Fatal(err)
+			}
+			setPublished(t, cp, stampOf(stamp.Add(time.Second)))
+			o := newRotation(t, cp, "rotate", 0)
+			promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
+			clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
+			r.Client = failingApply{Client: controller, secret: refused}
+			reconcileFails(t, r, cp)
+			r.Client = controller
+			if !containsCert(readClientCAs(t, cp).bundle, first.ca) {
+				t.Fatalf("the refused apply of %s left a bundle without the old client CA", refused)
+			}
+			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.Contains(message, "leaves dev-client-ca at PKI's next write of it") {
+				t.Errorf("Completing says %q, want the bundle's write still owed", message)
+			}
+			reconcileOnce(t, r, cp)
+			if containsCert(readClientCAs(t, cp).bundle, first.ca) {
+				t.Fatal("the next pass left the old client CA in the bundle")
+			}
+			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+			moved, err := time.Parse(time.RFC3339, reductionOf(t, cp))
+			if err != nil {
+				t.Fatal(err)
+			}
+			setPublished(t, cp, stampOf(moved.Add(time.Second)))
+			reconcileOnce(t, r, cp)
+			fresh := expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+			if fresh.Status.CompletionTime == nil || !fresh.Status.CompletionTime.After(fresh.Status.StartTime.Time) {
+				t.Errorf("completionTime is %v, want after startTime %v", fresh.Status.CompletionTime, fresh.Status.StartTime)
+			}
+		})
+	}
+}
+
 // rotateRefusing runs a rotation with no grace, refusing the nth write of a
 // Secret, and checks after every pass that no client of Lodia's and no node
 // loses its trust anchor and that the promotion's order holds.

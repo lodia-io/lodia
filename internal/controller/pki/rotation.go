@@ -748,7 +748,8 @@ func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rota
 		}
 		stamp, owed, _ := t.trustOwed(bundle)
 		published, err := time.Parse(time.RFC3339, bundle.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation])
-		if err == nil && published.After(stamp) && !owed {
+		pending := t.keepsAnOldRoot(bundle)
+		if err == nil && published.After(stamp) && !owed && !pending {
 			status.completion = at(published)
 			status.ready = metav1.Condition{Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted, Message: "nothing trusts the old client CA; kubelet certificates issued before work until their kubelets renew them, thirty days at most"}
 			if left.request.revoke {
@@ -756,13 +757,28 @@ func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rota
 			}
 			break
 		}
+		gone, with := "has left "+t.secret(lodiav1alpha1.ClientCASecret), " with"
+		if pending {
+			gone, with = "is off the record and leaves "+t.secret(lodiav1alpha1.ClientCASecret)+" at PKI's next write of it", ", with"
+		}
 		status.ready.Reason = lodiav1alpha1.ReasonCompleting
-		status.ready.Message = "the old client CA has left " + t.secret(lodiav1alpha1.ClientCASecret) + "; " + t.checkState()
+		status.ready.Message = "the old client CA " + gone + "; " + t.checkState()
 		if left.request.revoke {
-			status.ready.Message = "the old client CA has left " + t.secret(lodiav1alpha1.ClientCASecret) + " with the old kubelet signers: " + rejoining("one of them signed", "if it is not") + "; " + t.checkState()
+			status.ready.Message = "the old client CA " + gone + with + " the old kubelet signers: " + rejoining("one of them signed", "if it is not") + "; " + t.checkState()
 		}
 	}
 	return status
+}
+
+// keepsAnOldRoot says whether bundle holds a self-issued certificate but the
+// client CA and the request CAs: a CA a rotation replaced, which a failed write
+// of the pass that took it off the record left there.
+func (t *tenant) keepsAnOldRoot(bundle *corev1.Secret) bool {
+	trusted, _ := certs.ParseCerts(data(bundle, lodiav1alpha1.CACertKey))
+	return slices.ContainsFunc(trusted, func(c *x509.Certificate) bool {
+		_, isRequestCA := requestCAStamp(c)
+		return bytes.Equal(c.RawIssuer, c.RawSubject) && !isRequestCA && !c.Equal(t.cas[clientCA].Cert)
+	})
 }
 
 // rejoining is what a rotation that ends the trust of nodes asks of the
