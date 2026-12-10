@@ -611,6 +611,73 @@ func TestTheOldClientCALeavesFifteenMinutesAfterTheLastKubeconfigVerifiesUnderTh
 	}
 }
 
+func TestTheFloorCountsFromTheLatestWriteOfAnyKubeconfig(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-floor-any")
+	first := readClientCAs(t, cp)
+	o := newRotation(t, cp, "rotate", 0)
+	s := staged(t, r, clock, cp, o)
+	backdateSecret(t, cp, "dev-client-ca", propagation+2*time.Second)
+	r.Client = failingApply{Client: controller, secret: "dev-konnectivity-kubeconfig"}
+	reconcileFails(t, r, cp)
+	if !readClientCAs(t, cp).ca.Equal(s.staged) {
+		t.Fatal("the staged CA was not promoted")
+	}
+	r.Client = controller
+	clock.SetTime(time.Now())
+	reconcileOnce(t, r, cp)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+	for _, name := range []string{"dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig", "dev-admin-kubeconfig"} {
+		backdateSecret(t, cp, name, time.Hour)
+	}
+	written := appliedAt(t, secretOf(t, cp, "dev-konnectivity-kubeconfig"))
+	clock.SetTime(written.Add(15 * time.Minute))
+	reconcileOnce(t, r, cp)
+	if p := readClientCAs(t, cp); len(p.replaced) != 1 || !containsCert(p.bundle, first.ca) {
+		t.Fatal("the old client CA left within fifteen minutes of dev-konnectivity-kubeconfig's write")
+	}
+	clock.SetTime(written.Add(15*time.Minute + time.Second))
+	reconcileOnce(t, r, cp)
+	if d := readClientCAs(t, cp); len(d.replaced) != 0 || containsCert(d.bundle, first.ca) {
+		t.Fatal("the old client CA did not leave fifteen minutes after dev-konnectivity-kubeconfig's write")
+	}
+}
+
+func TestPreparedReadsTheFloorsEndWhereItIsLaterThanTheTimeOnTheSecret(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-distrust-floor")
+	o := newRotation(t, cp, "rotate", 0)
+	p := promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
+	fresh := expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+	floor := appliedAt(t, secretOf(t, cp, "dev-admin-kubeconfig")).Add(15 * time.Minute)
+	if !floor.After(distrustOn(t, p.key)) {
+		t.Fatalf("the floor's end %s is not after the time on the Secret %s", floor, distrustOn(t, p.key))
+	}
+	if fresh.Status.DistrustTime == nil || fresh.Status.DistrustTime.Time.Before(floor) {
+		t.Errorf("Prepared reads distrustTime %v, before the floor's end %s", fresh.Status.DistrustTime, floor)
+	}
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared); !strings.Contains(message, "both CAs are trusted until "+fresh.Status.DistrustTime.UTC().Format(time.RFC3339)) {
+		t.Errorf("Prepared says %q, want the time of distrustTime", message)
+	}
+}
+
+func TestARotationOfALostKeyWritesNoBundleOfItsOwnWhereTheBundleIsLostAfterItsStaging(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-lost-key-bundle")
+	lost := readClientCAs(t, cp).key.DeepCopy()
+	lost.Data[lodiav1alpha1.TLSPrivateKeyKey] = []byte("lost")
+	if err := k8s.Update(t.Context(), lost); err != nil {
+		t.Fatal(err)
+	}
+	pass(t, r, clock, cp)
+	o := newRotation(t, cp, "rotate", 0)
+	pass(t, r, clock, cp)
+	pass(t, r, clock, cp)
+	deleteSecrets(t, cp, "dev-client-ca")
+	pass(t, r, clock, cp)
+	if b := secretsOf(t, cp)["dev-client-ca"]; b != nil {
+		t.Errorf("a bundle of the rotation's own making was written: %v", subjects(certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)))
+	}
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
+}
+
 func TestTheTimeOnTheSecretOnlyFalls(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-falls")
 	o := newRotation(t, cp, "rotate", 7200)

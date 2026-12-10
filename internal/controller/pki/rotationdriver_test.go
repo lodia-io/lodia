@@ -370,6 +370,59 @@ func TestTheMarkFollowsTheSecretThatNamesTheObject(t *testing.T) {
 	}
 }
 
+func TestARefusalIsWrittenOnlyOnceItsMarkIs(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "driver-refusal-mark")
+	o := newRotation(t, cp, "rotate", 0)
+	s := staged(t, r, clock, cp, o)
+	beside := newRotation(t, cp, "beside", 0, revoking)
+	refused := false
+	r.Client = refusedOnce{Client: controller, refused: &refused, match: func(obj client.Object) bool { return obj.GetName() == "beside" }}
+	reconcileFails(t, r, cp)
+	r.Client = controller
+	if ready := meta.FindStatusCondition(freshRotation(t, beside).Status.Conditions, lodiav1alpha1.ConditionReady); ready != nil {
+		t.Errorf("beside reads %s after its mark was refused, want no Ready until it is marked", ready.Reason)
+	}
+	pass(t, r, clock, cp)
+	expectRotation(t, beside, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+	expectMarked(t, beside)
+	promoted(t, r, clock, cp, s)
+	clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
+	reconcileOnce(t, r, cp)
+	setPublished(t, cp, stampOf(clock.Now().Add(time.Hour)))
+	reconcileOnce(t, r, cp)
+	expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+	ca := readClientCAs(t, cp).ca
+	stored := freshRotation(t, beside)
+	if err := k8s.Delete(t.Context(), stored); err != nil {
+		t.Fatal(err)
+	}
+	restored := &lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{Name: stored.Name, Namespace: stored.Namespace, Annotations: stored.Annotations}, Spec: stored.Spec}
+	if err := k8s.Create(t.Context(), restored); err != nil {
+		t.Fatal(err)
+	}
+	reconcileOnce(t, r, cp)
+	if after := readClientCAs(t, cp); after.next != nil || !after.ca.Equal(ca) {
+		t.Errorf("a refused object restored through the API started a rotation, asking %s", restored.Spec.KubeletCertificates)
+	}
+}
+
+func TestATakeOverByAnObjectThePolicyMayNotHaveCheckedIsRefused(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "driver-take-over-policy")
+	o := newRotation(t, cp, "rotate", 7200)
+	staged(t, r, clock, cp, o)
+	if err := k8s.Delete(t.Context(), o); err != nil {
+		t.Fatal(err)
+	}
+	hurry := newRotation(t, cp, "hurry", 0)
+	r.Reader = withoutPolicy{Reader: apiReader}
+	pass(t, r, clock, cp)
+	if got := uidOn(t, readClientCAs(t, cp).next); got != o.UID {
+		t.Errorf("an object the policy may not have checked took the rotation over: the staged Secret names %s, want %s", got, o.UID)
+	}
+	expectRotation(t, hurry, metav1.ConditionFalse, lodiav1alpha1.ReasonPolicyNotEnforced)
+	expectMarked(t, hurry)
+}
+
 func TestADecidedObjectNoSecretNamesIsRecordLostUntilItComesBack(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "driver-lost")
 	o := newRotation(t, cp, "rotate", 0)
