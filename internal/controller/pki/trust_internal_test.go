@@ -414,11 +414,69 @@ func TestARefusedCheckStaysRefusedWhileALaterRestoreWaitsForItsRoll(t *testing.T
 	}
 }
 
-func TestARefusedCheckOfABundleWithoutACertificateEndsInBound(t *testing.T) {
-	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
-	const bound = "lodia:operator, lodia:cluster-admins and lodia:kubelet-api-admins are bound"
-	refused := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, ObservedGeneration: 1, Message: bound + "; ConfigMap kube-system/extension-apiserver-authentication is refused by the tenant's API server; the reason is in Lodia's log"}
-	want := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonBound, Message: bound}
+const allBound = "lodia:operator, lodia:cluster-admins and lodia:kubelet-api-admins are bound"
+
+func stubTenant(t *testing.T, binding, configMap http.HandlerFunc) (string, func() int) {
+	var mu sync.Mutex
+	asked := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/clusterrolebindings/") {
+			binding(w, r)
+			return
+		}
+		mu.Lock()
+		asked++
+		mu.Unlock()
+		configMap(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL, func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return asked
+	}
+}
+
+func answerEmpty(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(`{}`))
+}
+
+func answerStatus(code int, reason metav1.StatusReason) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure, Code: int32(code), Reason: reason, Message: "refused"})
+	}
+}
+
+func refusingKubeletAPIAdmins(w http.ResponseWriter, r *http.Request) {
+	if strings.HasSuffix(r.URL.Path, "/lodia:kubelet-api-admins") {
+		answerStatus(http.StatusUnprocessableEntity, metav1.StatusReasonInvalid)(w, r)
+		return
+	}
+	answerEmpty(w, r)
+}
+
+func tenantWith(t *testing.T, url string, kept metav1.Condition, bundle *corev1.Secret, stamp time.Time) *tenant {
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", Generation: 1}}
+	cp.Status.Conditions = []metav1.Condition{kept, {Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, ObservedGeneration: 1}}
+	cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ClientTrustReductionTime: &metav1.Time{Time: stamp}}}
+	existing := map[string]*corev1.Secret{lodiav1alpha1.LodiaKubeconfigSecret.Name(cp.Name): {Data: map[string][]byte{lodiav1alpha1.KubeconfigKey: kubeconfigFor(t, url)}}}
+	if bundle != nil {
+		existing[lodiav1alpha1.ClientCASecret.Name(cp.Name)] = bundle
+	}
+	return &tenant{cp: cp, now: stamp.Add(time.Hour), existing: existing}
+}
+
+func acceptingReconciler() *Reconciler {
+	applies := interceptor.NewClient(fake.NewClientBuilder().Build(), interceptor.Funcs{Apply: func(context.Context, client.WithWatch, runtime.ApplyConfiguration, ...client.ApplyOption) error {
+		return nil
+	}})
+	return &Reconciler{Client: applies, SignerPropagation: 5 * time.Minute}
+}
+
+func stampedBundle(t *testing.T, stamp time.Time) *corev1.Secret {
 	ca, err := certs.NewCA("client-ca@2", stamp, 24*time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -427,53 +485,81 @@ func TestARefusedCheckOfABundleWithoutACertificateEndsInBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, data := range map[string][]byte{
-		"no certificate":          nil,
-		"one that does not parse": append(encoded, "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"...),
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{lodiav1alpha1.ClientTrustReductionTimeAnnotation: stamp.Format(time.RFC3339)}},
+		Data:       map[string][]byte{lodiav1alpha1.CACertKey: encoded},
+	}
+}
+
+func TestARefusedCheckEndsInBoundWhereTheBundleOwesOrAllowsNone(t *testing.T) {
+	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	refused := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, ObservedGeneration: 1, Message: allBound + "; ConfigMap kube-system/extension-apiserver-authentication is refused by the tenant's API server; the reason is in Lodia's log"}
+	want := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonBound, Message: allBound}
+	for _, c := range []struct {
+		name   string
+		bundle func(*corev1.Secret) *corev1.Secret
+	}{
+		{"a bundle gone", func(*corev1.Secret) *corev1.Secret { return nil }},
+		{"a bundle without a stamp", func(s *corev1.Secret) *corev1.Secret {
+			s.Annotations = nil
+			return s
+		}},
+		{"a bundle without a certificate", func(s *corev1.Secret) *corev1.Secret {
+			s.Data[lodiav1alpha1.CACertKey] = nil
+			return s
+		}},
+		{"a bundle with a certificate that does not parse", func(s *corev1.Secret) *corev1.Secret {
+			s.Data[lodiav1alpha1.CACertKey] = append(s.Data[lodiav1alpha1.CACertKey], "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"...)
+			return s
+		}},
 	} {
-		t.Run(name, func(t *testing.T) {
-			var mu sync.Mutex
-			asked := 0
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if strings.Contains(r.URL.Path, "/clusterrolebindings/") {
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = w.Write([]byte(`{}`))
-					return
-				}
-				mu.Lock()
-				asked++
-				mu.Unlock()
-				http.Error(w, "unexpected", http.StatusInternalServerError)
-			}))
-			t.Cleanup(server.Close)
-			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", Generation: 1}}
-			cp.Status.Conditions = []metav1.Condition{refused, {Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, ObservedGeneration: 1}}
-			cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ClientTrustReductionTime: &metav1.Time{Time: stamp}}}
-			bundle := &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{lodiav1alpha1.ClientTrustReductionTimeAnnotation: stamp.Format(time.RFC3339)}},
-				Data:       map[string][]byte{lodiav1alpha1.CACertKey: data},
-			}
-			applies := interceptor.NewClient(fake.NewClientBuilder().Build(), interceptor.Funcs{Apply: func(context.Context, client.WithWatch, runtime.ApplyConfiguration, ...client.ApplyOption) error {
-				return nil
-			}})
-			r := &Reconciler{Client: applies, SignerPropagation: 5 * time.Minute}
-			tn := &tenant{cp: cp, now: stamp.Add(time.Hour), existing: map[string]*corev1.Secret{
-				lodiav1alpha1.LodiaKubeconfigSecret.Name(cp.Name): {Data: map[string][]byte{lodiav1alpha1.KubeconfigKey: kubeconfigFor(t, server.URL)}},
-				lodiav1alpha1.ClientCASecret.Name(cp.Name):        bundle,
-			}}
-			got, err := r.access(t.Context(), tn)
+		t.Run(c.name, func(t *testing.T) {
+			url, asked := stubTenant(t, answerEmpty, answerStatus(http.StatusInternalServerError, metav1.StatusReasonInternalError))
+			got, err := acceptingReconciler().access(t.Context(), tenantWith(t, url, refused, c.bundle(stampedBundle(t, stamp)), stamp))
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !equality.Semantic.DeepEqual(got, want) {
 				t.Errorf("AccessReady is %+v, want %+v", got, want)
 			}
-			mu.Lock()
-			defer mu.Unlock()
-			if asked != 0 {
-				t.Errorf("the pass asked the tenant's ConfigMap %d times, want none", asked)
+			if n := asked(); n != 0 {
+				t.Errorf("the pass asked the tenant's ConfigMap %d times, want none", n)
 			}
 		})
+	}
+}
+
+func TestACheckIsMadeWhileABindingIsRefused(t *testing.T) {
+	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	binding := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonBinding, ObservedGeneration: 1, Message: "the tenant has not confirmed the bindings"}
+	url, asked := stubTenant(t, refusingKubeletAPIAdmins, answerStatus(http.StatusForbidden, metav1.StatusReasonForbidden))
+	got, err := acceptingReconciler().access(t.Context(), tenantWith(t, url, binding, stampedBundle(t, stamp), stamp))
+	if err == nil {
+		t.Error("the pass returned no error")
+	}
+	if asked() == 0 {
+		t.Error("the pass did not check the ConfigMap while a binding was refused")
+	}
+	if got.Reason != lodiav1alpha1.ReasonRefused || !strings.Contains(got.Message, "ClusterRoleBinding lodia:kubelet-api-admins ") || !strings.Contains(got.Message, "ConfigMap kube-system/extension-apiserver-authentication ") {
+		t.Errorf("AccessReady is %+v, want Refused naming the binding and the ConfigMap", got)
+	}
+}
+
+func TestABindingRefusedAndACheckWithoutAnAnswerKeepATrueAccessReady(t *testing.T) {
+	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	kept := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonBound, ObservedGeneration: 1, Message: allBound}
+	unanswered := func(w http.ResponseWriter, _ *http.Request) {
+		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+	}
+	url, _ := stubTenant(t, refusingKubeletAPIAdmins, unanswered)
+	got, err := acceptingReconciler().access(t.Context(), tenantWith(t, url, kept, stampedBundle(t, stamp), stamp))
+	if err == nil {
+		t.Error("the pass returned no error")
+	}
+	if !equality.Semantic.DeepEqual(got, kept) {
+		t.Errorf("AccessReady is %+v, want it kept as %+v", got, kept)
 	}
 }
 
