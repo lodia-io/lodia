@@ -66,6 +66,10 @@ type Reconciler struct {
 	// signer, unchanged, before the controller manager gets it: the kubelet's
 	// update of the mounted bundle and the API server's reload.
 	SignerPropagation time.Duration
+	// PolicyGrace is how long after the admission policy and its binding a
+	// CredentialRotation must have been created to start a rotation or take
+	// one over: each API server enforces a binding only once it has loaded it.
+	PolicyGrace time.Duration
 	// Clock is the time of a pass, which issues and verifies everything at it.
 	Clock clock.PassiveClock
 	// Dial, when set, opens every connection to a tenant's API server; tests
@@ -111,15 +115,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		return ctrl.Result{}, err
 	}
-	objects, err := r.rotationsOf(ctx, cp.Namespace, cp.Name)
+	objects, err := rotationsIn(ctx, r.Client, cp.Namespace, cp.Name)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	switch {
 	case cp.DeletionTimestamp != nil:
-		return ctrl.Result{}, r.waitRotations(ctx, objects, lodiav1alpha1.ReasonControlPlaneNotFound, "ControlPlane "+cp.Name+" is being deleted, and its Secrets with it")
+		return ctrl.Result{}, r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonControlPlaneNotFound, "ControlPlane "+cp.Name+" is being deleted, and its Secrets with it")
 	case ptr.Deref(cp.Spec.Paused, false):
-		return ctrl.Result{}, r.waitRotations(ctx, objects, lodiav1alpha1.ReasonPaused, "ControlPlane "+cp.Name+" is paused: PKI writes none of its Secrets, and the rotation goes on once spec.paused is false")
+		return ctrl.Result{}, r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonPaused, "ControlPlane "+cp.Name+" is paused: PKI writes none of its Secrets, and the rotation goes on once spec.paused is false")
 	}
 	now := r.Clock.Now()
 	owned := []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable, lodiav1alpha1.ConditionAccessReady}
@@ -147,9 +151,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err := r.applyStatus(ctx, cp, now, credentialRefs(cp.Status.Credentials), blocked, previous(cp, lodiav1alpha1.ConditionCAValidityAcceptable), previous(cp, lodiav1alpha1.ConditionAccessReady)); err != nil {
 			return ctrl.Result{}, err
 		}
-		return ctrl.Result{RequeueAfter: t.foreignRequeue()}, r.waitRotations(ctx, objects, lodiav1alpha1.ReasonWaitingForCertificates, "PKI writes none of ControlPlane "+cp.Name+"'s Secrets: CertificatesReady is "+blocked.Reason)
+		return ctrl.Result{RequeueAfter: t.foreignRequeue()}, r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonWaitingForCertificates, "PKI writes none of ControlPlane "+cp.Name+"'s Secrets: CertificatesReady is "+blocked.Reason)
 	}
-	t.readRotation(objects)
+	t.readRotation()
+	if err := r.decide(ctx, t, objects); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	if err := r.backupKeys(ctx, t); err != nil {
 		return ctrl.Result{}, err

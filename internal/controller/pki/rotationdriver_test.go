@@ -1,0 +1,387 @@
+// Copyright 2026 The Lodia Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package pki_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
+
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/certs"
+)
+
+func enforceRotations(t *testing.T) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "charts", "lodia", "files", "policies", "credentialrotations.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	documents := strings.Split(string(raw), "\n---\n")
+	if len(documents) != 2 {
+		t.Fatalf("the chart's policy file holds %d documents, want the policy and its binding", len(documents))
+	}
+	policy, binding := &admissionregistrationv1.ValidatingAdmissionPolicy{}, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
+	if err := yaml.UnmarshalStrict([]byte(documents[0]), policy); err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.UnmarshalStrict([]byte(documents[1]), binding); err != nil {
+		t.Fatal(err)
+	}
+	for _, obj := range []client.Object{policy, binding} {
+		if err := k8s.Create(t.Context(), obj); err != nil && !apierrors.IsAlreadyExists(err) {
+			t.Fatal(err)
+		}
+	}
+}
+
+func marked(t *testing.T, o *lodiav1alpha1.CredentialRotation) bool {
+	t.Helper()
+	got, ok := freshRotation(t, o).Annotations[lodiav1alpha1.DecidedUIDAnnotation]
+	if ok && got != string(o.UID) {
+		t.Errorf("%s is marked %q, want its own UID %s", o.Name, got, o.UID)
+	}
+	return ok
+}
+
+func expectMarked(t *testing.T, o *lodiav1alpha1.CredentialRotation) {
+	t.Helper()
+	if !marked(t, o) {
+		t.Errorf("%s is not marked", o.Name)
+	}
+}
+
+func uidOn(t *testing.T, s *corev1.Secret) types.UID {
+	t.Helper()
+	return types.UID(s.Data["rotation-uid"])
+}
+
+func TestTheOldestCandidateStartsAndTheOthersAreRefused(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "driver-oldest")
+	older := newRotation(t, cp, "zz-older", 0)
+	time.Sleep(time.Until(older.CreationTimestamp.Add(1100 * time.Millisecond)))
+	newer := newRotation(t, cp, "aa-newer", 0)
+	pass(t, r, clock, cp)
+	if got := uidOn(t, readClientCAs(t, cp).next); got != older.UID {
+		t.Fatalf("the staged CA names %s, want the oldest object %s", got, older.UID)
+	}
+	expectRotation(t, older, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+	expectMarked(t, older)
+	expectRotation(t, newer, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+	expectMarked(t, newer)
+}
+
+func TestTwoCandidatesOfOneSecondStartByName(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "driver-same-second")
+	b := newRotation(t, cp, "b", 0)
+	a := newRotation(t, cp, "a", 0)
+	pass(t, r, clock, cp)
+	want := a
+	if b.CreationTimestamp.Before(&a.CreationTimestamp) {
+		want = b
+	}
+	if got := uidOn(t, readClientCAs(t, cp).next); got != want.UID {
+		t.Fatalf("the staged CA names %s, want %s", got, want.Name)
+	}
+}
+
+func TestACandidateBesideADriverIsRefusedThroughTheEnd(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "driver-beside")
+	o := newRotation(t, cp, "rotate", 0)
+	p := promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
+	beside := newRotation(t, cp, "beside", 0)
+	pass(t, r, clock, cp)
+	expectRotation(t, beside, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+	expectMarked(t, beside)
+	if again := readClientCAs(t, cp); uidOn(t, again.key) != o.UID || !again.ca.Equal(p.ca) {
+		t.Error("a refused object changed the rotation")
+	}
+	clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
+	reconcileOnce(t, r, cp)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+	end := newRotation(t, cp, "at-the-end", 0)
+	reconcileOnce(t, r, cp)
+	expectRotation(t, end, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+	if readClientCAs(t, cp).next != nil {
+		t.Error("an object started a rotation beside a driver at its end")
+	}
+}
+
+func TestATakeOverOnlyLowersTheTime(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "driver-take-over")
+	o := newRotation(t, cp, "rotate", 7200)
+	s := staged(t, r, clock, cp, o)
+	start := s.staged.NotBefore.Add(certs.Backdate)
+	if err := k8s.Delete(t.Context(), o); err != nil {
+		t.Fatal(err)
+	}
+	hurry := newRotation(t, cp, "hurry", 600)
+	pass(t, r, clock, cp)
+	next := readClientCAs(t, cp).next
+	if uidOn(t, next) != hurry.UID || !distrustOn(t, next).Equal(start.Add(10*time.Minute)) {
+		t.Fatalf("the take-over left UID %s and time %s, want %s and %s", uidOn(t, next), distrustOn(t, next), hurry.UID, start.Add(10*time.Minute))
+	}
+	expectRotation(t, hurry, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+	expectMarked(t, hurry)
+	if err := k8s.Delete(t.Context(), hurry); err != nil {
+		t.Fatal(err)
+	}
+	slow := newRotation(t, cp, "slow", 9000)
+	p := promoted(t, r, clock, cp, s)
+	if uidOn(t, p.key) != slow.UID || !distrustOn(t, p.key).Equal(start.Add(10*time.Minute)) {
+		t.Fatalf("a take-over with a longer grace left UID %s and time %s, want %s and %s", uidOn(t, p.key), distrustOn(t, p.key), slow.UID, start.Add(10*time.Minute))
+	}
+}
+
+func TestATakeOverByAnObjectThatAsksOtherwiseIsRefused(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "driver-otherwise")
+	o := newRotation(t, cp, "rotate", 600)
+	staged(t, r, clock, cp, o)
+	if err := k8s.Delete(t.Context(), o); err != nil {
+		t.Fatal(err)
+	}
+	revoke := newRotation(t, cp, "revoke", 0, func(s *lodiav1alpha1.CredentialRotationSpec) {
+		s.KubeletCertificates = lodiav1alpha1.KubeletCertificatesRevoke
+	})
+	pass(t, r, clock, cp)
+	expectRotation(t, revoke, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+	expectMarked(t, revoke)
+	if next := readClientCAs(t, cp).next; uidOn(t, next) != o.UID || string(next.Data["rotation-kubelet-certificates"]) != "" {
+		t.Error("an object that asks for other kubelet certificates took the rotation over")
+	}
+}
+
+type refusedOnce struct {
+	client.Client
+	refused *bool
+	match   func(client.Object) bool
+}
+
+func (c refusedOnce) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	if !*c.refused && c.match(obj) {
+		*c.refused = true
+		return errors.New("the API server refused the patch")
+	}
+	return c.Client.Patch(ctx, obj, patch, opts...)
+}
+
+func TestTheMarkFollowsTheSecretThatNamesTheObject(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "driver-mark")
+	o := newRotation(t, cp, "rotate", 0)
+	r.Client = failingApply{Client: controller, secret: "dev-cakey-client-next"}
+	reconcileFails(t, r, cp)
+	if marked(t, o) {
+		t.Fatal("the object was marked before a Secret named it")
+	}
+	refused := false
+	r.Client = refusedOnce{Client: controller, refused: &refused, match: func(obj client.Object) bool {
+		_, ok := obj.(*lodiav1alpha1.CredentialRotation)
+		return ok
+	}}
+	reconcileFails(t, r, cp)
+	if uidOn(t, readClientCAs(t, cp).next) != o.UID || marked(t, o) {
+		t.Fatal("a refused mark left no staged CA naming the object, or a mark")
+	}
+	r.Client = controller
+	pass(t, r, clock, cp)
+	expectMarked(t, o)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+	if uidOn(t, readClientCAs(t, cp).next) != o.UID {
+		t.Error("the pass after a refused mark staged another rotation")
+	}
+}
+
+func TestADecidedObjectNoSecretNamesIsRecordLostUntilItComesBack(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "driver-lost")
+	o := newRotation(t, cp, "rotate", 0)
+	s := staged(t, r, clock, cp, o)
+	expectMarked(t, o)
+	saved := s.next.DeepCopy()
+	if err := k8s.Delete(t.Context(), s.next); err != nil {
+		t.Fatal(err)
+	}
+	pass(t, r, clock, cp)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost)
+	pass(t, r, clock, cp)
+	if readClientCAs(t, cp).next != nil {
+		t.Fatal("a rotation started by itself after its Secret was lost")
+	}
+	putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: saved.Name, Namespace: saved.Namespace, Labels: saved.Labels}, Type: saved.Type, Data: saved.Data})
+	pass(t, r, clock, cp)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+	if uidOn(t, readClientCAs(t, cp).next) != o.UID {
+		t.Error("the Secret put back whole does not drive its object again")
+	}
+}
+
+func TestAnObjectRestoredWithAnotherUIDOrAWipedStatusStartsNothing(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "driver-restored")
+	o := newRotation(t, cp, "rotate", 0)
+	promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
+	clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
+	reconcileOnce(t, r, cp)
+	setPublished(t, cp, stampOf(clock.Now().Add(time.Hour)))
+	reconcileOnce(t, r, cp)
+	done := expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+	ca := readClientCAs(t, cp).ca
+
+	copied := newRotation(t, cp, "copied", 0)
+	fresh := freshRotation(t, copied)
+	fresh.Annotations = map[string]string{lodiav1alpha1.DecidedUIDAnnotation: string(o.UID)}
+	if err := k8s.Update(t.Context(), fresh); err != nil {
+		t.Fatal(err)
+	}
+	reconcileOnce(t, r, cp)
+	expectRotation(t, copied, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost)
+
+	applyRotationStatus(t, o, map[string]any{"startTime": done.Status.StartTime.UTC().Format(time.RFC3339)})
+	reconcileOnce(t, r, cp)
+	again := expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+	if !sameTimes(again.Status.StartTime, done.Status.StartTime) || !sameTimes(again.Status.DistrustTime, done.Status.DistrustTime) {
+		t.Errorf("a wiped status was written again as %+v, want %+v", again.Status, done.Status)
+	}
+	if after := readClientCAs(t, cp); after.next != nil || !after.ca.Equal(ca) {
+		t.Error("a copy or a wiped status started a rotation")
+	}
+}
+
+func sameTimes(a, b *metav1.Time) bool {
+	return a != nil && b != nil && a.Time.Equal(b.Time)
+}
+
+func applyRotationStatus(t *testing.T, o *lodiav1alpha1.CredentialRotation, status map[string]any) {
+	t.Helper()
+	fresh := freshRotation(t, o)
+	fresh.Status = lodiav1alpha1.CredentialRotationStatus{}
+	if s, ok := status["startTime"].(string); ok {
+		at, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fresh.Status.StartTime = &metav1.Time{Time: at}
+	}
+	if err := k8s.Status().Update(t.Context(), fresh); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type withoutPolicy struct {
+	client.Reader
+}
+
+func (r withoutPolicy) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if key.Name == lodiav1alpha1.CredentialRotationPolicy {
+		return apierrors.NewNotFound(admissionregistrationv1.Resource("validatingadmissionpolicies"), key.Name)
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+func TestPolicyNotEnforcedRefusesACandidateAndLeavesADriver(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "driver-policy")
+	o := newRotation(t, cp, "rotate", 0)
+	r.Reader = withoutPolicy{Reader: apiReader}
+	pass(t, r, clock, cp)
+	ready := meta.FindStatusCondition(expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPolicyNotEnforced).Status.Conditions, lodiav1alpha1.ConditionReady)
+	if !strings.Contains(ready.Message, "the ValidatingAdmissionPolicy does not exist") {
+		t.Errorf("PolicyNotEnforced says %q", ready.Message)
+	}
+	expectMarked(t, o)
+	if readClientCAs(t, cp).next != nil {
+		t.Fatal("an object the policy did not check started a rotation")
+	}
+	r.Reader = apiReader
+	driver := newRotation(t, cp, "driver", 0)
+	s := staged(t, r, clock, cp, driver)
+	r.Reader = withoutPolicy{Reader: apiReader}
+	promoted(t, r, clock, cp, s)
+	expectRotation(t, driver, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+}
+
+type staleList struct {
+	client.Client
+}
+
+func (c staleList) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if err := c.Client.List(ctx, list, opts...); err != nil {
+		return err
+	}
+	if rotations, ok := list.(*lodiav1alpha1.CredentialRotationList); ok {
+		for i := range rotations.Items {
+			rotations.Items[i].Annotations = nil
+			rotations.Items[i].Status = lodiav1alpha1.CredentialRotationStatus{}
+		}
+	}
+	return nil
+}
+
+func TestAStartIsDecidedOnTheObjectsAsTheAPIServerHoldsThem(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "driver-stale")
+	o := newRotation(t, cp, "rotate", 0)
+	promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
+	clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
+	reconcileOnce(t, r, cp)
+	setPublished(t, cp, stampOf(clock.Now().Add(time.Hour)))
+	reconcileOnce(t, r, cp)
+	expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+	other := secretOf(t, cp, "dev-cakey-client")
+	other.Data["rotation-uid"] = []byte("another-uid")
+	if err := k8s.Update(t.Context(), other); err != nil {
+		t.Fatal(err)
+	}
+	r.Client = staleList{Client: controller}
+	reconcileOnce(t, r, cp)
+	if readClientCAs(t, cp).next != nil {
+		t.Fatal("an object the cache shows unmarked and without its final condition started a rotation")
+	}
+}
+
+func TestAnObjectOlderThanItsControlPlaneIsControlPlaneNotFoundForGood(t *testing.T) {
+	if err := client.IgnoreAlreadyExists(k8s.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "driver-older"}})); err != nil {
+		t.Fatal(err)
+	}
+	o := newRotation(t, &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "driver-older"}}, "rotate", 0)
+	time.Sleep(time.Until(o.CreationTimestamp.Add(1100 * time.Millisecond)))
+	cp, r, clock := rotatingTenant(t, "driver-older")
+	pass(t, r, clock, cp)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound)
+	expectMarked(t, o)
+	pass(t, r, clock, cp)
+	if secretsOf(t, cp)["dev-cakey-client-next"] != nil {
+		t.Fatal("an object older than its ControlPlane started a rotation")
+	}
+}
+
+type missingFromTheCache struct {
+	client.Client
+}
+
+func (c missingFromTheCache) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
+		return apierrors.NewNotFound(lodiav1alpha1.GroupVersion.WithResource("controlplanes").GroupResource(), key.Name)
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func TestControlPlaneNotFoundIsWrittenOnlyOnceTheAPIServerConfirmsIt(t *testing.T) {
+	cp, r, _ := rotatingTenant(t, "driver-cache-miss")
+	o := newRotation(t, cp, "rotate", 0)
+	r.Client = missingFromTheCache{Client: controller}
+	reconcileOnce(t, r, cp)
+	if ready := meta.FindStatusCondition(freshRotation(t, o).Status.Conditions, lodiav1alpha1.ConditionReady); ready != nil {
+		t.Fatalf("a ControlPlane missing from the cache alone wrote %s", ready.Reason)
+	}
+}

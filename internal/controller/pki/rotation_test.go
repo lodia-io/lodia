@@ -54,12 +54,13 @@ func pass(t *testing.T, r *pki.Reconciler, clock *clocktesting.FakePassiveClock,
 
 func newRotation(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string, grace int64, change ...func(*lodiav1alpha1.CredentialRotationSpec)) *lodiav1alpha1.CredentialRotation {
 	t.Helper()
+	enforceRotations(t)
 	o := &lodiav1alpha1.CredentialRotation{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cp.Namespace},
 		Spec: lodiav1alpha1.CredentialRotationSpec{
 			ControlPlaneRef:    lodiav1alpha1.LocalReference{Name: cp.Name},
 			Credential:         lodiav1alpha1.RotationCredentialClientCA,
-			RequestedBy:        "owner",
+			RequestedBy:        requesterName(t),
 			GracePeriodSeconds: &grace,
 		},
 	}

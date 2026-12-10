@@ -110,11 +110,14 @@ type rotation struct {
 	// certified are the old kubelet signers the new client CA certified in the
 	// pass that promotes it.
 	certified []*x509.Certificate
-	// driver is the object a Secret names, with no final condition; starter
-	// is the object whose rotation the pass would stage, and stage says it
-	// does.
+	// driver is the object a Secret names, with no final condition, or the
+	// one that takes the rotation over; starter is the object whose rotation
+	// the pass would stage, and stage says it does.
 	driver, starter *lodiav1alpha1.CredentialRotation
-	stage           bool
+	takeOver, stage bool
+	// unenforced says, by UID, why the admission policy may not have checked a
+	// candidate.
+	unenforced map[types.UID]string
 }
 
 // request is the rotation's request: the staged Secret's while it holds a
@@ -132,17 +135,34 @@ func (r *rotation) underWay() bool {
 	return r.staged != nil || r.replaced != nil
 }
 
-// final says whether o's Ready is one PKI writes nothing over.
-func final(o *lodiav1alpha1.CredentialRotation) bool {
+// final says whether o's Ready is one PKI writes nothing over: Completed or
+// a refusal, and ControlPlaneNotFound on an object created before cp, which
+// both creation times decide, so that it needs no status; cp is nil where no
+// ControlPlane of the name exists.
+func final(o *lodiav1alpha1.CredentialRotation, cp *lodiav1alpha1.ControlPlane) bool {
 	c := meta.FindStatusCondition(o.Status.Conditions, lodiav1alpha1.ConditionReady)
-	return c != nil && (c.Status == metav1.ConditionTrue || c.Reason == lodiav1alpha1.ReasonRotationInProgress || c.Reason == lodiav1alpha1.ReasonPolicyNotEnforced)
+	return c != nil && (c.Status == metav1.ConditionTrue || c.Reason == lodiav1alpha1.ReasonRotationInProgress || c.Reason == lodiav1alpha1.ReasonPolicyNotEnforced) || predates(o, cp)
 }
 
-// rotationsOf lists the CredentialRotations of the client CA that name the
-// ControlPlane, from the manager's cache, which holds the kind whole.
-func (r *Reconciler) rotationsOf(ctx context.Context, namespace, name string) ([]lodiav1alpha1.CredentialRotation, error) {
+// predates says whether o was created before cp: the ControlPlane it asked
+// about is gone, and one made again under the name is another.
+func predates(o *lodiav1alpha1.CredentialRotation, cp *lodiav1alpha1.ControlPlane) bool {
+	return cp != nil && o.CreationTimestamp.Before(&cp.CreationTimestamp)
+}
+
+// marked says whether PKI, or anyone, has marked o as decided: a marked object
+// is never a candidate, whatever UID the mark holds.
+func marked(o *lodiav1alpha1.CredentialRotation) bool {
+	_, ok := o.Annotations[lodiav1alpha1.DecidedUIDAnnotation]
+	return ok
+}
+
+// rotationsIn lists the CredentialRotations of the client CA that name the
+// ControlPlane, through reader: the manager's cache, which holds the kind
+// whole, or the API server.
+func rotationsIn(ctx context.Context, reader client.Reader, namespace, name string) ([]lodiav1alpha1.CredentialRotation, error) {
 	var list lodiav1alpha1.CredentialRotationList
-	if err := r.List(ctx, &list, client.InNamespace(namespace)); err != nil {
+	if err := reader.List(ctx, &list, client.InNamespace(namespace)); err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(list.Items, func(o lodiav1alpha1.CredentialRotation) bool {
@@ -151,11 +171,9 @@ func (r *Reconciler) rotationsOf(ctx context.Context, namespace, name string) ([
 }
 
 // readRotation reads the rotation from <cp>-cakey-client-next and
-// <cp>-cakey-client as the pass found them, and decides which object drives
-// it or starts one.
-func (t *tenant) readRotation(objects []lodiav1alpha1.CredentialRotation) {
+// <cp>-cakey-client as the pass found them.
+func (t *tenant) readRotation() {
 	rot := &t.rotation
-	rot.objects = objects
 	next := t.existing[t.name(clientCANext)]
 	rot.staged, rot.stagedSigner = t.readStaged(next)
 	rot.next = readRequest(next)
@@ -164,24 +182,75 @@ func (t *tenant) readRotation(objects []lodiav1alpha1.CredentialRotation) {
 	if replaced, err := certs.ParseCerts(data(key, replacedKey)); err == nil && len(replaced) == 1 && replaced[0].IsCA {
 		rot.replaced = replaced[0]
 	}
+}
+
+// decide decides which object drives the rotation, the one a Secret names
+// with no final condition, and, with none, which starts one or takes the one
+// under way over: the oldest candidate, an object of no final condition and
+// no mark that no Secret names, created no earlier than the ControlPlane, that
+// the admission policy checked, and, for a take-over, that asks for the same
+// kubelet certificates. A start or a take-over is decided on a list read
+// live, so that an object whose final condition or mark the cache does not
+// show yet starts nothing.
+func (r *Reconciler) decide(ctx context.Context, t *tenant, objects []lodiav1alpha1.CredentialRotation) error {
+	rot := &t.rotation
+	rot.objects = objects
+	if t.findDriver(); rot.driver != nil || !slices.ContainsFunc(objects, t.candidate) {
+		return nil
+	}
+	live, err := rotationsIn(ctx, r.Reader, t.cp.Namespace, t.cp.Name)
+	if err != nil {
+		return err
+	}
+	rot.objects = live
+	if t.findDriver(); rot.driver != nil {
+		return nil
+	}
+	revoke := rot.request().revoke
+	var oldest *lodiav1alpha1.CredentialRotation
+	for i := range rot.objects {
+		o := &rot.objects[i]
+		if !t.candidate(*o) {
+			continue
+		}
+		why, err := unenforced(ctx, r.Reader, lodiav1alpha1.CredentialRotationPolicy, "the object", o.CreationTimestamp.Time, r.PolicyGrace)
+		if err != nil {
+			return err
+		}
+		switch {
+		case why != "":
+			if rot.unenforced == nil {
+				rot.unenforced = map[types.UID]string{}
+			}
+			rot.unenforced[o.UID] = why
+		case rot.underWay() && (o.Spec.KubeletCertificates == lodiav1alpha1.KubeletCertificatesRevoke) != revoke:
+		case oldest == nil || older(o, oldest):
+			oldest = o
+		}
+	}
+	switch {
+	case oldest == nil:
+	case rot.underWay():
+		rot.driver, rot.takeOver = oldest, true
+	default:
+		rot.starter = oldest
+	}
+	return nil
+}
+
+func (t *tenant) findDriver() {
+	rot := &t.rotation
+	rot.driver = nil
 	q := rot.request()
-	for i := range objects {
-		if o := &objects[i]; q.uid != "" && o.UID == q.uid && !final(o) {
+	for i := range rot.objects {
+		if o := &rot.objects[i]; q.uid != "" && o.UID == q.uid && !final(o, t.cp) {
 			rot.driver = o
 		}
 	}
-	if rot.driver != nil || rot.underWay() {
-		return
-	}
-	for i := range objects {
-		o := &objects[i]
-		if final(o) || o.UID == rot.next.uid || o.UID == rot.held.uid {
-			continue
-		}
-		if rot.starter == nil || older(o, rot.starter) {
-			rot.starter = o
-		}
-	}
+}
+
+func (t *tenant) candidate(o lodiav1alpha1.CredentialRotation) bool {
+	return !final(&o, t.cp) && !marked(&o) && o.UID != t.rotation.next.uid && o.UID != t.rotation.held.uid
 }
 
 func older(a, b *lodiav1alpha1.CredentialRotation) bool {
@@ -239,6 +308,13 @@ func (r *Reconciler) clientCA(ctx context.Context, t *tenant, name string, key *
 		}
 		if rot.promoting {
 			held = rot.next
+		}
+	}
+	if rot.takeOver {
+		if rot.staged != nil && !rot.promoting {
+			rot.next.uid = rot.driver.UID
+		} else {
+			held.uid = rot.driver.UID
 		}
 	}
 	if d := rot.driver; d != nil && rot.underWay() {
@@ -453,7 +529,7 @@ func (t *tenant) rotated() rotated {
 func (t *tenant) unattended() bool {
 	left := t.rotated()
 	return (left.staged != nil || left.replaced != nil) && !slices.ContainsFunc(t.rotation.objects, func(o lodiav1alpha1.CredentialRotation) bool {
-		return o.UID == left.request.uid && !final(&o)
+		return o.UID == left.request.uid && !final(&o, t.cp)
 	})
 }
 
@@ -470,31 +546,78 @@ func waiting(reason, message string, o *lodiav1alpha1.CredentialRotation) rotati
 	}
 }
 
-// reportRotations writes the Ready of each object with no final condition
-// that the pass decided: the driver's from the Secrets as the pass leaves
-// them, and the wait of an object that would start a rotation the pass could
-// not stage.
+// reportRotations writes the Ready of each object with no final condition:
+// the driver's from the Secrets as the pass leaves them; RecordLost to one
+// decided before that no Secret names; and, to the others, the refusal that
+// is theirs, or the wait of the one that would start a rotation the pass could
+// not stage. PKI marks an object before it writes it a final refusal, and the
+// driver once a Secret names it.
 func (r *Reconciler) reportRotations(ctx context.Context, t *tenant) error {
 	rot := &t.rotation
 	left := t.rotated()
+	driver := slices.IndexFunc(rot.objects, func(o lodiav1alpha1.CredentialRotation) bool {
+		return o.UID == left.request.uid && !final(&o, t.cp)
+	})
 	var errs []error
 	for i := range rot.objects {
 		o := &rot.objects[i]
-		if final(o) {
-			continue
-		}
+		ready := meta.FindStatusCondition(o.Status.Conditions, lodiav1alpha1.ConditionReady)
 		var status rotationStatus
+		mark := true
 		switch {
-		case o.UID == left.request.uid:
+		case final(o, nil):
+			continue
+		case predates(o, t.cp):
+			if marked(o) && ready != nil && ready.Reason == lodiav1alpha1.ReasonControlPlaneNotFound {
+				continue
+			}
+			status = waiting(lodiav1alpha1.ReasonControlPlaneNotFound, "ControlPlane "+t.cp.Name+" was created at "+t.cp.CreationTimestamp.UTC().Format(time.RFC3339)+", after this object: it is another than the one the object asked about, and nothing is rotated for it", o)
+		case i == driver:
 			status = t.stageOf(o, left)
+		case rot.unenforced[o.UID] != "":
+			status = waiting(lodiav1alpha1.ReasonPolicyNotEnforced, "the admission policy "+lodiav1alpha1.CredentialRotationPolicy+" was not enforced when this object was created: "+rot.unenforced[o.UID]+"; nothing is rotated for it, create another once the policy is in place", o)
+		case o.UID == readRequest(t.existing[t.name(clientCANext)]).uid || o.UID == readRequest(t.existing[t.name("cakey-"+clientCA)]).uid:
+			continue
+		case marked(o):
+			mark = false
+			status = waiting(lodiav1alpha1.ReasonRecordLost, "PKI decided this object and no Secret of the client CA names it: its rotation's Secret, or its own status, is lost; it stands unless "+t.name(clientCANext)+" or "+t.name("cakey-"+clientCA)+" naming UID "+string(o.UID)+" comes back, and a new object is a new rotation", o)
+		case driver >= 0:
+			status = waiting(lodiav1alpha1.ReasonRotationInProgress, "a rotation of the client CA is under way, which CredentialRotation "+rot.objects[driver].Name+" drives; nothing is rotated for this object", o)
 		case o == rot.starter && !rot.stage:
+			mark = false
 			status = waiting(lodiav1alpha1.ReasonWaitingForCertificates, t.rotationWait(), o)
+		case left.staged != nil || left.replaced != nil:
+			status = waiting(lodiav1alpha1.ReasonRotationInProgress, "a rotation of the client CA is under way that asks for other kubelet certificates than this object; nothing is rotated for this object", o)
 		default:
 			continue
+		}
+		if mark {
+			if err := r.mark(ctx, o); err != nil {
+				errs = append(errs, err)
+				continue
+			}
 		}
 		errs = append(errs, r.applyRotation(ctx, o, status))
 	}
 	return errors.Join(errs...)
+}
+
+// mark writes o's own UID into lodia.io/decided-uid under the resourceVersion
+// the pass read, unless o carries a mark already; o takes the
+// resourceVersion the write left, under which its status is written next.
+func (r *Reconciler) mark(ctx context.Context, o *lodiav1alpha1.CredentialRotation) error {
+	if marked(o) {
+		return nil
+	}
+	read := o.DeepCopy()
+	if o.Annotations == nil {
+		o.Annotations = map[string]string{}
+	}
+	o.Annotations[lodiav1alpha1.DecidedUIDAnnotation] = string(o.UID)
+	if err := r.Patch(ctx, o, client.MergeFromWithOptions(read, client.MergeFromWithOptimisticLock{})); err != nil {
+		return fmt.Errorf("mark CredentialRotation %s: %w", o.Name, err)
+	}
+	return nil
 }
 
 // rotationWait says why the rotation does not move: the bundle is gone, or
@@ -599,12 +722,13 @@ func sameTime(a, b *metav1.Time) bool {
 	return a.UTC().Truncate(time.Second).Equal(b.UTC().Truncate(time.Second))
 }
 
-// waitRotations writes reason to every object of the ControlPlane with no
-// final condition, where PKI's pass returns before it acts.
-func (r *Reconciler) waitRotations(ctx context.Context, objects []lodiav1alpha1.CredentialRotation, reason, message string) error {
+// waitRotations writes reason to every object of cp with no final
+// condition, where PKI's pass returns before it acts; cp is nil where no
+// ControlPlane of the name exists.
+func (r *Reconciler) waitRotations(ctx context.Context, cp *lodiav1alpha1.ControlPlane, objects []lodiav1alpha1.CredentialRotation, reason, message string) error {
 	var errs []error
 	for i := range objects {
-		if o := &objects[i]; !final(o) {
+		if o := &objects[i]; !final(o, cp) {
 			errs = append(errs, r.applyRotation(ctx, o, waiting(reason, message, o)))
 		}
 	}
@@ -612,17 +736,22 @@ func (r *Reconciler) waitRotations(ctx context.Context, objects []lodiav1alpha1.
 }
 
 // controlPlaneGone writes ControlPlaneNotFound to the objects that name a
-// ControlPlane the cache does not hold, once the API server confirms it is
-// gone: the reason freezes an object's spec until PKI writes another.
+// ControlPlane the cache does not hold, but those that read it already, once
+// the API server confirms it is gone: the reason freezes an object's spec
+// until PKI writes another.
 func (r *Reconciler) controlPlaneGone(ctx context.Context, key types.NamespacedName) error {
-	objects, err := r.rotationsOf(ctx, key.Namespace, key.Name)
-	if err != nil || !slices.ContainsFunc(objects, func(o lodiav1alpha1.CredentialRotation) bool { return !final(&o) }) {
+	objects, err := rotationsIn(ctx, r.Client, key.Namespace, key.Name)
+	objects = slices.DeleteFunc(objects, func(o lodiav1alpha1.CredentialRotation) bool {
+		ready := meta.FindStatusCondition(o.Status.Conditions, lodiav1alpha1.ConditionReady)
+		return final(&o, nil) || ready != nil && ready.Reason == lodiav1alpha1.ReasonControlPlaneNotFound
+	})
+	if err != nil || len(objects) == 0 {
 		return err
 	}
 	if err := r.Reader.Get(ctx, key, &lodiav1alpha1.ControlPlane{}); !apierrors.IsNotFound(err) {
 		return err
 	}
-	return r.waitRotations(ctx, objects, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane "+key.Name+" in this namespace")
+	return r.waitRotations(ctx, nil, objects, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane "+key.Name+" in this namespace")
 }
 
 // rotationNote is what CertificatesReady's True message adds while a rotation

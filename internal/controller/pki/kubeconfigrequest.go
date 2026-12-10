@@ -145,7 +145,7 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		}
 		return wait, nil
 	}
-	if why, err := r.unenforced(ctx, kr); err != nil {
+	if why, err := unenforced(ctx, r.Reader, lodiav1alpha1.KubeconfigRequestPolicy, "the request", kr.CreationTimestamp.Time, r.PolicyGrace); err != nil {
 		return ctrl.Result{}, err
 	} else if why != "" {
 		return notReady(lodiav1alpha1.ReasonPolicyNotEnforced, "the admission policy "+lodiav1alpha1.KubeconfigRequestPolicy+" was not enforced when this request was created: "+why+"; nothing is issued for it, create another once the policy is in place")
@@ -213,18 +213,19 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	return wait, nil
 }
 
-// unenforced says why the admission policy may not have checked the request,
-// empty when it did.
-func (r *KubeconfigRequestReconciler) unenforced(ctx context.Context, kr *lodiav1alpha1.KubeconfigRequest) (string, error) {
-	key := client.ObjectKey{Name: lodiav1alpha1.KubeconfigRequestPolicy}
+// unenforced says why the admission policy name may not have checked what,
+// created at created, empty when it did: the policy and its binding must be in
+// place, each at least grace older than it, read as the API server holds them.
+func unenforced(ctx context.Context, reader client.Reader, name, what string, created time.Time, grace time.Duration) (string, error) {
+	key := client.ObjectKey{Name: name}
 	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
-	if err := r.Reader.Get(ctx, key, policy); apierrors.IsNotFound(err) {
+	if err := reader.Get(ctx, key, policy); apierrors.IsNotFound(err) {
 		return admissionpolicy.Unenforced(nil, nil), nil
 	} else if err != nil {
 		return "", err
 	}
 	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
-	if err := r.Reader.Get(ctx, key, binding); apierrors.IsNotFound(err) {
+	if err := reader.Get(ctx, key, binding); apierrors.IsNotFound(err) {
 		binding = nil
 	} else if err != nil {
 		return "", err
@@ -232,12 +233,11 @@ func (r *KubeconfigRequestReconciler) unenforced(ctx context.Context, kr *lodiav
 	if why := admissionpolicy.Unenforced(policy, binding); why != "" {
 		return why, nil
 	}
-	created := kr.CreationTimestamp.Time
 	switch {
-	case created.Before(policy.CreationTimestamp.Add(r.PolicyGrace)):
-		return "the request was created less than " + r.PolicyGrace.String() + " after the policy", nil
-	case created.Before(binding.CreationTimestamp.Add(r.PolicyGrace)):
-		return "the request was created less than " + r.PolicyGrace.String() + " after its binding", nil
+	case created.Before(policy.CreationTimestamp.Add(grace)):
+		return what + " was created less than " + grace.String() + " after the policy", nil
+	case created.Before(binding.CreationTimestamp.Add(grace)):
+		return what + " was created less than " + grace.String() + " after its binding", nil
 	}
 	return "", nil
 }
