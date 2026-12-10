@@ -11,6 +11,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -889,7 +890,7 @@ func (r *Reconciler) applyTLS(ctx context.Context, t *tenant, name string, c *ce
 }
 
 // applyRecording writes a signer or a request CA with the certificates of the
-// ones it replaced, under replacedKey.
+// ones it replaced, under replacedKey, and nothing else.
 func (r *Reconciler) applyRecording(ctx context.Context, t *tenant, name string, c *certs.Certificate, replaced []*x509.Certificate) error {
 	content, err := tlsContent(c)
 	if err != nil {
@@ -900,8 +901,37 @@ func (r *Reconciler) applyRecording(ctx context.Context, t *tenant, name string,
 			return err
 		}
 	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, nil, nil, false)
+	r.applyExactly(ctx, t, name, content)
 	return nil
+}
+
+// applyExactly writes a Secret that carries a record, which holds exactly the
+// data PKI writes: an apply leaves a key that another field manager holds too,
+// and the runbook puts a Secret back with kubectl apply --server-side, which
+// holds every key of the copy, so a key PKI no longer writes is first removed
+// by a patch under the resourceVersion the pass read.
+func (r *Reconciler) applyExactly(ctx context.Context, t *tenant, name string, content map[string][]byte) {
+	if s := t.existing[name]; s != nil && s.ResourceVersion != "" && t.writeErr == nil {
+		dropped := map[string]any{}
+		for key := range s.Data {
+			if _, ok := content[key]; !ok {
+				dropped[key] = nil
+			}
+		}
+		if len(dropped) > 0 {
+			patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": s.ResourceVersion}, "data": dropped})
+			patched := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: s.Namespace}}
+			if err == nil {
+				err = r.Patch(ctx, patched, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(fieldManager))
+			}
+			if err != nil {
+				t.writeErr = fmt.Errorf("remove %s from Secret %s: %w", strings.Join(slices.Sorted(maps.Keys(dropped)), ", "), name, err)
+			} else {
+				t.existing[name] = patched
+			}
+		}
+	}
+	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, nil, nil, false)
 }
 
 func tlsContent(c *certs.Certificate) (map[string][]byte, error) {
