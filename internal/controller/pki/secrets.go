@@ -942,7 +942,11 @@ func (r *Reconciler) applyRecording(ctx context.Context, t *tenant, name string,
 // data PKI writes: an apply leaves a key that another field manager holds too,
 // and the runbook puts a Secret back with kubectl apply --server-side, which
 // holds every key of the copy, so a key PKI no longer writes is first removed
-// by a patch under the resourceVersion the pass read.
+// by a patch under the resourceVersion the pass read. The patch also carries
+// every value the pass changes, so that they land in one write with the
+// removal, a departure's time with the record it ends; the apply then takes
+// them over with the data hash, which on these Secrets only PKI's next apply
+// reads.
 func (r *Reconciler) applyExactly(ctx context.Context, t *tenant, name string, content map[string][]byte) {
 	if s := t.existing[name]; s != nil && s.ResourceVersion != "" && t.writeErr == nil {
 		dropped := map[string]any{}
@@ -952,7 +956,13 @@ func (r *Reconciler) applyExactly(ctx context.Context, t *tenant, name string, c
 			}
 		}
 		if len(dropped) > 0 {
-			patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": s.ResourceVersion}, "data": dropped})
+			data := maps.Clone(dropped)
+			for key, value := range content {
+				if !bytes.Equal(s.Data[key], value) {
+					data[key] = value
+				}
+			}
+			patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": s.ResourceVersion}, "data": data})
 			patched := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: s.Namespace}}
 			if err == nil {
 				err = r.Patch(ctx, patched, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(fieldManager))

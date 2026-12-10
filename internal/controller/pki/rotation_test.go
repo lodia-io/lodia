@@ -1019,14 +1019,22 @@ func TestADepartureWhoseWriteFailsIsCompletedOnlyOnceTheBundleWithoutTheOldCAIsC
 			o := newRotation(t, cp, "rotate", 0)
 			promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
 			clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
+			left := clock.Now().UTC().Truncate(time.Second)
 			r.Client = failingApply{Client: controller, secret: refused}
 			reconcileFails(t, r, cp)
 			r.Client = controller
-			if !containsCert(readClientCAs(t, cp).bundle, first.ca) {
+			d := readClientCAs(t, cp)
+			if !containsCert(d.bundle, first.ca) {
 				t.Fatalf("the refused apply of %s left a bundle without the old client CA", refused)
+			}
+			if len(d.replaced) != 0 || !distrustOn(t, d.key).Equal(left) {
+				t.Errorf("dev-cakey-client records %v until %s, want nothing on the record and the time the old CA left, %s", subjects(d.replaced), distrustOn(t, d.key), left)
 			}
 			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.Contains(message, "leaves dev-client-ca at PKI's next write of it") {
 				t.Errorf("Completing says %q, want the bundle's write still owed", message)
+			}
+			if fresh := freshRotation(t, o); fresh.Status.DistrustTime == nil || !fresh.Status.DistrustTime.Time.Equal(left) {
+				t.Errorf("distrustTime is %v, want the time the old CA left, %s", fresh.Status.DistrustTime, left)
 			}
 			reconcileOnce(t, r, cp)
 			if containsCert(readClientCAs(t, cp).bundle, first.ca) {
@@ -1042,6 +1050,9 @@ func TestADepartureWhoseWriteFailsIsCompletedOnlyOnceTheBundleWithoutTheOldCAIsC
 			fresh := expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 			if fresh.Status.CompletionTime == nil || !fresh.Status.CompletionTime.After(fresh.Status.StartTime.Time) {
 				t.Errorf("completionTime is %v, want after startTime %v", fresh.Status.CompletionTime, fresh.Status.StartTime)
+			}
+			if fresh.Status.DistrustTime == nil || !fresh.Status.DistrustTime.Time.Equal(left) || !distrustOn(t, readClientCAs(t, cp).key).Equal(left) {
+				t.Errorf("Completed with distrustTime %v and %s on dev-cakey-client, want the time the old CA left, %s", fresh.Status.DistrustTime, distrustOn(t, readClientCAs(t, cp).key), left)
 			}
 		})
 	}
