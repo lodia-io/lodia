@@ -194,6 +194,38 @@ func TestARotationReplacesAnExpiredClientCAAndKeepsNothing(t *testing.T) {
 	}
 }
 
+func TestAHalfDonePromotionThatKeepsNothingNamesTheHoldsStep(t *testing.T) {
+	clock := clocktesting.NewFakePassiveClock(time.Now())
+	r := longLived()
+	r.Clock, r.SignerPropagation = clock, propagation
+	cp := controlPlane(t, "rotation-expired-half")
+	expiring, err := certs.NewCA("client-ca@1", time.Now(), 2*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-cakey-client", Namespace: cp.Namespace}, Type: corev1.SecretTypeTLS,
+		Data: map[string][]byte{lodiav1alpha1.TLSCertKey: mustPEM(t, expiring.Cert), lodiav1alpha1.TLSPrivateKeyKey: mustKeyPEM(t, expiring.Key)}}); err != nil {
+		t.Fatal(err)
+	}
+	publishEndpoint(t, cp)
+	reconcile(t, r, cp)
+	clock.SetTime(time.Now().Add(3 * time.Hour))
+	reconcileOnce(t, r, cp)
+	o := newRotation(t, cp, "rotate", 600)
+	reconcileOnce(t, r, cp)
+	staged, _ := stagedPair(t, cp)
+	reconcileOnce(t, r, cp)
+	r.Client = failingApply{Client: controller, secret: "dev-kubelet-signer"}
+	reconcileFails(t, r, cp)
+	r.Client = controller
+	if half := readClientCAs(t, cp); !half.ca.Equal(staged) || half.next == nil {
+		t.Fatal("the refused signer write did not leave the promotion half done")
+	}
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing); !strings.Contains(message, "nothing of the old client CA is kept") || !strings.Contains(message, "set spec.health.holdControllerManager to false before the promotion") {
+		t.Errorf("Preparing says %q while the promotion is half done, want nothing kept and the hold's step", message)
+	}
+}
+
 func TestAPromotionThatKeepsNothingWithItsBundleWriteRefusedIsCompletedOnlyOnceTheBundleIsChecked(t *testing.T) {
 	clock := clocktesting.NewFakePassiveClock(time.Now())
 	r := longLived()

@@ -106,7 +106,7 @@ type rotation struct {
 	// promotion is when the staged CA takes the client CA's place once the
 	// bundle holds it; promoting says the pass promotes it, or finishes a
 	// promotion a restart or a failed write left, which the pass reads from
-	// <cp>-cakey-client holding the staged CA.
+	// <cp>-cakey-client holding the staged CA's certificate.
 	promotion time.Time
 	promoting bool
 	// certified are the old kubelet signers the new client CA certified in the
@@ -186,11 +186,12 @@ func (t *tenant) readRotation() {
 	rot.promoting = holdsStaged(key, rot.staged)
 }
 
-// holdsStaged says whether key holds the staged CA: the promotion's first
-// write is done, and from it key alone holds the request.
+// holdsStaged says whether key's certificate is the staged CA, whatever the
+// key beside it: the promotion's first write is done, and from it key alone
+// holds the request.
 func holdsStaged(key *corev1.Secret, staged *certs.Certificate) bool {
-	c := readCA(key)
-	return staged != nil && c != nil && c.Cert.Equal(staged.Cert)
+	own, err := certs.ParseCerts(data(key, lodiav1alpha1.TLSCertKey))
+	return staged != nil && err == nil && len(own) == 1 && own[0].Equal(staged.Cert)
 }
 
 // readReplaced reads what <cp>-cakey-client records of the client CA it
@@ -205,13 +206,13 @@ func readReplaced(key *corev1.Secret) []*x509.Certificate {
 
 // replacedBy is what a promotion records of the client CA it replaces: its
 // certificate from <cp>-cakey-client, its key lost or not, while it is valid;
-// where that Secret holds no CA's certificate, the valid roots of the stored
-// bundle other than the staged CA that are no request CAs, whatever their
-// subject, since a client CA of the owner's own is not named as PKI's are;
-// and nothing of a CA that expired.
+// where that Secret holds no CA's certificate but the staged CA's, the valid
+// roots of the stored bundle other than the staged CA that are no request CAs,
+// whatever their subject, since a client CA of the owner's own is not named as
+// PKI's are; and nothing of a CA that expired. It never takes the staged CA.
 func (t *tenant) replacedBy(key *corev1.Secret, staged *x509.Certificate) []*x509.Certificate {
 	valid := func(c *x509.Certificate) bool { return !t.now.Before(c.NotBefore) && t.now.Before(c.NotAfter) }
-	if own, err := certs.ParseCerts(data(key, lodiav1alpha1.TLSCertKey)); err == nil && len(own) == 1 && own[0].IsCA && bytes.Equal(own[0].RawIssuer, own[0].RawSubject) {
+	if own, err := certs.ParseCerts(data(key, lodiav1alpha1.TLSCertKey)); err == nil && len(own) == 1 && own[0].IsCA && bytes.Equal(own[0].RawIssuer, own[0].RawSubject) && !own[0].Equal(staged) {
 		if valid(own[0]) {
 			return own
 		}
@@ -316,9 +317,11 @@ func (t *tenant) readStaged(s *corev1.Secret) (*certs.Certificate, *certs.Certif
 // A staged CA the bundle has held unchanged for SignerPropagation takes c's
 // place, whether c can sign or not, with what replacedBy finds of c recorded
 // as the CA it replaced and the staged Secret's request: the first of the
-// promotion's writes, from which <cp>-cakey-client alone holds the request,
-// and which a pass that finds the staged CA there already finishes before it
-// issues anything under it. A Secret an apply cannot
+// promotion's writes, from which <cp>-cakey-client alone holds the request. A
+// pass that finds the staged CA's certificate there already, whatever the key
+// beside it, finishes the promotion before it issues anything under it,
+// writing the staged Secret's CA and key with the record and the request
+// <cp>-cakey-client holds. A Secret an apply cannot
 // overwrite is deleted first. The CA it replaced leaves the record once the
 // time on the Secret has come and every kubeconfig PKI writes verifies under
 // the client CA and has stood KubeconfigDrain since PKI last wrote it, while
@@ -341,10 +344,14 @@ func (r *Reconciler) clientCA(ctx context.Context, t *tenant, name string, key *
 			// may have come up to a second later.
 			rot.promotion = appliedAt(bundle).Add(time.Second + r.SignerPropagation)
 		}
+		var err error
 		switch {
 		case rot.promoting:
+			if content, err = tlsContent(staged); err != nil {
+				return nil, err
+			}
+			c = staged
 		case !rot.promotion.IsZero() && !t.now.Before(rot.promotion):
-			var err error
 			if content, err = tlsContent(staged); err != nil {
 				return nil, err
 			}

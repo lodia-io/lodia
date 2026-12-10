@@ -457,6 +457,65 @@ func TestAHalfDonePromotionThatFindsTheBundleGoneKeepsTheSignerInUse(t *testing.
 	}
 }
 
+func TestAHalfDonePromotionWhoseNewKeyIsLostIsFinishedFromTheStagedSecret(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-half-lost-key")
+	first := readClientCAs(t, cp)
+	node, err := parseTLS(t, secretOf(t, cp, "dev-kubelet-signer")).Issue(certs.Profile{CommonName: "system:node:n1", Organizations: []string{"system:nodes"}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := leafOf(t, secretOf(t, cp, "dev-admin-kubeconfig")).Cert
+	stamp := reductionOf(t, cp)
+	o := newRotation(t, cp, "rotate", 3600)
+	s := staged(t, r, clock, cp, o)
+	start := s.staged.NotBefore.Add(certs.Backdate)
+	lowerGrace(t, o, 600)
+	backdateSecret(t, cp, "dev-client-ca", propagation+2*time.Second)
+	r.Client = failingApply{Client: controller, secret: "dev-kubelet-signer"}
+	reconcileFails(t, r, cp)
+	r.Client = controller
+	half := readClientCAs(t, cp)
+	if !half.ca.Equal(s.staged) || half.next == nil || len(half.replaced) != 1 || !half.replaced[0].Equal(first.ca) || !distrustOn(t, half.key).Equal(start.Add(10*time.Minute)) || !distrustOn(t, half.next).Equal(start.Add(time.Hour)) {
+		t.Fatal("the refused signer write did not leave the promotion half done with the lowered time on dev-cakey-client alone")
+	}
+	if err := k8s.Delete(t.Context(), o); err != nil {
+		t.Fatal(err)
+	}
+	lost := half.key.DeepCopy()
+	lost.Data[lodiav1alpha1.TLSPrivateKeyKey] = []byte("lost")
+	if err := k8s.Update(t.Context(), lost); err != nil {
+		t.Fatal(err)
+	}
+	pass(t, r, clock, cp)
+	after := readClientCAs(t, cp)
+	if after.next != nil || !after.signer.Equal(s.stagedSigner) {
+		t.Fatal("the pass did not finish the promotion")
+	}
+	if key, err := certs.Parse(after.key.Data[lodiav1alpha1.TLSCertKey], after.key.Data[lodiav1alpha1.TLSPrivateKeyKey]); err != nil || !key.Cert.Equal(s.staged) {
+		t.Errorf("dev-cakey-client holds no key of the new client CA: %v", err)
+	}
+	if len(after.replaced) != 1 || !after.replaced[0].Equal(first.ca) {
+		t.Errorf("dev-cakey-client records %v as replaced, want %s", subjects(after.replaced), first.ca.Subject.CommonName)
+	}
+	if uid, at := uidOn(t, after.key), distrustOn(t, after.key); uid != o.UID || !at.Equal(start.Add(10*time.Minute)) {
+		t.Errorf("dev-cakey-client carries the request of %s until %s, want the one the promotion's first write recorded, %s until %s", uid, at, o.UID, start.Add(10*time.Minute))
+	}
+	for name, c := range map[string]*x509.Certificate{"the old client CA": first.ca, "the signer in use until the promotion": first.signer} {
+		if !containsCert(after.bundle, c) {
+			t.Errorf("the bundle holds %v without %s", subjects(after.bundle), name)
+		}
+	}
+	for name, leaf := range map[string]*x509.Certificate{"the old admin kubeconfig": admin, "a node of the first signer": node.Cert} {
+		if !slices.ContainsFunc(after.bundle, func(root *x509.Certificate) bool { return certs.Verify(leaf, root, clock.Now()) == nil }) {
+			t.Errorf("%s verifies under nothing the bundle holds: %v", name, subjects(after.bundle))
+		}
+	}
+	if got := reductionOf(t, cp); got != stamp {
+		t.Errorf("the pass that finished the promotion moved the bundle's stamp from %s to %s", stamp, got)
+	}
+	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+}
+
 func TestEveryOldKubeletSignerIsCertifiedOnceUntilThirtyDaysAfterThePromotionOrItsOwnEnd(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-certified")
 	first := readClientCAs(t, cp)
