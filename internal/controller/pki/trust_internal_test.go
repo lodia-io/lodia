@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -119,7 +120,10 @@ func TestACheckOfTheConfigMapDecidesAccessReadyOnlyOnAnAnswer(t *testing.T) {
 		{"the ConfigMap holding the bundle", []metav1.Condition{kept}, holding(string(pem)), nil, boundNow, false, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			var written []string
+			var (
+				mu      sync.Mutex
+				written []string
+			)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case strings.Contains(r.URL.Path, "/clusterrolebindings/"):
@@ -134,7 +138,9 @@ func TestACheckOfTheConfigMapDecidesAccessReadyOnlyOnAnAnswer(t *testing.T) {
 					if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
 						t.Error(err)
 					}
+					mu.Lock()
 					written = append(written, patch.Data["client-ca-file"])
+					mu.Unlock()
 					c.patch(w)
 				default:
 					t.Errorf("the check sent %s %s", r.Method, r.URL.Path)
@@ -168,6 +174,8 @@ func TestACheckOfTheConfigMapDecidesAccessReadyOnlyOnAnAnswer(t *testing.T) {
 			if published != c.published {
 				t.Errorf("the pass applied the bundle %d times, want %d", published, c.published)
 			}
+			mu.Lock()
+			defer mu.Unlock()
 			for _, file := range written {
 				if file != string(pem) {
 					t.Errorf("the check wrote %q into client-ca-file, want the bundle's certificates alone, %q", file, pem)
