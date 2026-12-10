@@ -374,10 +374,14 @@ type CredentialRotationSpec struct {
 	// every node whose certificate one of them signed is refused until it
 	// joins again, by a token from kubeadm token create, then kubeadm reset
 	// and kubeadm join on the node: its kubelet presents that certificate
-	// until it expires, and then needs the bootstrap kubeconfig kubeadm join
-	// deletes. While those nodes are most of the nodes, Health holds the
-	// controller manager, which signs the certificates of the nodes that
-	// join: with Revoke, set the ControlPlane's
+	// until it expires, and then, restarted since its join, needs the
+	// bootstrap kubeconfig kubeadm join deletes, while one not restarted since
+	// asks with the join token it started with, so its node comes back by
+	// itself while that token is valid, as one made with --ttl 0 stays, if
+	// its new certificate is signed before the kubelet exits, about five
+	// minutes after the expiry at the soonest. While those nodes are most of
+	// the nodes, Health holds the controller manager, which signs the
+	// certificates of the nodes that join: with Revoke, set the ControlPlane's
 	// spec.health.holdControllerManager to false before the old CA leaves,
 	// and back once the nodes have joined. It is set at creation or never,
 	// since what it decides cannot be taken back.

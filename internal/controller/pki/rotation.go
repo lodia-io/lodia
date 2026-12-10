@@ -797,7 +797,10 @@ func (t *tenant) keepsAnOldRoot(bundle *corev1.Secret) bool {
 
 // rejoin is how a node whose certificate the API server refuses comes back:
 // its kubelet presents that certificate until it expires, running or
-// restarted, and then needs the bootstrap kubeconfig kubeadm join deletes.
+// restarted, and then, restarted since its join, needs the bootstrap
+// kubeconfig kubeadm join deletes; one not restarted since asks with the join
+// token it started with, which brings the node back only while that token
+// is valid and if its new certificate is signed before the kubelet exits.
 const rejoin = "a token from kubeadm token create, then kubeadm reset and kubeadm join on the node"
 
 // rejoining is what a rotation that ends the trust of nodes asks of the
