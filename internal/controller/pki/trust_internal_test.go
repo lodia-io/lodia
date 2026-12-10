@@ -58,7 +58,7 @@ func TestARootDroppedBehindAPublishedTimeAheadOfTheClockOwesACheck(t *testing.T)
 		lodiav1alpha1.ClientTrustReductionTimeAnnotation: stamp,
 		lodiav1alpha1.ClientTrustPublishedTimeAnnotation: published,
 	}}}
-	if _, owed := tn.trustOwed(bundle); !owed {
+	if _, owed, _ := tn.trustOwed(bundle); !owed {
 		t.Errorf("a root dropped at %s under the published time %s is stamped %s, which owes no check of the tenant's ConfigMap", now.Format(time.RFC3339), published, stamp)
 	}
 }
@@ -273,6 +273,130 @@ func TestARefusedCheckStaysRefusedWhileALaterStampWaits(t *testing.T) {
 				mu.Unlock()
 				got, err := r.access(t.Context(), tn)
 				if err != nil {
+					t.Errorf("%s: the pass returned %v", pass.name, err)
+				}
+				if !equality.Semantic.DeepEqual(got, pass.want) {
+					t.Errorf("%s: AccessReady is %+v, want %+v", pass.name, got, pass.want)
+				}
+				mu.Lock()
+				if (asked > 0) != pass.asks {
+					t.Errorf("%s: the pass asked the tenant's ConfigMap %d times", pass.name, asked)
+				}
+				mu.Unlock()
+				got.ObservedGeneration = cp.Generation
+				meta.SetStatusCondition(&cp.Status.Conditions, got)
+			}
+		})
+	}
+}
+
+func TestARefusedCheckStaysRefusedWhileALaterRestoreWaitsForItsRoll(t *testing.T) {
+	stamp := time.Now().Add(-6 * time.Hour).UTC().Truncate(time.Second)
+	published := stamp.Add(time.Hour)
+	first, second := published.Add(time.Hour), published.Add(2*time.Hour)
+	const bound = "lodia:operator, lodia:cluster-admins and lodia:kubelet-api-admins are bound"
+	refused := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: bound + "; ConfigMap kube-system/extension-apiserver-authentication is refused by the tenant's API server; the reason is in Lodia's log"}
+	bindingRefused := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: bound + "; ClusterRoleBinding lodia:cluster-admins is refused by the tenant's API server; the reason is in Lodia's log"}
+	boundNow := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonBound, Message: bound}
+	ca, err := certs.NewCA("client-ca@2", stamp, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pem, err := certs.Bundle(ca.Cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holding := func(w http.ResponseWriter, file string) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"kind": "ConfigMap", "apiVersion": "v1", "metadata": map[string]string{"name": "extension-apiserver-authentication", "namespace": "kube-system"}, "data": map[string]string{"client-ca-file": file}})
+	}
+	type step struct {
+		name                 string
+		restore, rolled, now time.Time
+		refuses              bool
+		want                 metav1.Condition
+		asks                 bool
+	}
+	for _, c := range []struct {
+		name      string
+		kept      metav1.Condition
+		published time.Time
+		passes    []step
+	}{
+		{"a refused check", boundNow, published, []step{
+			{"the first restore's check refused", first, first, first.Add(10 * time.Minute), true, refused, true},
+			{"a second restore not rolled for", second, first, second.Add(10 * time.Minute), true, refused, false},
+			{"the second restore's check made", second, second, second.Add(20 * time.Minute), false, boundNow, true},
+		}},
+		{"a bound tenant", boundNow, published, []step{
+			{"the first restore's check made", first, first, first.Add(10 * time.Minute), false, boundNow, true},
+			{"a second restore not rolled for", second, first, second.Add(10 * time.Minute), false, boundNow, false},
+			{"the second restore's check made", second, second, second.Add(20 * time.Minute), false, boundNow, true},
+		}},
+		{"a binding's refusal over a check made since the second restore", bindingRefused, second.Add(time.Minute), []step{
+			{"a second restore not rolled for", second, first, second.Add(10 * time.Minute), false, boundNow, false},
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var (
+				mu       sync.Mutex
+				asked    int
+				refusing bool
+			)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(r.URL.Path, "/clusterrolebindings/") {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{}`))
+					return
+				}
+				mu.Lock()
+				asked++
+				refuses := refusing
+				mu.Unlock()
+				switch {
+				case r.Method == http.MethodGet:
+					holding(w, "")
+				case r.Method == http.MethodPatch && refuses:
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusUnprocessableEntity)
+					_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure, Code: http.StatusUnprocessableEntity, Reason: metav1.StatusReasonInvalid, Message: "the test says so"})
+				case r.Method == http.MethodPatch:
+					holding(w, string(pem))
+				default:
+					t.Errorf("the check sent %s %s", r.Method, r.URL.Path)
+				}
+			}))
+			t.Cleanup(server.Close)
+			kept := c.kept
+			kept.ObservedGeneration = 1
+			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", Generation: 2}}
+			cp.Status.Conditions = []metav1.Condition{kept, {Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, ObservedGeneration: 2}}
+			bundle := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+					lodiav1alpha1.ClientTrustReductionTimeAnnotation: stamp.Format(time.RFC3339),
+					lodiav1alpha1.ClientTrustPublishedTimeAnnotation: c.published.Format(time.RFC3339),
+				}},
+				Data: map[string][]byte{lodiav1alpha1.CACertKey: pem},
+			}
+			applies := interceptor.NewClient(fake.NewClientBuilder().Build(), interceptor.Funcs{Apply: func(context.Context, client.WithWatch, runtime.ApplyConfiguration, ...client.ApplyOption) error {
+				return nil
+			}})
+			r := &Reconciler{Client: applies, SignerPropagation: 5 * time.Minute}
+			for _, pass := range c.passes {
+				cp.Status.MemberRestore = lodiav1alpha1.MemberRestoreStatus{DetectionTime: metav1.Time{Time: pass.restore}}
+				cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{
+					ClientTrustReductionTime:   &metav1.Time{Time: stamp},
+					MemberRestoreDetectionTime: &metav1.Time{Time: pass.rolled},
+				}}
+				tn := &tenant{cp: cp, now: pass.now, existing: map[string]*corev1.Secret{
+					lodiav1alpha1.LodiaKubeconfigSecret.Name(cp.Name): {Data: map[string][]byte{lodiav1alpha1.KubeconfigKey: kubeconfigFor(t, server.URL)}},
+					lodiav1alpha1.ClientCASecret.Name(cp.Name):        bundle,
+				}}
+				mu.Lock()
+				asked, refusing = 0, pass.refuses
+				mu.Unlock()
+				got, err := r.access(t.Context(), tn)
+				if (err != nil) != (pass.asks && pass.refuses) {
 					t.Errorf("%s: the pass returned %v", pass.name, err)
 				}
 				if !equality.Semantic.DeepEqual(got, pass.want) {

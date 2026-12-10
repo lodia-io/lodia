@@ -43,13 +43,14 @@ const (
 // runs the bundle and adds back nothing it dropped, and then sets the
 // bundle's published time to the pass's. It returns the tenant's refusal,
 // false when the tenant did not answer, and true when the check is owed but
-// waits for the roll or SignerPropagation.
+// waits for the roll or SignerPropagation, or waits for the API server to
+// roll for a member restore that will owe it.
 func (r *Reconciler) trust(ctx context.Context, t *tenant) (string, bool, bool, error) {
 	name := t.secret(lodiav1alpha1.ClientCASecret)
 	bundle := t.existing[name]
-	stamp, owed := t.trustOwed(bundle)
+	stamp, owed, restoreWaits := t.trustOwed(bundle)
 	if !owed {
-		return "", true, false, nil
+		return "", true, restoreWaits, nil
 	}
 	if c := t.cp.Status.Components; c == nil || c.APIServer.ClientTrustReductionTime == nil || c.APIServer.ClientTrustReductionTime.Time.Before(stamp) {
 		return "", true, true, nil
@@ -134,22 +135,24 @@ func certificatesOf(encoded []byte) []*x509.Certificate {
 // for which stamp: while it carries a stamp and its published time is absent,
 // not later than the stamp, or earlier than a member restore that
 // status.memberRestore records and the API server has rolled for, since a
-// member restored from its snapshots loses PKI's write with the rest.
-func (t *tenant) trustOwed(bundle *corev1.Secret) (time.Time, bool) {
+// member restored from its snapshots loses PKI's write with the rest. It says
+// too whether such a restore waits for that roll, after which it owes one.
+func (t *tenant) trustOwed(bundle *corev1.Secret) (time.Time, bool, bool) {
 	if bundle == nil {
-		return time.Time{}, false
+		return time.Time{}, false, false
 	}
 	stamp, err := time.Parse(time.RFC3339, bundle.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation])
 	if err != nil {
-		return time.Time{}, false
+		return time.Time{}, false, false
 	}
 	published, err := time.Parse(time.RFC3339, bundle.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation])
 	if err != nil || !published.After(stamp) {
-		return stamp, true
+		return stamp, true, false
 	}
 	restore, components := t.cp.Status.MemberRestore.DetectionTime, t.cp.Status.Components
 	rolled := components != nil && components.APIServer.MemberRestoreDetectionTime != nil && !components.APIServer.MemberRestoreDetectionTime.Before(&restore)
-	return stamp, !restore.IsZero() && rolled && published.Before(restore.Time)
+	later := !restore.IsZero() && published.Before(restore.Time)
+	return stamp, later && rolled, later && !rolled
 }
 
 // holdsExactly says whether body, the tenant's ConfigMap, holds in
