@@ -130,8 +130,8 @@ func TestARotationReplacesAnExpiredClientCAAndKeepsNothing(t *testing.T) {
 	o := newRotation(t, cp, "rotate", 600)
 	reconcileOnce(t, r, cp)
 	staged, signer := stagedPair(t, cp)
-	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing); !strings.Contains(message, "nothing of the old client CA is kept") || !strings.Contains(message, "set spec.health.holdControllerManager to false before the promotion") {
-		t.Errorf("Preparing says %q, want nothing kept and the hold's step", message)
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing); !strings.Contains(message, "nothing of the old client CA is kept") || !strings.Contains(message, "set spec.health.holdControllerManager to false before the promotion") || !strings.Contains(message, refusedUntilRejoined) {
+		t.Errorf("Preparing says %q, want nothing kept, the way back and the hold's step", message)
 	}
 	expectMessage(t, cp, lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ReasonCAExpired, "expired CA: client; nothing it signs is written; the rotation of the client CA under way replaces it, and every node joins again")
 	reconcileOnce(t, r, cp)
