@@ -1047,7 +1047,8 @@ type APIServerStatus struct {
 	// clientTrustReductionTime is the value of the annotation
 	// lodia.io/client-trust-reduction-time that Workloads rendered for the API
 	// server, the latest of the one PKI sets on <cp>-client-ca when a write
-	// drops a root of the bundle, this field and the one the stored template
+	// drops a root of the bundle or finds no bundle or one without it, a
+	// tenant's first included, this field and the one the stored template
 	// carries, once every replica runs a template that carries it, available,
 	// and no pod of an older template is left, a terminating one included; the
 	// previous value until then.

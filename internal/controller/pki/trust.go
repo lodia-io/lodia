@@ -32,8 +32,8 @@ const (
 	clientCAFile   = "client-ca-file"
 	// maxClientCAFileRaw bounds the client-ca-file PKI reads: the bundle holds
 	// a few dozen certificates, under 64 KiB of PEM, which a JSON string
-	// escapes to at most six times that, so a longer one holds other
-	// certificates and is written over.
+	// escapes to at most six times that, so a longer one holds more than the
+	// bundle and is written over.
 	maxClientCAFileRaw = 1 << 20
 )
 
@@ -83,9 +83,12 @@ func (r *Reconciler) trust(ctx context.Context, t *tenant) (string, bool, error)
 // into client-ca-file of the tenant's ConfigMap as lodia:operator where that
 // does not hold exactly them, with a merge patch of that key alone, and never
 // deletes the ConfigMap, whose readers keep the trust they last loaded while
-// it is absent (https://github.com/kubernetes/kubernetes/issues/140130). It
-// returns the tenant's refusal, and whether the ConfigMap is missing, which
-// kube-apiserver writes again and which leaves the check owed.
+// it is absent
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/server/options/authentication.go#L370,
+// https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/server/dynamiccertificates/configmap_cafile_content.go#L145-L149,
+// https://github.com/kubernetes/kubernetes/issues/140130). It returns the
+// tenant's refusal, and whether the ConfigMap is missing, which kube-apiserver
+// writes again and which leaves the check owed.
 func (r *Reconciler) publish(ctx context.Context, t *tenant, trusted []*x509.Certificate) (string, bool, error) {
 	operator, err := r.clientOf(client.ObjectKeyFromObject(t.cp), t.existing[t.secret(lodiav1alpha1.LodiaKubeconfigSecret)].Data[lodiav1alpha1.KubeconfigKey])
 	if err != nil {

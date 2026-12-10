@@ -21,8 +21,10 @@ const (
 	// ComponentLabel and the pod's namespace.
 	ControlPlaneLabel = "lodia.io/control-plane"
 
-	// ManagedByLabel: ManagedBy marks every object Lodia writes inside a
-	// tenant cluster.
+	// ManagedByLabel: ManagedBy marks every object Lodia creates inside a
+	// tenant cluster, not kube-apiserver's
+	// kube-system/extension-apiserver-authentication, of which PKI writes one
+	// key.
 	ManagedByLabel = "app.kubernetes.io/managed-by"
 	ManagedBy      = "lodia"
 
