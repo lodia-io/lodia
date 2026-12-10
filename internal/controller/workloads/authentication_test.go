@@ -652,7 +652,7 @@ func TestAHeldPassOrAWaitOverARefusalUnderAFalseCountReportsWhatRuns(t *testing.
 		conditionSeen(t, cp, lodiav1alpha1.ConditionDatastoreReady)
 	}
 	onAHash := func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-		setSecretSeen(t, cp, lodiav1alpha1.KonnectivityKubeconfigSecret, "")
+		setSecretSeen(t, cp, lodiav1alpha1.KonnectivityServerSecret, "")
 	}
 	held := func(wait func(*testing.T, *lodiav1alpha1.ControlPlane)) func(*testing.T, *lodiav1alpha1.ControlPlane) {
 		return func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
@@ -847,7 +847,7 @@ func TestAHeldPassOrAWaitCountsTheServedFileOnceTheIssuerMoves(t *testing.T) {
 		"a held pass": {func(t *testing.T, cp *lodiav1alpha1.ControlPlane) { setTargetAt(t, cp, version, next) }, revision},
 		"a wait on a Secret's data hash": {
 			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-				setSecret(t, cp, lodiav1alpha1.KonnectivityKubeconfigSecret, "")
+				setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "")
 			}, next,
 		},
 	} {

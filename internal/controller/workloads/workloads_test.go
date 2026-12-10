@@ -63,7 +63,7 @@ const (
 )
 
 var restartOnlySecrets = []lodiav1alpha1.Secret{
-	lodiav1alpha1.CABundleSecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.KonnectivityKubeconfigSecret, lodiav1alpha1.KonnectivityServerSecret,
+	lodiav1alpha1.CABundleSecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.KonnectivityServerSecret,
 }
 
 var (
@@ -379,7 +379,7 @@ func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
 		return nil
 	})
 	setDatastore(t, cp, lodiav1alpha1.HostPort{Host: "etcd-0.dev.example", Port: 2379}, lodiav1alpha1.HostPort{Host: "2001:db8::5", Port: 12379})
-	unhashed := "dev-ca-bundle, dev-etcd-ca, dev-konnectivity-kubeconfig, dev-konnectivity-server"
+	unhashed := "dev-ca-bundle, dev-etcd-ca, dev-konnectivity-server"
 	testenv.Eventually(t, func() error {
 		c := condition(t, cp)
 		if c == nil || c.Reason != lodiav1alpha1.ReasonWaitingForCertificates || !strings.HasSuffix(c.Message, ": "+unhashed) {
@@ -523,7 +523,7 @@ func TestOnlyARestartOnlyInputRollsItsComponent(t *testing.T) {
 	}
 	generations := generationsOf(t, cp)
 
-	for _, reloaded := range []lodiav1alpha1.Secret{lodiav1alpha1.APIServerServingSecret, lodiav1alpha1.FrontProxyClientSecret} {
+	for _, reloaded := range []lodiav1alpha1.Secret{lodiav1alpha1.APIServerServingSecret, lodiav1alpha1.FrontProxyClientSecret, lodiav1alpha1.KonnectivityKubeconfigSecret} {
 		setSecret(t, cp, reloaded, "renewed")
 		reconcileNow(t, cp)
 		if after := generationsOf(t, cp); fmt.Sprint(after) != fmt.Sprint(generations) {
@@ -531,7 +531,7 @@ func TestOnlyARestartOnlyInputRollsItsComponent(t *testing.T) {
 		}
 	}
 
-	setSecret(t, cp, lodiav1alpha1.KonnectivityKubeconfigSecret, "renewed")
+	setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "renewed")
 	testenv.Eventually(t, func() error {
 		if after := hashes(t, cp); after["kube-apiserver"] == before["kube-apiserver"] || after["kube-controller-manager"] != before["kube-controller-manager"] || after["kube-scheduler"] != before["kube-scheduler"] {
 			return fmt.Errorf("restart hashes %v, then %v: want the API server's alone to change", before, after)
@@ -1340,10 +1340,10 @@ func TestAWaitCountsTheDeploymentsWorkloadsControls(t *testing.T) {
 		},
 		"a Secret read once without its data hash": {
 			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-				setSecretSeen(t, cp, lodiav1alpha1.KonnectivityKubeconfigSecret, "")
+				setSecretSeen(t, cp, lodiav1alpha1.KonnectivityServerSecret, "")
 			},
 			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-				setSecret(t, cp, lodiav1alpha1.KonnectivityKubeconfigSecret, "two")
+				setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "two")
 			},
 		},
 	} {

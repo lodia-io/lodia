@@ -97,9 +97,7 @@ func messagePolicy(container string) corev1.TerminationMessagePolicy {
 // reads once at start. The component reloads the rest (docs/README.md, A
 // tenant namespace).
 var restartOnly = map[string][]lodiav1alpha1.Secret{
-	apiServer: {
-		lodiav1alpha1.EtcdCASecret, lodiav1alpha1.KonnectivityServerSecret, lodiav1alpha1.KonnectivityKubeconfigSecret,
-	},
+	apiServer:         {lodiav1alpha1.EtcdCASecret, lodiav1alpha1.KonnectivityServerSecret},
 	controllerManager: {lodiav1alpha1.CABundleSecret},
 }
 
@@ -390,6 +388,9 @@ type rendering struct {
 	// held keeps a restored ControlPlane's controller manager at 0 replicas,
 	// with the pod template it runs once released.
 	held bool
+	// reduction is the time of the last reduction of the client CA bundle's
+	// trust that the API server restarts for.
+	reduction *metav1.Time
 }
 
 func (r rendering) deployments() []*appsv1.Deployment {
@@ -770,6 +771,12 @@ func (r rendering) deployment(component string, replicas int32, pod corev1.PodSp
 			template.Annotations = map[string]string{}
 		}
 		template.Annotations[lodiav1alpha1.MemberRestoreDetectionTimeAnnotation] = annotated(*detectionTime)
+	}
+	if component == apiServer && r.reduction != nil {
+		if template.Annotations == nil {
+			template.Annotations = map[string]string{}
+		}
+		template.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] = annotated(*r.reduction)
 	}
 	d := &appsv1.Deployment{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},

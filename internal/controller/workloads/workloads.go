@@ -157,10 +157,7 @@ type validation struct {
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	r.Events = mgr.GetEventRecorder("lodia.io/" + Name)
-	watched := predicate.NewPredicateFuncs(func(secret client.Object) bool {
-		cp, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
-		return ok && (slices.Contains(restartOnlyNames(cp), secret.GetName()) || r.DiscoveryURL != "" && secret.GetName() == lodiav1alpha1.ServiceAccountKeysSecret.Name(cp))
-	})
+	watched := predicate.NewPredicateFuncs(r.watches)
 	b := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
@@ -212,6 +209,12 @@ func (r *Reconciler) replacements(ctx context.Context, source client.Object) []r
 
 func controlPlaneOf(_ context.Context, secret client.Object) []reconcile.Request {
 	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: secret.GetNamespace(), Name: secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]}}}
+}
+
+func (r *Reconciler) watches(secret client.Object) bool {
+	cp, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
+	return ok && (slices.Contains(restartOnlyNames(cp), secret.GetName()) || secret.GetName() == lodiav1alpha1.ClientCASecret.Name(cp) ||
+		r.DiscoveryURL != "" && secret.GetName() == lodiav1alpha1.ServiceAccountKeysSecret.Name(cp))
 }
 
 func restartOnlyNames(cp string) []string {
@@ -294,9 +297,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if readErr != nil {
 		return ctrl.Result{}, errors.Join(err, readErr)
 	}
+	reduction, readErr := r.trustReduction(ctx, cp, plan.in.stored)
+	if readErr != nil {
+		return ctrl.Result{}, errors.Join(err, readErr)
+	}
 	left := cmp.Or(out.template, plan.in.stored)
 	accounts := lodiav1alpha1.ServiceAccountStatus{Issuers: plan.left(left)}
-	components, readErr := r.components(ctx, cp, controlled, out.rendered, len(contract.SteppingIssuers(accounts.Issuers)) > 0)
+	components, readErr := r.components(ctx, cp, controlled, out.rendered, reduction, len(contract.SteppingIssuers(accounts.Issuers)) > 0)
 	if readErr != nil {
 		return ctrl.Result{}, errors.Join(err, readErr)
 	}
@@ -575,6 +582,10 @@ func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		waiting, err := r.wait(ctx, cp, newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, message), r.held(cp), tried)
 		return nil, waiting, err
 	}
+	reduction, err := r.trustReduction(ctx, cp, plan.in.stored)
+	if err != nil {
+		return nil, nil, err
+	}
 	refused, err := r.refusal(cp, plan.checked, config)
 	if err != nil {
 		return nil, nil, err
@@ -615,6 +626,7 @@ func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 			defaults:    r.Resources,
 			issuers:     plan.render,
 			held:        held,
+			reduction:   reduction,
 		},
 		config:        config,
 		note:          note,
@@ -1744,6 +1756,35 @@ func (r *Reconciler) hashes(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	return restartHashes(cp.Name, data, config), unhashed, nil
 }
 
+// trustReduction is the time the API server's pod template carries: the latest
+// of <cp>-client-ca's annotation, read from its metadata in the cache,
+// status.components.apiServer.clientTrustReductionTime and the annotation of
+// stored, the API server's Deployment as the API server holds it, so that a
+// bundle gone or read behind, during a roll or after it, never moves the
+// template back.
+func (r *Reconciler) trustReduction(ctx context.Context, cp *lodiav1alpha1.ControlPlane, stored *appsv1.Deployment) (*metav1.Time, error) {
+	var latest *metav1.Time
+	if c := cp.Status.Components; c != nil {
+		latest = c.APIServer.ClientTrustReductionTime
+	}
+	bundle := &metav1.PartialObjectMetadata{}
+	bundle.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
+	err := r.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: lodiav1alpha1.ClientCASecret.Name(cp.Name)}, bundle)
+	if client.IgnoreNotFound(err) != nil {
+		return nil, err
+	}
+	values := []string{bundle.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation]}
+	if stored != nil {
+		values = append(values, stored.Spec.Template.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation])
+	}
+	for _, value := range values {
+		if at, err := time.Parse(time.RFC3339, value); err == nil && (latest == nil || at.After(latest.Time)) {
+			latest = &metav1.Time{Time: at}
+		}
+	}
+	return latest, nil
+}
+
 // restartHashes are each component's hash of the ConfigMaps its pods mount,
 // in the order configMaps returns them and as it hashes them, and of its
 // restart-only Secrets by their data hashes, so that a change to one rolls
@@ -1874,7 +1915,7 @@ func (r *Reconciler) controlled(ctx context.Context, cp *lodiav1alpha1.ControlPl
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/replicaset/replica_set_utils.go#L138)
 // while a surge reports the new replicas updated beside the old ones
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/deployment/rolling.go#L38-L56).
-func (r *Reconciler) components(ctx context.Context, cp *lodiav1alpha1.ControlPlane, controlled map[string]*appsv1.Deployment, rendered *lodiav1alpha1.EndpointStatus, stepping bool) (*lodiav1alpha1.ComponentsStatus, error) {
+func (r *Reconciler) components(ctx context.Context, cp *lodiav1alpha1.ControlPlane, controlled map[string]*appsv1.Deployment, rendered *lodiav1alpha1.EndpointStatus, reduction *metav1.Time, stepping bool) (*lodiav1alpha1.ComponentsStatus, error) {
 	var previous lodiav1alpha1.ComponentsStatus
 	if cp.Status.Components != nil {
 		previous = *cp.Status.Components
@@ -1896,6 +1937,9 @@ func (r *Reconciler) components(ctx context.Context, cp *lodiav1alpha1.ControlPl
 			report.UpdatedReplicas = new(max(0, *report.UpdatedReplicas-ptr.Deref(s.TerminatingReplicas, 0)-(s.Replicas-s.UpdatedReplicas)))
 		}
 		*slot(out, component) = report
+		if component == apiServer {
+			out.APIServer.ClientTrustReductionTime = rolledOutFor(d, previous.APIServer.ClientTrustReductionTime, reduction)
+		}
 	}
 	if out.APIServer.ComponentStatus != (lodiav1alpha1.ComponentStatus{}) && cp.Spec.Endpoint.NodePort != nil {
 		out.APIServer.Endpoint = ptr.Deref(rendered, previous.APIServer.Endpoint)
@@ -1964,6 +2008,17 @@ func rolledOut(d *appsv1.Deployment, component string, previous lodiav1alpha1.Co
 	return status
 }
 
+// rolledOutFor is the API server's clientTrustReductionTime: rendered, the
+// time the pass renders, once every replica runs a template that carries it
+// and no pod of an older template is left, since a terminating one still
+// holds its connections; previous until then.
+func rolledOutFor(d *appsv1.Deployment, previous, rendered *metav1.Time) *metav1.Time {
+	if d != nil && rendered != nil && rolledOutWhole(d) && d.Spec.Template.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] == annotated(*rendered) {
+		return rendered
+	}
+	return previous
+}
+
 // imageVersion is the tag of the component's own container when it is
 // vMAJOR.MINOR.PATCH and fits the field: a hand-edited image must not get the
 // whole status apply refused.
@@ -2024,11 +2079,10 @@ func (r *Reconciler) deleteControlled(ctx context.Context, cp *lodiav1alpha1.Con
 
 // apply writes obj, fills it with the object the API server stores, and says
 // whether it sent obj whole. A held pass sends only a missing object, and
-// fills obj with a stored one as it is, but for the repair after a restored
-// member.
+// fills obj with a stored one as it is, but for the annotations of a repair.
 func (r *Reconciler) apply(ctx context.Context, cp *lodiav1alpha1.ControlPlane, obj client.Object) (bool, error) {
 	if r.held(cp) {
-		repair := restoreAnnotation(obj)
+		repair := repairAnnotations(obj)
 		if stored, err := r.stored(ctx, cp, obj); err != nil || stored {
 			if err != nil {
 				return false, err
@@ -2056,24 +2110,40 @@ func (r *Reconciler) applied(ctx context.Context, obj client.Object) (*unstructu
 	return applied, nil
 }
 
-func restoreAnnotation(obj client.Object) string {
-	if d, ok := obj.(*appsv1.Deployment); ok {
-		return d.Spec.Template.Annotations[lodiav1alpha1.MemberRestoreDetectionTimeAnnotation]
-	}
-	return ""
-}
+// repairs are the annotations of a pod template that roll a component on a
+// held tenant too: a repair after a restored member, and a reduction of the
+// client CA bundle's trust, which is not in force until the API server
+// restarts (docs/decisions/upgrades-and-maintenance-windows.md).
+var repairs = []string{lodiav1alpha1.MemberRestoreDetectionTimeAnnotation, lodiav1alpha1.ClientTrustReductionTimeAnnotation}
 
-// repair writes value, the annotation of a repair after a restored member
-// the render gives, into a stored Deployment whose template carries another,
-// with a merge patch of that one annotation: an apply of a partial object
-// would drop Workloads' other fields. The repair rolls at once, on a held
-// tenant too (docs/decisions/upgrades-and-maintenance-windows.md).
-func (r *Reconciler) repair(ctx context.Context, obj client.Object, value string) error {
+func repairAnnotations(obj client.Object) map[string]string {
 	d, ok := obj.(*appsv1.Deployment)
-	if !ok || value == "" || d.Spec.Template.Annotations[lodiav1alpha1.MemberRestoreDetectionTimeAnnotation] == value {
+	if !ok {
 		return nil
 	}
-	patch, err := json.Marshal(map[string]any{"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{"annotations": map[string]string{lodiav1alpha1.MemberRestoreDetectionTimeAnnotation: value}}}}})
+	values := map[string]string{}
+	for _, a := range repairs {
+		if v := d.Spec.Template.Annotations[a]; v != "" {
+			values[a] = v
+		}
+	}
+	return values
+}
+
+// repair writes the annotations of a repair the render gives into a stored
+// Deployment whose template carries others, with a merge patch of those
+// annotations alone: an apply of a partial object would drop Workloads' other
+// fields.
+func (r *Reconciler) repair(ctx context.Context, obj client.Object, values map[string]string) error {
+	d, ok := obj.(*appsv1.Deployment)
+	if !ok {
+		return nil
+	}
+	maps.DeleteFunc(values, func(a, v string) bool { return d.Spec.Template.Annotations[a] == v })
+	if len(values) == 0 {
+		return nil
+	}
+	patch, err := json.Marshal(map[string]any{"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{"annotations": values}}}})
 	if err != nil {
 		return err
 	}

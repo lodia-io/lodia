@@ -263,7 +263,7 @@ func TestDiscoveryUnsupportedStandsOnEveryPassAndHoldsNothing(t *testing.T) {
 		t.Errorf("a pass: %v", err)
 	}
 	expectIssuers(t, cp, []string{defaultIssuer}, defaultIssuer)
-	setSecret(t, cp, lodiav1alpha1.KonnectivityKubeconfigSecret, "")
+	setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "")
 	passOf(t, unpublished, cp)
 	if err := expectAt(cp, g, metav1.ConditionTrue, lodiav1alpha1.ReasonDiscoveryUnsupported, note); err != nil {
 		t.Errorf("a wait: %v", err)

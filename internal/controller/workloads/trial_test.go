@@ -486,10 +486,10 @@ func TestAHeldWaitWithoutARenderKeepsAConditionNotTrue(t *testing.T) {
 		"a Secret not hashed yet": {
 			running,
 			func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *workloads.Reconciler) {
-				setSecret(t, cp, lodiav1alpha1.KonnectivityKubeconfigSecret, "")
+				setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "")
 			},
 			func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *workloads.Reconciler) {
-				setSecret(t, cp, lodiav1alpha1.KonnectivityKubeconfigSecret, "one")
+				setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "one")
 			},
 		},
 		"no Ready node at a nodePort endpoint": {
@@ -627,7 +627,7 @@ func TestAHeldGatewayWaitWithoutARenderNamesARefusedService(t *testing.T) {
 	}
 	route := tlsRoute(t, cp.Namespace, cp.Name+"-tunnel")
 	setRouteStatus(t, route, metav1.ConditionFalse, metav1.ConditionFalse, "NotAllowedByListeners", route.Generation)
-	setSecret(t, cp, lodiav1alpha1.KonnectivityKubeconfigSecret, "")
+	setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "")
 	if err := heldPass(t, held, cp); err != nil {
 		t.Fatalf("a held wait at rest returned %v", err)
 	}
@@ -642,7 +642,7 @@ func TestAHeldGatewayWaitWithoutARenderNamesARefusedService(t *testing.T) {
 			t.Fatalf("a held wait, routes accepted %t: %v", accepted, err)
 		}
 	}
-	setSecret(t, cp, lodiav1alpha1.KonnectivityKubeconfigSecret, "one")
+	setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "one")
 	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
 		t.Fatalf("the held pass past the wait returned %v", err)
 	}
@@ -660,7 +660,7 @@ func TestAHeldWaitTriesTheServiceWhileLoadBalancerReadyIsNotTrue(t *testing.T) {
 	pause(t, cp)
 	held := operatorAt(refusingApplies(t, unpaused(), "Service", corev1.Resource("services"), lodiav1alpha1.APIServerServiceName(cp.Name)), next)
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: "203.0.113.99"})
-	setSecret(t, cp, lodiav1alpha1.KonnectivityKubeconfigSecret, "")
+	setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "")
 	for range 2 {
 		_ = heldPass(t, held, cp)
 	}
@@ -668,7 +668,7 @@ func TestAHeldWaitTriesTheServiceWhileLoadBalancerReadyIsNotTrue(t *testing.T) {
 	for range 2 {
 		_ = heldPass(t, held, cp)
 	}
-	setSecret(t, cp, lodiav1alpha1.KonnectivityKubeconfigSecret, "one")
+	setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "one")
 	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
 		t.Errorf("the held pass past the wait returned %v, want the Service's refusal", err)
 	}

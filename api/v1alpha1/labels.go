@@ -21,8 +21,10 @@ const (
 	// ComponentLabel and the pod's namespace.
 	ControlPlaneLabel = "lodia.io/control-plane"
 
-	// ManagedByLabel: ManagedBy marks every object Lodia writes inside a
-	// tenant cluster.
+	// ManagedByLabel: ManagedBy marks every object Lodia creates inside a
+	// tenant cluster, not kube-apiserver's
+	// kube-system/extension-apiserver-authentication, of which PKI writes one
+	// key.
 	ManagedByLabel = "app.kubernetes.io/managed-by"
 	ManagedBy      = "lodia"
 
@@ -80,6 +82,23 @@ const (
 	// DataHash of the Secret's data, so that Workloads hashes a restart-only
 	// Secret into a pod template from its metadata alone.
 	DataHashAnnotation = "lodia.io/data-hash"
+
+	// ClientTrustReductionTimeAnnotation, written by PKI on <cp>-client-ca,
+	// is the time, RFC 3339 in UTC, of the last pass whose write dropped from
+	// the stored bundle a self-issued certificate, the client CA's or another,
+	// expired or not, or any other certificate not yet expired, but for a
+	// request CA 24 h 5 min or more after its successor's issuance, or that
+	// found no stored bundle or one without the annotation, or a second past
+	// the later of the stored time and ClientTrustPublishedTimeAnnotation when
+	// that is later; every other write carries it on.
+	ClientTrustReductionTimeAnnotation = "lodia.io/client-trust-reduction-time"
+
+	// ClientTrustPublishedTimeAnnotation, written by PKI on <cp>-client-ca,
+	// is the time, RFC 3339 in UTC, of the last pass that found client-ca-file
+	// of the tenant's kube-system/extension-apiserver-authentication holding
+	// the bundle's certificates alone, or wrote them there; every other write
+	// carries it on.
+	ClientTrustPublishedTimeAnnotation = "lodia.io/client-trust-published-time"
 
 	// MaintainRequestedAtAnnotation, set by the platform on a ControlPlane,
 	// asks Lifecycle for the maintenance pending now, outside the window:

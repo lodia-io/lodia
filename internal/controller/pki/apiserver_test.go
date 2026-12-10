@@ -281,6 +281,11 @@ func TestATenantAPIServerStartedFromTheCertificates(t *testing.T) {
 	})
 	expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
 	taken := condition(t, cp, lodiav1alpha1.ConditionAccessReady).ObservedGeneration
+	stamp, err := time.Parse(time.RFC3339, reductionOf(t, cp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	setPublished(t, cp, stampOf(stamp.Add(time.Second)))
 	for _, c := range []struct {
 		hook    testenv.Hook
 		refused string

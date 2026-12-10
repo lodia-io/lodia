@@ -2227,6 +2227,22 @@ spec:
                       apiServer is the rollout of the API server and the endpoint the granted
                       operator revision has rendered it for.
                     properties:
+                      clientTrustReductionTime:
+                        description: |-
+                          clientTrustReductionTime is the value of the annotation
+                          lodia.io/client-trust-reduction-time that Workloads rendered for the API
+                          server, the latest of the one PKI sets on <cp>-client-ca when a write
+                          drops from the bundle a certificate not yet expired or a self-issued
+                          one, but a request CA past its day, or finds no bundle or one without
+                          it, a tenant's first included, this field and the one the stored
+                          template carries, once every replica runs a template that carries it,
+                          available, and no pod of an older template is left, a terminating one
+                          included; the previous value until then.
+                        format: date-time
+                        type: string
+                        x-kubernetes-validations:
+                        - message: clientTrustReductionTime cannot move back
+                          rule: self >= oldSelf
                       desiredReplicas:
                         description: desiredReplicas is how many the spec asks for.
                         format: int32
@@ -3203,6 +3219,10 @@ spec:
                 once set
               rule: '!oldSelf.?components.?scheduler.?memberRestoreDetectionTime.hasValue()
                 || self.?components.?scheduler.?memberRestoreDetectionTime.hasValue()'
+            - message: components.apiServer.clientTrustReductionTime cannot be removed
+                once set
+              rule: '!oldSelf.?components.?apiServer.?clientTrustReductionTime.hasValue()
+                || self.?components.?apiServer.?clientTrustReductionTime.hasValue()'
         required:
         - spec
         type: object
