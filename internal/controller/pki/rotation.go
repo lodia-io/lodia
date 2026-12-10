@@ -611,8 +611,11 @@ func waiting(reason, message string, o *lodiav1alpha1.CredentialRotation) rotati
 // the driver's from the Secrets as the pass leaves them; RecordLost to one
 // decided before that no Secret names; and, to the others, the refusal that
 // is theirs, or the wait of the one that would start a rotation the pass could
-// not stage. PKI marks an object before it writes it a final refusal, and the
-// driver once a Secret names it.
+// not stage, or take one over that the pass could not record on
+// <cp>-cakey-client, whose key cannot be read; a take-over whose write failed
+// is the next pass's. Only an object that asks for other kubelet certificates
+// than the rotation under way is refused for it. PKI marks an object before it
+// writes it a final refusal, and the driver once a Secret names it.
 func (r *Reconciler) reportRotations(ctx context.Context, t *tenant) error {
 	rot := &t.rotation
 	left := t.rotated()
@@ -647,7 +650,14 @@ func (r *Reconciler) reportRotations(ctx context.Context, t *tenant) error {
 		case o == rot.starter && !rot.stage:
 			mark = false
 			status = waiting(lodiav1alpha1.ReasonWaitingForCertificates, t.rotationWait(), o)
-		case left.staged != nil || len(left.replaced) > 0:
+		case o == rot.driver && rot.takeOver:
+			if left.staged != nil || !slices.Contains(t.missingCAs, clientCA) {
+				continue
+			}
+			mark = false
+			key := t.name("cakey-" + clientCA)
+			status = waiting(lodiav1alpha1.ReasonWaitingForCertificates, "this object takes over the rotation of the client CA under way, which no object drives, once PKI can write it to "+key+", whose client CA's key cannot be read: put back the copy of "+key+" taken once it held replaced.crt, when the rotation read Prepared; CertificatesReady says what is missing", o)
+		case (left.staged != nil || len(left.replaced) > 0) && (o.Spec.KubeletCertificates == lodiav1alpha1.KubeletCertificatesRevoke) != left.request.revoke:
 			status = waiting(lodiav1alpha1.ReasonRotationInProgress, "a rotation of the client CA is under way that asks for other kubelet certificates than this object; nothing is rotated for this object", o)
 		default:
 			continue

@@ -165,6 +165,99 @@ func TestATakeOverByAnObjectThatAsksOtherwiseIsRefused(t *testing.T) {
 	}
 }
 
+func TestATakeOverWaitsUnmarkedWhileTheClientCAsKeyCannotBeReadAndTakesOverOnceItsCopyIsBack(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "driver-take-over-lost")
+	o := newRotation(t, cp, "rotate", 3600)
+	p := promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+	copied := p.key.DeepCopy()
+	if err := k8s.Delete(t.Context(), o); err != nil {
+		t.Fatal(err)
+	}
+	lost := secretOf(t, cp, "dev-cakey-client")
+	lost.Data[lodiav1alpha1.TLSPrivateKeyKey] = []byte("lost")
+	if err := k8s.Update(t.Context(), lost); err != nil {
+		t.Fatal(err)
+	}
+	hurry := newRotation(t, cp, "hurry", 0)
+	otherwise := newRotation(t, cp, "otherwise", 0, revoking)
+	pass(t, r, clock, cp)
+	if message := readyMessage(t, hurry, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); !strings.Contains(message, "dev-cakey-client") || !strings.Contains(message, "Prepared") {
+		t.Errorf("the object that would take the rotation over says %q, want the unreadable key and the copy taken at Prepared named", message)
+	}
+	if marked(t, hurry) {
+		t.Error("an object waiting to take the rotation over was marked")
+	}
+	expectRotation(t, otherwise, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+	expectMarked(t, otherwise)
+	if uidOn(t, secretOf(t, cp, "dev-cakey-client")) != o.UID {
+		t.Fatal("a take-over was recorded while the client CA's key could not be read")
+	}
+	putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: copied.Name, Labels: copied.Labels}, Type: copied.Type, Data: copied.Data})
+	pass(t, r, clock, cp)
+	if got := uidOn(t, secretOf(t, cp, "dev-cakey-client")); got != hurry.UID {
+		t.Fatalf("dev-cakey-client names %s once its copy is back, want %s", got, hurry.UID)
+	}
+	expectRotation(t, hurry, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+	expectMarked(t, hurry)
+}
+
+func TestATakeOverWhoseWriteFailsIsNeitherMarkedNorRefusedAndTakesOverOnTheNextPass(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "driver-take-over-refused")
+	o := newRotation(t, cp, "rotate", 3600)
+	promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
+	if err := k8s.Delete(t.Context(), o); err != nil {
+		t.Fatal(err)
+	}
+	hurry := newRotation(t, cp, "hurry", 0)
+	younger := newRotation(t, cp, "younger", 0)
+	r.Client = failingApply{Client: controller, secret: "dev-cakey-client"}
+	reconcileFails(t, r, cp)
+	r.Client = controller
+	for _, waiting := range []*lodiav1alpha1.CredentialRotation{hurry, younger} {
+		if ready := meta.FindStatusCondition(freshRotation(t, waiting).Status.Conditions, lodiav1alpha1.ConditionReady); ready != nil || marked(t, waiting) {
+			t.Fatalf("%s reads %+v and is marked %t after the write of the take-over failed, want neither, for the next pass", waiting.Name, ready, marked(t, waiting))
+		}
+	}
+	pass(t, r, clock, cp)
+	if got := uidOn(t, secretOf(t, cp, "dev-cakey-client")); got != hurry.UID {
+		t.Fatalf("dev-cakey-client names %s, want the older object %s", got, hurry.UID)
+	}
+	expectRotation(t, hurry, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+	expectMarked(t, hurry)
+	expectRotation(t, younger, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+	expectMarked(t, younger)
+}
+
+func TestATakeOverOfARotationOverALostKeyWhoseWriteFailsWaitsForTheNextPass(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "driver-take-over-lost-refused")
+	lost := secretOf(t, cp, "dev-cakey-client")
+	lost.Data[lodiav1alpha1.TLSPrivateKeyKey] = []byte("lost")
+	if err := k8s.Update(t.Context(), lost); err != nil {
+		t.Fatal(err)
+	}
+	o := newRotation(t, cp, "rotate", 3600)
+	pass(t, r, clock, cp)
+	pass(t, r, clock, cp)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+	if err := k8s.Delete(t.Context(), o); err != nil {
+		t.Fatal(err)
+	}
+	hurry := newRotation(t, cp, "hurry", 0)
+	r.Client = failingApply{Client: controller, secret: "dev-cakey-client-next"}
+	reconcileFails(t, r, cp)
+	r.Client = controller
+	if ready := meta.FindStatusCondition(freshRotation(t, hurry).Status.Conditions, lodiav1alpha1.ConditionReady); ready != nil || marked(t, hurry) {
+		t.Fatalf("hurry reads %+v and is marked %t after the write of the take-over failed, want neither, for the next pass", ready, marked(t, hurry))
+	}
+	pass(t, r, clock, cp)
+	if got := uidOn(t, secretOf(t, cp, "dev-cakey-client-next")); got != hurry.UID {
+		t.Fatalf("dev-cakey-client-next names %s, want %s", got, hurry.UID)
+	}
+	expectRotation(t, hurry, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+	expectMarked(t, hurry)
+}
+
 type refusedOnce struct {
 	client.Client
 	refused *bool
