@@ -321,8 +321,8 @@ func (t *tenant) readStaged(s *corev1.Secret) (*certs.Certificate, *certs.Certif
 // pass that finds the staged CA's certificate there already, whatever the key
 // beside it, finishes the promotion before it issues anything under it,
 // writing the staged Secret's CA and key with the record and the request
-// <cp>-cakey-client holds. A Secret an apply cannot
-// overwrite is deleted first. The CA it replaced leaves the record once the
+// <cp>-cakey-client holds. Either pass first deletes a Secret an apply cannot
+// overwrite, once read. The CA it replaced leaves the record once the
 // time on the Secret has come and every kubeconfig PKI writes verifies under
 // the client CA and has stood KubeconfigDrain since PKI last wrote it, while
 // the bundle is stored, and at the promotion where nothing of it is recorded;
@@ -356,14 +356,14 @@ func (r *Reconciler) clientCA(ctx context.Context, t *tenant, name string, key *
 				return nil, err
 			}
 			rot.promoting, rot.replaced, c, held = true, t.replacedBy(key, staged.Cert), staged, rot.next
-			if key != nil && !overwritable(key) {
-				r.remove(ctx, t, key)
-				delete(t.existing, name)
-			}
 		case !rot.promotion.IsZero():
 			t.wakeAt(rot.promotion)
 		default:
 			t.wakeAt(t.now.Add(r.SignerPropagation))
+		}
+		if rot.promoting && key != nil && !overwritable(key) {
+			r.remove(ctx, t, key)
+			delete(t.existing, name)
 		}
 	}
 	if rot.takeOver {

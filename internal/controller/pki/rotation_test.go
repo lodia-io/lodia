@@ -516,6 +516,67 @@ func TestAHalfDonePromotionWhoseNewKeyIsLostIsFinishedFromTheStagedSecret(t *tes
 	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 }
 
+func TestAPassThatFinishesAPromotionDeletesAKeySecretAnApplyCannotOverwriteFirst(t *testing.T) {
+	for _, how := range []string{"immutable", "Opaque"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			cp, r, clock := rotatingTenant(t, "rotation-half-key-"+strings.ToLower(how))
+			first := readClientCAs(t, cp)
+			o := newRotation(t, cp, "rotate", 3600)
+			s := staged(t, r, clock, cp, o)
+			start := s.staged.NotBefore.Add(certs.Backdate)
+			lowerGrace(t, o, 600)
+			backdateSecret(t, cp, "dev-client-ca", propagation+2*time.Second)
+			r.Client = failingApply{Client: controller, secret: "dev-kubelet-signer"}
+			reconcileFails(t, r, cp)
+			r.Client = controller
+			half := readClientCAs(t, cp)
+			if !half.ca.Equal(s.staged) || half.next == nil || !distrustOn(t, half.key).Equal(start.Add(10*time.Minute)) {
+				t.Fatal("the refused signer write did not leave the promotion half done with the lowered time on dev-cakey-client")
+			}
+			if err := k8s.Delete(t.Context(), o); err != nil {
+				t.Fatal(err)
+			}
+			lost := half.key.DeepCopy()
+			lost.Data[lodiav1alpha1.TLSPrivateKeyKey] = []byte("lost")
+			switch how {
+			case "immutable":
+				lost.Immutable = new(true)
+				if err := k8s.Update(t.Context(), lost); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				deleteSecrets(t, cp, "dev-cakey-client")
+				putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-cakey-client"}, Type: corev1.SecretTypeOpaque, Data: lost.Data})
+			}
+			held := secretOf(t, cp, "dev-cakey-client")
+			pass(t, r, clock, cp)
+			after := readClientCAs(t, cp)
+			if after.next != nil || !after.signer.Equal(s.stagedSigner) {
+				t.Fatal("the pass did not finish the promotion")
+			}
+			if after.key.UID == held.UID || after.key.Type != corev1.SecretTypeTLS || immutable(after.key) {
+				t.Errorf("dev-cakey-client is %s, type %s, immutable %t, want a new Secret", after.key.UID, after.key.Type, immutable(after.key))
+			}
+			if key, err := certs.Parse(after.key.Data[lodiav1alpha1.TLSCertKey], after.key.Data[lodiav1alpha1.TLSPrivateKeyKey]); err != nil || !key.Cert.Equal(s.staged) {
+				t.Errorf("dev-cakey-client holds no key of the new client CA: %v", err)
+			}
+			if len(after.replaced) != 1 || !after.replaced[0].Equal(first.ca) {
+				t.Errorf("dev-cakey-client records %v as replaced, want %s", subjects(after.replaced), first.ca.Subject.CommonName)
+			}
+			if uid, at := uidOn(t, after.key), distrustOn(t, after.key); uid != o.UID || !at.Equal(start.Add(10*time.Minute)) {
+				t.Errorf("dev-cakey-client carries the request of %s until %s, want the one the promotion's first write recorded, %s until %s", uid, at, o.UID, start.Add(10*time.Minute))
+			}
+			for name, c := range map[string]*x509.Certificate{"the old client CA": first.ca, "the signer in use until the promotion": first.signer} {
+				if !containsCert(after.bundle, c) {
+					t.Errorf("the bundle holds %v without %s", subjects(after.bundle), name)
+				}
+			}
+			expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+		})
+	}
+}
+
 func TestEveryOldKubeletSignerIsCertifiedOnceUntilThirtyDaysAfterThePromotionOrItsOwnEnd(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-certified")
 	first := readClientCAs(t, cp)
