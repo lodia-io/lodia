@@ -58,8 +58,8 @@ func (r *Reconciler) trust(ctx context.Context, t *tenant) (string, bool, error)
 		return "", true, nil
 	}
 	encoded := data(bundle, lodiav1alpha1.CACertKey)
-	trusted, err := certs.ParseCerts(encoded)
-	if err != nil || len(trusted) == 0 {
+	trusted := certificatesOf(encoded)
+	if len(trusted) == 0 {
 		return "", true, nil
 	}
 	refused, missing, err := r.publish(ctx, t, encoded, trusted)
@@ -111,6 +111,16 @@ func (r *Reconciler) publish(ctx context.Context, t *tenant, encoded []byte, tru
 		return "", false, fmt.Errorf("check ConfigMap %s/%s: %w", metav1.NamespaceSystem, trustConfigMap, err)
 	}
 	return "", false, nil
+}
+
+// certificatesOf is the certificates of encoded, none when one of them does
+// not parse, so that no bundle kube-apiserver would refuse is written.
+func certificatesOf(encoded []byte) []*x509.Certificate {
+	trusted, err := certs.ParseCerts(encoded)
+	if err != nil {
+		return nil
+	}
+	return trusted
 }
 
 // trustOwed says whether bundle owes a check of the tenant's ConfigMap, and
