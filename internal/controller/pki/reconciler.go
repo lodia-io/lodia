@@ -322,8 +322,8 @@ func listed(items []string) string {
 // generation they are applied at, while the check alone is refused. No answer
 // keeps a True, since whether the tenant can be reached is Health's to
 // report, and leaves anything else Binding; a read of a refused binding or a
-// check that gets none keeps AccessReady as it was. While it waits it keeps
-// AccessReady at an older generation.
+// check that gets none keeps a True AccessReady as it was. While it waits it
+// keeps AccessReady at an older generation.
 func (r *Reconciler) access(ctx context.Context, t *tenant) (metav1.Condition, error) {
 	c := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForAPIServer, Message: "APIServerReady is not True for this generation"}
 	kept := meta.FindStatusCondition(t.cp.Status.Conditions, c.Type)
