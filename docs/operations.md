@@ -1213,7 +1213,9 @@ Each step below builds `ca.crt` with the request CAs of `<cp>-cakey-kubeconfig-r
   ```
 
   At 0 the read failed, or the admin kubeconfig's certificate verifies under no root the tenant holds: stop, and read again in a new directory.
-  Where `<cp>-cakey-client` is gone too while a rotation is under way and no copy of it is left ([keep a copy](#keep-a-copy-of-the-ca-keys)), its `replaced.crt` is gone with it: the line that reads it fails with `NotFound` and adds nothing, so the bundle holds neither the CA the rotation replaced nor the certificates that CA signed for its kubelet signers, and nothing can keep them.
+  Where `<cp>-cakey-client` is gone too while a rotation is under way and no copy of it is left ([keep a copy](#keep-a-copy-of-the-ca-keys)), its `replaced.crt` is gone with it: the line that reads it fails with `NotFound` and adds nothing.
+  Before the promotion has ended, while `<cp>-cakey-client-next` exists, that cuts nothing: the admin kubeconfig's root is still the old CA, which the step keeps with the signers it signed, and the promotion then records it from the bundle.
+  From the promotion's end on, the admin kubeconfig's root is the new CA, so the bundle holds neither the CA the rotation replaced nor the certificates that CA signed for its kubelet signers, and nothing can keep them.
   Once the API servers load that bundle, every kubeconfig of the old CA is refused, and under `Revoke` so is every node whose certificate an old signer signed: set `spec.health.holdControllerManager: false` before the bundle goes back, and back once those nodes have joined ([forced CA rotation](#forced-ca-rotation)).
   Under `Keep` the old signers' certificates under the new CA, which the bundle keeps, keep those nodes.
 - Beside an expired CA, nothing of it is alive but its certificate in `<cp>-cakey-client`, since kube-apiserver drops expired certificates from `client-ca-file` and every signer of the CA ended with it, so the bundle is written from that certificate:
