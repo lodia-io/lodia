@@ -760,7 +760,7 @@ func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rota
 			status.completion = at(published)
 			status.ready = metav1.Condition{Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted, Message: "nothing trusts the old client CA; kubelet certificates issued before work until their kubelets renew them, thirty days at most"}
 			if left.request.revoke {
-				status.ready.Message = "nothing trusts the old client CA or the kubelet signers it signed; every node whose certificate one of them signed joins again, and spec.health.holdControllerManager goes back to true once they have"
+				status.ready.Message = "nothing trusts the old client CA or the kubelet signers it signed; every node whose certificate one of them signed joins again by " + rejoin + ", or stays cut until that certificate expires, and spec.health.holdControllerManager goes back to true once they have"
 			}
 			break
 		}
@@ -788,13 +788,18 @@ func (t *tenant) keepsAnOldRoot(bundle *corev1.Secret) bool {
 	})
 }
 
+// rejoin is how a node whose certificate the API server refuses joins again:
+// its kubelet presents that certificate until it expires, running or
+// restarted, and turns to its bootstrap credential only then.
+const rejoin = "a token from kubeadm token create, then kubeadm reset and kubeadm join on the node"
+
 // rejoining is what a rotation that ends the trust of nodes asks of the
 // ControlPlane's owner, where it revokes the old kubelet signers or keeps
 // nothing of the old client CA: Health holds the controller manager, which
 // signs the certificates of the nodes that join again, while most nodes are
 // silent, as those nodes are.
 func rejoining(which, when string) string {
-	return "every node whose certificate " + which + " is refused until it joins again, and while those are most of the nodes Health holds the controller manager, which signs the certificates of the nodes that join, so set spec.health.holdControllerManager to false " + when + ", and back to true once they have joined"
+	return "every node whose certificate " + which + " is refused until it joins again, by " + rejoin + ", or until that certificate expires, since a kubelet presents it until then; while those are most of the nodes Health holds the controller manager, which signs the certificates of the nodes that join, so set spec.health.holdControllerManager to false " + when + ", and back to true once they have joined"
 }
 
 // checkState says what the check of the tenant's ConfigMap waits for, from
