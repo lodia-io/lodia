@@ -323,7 +323,9 @@ func listed(items []string) string {
 // whose check waits, for a later stamp's roll, SignerPropagation or a later
 // restore's roll, keeps a True Refused as it was, at that generation, while no
 // binding is refused, since only an answer to the check ends a refusal of it
-// and the reason does not tell a binding's refusal from the check's. No
+// and the reason does not tell a binding's refusal from the check's; a False
+// AccessReady in between, a binding refused and missing or the API server not
+// ready, leaves nothing to keep until the check is tried again. No
 // answer keeps a True, since whether the tenant can be reached is Health's to
 // report, and leaves anything else Binding; a read of a refused binding or a
 // check that gets none keeps a True AccessReady as it was. While it waits it
