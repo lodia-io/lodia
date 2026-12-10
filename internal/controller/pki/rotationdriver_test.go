@@ -216,6 +216,89 @@ func TestAPassThatFinishesAPromotionKeepsTheLoweringItsFirstWriteRecorded(t *tes
 	}
 }
 
+func TestAPassThatFinishesAPromotionAndCannotDeleteTheKeySecretReadsTheTakeOverFromIt(t *testing.T) {
+	for _, why := range []string{"refused", "terminating"} {
+		t.Run(why, func(t *testing.T) {
+			t.Parallel()
+			cp, r, clock := rotatingTenant(t, "driver-half-undeleted-"+why)
+			o := newRotation(t, cp, "rotate", 3600)
+			s := staged(t, r, clock, cp, o)
+			if err := k8s.Delete(t.Context(), o); err != nil {
+				t.Fatal(err)
+			}
+			hurry := newRotation(t, cp, "hurry", 600)
+			backdateSecret(t, cp, "dev-client-ca", propagation+2*time.Second)
+			r.Client = failingApply{Client: controller, secret: "dev-kubelet-signer"}
+			reconcileFails(t, r, cp)
+			r.Client = controller
+			half := readClientCAs(t, cp)
+			if !half.ca.Equal(s.staged) || half.next == nil || uidOn(t, half.key) != hurry.UID || uidOn(t, half.next) != o.UID {
+				t.Fatal("the refused signer write did not leave the promotion half done with the taker on dev-cakey-client alone")
+			}
+			expectRotation(t, hurry, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+			expectMarked(t, hurry)
+			key := half.key.DeepCopy()
+			key.Immutable = new(true)
+			passes := 1
+			switch why {
+			case "refused":
+				if err := k8s.Update(t.Context(), key); err != nil {
+					t.Fatal(err)
+				}
+				cluster := secretOf(t, cp, "dev-cakey-cluster")
+				delete(cluster.Annotations, lodiav1alpha1.DataHashAnnotation)
+				if err := k8s.Update(t.Context(), cluster); err != nil {
+					t.Fatal(err)
+				}
+				r.Client = failingApply{Client: controller, secret: "dev-cakey-cluster"}
+			default:
+				key.Data[lodiav1alpha1.TLSPrivateKeyKey] = []byte("lost")
+				key.Finalizers = append(key.Finalizers, "example.com/hold")
+				if err := k8s.Update(t.Context(), key); err != nil {
+					t.Fatal(err)
+				}
+				if err := k8s.Delete(t.Context(), key); err != nil {
+					t.Fatal(err)
+				}
+				passes = 2
+			}
+			for range passes {
+				reconcileFails(t, r, cp)
+				if after := secretOf(t, cp, "dev-cakey-client"); after.UID != half.key.UID || uidOn(t, after) != hurry.UID {
+					t.Fatalf("dev-cakey-client is %s naming %s, want %s untouched, naming %s", after.UID, uidOn(t, after), half.key.UID, hurry.UID)
+				}
+				expectRotation(t, hurry, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+			}
+		})
+	}
+}
+
+func TestAnObjectWhoseStagedSecretAStartCannotDeleteIsNotRecordLost(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "driver-stage-undeleted")
+	o := newRotation(t, cp, "rotate", 3600)
+	pass(t, r, clock, cp)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+	expectMarked(t, o)
+	next := secretOf(t, cp, "dev-cakey-client-next")
+	next.Data[lodiav1alpha1.TLSCertKey] = []byte("garbage")
+	next.Immutable = new(true)
+	if err := k8s.Update(t.Context(), next); err != nil {
+		t.Fatal(err)
+	}
+	newRotation(t, cp, "start", 0)
+	cluster := secretOf(t, cp, "dev-cakey-cluster")
+	delete(cluster.Annotations, lodiav1alpha1.DataHashAnnotation)
+	if err := k8s.Update(t.Context(), cluster); err != nil {
+		t.Fatal(err)
+	}
+	r.Client = failingApply{Client: controller, secret: "dev-cakey-cluster"}
+	reconcileFails(t, r, cp)
+	if after := secretOf(t, cp, "dev-cakey-client-next"); after.UID != next.UID || uidOn(t, after) != o.UID {
+		t.Fatalf("dev-cakey-client-next is %s naming %s, want %s untouched, naming %s", after.UID, uidOn(t, after), next.UID, o.UID)
+	}
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+}
+
 func TestATakeOverByAnObjectThatAsksOtherwiseIsRefused(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "driver-otherwise")
 	o := newRotation(t, cp, "rotate", 600)

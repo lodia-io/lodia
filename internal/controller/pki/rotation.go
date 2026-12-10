@@ -361,8 +361,7 @@ func (r *Reconciler) clientCA(ctx context.Context, t *tenant, name string, key *
 		default:
 			t.wakeAt(t.now.Add(r.SignerPropagation))
 		}
-		if rot.promoting && key != nil && !overwritable(key) {
-			r.remove(ctx, t, key)
+		if rot.promoting && key != nil && !overwritable(key) && r.remove(ctx, t, key) {
 			delete(t.existing, name)
 		}
 	}
@@ -519,8 +518,7 @@ func (r *Reconciler) certify(t *tenant, bundle *corev1.Secret) ([]*x509.Certific
 // next pass, which finishes the promotion.
 func (r *Reconciler) promote(ctx context.Context, t *tenant) {
 	for _, name := range []string{t.name(clientCANext), t.name(kubeletSignerNext)} {
-		r.remove(ctx, t, t.existing[name])
-		if t.writeErr == nil {
+		if r.remove(ctx, t, t.existing[name]) {
 			delete(t.existing, name)
 		}
 	}
@@ -565,8 +563,7 @@ func (r *Reconciler) stagedCA(ctx context.Context, t *tenant) error {
 		}
 		o := rot.starter
 		rot.next = request{uid: o.UID, distrust: ca.Cert.NotBefore.Add(certs.Backdate + time.Duration(ptr.Deref(o.Spec.GracePeriodSeconds, 0))*time.Second), revoke: o.Spec.KubeletCertificates == lodiav1alpha1.KubeletCertificatesRevoke}
-		if s != nil && !overwritable(s) {
-			r.remove(ctx, t, s)
+		if s != nil && !overwritable(s) && r.remove(ctx, t, s) {
 			delete(t.existing, name)
 		}
 	default:

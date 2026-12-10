@@ -577,6 +577,36 @@ func TestAPassThatFinishesAPromotionDeletesAKeySecretAnApplyCannotOverwriteFirst
 	}
 }
 
+func TestAStagedSecretBeingDeletedLeavesThePromotionUnfinishedUntilItIsGone(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-staged-terminating")
+	o := newRotation(t, cp, "rotate", 3600)
+	s := staged(t, r, clock, cp, o)
+	held := s.next.DeepCopy()
+	held.Finalizers = append(held.Finalizers, "example.com/hold")
+	if err := k8s.Update(t.Context(), held); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.Delete(t.Context(), held); err != nil {
+		t.Fatal(err)
+	}
+	backdateSecret(t, cp, "dev-client-ca", propagation+2*time.Second)
+	for range 2 {
+		pass(t, r, clock, cp)
+		after := readClientCAs(t, cp)
+		if !after.ca.Equal(s.staged) || !after.signer.Equal(s.stagedSigner) || after.next == nil || after.next.UID != held.UID {
+			t.Fatal("the pass did not make the promotion's writes beside the staged Secret being deleted")
+		}
+		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+	}
+	terminating := secretOf(t, cp, "dev-cakey-client-next")
+	terminating.Finalizers = nil
+	if err := k8s.Update(t.Context(), terminating); err != nil {
+		t.Fatal(err)
+	}
+	pass(t, r, clock, cp)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+}
+
 func TestEveryOldKubeletSignerIsCertifiedOnceUntilThirtyDaysAfterThePromotionOrItsOwnEnd(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-certified")
 	first := readClientCAs(t, cp)

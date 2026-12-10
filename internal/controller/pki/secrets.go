@@ -891,8 +891,7 @@ func (r *Reconciler) kubeletSigner(ctx context.Context, t *tenant) error {
 		r.applySecret(ctx, t, name, corev1.SecretTypeTLS, map[string][]byte{lodiav1alpha1.TLSCertKey: s.Data[lodiav1alpha1.TLSCertKey], lodiav1alpha1.TLSPrivateKeyKey: s.Data[lodiav1alpha1.TLSPrivateKeyKey]}, nil, nil, false)
 		return nil
 	}
-	if s != nil && !overwritable(s) {
-		r.remove(ctx, t, s)
+	if s != nil && !overwritable(s) && r.remove(ctx, t, s) {
 		delete(t.existing, name)
 	}
 	return r.applyTLS(ctx, t, name, t.next, nil, false)
@@ -1496,16 +1495,20 @@ func (r *Reconciler) etcd(ctx context.Context, t *tenant) error {
 	return nil
 }
 
-// remove deletes s as PKI read it, unless a write of the pass failed.
-func (r *Reconciler) remove(ctx context.Context, t *tenant, s *corev1.Secret) {
+// remove deletes s as PKI read it, unless a write of the pass failed or s is
+// being deleted, and reports whether it deleted s or found it gone: only then
+// may the pass forget s.
+func (r *Reconciler) remove(ctx context.Context, t *tenant, s *corev1.Secret) bool {
 	if s == nil || s.DeletionTimestamp != nil || t.writeErr != nil {
-		return
+		return false
 	}
 	err := r.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: s.Name, Namespace: s.Namespace}},
 		client.Preconditions{UID: &s.UID, ResourceVersion: &s.ResourceVersion})
 	if client.IgnoreNotFound(err) != nil {
 		t.writeErr = fmt.Errorf("delete Secret %s: %w", s.Name, err)
+		return false
 	}
+	return true
 }
 
 // adopt applies a kept generation whole, its data unchanged, wherever it
