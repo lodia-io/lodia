@@ -66,7 +66,7 @@ func TestATenantsFirstBundleIsStampedAndAPassThatChangesNothingKeepsItsStamp(t *
 	}
 }
 
-func TestOnlyARootLeavingTheBundleMovesItsStamp(t *testing.T) {
+func TestOnlyACertificateLeavingTheBundleUnexpiredOrSelfIssuedMovesItsStamp(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		extra   func(*testing.T, *certs.Certificate, *x509.Certificate, time.Time) []*x509.Certificate
@@ -101,20 +101,27 @@ func TestOnlyARootLeavingTheBundleMovesItsStamp(t *testing.T) {
 		}, 1, false},
 		{"a leaf of the client CA", func(t *testing.T, clientCA *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
 			return []*x509.Certificate{issue(t, clientCA, certs.Profile{CommonName: "leaf", Usages: clientAuth}, at, time.Hour)}
-		}, 1, false},
+		}, 1, true},
 		{"a signer of another CA", func(t *testing.T, _ *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
 			root, err := certs.NewCA("someone-ca@1", at, time.Hour)
 			if err != nil {
 				t.Fatal(err)
 			}
 			return []*x509.Certificate{issue(t, root, certs.Profile{CommonName: "kubelet-signer@3", CA: true}, at, time.Hour)}
+		}, 1, true},
+		{"an expired signer of another CA", func(t *testing.T, _ *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
+			root, err := certs.NewCA("someone-ca@1", at.Add(-2*time.Hour), 3*time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return []*x509.Certificate{issue(t, root, certs.Profile{CommonName: "kubelet-signer@3", CA: true}, at.Add(-2*time.Hour), time.Hour)}
 		}, 1, false},
 		{"a root self-signed with SHA-1", func(t *testing.T, _ *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
 			return []*x509.Certificate{signedByItsOwnKey(t, "owners-client-ca", "owners-client-ca", x509.ECDSAWithSHA1, at)}
 		}, 1, true},
 		{"a CA signed by its own key under another name", func(t *testing.T, _ *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
 			return []*x509.Certificate{signedByItsOwnKey(t, "client-ca@2", "someone-ca@1", x509.ECDSAWithSHA256, at)}
-		}, 1, false},
+		}, 1, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp, r, now, start := stampedTenant(t, "trust-"+strings.ReplaceAll(strings.ToLower(c.name), " ", "-"))

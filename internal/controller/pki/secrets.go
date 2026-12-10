@@ -710,15 +710,29 @@ func (r *Reconciler) clientCAs(ctx context.Context, t *tenant) error {
 }
 
 // reduction is the time the client CA bundle carries once the pass writes
-// kept: where kept drops a root, a self-issued certificate, of the stored
-// bundle but a request CA past its day, since a root is a trust anchor whose
-// connections only a restart of the API server ends, and kube-apiserver
-// trusts one without checking its self-signature, or where no stored bundle
-// carries a time, since nothing would tell whether it dropped one, the pass's
-// own or a second past the later of the stored one and the stored published
-// time when that is later, since the API server's template never takes an
-// earlier time and a published time later than the stamp owes no check; the
-// stored one otherwise.
+// kept: where kept drops from the stored bundle a self-issued certificate,
+// expired or not, or any other certificate not yet expired, but a request CA
+// past its day, or where no stored bundle carries a time, since nothing would
+// tell whether it dropped one, the pass's own or a second past the later of
+// the stored one and the stored published time when that is later, since the
+// API server's template never takes an earlier time and a published time
+// later than the stamp owes no check; the stored one otherwise.
+// kube-apiserver takes every certificate of client-ca-file for an anchor
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/server/dynamiccertificates/dynamic_cafile_content.go#L269-L281,
+// https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/client-go/util/cert/io.go#L88-L98),
+// at which Go's verification ends a chain once the anchor's key verifies the
+// child's signature and the anchor is valid, checking neither that it is
+// self-issued nor its own signature
+// (https://github.com/golang/go/blob/go1.27.4/src/crypto/x509/verify.go#L742-L791),
+// and it verifies a client certificate per request, so a watch or an exec
+// it authenticated under an anchor runs on until the API server restarts
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/authentication/request/x509/x509.go#L147-L203,
+// https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controlplane/apiserver/config.go#L198-L200).
+// An expired certificate that is not self-issued moves nothing: a replaced
+// kubelet signer, which a renewal drops only once it has expired, leaves
+// after every certificate it signed has expired, since the controller
+// manager ends each at the signer's own end
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/controller/certificates/authority/policies.go#L99-L101).
 func (t *tenant) reduction(stored *corev1.Secret, kept, past []*x509.Certificate) string {
 	now := t.now.UTC()
 	if stored == nil {
@@ -728,7 +742,7 @@ func (t *tenant) reduction(stored *corev1.Secret, kept, past []*x509.Certificate
 	at, err := time.Parse(time.RFC3339, value)
 	previous, _ := certs.ParseCerts(data(stored, lodiav1alpha1.CACertKey))
 	if err == nil && !slices.ContainsFunc(previous, func(c *x509.Certificate) bool {
-		return bytes.Equal(c.RawIssuer, c.RawSubject) && !slices.ContainsFunc(kept, c.Equal) && !slices.ContainsFunc(past, c.Equal)
+		return (bytes.Equal(c.RawIssuer, c.RawSubject) || !t.now.After(c.NotAfter)) && !slices.ContainsFunc(kept, c.Equal) && !slices.ContainsFunc(past, c.Equal)
 	}) {
 		return value
 	}
