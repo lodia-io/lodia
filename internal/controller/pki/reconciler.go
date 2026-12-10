@@ -319,11 +319,14 @@ func listed(items []string) string {
 // that answered the bindings gets; True over a True AccessReady while
 // lodia:operator reads each binding refused, at the generation the condition
 // describes, False while one is not read, and True over the bindings, at the
-// generation they are applied at, while the check alone is refused. No answer
-// keeps a True, since whether the tenant can be reached is Health's to
-// report, and leaves anything else Binding; a read of a refused binding or a
-// check that gets none keeps a True AccessReady as it was. While it waits it
-// keeps AccessReady at an older generation.
+// generation they are applied at, while the check alone is refused; a pass
+// whose check is owed but waits keeps a True Refused as it was, at that
+// generation, while no binding is refused, since only an answer to the check
+// ends a refusal of it and the reason does not tell a binding's refusal from
+// the check's. No answer keeps a True, since whether the tenant can be
+// reached is Health's to report, and leaves anything else Binding; a read of
+// a refused binding or a check that gets none keeps a True AccessReady as it
+// was. While it waits it keeps AccessReady at an older generation.
 func (r *Reconciler) access(ctx context.Context, t *tenant) (metav1.Condition, error) {
 	c := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForAPIServer, Message: "APIServerReady is not True for this generation"}
 	kept := meta.FindStatusCondition(t.cp.Status.Conditions, c.Type)
@@ -342,7 +345,7 @@ func (r *Reconciler) access(ctx context.Context, t *tenant) (metav1.Condition, e
 		c.Reason, c.Message = lodiav1alpha1.ReasonBinding, "the tenant has not confirmed the bindings since its API server became ready; the error is in the log"
 		return c, err
 	}
-	distrusted, answered, trustErr := r.trust(ctx, t)
+	distrusted, answered, waiting, trustErr := r.trust(ctx, t)
 	err = errors.Join(err, trustErr)
 	if !answered && kept != nil && kept.Status == metav1.ConditionTrue {
 		return *kept, err
@@ -356,6 +359,9 @@ func (r *Reconciler) access(ctx context.Context, t *tenant) (metav1.Condition, e
 	}
 	bound := metav1.Condition{Type: c.Type, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonBound, Message: "lodia:operator, lodia:cluster-admins and lodia:kubelet-api-admins are bound"}
 	if len(messages) == 0 {
+		if waiting && kept != nil && kept.Status == metav1.ConditionTrue && kept.Reason == lodiav1alpha1.ReasonRefused {
+			return metav1.Condition{Type: c.Type, Status: kept.Status, Reason: kept.Reason, Message: kept.Message}, err
+		}
 		return bound, err
 	}
 	c.Reason, c.Message = lodiav1alpha1.ReasonRefused, strings.Join(messages, "; ")+"; the reason is in Lodia's log"

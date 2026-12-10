@@ -18,6 +18,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/util/cert"
@@ -180,6 +181,108 @@ func TestACheckOfTheConfigMapDecidesAccessReadyOnlyOnAnAnswer(t *testing.T) {
 				if file != string(pem) {
 					t.Errorf("the check wrote %q into client-ca-file, want the bundle's certificates alone, %q", file, pem)
 				}
+			}
+		})
+	}
+}
+
+func TestARefusedCheckStaysRefusedWhileALaterStampWaits(t *testing.T) {
+	reported := time.Now().Add(-3 * time.Hour).UTC().Truncate(time.Second)
+	stamp := reported.Add(time.Hour)
+	const bound = "lodia:operator, lodia:cluster-admins and lodia:kubelet-api-admins are bound"
+	refused := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: bound + "; ConfigMap kube-system/extension-apiserver-authentication is refused by the tenant's API server; the reason is in Lodia's log"}
+	boundNow := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonBound, Message: bound}
+	ca, err := certs.NewCA("client-ca@2", stamp, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pem, err := certs.Bundle(ca.Cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holding := func(w http.ResponseWriter, file string) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"kind": "ConfigMap", "apiVersion": "v1", "metadata": map[string]string{"name": "extension-apiserver-authentication", "namespace": "kube-system"}, "data": map[string]string{"client-ca-file": file}})
+	}
+	for _, c := range []struct {
+		name          string
+		kept, waiting metav1.Condition
+	}{
+		{"a refused check", refused, refused},
+		{"a bound tenant", boundNow, boundNow},
+		{"a binding refused and missing", metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRefused, Message: "ClusterRoleBinding lodia:operator is refused by the tenant's API server; the reason is in Lodia's log"}, boundNow},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var (
+				mu    sync.Mutex
+				asked int
+			)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(r.URL.Path, "/clusterrolebindings/") {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{}`))
+					return
+				}
+				mu.Lock()
+				asked++
+				mu.Unlock()
+				switch r.Method {
+				case http.MethodGet:
+					holding(w, "")
+				case http.MethodPatch:
+					holding(w, string(pem))
+				default:
+					t.Errorf("the check sent %s %s", r.Method, r.URL.Path)
+				}
+			}))
+			t.Cleanup(server.Close)
+			kept := c.kept
+			kept.ObservedGeneration = 1
+			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", Generation: 2}}
+			cp.Status.Conditions = []metav1.Condition{kept, {Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, ObservedGeneration: 2}}
+			bundle := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+					lodiav1alpha1.ClientTrustReductionTimeAnnotation: stamp.Format(time.RFC3339),
+					lodiav1alpha1.ClientTrustPublishedTimeAnnotation: reported.Format(time.RFC3339),
+				}},
+				Data: map[string][]byte{lodiav1alpha1.CACertKey: pem},
+			}
+			applies := interceptor.NewClient(fake.NewClientBuilder().Build(), interceptor.Funcs{Apply: func(context.Context, client.WithWatch, runtime.ApplyConfiguration, ...client.ApplyOption) error {
+				return nil
+			}})
+			r := &Reconciler{Client: applies, SignerPropagation: 5 * time.Minute}
+			for _, pass := range []struct {
+				name        string
+				report, now time.Time
+				want        metav1.Condition
+				asks        bool
+			}{
+				{"the report behind the stamp", reported, stamp.Add(time.Minute), c.waiting, false},
+				{"five minutes not passed since the stamp", stamp, stamp.Add(time.Minute), c.waiting, false},
+				{"the check made", stamp, stamp.Add(time.Hour), boundNow, true},
+			} {
+				cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ClientTrustReductionTime: &metav1.Time{Time: pass.report}}}
+				tn := &tenant{cp: cp, now: pass.now, existing: map[string]*corev1.Secret{
+					lodiav1alpha1.LodiaKubeconfigSecret.Name(cp.Name): {Data: map[string][]byte{lodiav1alpha1.KubeconfigKey: kubeconfigFor(t, server.URL)}},
+					lodiav1alpha1.ClientCASecret.Name(cp.Name):        bundle,
+				}}
+				mu.Lock()
+				asked = 0
+				mu.Unlock()
+				got, err := r.access(t.Context(), tn)
+				if err != nil {
+					t.Errorf("%s: the pass returned %v", pass.name, err)
+				}
+				if !equality.Semantic.DeepEqual(got, pass.want) {
+					t.Errorf("%s: AccessReady is %+v, want %+v", pass.name, got, pass.want)
+				}
+				mu.Lock()
+				if (asked > 0) != pass.asks {
+					t.Errorf("%s: the pass asked the tenant's ConfigMap %d times", pass.name, asked)
+				}
+				mu.Unlock()
+				got.ObservedGeneration = cp.Generation
+				meta.SetStatusCondition(&cp.Status.Conditions, got)
 			}
 		})
 	}

@@ -41,42 +41,43 @@ const (
 // leaves owes (trustOwed), once Workloads reports the API server rolled for
 // its stamp and SignerPropagation has passed since it, so that every replica
 // runs the bundle and adds back nothing it dropped, and then sets the
-// bundle's published time to the pass's. It returns the tenant's refusal, and
-// false when the tenant did not answer.
-func (r *Reconciler) trust(ctx context.Context, t *tenant) (string, bool, error) {
+// bundle's published time to the pass's. It returns the tenant's refusal,
+// false when the tenant did not answer, and true when the check is owed but
+// waits for the roll or SignerPropagation.
+func (r *Reconciler) trust(ctx context.Context, t *tenant) (string, bool, bool, error) {
 	name := t.secret(lodiav1alpha1.ClientCASecret)
 	bundle := t.existing[name]
 	stamp, owed := t.trustOwed(bundle)
 	if !owed {
-		return "", true, nil
+		return "", true, false, nil
 	}
 	if c := t.cp.Status.Components; c == nil || c.APIServer.ClientTrustReductionTime == nil || c.APIServer.ClientTrustReductionTime.Time.Before(stamp) {
-		return "", true, nil
+		return "", true, true, nil
 	}
 	if due := stamp.Add(r.SignerPropagation); t.now.Before(due) {
 		t.wakeAt(due)
-		return "", true, nil
+		return "", true, true, nil
 	}
 	encoded := data(bundle, lodiav1alpha1.CACertKey)
 	trusted := certificatesOf(encoded)
 	if len(trusted) == 0 {
-		return "", true, nil
+		return "", true, false, nil
 	}
 	refused, missing, err := r.publish(ctx, t, trusted)
 	switch {
 	case refused != "":
-		return refused, true, err
+		return refused, true, false, err
 	case err != nil:
-		return "", false, err
+		return "", false, false, err
 	case missing:
-		return "", true, nil
+		return "", true, false, nil
 	}
 	annotations := map[string]string{
 		lodiav1alpha1.ClientTrustReductionTimeAnnotation: bundle.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation],
 		lodiav1alpha1.ClientTrustPublishedTimeAnnotation: t.now.UTC().Format(time.RFC3339),
 	}
 	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: encoded}, nil, annotations, false)
-	return "", true, nil
+	return "", true, false, nil
 }
 
 // publish writes trusted, the bundle's certificates and nothing else of it,
