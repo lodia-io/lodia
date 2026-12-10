@@ -306,9 +306,43 @@ func TestCAExpiringOffersARotationOfTheClientCAAloneAndNamesTheOneUnderWay(t *te
 		t.Errorf("CAValidityAcceptable says %q while a rotation is staged, want the rotation under way named", c.Message)
 	}
 	p := promoted(t, r, clock, cp, s)
-	if c := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable); c.Message != "expiring within 8760h0m0s: cluster CA at "+ends["cluster"]+", client CA at "+p.ca.NotAfter.UTC().Format(time.RFC3339)+"; a CredentialRotation of the client CA replaces it once the rotation under way has ended" {
+	later := "expiring within 8760h0m0s: cluster CA at " + ends["cluster"] + ", client CA at " + p.ca.NotAfter.UTC().Format(time.RFC3339) + "; a CredentialRotation of the client CA replaces it once the rotation under way has ended"
+	if c := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable); c.Message != later {
 		t.Errorf("CAValidityAcceptable says %q past the promotion, want another rotation offered once the one under way has ended", c.Message)
 	}
+	clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
+	reconcileOnce(t, r, cp)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+	if c := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable); c.Message != later {
+		t.Errorf("CAValidityAcceptable says %q while the rotation reads Completing, want another rotation offered once it has ended", c.Message)
+	}
+}
+
+func TestALostKeyBesideAnObjectThatReadsCompletingNamesTheCopyTakenThen(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-completing-lost-key")
+	o := newRotation(t, cp, "rotate", 0)
+	promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
+	clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
+	reconcileOnce(t, r, cp)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+	copied := readClientCAs(t, cp).key
+	if _, ok := copied.Data["replaced.crt"]; ok {
+		t.Fatal("dev-cakey-client still records the old client CA once the rotation reads Completing")
+	}
+	lost := copied.DeepCopy()
+	lost.Data[lodiav1alpha1.TLSPrivateKeyKey] = []byte("lost")
+	if err := k8s.Update(t.Context(), lost); err != nil {
+		t.Fatal(err)
+	}
+	reconcileOnce(t, r, cp)
+	for _, conditionType := range []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable} {
+		expectMessage(t, cp, conditionType, lodiav1alpha1.ReasonCAMissing, "missing or unreadable CA key: client; restore it, nothing it signs is written; the rotation of the client CA, which CredentialRotation rotate drives, waits for the copy of dev-cakey-client taken once it held the new client CA and no replaced.crt, when the rotation read Completing: put that copy back, and a copy of dev-cakey-client taken before its last rotation is not the way back")
+	}
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
+	putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: copied.Name, Labels: copied.Labels}, Type: copied.Type, Data: copied.Data})
+	reconcileOnce(t, r, cp)
+	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
 }
 
 func TestNoRotationIsStagedForALostClientCAWhileTheBundleIsGone(t *testing.T) {

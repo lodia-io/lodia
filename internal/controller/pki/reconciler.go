@@ -227,11 +227,13 @@ func (t *tenant) missingCAMessage(signer bool) string {
 
 // clientCAWay is what mends the client CA whose key is lost, or that has
 // expired or is about to, read from the rotation as the pass leaves it: while
-// none is under way, a CredentialRotation of the client CA, the one rotation
-// built, which stages nothing while <cp>-client-ca is gone or holds no
-// certificate; the rotation whose staged CA replaces it; and past that
-// rotation's promotion, for its new CA's lost key, the copy of
-// <cp>-cakey-client taken once it held replaced.crt, and otherwise another
+// none is under way and no object drives one, a CredentialRotation of the
+// client CA, the one rotation built, which stages nothing while
+// <cp>-client-ca is gone or holds no certificate; the rotation whose staged
+// CA replaces it; past that rotation's promotion, for its new CA's lost key,
+// the copy of <cp>-cakey-client taken once it held replaced.crt, or, once the
+// old CA has left while an object still drives the rotation, the copy taken
+// then, since a new object would be refused beside it; and otherwise another
 // rotation once that one has ended.
 func (t *tenant) clientCAWay(lost bool) string {
 	left := t.rotated()
@@ -239,12 +241,17 @@ func (t *tenant) clientCAWay(lost bool) string {
 	if !t.bundleStored() {
 		back = " once " + t.secret(lodiav1alpha1.ClientCASecret) + " is back"
 	}
+	driver := slices.IndexFunc(t.rotation.objects, func(o lodiav1alpha1.CredentialRotation) bool {
+		return o.UID == left.request.uid && !final(&o, t.cp)
+	})
 	switch {
 	case left.staged != nil:
 		return "; the rotation of the client CA under way replaces it" + back
 	case len(left.replaced) > 0 && lost:
 		return "; the rotation of the client CA under way waits for the copy of " + t.name("cakey-"+clientCA) + " taken once it held replaced.crt, when the rotation read Prepared: put that copy back"
-	case len(left.replaced) > 0:
+	case driver >= 0 && lost:
+		return "; the rotation of the client CA, which CredentialRotation " + t.rotation.objects[driver].Name + " drives, waits for the copy of " + t.name("cakey-"+clientCA) + " taken once it held the new client CA and no replaced.crt, when the rotation read Completing: put that copy back"
+	case len(left.replaced) > 0 || driver >= 0:
 		return "; a CredentialRotation of the client CA replaces it once the rotation under way has ended"
 	}
 	return "; a CredentialRotation of the client CA replaces it" + back
