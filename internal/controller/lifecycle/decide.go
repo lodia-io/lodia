@@ -763,7 +763,7 @@ func (c change) reason(f facts, m maintenance) *metav1.Condition {
 	case m.waiting != nil:
 		return m.waiting
 	}
-	return progressing(metav1.ConditionFalse, lodiav1alpha1.ReasonIdle, "no upgrade, rotation or hibernation is running")
+	return progressing(metav1.ConditionFalse, lodiav1alpha1.ReasonIdle, "no upgrade is running")
 }
 
 func (c change) upgradingMessage(f facts, rolling []string) string {

@@ -135,7 +135,7 @@ Only the change settling and deletion end a slot: an owner's edit that the write
 | a new operator revision renders something else | in the window once no refusal stands, also over `RefusedBeforeHold`, which the grant tries; a held renderer tries the grant's writes only while its condition holds a refusal or is not True, so this is no preflight of the release: a refusal the release brings meets its first tenants in their slots, and the fleet limit stops it there |
 | an edit of the tenant's `DatastoreClass` that reaches its `Etcd` | in the window: a class is shared, and the edit rolls every member on it |
 | a certificate renewal that needs a restart | now, or at the grant on a tenant Workloads holds; in the window with phase 3's rotations |
-| a credential rotation the owner started | now; the stages wait for the owner |
+| a credential rotation the owner started | now, on a held tenant too; nothing waits for the owner but the grace |
 | a member of the tenant's etcd restored from snapshots or started empty (`status.memberRestore`) | now, on a held tenant too, with no slot: a repair, not a change (above) |
 | a certificate that left `<cp>-client-ca` unexpired or self-issued, but a request CA past its day, or a bundle written again (`lodia.io/client-trust-reduction-time`) | now, the API server alone, on a held tenant too, with no slot: the reduction of trust is not in force until the roll (above) |
 

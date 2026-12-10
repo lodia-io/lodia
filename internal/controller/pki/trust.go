@@ -44,7 +44,8 @@ const (
 // bundle's published time to the pass's. It returns the tenant's refusal,
 // false when the tenant did not answer, and true when the check is owed but
 // waits for the roll or SignerPropagation, or waits for the API server to
-// roll for a member restore that will owe it.
+// roll for a member restore that will owe it. It leaves in t.check what an
+// owed check waits for, or how it went.
 func (r *Reconciler) trust(ctx context.Context, t *tenant) (string, bool, bool, error) {
 	name := t.secret(lodiav1alpha1.ClientCASecret)
 	bundle := t.existing[name]
@@ -53,10 +54,12 @@ func (r *Reconciler) trust(ctx context.Context, t *tenant) (string, bool, bool, 
 		return "", true, restoreWaits, nil
 	}
 	if c := t.cp.Status.Components; c == nil || c.APIServer.ClientTrustReductionTime == nil || c.APIServer.ClientTrustReductionTime.Time.Before(stamp) {
+		t.check = "the API server rolls for the bundle's stamp " + stamp.UTC().Format(time.RFC3339) + ", which status.components.apiServer.clientTrustReductionTime reports once no older pod is left"
 		return "", true, true, nil
 	}
 	if due := stamp.Add(r.SignerPropagation); t.now.Before(due) {
 		t.wakeAt(due)
+		t.check = "the tenant's " + metav1.NamespaceSystem + "/" + trustConfigMap + " is checked at " + due.UTC().Format(time.RFC3339)
 		return "", true, true, nil
 	}
 	encoded := data(bundle, lodiav1alpha1.CACertKey)
@@ -67,10 +70,13 @@ func (r *Reconciler) trust(ctx context.Context, t *tenant) (string, bool, bool, 
 	refused, missing, err := r.publish(ctx, t, trusted)
 	switch {
 	case refused != "":
+		t.check = "the tenant refuses the check of its " + metav1.NamespaceSystem + "/" + trustConfigMap + ": " + refused
 		return refused, true, false, err
 	case err != nil:
+		t.check = "the tenant has not answered the check of its " + metav1.NamespaceSystem + "/" + trustConfigMap + "; the error is in the log"
 		return "", false, false, err
 	case missing:
+		t.check = "the tenant's " + metav1.NamespaceSystem + "/" + trustConfigMap + " is missing; kube-apiserver writes it again, and PKI checks it then"
 		return "", true, false, nil
 	}
 	annotations := map[string]string{

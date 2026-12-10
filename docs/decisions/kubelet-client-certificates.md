@@ -12,7 +12,7 @@ Built; `api/v1alpha1/controlplane_types.go`, `internal/controller/workloads/rend
 - **`cluster-signing-duration` is admitted from `10m` to `720h`.**
   Workloads renders the value `extraArgs` gives, else 720 hours, `certs.KubeletClientLifetime`.
   A platform may shorten the lifetime and never lengthen it.
-- **The client CA rotation keeps waiting `certs.KubeletClientLifetime`**, the longest lifetime admitted ([staged-credential-rotation](staged-credential-rotation.md)).
+- **A client CA rotation that keeps the old kubelet signers certifies each under the new CA for `certs.KubeletClientLifetime` and an hour after its promotion**, the longest lifetime admitted, and no longer ([staged-credential-rotation](staged-credential-rotation.md)).
 - **Nothing else changes.**
   There is no field of Lodia's for it, Tenant applies kubeadm's two bindings as before, and Lodia writes no approver and none of its RBAC.
 
@@ -28,7 +28,7 @@ Built; `api/v1alpha1/controlplane_types.go`, `internal/controller/workloads/rend
 - **The flags are upstream's, and a field would be Lodia's to keep.**
   A platform that needs the approver off needs one entry in `controllers`, which `extraArgs` already carries, and Lodia adds no field to follow across minors; the controller manager's approver approves nothing but kubelet client CSRs, so turning it off changes no other approval ([sarapprove.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/certificates/approver/sarapprove.go#L62-L75)).
 - **The lifetime may only be shortened.**
-  The 30 days are how long the client CA rotation waits for every kubelet to renew under the new CA, and a replaced kubelet signer stays in the bundle until it expires ([staged-credential-rotation](staged-credential-rotation.md)): a lifetime no longer than 30 days keeps that wait sufficient.
+  The 30 days are how long a client CA rotation that keeps the old kubelet signers certifies each under the new CA, after which a kubelet certificate one of them signed is refused, and a replaced kubelet signer stays in the bundle until it expires ([staged-credential-rotation](staged-credential-rotation.md)): a lifetime no longer than 30 days lets every kubelet renew under the new signer before its old certificate stops working.
   Lodia's controller manager signs kubelet client certificates alone, so the flag changes nothing else.
   The flag is the only lifetime there is: the kubelet asks for none ([kubelet.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/certificate/kubelet.go#L229-L245), [bootstrap.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/certificate/bootstrap/bootstrap.go#L351)), no kubelet setting asks for one ([types.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/kubelet/config/v1beta1/types.go#L210-L215)), and a CSR's spec cannot change after its creation, not even through the approval subresource, so an approver cannot shorten a request ([strategy.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/registry/certificates/certificates/strategy.go#L104-L110), [#L280-L292](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/registry/certificates/certificates/strategy.go#L280-L292)).
   A shorter lifetime alone ends nothing while renewals are approved: it bounds how long a node keeps its access after its last approved renewal.

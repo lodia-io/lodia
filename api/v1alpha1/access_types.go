@@ -292,8 +292,9 @@ type BackupSeal struct {
 }
 
 // CredentialRotation asks for one credential of a ControlPlane to be replaced,
-// and records how the replacement stands. Nothing acts on it yet: it is
-// admitted and kept as written.
+// and records how the replacement stands. The PKI controller replaces it from
+// its own Secrets, which hold what was asked, so a replacement that has
+// started runs to its end whatever becomes of the object.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:validation:XValidation:rule="self.spec == oldSelf.spec || !(has(oldSelf.status) && has(oldSelf.status.conditions) && oldSelf.status.conditions.exists(c, c.type == 'Ready' && (c.status == 'True' || c.reason in ['Completing', 'ControlPlaneNotFound', 'PolicyNotEnforced', 'RecordLost', 'RotationInProgress'])))",message="spec cannot change once Ready is True or its reason is Completing, ControlPlaneNotFound, PolicyNotEnforced, RecordLost or RotationInProgress",fieldPath=".spec"
