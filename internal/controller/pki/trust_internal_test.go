@@ -116,6 +116,8 @@ func TestACheckOfTheConfigMapDecidesAccessReadyOnlyOnAnAnswer(t *testing.T) {
 		{"the read refused", []metav1.Condition{kept}, status(http.StatusForbidden, metav1.StatusReasonForbidden), nil, refusedNow, true, 0},
 		{"the ConfigMap missing", []metav1.Condition{kept}, status(http.StatusNotFound, metav1.StatusReasonNotFound), nil, boundNow, false, 0},
 		{"the write without an answer", []metav1.Condition{kept}, another, unanswered, kept, true, 0},
+		{"the write without an answer over a False AccessReady", []metav1.Condition{binding}, another, unanswered, boundNow, true, 0},
+		{"the write without an answer and no AccessReady", nil, another, unanswered, boundNow, true, 0},
 		{"the write refused", []metav1.Condition{kept}, another, status(http.StatusUnprocessableEntity, metav1.StatusReasonInvalid), refusedNow, true, 0},
 		{"the write made", []metav1.Condition{kept}, another, holding(string(pem)), boundNow, false, 1},
 		{"the ConfigMap holding the bundle", []metav1.Condition{kept}, holding(string(pem)), nil, boundNow, false, 1},
