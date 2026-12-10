@@ -1170,20 +1170,21 @@ kubectl -n <namespace> annotate secret <name> kubectl.kubernetes.io/last-applied
      A new etcd CA splits the members that rolled onto it from those that did not: replace the cluster from a `Backup` instead, which its running etcd still gives once its encryption configuration is back.
 
 **The kubelet signer's `CAMissing`**, `<cp>-kubelet-signer` without a usable signer while `<cp>-client-ca` is gone or holds no certificate: the lost signer's certificate is in no Secret PKI reads, while the controller manager still signs with it from its files and every running API server trusts it from theirs, so PKI writes neither, nor the request CA, until `<cp>-client-ca` is back.
-Build it from the tenant's own `client-ca-file`, into which kube-apiserver merges every client CA it loads, dropping only expired ones ([cluster_authentication_trust_controller.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controlplane/controller/clusterauthenticationtrust/cluster_authentication_trust_controller.go#L382-L446)), and which PKI sets to the certificates of `<cp>-client-ca` after a certificate leaves it unexpired or self-issued, but a request CA past its day ([staged-credential-rotation](decisions/staged-credential-rotation.md)), with the admin kubeconfig PKI writes while the cluster and client CA keys exist, `admin.kubeconfig` being `<cp>-admin-kubeconfig`'s `kubeconfig`:
+Build it from the tenant's own `client-ca-file`, into which kube-apiserver merges every client CA it loads, dropping only expired ones ([cluster_authentication_trust_controller.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controlplane/controller/clusterauthenticationtrust/cluster_authentication_trust_controller.go#L382-L446)), and which PKI sets to the certificates of `<cp>-client-ca` after a certificate leaves it unexpired or self-issued, but a request CA past its day ([staged-credential-rotation](decisions/staged-credential-rotation.md)), with the admin kubeconfig PKI writes while the cluster and client CA keys exist, `admin.kubeconfig` in the directory the recipe starts in being `<cp>-admin-kubeconfig`'s `kubeconfig`:
 
 ```sh
+admin="$PWD/admin.kubeconfig"
 cd "$(mktemp -d)"
 kubectl -n <namespace> get secret <cp>-cakey-client -o jsonpath='{.data.tls\.crt}' | base64 -d > client-ca.crt
 kubectl -n <namespace> get secret <cp>-cakey-client -o jsonpath='{.data.replaced\.crt}' | base64 -d >> client-ca.crt
-kubectl --kubeconfig admin.kubeconfig -n kube-system get configmap extension-apiserver-authentication -o jsonpath='{.data.client-ca-file}' > client-ca-file.pem
+kubectl --kubeconfig "$admin" -n kube-system get configmap extension-apiserver-authentication -o jsonpath='{.data.client-ca-file}' > client-ca-file.pem
 awk '/BEGIN CERTIFICATE/{n++} {print > ("cert-" n ".pem")}' client-ca-file.pem
 for f in $(find . -name 'cert-*.pem'); do openssl verify -CAfile client-ca.crt "$f" > /dev/null 2>&1 && cat "$f"; done > ca.crt
 grep -c 'BEGIN CERTIFICATE' client-ca-file.pem ca.crt
 ```
 
 and then, once the last line counts at least one certificate in each file, the command with the manifest `kubectl -n <namespace> create secret generic <cp>-client-ca --from-file=ca.crt --dry-run=client -o yaml`, from the same directory.
-The directory is a new one, so that no `cert-*.pem` of an earlier run joins the bundle when this read fails, and `find` lists the files where a glob would not: zsh stops at a glob that matches nothing, before the count.
+The directory is a new one, so that no `cert-*.pem` of an earlier run joins the bundle when this read fails, `admin.kubeconfig` is read by the path the first line keeps, and `find` lists the files where a glob would not: zsh stops at a glob that matches nothing, before the count.
 At 0, a read failed, the tenant's API not reached or `client-ca.crt` read before `<cp>-cakey-client` was back: stop, and read again in a new directory; PKI counts a `<cp>-client-ca` that holds no certificate as gone, so the `CAMissing` stays and nothing is written.
 The filter keeps the client CA, the CA a rotation replaced while `<cp>-cakey-client` records it under `replaced.crt`, and the signers they signed that have not expired, so that a rotation's old signers come back with the rest while it reads `Prepared`: the tenant's administrators can write that ConfigMap, so request CAs, roots of their own, are left out there, and PKI adds the stored one and those `<cp>-cakey-kubeconfig-requests` records; it then stages a new signer, keeps the lost one in the bundle, and drops at its next write what its rules do not keep.
 A copy of `<cp>-client-ca` serves only where the tenant's API cannot be read, since one taken before the newest signer joined it lacks that signer and nothing tells; `<cp>-kubelet-signer` goes back from a copy, if at all, only after `<cp>-client-ca`.
