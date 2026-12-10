@@ -9,7 +9,10 @@
 // prints each request that fails, with its number among its connection kind's
 // failures and the failed answer's Retry-After and body, each that finds the
 // slice empty or follows a Retry-After, and every second the counts so far,
-// after "counts ", as JSON; the e2e suite reads them from its log.
+// after "counts ", as JSON; the e2e suite reads them from its log. Given
+// neither --kubeconfig nor --server, it calls the API server of the cluster
+// its pod runs in with its ServiceAccount's token, as client-go's in-cluster
+// configuration does.
 package main
 
 import (
@@ -103,14 +106,10 @@ func run(kubeconfig, server, write string, rate int, timeout time.Duration) erro
 		}
 		target = request{url: cfg.Host + "/api/v1/namespaces/" + namespace + "/configmaps/" + name, patch: []byte(writePatch)}
 	}
-	tlsConfig, err := rest.TLSConfigFor(cfg)
+	fresh, reused, err := clients(cfg)
 	if err != nil {
 		return err
 	}
-	// Each transport gets a TLS configuration of its own, since an HTTP/2
-	// transport adds its protocol to the one it is given.
-	fresh := &http.Client{Transport: &http.Transport{TLSClientConfig: tlsConfig.Clone(), DisableKeepAlives: true}}
-	reused := &http.Client{Transport: &http.Transport{TLSClientConfig: tlsConfig.Clone(), ForceAttemptHTTP2: true}}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	counts := summary{Since: time.Now()}
@@ -132,6 +131,29 @@ func run(kubeconfig, server, write string, rate int, timeout time.Duration) erro
 			fmt.Printf("counts %s\n", line)
 		}
 	}
+}
+
+// clients are the HTTP clients of the loop on new connections and of the one
+// on reused ones, each sending cfg's token, which re-reads a token file as
+// client-go does. Each transport gets a TLS configuration of its own, since an
+// HTTP/2 transport adds its protocol to the one it is given.
+func clients(cfg *rest.Config) (*http.Client, *http.Client, error) {
+	tlsConfig, err := rest.TLSConfigFor(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	var made []*http.Client
+	for _, transport := range []*http.Transport{
+		{TLSClientConfig: tlsConfig.Clone(), DisableKeepAlives: true},
+		{TLSClientConfig: tlsConfig.Clone(), ForceAttemptHTTP2: true},
+	} {
+		authenticated, err := rest.HTTPWrappersForConfig(cfg, transport)
+		if err != nil {
+			return nil, nil, err
+		}
+		made = append(made, &http.Client{Transport: authenticated})
+	}
+	return made[0], made[1], nil
 }
 
 func send(ctx context.Context, c *http.Client, r request, name string, rate int, timeout time.Duration, n *counter) {

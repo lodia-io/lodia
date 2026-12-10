@@ -24,7 +24,8 @@ The suite leaves the chart installed.
 
 - `TestDatastoreOnKind`: PKI issues the etcd certificate generations, and generation 2 is the one it issues under the same CA once a member Secret of generation 1 is deleted, the roll a tenant sees in production.
 - `TestOperatorFromTheChart`: the operator's Deployment is Available, a running replica holds the leader Lease `lodia.io`, and a namespace that enforces Pod Security `restricted` admits the operator's pod in a dry run.
-- `TestExamplesOnAKindCluster`: the CRDs the chart installed accept every example in [`docs/api/examples`](../../docs/api/examples).
+- `TestExamplesOnAKindCluster`: the CRDs the chart installed accept every example in [`docs/api/examples`](../../docs/api/examples), created once the admission policy of `CredentialRotation`s and its binding are older than PKI's 10 s grace, and PKI starts the example's rotation of `prod-eu`'s client CA: it reads `Preparing` within 2 minutes.
+  The teardown deletes the examples; the rotation ends with its `ControlPlane`.
 - `TestAPIServerOnKind`: a `ControlPlane` in `nodePort` mode reports `APIServerReady=True`: a real kube-apiserver, controller manager and scheduler on PKI's certificates and the Datastore's etcd, each as 65532 on a read-only root, and a namespace that enforces Pod Security `restricted` admits each of the three pods in a dry run.
 - `TestPhase1Gate`: the per-pull-request part of the [phase 1 gate](../../docs/roadmap.md#phase-1--walking-skeleton).
   A `ControlPlane` in `nodePort` mode, at the version of kind's default node image, turns `Ready` under 90 seconds from its creation.
@@ -466,6 +467,26 @@ B, one node cut, once the tenant has recovered:
 
 The bounds are those of the margin, not exact times, since kubelet jitter decides them.
 The test lifts the rules when a step ends, pass or fail, and once more when it ends; the node containers and the DNS container go as the gateway gate's do.
+
+## Nightly: a client CA rotation
+
+`TestClientCARotation` checks the client CA's part of the rotation item of the [phase 3 gate](../../docs/roadmap.md#phase-3--released-hardened-ahead) ([staged-credential-rotation](../../docs/decisions/staged-credential-rotation.md)).
+It sits behind the build tag `rotation` with `e2e`; [`nightly-rotation.yml`](../../.github/workflows/nightly-rotation.yml) runs it every night, on demand, and on a pull request that changes the workflow or the test, and `make e2e-rotation` runs it locally on a kind cluster of its own.
+
+The tenant has the phase 1 gate's shape, and two containers of kind's node image join it as that gate's one does.
+Pod `web` (agnhost) runs on the first node; on the second, [`test/apiloop`](../apiloop), given neither `--kubeconfig` nor `--server`, takes client-go's in-cluster configuration ([client_config.go](https://github.com/kubernetes/client-go/blob/v0.37.4/tools/clientcmd/client_config.go#L680-L687)) and sends its ServiceAccount's token with every request ([round_trippers.go](https://github.com/kubernetes/client-go/blob/v0.37.4/transport/round_trippers.go#L48-L57)), reading the `kubernetes` EndpointSlice through the `kubernetes` Service, which a Role lets it get.
+An `exec` in `web`, opened over WebSocket, as kubectl does, with the admin kubeconfig as it was before the rotation, prints a line and then waits an hour.
+
+A `CredentialRotation` of the client CA with `gracePeriodSeconds: 0` and no `kubeletCertificates`, so `Keep`, is created once the chart's admission policy and its binding are older than PKI's 10 s grace, and the test records the `ControlPlane`'s `Ready` and its inputs from then on, as G2's recorder does:
+
+1. It reads `Preparing` within a minute, and `Prepared`, with `status.distrustTime`, within 10 minutes: the bundle holds the new CA for five minutes before the promotion.
+   Both the old and the new admin kubeconfig are then answered, and the `exec` still runs.
+2. It reads `Completing` within 25 minutes, `status.distrustTime` being when the old CA left the bundle, no sooner than fifteen minutes after the kubeconfigs were issued again.
+   The `exec` ends within 10 minutes, and not before that time: the old CA's departure rolls the API server, and only it.
+3. It reads `Completed` within 15 minutes.
+   The old admin kubeconfig is then answered 401; the tenant's `kube-system/extension-apiserver-authentication` holds in `client-ca-file` the certificates of `<cp>-client-ca` and no other; each node is `Ready` with the last transition of its `Ready` before the object's creation, which the kubelet moves only when the status changes ([setters.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/kubelet/nodestatus/setters.go#L529-L537)), so the old kubelet signers' certificates carried both nodes through; the loop's counts from before the rotation to the first it reports after `Completed` hold no failed request, no empty slice and answers to at least 95% of what the rate sends, as the phase 1 gate's rollout wants; `CertificatesReady` was True throughout; and the logs of `web` come through the konnectivity tunnel.
+
+With no grace the rotation takes about half an hour; `make e2e-rotation` gives the test 60 minutes and the workflow 75.
 
 ## Nightly: conformance and the idle control plane
 

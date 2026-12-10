@@ -25,7 +25,7 @@ On macOS the etcd stays on its port and its `etcd-*` directory stays in `$TMPDIR
 The tests of the scheduler's configuration file run kube-scheduler of each minor Lodia runs, built from source by the repository's Go toolchain from the modules in `test/schedulerconfig`.
 `make test` builds them into `work/kube-scheduler` first (`make kube-scheduler`), and builds one again only when it names a module at another version than its module's `go.mod` gives it; a test run by hand needs `LODIA_KUBE_SCHEDULER_DIR="$(go run ./test/schedulerbinary work/kube-scheduler)"`.
 
-CI runs `make verify`, `make e2e`, `make e2e-ha`, `make e2e-restore`, `make e2e-gateway`, `make e2e-loadbalancer`, `make e2e-upgrade` and `make e2e-maintenance` on every pull request, and every night `make conformance`, `make e2e-gateway-g6`, `make conformance-gateway`, `make e2e-hold`, `make e2e-upgrade-ha`, and `make e2e-ha`, `make e2e-upgrade` and `make e2e-maintenance` with their nightly tests.
+CI runs `make verify`, `make e2e`, `make e2e-ha`, `make e2e-restore`, `make e2e-gateway`, `make e2e-loadbalancer`, `make e2e-upgrade` and `make e2e-maintenance` on every pull request, and every night `make conformance`, `make e2e-gateway-g6`, `make conformance-gateway`, `make e2e-hold`, `make e2e-upgrade-ha`, `make e2e-rotation`, and `make e2e-ha`, `make e2e-upgrade` and `make e2e-maintenance` with their nightly tests.
 
 `test/rules/lodia_test.yaml`, promtool's cases of the alert rules, is generated and never edited by hand.
 To add or change a case, edit the alert's function in `test/rules/cases_test.go`, run `go test ./test/rules/ -update` and commit the file it rewrites.

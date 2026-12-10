@@ -21,9 +21,11 @@ import (
 
 	"github.com/distribution/reference"
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -181,6 +183,7 @@ func TestExamplesOnAKindCluster(t *testing.T) {
 			return ctx
 		}).
 		Assess("every example is accepted by the installed CRDs", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			rotationPolicyInForce(ctx, t, newClient(t, cfg))
 			review, err := kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig()).AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
 			if err != nil {
 				t.Fatal(err)
@@ -194,6 +197,23 @@ func TestExamplesOnAKindCluster(t *testing.T) {
 			if err := decoder.DecodeEachFile(ctx, os.DirFS(examples), "*.yaml", decoder.CreateHandler(cfg.Client().Resources()), requestedBy); err != nil {
 				t.Fatal(err)
 			}
+			return ctx
+		}).
+		Assess("PKI starts the example's rotation of its ControlPlane's client CA", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			rotation := &lodiav1alpha1.CredentialRotation{}
+			if err := decoder.DecodeFile(os.DirFS(examples), "credentialrotation.yaml", rotation); err != nil {
+				t.Fatal(err)
+			}
+			cl := newClient(t, cfg)
+			until(ctx, t, 2*time.Minute, "CredentialRotation "+rotation.Name+" reads Preparing", func(ctx context.Context) error {
+				if err := cl.Get(ctx, client.ObjectKeyFromObject(rotation), rotation); err != nil {
+					return err
+				}
+				if c := meta.FindStatusCondition(rotation.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Reason != lodiav1alpha1.ReasonPreparing {
+					return fmt.Errorf("Ready is %+v", c)
+				}
+				return nil
+			})
 			return ctx
 		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -212,4 +232,19 @@ func TestExamplesOnAKindCluster(t *testing.T) {
 		}).
 		Feature()
 	testenv.Test(t, f)
+}
+
+func rotationPolicyInForce(ctx context.Context, t *testing.T, k8s client.Client) {
+	t.Helper()
+	until(ctx, t, time.Minute, "the policy "+lodiav1alpha1.CredentialRotationPolicy+" and its binding are older than PKI's grace of "+policyGrace.String(), func(ctx context.Context) error {
+		for _, obj := range []client.Object{&admissionregistrationv1.ValidatingAdmissionPolicy{}, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}} {
+			if err := k8s.Get(ctx, client.ObjectKey{Name: lodiav1alpha1.CredentialRotationPolicy}, obj); err != nil {
+				return err
+			}
+			if wait := time.Until(obj.GetCreationTimestamp().Add(policyGrace + time.Second)); wait > 0 {
+				return fmt.Errorf("%T %s passes the grace in %s", obj, obj.GetName(), wait.Round(time.Millisecond))
+			}
+		}
+		return nil
+	})
 }
