@@ -97,24 +97,24 @@ func TestOnlyACertificateLeavingTheBundleUnexpiredOrSelfIssuedMovesItsStamp(t *t
 			return []*x509.Certificate{newCA(t, "kubeconfig-requests-ca@1", at.Add(-31*time.Hour), 100*time.Hour), newCA(t, "kubeconfig-requests-ca@2", at.Add(-30*time.Hour), 100*time.Hour)}
 		}, 1, false},
 		{"an expired kubelet signer", func(t *testing.T, clientCA *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
-			return []*x509.Certificate{issue(t, clientCA, certs.Profile{CommonName: "kubelet-signer@1", CA: true}, at.Add(-2*time.Hour), time.Hour)}
+			return []*x509.Certificate{issue(t, clientCA, certs.Profile{CommonName: "kubelet-signer@1", CA: true}, at.Add(-2*time.Hour))}
 		}, 1, false},
 		{"a leaf of the client CA", func(t *testing.T, clientCA *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
-			return []*x509.Certificate{issue(t, clientCA, certs.Profile{CommonName: "leaf", Usages: clientAuth}, at, time.Hour)}
+			return []*x509.Certificate{issue(t, clientCA, certs.Profile{CommonName: "leaf", Usages: clientAuth}, at)}
 		}, 1, true},
 		{"a signer of another CA", func(t *testing.T, _ *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
 			root, err := certs.NewCA("someone-ca@1", at, time.Hour)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return []*x509.Certificate{issue(t, root, certs.Profile{CommonName: "kubelet-signer@3", CA: true}, at, time.Hour)}
+			return []*x509.Certificate{issue(t, root, certs.Profile{CommonName: "kubelet-signer@3", CA: true}, at)}
 		}, 1, true},
 		{"an expired signer of another CA", func(t *testing.T, _ *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
 			root, err := certs.NewCA("someone-ca@1", at.Add(-2*time.Hour), 3*time.Hour)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return []*x509.Certificate{issue(t, root, certs.Profile{CommonName: "kubelet-signer@3", CA: true}, at.Add(-2*time.Hour), time.Hour)}
+			return []*x509.Certificate{issue(t, root, certs.Profile{CommonName: "kubelet-signer@3", CA: true}, at.Add(-2*time.Hour))}
 		}, 1, false},
 		{"a root self-signed with SHA-1", func(t *testing.T, _ *certs.Certificate, _ *x509.Certificate, at time.Time) []*x509.Certificate {
 			return []*x509.Certificate{signedByItsOwnKey(t, "owners-client-ca", "owners-client-ca", x509.ECDSAWithSHA1, at)}
@@ -321,9 +321,9 @@ func signedByItsOwnKey(t *testing.T, subject, issuer string, algorithm x509.Sign
 	return c
 }
 
-func issue(t *testing.T, ca *certs.Certificate, p certs.Profile, at time.Time, lifetime time.Duration) *x509.Certificate {
+func issue(t *testing.T, ca *certs.Certificate, p certs.Profile, at time.Time) *x509.Certificate {
 	t.Helper()
-	c, err := ca.Issue(p, at, lifetime)
+	c, err := ca.Issue(p, at, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
