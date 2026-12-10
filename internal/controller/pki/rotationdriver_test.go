@@ -476,6 +476,39 @@ func TestPolicyNotEnforcedRefusesACandidateAndLeavesADriver(t *testing.T) {
 	expectRotation(t, driver, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 }
 
+func TestACandidateThatWaitedAcrossAPolicyCreatedAgainIsOnePKICannotTellWasChecked(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "driver-policy-again")
+	fresh := freshControlPlane(t, cp)
+	fresh.Spec.Paused = new(true)
+	if err := k8s.Update(t.Context(), fresh); err != nil {
+		t.Fatal(err)
+	}
+	o := newRotation(t, cp, "rotate", 0)
+	pass(t, r, clock, cp)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPaused)
+	time.Sleep(time.Until(o.CreationTimestamp.Add(1100 * time.Millisecond)))
+	for _, obj := range []client.Object{
+		&admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: lodiav1alpha1.CredentialRotationPolicy}},
+		&admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: lodiav1alpha1.CredentialRotationPolicy}},
+	} {
+		if err := k8s.Delete(t.Context(), obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enforceRotations(t)
+	fresh = freshControlPlane(t, cp)
+	fresh.Spec.Paused = nil
+	if err := k8s.Update(t.Context(), fresh); err != nil {
+		t.Fatal(err)
+	}
+	pass(t, r, clock, cp)
+	want := "PKI cannot tell whether the admission policy credentialrotations.lodia.io checked this object: the object was created less than 0s after the policy as it stands, or before it; nothing is rotated for it, create another object once the policy is in place"
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPolicyNotEnforced); message != want {
+		t.Errorf("PolicyNotEnforced says %q, want %q", message, want)
+	}
+	expectMarked(t, o)
+}
+
 type staleList struct {
 	client.Client
 }

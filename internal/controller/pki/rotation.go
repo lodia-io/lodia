@@ -646,7 +646,7 @@ func (r *Reconciler) reportRotations(ctx context.Context, t *tenant) error {
 		case i == driver:
 			status = t.stageOf(o, left)
 		case rot.unenforced[o.UID] != "":
-			status = waiting(lodiav1alpha1.ReasonPolicyNotEnforced, "the admission policy "+lodiav1alpha1.CredentialRotationPolicy+" was not enforced when this object was created: "+rot.unenforced[o.UID]+"; nothing is rotated for it, create another once the policy is in place", o)
+			status = waiting(lodiav1alpha1.ReasonPolicyNotEnforced, "PKI cannot tell whether the admission policy "+lodiav1alpha1.CredentialRotationPolicy+" checked this object: "+rot.unenforced[o.UID]+"; nothing is rotated for it, create another object once the policy is in place", o)
 		case o.UID == readRequest(t.existing[t.name(clientCANext)]).uid || o.UID == readRequest(t.existing[t.name("cakey-"+clientCA)]).uid:
 			continue
 		case marked(o):

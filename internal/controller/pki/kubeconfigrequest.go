@@ -215,7 +215,8 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 
 // unenforced says why the admission policy name may not have checked what,
 // created at created, empty when it did: the policy and its binding must be in
-// place, each at least grace older than it, read as the API server holds them.
+// place, each at least grace older than it, read as the API server holds them,
+// so one created again since tells nothing of what was checked before.
 func unenforced(ctx context.Context, reader client.Reader, name, what string, created time.Time, grace time.Duration) (string, error) {
 	key := client.ObjectKey{Name: name}
 	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
@@ -235,9 +236,9 @@ func unenforced(ctx context.Context, reader client.Reader, name, what string, cr
 	}
 	switch {
 	case created.Before(policy.CreationTimestamp.Add(grace)):
-		return what + " was created less than " + grace.String() + " after the policy", nil
+		return what + " was created less than " + grace.String() + " after the policy as it stands, or before it", nil
 	case created.Before(binding.CreationTimestamp.Add(grace)):
-		return what + " was created less than " + grace.String() + " after its binding", nil
+		return what + " was created less than " + grace.String() + " after its binding as it stands, or before it", nil
 	}
 	return "", nil
 }
