@@ -414,6 +414,69 @@ func TestARefusedCheckStaysRefusedWhileALaterRestoreWaitsForItsRoll(t *testing.T
 	}
 }
 
+func TestARefusedCheckOfABundleWithoutACertificateEndsInBound(t *testing.T) {
+	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	const bound = "lodia:operator, lodia:cluster-admins and lodia:kubelet-api-admins are bound"
+	refused := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, ObservedGeneration: 1, Message: bound + "; ConfigMap kube-system/extension-apiserver-authentication is refused by the tenant's API server; the reason is in Lodia's log"}
+	want := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonBound, Message: bound}
+	ca, err := certs.NewCA("client-ca@2", stamp, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := certs.Bundle(ca.Cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{
+		"no certificate":          nil,
+		"one that does not parse": append(encoded, "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			asked := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(r.URL.Path, "/clusterrolebindings/") {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{}`))
+					return
+				}
+				mu.Lock()
+				asked++
+				mu.Unlock()
+				http.Error(w, "unexpected", http.StatusInternalServerError)
+			}))
+			t.Cleanup(server.Close)
+			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", Generation: 1}}
+			cp.Status.Conditions = []metav1.Condition{refused, {Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, ObservedGeneration: 1}}
+			cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ClientTrustReductionTime: &metav1.Time{Time: stamp}}}
+			bundle := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{lodiav1alpha1.ClientTrustReductionTimeAnnotation: stamp.Format(time.RFC3339)}},
+				Data:       map[string][]byte{lodiav1alpha1.CACertKey: data},
+			}
+			applies := interceptor.NewClient(fake.NewClientBuilder().Build(), interceptor.Funcs{Apply: func(context.Context, client.WithWatch, runtime.ApplyConfiguration, ...client.ApplyOption) error {
+				return nil
+			}})
+			r := &Reconciler{Client: applies, SignerPropagation: 5 * time.Minute}
+			tn := &tenant{cp: cp, now: stamp.Add(time.Hour), existing: map[string]*corev1.Secret{
+				lodiav1alpha1.LodiaKubeconfigSecret.Name(cp.Name): {Data: map[string][]byte{lodiav1alpha1.KubeconfigKey: kubeconfigFor(t, server.URL)}},
+				lodiav1alpha1.ClientCASecret.Name(cp.Name):        bundle,
+			}}
+			got, err := r.access(t.Context(), tn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !equality.Semantic.DeepEqual(got, want) {
+				t.Errorf("AccessReady is %+v, want %+v", got, want)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if asked != 0 {
+				t.Errorf("the pass asked the tenant's ConfigMap %d times, want none", asked)
+			}
+		})
+	}
+}
+
 func TestHoldsExactlyReadsClientCAFileAsKubeAPIServerDoes(t *testing.T) {
 	var cas []*certs.Certificate
 	for _, name := range []string{"client-ca@1", "kubelet-signer@1", "someone-ca@1"} {
