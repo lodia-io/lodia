@@ -802,6 +802,9 @@ func (r *Reconciler) reportRotation(ctx context.Context, t *tenant, rot *rotatio
 			status = waiting(lodiav1alpha1.ReasonPolicyNotEnforced, "PKI cannot tell whether the admission policy "+lodiav1alpha1.CredentialRotationPolicy+" checked this object: "+rot.unenforced[o.UID]+"; nothing is rotated for it, create another object once the policy is in place", o)
 		case slices.ContainsFunc(carriers, func(name string) bool { return readRequest(t.existing[name]).uid == o.UID }):
 			continue
+		case marked(o) && rot.underWay():
+			mark = false
+			status = waiting(lodiav1alpha1.ReasonRecordLost, "PKI decided this object and no Secret of "+what+" names it: a rotation of "+what+" is under way, which runs to its end from "+strings.Join(carriers, " and ")+", and nothing is rotated for this object", o)
 		case marked(o) && requests:
 			mark = false
 			status = waiting(lodiav1alpha1.ReasonRecordLost, "PKI decided this object and no Secret of the request CA names it: its rotation's Secret, or its own status, is lost, and its rotation is over; a new object is a new rotation, and a copy of "+carriers[0]+" put back now drops from "+t.secret(lodiav1alpha1.ClientCASecret)+" the request CA that replaced it, and every KubeconfigRequest certificate that one signed", o)

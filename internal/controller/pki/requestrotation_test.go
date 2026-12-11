@@ -665,6 +665,44 @@ func TestALostRequestCAEndsItsRotationAndItsDriverReadsRecordLost(t *testing.T) 
 	}
 }
 
+func TestAnObjectOfTheRequestCANoSecretNamesBesideARotationUnderWayIsRecordLostWhileTheRotationRunsOn(t *testing.T) {
+	t.Run("a copy of the driver", func(t *testing.T) {
+		t.Parallel()
+		cp, r, clock := rotatingTenant(t, "request-rotation-copy-under-way")
+		o := newRotation(t, cp, "rotate", 600, ofRequestCA)
+		old, fresh := startedRequestRotation(t, r, clock, cp, o)
+		pass(t, r, clock, cp)
+		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+		copied := restoredCopy(t, o)
+		pass(t, r, clock, cp)
+		expectRecordLostUnderWay(t, copied, "the request CA", "dev-cakey-kubeconfig-requests")
+		clock.SetTime(startOf(fresh).Add(10*time.Minute + 2*time.Second))
+		reconcileOnce(t, r, cp)
+		if d := readRequestCAs(t, cp); containsCert(d.bundle, old) || len(d.record) != 0 || uidOn(t, d.secret) != o.UID {
+			t.Fatalf("the rotation did not run to its end: the Secret names %s, the bundle holds %v and the record %v", uidOn(t, d.secret), subjects(d.bundle), subjects(d.record))
+		}
+	})
+	t.Run("a refused object whose status is lost", func(t *testing.T) {
+		t.Parallel()
+		cp, r, clock := rotatingTenant(t, "request-rotation-refused-status-lost")
+		o := newRotation(t, cp, "zz-rotate", 600, ofRequestCA)
+		time.Sleep(time.Until(o.CreationTimestamp.Add(1100 * time.Millisecond)))
+		other := newRotation(t, cp, "aa-other", 600, ofRequestCA)
+		old, fresh := startedRequestRotation(t, r, clock, cp, o)
+		expectRotation(t, other, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+		applyRotationStatus(t, other, map[string]any{})
+		pass(t, r, clock, cp)
+		expectRecordLostUnderWay(t, other, "the request CA", "dev-cakey-kubeconfig-requests")
+		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+		clock.SetTime(startOf(fresh).Add(10*time.Minute + 2*time.Second))
+		reconcileOnce(t, r, cp)
+		if d := readRequestCAs(t, cp); containsCert(d.bundle, old) || len(d.record) != 0 || uidOn(t, d.secret) != o.UID {
+			t.Fatalf("the rotation did not run to its end: the Secret names %s, the bundle holds %v and the record %v", uidOn(t, d.secret), subjects(d.bundle), subjects(d.record))
+		}
+		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+	})
+}
+
 func TestARequestCALostInThePassACandidateStartsIsReplacedByTheRotationsOneCA(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "request-rotation-lost-start")
 	first := newRotation(t, cp, "first", 3600, ofRequestCA)
