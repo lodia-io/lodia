@@ -472,7 +472,7 @@ stateDiagram-v2
 ```
 
 What was asked and where a rotation stands are in PKI's Secrets, so a rotation that has started runs to its end whatever becomes of its object; the time the old credential leaves only falls, by a lowered grace.
-The two credentials' rotations are independent of each other but for one wait: while the client CA cannot sign, PKI writes no request CA and adds none to the bundle, and a rotation of the request CA waits.
+The two credentials' rotations are independent of each other but for one wait: while the client CA cannot sign, PKI writes no request CA and adds none to the bundle or drops one from it, and a rotation of the request CA waits.
 
 ### Backup, restore, migration
 
