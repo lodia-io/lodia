@@ -724,6 +724,33 @@ func TestTheOldClientCALeavesNoSoonerThanTheTimeOnItsSecret(t *testing.T) {
 	}
 }
 
+func TestAPreparedClientCARotationRequeuesForItsDistrustTime(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		grace int64
+	}{
+		{"time", 3600},
+		{"floor", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			cp, r, clock := rotatingTenant(t, "rotation-wake-"+c.name)
+			o := newRotation(t, cp, "rotate", c.grace)
+			promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
+			prepared := expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+			if prepared.Status.DistrustTime == nil {
+				t.Fatal("Prepared without distrustTime")
+			}
+			at := prepared.Status.DistrustTime.Time
+			clock.SetTime(at.Add(-time.Minute))
+			if result := reconcileOnce(t, r, cp); result.RequeueAfter > time.Minute {
+				t.Errorf("the Prepared pass a minute before %s requeues after %s, want at most 1m0s", at, result.RequeueAfter)
+			}
+			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+		})
+	}
+}
+
 func TestTheOldClientCALeavesFifteenMinutesAfterTheLastKubeconfigVerifiesUnderTheNewOne(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-floor")
 	first := readClientCAs(t, cp)

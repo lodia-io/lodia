@@ -154,6 +154,19 @@ func TestARequestCARotationRunsFromItsStartToCompleted(t *testing.T) {
 	}
 }
 
+func TestAPreparedRequestCARotationRequeuesForTheTimeOnItsSecret(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "request-rotation-wake")
+	o := newRotation(t, cp, "rotate", 600, ofRequestCA)
+	_, fresh := startedRequestRotation(t, r, clock, cp, o)
+	pass(t, r, clock, cp)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+	clock.SetTime(startOf(fresh).Add(9 * time.Minute))
+	if result := reconcileOnce(t, r, cp); result.RequeueAfter > time.Minute {
+		t.Errorf("the Prepared pass a minute before the time on the request CA's Secret requeues after %s, want at most 1m0s", result.RequeueAfter)
+	}
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+}
+
 func TestEveryStageOfARequestCARotationIsReadFromTheSecretsAlone(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "request-rotation-status")
 	o := newRotation(t, cp, "rotate", 600, ofRequestCA)
