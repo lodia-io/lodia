@@ -369,7 +369,8 @@ func (t *tenant) credentials() *lodiav1alpha1.CredentialsStatus {
 // notAfter is the earliest NotAfter among the certificates PKI's Secrets hold
 // after the pass's writes: each Secret's own, not a CA bundle's, which keeps
 // a replaced kubelet signer until it expires and a replaced request CA until
-// 24 h 5 min after its successor's issuance (clientBundle), and of the etcd
+// 24 h 5 min after its successor's issuance, or until the end of a rotation
+// of the request CA drops it sooner (clientBundle), and of the etcd
 // generations the newest complete one alone, since no member runs the
 // previous one once the roll ends. The staged kubelet signer and client CA
 // are mounted nowhere.
