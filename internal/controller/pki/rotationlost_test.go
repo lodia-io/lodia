@@ -414,7 +414,7 @@ func TestNoRotationIsStagedForALostClientCAWhileTheBundleIsGone(t *testing.T) {
 		t.Fatal("a rotation was staged while the bundle was gone")
 	}
 	expectMessage(t, cp, lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ReasonCAMissing, "; a CredentialRotation of the client CA replaces it once dev-client-ca is back")
-	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); !strings.Contains(message, "dev-client-ca is gone") {
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); !strings.Contains(message, "dev-client-ca was gone") {
 		t.Errorf("the object says %q, want the bundle named", message)
 	}
 	putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-client-ca"}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{lodiav1alpha1.CACertKey: mustBundle(t, first.bundle...)}})

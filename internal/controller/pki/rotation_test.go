@@ -950,7 +950,9 @@ func TestNoRotationIsStagedWhileTheBundleIsGone(t *testing.T) {
 	if secretsOf(t, cp)["dev-cakey-client-next"] != nil {
 		t.Fatal("a rotation was staged while the bundle was gone")
 	}
-	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); !strings.Contains(message, "dev-client-ca was gone") {
+		t.Errorf("the object says %q, want the bundle the pass found gone named", message)
+	}
 	pass(t, r, clock, cp)
 	if secretsOf(t, cp)["dev-cakey-client-next"] == nil {
 		t.Fatal("no rotation was staged once the bundle was written again")

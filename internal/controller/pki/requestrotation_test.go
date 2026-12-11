@@ -305,7 +305,9 @@ func TestNoRotationOfTheRequestCAStartsWhileTheClientCACannotSignOrTheBundleIsGo
 		if s := secretOf(t, cp, "dev-cakey-kubeconfig-requests"); uidOn(t, s) != "" || !parseTLS(t, s).Cert.Equal(before.ca) {
 			t.Fatal("a rotation of the request CA started while the bundle was gone")
 		}
-		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
+		if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); !strings.Contains(message, "dev-client-ca was gone") {
+			t.Errorf("the object says %q, want the bundle the pass found gone named", message)
+		}
 		if marked(t, o) {
 			t.Error("an object that started nothing was marked")
 		}

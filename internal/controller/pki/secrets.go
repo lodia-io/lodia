@@ -197,9 +197,11 @@ type tenant struct {
 	// CA bundle that holds a certificate exists, 0 for none.
 	signerWithoutBundle int
 	// clientRotation and requestRotation are the client CA's rotation and the
-	// request CA's, and check what the check of the tenant's ConfigMap waits
-	// for, or how it was refused.
+	// request CA's, bundleFound whether <cp>-client-ca held a certificate when
+	// the pass read it, and check what the check of the tenant's ConfigMap
+	// waits for, or how it was refused.
 	clientRotation, requestRotation rotation
+	bundleFound                     bool
 	check                           string
 	// writeErr is the pass's first failed write, joined with the failed late
 	// writes'. No write follows it but the other late writes, and pending

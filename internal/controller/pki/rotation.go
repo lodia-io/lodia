@@ -210,6 +210,7 @@ func (t *tenant) readRotation() {
 	requests := &t.requestRotation
 	requests.credential = lodiav1alpha1.RotationCredentialKubeconfigRequestCA
 	requests.held, requests.open = t.requestRotationOf(t.existing[t.name("cakey-"+requestCA)])
+	t.bundleFound = t.bundleStored()
 }
 
 // requestRotationOf reads what s, <cp>-cakey-kubeconfig-requests, holds of a
@@ -534,10 +535,10 @@ func (r *Reconciler) trustStaged(ctx context.Context, t *tenant) error {
 	return r.writeClientBundle(ctx, t, stored, kept, nil)
 }
 
-// bundleStored says whether <cp>-client-ca was stored with a certificate in it
-// when the pass read it: the one record of what the running API servers trust
-// from their files, which a rotation adds to and never writes of its own
-// making.
+// bundleStored says whether <cp>-client-ca is stored with a certificate in it,
+// as the pass read it or has written it since: the one record of what the
+// running API servers trust from their files, which a rotation adds to and
+// never writes of its own making.
 func (t *tenant) bundleStored() bool {
 	trusted, _ := certs.ParseCerts(data(t.existing[t.secret(lodiav1alpha1.ClientCASecret)], lodiav1alpha1.CACertKey))
 	return len(trusted) > 0
@@ -849,12 +850,13 @@ func (r *Reconciler) mark(ctx context.Context, o *lodiav1alpha1.CredentialRotati
 	return nil
 }
 
-// rotationWait says why the rotation does not move: the bundle is gone, or
-// the client CA cannot sign, which CertificatesReady names.
+// rotationWait says why the rotation does not move: the bundle was gone when
+// the pass read it, whether the pass wrote it again or not, or the client CA
+// cannot sign, which CertificatesReady names.
 func (t *tenant) rotationWait() string {
 	bundle := t.secret(lodiav1alpha1.ClientCASecret)
-	if !t.bundleStored() {
-		return bundle + " is gone or holds no certificate: it is the one record of what the API servers trust, and a rotation adds to it and never writes one of its own; PKI writes it again from its records, or CertificatesReady says what to restore"
+	if !t.bundleFound {
+		return bundle + " was gone or held no certificate when PKI read it: it is the one record of what the API servers trust, and a rotation adds to it and never writes one of its own; PKI writes it again from its records, or CertificatesReady says what to restore"
 	}
 	return "the client CA cannot sign; CertificatesReady says why"
 }
