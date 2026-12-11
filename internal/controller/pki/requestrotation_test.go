@@ -199,6 +199,26 @@ func TestARequestCARotationWithNoGraceDropsTheOldRequestCAsInTheWriteThatTrustsT
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
 }
 
+func TestAnEndThatComesPastTheOldRequestCAsDayStillMovesTheStamp(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "request-rotation-late-end")
+	o := newRotation(t, cp, "rotate", 86400, ofRequestCA)
+	old, fresh := startedRequestRotation(t, r, clock, cp, o)
+	pass(t, r, clock, cp)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+	stamp := reductionOf(t, cp)
+	clock.SetTime(startOf(fresh).Add(certs.KubeconfigRequestLifetime + certs.Backdate + time.Minute))
+	reconcileOnce(t, r, cp)
+	left := clock.Now().UTC().Truncate(time.Second)
+	if d := readRequestCAs(t, cp); containsCert(d.bundle, old) || len(d.record) != 0 {
+		t.Fatalf("once the time came the bundle holds %v and the record %v", subjects(d.bundle), subjects(d.record))
+	}
+	moved, err := time.Parse(time.RFC3339, reductionOf(t, cp))
+	if err != nil || moved.Before(left) {
+		t.Errorf("the write that dropped the old request CA past its day left the bundle's stamp at %q, from %s, want it at %s at least", reductionOf(t, cp), stamp, left)
+	}
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+}
+
 func TestADropOfTheOldRequestCAsWhoseBundleWriteFailsIsCompletedOnlyOnceTheBundleWithoutThemIsChecked(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "request-rotation-drop-refused")
 	stamp, err := time.Parse(time.RFC3339, reductionOf(t, cp))

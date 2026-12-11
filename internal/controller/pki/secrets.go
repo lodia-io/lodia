@@ -739,11 +739,13 @@ func (r *Reconciler) writeClientBundle(ctx context.Context, t *tenant, stored *c
 // reduction is the time the client CA bundle carries once the pass writes
 // kept: where kept drops from the stored bundle a self-issued certificate,
 // expired or not, or any other certificate not yet expired, but a request CA
-// past its day, or where no stored bundle carries a time, since nothing would
-// tell whether it dropped one, the pass's own or a second past the later of
-// the stored one and the stored published time when that is later, since the
-// API server's template never takes an earlier time and a published time
-// later than the stamp owes no check; the stored one otherwise.
+// past its day, which clientBundle returns among the past ones outside the
+// end of a rotation of the request CA, or where no stored bundle carries a
+// time, since nothing would tell whether it dropped one, the pass's own or a
+// second past the later of the stored one and the stored published time when
+// that is later, since the API server's template never takes an earlier time
+// and a published time later than the stamp owes no check; the stored one
+// otherwise.
 // kube-apiserver takes every certificate of client-ca-file for an anchor
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/server/dynamiccertificates/dynamic_cafile_content.go#L269-L281,
 // https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/client-go/util/cert/io.go#L88-L98),
@@ -1015,9 +1017,10 @@ func (r *Reconciler) bundle(ctx context.Context, t *tenant, name string, bundle 
 // still signs with, and the records of <cp>-kubelet-signer and the request
 // CA's Secret, under the same rules. It also returns the replaced request CAs past that
 // time, whatever the limit. Once the time of a rotation of the request CA has
-// come it keeps no request CA issued before the stored one, and those it
-// drops that their time would keep are not among the past ones, so that the
-// write is stamped.
+// come it keeps no request CA issued before the stored one and returns none
+// of them among the past ones, past their time or not, so that the write that
+// drops them is stamped and the API server's roll ends the streams their
+// certificates opened.
 func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs.Certificate) ([]*x509.Certificate, []*x509.Certificate) {
 	bundle := []*x509.Certificate{t.cas[clientCA].Cert}
 	rot := &t.clientRotation
@@ -1077,13 +1080,16 @@ func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs
 	if stored == nil {
 		limit++
 	}
+	if t.requestRotation.ends {
+		return bundle, nil
+	}
 	var past []*x509.Certificate
 	for i, c := range predecessors {
 		if issued := successor.NotBefore.Add(certs.Backdate); !t.now.Before(issued.Add(certs.KubeconfigRequestLifetime + certs.Backdate)) {
 			past = predecessors[i:]
 			break
 		}
-		if i < limit && !t.requestRotation.ends {
+		if i < limit {
 			bundle = append(bundle, c)
 		}
 		successor = c

@@ -960,10 +960,10 @@ func (t *tenant) requestStageOf(o *lodiav1alpha1.CredentialRotation, left rotate
 		status.ready.Message = "the new request CA " + ca.Subject.CommonName + " is written to " + name + "; " + bundle.Name + " trusts it next, and from then on " + signs
 	case timed && !left.request.come(t.now):
 		status.ready.Reason = lodiav1alpha1.ReasonPrepared
-		status.ready.Message = signs + "; every KubeconfigRequest certificate signed before the start stops working at " + left.request.distrust.UTC().Format(time.RFC3339) + " at the latest, when the old request CAs leave " + bundle.Name
+		status.ready.Message = signs + "; every KubeconfigRequest certificate signed before the start stops working at " + left.request.distrust.UTC().Format(time.RFC3339) + " at the latest, when the old request CAs leave " + bundle.Name + ", and a stream it opened ends with the API server's roll that follows"
 	case left.underWay:
 		status.ready.Reason = lodiav1alpha1.ReasonCompleting
-		status.ready.Message = "the time on " + name + " has come: the old request CAs leave " + bundle.Name + " and the record of " + name + " at PKI's next write of them, and every KubeconfigRequest certificate signed before the start with them; " + signs
+		status.ready.Message = "the time on " + name + " has come: the old request CAs leave " + bundle.Name + " and the record of " + name + " at PKI's next write of them, and every KubeconfigRequest certificate signed before the start with them, a stream it opened ending with the API server's roll that follows; " + signs
 	default:
 		stamp, owed, _ := t.trustOwed(bundle)
 		published, err := time.Parse(time.RFC3339, bundle.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation])
