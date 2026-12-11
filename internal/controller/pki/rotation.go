@@ -49,11 +49,14 @@ const (
 const certifiedFor = certs.KubeletClientLifetime + time.Hour
 
 // request is what a rotation's Secret records of the object that asked: its
-// UID, when the old client CA leaves the bundle, and Revoke.
+// UID, when the old credential leaves the bundle, and, for the client CA,
+// Revoke.
 type request struct {
 	uid types.UID
-	// distrust is zero where the Secret holds no time that parses, which only
-	// a hand edit leaves, and which counts as one that has come.
+	// distrust is zero where the Secret holds no time that parses. For the
+	// client CA only a hand edit leaves that, and it counts as a time that has
+	// come; for the request CA an absent time, which a renewal leaves, is no
+	// rotation's, and only one present that does not parse has come.
 	distrust time.Time
 	revoke   bool
 }
