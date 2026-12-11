@@ -7,7 +7,7 @@ Installation is in [`README.md`](README.md#installation).
 
 | task | how |
 |---|---|
-| Get access as a person | create a `KubeconfigRequest` for a key of your own ([steps](#access-as-a-person)); its `status.kubeconfig` works with that key until `status.expirationTime` |
+| Get access as a person | create a `KubeconfigRequest` for a key of your own ([steps](#access-as-a-person)); its `status.kubeconfig` works with that key until `status.expirationTime`, unless a [rotation of the request CA](#forced-ca-rotation) ends it sooner |
 | Get access for automation | grant `get` on the Secret `<cp>-admin-kubeconfig` by `resourceNames`, never on the namespace's Secrets, which hold the class's backup credentials in `<cp>-etcd-backup`; read it; every copy is revoked by a rotation of the client CA ([Forced CA rotation](#forced-ca-rotation)), not by deleting the ClusterRoleBinding `lodia:cluster-admins` in the tenant, which PKI applies again on its next pass |
 | Let people log in with an OIDC provider's tokens | set `spec.apiServer.authentication.jwt` ([example](api/examples/controlplane-oidc.yaml)) and bind the users and groups it maps inside the tenant ([steps](#logging-in-with-an-oidc-provider)); an edit reloads without a restart |
 | Join a node | with an admin kubeconfig: `kubeadm token create --print-join-command --kubeconfig admin.kubeconfig`; run the printed `kubeadm join …` on the machine; it needs outbound 443 to the endpoint and nothing inbound |
@@ -276,7 +276,7 @@ rules:
 
 The kubeconfig carries no key: whoever holds the private key of the request's public key adds it, the user when the platform's client made the key and handed the backend its request.
 
-The request is deleted at its deadline; deleting it earlier revokes nothing, the certificate works until `status.expirationTime`.
+The request is deleted at its deadline; deleting it earlier revokes nothing, the certificate works until `status.expirationTime`, unless a [rotation of the request CA](#forced-ca-rotation) ends it sooner, with every other certificate the request CA signed before it.
 
 ### Logging in with an OIDC provider
 
@@ -320,6 +320,7 @@ A `Backup` holds no CA key and no ServiceAccount key, and a restore takes new CA
   cmp -s held.crt prepared.crt && echo due
   ```
 
+- `<cp>-cakey-kubeconfig-requests` holds a rotation's request beside its record too, so it is copied and put back whole: once the time it holds in `rotation-distrust-time` has come (its object reads `Completing`), take a new copy, and from then on put back none taken before: such a copy holds the request CAs the rotation ended, and maybe a later time, and would trust them again until that time; a copy put back while the rotation is under way brings back the time it held, which its driver lowers again from its grace, and where no object drives it a new object with the grace wanted takes the rotation over;
 - whoever holds the copy holds the tenant's root keys.
 
 ### Approving kubelet client certificates
@@ -1321,8 +1322,8 @@ Pre-upgrade `Backup`s have no owner, so they outlive their `ControlPlane`, one p
 
 ### Forced CA rotation
 
-A `CredentialRotation` of the client CA replaces it ([field reference](api/controlplane.md#credentialrotation), [example](api/examples/credentialrotation.yaml)); the other CAs' rotations are not built ([roadmap](roadmap.md)).
-Its `Ready` reads `Preparing` while the new CA is staged and trusted and Lodia's kubeconfigs move to it, `Prepared` with `status.distrustTime` while both CAs are trusted, `Completing` once the old one is off the record of `<cp>-cakey-client` and until it has left `<cp>-client-ca`, the API server has rolled and the tenant's `extension-apiserver-authentication` holds the bundle alone, and `Completed` at the end.
+A `CredentialRotation` of the client CA replaces it ([field reference](api/controlplane.md#credentialrotation), [example](api/examples/credentialrotation.yaml)), and one with `credential: KubeconfigRequestCA` replaces the request CA, below; the other CAs' rotations are not built ([roadmap](roadmap.md)).
+The `Ready` of a rotation of the client CA reads `Preparing` while the new CA is staged and trusted and Lodia's kubeconfigs move to it, `Prepared` with `status.distrustTime` while both CAs are trusted, `Completing` once the old one is off the record of `<cp>-cakey-client` and until it has left `<cp>-client-ca`, the API server has rolled and the tenant's `extension-apiserver-authentication` holds the bundle alone, and `Completed` at the end.
 Lowering `gracePeriodSeconds` hurries it; the old CA leaves no sooner than fifteen minutes after PKI last wrote one of its kubeconfigs, each verifying under the new CA, so with no grace a rotation takes about half an hour.
 Deleting the object changes nothing: the rotation runs to the end it last asked for, from PKI's Secrets, and a finished object is a record to delete.
 While the `ControlPlane` is paused the rotation waits where it stands, and reads `Paused`.
@@ -1343,6 +1344,11 @@ Deleted by hand after the promotion's first write, while `<cp>-cakey-client` alr
 - **The client CA's key is lost, or the client CA expired:** rotate it as above once `<cp>-client-ca` is stored, bringing the bundle back first where it is gone ([the runbook](#a-ca-key-or-a-tenants-key-is-lost)).
   A CA whose key alone is lost keeps its nodes, by its certificate on the record and `Keep`.
   Of an expired CA nothing is kept: every node was refused once its certificate ended with the CA, and joins again; the rotation has no `Prepared`, going from `Preparing` to `Completing` at its promotion, after which Health, reading the tenant again with Lodia's new kubeconfig, holds the controller manager while those nodes are silent, so set `spec.health.holdControllerManager: false` before the promotion, and back once the nodes have joined, as the object's message says from `Preparing` on: from the promotion `<cp>-cakey-client` carries `rotation-kubelet-certificates: Revoke`, since no old signer is kept, and the object reads as a rotation that revokes.
+- **A `KubeconfigRequest` kubeconfig leaked, or the request CA's key:** rotate the request CA, `credential: KubeconfigRequestCA` with `gracePeriodSeconds: 0` and no `kubeletCertificates`, which touches no node and no kubeconfig Lodia writes.
+  Its `Ready` reads `Preparing` while the new request CA is written and until `<cp>-client-ca` holds it, `Prepared` with `status.distrustTime` while the old request CAs are trusted beside it, which no grace skips, `Completing` once the time on `<cp>-cakey-kubeconfig-requests` has come and until every request CA issued before the new one has left the bundle and that Secret's record, the API server has rolled and the tenant's `extension-apiserver-authentication` holds the bundle alone, and `Completed` at the end.
+  From `Completing` every `KubeconfigRequest` certificate signed before the start is refused, and the roll ends every stream one of them opened; a new request is signed by the new request CA once the bundle holds it.
+  The grace is a day at most, since a request CA a renewal replaces leaves the bundle a day after its successor's issuance anyway, and there is no floor: with no grace the old request CAs leave in the pass after the start, and `Completed` follows the roll and the check of the tenant's ConfigMap five minutes after the stamp.
+  While the client CA cannot be read or has expired PKI writes neither the request CA nor the bundle, and the object reads `WaitingForCertificates` at whatever stage; a lost or unreadable `<cp>-cakey-kubeconfig-requests` is replaced at once by a CA no rotation made, which ends the rotation: its object reads `RecordLost`, the request CAs it was to end leave at their day, a day after its start at the latest, and a new object ends them sooner.
 - **A tunnel client certificate leaked:** rotate the tunnel CA, which also restarts the sidecars to cut the sessions already open ([staged-credential-rotation](decisions/staged-credential-rotation.md)); not built.
 - **The cluster CA key leaked or the CA expires:** rotate the trust anchor, not built.
   Start it, add the new bundle to every node (`/etc/kubernetes/pki/ca.crt` and the certificate authority in `/etc/kubernetes/kubelet.conf`), complete it.

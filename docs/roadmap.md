@@ -120,7 +120,7 @@ Scope, to the first production tenant:
 Scope, ahead, each feature designed first:
 
 - A credential of its own for the Cluster API provider and for each extension, and a status field that says whether a cluster may act outside itself.
-- Operations as objects, and the client CA rotation ([one-controlplane-per-cluster](decisions/one-controlplane-per-cluster.md)).
+- Operations as objects, and the rotations of the client CA and the request CA ([one-controlplane-per-cluster](decisions/one-controlplane-per-cluster.md)).
 - A site: lodia.io, and the documentation at docs.lodia.io, built from `docs/`: a first cluster on kind, then the reference, and a plain word on what may still change.
 - Templates: a new cluster from a prepared one, every object under a new UID.
 - Rewind: a namespace or a resource type brought back from etcd's history.

@@ -230,15 +230,16 @@ func (t *tenant) missingCAMessage(signer bool) string {
 // clientCAWay is what mends the client CA whose key is lost, or that has
 // expired or is about to, read from the rotation as the pass leaves it: while
 // none is under way and no object drives one, a CredentialRotation of the
-// client CA, the one rotation built, which stages nothing while
-// <cp>-client-ca is gone or holds no certificate; the rotation whose staged
+// client CA, the one CA of those CertificatesReady and CAValidityAcceptable
+// name that a rotation replaces, which stages nothing while <cp>-client-ca is
+// gone or holds no certificate; the rotation whose staged
 // CA replaces it; past that rotation's promotion, for its new CA's lost key,
 // the copy of <cp>-cakey-client taken once it held replaced.crt, or, once the
 // old CA has left while an object still drives the rotation, the copy taken
 // then, since a new object would be refused beside it; and otherwise another
 // rotation once that one has ended.
 func (t *tenant) clientCAWay(lost bool) string {
-	left := t.rotated()
+	left := t.rotated(&t.clientRotation)
 	back := ""
 	if !t.bundleStored() {
 		back = " once " + t.secret(lodiav1alpha1.ClientCASecret) + " is back"

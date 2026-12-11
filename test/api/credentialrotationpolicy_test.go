@@ -272,6 +272,42 @@ func TestCredentialRotationPolicy(t *testing.T) {
 		})
 	})
 
+	t.Run("an object of the request CA", func(t *testing.T) {
+		ofRequestCA := func(t *testing.T, name, requestedBy string) *unstructured.Unstructured {
+			obj := request(name, requestedBy, "prod-eu")
+			set(t, obj, "KubeconfigRequestCA", "spec", "credential")
+			set(t, obj, int64(86400), "spec", "gracePeriodSeconds")
+			unstructured.RemoveNestedField(obj.Object, "spec", "kubeletCertificates")
+			return obj
+		}
+		for _, c := range []struct{ name, as, requestedBy, want string }{
+			{"alice for alice", "alice", "alice", ""},
+			{"bob for bob, who may only create", "bob", "bob", ""},
+			{"alice for bob", "alice", "bob", "spec.requestedBy must be the requester, alice"},
+			{"carol for carol, who may only update", "carol", "carol", "carol may not create controlplanes/credentialrotation for prod-eu"},
+			{"dave for dave, who holds no right on a ControlPlane", "dave", "dave", "dave may not create controlplanes/credentialrotation for prod-eu"},
+			{"erin for erin on another ControlPlane's right", "erin", "erin", "erin may not create controlplanes/credentialrotation for prod-eu"},
+		} {
+			t.Run("created by "+c.name, func(t *testing.T) {
+				outcome(t, clients[c.as].Create(ctx, ofRequestCA(t, "request-ca", c.requestedBy), client.DryRunAll), c.want)
+			})
+		}
+		t.Run("its grace lowered", func(t *testing.T) {
+			obj := ofRequestCA(t, "request-ca-grace", "alice")
+			if err := clients["alice"].Create(ctx, obj); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = k8s.Delete(context.Background(), obj) })
+			for _, c := range []struct{ as, want string }{
+				{"bob", "bob may not update controlplanes/credentialrotation for prod-eu, so spec cannot change"},
+				{"dave", "dave may not update controlplanes/credentialrotation for prod-eu, so spec cannot change"},
+				{"carol", ""},
+			} {
+				outcome(t, patch(c.as, "request-ca-grace", `{"spec":{"gracePeriodSeconds":3600}}`), c.want)
+			}
+		})
+	})
+
 	t.Run("what changes no spec", func(t *testing.T) {
 		t.Run("a label by someone with no right on a ControlPlane", func(t *testing.T) {
 			stored(t, "label")
