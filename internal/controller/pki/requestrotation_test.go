@@ -267,6 +267,38 @@ func TestADropOfTheOldRequestCAsWhoseBundleWriteFailsIsCompletedOnlyOnceTheBundl
 	expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 }
 
+func TestAPassThatEmptiesARecordTheBundleOutlivedDatesTheOldRequestCAsDeparture(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "request-rotation-record-outlived")
+	o := newRotation(t, cp, "rotate", 600, ofRequestCA)
+	old, fresh := startedRequestRotation(t, r, clock, cp, o)
+	pass(t, r, clock, cp)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+	asked := startOf(fresh).Add(10 * time.Minute)
+	clock.SetTime(asked.Add(2 * time.Second))
+	refused := false
+	r.Client = refusedOnce{Client: failingApply{Client: controller, secret: "dev-cakey-kubeconfig-requests"}, refused: &refused, match: func(obj client.Object) bool {
+		return obj.GetName() == "dev-cakey-kubeconfig-requests"
+	}}
+	reconcileFails(t, r, cp)
+	r.Client = controller
+	if s := readRequestCAs(t, cp); containsCert(s.bundle, old) || !containsCert(s.record, old) || !distrustOn(t, s.secret).Equal(asked) {
+		t.Fatalf("after the refused write of the request CA's Secret the bundle holds %v, the record %v and the time is %s, want the old request CA on the record alone and the time asked, %s", subjects(s.bundle), subjects(s.record), distrustOn(t, s.secret), asked)
+	}
+	clock.SetTime(clock.Now().Add(time.Minute))
+	reconcileOnce(t, r, cp)
+	left := clock.Now().UTC().Truncate(time.Second)
+	s := readRequestCAs(t, cp)
+	if len(s.record) != 0 {
+		t.Fatalf("the next pass left the record holding %v", subjects(s.record))
+	}
+	if got := distrustOn(t, s.secret); !got.Equal(left) {
+		t.Errorf("the write that emptied the record left the time at %s, want the pass's, %s", got, left)
+	}
+	if got := expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); got.Status.DistrustTime == nil || !got.Status.DistrustTime.Time.Equal(left) {
+		t.Errorf("distrustTime is %v, want the time the old request CA left the record, %s", got.Status.DistrustTime, left)
+	}
+}
+
 func TestNoRotationOfTheRequestCAStartsWhileTheClientCACannotSignOrTheBundleIsGone(t *testing.T) {
 	expired, err := certs.NewCA("client-ca@1", time.Now().Add(-2*time.Hour), time.Hour)
 	if err != nil {
