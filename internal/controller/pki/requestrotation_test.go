@@ -668,6 +668,59 @@ func TestALostRequestCAEndsItsRotationAndItsDriverReadsRecordLost(t *testing.T) 
 	}
 }
 
+func TestARequestCALostWhileTheClientCACannotSignIsRecordLostUntilItsCopyComesBack(t *testing.T) {
+	for _, how := range []string{"key deleted", "expired"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			expired, err := certs.NewCA("client-ca@1", time.Now().Add(-2*time.Hour), time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cp, r, clock := rotatingTenant(t, "request-rotation-lost-unsigned-"+strings.ReplaceAll(how, " ", "-"))
+			o := newRotation(t, cp, "rotate", 3600, ofRequestCA)
+			old, fresh := startedRequestRotation(t, r, clock, cp, o)
+			pass(t, r, clock, cp)
+			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+			key := secretOf(t, cp, "dev-cakey-client")
+			keyData := maps.Clone(key.Data)
+			if how == "key deleted" {
+				deleteSecrets(t, cp, key.Name)
+			} else {
+				key.Data = map[string][]byte{lodiav1alpha1.TLSCertKey: mustPEM(t, expired.Cert), lodiav1alpha1.TLSPrivateKeyKey: mustKeyPEM(t, expired.Key)}
+				if err := k8s.Update(t.Context(), key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			saved := readRequestCAs(t, cp).secret.DeepCopy()
+			deleteSecrets(t, cp, saved.Name)
+			reconcileOnce(t, r, cp)
+			if _, written := secretsOf(t, cp)[saved.Name]; written {
+				t.Fatal("a request CA was written while the client CA cannot sign")
+			}
+			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); !strings.Contains(message, "dev-cakey-kubeconfig-requests is gone or unreadable, and PKI writes nothing in its place while the client CA cannot sign; a copy of it put back before then carries the rotation on") || strings.Contains(message, "replaced it") || strings.Contains(message, "drops") {
+				t.Errorf("RecordLost says %q, want no replacement named and the copy put back as the way on", message)
+			}
+			putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: saved.Name, Labels: saved.Labels}, Type: saved.Type, Data: saved.Data})
+			reconcileOnce(t, r, cp)
+			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
+			if back := readRequestCAs(t, cp); uidOn(t, back.secret) != o.UID || !containsCert(back.bundle, fresh) || !containsCert(back.bundle, old) {
+				t.Fatalf("the copy put back left the Secret naming %q and the bundle holding %v, want the object named and both request CAs kept", uidOn(t, back.secret), subjects(back.bundle))
+			}
+			if how == "key deleted" {
+				putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Labels: key.Labels}, Type: key.Type, Data: keyData})
+			} else {
+				key = secretOf(t, cp, "dev-cakey-client")
+				key.Data = keyData
+				if err := k8s.Update(t.Context(), key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reconcileOnce(t, r, cp)
+			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+		})
+	}
+}
+
 func TestAnObjectOfTheRequestCANoSecretNamesBesideARotationUnderWayIsRecordLostWhileTheRotationRunsOn(t *testing.T) {
 	t.Run("a copy of the driver", func(t *testing.T) {
 		t.Parallel()
