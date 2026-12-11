@@ -965,10 +965,10 @@ func (t *tenant) requestStageOf(o *lodiav1alpha1.CredentialRotation, left rotate
 		status.ready.Message = "the new request CA " + ca.Subject.CommonName + " is written to " + name + "; " + bundle.Name + " trusts it next, and from then on " + signs
 	case timed && !left.request.come(t.now):
 		status.ready.Reason = lodiav1alpha1.ReasonPrepared
-		status.ready.Message = signs + "; every KubeconfigRequest certificate signed before the start stops working at " + left.request.distrust.UTC().Format(time.RFC3339) + " at the latest, when the old request CAs leave " + bundle.Name + ", and a stream it opened ends with the API server's roll that follows"
+		status.ready.Message = signs + "; the old request CAs leave " + bundle.Name + " at PKI's first write after " + left.request.distrust.UTC().Format(time.RFC3339) + ", and every KubeconfigRequest certificate signed before the start is refused once the API servers have loaded the bundle without them, about a minute later; a stream such a certificate opened ends with the API server's roll that follows"
 	case left.underWay:
 		status.ready.Reason = lodiav1alpha1.ReasonCompleting
-		status.ready.Message = "the time on " + name + " has come: the old request CAs leave " + bundle.Name + " and the record of " + name + " at PKI's next write of them, and every KubeconfigRequest certificate signed before the start with them, a stream it opened ending with the API server's roll that follows; " + signs
+		status.ready.Message = "the time on " + name + " has come: the old request CAs leave " + bundle.Name + " and the record of " + name + " at PKI's next write of them, and every KubeconfigRequest certificate signed before the start is refused once the API servers have loaded the bundle without them, about a minute after that write; a stream such a certificate opened ends with the API server's roll that follows; " + signs
 	default:
 		stamp, owed, _ := t.trustOwed(bundle)
 		published, err := time.Parse(time.RFC3339, bundle.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation])
@@ -978,7 +978,7 @@ func (t *tenant) requestStageOf(o *lodiav1alpha1.CredentialRotation, left rotate
 			break
 		}
 		status.ready.Reason = lodiav1alpha1.ReasonCompleting
-		status.ready.Message = "the old request CAs have left " + bundle.Name + ": every KubeconfigRequest certificate signed before the start is refused, and a stream it opened ends with the API server's roll; " + signs + "; " + t.checkState()
+		status.ready.Message = "the old request CAs have left " + bundle.Name + ": every KubeconfigRequest certificate signed before the start is refused once the API servers have loaded it, about a minute after its write, and a stream such a certificate opened ends with the API server's roll; " + signs + "; " + t.checkState()
 	}
 	return status
 }
