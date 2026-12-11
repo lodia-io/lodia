@@ -111,8 +111,8 @@ type rotation struct {
 	// client CA a promotion replaced, until it leaves the bundle.
 	replaced []*x509.Certificate
 	// open says a rotation of the request CA is under way, and ends that the
-	// time on its Secret has come, so that the pass keeps no request CA issued
-	// before the one the Secret holds.
+	// time on its Secret, as the pass read it, has come, so that the pass
+	// keeps no request CA issued before the one the Secret holds.
 	open, ends bool
 	// promotion is when the staged CA takes the client CA's place once the
 	// bundle holds it; promoting says the pass promotes it, or finishes a
@@ -259,21 +259,25 @@ func (t *tenant) outlived(s *corev1.Secret, ca *x509.Certificate) bool {
 // for its renewal, which carries no time, so that the CA it replaces stays its
 // day, and no request where stored is lost or unreadable; otherwise stored.
 // The driver's grace and a take-over write onto stored's request while a
-// rotation is under way, its time only falling. Once that time has come the
-// pass keeps no request CA issued before stored, and the write that drops the
-// last of them sets the time to the pass's, the time they left.
+// rotation is under way, its time only falling. The end comes from the time
+// on s as the pass read it: s is written at the end of the pass, after the
+// bundle, so a time a take-over or a lowered grace brings is recorded first,
+// and the next pass, which that write starts, ends the rotation; where the
+// write is refused the time recorded before stands. Once that time has come
+// the pass keeps no request CA issued before stored, and the write that drops
+// the last of them sets the time to the pass's, the time they left.
 func (r *Reconciler) requestCA(t *tenant, s *corev1.Secret, stored *certs.Certificate) error {
 	rot := &t.requestRotation
+	if stored != nil {
+		_, timed := s.Data[rotationDistrustTimeKey]
+		rot.ends = timed && rot.held.come(t.now)
+	}
 	q := rot.held
 	if rot.takeOver {
 		q.uid = rot.driver.UID
 	}
 	if d := rot.driver; d != nil && rot.underWay() {
 		q = q.lowered(stored.Cert.NotBefore.Add(certs.Backdate), d.Spec.GracePeriodSeconds)
-	}
-	if stored != nil {
-		_, timed := s.Data[rotationDistrustTimeKey]
-		rot.ends = timed && q.come(t.now)
 	}
 	rot.stage = rot.starter != nil && !rot.underWay() && t.bundleStored()
 	t.requests = stored

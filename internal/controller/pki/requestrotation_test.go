@@ -405,6 +405,84 @@ func TestATakeOverOfTheRequestCAsRotationOnlyLowersTheTime(t *testing.T) {
 	}
 }
 
+func TestATimeALoweringOrATakeOverBringsIsRecordedBeforeTheOldRequestCAsLeave(t *testing.T) {
+	for _, how := range []string{"lowered", "taken over"} {
+		for _, write := range []string{"recorded", "refused"} {
+			t.Run(how+"/"+write, func(t *testing.T) {
+				t.Parallel()
+				cp, r, clock := rotatingTenant(t, "request-rotation-brought-"+strings.ReplaceAll(how, " ", "-")+"-"+write)
+				o := newRotation(t, cp, "rotate", 3600, ofRequestCA)
+				old, fresh := startedRequestRotation(t, r, clock, cp, o)
+				pass(t, r, clock, cp)
+				expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+				asked := startOf(fresh).Add(time.Hour)
+				asker := o
+				if how == "lowered" {
+					lowerGrace(t, o, 0)
+				} else {
+					if err := k8s.Delete(t.Context(), o); err != nil {
+						t.Fatal(err)
+					}
+					asker = newRotation(t, cp, "hurry", 0, ofRequestCA)
+				}
+				stamp := reductionOf(t, cp)
+				kept := func(when string, want time.Time) {
+					t.Helper()
+					s := readRequestCAs(t, cp)
+					if !containsCert(s.bundle, old) || !containsCert(s.record, old) || reductionOf(t, cp) != stamp {
+						t.Fatalf("%s the bundle holds %v, the record %v and the stamp is %s, from %s, want the old request CA in both and the stamp unmoved", when, subjects(s.bundle), subjects(s.record), reductionOf(t, cp), stamp)
+					}
+					if got := distrustOn(t, s.secret); !got.Equal(want) {
+						t.Fatalf("%s the time on the request CA's Secret is %s, want %s", when, got, want)
+					}
+				}
+				left := func() {
+					t.Helper()
+					at := clock.Now().UTC().Truncate(time.Second)
+					d := readRequestCAs(t, cp)
+					if containsCert(d.bundle, old) || len(d.record) != 0 || !containsCert(d.bundle, fresh) {
+						t.Fatalf("the bundle holds %v and the record %v, want the new request CA alone", subjects(d.bundle), subjects(d.record))
+					}
+					if got := distrustOn(t, d.secret); !got.Equal(at) {
+						t.Errorf("the time on the request CA's Secret is %s, want the time the old request CA left, %s", got, at)
+					}
+					moved := reductionOf(t, cp)
+					if moved == stamp {
+						t.Fatal("the write that dropped the old request CA left the bundle's stamp")
+					}
+					clock.SetTime(clock.Now().Add(time.Minute))
+					reconcileOnce(t, r, cp)
+					if got := reductionOf(t, cp); got != moved {
+						t.Errorf("the stamp moved again, from %s to %s", moved, got)
+					}
+				}
+				if write == "recorded" {
+					pass(t, r, clock, cp)
+					kept("after the pass that brought the time", startOf(fresh))
+					pass(t, r, clock, cp)
+					left()
+					return
+				}
+				r.Client = failingApply{Client: controller, secret: "dev-cakey-kubeconfig-requests"}
+				reconcileFails(t, r, cp)
+				r.Client = controller
+				kept("after the pass that brought the time and could not write it", asked)
+				if err := k8s.Delete(t.Context(), asker); err != nil {
+					t.Fatal(err)
+				}
+				pass(t, r, clock, cp)
+				kept("once the object that asked is deleted", asked)
+				clock.SetTime(asked.Add(-2 * time.Second))
+				reconcileOnce(t, r, cp)
+				kept("before the time first asked", asked)
+				clock.SetTime(asked.Add(2 * time.Second))
+				reconcileOnce(t, r, cp)
+				left()
+			})
+		}
+	}
+}
+
 func TestATakeOverOfTheRequestCAsRotationWaitsUnmarkedWhileTheClientCACannotSign(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "request-rotation-take-over-wait")
 	o := newRotation(t, cp, "rotate", 7200, ofRequestCA)
