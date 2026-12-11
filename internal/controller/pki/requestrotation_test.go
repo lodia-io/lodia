@@ -902,6 +902,62 @@ func TestBothCredentialsRotateAtOnceAndTheirOldOnesLeaveInOneStampedWrite(t *tes
 	expectRotation(t, requests, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 }
 
+func TestTheEndOfARequestCARotationKeepsTheSignersOfAPreparedClientCARotation(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "request-rotation-end-keeps-signers")
+	first := readClientCAs(t, cp)
+	client := newRotation(t, cp, "client", 3600)
+	p := promoted(t, r, clock, cp, staged(t, r, clock, cp, client))
+	pass(t, r, clock, cp)
+	expectRotation(t, client, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+	held := readClientCAs(t, cp).bundle
+	if len(ofKey(held, first.signer)) < 2 {
+		t.Fatalf("under Keep the bundle holds %v, want the old signer and its certificate under the new CA", subjects(held))
+	}
+	requests := newRotation(t, cp, "requests", 0, ofRequestCA)
+	old, _ := startedRequestRotation(t, r, clock, cp, requests)
+	pass(t, r, clock, cp)
+	expectRotation(t, requests, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+	after := readClientCAs(t, cp).bundle
+	if containsCert(after, old) {
+		t.Fatal("the request CA's end left the old request CA in the bundle")
+	}
+	for _, c := range held {
+		if !c.Equal(old) && !containsCert(after, c) {
+			t.Errorf("the request CA's end dropped %s, issued by %s, from the bundle", c.Subject.CommonName, c.Issuer.CommonName)
+		}
+	}
+	if !containsCert(after, first.ca) || !containsCert(after, first.signer) || !containsCert(after, p.signer) {
+		t.Error("the request CA's end dropped the old client CA, its signer or the new CA's signer")
+	}
+	expectRotation(t, client, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+}
+
+func TestARenewalOfTheKubeletSignerAfterARequestCARotationKeepsTheSignerItReplaced(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "request-rotation-then-signer-renewal")
+	clock.SetTime(clock.Now().Add(100 * 24 * time.Hour))
+	reconcileOnce(t, r, cp)
+	o := newRotation(t, cp, "rotate", 0, ofRequestCA)
+	startedRequestRotation(t, r, clock, cp, o)
+	pass(t, r, clock, cp)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
+	signer := readClientCAs(t, cp).signer
+	clock.SetTime(certs.RenewalTime(signer).Add(time.Minute))
+	for range 4 {
+		clock.SetTime(clock.Now().Add(propagation + 2*time.Second))
+		reconcileOnce(t, r, cp)
+	}
+	c := readClientCAs(t, cp)
+	if c.signer.Equal(signer) {
+		t.Fatal("the kubelet signer was not renewed")
+	}
+	if !timed(readRequestCAs(t, cp).secret) {
+		t.Fatal("the request CA's Secret holds no time, so its rotation's end is not in force")
+	}
+	if !containsCert(c.bundle, signer) || !containsCert(c.record, signer) {
+		t.Errorf("the renewal of the kubelet signer after a rotation of the request CA left the bundle %v and the record %v, want the replaced signer %s in both, unexpired", subjects(c.bundle), subjects(c.record), signer.Subject.CommonName)
+	}
+}
+
 func later(a, b time.Time) time.Time {
 	if b.After(a) {
 		return b
