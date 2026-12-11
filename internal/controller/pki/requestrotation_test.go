@@ -647,8 +647,8 @@ func TestALostRequestCAEndsItsRotationAndItsDriverReadsRecordLost(t *testing.T) 
 			if !containsCert(s.bundle, fresh) || !containsCert(s.bundle, old) {
 				t.Errorf("the replacement left the bundle holding %v, want both request CAs before it kept their day", subjects(s.bundle))
 			}
-			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); !strings.Contains(message, "no Secret of the request CA names it") || !strings.Contains(message, "its rotation is over") || !strings.Contains(message, "a copy of dev-cakey-kubeconfig-requests put back now drops from dev-client-ca the request CA that replaced it") || strings.Contains(message, "comes back") || strings.Contains(message, string(o.UID)) {
-				t.Errorf("RecordLost says %q, want the rotation over and what a copy put back drops, with no return of the Secret as the way on", message)
+			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); !strings.Contains(message, "no Secret of the request CA names it") || !strings.Contains(message, "a copy of dev-cakey-kubeconfig-requests naming this object, put back, carries its rotation on, and where PKI has replaced the lost request CA since, it also drops that replacement from dev-client-ca") || !strings.Contains(message, "without such a copy the rotation is over once PKI writes a request CA in its place") || strings.Contains(message, "comes back") || strings.Contains(message, string(o.UID)) {
+				t.Errorf("RecordLost says %q, want what a copy put back does and when the rotation is over", message)
 			}
 			pass(t, r, clock, cp)
 			if again := readRequestCAs(t, cp); !again.ca.Equal(s.ca) || uidOn(t, again.secret) != "" {
@@ -701,8 +701,8 @@ func TestARequestCALostWhilePKICanWriteNoneIsRecordLostUntilItsCopyComesBack(t *
 			if _, written := secretsOf(t, cp)[saved.Name]; written {
 				t.Fatal("a request CA was written while PKI can write none")
 			}
-			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); !strings.Contains(message, "dev-cakey-kubeconfig-requests is gone or unreadable, and PKI writes nothing in its place while it can write no request CA, which CertificatesReady explains; a copy of it put back before then carries the rotation on") || strings.Contains(message, "replaced it") || strings.Contains(message, "drops") {
-				t.Errorf("RecordLost says %q, want no replacement named and the copy put back as the way on", message)
+			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); !strings.Contains(message, "a copy of dev-cakey-kubeconfig-requests naming this object, put back, carries its rotation on, and where PKI has replaced the lost request CA since, it also drops that replacement from dev-client-ca") || !strings.Contains(message, "without such a copy the rotation is over once PKI writes a request CA in its place") {
+				t.Errorf("RecordLost says %q, want what a copy put back does and when the rotation is over", message)
 			}
 			putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: saved.Name, Labels: saved.Labels}, Type: saved.Type, Data: saved.Data})
 			reconcileOnce(t, r, cp)
@@ -731,22 +731,34 @@ func TestARequestCALostWhilePKICanWriteNoneIsRecordLostUntilItsCopyComesBack(t *
 	}
 }
 
-func TestARequestCAReplacedBeforeTheClientCACannotSignIsRecordLostAsOver(t *testing.T) {
-	cp, r, clock := rotatingTenant(t, "request-rotation-replaced-then-unsigned")
+func TestACopyOfARotationsSecretPutBackAfterItsReplacementIsLostCarriesItOnAndDropsTheReplacement(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "request-rotation-replacement-lost")
 	o := newRotation(t, cp, "rotate", 3600, ofRequestCA)
-	startedRequestRotation(t, r, clock, cp, o)
+	old, fresh := startedRequestRotation(t, r, clock, cp, o)
 	pass(t, r, clock, cp)
 	saved := readRequestCAs(t, cp).secret.DeepCopy()
 	deleteSecrets(t, cp, saved.Name)
 	pass(t, r, clock, cp)
-	replacement := readRequestCAs(t, cp).ca
-	deleteSecrets(t, cp, "dev-cakey-client")
-	reconcileOnce(t, r, cp)
-	if s := readRequestCAs(t, cp); !s.ca.Equal(replacement) {
-		t.Fatalf("the request CA's Secret holds %s, want the replacement %s", s.ca.Subject.CommonName, replacement.Subject.CommonName)
+	pass(t, r, clock, cp)
+	replaced := readRequestCAs(t, cp)
+	if replaced.ca.Equal(fresh) || !containsCert(replaced.bundle, replaced.ca) {
+		t.Fatalf("the lost request CA was replaced by %s, the bundle holding %v, want a new CA in the bundle", replaced.ca.Subject.CommonName, subjects(replaced.bundle))
 	}
-	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); !strings.Contains(message, "its rotation is over") || !strings.Contains(message, "a copy of dev-cakey-kubeconfig-requests put back now drops from dev-client-ca the request CA that replaced it") || strings.Contains(message, "is gone or unreadable") {
-		t.Errorf("RecordLost says %q, want the rotation over and what a copy put back drops, the replacement being written", message)
+	key := secretOf(t, cp, "dev-cakey-client").DeepCopy()
+	deleteSecrets(t, cp, key.Name, saved.Name)
+	reconcileOnce(t, r, cp)
+	if _, written := secretsOf(t, cp)[saved.Name]; written {
+		t.Fatal("a request CA was written while the client CA cannot sign")
+	}
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); !strings.Contains(message, "a copy of dev-cakey-kubeconfig-requests naming this object, put back, carries its rotation on, and where PKI has replaced the lost request CA since, it also drops that replacement from dev-client-ca") {
+		t.Errorf("RecordLost says %q, want what a copy put back does", message)
+	}
+	putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: saved.Name, Labels: saved.Labels}, Type: saved.Type, Data: saved.Data})
+	putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Labels: key.Labels}, Type: key.Type, Data: key.Data})
+	reconcileOnce(t, r, cp)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+	if s := readRequestCAs(t, cp); uidOn(t, s.secret) != o.UID || containsCert(s.bundle, replaced.ca) || !containsCert(s.bundle, fresh) || !containsCert(s.bundle, old) {
+		t.Fatalf("the copy put back left the Secret naming %q and the bundle holding %v, want the rotation carried on and the replacement %s dropped", uidOn(t, s.secret), subjects(s.bundle), replaced.ca.Subject.CommonName)
 	}
 }
 

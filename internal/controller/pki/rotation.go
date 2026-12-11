@@ -806,12 +806,9 @@ func (r *Reconciler) reportRotation(ctx context.Context, t *tenant, rot *rotatio
 		case marked(o) && rot.underWay():
 			mark = false
 			status = waiting(lodiav1alpha1.ReasonRecordLost, "PKI decided this object and no Secret of "+what+" names it: a rotation of "+what+" is under way, which runs to its end from "+strings.Join(carriers, " and ")+", and nothing is rotated for this object", o)
-		case marked(o) && requests && t.requests == nil && readRequestCA(t.existing[carriers[0]]) == nil:
-			mark = false
-			status = waiting(lodiav1alpha1.ReasonRecordLost, "PKI decided this object and no Secret of the request CA names it: "+carriers[0]+" is gone or unreadable, and PKI writes nothing in its place while it can write no request CA, which CertificatesReady explains; a copy of it put back before then carries the rotation on, and once PKI can write one it replaces the lost one with a request CA no rotation made, which ends the rotation, and a new object is a new rotation", o)
 		case marked(o) && requests:
 			mark = false
-			status = waiting(lodiav1alpha1.ReasonRecordLost, "PKI decided this object and no Secret of the request CA names it: its rotation's Secret, or its own status, is lost, and its rotation is over; a new object is a new rotation, and a copy of "+carriers[0]+" put back now drops from "+t.secret(lodiav1alpha1.ClientCASecret)+" the request CA that replaced it, and every KubeconfigRequest certificate that one signed", o)
+			status = waiting(lodiav1alpha1.ReasonRecordLost, "PKI decided this object and no Secret of the request CA names it: its rotation's Secret, or its own status, is lost; a copy of "+carriers[0]+" naming this object, put back, carries its rotation on, and where PKI has replaced the lost request CA since, it also drops that replacement from "+t.secret(lodiav1alpha1.ClientCASecret)+" and cuts every KubeconfigRequest certificate the replacement signed; without such a copy the rotation is over once PKI writes a request CA in its place, and a new object is a new rotation", o)
 		case marked(o):
 			mark = false
 			status = waiting(lodiav1alpha1.ReasonRecordLost, "PKI decided this object and no Secret of "+what+" names it: its rotation's Secret, or its own status, is lost; it stands unless "+strings.Join(carriers, " or ")+" naming UID "+string(o.UID)+" comes back, and a new object is a new rotation", o)
