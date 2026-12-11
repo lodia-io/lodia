@@ -946,12 +946,12 @@ func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rota
 
 // requestStageOf is where the request CA's rotation left stands for its
 // driver o: it waits while the bundle is gone or the client CA cannot sign,
-// since PKI then writes neither the request CA nor the bundle; it is Preparing
-// until the bundle holds the new request CA, Prepared while the time on its
-// Secret has not come, and Completing until neither the bundle nor the
-// Secret's record holds a request CA issued before it and the tenant's
-// ConfigMap holds the bundle. A renewal drops the time, after which the times
-// are the ones the status holds.
+// since PKI then writes no request CA and adds none to the bundle; it is
+// Preparing until the bundle holds the new request CA, Prepared while the
+// time on its Secret has not come, and Completing until neither the bundle
+// nor the Secret's record holds a request CA issued before it and the
+// tenant's ConfigMap holds the bundle. A renewal drops the time, after which
+// the times are the ones the status holds.
 func (t *tenant) requestStageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rotationStatus {
 	if !t.bundleStored() || t.cas[clientCA] == nil {
 		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, t.rotationWait(), o)
