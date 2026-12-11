@@ -43,7 +43,8 @@ const TunnelClientLifetime = 90 * 24 * time.Hour
 
 // KubeconfigRequestLifetime is the longest a KubeconfigRequest lives, the
 // schema's maximum of spec.expirationSeconds, and so how long a replaced
-// request CA stays in the client CA bundle.
+// request CA stays in the client CA bundle, unless the end of a rotation of
+// the request CA drops it sooner.
 const KubeconfigRequestLifetime = 24 * time.Hour
 
 type Certificate struct {

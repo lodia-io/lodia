@@ -21,7 +21,7 @@ The admin kubeconfig in `lodia:cluster-admins`, Lodia's own credential, the thre
 - The reconciler issues only when the policy and its binding exist under that name, the binding names the policy with `Deny` and no `matchResources` or `paramRef`, and the request was created at least 10 s after both; otherwise the request is `PolicyNotEnforced`, for good.
 - The request CA, a root of its own per `ControlPlane` in the API server's client bundle, signs these certificates and nothing else ([staged-credential-rotation](staged-credential-rotation.md)).
 - The spec never changes.
-  The request is deleted at `creationTimestamp + expirationSeconds`, issued or not, and the certificate expires then; deleting the request earlier revokes nothing.
+  The request is deleted at `creationTimestamp + expirationSeconds`, issued or not, and the certificate expires then, unless a rotation of the request CA ends it sooner; deleting the request earlier revokes nothing.
 - Lodia logs each certificate's SHA-256 fingerprint with the request's namespace, name and UID when it issues; the tenant's audit log records the same fingerprint as the user's `authentication.kubernetes.io/credential-id` ([x509.go](https://github.com/kubernetes/kubernetes/blob/v1.35.10/staging/src/k8s.io/apiserver/pkg/authentication/request/x509/x509.go#L285-L299), [request.go](https://github.com/kubernetes/kubernetes/blob/v1.35.10/staging/src/k8s.io/apiserver/pkg/audit/request.go#L61-L69)), which joins the two logs.
 - Every `ControlPlane` also gets `<name>-admin-kubeconfig`: a client certificate in the group `lodia:cluster-admins`, bound to `cluster-admin` by a ClusterRoleBinding PKI maintains, the one writer of that binding.
   Deleting the binding revokes nothing for long: PKI applies it again on its next pass; every admin kubeconfig is revoked by a rotation of the client CA, a `CredentialRotation` with `gracePeriodSeconds: 0` ([Forced CA rotation](../operations.md#forced-ca-rotation)).
@@ -71,7 +71,7 @@ The admin kubeconfig in `lodia:cluster-admins`, Lodia's own credential, the thre
 ## Consequences
 
 - The requester fills `spec.username` themselves (`kubectl auth whoami`): a MutatingAdmissionPolicy could fill it, but it is beta and off in 1.35 ([kube_features.go](https://github.com/kubernetes/kubernetes/blob/v1.35.10/staging/src/k8s.io/apiserver/pkg/features/kube_features.go#L407-L410)).
-- Revoking every person's certificate of a `ControlPlane` is a rotation of the request CA alone ([staged-credential-rotation](staged-credential-rotation.md)).
+- Revoking every person's certificate of a `ControlPlane` is a rotation of the request CA alone, a `CredentialRotation` of `KubeconfigRequestCA`, which with `gracePeriodSeconds: 0` ends every certificate the request CA signed before it, and the streams they opened with the API server's roll, and touches no node and no kubeconfig Lodia writes ([staged-credential-rotation](staged-credential-rotation.md), [Forced CA rotation](../operations.md#forced-ca-rotation)).
 - A `View` certificate issued before Tenant's first apply reads nothing until that apply.
 - A tenant's administrator can change the viewers' access: Tenant's next apply undoes an edit to a field it applies, a field the administrator adds stays, and a binding `lodia:viewers` created again with another `roleRef` is reported `Refused`, as Tenant's other bindings are.
 - A kubectl credential plugin is not built.

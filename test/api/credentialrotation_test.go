@@ -6,8 +6,6 @@ package api
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -42,9 +40,21 @@ func storedRotation(t *testing.T, obj *unstructured.Unstructured, conditions ...
 	return obj
 }
 
+func requestCA(grace int64) func(*testing.T, *unstructured.Unstructured) {
+	return func(t *testing.T, o *unstructured.Unstructured) {
+		set(t, o, "KubeconfigRequestCA", "spec", "credential")
+		set(t, o, grace, "spec", "gracePeriodSeconds")
+		unstructured.RemoveNestedField(o.Object, "spec", "kubeletCertificates")
+	}
+}
+
 func TestCredentialRotationValidation(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
+	const (
+		requestGrace   = "gracePeriodSeconds is at most 86400 for KubeconfigRequestCA, since no certificate the request CA signs lives longer"
+		requestKubelet = "kubeletCertificates is set only with ClientCA"
+	)
 	cases := []struct {
 		name   string
 		mutate func(*testing.T, *unstructured.Unstructured)
@@ -72,9 +82,23 @@ func TestCredentialRotationValidation(t *testing.T) {
 		{"an empty credential", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "", "spec", "credential")
 		}, "spec.credential"},
-		{"the request CA", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "KubeconfigRequestCA", "spec", "credential")
-		}, `spec.credential: Unsupported value: "KubeconfigRequestCA"`},
+		{"the request CA", requestCA(3600), ""},
+		{"the request CA with no grace", requestCA(0), ""},
+		{"the request CA with a grace of a day", requestCA(86400), ""},
+		{"the request CA with a grace of a day and a second", requestCA(86401), requestGrace},
+		{"the request CA with a grace of 30 days", requestCA(2592000), requestGrace},
+		{"the request CA with kubeletCertificates Keep", func(t *testing.T, o *unstructured.Unstructured) {
+			requestCA(3600)(t, o)
+			set(t, o, "Keep", "spec", "kubeletCertificates")
+		}, requestKubelet},
+		{"the request CA with kubeletCertificates Revoke", func(t *testing.T, o *unstructured.Unstructured) {
+			requestCA(3600)(t, o)
+			set(t, o, "Revoke", "spec", "kubeletCertificates")
+		}, requestKubelet},
+		{"the client CA with a grace of 30 days and kubeletCertificates Keep", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, int64(2592000), "spec", "gracePeriodSeconds")
+			set(t, o, "Keep", "spec", "kubeletCertificates")
+		}, ""},
 		{"a credential in lower case", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "clientca", "spec", "credential")
 		}, `spec.credential: Unsupported value: "clientca"`},
@@ -335,34 +359,14 @@ func TestACredentialRotationWithAStatusOfNoConditionsIsNotFrozen(t *testing.T) {
 func TestACredentialRotationsCredentialCannotChange(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
-	ctx := context.Background()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "api", "crds", "lodia.io_credentialrotations.yaml"))
-	if err != nil {
-		t.Fatal(err)
+	for _, c := range []struct{ from, to string }{{"ClientCA", "KubeconfigRequestCA"}, {"KubeconfigRequestCA", "ClientCA"}} {
+		t.Run(c.from, func(t *testing.T) {
+			obj := rotation(t, "credential-"+strings.ToLower(c.from))
+			requestCA(3600)(t, obj)
+			set(t, obj, c.from, "spec", "credential")
+			storedRotation(t, obj)
+			set(t, obj, c.to, "spec", "credential")
+			expect(t, k8s.Update(context.Background(), obj), "credential cannot change")
+		})
 	}
-	crd := decode(t, string(raw))
-	const group = "wider.lodia.io"
-	crd.SetName("credentialrotations." + group)
-	set(t, crd, group, "spec", "group")
-	versions, _, err := unstructured.NestedSlice(crd.Object, "spec", "versions")
-	if err != nil {
-		t.Fatal(err)
-	}
-	credential, _, err := unstructured.NestedFieldNoCopy(versions[0].(map[string]any), "schema", "openAPIV3Schema", "properties", "spec", "properties", "credential")
-	if err != nil {
-		t.Fatal(err)
-	}
-	credential.(map[string]any)["enum"] = append(credential.(map[string]any)["enum"].([]any), "KubeconfigRequestCA")
-	set(t, crd, versions, "spec", "versions")
-	if err := k8s.Create(ctx, crd); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = k8s.Delete(context.Background(), crd) })
-
-	obj := rotation(t, "credential")
-	obj.SetAPIVersion(group + "/v1alpha1")
-	eventually(t, func() error { return k8s.Create(ctx, obj) })
-	t.Cleanup(func() { _ = k8s.Delete(context.Background(), obj) })
-	set(t, obj, "KubeconfigRequestCA", "spec", "credential")
-	expect(t, k8s.Update(ctx, obj), "credential cannot change")
 }

@@ -196,10 +196,13 @@ type tenant struct {
 	// that the pass found while neither a usable kubelet signer nor a client
 	// CA bundle that holds a certificate exists, 0 for none.
 	signerWithoutBundle int
-	// rotation is the client CA's, and check what the check of the tenant's
-	// ConfigMap waits for, or how it was refused.
-	rotation rotation
-	check    string
+	// clientRotation and requestRotation are the client CA's rotation and the
+	// request CA's, bundleFound whether <cp>-client-ca held a certificate when
+	// the pass read it, and check what the check of the tenant's ConfigMap
+	// waits for, or how it was refused.
+	clientRotation, requestRotation rotation
+	bundleFound                     bool
+	check                           string
 	// writeErr is the pass's first failed write, joined with the failed late
 	// writes'. No write follows it but the other late writes, and pending
 	// names what the pass had to change but did not write.
@@ -366,7 +369,8 @@ func (t *tenant) credentials() *lodiav1alpha1.CredentialsStatus {
 // notAfter is the earliest NotAfter among the certificates PKI's Secrets hold
 // after the pass's writes: each Secret's own, not a CA bundle's, which keeps
 // a replaced kubelet signer until it expires and a replaced request CA until
-// 24 h 5 min after its successor's issuance (clientBundle), and of the etcd
+// 24 h 5 min after its successor's issuance, or until the end of a rotation
+// of the request CA drops it sooner (clientBundle), and of the etcd
 // generations the newest complete one alone, since no member runs the
 // previous one once the roll ends. The staged kubelet signer and client CA
 // are mounted nowhere.
@@ -517,7 +521,7 @@ func (r *Reconciler) issue(ctx context.Context, t *tenant) error {
 	late := []func(context.Context, *tenant) error{r.stagedCA}
 	if t.requests != nil {
 		late = append(late, r.kubeletSigner, func(ctx context.Context, t *tenant) error {
-			return r.applyRecording(ctx, t, t.name("cakey-"+requestCA), t.requests, t.replacedRequestCAs)
+			return r.applyRecording(ctx, t, t.name("cakey-"+requestCA), t.requests, t.replacedRequestCAs, t.requestRotation.held)
 		})
 	}
 	if etcd != nil {
@@ -657,14 +661,15 @@ func (r *Reconciler) notice(t *tenant, ca *x509.Certificate) {
 // which that write starts, adds it, as the kubeconfig request reconciler
 // signs only with one the bundle holds. A request CA that cannot be read is
 // replaced at once: the bundle keeps the old one for every certificate it
-// signed.
+// signed. A rotation of the request CA writes a new one as well, and once its
+// time has come the bundle keeps none issued before it (requestCA).
 // <cp>-kubelet-signer and the request CA's Secret record what the bundle
 // keeps of those they replaced, so that a lost bundle is written again as it
 // was.
 func (r *Reconciler) clientCAs(ctx context.Context, t *tenant) error {
 	signerName := t.secret(lodiav1alpha1.KubeletSignerSecret)
 	signer := t.signer(t.existing[signerName])
-	rot := &t.rotation
+	rot := &t.clientRotation
 	if rot.promoting {
 		signer = rot.stagedSigner
 	}
@@ -681,15 +686,13 @@ func (r *Reconciler) clientCAs(ctx context.Context, t *tenant) error {
 		pending = nil
 	}
 	t.next = pending
-	stored := readRequestCA(t.existing[t.name("cakey-"+requestCA)])
-	t.requests = stored
-	var err error
-	if stored == nil || !t.now.Before(certs.RenewalTime(stored.Cert)) {
-		if t.requests, err = certs.NewCA(t.stamp(requestCA+"-ca"), t.now, r.LeafLifetime); err != nil {
-			return err
-		}
+	requests := t.existing[t.name("cakey-"+requestCA)]
+	stored := readRequestCA(requests)
+	if err := r.requestCA(t, requests, stored); err != nil {
+		return err
 	}
 	t.wakeAt(certs.RenewalTime(t.requests.Cert))
+	var err error
 	switch {
 	case rot.staged != nil && !rot.promoting || rot.stage:
 		t.signerLost, t.promotion = signer == nil, rot.promotion
@@ -710,7 +713,7 @@ func (r *Reconciler) clientCAs(ctx context.Context, t *tenant) error {
 	kept, past := t.clientBundle(bundle, signer, pending, stored)
 	t.record(kept, signer)
 	if signer != nil && !t.promote {
-		if err := r.applyRecording(ctx, t, signerName, signer, t.replacedSigners); err != nil {
+		if err := r.applyRecording(ctx, t, signerName, signer, t.replacedSigners, request{}); err != nil {
 			return err
 		}
 		t.renew(signer.Cert, t.cas[clientCA].Cert)
@@ -739,11 +742,13 @@ func (r *Reconciler) writeClientBundle(ctx context.Context, t *tenant, stored *c
 // reduction is the time the client CA bundle carries once the pass writes
 // kept: where kept drops from the stored bundle a self-issued certificate,
 // expired or not, or any other certificate not yet expired, but a request CA
-// past its day, or where no stored bundle carries a time, since nothing would
-// tell whether it dropped one, the pass's own or a second past the later of
-// the stored one and the stored published time when that is later, since the
-// API server's template never takes an earlier time and a published time
-// later than the stamp owes no check; the stored one otherwise.
+// past its day, which clientBundle returns among the past ones outside the
+// end of a rotation of the request CA, or where no stored bundle carries a
+// time, since nothing would tell whether it dropped one, the pass's own or a
+// second past the later of the stored one and the stored published time when
+// that is later, since the API server's template never takes an earlier time
+// and a published time later than the stamp owes no check; the stored one
+// otherwise.
 // kube-apiserver takes every certificate of client-ca-file for an anchor
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/server/dynamiccertificates/dynamic_cafile_content.go#L269-L281,
 // https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/client-go/util/cert/io.go#L88-L98),
@@ -849,7 +854,7 @@ func (t *tenant) signer(s *corev1.Secret) *certs.Certificate {
 // kubelet signer: one the client CA signed, or, while the CA a promotion
 // replaced is on the record, one that CA signed, which then leaves with it.
 func (t *tenant) isSigner(c *x509.Certificate) bool {
-	return t.signs(t.cas[clientCA].Cert, c) || slices.ContainsFunc(t.rotation.replaced, func(old *x509.Certificate) bool { return t.signs(old, c) })
+	return t.signs(t.cas[clientCA].Cert, c) || slices.ContainsFunc(t.clientRotation.replaced, func(old *x509.Certificate) bool { return t.signs(old, c) })
 }
 
 func (t *tenant) signs(ca, c *x509.Certificate) bool {
@@ -876,7 +881,7 @@ func appliedAt(s *corev1.Secret) time.Time {
 // metadata, which an immutable Secret admits.
 func (r *Reconciler) kubeletSigner(ctx context.Context, t *tenant) error {
 	if t.promote {
-		if err := r.applyRecording(ctx, t, t.secret(lodiav1alpha1.KubeletSignerSecret), t.next, t.replacedSigners); err != nil {
+		if err := r.applyRecording(ctx, t, t.secret(lodiav1alpha1.KubeletSignerSecret), t.next, t.replacedSigners, request{}); err != nil {
 			return err
 		}
 		t.next = nil
@@ -922,8 +927,9 @@ func (r *Reconciler) applyTLS(ctx context.Context, t *tenant, name string, c *ce
 }
 
 // applyRecording writes a signer or a request CA with the certificates of the
-// ones it replaced, under replacedKey, and nothing else.
-func (r *Reconciler) applyRecording(ctx context.Context, t *tenant, name string, c *certs.Certificate, replaced []*x509.Certificate) error {
+// ones it replaced, under replacedKey, and with q, the request of a rotation
+// of the request CA, and nothing else.
+func (r *Reconciler) applyRecording(ctx context.Context, t *tenant, name string, c *certs.Certificate, replaced []*x509.Certificate, q request) error {
 	content, err := tlsContent(c)
 	if err != nil {
 		return err
@@ -933,6 +939,7 @@ func (r *Reconciler) applyRecording(ctx context.Context, t *tenant, name string,
 			return err
 		}
 	}
+	q.into(content)
 	r.applyExactly(ctx, t, name, content)
 	return nil
 }
@@ -1012,10 +1019,14 @@ func (r *Reconciler) bundle(ctx context.Context, t *tenant, name string, bundle 
 // the signer <cp>-kubelet-signer holds, which a promotion left half done
 // still signs with, and the records of <cp>-kubelet-signer and the request
 // CA's Secret, under the same rules. It also returns the replaced request CAs past that
-// time, whatever the limit.
+// time, whatever the limit. Once the time of a rotation of the request CA has
+// come it keeps no request CA issued before the stored one and returns none
+// of them among the past ones, past their time or not, so that the write that
+// drops them is stamped and the API server's roll ends the streams their
+// certificates opened.
 func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs.Certificate) ([]*x509.Certificate, []*x509.Certificate) {
 	bundle := []*x509.Certificate{t.cas[clientCA].Cert}
-	rot := &t.rotation
+	rot := &t.clientRotation
 	held := []*certs.Certificate{signer, pending, stored}
 	if !rot.promoting {
 		held = append(held, rot.staged, rot.stagedSigner)
@@ -1071,6 +1082,9 @@ func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs
 	limit := requestCAPredecessors
 	if stored == nil {
 		limit++
+	}
+	if t.requestRotation.ends {
+		return bundle, nil
 	}
 	var past []*x509.Certificate
 	for i, c := range predecessors {

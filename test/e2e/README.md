@@ -468,9 +468,9 @@ B, one node cut, once the tenant has recovered:
 The bounds are those of the margin, not exact times, since kubelet jitter decides them.
 The test lifts the rules when a step ends, pass or fail, and once more when it ends; the node containers and the DNS container go as the gateway gate's do.
 
-## Nightly: a client CA rotation
+## Nightly: the client CA and request CA rotations
 
-`TestClientCARotation` checks the client CA's part of the rotation item of the [phase 3 gate](../../docs/roadmap.md#phase-3--released-hardened-ahead) ([staged-credential-rotation](../../docs/decisions/staged-credential-rotation.md)).
+`TestClientCARotation` checks the client CA's and the request CA's part of the rotation item of the [phase 3 gate](../../docs/roadmap.md#phase-3--released-hardened-ahead) ([staged-credential-rotation](../../docs/decisions/staged-credential-rotation.md)): the client CA's rotation first, then the request CA's in the same tenant.
 It sits behind the build tag `rotation` with `e2e`; [`nightly-rotation.yml`](../../.github/workflows/nightly-rotation.yml) runs it every night, on demand, and on a pull request that changes the workflow or the test, and `make e2e-rotation` runs it locally on a kind cluster of its own.
 
 The tenant has the phase 1 gate's shape, and two containers of kind's node image join it as that gate's one does.
@@ -485,8 +485,13 @@ A `CredentialRotation` of the client CA with `gracePeriodSeconds: 0` and no `kub
    The `exec` ends within 10 minutes, and not before that time: the old CA's departure rolls the API server, and only it.
 3. It reads `Completed` within 15 minutes.
    The old admin kubeconfig is then answered 401; the tenant's `kube-system/extension-apiserver-authentication` holds in `client-ca-file` the certificates of `<cp>-client-ca` and no other; each node is `Ready` with the last transition of its `Ready` before the object's creation, which the kubelet moves only when the status changes ([setters.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/kubelet/nodestatus/setters.go#L529-L537)), so the old kubelet signers' certificates carried both nodes through; the loop's counts from before the rotation to the first it reports after `Completed` hold no failed request, no empty slice and answers to at least 95% of what the rate sends, as the phase 1 gate's rollout wants; `CertificatesReady` was True throughout; and the logs of `web` come through the konnectivity tunnel.
+4. A `KubeconfigRequest` of the test's own user with `ClusterAdmin` access is answered, the tenant answers its kubeconfig, which the request CA signed, and an `exec` in `web` opened with it, as above, runs.
+   A `CredentialRotation` of `KubeconfigRequestCA` with `gracePeriodSeconds: 0` reads `Completing` within 5 minutes, `status.distrustTime` being when the old request CA left the bundle, in the write that added the new one.
+   The `exec` ends within 10 minutes, and not before that time.
+5. It reads `Completed` within 15 minutes.
+   The kubeconfig issued before is then answered 401, a new `KubeconfigRequest`'s kubeconfig is answered, the API server's Deployment is one revision past the one it had when the `exec` opened, so the rotation rolled it once, and the tenant's `extension-apiserver-authentication` holds the bundle alone.
 
-With no grace the rotation takes about half an hour; `make e2e-rotation` gives the test 60 minutes and the workflow 75.
+With no grace the client CA's rotation takes about half an hour and the request CA's about five minutes; `make e2e-rotation` gives the test 75 minutes and the workflow 90.
 
 ## Nightly: conformance and the idle control plane
 

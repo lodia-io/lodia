@@ -418,9 +418,9 @@ e2e-maintenance: ## gate G5, an operator upgrade that re-renders tenants only in
 
 .PHONY: e2e-rotation
 e2e-rotation: E2E_TAGS = e2e,rotation
-e2e-rotation: E2E_TIMEOUT = 60m
+e2e-rotation: E2E_TIMEOUT = 75m
 e2e-rotation: E2E_RUN = TestClientCARotation
-e2e-rotation: ## a client CA rotation with no grace under a tenant with two nodes, a pod calling with its ServiceAccount token and an exec of the old admin kubeconfig, on a kind cluster of its own that it deletes afterwards
+e2e-rotation: ## a client CA rotation with no grace under a tenant with two nodes, a pod calling with its ServiceAccount token and an exec of the old admin kubeconfig, then a request CA rotation with no grace under an exec of a KubeconfigRequest's kubeconfig, on a kind cluster of its own that it deletes afterwards
 	$(e2e-on-kind)
 
 .PHONY: conformance-gateway

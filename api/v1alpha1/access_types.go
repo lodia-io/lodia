@@ -334,13 +334,22 @@ type CredentialRotationList struct {
 // is once Ready is True or its reason is Completing, ControlPlaneNotFound,
 // PolicyNotEnforced, RecordLost or RotationInProgress.
 // +kubebuilder:validation:XValidation:rule="has(self.kubeletCertificates) == has(oldSelf.kubeletCertificates) && (!has(self.kubeletCertificates) || self.kubeletCertificates == oldSelf.kubeletCertificates)",message="kubeletCertificates cannot be set, unset or changed after creation"
+// +kubebuilder:validation:XValidation:rule="!has(self.credential) || self.credential != 'KubeconfigRequestCA' || !has(self.gracePeriodSeconds) || self.gracePeriodSeconds <= 86400",message="gracePeriodSeconds is at most 86400 for KubeconfigRequestCA, since no certificate the request CA signs lives longer"
+// +kubebuilder:validation:XValidation:rule="!has(self.kubeletCertificates) || has(self.credential) && self.credential == 'ClientCA'",message="kubeletCertificates is set only with ClientCA"
 type CredentialRotationSpec struct {
 	// controlPlaneRef names a ControlPlane in this namespace.
 	// +required
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="controlPlaneRef cannot change"
 	ControlPlaneRef LocalReference `json:"controlPlaneRef,omitzero"`
 
-	// credential is the credential to replace.
+	// credential is the credential to replace: ClientCA, the CA of the
+	// identities the tenant's API server trusts, whose rotation issues Lodia's
+	// kubeconfigs and the admin kubeconfig again under the new CA and touches
+	// the nodes as kubeletCertificates says; or KubeconfigRequestCA, the CA
+	// that signs the certificates of KubeconfigRequests and nothing else, whose
+	// rotation ends every such certificate signed before it, and the streams
+	// they opened with the API server's roll, and touches no node and no
+	// kubeconfig Lodia writes.
 	// +required
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="credential cannot change"
 	Credential RotationCredential `json:"credential,omitempty"`
@@ -356,9 +365,10 @@ type CredentialRotationSpec struct {
 	RequestedBy string `json:"requestedBy,omitempty"`
 
 	// gracePeriodSeconds is how long after the rotation's start the old
-	// credential stays trusted: 0 to 30 days. It may only be lowered, which
-	// hurries the rotation; the old credential leaves no sooner than Lodia's
-	// own clients run on the new one.
+	// credential stays trusted: 0 to 30 days, and at most a day for
+	// KubeconfigRequestCA, since no certificate the request CA signs lives
+	// longer. It may only be lowered, which hurries the rotation; the old
+	// client CA leaves no sooner than Lodia's own clients run on the new one.
 	// +required
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=2592000
@@ -383,21 +393,25 @@ type CredentialRotationSpec struct {
 	// the nodes, Health holds the controller manager, which signs the
 	// certificates of the nodes that join: with Revoke, set the ControlPlane's
 	// spec.health.holdControllerManager to false before the old CA leaves,
-	// and back once the nodes have joined. It is set at creation or never,
-	// since what it decides cannot be taken back.
+	// and back once the nodes have joined. It is set only with ClientCA, at
+	// creation or never, since what it decides cannot be taken back.
 	// +optional
 	KubeletCertificates KubeletCertificates `json:"kubeletCertificates,omitempty"`
 }
 
 // RotationCredential is the credential a CredentialRotation replaces: ClientCA
 // is the CA that signs the identities the tenant's API server trusts, the
-// admin kubeconfig and Lodia's own clients among them.
-// +kubebuilder:validation:Enum=ClientCA
+// admin kubeconfig and Lodia's own clients among them; KubeconfigRequestCA is
+// the CA that signs the certificates of KubeconfigRequests and nothing else.
+// +kubebuilder:validation:Enum=ClientCA;KubeconfigRequestCA
 type RotationCredential string
 
 const (
 	// RotationCredentialClientCA is the tenant's client CA.
 	RotationCredentialClientCA RotationCredential = "ClientCA"
+	// RotationCredentialKubeconfigRequestCA is the tenant's request CA, which
+	// signs KubeconfigRequest certificates.
+	RotationCredentialKubeconfigRequestCA RotationCredential = "KubeconfigRequestCA"
 )
 
 // KubeletCertificates says whether the kubelet signers of the old client CA
@@ -430,9 +444,10 @@ type CredentialRotationStatus struct {
 	StartTime *metav1.Time `json:"startTime,omitempty"`
 
 	// distrustTime is when the old credential leaves the bundle: while the
-	// rotation is Prepared, the later of the time its Secret records and the
-	// end of the floor before which Lodia's own clients may not be left on the
-	// old one; from then on, the time it left.
+	// rotation is Prepared, the time its Secret records, or, for the client
+	// CA, the end of the floor before which Lodia's own clients may not be
+	// left on the old one where that is later; from then on, the time it
+	// left.
 	// +optional
 	DistrustTime *metav1.Time `json:"distrustTime,omitempty"`
 

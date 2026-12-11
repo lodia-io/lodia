@@ -120,7 +120,7 @@ Scope, to the first production tenant:
 Scope, ahead, each feature designed first:
 
 - A credential of its own for the Cluster API provider and for each extension, and a status field that says whether a cluster may act outside itself.
-- Operations as objects, and the client CA rotation ([one-controlplane-per-cluster](decisions/one-controlplane-per-cluster.md)).
+- Operations as objects, and the rotations of the client CA and the request CA ([one-controlplane-per-cluster](decisions/one-controlplane-per-cluster.md)).
 - A site: lodia.io, and the documentation at docs.lodia.io, built from `docs/`: a first cluster on kind, then the reference, and a plain word on what may still change.
 - Templates: a new cluster from a prepared one, every object under a new UID.
 - Rewind: a namespace or a resource type brought back from etcd's history.
@@ -155,7 +155,7 @@ Gate (a feature of the last stage adds its check here with its design):
 - envtest: the scheduler's file for a `scoringStrategy` loads in kube-scheduler of each minor Lodia runs as the strategy the object holds, a strategy the schema refuses is refused by every minor or is one of seven refusals of Lodia's own, and kube-scheduler of the API server's minor, run with that file, places two pods of no workload on one node under `MostAllocated` and on two under `LeastAllocated` and under no strategy; `TestEveryMinorLoadsWhatTheSchemaAdmitsAsTheStrategyItHoldsAndRefusesTheRestAtItsFieldBesideTheSevenOfLodiasOwn` and `TestTheStrategyInTheFileReachesKubeSchedulerWhichPlacesAPodWithAnotherUnderMostAllocatedAndApartOtherwise` check them.
 - e2e: a Cluster API `Cluster` whose control plane is Lodia's provider reaches `ControlPlaneInitialized`, and a `MachineDeployment` of Cluster API's Docker machines joins it through the kubeadm bootstrap provider.
 - e2e: start and complete a CA rotation while two nodes stay `Ready` and a workload keeps calling the API with a ServiceAccount token; the same for the ServiceAccount key and the encryption key; once the client CA rotation completes, an admin kubeconfig of the old client CA no longer works.
-  `TestClientCARotation` checks the client CA's every night in [`nightly-rotation`](../test/e2e/README.md#nightly-a-client-ca-rotation), with no grace, and also that an `exec` opened with the old admin kubeconfig ends with the API server's one roll, at the old CA's departure, and that the tenant's `extension-apiserver-authentication` ends holding the bundle alone.
+  `TestClientCARotation` checks the client CA's every night in [`nightly-rotation`](../test/e2e/README.md#nightly-the-client-ca-and-request-ca-rotations), with no grace, and also that an `exec` opened with the old admin kubeconfig ends with the API server's one roll, at the old CA's departure, and that the tenant's `extension-apiserver-authentication` ends holding the bundle alone; then, in the same tenant and with no grace, the request CA's: an `exec` opened with a `KubeconfigRequest`'s kubeconfig issued before ends with the API server's one roll, at the old request CA's departure, that kubeconfig is then answered 401, a new request's is answered, and the ConfigMap again holds the bundle alone.
 - e2e: a `ControlPlane` created from a template reaches `Ready` with the template's objects, each under a new UID.
 - e2e: a namespace deleted in a tenant is rewound from etcd's history and its objects are back.
 - e2e: a tenant's backup drill restores its newest snapshot without touching the tenant, and its result is in status.

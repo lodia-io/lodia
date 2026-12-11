@@ -560,6 +560,58 @@ func TestAnObjectRestoredWithAnotherUIDOrAWipedStatusStartsNothing(t *testing.T)
 	}
 }
 
+func TestACopyOfTheDriverMadeUnderWayIsRecordLostWhileTheRotationRunsOn(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "driver-copy-under-way")
+	first := readClientCAs(t, cp)
+	o := newRotation(t, cp, "rotate", 0)
+	promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+	copied := restoredCopy(t, o)
+	pass(t, r, clock, cp)
+	expectRecordLostUnderWay(t, copied, "the client CA", "dev-cakey-client-next and dev-cakey-client")
+	clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
+	reconcileOnce(t, r, cp)
+	if d := readClientCAs(t, cp); len(d.replaced) != 0 || containsCert(d.bundle, first.ca) || uidOn(t, d.key) != o.UID {
+		t.Fatalf("the rotation did not run to its end: dev-cakey-client names %s and records %v, the bundle holds %v", uidOn(t, d.key), subjects(d.replaced), subjects(d.bundle))
+	}
+	reconcileOnce(t, r, cp)
+	expectRecordLostOfACopy(t, copied, o, "that rotation is recorded on dev-cakey-client-next or dev-cakey-client and not under way")
+}
+
+func expectRecordLostOfACopy(t *testing.T, copied, decided *lodiav1alpha1.CredentialRotation, record string) {
+	t.Helper()
+	message := readyMessage(t, copied, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost)
+	if !strings.Contains(message, "PKI decided the object this one copies under UID "+string(decided.UID)+", and this object, made under another UID, drives nothing: "+record) || strings.Contains(message, "put back") || strings.Contains(message, "comes back") {
+		t.Errorf("RecordLost of the copy says %q, want the UID it copies, %s, and %q, with no put-back claimed", message, decided.UID, record)
+	}
+}
+
+func restoredCopy(t *testing.T, o *lodiav1alpha1.CredentialRotation) *lodiav1alpha1.CredentialRotation {
+	t.Helper()
+	stored := freshRotation(t, o)
+	if err := k8s.Delete(t.Context(), stored); err != nil {
+		t.Fatal(err)
+	}
+	copied := &lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{Name: stored.Name + "-restored", Namespace: stored.Namespace, Annotations: stored.Annotations}, Spec: stored.Spec}
+	if err := k8s.Create(t.Context(), copied); err != nil {
+		t.Fatal(err)
+	}
+	return copied
+}
+
+func expectRecordLostUnderWay(t *testing.T, o *lodiav1alpha1.CredentialRotation, what, carriers string) {
+	t.Helper()
+	message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost)
+	if !strings.Contains(message, "a rotation of "+what+" is under way, which runs to its end from "+carriers) || !strings.Contains(message, "nothing is rotated for this object") {
+		t.Errorf("RecordLost says %q, want the rotation of %s under way, running to its end from %s, and nothing rotated for this object", message, what, carriers)
+	}
+	for _, claim := range []string{"is over", "a new object is a new rotation", "put back", "comes back"} {
+		if strings.Contains(message, claim) {
+			t.Errorf("RecordLost says %q beside a rotation under way, which claims %q", message, claim)
+		}
+	}
+}
+
 func sameTimes(a, b *metav1.Time) bool {
 	return a != nil && b != nil && a.Time.Equal(b.Time)
 }

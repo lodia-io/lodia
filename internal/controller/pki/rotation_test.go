@@ -724,6 +724,34 @@ func TestTheOldClientCALeavesNoSoonerThanTheTimeOnItsSecret(t *testing.T) {
 	}
 }
 
+func TestAPreparedClientCARotationRequeuesForItsDistrustTime(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		grace int64
+	}{
+		{"time", 3600},
+		{"floor", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			cp, r, clock := rotatingTenant(t, "rotation-wake-"+c.name)
+			o := newRotation(t, cp, "rotate", c.grace)
+			promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
+			reconcileOnce(t, r, cp)
+			prepared := expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+			if prepared.Status.DistrustTime == nil {
+				t.Fatal("Prepared without distrustTime")
+			}
+			at := prepared.Status.DistrustTime.Time
+			clock.SetTime(at.Add(-time.Minute))
+			if result := reconcileOnce(t, r, cp); result.RequeueAfter > time.Minute {
+				t.Errorf("the Prepared pass a minute before %s requeues after %s, want at most 1m0s", at, result.RequeueAfter)
+			}
+			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
+		})
+	}
+}
+
 func TestTheOldClientCALeavesFifteenMinutesAfterTheLastKubeconfigVerifiesUnderTheNewOne(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-floor")
 	first := readClientCAs(t, cp)
@@ -950,7 +978,9 @@ func TestNoRotationIsStagedWhileTheBundleIsGone(t *testing.T) {
 	if secretsOf(t, cp)["dev-cakey-client-next"] != nil {
 		t.Fatal("a rotation was staged while the bundle was gone")
 	}
-	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); !strings.Contains(message, "dev-client-ca was gone") {
+		t.Errorf("the object says %q, want the bundle the pass found gone named", message)
+	}
 	pass(t, r, clock, cp)
 	if secretsOf(t, cp)["dev-cakey-client-next"] == nil {
 		t.Fatal("no rotation was staged once the bundle was written again")

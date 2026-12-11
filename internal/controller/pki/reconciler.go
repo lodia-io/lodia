@@ -154,8 +154,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: t.foreignRequeue()}, r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonWaitingForCertificates, "PKI writes none of ControlPlane "+cp.Name+"'s Secrets: CertificatesReady is "+blocked.Reason)
 	}
 	t.readRotation()
-	if err := r.decide(ctx, t, objects); err != nil {
-		return ctrl.Result{}, err
+	for _, rot := range t.rotations() {
+		if err := r.decide(ctx, t, rot, objects); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	if err := r.backupKeys(ctx, t); err != nil {
@@ -228,20 +230,21 @@ func (t *tenant) missingCAMessage(signer bool) string {
 // clientCAWay is what mends the client CA whose key is lost, or that has
 // expired or is about to, read from the rotation as the pass leaves it: while
 // none is under way and no object drives one, a CredentialRotation of the
-// client CA, the one rotation built, which stages nothing while
-// <cp>-client-ca is gone or holds no certificate; the rotation whose staged
+// client CA, the one CA of those CertificatesReady and CAValidityAcceptable
+// name that a rotation replaces, which stages nothing while <cp>-client-ca is
+// gone or holds no certificate; the rotation whose staged
 // CA replaces it; past that rotation's promotion, for its new CA's lost key,
 // the copy of <cp>-cakey-client taken once it held replaced.crt, or, once the
 // old CA has left while an object still drives the rotation, the copy taken
 // then, since a new object would be refused beside it; and otherwise another
 // rotation once that one has ended.
 func (t *tenant) clientCAWay(lost bool) string {
-	left := t.rotated()
+	left := t.rotated(&t.clientRotation)
 	back := ""
 	if !t.bundleStored() {
 		back = " once " + t.secret(lodiav1alpha1.ClientCASecret) + " is back"
 	}
-	driver := slices.IndexFunc(t.rotation.objects, func(o lodiav1alpha1.CredentialRotation) bool {
+	driver := slices.IndexFunc(t.clientRotation.objects, func(o lodiav1alpha1.CredentialRotation) bool {
 		return o.UID == left.request.uid && !final(&o, t.cp)
 	})
 	switch {
@@ -250,7 +253,7 @@ func (t *tenant) clientCAWay(lost bool) string {
 	case len(left.replaced) > 0 && lost:
 		return "; the rotation of the client CA under way waits for the copy of " + t.name("cakey-"+clientCA) + " taken once it held replaced.crt, when the rotation read Prepared: put that copy back"
 	case driver >= 0 && lost:
-		return "; the rotation of the client CA, which CredentialRotation " + t.rotation.objects[driver].Name + " drives, waits for the copy of " + t.name("cakey-"+clientCA) + " taken once it held the new client CA and no replaced.crt, when the rotation read Completing: put that copy back"
+		return "; the rotation of the client CA, which CredentialRotation " + t.clientRotation.objects[driver].Name + " drives, waits for the copy of " + t.name("cakey-"+clientCA) + " taken once it held the new client CA and no replaced.crt, when the rotation read Completing: put that copy back"
 	case len(left.replaced) > 0 || driver >= 0:
 		return "; a CredentialRotation of the client CA replaces it once the rotation under way has ended"
 	}
