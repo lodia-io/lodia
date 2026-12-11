@@ -806,9 +806,12 @@ func (r *Reconciler) reportRotation(ctx context.Context, t *tenant, rot *rotatio
 		case marked(o) && rot.underWay():
 			mark = false
 			status = waiting(lodiav1alpha1.ReasonRecordLost, "PKI decided this object and no Secret of "+what+" names it: a rotation of "+what+" is under way, which runs to its end from "+strings.Join(carriers, " and ")+", and nothing is rotated for this object", o)
+		case marked(o) && string(o.UID) != o.Annotations[lodiav1alpha1.DecidedUIDAnnotation]:
+			mark = false
+			status = waiting(lodiav1alpha1.ReasonRecordLost, t.copyLost(o, what, carriers), o)
 		case marked(o) && requests:
 			mark = false
-			status = waiting(lodiav1alpha1.ReasonRecordLost, "PKI decided this object and no Secret of the request CA names it: its rotation's Secret, or its own status, is lost; a copy of "+carriers[0]+" naming UID "+o.Annotations[lodiav1alpha1.DecidedUIDAnnotation]+", the one this object was decided under, put back, carries its rotation on, and where PKI has replaced the lost request CA since, it also drops that replacement from "+t.secret(lodiav1alpha1.ClientCASecret)+" and cuts every KubeconfigRequest certificate the replacement signed; without such a copy the rotation is over, or, where its Secret was lost and is not replaced yet, is once PKI writes a request CA in its place, and a new object is a new rotation", o)
+			status = waiting(lodiav1alpha1.ReasonRecordLost, "PKI decided this object and no Secret of the request CA names it: its rotation's Secret, or its own status, is lost; a copy of "+carriers[0]+" naming its UID, put back, carries its rotation on and drops from "+t.secret(lodiav1alpha1.ClientCASecret)+" every request CA issued after the one it holds, with every KubeconfigRequest certificate they signed; without one nothing more is rotated for this object, and a new object is a new rotation", o)
 		case marked(o):
 			mark = false
 			status = waiting(lodiav1alpha1.ReasonRecordLost, "PKI decided this object and no Secret of "+what+" names it: its rotation's Secret, or its own status, is lost; it stands unless "+strings.Join(carriers, " or ")+" naming UID "+string(o.UID)+" comes back, and a new object is a new rotation", o)
@@ -995,6 +998,20 @@ func (t *tenant) requestStageOf(o *lodiav1alpha1.CredentialRotation, left rotate
 		status.ready.Message = "the old request CAs have left " + bundle.Name + ": every KubeconfigRequest certificate signed before the start is refused once the API servers have loaded it, about a minute after its write, and a stream such a certificate opened ends with the API server's roll; " + signs + "; " + t.checkState()
 	}
 	return status
+}
+
+// copyLost is the RecordLost of o, a copy made under another UID of an
+// object PKI decided, which drives nothing whatever its credential's Secrets
+// name.
+func (t *tenant) copyLost(o *lodiav1alpha1.CredentialRotation, what string, carriers []string) string {
+	uid := o.Annotations[lodiav1alpha1.DecidedUIDAnnotation]
+	message := "PKI decided the object this one copies under UID " + uid + ", and this object, made under another UID, drives nothing: "
+	if slices.ContainsFunc(carriers, func(name string) bool { return string(readRequest(t.existing[name]).uid) == uid }) {
+		message += "that rotation is recorded on " + strings.Join(carriers, " or ") + " and not under way"
+	} else {
+		message += "no Secret of " + what + " names that UID"
+	}
+	return message + "; a new object is a new rotation"
 }
 
 // keepsAnOldRoot says whether bundle holds a self-issued certificate but the

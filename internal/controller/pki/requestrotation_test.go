@@ -647,7 +647,7 @@ func TestALostRequestCAEndsItsRotationAndItsDriverReadsRecordLost(t *testing.T) 
 			if !containsCert(s.bundle, fresh) || !containsCert(s.bundle, old) {
 				t.Errorf("the replacement left the bundle holding %v, want both request CAs before it kept their day", subjects(s.bundle))
 			}
-			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); !strings.Contains(message, "no Secret of the request CA names it") || !strings.Contains(message, "a copy of dev-cakey-kubeconfig-requests naming UID "+string(o.UID)+", the one this object was decided under, put back, carries its rotation on, and where PKI has replaced the lost request CA since, it also drops that replacement from dev-client-ca") || !strings.Contains(message, "without such a copy the rotation is over, or, where its Secret was lost and is not replaced yet, is once PKI writes a request CA in its place") || strings.Contains(message, "comes back") {
+			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); !strings.Contains(message, "no Secret of the request CA names it") || !strings.Contains(message, "a copy of dev-cakey-kubeconfig-requests naming its UID, put back, carries its rotation on and drops from dev-client-ca every request CA issued after the one it holds, with every KubeconfigRequest certificate they signed") || !strings.Contains(message, "without one nothing more is rotated for this object") || strings.Contains(message, "comes back") {
 				t.Errorf("RecordLost says %q, want what a copy put back does and when the rotation is over", message)
 			}
 			pass(t, r, clock, cp)
@@ -701,7 +701,7 @@ func TestARequestCALostWhilePKICanWriteNoneIsRecordLostUntilItsCopyComesBack(t *
 			if _, written := secretsOf(t, cp)[saved.Name]; written {
 				t.Fatal("a request CA was written while PKI can write none")
 			}
-			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); !strings.Contains(message, "a copy of dev-cakey-kubeconfig-requests naming UID "+string(o.UID)+", the one this object was decided under, put back, carries its rotation on, and where PKI has replaced the lost request CA since, it also drops that replacement from dev-client-ca") || !strings.Contains(message, "without such a copy the rotation is over, or, where its Secret was lost and is not replaced yet, is once PKI writes a request CA in its place") {
+			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); !strings.Contains(message, "a copy of dev-cakey-kubeconfig-requests naming its UID, put back, carries its rotation on and drops from dev-client-ca every request CA issued after the one it holds, with every KubeconfigRequest certificate they signed") || !strings.Contains(message, "without one nothing more is rotated for this object") {
 				t.Errorf("RecordLost says %q, want what a copy put back does and when the rotation is over", message)
 			}
 			putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: saved.Name, Labels: saved.Labels}, Type: saved.Type, Data: saved.Data})
@@ -750,7 +750,7 @@ func TestACopyOfARotationsSecretPutBackAfterItsReplacementIsLostCarriesItOnAndDr
 	if _, written := secretsOf(t, cp)[saved.Name]; written {
 		t.Fatal("a request CA was written while the client CA cannot sign")
 	}
-	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); !strings.Contains(message, "a copy of dev-cakey-kubeconfig-requests naming UID "+string(o.UID)+", the one this object was decided under, put back, carries its rotation on, and where PKI has replaced the lost request CA since, it also drops that replacement from dev-client-ca") {
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); !strings.Contains(message, "a copy of dev-cakey-kubeconfig-requests naming its UID, put back, carries its rotation on and drops from dev-client-ca every request CA issued after the one it holds, with every KubeconfigRequest certificate they signed") {
 		t.Errorf("RecordLost says %q, want what a copy put back does", message)
 	}
 	putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: saved.Name, Labels: saved.Labels}, Type: saved.Type, Data: saved.Data})
@@ -762,7 +762,7 @@ func TestACopyOfARotationsSecretPutBackAfterItsReplacementIsLostCarriesItOnAndDr
 	}
 }
 
-func TestARestoredDriverWhoseRotationsSecretIsLostReadsTheUIDACopyMustName(t *testing.T) {
+func TestARestoredDriverWhoseRotationsSecretIsLostReadsTheUIDItCopies(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "request-rotation-restored-lost")
 	o := newRotation(t, cp, "rotate", 3600, ofRequestCA)
 	old, fresh := startedRequestRotation(t, r, clock, cp, o)
@@ -774,8 +774,8 @@ func TestARestoredDriverWhoseRotationsSecretIsLostReadsTheUIDACopyMustName(t *te
 	deleteSecrets(t, cp, saved.Name)
 	pass(t, r, clock, cp)
 	replacement := readRequestCAs(t, cp).ca
-	if message := readyMessage(t, copied, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); !strings.Contains(message, "a copy of dev-cakey-kubeconfig-requests naming UID "+string(o.UID)+", the one this object was decided under, put back, carries its rotation on") || strings.Contains(message, string(copied.UID)) {
-		t.Errorf("RecordLost of the restored driver says %q, want the copy named by the UID in its mark, %s", message, o.UID)
+	if message := readyMessage(t, copied, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); !strings.Contains(message, "PKI decided the object this one copies under UID "+string(o.UID)+", and this object, made under another UID, drives nothing: no Secret of the request CA names that UID") || strings.Contains(message, "put back") {
+		t.Errorf("RecordLost of the restored driver says %q, want the UID in its mark, %s, named by no Secret, and no put-back claimed", message, o.UID)
 	}
 	putBack(t, cp, saved)
 	pass(t, r, clock, cp)
@@ -801,6 +801,8 @@ func TestAnObjectOfTheRequestCANoSecretNamesBesideARotationUnderWayIsRecordLostW
 		if d := readRequestCAs(t, cp); containsCert(d.bundle, old) || len(d.record) != 0 || uidOn(t, d.secret) != o.UID {
 			t.Fatalf("the rotation did not run to its end: the Secret names %s, the bundle holds %v and the record %v", uidOn(t, d.secret), subjects(d.bundle), subjects(d.record))
 		}
+		reconcileOnce(t, r, cp)
+		expectRecordLostOfACopy(t, copied, o, "that rotation is recorded on dev-cakey-kubeconfig-requests and not under way")
 	})
 	t.Run("a refused object whose status is lost", func(t *testing.T) {
 		t.Parallel()

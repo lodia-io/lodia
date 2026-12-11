@@ -574,6 +574,16 @@ func TestACopyOfTheDriverMadeUnderWayIsRecordLostWhileTheRotationRunsOn(t *testi
 	if d := readClientCAs(t, cp); len(d.replaced) != 0 || containsCert(d.bundle, first.ca) || uidOn(t, d.key) != o.UID {
 		t.Fatalf("the rotation did not run to its end: dev-cakey-client names %s and records %v, the bundle holds %v", uidOn(t, d.key), subjects(d.replaced), subjects(d.bundle))
 	}
+	reconcileOnce(t, r, cp)
+	expectRecordLostOfACopy(t, copied, o, "that rotation is recorded on dev-cakey-client-next or dev-cakey-client and not under way")
+}
+
+func expectRecordLostOfACopy(t *testing.T, copied, decided *lodiav1alpha1.CredentialRotation, record string) {
+	t.Helper()
+	message := readyMessage(t, copied, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost)
+	if !strings.Contains(message, "PKI decided the object this one copies under UID "+string(decided.UID)+", and this object, made under another UID, drives nothing: "+record) || strings.Contains(message, "put back") || strings.Contains(message, "comes back") {
+		t.Errorf("RecordLost of the copy says %q, want the UID it copies, %s, and %q, with no put-back claimed", message, decided.UID, record)
+	}
 }
 
 func restoredCopy(t *testing.T, o *lodiav1alpha1.CredentialRotation) *lodiav1alpha1.CredentialRotation {
