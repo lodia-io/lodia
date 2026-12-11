@@ -737,6 +737,7 @@ func TestAPreparedClientCARotationRequeuesForItsDistrustTime(t *testing.T) {
 			cp, r, clock := rotatingTenant(t, "rotation-wake-"+c.name)
 			o := newRotation(t, cp, "rotate", c.grace)
 			promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
+			reconcileOnce(t, r, cp)
 			prepared := expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 			if prepared.Status.DistrustTime == nil {
 				t.Fatal("Prepared without distrustTime")
