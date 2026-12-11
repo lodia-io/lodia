@@ -521,8 +521,8 @@ func TestALostRequestCAEndsItsRotationAndItsDriverReadsRecordLost(t *testing.T) 
 			if !containsCert(s.bundle, fresh) || !containsCert(s.bundle, old) {
 				t.Errorf("the replacement left the bundle holding %v, want both request CAs before it kept their day", subjects(s.bundle))
 			}
-			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); !strings.Contains(message, "no Secret of the request CA names it") || !strings.Contains(message, "dev-cakey-kubeconfig-requests naming UID "+string(o.UID)) {
-				t.Errorf("RecordLost says %q", message)
+			if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonRecordLost); !strings.Contains(message, "no Secret of the request CA names it") || !strings.Contains(message, "its rotation is over") || !strings.Contains(message, "a copy of dev-cakey-kubeconfig-requests put back now drops from dev-client-ca the request CA that replaced it") || strings.Contains(message, "comes back") || strings.Contains(message, string(o.UID)) {
+				t.Errorf("RecordLost says %q, want the rotation over and what a copy put back drops, with no return of the Secret as the way on", message)
 			}
 			pass(t, r, clock, cp)
 			if again := readRequestCAs(t, cp); !again.ca.Equal(s.ca) || uidOn(t, again.secret) != "" {
@@ -531,8 +531,12 @@ func TestALostRequestCAEndsItsRotationAndItsDriverReadsRecordLost(t *testing.T) 
 			putBack(t, cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: saved.Name, Labels: saved.Labels}, Type: saved.Type, Data: saved.Data})
 			pass(t, r, clock, cp)
 			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
-			if uidOn(t, readRequestCAs(t, cp).secret) != o.UID {
+			back := readRequestCAs(t, cp)
+			if uidOn(t, back.secret) != o.UID {
 				t.Error("the Secret put back whole does not drive its object again")
+			}
+			if containsCert(back.bundle, s.ca) {
+				t.Errorf("the copy put back left %s, which replaced the lost request CA, in the bundle %v", s.ca.Subject.CommonName, subjects(back.bundle))
 			}
 		})
 	}
