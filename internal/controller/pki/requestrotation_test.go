@@ -284,6 +284,9 @@ func TestAPassThatEmptiesARecordTheBundleOutlivedDatesTheOldRequestCAsDeparture(
 	if s := readRequestCAs(t, cp); containsCert(s.bundle, old) || !containsCert(s.record, old) || !distrustOn(t, s.secret).Equal(asked) {
 		t.Fatalf("after the refused write of the request CA's Secret the bundle holds %v, the record %v and the time is %s, want the old request CA on the record alone and the time asked, %s", subjects(s.bundle), subjects(s.record), distrustOn(t, s.secret), asked)
 	}
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.Contains(message, "the old request CAs have left dev-client-ca: every KubeconfigRequest certificate signed before the start is refused once the API servers have loaded it, about a minute after its write") || !strings.Contains(message, "they leave the record of dev-cakey-kubeconfig-requests at PKI's next write of it") {
+		t.Errorf("Completing says %q, want the old request CAs gone from the bundle and leaving the record at PKI's next write of it", message)
+	}
 	clock.SetTime(clock.Now().Add(time.Minute))
 	reconcileOnce(t, r, cp)
 	left := clock.Now().UTC().Truncate(time.Second)
