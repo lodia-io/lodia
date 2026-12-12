@@ -1,0 +1,153 @@
+/* docs.lodia.io in the look of lodia.io: its greys, its corners (10 px a block, 7 a small one, 8 a button), one soft blue.
+   1rem is 20 px here, the theme's own base. */
+:root > * {
+  --md-text-font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --md-code-font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+[data-md-color-scheme="slate"] {
+  color-scheme: dark;
+  --ground: #0a0a0b; --surface: #121214; --raise: rgba(255, 255, 255, .055); --line: rgba(255, 255, 255, .07); --edge: rgba(255, 255, 255, .12);
+  --strong: #fff; --text: #cfcfd6; --muted: #a1a1aa; --dim: #8b8b95; --blue: #93b4ea; --under: rgba(147, 180, 234, .35); --amber: #e6aa46;
+  --color-background: 18 18 20; --color-foreground: 255 255 255; --color-background-subtle: 32 32 36; --color-backdrop: 10 10 11;
+}
+[data-md-color-scheme="default"] {
+  color-scheme: light;
+  --ground: #fff; --surface: #f7f7f8; --raise: rgba(10, 10, 11, .05); --line: rgba(10, 10, 11, .09); --edge: rgba(10, 10, 11, .15);
+  --strong: #0a0a0b; --text: #33333a; --muted: #55555f; --dim: #696973; --blue: #1f5fd0; --under: rgba(31, 95, 208, .3); --amber: #a36200;
+}
+[data-md-color-scheme] {
+  --md-default-bg-color: var(--ground);
+  --md-default-bg-color--light: color-mix(in srgb, var(--ground) 72%, transparent);
+  --md-default-bg-color--lighter: color-mix(in srgb, var(--ground) 40%, transparent);
+  --md-default-bg-color--lightest: color-mix(in srgb, var(--ground) 12%, transparent);
+  --md-default-fg-color: var(--text);
+  --md-default-fg-color--light: var(--muted);
+  --md-default-fg-color--lighter: var(--edge);
+  --md-default-fg-color--lightest: var(--line);
+  --md-accent-fg-color: var(--blue);
+  --md-accent-fg-color--transparent: var(--raise);
+  --md-accent-bg-color: var(--ground);
+  --md-typeset-color: var(--text);
+  --md-typeset-a-color: var(--blue);
+  --md-typeset-table-color: var(--line);
+  --md-typeset-table-color--light: color-mix(in srgb, var(--raise) 40%, transparent);
+  --md-admonition-fg-color: var(--text);
+  --md-code-bg-color: var(--surface);
+  --md-code-bg-color--light: var(--surface);
+  --md-code-bg-color--lighter: transparent;
+  --md-code-fg-color: var(--strong);
+  /* a sample as on the front page: keys in the soft blue, values plain, marks quiet */
+  --md-code-hl-keyword-color: var(--blue);
+  --md-code-hl-function-color: var(--blue);
+  --md-code-hl-name-color: var(--md-code-fg-color);
+  --md-code-hl-string-color: var(--md-code-fg-color);
+  --md-code-hl-number-color: var(--md-code-fg-color);
+  --md-code-hl-constant-color: var(--md-code-fg-color);
+  --md-code-hl-special-color: var(--dim);
+  --md-code-hl-operator-color: var(--dim);
+  --md-code-hl-punctuation-color: var(--dim);
+  --md-code-hl-comment-color: var(--dim);
+  --md-code-hl-generic-color: var(--dim);
+  --md-code-hl-variable-color: var(--muted);
+  /* diagrams in the same greys */
+  --md-mermaid-edge-color: var(--dim);
+  --md-mermaid-node-bg-color: var(--surface);
+  --md-mermaid-node-fg-color: color-mix(in srgb, var(--dim) 55%, var(--ground));
+  --md-mermaid-label-fg-color: var(--text);
+}
+::selection { background: rgba(18, 151, 255, .35); }
+
+/* the line on alpha, and the header */
+.md-banner { border-bottom: 1px solid var(--line); background: var(--surface); color: var(--muted); }
+.md-banner__inner { margin: .5rem auto; font-size: .66rem; text-align: center; }
+.md-banner a { color: var(--strong); text-decoration-color: var(--edge); }
+.md-header { background: var(--md-default-bg-color--light); -webkit-backdrop-filter: saturate(140%) blur(14px); backdrop-filter: saturate(140%) blur(14px); }
+.md-header--shadow { box-shadow: 0 1px 0 var(--line); }
+.md-header__inner { min-height: 3.2rem; align-items: center; padding-right: .2rem; }
+.md-header__button.md-logo { margin-left: .1rem; }
+.md-header__button.md-logo img { height: 1.5rem; }
+[data-md-color-scheme="slate"] .on-light, [data-md-color-scheme="default"] .on-dark { display: none !important; }
+.md-header__topic:first-child { visibility: hidden; }
+.md-header__title { font-size: .75rem; color: var(--muted); letter-spacing: 0; }
+.md-header__source { width: auto; max-width: none; margin-left: .5rem; }
+.github { display: inline-flex; align-items: center; height: 1.8rem; padding: 0 .7rem; border-radius: 8px; background: var(--raise); box-shadow: inset 0 0 0 1px var(--edge); font-size: .72rem; color: var(--strong); transition: background .15s; }
+.github:hover { background: color-mix(in srgb, var(--raise) 60%, var(--edge)); }
+.md-search__button { height: 1.8rem; border-radius: 8px; background: var(--raise); box-shadow: inset 0 0 0 1px var(--line); color: var(--muted); }
+.md-search__button::before { top: .4rem; background-color: var(--muted); }
+.md-search__button::after { top: .42rem; border-radius: 5px; background: var(--raise); color: var(--dim); }
+.md-search__button:hover, .md-search__button:focus { background: var(--raise); box-shadow: inset 0 0 0 1px var(--edge); color: var(--strong); }
+
+/* the menu and the contents */
+.md-grid { max-width: 70rem; }
+.md-main__inner { margin-top: 1.9rem; }
+.md-nav__link { border-radius: 7px; color: var(--muted); transition: color .15s, background-color .15s; }
+.md-nav__link:is(:hover, :focus), .md-nav__link[for]:hover { color: var(--strong); }
+.md-nav--primary .md-nav__item .md-nav__link--active { background: var(--raise); color: var(--strong); }
+.md-nav--secondary .md-nav__title { font-weight: 500; color: var(--strong); }
+.md-nav--secondary .md-nav__link { color: var(--dim); }
+.md-nav--secondary .md-nav__item .md-nav__link--active { color: var(--strong); }
+
+/* the text */
+.md-typeset { font-size: .8rem; line-height: 1.65; -webkit-font-smoothing: antialiased; }
+.md-typeset :is(h1, h2, h3, h4) { font-weight: 600; color: var(--strong); }
+.md-typeset h1 { margin-bottom: .9em; font-size: 2.2em; line-height: 1.12; letter-spacing: -.035em; text-wrap: balance; }
+.md-typeset h2 { margin-top: 2.2em; font-size: 1.6em; line-height: 1.2; letter-spacing: -.028em; }
+.md-typeset h3 { margin-top: 1.9em; font-size: 1.2em; letter-spacing: -.015em; }
+.md-typeset :is(h2, h3) code { font-size: .9em; }
+.md-typeset :is(strong, b) { font-weight: 600; color: var(--strong); }
+.md-typeset a:not(.headerlink, .md-button, .md-content__button, .github) { text-decoration: underline; text-decoration-color: var(--under); text-decoration-thickness: 1px; text-underline-offset: .2em; transition: text-decoration-color .15s; }
+.md-typeset a:not(.headerlink, .md-button, .md-content__button, .github):hover { color: var(--blue); text-decoration-color: currentcolor; }
+.md-typeset .headerlink { color: var(--dim); }
+.md-typeset hr { border-bottom-color: var(--line); }
+.md-typeset blockquote { border-color: var(--edge); color: var(--muted); }
+.md-content__button { border-radius: 8px !important; background: var(--raise) !important; box-shadow: inset 0 0 0 1px var(--line); color: var(--muted) !important; }
+.md-content__button:hover { color: var(--strong) !important; }
+
+/* code */
+.md-typeset code { padding: .16em .38em; border-radius: 5px; background: var(--raise); font-size: .86em; }
+.md-typeset a code { color: inherit; }
+.md-typeset pre > code { padding: 1.05em 1.35em; border-radius: 10px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); font-size: .85em; line-height: 1.75; }
+.md-typeset .highlight :is(.filename, span.filename) { padding: .8em 1.35em; border-radius: 10px 10px 0 0; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); border: 0; font-weight: 400; color: var(--dim); }
+.md-typeset .highlight span.filename + pre > code { border-radius: 0 0 10px 10px; box-shadow: inset 1px 0 0 var(--line), inset -1px 0 0 var(--line), inset 0 -1px 0 var(--line); }
+.md-code__nav { top: .5em; right: .5em; border-radius: 7px; background: transparent; }
+.md-code__button { color: var(--dim); }
+.md-code__button:hover { color: var(--strong); }
+
+/* tables: a quiet head, hairlines, and columns wide enough that only a long name breaks */
+.md-typeset table:not([class]) { border: 0; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line); background: none; font-size: .7rem; }
+.md-typeset table:not([class]) :is(th, td) { overflow-wrap: anywhere; }
+.md-typeset table:not([class]) th { padding: .8em 1.05em; background: var(--surface); font-weight: 500; color: var(--dim); }
+.md-typeset table:not([class]) td { min-width: 6.1rem; padding: .9em 1.05em; border-top: 1px solid var(--line); }
+.md-typeset table:not([class]) code { font-size: .82em; word-break: normal; }
+.md-typeset table:not([class]) tbody tr:hover { box-shadow: none; }
+.md-typeset table:not([class]) td:first-child { min-width: 10.5rem; }
+.md-typeset table:not([class]) td:last-child { min-width: 10rem; }
+.md-typeset table:not([class]):not(:has(th:nth-child(5))) td:nth-child(3):not(:last-child) { min-width: 7.4rem; }
+.md-typeset table:not([class]):has(th:nth-child(5)) td:is(:first-child, :last-child) { min-width: 7.5rem; }
+@media (min-width: 1400px) {
+  .md-typeset table:not([class]):not(:has(th:nth-child(5))) td:first-child { min-width: 15rem; }
+}
+
+/* notes */
+.md-typeset :is(.admonition, details)[class] { border-radius: 10px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); font-size: .74rem; }
+.md-typeset :is(.admonition-title, summary) { font-weight: 600; color: var(--strong); }
+.md-typeset :is(.admonition-title, summary)::before { background-color: var(--blue) !important; }
+.md-typeset :is(.warning, .danger, .failure, .bug) > :is(.admonition-title, summary)::before { background-color: var(--amber) !important; }
+
+/* the foot */
+.md-footer { border-top: 1px solid var(--line); }
+.md-footer__direction { color: var(--dim); opacity: 1; }
+.md-footer__title .md-ellipsis { color: var(--strong); }
+.md-footer-meta { border-top: 1px solid var(--line); background: none; }
+.md-copyright, .md-copyright__highlight { color: var(--dim); }
+.md-top { border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line); }
+
+/* a narrow screen: the logo stays in the header, and the menu opens with it alone */
+@media (max-width: 76.2344em) {
+  .md-header__button.md-logo { display: block; margin-left: -.1rem; }
+  .md-header__button[for="__drawer"] { order: 1; }
+  .md-nav--primary > .md-nav__title[for="__drawer"] { font-size: 0; }
+  .md-nav .md-nav__title[for="__drawer"] .md-logo { width: auto; height: 1.5rem; }
+  .md-nav__source { margin: 0 .2rem .4rem; padding: 0 .8rem; border: 0; }
+  .md-nav__source:hover { background: none; }
+}

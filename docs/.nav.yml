@@ -1,0 +1,13 @@
+nav:
+  - Overview: README.md
+  - Get started: getting-started.md
+  - Operations: operations.md
+  - Reference:
+      - ControlPlane: api/controlplane.md
+      - Examples: api/examples
+  - Decisions: decisions
+  - Project:
+      - Roadmap: roadmap.md
+      - What came before: analysis.md
+      - The etcd spike: etcd-spike-2026-10.md
+      - Review checklist: review-checklist.md

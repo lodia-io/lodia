@@ -49,7 +49,7 @@ To add or change a case, edit the alert's function in `test/rules/cases_test.go`
 A release is two signed annotated tags at one commit, `v<version>` and `api/v<version>`, which the maintainer cuts; `release.yml` runs on `v<version>` and publishes the images and the chart ([releases-and-support](docs/decisions/releases-and-support.md)).
 `make release-check` reads GitHub with `GITHUB_TOKEN`, else with the signed-in GitHub CLI's.
 
-1. Merge the pull request that names `--version <version>` in the install commands of `README.md` and `docs/README.md` and in the upgrade command of `docs/operations.md`.
+1. Merge the pull request that names `--version <version>` in the install commands of `README.md`, `docs/README.md` and `docs/getting-started.md` and in the upgrade command of `docs/operations.md`.
    It is the last merge before the tag: every nightly must have passed at the commit that gets the tag, and a later merge moves `main` past it.
    Until the release is out, `main`'s docs name a version that does not exist yet.
 2. Run `make release-check TAG=v<version> COMMIT=<commit>`, `<commit>` being that merge.
@@ -58,6 +58,8 @@ A release is two signed annotated tags at one commit, `v<version>` and `api/v<ve
    Once `main` has moved past the commit, a dispatch runs at the new head: re-run a red nightly of the commit with `gh run rerun <id>` instead.
 3. Tag the commit: `git tag -s -m v<version> v<version> <commit>` and `git tag -s -m api/v<version> api/v<version> <commit>`.
 4. Run `make release-check TAG=v<version> COMMIT=<commit>` until it passes, then `git push --atomic origin v<version> api/v<version>`.
+   `site.yml` publishes docs.lodia.io once `release.yml` has succeeded.
+5. Move the version on the front page, in [`lodia-io/lodia.io`](https://github.com/lodia-io/lodia.io).
 
 The four packages `lodia`, `lodia-signer`, `lodia-tunnel` and `charts/lodia` take the repository's visibility, public, when a run's push creates them ([releases-and-support](docs/decisions/releases-and-support.md)).
 A run that finds any of them private stops at the anonymous pull: make it public in its package settings (Danger Zone, Change visibility), then re-run the job on the same tag.

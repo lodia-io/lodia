@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block announce %}
+  Lodia is alpha: its API changes without migrations until its freeze is announced.
+  <a href="https://github.com/lodia-io/lodia/releases">Releases</a>
+{% endblock %}
+{% block libs %}
+  {{ super() }}
+  {% if 'class="mermaid"' in page.content %}<script src="{{ 'assets/mermaid.min.js' | url }}"></script>{% endif %}
+{% endblock %}

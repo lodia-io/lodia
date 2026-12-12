@@ -79,6 +79,11 @@ RELEASE_WORKFLOW = $(GITHUB_REPO)/.github/workflows/release.yml
 VERIFY_IDENTITY = --certificate-identity https://github.com/$(RELEASE_WORKFLOW)@refs/tags/$(TAG) --certificate-oidc-issuer https://token.actions.githubusercontent.com
 VERIFY_ATTESTATION = -R $(GITHUB_REPO) --signer-workflow $(RELEASE_WORKFLOW) --source-ref refs/tags/$(TAG)
 DRUID_SUM = $(CURDIR)/charts/etcd-druid.sha256
+SITE_DIR ?= work/docs
+SITE_COMMIT ?= $(shell git rev-parse HEAD)
+# The major Zensical's theme asks unpkg.com for; the site carries it, so that a page asks no other host.
+MERMAID_VERSION = 12.4.1
+MERMAID_SHA256 = 9b5293fd4b93ee841010d1089147c585d2a29a7f9605070d2a0d8d3c32f90820
 SHA256 = $(shell sha256sum --strict --help > /dev/null 2>&1 && echo sha256sum || echo shasum -a 256)
 define check-druid-sum
 cd $(1)/charts && $(SHA256) --check --strict $(DRUID_SUM) || { echo "the etcd-druid chart that helm dependency build vendored is not the one charts/etcd-druid.sha256 names"; exit 1; }
@@ -312,6 +317,16 @@ verify-release: ## the release's images built with no push, its chart packaged w
 	$(MAKE) --no-print-directory release-images TAG=$(TAG) KO_PUSH=false RELEASE_DIR=$(RELEASE_DIR)
 	$(MAKE) --no-print-directory release-chart TAG=$(TAG) RELEASE_DIR=$(RELEASE_DIR)
 	$(MAKE) --no-print-directory release-render-check CHART=$(RELEASE_DIR)/lodia-$(CHART_VERSION).tgz RELEASE_DIR=$(RELEASE_DIR)
+
+.PHONY: site
+site: ## build docs.lodia.io into $(SITE_DIR)/site from docs/ as it is in the tree, with the links that leave it at SITE_COMMIT; a link, an anchor or a picture that leads nowhere fails it
+	rm -rf $(SITE_DIR) && mkdir -p $(SITE_DIR)/hack
+	go run ./hack/sitelinks $(SITE_COMMIT) $(SITE_DIR)/docs
+	cp mkdocs.yml $(SITE_DIR) && cp -R hack/site $(SITE_DIR)/hack
+	curl -fsSL -o $(SITE_DIR)/docs/assets/mermaid.min.js https://unpkg.com/mermaid@$(MERMAID_VERSION)/dist/mermaid.min.js
+	echo "$(MERMAID_SHA256)  $(SITE_DIR)/docs/assets/mermaid.min.js" | $(SHA256) --check --strict
+	python3 -m venv $(SITE_DIR)/venv && $(SITE_DIR)/venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r hack/site/requirements.txt
+	$(SITE_DIR)/venv/bin/zensical build --strict -f $(SITE_DIR)/mkdocs.yml
 
 .PHONY: verify
 verify: ## the check that says a change is done
