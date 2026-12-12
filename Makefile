@@ -79,7 +79,7 @@ RELEASE_WORKFLOW = $(GITHUB_REPO)/.github/workflows/release.yml
 VERIFY_IDENTITY = --certificate-identity https://github.com/$(RELEASE_WORKFLOW)@refs/tags/$(TAG) --certificate-oidc-issuer https://token.actions.githubusercontent.com
 VERIFY_ATTESTATION = -R $(GITHUB_REPO) --signer-workflow $(RELEASE_WORKFLOW) --source-ref refs/tags/$(TAG)
 DRUID_SUM = $(CURDIR)/charts/etcd-druid.sha256
-SHA256 = $(shell command -v sha256sum > /dev/null && echo sha256sum || echo shasum -a 256)
+SHA256 = $(shell sha256sum --strict --help > /dev/null 2>&1 && echo sha256sum || echo shasum -a 256)
 define check-druid-sum
 cd $(1)/charts && $(SHA256) --check --strict $(DRUID_SUM) || { echo "the etcd-druid chart that helm dependency build vendored is not the one charts/etcd-druid.sha256 names"; exit 1; }
 endef
