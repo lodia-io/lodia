@@ -1,0 +1,89 @@
+# Run a first cluster on kind
+
+In a few minutes, on one machine with Docker: a management cluster on kind, Lodia in it, and a control plane that answers.
+Nothing here is for production; [Installation](README.md#installation) says what a real management cluster needs.
+
+You need Docker, [kind](https://kind.sigs.k8s.io/), `kubectl` and `helm`.
+
+## 1. A management cluster
+
+```sh
+kind create cluster --name lodia --kubeconfig lodia.kubeconfig
+export KUBECONFIG=$PWD/lodia.kubeconfig
+```
+
+## 2. Lodia
+
+```sh
+helm install lodia oci://ghcr.io/lodia-io/charts/lodia --version 0.1.0-alpha.3 \
+  -n lodia-system --create-namespace --wait
+```
+
+Then say once how every cluster's etcd is stored, in `class.yaml`:
+
+```yaml
+apiVersion: lodia.io/v1alpha1
+kind: DatastoreClass
+metadata:
+  name: default
+  annotations:
+    lodia.io/is-default-class: "true"
+spec:
+  storage:
+    size: 8Gi
+```
+
+```sh
+kubectl apply -f class.yaml
+```
+
+## 3. A control plane
+
+In `demo.yaml`:
+
+```yaml
+apiVersion: lodia.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: demo
+  namespace: demo
+spec:
+  version: v1.37.4
+  endpoint:
+    nodePort: {}
+  networking:
+    serviceCIDRs: [10.96.0.0/16]
+    podCIDRs: [10.244.0.0/16]
+```
+
+```sh
+kubectl create namespace demo
+kubectl apply -f demo.yaml
+kubectl -n demo wait controlplane/demo --for=condition=Ready --timeout=5m
+kubectl -n demo get pods
+```
+
+One `ControlPlane` is four pods: a kube-apiserver, a controller manager, a scheduler and an etcd of its own.
+
+## 4. Talk to it
+
+```sh
+kubectl -n demo get secret demo-admin-kubeconfig \
+  -o jsonpath='{.data.kubeconfig}' | base64 -d > demo.kubeconfig
+docker run --rm --network kind -v "$PWD:/w" registry.k8s.io/kubectl:v1.37.4 \
+  --kubeconfig /w/demo.kubeconfig get namespaces
+```
+
+`kubectl` runs in a container here because the endpoint is an address on Docker's network `kind`, which a Mac or Windows host does not reach.
+
+## 5. Clean up
+
+```sh
+kind delete cluster --name lodia --kubeconfig lodia.kubeconfig
+```
+
+## Next
+
+- [Installation](README.md#installation): what a management cluster needs, and how to verify a release.
+- [The `ControlPlane` reference](api/controlplane.md) and the [examples](api/examples/README.md).
+- [Nodes join with `kubeadm join`](decisions/nodes-join-with-kubeadm.md): how a machine of yours joins a cluster.

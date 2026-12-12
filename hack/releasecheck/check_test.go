@@ -46,6 +46,7 @@ func goodFiles(version string) map[string]string {
 		chartFile:                           "apiVersion: v2\nname: lodia\nversion: 0.0.0-dev\nappVersion: 0.0.0-dev\n",
 		"README.md":                         installCommand(version),
 		"docs/README.md":                    "# Lodia\n\n" + installCommand(version),
+		"docs/getting-started.md":           "# Get started\n\n" + installCommand(version),
 		"docs/operations.md":                "## Upgrading Lodia\n\n" + upgradeCommand(version),
 	}
 }
@@ -549,6 +550,9 @@ func TestTheTagCheckRefuses(t *testing.T) {
 			w.files["README.md"] = "helm install lodia chart --version v0.1.0-alpha.1\n"
 		}, want: "README.md at"},
 		{name: "a docs README that is gone", change: func(w *world) { delete(w.files, "docs/README.md") }, want: "docs/README.md"},
+		{name: "a quick start that does not name the version", change: func(w *world) {
+			w.files["docs/getting-started.md"] = "helm install lodia charts/lodia\n"
+		}, want: "docs/getting-started.md at"},
 		{name: "an operations doc that does not name the version", change: func(w *world) {
 			w.files["docs/operations.md"] = "## Upgrading Lodia\n\nhelm upgrade lodia oci://ghcr.io/lodia-io/charts/lodia -n lodia-system\n"
 		}, want: "docs/operations.md at"},
