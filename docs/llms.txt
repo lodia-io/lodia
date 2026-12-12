@@ -1,0 +1,32 @@
+# Lodia
+
+> Lodia runs hosted Kubernetes control planes: each cluster's API server, controller manager, scheduler and etcd as pods on one management cluster, described by one `ControlPlane` object. Worker nodes join from anywhere with `kubeadm join`.
+
+Lodia is alpha: its API changes without migrations until its freeze is announced.
+Every feature is open source under the Apache License 2.0; there is no paid edition.
+
+## Docs
+
+- [Overview](https://docs.lodia.io/): the objects, the controllers, a tenant's namespace, networking and installation
+- [Get started](https://docs.lodia.io/getting-started/): a first cluster on kind, on one machine with Docker
+- [ControlPlane reference](https://docs.lodia.io/api/controlplane/): every field, its conditions and their reasons
+- [Examples](https://docs.lodia.io/api/examples/): manifests of a single and a highly available control plane, load balancers, OIDC, a backup, a rotation and a kubeconfig request
+- [Operations](https://docs.lodia.io/operations/): upgrades, backups, alerts, capacity and the runbooks
+
+## How it works
+
+- [Every tenant has its own etcd](https://docs.lodia.io/decisions/dedicated-etcd-by-default/): run by etcd-druid, one member or three
+- [Nodes join with kubeadm](https://docs.lodia.io/decisions/nodes-join-with-kubeadm/): nothing of Lodia's is installed on a node to join it
+- [A minor step is rehearsed first](https://docs.lodia.io/decisions/rehearse-a-minor-step/): a copy of the API server at the next minor lists every resource before anything rolls
+- [A lost link evicts nothing](https://docs.lodia.io/decisions/controller-manager-hold/): while most nodes are silent, Lodia holds the controller manager's lease
+- [Backups that restore](https://docs.lodia.io/decisions/restore-replaces-the-source/): a new control plane starts from a sealed backup and takes the source's place
+
+## Source
+
+- [lodia](https://github.com/lodia-io/lodia): the operator, its Helm chart and its tests
+- [cluster-api-provider-lodia](https://github.com/lodia-io/cluster-api-provider-lodia): the Cluster API control plane provider
+
+## Optional
+
+- [Roadmap](https://docs.lodia.io/roadmap/): the phases, and how each is verified
+- [What came before](https://docs.lodia.io/analysis/): what Lodia learned from the other hosted control plane projects

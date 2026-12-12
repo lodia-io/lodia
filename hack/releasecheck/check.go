@@ -26,7 +26,7 @@ const (
 	success   = "success"
 )
 
-var installDocs = []string{"README.md", "docs/README.md", "docs/operations.md"}
+var installDocs = []string{"README.md", "docs/README.md", "docs/getting-started.md", "docs/operations.md"}
 
 type Run struct {
 	ID         int64

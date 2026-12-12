@@ -1,0 +1,64 @@
+site_name: Lodia
+site_url: https://docs.lodia.io/
+site_description: Hosted Kubernetes control planes, as pods on one management cluster.
+docs_dir: docs
+site_dir: site
+repo_url: https://github.com/lodia-io/lodia
+repo_name: lodia-io/lodia
+edit_uri: edit/main/docs/
+copyright: Apache License 2.0
+
+theme:
+  name: material
+  custom_dir: hack/site/overrides
+  favicon: assets/lodia-icon-small.svg
+  font: false
+  palette:
+    - scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: lucide/sun
+        name: Light theme
+    - scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: lucide/moon
+        name: Dark theme
+  features:
+    - navigation.top
+    - navigation.footer
+    - toc.follow
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+
+extra:
+  homepage: https://lodia.io/
+
+plugins:
+  - search
+  - awesome-nav
+
+extra_css:
+  - assets/lodia.css
+
+validation:
+  invalid_links: true
+  invalid_link_anchors: true
+
+markdown_extensions:
+  - toc:
+      permalink: true
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
+  - tables
+  - admonition
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.highlight
