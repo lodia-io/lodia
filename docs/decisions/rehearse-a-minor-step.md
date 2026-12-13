@@ -5,15 +5,15 @@ Decided 2026-11-20.
 ## Decision
 
 Before a minor step Lodia starts one pod beside the tenant: an API server of the next version over a fresh snapshot of the tenant's etcd.
-The step goes on only if that copy starts and can read everything that the tenant can.
+The step goes on only if that copy starts and can list the tenant's objects.
 Then comes the `Backup`, then the [roll](upgrade-order.md).
 
 The copy is the render of the tenant's own API server at the next version, and only this differs:
 
 - its etcd is in the pod, restored from the snapshot, and never compacts;
-- it calls no admission webhook, and has neither konnectivity-server nor lodia-tunnel;
+- it calls no admission webhook, and has no konnectivity-server, no gate that waits for one and no lodia-tunnel;
 - it loads the audit policy and records nothing;
-- of the probes only a readiness probe is left, and its termination message quotes its log;
+- of the probes only a readiness probe is left, it has no `preStop` sleep, and its termination message quotes its log;
 - it is one Pod that no Service selects, without a limit on its ephemeral storage, and gone after 15 minutes at the latest.
 
 An edit of `spec` is rehearsed again at once, even after the `Backup`, which then still counts.
@@ -44,7 +44,7 @@ At most `fleet.maxConcurrentRehearsals` copies run at a time, five by default, a
 ## Consequences
 
 - What [the copy cannot find](../concepts/rehearsed-upgrades.md#what-the-copy-cannot-find) still stops the real step, such as a webhook that refuses the next version's first writes.
-  An API that the next version no longer serves is only named in the verdict.
+- What the copy cannot read is only named in the verdict: an API that the next version no longer serves, an aggregated one, and a CRD that a webhook converts.
 - For its minute the copy holds the tenant's Secrets, and a copy of its data on the node's disk.
 
 ## Code

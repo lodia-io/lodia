@@ -13,8 +13,9 @@ Without a window it waits for the slot alone.
 | a credential rotation that the owner started | at once |
 | a new release of Lodia, or an operator setting that it renders from | in the window |
 | an edit of the `DatastoreClass` | in the window: a class is shared, and an edit can restart the etcd of every tenant on it |
+| new keys for the class's bucket | at once, and nothing restarts |
 | a newer patch, with `autoUpdate.kubernetesVersion` | in the window |
-| a ServiceAccount issuer that may leave [after its year](service-account-issuer.md) | with the next roll that has another reason |
+| a ServiceAccount issuer that may leave [after its year](service-account-issuer.md) | with the next release, the next change of issuer, or a JWT authenticator that names it |
 | a renewed certificate that a component reads only at its start | at once, but while a release waits, only etcd's does, and the control plane's comes with the release |
 | an etcd member that came back from snapshots or empty | at once |
 | a [loss of client trust](trust-ends-with-a-restart.md), such as the end of an old client CA | at once, the API server alone |

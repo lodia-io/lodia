@@ -1,4 +1,4 @@
-# Every container of a control plane has a memory limit, and Go is told of it
+# By default every container of a control plane has a memory limit, and Go is told of it
 
 Decided 2026-12-02.
 

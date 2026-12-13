@@ -4,7 +4,8 @@ Decided 2026-10-25.
 
 ## Decision
 
-- **The schema of a CRD checks its objects**, with CEL rules and OpenAPI constraints, and fills in every default that depends on nothing else.
+- **The schema of a CRD checks its objects**, with CEL rules and OpenAPI constraints.
+  It fills in defaults too, but none below an object that is absent, so a controller repeats them.
 - **What a schema cannot see, an admission policy of the chart checks.**
   That is who may ask for a kubeconfig or a rotation, who may write the documents of the public discovery, and whether a deletion is confirmed.
 - **What depends on another object is accepted, and reported if it is wrong.**
@@ -31,13 +32,14 @@ Decided 2026-10-25.
 
 - Some specs that cannot work are accepted, and only `status` says so.
 - A policy without its binding admits everything, and so does a binding without its policy ([policy_source.go](https://github.com/kubernetes/kubernetes/blob/v1.35.10/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/generic/policy_source.go#L296-L322)).
-  So a controller that relies on one first sees that both are in force, and does nothing until they are.
+  So a controller that relies on one first sees that both are in force.
+  A request that was created before they were is refused for good, since no policy has checked it.
 - An administrator of the management cluster can take any policy away, and [is trusted](who-is-trusted.md) not to.
 - `strategy: None` changes only `apiVersion` ([versioning](https://github.com/kubernetes/website/blob/snapshot-initial-v1.37/content/en/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definition-versioning.md#L44-L50)).
   So the shape that `v1alpha1` has when it is frozen stays for good, but for additions.
 
 ## Code
 
-- `api/v1alpha1/*_types.go` — the rules and the defaults, as markers, held by `test/api/validation_test.go`.
+- `api/v1alpha1/*_types.go` — the rules and the defaults, as markers, held by `validation_test.go` and `credentialrotation_test.go` in `test/api`.
 - `api/policies/`, `charts/lodia/templates/discovery.yaml` — the policies, held by `policy_test.go`, `credentialrotationpolicy_test.go` and `discovery_test.go` in `test/api`.
 - `internal/admissionpolicy` — when a policy is in force.

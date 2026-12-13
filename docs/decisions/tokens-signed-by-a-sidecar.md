@@ -24,7 +24,7 @@ Decided 2026-10-25.
 - A rotation of the key, which is not built, needs three writes of that one Secret and no restart: publish the new key, sign with it, drop the old one.
   Before the new key signs, every replica has to publish it, and [the public documents](public-discovery.md) for an hour.
   Before the old one goes, the owner has to say so, since a token can live for a year.
-- Secrets of the type `kubernetes.io/service-account-token` stay empty, since the controller manager would need the key to fill them.
+- Secrets of the type `kubernetes.io/service-account-token` stay empty: the controller manager fills them only with the key ([service_accounts.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/cmd/kube-controller-manager/app/service_accounts.go#L49-L52)).
   `kubectl create token` takes their place.
 - The signer lets a token live for 8,760 hours at most, and the time that an old issuer stays accepted is counted from that ([service-account-issuer](service-account-issuer.md)).
 

@@ -41,4 +41,4 @@ Decided 2026-10-25.
 ## Code
 
 - `api/v1alpha1/controlplane_types.go`, `datastore_types.go`, `access_types.go` — the five kinds, from which `make generate` writes the CRDs and [the reference](../reference/api.md).
-- `test/api/validation_test.go` — what each kind takes and refuses.
+- `validation_test.go` and `credentialrotation_test.go` in `test/api` — what each kind takes and refuses.

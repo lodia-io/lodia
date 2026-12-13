@@ -45,7 +45,7 @@ The Service's IP address in `issuer.discoveryURL` is enough only if the provider
 ## When an edit does not take effect
 
 If the edit has an error, `APIServerReady` says `AuthenticationInvalid` and quotes it.
-The API server goes on with what it had.
+The API server goes on with what it had, or without any provider if that would no longer load either.
 
 The API server loads a change only once every provider in the list answers.
 Until then it goes on with what it had, and its log says `failed to update authentication config`.

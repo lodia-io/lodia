@@ -34,7 +34,7 @@ Decided 2026-11-12.
 - The platform's RBAC on the management cluster is the boundary that counts.
 - The confirmation stops an accident, not a person who annotates first, and an administrator of the management cluster can take the policies away.
 - `helm uninstall` takes the policies with it: until the chart is back, nothing refuses a delete.
-- The discovery server is the one pod of Lodia's that faces the internet, behind the platform's proxy.
+- The discovery server is the one pod that both faces the internet and reads the management API.
 
 ## Code
 

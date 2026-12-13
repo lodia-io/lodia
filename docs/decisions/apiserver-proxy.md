@@ -20,7 +20,7 @@ Decided 2026-10-25.
 - kube-apiserver's own reconciler keeps one record for each address, and all replicas of a tenant advertise the same.
   One that stops takes the record away and empties the endpoint ([lease.go](https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/controlplane/reconcilers/lease.go#L227-L234)).
   Every rollout would then refuse the tenant's pods for a while.
-- An EndpointSlice takes only IP addresses ([types.go](https://github.com/kubernetes/kubernetes/blob/v1.37.2/staging/src/k8s.io/api/discovery/v1/types.go#L40-L50)).
+- kube-proxy skips a slice of host names ([types.go](https://github.com/kubernetes/kubernetes/blob/v1.37.2/staging/src/k8s.io/api/discovery/v1/types.go#L40-L50)) and never tries a second address, so Lodia resolves no name into the endpoint.
   Whether a load balancer will report one is not known when the spec is checked, so only an address that the spec names goes in.
 - Without a client certificate anyone who reaches the Gateway could hold all of the tunnel's sessions and lock the pods out.
   It has a CA of its own, since kubelets accept a client of the cluster CA, and the API server one of the client CA.
@@ -32,6 +32,7 @@ Decided 2026-10-25.
 - **A default for IPv6:** a unique local address has to be random ([RFC 4193](https://www.rfc-editor.org/rfc/rfc4193#section-3.2)), and a schema cannot draw one.
   Such a tenant names its own.
 - **TLS that ends on the Gateway:** a Gateway that cannot mix such a listener with passthrough on port 443 refuses them all ([GEP-2643](https://github.com/kubernetes-sigs/gateway-api/blob/v1.6.3/geps/gep-2643/index.md#L407-L408)).
+- **A PROXY header or HTTP CONNECT in place of the second TLS session**, as [Gardener](https://github.com/gardener/enhancements/blob/main/geps/0030-apiserver-proxy/README.md) has it: the Gateway would need filters that the Gateway API does not define.
 - **`KUBERNETES_SERVICE_HOST` set by a webhook:** a webhook in every tenant, and whoever dials the Service needs the proxy all the same.
 - **Envoy or HAProxy as the proxy:** a small Go program does.
 - **One container that holds the address and listens on it:** the first takes `NET_ADMIN`, and a proxy that was broken into would own the node's network.

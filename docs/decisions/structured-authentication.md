@@ -6,9 +6,10 @@ Decided 2026-11-19.
 
 - `spec.apiServer.authentication.jwt` is kube-apiserver's `JWTAuthenticator`, field for field, with bounds on its lists and strings.
 - The API server reaches an issuer [through the tenant's nodes](konnectivity.md), or, with `egressSelectorType: controlplane`, from its own pod.
-- Lodia adds a rule to each authenticator: no token becomes a user or joins a group whose name starts with `system:` or `lodia:`.
+- Lodia adds a rule to each authenticator: a token that maps to a user or a group whose name starts with `system:` or `lodia:` is refused.
 - Workloads writes the file only if kube-apiserver of the newest minor that Lodia runs would load it.
-  Otherwise the API server goes on with what it had, and `APIServerReady` says `AuthenticationInvalid`.
+  Otherwise `APIServerReady` says `AuthenticationInvalid`, and the file stays as it was.
+  If that one would not load either, the API server gets one without any authenticator.
 - An edit restarts nothing, since kube-apiserver loads the file again by itself.
 
 ## Why
@@ -16,7 +17,7 @@ Decided 2026-11-19.
 - Users know upstream's fields, and upstream documents them.
   They are copied and not imported, so that whoever imports Lodia's API module gets neither `k8s.io/apiserver` nor another client-go with it.
 - The tenant's administrator, who is [not trusted](who-is-trusted.md), writes the URL that the API server fetches and the expressions that it runs.
-  Through the nodes the API server reaches only what that person's pods reach anyway, and never the management network.
+  Through the nodes the API server reaches only what that person's pods reach anyway.
   From its own pod it reaches only what [its egress policy](control-plane-pods-locked-down.md) allows.
 - An expression can turn a token into any name, `system:masters` included.
 - kube-apiserver refuses a bad file while it runs, but does not start on one ([authentication.go](https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/kubeapiserver/options/authentication.go#L787-L806)).
@@ -27,6 +28,7 @@ Decided 2026-11-19.
 
 - **kube-apiserver's own flags, or a ConfigMap of the tenant's:** nothing would check the file before it is used.
 - **Fields of Lodia's own:** one more dialect for the same file, which always lacks something that upstream has.
+- **A copy that a generator writes:** its bounds would still be chosen by hand, and a new field would come in unseen with an update.
 - **A check for each minor:** upstream's CEL compiler knows the functions of its own release alone ([compile.go](https://github.com/kubernetes/kubernetes/blob/v1.37.1/staging/src/k8s.io/apiserver/pkg/authentication/cel/compile.go#L75)), so each minor would need a checker of its own.
 - **A `controlplane` entry in the egress configuration:** kube-apiserver would send every webhook that has a URL through it, too ([authentication.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/util/webhook/authentication.go#L62-L71)).
 

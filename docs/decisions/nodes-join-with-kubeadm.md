@@ -28,7 +28,7 @@ Decided 2026-10-25.
 - `kubeadm join` reads `cluster-info` before it has any credentials.
   So that ConfigMap, beside the health paths, is all that the API server shows to anybody.
 - Nodes are upgraded after the control plane, and may be up to three minors older ([upgrade-order](upgrade-order.md)).
-- Machines come from the owner, or from [Lodia's Cluster API provider](https://github.com/lodia-io/cluster-api-provider-lodia), which has a repository of its own.
+- Machines come from the owner or from Cluster API, for which [Lodia's provider](https://github.com/lodia-io/cluster-api-provider-lodia) makes the control plane and no machines.
 
 ## Code
 

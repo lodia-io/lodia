@@ -8,6 +8,7 @@ Decided 2026-10-25.
   Their agents keep a tunnel to the konnectivity-server beside each API server.
   What the API server sends to kubelets, webhooks and aggregated APIs goes back through it.
   Traffic for a kubelet takes the agent on its own node, so nodes need not reach each other.
+  With `agent.mode: Deployment` any agent takes it, so every kubelet has to be reachable from an agent's node.
 - **konnectivity has a Service of its own, which publishes a pod before it is ready and while it stops.**
   The API server's Service follows readiness.
 - **A gate, an init container, holds the start of kube-apiserver** until the konnectivity-server beside it has the tenant's ready agents, for at most a minute.
@@ -30,6 +31,7 @@ Decided 2026-10-25.
 ## Consequences
 
 - A rollout of the API server loses no request, neither from outside the tenant, nor from its pods, nor to its webhooks.
+  That holds for a client that follows `Retry-After`, as client-go does: a replica that drains can answer 503 with it.
 - **What carries the agents' connections has to route on an endpoint's `ready`**, which that Service sets on every pod.
   Envoy Gateway drains a pod that is not serving, whatever `ready` says ([route.go](https://github.com/envoyproxy/gateway/blob/v1.9.3/internal/gatewayapi/route.go#L3374-L3383)).
   So Lodia writes a `BackendTrafficPolicy` that sends them to the Service's own address, until Envoy Gateway goes by `ready` (`todo.md`).

@@ -21,7 +21,8 @@ Decided 2026-10-25.
 ## Why
 
 - A signature without a key leaves no key to guard or to replace.
-- A pushed tag stays, so what is wrong with it has to be found before the push.
+- What a user checks in a signature is the tag, so a tag has to mean one commit for good.
+  What is wrong with it therefore has to be found before the push.
 - The order keeps a release from existing while somebody cannot pull it or verify it.
 - Helm [never upgrades](https://github.com/helm/helm-www/blob/d869ccd3db838b63cee08bffb8400e1a9221c3ee/docs/topics/charts.mdx?plain=1#L1052-L1056) what is in a chart's `crds/`, and with old CRDs the API server [drops](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/#field-pruning) new fields without a word.
   As templates they come with the operator that needs them.

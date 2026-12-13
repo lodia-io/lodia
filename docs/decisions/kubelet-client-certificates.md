@@ -32,7 +32,7 @@ Decided 2026-12-08.
 
 ## Consequences
 
-- An approval cannot be taken back.
+- An approval cannot be taken back ([validation.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/certificates/validation/validation.go#L301-L309)).
   So beside the automatic approver, a platform's could refuse only by being faster.
 - With `csrapproving` off and no approver at work, no node joins, and running ones fall out as their certificates end.
 - A node whose certificate ends while Health [holds the controller manager](controller-manager-hold.md) cannot come back before that ends, since the controller manager is what signs.

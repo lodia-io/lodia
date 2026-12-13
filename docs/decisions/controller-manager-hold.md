@@ -43,7 +43,7 @@ A node is silent once its lease has not changed for 20 seconds by the operator's
 ## Consequences
 
 - During a hold no controller of the controller manager runs: no new ReplicaSets, no garbage collection, no certificates for nodes that join.
-  `Ready` stays true.
+  The hold itself takes nothing from `Ready`.
 - A node that really died is marked 10 seconds later than upstream would.
 - The timings change only together.
   They are constants in `internal/contract`, the schema refuses the flags, and the operator does not start with settings that break the margin.

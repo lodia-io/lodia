@@ -6,7 +6,7 @@ Decided 2026-10-25.
 
 | CA | What it signs | Who trusts it | Life |
 |---|---|---|---|
-| cluster CA | what the control plane serves with, and the certificate that the API server shows to kubelets | every client and every node | 10 years |
+| cluster CA | what the API server, konnectivity and the tunnel serve with, and the certificate that the API server shows to kubelets | every client and every node | 10 years |
 | client CA | the certificates of Lodia, the components and the admin kubeconfig, and the kubelet signer | the API server | 5 years |
 | kubelet signer | the kubelets' client certificates | the API server | a year |
 | request CA | the kubeconfigs of [`KubeconfigRequest`s](short-lived-kubeconfigs.md) | the API server | a year |

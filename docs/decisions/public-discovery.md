@@ -9,7 +9,7 @@ Decided 2026-12-06.
 - Workloads writes the two OIDC documents of that issuer into a ConfigMap, in a namespace of their own.
 - `lodia-tunnel discovery` runs there, can read nothing but them and the policy below, and serves them over plain HTTP behind the platform's own proxy.
 - An admission policy lets nobody but the operator write those ConfigMaps.
-  The server trusts only one that was made at least ten seconds after the policy.
+  The server trusts only one that was made at least ten seconds after the policy and its binding.
 
 ## Why
 
@@ -26,7 +26,7 @@ Decided 2026-12-06.
 - **A bucket:** the operator would hold credentials of the cloud, and know one provider's API.
 - **The documents in the tenant's namespace:** the server that faces the internet would read ConfigMaps in every namespace.
 - **TLS in the server:** a certificate to load again and a load balancer of its own, where the platform has a proxy.
-- **Metrics of the server:** only the operator writes documents, so a refused one is a defect of Lodia's, and the log names it.
+- **Metrics of the server:** only the operator writes documents, so one that stays refused is a defect of Lodia's, and the log names it.
 - **A refusal that holds releases while the documents are not served:** it matters to nobody but the clouds.
 
 ## Consequences
@@ -36,8 +36,8 @@ Decided 2026-12-06.
 - The documents are written on every pass, also for a tenant that waits for its window: they follow PKI's keys, and restart nothing.
 - A tenant changes to its public issuer only once the server has its documents.
   When a quota or a policy that kept them out goes, all tenants that waited restart at once, outside their windows.
-- The server goes by the age of the policy, which an edit does not change.
-  So the policy is deleted and made again, never edited.
+- The server goes by the age of the policy and its binding, which an edit does not change.
+  So either is deleted and made again, never edited.
 - A new ServiceAccount key has to be published for an hour before it signs ([tokens-signed-by-a-sidecar](tokens-signed-by-a-sidecar.md)).
 
 ## Code

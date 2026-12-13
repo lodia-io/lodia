@@ -6,7 +6,7 @@ Decided 2026-12-09.
 
 - A `CredentialRotation` asks for one rotation of one credential.
   PKI writes what it asks into the Secret of the new CA: the object's UID, the time when the old CA leaves, and `Revoke`.
-  From then on it reads that Secret, not the object.
+  From then on it reads that Secret, and of the object only a lowered `gracePeriodSeconds`.
 - So deleting the object stops nothing.
   There is no way back once the new CA signs.
 - That time can only come sooner.

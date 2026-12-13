@@ -4,7 +4,7 @@ Decided 2026-11-28.
 
 ## Decision
 
-A tenant can wait for a release of Lodia for a day or more, and its controllers change nothing meanwhile ([release-by-grant](release-by-grant.md)).
+A tenant can wait for a release of Lodia for a day or more, and its controllers change little meanwhile ([release-by-grant](release-by-grant.md)).
 So they would not notice that a quota, a policy or a webhook no longer refuses a write.
 
 - While a condition of a held controller is not true, or names a refusal, every pass sends the writes of the grant as a dry run and reports the answers.
@@ -40,5 +40,5 @@ So they would not notice that a quota, a policy or a webhook no longer refuses a
 
 - `trial.go` in `internal/controller/workloads` and `internal/controller/datastore`, and `hold` in `internal/controller/tenant/tenant.go`.
 - `internal/apistatus/dryrun.go` — a webhook's "no verdict".
-- `TestAHeldPassTriesTheGrantOnlyUnderARefusal` holds when a pass tries.
+- `TestAHeldPassTriesTheGrantOnlyUnderARefusal` and `TestAHeldPassTriesTheGrantOverAConditionNotTrue` hold when a pass tries.
   `TestARefusalNoDryRunCanTryIsGrantedInTheWindowAndASlot` holds what is granted.

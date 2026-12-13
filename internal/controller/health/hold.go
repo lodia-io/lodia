@@ -63,8 +63,9 @@ type row struct {
 }
 
 // holdOrRelease reads the controller manager's Lease, lists the node Leases
-// and the Nodes, selects a row and makes its write, then reports. A conflict selects the row again from the Lease as it stands then,
-// so that a retry never writes over a holder the table does not allow.
+// and the Nodes, selects a row and makes its write, then reports. A conflict
+// selects the row again from the Lease as it stands then, so that a retry never
+// writes over a holder that row 14 does not allow.
 func (r *NodesReconciler) holdOrRelease(ctx context.Context, cp *lodiav1alpha1.ControlPlane, t *tenant, s *sampling, now time.Time) error {
 	lease, readErr := r.readLease(ctx, t, s)
 	listed := false

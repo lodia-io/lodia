@@ -19,14 +19,15 @@ Decided 2026-12-06.
 - With one restart, a new replica would sign tokens that the older ones refuse ([kops#14201](https://github.com/kubernetes/kops/issues/14201)).
 - A token can live for a year, since kube-apiserver extends the default token of a pod to that ([claims.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/serviceaccount/claims.go#L44-L47)).
 - By default, every issuer is an audience, too ([authentication.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubeapiserver/options/authentication.go#L614-L618)).
-  A change would then move the audience of every token, and every pod would hold one that is good for the clouds which trust the public issuer.
+  A change would then move the audience of every token.
+  Each pod's token would name the public issuer there, which a cloud may be told to accept.
 
 ## Rejected
 
 - **The endpoint as the issuer**, as in [Kubermatic](https://github.com/kubermatic/kubermatic/blob/v2.31.4/pkg/resources/apiserver/deployment.go#L409-L414): see above.
 - **An old issuer for 24 hours**, as in [OpenShift](https://github.com/openshift/cluster-kube-apiserver-operator/blob/2338c31f527f7e15e6a90fad4e36d4aed129d7a9/pkg/operator/serviceaccountissuercontroller/serviceaccountissuer_controller.go#L22-L23): tokens that have not ended would be refused.
 - **A restart to drop an old issuer:** it would come outside the window, for nothing.
-  The issuer leaves with the next change of the pod template that has a reason of its own.
+  It leaves with the next release of Lodia, the next change of issuer, or a JWT authenticator that names it.
 - **A comparison of the render with the stored Deployment, to find such a change:** they always differ, since the API server fills in defaults.
 - **A condition of its own for a change under way:** as a part of `Ready` it would hold back releases.
 

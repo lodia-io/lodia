@@ -4,10 +4,10 @@ Decided 2026-12-10.
 
 ## Decision
 
-When PKI takes a certificate that still counts out of `<cp>-client-ca`, three things follow, in this order:
+When PKI takes a certificate that still counts out of `<cp>-client-ca`, three things happen, in this order:
 
-1. PKI writes the time on that Secret, as the annotation `lodia.io/client-trust-reduction-time`.
-2. Workloads copies it into the API server's pod template, which restarts every replica: at once, [outside the window](upgrades-and-maintenance-windows.md), and also on a tenant that waits for a release.
+1. The write that takes it out also puts its time on that Secret, as the annotation `lodia.io/client-trust-reduction-time`.
+2. Workloads copies that time into the API server's pod template, which restarts every replica: at once, [outside the window](upgrades-and-maintenance-windows.md), and also on a tenant that waits for a release.
 3. Once no older pod is left and five minutes have passed since that time, PKI writes the bundle into the tenant's copy of it.
    That is `client-ca-file` in the ConfigMap `kube-system/extension-apiserver-authentication`.
 
@@ -29,7 +29,7 @@ Only then is a rotation `Completed`.
 
 - **What counts is a root, expired or not, and any other certificate that has not expired.**
   A request CA that was replaced more than a day ago does not count, since nothing that it signed is valid any more.
-  So a routine renewal restarts nothing.
+  So the routine renewal of a kubelet signer or of the request CA restarts nothing.
   The end of a request CA's rotation always counts, and so does a bundle that was lost, since nobody can tell what it held.
 - **Each certificate in the bundle is trusted by itself**, a root or not ([dynamic_cafile_content.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/server/dynamiccertificates/dynamic_cafile_content.go#L269-L281)).
   A kubelet signer that stays there is trusted without its CA.

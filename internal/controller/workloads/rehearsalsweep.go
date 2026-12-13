@@ -61,9 +61,7 @@ const (
 	maxFindings = 5
 
 	discoveryAccept = "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList"
-	// tableAccept asks for rows without their objects: 500 objects with 256 KiB
-	// of annotations each would pass tenantclient.MaxResponseBytes.
-	tableAccept = "application/json;as=Table;v=v1;g=meta.k8s.io"
+	tableAccept     = "application/json;as=Table;v=v1;g=meta.k8s.io"
 )
 
 var (
@@ -591,6 +589,9 @@ type table struct {
 	rows       int
 }
 
+// readTable asks for rows without their objects: each brings its metadata by
+// default, and 500 with 256 KiB of annotations each would pass
+// tenantclient.MaxResponseBytes.
 func readTable(pass context.Context, c *tenantclient.Client, path, token string) (*table, error) {
 	body, err := read(pass, c, path, tableAccept, "limit", strconv.Itoa(listPage), "includeObject", "None", "continue", token)
 	page, err := tenantclient.Decode(body, err, tableOf)

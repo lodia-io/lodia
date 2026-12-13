@@ -36,7 +36,7 @@ Decided 2026-10-27.
 
 ## Consequences
 
-- The controller manager that waits counts as available.
+- The controller manager that waits counts as available in `APIServerReady`.
   Otherwise each would wait for the next: `AccessReady` for `APIServerReady`, the addons for `AccessReady`, the release for the addons, and `APIServerReady` for the release.
 - The restored cluster keeps the UID of the source's `kube-system`, which some tools take for the cluster's ID.
 - `extraArgs` refuses the flags that would move etcd's keys, since the clean-up names them.

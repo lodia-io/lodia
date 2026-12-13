@@ -16,7 +16,7 @@ A `CredentialRotation` replaces [the client CA](a-ca-for-each-purpose.md) in the
 Then both CAs are trusted until the grace that was asked for is over, and at least until the last kubeconfig that PKI wrote is fifteen minutes old.
 
 The nodes keep working, since the new CA certifies the old kubelet signers for another 30 days.
-With `kubeletCertificates: Revoke` it does not, and every node has to join again.
+With `kubeletCertificates: Revoke` it does not, and every node that still shows a certificate of an old signer has to join again.
 
 A new request CA signs as soon as the bundle holds it, and the old ones leave at the end of the grace.
 No other rotation is built.
@@ -24,7 +24,7 @@ No other rotation is built.
 ## Why
 
 - The controller manager signs with a new signer as soon as its file changes ([dynamic_serving_content.go](https://github.com/kubernetes/kubernetes/blob/v1.37.1/staging/src/k8s.io/apiserver/pkg/server/dynamiccertificates/dynamic_serving_content.go#L151-L200)).
-  An API server trusts it only once the kubelet has updated the mounted bundle, about a minute later ([secret.md](https://github.com/kubernetes/website/blob/snapshot-initial-v1.37/content/en/docs/concepts/configuration/secret.md?plain=1#L538-L553)).
+  An API server trusts it only once the kubelet has updated the mounted bundle, about a minute later ([secret.md](https://github.com/kubernetes/website/blob/snapshot-initial-v1.37/content/en/docs/concepts/configuration/secret.md?plain=1#L538-L553), [defaults.go](https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/kubelet/apis/config/v1beta1/defaults.go#L76-L77)).
   In one pass, a node that joins or renews in between would be refused.
   Five minutes leave room for a slow kubelet.
 - A kubelet shows its certificate until it expires ([certificate_manager.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/client-go/util/certificate/certificate_manager.go#L392-L400)), after 30 days at most, and gets no other one while it is refused.
@@ -53,7 +53,7 @@ No other rotation is built.
     - **Encryption key:** every API server knows the new key before it comes first, and every Secret is rewritten before the old one goes.
     - **The CAs of etcd, the front proxy and the tunnel:** the new one is trusted first.
       At the end the tunnel restarts, since it checks a certificate only when a session opens.
-    - **Cluster CA:** the owner first adds the new one on every node, so this is the one rotation that needs people.
+    - **Cluster CA:** the owner first adds the new one on every node.
 
 ## Code
 

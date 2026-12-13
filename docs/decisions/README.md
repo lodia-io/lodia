@@ -24,7 +24,7 @@ A change of mind changes the file, and git keeps the old text.
 
 - [component-per-deployment](component-per-deployment.md) — each component runs in a Deployment of its own.
 - [control-plane-pods-locked-down](control-plane-pods-locked-down.md) — Pod Security `restricted`, and egress to named destinations only.
-- [control-plane-memory-limits](control-plane-memory-limits.md) — every container has a memory limit, and Go knows it.
+- [control-plane-memory-limits](control-plane-memory-limits.md) — by default every container has a memory limit, and Go knows it.
 - [scheduler-configuration](scheduler-configuration.md) — kube-scheduler runs with a configuration file of Lodia's.
 - [audit](audit.md) — a tenant's audit policy is in its `ControlPlane`, and its events go to a container's log.
 - [control-plane-logs](control-plane-logs.md) — the platform's collector ships the logs, by names that Lodia promises.

@@ -6,11 +6,12 @@ Decided 2026-12-01.
 
 - **One package builds every client of an object store.**
   The Datastore controller and the backup reconciler call its `Delete`, and their tests give them a fake.
-- **A client takes its credentials from the class's Secret alone,** read as etcd-backup-restore reads it.
+- **A client takes its credentials from the store's Secret alone,** the class's or its copy in the tenant's namespace, read as etcd-backup-restore reads it.
   The SDK's default chain is never used: no environment, no file, no identity of the machine.
 - **`Delete` takes only a prefix that ends in an object's own UIDs.**
   It refuses the call as soon as the store lists a key outside it.
 - **A prefix is empty only when a listing says so,** with old versions and unfinished uploads in it, and only when the answer is the listing that was asked for.
+  A bucket that the store calls gone counts as empty, too: either nothing is left, or the endpoint is another store's and the snapshots stay.
 - **At most three calls run at once in the operator, each for 30 seconds at most.**
 - **S3 and compatible stores only.**
   On others the snapshots stay ([Delete a cluster](../guides/delete.md#what-happens-to-the-data)).

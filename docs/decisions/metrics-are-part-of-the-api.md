@@ -11,6 +11,7 @@ Decided 2026-10-26.
   Until the first real user's tenant it changes in place.
   After that a new name comes beside the old one, which stays for one minor.
   Once `v1alpha1` is frozen, metrics are only added.
+  Of controller-runtime's metrics Lodia promises the values of the label `controller` alone, so a new name for a controller is such a change, too.
 - **One collector builds them from the operator's cache at every scrape, in the leader alone.**
 - **etcd is sampled, not scraped:** once a minute Lodia asks each member for its size, its leader and its alarms.
 - **Every change of a condition's status or reason is one event.**
@@ -20,7 +21,8 @@ Decided 2026-10-26.
 ## Why
 
 - Platforms build rules and dashboards of their own on these names, and a rename breaks them without an error.
-- What is built at the scrape cannot drift from `status`, and a new leader has all of it at once.
+- What is built at the scrape cannot drift from `status`, and a new leader has it at once.
+  Only etcd's samples and the counts of silent nodes start anew, since they are in the leader's memory.
 - etcd serves its metrics behind a client certificate ([etcdconfig.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/component/configmap/etcdconfig.go#L136-L146)), and one that may scrape may also read every key.
   The backup sidecar serves its own beside the calls that start snapshots ([httpAPI.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/server/httpAPI.go#L137-L144)).
   So a platform that wants them [opens them itself](../operate/monitor.md#etcds-own-metrics).

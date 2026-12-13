@@ -11,7 +11,7 @@ Two revisions are equal or different, never older or newer.
 **The hold.**
 Workloads, Tenant and the Datastore controller render a tenant with the running revision only once Lifecycle has written it to `status.target.operatorRevision`.
 Until then they create what is missing and leave the rest as it is.
-Only what cannot wait goes through: [repairs](upgrades-and-maintenance-windows.md), renewed certificates of etcd and of the tunnel, and the public discovery documents.
+What cannot wait goes through: [repairs](upgrades-and-maintenance-windows.md), renewed certificates of etcd and of the tunnel, new keys for a class's bucket, and the public discovery documents.
 
 **The grant.**
 An edit of the tenant's `DatastoreClass` and an automatic patch wait in the same way.

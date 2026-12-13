@@ -26,7 +26,7 @@ Decided 2026-10-25.
 - **An operator for each tenant:** strong isolation, for one more pod a tenant.
   [Maintenance windows](upgrades-and-maintenance-windows.md) give most of it.
 - **controller-runtime's `EnableReadYourWritesConsistency` in place of the live reads below:** it starts an informer for every kind that is written ([consistency.go](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.2/pkg/client/consistency.go#L124-L143)).
-  The data of every Secret would then be in memory.
+  And it knows only the client's own writes: not those of the leader before it, nor that an object of the same name is a new one.
 
 ## Consequences
 
@@ -39,16 +39,18 @@ Decided 2026-10-25.
   So a message holds nothing that differs from pass to pass, such as the time, and a pass that changes nothing writes nothing.
 - **The cache holds Lodia's own kinds, Gateways and their routes, and of the rest only what carries Lodia's label**, without the data of Secrets.
   Of anything else it says that there is none, so a controller reads that uncached.
+  Of Pods it holds only the copies that rehearse a minor step, so a cached list of a component's Pods is empty, without an error.
   A cached read of one more kind starts an informer, which the suites refuse (`ReaderFailOnMissingInformer`).
 - No event tells of a change outside the cache.
   So a wait on a Node, a volume claim or somebody else's object looks again by itself, within a minute.
 - An object under Lodia's name that nobody owns is adopted.
-  The exceptions are an `Etcd` and its volumes, which could start a tenant on another's data, and the Secrets of [a restored tenant](restore-replaces-the-source.md).
+  The exceptions are an `Etcd` and its volumes, which could start a tenant on another's data, the copied keys of a `Backup`, and the Secrets of [a restored tenant](restore-replaces-the-source.md).
 
 ## Code
 
 - `internal/operator` — the manager, its cache and the controllers.
 - `api/v1alpha1/names.go`, `internal/contract` — the names that they share, those that an importer may rely on in the first.
 - `internal/live`, `internal/statusapply`, `internal/ownership` — the live reads, the writes of `status`, and whose an object is.
-- `internal/controller/writers_test.go` — one writer for each condition and field.
+- `internal/controller/writers_test.go` — one writer for each condition, and for each field that its run writes.
+  Eight of the fields it never sees written, such as `nodes`.
 - `test/fleet/lag_test.go` — every controller on a cache that is a second behind.

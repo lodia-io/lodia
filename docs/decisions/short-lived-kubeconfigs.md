@@ -35,7 +35,7 @@ Decided 2026-10-30.
   So Lodia answers only a request that was created ten seconds after the policy and its binding.
 - Whoever may ask in others' names acts as any `lodia:user:…` of that tenant, with all that its RBAC gives them.
 - Deleting a request revokes nothing.
-  A [rotation](../guides/rotate-credentials.md) of the request CA ends every such kubeconfig of the tenant at once.
+  A [rotation](../guides/rotate-credentials.md) of the request CA ends every such kubeconfig of the tenant, once the grace that it asks for is over.
 - Lodia logs the SHA-256 of each certificate, which the tenant's audit log has as the user's `credential-id` ([x509.go](https://github.com/kubernetes/kubernetes/blob/v1.35.10/staging/src/k8s.io/apiserver/pkg/authentication/request/x509/x509.go#L285-L299)).
 - What `View` reads is written out, never aggregated, so that only the tenant's administrator can widen it.
 - A kubectl plugin for these steps is not built.

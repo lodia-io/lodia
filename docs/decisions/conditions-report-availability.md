@@ -13,12 +13,14 @@ Decided 2026-10-30.
   A True one takes the refusal's reason, and its message ends with the refusal.
   It goes on describing the generation it had, so the edit does not read as taken up.
   If what it reports does not exist yet, the refusal is the whole condition, and it is False.
+  `CertificatesReady` is the exception: it turns False as soon as one Secret cannot be written, or another owner keeps one.
 - **Lifecycle computes `Ready` from the others**, and nothing in it waits for a node.
 
 ## Why
 
-- A rollout starts a new pod before it stops an old one, and never stops serving.
+- A rollout that starts a new pod before it stops an old one never stops serving.
   A `Ready` that dropped for it would report an outage that is not there.
+  A single etcd member has no second one, so its roll is an outage, and `Ready` shows it.
 - Cluster API asks the same of a control plane's `Available` ([contract](https://github.com/kubernetes-sigs/cluster-api/blob/v1.14.3/docs/book/src/developer/providers/contracts/control-plane.md#L756-L759)).
 - A refusal waits for the platform or the owner to mend it while the tenant serves, so it must not page as an outage.
   `Progressing` says that the change has failed, which has [an alert of its own](../operate/alerts.md#lodiaupgradefailed).
@@ -31,13 +33,15 @@ Decided 2026-10-30.
 ## Consequences
 
 - `Ready` can be True under the reason of a refusal.
-- What Lodia stops on purpose counts as available: the controller manager of a tenant that is [restored and not yet released](restore-replaces-the-source.md), or [held](controller-manager-hold.md).
+- In `APIServerReady` what Lodia stops on purpose counts as available: the controller manager of a tenant that is [restored and not yet released](restore-replaces-the-source.md), or [held](controller-manager-hold.md).
+  `ControllersLeading`, and with it `Ready`, stays False until the restored tenant is released.
 - No controller reads a message to decide something: the reason and the status say it all.
   So a new refusal needs a reason of its own, and a place in `contract.Refusals`, or Lifecycle does not stop for it.
 
 ## Code
 
-- `internal/statusapply` — `Refusing` and `Described`, with which every writer reports a refusal.
+- `internal/statusapply` — `Refusing` and `Described`, with which the writers report a refusal.
+  Tenant does it with `standing`, in its own `tenant.go`.
 - `internal/contract/names.go` — `Refusals`, the reasons that stand for one.
 - `internal/controller/lifecycle/lifecycle.go` — what `Ready` is made of, and in which order.
   `TestReadyStaysTrueWhileTheWritersTakeAChangeUp` and `TestReadyTrueTakesTheFirstRefusalAmongItsInputs` hold it.

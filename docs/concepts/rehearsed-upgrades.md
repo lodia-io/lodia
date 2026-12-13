@@ -32,6 +32,8 @@ Otherwise Lodia tries again by itself every 10 to 20 minutes.
 - A webhook of yours that refuses what the new version writes when it starts: the copy reaches no webhook.
 - A workload or an add-on that uses an API the new version no longer serves.
 - A backup that does not restore.
+- Objects that the copy does not list: those of an aggregated API, and of a CRD that a webhook converts.
+  The message of `Rehearsed` names them.
 
 ## Turn it off
 

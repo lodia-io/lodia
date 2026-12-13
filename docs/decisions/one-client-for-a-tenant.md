@@ -19,7 +19,8 @@ Decided 2026-11-18.
 - client-go sends a request up to ten times more when the answer carries `Retry-After` ([request.go](https://github.com/kubernetes/client-go/blob/v0.37.1/rest/request.go#L167)), and the server says how long it waits each time.
   The next pass is retry enough.
 - Health looks at every tenant every five seconds.
-  For 1,000 tenants the operator read Secrets from the management API 833 times a second, and at rest it now reads none.
+  For 1,000 tenants the operator read Secrets from the management API 833 times a second.
+  At rest only PKI still reads them: it lists those of each tenant every ten minutes.
 
 ## Rejected
 

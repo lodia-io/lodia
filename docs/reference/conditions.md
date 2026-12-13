@@ -112,7 +112,7 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 |---|---|
 | `Unavailable` | A component has no working pod. [See why](../operate/troubleshooting.md#a-pod-does-not-start). |
 | `ProgressDeadlineExceeded` | New pods do not become ready within ten minutes; old ones may still work. [See why](../operate/troubleshooting.md#a-pod-does-not-start). |
-| `AuthenticationInvalid` | `apiServer.authentication` has an error, quoted in the message. The API server goes on with what it had. |
+| `AuthenticationInvalid` | `apiServer.authentication` has an error, quoted in the message. The API server goes on with what it had, or without any provider if that would no longer load either. |
 | `DiscoveryUnsupported` | The cluster works, but its [public issuer](../guides/workload-identity.md) is not in use. The message says why. |
 | `TooManyIssuers` | The cluster still accepts ten old issuers, so a change of issuer waits until the day in the message. |
 
