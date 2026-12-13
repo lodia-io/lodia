@@ -80,12 +80,16 @@ const (
 	agnhost                 = "registry.k8s.io/e2e-test-images/agnhost:2.66.1@sha256:6e2eef87d0dc77e070a7549bc5fdfa290c0fefe3359eb33c2ad1eda692fe66a4"
 	konnectivityMetricsPort = 8134
 	dialDuration            = "konnectivity_network_proxy_server_dial_duration_seconds"
+	heldAgentsMetric        = `konnectivity_network_proxy_server_ready_backends{proxy_strategy="destHost"} `
 	apiLoop                 = "apiloop"
 	writeLoop               = apiLoop + "-write"
 	readyWithin             = 90 * time.Second
 )
 
-var booted = regexp.MustCompile("Reached target .*Multi-User System.*|detected cgroup v1")
+var (
+	booted     = regexp.MustCompile("Reached target .*Multi-User System.*|detected cgroup v1")
+	heldAgents = regexp.MustCompile(regexp.QuoteMeta(heldAgentsMetric) + `\d+`)
+)
 
 var coreDNSObjects = map[string]client.Object{
 	"ClusterRole system:coredns":         &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "system:coredns"}},
@@ -746,6 +750,7 @@ func joinNodes(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s clien
 		waitForNode(ctx, t, access, node)
 	}
 	waitForAgents(ctx, t, access, count)
+	waitForTunnels(ctx, t, cfg, k8s, key, count)
 	return nodes
 }
 
@@ -805,6 +810,25 @@ func waitForAgents(ctx context.Context, t *testing.T, access *tenantAccess, coun
 		}
 		return nil
 	})
+}
+
+func waitForTunnels(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, key client.ObjectKey, nodes int) {
+	t.Helper()
+	pods, err := listAPIServerPods(ctx, k8s, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range pods {
+		metrics, stop := forward(t, cfg.Client().RESTConfig(), &pods[i], konnectivityMetricsPort)
+		until(ctx, t, time.Minute, fmt.Sprintf("konnectivity-server in pod %s holds the agents of %d nodes", pods[i].Name, nodes), func(ctx context.Context) error {
+			_, body := httpGet(ctx, t, http.DefaultClient, "http://"+metrics+"/metrics")
+			if held, want := heldAgents.FindString(body), heldAgentsMetric+strconv.Itoa(nodes); held != want {
+				return fmt.Errorf("its metrics say %q, want %q", held, want)
+			}
+			return nil
+		})
+		stop()
+	}
 }
 
 var (

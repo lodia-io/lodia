@@ -13,7 +13,8 @@ import (
 	"strings"
 )
 
-// containerLabel holds the kind cluster that the suite started a container for. The Makefile removes the containers by it.
+// containerLabel holds the kind cluster that the suite started a container for.
+// The Makefile removes the containers by it, too: the suite does not get to that after a timeout of go test or a panic.
 const containerLabel = "io.lodia.e2e.cluster"
 
 var (

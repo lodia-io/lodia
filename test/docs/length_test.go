@@ -21,6 +21,7 @@ const (
 
 	// assumptions is a list to look things up in, beside the decisions.
 	assumptions = "decisions/etcd-druid-assumptions.md"
+	gates       = "../test/e2e/README.md"
 )
 
 var (
@@ -32,9 +33,11 @@ var (
 )
 
 func TestAPageIsShortEnoughToRead(t *testing.T) {
-	for name, page := range pages(t) {
+	held := pages(t)
+	held[gates] = read(t, "docs", gates)
+	for name, page := range held {
 		limit := maxPage
-		if strings.HasPrefix(name, "reference/") || name == assumptions {
+		if strings.HasPrefix(name, "reference/") || name == assumptions || name == gates {
 			limit = maxReference
 		}
 		words := 0

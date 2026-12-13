@@ -7,7 +7,8 @@
 | Memory requests | 656 MiB | 1,568 MiB |
 | Volumes | 1 | 3 |
 
-An idle single cluster really uses about 60m of CPU and 400 MiB of memory.
+An idle single cluster really uses about 45m of CPU and 310 MiB of memory.
+Under Kubernetes' whole conformance suite it takes up to 630 MiB.
 
 Two options add to every API server pod:
 

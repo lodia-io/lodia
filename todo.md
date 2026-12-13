@@ -9,7 +9,7 @@ The rule is [todo-holds-what-waits](docs/decisions/todo-holds-what-waits.md); no
 ## etcd-druid and etcd-backup-restore
 
 - When etcd-druid renders `listen-client-http-urls`, which gives etcd's gRPC a listener of its own ([serve.go](https://github.com/etcd-io/etcd/blob/v3.5.27/server/embed/serve.go#L128-L131)) and which v0.39.2 does not ([etcdconfig.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/component/configmap/etcdconfig.go#L55)), G2's step that deletes the etcd leader's pod wants zero failed requests again.
-  Until then each loop may lose one, answered 500 with `Internal` or `Unknown` for a call etcd ended without a gRPC status ([gate G2](test/e2e/README.md#gate-g2-a-highly-available-control-plane)).
+  Until then each loop may lose one on each kind of connection, answered 500 with `Internal` or `Unknown` for a call etcd ended without a gRPC status ([gate G2](test/e2e/README.md#what-it-allows-and-why)).
   Three runs failed on it while the step wanted zero: 40764385375 on #43, 42450529023 on #56 and [43430828031](https://github.com/lodia-io/lodia/actions/runs/43430828031) on #89; locally it was 1 of 193,299 reads over 30 deletions at 50 a second.
   The ask of etcd-druid to render it is held back with the one under [Asks of other projects](#asks-of-other-projects) and the ask of etcd-backup-restore below to restore with a bumped revision, and waits for the maintainer's word.
 - When an etcd-druid release's image vector carries an etcd-backup-restore that orders snapshot sets by revision ([#1089](https://github.com/gardener/etcd-backup-restore/pull/1089); [images.yaml](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/images/images.yaml#L20-L25)), take it, remove the `@todo` at the copy task's creation in `internal/controller/datastore/backup.go`, and add a test if one is feasible, such as an e2e step that saves a full snapshot of a lower revision after the `Backup`'s and checks that the copy holds the seal.
@@ -90,8 +90,6 @@ The rule is [todo-holds-what-waits](docs/decisions/todo-holds-what-waits.md); no
 
 ## Scale
 
-- When the nightly conformance run first passes on `main` with the control plane's memory limits, policies and contexts on, its idle figures and peaks, `idle-control-plane.txt` and `peak-control-plane.txt`, replace the table of [Capacity](https://github.com/lodia-io/lodia/blob/f419d9db/docs/operations.md#capacity), which gains a column of the peaks.
-  The table holds a run from before them.
 - When a management cluster is to hold some hundreds of real tenants, or phase 4's scale work starts, measure etcd-druid at about 1,000 `Etcd`s.
   It runs 3 workers by default ([defaults.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/api/config/v1alpha1/defaults.go#L101-L114)) and requeues every `Etcd` each 15 s, the chart's `etcdStatusSyncPeriod` ([reconciler.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcd/reconciler.go#L147)), which asks about 67 reconciles a second.
   The fleet test stands in for etcd-druid ([Scale](https://github.com/lodia-io/lodia/blob/f419d9db/docs/operations.md#scale)).

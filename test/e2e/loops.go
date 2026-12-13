@@ -19,7 +19,15 @@ const (
 	apiLoopTimeout = 5 * time.Second
 )
 
-// endedWithoutStatus are the errors of the API server's etcd client for a call that etcd ended without a gRPC status (test/e2e/README.md, gate G2).
+// endedWithoutStatus are the errors that the API server's etcd client has for a call that etcd ended without a gRPC status (gate G2, todo.md).
+// Over TLS etcd serves gRPC under its HTTP server, and so stops it without grace
+// (https://github.com/etcd-io/etcd/blob/v3.5.27/server/embed/etcd.go#L482-L488).
+// The HTTP server then ends the open calls, after gRPC's headers or with a bare 200, for which grpc-go has these words
+// (https://github.com/grpc/grpc-go/blob/v1.82.1/internal/transport/http2_client.go#L1264-L1271,
+// https://github.com/grpc/grpc-go/blob/v1.82.1/internal/transport/http2_client.go#L1562-L1611).
+// The client repeats a read only on Unavailable
+// (https://github.com/etcd-io/etcd/blob/v3.7.0/client/v3/retry.go#L54-L75),
+// so the API server answers 500.
 var endedWithoutStatus = []string{
 	"rpc error: code = Internal desc = server closed the stream without sending trailers",
 	"rpc error: code = Unknown desc = unexpected HTTP status code received from server: 200 (OK); malformed header: missing HTTP content-type",
@@ -44,16 +52,12 @@ type loopRead struct {
 	log           string
 }
 
-type lostRequest struct {
-	mode, err string
-}
-
-// judgeLoops lets one failed request of a loop pass, if tolerated names its message.
+// judgeLoops lets one failed request on each kind of connection pass, if tolerated names its message.
+// A loop sends one on both at the same moment, so one stop of etcd can end two.
 func judgeLoops(reads []loopRead, tolerated []string) (report, faults []string) {
 	for _, r := range reads {
 		seconds := r.after.Time.Sub(r.before.Time).Seconds()
 		expected := apiLoopRate * seconds
-		var lost []lostRequest
 		for _, mode := range []struct {
 			name, key     string
 			before, after loopTally
@@ -63,26 +67,19 @@ func judgeLoops(reads []loopRead, tolerated []string) (report, faults []string) 
 			if empty != 0 || float64(ok) < 0.95*expected {
 				faults = append(faults, fmt.Sprintf("%s on %s: %d found the EndpointSlice empty; %d answered, want at least 95%% of %.0f", r.where, mode.name, empty, ok, expected))
 			}
-			errs := failures(r.log, mode.key, mode.before.Failed, mode.after.Failed)
-			if int64(len(errs)) != failed {
-				faults = append(faults, fmt.Sprintf("%s on %s: %d failed, and the log holds %d of them", r.where, mode.name, failed, len(errs)))
+			lost := failures(r.log, mode.key, mode.before.Failed, mode.after.Failed)
+			if int64(len(lost)) != failed {
+				faults = append(faults, fmt.Sprintf("%s on %s: %d failed, and the log holds %d of them", r.where, mode.name, failed, len(lost)))
 			}
-			for _, err := range errs {
-				lost = append(lost, lostRequest{mode.name, err})
+			switch {
+			case len(lost) == 0:
+			case len(lost) == 1 && tolerable(lost[0], tolerated):
+				report = append(report, fmt.Sprintf("the step tolerates one failed request of %s on %s, a call etcd ended without a status: %s", r.where, mode.name, lost[0]))
+			case len(tolerated) == 0:
+				faults = append(faults, fmt.Sprintf("%s on %s: %d requests failed; the step tolerates none:\n%s", r.where, mode.name, len(lost), strings.Join(lost, "\n")))
+			default:
+				faults = append(faults, fmt.Sprintf("%s on %s: %d requests failed; the step tolerates one, answered 500 with one of %q:\n%s", r.where, mode.name, len(lost), tolerated, strings.Join(lost, "\n")))
 			}
-		}
-		lines := make([]string, len(lost))
-		for i, l := range lost {
-			lines[i] = fmt.Sprintf("%s on %s: %s", r.where, l.mode, l.err)
-		}
-		switch {
-		case len(lost) == 0:
-		case len(lost) == 1 && tolerable(lost[0].err, tolerated):
-			report = append(report, "the step tolerates the loop's one failed request, a call etcd ended without a status: "+lines[0])
-		case len(tolerated) == 0:
-			faults = append(faults, fmt.Sprintf("%s: %d requests failed; the step tolerates none:\n%s", r.where, len(lost), strings.Join(lines, "\n")))
-		default:
-			faults = append(faults, fmt.Sprintf("%s: %d requests failed; the step tolerates one in each loop, answered 500 with one of %q:\n%s", r.where, len(lost), tolerated, strings.Join(lines, "\n")))
 		}
 	}
 	return report, faults
