@@ -18,7 +18,7 @@ The minutes are the whole job's.
 | | | `TestDatastoreOnKind` | etcd moves to new certificates of the same CA, and goes with its tenant. |
 | | | `TestAPIServerOnKind`, `TestOperatorFromTheChart` | The operator's pods and a control plane's, all but etcd's, pass Pod Security `restricted`. |
 | | | `TestExamplesOnAKindCluster` | The installed CRDs accept all of [the examples](../../docs/examples/). |
-| `e2e-upgrade` | PR, 8 | `TestMinorUpgradeGate` | **G1.** A minor upgrade loses no request and runs no part newer than the API server, or stops at its rehearsal with the API server untouched. |
+| `e2e-upgrade` | PR, 8 | `TestMinorUpgradeGate` | **G1.** A minor upgrade loses no request, keeps the tenant `Ready` and runs no part newer than the API server, or stops at its rehearsal with the API server untouched. |
 | `e2e-ha` | PR, 8 | `TestHighAvailabilityGate` | **G2.** A highly available tenant spreads over the zones, and stays `Ready` when an API server pod or etcd's leader goes. |
 | `e2e-restore` | PR, 23 | `TestRestoreGate` | **G3.** A tenant restored from a `Backup` has its source's data and none of its credentials, runs no controllers until the source is gone, and passes 16 conformance tests. |
 | | | `TestDeletedTenantSnapshots` | A deleted tenant or `Backup` leaves nothing in the bucket, old versions and unfinished uploads included. |
@@ -134,7 +134,6 @@ For good:
 
 - **Every loop: an answer may come on the second try**, after a `Retry-After`: Lodia promises no more [than that](../../docs/decisions/konnectivity.md#consequences).
 - **G2: `Ready` may be away for five seconds**, the time between two of Lodia's probes.
-- **G1: `Ready` may drop during the upgrade**, which is only logged.
 - **The gateway gate: requests may fail while `apiserver-proxy` is replaced**, since the old proxy takes its open connections along.
 - **`TestPublicDiscoveryOnKind`: a call may get no answer.**
   Only a refused token fails the test.
