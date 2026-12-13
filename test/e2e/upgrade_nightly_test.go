@@ -7,18 +7,24 @@ package e2e
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/distribution/reference"
+	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/e2e-framework/pkg/envconf"
 	"sigs.k8s.io/e2e-framework/pkg/features"
 	"sigs.k8s.io/kind/pkg/apis/config/defaults"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -170,6 +176,30 @@ func TestHighAvailabilityUpgrade(t *testing.T) {
 			loops = startLoops(ctx, t, cfg, k8s, access, key, node, loop)
 			before = readLoops(ctx, t, "every loop answers on new and reused connections", loops)
 			upgrade = watchUpgrade(ctx, t, k8s, key)
+			return ctx
+		}).
+		Assess("every etcd member takes a full snapshot, or has the leader take it", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			etcd := &druidv1alpha1.Etcd{}
+			if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name)}, etcd); err != nil {
+				t.Fatal(err)
+			}
+			ca := &corev1.Secret{}
+			if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: etcd.Spec.Backup.TLS.TLSCASecretRef.Name}, ca); err != nil {
+				t.Fatal(err)
+			}
+			roots := x509.NewCertPool()
+			if !roots.AppendCertsFromPEM(ca.Data[lodiav1alpha1.CACertKey]) {
+				t.Fatal("no etcd CA certificate")
+			}
+			caller := &http.Client{Timeout: time.Minute, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}
+			for _, name := range druidv1alpha1.GetAllPodNames(etcd.ObjectMeta, etcd.Spec.Replicas) {
+				member := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: name}}
+				sidecar, stop := forward(t, cfg.Client().RESTConfig(), member, 8080)
+				if status := httpStatus(ctx, t, caller, http.MethodPost, "https://"+sidecar+"/snapshot/full"); status != http.StatusOK {
+					t.Errorf("the sidecar of %s answers %d to a request for a full snapshot", name, status)
+				}
+				stop()
+			}
 			return ctx
 		}).
 		Assess("the upgrade ends with every part at the new version and no loop lost a request", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {

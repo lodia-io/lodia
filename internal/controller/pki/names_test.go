@@ -115,7 +115,7 @@ func TestTheEtcdCertificatesNameEtcdDruidsServices(t *testing.T) {
 	for role, hosts := range map[contract.EtcdCertificateRole][]string{
 		contract.EtcdServerRole:        append([]string{druidv1alpha1.GetClientServiceName(etcd.ObjectMeta), client}, members...),
 		contract.EtcdPeerRole:          members,
-		contract.EtcdBackupRestoreRole: {client},
+		contract.EtcdBackupRestoreRole: append([]string{client}, members...),
 	} {
 		for _, host := range hosts {
 			if err := certificates[role].VerifyHostname(host); err != nil {
