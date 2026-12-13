@@ -71,70 +71,55 @@ const (
 	// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/controller/deployment/util/deployment_util.go#L85-L86).
 	timedOutReason = "ProgressDeadlineExceeded"
 
-	// maxVersion is the MaxLength of status.components.*.version.
-	maxVersion = 16
-	// maxRevision is the MaxLength of status.components.*.operatorRevision.
+	// The MaxLength of version and operatorRevision in status.components.
+	maxVersion  = 16
 	maxRevision = 128
 
-	// componentPods bounds the read of the pods of a component's current
-	// template: its ReplicaSet runs at most five replicas, and as many may
-	// still be deleted after a scale-down.
+	// componentPods is more than a template can have: five replicas, and five that
+	// a scale-down still deletes.
 	componentPods = 16
-	// exitsAgain and exitsAtMost bound how soon a pass follows one while a
-	// component has a new replica not available, so that its exit is named
-	// once it exits.
-	exitsAgain  = 15 * time.Second
-	exitsAtMost = 5 * time.Minute
+	exitsAgain    = 15 * time.Second
+	exitsAtMost   = 5 * time.Minute
 
-	// exitedOnError is the reason a container runtime gives an exit with a
-	// code other than 0 that the node did not end at a memory limit
+	// exitedOnError is the reason that a container runtime gives an exit with an
+	// error, but not one at the memory limit
 	// (https://github.com/containerd/containerd/blob/v2.4.2/internal/cri/server/helpers.go#L52-L59).
 	exitedOnError = "Error"
 )
 
 var (
 	releaseTag = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
-	fatalLine  = regexp.MustCompile(`^F[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6} +[0-9]+ [^ ]+:[0-9]+\] `)
-	goFatal    = regexp.MustCompile(`^(panic|fatal error): `)
+	// fatalLine is klog's at level F
+	// (https://github.com/kubernetes/klog/blob/v2.140.0/internal/buffer/buffer.go#L132-L153).
+	fatalLine = regexp.MustCompile(`^F[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6} +[0-9]+ [^ ]+:[0-9]+\] `)
+	// goFatal is how Go's runtime begins a panic or a fatal error
+	// (https://github.com/golang/go/blob/go1.27.4/src/runtime/panic.go#L734-L755,
+	// https://github.com/golang/go/blob/go1.27.4/src/runtime/panic.go#L1236-L1270).
+	goFatal = regexp.MustCompile(`^(panic|fatal error): `)
 )
 
 // Messages are built from the state alone, never from an error, so a pass
 // that changes nothing writes nothing.
 type Reconciler struct {
 	client.Client
-	// Reader reads what the label-filtered cache does not hold, and
-	// APIServerReady while Workloads waits.
-	Reader client.Reader
-	// Events records the transitions of the conditions it writes;
-	// SetupWithManager sets it.
-	Events events.EventRecorder
-	// SignerImage is lodia-signer's image, the API server's sidecar.
+	// Reader reads past the cache, which holds of most kinds only what carries
+	// Lodia's label.
+	Reader      client.Reader
+	Events      events.EventRecorder
 	SignerImage string
-	// TunnelImage is lodia-tunnel's image, the gate before every API server
-	// and its sidecar in gateway mode.
 	TunnelImage string
-	// GatewayAPI says whether the management cluster served TLSRoute and
-	// Gateway when the operator started.
-	GatewayAPI bool
-	// BackendTrafficPolicy says whether it served Envoy Gateway's
-	// BackendTrafficPolicy then.
+	// GatewayAPI and BackendTrafficPolicy say whether the management cluster
+	// served these kinds when the operator started.
+	GatewayAPI           bool
 	BackendTrafficPolicy bool
-	// Revision is the running operator revision, which Workloads renders
-	// with once Lifecycle grants it in status.target.operatorRevision.
-	Revision string
-	// Network is the operator configuration's network section, the egress of
-	// the pods' NetworkPolicies.
-	Network egress.Network
-	// Resources are the operator configuration's defaults.resources, which
-	// every container's resources merge over.
-	Resources map[string]lodiav1alpha1.Resources
-	// DiscoveryURL is the operator configuration's discovery.url, under
-	// which a ControlPlane with discovery Public is its issuer.
-	DiscoveryURL string
-	// DiscoveryNamespace is discovery.namespace, which holds the discovery
-	// documents while DiscoveryURL is set.
+	// Revision is the running operator's. Workloads renders with it once Lifecycle
+	// grants it (docs/decisions/release-by-grant.md).
+	Revision           string
+	Network            egress.Network
+	Resources          map[string]lodiav1alpha1.Resources
+	DiscoveryURL       string
 	DiscoveryNamespace string
-	// Secrets reads <cp>-sa-keys, whose data the cache does not hold.
+	// Secrets gives the data of a Secret, which the cache leaves out.
 	Secrets client.Reader
 
 	writes   sync.Mutex
@@ -147,9 +132,6 @@ type Reconciler struct {
 	replaceAfter map[types.NamespacedName]time.Time
 }
 
-// validation is the outcome of validating one authentication configuration.
-// A pass validates the spec's and, when that fails, the one stored, so a
-// ControlPlane keeps the last two.
 type validation struct {
 	key string
 	err error
@@ -190,8 +172,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	return b.Complete(r)
 }
 
-// replacements are the ControlPlanes whose completed restore replaces source,
-// so that its deletion brings the pass that releases them.
+// replacements are the ControlPlanes that were restored from source, since its
+// deletion may release them.
 func (r *Reconciler) replacements(ctx context.Context, source client.Object) []reconcile.Request {
 	list := &lodiav1alpha1.ControlPlaneList{}
 	if err := r.List(ctx, list, client.InNamespace(source.GetNamespace())); err != nil {
@@ -264,6 +246,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if cp.Spec.Endpoint.LoadBalancer != nil {
 		read = append(read, lodiav1alpha1.ConditionLoadBalancerReady)
 	}
+	// Live, since a render from a cache behind status.memberRestore would roll the
+	// API server back and forth.
 	if err := live.Components(ctx, r.Reader, cp, read...); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -323,19 +307,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return ctrl.Result{RequeueAfter: requeueAfter}, nil
 }
 
-// outcome is what a pass reports. A nil outcome writes no status, and comes
-// with the error that stopped the pass; a refusal has both.
+// outcome is what a pass reports. A nil one writes no status and comes with the
+// error that stopped the pass, and a refusal has both.
 type outcome struct {
 	endpoint *lodiav1alpha1.EndpointStatus
-	// rendered is endpoint once a pass the target grants has written the API
-	// server's Deployment for it, nil otherwise.
+	// rendered is endpoint once the granted revision has written the API server's
+	// Deployment for it.
 	rendered *lodiav1alpha1.EndpointStatus
-	// template is the API server's Deployment as the pass's write left it,
-	// nil when the pass sent none.
+	// template is the API server's Deployment as the pass wrote it, nil if it did
+	// not.
 	template *appsv1.Deployment
-	// pending are the issuers whose JWT authenticators the pass leaves out of
-	// the file it writes, which the issuers' notes name, and decided says
-	// that the pass decided them.
+	// pending are the issuers whose JWT authenticators the pass leaves out, once
+	// it has decided them.
 	pending      []string
 	decided      bool
 	condition    metav1.Condition
@@ -344,12 +327,9 @@ type outcome struct {
 	requeueAfter time.Duration
 }
 
-// reconcile publishes the endpoint before it waits on anything or says what it
-// does not build, since PKI and Health need it, and a published endpoint stays
-// on every path: an apply without it would remove it. In gateway mode it also
-// reports RoutesReady, and in loadBalancer mode LoadBalancerReady, at the
-// generation it describes when a held pass leaves both Services as stored,
-// with what the pass's dry run of the Services found.
+// reconcile publishes the endpoint before it waits for anything: PKI waits for
+// it, and Workloads for PKI. Every path returns a published one again, since an
+// apply without it would remove it.
 func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPlane, plan *issuers) (*outcome, error) {
 	services := parts(cp)
 	objects := make([]client.Object, 0, len(services))
@@ -399,6 +379,7 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 	switch {
 	case cp.Spec.Endpoint.LoadBalancer != nil:
 		endpoint, balancer, unknown := loadBalancer(cp, services)
+		// A held pass that sent neither Service has taken up no edit.
 		if kept := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady); kept != nil && !sent {
 			balancer = tried.on(balancer)
 			balancer.ObservedGeneration = kept.ObservedGeneration
@@ -420,6 +401,7 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		if err != nil {
 			return nil, err
 		}
+		// Again after a minute, since no event tells of a node.
 		out, err := r.rollout(ctx, cp, plan, endpoint, waiting, time.Minute, tried)
 		return out, errors.Join(err, tried.refusals)
 	}
@@ -434,10 +416,6 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 	return out, errors.Join(routesErr, err, tried.refusals)
 }
 
-// rollout waits on the endpoint and the inputs of the control plane's pods,
-// then renders and applies them, or, on a held wait that renders past its
-// inputs, sends them by dry run alone; tried holds what the pass's dry runs
-// have found so far.
 func (r *Reconciler) rollout(ctx context.Context, cp *lodiav1alpha1.ControlPlane, plan *issuers, endpoint *lodiav1alpha1.EndpointStatus, waiting *metav1.Condition, requeueAfter time.Duration, tried *trial) (*outcome, error) {
 	var rendered *lodiav1alpha1.EndpointStatus
 	var template *appsv1.Deployment
@@ -488,9 +466,6 @@ func (r *Reconciler) rollout(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 	return out, nil
 }
 
-// authenticated is c with refused after its message, and True under
-// AuthenticationInvalid: Unavailable, or ProgressDeadlineExceeded with a
-// component unavailable, keeps its reason.
 func authenticated(c metav1.Condition, refused string) metav1.Condition {
 	if refused == "" {
 		return c
@@ -503,30 +478,18 @@ type inputs struct {
 	config    []*corev1.ConfigMap
 	// note is what availability says of a controller manager at 0 replicas.
 	note string
-	// unknownReport says that only the API server's Deployment is written.
+	// unknownReport is imagesOf's second message: only the API server's Deployment
+	// is then written.
 	unknownReport string
-	// refused says why the spec's authentication configuration is not
-	// written, empty when it is written.
+	// refused is refusal's message, and served what validated adds to it.
 	refused string
-	// served ends refused with what the API server serves, empty when the
-	// pass cannot tell.
-	served string
-	// pending are the issuers of the spec's JWT authenticators left out of
-	// the file Workloads writes while the API server may still accept them as
-	// ServiceAccount issuers.
+	served  string
 	pending []string
-	// waited says that a held wait for one of the two conditions renders
-	// past it to try the grant's writes, and writes nothing.
+	// waited says that the pass goes on past a condition that it waits for, only
+	// to try the grant, and writes nothing.
 	waited bool
 }
 
-// inputs waits, in this order, for the target, the two conditions, the
-// Datastore's endpoints and the hashes, and returns what the pods render from
-// or the condition that says what it waits for. A held pass whose target the
-// table does not hold reports what runs, as the waits do, and no pass past
-// that wait comes under the running revision. A held wait that tries the
-// grant's writes renders past the two conditions, as the grant's first pass
-// would once they are True.
 func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane, plan *issuers, endpoint *lodiav1alpha1.EndpointStatus, tried *trial) (*inputs, *metav1.Condition, error) {
 	if granted(cp) == "" {
 		return nil, new(newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, "waiting for Lifecycle to set status.target.operatorRevision")), nil
@@ -534,6 +497,7 @@ func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	images, message, unknownReport := imagesOf(cp)
 	if message != "" {
 		if r.held(cp) {
+			// Not retried, since under this revision no pass gets past this wait.
 			waiting, err := r.wait(ctx, cp, r.holding(cp), false, tried)
 			return nil, waiting, err
 		}
@@ -642,13 +606,10 @@ func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/core/validation/validation.go#L8215-L8217).
 const configMapData = 1 << 20
 
-// refusal says why the spec's authentication configuration cannot be written,
-// empty when it can: its file does not fit a ConfigMap, whose refusal would
-// keep the API server's Deployment, which mounts it, from being written, or
-// kube-apiserver would refuse it under issuers, the ServiceAccount issuers the
-// pass checks, and the egress selector configuration it renders.
 func (r *Reconciler) refusal(cp *lodiav1alpha1.ControlPlane, issuers []string, config []*corev1.ConfigMap) (string, error) {
 	file := named(config, cp, "authentication-config").Data[authenticationFile]
+	// The refusal of a ConfigMap would keep the Deployment that mounts it from
+	// being written.
 	if size := len(file); size > configMapData {
 		return notWritten + fmt.Sprintf("its file of %d bytes does not fit the %d a ConfigMap holds", size, configMapData), nil
 	}
@@ -660,12 +621,10 @@ func (r *Reconciler) refusal(cp *lodiav1alpha1.ControlPlane, issuers []string, c
 	return notWritten + invalid.Error(), nil
 }
 
-// pendingIssuers are the issuers the spec's JWT authenticators name that a replica
-// may still accept as ServiceAccount issuers, the stored template's and
-// status's, though the pass renders none of them, empty while the spec's file
-// is refused: kube-apiserver refuses a JWT issuer equal to one it accepts
-// (https://github.com/kubernetes/apiserver/blob/v0.37.3/pkg/apis/apiserver/validation/validation.go#L151-L156),
-// and they leave status once the template that drops them has rolled out.
+// pendingIssuers are named by a JWT authenticator while some replica may still
+// accept them for ServiceAccounts, and kube-apiserver refuses that
+// (https://github.com/kubernetes/apiserver/blob/v0.37.3/pkg/apis/apiserver/validation/validation.go#L151-L156).
+// They wait until a template without them has rolled out.
 func pendingIssuers(plan *issuers, refused string) []string {
 	if refused != "" {
 		return nil
@@ -688,16 +647,10 @@ const (
 	keeps      = "another owner keeps "
 )
 
-// validated is config with the authentication configuration Workloads writes:
-// the spec's unless refused or pending, and otherwise the one stored while
-// this ControlPlane controls it and kube-apiserver would load it under every
-// ServiceAccount issuer a replica may accept and the egress selector
-// configuration the pass renders, or else, for a refusal, one without JWT
-// authenticators, and for issuers pending, the spec's without the JWT
-// authenticators that name them. The second result ends a refusal with what
-// the API server serves: the stored file when it is kept and lists JWT
-// authenticators, and otherwise none. A held pass writes over no stored file,
-// so it says nothing of one it would replace.
+// validated is config with the authentication file that the pass writes. When
+// the spec's is refused or has to wait, the stored one stays if every replica
+// would still load it. Else one is written without any JWT authenticator, or
+// without those that wait. The string says what the API server then serves.
 func (r *Reconciler) validated(ctx context.Context, cp *lodiav1alpha1.ControlPlane, plan *issuers, refused string, pending []string, config, hashed []*corev1.ConfigMap) ([]*corev1.ConfigMap, string, error) {
 	if refused == "" && len(pending) == 0 {
 		return config, "", nil
@@ -741,18 +694,17 @@ func (r *Reconciler) validated(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		}
 		return kept, serves, nil
 	}
+	// A held pass does not write it, and so cannot tell what is served.
 	if r.held(cp) {
 		serves = ""
 	}
 	return written, serves, nil
 }
 
-// storedFiles is hashed with the ConfigMaps of the audit policy and the
-// scheduler's file as stored, unless another owner keeps them, for a held
-// pass, which leaves such a file as it is (stored): a Deployment it creates
-// mounts the stored file, and the grant's write of the spec's then rolls its
-// replicas. It reads on every held pass, not only when the cache shows no
-// Deployment: one deleted after that look would be created with the spec's hash.
+// storedFiles hashes these two files as stored: a Deployment that a held pass
+// creates mounts those, and the grant's write has to roll it. It reads on every
+// held pass, not only when the cache shows no Deployment: one deleted after
+// that look would be created with the spec's hash.
 func (r *Reconciler) storedFiles(ctx context.Context, cp *lodiav1alpha1.ControlPlane, hashed []*corev1.ConfigMap) ([]*corev1.ConfigMap, error) {
 	out := slices.Clone(hashed)
 	for _, suffix := range []string{"audit-policy", "scheduler-config"} {
@@ -772,12 +724,10 @@ func (r *Reconciler) storedFiles(ctx context.Context, cp *lodiav1alpha1.ControlP
 	return out, nil
 }
 
-// withoutStoredSchedulerFile is config without the scheduler's file while one
-// is stored, for a pass with a report outside the table, which leaves the
-// scheduler where it is: that scheduler runs a version whose load of the file
-// nothing checks and would read a changed file at its next restart, and a
-// held pass's dry run of a write the grant never makes would hold the grant
-// for nothing.
+// withoutStoredSchedulerFile is for a pass that leaves the scheduler where it
+// is: that one would read a changed file at its next restart, and nothing
+// checks that its version can. A held pass must not try the write either, or a
+// refusal would hold the grant for nothing.
 func (r *Reconciler) withoutStoredSchedulerFile(ctx context.Context, cp *lodiav1alpha1.ControlPlane, config []*corev1.ConfigMap) ([]*corev1.ConfigMap, error) {
 	file := named(config, cp, "scheduler-config")
 	stored, err := r.stored(ctx, cp, file.DeepCopy())
@@ -790,8 +740,6 @@ func (r *Reconciler) withoutStoredSchedulerFile(ctx context.Context, cp *lodiav1
 	return slices.DeleteFunc(slices.Clone(config), func(c *corev1.ConfigMap) bool { return c == file }), nil
 }
 
-// validate is authnconfig.Validate, kept per ControlPlane for the content,
-// issuers and egress of its last two validations.
 func (r *Reconciler) validate(cp *lodiav1alpha1.ControlPlane, data string, issuers []string, egress string) error {
 	listed, err := json.Marshal(issuers)
 	if err != nil {
@@ -813,15 +761,16 @@ func (r *Reconciler) validate(cp *lodiav1alpha1.ControlPlane, data string, issue
 	if r.validations == nil {
 		r.validations = map[types.NamespacedName][]validation{}
 	}
+	// The last two: a pass asks for the spec's file and, when that is refused, for
+	// the stored one.
 	r.validations[name] = append([]validation{{key: key, err: err}}, r.validations[name][:min(len(r.validations[name]), 1)]...)
 	return err
 }
 
-// imagesOf renders the controller manager and the scheduler at the version the
-// API server runs, so that they never get ahead of it, and at the target while
-// none is reported. The first message stops the pass. The second names a report
-// outside the table, which leaves those two where they are and still rolls the
-// API server to the target, the one render that can move the report.
+// imagesOf has the controller manager and the scheduler follow what the API
+// server runs (docs/decisions/upgrade-order.md). The first message stops the
+// pass. The second is about a version outside the table: only the API server
+// then rolls, since nothing else can move that report.
 func imagesOf(cp *lodiav1alpha1.ControlPlane) (versions.Images, string, string) {
 	target := ""
 	if cp.Status.Target != nil {
@@ -846,11 +795,10 @@ func imagesOf(cp *lodiav1alpha1.ControlPlane) (versions.Images, string, string) 
 	return images, "", ""
 }
 
-// objects renders what the pass applies, in that order, the Deployments among
-// them, which the apply fills with the API server's status, and the API
-// server's Deployment with checked, the ServiceAccount issuers the grant's
-// first pass renders, which a held pass tries by dry run in place of the
-// render's, nil when the two render the same issuers.
+// objects returns the Deployments, all that the pass applies, and the API
+// server's Deployment that a held pass tries instead, nil when it is the same.
+// The ConfigMaps come before the Deployments, since writeObjects leaves out one
+// that mounts a refused file.
 func objects(in *inputs, checked []string) ([]*appsv1.Deployment, []client.Object, *appsv1.Deployment) {
 	cp := in.rendering.cp
 	deployments := in.rendering.deployments()
@@ -883,18 +831,9 @@ func isAPIServer(obj client.Object) bool {
 	return ok && d.Labels[lodiav1alpha1.ComponentLabel] == apiServer
 }
 
-// writeObjects applies objects once no other owner keeps one of them, on a
-// held pass only those that are missing, past each one the API server
-// refuses but for a Deployment that mounts a ConfigMap refused, whose
-// content its restart hash names; a failure that is no answer stops the pass.
-// A held pass that tries the grant sends every object it does not find
-// refused by dry run too, the API server's Deployment as grant when it is
-// not nil, into tried, a Deployment that mounts a ConfigMap whose dry run is
-// refused aside, as the grant's pass would; without write, a held wait's, it
-// sends them by dry run alone. A non-nil outcome stops the pass at what it
-// reports, the endpoint rendered once a pass the target grants has written
-// the API server's Deployment before the refusal, and the template the write
-// left.
+// writeObjects goes on past an object that the API server refuses. Without
+// write, as in a held wait, it only tries the grant's writes. A non-nil outcome
+// ends the pass.
 func (r *Reconciler) writeObjects(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpoint *lodiav1alpha1.EndpointStatus, objects []client.Object, grant *appsv1.Deployment, tried *trial, write bool) (*outcome, *appsv1.Deployment, error) {
 	if held, requeueAfter, err := r.controlledElsewhere(ctx, cp, objects...); err != nil || held != nil {
 		if err != nil {
@@ -912,6 +851,7 @@ func (r *Reconciler) writeObjects(ctx context.Context, cp *lodiav1alpha1.Control
 	var template *appsv1.Deployment
 	trying := r.trying(cp)
 	for _, obj := range objects {
+		// Its restart hash names the content of a ConfigMap that was refused.
 		if mountsAny(obj, refused) {
 			continue
 		}
@@ -972,10 +912,8 @@ func (r *Reconciler) writeObjects(ctx context.Context, cp *lodiav1alpha1.Control
 	return nil, template, nil
 }
 
-// deleteAuditPolicy deletes the audit policy's ConfigMap of an API server that
-// no longer records, once every replica runs the template the pass applied,
-// which does not mount it, as objects hold its Deployment after the apply: a
-// replica of an older template would not start without it.
+// deleteAuditPolicy waits until every replica runs a template that does not
+// mount the policy: one of an older template would not start without it.
 func (r *Reconciler) deleteAuditPolicy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, objects []client.Object) error {
 	i := slices.IndexFunc(objects, isAPIServer)
 	if i < 0 {
@@ -989,8 +927,6 @@ func (r *Reconciler) deleteAuditPolicy(ctx context.Context, cp *lodiav1alpha1.Co
 	return r.deleteControlled(ctx, cp, policy)
 }
 
-// mountsAny says whether obj is a Deployment whose pods mount one of the
-// ConfigMaps among refused.
 func mountsAny(obj client.Object, refused []client.Object) bool {
 	d, ok := obj.(*appsv1.Deployment)
 	return ok && slices.ContainsFunc(refused, func(c client.Object) bool {
@@ -1001,9 +937,8 @@ func mountsAny(obj client.Object, refused []client.Object) bool {
 	})
 }
 
-// release names, in this order, what a restored ControlPlane's release still
-// waits for, and gives the note availability makes of its controller manager
-// at 0 replicas; both are empty for a ControlPlane that restores nothing.
+// release returns what the release of a restored ControlPlane still waits for,
+// and what availability says of its controller manager at 0 replicas.
 func (r *Reconciler) release(ctx context.Context, cp *lodiav1alpha1.ControlPlane) ([]string, string, error) {
 	restoring := cp.Spec.RestoreFrom
 	if restoring == (lodiav1alpha1.RestoreFrom{}) {
@@ -1029,10 +964,10 @@ func (r *Reconciler) release(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 	return unmet, controllerManager + " is held at 0 replicas until the restore is released: " + strings.Join(unmet, "; "), nil
 }
 
-// ran says whether the Deployment of cp's controller manager has asked for
-// replicas, which records the release for good. The cache can lag Workloads'
-// own scale-up, so a Deployment it holds at 0 or not at all is read again
-// from the API server.
+// ran says whether the release has happened: a Deployment that asks for
+// replicas records it for good, whoever scaled it. The cache can be behind
+// Workloads' own scale-up, so one that it holds at 0, or not at all, is read
+// again live.
 func (r *Reconciler) ran(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (bool, error) {
 	for _, reader := range []client.Reader{r.Client, r.Reader} {
 		d := &appsv1.Deployment{}
@@ -1047,8 +982,6 @@ func (r *Reconciler) ran(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (b
 	return false, nil
 }
 
-// refusedObjects says that the API server refuses the objects named, each
-// as kindAndName names it; the pass returns the error for the backoff.
 func refusedObjects(named []string) metav1.Condition {
 	return newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, refuses+strings.Join(named, ", ")+inTheLog)
 }
@@ -1057,12 +990,9 @@ func kindAndName(obj client.Object) string {
 	return obj.GetObjectKind().GroupVersionKind().Kind + " " + obj.GetName()
 }
 
-// refusing is APIServerReady while the refusal refused names, one the pass
-// met, stands: the availability of the Deployments this ControlPlane
-// controls, True under the refusal's reason, with the refusal after it, at
-// the generation the condition describes, or refused itself while a
-// component has none, whose creation the refusal stopped; either ends with
-// what tried found, when the pass tried the grant.
+// refusing keeps what serves in APIServerReady and adds the refusal, and is the
+// refusal alone while a component has no Deployment
+// (docs/decisions/conditions-report-availability.md).
 func (r *Reconciler) refusing(ctx context.Context, cp *lodiav1alpha1.ControlPlane, refused metav1.Condition, tried *trial) (metav1.Condition, error) {
 	controlled, err := r.controlled(ctx, cp)
 	if err != nil || len(controlled) < len(components) {
@@ -1077,10 +1007,8 @@ func (r *Reconciler) refusing(ctx context.Context, cp *lodiav1alpha1.ControlPlan
 	return c, nil
 }
 
-// refusedBalancer is LoadBalancerReady in loadBalancer mode while the API
-// server refuses a Service: what the load balancers of the stored Services
-// report, with the refusal after it, at the generation the condition
-// describes, or refused itself while neither is this ControlPlane's.
+// refusedBalancer does as refusing for LoadBalancerReady, by the Services that
+// are stored.
 func (r *Reconciler) refusedBalancer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, refused metav1.Condition) (*metav1.Condition, error) {
 	if cp.Spec.Endpoint.LoadBalancer == nil {
 		return nil, nil
@@ -1106,26 +1034,19 @@ func (r *Reconciler) refusedBalancer(ctx context.Context, cp *lodiav1alpha1.Cont
 	return &balancer, nil
 }
 
-// wait decides from APIServerReady as the pass read it live, for a wait that
-// renders nothing, so it tries no more than the Service and the routes and
-// neither meets nor ends a refusal of the rest: one that condition holds
-// stays as it is while the Deployments this ControlPlane controls count to
-// its status, and, while only the first pass past the wait tries the grant's
-// writes again, retried, a condition it counts stays as it is while it is not
-// True. While it reports availability otherwise, it reports that count at the
-// generation the condition names, and else it keeps a condition of an older
-// generation and returns waiting for one of cp's. What tried found ends a
-// condition it builds anew, never one it keeps as it is.
+// wait is APIServerReady for a pass that waits and renders nothing. It cannot
+// tell whether a refusal has ended, so it keeps one while what runs agrees with
+// its status. With retried the first pass after the wait tries the grant.
 func (r *Reconciler) wait(ctx context.Context, cp *lodiav1alpha1.ControlPlane, waiting metav1.Condition, retried bool, tried *trial) (*metav1.Condition, error) {
 	c, asIs, err := keep(cp, waiting, retried, func() (metav1.Condition, error) { return r.count(ctx, cp) })
+	// What the trial found never ends a condition that is kept, or each pass would
+	// append it again.
 	if err != nil || asIs {
 		return c, err
 	}
 	return new(tried.over(*c, "")), nil
 }
 
-// keep is wait's decision, with count giving the availability it reports, and
-// whether it keeps the condition as it is.
 func keep(cp *lodiav1alpha1.ControlPlane, waiting metav1.Condition, retried bool, count func() (metav1.Condition, error)) (*metav1.Condition, bool, error) {
 	previous := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady)
 	if previous == nil {
@@ -1138,6 +1059,7 @@ func keep(cp *lodiav1alpha1.ControlPlane, waiting metav1.Condition, retried bool
 		}
 		return &waiting, false, nil
 	}
+	// One that is not True has the first pass after the wait try the grant.
 	if retried && previous.Status != metav1.ConditionTrue {
 		return previous.DeepCopy(), true, nil
 	}
@@ -1152,21 +1074,18 @@ func keep(cp *lodiav1alpha1.ControlPlane, waiting metav1.Condition, retried bool
 	return &counted, false, nil
 }
 
-// heldAvailability is what a held pass that met no refusal reports, with
-// count giving the availability, from APIServerReady as the pass read it
-// live, and whether it keeps that condition as it is: while it reports
-// availability, the count at the generation it names; otherwise the grant's
-// wait, which keeps a condition of an older generation but a refusal, whose
-// object the pass has just created. A held wait that renders past its inputs,
-// waited, creates nothing, so over a refusal of an older generation it
-// counts too.
+// heldAvailability is APIServerReady for a held pass that met no refusal: what
+// runs, at the generation that the condition describes, or the wait for the
+// grant.
 func (r *Reconciler) heldAvailability(cp *lodiav1alpha1.ControlPlane, count func() (metav1.Condition, error), waited bool) (*metav1.Condition, bool, error) {
 	previous := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady)
 	switch {
 	case previous == nil:
 		return new(r.holding(cp)), false, nil
+	// An older one stays, but for a refusal: the pass has just created its object.
 	case !reportsAvailability(*previous) && previous.ObservedGeneration < cp.Generation && !slices.Contains(contract.Refusals(), previous.Reason):
 		return previous.DeepCopy(), true, nil
+	// A wait has created nothing, so over an older refusal it counts what runs.
 	case !reportsAvailability(*previous) && (!waited || previous.ObservedGeneration == cp.Generation):
 		return new(r.holding(cp)), false, nil
 	}
@@ -1178,22 +1097,19 @@ func (r *Reconciler) heldAvailability(cp *lodiav1alpha1.ControlPlane, count func
 	return &counted, false, nil
 }
 
-// reportsAvailability says whether c counts the Deployments: an availability
-// reason, or a refusal's or one of the issuers' reasons over a True; a False
-// refusal is one that found none.
 func reportsAvailability(c metav1.Condition) bool {
 	switch c.Reason {
 	case lodiav1alpha1.ReasonReady, lodiav1alpha1.ReasonUnavailable, lodiav1alpha1.ReasonProgressDeadlineExceeded, lodiav1alpha1.ReasonRefusedBeforeHold:
 		return true
 	case lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere, lodiav1alpha1.ReasonAuthenticationInvalid,
 		lodiav1alpha1.ReasonDiscoveryUnsupported, lodiav1alpha1.ReasonTooManyIssuers:
+		// One that is False counts nothing: a component had no Deployment, or it
+		// stands over the wait for the grant (over in trial.go).
 		return c.Status == metav1.ConditionTrue
 	}
 	return false
 }
 
-// count is the availability of the Deployments this ControlPlane controls, as
-// the cache holds them.
 func (r *Reconciler) count(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (metav1.Condition, error) {
 	controlled, err := r.controlled(ctx, cp)
 	if err != nil {
@@ -1206,33 +1122,20 @@ func (r *Reconciler) count(ctx context.Context, cp *lodiav1alpha1.ControlPlane) 
 	return r.availability(ctx, cp, slices.Collect(maps.Values(controlled)), note), nil
 }
 
-// availability is availability's condition over deployments, with the exits
-// of their new replicas.
 func (r *Reconciler) availability(ctx context.Context, cp *lodiav1alpha1.ControlPlane, deployments []*appsv1.Deployment, note string) metav1.Condition {
 	return availability(deployments, note, controllerManagerHeld(cp), r.exits(ctx, cp, deployments))
 }
 
-// newReplicaUnavailable says whether d has a replica of its current template
-// that is not available: one of the updated replicas, as rolloutCount counts
-// them, once the Deployment controller has observed the template.
 func newReplicaUnavailable(d *appsv1.Deployment) bool {
 	count := rolloutCount(d)
 	return count.UpdatedReplicas != nil && *count.UpdatedReplicas < d.Status.UpdatedReplicas
 }
 
-// exitsAfter is how soon a pass follows one at now while a component has a
-// new replica not available, zero while none has: exitsAgain after its
-// rollout last progressed, which the Deployment controller records as its
-// Progressing condition's lastUpdateTime
-// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/deployment/progress.go#L63-L84),
-// then twice as long each time, up to exitsAtMost, as the kubelet backs off
-// that replica's restarts from 10 seconds to five minutes
+// exitsAfter is how soon to look for the exit of a new replica that is not
+// available. The time doubles with each look, as the kubelet's does between
+// restarts, from 10 seconds to five minutes
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/kubelet.go#L172-L173,
 // https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/apis/config/v1beta1/defaults.go#L45).
-// A rollout past its progress deadline, which Lodia leaves at the default ten
-// minutes
-// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/apps/v1/defaults.go#L69-L72),
-// has not progressed for longer than the doubling takes to reach exitsAtMost.
 func exitsAfter(deployments []*appsv1.Deployment, now time.Time) time.Duration {
 	var again time.Duration
 	for _, d := range deployments {
@@ -1241,7 +1144,12 @@ func exitsAfter(deployments []*appsv1.Deployment, now time.Time) time.Duration {
 		}
 		next := exitsAgain
 		if i := slices.IndexFunc(d.Status.Conditions, func(c appsv1.DeploymentCondition) bool { return c.Type == appsv1.DeploymentProgressing }); i >= 0 {
+			// Past its deadline, by default ten minutes
+			// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/apps/v1/defaults.go#L69-L72),
+			// a rollout has waited long enough for this.
 			next = exitsAtMost
+			// lastUpdateTime is when the rollout last progressed
+			// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/deployment/progress.go#L63-L84).
 			if c := d.Status.Conditions[i]; c.Reason != timedOutReason {
 				next = min(exitsAtMost, max(exitsAgain, now.Sub(c.LastUpdateTime.Time)+exitsAgain))
 			}
@@ -1253,11 +1161,6 @@ func exitsAfter(deployments []*appsv1.Deployment, now time.Time) time.Duration {
 	return again
 }
 
-// exits says, by component, how a container of the newest of the pods of its
-// current template that is not ready and has exited last exited, for a
-// component with a new replica not available, as newestExit says.
-// A read that fails names no exit, and its error goes to the log: the next
-// pass comes as exitsAfter says while the replica stays.
 func (r *Reconciler) exits(ctx context.Context, cp *lodiav1alpha1.ControlPlane, deployments []*appsv1.Deployment) map[string]string {
 	out := map[string]string{}
 	for _, d := range deployments {
@@ -1267,6 +1170,7 @@ func (r *Reconciler) exits(ctx context.Context, cp *lodiav1alpha1.ControlPlane, 
 		}
 		pods, err := r.currentPods(ctx, cp, d, component)
 		if err != nil {
+			// The pass that exitsAfter brings reads them again.
 			logf.FromContext(ctx).Error(err, "read the pods of a new replica not available", "component", component)
 			continue
 		}
@@ -1277,19 +1181,15 @@ func (r *Reconciler) exits(ctx context.Context, cp *lodiav1alpha1.ControlPlane, 
 	return out
 }
 
-// currentPods are the pods of d's current template that are not Failed, an
-// evicted one among them, at most componentPods, read from the API server only
-// while such a replica exists, since the cache holds no pod of a component:
-// those of the oldest ReplicaSet d controls whose template is d's, by creation
-// time and then by name, which the Deployment controller keeps of two such
-// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/deployment/util/deployment_util.go#L624-L638,
-// https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/controller_utils.go#L1228-L1237),
-// by the pod-template-hash label it gives them.
+// currentPods reads live, since the cache holds no pod of a component.
 func (r *Reconciler) currentPods(ctx context.Context, cp *lodiav1alpha1.ControlPlane, d *appsv1.Deployment, component string) ([]corev1.Pod, error) {
 	sets := &appsv1.ReplicaSetList{}
 	if err := r.Reader.List(ctx, sets, client.InNamespace(cp.Namespace), client.MatchingLabels(podLabels(cp.Name, component))); err != nil {
 		return nil, err
 	}
+	// Of two with d's template the Deployment controller keeps the oldest
+	// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/deployment/util/deployment_util.go#L624-L638,
+	// https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/controller_utils.go#L1228-L1237).
 	slices.SortFunc(sets.Items, func(a, b appsv1.ReplicaSet) int {
 		return cmp.Or(a.CreationTimestamp.Compare(b.CreationTimestamp.Time), strings.Compare(a.Name, b.Name))
 	})
@@ -1302,6 +1202,7 @@ func (r *Reconciler) currentPods(ctx context.Context, cp *lodiav1alpha1.ControlP
 	labels := podLabels(cp.Name, component)
 	labels[appsv1.DefaultDeploymentUniqueLabelKey] = sets.Items[i].Labels[appsv1.DefaultDeploymentUniqueLabelKey]
 	pods := &corev1.PodList{}
+	// An evicted pod is Failed, and stays.
 	if err := r.Reader.List(ctx, pods, client.InNamespace(cp.Namespace), client.MatchingLabels(labels),
 		client.MatchingFieldsSelector{Selector: fields.OneTermNotEqualSelector("status.phase", string(corev1.PodFailed))}, client.Limit(componentPods)); err != nil {
 		return nil, err
@@ -1309,8 +1210,6 @@ func (r *Reconciler) currentPods(ctx context.Context, cp *lodiav1alpha1.ControlP
 	return pods.Items, nil
 }
 
-// sameTemplate says whether two templates are equal but for the
-// pod-template-hash label.
 func sameTemplate(a, b corev1.PodTemplateSpec) bool {
 	a.Labels, b.Labels = maps.Clone(a.Labels), maps.Clone(b.Labels)
 	delete(a.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
@@ -1318,16 +1217,6 @@ func sameTemplate(a, b corev1.PodTemplateSpec) bool {
 	return equality.Semantic.DeepEqual(a, b)
 }
 
-// newestExit says how a container last exited in the newest of pods that has
-// exited and is neither ready nor being deleted, empty while none has, and
-// names the container unless it is the component's own. It quotes the line of
-// the container's termination message that exitLine reads, the tail of its
-// log under FallbackToLogsOnError, but for one of tenantsLogged, since a pod
-// of a template rendered before it ran with File still leaves its log as its
-// message; for one of those it points to the container's log only for an exit
-// on an error, whose cause the log holds, and not for one at its memory limit,
-// whose reason says it, or a sidecar's exit with 0 on the SIGTERM of a failed
-// probe, which the pod's events tell.
 func newestExit(pods []corev1.Pod, component string) string {
 	var newest *corev1.Pod
 	var container string
@@ -1348,7 +1237,11 @@ func newestExit(pods []corev1.Pod, component string) string {
 		exited += "'s " + container
 	}
 	exit := fmt.Sprintf("%s last exited %d (%s)", exited, ended.ExitCode, ended.Reason)
+	// Never quoted, since a pod that an older Lodia rendered without the policy
+	// File has its log as its message.
 	if slices.Contains(tenantsLogged, container) {
+		// The log has the cause of an error, and not of an exit at the memory limit
+		// or on the SIGTERM after a failed probe.
 		if ended.Reason == exitedOnError {
 			exit += "; the reason is in the previous log of its " + container + " container"
 		}
@@ -1360,11 +1253,6 @@ func newestExit(pods []corev1.Pod, component string) string {
 	return exit
 }
 
-// lastExit is the container of pod whose exit finished last, and how it
-// ended: the component's own container and a sidecar whatever their code,
-// since a sidecar ends with 0 on the SIGTERM of a failed probe, and another
-// init container, the konnectivity gate, only with a code other than 0, since
-// it ends with 0 in every pod that got past it.
 func lastExit(pod *corev1.Pod, component string) (string, *corev1.ContainerStateTerminated) {
 	var name string
 	var last *corev1.ContainerStateTerminated
@@ -1376,6 +1264,8 @@ func lastExit(pod *corev1.Pod, component string) (string, *corev1.ContainerState
 		t := terminated(status)
 		j := slices.IndexFunc(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == status.Name })
 		sidecar := j >= 0 && ptr.Deref(pod.Spec.InitContainers[j].RestartPolicy, "") == corev1.ContainerRestartPolicyAlways
+		// The gate ends with 0 in every pod that got past it, but a sidecar does so
+		// on the SIGTERM after a failed probe.
 		if t == nil || !sidecar && t.ExitCode == 0 || last != nil && !t.FinishedAt.After(last.FinishedAt.Time) {
 			continue
 		}
@@ -1397,19 +1287,11 @@ func newer(a, b *corev1.Pod) bool {
 	return a.Name > b.Name
 }
 
-// exitLine is the line of a termination message a component exited on: its
-// fatal line, a klog line at level F
-// (https://github.com/kubernetes/klog/blob/v2.140.0/internal/buffer/buffer.go#L132-L153),
-// which the rehearsal's copy of kube-apiserver prints when a post-start hook
-// fails
-// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/server/hooks.go#L201-L204)
-// and after which another goroutine may still log, when the message holds
-// one; else the line Go's runtime starts a panic or a fatal error with, which
-// the goroutines' stacks follow
-// (https://github.com/golang/go/blob/go1.27.4/src/runtime/panic.go#L734-L755,
-// https://github.com/golang/go/blob/go1.27.4/src/runtime/panic.go#L1236-L1270);
-// else its last line, where the components print the error they exit on,
-// after any usage
+// exitLine looks for a fatal line first, such as kube-apiserver prints when a
+// post-start hook fails
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/server/hooks.go#L201-L204).
+// Other goroutines may log after it, and stacks follow a panic. Without one it
+// is the last line, where the components print the error that they exit on
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/component-base/cli/run.go#L96-L111).
 func exitLine(message string) string {
 	lines := strings.Split(strings.TrimRight(message, " \t\r\n"), "\n")
@@ -1422,7 +1304,7 @@ func exitLine(message string) string {
 }
 
 // held says whether cp's writes wait for Lifecycle to grant the running
-// operator revision.
+// revision (docs/decisions/release-by-grant.md).
 func (r *Reconciler) held(cp *lodiav1alpha1.ControlPlane) bool {
 	return granted(cp) != r.Revision
 }
@@ -1434,24 +1316,18 @@ func granted(cp *lodiav1alpha1.ControlPlane) string {
 	return cp.Status.Target.OperatorRevision
 }
 
-// holding is what a held pass reports while APIServerReady neither reports
-// availability nor describes an earlier generation.
 func (r *Reconciler) holding(cp *lodiav1alpha1.ControlPlane) metav1.Condition {
 	return newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget,
 		fmt.Sprintf("waiting for Lifecycle to grant the running operator revision %s; status.target.operatorRevision is %s", r.Revision, granted(cp)))
 }
 
-// controlledElsewhere reports the objects under Workloads' names that another
-// owner keeps, read from the cache, which holds the labelled ones, Workloads'
-// own and a predecessor's, and from the API server when the cache lacks one.
-// The garbage collector deletes a previous
-// ControlPlane's, so that wait is short; any other owner's waits for a person.
 func (r *Reconciler) controlledElsewhere(ctx context.Context, cp *lodiav1alpha1.ControlPlane, objects ...client.Object) (*metav1.Condition, time.Duration, error) {
 	var held []string
 	requeueAfter := 10 * time.Second
 	for _, obj := range objects {
 		current := cached(obj)
 		err := r.Get(ctx, client.ObjectKeyFromObject(obj), current)
+		// The cache holds only what carries Lodia's label.
 		if apierrors.IsNotFound(err) {
 			err = r.Reader.Get(ctx, client.ObjectKeyFromObject(obj), current)
 		}
@@ -1466,6 +1342,7 @@ func (r *Reconciler) controlledElsewhere(ctx context.Context, cp *lodiav1alpha1.
 			continue
 		}
 		held = append(held, fmt.Sprintf("%s %s by %s %s (UID %s)", obj.GetObjectKind().GroupVersionKind().Kind, obj.GetName(), owner.Kind, owner.Name, owner.UID))
+		// The garbage collector soon deletes what a previous ControlPlane kept.
 		if !ownership.IsControlPlane(*owner) || owner.Name != cp.Name {
 			requeueAfter = time.Minute
 		}
@@ -1479,8 +1356,8 @@ func (r *Reconciler) controlledElsewhere(ctx context.Context, cp *lodiav1alpha1.
 	return &condition, requeueAfter, nil
 }
 
-// cached is an empty object of obj's kind as the cache holds it: ConfigMaps
-// as metadata alone.
+// cached is an empty object to read from the cache, which holds ConfigMaps as
+// metadata alone.
 func cached(obj client.Object) client.Object {
 	if _, ok := obj.(*corev1.ConfigMap); ok {
 		m := &metav1.PartialObjectMetadata{}
@@ -1490,16 +1367,15 @@ func cached(obj client.Object) client.Object {
 	return reflect.New(reflect.TypeOf(obj).Elem()).Interface().(client.Object)
 }
 
-// part is one of the two Services over the API server's pods, with what
-// loadBalancer mode reads for its part of the endpoint: the host the spec
-// names, the host published, and the spec's field that names the host.
 type part struct {
-	svc                     *corev1.Service
+	svc *corev1.Service
+	// The host that the spec names, the one published, and the spec's field that
+	// names it.
 	named, published, field string
 }
 
-// parts are the API server's Service and konnectivity's, in that order, each
-// freshly rendered.
+// parts are the API server's Service and then konnectivity's, rendered anew at
+// each call, since an apply fills its object with what is stored.
 func parts(cp *lodiav1alpha1.ControlPlane) []part {
 	var api, konnectivity string
 	if lb := cp.Spec.Endpoint.LoadBalancer; lb != nil {
@@ -1511,10 +1387,8 @@ func parts(cp *lodiav1alpha1.ControlPlane) []part {
 	}
 }
 
-// published is the endpoint of a pass that learns nothing of the addresses:
-// in loadBalancer mode the one at each part's host, the spec's else the one
-// published, built again since the rest follows from the spec, while both are
-// known; in the other modes the one published.
+// published builds a load balancer's endpoint again, since all but its hosts
+// follows from the spec.
 func published(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.EndpointStatus {
 	lb := cp.Spec.Endpoint.LoadBalancer
 	switch {
@@ -1534,9 +1408,6 @@ func published(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.EndpointStatus {
 	return atHosts(cp, hosts[0], hosts[1])
 }
 
-// atHosts is a load balancer's endpoint at the API server's host and
-// konnectivity's: the tenant's pods dial the API server's host when the spec
-// names it as an IP address, and apiserver-proxy otherwise.
 func atHosts(cp *lodiav1alpha1.ControlPlane, api, konnectivity string) *lodiav1alpha1.EndpointStatus {
 	inCluster := lodiav1alpha1.HostPort{Host: api, Port: lodiav1alpha1.APIServerServicePort}
 	if cp.Spec.Endpoint.NodeProxy() {
@@ -1549,15 +1420,6 @@ func atHosts(cp *lodiav1alpha1.ControlPlane, api, konnectivity string) *lodiav1a
 	}
 }
 
-// loadBalancer is the endpoint of loadBalancer mode, LoadBalancerReady over
-// the parts' Services, each as stored, and the names of the Services
-// whose part of the endpoint is unknown. The endpoint exists once both parts
-// are, each from its own Service and host: the spec's, or else the one
-// published, kept while an ingress entry of its Service still reports it, as a
-// host name or an IP, and while none reports an address, since the serving
-// certificates, the kubeconfigs and every joined kubelet and agent name it. A new one is the first entry's host name, else
-// its IP, since apiserver-proxy and the agents dial either and a name outlives
-// its addresses.
 func loadBalancer(cp *lodiav1alpha1.ControlPlane, services []part) (*lodiav1alpha1.EndpointStatus, metav1.Condition, []string) {
 	var hosts, unknown []string
 	var each []metav1.Condition
@@ -1576,9 +1438,10 @@ func loadBalancer(cp *lodiav1alpha1.ControlPlane, services []part) (*lodiav1alph
 	return endpoint, balancersReady(each), unknown
 }
 
-// discovered is a part's host: the one named, else published while an
-// ingress entry reports it or none reports an address, else the first
-// entry's host name, else its IP; empty while none is known.
+// discovered keeps the published host while the load balancer reports it, or
+// reports none: certificates, kubeconfigs and every joined kubelet and agent
+// name it. A new one is rather a host name than an IP address, since a name
+// outlives its addresses.
 func discovered(named, published string, ingress []corev1.LoadBalancerIngress) string {
 	if named != "" {
 		return named
@@ -1591,14 +1454,8 @@ func discovered(named, published string, ingress []corev1.LoadBalancerIngress) s
 	return cmp.Or(ingress[first].Hostname, ingress[first].IP)
 }
 
-// balancerRank orders LoadBalancerReady's reasons, the False ones first: the
-// first a Service gives is the condition's.
 var balancerRank = []string{lodiav1alpha1.ReasonWaitingForLoadBalancer, lodiav1alpha1.ReasonAddressMismatch, lodiav1alpha1.ReasonUnverified, lodiav1alpha1.ReasonReady}
 
-// balancersReady is LoadBalancerReady over each Service's, the API server's
-// first: the status and reason of the first by balancerRank, the API
-// server's first among equals, with the messages of every one of that status
-// in that order.
 func balancersReady(each []metav1.Condition) metav1.Condition {
 	ranked := slices.Clone(each)
 	slices.SortStableFunc(ranked, func(a, b metav1.Condition) int {
@@ -1613,9 +1470,6 @@ func balancersReady(each []metav1.Condition) metav1.Condition {
 	return balancerCondition(ranked[0].Status, ranked[0].Reason, strings.Join(messages, "; "))
 }
 
-// balancerReady is LoadBalancerReady from what svc's load balancer reports,
-// compared with host, the one the spec names for it at field, only when that
-// is an IP address.
 func balancerReady(svc *corev1.Service, host, field string) metav1.Condition {
 	var ips, addresses []string
 	for _, in := range svc.Status.LoadBalancer.Ingress {
@@ -1643,16 +1497,16 @@ func balancerReady(svc *corev1.Service, host, field string) metav1.Condition {
 		fmt.Sprintf("%s reports %s, not %s.host %s: the annotation of %s.annotations that asks the load balancer for it is missing or was ignored", of, listed(ips), field, host, field))
 }
 
-// sameIP says whether a and b are one IP address, which an ingress entry may
-// spell in a form that is not canonical.
+// sameIP parses both, since an ingress entry may spell an IP address in a form
+// that is not canonical.
 func sameIP(a, b string) bool {
 	x, errX := netip.ParseAddr(a)
 	y, errY := netip.ParseAddr(b)
 	return errX == nil && errY == nil && x == y
 }
 
-// maxListed bounds the addresses a message names: nothing bounds a Service's
-// ingress but the object's size.
+// maxListed keeps a message short: nothing but the object's size bounds a
+// Service's ingress.
 const maxListed = 10
 
 func listed(addresses []string) string {
@@ -1662,13 +1516,9 @@ func listed(addresses []string) string {
 	return strings.Join(addresses, ", ")
 }
 
-// nodePortEndpoint keeps the address it was published with while any node
-// still reports it as an InternalIP of the family of the first service range,
+// nodePortEndpoint keeps the published address while any node still has it,
 // Ready or not: the serving certificate, the kubeconfigs and every joined
-// kubelet name it. A new one is the first Ready node's
-// by name, and without one the pass keeps the published one and waits as the
-// other waits do, so APIServerReady keeps the availability it reports. No
-// event reports a node, so the caller checks again every minute.
+// kubelet name it.
 func (r *Reconciler) nodePortEndpoint(ctx context.Context, cp *lodiav1alpha1.ControlPlane, api, konnectivity *corev1.Service, tried *trial) (*lodiav1alpha1.EndpointStatus, *metav1.Condition, error) {
 	published := ""
 	if e := cp.Status.Endpoint; e != (lodiav1alpha1.EndpointStatus{}) {
@@ -1733,9 +1583,6 @@ func nodePort(svc *corev1.Service, port int32) int32 {
 	return 0
 }
 
-// hashes are each component's restart hashes, from the data hash PKI writes on
-// its restart-only Secrets. The second result names the Secrets not written
-// with a hash yet.
 func (r *Reconciler) hashes(ctx context.Context, cp *lodiav1alpha1.ControlPlane, config []*corev1.ConfigMap) (map[string]string, []string, error) {
 	data := map[string]string{}
 	var unhashed []string
@@ -1757,12 +1604,8 @@ func (r *Reconciler) hashes(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	return restartHashes(cp.Name, data, config), unhashed, nil
 }
 
-// trustReduction is the time the API server's pod template carries: the latest
-// of <cp>-client-ca's annotation, read from its metadata in the cache,
-// status.components.apiServer.clientTrustReductionTime and the annotation of
-// stored, the API server's Deployment as the API server holds it, so that a
-// bundle gone or read behind, during a roll or after it, never moves the
-// template back.
+// trustReduction is the latest of three times, so that a bundle that is gone,
+// or a cache that is behind, never moves the template back.
 func (r *Reconciler) trustReduction(ctx context.Context, cp *lodiav1alpha1.ControlPlane, stored *appsv1.Deployment) (*metav1.Time, error) {
 	var latest *metav1.Time
 	if c := cp.Status.Components; c != nil {
@@ -1786,10 +1629,8 @@ func (r *Reconciler) trustReduction(ctx context.Context, cp *lodiav1alpha1.Contr
 	return latest, nil
 }
 
-// restartHashes are each component's hash of the ConfigMaps its pods mount,
-// in the order configMaps returns them and as it hashes them, and of its
-// restart-only Secrets by their data hashes, so that a change to one rolls
-// the component that has it and nothing else.
+// restartHashes are by component, so that a change rolls only the one that
+// mounts it.
 func restartHashes(cp string, data map[string]string, config []*corev1.ConfigMap) map[string]string {
 	out := map[string]string{}
 	for _, component := range components {
@@ -1811,18 +1652,14 @@ func restartHashes(cp string, data map[string]string, config []*corev1.ConfigMap
 	return out
 }
 
-// controllerManagerHeld says whether Health holds the controller manager's
-// leader Lease, which stops it on purpose.
+// controllerManagerHeld says that Health stops the controller manager on
+// purpose (docs/decisions/controller-manager-hold.md).
 func controllerManagerHeld(cp *lodiav1alpha1.ControlPlane) bool {
 	return meta.IsStatusConditionTrue(cp.Status.Conditions, lodiav1alpha1.ConditionControllerManagerHeld)
 }
 
-// availability is True while each component has a ready replica; one without
-// a Deployment has none. A restored ControlPlane's controller manager at 0
-// replicas counts as available, with the note release makes of it, and so does
-// one with no ready replica while Health holds its leader Lease. A rollout past
-// its deadline is reported whether or not a replica is ready, False when none
-// is, since it is what Lifecycle fails a change on.
+// availability counts as available what Lodia stops on purpose
+// (docs/decisions/conditions-report-availability.md).
 func availability(deployments []*appsv1.Deployment, held string, leaseHeld bool, exits map[string]string) metav1.Condition {
 	var short, stalled []string
 	unavailable := false
@@ -1861,6 +1698,7 @@ func availability(deployments []*appsv1.Deployment, held string, leaseHeld bool,
 		}
 	}
 	switch {
+	// Also while every component serves: Lifecycle fails a change on this reason.
 	case len(stalled) > 0:
 		status := metav1.ConditionTrue
 		if unavailable {
@@ -1875,8 +1713,6 @@ func availability(deployments []*appsv1.Deployment, held string, leaseHeld bool,
 	return newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "every replica of kube-apiserver, kube-controller-manager and kube-scheduler is ready")
 }
 
-// controlled are the Deployments this ControlPlane controls, by component, as
-// the cache holds them.
 func (r *Reconciler) controlled(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (map[string]*appsv1.Deployment, error) {
 	out := map[string]*appsv1.Deployment{}
 	for _, component := range components {
@@ -1894,28 +1730,8 @@ func (r *Reconciler) controlled(ctx context.Context, cp *lodiav1alpha1.ControlPl
 	return out, nil
 }
 
-// components counts the replicas of the Deployments this ControlPlane
-// controls, by component, and reports the version each runs, the
-// memberRestore.detectionTime each rolled for, and, beside the API server's
-// report, the endpoint the granted revision has rendered: rendered, once the
-// pass the target grants has written the API server's Deployment for it, and
-// otherwise the previous one, on a wait, a refusal that stops that write and
-// a held pass, a Deployment it creates included, so that the report is not
-// the published endpoint while a move waits for the granted revision's
-// render. An API server whose Deployment is gone before its first roll
-// finished has no report, and so no endpoint. A component starts from its
-// previous report, which cp holds as the API server does, and a Deployment
-// that is gone keeps it: an apply that leaves a field out removes it. A
-// report that would move its version or revision comes from the Deployment
-// the API server holds: a new leader's cache can lag the last roll, and a
-// report moved back renders the controller manager, the scheduler and the
-// addons back. While an issuer step is under way, the API server's updated
-// count leaves out the replicas of older templates that still run or
-// terminate, since the step waits for every one of them, and a ReplicaSet
-// counts no terminating pod
-// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/replicaset/replica_set_utils.go#L138)
-// while a surge reports the new replicas updated beside the old ones
-// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/deployment/rolling.go#L38-L56).
+// components starts from the previous reports, also for a Deployment that is
+// gone: an apply that leaves a field out removes it.
 func (r *Reconciler) components(ctx context.Context, cp *lodiav1alpha1.ControlPlane, controlled map[string]*appsv1.Deployment, rendered *lodiav1alpha1.EndpointStatus, reduction *metav1.Time, stepping bool) (*lodiav1alpha1.ComponentsStatus, error) {
 	var previous lodiav1alpha1.ComponentsStatus
 	if cp.Status.Components != nil {
@@ -1926,6 +1742,8 @@ func (r *Reconciler) components(ctx context.Context, cp *lodiav1alpha1.ControlPl
 		before := *slot(&previous, component)
 		d := controlled[component]
 		report := rolledOut(d, component, before, rollsFor(cp, component))
+		// A new leader's cache can be behind the last roll, and a report that moved
+		// back would roll back the controller manager, the scheduler and the addons.
 		if before != (lodiav1alpha1.ComponentStatus{}) && report.Rendered != before.Rendered {
 			var err error
 			if d, err = r.confirmed(ctx, cp, component); err != nil {
@@ -1934,6 +1752,11 @@ func (r *Reconciler) components(ctx context.Context, cp *lodiav1alpha1.ControlPl
 			report = rolledOut(d, component, before, rollsFor(cp, component))
 		}
 		if stepping && component == apiServer && d != nil && report.UpdatedReplicas != nil {
+			// The step waits for every older pod, also one that terminates, which a
+			// ReplicaSet does not count
+			// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/replicaset/replica_set_utils.go#L138).
+			// A surge reports the new replicas updated beside the old ones
+			// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/deployment/rolling.go#L38-L56).
 			s := d.Status
 			report.UpdatedReplicas = new(max(0, *report.UpdatedReplicas-ptr.Deref(s.TerminatingReplicas, 0)-(s.Replicas-s.UpdatedReplicas)))
 		}
@@ -1943,6 +1766,8 @@ func (r *Reconciler) components(ctx context.Context, cp *lodiav1alpha1.ControlPl
 		}
 	}
 	if out.APIServer.ComponentStatus != (lodiav1alpha1.ComponentStatus{}) && cp.Spec.Endpoint.NodePort != nil {
+		// What the granted revision has rendered, and not what is published: a move
+		// that waits for the grant has to show.
 		out.APIServer.Endpoint = ptr.Deref(rendered, previous.APIServer.Endpoint)
 	}
 	if *out == (lodiav1alpha1.ComponentsStatus{}) {
@@ -1951,8 +1776,8 @@ func (r *Reconciler) components(ctx context.Context, cp *lodiav1alpha1.ControlPl
 	return out, nil
 }
 
-// confirmed is the component's Deployment as the API server holds it, nil
-// while this ControlPlane controls none.
+// confirmed reads the Deployment live, and gives nil while this ControlPlane
+// controls none.
 func (r *Reconciler) confirmed(ctx context.Context, cp *lodiav1alpha1.ControlPlane, component string) (*appsv1.Deployment, error) {
 	d := &appsv1.Deployment{}
 	switch err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: deploymentName(cp.Name, component)}, d); {
@@ -1976,15 +1801,8 @@ func slot(c *lodiav1alpha1.ComponentsStatus, component string) *lodiav1alpha1.Co
 	return &c.Scheduler
 }
 
-// rolledOut is d's counts, with the version of its image and the revision of
-// its stamp once every replica runs the template, 0 of 0 included, and
-// previous's report until then, old pods that still terminate aside, as
-// kubectl's rollout status counts done. Its memberRestoreDetectionTime moves only
-// to rendered, the value the pass renders for the component, once the
-// template carries it: a cache behind a finished roll shows an older template
-// rolled out, which moves no report back. A component with neither a
-// Deployment nor a report is absent. A stamp longer than the field is not
-// reported, as a hand-edited image is not.
+// rolledOut reports the version once every replica runs the template. Like
+// `kubectl rollout status` it does not wait for old pods that still terminate.
 func rolledOut(d *appsv1.Deployment, component string, previous lodiav1alpha1.ComponentStatus, rendered *metav1.Time) lodiav1alpha1.ComponentStatus {
 	if d == nil {
 		if previous.Rendered == (lodiav1alpha1.Rendered{}) && previous.MemberRestoreDetectionTime == nil {
@@ -1998,9 +1816,12 @@ func rolledOut(d *appsv1.Deployment, component string, previous lodiav1alpha1.Co
 		if version := imageVersion(d, component); version != "" {
 			status.Version = version
 		}
+		// One edited by hand may be longer than the field.
 		if stamp := d.Annotations[lodiav1alpha1.OperatorRevisionAnnotation]; stamp != "" && len(stamp) <= maxRevision {
 			status.OperatorRevision = stamp
 		}
+		// Only the time that this pass renders: a cache behind a finished roll shows
+		// an older template, which must not move the report back.
 		// @todo: stop this roll for a member restored from snapshots once etcd-backup-restore restores with RevisionBump and MarkCompacted; a member that starts empty keeps it (todo.md).
 		if rendered != nil && d.Spec.Template.Annotations[lodiav1alpha1.MemberRestoreDetectionTimeAnnotation] == annotated(*rendered) {
 			status.MemberRestoreDetectionTime = rendered
@@ -2009,10 +1830,8 @@ func rolledOut(d *appsv1.Deployment, component string, previous lodiav1alpha1.Co
 	return status
 }
 
-// rolledOutFor is the API server's clientTrustReductionTime: rendered, the
-// time the pass renders, once every replica runs a template that carries it
-// and no pod of an older template is left, since a terminating one still
-// holds its connections; previous until then.
+// rolledOutFor waits for the last older pod to be gone, since one that
+// terminates still holds its connections.
 func rolledOutFor(d *appsv1.Deployment, previous, rendered *metav1.Time) *metav1.Time {
 	if d != nil && rendered != nil && rolledOutWhole(d) && d.Spec.Template.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] == annotated(*rendered) {
 		return rendered
@@ -2020,9 +1839,8 @@ func rolledOutFor(d *appsv1.Deployment, previous, rendered *metav1.Time) *metav1
 	return previous
 }
 
-// imageVersion is the tag of the component's own container when it is
-// vMAJOR.MINOR.PATCH and fits the field: a hand-edited image must not get the
-// whole status apply refused.
+// imageVersion takes only a tag that fits the field, or an image edited by hand
+// would have the whole status apply refused.
 func imageVersion(d *appsv1.Deployment, component string) string {
 	i := slices.IndexFunc(d.Spec.Template.Spec.Containers, func(c corev1.Container) bool { return c.Name == component })
 	if i < 0 {
@@ -2038,9 +1856,8 @@ func imageVersion(d *appsv1.Deployment, component string) string {
 	return ""
 }
 
-// rolloutCount's updated counts, once the Deployment controller has observed
-// the template, the available replicas of the template: all available ones
-// less those of older templates, which a surge keeps available until the new
+// rolloutCount counts as updated the available replicas of the template. The
+// older ones are taken off, since a surge keeps them available until the new
 // ones are.
 func rolloutCount(d *appsv1.Deployment) lodiav1alpha1.RolloutCount {
 	s, total := d.Status, ptr.Deref(d.Spec.Replicas, 1)
@@ -2078,9 +1895,9 @@ func (r *Reconciler) deleteControlled(ctx context.Context, cp *lodiav1alpha1.Con
 	return nil
 }
 
-// apply writes obj, fills it with the object the API server stores, and says
-// whether it sent obj whole. A held pass sends only a missing object, and
-// fills obj with a stored one as it is, but for the annotations of a repair.
+// apply fills obj with what is stored, and says whether it sent obj whole. A
+// held pass sends only a missing object, and to a stored one only the
+// annotations of a repair.
 func (r *Reconciler) apply(ctx context.Context, cp *lodiav1alpha1.ControlPlane, obj client.Object) (bool, error) {
 	if r.held(cp) {
 		repair := repairAnnotations(obj)
@@ -2098,8 +1915,7 @@ func (r *Reconciler) apply(ctx context.Context, cp *lodiav1alpha1.ControlPlane, 
 	return true, runtime.DefaultUnstructuredConverter.FromUnstructured(applied.Object, obj)
 }
 
-// applied writes obj, on a held pass too, and returns the object the API
-// server stores.
+// applied writes on a held pass, too.
 func (r *Reconciler) applied(ctx context.Context, obj client.Object) (*unstructured.Unstructured, error) {
 	applied, err := applyConfiguration(obj)
 	if err != nil {
@@ -2111,10 +1927,8 @@ func (r *Reconciler) applied(ctx context.Context, obj client.Object) (*unstructu
 	return applied, nil
 }
 
-// repairs are the annotations of a pod template that roll a component on a
-// held tenant too: a repair after a restored member, and a reduction of the
-// client CA bundle's trust, which is not in force until the API server
-// restarts (docs/decisions/upgrades-and-maintenance-windows.md).
+// repairs are the annotations of a pod template that restart a component on a
+// held tenant, too (docs/decisions/upgrades-and-maintenance-windows.md).
 var repairs = []string{lodiav1alpha1.MemberRestoreDetectionTimeAnnotation, lodiav1alpha1.ClientTrustReductionTimeAnnotation}
 
 func repairAnnotations(obj client.Object) map[string]string {
@@ -2131,10 +1945,8 @@ func repairAnnotations(obj client.Object) map[string]string {
 	return values
 }
 
-// repair writes the annotations of a repair the render gives into a stored
-// Deployment whose template carries others, with a merge patch of those
-// annotations alone: an apply of a partial object would drop Workloads' other
-// fields.
+// repair patches those annotations alone: an apply of a part of the object
+// would remove Workloads' other fields.
 func (r *Reconciler) repair(ctx context.Context, obj client.Object, values map[string]string) error {
 	d, ok := obj.(*appsv1.Deployment)
 	if !ok {
@@ -2154,14 +1966,14 @@ func (r *Reconciler) repair(ctx context.Context, obj client.Object, values map[s
 	return nil
 }
 
-// stored fills obj with the object stored under its name and says whether
-// there is one. One the cache lacks is read from the API server: the cache can
-// lag Workloads' own create, or miss an object whose label was removed. One
-// another owner keeps counts as missing, and nothing is read from it.
+// stored fills obj with the object under its name, and says whether there is
+// one. One that another owner keeps counts as none, and nothing is read from it.
 func (r *Reconciler) stored(ctx context.Context, cp *lodiav1alpha1.ControlPlane, obj client.Object) (bool, error) {
 	key := client.ObjectKeyFromObject(obj)
 	current := cached(obj)
 	err := r.Get(ctx, key, current)
+	// The cache can be behind Workloads' own create, and lacks an object that has
+	// lost its label.
 	if apierrors.IsNotFound(err) {
 		err = r.Reader.Get(ctx, key, current)
 	}
@@ -2184,7 +1996,6 @@ func (r *Reconciler) stored(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	return true, nil
 }
 
-// applyConfiguration is obj as Workloads applies it, without its status.
 func applyConfiguration(obj client.Object) (*unstructured.Unstructured, error) {
 	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
 	if err != nil {
@@ -2195,8 +2006,8 @@ func applyConfiguration(obj client.Object) (*unstructured.Unstructured, error) {
 	return &unstructured.Unstructured{Object: content}, nil
 }
 
-// dropNulls removes the null fields a typed object marshals, such as
-// creationTimestamp, which an apply would otherwise claim.
+// dropNulls removes the null fields that a typed object marshals, such as
+// creationTimestamp, which an apply would claim.
 func dropNulls(m map[string]any) {
 	for k, v := range m {
 		switch v := v.(type) {
@@ -2214,11 +2025,8 @@ func dropNulls(m map[string]any) {
 	}
 }
 
-// applyStatus applies APIServerReady and, in gateway mode, RoutesReady or, in
-// loadBalancer mode, LoadBalancerReady, each at cp's generation unless it names
-// one, status.components, status.serviceAccount and, once both addresses
-// exist, status.endpoint whole; a nil endpoint or components drops a
-// published one.
+// applyStatus writes all of Workloads' part of the status: a nil endpoint or
+// components removes what is there.
 func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlPlane, endpoint *lodiav1alpha1.EndpointStatus, components *lodiav1alpha1.ComponentsStatus, accounts lodiav1alpha1.ServiceAccountStatus, condition metav1.Condition, routes, balancer *metav1.Condition) error {
 	conditions := []metav1.Condition{condition}
 	for _, c := range []*metav1.Condition{routes, balancer} {
@@ -2253,9 +2061,6 @@ func balancerCondition(status metav1.ConditionStatus, reason, message string) me
 	return metav1.Condition{Type: lodiav1alpha1.ConditionLoadBalancerReady, Status: status, Reason: reason, Message: message}
 }
 
-// balancerOf is LoadBalancerReady in loadBalancer mode on a pass that stops at
-// the Service, or on its first pass: the Service's reason and message, since
-// the load balancer is the Service's.
 func balancerOf(cp *lodiav1alpha1.ControlPlane, service metav1.Condition) *metav1.Condition {
 	if cp.Spec.Endpoint.LoadBalancer == nil {
 		return nil
@@ -2263,10 +2068,9 @@ func balancerOf(cp *lodiav1alpha1.ControlPlane, service metav1.Condition) *metav
 	return as(lodiav1alpha1.ConditionLoadBalancerReady, service)
 }
 
-// keptRoutes is RoutesReady in gateway mode on a pass that stops at the
-// Service, before the listener: as it was, or with none yet, or only the first
-// pass's, False with the Service's reason and message, since Reconciling would
-// come first in Ready and hide a Service held until a person acts.
+// keptRoutes is RoutesReady for a pass that stops at a Service. A first pass's
+// Reconciling gives way to the Service's reason: it would come first in Ready,
+// and hide what waits for a person.
 func keptRoutes(cp *lodiav1alpha1.ControlPlane, service metav1.Condition) *metav1.Condition {
 	if cp.Spec.Endpoint.Gateway == (lodiav1alpha1.GatewayEndpoint{}) {
 		return nil

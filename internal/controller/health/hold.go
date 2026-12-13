@@ -28,17 +28,15 @@ import (
 )
 
 const (
-	// heldLeaseSeconds is the duration of the Lease Lodia holds, so that a Lodia
-	// that stops renewing gives it back after that long.
+	// A Lodia that stops renewing the Lease gives it back after that long.
 	heldLeaseSeconds int32 = 60
 
-	// releasedLeaseSeconds is the duration client-go leaves on a Lease its holder
-	// releases (https://github.com/kubernetes/client-go/blob/v0.37.1/tools/leaderelection/leaderelection.go#L341-L347).
+	// What client-go leaves on a Lease that its holder releases
+	// (https://github.com/kubernetes/client-go/blob/v0.37.1/tools/leaderelection/leaderelection.go#L341-L347).
 	releasedLeaseSeconds int32 = 1
 
-	// maxQuoted bounds what a message quotes from the tenant: a Lease's holder
-	// and a refusal have no limit, and a message over the schema's 32768 fails
-	// the whole status apply.
+	// maxQuoted bounds what a message quotes of the tenant's text, so that the
+	// rest of the message has room.
 	maxQuoted = 1024
 )
 
@@ -51,21 +49,16 @@ const (
 	releaseLease
 )
 
-// row is what selectRow decides, one of the rows numbered there, by which the
-// tests are named: what the pass writes in the tenant, and what it reports once
-// that is written. A nil condition applies nothing. silent and counted are
-// status.health's, when counts says the row has a list to count from.
+// row is one of the rows that selectRow numbers, by which the tests are named.
 type row struct {
-	write           leaseWrite
-	condition       *metav1.Condition
+	write leaseWrite
+	// condition is nil where the pass reports nothing.
+	condition *metav1.Condition
+	// counts says that silent and counted are set, as status.health reports them.
 	silent, counted int
 	counts          bool
 }
 
-// holdOrRelease reads the controller manager's Lease, lists the node Leases
-// and the Nodes, selects a row and makes its write, then reports. A conflict
-// selects the row again from the Lease as it stands then, so that a retry never
-// writes over a holder that row 14 does not allow.
 func (r *NodesReconciler) holdOrRelease(ctx context.Context, cp *lodiav1alpha1.ControlPlane, t *tenant, s *sampling, now time.Time) error {
 	lease, readErr := r.readLease(ctx, t, s)
 	listed := false
@@ -81,6 +74,8 @@ func (r *NodesReconciler) holdOrRelease(ctx context.Context, cp *lodiav1alpha1.C
 	var chosen row
 	first := true
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		// A conflict chooses a row again from the Lease as it is now, so that no
+		// retry writes over a holder that row 14 does not allow.
 		if !first {
 			lease, readErr = r.readLease(ctx, t, s)
 		}
@@ -110,8 +105,6 @@ func (r *NodesReconciler) holdOrRelease(ctx context.Context, cp *lodiav1alpha1.C
 	return r.report(ctx, cp, s, s.status(cp), holdStatus(chosen, lease), *chosen.condition)
 }
 
-// readLease reads the controller manager's Lease with a consistent GET; a
-// Lease that does not exist reads as nil, with no error.
 func (r *NodesReconciler) readLease(ctx context.Context, t *tenant, s *sampling) (*leaderLease, error) {
 	reading, cancel := r.within(ctx, s)
 	defer cancel()
@@ -126,10 +119,6 @@ func (r *NodesReconciler) readLease(ctx context.Context, t *tenant, s *sampling)
 	return lease, nil
 }
 
-// selectRow selects the first row that matches. A pass that gets here with no
-// list of the node Leases behind it, or with a list stopped at a bound,
-// restarts the clock and clears the count towards the release, whichever row
-// follows; a hold with no list goes on renewing, and one beyond a bound ends.
 func (r *NodesReconciler) selectRow(ctx context.Context, cp *lodiav1alpha1.ControlPlane, s *sampling, lease *leaderLease, readErr error, listed bool, now time.Time) (row, error) {
 	stop := s.stopped()
 	if readErr != nil || !listed || stop != "" {
@@ -226,8 +215,7 @@ func (r *NodesReconciler) selectRow(ctx context.Context, cp *lodiav1alpha1.Contr
 }
 
 const (
-	holds = "; Lodia holds the controller manager's leader Lease"
-	// keepsHolding ends a message of the rows that renew a hold they cannot count.
+	holds        = "; Lodia holds the controller manager's leader Lease"
 	keepsHolding = "; Lodia keeps holding the controller manager's leader Lease"
 )
 
@@ -235,8 +223,6 @@ func nodesSilent(cp *lodiav1alpha1.ControlPlane, message string) *metav1.Conditi
 	return newCondition(cp, lodiav1alpha1.ConditionControllerManagerHeld, metav1.ConditionTrue, lodiav1alpha1.ReasonNodesSilent, message)
 }
 
-// refusedRow is what the pass reports of a write the API server refused: a take
-// tells the refusal, and a renewal or a release keeps the Lease as it read it.
 func refusedRow(cp *lodiav1alpha1.ControlPlane, chosen row, err error) row {
 	write := map[leaseWrite]string{takeLease: "take", renewLease: "renewal", releaseLease: "release"}[chosen.write] + " of Lease " + contract.LeaderElectionNamespace + "/" + contract.ControllerManagerLease
 	message := "the API server refused the " + write + ": " + quoted(err.Error())
@@ -246,11 +232,11 @@ func refusedRow(cp *lodiav1alpha1.ControlPlane, chosen row, err error) row {
 	if chosen.write == takeLease {
 		return row{condition: held(cp, lodiav1alpha1.ReasonHoldBlocked, message)}
 	}
+	// After a refused renewal or release the Lease is still Lodia's.
 	chosen.condition = nodesSilent(cp, message)
 	return chosen
 }
 
-// quoted cuts text from the tenant to maxQuoted characters.
 func quoted(text string) string {
 	if utf8.RuneCountInString(text) <= maxQuoted {
 		return text
@@ -279,21 +265,18 @@ func leaseHolder(lease *leaderLease) string {
 	return ptr.Deref(lease.Spec.HolderIdentity, "")
 }
 
-// expired says whether the Lease has not changed for its duration, by the
-// operator's clock, as client-go's observed time works.
 func (s *sampling) expired(lease *leaderLease, now time.Time) bool {
 	return now.Sub(s.leader.at) >= time.Duration(ptr.Deref(lease.Spec.LeaseDurationSeconds, 0))*time.Second
 }
 
-// podOfControlPlane says whether holder is a pod Lodia runs for cp: a leader's
-// identity is <pod name>_<uuid>. The list goes through the API server, since
-// the cache holds the Pods labelled as rehearsals' copies alone.
 func (r *NodesReconciler) podOfControlPlane(ctx context.Context, cp *lodiav1alpha1.ControlPlane, holder string) (bool, error) {
 	pods := &corev1.PodList{}
+	// Of Pods the cache holds the copies of rehearsals alone.
 	if err := r.Reader.List(ctx, pods, client.InNamespace(cp.Namespace), client.MatchingLabels{lodiav1alpha1.ControlPlaneLabel: cp.Name}); err != nil {
 		return false, err
 	}
 	for _, pod := range pods.Items {
+		// A leader's identity is <pod name>_<uuid>.
 		if strings.HasPrefix(holder, pod.Name+"_") {
 			return true, nil
 		}
@@ -301,10 +284,6 @@ func (r *NodesReconciler) podOfControlPlane(ctx context.Context, cp *lodiav1alph
 	return false, nil
 }
 
-// writeLease makes the row's write: a merge patch of the Lease's spec that
-// carries the resourceVersion of the read, which the API server answers with a
-// conflict once the Lease has moved, so the fields it does not write are kept;
-// a Lease that does not exist is created.
 func (r *NodesReconciler) writeLease(ctx context.Context, t *tenant, s *sampling, read *leaderLease, write leaseWrite, now time.Time) (*leaderLease, error) {
 	at := new(metav1.NewMicroTime(now))
 	var spec coordinationv1.LeaseSpec
@@ -338,6 +317,8 @@ func (r *NodesReconciler) writeLease(ctx context.Context, t *tenant, s *sampling
 		}
 		return t.createLease(writing, body)
 	}
+	// With the resourceVersion the API server answers with a conflict once the
+	// Lease has moved.
 	patch, err := json.Marshal(map[string]any{"metadata": map[string]string{"resourceVersion": read.Metadata.ResourceVersion}, "spec": spec})
 	if err != nil {
 		return nil, err

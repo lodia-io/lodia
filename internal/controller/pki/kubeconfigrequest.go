@@ -47,28 +47,23 @@ const (
 	kubeconfigRequestFieldManager = "lodia/kubeconfigrequest"
 	controlPlaneRefField          = "spec.controlPlaneRef.name"
 
-	// userPrefix, or viewerPrefix with View, comes before spec.username in a
-	// request's certificate, which keeps every requested name apart from
-	// Kubernetes' and Lodia's own. View has its own, since RBAC would add what
-	// the tenant binds to the person's lodia:user: name to what viewers read.
+	// The prefixes keep a requested name apart from Kubernetes' and Lodia's
+	// own. View has one for itself, or RBAC would add what the tenant binds to
+	// the person's lodia:user: name.
 	userPrefix   = "lodia:user:"
 	viewerPrefix = "lodia:viewer:"
 )
 
-// KubeconfigRequestReconciler answers KubeconfigRequests with certificates
-// from the request CA, and deletes each at its deadline.
+// KubeconfigRequestReconciler answers KubeconfigRequests
+// (docs/decisions/short-lived-kubeconfigs.md).
 type KubeconfigRequestReconciler struct {
 	client.Client
-	// Reader reads the request CA, the client and cluster CA bundles and the
-	// admission policy as the API server holds them.
+	// Reader must not be a cache: the manager's has no data of a Secret, and
+	// not this admission policy.
 	Reader client.Reader
-	// Events records the transitions of the conditions it writes;
-	// SetupWithManager sets it.
 	Events events.EventRecorder
 	Clock  clock.PassiveClock
-	// PolicyGrace is how long after the admission policy and its binding a
-	// request must have been created: each API server enforces a binding only
-	// once it has loaded it.
+	// PolicyGrace is as in Reconciler.
 	PolicyGrace time.Duration
 }
 
@@ -114,10 +109,9 @@ func (r *KubeconfigRequestReconciler) requestsOf(ctx context.Context, namespace,
 // +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingadmissionpolicies;validatingadmissionpolicybindings,verbs=get,resourceNames=kubeconfigrequests.lodia.io
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
-// Reconcile answers a request once, from the state at its pass: Issued and
-// the two final reasons are never written again, and the status write
-// carries the resourceVersion the pass read, so a pass on a stale cache
-// conflicts instead of issuing a second certificate.
+// Reconcile answers a request once. Its status write carries the
+// resourceVersion that the pass read, so that a pass on a stale cache conflicts
+// and issues no second certificate.
 func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	kr := &lodiav1alpha1.KubeconfigRequest{}
 	if err := r.Get(ctx, req.NamespacedName, kr); err != nil {
@@ -214,9 +208,8 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 }
 
 // unenforced says why the admission policy name may not have checked what,
-// created at created, empty when it did: the policy and its binding must be in
-// place, each at least grace older than it, read as the API server holds them,
-// so one created again since tells nothing of what was checked before.
+// created at created. A policy that was made again since tells nothing of what
+// the one before it checked.
 func unenforced(ctx context.Context, reader client.Reader, name, what string, created time.Time, grace time.Duration) (string, error) {
 	key := client.ObjectKey{Name: name}
 	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
@@ -243,7 +236,6 @@ func unenforced(ctx context.Context, reader client.Reader, name, what string, cr
 	return "", nil
 }
 
-// parseRequest returns the request, or why it is refused.
 func parseRequest(request []byte) (*x509.CertificateRequest, string) {
 	block, _ := pem.Decode(request)
 	if block == nil {
@@ -274,8 +266,6 @@ func parseRequest(request []byte) (*x509.CertificateRequest, string) {
 	return csr, ""
 }
 
-// input reads one of PKI's Secrets live, nil unless this ControlPlane
-// controls it: a predecessor's of the same name holds other CAs.
 func (r *KubeconfigRequestReconciler) input(ctx context.Context, cp *lodiav1alpha1.ControlPlane, name string) (*corev1.Secret, error) {
 	s := &corev1.Secret{}
 	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, s); apierrors.IsNotFound(err) {
@@ -283,21 +273,21 @@ func (r *KubeconfigRequestReconciler) input(ctx context.Context, cp *lodiav1alph
 	} else if err != nil {
 		return nil, err
 	}
+	// A predecessor's of the same name holds other CAs.
 	if !metav1.IsControlledBy(s, cp) {
 		return nil, nil
 	}
 	return s, nil
 }
 
-// trusts reports whether the client CA bundle holds ca, so that no certificate
-// is issued that the API server cannot verify.
+// trusts is asked before the request CA signs: the API server refuses what a CA
+// outside the bundle has signed.
 func trusts(bundle *corev1.Secret, ca *x509.Certificate) bool {
 	list, err := certs.ParseCerts(data(bundle, lodiav1alpha1.CACertKey))
 	return err == nil && slices.ContainsFunc(list, ca.Equal)
 }
 
-// requestKubeconfig names the user as the certificate does, and has no key:
-// its holder adds theirs.
+// requestKubeconfig has no key: its holder adds theirs.
 func requestKubeconfig(controlPlane string, e *endpoint, caBundle []byte, user string, cert *x509.Certificate) ([]byte, error) {
 	certPEM, err := certs.CertPEM(cert)
 	if err != nil {
@@ -306,8 +296,6 @@ func requestKubeconfig(controlPlane string, e *endpoint, caBundle []byte, user s
 	return certs.Kubeconfig(controlPlane, e.url(), user, caBundle, certPEM, nil, true)
 }
 
-// applyStatus writes only on a change of Ready, and always with the
-// resourceVersion the pass read.
 func (r *KubeconfigRequestReconciler) applyStatus(ctx context.Context, kr *lodiav1alpha1.KubeconfigRequest, now time.Time, c metav1.Condition, kubeconfig []byte, expiration *time.Time) error {
 	c.ObservedGeneration = kr.Generation
 	c.LastTransitionTime = metav1.NewTime(now)

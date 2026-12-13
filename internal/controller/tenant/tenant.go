@@ -44,51 +44,31 @@ const (
 	FieldManager = "lodia/" + Name
 )
 
-// waitPeriod is how often a pass runs while it waits on what no event
-// reports: the addons' pods on the nodes, and a Secret that is missing or that
-// this ControlPlane does not control.
+// waitPeriod is for what no event reports: the addons' pods on the nodes, and a
+// Secret that is missing or that this ControlPlane does not control.
 const waitPeriod = time.Minute
 
-// deliveryTimeout and applyTimeout bound each request of a tenant client, the
-// delivery's and the apply pass's, and deliveryTimeout the dial and the
-// handshake of every request; Delivery's is short of the 30 s dial of a tenant
-// that drops packets. A pass sends its requests one after another and ends at
-// its minute, ReconciliationTimeout, and statusapply gives the status write 10 s
-// of its own after it.
-// A pass completes while the tenant answers each request in under 60 s over
-// the requests it sends. At rest those are 43 for the defaults where the pods
-// dial an IP host or a node port (the inventory's read, 39 applies, 3 reads of
-// workloads), 1.40 s each, 46 where apiserver-proxy runs without the tunnel (1,
-// 41 and 4), 1.30 s, and 49 for a gateway tenant (the delivery's 2, then 1, 42
-// and 4), 1.22 s. A fresh tenant's first pass writes the inventory with its
-// request 41, 43 or 45, and its second is a pass at rest, so it converges in
-// two passes within the same figures.
+// A pass sends its requests one after another, and has a minute for all of them
+// (docs/decisions/one-client-for-a-tenant.md).
 const (
+	// deliveryTimeout also bounds the dial and the handshake of every request, so
+	// that a tenant that drops packets does not hold a dial for applyTimeout.
 	deliveryTimeout = 10 * time.Second
 	applyTimeout    = 30 * time.Second
 )
 
 type Reconciler struct {
 	client.Client
-	// Reader reads AddonsApplied and AddonsAvailable when Tenant waits for
-	// access or keeps them, from the API server, and a Secret again when its
-	// copy makes a pass wait.
+	// Reader reads past the cache.
 	Reader client.Reader
-	// Secrets reads the Secrets the cache holds the metadata of only.
-	Secrets client.Reader
-	// Events records the transitions of the conditions it writes;
-	// SetupWithManager sets it.
-	Events events.EventRecorder
-	// ApplyPeriod is how often the tenant gets every object again, so one
-	// deleted or edited there comes back.
+	// Secrets reads copies (internal/secretcache), since the cache drops the data.
+	Secrets     client.Reader
+	Events      events.EventRecorder
 	ApplyPeriod time.Duration
-	// TunnelImage is lodia-tunnel's, which apiserver-proxy runs.
 	TunnelImage string
-	// Revision is the running operator revision, which Tenant renders with
-	// once Lifecycle grants it in status.target.operatorRevision.
+	// Revision is the running operator's.
 	Revision string
-	// Dial, when set, opens every connection to a tenant's API server; tests
-	// set it, since envtest has no DNS for the tenant's Service.
+	// Dial is for tests: envtest has no DNS for the tenant's Service.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 
 	mu      sync.Mutex
@@ -104,8 +84,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 		Complete(r)
 }
 
-// The other controllers' conditions change often; a pass runs only for what
-// the render or the wait reads.
+// The other controllers' conditions change often. What the render or a wait
+// reads of the status has to be in inputs, or its change brings no pass.
 func inputsChanged() predicate.Funcs {
 	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
 		before, ok := e.ObjectOld.(*lodiav1alpha1.ControlPlane)
@@ -225,8 +205,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	case applyErr == nil:
 		applied = newCondition(cp, applied.Type, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, fmt.Sprintf("%d objects are applied and the inventory is pruned", len(objects)))
 	case answered || applied.Status != metav1.ConditionTrue && !slices.Contains([]string{lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere}, applied.Reason):
-		// No answer is no observation: a True, a refused object and another
-		// owner's stay, since the object does; anything else says so.
+		// Without an answer a True stays, and so do a refused object and another
+		// owner's: nothing says that they are gone.
 		applied = newCondition(cp, applied.Type, metav1.ConditionFalse, reason, message)
 	}
 	addons := cp.Status.Addons
@@ -240,8 +220,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	case read && rolloutErr == nil:
 		available = rolled
 	case available.Reason != lodiav1alpha1.ReasonAvailable && available.Reason != lodiav1alpha1.ReasonRolloutPending:
-		// A rollout read before stays while none can be read; until one is,
-		// what stopped the read says why.
+		// The last rollout that was read stays. Before the first, the condition says
+		// what stopped the read.
 		stopped := applyErr
 		if read {
 			stopped = rolloutErr
@@ -255,17 +235,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return r.next(available), nil
 }
 
-// hold is a pass while Lifecycle has not granted the running revision: it
-// creates what the stored inventory lists and the tenant lacks, with an apply
-// since appliedByLodia counts only that, writes nothing else, and reports what
-// runs, each condition at the generation it describes: the refusals it meets,
-// a creation or another owner's object, beside the rollout, which it returns.
-// While AddonsApplied holds a refusal or is not True it also sends every write
-// of the grant's first pass, the inventory's among them, by dry run, and
-// reports what that finds, True while no object it lists is missing and the
-// condition was True or the inventory is whole, or, with every write accepted
-// over a refusal, that the grant waits; a dry run or a read that gets no answer
-// changes nothing. objects is nil when the running operator cannot render.
+// hold is a pass before Lifecycle grants the running revision
+// (docs/decisions/release-by-grant.md). It makes again what is missing, and
+// tries the writes of the grant while something is wrong
+// (docs/decisions/held-writes-by-dry-run.md). objects is nil where the running
+// operator cannot render them.
 func (r *Reconciler) hold(ctx context.Context, cp *lodiav1alpha1.ControlPlane, tenant tenantAPI, objects []*unstructured.Unstructured, applied, available metav1.Condition) (ctrl.Result, error) {
 	listed, missing, others, inventoried, err := heldInventory(ctx, tenant, objects)
 	if err != nil {
@@ -273,6 +247,7 @@ func (r *Reconciler) hold(ctx context.Context, cp *lodiav1alpha1.ControlPlane, t
 	}
 	var failures []*failure
 	for _, obj := range missing {
+		// By apply, and not by create, or Lodia would take it for another owner's.
 		err := apply(ctx, tenant, obj)
 		if f, ok := errors.AsType[*failure](err); ok && f.reason == lodiav1alpha1.ReasonRefused {
 			failures = append(failures, f)
@@ -301,9 +276,8 @@ func (r *Reconciler) hold(ctx context.Context, cp *lodiav1alpha1.ControlPlane, t
 			met.Status = metav1.ConditionTrue
 		}
 		applied = met
-	// A wait over a healthy render, as an API server restart leaves, or a
-	// refusal the dry run no longer finds, would otherwise outlast it until
-	// the grant.
+	// Else a wait over a healthy render, as a restart of the API server leaves,
+	// would last until the grant, and so would a refusal that no dry run finds.
 	case whole && (refusing || applied.Status == metav1.ConditionFalse && strings.HasPrefix(applied.Reason, "WaitingFor")):
 		applied = at(newCondition(cp, applied.Type, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied,
 			fmt.Sprintf("the %d objects the inventory lists are applied; waiting for Lifecycle to grant the running operator revision %s", len(listed), r.Revision)), applied.ObservedGeneration)
@@ -332,7 +306,6 @@ func (r *Reconciler) hold(ctx context.Context, cp *lodiav1alpha1.ControlPlane, t
 	return r.next(available), nil
 }
 
-// next looks again every minute while the addons are not rolled out.
 func (r *Reconciler) next(available metav1.Condition) ctrl.Result {
 	if available.Status != metav1.ConditionTrue {
 		return ctrl.Result{RequeueAfter: min(waitPeriod, r.ApplyPeriod)}
@@ -345,9 +318,8 @@ func at(c metav1.Condition, generation int64) metav1.Condition {
 	return c
 }
 
-// standing is refused while what it names exists: True under its reason, at
-// the generation previous describes, while previous is True, and refused
-// otherwise.
+// standing is for a refusal over objects that exist, which takes no
+// availability away (docs/decisions/conditions-report-availability.md).
 func standing(previous, refused metav1.Condition) metav1.Condition {
 	if previous.Status == metav1.ConditionTrue {
 		refused.Status = metav1.ConditionTrue
@@ -356,10 +328,8 @@ func standing(previous, refused metav1.Condition) metav1.Condition {
 	return refused
 }
 
-// refusing is AddonsApplied while the refusals of failures stand, which
-// refused names: standing while the tenant holds every object refused, which
-// a refused creation leaves missing, refused while it lacks one or refuses its
-// read, and previous while a read gets no answer, which tells nothing.
+// refusing looks whether the objects refused exist: a refused creation leaves
+// none, and then refused is the whole condition.
 func refusing(ctx context.Context, a tenantAPI, previous, refused metav1.Condition, failures []*failure) (metav1.Condition, error) {
 	for _, f := range failures {
 		existing, err := readEntry(ctx, a, f.entry)
@@ -373,17 +343,13 @@ func refusing(ctx context.Context, a tenantAPI, previous, refused metav1.Conditi
 	return standing(previous, refused), nil
 }
 
-// maxRefused is how many refused objects, how many of another owner and how
-// many writes of the grant a message names: the prunes of an inventory the
-// tenant's administrator wrote, up to maxEntries of them, would pass a
-// condition's message bound.
+// maxRefused bounds what a message names of each kind. The tenant's
+// administrator can write an inventory that brings maxEntries refused prunes,
+// which would pass the bound of a message.
 const maxRefused = 10
 
-// refusal is the condition of conditionType that names the refusals of
-// failures, the objects of another owner and the grant's writes whose dry run
-// tried refuses, the first maxRefused of each and the count of the rest, under
-// the reason of the first refusal: an object refused, another owner's, then a
-// dry run's, so that one the pass meets itself keeps its own.
+// refusal takes failures and others, which the pass met itself, and tried, the
+// writes that a dry run found refused.
 func refusal(cp *lodiav1alpha1.ControlPlane, conditionType string, failures []*failure, others []foreignObject, tried []*failure) metav1.Condition {
 	var parts []string
 	if len(failures) > 0 {
@@ -421,6 +387,7 @@ func refusal(cp *lodiav1alpha1.ControlPlane, conditionType string, failures []*f
 		parts = append(parts, strings.Join(named, "; ")+"; the reason is in Lodia's log")
 	}
 	reason := lodiav1alpha1.ReasonRefused
+	// What the pass met itself gives the reason before what a dry run found.
 	if len(failures) == 0 && len(others) > 0 {
 		reason = lodiav1alpha1.ReasonObjectsControlledElsewhere
 	}
@@ -435,8 +402,7 @@ func joined(failures []*failure) error {
 	return errors.Join(errs...)
 }
 
-// outcome is the reason and the message a pass that stopped on err reports,
-// and whether the tenant answered.
+// outcome also says whether the tenant answered.
 func outcome(err error) (string, string, bool) {
 	if f, ok := errors.AsType[*failure](err); ok && f.verdict != "" {
 		return f.reason, f.entry.String() + " " + f.verdict + "; the reason is in Lodia's log", true
@@ -444,9 +410,9 @@ func outcome(err error) (string, string, bool) {
 	return lodiav1alpha1.ReasonApplying, "the tenant's API server does not answer; the error is in Lodia's log", false
 }
 
-// wait says what both conditions wait for, but leaves one at the earlier
-// generation it describes: Tenant has not acted on this one, and a held pass
-// writes True over a wait at the generation the wait names.
+// wait leaves a condition alone that describes an earlier generation. Tenant has
+// not acted on this one, and a held pass writes True over a wait, at the
+// generation that the wait names.
 func (r *Reconciler) wait(ctx context.Context, cp *lodiav1alpha1.ControlPlane, reason, message string) error {
 	conditions := make([]metav1.Condition, 0, 2)
 	for _, conditionType := range []string{lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ConditionAddonsAvailable} {
@@ -456,9 +422,8 @@ func (r *Reconciler) wait(ctx context.Context, cp *lodiav1alpha1.ControlPlane, r
 	return r.applyStatus(ctx, cp, cp.Status.Addons, conditions...)
 }
 
-// waiting is what a wait reports instead of c. An AddonsApplied that names a
-// refused object, another owner's or an unfinished apply stays: a lost access
-// undoes no observation, and a held pass writes True over a wait.
+// waiting keeps an AddonsApplied that reports a refusal or an unfinished apply:
+// a lost access undoes neither, and a held pass would write True over a wait.
 func waiting(c, wait metav1.Condition) metav1.Condition {
 	if c.Type == lodiav1alpha1.ConditionAddonsApplied && slices.Contains([]string{lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere, lodiav1alpha1.ReasonApplying}, c.Reason) {
 		return c
@@ -471,8 +436,7 @@ type secretRead struct {
 	obj    *corev1.Secret
 }
 
-// credentials also returns, when one of the Secrets cannot be used, what to
-// report about it; its content is not used.
+// In place of the credentials the string says why a Secret cannot be used.
 func (r *Reconciler) credentials(ctx context.Context, cp *lodiav1alpha1.ControlPlane) ([]byte, []byte, *corev1.Secret, string, error) {
 	bundle, kubeconfig, tunnelClient := &corev1.Secret{}, &corev1.Secret{}, &corev1.Secret{}
 	reads := []secretRead{{lodiav1alpha1.CABundleSecret, bundle}, {lodiav1alpha1.LodiaKubeconfigSecret, kubeconfig}}
@@ -486,18 +450,14 @@ func (r *Reconciler) credentials(ctx context.Context, cp *lodiav1alpha1.ControlP
 	return bundle.Data[lodiav1alpha1.CACertKey], kubeconfig.Data[lodiav1alpha1.KubeconfigKey], tunnelClient, "", nil
 }
 
-// readSecrets stops at the first Secret that is missing, that another owner
-// keeps or that this ControlPlane does not control, and returns what to report
-// about it. AccessReady does not cover the last: PKI grants access while it
-// holds a Secret it has not adopted, and a restore adopts none. A copy that
-// shows one of the last two is read again from the API server, and the pass
-// decides on that: a wait is never decided on a copy.
+// readSecrets stops at the first Secret that cannot be used, and returns why.
 func (r *Reconciler) readSecrets(ctx context.Context, cp *lodiav1alpha1.ControlPlane, reads []secretRead) (string, error) {
 	for _, read := range reads {
 		obj, name := read.obj, read.secret.Name(cp.Name)
 		key := client.ObjectKey{Namespace: cp.Namespace, Name: name}
 		err := r.Secrets.Get(ctx, key, obj)
 		if err == nil && keptApart(obj, cp) != "" {
+			// A wait is never decided on a copy, which may be out of date.
 			*obj = corev1.Secret{}
 			err = r.Reader.Get(ctx, key, obj)
 		}
@@ -518,6 +478,8 @@ func keptApart(obj *corev1.Secret, cp *lodiav1alpha1.ControlPlane) string {
 	if ref := ownership.ControlledElsewhere(obj, cp); ref != nil {
 		return fmt.Sprintf("Secret %s is kept by %s %s with UID %s", obj.Name, ref.Kind, ref.Name, ref.UID)
 	}
+	// AccessReady does not say so: PKI grants access with a Secret that it has not
+	// adopted, and a restore adopts none.
 	if !metav1.IsControlledBy(obj, cp) {
 		return fmt.Sprintf("Secret %s is not controlled by this ControlPlane", obj.Name)
 	}
@@ -525,9 +487,8 @@ func keptApart(obj *corev1.Secret, cp *lodiav1alpha1.ControlPlane) string {
 }
 
 // deliverTunnelClient brings a renewed pair to the tenant before any condition
-// is read: none proves the API server cannot take it, and an expired pair takes
-// every pod's API. Failures stop nothing, and neither a Secret that does not
-// exist yet, the inventory's to write, nor another owner's gets a write.
+// is read, since none proves that the API server cannot take it. An expired
+// pair takes the API away from every pod.
 func (r *Reconciler) deliverTunnelClient(ctx context.Context, cp *lodiav1alpha1.ControlPlane) {
 	kubeconfig, pair := &corev1.Secret{}, &corev1.Secret{}
 	unusable, err := r.readSecrets(ctx, cp, []secretRead{{lodiav1alpha1.LodiaKubeconfigSecret, kubeconfig}, {lodiav1alpha1.TunnelClientSecret, pair}})
@@ -549,6 +510,8 @@ func (r *Reconciler) applyTunnelClient(ctx context.Context, key types.Namespaced
 	}
 	e := entry{Version: "v1", Kind: "Secret", Namespace: metav1.NamespaceSystem, Name: apiserverProxyClientSecret}
 	existing, err := tenant.readObject(ctx, e)
+	// A first write has to come after the inventory's, and another owner's Secret
+	// stays.
 	if err != nil || existing == nil || !existing.applied {
 		return err
 	}
@@ -559,8 +522,6 @@ func (r *Reconciler) applyTunnelClient(ctx context.Context, key types.Namespaced
 	return tenant.apply(ctx, e, body)
 }
 
-// reach returns the client of the ControlPlane under key with each request
-// within timeout; a pass sends its requests one after another.
 func (r *Reconciler) reach(key types.NamespacedName, kubeconfig []byte, timeout time.Duration) (tenantAPI, error) {
 	r.mu.Lock()
 	if r.clients == nil {
@@ -584,9 +545,6 @@ func isWorkload(e entry) bool {
 	return e.Group == "apps" && (e.Kind == "DaemonSet" || e.Kind == "Deployment")
 }
 
-// rollout reads the DaemonSets and Deployments among entries but others. One
-// that is missing is pending: a held pass leaves a listed one it no longer
-// renders as it is.
 func rollout(ctx context.Context, a tenantAPI, cp *lodiav1alpha1.ControlPlane, entries []entry, others []foreignObject) (metav1.Condition, error) {
 	var names, pending []string
 	for _, e := range entries {
@@ -607,6 +565,7 @@ func rollout(ctx context.Context, a tenantAPI, cp *lodiav1alpha1.ControlPlane, e
 		case err != nil:
 			return metav1.Condition{}, failed(e, err)
 		case body == nil:
+			// A held pass does not make again one that this release does not render.
 			pending = append(pending, e.Name+" is missing")
 		}
 	}
@@ -640,9 +599,9 @@ func newCondition(cp *lodiav1alpha1.ControlPlane, conditionType string, status m
 	return metav1.Condition{Type: conditionType, Status: status, Reason: reason, Message: message, ObservedGeneration: cp.Generation}
 }
 
-// applyStatus writes only on a change, and everything Tenant owns every time:
-// both conditions and addons, since an apply that leaves one out removes it.
-// A path that changes no addons passes cp's, which Reconcile read live.
+// applyStatus needs both conditions and addons each time: an apply that leaves
+// one out removes it. A path that changes no addons passes cp's, which
+// Reconcile read live.
 func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlPlane, addons *lodiav1alpha1.AddonsStatus, conditions ...metav1.Condition) error {
 	return statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events}.ApplyInto(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions, Addons: addons}, !equality.Semantic.DeepEqual(cp.Status.Addons, addons))
 }

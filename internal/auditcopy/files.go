@@ -19,19 +19,18 @@ import (
 	"time"
 )
 
-// backupTime is the layout of the time lumberjack writes into a backup's
-// name, the time of the rotation that renamed it.
+// backupTime is how lumberjack writes the time of the rotation into the name of
+// a backup.
 const backupTime = "2006-01-02T15-04-05.000"
 
-// file names a file kube-apiserver wrote by its inode and the fingerprint of
-// its whole first line, since the filesystem gives a removed file's inode to
-// the next log file, while a first line's timestamps no client chooses. A
-// file without a whole first line has no fingerprint.
+// file is known by its inode and the hash of its whole first line. The inode
+// alone would not do, since the next log file can get that of a removed one. No
+// client chooses the timestamps in a first line. Without a whole first line
+// there is no fingerprint.
 type file struct {
 	Inode       uint64 `json:"inode"`
 	Fingerprint string `json:"fingerprint"`
-	// Name is the name the copier last saw the file under, which for a
-	// backup carries the time of the rotation that renamed it.
+	// Name is the last that the copier saw the file under.
 	Name string `json:"name"`
 }
 
@@ -39,15 +38,12 @@ func (f file) is(g file) bool {
 	return f.Inode == g.Inode && f.Fingerprint == g.Fingerprint
 }
 
-// position is what the copier saves after the lines it writes, at each file
-// it moves to, and around each gap record it writes.
 type position struct {
-	// Files are the file read, then the log files seen after it, oldest first.
+	// Files are the file being read, then those seen after it, oldest first.
 	Files []file `json:"files"`
-	// Offset is where in Files[0] the line after the last one written starts.
+	// Offset is in Files[0], after the last line written.
 	Offset int64 `json:"offset"`
-	// Gap is a gap record due before the line at Offset, saved before it is
-	// written; a restart writes it first.
+	// Gap is saved before it is written, so that a restart writes the same one.
 	Gap json.RawMessage `json:"gap,omitempty"`
 }
 
@@ -81,7 +77,6 @@ func identify(f *os.File) (file, int64, error) {
 	}
 }
 
-// identifyPath names the file at name; false when there is none.
 func identifyPath(name string) (file, int64, bool, error) {
 	f, err := os.Open(name)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -96,8 +91,7 @@ func identifyPath(name string) (file, int64, bool, error) {
 	return id, size, err == nil, err
 }
 
-// backups lists the backups of the log file in the order of the times in
-// their names, which is the order lumberjack keeps and removes them in.
+// backups sorts by the times in the names, as lumberjack does to remove them.
 func (c *Copier) backups() ([]string, error) {
 	dir := filepath.Dir(c.file)
 	entries, err := os.ReadDir(dir)
@@ -134,12 +128,8 @@ func (c *Copier) backups() ([]string, error) {
 	return names, nil
 }
 
-// kept returns the files kube-apiserver keeps that hold a whole line, oldest
-// first: the backups, then the log file, which is named before the backups
-// are listed, so that a rotation between the two cannot hide it; with final,
-// once kube-apiserver has exited, a log file that holds only a cut line too.
-// It reads the first line again only of a name new to it or of an inode new
-// under its name.
+// kept returns the files that hold a whole line, oldest first. final says that
+// kube-apiserver has exited: then a log file with only a cut line counts, too.
 func (c *Copier) kept(final bool) ([]file, error) {
 	known := make(map[string]file, len(c.known))
 	name := func(path string, info fs.FileInfo) (file, bool, error) {
@@ -159,6 +149,8 @@ func (c *Copier) kept(final bool) ([]file, error) {
 	}
 	var current file
 	var hasCurrent bool
+	// Before the backups are listed, so that a rotation between the two cannot
+	// hide it.
 	if info, err := os.Lstat(c.file); err == nil {
 		if current, hasCurrent, err = name(c.file, info); err != nil {
 			return nil, err
@@ -194,15 +186,13 @@ func (c *Copier) kept(final bool) ([]file, error) {
 	return kept, nil
 }
 
-// find opens the file of id where kube-apiserver keeps it: under the log
-// file's name, then among the backups, listed after the log file is opened,
-// so that a rotation between the two cannot hide it. It returns nil when
-// rotation has removed the file.
 func (c *Copier) find(id file) (*os.File, error) {
 	f, err := match(c.file, id)
 	if f != nil || err != nil {
 		return f, err
 	}
+	// After the look at the log file, so that a rotation between the two cannot
+	// hide the file.
 	backups, err := c.backups()
 	if err != nil {
 		return nil, err
@@ -215,8 +205,6 @@ func (c *Copier) find(id file) (*os.File, error) {
 	return nil, nil
 }
 
-// match opens name when it holds the file of id; a file with id's inode and
-// another first line is a newer one that took a removed file's inode.
 func match(name string, id file) (*os.File, error) {
 	f, err := os.Open(name)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -233,7 +221,6 @@ func match(name string, id file) (*os.File, error) {
 	return nil, err
 }
 
-// load reads the saved position; false when there is none the copier can use.
 func (c *Copier) load() (position, bool) {
 	data, err := os.ReadFile(c.position)
 	if err != nil {
@@ -251,9 +238,6 @@ func (c *Copier) load() (position, bool) {
 	return p, true
 }
 
-// save replaces the saved position whole, written aside and renamed over it,
-// and keeps the last one while no file is seen, since a position names one;
-// a save that fails leaves the last one, which the next save replaces.
 func (c *Copier) save() {
 	c.mu.Lock()
 	p := position{Files: slices.Clone(c.seen), Offset: c.offset, Gap: c.due}
@@ -265,14 +249,14 @@ func (c *Copier) save() {
 	if err != nil {
 		return
 	}
+	// A save that fails leaves the last position, which the next one replaces.
 	aside := c.position + ".tmp"
 	if os.WriteFile(aside, data, 0o600) == nil {
 		_ = os.Rename(aside, c.position)
 	}
 }
 
-// merge returns the files seen, each under the name it is kept under,
-// followed by the kept files newer than every seen one still kept.
+// merge adds to seen the files kept that are newer than all of it.
 func merge(seen, kept []file) []file {
 	merged := slices.Clone(seen)
 	newer := 0

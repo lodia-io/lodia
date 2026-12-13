@@ -1,8 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Command lodia-signer signs the ServiceAccount tokens of the kube-apiserver
-// in its pod, over a Unix socket, with the keys of the Secret <cp>-sa-keys.
+// Command lodia-signer signs the ServiceAccount tokens of the kube-apiserver in
+// its pod (docs/decisions/tokens-signed-by-a-sidecar.md).
 package main
 
 import (

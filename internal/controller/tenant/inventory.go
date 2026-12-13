@@ -27,8 +27,7 @@ const (
 	inventoryKey  = "objects"
 )
 
-// entry is an object in the inventory. Version only addresses it: the same
-// object at another version is the same entry.
+// entry is an object in the inventory. At another version it is the same one.
 type entry struct {
 	Group     string `json:"group"`
 	Version   string `json:"version"`
@@ -65,7 +64,6 @@ func contains(entries []entry, e entry) bool {
 	return slices.ContainsFunc(entries, func(o entry) bool { return compareEntries(o, e) == 0 })
 }
 
-// union keeps the first of each object, sorted.
 func union(lists ...[]entry) []entry {
 	var out []entry
 	for _, list := range lists {
@@ -79,8 +77,6 @@ func union(lists ...[]entry) []entry {
 	return out
 }
 
-// stale is what previous lists and desired does not; the same object at
-// another version is not stale.
 func stale(previous, desired []entry) []entry {
 	var out []entry
 	for _, e := range previous {
@@ -91,10 +87,9 @@ func stale(previous, desired []entry) []entry {
 	return out
 }
 
-// failure is an object a pass could not read or write, with the reason and
-// the verdict to report, empty when the tenant did not answer.
 type failure struct {
-	entry           entry
+	entry entry
+	// reason and verdict are empty where the tenant did not answer.
 	reason, verdict string
 	err             error
 }
@@ -152,16 +147,14 @@ func writeInventory(ctx context.Context, a tenantAPI, entries []entry) error {
 	return nil
 }
 
-// foreignObject is an object of the render that exists without Lodia's field
-// manager, another owner's, with the field managers it has.
+// foreignObject has the name of one of the render, and Lodia never applied it.
 type foreignObject struct {
 	entry
 	managers managers
 }
 
-// owners names the field managers, which tell a person whether deleting the
-// object helps: one a tool applies comes back. Of a great many it names the
-// first that sort and counts the entries of the others.
+// owners names the field managers, which tell a person whether it helps to
+// delete the object: one that a tool applies comes back.
 func (o foreignObject) owners() string {
 	if len(o.managers.names) == 0 {
 		return "it has no field manager"
@@ -177,12 +170,11 @@ func isForeign(others []foreignObject, e entry) bool {
 	return slices.ContainsFunc(others, func(o foreignObject) bool { return compareEntries(o.entry, e) == 0 })
 }
 
-// foreign returns the objects of the render no inventory lists yet that
-// exist without Lodia's field manager: another owner's.
 func foreign(ctx context.Context, a tenantAPI, objects []*unstructured.Unstructured, previous []entry) ([]foreignObject, error) {
 	var others []foreignObject
 	for _, obj := range objects {
 		e := entryOf(obj)
+		// What takes the place of an object in the inventory is written over.
 		if contains(previous, e) {
 			continue
 		}
@@ -206,11 +198,10 @@ func readEntry(ctx context.Context, a tenantAPI, e entry) (*object, error) {
 	return existing, nil
 }
 
-// prune deletes an entry that left the render if Lodia wrote it, under the
-// UID and resourceVersion it read; an entry it did not write, or one gone or
-// of a kind no longer served, only leaves the inventory.
 func prune(ctx context.Context, a tenantAPI, e entry) error {
 	existing, err := readEntry(ctx, a, e)
+	// The tenant's administrator can write any object into the inventory, and
+	// Lodia deletes only what it applied itself.
 	if err != nil || existing == nil || !existing.applied {
 		return err
 	}
@@ -220,14 +211,10 @@ func prune(ctx context.Context, a tenantAPI, e entry) error {
 	return nil
 }
 
-// applyInventory applies the objects but another owner's, which it returns,
-// past each one the tenant refuses, and only once it refused none prunes what
-// the previous inventory lists and they do not and writes the inventory of
-// what it applied. The inventory names an object before Lodia first writes it,
-// so a pass that stops anywhere leaves nothing a later pass cannot prune. It
-// returns the refusals it went past, the objects whose apply went through,
-// and the failure it stopped at: before the first apply any failure, and
-// after it one that is no answer.
+// applyInventory goes on past an object that the tenant refuses, and prunes
+// only in a pass that met no refusal. It returns the objects of other owners,
+// the refusals, what it applied, and the failure that stopped it. After the
+// first apply that is the lack of an answer alone.
 func applyInventory(ctx context.Context, a tenantAPI, objects []*unstructured.Unstructured) ([]foreignObject, []*failure, []entry, error) {
 	previous, err := readInventory(ctx, a)
 	if err != nil {
@@ -247,6 +234,8 @@ func applyInventory(ctx context.Context, a tenantAPI, objects []*unstructured.Un
 	}
 	desired = union(desired)
 	stored := previous
+	// Before an object is first written, so that a pass that stops anywhere leaves
+	// none that a later one could not prune.
 	if both := union(desired, previous); !slices.Equal(both, previous) {
 		if err := writeInventory(ctx, a, both); err != nil {
 			return nil, nil, nil, err
@@ -296,11 +285,9 @@ func apply(ctx context.Context, a tenantAPI, obj *unstructured.Unstructured) err
 	return nil
 }
 
-// heldInventory reads what a held pass acts on: the stored inventory, the
-// objects of the render it lists that the tenant lacks, the objects of the
-// render it does not list that are another owner's, and whether every object
-// it lists is stored with Lodia's apply but those missing ones, and it lists
-// something. Without a render, nil objects, only the inventory is read.
+// heldInventory returns the stored inventory, what the tenant lacks of it, and
+// what another owner keeps of the render. The bool says that it lists
+// something, and that Lodia applied all the rest of it.
 func heldInventory(ctx context.Context, a tenantAPI, objects []*unstructured.Unstructured) ([]entry, []*unstructured.Unstructured, []foreignObject, bool, error) {
 	listed, err := readInventory(ctx, a)
 	if err != nil || objects == nil {

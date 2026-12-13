@@ -47,33 +47,26 @@ const (
 
 type Reconciler struct {
 	client.Client
-	// Reader reads Secrets whole, since the manager's cache holds their
-	// metadata only, and PKI's conditions and status.credentials at the start
-	// of a pass.
+	// Reader must not be a cache: the manager's has no data of a Secret.
 	Reader client.Reader
-	// Events records the transitions of the conditions it writes;
-	// SetupWithManager sets it.
 	Events events.EventRecorder
-	// The kubelet signer and the request CA live LeafLifetime, the cluster CA
-	// TrustAnchorLifetime, every other CA CALifetime.
+	// LeafLifetime is the kubelet signer's and the request CA's as well, and
+	// TrustAnchorLifetime the cluster CA's.
 	LeafLifetime        time.Duration
 	CALifetime          time.Duration
 	TrustAnchorLifetime time.Duration
-	// CAExpiryNotice is how long before a CA expires CAValidityAcceptable
-	// turns False.
-	CAExpiryNotice time.Duration
-	// SignerPropagation is how long the client CA bundle holds a new kubelet
-	// signer, unchanged, before the controller manager gets it: the kubelet's
-	// update of the mounted bundle and the API server's reload.
+	CAExpiryNotice      time.Duration
+	// SignerPropagation is how long a change of the client CA bundle may take
+	// to reach every API server: the kubelet's update of the mounted file, and
+	// the reload. A new signer waits that long before it signs
+	// (docs/decisions/staged-credential-rotation.md).
 	SignerPropagation time.Duration
-	// PolicyGrace is how long after the admission policy and its binding a
-	// CredentialRotation must have been created to start a rotation or take
-	// one over: each API server enforces a binding only once it has loaded it.
+	// PolicyGrace is how much younger than the admission policy and its binding
+	// an object has to be: each API server enforces them only once it has
+	// loaded them.
 	PolicyGrace time.Duration
-	// Clock is the time of a pass, which issues and verifies everything at it.
-	Clock clock.PassiveClock
-	// Dial, when set, opens every connection to a tenant's API server; tests
-	// set it, since envtest has no DNS for the tenant's Service.
+	Clock       clock.PassiveClock
+	// Dial is for tests: envtest has no DNS for the tenant's Service.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 
 	mu      sync.Mutex
@@ -85,9 +78,11 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("pki").
 		For(&lodiav1alpha1.ControlPlane{}).
+		// PKI's own writes count, too: what one pass stores, such as a staged
+		// signer, the next one takes up.
 		Owns(&corev1.Secret{}, builder.OnlyMetadata).
-		// A Backup turns Completed only once its <backup>.encryption-config is
-		// written, so its own events are the ones a restore waits for.
+		// A Backup is Completed only once its Secret of keys is written, so its
+		// own events are all that a restore waits for.
 		Watches(&lodiav1alpha1.Backup{}, handler.EnqueueRequestsFromMapFunc(restore.RestoresOf(r.Client))).
 		Watches(&lodiav1alpha1.CredentialRotation{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, o client.Object) []reconcile.Request {
 			return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: o.GetNamespace(), Name: o.(*lodiav1alpha1.CredentialRotation).Spec.ControlPlaneRef.Name}}}
@@ -125,6 +120,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	case ptr.Deref(cp.Spec.Paused, false):
 		return ctrl.Result{}, r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonPaused, "ControlPlane "+cp.Name+" is paused: PKI writes none of its Secrets, and the rotation goes on once spec.paused is false")
 	}
+	// Everything in the pass is issued and verified at this one time.
 	now := r.Clock.Now()
 	owned := []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable, lodiav1alpha1.ConditionAccessReady}
 	if err := live.Credentials(ctx, r.Reader, cp, owned...); err != nil {
@@ -188,8 +184,6 @@ func previous(cp *lodiav1alpha1.ControlPlane, conditionType string) metav1.Condi
 	return statusapply.FirstPass(cp, conditionType)
 }
 
-// trustedBy says who trusts each CA, which a new CA in place of a lost one
-// would cut off.
 var trustedBy = map[string]string{
 	clusterCA:    "which every node and every kubeconfig handed out trusts",
 	clientCA:     "whose certificates every kubelet and every copy of the admin kubeconfig present",
@@ -198,9 +192,8 @@ var trustedBy = map[string]string{
 	tunnelCA:     "whose certificate apiserver-proxy presents on every node",
 }
 
-// missingCAMessage names the CAs that cannot be read, and what to restore for
-// each one lost with its bundle; with signer, also the kubelet signer lost
-// with the client CA bundle, which CAValidityAcceptable leaves out.
+// missingCAMessage leaves the kubelet signer out for CAValidityAcceptable,
+// where signer is false.
 func (t *tenant) missingCAMessage(signer bool) string {
 	missing := t.missingCAs
 	signer = signer && t.signerWithoutBundle > 0
@@ -227,17 +220,8 @@ func (t *tenant) missingCAMessage(signer bool) string {
 	return message.String()
 }
 
-// clientCAWay is what mends the client CA whose key is lost, or that has
-// expired or is about to, read from the rotation as the pass leaves it: while
-// none is under way and no object drives one, a CredentialRotation of the
-// client CA, the one CA of those CertificatesReady and CAValidityAcceptable
-// name that a rotation replaces, which stages nothing while <cp>-client-ca is
-// gone or holds no certificate; the rotation whose staged
-// CA replaces it; past that rotation's promotion, for its new CA's lost key,
-// the copy of <cp>-cakey-client taken once it held replaced.crt, or, once the
-// old CA has left while an object still drives the rotation, the copy taken
-// then, since a new object would be refused beside it; and otherwise another
-// rotation once that one has ended.
+// clientCAWay is what mends a client CA whose key is lost, or that has expired
+// or is about to, by where its rotation stands.
 func (t *tenant) clientCAWay(lost bool) string {
 	left := t.rotated(&t.clientRotation)
 	back := ""
@@ -252,6 +236,7 @@ func (t *tenant) clientCAWay(lost bool) string {
 		return "; the rotation of the client CA under way replaces it" + back
 	case len(left.replaced) > 0 && lost:
 		return "; the rotation of the client CA under way waits for the copy of " + t.name("cakey-"+clientCA) + " taken once it held replaced.crt, when the rotation read Prepared: put that copy back"
+	// A new object would be refused beside this one.
 	case driver >= 0 && lost:
 		return "; the rotation of the client CA, which CredentialRotation " + t.clientRotation.objects[driver].Name + " drives, waits for the copy of " + t.name("cakey-"+clientCA) + " taken once it held the new client CA and no replaced.crt, when the rotation read Completing: put that copy back"
 	case len(left.replaced) > 0 || driver >= 0:
@@ -264,14 +249,14 @@ func (t *tenant) unreadableMessage() string {
 	return "missing or unreadable: " + strings.Join(t.unreadable, ", ") + "; restore it, PKI never replaces a key it cannot read nor makes one beside an etcd generation"
 }
 
-// putBack is the one way a Secret of this ControlPlane's goes back, for a
-// restored ControlPlane too, which adopts no Secret it does not control.
+// putBack asks for the owner, since a restored ControlPlane adopts no Secret
+// that it does not control.
 func (t *tenant) putBack() string {
 	return fmt.Sprintf("; put a Secret of this ControlPlane's back labelled %s=%s, with metadata.ownerReferences naming it, UID %s, as its controller", lodiav1alpha1.ControlPlaneLabel, t.cp.Name, t.cp.UID)
 }
 
-// certificatesReady reads the state the pass leaves: a write that failed
-// counts as what it would have changed, never as the error.
+// certificatesReady counts a failed write as what it would have changed, and
+// leaves its error to the log.
 func (t *tenant) certificatesReady() metav1.Condition {
 	c := metav1.Condition{Type: lodiav1alpha1.ConditionCertificatesReady, Status: metav1.ConditionFalse}
 	switch {
@@ -309,8 +294,8 @@ func (t *tenant) certificatesReady() metav1.Condition {
 	return c
 }
 
-// caValidity also reports whether every CA was read: a pass that failed
-// before keeps the condition it had.
+// caValidity also says whether the pass got to every CA. One that did not keeps
+// the condition that it had.
 func (t *tenant) caValidity(notice time.Duration) (metav1.Condition, bool) {
 	c := metav1.Condition{Type: lodiav1alpha1.ConditionCAValidityAcceptable, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonValid, Message: "no CA expires within " + notice.String()}
 	if t.gated {
@@ -337,8 +322,6 @@ func (t *tenant) caValidity(notice time.Duration) (metav1.Condition, bool) {
 	return c, len(t.caCerts)+len(t.missingCAs) == len(bundles)
 }
 
-// stagedSigner names the time a signer replacing one that cannot sign is
-// written, once its pass has found it in the client CA bundle.
 func (t *tenant) stagedSigner() string {
 	if t.promotion.IsZero() {
 		return t.secret(lodiav1alpha1.KubeletSignerSecret) + " holds no usable signer; its successor is written once " + t.secret(lodiav1alpha1.ClientCASecret) + " trusts it"
@@ -380,22 +363,8 @@ func listed(items []string) string {
 	return strings.Join(items[:5], ", ") + " and " + strconv.Itoa(len(items)-5) + " more"
 }
 
-// access counts a refusal from the tenant as an answer: Refused, naming every
-// binding refused and then the check of its ConfigMap (trust), which a tenant
-// that answered the bindings gets; True over a True AccessReady while
-// lodia:operator reads each binding refused, at the generation the condition
-// describes, False while one is not read, and True over the bindings, at the
-// generation they are applied at, while the check alone is refused; a pass
-// whose check waits, for a later stamp's roll, SignerPropagation or a later
-// restore's roll, keeps a True Refused as it was, at that generation, while no
-// binding is refused, since only an answer to the check ends a refusal of it
-// and the reason does not tell a binding's refusal from the check's; a False
-// AccessReady in between, a binding refused and missing or the API server not
-// ready, leaves nothing to keep until the check is tried again. No
-// answer keeps a True, since whether the tenant can be reached is Health's to
-// report, and leaves anything else Binding; a read of a refused binding or a
-// check that gets none keeps a True AccessReady as it was. While it waits it
-// keeps AccessReady at an older generation.
+// access takes a refusal by the tenant for an answer. Without an answer it
+// keeps a True: whether the tenant can be reached is Health's to report.
 func (r *Reconciler) access(ctx context.Context, t *tenant) (metav1.Condition, error) {
 	c := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForAPIServer, Message: "APIServerReady is not True for this generation"}
 	kept := meta.FindStatusCondition(t.cp.Status.Conditions, c.Type)
@@ -428,6 +397,8 @@ func (r *Reconciler) access(ctx context.Context, t *tenant) (metav1.Condition, e
 	}
 	bound := metav1.Condition{Type: c.Type, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonBound, Message: "lodia:operator, lodia:cluster-admins and lodia:kubelet-api-admins are bound"}
 	if len(messages) == 0 {
+		// Only an answer to the check ends a refusal of it, and the reason does
+		// not tell that from the refusal of a binding.
 		if waiting && kept != nil && kept.Status == metav1.ConditionTrue && kept.Reason == lodiav1alpha1.ReasonRefused {
 			return metav1.Condition{Type: c.Type, Status: kept.Status, Reason: kept.Reason, Message: kept.Message}, err
 		}
@@ -440,6 +411,7 @@ func (r *Reconciler) access(ctx context.Context, t *tenant) (metav1.Condition, e
 	if kept == nil || kept.Status != metav1.ConditionTrue {
 		return c, err
 	}
+	// True only while lodia:operator can read each binding that was refused.
 	for _, f := range refused {
 		held, answered, readErr := r.held(ctx, t, f.name)
 		switch {
@@ -454,12 +426,9 @@ func (r *Reconciler) access(ctx context.Context, t *tenant) (metav1.Condition, e
 	return c, err
 }
 
-// applyStatus writes only on a change, always with the credentials it is
-// given, since an apply that leaves out a field PKI owns removes it. A
-// condition carried from an earlier pass keeps its observedGeneration, and
-// now is its transition time when its status changes.
 func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlPlane, now time.Time, credentials *lodiav1alpha1.CredentialsStatus, conditions ...metav1.Condition) error {
 	for i := range conditions {
+		// One that is kept from an earlier pass has its own.
 		if conditions[i].ObservedGeneration == 0 {
 			conditions[i].ObservedGeneration = cp.Generation
 		}
@@ -472,8 +441,6 @@ func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlP
 	return nil
 }
 
-// credentialRefs is the part of status.credentials PKI writes, nil when it
-// holds nothing.
 func credentialRefs(c *lodiav1alpha1.CredentialsStatus) *lodiav1alpha1.CredentialsStatus {
 	if c == nil || c.AdminKubeconfigSecretRef == (lodiav1alpha1.LocalReference{}) && c.CABundleSecretRef == (lodiav1alpha1.LocalReference{}) && c.NotAfter == nil {
 		return nil

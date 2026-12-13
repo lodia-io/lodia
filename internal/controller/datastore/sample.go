@@ -38,89 +38,69 @@ const (
 
 	sampleEvery = time.Minute
 
-	// sampleTimeout bounds a pass, and a sample is served from its pass's
-	// start plus sampleTimeout until the next one is, so each stands
-	// sampleEvery whatever its pass took: an alert that holds for a minute
-	// then fires on two samples and never on one.
+	// sampleTimeout bounds a pass. A sample is served from this long after its
+	// pass began, so that each stands for sampleEvery whatever its pass took.
+	// An alert that holds for a minute then never fires on a single sample.
 	sampleTimeout = 5 * time.Second
 
-	// etcdCallsTime is what a pass keeps of its deadline for MemberList and
-	// the Status calls: a client that comes later keeps no sample, so a slow
-	// management API server never makes a healthy etcd leaderless.
+	// etcdCallsTime is what the calls to the etcd need. A client that leaves
+	// less keeps no sample, so that a slow management API never makes a healthy
+	// etcd leaderless.
 	etcdCallsTime = time.Second
 )
 
-// EtcdSample is what a pass read from the members of a ControlPlane's etcd.
 type EtcdSample struct {
-	// HasLeader says whether a quorum of the voting members answered naming
-	// one leader.
+	// HasLeader says whether a quorum of the voting members names one leader.
 	HasLeader bool
-	// DBSize is the largest dbSize among the members that answered, the size
-	// etcd checks its quota against; nil when none did.
+	// DBSize is the largest among the members, the size that etcd holds against
+	// its quota.
 	DBSize *int64
-	// Alarms are the alarms armed in the etcd, as the members that answered
-	// list them.
 	Alarms []string
 }
 
-// SampleReconciler samples the etcd of every ControlPlane whose Etcd is
-// formed, once a minute, for Lodia's metrics, and tells the reconciler of a
-// member that began a new data life; it writes nothing.
+// SampleReconciler samples each etcd for Lodia's metrics, and tells the
+// reconciler of a member that came back with other data. It writes nothing.
 type SampleReconciler struct {
-	// Cache reads the ControlPlanes and their Etcds.
 	Cache client.Reader
-	// Reader reads status.memberRestore from the API server, which a new
-	// leader's cache can lack.
-	Reader client.Reader
-	// Druid runs the etcd of each ControlPlane.
-	Druid *etcddruid.Engine
-	// EtcdClient connects to the etcd of a ControlPlane; the caller closes it.
+	// Reader must not be a cache, since that of a new leader can lack the last
+	// status.memberRestore.
+	Reader     client.Reader
+	Druid      *etcddruid.Engine
 	EtcdClient func(ctx context.Context, etcd *etcddruid.Store) (*clientv3.Client, error)
-	// Clock times the passes and serves their samples.
-	Clock clock.PassiveClock
-	// Latches take what the sampler tells, for the reconciler.
-	Latches *Latches
+	Clock      clock.PassiveClock
+	Latches    *Latches
 
 	mu    sync.Mutex
 	kept  map[types.NamespacedName]*kept
 	lives map[types.NamespacedName]*lives
 }
 
-// lives is what the rule keeps of a ControlPlane's members, apart from the
-// samples: each member's last answer, by name.
+// lives has each member's last answer, by its name. It outlives the samples: a
+// pass that reads no answer says nothing of the members' data.
 type lives struct {
 	uid     types.UID
 	answers map[string]answer
 }
 
-// answer is a member's data life as the second of a pass's two Status calls,
-// B, read it: its cluster ID, the term of its last applied entry, and bounds
-// of its offset, the revision less the raft index. The lower bound takes B's
-// committed index, which Status reads after the revision; the upper bound the
-// applied index of the call before, A, which etcd reads before it
-// (etcd@v3.5.27 server/etcdserver/api/v3rpc/maintenance.go#L225-L238,
-// header.go#L39-L49): a revision read with a later applied index can stand
-// one above the offset.
 type answer struct {
 	cluster, term uint64
-	lower, upper  int64
+	// lower and upper are bounds of the revision less the raft index.
+	lower, upper int64
 }
 
-// newLife says whether got is of another data life than kept. Within one
-// life etcd keeps the cluster ID it bootstrapped with, which it reads back
-// from its write-ahead log at each restart
-// (etcd@v3.5.27 server/etcdserver/server.go#L413-L474,
-// server/etcdserver/raft.go#L535-L549),
-// reports the term of the last entry it applied, which never falls
-// (server/etcdserver/server.go#L2251-L2252), and raises the revision at most
-// once per entry (server/mvcc/kvstore_txn.go#L113-L120), so the offset never
-// rises; a restore from snapshots and an empty start break one of the three.
+// newLife finds a restore from snapshots or an empty start by what holds within
+// one life of the data. The cluster ID stays, since each restart reads it from
+// the log (etcd@v3.5.27 server/etcdserver/server.go#L413-L474,
+// server/etcdserver/raft.go#L535-L549). The term of the last applied entry
+// never falls (server/etcdserver/server.go#L2251-L2252). An entry raises the
+// revision by one at most (server/mvcc/kvstore_txn.go#L113-L120), so the
+// revision less the raft index never rises.
 func newLife(kept, got answer) bool {
 	return got.cluster != kept.cluster || got.term < kept.term || got.lower > kept.upper
 }
 
-// kept is what a ControlPlane's passes left: the newest sample and the one
-// before, each with the time it is served from.
+// kept has the sample before, too. It is served until the time of the newest
+// one comes.
 type kept struct {
 	uid              types.UID
 	latest, previous *timed
@@ -131,9 +111,8 @@ type timed struct {
 	sample EtcdSample
 }
 
-// SetupWithManager passes on a ControlPlane's creation and deletion alone:
-// every other pass comes sampleEvery after the last one started, so a status
-// write or an Etcd's change adds no call to the etcd.
+// SetupWithManager lets no update through, so that a write of a status adds no
+// call to the etcd.
 func (r *SampleReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(SampleName).
@@ -142,14 +121,10 @@ func (r *SampleReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error
 		Complete(r)
 }
 
-// Reconcile returns no error on any path: beside an error controller-runtime
-// drops RequeueAfter and requeues by a backoff from 5 ms to 1000 s
+// Reconcile returns no error on any path: beside one, controller-runtime drops
+// RequeueAfter and comes back by a backoff of 5 ms to 1000 s
 // (https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.2/pkg/internal/controller/controller.go#L486-L497,
 // https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.2/pkg/controller/controller.go#L270-L273).
-//
-// The rule's answers and the latch go only with the ControlPlane, its UID or
-// its deletion: a pass that reads no answer says nothing of the members'
-// data. A latch no reconciler pass has taken is sent again at every pass.
 func (r *SampleReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	start := r.Clock.Now()
 	again := func() (ctrl.Result, error) {
@@ -171,6 +146,7 @@ func (r *SampleReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return again()
 	}
 	r.pass(ctx, cp, start)
+	// A send that nobody takes ends with its pass.
 	if r.Latches.untaken(req.NamespacedName, cp.UID) {
 		r.Latches.send(ctx, cp)
 	}
@@ -198,9 +174,6 @@ func (r *SampleReconciler) pass(ctx context.Context, cp *lodiav1alpha1.ControlPl
 	}
 }
 
-// sampled is the Etcd of cp to sample: cp's own and formed, of a ControlPlane
-// that is not paused; nil otherwise. An etcd that never had a ready member is
-// on its way, a new one or a restore's, and has no leader to page about.
 func (r *SampleReconciler) sampled(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*etcddruid.Store, error) {
 	if ptr.Deref(cp.Spec.Paused, false) {
 		return nil, nil
@@ -209,25 +182,17 @@ func (r *SampleReconciler) sampled(ctx context.Context, cp *lodiav1alpha1.Contro
 	if err != nil || etcd == nil {
 		return nil, err
 	}
+	// An etcd that never had a ready member is still on its way, and has no
+	// leader to page about.
 	if !etcd.ControlledBy(cp) || !etcd.Formed() {
 		return nil, nil
 	}
 	return etcd, nil
 }
 
-// sample lists etcd's members and reads each one's Status at once, and is
-// false when there is no client to do so with in time: a failed or slow read
-// of the client certificate says nothing about the etcd. It also returns the
-// names listed, nil when the list failed, and the rule's answer of each
-// member that answered.
-//
-// The list is serializable, which a member answers from its own state
-// (etcd@v3.5.27 server/etcdserver/api/v3rpc/member.go#L90-L98), so an etcd
-// without a leader still gives its size and alarms until its members leave
-// the client Service, as etcddruid.Store.Endpoint says; MemberList then fails
-// or waits out the pass. The alarms come from each
-// member's Status, not from AlarmList, which goes through raft
-// (etcd@v3.5.27 server/etcdserver/v3_server.go#L491-L497).
+// sample is false without a client in time, since a slow read of its
+// certificate says nothing about the etcd. It also returns the names of the
+// members, nil when the list failed, and the answers by name.
 func (r *SampleReconciler) sample(ctx context.Context, etcd *etcddruid.Store) (EtcdSample, []string, map[string]answer, bool) {
 	log := logf.FromContext(ctx).WithValues("etcd", etcd.Name())
 	c, err := r.EtcdClient(ctx, etcd)
@@ -241,6 +206,10 @@ func (r *SampleReconciler) sample(ctx context.Context, etcd *etcddruid.Store) (E
 		log.Error(fmt.Errorf("%s of the pass left, below the %s its calls to the etcd need", left, etcdCallsTime), "connect to the etcd")
 		return EtcdSample{}, nil, nil, false
 	}
+	// A member answers this from its own state
+	// (etcd@v3.5.27 server/etcdserver/api/v3rpc/member.go#L90-L98), so an etcd
+	// without a leader gives its size and alarms, too. Its members leave the
+	// client Service after a while (etcddruid.Store.Endpoint).
 	list, err := c.MemberList(ctx, clientv3.WithSerializable())
 	if err != nil {
 		log.Error(err, "list the etcd's members")
@@ -253,7 +222,7 @@ func (r *SampleReconciler) sample(ctx context.Context, etcd *etcddruid.Store) (E
 	var wg sync.WaitGroup
 	for i, member := range list.Members {
 		listed[i] = member.GetName()
-		// A member added and not started yet has no client URL.
+		// A member that was added and has not started yet has no client URL.
 		if len(member.GetClientURLs()) == 0 {
 			continue
 		}
@@ -276,11 +245,9 @@ func (r *SampleReconciler) sample(ctx context.Context, etcd *etcddruid.Store) (E
 	return tally(list.Members, statuses), listed, answers, true
 }
 
-// status calls Status twice on one connection to url, A then B, through the
-// client's own wrappers, which keep Client.Status's call options and retries,
-// WaitForReady among them, and returns B with the rule's answer.
-// Client.Status would dial a connection per call
-// (etcd@v3.7.4 client/v3/maintenance.go#L114-L132, #L204-L215).
+// status calls Status twice on one connection, where Client.Status would dial
+// one for each call (etcd@v3.7.4 client/v3/maintenance.go#L114-L132,
+// #L204-L215). The client's own wrappers keep its call options and retries.
 func status(ctx context.Context, c *clientv3.Client, url string) (*clientv3.StatusResponse, answer, error) {
 	conn, err := c.Dial(url)
 	if err != nil {
@@ -296,29 +263,23 @@ func status(ctx context.Context, c *clientv3.Client, url string) (*clientv3.Stat
 	if err != nil {
 		return nil, answer{}, err
 	}
+	// A Status reads the revision first, and the indexes after it
+	// (etcd@v3.5.27 server/etcdserver/api/v3rpc/maintenance.go#L225-L238,
+	// header.go#L39-L49). The lower bound takes the committed index, since the
+	// applied one can still lack the entry that raised the revision. The upper
+	// bound takes an index from before that revision, the applied one of the
+	// first call.
 	revision := b.Header.GetRevision()
 	return b, answer{cluster: b.Header.GetClusterId(), term: b.RaftTerm, lower: revision - int64(b.RaftIndex), upper: revision - int64(a.RaftAppliedIndex)}, nil
 }
 
-// tell compares each answer with the one kept for its member's name and
-// latches the first member, by name, whose data life is new. A member with no
-// kept answer is new when it runs under the cluster ID of a restore from
-// snapshots while the newest life known is not one: the latch's, else the
-// record's, read from the API server after the latch was looked for, since
-// the reconciler drops a latch once its record has landed, else a restore
-// exactly when spec.restoreFrom is set. Only a restore from snapshots runs
-// under that ID, so after a bootstrap or an empty start such an answer is a
-// restore since, and after a restore it is that restore's member or a
-// learner of it. When that read fails those members keep no answer and the
-// next pass reads again.
-//
-// A name the answered list no longer lists loses its answer, and a fire
-// replaces every answer with the pass's own: every member of an etcd that
-// began a new life joins it from the one that fired.
+// tell latches the first member, by name, whose data began a new life.
 func (r *SampleReconciler) tell(ctx context.Context, cp *lodiav1alpha1.ControlPlane, start time.Time, listed []string, answers map[string]answer) {
 	key := client.ObjectKeyFromObject(cp)
 	kept := r.answers(key, cp.UID)
 	maps.DeleteFunc(kept, func(name string, _ answer) bool { return !slices.Contains(listed, name) })
+	// The latch before the record, since the reconciler drops a latch once its
+	// record has landed.
 	newest, known := r.Latches.newest(key, cp.UID)
 	if !known && slices.ContainsFunc(slices.Collect(maps.Keys(answers)), func(name string) bool {
 		_, ok := kept[name]
@@ -335,7 +296,11 @@ func (r *SampleReconciler) tell(ctx context.Context, cp *lodiav1alpha1.ControlPl
 			if newLife(previous, a) {
 				fired = append(fired, name)
 			}
+		// Without an answer from before, a restore is known by its cluster ID
+		// alone. It is a new one unless the newest life on record is a restore,
+		// too: then this is its member or its learner.
 		case etcddruid.RestoredFromSnapshots(a.cluster):
+			// The record could not be read, so the next pass reads it again.
 			if !known {
 				continue
 			}
@@ -350,6 +315,8 @@ func (r *SampleReconciler) tell(ctx context.Context, cp *lodiav1alpha1.ControlPl
 		r.store(key, cp.UID, kept)
 		return
 	}
+	// No answer from before stays: every member of an etcd that began a new
+	// life joins it from the one that did.
 	r.store(key, cp.UID, got)
 	member := slices.Min(fired)
 	from := lodiav1alpha1.MemberRestoreFromEmpty
@@ -359,8 +326,6 @@ func (r *SampleReconciler) tell(ctx context.Context, cp *lodiav1alpha1.ControlPl
 	r.Latches.tell(key, cp.UID, lodiav1alpha1.MemberRestoreStatus{Member: member, DetectionTime: metav1.NewTime(start).Rfc3339Copy(), From: from})
 }
 
-// newest is the newest data life the API server records for cp, false when
-// the read fails.
 func (r *SampleReconciler) newest(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (lodiav1alpha1.MemberRestoreFrom, bool) {
 	current, err := live.Object(ctx, r.Reader, cp)
 	if err != nil {
@@ -370,16 +335,13 @@ func (r *SampleReconciler) newest(ctx context.Context, cp *lodiav1alpha1.Control
 	if record := current.Status.MemberRestore; record != (lodiav1alpha1.MemberRestoreStatus{}) {
 		return record.From, true
 	}
+	// The first life of a restored ControlPlane's etcd is a restore.
 	if cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}) {
 		return lodiav1alpha1.MemberRestoreFromSnapshots, true
 	}
 	return "", true
 }
 
-// tally takes the members' answers: a member names no leader with 0, a
-// learner's leader counts for nothing, and each member lists every alarm
-// armed in the etcd among its errors as the alarm's text, memberID:<ID>
-// alarm:<type> (etcd@v3.5.27 server/etcdserver/api/v3rpc/maintenance.go#L239-L244).
 func tally(members []*etcdserverpb.Member, answers []*clientv3.StatusResponse) EtcdSample {
 	var sample EtcdSample
 	voting := 0
@@ -400,6 +362,11 @@ func tally(members []*etcdserverpb.Member, answers []*clientv3.StatusResponse) E
 		if answer.Leader != 0 && !answer.IsLearner {
 			named[answer.Leader]++
 		}
+		// Each member lists every alarm of the etcd among its errors, as
+		// memberID:<ID> alarm:<type>
+		// (etcd@v3.5.27 server/etcdserver/api/v3rpc/maintenance.go#L239-L244).
+		// AlarmList would go through raft
+		// (etcd@v3.5.27 server/etcdserver/v3_server.go#L491-L497).
 		for _, e := range answer.Errors {
 			fields = append(fields, strings.Fields(e)...)
 		}
@@ -435,8 +402,6 @@ func (r *SampleReconciler) forget(key types.NamespacedName) {
 	delete(r.kept, key)
 }
 
-// answers is a copy of the answers kept for the ControlPlane key names with
-// UID uid; those of another UID go, with its latch.
 func (r *SampleReconciler) answers(key types.NamespacedName, uid types.UID) map[string]answer {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -459,8 +424,6 @@ func (r *SampleReconciler) store(key types.NamespacedName, uid types.UID, answer
 	r.lives[key] = &lives{uid: uid, answers: answers}
 }
 
-// end drops what the rule kept of a ControlPlane gone or being deleted, and
-// its latch.
 func (r *SampleReconciler) end(key types.NamespacedName) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -468,8 +431,6 @@ func (r *SampleReconciler) end(key types.NamespacedName) {
 	r.Latches.forget(key)
 }
 
-// Sample is the sample of the etcd of the ControlPlane key names, with UID
-// uid, that is served now, and false while there is none.
 func (r *SampleReconciler) Sample(key types.NamespacedName, uid types.UID) (EtcdSample, bool) {
 	now := r.Clock.Now()
 	r.mu.Lock()

@@ -9,44 +9,30 @@ import (
 	"go.lodia.io/lodia/internal/jsonscan"
 )
 
-// The administrator of a tenant can have any server answer, so nothing a tenant
-// sends is decoded unless the reader keeps the field it fills and the raw token
-// is within the bound below, checked before the decode
-// (docs/review-checklist.md, item 10). A bound counts the bytes of a string
-// between its quotes, in which a character may be escaped as \uXXXX, six bytes.
-// The bounds every reader of a tenant shares are:
-//   - MaxNameRaw: a name of MaxName bytes with every character escaped, 1,518
-//     bytes, rounded up;
-//   - MaxVersionRaw: a resourceVersion is a revision of at most 19 digits;
-//   - MaxWordRaw: LoadBalancer, the longest word that a field read with
-//     jsonscan.Word is compared with, with every character escaped, 72 bytes;
-//     such a field (a condition's type and status, a Status's status, a failure
-//     policy, a Service's type, a reclaim policy, a phase) is only compared with
-//     a word, and a token past this bound is none of the words; a reason is
-//     compared with longer words and has MaxReasonRaw;
-//   - MaxReasonRaw: RequestEntityTooLarge, the longest of the reasons that
-//     apierrors compares a Status's reason with, with every character
-//     escaped, 126 bytes; a cause's reason is compared with
-//     NamespaceTerminating, 120;
-//   - MaxNumberRaw: a number kept is an int32, at most 11 bytes;
-//   - MaxMessage: a Status's message is kept to its first MaxMessage bytes,
-//     decoded, so that a long answer is read as a short one is.
-//
-// A token past its bound, but for a word, fails the read, or stops a list of
-// nodes, and the error names the field and the bound and nothing of the value.
+// The administrator of a tenant can have any server answer, so the raw size of
+// a string is checked before it is decoded. It counts the bytes between the
+// quotes, where a character may be escaped as \uXXXX, six bytes.
 const (
-	MaxName       = 253
-	MaxNameRaw    = 2048
+	MaxName = 253
+	// A name of MaxName bytes with every character escaped has 1,518.
+	MaxNameRaw = 2048
+	// A resourceVersion is a revision of at most 19 digits.
 	MaxVersionRaw = 64
-	MaxWordRaw    = 72
-	MaxReasonRaw  = 126
-	MaxNumberRaw  = 11
-	MaxMessage    = 1024
+	// LoadBalancer with every character escaped, the longest word that a field
+	// with this bound is compared with.
+	MaxWordRaw = 72
+	// RequestEntityTooLarge with every character escaped, the longest reason that
+	// apierrors compares with. A cause's is compared with NamespaceTerminating,
+	// which is shorter.
+	MaxReasonRaw = 126
+	// An int32 has at most 11 bytes.
+	MaxNumberRaw = 11
+	// A longer message is cut, and fails no read.
+	MaxMessage = 1024
 )
 
-// Cut keeps a copy of the first most+1 bytes of s: a string over most is never
-// kept, and its length is all the readers ask of it. A slice of s would hold all
-// of s, which is up to three times its raw bytes.
+// Cut keeps one byte past most, by which the caller sees that s was too long. A
+// slice of s would hold all of s in memory.
 func Cut(s string, most int) string {
 	return strings.Clone(s[:min(len(s), most+1)])
 }
@@ -56,12 +42,10 @@ func ObjectName(field string, value []byte) (string, error) {
 	return Cut(s, MaxName), err
 }
 
-// Array is a JSON array decoded one element at a time. It keeps the first most
-// elements, and Over says there was one more, which it does not decode: the
-// elements after the bound cost a scan and nothing else.
 type Array[T any] struct {
 	Items []T
-	Over  bool
+	// Over says that the array had more elements, which were not decoded.
+	Over bool
 }
 
 func ArrayOf[T any](field string, data []byte, most int, element func([]byte) (T, error)) (Array[T], error) {

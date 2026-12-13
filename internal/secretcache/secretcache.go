@@ -1,9 +1,9 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package secretcache serves the data of the Secrets whose metadata the
-// manager's cache holds, from memory for as long as their resourceVersion
-// stays (docs/decisions/one-client-for-a-tenant.md).
+// Package secretcache keeps the data of Secrets in memory while their
+// resourceVersion in the manager's cache stays
+// (docs/decisions/one-client-for-a-tenant.md).
 package secretcache
 
 import (
@@ -19,10 +19,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// Reader is a client.Reader: a Get of a Secret goes through the copies it keeps,
-// every other Get and every List to live. A copy is never changed once kept, and
-// kept only at the UID and resourceVersion the cache holds, so memory holds
-// nothing the cache does not.
+// Reader answers a Get of a Secret from its copies, and all else from live. It
+// keeps a copy only of what the cache holds, at the same UID and
+// resourceVersion.
 type Reader struct {
 	cache cache.Cache
 	live  client.Reader
@@ -68,19 +67,19 @@ func (r *Reader) Get(ctx context.Context, key client.ObjectKey, obj client.Objec
 	if kept == nil || kept.UID != held.UID || kept.ResourceVersion != held.ResourceVersion {
 		return r.read(ctx, key, secret, opts)
 	}
+	// Without the lock, since nothing changes a copy that is kept.
 	kept.DeepCopyInto(secret)
 	return nil
 }
 
-// read reads the Secret from the API server and keeps what it read when the
-// cache, read again under the lock of the copies, holds that UID and
-// resourceVersion. A failed read leaves the copy as it was.
 func (r *Reader) read(ctx context.Context, key client.ObjectKey, secret *corev1.Secret, opts []client.GetOption) error {
 	if err := r.live.Get(ctx, key, secret, opts...); err != nil {
 		return err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// Under the lock, so that a Secret deleted meanwhile leaves no copy: the cache
+	// has dropped it before deleted runs.
 	held, err := r.held(ctx, key)
 	if err == nil && held != nil && held.UID == secret.UID && held.ResourceVersion == secret.ResourceVersion {
 		r.copies[key] = secret.DeepCopy()
@@ -98,8 +97,8 @@ func (r *Reader) held(ctx context.Context, key client.ObjectKey) (*metav1.Partia
 	return held, nil
 }
 
-// watch has the delete of a Secret drop its copy, so that a deleted tenant
-// leaves nothing in memory.
+// watch has a deleted Secret drop its copy, or a deleted tenant would stay in
+// memory.
 func (r *Reader) watch(ctx context.Context) error {
 	if r.registered.Load() {
 		return nil

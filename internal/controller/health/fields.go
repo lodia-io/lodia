@@ -11,19 +11,16 @@ import (
 	"go.lodia.io/lodia/internal/jsonscan"
 )
 
-// The bounds below are Health's own, beside the ones every reader of a tenant
-// shares (tenantclient's fields.go):
-//   - maxTimeRaw: a time with microseconds and an offset is 32 bytes;
-//   - maxHolderRaw: a holderIdentity is a name, an underscore and a UUID, at
-//     most 290 bytes;
-//   - maxKubeletRaw: maxKubeletVersion bytes with every character escaped, 384.
+// Raw bytes, as the bounds in tenantclient's fields.go.
 const (
-	maxTimeRaw    = 64
-	maxHolderRaw  = 512
+	// A time with microseconds and an offset has 32.
+	maxTimeRaw = 64
+	// A holderIdentity is a name, an underscore and a UUID, at most 290.
+	maxHolderRaw = 512
+	// Every character may be escaped.
 	maxKubeletRaw = 6 * maxKubeletVersion
 )
 
-// optionalText decodes a string field that null leaves nil.
 func optionalText(field string, value []byte, most int) (*string, error) {
 	if jsonscan.Null(value) {
 		return nil, nil
@@ -32,10 +29,8 @@ func optionalText(field string, value []byte, most int) (*string, error) {
 	return &s, err
 }
 
-// timeOf reads a time from a string token within maxTimeRaw with the layout of
-// the API's own type, metav1.Time's RFC 3339 or metav1.MicroTime's, whose
-// UnmarshalJSON would hand any token, an object included, to encoding/json;
-// null is the zero time.
+// timeOf stands in for the UnmarshalJSON of metav1.Time and metav1.MicroTime,
+// which hand any token, an object included, to encoding/json.
 func timeOf(field string, value []byte, layout string) (time.Time, error) {
 	switch {
 	case jsonscan.Null(value):
@@ -62,8 +57,7 @@ func optionalMicroTime(field string, value []byte) (*metav1.MicroTime, error) {
 	return &metav1.MicroTime{Time: t}, err
 }
 
-// present says only that a field is there and not null: the webhook's URL and
-// the APIService's Service are read for that, not for their content.
+// present says that a field is there and not null, and keeps nothing of it.
 type present bool
 
 func (p *present) set(value []byte) {

@@ -18,12 +18,10 @@ import (
 )
 
 const (
-	// minor is the Kubernetes minor of the k8s.io/apiserver the operator links.
+	// minor is that of the k8s.io/apiserver that the operator links.
 	minor = "1.37"
-	// shown is how many of a refusal's errors its message names.
 	shown = 3
-	// cut is the most of an error its message holds, in bytes.
-	cut = 256
+	cut   = 256
 )
 
 var codecs = func() serializer.CodecFactory {
@@ -32,8 +30,6 @@ var codecs = func() serializer.CodecFactory {
 	return serializer.NewCodecFactory(scheme, serializer.EnableStrict)
 }()
 
-// Invalid is a file kube-apiserver of a minor refuses, the minor empty when it
-// does not decode.
 type Invalid struct {
 	Minor  string
 	Errors []string
@@ -56,13 +52,10 @@ func (i *Invalid) Error() string {
 	return "kube-apiserver " + i.Minor + " refuses it: " + strings.Join(parts, "; ")
 }
 
-// Validate loads data as kube-apiserver of minor loads its
-// --authentication-config beside the --egress-selector-config-file egress:
-// decoded as strictly, then validated by upstream's validation with the
-// default compiler and the operator's feature gates, no JWT authenticator
-// naming one of issuers, the ServiceAccount issuers, and then each
-// authenticator's egress looked up as kube-apiserver builds it. An egress that
-// does not decode is an error, not a refusal of data.
+// Validate loads data as kube-apiserver loads its --authentication-config
+// beside egress, its --egress-selector-config-file. No JWT authenticator may
+// name one of issuers, the ServiceAccount issuers. An *Invalid refuses data,
+// and any other error says nothing of it.
 func Validate(data []byte, issuers []string, egress []byte) error {
 	lookup, err := egressLookup(egress)
 	if err != nil {
@@ -72,7 +65,9 @@ func Validate(data []byte, issuers []string, egress []byte) error {
 	if err != nil {
 		return err
 	}
+	// It reads the feature gates of this process, not those of the tenant.
 	errs := validation.ValidateAuthenticationConfiguration(authenticationcel.NewDefaultCompiler(), config, issuers)
+	// kube-apiserver looks the egress up only when it builds the authenticator.
 	for i, a := range config.JWT {
 		if refused := undialed(lookup, a.Issuer.EgressSelectorType); refused != "" {
 			errs = append(errs, field.Invalid(field.NewPath("jwt").Index(i).Child("issuer", "egressSelectorType"), a.Issuer.EgressSelectorType, refused))
@@ -88,8 +83,6 @@ func Validate(data []byte, issuers []string, egress []byte) error {
 	return invalid
 }
 
-// Decode is data as kube-apiserver decodes its --authentication-config, or an
-// *Invalid without a minor.
 func Decode(data []byte) (*apiserver.AuthenticationConfiguration, error) {
 	decoded, err := runtime.Decode(codecs.UniversalDecoder(), data)
 	if err != nil {
@@ -102,9 +95,6 @@ func Decode(data []byte) (*apiserver.AuthenticationConfiguration, error) {
 	return config, nil
 }
 
-// egressLookup is the lookup kube-apiserver gives its JWT authenticators for
-// the egress selector configuration egress, nil when it names no selection
-// (kubernetes@v1.37.1 pkg/kubeapiserver/options/authentication.go#L737-L744).
 func egressLookup(egress []byte) (egressselector.Lookup, error) {
 	decoded, err := runtime.Decode(codecs.UniversalDecoder(), egress)
 	if err != nil {
@@ -115,15 +105,16 @@ func egressLookup(egress []byte) (egressselector.Lookup, error) {
 		return nil, fmt.Errorf("the egress selector configuration decodes as %T", decoded)
 	}
 	selector, err := egressselector.NewEgressSelector(config)
+	// Without a selection kube-apiserver gives its authenticators no lookup
+	// (kubernetes@v1.37.1 pkg/kubeapiserver/options/authentication.go#L737-L744).
 	if selector == nil || err != nil {
 		return nil, err
 	}
 	return selector.Lookup, nil
 }
 
-// undialed is why kube-apiserver refuses to build a JWT authenticator whose
-// egress selector type lookup has no dialer for, empty when it has one or the
-// type names none (k8s.io/apiserver@v0.37.1
+// undialed says why kube-apiserver would not build an authenticator with this
+// egress selector type (k8s.io/apiserver@v0.37.1
 // plugin/pkg/authenticator/token/oidc/oidc.go#L316-L330, #L473-L487).
 func undialed(lookup egressselector.Lookup, selectorType apiserver.EgressSelectorType) string {
 	var egress egressselector.EgressType

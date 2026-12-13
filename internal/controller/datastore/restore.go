@@ -31,19 +31,17 @@ import (
 	"go.lodia.io/lodia/internal/versions"
 )
 
-// restoreTaskPrefix names a restore's EtcdCopyBackupsTask and EtcdOpsTask,
-// "restore-<ControlPlane UID>", within the length backupTaskPrefix explains.
+// restoreTaskPrefix stands before a UID, as backupTaskPrefix does.
 const restoreTaskPrefix = "restore-"
 
-// cleanupBound is the operations etcd-backup-restore replays a revision of a
-// delta snapshot in, one transaction
-// (etcd-backup-restore@v0.45.3 pkg/types/restorer.go#L27): the cleanup's
-// deletions and the marker's Put must fit.
+// cleanupBound is the most operations that the sidecar replays of one revision,
+// in one transaction (etcd-backup-restore@v0.45.3 pkg/types/restorer.go#L27).
+// The cleanup and its marker have to fit, or no delta that holds them can be
+// restored.
 const cleanupBound = 10240
 
-// The keys a restore's cleanup deletes, under the API server's default
-// prefix, which Workloads keeps (docs/decisions/restore-replaces-the-source.md):
-// each of cleanupRanges with every key it starts, and cleanupKey.
+// What the cleanup deletes (docs/decisions/restore-replaces-the-source.md),
+// under the API server's default prefix, which Workloads keeps.
 // VolumeAttachments stay: by them the restored cluster detaches the source's
 // disks, which the cloud would keep attached otherwise.
 var cleanupRanges = []string{
@@ -57,19 +55,16 @@ var cleanupRanges = []string{
 
 const cleanupKey = "/registry/configmaps/kube-system/extension-apiserver-authentication"
 
-// RestoreMarkerKey is the etcd key of the cleanup of a restored etcd: its one
-// transaction deletes what bound the data to the source unless the key
-// exists, and creates it. It holds the UID because a Backup of this ControlPlane
-// carries the key, and a restore from that Backup has to clean up again.
+// RestoreMarkerKey says that the cleanup was done. It holds the UID because a
+// Backup of this ControlPlane carries the key, and a restore from that Backup
+// has to clean up again.
 func RestoreMarkerKey(controlPlane types.UID) string {
 	return "/lodia.io/restores/" + string(controlPlane)
 }
 
-// Cleanup unbinds a restored etcd's data from its source in one transaction
-// that also puts RestoreMarkerKey(controlPlane) with value, and does nothing
-// once that key exists. It returns how many keys it deletes and the revision
-// the key was created at; it sends nothing, and returns revision 0, when the
-// keys are cleanupBound or more.
+// Cleanup returns how many keys it found to delete, and the revision of the
+// marker. Once the marker exists it deletes nothing. With cleanupBound keys or
+// more it sends nothing, and the revision is 0.
 func Cleanup(ctx context.Context, kv clientv3.KV, controlPlane types.UID, value []byte) (int64, int64, error) {
 	counts := make([]clientv3.Op, 0, len(cleanupRanges)+1)
 	deletes := make([]clientv3.Op, 0, len(cleanupRanges)+2)
@@ -109,7 +104,8 @@ func Cleanup(ctx context.Context, kv clientv3.KV, controlPlane types.UID, value 
 	return keys, kvs[0].GetCreateRevision(), nil
 }
 
-// restoreMarker is the marker's value, from which status.restore is rebuilt.
+// restoreMarker is the marker's value, from which a lost status.restore comes
+// back.
 type restoreMarker struct {
 	Backup lodiav1alpha1.UIDReference `json:"backup"`
 	Source lodiav1alpha1.UIDReference `json:"source"`
@@ -129,13 +125,10 @@ func restoreTaskMeta(cp *lodiav1alpha1.ControlPlane) metav1.ObjectMeta {
 	}
 }
 
-// restoreFirst decides whether the first Etcd of a ControlPlane with
-// restoreFrom may be created from rendered: the Backup is sealed, fits, and
-// is in the class's store, and its copy into the ControlPlane's prefix has
-// succeeded; an Etcd started on an empty prefix would start empty. Nil means
-// it may; a location is the status.snapshots the pass records first. A sealed
-// Backup being deleted restores too, for every ControlPlane registered on it
-// before its copy was marked as going: its finalizer keeps it for them.
+// restoreFirst returns no condition once the copy is in the ControlPlane's
+// prefix: an Etcd that starts before would start empty. A location is what
+// status.snapshots has to record first. A Backup that is being deleted still
+// serves those that registered on it before its mark.
 func (r *Reconciler) restoreFirst(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, rendered *etcddruid.Store) (*metav1.Condition, time.Duration, *lodiav1alpha1.SnapshotLocation, error) {
 	name := cp.Spec.RestoreFrom.BackupRef.Name
 	backup := &lodiav1alpha1.Backup{}
@@ -163,9 +156,9 @@ func (r *Reconciler) restoreFirst(ctx context.Context, cp *lodiav1alpha1.Control
 		return &condition, 0, nil, nil
 	}
 
-	// The restore registers on the Backup before its task exists, so that a
-	// deletion of the Backup that has begun waits for it, by a patch locked
-	// on the read: it lands before the deletion's mark, or meets it.
+	// Before the task exists, and locked on the read. A registration lands
+	// before the mark of a deletion, which then waits for this restore, or it
+	// conflicts with the mark, and the next pass is refused.
 	if registered := restoresOf(backup); !slices.Contains(registered, cp.UID) {
 		if copyMarked(backup) {
 			condition := notReady(lodiav1alpha1.ReasonRestoreFailed, fmt.Sprintf("Backup %s is being deleted, and this ControlPlane was not registered on it when its copy was marked as going; restore another Backup", name))
@@ -180,9 +173,8 @@ func (r *Reconciler) restoreFirst(ctx context.Context, cp *lodiav1alpha1.Control
 	copying := fmt.Sprintf("copying Backup %s into this ControlPlane's prefix: EtcdCopyBackupsTask %s", name, key.Name)
 	switch {
 	case apierrors.IsNotFound(err):
-		// A pass of its own records where the copy goes before the task that
-		// writes there exists, so that a conflict or a crash between the two
-		// leaves a location without a task, never a task without one.
+		// Recorded in a pass of its own, so that a conflict or a crash leaves a
+		// location without a task, and never a task without a location.
 		if target := *rendered.Snapshots(); cp.Status.Snapshots != target {
 			return restoring(fmt.Sprintf("recording status.snapshots, where the copy of Backup %s goes, before the copy", name)), 0, &target, nil
 		}
@@ -193,10 +185,11 @@ func (r *Reconciler) restoreFirst(ctx context.Context, cp *lodiav1alpha1.Control
 	case err != nil:
 		return nil, 0, nil, err
 	}
-	// The copier copies only what the target lacks
-	// (etcd-backup-restore@v0.45.3 pkg/snapshot/copier/copier.go#L127-L151),
-	// so another task completes what a failed one left. The failed one stays a
-	// minute, so that its Job and status.lastError can be read.
+	// Another task completes what a failed one left, since the copier copies
+	// only what the target lacks
+	// (etcd-backup-restore@v0.45.3 pkg/snapshot/copier/copier.go#L127-L151).
+	// The failed one stays for a minute, for a person to read its Job and its
+	// lastError.
 	if why, at, failed := task.Failed(); failed {
 		condition := restoring(fmt.Sprintf("the copy of Backup %s failed: %s; copying again", name, why))
 		if wait := at.Add(time.Minute).Sub(r.Clock.Now()); wait > 0 {
@@ -213,9 +206,8 @@ func (r *Reconciler) restoreFirst(ctx context.Context, cp *lodiav1alpha1.Control
 	return nil, 0, nil, nil
 }
 
-// unsealed says why a Backup cannot be restored yet, or ever, as a reason
-// and its message; empty once it is sealed: Completed, and marked with its own
-// UID, which the backup reconciler writes in the pass after.
+// unsealed is the reason and the message of a Backup that cannot be restored
+// yet, or ever.
 func unsealed(backup *lodiav1alpha1.Backup) (string, string) {
 	ready := meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady)
 	switch {
@@ -232,9 +224,6 @@ func unsealed(backup *lodiav1alpha1.Backup) (string, string) {
 	return lodiav1alpha1.ReasonWaitingForBackup, fmt.Sprintf("Backup %s is %s: %s", backup.Name, ready.Reason, ready.Message)
 }
 
-// incompatible names the first of the Backup's records that this
-// ControlPlane does not match: its minor, its network, and the quota the
-// source's etcd had, which the first Etcd's must reach.
 func incompatible(cp *lodiav1alpha1.ControlPlane, backup *lodiav1alpha1.Backup, rendered *etcddruid.Store) string {
 	recorded, _ := versions.Minor(backup.Status.KubernetesVersion)
 	minor, _ := versions.Minor(cp.Spec.Version)
@@ -259,9 +248,6 @@ func incompatible(cp *lodiav1alpha1.ControlPlane, backup *lodiav1alpha1.Backup, 
 	return ""
 }
 
-// storeDiffers names how the store the first Etcd would use differs from the
-// one the Backup was sealed in, the keys of the credentials copy that name a
-// store included, as the backup reconciler compares them.
 func (r *Reconciler) storeDiffers(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, backup *lodiav1alpha1.Backup, recorded lodiav1alpha1.BackupSnapshotLocation, rendered *etcddruid.Store) (string, error) {
 	store := rendered.Snapshots()
 	if store == nil {
@@ -282,17 +268,14 @@ func (r *Reconciler) storeDiffers(ctx context.Context, cp *lodiav1alpha1.Control
 	return fmt.Sprintf("Secret %s's %s is %s, while Backup %s was sealed with %s: point DatastoreClass %s back at that store, or restore another Backup", credentials, key, is, backup.Name, was, class.Name), nil
 }
 
-// restoreCheck is what a pass found of a restore once its Etcd exists.
 type restoreCheck struct {
-	// restored is the restore's status once it is complete.
+	// restored is set once the restore is complete.
 	restored lodiav1alpha1.RestoreStatus
-	// condition is DatastoreReady while the restore is not complete.
+	// condition is DatastoreReady until then.
 	condition    *metav1.Condition
 	requeueAfter time.Duration
 }
 
-// reported is DatastoreReady of an Etcd that exists: the check's, or the
-// Etcd's readiness, Restoring until the restore is recorded or found complete.
 func (c restoreCheck) reported(cp *lodiav1alpha1.ControlPlane, readiness metav1.Condition) metav1.Condition {
 	switch {
 	case c.condition != nil:
@@ -303,12 +286,10 @@ func (c restoreCheck) reported(cp *lodiav1alpha1.ControlPlane, readiness metav1.
 	return *restoring(readiness.Message)
 }
 
-// restoreMembers runs a restore's check, once its Etcd exists, and says how
-// many members the Etcd asks for. An Etcd that starts on the store restores
-// one member, and the others join it as learners once the restore is
-// complete. One created again over this ControlPlane's claims asks for the
-// members they held, each of which restarts with the members its data names;
-// an Etcd raised above one stays, whatever a check that could not run found.
+// restoreMembers asks for one member until the restore is complete. The sidecar
+// restores that one, and the others then join it as learners and restore
+// nothing
+// (etcd-backup-restore@v0.45.3 pkg/initializer/initializer.go#L56-L105).
 func (r *Reconciler) restoreMembers(ctx context.Context, p *pass) error {
 	cp := p.cp
 	if cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}) && p.current != nil {
@@ -321,8 +302,11 @@ func (r *Reconciler) restoreMembers(ctx context.Context, p *pass) error {
 	switch {
 	case cp.Spec.RestoreFrom == (lodiav1alpha1.RestoreFrom{}) || p.check.restored != (lodiav1alpha1.RestoreStatus{}) || p.members == 1:
 	case p.current == nil:
+		// Over claims that are left, each member restarts with the members that
+		// its data names.
 		p.members = r.claimedMembers(cp.Name, p.claims, p.members)
 	default:
+		// An Etcd that was raised stays so, also when the check could not run.
 		raised, err := r.Druid.Raised(ctx, r.Reader, p.current)
 		if err != nil {
 			return err
@@ -334,11 +318,8 @@ func (r *Reconciler) restoreMembers(ctx context.Context, p *pass) error {
 	return nil
 }
 
-// gateFirstEtcd decides whether the Etcd a pass is about to create may be
-// created. Claims of this ControlPlane outlive an Etcd it had, whose data they
-// hold, and a restore once recorded left its cleaned data and a full snapshot
-// of it in this ControlPlane's prefix.
 func (r *Reconciler) gateFirstEtcd(ctx context.Context, p *pass) (*outcome, error) {
+	// Claims of this ControlPlane's hold the data of an Etcd that it had.
 	if p.current != nil || len(p.claims) > 0 {
 		return nil, nil
 	}
@@ -346,6 +327,8 @@ func (r *Reconciler) gateFirstEtcd(ctx context.Context, p *pass) (*outcome, erro
 	var requeueAfter time.Duration
 	var snapshots *lodiav1alpha1.SnapshotLocation
 	var err error
+	// Nothing to check for a restore that is recorded: its data, cleaned up, is
+	// in this ControlPlane's prefix.
 	switch {
 	case p.cp.Spec.RestoreFrom == (lodiav1alpha1.RestoreFrom{}):
 		first, err = r.caPredates(ctx, p.cp)
@@ -358,11 +341,8 @@ func (r *Reconciler) gateFirstEtcd(ctx context.Context, p *pass) (*outcome, erro
 	return &outcome{condition: *first, requeueAfter: requeueAfter, snapshots: snapshots}, err
 }
 
-// checkRestore reads, in the etcd of a restoring ControlPlane, whether its
-// restore is complete: the marker in the etcd and a full snapshot of it in
-// the store, never a status. It takes the steps left: the seal check, the
-// cleanup and the full snapshot. A check that cannot run, on an etcd with no
-// ready member or one that does not answer, changes nothing.
+// checkRestore goes by the marker in the etcd and by a full snapshot that holds
+// it, and never by a status. A check that cannot run changes nothing.
 func (r *Reconciler) checkRestore(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store) (restoreCheck, error) {
 	if etcd.ReadyMembers() == 0 {
 		return restoreCheck{}, nil
@@ -431,12 +411,11 @@ func unanswered(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcdd
 	return check
 }
 
-// cleanUp checks the seal of the Backup in an etcd without the marker, then
-// cleans it up, and returns the marker's value and revision, or the check
-// that stops the restore here. Once the restore is recorded, the status names
-// the Backup, which may be gone.
+// cleanUp returns the marker's value and revision, or the check that stops the
+// restore here.
 func (r *Reconciler) cleanUp(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, c *clientv3.Client) (restoreMarker, int64, *restoreCheck, error) {
 	var value restoreMarker
+	// The Backup of a recorded restore may be gone.
 	if recorded := cp.Status.Restore; recorded != (lodiav1alpha1.RestoreStatus{}) {
 		value = restoreMarker{Backup: recorded.BackupRef, Source: recorded.SourceRef}
 	} else {
@@ -486,8 +465,6 @@ func (r *Reconciler) cleanUp(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 	return value, revision, nil, nil
 }
 
-// restored is the status of a complete restore, from the marker's value; it
-// keeps the time it was first written for the same Backup.
 func restored(cp *lodiav1alpha1.ControlPlane, value restoreMarker) lodiav1alpha1.RestoreStatus {
 	status := lodiav1alpha1.RestoreStatus{BackupRef: value.Backup, SourceRef: value.Source, CompletionTime: metav1.Now()}
 	if recorded := cp.Status.Restore; recorded != (lodiav1alpha1.RestoreStatus{}) && recorded.BackupRef.UID == value.Backup.UID {
@@ -511,16 +488,8 @@ func (r *Reconciler) tidyRestore(ctx context.Context, cp *lodiav1alpha1.ControlP
 	return errors.Join(errs...)
 }
 
-// caPredates refuses the first Etcd of a ControlPlane whose cluster CA was
-// issued before the ControlPlane was created: PKI adopted CA Secrets that came
-// back without their data, and nodes that trust the CA would join an empty
-// cluster (docs/decisions/etcd-data-belongs-to-a-uid.md). PKI backdates
-// every certificate by certs.Backdate and x509 keeps seconds, so NotBefore
-// plus that is the second PKI issued it in, never before the second of the
-// ControlPlane it was issued for. PKI writes the bundle before every etcd
-// generation, so one missing or without ca.crt beside a generation was lost,
-// and the first Etcd waits for it: started meanwhile, it would run under
-// whichever cluster CA PKI writes next.
+// caPredates refuses an empty etcd under a cluster CA that is older than the
+// ControlPlane (docs/decisions/etcd-data-belongs-to-a-uid.md).
 func (r *Reconciler) caPredates(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*metav1.Condition, error) {
 	name := lodiav1alpha1.CABundleSecret.Name(cp.Name)
 	bundle := &corev1.Secret{}
@@ -538,6 +507,9 @@ func (r *Reconciler) caPredates(ctx context.Context, cp *lodiav1alpha1.ControlPl
 		return nil, fmt.Errorf("read the CAs in Secret %s: %w", name, err)
 	}
 	for _, ca := range cas {
+		// PKI backdates each certificate by this much. Both times are whole
+		// seconds, so a CA that was issued for this ControlPlane is never
+		// before it.
 		if issued := ca.NotBefore.Add(certs.Backdate); issued.Before(cp.CreationTimestamp.Time) {
 			condition := notReady(lodiav1alpha1.ReasonCAPredatesControlPlane, fmt.Sprintf(
 				"the cluster CA %s in %s was issued at %s, before this ControlPlane was created at %s: its Secrets came back and its data did not, and nodes that trust it would join an empty cluster. Restore the management cluster from a backup that keeps UIDs, or, for a new identity, write a new CA into %s, which PKI then writes into %s",

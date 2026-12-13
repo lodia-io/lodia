@@ -13,34 +13,23 @@ import (
 )
 
 const (
-	// MaxResponseBytes is the longest response body Lodia reads from a tenant,
-	// whose administrator writes the objects it reads.
+	// The tenant's administrator can make an answer as long as they like.
 	MaxResponseBytes = 8 << 20
 
-	// MaxResponseHeaderBytes is the most bytes of status line and headers
-	// Lodia reads of a response; net/http reads up to 10 MiB of them
-	// otherwise. A kube-apiserver's are under 512 bytes (envtest, 1.35.0).
+	// net/http reads up to 10 MiB of status line and headers otherwise. A
+	// kube-apiserver's are under 512 bytes (envtest, 1.35.0).
 	MaxResponseHeaderBytes = 64 << 10
 
-	// IdleConnections is how many connections a tenant client keeps idle
-	// between passes.
+	// Every pass of a tenant at rest uses this one again.
 	IdleConnections = 1
 )
 
 var ErrResponseTooLong = fmt.Errorf("the response is longer than maxResponseBytes, %d bytes", MaxResponseBytes)
 
-// capResponses cuts every body at MaxResponseBytes, so that the client's read
-// of it fails before anything is decoded, and the headers of every response at
-// MaxResponseHeaderBytes. A request that wants to know the cut carries a *bool
-// under cutKey: client-go replaces the error of the read with the status error
-// for a response outside 2xx. next is the transport client-go builds for this
-// tenant alone, since its config sets a proxy, which it never caches. It has at
-// most connections connections open, dialing, in use and idle: a read past that
-// waits for one to close or be given back, at most its own deadline. It keeps
-// one of them idle, which every pass of a tenant at rest reuses, and closes the
-// others a held restore's pass dialed as it gives them back. A TLS handshake
-// ends within timeout.
 func capResponses(next http.RoundTripper, connections int, timeout time.Duration) http.RoundTripper {
+	// The transport is this client's alone: client-go shares none of a config that
+	// sets a proxy
+	// (https://github.com/kubernetes/client-go/blob/v0.37.4/transport/cache.go#L259-L262).
 	if transport, ok := next.(*http.Transport); ok {
 		transport.MaxResponseHeaderBytes = MaxResponseHeaderBytes
 		transport.MaxConnsPerHost = connections
@@ -52,7 +41,9 @@ func capResponses(next http.RoundTripper, connections int, timeout time.Duration
 
 type (
 	cappedTransport struct{ next http.RoundTripper }
-	cutKey          struct{}
+	// cutKey is the key of a *bool that says whether the body was cut: client-go
+	// puts the status error of an answer outside 2xx in the place of the read's.
+	cutKey struct{}
 )
 
 func (c cappedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -67,8 +58,7 @@ func (c cappedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// WrappedRoundTripper lets utilnet.CloseIdleConnectionsFor reach the transport
-// below.
+// WrappedRoundTripper is for utilnet.CloseIdleConnectionsFor.
 func (c cappedTransport) WrappedRoundTripper() http.RoundTripper { return c.next }
 
 type cappedBody struct {
@@ -88,11 +78,9 @@ func (b cappedBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Close cancels the request before it closes the body: net/http drains a body
-// closed before its end to reuse its connection, keeping the answer meanwhile,
-// and Lodia wants neither for an answer it refused. A body read to its end has
-// given its connection back already.
 func (b cappedBody) Close() error {
+	// Before the close, where net/http would drain a body not read to its end, to
+	// use the connection again. One read to its end has given it back already.
 	b.cancel()
 	return b.ReadCloser.Close()
 }

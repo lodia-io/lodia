@@ -21,8 +21,6 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// Server is lodia-tunnel serve: it ends the tunnel's outer TLS session beside
-// an API server and splices each authenticated session to it.
 type Server struct {
 	Listen      string
 	Hostname    string
@@ -49,7 +47,6 @@ type Server struct {
 	evictLog, refuseLog, capLog, dialLog, spliceLog rate.Sometimes
 }
 
-// NewServer returns a Server with the design's bounds.
 func NewServer(listen, hostname, certDir, clientCADir, upstream, healthAddr string, log *slog.Logger) *Server {
 	s := &Server{
 		Listen: listen, Hostname: hostname, CertDir: certDir, ClientCADir: clientCADir, Upstream: upstream, HealthAddr: healthAddr, Log: log,
@@ -70,13 +67,13 @@ func NewServer(listen, hostname, certDir, clientCADir, upstream, healthAddr stri
 	return s
 }
 
-// everyMinute limits a log line that a flood could repeat.
+// everyMinute is for a log line that a flood of clients could repeat.
 func everyMinute() rate.Sometimes {
 	return rate.Sometimes{Interval: time.Minute}
 }
 
-// Run loads the sources, then serves until ctx is done, when it closes at
-// once: a native sidecar gets SIGTERM after the API server has exited.
+// Run closes at once when ctx is done: a native sidecar gets SIGTERM after the
+// API server has exited.
 func (s *Server) Run(ctx context.Context) error {
 	s.pair = pairSource(s.CertDir, s.ReloadRetry, s.Log)
 	s.clientCA = caSource(s.ClientCADir, s.ReloadRetry, s.Log)
@@ -135,10 +132,10 @@ func (s *Server) admit(ctx context.Context) func(net.Conn) {
 	}
 }
 
-// tlsConfig checks the name in GetConfigForClient because a resumed session
-// skips choosing a certificate, so no check there would see it.
 func (s *Server) tlsConfig() *tls.Config {
 	return &tls.Config{
+		// The name is checked here, since a resumed session skips the choice of a
+		// certificate.
 		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 			if hello.ServerName != s.Hostname {
 				return nil, fmt.Errorf("server name %q is not %s", hello.ServerName, s.Hostname)
@@ -197,8 +194,6 @@ func (s *Server) dialUpstream(ctx context.Context) (conn, error) {
 	return upstream.(*net.TCPConn), nil
 }
 
-// pendingHandshakes are the connections that have not finished their
-// handshake, oldest first.
 type pendingHandshakes struct {
 	mu    sync.Mutex
 	conns list.List

@@ -2,14 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Command auditpolicy loads audit policies as kube-apiserver of its module's
-// minor loads its --audit-policy-file, for test/api's differential and drift
-// tests; each minor Lodia runs has a module of its own, which requires that
-// minor's k8s.io/apiserver and nothing of Lodia's.
-//
-// With no argument it reads a JSON list of policy files from stdin and writes a
-// JSON list of verdicts in their order: the loader's error, or the policy it
-// loaded as audit.k8s.io/v1. With the argument paths it writes the JSON paths
-// of its audit.k8s.io/v1 Policy, each with its kind.
+// minor does, for test/api (.claude/rules/upstream-types.md). It reads a JSON
+// list of them from stdin. With the argument paths it writes the JSON paths of
+// that minor's Policy instead.
 package main
 
 import (

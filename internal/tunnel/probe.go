@@ -24,18 +24,15 @@ const (
 	yes           = "k"
 )
 
-// listenSocket replaces whatever file is at path: an emptyDir outlives a
-// container, and a leftover socket would otherwise crash-loop the next one.
 func listenSocket(ctx context.Context, path string) (net.Listener, error) {
+	// An emptyDir outlives its container, and a socket left there would crash-loop
+	// the next one.
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	return (&net.ListenConfig{}).Listen(ctx, "unix", path)
 }
 
-// answer answers the question a connection to the socket asks with its first
-// byte within probeTimeout, and closes a connection that asks none it knows:
-// whether the proxy is live at once, and whether it is ready once check ends.
 func (p *Proxy) answer(ctx context.Context) func(net.Conn) {
 	return func(c net.Conn) {
 		go recovered(ctx, p.Log, func() {
@@ -64,11 +61,8 @@ func (p *Proxy) answer(ctx context.Context) func(net.Conn) {
 	}
 }
 
-// check is a pod's connection without the pod: it dials the upstream as
-// forward does, in a slot of MaxConns and of no address's MaxPerIP, and
-// completes the TLS handshake a pod's client would with the API server behind
-// it, for the listen address's host and against the CA of CADir, within
-// AttemptTimeout after the dial.
+// check does what a pod's connection does, up to the TLS handshake with the API
+// server.
 func (p *Proxy) check(ctx context.Context) error {
 	if !p.limits.acquireTotal(p.MaxConns) {
 		return fmt.Errorf("the proxy carries its cap of %d connections", p.MaxConns)
@@ -95,9 +89,9 @@ func (p *Proxy) check(ctx context.Context) error {
 	return nil
 }
 
-// checkSide is an upstream without the tunnel as check holds it. A handshake
-// that gives up closes it while its read waits, so closing ends check's side
-// first, as a pod that gives up ends its own, and that read fails nothing.
+// checkSide ends its own side before it closes, as a pod that gives up does.
+// Else a handshake that check gave up on would count as a failure of the
+// upstream.
 type checkSide struct {
 	*answering
 }
@@ -107,14 +101,10 @@ func (s checkSide) Close() error {
 	return s.answering.Close()
 }
 
-// Live reports whether the Proxy behind socket runs its accept loop.
 func Live(ctx context.Context, socket string) error {
 	return ask(ctx, socket, askLive, probeTimeout)
 }
 
-// Ready reports whether a connection through the Proxy behind socket
-// completes a TLS handshake with the API server, as a pod's does, and why not
-// when it does not; it waits for the check's bounds and probeTimeout.
 func Ready(ctx context.Context, socket string) error {
 	return ask(ctx, socket, askReady, dialTimeout+attemptTimeout+probeTimeout)
 }

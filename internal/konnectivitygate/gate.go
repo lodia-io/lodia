@@ -1,14 +1,9 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package konnectivitygate holds kube-apiserver's start until the
-// konnectivity-server beside it holds the tenant's ready agents, or a bound
-// has passed: lodia-tunnel gate, a regular init container after
-// konnectivity-server, lodia-signer and, in gateway mode, the tunnel. The
-// agents reach a new pod's konnectivity-server through a Service that
-// publishes it before it is ready, so without the gate a new kube-apiserver
-// serves before any agent has reached it, and its requests through the tunnel
-// fail meanwhile.
+// Package konnectivitygate is the init container that holds the start of
+// kube-apiserver until the konnectivity-server beside it has the tenant's ready
+// agents, or Bound has passed (docs/decisions/konnectivity.md).
 package konnectivitygate
 
 import (
@@ -31,92 +26,67 @@ import (
 )
 
 const (
-	// Bound is how long after the earlier of the gate's start and the
-	// earliest start of its konnectivity-server it has read the gate exits at
-	// the latest; no read runs past it.
+	// Bound counts from the start of konnectivity-server when that is earlier than
+	// the gate's own, so that a gate that restarts gets no second minute.
 	Bound = 60 * time.Second
-	// MetricsEvery is how often, between its reads of the tenant, the gate
-	// reads the agents its konnectivity-server holds, and the agents the tenant
-	// runs after a read the tenant's API did not answer; under a slow API a
-	// read of the tenant in flight, at most two requests of Silence each,
-	// delays the exit on the agents by at most that read, never past Bound.
+	// MetricsEvery is how often the gate asks konnectivity-server, and also the
+	// tenant while that does not answer.
 	MetricsEvery = 250 * time.Millisecond
-	// TenantEvery is how often the gate reads the agents the tenant runs while
-	// the tenant's API answers.
-	TenantEvery = time.Second
-	// Silence is how long the tenant's API, the gate's only source of whom to
-	// wait for, may give it no answer, from the later of the gate's start and
-	// its last answer, before the gate sends it no more requests and exits once
-	// the one in flight has ended; each request may take Silence from its
-	// sending, and never runs past Bound.
+	TenantEvery  = time.Second
+	// Silence is how long the tenant's API may give no answer before the gate
+	// opens, since nothing else says which agents to wait for. One request may
+	// take as long, so a slow API delays the exit on the agents, too.
 	Silence = 3 * time.Second
 
 	readyBackends = "konnectivity_network_proxy_server_ready_backends"
 	processStart  = "process_start_time_seconds"
-	// maxMetrics bounds the admin page, which konnectivity-server serves from
-	// its default registry: its process, Go runtime and proxy metrics.
+	// maxMetrics is for a page of process, Go runtime and proxy metrics.
 	maxMetrics = 4 << 20
 	agentsPath = "/apis/apps/v1/namespaces/kube-system/"
 	agentsName = "konnectivity-agent"
 )
 
-// Reason is why the gate exited.
 type Reason string
 
 const (
-	// Agents: konnectivity-server holds the tenant's ready agents, each kind
-	// by its own measure.
-	Agents Reason = "agents"
-	// NoAgent: the tenant runs no ready agent, a tenant without nodes.
+	Agents  Reason = "agents"
 	NoAgent Reason = "no ready agent"
-	// NothingAnswers: the tenant's API has given no answer for Silence, and no
-	// request to it is in flight: a new tenant, a lone replica brought back, or
-	// one replaced once its old pod, which answers while it drains, stops.
+	// NothingAnswers is how it ends for a new tenant, and for one whose only
+	// replica is gone.
 	NothingAnswers Reason = "nothing answers"
 	Deadline       Reason = "deadline"
 	Stopped        Reason = "stopped"
 )
 
-// TenantOptions are the options of the client Tenant reads through: one
-// connection, whose dial and TLS handshake are each bounded by Silence, the
-// time one request may take.
 func TenantOptions() tenantclient.Options {
 	return tenantclient.Options{Connections: 1, Timeout: Silence}
 }
 
-// Gate reads konnectivity-server's admin page and the tenant's agents.
 type Gate struct {
-	// Metrics is the URL of konnectivity-server's admin metrics.
+	// Metrics is the URL of konnectivity-server's admin page.
 	Metrics string
 	HTTP    *http.Client
-	// Tenant reads the agents' DaemonSet and Deployment through
-	// konnectivity-kubeconfig, with TenantOptions.
+	// Tenant is built with TenantOptions.
 	Tenant *tenantclient.Client
 	Log    *slog.Logger
 }
 
-// Counts are what the gate last read: the agents konnectivity-server holds,
-// by strategy, and the agents the tenant runs, ready, by kind, once a read gave
-// both a count or a 404 (Tenant).
 type Counts struct {
-	DestHost, Default      int
-	DaemonSet, Deployment  int32
+	// DestHost and Default are the agents that konnectivity-server holds, by its
+	// strategies.
+	DestHost, Default int
+	// DaemonSet and Deployment are the ready agents that the tenant runs.
+	DaemonSet, Deployment int32
+	// Tenant says that the tenant gave a count or a 404 for both.
 	DaemonSetFound, Tenant bool
 }
 
-// Outcome is why the gate exited, with what it last read and how long it
-// held kube-apiserver.
 type Outcome struct {
 	Reason Reason
 	Counts Counts
 	Held   time.Duration
 }
 
-// Run reads until one of the exits holds, checked after each read of either
-// source, and returns why. A read of the admin page that fails is retried
-// until Bound, and a read of the tenant that fails only while Silence has not
-// passed since the later of the gate's start and the latest answer, which an
-// answer of any status moves.
 func (g *Gate) Run(ctx context.Context) Outcome {
 	start := time.Now()
 	earliest, lastAnswer := start, start
@@ -183,21 +153,18 @@ func (g *Gate) Run(ctx context.Context) Outcome {
 	}
 }
 
-// holds says whether konnectivity-server holds the tenant's ready agents:
-// destHost's count, which counts distinct identifiers, a DaemonSet's agents'
-// nodes, at least the DaemonSet's, and default's, which counts every agent,
-// less destHost's while a DaemonSet exists, at least the Deployment's, which
-// only a change of the agents' mode makes both.
+// holds compares each kind by a measure of its own. destHost counts distinct
+// identifiers, the nodes of a DaemonSet's agents, and default counts every
+// agent.
 func holds(c Counts) bool {
 	deployment := c.Default
+	// Both kinds exist only while the agents' mode changes.
 	if c.DaemonSetFound {
 		deployment -= c.DestHost
 	}
 	return c.DestHost >= int(c.DaemonSet) && deployment >= int(c.Deployment)
 }
 
-// backends reads the admin page: the ready backends of each strategy, every
-// manager receiving every agent, and konnectivity-server's start.
 func (g *Gate) backends(ctx context.Context) (destHost, defaults int, started time.Time, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.Metrics, nil)
 	if err != nil {
@@ -236,17 +203,11 @@ func (g *Gate) backends(ctx context.Context) (destHost, defaults int, started ti
 	return destHost, defaults, started, nil
 }
 
-// agents reads the ready agents of each kind into c, a 404 counting as none;
-// c changes only when both reads gave a count or a 404. The Deployment's
-// request follows only a DaemonSet read that gave a count or a 404, and each
-// may take Silence from its sending, never past bound. It returns when the
-// tenant's API last answered either request, a response of any status being an
-// answer, or the zero time: an answer is recorded as the first byte of its
-// response arrives, so a request that fails after it, its body cut, over the
-// cap or not decoding, was answered, and one that fails before it, on a context
-// that ended before it was sent among them, was not.
+// agents returns when the tenant's API last answered, the zero time for never.
 func (g *Gate) agents(ctx context.Context, c *Counts, bound time.Time) (time.Time, error) {
 	var answered atomic.Pointer[time.Time]
+	// The first byte is an answer, also when the body is then cut, too long or not
+	// decoded.
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotFirstResponseByte: func() {
 		now := time.Now()
 		answered.Store(&now)
@@ -264,8 +225,6 @@ func (g *Gate) agents(ctx context.Context, c *Counts, bound time.Time) (time.Tim
 	return time.Time{}, err
 }
 
-// ready reads status.<field> of the agents' object of resource, and whether
-// it exists, within Silence and before bound.
 func (g *Gate) ready(ctx context.Context, bound time.Time, resource, field string) (int32, bool, error) {
 	ctx, cancel := context.WithDeadline(ctx, earlier(time.Now().Add(Silence), bound))
 	defer cancel()
@@ -287,8 +246,8 @@ func earlier(a, b time.Time) time.Time {
 	return a
 }
 
-// statusField is the projection of an object to status.<field>, absent as 0.
 func statusField(body []byte, field string) (*int32, error) {
+	// A Deployment leaves readyReplicas out while it is 0.
 	n := new(int32)
 	err := jsonscan.Walk("the object", body, func(key, value []byte) error {
 		if string(key) != "status" {

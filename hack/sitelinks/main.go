@@ -1,14 +1,9 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Command sitelinks copies the pages of docs.lodia.io out of docs/, in the
-// repository's root, and points every relative link that leaves them at
-// GitHub, at the commit the site is built from:
-//
-//	sitelinks <commit> <copy>
-//
-// It fails on a relative link, in any page of docs/, whose file or heading
-// does not exist.
+// Command sitelinks runs in the repository's root, and copies out of docs/ what
+// docs.lodia.io shows. A relative link that leaves it leads to GitHub then, at
+// the commit, and one that leads nowhere fails the command.
 package main
 
 import (
@@ -127,7 +122,6 @@ func rewrite(root fs.FS, name, commit string, page []byte) ([]byte, error) {
 	return bytes.Join(lines, nil), errors.Join(problems...)
 }
 
-// hasHeading reads a heading's anchor as GitHub and the site make it.
 func hasHeading(root fs.FS, file, anchor string) error {
 	page, err := fs.ReadFile(root, file)
 	if err != nil {
@@ -145,6 +139,7 @@ func hasHeading(root fs.FS, file, anchor string) error {
 	return fmt.Errorf("%s has no heading of the anchor #%s", file, anchor)
 }
 
+// slug is the anchor that GitHub and the site make of a heading.
 func slug(heading string) string {
 	return strings.Map(func(r rune) rune {
 		switch {

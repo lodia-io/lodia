@@ -31,33 +31,31 @@ import (
 )
 
 const (
-	// sweepBudget is how long a pass reads, within its minute; the sweep goes
-	// on in the next pass, which comes at once.
+	// sweepBudget is how much of a pass's minute goes to reads. The next pass goes
+	// on at once.
 	sweepBudget = 45 * time.Second
-	// readTimeout is how long one read may take: a conversion webhook's call
-	// waits at most 30 s
+	// readTimeout is the longest that kube-apiserver waits for a conversion
+	// webhook
 	// (https://github.com/kubernetes/kubernetes/blob/v1.37.2/staging/src/k8s.io/apiserver/pkg/util/webhook/webhook.go#L36-L38).
 	readTimeout = 30 * time.Second
 	sweepAgain  = time.Millisecond
-	// readAgain is how soon a read whose error was transient is sent again.
-	readAgain = 5 * time.Second
+	readAgain   = 5 * time.Second
 
 	listPage = 500
-	// crdPage keeps a page of CustomResourceDefinitions, each at most etcd's
-	// request size of 1.5 MiB, under tenantclient.MaxResponseBytes.
+	// crdPage keeps a page under tenantclient.MaxResponseBytes: a
+	// CustomResourceDefinition can have 1.5 MiB, the most that etcd takes in a
+	// request.
 	crdPage = 5
 
 	maxGroups    = 10000
 	maxVersions  = 100
 	maxResources = 10000
 	maxVerbs     = 32
-	// maxContinueRaw bounds a continue token, which carries the key of the
-	// next object.
+	// maxContinueRaw is for a token that carries the key of the next object.
 	maxContinueRaw = 64 << 10
-	// maxKindRaw is APIGroupDiscoveryList, the longest kind a sweep compares
-	// with, with every character escaped.
-	maxKindRaw = 6 * len("APIGroupDiscoveryList")
-	// maxFindings is how many findings of each kind a verdict names.
+	// maxKindRaw is for the longest kind that a sweep compares with, every
+	// character escaped.
+	maxKindRaw  = 6 * len("APIGroupDiscoveryList")
 	maxFindings = 5
 
 	discoveryAccept = "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList"
@@ -80,9 +78,8 @@ const (
 	swept
 )
 
-// sweep is a copy's sweep, kept in memory between passes by the copy's UID: a
-// restarted operator sweeps a copy from its start, and the copy's continue
-// tokens hold, since it does not compact.
+// sweep is kept in memory between passes, so a restarted operator begins it
+// anew.
 type sweep struct {
 	controlPlane types.UID
 	key          types.NamespacedName
@@ -92,8 +89,8 @@ type sweep struct {
 
 	copyAPIs, tenantAPIs map[string]served
 	aggregated           map[string]bool
-	// crds are the resources at each version the copy's own
-	// CustomResourceDefinitions serve, keyed by group-version and plural.
+	// crds are what the copy's own CustomResourceDefinitions serve, by
+	// group-version and plural.
 	crds     map[string]bool
 	webhooks map[string]bool
 
@@ -104,25 +101,23 @@ type sweep struct {
 	checked int
 
 	stopping, reported []string
-	// failing is the read the sweep sends again.
-	failing *failing
+	failing            *failing
 }
 
-// failing is a read whose error was transient: what it read, its error, and
-// whether it stops the step once the copy's 15 minutes are over, as a read
-// through the copy on a connection it accepted and the tenant's check of a
-// resource the copy failed do.
+// failing is a read that is sent again.
 type failing struct {
 	what, err string
-	stops     bool
+	// stops makes the verdict ListFailed, and not CopyFailed, if the read still
+	// fails at the copy's deadline.
+	stops bool
 }
 
-// served is a group-version in a discovery: whether it is stale, and its
-// resources that list.
+// served is a group-version in a discovery.
 type served struct {
 	group, version string
 	stale          bool
-	resources      []string
+	// resources are those that can be listed.
+	resources []string
 }
 
 type group struct {
@@ -159,9 +154,6 @@ func (r *RehearsalReconciler) sweep(ctx context.Context, cp *lodiav1alpha1.Contr
 		fmt.Sprintf("the copy at %s listed %d objects of %d resources, %s after its creation", version, s.objects, len(s.lists), took)+s.reports())
 }
 
-// expired is the verdict on a copy whose 15 minutes are over while its API
-// server runs: ListFailed while a read its sweep sends again stops the step,
-// and CopyFailed otherwise, with that read's error.
 func (r *RehearsalReconciler) expired(ctx context.Context, cp *lodiav1alpha1.ControlPlane, version string, pod *corev1.Pod) (ctrl.Result, error) {
 	r.mu.Lock()
 	s := r.sweeps[pod.UID]
@@ -193,9 +185,6 @@ func findings(all []string) string {
 	return out
 }
 
-// sweepOf is the copy's sweep, begun with a client of the copy at its pod's
-// address and the API server's name, and one of the tenant, both from
-// <cp>-lodia-kubeconfig.
 func (r *RehearsalReconciler) sweepOf(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pod *corev1.Pod) (*sweep, error) {
 	r.mu.Lock()
 	s := r.sweeps[pod.UID]
@@ -216,6 +205,7 @@ func (r *RehearsalReconciler) sweepOf(ctx context.Context, cp *lodiav1alpha1.Con
 	if err != nil {
 		return nil, err
 	}
+	// The copy shows the API server's certificate, at an address of its own.
 	if cfg.ServerName == "" {
 		cfg.ServerName = server.Hostname()
 	}
@@ -242,7 +232,6 @@ func (r *RehearsalReconciler) sweepOf(ctx context.Context, cp *lodiav1alpha1.Con
 	return s, nil
 }
 
-// sweeping says whether the sweep of the copy pod has begun.
 func (r *RehearsalReconciler) sweeping(pod types.UID) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -250,7 +239,6 @@ func (r *RehearsalReconciler) sweeping(pod types.UID) bool {
 	return ok
 }
 
-// endSweeps forgets the sweeps of cp's copies but that of keep.
 func (r *RehearsalReconciler) endSweeps(cp, keep types.UID) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -262,12 +250,11 @@ func (r *RehearsalReconciler) endSweeps(cp, keep types.UID) {
 	}
 }
 
-// kubeconfig is Lodia's kubeconfig of the tenant. A copy that shows it kept by
-// another owner is read again live, and the pass decides on that.
 func (r *RehearsalReconciler) kubeconfig(ctx context.Context, cp *lodiav1alpha1.ControlPlane) ([]byte, error) {
 	key := client.ObjectKey{Namespace: cp.Namespace, Name: lodiav1alpha1.LodiaKubeconfigSecret.Name(cp.Name)}
 	secret := &corev1.Secret{}
 	err := r.Secrets.Get(ctx, key, secret)
+	// Read live, since the cache never decides that another owner keeps it.
 	if err == nil && ownership.ControlledElsewhere(secret, cp) != nil {
 		secret = &corev1.Secret{}
 		err = r.Reader.Get(ctx, key, secret)
@@ -281,10 +268,6 @@ func (r *RehearsalReconciler) kubeconfig(ctx context.Context, cp *lodiav1alpha1.
 	return secret.Data[lodiav1alpha1.KubeconfigKey], nil
 }
 
-// run reads on from where the sweep stands until it is swept, or returns
-// errBudget once the pass's reads are over, or errAgain for a read whose error
-// was transient, which the next pass sends again. Any other error of a read
-// through the copy is a finding.
 func (s *sweep) run(pass context.Context) error {
 	for {
 		var err error
@@ -309,33 +292,26 @@ func (s *sweep) run(pass context.Context) error {
 	}
 }
 
-// again keeps a read whose error was transient to be sent again.
 func (s *sweep) again(what string, err error, stops bool) error {
 	s.failing = &failing{what: what, err: quoted(err.Error()), stops: stops}
 	return errAgain
 }
 
-// transient says whether a read may answer when sent again: one that got no
-// answer, none in time or one cut mid-body, kube-apiserver's 429, 503, 504
-// and ServerTimeout, and an answer that is no Status but carries Retry-After.
 func transient(err error) bool {
+	// True also for an answer that is no Status but carries Retry-After.
 	_, delay := apierrors.SuggestsClientDelay(err)
 	return delay || isTransport(err) || cut(err) || errors.Is(err, errSlow) || apierrors.IsTooManyRequests(err) ||
 		apierrors.IsServiceUnavailable(err) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err)
 }
 
-// cut says whether the body of an answer ended early, its connection closed
-// or reset while it was read: kube-apiserver ends so an answer it began when
-// the request times out
+// cut says whether the body of an answer ended early. An API server ends one
+// that it began when the request times out
 // (https://github.com/kubernetes/apiserver/blob/v0.37.2/pkg/server/filters/timeout.go#L274),
-// and so does a replica that dies mid-answer.
+// and so does a replica that dies.
 func cut(err error) bool {
 	return errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET)
 }
 
-// read sends one read and gives its body. Its error is errBudget once the
-// pass's reads are over, errSlow once the read itself is, and otherwise the
-// answer's, or net/http's when no answer came.
 func read(pass context.Context, c *tenantclient.Client, path, accept string, params ...string) ([]byte, error) {
 	if pass.Err() != nil {
 		return nil, errBudget
@@ -360,9 +336,8 @@ func read(pass context.Context, c *tenantclient.Client, path, accept string, par
 
 var errSlow = fmt.Errorf("no answer within %s", readTimeout)
 
-// failedThroughCopy ends the sweep on a read of the copy that is not a list
-// of a resource: without it nothing can be listed. A transient error is sent
-// again.
+// failedThroughCopy is for the reads without which nothing can be listed, so a
+// failure that is not transient ends the sweep.
 func (s *sweep) failedThroughCopy(what string, err error) error {
 	switch {
 	case errors.Is(err, errBudget):
@@ -456,12 +431,6 @@ func (s *sweep) readCRDs(pass context.Context) error {
 	return nil
 }
 
-// plan lists every resource of every group-version the copy serves but those
-// an APIService serves from a Service and those a webhook converts, which it
-// reports, as it reports what one side serves alone, and stops on a resource
-// the tenant serves that the copy's own CustomResourceDefinitions serve and
-// its discovery does not: one created after the snapshot is the tenant's
-// alone.
 func (s *sweep) plan() {
 	webhooks := map[string]bool{}
 	for _, key := range slices.Sorted(maps.Keys(s.copyAPIs)) {
@@ -503,6 +472,8 @@ func (s *sweep) plan() {
 			for _, resource := range tenant.resources {
 				switch {
 				case slices.Contains(copyServes.resources, resource):
+				// By the copy's own CustomResourceDefinitions, since one made after the
+				// snapshot is the tenant's alone.
 				case s.crds[key+"/"+resource]:
 					s.stopping = append(s.stopping, "the copy does not serve "+resource+" of "+key+", which its own CustomResourceDefinition serves")
 				default:
@@ -520,8 +491,6 @@ func resourcePath(group, version, resource string) string {
 	return "/apis/" + group + "/" + version + "/" + resource
 }
 
-// listCopy reads the next page of the resource listing now, as a Table of
-// rows without objects, which it counts.
 func (s *sweep) listCopy(pass context.Context) error {
 	if s.next == len(s.lists) {
 		s.stage = checking
@@ -547,10 +516,8 @@ func (s *sweep) listCopy(pass context.Context) error {
 	return nil
 }
 
-// checkTenant lists through the tenant each resource that failed through the
-// copy: one that lists there stops the step, and one whose list fails there
-// too, for a reason that is not transient, fails before the step and is
-// reported with each side's error.
+// checkTenant lists through the tenant what failed through the copy. What fails
+// there, too, was broken before the step, and does not stop it.
 func (s *sweep) checkTenant(pass context.Context) error {
 	if s.checked == len(s.failed) {
 		s.stage = swept
@@ -578,7 +545,7 @@ func (s *sweep) checkTenant(pass context.Context) error {
 	return nil
 }
 
-// isTransport says whether a read failed before an answer came.
+// isTransport says that no answer came.
 func isTransport(err error) bool {
 	_, ok := errors.AsType[*url.Error](err)
 	return ok
@@ -589,8 +556,8 @@ type table struct {
 	rows       int
 }
 
-// readTable asks for rows without their objects: each brings its metadata by
-// default, and 500 with 256 KiB of annotations each would pass
+// readTable asks for rows without their objects. By default each brings its
+// metadata, and 500 with 256 KiB of annotations each would pass
 // tenantclient.MaxResponseBytes.
 func readTable(pass context.Context, c *tenantclient.Client, path, token string) (*table, error) {
 	body, err := read(pass, c, path, tableAccept, "limit", strconv.Itoa(listPage), "includeObject", "None", "continue", token)
@@ -709,8 +676,6 @@ func versionOf(data []byte) (v served, err error) {
 	return v, err
 }
 
-// listedResource is a resource's name when its verbs hold list, and empty
-// otherwise.
 func listedResource(data []byte) (string, error) {
 	var (
 		name  string
@@ -816,8 +781,6 @@ func crdsOf(data []byte) (*page[crd], error) {
 	})
 }
 
-// servedVersion is a CustomResourceDefinition version's name while it is
-// served, and empty otherwise.
 func servedVersion(data []byte) (string, error) {
 	var (
 		name    string
@@ -840,8 +803,6 @@ func servedVersion(data []byte) (string, error) {
 	return name, err
 }
 
-// pageOf reads a list of at most most items, each with item, and its
-// continue token.
 func pageOf[T any](data []byte, most int, item func([]byte) (T, error)) (*page[T], error) {
 	p := &page[T]{}
 	err := jsonscan.Walk("the list", data, func(key, value []byte) (err error) {

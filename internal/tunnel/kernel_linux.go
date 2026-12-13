@@ -19,7 +19,6 @@ const dumpAttempts = 5
 
 type netlinkKernel struct{}
 
-// NewKernel returns the real Kernel.
 func NewKernel() Kernel {
 	return netlinkKernel{}
 }
@@ -69,8 +68,8 @@ func (netlinkKernel) Subscribe(ctx context.Context) (<-chan struct{}, error) {
 	return events, nil
 }
 
-// dump retries a listing the kernel interrupted: its result is incomplete, and
-// a busy node's address and route changes interrupt one often enough.
+// dump lists again where a change interrupted the kernel, as one often does on
+// a busy node: the result is incomplete then.
 func dump[T any](list func() ([]T, error)) ([]T, error) {
 	var out []T
 	var err error
@@ -82,8 +81,8 @@ func dump[T any](list func() ([]T, error)) ([]T, error) {
 	return nil, err
 }
 
-// hostAddresses and hostRoutes take netlink's listings as arguments, so a test
-// can see what it asks for and answer what only root could set up.
+// hostAddresses and hostRoutes take netlink's listings as arguments, so that a
+// test can answer what only root could set up.
 func hostAddresses(listAddresses func(netlink.Link, int) ([]netlink.Addr, error), listLinks func() ([]netlink.Link, error)) ([]HostAddress, error) {
 	addresses, err := dump(func() ([]netlink.Addr, error) { return listAddresses(nil, netlink.FAMILY_ALL) })
 	if err != nil {

@@ -19,16 +19,11 @@ import (
 	"go.lodia.io/lodia/internal/tenantclient"
 )
 
-// Every response Health reads from a tenant is projected onto the types below
-// by internal/jsonscan, which keeps only the fields the read uses.
-
 const (
 	coordinationPath = "/apis/coordination.k8s.io/v1/namespaces/"
 	nodeLeasesPath   = coordinationPath + corev1.NamespaceNodeLease + "/leases"
 	nodesPath        = "/api/v1/nodes"
 
-	// maxConditions and maxWebhooks bound the arrays inside one object: a
-	// Node's conditions and a webhook configuration's webhooks.
 	maxConditions = 64
 	maxWebhooks   = 256
 )
@@ -62,8 +57,6 @@ func listFrom[T any](data []byte, most int, element func([]byte) (T, error)) (*l
 	return out, err
 }
 
-// metadata reads the name, the namespace and the resourceVersion of an object
-// into the places it is given, and skips the rest.
 func metadata(data []byte, name, namespace, resourceVersion *string) error {
 	return jsonscan.Walk("metadata", data, func(key, value []byte) (err error) {
 		switch {
@@ -172,16 +165,16 @@ type nodeCondition struct {
 	LastTransitionTime metav1.Time
 }
 
-// nodeConditionOf reads a Ready condition's status and time and keeps nothing
-// of a condition of another type, which it counts and no more. A Node's writer
-// chooses the type, and the API server accepts one of any length, so a type past
-// tenantclient.MaxWordRaw is another type and is not decoded.
 func nodeConditionOf(data []byte) (nodeCondition, error) {
 	var c nodeCondition
+	// Kept raw until the type is known: in a condition of another type they may
+	// hold anything.
 	var status, since []byte
 	err := jsonscan.Walk("a condition", data, func(key, value []byte) (err error) {
 		switch string(key) {
 		case "type":
+			// The API server accepts a type of any length, so a longer one is another
+			// type and no error.
 			var s string
 			s, err = jsonscan.Word("status.conditions.type", value, tenantclient.MaxWordRaw)
 			c.Type = corev1.NodeConditionType(s)
@@ -342,10 +335,9 @@ func webhookOf(data []byte) (w webhook, err error) {
 	return w, err
 }
 
-// actsOutside says whether a webhook calls a URL, which may be outside the
-// cluster, or fails closed, Fail being admissionregistration/v1's default
-// (https://github.com/kubernetes/api/blob/v0.37.1/admissionregistration/v1/types.go#L814-L817).
 func (w webhook) actsOutside() bool {
+	// A URL may be outside the cluster, and Fail is the default of the API
+	// (https://github.com/kubernetes/api/blob/v0.37.1/admissionregistration/v1/types.go#L814-L817).
 	return bool(w.ClientConfig.URL) || ptr.Deref(w.FailurePolicy, admissionregistrationv1.Fail) == admissionregistrationv1.Fail
 }
 
@@ -395,11 +387,9 @@ func cronJobOf(data []byte) (j cronJob, err error) {
 	return j, err
 }
 
-// tenant reads inside a control plane as Lodia, over one transport. The pages
-// of the two lists the pass samples are fields so that a test can watch what
-// they decode.
 type tenant struct {
-	client    *tenantclient.Client
+	client *tenantclient.Client
+	// leasePage and nodePage are fields so that a test can watch what they decode.
 	leasePage func(context.Context, metav1.ListOptions) (*leaseList, error)
 	nodePage  func(context.Context, metav1.ListOptions) (*nodeList, error)
 }
@@ -422,10 +412,9 @@ func readList[T any](ctx context.Context, t *tenant, path string, options metav1
 	return tenantclient.Decode(body, err, func(body []byte) (*listOf[T], error) { return listFrom(body, most, element) })
 }
 
-// firstPage reads the first page of the list at path, which is no answer of a
-// kube-apiserver when it holds more than listLimit items.
 func firstPage[T any](ctx context.Context, t *tenant, path string, element func([]byte) (T, error)) (*listOf[T], error) {
 	page, err := readList(ctx, t, path, metav1.ListOptions{Limit: listLimit}, listLimit, element)
+	// A kube-apiserver never answers with more than the limit.
 	if err == nil && page.Items.Over {
 		err = errOverBound
 	}

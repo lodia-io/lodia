@@ -1,17 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package testetcd starts etcd's release binary at versions.EtcdVersion, the
-// etcd that etcd-druid's etcd-wrapper runs in production, for the tests of
-// Lodia's calls to etcd. It belongs to test files: no other package imports
-// it.
-//
-// Members talk to each other over unix sockets in the cluster's directory,
-// which no other process can take. A client URL is a loopback port, since etcd
-// refuses an advertised URL that is not host:port
-// (https://github.com/etcd-io/etcd/blob/v3.5.27/server/embed/config.go#L698-L701):
-// it is picked before the member starts, and a member that finds it taken
-// starts again on another.
+// Package testetcd starts the etcd that runs in production, for test files
+// alone.
 package testetcd
 
 import (
@@ -39,12 +30,10 @@ import (
 	"go.lodia.io/lodia/internal/versions"
 )
 
-// BinaryEnv names the environment variable that holds the path of the etcd
-// binary; make test sets it.
 const BinaryEnv = "LODIA_ETCD_BINARY"
 
-// readyLine is what a member logs once its server is ready, as ReadyNotify
-// says, which only the process that holds the client port can print
+// readyLine shows that this process holds its client port, which an answer at
+// the port does not
 // (https://github.com/etcd-io/etcd/blob/v3.5.27/server/embed/serve.go#L119-L124).
 const readyLine = "ready to serve client requests"
 
@@ -56,22 +45,15 @@ const (
 	logShown     = 32 << 10
 )
 
-// Config sets what a member does beyond the defaults of etcd.
 type Config struct {
-	// QuotaBackendBytes is --quota-backend-bytes; zero leaves etcd's own.
-	QuotaBackendBytes int64
-	// AdvertiseClientURL is advertised in place of the member's client URL.
-	AdvertiseClientURL string
-	// NoStrictReconfigCheck is --strict-reconfig-check=false.
+	QuotaBackendBytes     int64
+	AdvertiseClientURL    string
 	NoStrictReconfigCheck bool
-	// Name, PeerURL and Token are what the member bootstraps under in place
-	// of m<i>, its socket and the test's name. It still listens on its
-	// socket, which is enough for a member alone: no member dials its own
-	// peer URL.
+	// The member listens on its socket whatever PeerURL says. That is enough
+	// for a member alone, since none dials its own peer URL.
 	Name, PeerURL, Token string
 }
 
-// Cluster is the members that share one directory and one token.
 type Cluster struct {
 	Members []*Member
 
@@ -84,21 +66,18 @@ type Cluster struct {
 	wanted  string
 }
 
-// Member is one etcd process.
 type Member struct {
 	Name string
-	// ClientURL is where the member listens, once it has started.
+	// ClientURL is picked anew at each start.
 	ClientURL string
-	// PeerURL is where the other members reach it, from Prepare on.
-	PeerURL string
+	PeerURL   string
 
 	listenPeer string
 	data       string
-	// keep starts the member on the data directory it has.
-	keep     bool
-	cluster  *Cluster
-	cfg      Config
-	attempts int
+	keep       bool
+	cluster    *Cluster
+	cfg        Config
+	attempts   int
 
 	mu       sync.Mutex
 	proc     *process
@@ -113,14 +92,11 @@ type process struct {
 	err    error
 }
 
-// Start starts one member that forms a cluster of its own.
 func Start(t testing.TB, cfg Config) *Member {
 	t.Helper()
 	return StartCluster(t, 1, func(_ int, c *Config) { *c = cfg }).Members[0]
 }
 
-// StartCluster starts n members, m0 to m<n-1>, and returns when each is ready
-// to serve clients. configure sets the Config of member i.
 func StartCluster(t testing.TB, n int, configure func(i int, cfg *Config)) *Cluster {
 	t.Helper()
 	c := newCluster(t)
@@ -135,10 +111,13 @@ func StartCluster(t testing.TB, n int, configure func(i int, cfg *Config)) *Clus
 	return c
 }
 
-// Prepare names a member that has not started and gives it a peer URL, which
-// MemberAdd takes. Join starts it.
+// Prepare gives a member the peer URL that MemberAdd takes. Join starts it.
 func (c *Cluster) Prepare(name string, cfg Config) *Member {
 	c.t.Helper()
+	// This is the name of a file in the members' directory, which no other
+	// process can take. An advertised URL has to be host:port, also that of a
+	// socket
+	// (https://github.com/etcd-io/etcd/blob/v3.5.27/server/embed/config.go#L694-L701).
 	socket := "unix://127.0.0.1:" + strconv.Itoa(int(c.sockets.Add(1)))
 	m := &Member{
 		Name:       cmp.Or(cfg.Name, name),
@@ -152,8 +131,6 @@ func (c *Cluster) Prepare(name string, cfg Config) *Member {
 	return m
 }
 
-// Join starts a prepared member as a member of the cluster the others already
-// form, and returns when it is ready to serve clients.
 func (m *Member) Join() {
 	c := m.cluster
 	c.t.Helper()
@@ -162,31 +139,26 @@ func (m *Member) Join() {
 	c.Members = members
 }
 
-// Stop ends the member's process; stopping a stopped member does nothing.
 func (m *Member) Stop() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.stopLocked()
 }
 
-// Restart starts the member again on its data directory, under the names cfg
-// gives, of which a member with data takes only its name and its URLs, and
-// returns when it is ready to serve clients.
+// Restart starts the member on the data that it has, so that a Token in cfg
+// changes nothing.
 func (m *Member) Restart(cfg Config) {
 	m.cluster.t.Helper()
 	m.relaunch(cfg, true)
 }
 
-// StartEmpty starts the member again on an empty data directory, as a cluster
-// of its own under the names cfg gives.
 func (m *Member) StartEmpty(cfg Config) {
 	m.cluster.t.Helper()
 	m.relaunch(cfg, false)
 }
 
-// Restore stops the member and replaces its data directory with snapshot,
-// restored under the names cfg gives by the release's etcdutl, beside the etcd
-// binary, as etcd-backup-restore restores a member; Restart starts it.
+// Restore leaves the member stopped, and Restart starts it on the restored
+// data.
 func (m *Member) Restore(snapshot string, cfg Config) {
 	c := m.cluster
 	c.t.Helper()
@@ -309,6 +281,9 @@ func (m *Member) launch(binary, state, initial string) {
 	m.stopLocked()
 	m.stopping = false
 	m.attempts++
+	// A port, since a client runs in another directory than the sockets.
+	// Another process can take it before etcd does, and boot then launches
+	// again.
 	port, err := c.port()
 	if err != nil {
 		c.t.Fatal(err)

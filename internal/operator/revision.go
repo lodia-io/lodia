@@ -16,12 +16,7 @@ import (
 // (api/v1alpha1, Target, Rendered and DatastoreStatus).
 const maxRevisionLength = 128
 
-// Revision is the operator revision, "<version>+<digest>"
-// (docs/decisions/release-by-grant.md). The configuration's
-// sections a render reads go in by encoding/json, which sorts a map's keys,
-// follows pointers and writes a quantity in its canonical form, so that equal
-// values give one digest at every start. Served is left out: a tenant that
-// waits for the Gateway API would wait for its window too.
+// Revision is the operator revision (docs/decisions/release-by-grant.md).
 func (in Inputs) Revision() (string, error) {
 	if in.Version == "" {
 		return "", errors.New("the operator was built without a version: set VERSION when building it with ko")
@@ -29,6 +24,10 @@ func (in Inputs) Revision() (string, error) {
 	if !utf8.ValidString(in.Version) {
 		return "", fmt.Errorf("the operator's version %q is not UTF-8, which status fields would not hold as written", in.Version)
 	}
+	// What a render reads of the configuration. As encoding/json sorts the keys of
+	// a map and writes a quantity in its canonical form, equal values give one
+	// digest at every start. Served is left out: a tenant that waits for the
+	// Gateway API would wait for its window, too.
 	rendered, err := json.Marshal([]any{in.Config.Network, in.Config.Defaults.Resources, in.Config.Discovery.URL})
 	if err != nil {
 		return "", fmt.Errorf("encode the configuration for the operator revision: %w", err)

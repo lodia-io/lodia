@@ -78,4 +78,5 @@ A change of mind changes the file, and git keeps the old text.
 - [kubernetes-versions](kubernetes-versions.md) — which Kubernetes minors Lodia runs, and when one leaves.
 - [e2e-on-a-named-cluster](e2e-on-a-named-cluster.md) — end-to-end tests never run on the current kube context.
 - [documentation-site](documentation-site.md) — docs.lodia.io is built from `docs/`, one short page a question.
+- [comments-say-what-code-cannot](comments-say-what-code-cannot.md) — what a comment in the code is for, and how long it may be.
 - [todo-holds-what-waits](todo-holds-what-waits.md) — `todo.md` holds only what waits on a condition.

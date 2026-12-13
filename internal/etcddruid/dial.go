@@ -19,9 +19,6 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// Dial connects to the etcd of s through its client Service, as the API
-// server does, with the client certificate and CA the Etcd names, read from
-// reader; the caller closes it.
 func (e *Engine) Dial(ctx context.Context, reader client.Reader, s *Store) (*clientv3.Client, error) {
 	etcd := s.etcd
 	refs := etcd.Spec.Etcd.ClientUrlTLS

@@ -27,20 +27,22 @@ import (
 const (
 	lookupTimeout    = 10 * time.Second
 	firstLookupRetry = time.Second
-	dialTimeout      = 6 * time.Second
-	attemptTimeout   = 2 * time.Second
+	// dialTimeout stays under the 10 s of a client's TLS handshake, which runs
+	// while the proxy dials. With attemptTimeout and probeTimeout it also stays
+	// under the 10 s of the readiness probe
+	// (internal/controller/tenant/manifests/apiserver-proxy.yaml).
+	dialTimeout    = 6 * time.Second
+	attemptTimeout = 2 * time.Second
 )
 
-// Resolver answers the upstream host's addresses; net.Resolver is one.
 type Resolver interface {
 	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
 }
 
-// Proxy is lodia-tunnel proxy: for each connection a pod makes to the node's
-// advertise address it opens the tunnel's outer TLS session, or, with no
-// CertDir, splices the pod's bytes to the upstream as they are.
 type Proxy struct {
-	Listen  string
+	Listen string
+	// Without CertDir there is no tunnel: the pod's bytes go to the upstream as
+	// they are.
 	CertDir string
 	CADir   string
 	Socket  string
@@ -70,8 +72,6 @@ type Proxy struct {
 	capLog, lookupLog, dialLog, spliceLog rate.Sometimes
 }
 
-// NewProxy returns a Proxy with the design's bounds for an upstream of the
-// form host:port.
 func NewProxy(listen, upstream, certDir, caDir, socket string, log *slog.Logger) (*Proxy, error) {
 	host, port, err := net.SplitHostPort(upstream)
 	if err != nil {
@@ -110,15 +110,12 @@ func (p *Proxy) tunneled() bool {
 	return p.CertDir != ""
 }
 
-// Run loads the sources and serves, with the tunnel once both have loaded and
-// without it at once, since only check needs the CA then, until ctx is done,
-// when it closes the listener and waits up to ShutdownWait for its
-// connections.
 func (p *Proxy) Run(ctx context.Context) error {
 	g, ctx := errgroup.WithContext(ctx)
 	p.ca = caSource(p.CADir, p.ReloadRetry, p.Log)
 	g.Go(func() error { p.ca.watch(ctx); return nil })
 	var loaded []<-chan struct{}
+	// Without the tunnel nothing waits for the CA, which only check needs then.
 	if p.tunneled() {
 		p.pair = pairSource(p.CertDir, p.ReloadRetry, p.Log)
 		g.Go(func() error { p.pair.watch(ctx); return nil })
@@ -134,9 +131,6 @@ func (p *Proxy) Run(ctx context.Context) error {
 	return g.Wait()
 }
 
-// refresh keeps the upstream's addresses, the last good ones when a lookup
-// fails. A dial reads them; none is made before the first answer, so until then
-// it also retries on a shorter timer.
 func (p *Proxy) refresh(ctx context.Context) {
 	if addr, err := netip.ParseAddr(p.host); err == nil {
 		p.addrs.Store(&[]netip.Addr{addr})
@@ -154,6 +148,7 @@ func (p *Proxy) refresh(ctx context.Context) {
 			p.addrs.Store(&addrs)
 		}
 		var retry <-chan time.Time
+		// Nothing can be dialed before the first answer.
 		if p.addrs.Load() == nil {
 			retry = time.After(firstLookupRetry)
 		}
@@ -245,9 +240,6 @@ func (p *Proxy) forward(ctx context.Context, client *net.TCPConn) {
 	}
 }
 
-// dialUpstream tries the upstream's addresses in turn, as order ranks them,
-// within DialTimeout, and moves on when an attempt fails. DialTimeout stays
-// under the 10 s of a client's TLS handshake, which runs while this dials.
 func (p *Proxy) dialUpstream(ctx context.Context) (conn, error) {
 	addrs := p.addrs.Load()
 	if addrs == nil || len(*addrs) == 0 {
@@ -271,10 +263,9 @@ func (p *Proxy) dialUpstream(ctx context.Context) (conn, error) {
 	return nil, errors.Join(errs...)
 }
 
-// order is the address that last answered, while the lookup lists it, then the
-// lookup's addresses from the one after the address that last failed: the
-// connection that met it may have no way or time left to move on, so the next
-// starts past it.
+// order begins with the address that last answered, and goes on after the one
+// that last failed. The connection that met the failure may have had no time to
+// move on, so the next one starts past it.
 func order(addrs []netip.Addr, answered, failed *netip.Addr) []netip.Addr {
 	start := 0
 	if failed != nil {
@@ -292,12 +283,6 @@ func order(addrs []netip.Addr, answered, failed *netip.Addr) []netip.Addr {
 	return ordered
 }
 
-// dialAddr remembers addr once it has answered: the outer handshake is done, or
-// without the tunnel its first byte has arrived. It fails addr on a failed
-// connect, a handshake's error, or without the tunnel when the upstream ends
-// before that byte as answering says. The handshake runs within what is left of
-// the total, not within the attempt, so that a slow tunnel that is up is not
-// dialed again.
 func (p *Proxy) dialAddr(ctx context.Context, addr netip.Addr, last *netip.Addr) (conn, error) {
 	attempt, cancel := context.WithTimeout(ctx, p.AttemptTimeout)
 	upstream, err := p.connect(attempt, netip.AddrPortFrom(addr, p.port))
@@ -315,6 +300,8 @@ func (p *Proxy) dialAddr(ctx context.Context, addr netip.Addr, last *netip.Addr)
 		}, nil
 	}
 	session := tls.Client(upstream, p.tlsConfig())
+	// Within all that is left of DialTimeout, and not of the attempt, so that a
+	// tunnel that is slow but up is not dialed again.
 	if err := session.HandshakeContext(ctx); err != nil {
 		_ = upstream.Close()
 		p.fail(addr, last)
@@ -324,10 +311,8 @@ func (p *Proxy) dialAddr(ctx context.Context, addr netip.Addr, last *netip.Addr)
 	return session, nil
 }
 
-// fail starts later dials after addr, and forgets addr if it is last, the
-// address remembered when the dial began, and still remembered: a newer answer
-// is never undone.
 func (p *Proxy) fail(addr netip.Addr, last *netip.Addr) {
+	// last was remembered when the dial began: a newer answer is not undone.
 	if last != nil && *last == addr {
 		p.answered.CompareAndSwap(last, nil)
 	}
@@ -342,12 +327,10 @@ func connectTCP(ctx context.Context, addr netip.AddrPort) (conn, error) {
 	return upstream.(*net.TCPConn), nil
 }
 
-// answering is an upstream without the tunnel. It has answered with its first
-// byte, and has failed if it ends before one while its pod's side is open,
-// once the pod has sent it a byte or before early: a pod that ended its side
-// may be what ended it, and an API server ends a connection on which no
-// handshake began after a timeout of its own, while an address that resets as
-// it accepts may do so before the pod's first bytes are through.
+// answering is an upstream without the tunnel, which answers with its first
+// byte. An end before that is its failure while the pod's side is open. Until
+// the pod has sent a byte it counts only before early: an address can reset as
+// it accepts, but later the API server ends a connection without a handshake.
 type answering struct {
 	conn
 	once     sync.Once

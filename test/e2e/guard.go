@@ -1,9 +1,9 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package e2e is Lodia's end-to-end suite. It runs only against a kind
-// cluster named on the command line (docs/decisions/e2e-on-a-named-cluster.md);
-// the suite itself is behind the e2e build tag.
+// Package e2e is Lodia's end-to-end suite, behind the build tag e2e. It runs
+// only against a cluster that it is given by name
+// (docs/decisions/e2e-on-a-named-cluster.md).
 package e2e
 
 import (
@@ -16,20 +16,14 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 )
 
-// ContextPrefix starts the name of every context the suite agrees to use:
-// kind names a cluster's context kind-<name>, and make e2e names clusters
-// lodia-e2e-<something>.
+// ContextPrefix is what kind puts before the name of a cluster, and then how
+// the names that make e2e gives begin.
 const ContextPrefix = "kind-lodia-e2e"
 
-// helmKubePrefix starts the variables helm lays over its --kubeconfig:
-// HELM_KUBECONTEXT, HELM_KUBEAPISERVER, HELM_KUBETOKEN and the others
+// helmKubePrefix begins the variables that helm lays over its --kubeconfig
 // (https://github.com/helm/helm/blob/v4.3.1/pkg/cli/environment.go#L102-L109).
 const helmKubePrefix = "HELM_KUBE"
 
-// RequireNamedCluster refuses any kubeconfig but one with a single context
-// whose name starts with ContextPrefix, and any HELM_KUBE variable, so the
-// suite never reaches a cluster through someone's current context or past
-// the kubeconfig it checked.
 func RequireNamedCluster(path string) error {
 	if path == "" {
 		return errors.New("E2E_KUBECONFIG is not set: the e2e suite runs only against a cluster named on the command line; make e2e creates one")

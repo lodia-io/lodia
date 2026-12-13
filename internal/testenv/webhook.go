@@ -19,23 +19,19 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// Webhook is the name of the webhook RefusingWebhook configures.
 const Webhook = "probe.lodia.io"
 
-// Uncallable is a webhook at an address that refuses every connection.
 func Uncallable() Hook {
 	return Hook{URL: "https://127.0.0.1:1/validate"}
 }
 
-// Hook is where a webhook is called, and, for one Denying serves, how many
-// of the reviews it denied were of a dry run.
 type Hook struct {
 	URL      string
 	CABundle []byte
-	DryRuns  *atomic.Int32
+	// DryRuns counts the reviews of a dry run that Denying has denied.
+	DryRuns *atomic.Int32
 }
 
-// Denying serves a webhook over TLS that denies every review with code.
 func Denying(t *testing.T, code int32) Hook {
 	t.Helper()
 	dryRuns := new(atomic.Int32)
@@ -57,9 +53,6 @@ func Denying(t *testing.T, code int32) Hook {
 	return Hook{URL: srv.URL + "/validate", CABundle: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), DryRuns: dryRuns}
 }
 
-// RefusingWebhook is a configuration whose webhook Webhook fails closed at
-// hook on the writes rule matches, in the namespaces namespaces selects, all
-// of them when it is nil, under conditions.
 func RefusingWebhook(hook Hook, rule admissionregistrationv1.RuleWithOperations, namespaces *metav1.LabelSelector, conditions ...admissionregistrationv1.MatchCondition) *admissionregistrationv1.ValidatingWebhookConfiguration {
 	fail, none, timeout := admissionregistrationv1.Fail, admissionregistrationv1.SideEffectClassNone, int32(2)
 	return &admissionregistrationv1.ValidatingWebhookConfiguration{
@@ -78,12 +71,10 @@ func RefusingWebhook(hook Hook, rule admissionregistrationv1.RuleWithOperations,
 	}
 }
 
-// StoreWithSideEffects stores configuration, as the API server holds it, in
-// the etcd at endpoint with every webhook's sideEffects set to sideEffects,
-// past the validation that takes None or NoneOnDryRun alone from a
-// configuration that has no other
+// StoreWithSideEffects writes to etcd, since the API server takes None or
+// NoneOnDryRun alone, but from a configuration that has another already
 // (k8s.io/kubernetes@v1.37.3 pkg/apis/admissionregistration/validation/validation.go#L219-L228,
-// #L728-L738): as one stored before that rule keeps any other.
+// #L728-L738). One that was stored before that rule keeps it.
 func StoreWithSideEffects(t *testing.T, endpoint string, configuration *admissionregistrationv1.ValidatingWebhookConfiguration, sideEffects admissionregistrationv1.SideEffectClass) {
 	t.Helper()
 	stored := configuration.DeepCopy()

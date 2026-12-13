@@ -9,10 +9,9 @@ import (
 	"strings"
 )
 
-// koEnvironment is the environment ko runs in, building into the kind cluster
-// named cluster. ko refuses --platform beside GOOS, GOARCH or GOARM, even set
-// empty (https://github.com/google/ko/blob/v0.19.1/pkg/commands/resolver.go#L79-L85).
 func koEnvironment(cluster, version string) []string {
+	// ko refuses --platform beside one of these, even set empty
+	// (https://github.com/google/ko/blob/v0.19.1/pkg/commands/resolver.go#L79-L85).
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
 		return name == "GOOS" || name == "GOARCH" || name == "GOARM"

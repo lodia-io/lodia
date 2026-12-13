@@ -15,26 +15,24 @@ import (
 
 const (
 	loopback = "lo"
-	// addressLabel marks Lodia's IPv4 addresses on lo, so a later Address finds
-	// a predecessor's without remembering it. IPv6 addresses have no labels.
+	// addressLabel is how a later Address finds a predecessor's on lo. An IPv6
+	// address has no label.
 	addressLabel = "lo:lodia"
 )
 
-// HostAddress is an address on an interface of the node.
 type HostAddress struct {
 	Interface string
 	Prefix    netip.Prefix
 	Label     string
 }
 
-// HostRoute is a route of the node's main table, one per next hop.
+// HostRoute is one next hop of a route in the node's main table.
 type HostRoute struct {
 	Interface string
 	Prefix    netip.Prefix
 	Gateway   bool
 }
 
-// Kernel is what an Address needs of the node.
 type Kernel interface {
 	Addresses() ([]HostAddress, error)
 	Routes() ([]HostRoute, error)
@@ -45,7 +43,6 @@ type Kernel interface {
 	Subscribe(ctx context.Context) (<-chan struct{}, error)
 }
 
-// Address is lodia-tunnel addr: it holds an address on the node's loopback.
 type Address struct {
 	IP     netip.Addr
 	Kernel Kernel
@@ -53,12 +50,10 @@ type Address struct {
 	Log    *slog.Logger
 }
 
-// NewAddress returns an Address that re-asserts every minute.
 func NewAddress(ip netip.Addr, kernel Kernel, log *slog.Logger) *Address {
 	return &Address{IP: ip, Kernel: kernel, Period: time.Minute, Log: log}
 }
 
-// Check returns an error unless the address is on lo.
 func (a *Address) Check() error {
 	addresses, err := a.Kernel.Addresses()
 	if err != nil {
@@ -72,8 +67,8 @@ func (a *Address) Check() error {
 	return fmt.Errorf("%s is not on %s", a.IP, loopback)
 }
 
-// Run puts the address on lo and keeps it there until ctx is done, and does not
-// remove it then: the next pod of a rollout holds the same address.
+// Run leaves the address on lo when ctx is done: the next pod of a rollout
+// holds the same.
 func (a *Address) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -138,9 +133,9 @@ func (a *Address) start(ctx context.Context) error {
 	return a.add()
 }
 
-// refuseOnLink refuses an address a neighbour could own, since a node answers
-// ARP for what it holds on lo. A default route without a gateway contains
-// every address and says nothing about this one, so it does not count.
+// refuseOnLink refuses an address that a neighbour could own, since a node
+// answers ARP for what it holds on lo. A default route without a gateway does
+// not count, since it contains every address.
 func refuseOnLink(ip netip.Addr, addresses []HostAddress, routes []HostRoute) error {
 	for _, have := range addresses {
 		if have.Interface != loopback && have.Prefix.Contains(ip) {

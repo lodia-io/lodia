@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package discoveryserver serves the public OIDC discovery of every published
-// tenant from the ConfigMaps the operator writes in the discovery namespace,
-// and nothing while the admission policy that guards those writes is not in
-// place.
+// tenant, and nothing while the policy that guards the documents is not in
+// place (docs/decisions/public-discovery.md).
 package discoveryserver
 
 import (
@@ -42,27 +41,25 @@ const (
 	liveRetry    = time.Second
 )
 
-// idleTimeout outlasts the 600 seconds a Google load balancer keeps an idle
-// connection to a backend, so that it never sends a request on a connection
-// the server has just closed.
 var (
 	readHeaderTimeout = 5 * time.Second
 	readTimeout       = 10 * time.Second
 	writeTimeout      = 10 * time.Second
-	idleTimeout       = 620 * time.Second
+	// Longer than the 600 seconds for which a Google load balancer keeps an idle
+	// connection, or it could send a request on one that the server has just
+	// closed
+	// (https://docs.cloud.google.com/load-balancing/docs/https/request-distribution#timeout-keepalive-backends).
+	idleTimeout = 620 * time.Second
 )
 
-// Options are what a Server serves.
 type Options struct {
-	// URL is a base URL discovery.ValidateURL admits.
+	// URL has passed discovery.ValidateURL.
 	URL           string
 	Namespace     string
 	ShutdownDelay time.Duration
 	Log           *slog.Logger
 }
 
-// Server serves the documents of the ConfigMaps labelled lodia.io/control-plane
-// in its namespace, for the issuers under its URL.
 type Server struct {
 	Options
 
@@ -84,10 +81,10 @@ type Server struct {
 	terminating atomic.Bool
 }
 
-// document is a ConfigMap's last version and the version it serves, which a
-// new version replaces once the policy is read live after it arrived.
 type document struct {
 	resourceVersion string
+	// pending takes the place of served once the policy has been read live after
+	// its arrival.
 	pending, served *version
 }
 
@@ -95,7 +92,7 @@ type version struct {
 	resourceVersion string
 	created         time.Time
 	arrival         uint64
-	// bodies holds each document by its path under the issuer.
+	// bodies are by the path under the issuer.
 	bodies map[string]string
 }
 
@@ -106,7 +103,6 @@ var contentTypes = map[string]string{
 	discovery.JWKSPath:          "application/jwk-set+json",
 }
 
-// New returns a Server that reads the management API server of cfg.
 func New(cfg *rest.Config, o Options) (*Server, error) {
 	u, err := url.Parse(o.URL)
 	if err != nil {
@@ -188,8 +184,6 @@ func New(cfg *rest.Config, o Options) (*Server, error) {
 	return s, nil
 }
 
-// Serve serves the documents on public and the probes on probes until ctx is
-// done, then fails its readiness, serves on for ShutdownDelay and stops.
 func (s *Server) Serve(ctx context.Context, public, probes net.Listener) error {
 	servers := map[net.Listener]*http.Server{public: newHTTPServer(s), probes: newHTTPServer(s.probes())}
 	running, stop := context.WithCancel(context.WithoutCancel(ctx))
@@ -250,8 +244,6 @@ func objectOf[T any](obj any) *T {
 	return o
 }
 
-// latest keeps in p the object of an informer that lists one, nil once it is
-// deleted.
 func latest[T any](p *atomic.Pointer[T]) cache.ResourceEventHandlerFuncs {
 	return cache.ResourceEventHandlerFuncs{
 		AddFunc:    func(obj any) { p.Store(objectOf[T](obj)) },
@@ -273,8 +265,6 @@ func getOrNil[T any, P interface {
 	return obj, nil
 }
 
-// arrived takes a ConfigMap's new version: refused at once when it is no
-// document to serve, else pending until the policy is read live.
 func (s *Server) arrived(obj any) {
 	cm, ok := obj.(*corev1.ConfigMap)
 	if !ok {
@@ -334,10 +324,8 @@ func (s *Server) handlersSynced() bool {
 	return true
 }
 
-// decide reads the policy and its binding live, once every handler holds its
-// initial list and then after each version that arrives, and serves each
-// version that arrived before the read if the policy checked its ConfigMap's
-// creation.
+// decide reads the policy live before it serves a new version, since the watch
+// of the policy can be behind that of the documents.
 func (s *Server) decide(ctx context.Context) {
 	if !cache.WaitForCacheSync(ctx.Done(), s.handlersSynced) {
 		return
@@ -357,6 +345,7 @@ func (s *Server) decide(ctx context.Context) {
 		s.mu.Lock()
 		for name, doc := range s.docs {
 			v := doc.pending
+			// One that arrived during the read waits for the next.
 			if v == nil || v.arrival > upTo {
 				continue
 			}
@@ -404,9 +393,6 @@ func (s *Server) probes() http.Handler {
 	return mux
 }
 
-// servable is the version of the document of that name to serve, nil when
-// there is none: the age rule reads the watched policy and binding at each
-// request, so a policy made again stops every older document at once.
 func (s *Server) servable(name string) *version {
 	s.mu.Lock()
 	doc := s.docs[name]
@@ -415,6 +401,7 @@ func (s *Server) servable(name string) *version {
 		v = doc.served
 	}
 	s.mu.Unlock()
+	// At each request, so that a policy made again stops every older document.
 	if v == nil || discovery.Unchecked(s.policy.Load(), s.binding.Load(), v.created) != "" {
 		return nil
 	}
@@ -456,7 +443,6 @@ func notFound(w http.ResponseWriter, r *http.Request) {
 
 const uidLength = 36
 
-// isUID reports a UID as the API server writes it: a lowercase UUID.
 func isUID(s string) bool {
 	for i, r := range s {
 		switch i {

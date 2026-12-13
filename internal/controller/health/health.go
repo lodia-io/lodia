@@ -1,9 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package health is the Health controller: it probes each control plane's
-// public endpoint and its in-namespace Service, reads its components' leader
-// Leases inside the tenant, and, in NodesReconciler, samples the tenant's nodes.
+// Package health is the Health controller: Reconciler probes a control plane
+// and reads its leader Leases, and NodesReconciler samples its nodes.
 package health
 
 import (
@@ -52,77 +51,56 @@ const (
 	Name         = "health"
 	FieldManager = "lodia/" + Name
 
-	// restoreReads is how many reads a pass has in flight at once, the seven
-	// lists of a held restore.
+	// restoreReads is how many lists actedOn has, which it reads at once.
 	restoreReads = 7
 
-	// heldRestores is how many passes over a held restore list at once, so that
-	// the memory of their lists does not grow with the workers.
+	// heldRestores is how many passes list for a held restore at once, so that the
+	// memory of their lists does not grow with the workers.
 	heldRestores = 10
 
-	// accessNotTrue is the message of a pass while AccessReady is not True:
-	// Reconciler reads nothing in the tenant then, and NodesReconciler reads only
-	// the controller manager's Lease, which it renews or releases if it holds it.
 	accessNotTrue = "AccessReady is not True"
 
-	// leaderSlack is how long past its duration a leader Lease may stay
-	// unchanged and still lead. A standby takes over from a leader that died
-	// without releasing up to 8.8 s after the duration: two polls of the 2 s
-	// retry period Workloads renders, each up to 2.2 times as long
+	// After a leader died, its standby takes over up to 8.8 s past the duration of
+	// the Lease. That is two polls of the 2 s retry period that Workloads renders,
+	// each up to 2.2 times as long
 	// (https://github.com/kubernetes/client-go/blob/v0.37.1/tools/leaderelection/leaderelection.go#L259-L274).
 	leaderSlack = 10 * time.Second
 )
 
 type Reconciler struct {
 	client.Client
-	// Reader reads a condition Health keeps from the API server, and a Secret
-	// again when its copy makes a pass wait.
+	// Reader reads past the cache.
 	Reader client.Reader
-	// Secrets reads the CA bundle, the tunnel's client pair and Lodia's
-	// kubeconfig, whose data the cache does not hold.
-	Secrets client.Reader
-	// Events records the transitions of the conditions it writes;
-	// SetupWithManager sets it.
-	Events events.EventRecorder
-	// Period is how often a control plane is probed and its leader Leases
-	// read, Timeout how long a probe or a read waits for an answer.
-	Period, Timeout time.Duration
-	// FailureThreshold consecutive failed probes turn a True Reachable
-	// False, so that one blip does not drop Ready.
+	// Secrets reads copies (internal/secretcache), since the cache drops the data.
+	Secrets          client.Reader
+	Events           events.EventRecorder
+	Period, Timeout  time.Duration
 	FailureThreshold int
-	// Clock tells when a leader Lease was seen to change.
-	Clock clock.PassiveClock
-	// DialContext, when set, opens every connection to the tenant: the probes,
-	// the tunnel's and konnectivity's included, and the tenant clients', whose
-	// names nothing outside a cluster resolves. It is nil in production.
-	DialContext func(ctx context.Context, network, address string) (net.Conn, error)
-	// ProbeFailures counts every failed probe by its path, the label path;
-	// nil counts nothing.
+	Clock            clock.PassiveClock
+	// DialContext is for tests: nothing outside a cluster resolves its names.
+	DialContext   func(ctx context.Context, network, address string) (net.Conn, error)
 	ProbeFailures *prometheus.CounterVec
 
 	mu       sync.Mutex
 	failures map[types.NamespacedName]int
-	// rereads holds the ControlPlanes whose last pass found a condition to
-	// write: the next reads both live, since the cache can lag that write, and
-	// a pass that compared with a cache still holding the condition it
-	// replaced would write nothing.
+	// rereads holds the ControlPlanes whose last pass had a condition to write.
+	// The next reads live: a cache that lags that write still has the condition
+	// before it, and a pass that goes back to that one would write nothing.
 	rereads  map[types.NamespacedName]bool
 	renewals map[types.NamespacedName]map[string]renewal
 	clients  *tenantclient.Clients
 	restores *semaphore.Weighted
 }
 
-// prober holds what a control plane's probes verify and present: the client
-// of the probes that dial the host of their URL, the CAs of the bundle, and the
-// tunnel's client certificate, in gateway mode.
 type prober struct {
 	direct *http.Client
 	roots  *x509.CertPool
+	// client is for the tunnel, in gateway mode alone.
 	client *tls.Certificate
 }
 
-// renewal is the digest of the resourceVersion of a Lease Health saw last, and
-// when it saw that version first.
+// renewal is when Health saw a version of a Lease first, by its own clock:
+// whoever writes the Lease has another.
 type renewal struct {
 	version uint64
 	at      time.Time
@@ -137,9 +115,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 		Complete(r)
 }
 
-// Between the periodic passes, only a change of the endpoint or of whether
-// AccessReady is True brings one, besides a new generation, so failed probes
-// count a period apart unless such a change comes between them.
+// No other change of the status brings a pass, or failed probes would count
+// less than a Period apart.
 func inputsChanged() predicate.Funcs {
 	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
 		before, ok := e.ObjectOld.(*lodiav1alpha1.ControlPlane)
@@ -199,17 +176,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.apply(ctx, cp, conditions...); err != nil {
 		return ctrl.Result{}, err
 	}
+	// Last: a pass that ends in an error can come again within the Period, and
+	// would count its failure twice.
 	if failed != "" {
 		r.count(req.NamespacedName, true)
 	}
 	return ctrl.Result{RequeueAfter: r.Period}, nil
 }
 
-// reachable returns nil to keep the condition as the API server holds it: a
-// True after fewer than r.FailureThreshold failed probes in a row. It also
-// returns the reason of a failed probe, empty when none failed: a success
-// clears the count at once, and a failure counts only once the pass has
-// applied its conditions.
+// reachable returns no condition to keep the one that the API server holds, and
+// the reason of a probe that failed.
 func (r *Reconciler) reachable(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*metav1.Condition, string, error) {
 	key := client.ObjectKeyFromObject(cp)
 	url := endpoint(cp)
@@ -242,9 +218,6 @@ func (r *Reconciler) reachable(ctx context.Context, cp *lodiav1alpha1.ControlPla
 	return newCondition(cp, lodiav1alpha1.ConditionReachable, metav1.ConditionFalse, reason, answer), reason, nil
 }
 
-// certificates reads the CA bundle and, in gateway mode, the tunnel's client
-// pair, and returns the prober they make or the condition that says why the
-// pass waits for them.
 func (r *Reconciler) certificates(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*prober, *metav1.Condition, error) {
 	var p *prober
 	name := lodiav1alpha1.CABundleSecret.Name(cp.Name)
@@ -275,10 +248,7 @@ func (r *Reconciler) certificates(ctx context.Context, cp *lodiav1alpha1.Control
 	return p, waiting, err
 }
 
-// accessSecret reads a Secret of the access through its copies and returns the
-// condition that says why the pass waits for it, nil when it can be used. A copy
-// that unusable rejects is read again from the API server and the pass decides
-// on that: a wait is never decided on a copy.
+// accessSecret returns the condition of a pass that has to wait for the Secret.
 func (r *Reconciler) accessSecret(ctx context.Context, cp *lodiav1alpha1.ControlPlane, name, missing string, unusable func(*corev1.Secret) string) (*metav1.Condition, error) {
 	key := client.ObjectKey{Namespace: cp.Namespace, Name: name}
 	secret := &corev1.Secret{}
@@ -286,6 +256,7 @@ func (r *Reconciler) accessSecret(ctx context.Context, cp *lodiav1alpha1.Control
 	message := ""
 	if err == nil {
 		if message = unusable(secret); message != "" {
+			// A wait is never decided on a copy, which may be out of date.
 			secret = &corev1.Secret{}
 			if err = r.Reader.Get(ctx, key, secret); err == nil {
 				message = unusable(secret)
@@ -301,13 +272,9 @@ func (r *Reconciler) accessSecret(ctx context.Context, cp *lodiav1alpha1.Control
 	return newCondition(cp, lodiav1alpha1.ConditionReachable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, message), nil
 }
 
-// probes runs the control plane's probes at once, each under Timeout, so that
-// a dead path holds a worker for one Timeout: the public endpoint, the
-// in-namespace Service, konnectivity and, in gateway mode, the tunnel; it
-// counts each that fails, but none that ended after the pass's context: the
-// pass cut those. It returns the reason of a failed pass, empty when all
-// passed, and the condition's message: what each path that failed answered,
-// or what answered.
+// probes returns the reason of a failure, empty without one, and the message of
+// the condition. All run at once, so that dead paths hold a worker for one
+// Timeout.
 func (r *Reconciler) probes(ctx context.Context, cp *lodiav1alpha1.ControlPlane, p *prober, url string) (string, string) {
 	gateway := cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{})
 	internal := lodiav1alpha1.APIServerServiceURL(cp.Namespace, cp.Name) + contract.APIServerReadyzPath
@@ -341,6 +308,7 @@ func (r *Reconciler) probes(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	log := logf.FromContext(ctx)
 	var failed []string
 	fail := func(path string, cut bool, answer string) {
+		// A probe that the end of the pass cut says nothing about its path.
 		if r.ProbeFailures != nil && !cut {
 			r.ProbeFailures.WithLabelValues(path).Inc()
 		}
@@ -380,11 +348,7 @@ func answered(code int) string {
 	return fmt.Sprintf("answered %d", code)
 }
 
-// leading returns nil to keep the condition as the API server holds it when a
-// read of a Lease fails, which is Reachable's to report. When the in-namespace
-// Service, the address of every read in the tenant, has just failed its probe,
-// it decides only what reads nothing in the tenant and keeps the condition
-// otherwise, so that a tenant that hangs holds a worker for one Timeout.
+// leading returns no condition to keep the one that the API server holds.
 func (r *Reconciler) leading(ctx context.Context, cp *lodiav1alpha1.ControlPlane, unanswered bool) (*metav1.Condition, error) {
 	key := client.ObjectKeyFromObject(cp)
 	if !access(cp) {
@@ -410,6 +374,8 @@ func (r *Reconciler) leading(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 				fmt.Sprintf("ControlPlane %s (UID %s), the Backup's source, still exists in the namespace; delete it to release this one", source.Name, source.UID)), nil
 		}
 	}
+	// The Service that has just failed its probe is the address of every read
+	// below, and a tenant that hangs is to hold a worker for one Timeout alone.
 	if unanswered {
 		return nil, live.Conditions(ctx, r.Reader, cp, lodiav1alpha1.ConditionControllersLeading)
 	}
@@ -435,6 +401,7 @@ func (r *Reconciler) leading(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 		case apierrors.IsNotFound(err):
 			message = "Lease " + contract.LeaderElectionNamespace + "/" + l.name + " does not exist"
 		case err != nil:
+			// A tenant that does not answer is Reachable's to report.
 			logf.FromContext(ctx).Error(err, "read a leader Lease", "lease", l.name)
 			return nil, live.Conditions(ctx, r.Reader, cp, lodiav1alpha1.ConditionControllersLeading)
 		case l.name == contract.ControllerManagerLease && ptr.Deref(lease.Spec.HolderIdentity, "") == contract.HoldHolderIdentity:
@@ -458,16 +425,14 @@ func (r *Reconciler) leading(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 		"the leader Leases of kube-controller-manager and kube-scheduler are renewed"), nil
 }
 
-// lodiaKubeconfig returns Lodia's kubeconfig for cp, or why it cannot be used
-// yet: <cp>-lodia-kubeconfig is missing or kept by another owner. A copy that
-// shows it kept by another owner is read again through live, and the pass
-// decides on that: a wait is never decided on a copy.
+// lodiaKubeconfig returns the kubeconfig, or why the pass has to wait for it.
 func lodiaKubeconfig(ctx context.Context, copies, live client.Reader, cp *lodiav1alpha1.ControlPlane) ([]byte, string, error) {
 	name := lodiav1alpha1.LodiaKubeconfigSecret.Name(cp.Name)
 	key := client.ObjectKey{Namespace: cp.Namespace, Name: name}
 	secret := &corev1.Secret{}
 	err := copies.Get(ctx, key, secret)
 	if err == nil && ownership.ControlledElsewhere(secret, cp) != nil {
+		// A wait is never decided on a copy, which may be out of date.
 		secret = &corev1.Secret{}
 		err = live.Get(ctx, key, secret)
 	}
@@ -483,14 +448,15 @@ func lodiaKubeconfig(ctx context.Context, copies, live client.Reader, cp *lodiav
 	return secret.Data[lodiav1alpha1.KubeconfigKey], "", nil
 }
 
-// listLimit is the page of each list actedOn reads; the kinds select by no
-// field it needs, so it filters on the client and counts the first page.
+// listLimit is the page of each list of actedOn, which reads the first alone.
+// No field selector knows the fields that it looks at, but for the type of a
+// Service
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/registry/core/service/strategy.go#L198-L206).
 const listLimit = 500
 
-// actedOn counts, kind by kind, what a held restore's controller manager acts
-// on outside the cluster once it runs, naming the first three by name; a kind
-// that cannot be listed says so in its place. The lists run at once, so a
-// tenant that does not answer holds a worker for one Timeout, not seven.
+// actedOn says what the controller manager of a held restore will act on
+// outside the cluster once it runs. Its lists run at once, so that a tenant
+// that does not answer holds a worker for one Timeout.
 func (r *Reconciler) actedOn(ctx context.Context, t *tenant) string {
 	type list struct {
 		kind string
@@ -625,10 +591,8 @@ func (r *Reconciler) actedOn(ctx context.Context, t *tenant) string {
 	return strings.Join(out, "; ")
 }
 
-// outsideWebhooks counts the webhooks of one kind of configuration that act
-// outside the cluster, one configuration at a time, so that the list keeps no
-// webhook; a configuration with more webhooks than maxWebhooks makes the list
-// fail.
+// outsideWebhooks counts each configuration as it is read, so that the page
+// keeps no webhook.
 func outsideWebhooks(ctx context.Context, t *tenant, path string) (tally, error) {
 	var found tally
 	page, err := firstPage(ctx, t, path, func(data []byte) (struct{}, error) {
@@ -655,13 +619,9 @@ func outsideWebhooks(ctx context.Context, t *tenant, path string) (tally, error)
 
 const shown = 3
 
-// tally counts what a held restore's controller manager acts on in one kind,
-// and keeps the shown names that sort first. A name with a part over tenantclient.MaxName is
-// counted and not kept, so that the message stays under the schema's bound
-// (32,768 bytes) whatever the tenant answers; the kept names reuse their
-// buffers, so that no name is built for one that does not qualify.
 type tally struct {
-	n     int
+	n int
+	// names are those that sort first, shown at most.
 	names [][]byte
 	more  bool
 }
@@ -671,6 +631,8 @@ func (t *tally) add(parts ...string) {
 	var buf [2*tenantclient.MaxName + 1]byte
 	name := buf[:0]
 	for i, part := range parts {
+		// Counted and not named, so that the message stays under the schema's 32,768
+		// characters whatever the tenant answers.
 		if len(part) > tenantclient.MaxName {
 			return
 		}
@@ -691,6 +653,8 @@ func (t *tally) keep(name []byte) {
 		return
 	}
 	var slot []byte
+	// The buffer of the name that drops out is used again, so that a page
+	// allocates no more names than are shown.
 	if len(t.names) == shown {
 		slot = t.names[shown-1][:0]
 		t.names = t.names[:shown-1]
@@ -727,7 +691,6 @@ func counted(what string, t tally) string {
 	return n + " " + what + " (" + quoted + ")"
 }
 
-// stale says why the leader Lease name does not lead, or nothing when it does.
 func (r *Reconciler) stale(key types.NamespacedName, name string, lease *leaderLease, now time.Time) string {
 	duration := time.Duration(ptr.Deref(lease.Spec.LeaseDurationSeconds, 0)) * time.Second
 	if now.Sub(r.changed(key, name, lease, now)) <= duration+leaderSlack {
@@ -743,7 +706,6 @@ func (r *Reconciler) stale(key types.NamespacedName, name string, lease *leaderL
 	return fmt.Sprintf("Lease %s/%s has no holder; it was last renewed %s", contract.LeaderElectionNamespace, name, renewed)
 }
 
-// changed returns when Health first saw the current version of the leader Lease name.
 func (r *Reconciler) changed(key types.NamespacedName, name string, lease *leaderLease, now time.Time) time.Time {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -779,8 +741,6 @@ func (r *Reconciler) restoreLists() *semaphore.Weighted {
 	return r.restores
 }
 
-// prober verifies the endpoint against bundle, or is nil when bundle holds no
-// certificate. The caller sets its client pair in gateway mode.
 func (r *Reconciler) prober(bundle []byte) *prober {
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(bundle) {
@@ -796,9 +756,8 @@ func (r *Reconciler) prober(bundle []byte) *prober {
 	return &prober{direct: &http.Client{Transport: direct, CheckRedirect: noRedirects}, roots: roots}
 }
 
-// dial is bounded by Timeout because net/http dials on a context detached from
-// the request's, as throughTunnel says.
 func (r *Reconciler) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	// net/http dials on a context of its own, as throughTunnel says.
 	ctx, cancel := context.WithTimeout(ctx, r.Timeout)
 	defer cancel()
 	if r.DialContext != nil {
@@ -825,8 +784,6 @@ func (r *Reconciler) tenant(key types.NamespacedName, kubeconfig []byte) (*tenan
 	return newTenant(client), nil
 }
 
-// probe returns the status code the endpoint answered with, or 0 for none, and
-// the error that says why.
 func (r *Reconciler) probe(ctx context.Context, prober *http.Client, url string) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.Timeout)
 	defer cancel()
@@ -834,8 +791,8 @@ func (r *Reconciler) probe(ctx context.Context, prober *http.Client, url string)
 	if err != nil {
 		return 0, err
 	}
-	// net/http drains a body closed before its end to reuse its connection: a
-	// probe reads no body and reuses no connection, so it asks to close.
+	// Else net/http drains the body, which no probe reads, to use the connection
+	// again.
 	req.Close = true
 	resp, err := prober.Do(req)
 	if err != nil {
@@ -845,14 +802,13 @@ func (r *Reconciler) probe(ctx context.Context, prober *http.Client, url string)
 	return resp.StatusCode, nil
 }
 
-// throughTunnel reaches the API server through the tunnel: the outer TLS to
-// tunnel with the client certificate, and the inner TLS to the request's host
-// verified against the bundle, as a pod's own connection through
-// apiserver-proxy does.
-// net/http dials and hands the inner TLS over on a context of its own, detached
-// from the request's (https://github.com/golang/go/blob/go1.27.4/src/net/http/transport.go#L1591-L1596),
-// so the dial and both handshakes need Timeout's bound here: without them a
-// stalled Gateway would keep a goroutine for every probe.
+// throughTunnel reaches the API server as a pod does through apiserver-proxy:
+// TLS to the tunnel with the client certificate, and in it TLS to the host
+// itself. The dial and the inner handshake run on a context that net/http
+// detaches from the request's
+// (https://github.com/golang/go/blob/go1.27.4/src/net/http/transport.go#L1591-L1596).
+// So each step needs Timeout here, or a stalled Gateway would keep a goroutine
+// for every probe.
 func (r *Reconciler) throughTunnel(p *prober, tunnel lodiav1alpha1.HostPort) *http.Client {
 	outer := &tls.Config{ServerName: tunnel.Host, RootCAs: p.roots, Certificates: []tls.Certificate{*p.client}, MinVersion: tls.VersionTLS13}
 	return &http.Client{
@@ -869,18 +825,12 @@ func (r *Reconciler) throughTunnel(p *prober, tunnel lodiav1alpha1.HostPort) *ht
 	}
 }
 
-// konnectivityDials bounds the dials of a konnectivity probe, each of which
-// has a third of Timeout to get the server's first byte.
+// konnectivityDials is more than one, since konnectivity's Service publishes
+// the API server's pods before their konnectivity-server listens and while it
+// stops. A pod on a lost node may be among them, too, and never answers. Once a
+// server has sent a byte, its answer counts.
 const konnectivityDials = 3
 
-// handshake completes a TLS handshake with the konnectivity host, verified
-// against the bundle, within Timeout. konnectivity's Service publishes the API
-// server's pods before their konnectivity-server listens, and while it stops,
-// so the probe dials again, at most konnectivityDials times in all, when a
-// dial fails or the connection ends before the server's first byte, or
-// nothing has come from the server within a third of Timeout, as from a pod on
-// a lost node; once the server has sent a byte the handshake has the rest of
-// Timeout, and its failure fails the probe.
 func (r *Reconciler) handshake(ctx context.Context, p *prober, target lodiav1alpha1.HostPort) error {
 	ctx, cancel := context.WithTimeout(ctx, r.Timeout)
 	defer cancel()
@@ -895,9 +845,9 @@ func (r *Reconciler) handshake(ctx context.Context, p *prober, target lodiav1alp
 	return err
 }
 
-// handshakeOnce dials address and completes a TLS handshake with config, and
-// says whether the server sent a byte: the dial and the server's first byte
-// within a third of Timeout, the rest of the handshake within ctx.
+// handshakeOnce also says whether the server sent a byte. The dial and that
+// byte have their share of Timeout, and the rest of the handshake has all of
+// ctx.
 func (r *Reconciler) handshakeOnce(ctx context.Context, address string, config *tls.Config) (bool, error) {
 	first := time.Now().Add(r.Timeout / konnectivityDials)
 	dialing, cancel := context.WithDeadline(ctx, first)
@@ -919,7 +869,7 @@ func (r *Reconciler) handshakeOnce(ctx context.Context, address string, config *
 	return true, conn.Close()
 }
 
-// firstByte lifts the read deadline of its connection at the first byte read.
+// firstByte lifts the read deadline once a byte has come.
 type firstByte struct {
 	net.Conn
 	read bool
@@ -936,8 +886,6 @@ func (c *firstByte) Read(b []byte) (int, error) {
 	return n, err
 }
 
-// dialTLS dials address and completes a TLS handshake with config, both
-// within Timeout, as tls.Dialer does with a net.Dialer of that timeout.
 func (r *Reconciler) dialTLS(ctx context.Context, address string, config *tls.Config) (*tls.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.Timeout)
 	defer cancel()
@@ -953,9 +901,9 @@ func (r *Reconciler) dialTLS(ctx context.Context, address string, config *tls.Co
 	return conn, nil
 }
 
-// count counts a failed probe of a ControlPlane, or clears its count. Every
-// success clears it, so a ControlPlane recreated under the same name is True,
-// and keeps a True on a failure, only after a success of its own.
+// count goes by the name and not by the UID. A ControlPlane made again under a
+// name has a True to keep only after a success of its own, which clears the
+// count of the one before.
 func (r *Reconciler) count(key types.NamespacedName, failed bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -975,7 +923,6 @@ func (r *Reconciler) failed(key types.NamespacedName) int {
 	return r.failures[key]
 }
 
-// rereadNext records whether key's next pass reads its conditions live.
 func (r *Reconciler) rereadNext(key types.NamespacedName, reread bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -989,7 +936,6 @@ func (r *Reconciler) rereadNext(key types.NamespacedName, reread bool) {
 	r.rereads[key] = true
 }
 
-// reread says whether key's pass reads its conditions live.
 func (r *Reconciler) reread(key types.NamespacedName) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1011,20 +957,18 @@ func newCondition(cp *lodiav1alpha1.ControlPlane, conditionType string, status m
 	return &metav1.Condition{Type: conditionType, Status: status, Reason: reason, Message: message, ObservedGeneration: cp.Generation}
 }
 
-// previous keeps the condition as it is but at cp's generation, since Health
-// applies nothing from the spec.
 func previous(cp *lodiav1alpha1.ControlPlane, conditionType string) metav1.Condition {
 	if c := meta.FindStatusCondition(cp.Status.Conditions, conditionType); c != nil {
 		kept := *c
+		// Health applies nothing of the spec: what it saw holds for any generation.
 		kept.ObservedGeneration = cp.Generation
 		return kept
 	}
 	return statusapply.FirstPass(cp, conditionType)
 }
 
-// apply writes Reachable and ControllersLeading only on a change, and both
-// every time, since an apply that leaves one out removes it; it leaves cp
-// with what it wrote.
+// apply needs both conditions each time: an apply that leaves one out removes
+// it.
 func (r *Reconciler) apply(ctx context.Context, cp *lodiav1alpha1.ControlPlane, conditions ...metav1.Condition) error {
 	return statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events}.ApplyInto(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions}, false)
 }

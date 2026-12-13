@@ -20,24 +20,21 @@ import (
 	"go.lodia.io/lodia/internal/statusapply"
 )
 
-// trial is what a held pass finds of the writes the grant's first pass would
-// send, which it tries by dry run: the objects whose write the API server
-// refuses, with the errors for the log, and those an admission webhook keeps
-// from any verdict, with those webhooks.
+// trial is what a held pass learns by dry run of the writes that its grant
+// would send (docs/decisions/held-writes-by-dry-run.md).
 type trial struct {
+	// untried are objects without a verdict, since one of webhooks takes no dry
+	// run.
 	refused, untried, webhooks []string
 	refusals                   error
 }
 
-// trying says whether a held pass tries the grant's writes: while a condition
-// Workloads writes holds a refusal, which only what the pass sees now ends,
-// or is not True, which may hide one in its message
-// (docs/decisions/held-writes-by-dry-run.md).
 func (r *Reconciler) trying(cp *lodiav1alpha1.ControlPlane) bool {
 	if !r.held(cp) {
 		return false
 	}
 	for _, conditionType := range []string{lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ConditionRoutesReady, lodiav1alpha1.ConditionLoadBalancerReady} {
+		// One that is not True may hide a refusal under a reason of its own.
 		if c := meta.FindStatusCondition(cp.Status.Conditions, conditionType); c != nil && (c.Status != metav1.ConditionTrue || slices.Contains(contract.Refusals(), c.Reason)) {
 			return true
 		}
@@ -45,20 +42,15 @@ func (r *Reconciler) trying(cp *lodiav1alpha1.ControlPlane) bool {
 	return false
 }
 
-// triesPast says whether a held wait for CertificatesReady or DatastoreReady
-// renders past it and tries the grant's writes as a held pass does: while it
-// tries, over an APIServerReady a wait counts, one that reports availability
-// or holds a refusal, whose refusal the trial stands in for. Over any other
-// condition the wait reports itself, which is not True, so the first pass past
-// it tries.
+// triesPast says whether a wait for CertificatesReady or DatastoreReady tries
+// the grant's writes, too. It need not while APIServerReady is itself a wait or
+// missing: it then stays other than True, so the first pass after the wait
+// tries.
 func (r *Reconciler) triesPast(cp *lodiav1alpha1.ControlPlane) bool {
 	c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady)
 	return r.trying(cp) && c != nil && (reportsAvailability(*c) || slices.Contains(contract.Refusals(), c.Reason))
 }
 
-// try sends obj, the running revision's render of an object, as the grant's
-// first pass would, by dry run, and records the API server's answer in t; an
-// error that is no answer it returns.
 func (r *Reconciler) try(ctx context.Context, t *trial, obj client.Object) error {
 	applied, err := applyConfiguration(obj)
 	if err != nil {
@@ -81,8 +73,6 @@ func (r *Reconciler) try(ctx context.Context, t *trial, obj client.Object) error
 	return nil
 }
 
-// on is c with what t found after its message, as statusapply.Tried gives
-// it.
 func (t *trial) on(c metav1.Condition) metav1.Condition {
 	if t == nil {
 		return c
@@ -97,12 +87,9 @@ func (t *trial) on(c metav1.Condition) metav1.Condition {
 	return statusapply.Tried(c, refused, untried)
 }
 
-// over is c, a condition a held pass or a held wait builds anew, ending with
-// refused, the authentication configuration's refusal, then with what t
-// found. Over the grant's wait, which Lifecycle grants at once, a refusal
-// takes its own reason under False too, so that it holds the grant as every
-// refusal does; a write no dry run can try alone leaves the wait.
 func (t *trial) over(c metav1.Condition, refused string) metav1.Condition {
+	// Lifecycle grants this wait at once, so a refusal takes a reason of its own,
+	// which holds the grant. An object that is only untried holds nothing.
 	if c.Reason == lodiav1alpha1.ReasonWaitingForTarget {
 		switch {
 		case refused != "":
@@ -114,8 +101,6 @@ func (t *trial) over(c metav1.Condition, refused string) metav1.Condition {
 	return t.on(authenticated(c, refused))
 }
 
-// unsupported is the API server's answer of each webhook that does not
-// support dry run.
 func unsupported(webhooks []string) string {
 	answers := make([]string, 0, len(webhooks))
 	for _, w := range webhooks {

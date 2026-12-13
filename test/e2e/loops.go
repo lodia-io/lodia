@@ -19,8 +19,8 @@ const (
 	apiLoopTimeout = 5 * time.Second
 )
 
-// endedWithoutStatus are the errors the tenant API server's etcd client gives
-// a call etcd ended without a gRPC status (test/e2e/README.md, gate G2).
+// endedWithoutStatus are the errors of the API server's etcd client for a call
+// that etcd ended without a gRPC status (test/e2e/README.md, gate G2).
 var endedWithoutStatus = []string{
 	"rpc error: code = Internal desc = server closed the stream without sending trailers",
 	"rpc error: code = Unknown desc = unexpected HTTP status code received from server: 200 (OK); malformed header: missing HTTP content-type",
@@ -49,8 +49,8 @@ type lostRequest struct {
 	mode, err string
 }
 
-// judgeLoops reports what each loop answered over a step and what fails it;
-// one failed request in a loop passes only when tolerated names its message.
+// judgeLoops lets one failed request of a loop pass, if tolerated names its
+// message.
 func judgeLoops(reads []loopRead, tolerated []string) (report, faults []string) {
 	for _, r := range reads {
 		seconds := r.after.Time.Sub(r.before.Time).Seconds()
@@ -90,8 +90,8 @@ func judgeLoops(reads []loopRead, tolerated []string) (report, faults []string) 
 	return report, faults
 }
 
-// failures returns the errors of the failures numbered after from and up to
-// to on one kind of connection, as test/apiloop prints them.
+// failures reads the lines of test/apiloop for the failures numbered after from
+// and up to to.
 func failures(log, mode string, from, to int64) []string {
 	var errs []string
 	for line := range strings.Lines(log) {

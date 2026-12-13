@@ -1,11 +1,9 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package objectstore deletes what lies under an object's own prefix in an
-// object store, with the credentials the backup-restore sidecar writes there
-// with, and is the only package of Lodia's production code that builds a
-// store client (docs/decisions/one-client-for-a-store.md). It deletes
-// on S3 and S3-compatible stores; another provider is refused.
+// Package objectstore deletes what lies under an object's own prefix in an S3
+// store, and alone builds clients of one
+// (docs/decisions/one-client-for-a-store.md).
 package objectstore
 
 import (
@@ -24,32 +22,26 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// Location is where the snapshots are: the provider and the endpoint as
-// recorded, the bucket, and the prefix whose objects Delete deletes.
 type Location = lodiav1alpha1.SnapshotLocation
 
-// Credentials are the data of the store's credentials Secret as the sidecar
-// mounts it.
+// Credentials are the data of the store's credentials Secret.
 type Credentials map[string][]byte
 
-// Progress is what one call did: Empty once a listing found nothing under
-// the prefix, every version, delete marker and incomplete upload included, or
-// the store answered that the bucket is gone, and Deleted, how many objects,
-// versions, markers and uploads it deleted.
+// Progress is what one call did.
 type Progress struct {
+	// Empty says that a listing found nothing, old versions and unfinished
+	// uploads included, or that the bucket is gone.
 	Empty   bool
 	Deleted int
 }
 
-// Refused is a store that refuses the call, or credentials the client cannot
-// use: it holds until a person sets the store, its credentials or its policy
-// right. Code is the provider's error code, or Lodia's own for what Lodia
-// refuses itself. Err is the store's own error when a call brought the
-// refusal, whose text carries the IDs of the request that Error leaves out.
+// Refused is a failure that holds until a person mends the store, its
+// credentials or its policy.
 type Refused struct {
 	Code    string
 	Message string
-	Err     error
+	// Err has the IDs of the request in its text, which Error leaves out.
+	Err error
 }
 
 func (r *Refused) Error() string {
@@ -60,9 +52,8 @@ func (r *Refused) Unwrap() error {
 	return r.Err
 }
 
-// apiError and responseError are the methods of the SDK's S3 API error and
-// HTTP response error that Quote reads, so that a test of a controller, which
-// may not import the SDK, can build an error Quote knows.
+// What Quote reads of the SDK's errors, so that a test of a controller, which
+// may not import the SDK, can build one.
 type (
 	apiError interface {
 		error
@@ -75,12 +66,8 @@ type (
 	}
 )
 
-// Quote is a failed call as a condition quotes it: an S3 API error by its code
-// and message, an HTTP response error by its status when that is 300 or more,
-// a network error without the addresses of its connection, the cause of an
-// answer whose body failed, a certificate that is not valid by its validity and
-// not the current time, any other error as it is. The SDK's text carries the
-// RequestID and HostID of the request, which a retry changes.
+// Quote is a failed call as a condition quotes it, without what changes from
+// try to try: the IDs of the request, the ports, the current time.
 func Quote(err error) string {
 	if s, ok := errors.AsType[*stalled](err); ok {
 		return s.quote()
@@ -110,8 +97,6 @@ func Quote(err error) string {
 	return err.Error()
 }
 
-// stalled is a call that ran out of its budget having deleted nothing. Quote
-// leaves out its cause, which Error and the log keep.
 type stalled struct {
 	budget time.Duration
 	cause  error
@@ -129,26 +114,22 @@ func (s *stalled) quote() string {
 	return "the store deleted nothing within a call's " + s.budget.String()
 }
 
-// ErrBusy is a call that found every slot of the Store taken.
 var ErrBusy = errors.New("every store call slot is taken")
 
-// budget bounds one call, so that it ends within the reconcile's minute
-// with time left to report what it did.
+// budget leaves time in the reconcile's minute to report what a call did.
 var budget = 30 * time.Second
 
-// Store deletes prefixes, at most a fixed number of calls at once in the
-// process: a call takes a slot without waiting, and returns ErrBusy when it
-// finds none, so that a hanging store cannot take every worker.
+// Store deletes prefixes, a fixed number at once in the process. A call that
+// finds no slot does not wait, so that a store that hangs cannot take every
+// worker.
 type Store struct {
 	slots chan struct{}
 }
 
-// New is a Store of calls slots.
 func New(calls int) *Store {
 	return &Store{slots: make(chan struct{}, calls)}
 }
 
-// Delete is the package's Delete within a slot.
 func (s *Store) Delete(ctx context.Context, location Location, credentials Credentials) (Progress, error) {
 	select {
 	case s.slots <- struct{}{}:
@@ -159,42 +140,25 @@ func (s *Store) Delete(ctx context.Context, location Location, credentials Crede
 	return Delete(ctx, location, credentials)
 }
 
-// uuid is a UID the API server gives.
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-// control is a character the class's CEL rule refuses in a prefix: a control
-// character, ASCII or not, U+FFFE or U+FFFF.
+// control is what the class's CEL rule refuses in a prefix, too.
 var control = regexp.MustCompile(`[\p{Cc}\x{FFFE}\x{FFFF}]`)
 
-// CleanPrefix says whether prefix begins with neither a slash nor a ..
-// segment, holds no control character, U+FFFE or U+FFFF, and path.Clean
-// leaves it as it is.
-// The sidecar writes under path.Join(prefix, "v2"), which is that spelling,
-// so a listing under any other, with an empty, . or .. segment or a
-// trailing slash, would find nothing it wrote. A key that begins with a
-// slash reaches the store as a doubled slash in the request path, which a
-// store may normalise, keeping the key without its leading slash while it
-// lists a prefix as given: a listing under such a prefix would find nothing
-// either, and the prefix would be taken for empty while its snapshots stay.
-// A clean prefix holds a .. segment only at its start, which climbs above
-// the bucket's root: S3 takes such a key for invalid, and a store may
-// refuse it in a write and in a listing alike, so nothing is written there
-// and a listing under it may be refused for good. An ASCII control
-// character is one S3 says needs special handling: a store may refuse it in
-// a write, and rustfs answers a listing under it with 500, a failure that
-// would be retried for good without naming the way out. U+FFFE and U+FFFF
-// are no characters of XML, in which S3 answers a listing: rustfs answers
-// one under them with a body the SDK cannot decode, such a failure too. The
-// other control characters are the class's rule's as well, since the API
-// server refuses an apply that carries most of them.
+// CleanPrefix says whether a listing under prefix shows what the sidecar wrote
+// there, so that an empty one is the truth. The sidecar writes under
+// path.Join(prefix, "v2"), so a prefix in another spelling lists nothing. A
+// store may drop a leading slash from a key and not from a listing. S3 takes
+// no key whose first segment is "..". Under a control character, U+FFFE or
+// U+FFFF a listing can fail for good: rustfs answers 500, or XML that nobody
+// can read.
 func CleanPrefix(prefix string) bool {
 	first, _, _ := strings.Cut(prefix, "/")
 	return path.Clean(prefix) == prefix && !strings.HasPrefix(prefix, "/") && first != ".." && !control.MatchString(prefix)
 }
 
-// OwnPrefix says whether prefix is clean and ends in an object's own prefix,
-// <namespace UID>/controlplanes/<UID> or <namespace UID>/backups/<UID>, and
-// returns the two UIDs.
+// OwnPrefix returns the two UIDs of a prefix that ends in
+// <namespace UID>/controlplanes/<UID> or <namespace UID>/backups/<UID>.
 func OwnPrefix(prefix string) (namespace, object string, ok bool) {
 	segments := strings.Split(prefix, "/")
 	if len(segments) < 3 || !CleanPrefix(prefix) {
@@ -207,13 +171,8 @@ func OwnPrefix(prefix string) (namespace, object string, ok bool) {
 	return namespace, object, true
 }
 
-// Delete deletes what lies under location.Prefix + "/" within one call's
-// budget and says whether the prefix was found empty. It refuses a prefix
-// that is not an object's own, a provider other than S3, an answer that is
-// neither the listing asked nor an error answer, a listed key outside the
-// prefix, and credentials that would need anything but the Secret: it never
-// takes a default credential chain, which would reach the operator's own
-// identity.
+// Delete deletes what lies under location.Prefix, as far as one call's budget
+// goes.
 func Delete(ctx context.Context, location Location, credentials Credentials) (Progress, error) {
 	if _, _, ok := OwnPrefix(location.Prefix); !ok {
 		return Progress{}, &Refused{Code: "NotAnObjectsPrefix", Message: fmt.Sprintf("prefix %q begins with / or a .. segment, or holds a control character, U+FFFE or U+FFFF, or is not spelled as path.Clean spells it, or does not end in <namespace UID>/controlplanes/<UID> or <namespace UID>/backups/<UID>", location.Prefix)}

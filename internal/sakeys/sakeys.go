@@ -1,9 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package sakeys reads a tenant's ServiceAccount keys from the entries of its
-// Secret <cp>-sa-keys: the signing key, the verification keys published beside
-// it, and the key ID of each.
+// Package sakeys reads a tenant's ServiceAccount keys from its Secret
+// <cp>-sa-keys.
 package sakeys
 
 import (
@@ -26,14 +25,13 @@ import (
 )
 
 const (
-	// signingKeyFile is api/v1alpha1's SigningKeyKey, which a test pins: the
-	// signer does not import the API package.
+	// signingKeyFile repeats api/v1alpha1's SigningKeyKey, since lodia-signer
+	// does not link the API package.
 	signingKeyFile    = "signing.key"
 	verifyKeyPattern  = "verify-*.pub"
 	minRSAKeySizeBits = 2048
 )
 
-// Key is a public key of the set.
 type Key struct {
 	ID        string
 	Algorithm jose.SignatureAlgorithm
@@ -41,16 +39,13 @@ type Key struct {
 	PKIX      []byte
 }
 
-// Set is what the entries of <cp>-sa-keys hold.
 type Set struct {
 	Signing    crypto.Signer
 	SigningKey Key
-	// Keys holds the signing key's public key and every verification key, one
-	// per ID, ordered by ID.
+	// Keys are the public keys to publish, the signing key's among them.
 	Keys []Key
 }
 
-// IsKeyFile reports whether Load reads the entry of that name.
 func IsKeyFile(name string) bool {
 	if name == signingKeyFile {
 		return true
@@ -59,9 +54,6 @@ func IsKeyFile(name string) bool {
 	return ok
 }
 
-// Load reads the set from entries by name: signing.key, exactly one PEM
-// private key, and every verify-*.pub, a PEM PKIX public key; any other entry
-// is ignored.
 func Load(entries map[string][]byte) (*Set, error) {
 	raw, ok := entries[signingKeyFile]
 	if !ok {
@@ -98,8 +90,8 @@ func Load(entries map[string][]byte) (*Set, error) {
 	return &Set{Signing: private, SigningKey: signing, Keys: keys}, nil
 }
 
-// newKey derives the kid as kube-apiserver's keyIDFromPublicKey does, so
-// tokens signed by a static --service-account-signing-key-file keep verifying.
+// newKey gives the ID that kube-apiserver's keyIDFromPublicKey gives, so that a
+// token of a static --service-account-signing-key-file still verifies.
 func newKey(public crypto.PublicKey) (Key, error) {
 	alg, err := Algorithm(public)
 	if err != nil {
@@ -113,7 +105,6 @@ func newKey(public crypto.PublicKey) (Key, error) {
 	return Key{ID: base64.RawURLEncoding.EncodeToString(sum[:]), Algorithm: alg, Public: public, PKIX: der}, nil
 }
 
-// Algorithm is the algorithm a key signs with, or why the set refuses it.
 func Algorithm(public crypto.PublicKey) (jose.SignatureAlgorithm, error) {
 	switch k := public.(type) {
 	case *rsa.PublicKey:

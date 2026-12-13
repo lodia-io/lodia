@@ -1,12 +1,9 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Command g6client measures what the Gateway's and the tunnel's paths to one
-// API server add to a direct one (gate G6, docs/roadmap.md): authenticated GET
-// /version, sequentially, interleaved over the three paths with the starting
-// path rotated, on reused connections (M1) and on a new connection per request
-// (M2). Everything it prints but its last line is meant for a person; the last
-// line is the result as JSON, after "g6result ".
+// Command g6client measures what the paths through the Gateway and the tunnel
+// add to a direct one to the same API server (gate G6, test/e2e/README.md). The
+// suite reads its last line, and the others are for a person.
 package main
 
 import (
@@ -34,10 +31,6 @@ const (
 	timeout     = 30 * time.Second
 )
 
-// A path is how the client reaches the API server, and the result of one mix
-// for it: the p99 latency and its difference from the direct path, in
-// milliseconds, with the difference's 95% bootstrap interval; requests that
-// failed; and dials.
 type path struct {
 	Name       string  `json:"name"`
 	P50Ms      float64 `json:"p50Ms"`
@@ -192,7 +185,6 @@ func get(p *path, bearer string) (float64, error) {
 	return float64(time.Since(start)) / float64(time.Millisecond), nil
 }
 
-// percentile is the ⌈q·n⌉-th of the ascending sorted sample.
 func percentile(sorted []float64, q float64) float64 {
 	rank := int(math.Ceil(q*float64(len(sorted)))) - 1
 	return sorted[max(rank, 0)]
@@ -210,8 +202,8 @@ func computeStatistics(paths []*path, seed uint64) {
 	}
 }
 
-// bootstrapInterval is the 95% interval of the p99 difference of paired
-// samples, from resamples of the pairs with a fixed seed.
+// bootstrapInterval is the 95% interval of the difference in p99, from
+// resamples of the pairs.
 func bootstrapInterval(direct, other []float64, seed uint64) (float64, float64) {
 	source := rand.New(rand.NewPCG(seed, 2))
 	n := min(len(direct), len(other))

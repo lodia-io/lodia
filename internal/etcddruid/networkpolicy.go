@@ -21,21 +21,19 @@ import (
 	"go.lodia.io/lodia/internal/egress"
 )
 
-// etcd-druid's defaults for the ports Lodia leaves unset in the Etcd
+// etcd-druid's defaults for the ports that Lodia leaves unset in the Etcd
 // (etcd-druid@v0.39.2 internal/common/constants.go#L55-L60). The policy names
-// them by number: the peer port and the sidecar's share the container port
-// name "server" (internal/component/statefulset/constants.go#L12-L15).
+// them by number, since the peer port and the sidecar's have one name, "server"
+// (internal/component/statefulset/constants.go#L12-L15).
 const (
 	etcdPeerPort          int32 = 2380
 	etcdBackupRestorePort int32 = 8080
 )
 
-// copyComponent is the ComponentLabel the copy Jobs' pods take from their
-// task's podLabels, which their NetworkPolicy selects.
 const copyComponent = "etcd-copy"
 
-// druidRoleLabel: druidRole is the selector of etcd-druid's chart and the one
-// label Gardener's own install gives etcd-druid's pods
+// The selector of etcd-druid's chart, and the one label that Gardener's own
+// install gives etcd-druid's pods
 // (etcd-druid@v0.39.2 charts/templates/deployment.yaml#L12-L19,
 // gardener@v1.155.2 pkg/component/etcd/etcd/bootstrap.go#L261-L263).
 const (
@@ -43,27 +41,23 @@ const (
 	druidRole      = "etcd-druid"
 )
 
-// PolicyNames are the names of the NetworkPolicies of cp's etcd: its
-// members', its compaction Job's and its copy Jobs'.
 func PolicyNames(cp string) []string {
 	etcd := contract.EtcdName(cp)
 	return []string{etcd, etcd + "-compaction", etcd + "-copy"}
 }
 
-// ClientEgress admits the members of cp's etcd on the client port, by the
-// selector of the client Service, so that an engine that checks a rule before
-// the Service's address is rewritten, as the AWS network policy controller
-// does, admits the Service's address too. Lodia leaves the client port at
-// etcd-druid's default.
+// ClientEgress names the members by the selector of their client Service. An
+// engine that checks a rule before the Service's address is rewritten, as the
+// AWS network policy controller does, then admits that address, too.
 func ClientEgress(cp *lodiav1alpha1.ControlPlane) networkingv1.NetworkPolicyEgressRule {
 	return networkingv1.NetworkPolicyEgressRule{
-		To:    []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: clientSelector(contract.EtcdName(cp.Name))}}},
+		To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: clientSelector(contract.EtcdName(cp.Name))}}},
+		// Lodia sets no other client port in an Etcd.
 		Ports: []networkingv1.NetworkPolicyPort{{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(druidapicommon.DefaultPortEtcdClient))}},
 	}
 }
 
-// clientSelector is the selector of the client Service of the Etcd named
-// etcd, which matches its members alone
+// clientSelector is the selector of the client Service
 // (etcd-druid@v0.39.2 internal/component/clientservice/clientservice.go#L117).
 func clientSelector(etcd string) map[string]string {
 	labels := druidv1alpha1.GetDefaultLabels(metav1.ObjectMeta{Name: etcd})
@@ -71,14 +65,12 @@ func clientSelector(etcd string) map[string]string {
 	return labels
 }
 
-// NetworkPolicy is the NetworkPolicy of cp's etcd members, whose operator runs in
-// operatorNamespace, its egress from network.
 func (e *Engine) NetworkPolicy(cp *lodiav1alpha1.ControlPlane, s *Store, operatorNamespace string, network egress.Network) (*networkingv1ac.NetworkPolicyApplyConfiguration, error) {
 	return networkPolicy(cp, s.etcd, e.Namespace, operatorNamespace, network)
 }
 
-// JobPolicies are the NetworkPolicies of the pods of cp's compaction Job and
-// copy Jobs, egress alone, from network: nothing dials those pods.
+// JobPolicies leave the ingress open, since nothing dials the pods of these
+// Jobs.
 func (e *Engine) JobPolicies(cp *lodiav1alpha1.ControlPlane, network egress.Network) ([]*networkingv1ac.NetworkPolicyApplyConfiguration, error) {
 	etcd := metav1.ObjectMeta{Name: contract.EtcdName(cp.Name)}
 	compaction := druidv1alpha1.GetDefaultLabels(etcd)
@@ -106,11 +98,13 @@ func (e *Engine) JobPolicies(cp *lodiav1alpha1.ControlPlane, network egress.Netw
 	return out, nil
 }
 
+// copyPodLabels reach a copy Job's pods as the task's podLabels
+// (etcd-druid@v0.39.2 api/core/v1alpha1/etcdcopybackupstask.go#L40-L42), so
+// that the policy of the copy Jobs selects them.
 func copyPodLabels(cp string) map[string]string {
 	return map[string]string{lodiav1alpha1.ControlPlaneLabel: cp, lodiav1alpha1.ComponentLabel: copyComponent}
 }
 
-// egressRules are rules as apply configurations, field for field.
 func egressRules(lists ...[]networkingv1.NetworkPolicyEgressRule) ([]*networkingv1ac.NetworkPolicyEgressRuleApplyConfiguration, error) {
 	var out []*networkingv1ac.NetworkPolicyEgressRuleApplyConfiguration
 	for _, rules := range lists {
@@ -129,8 +123,6 @@ func egressRules(lists ...[]networkingv1.NetworkPolicyEgressRule) ([]*networking
 	return out, nil
 }
 
-// policy is a NetworkPolicy of cp's under name, labelled and controlled by
-// cp.
 func policy(cp *lodiav1alpha1.ControlPlane, name string) *networkingv1ac.NetworkPolicyApplyConfiguration {
 	return networkingv1ac.NetworkPolicy(name, cp.Namespace).
 		WithLabels(map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name}).
@@ -143,9 +135,6 @@ func policy(cp *lodiav1alpha1.ControlPlane, name string) *networkingv1ac.Network
 			WithBlockOwnerDeletion(true))
 }
 
-// networkPolicy admits to the members of the Etcd what dials them, at any
-// member count, and lets them dial each other, DNS, the management API server,
-// public networks and storeEgress.
 func networkPolicy(cp *lodiav1alpha1.ControlPlane, etcd *druidv1alpha1.Etcd, druidNamespace, operatorNamespace string, network egress.Network) (*networkingv1ac.NetworkPolicyApplyConfiguration, error) {
 	members := metav1ac.LabelSelector().WithMatchLabels(memberLabels(etcd))
 	component := func(name string) *metav1ac.LabelSelectorApplyConfiguration {

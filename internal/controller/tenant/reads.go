@@ -15,20 +15,17 @@ import (
 )
 
 const (
-	// maxUIDRaw is the raw bound of a UID, which is 36 bytes.
+	// A UID has 36 bytes.
 	maxUIDRaw = 64
 
-	// maxManagers is how many field managers of another owner's object the
-	// message names.
+	// maxManagers is how many field managers a message names of one object.
 	maxManagers = 10
 
-	// maxEntries is the most objects an inventory lists: a render has fewer
-	// than 50.
+	// A render has fewer than 50 objects.
 	maxEntries = 256
 
-	// maxInventoryRaw is the raw bound of the inventory's text: maxEntries
-	// entries of five names of 253 bytes are 324,000 bytes, which the
-	// ConfigMap's string escapes to at most twice that.
+	// maxEntries entries of five names of 253 bytes have 324,000, and the string
+	// in the ConfigMap escapes them to at most twice that.
 	maxInventoryRaw = 1 << 20
 )
 
@@ -64,8 +61,7 @@ func objectOf(data []byte) (*object, error) {
 	return o, err
 }
 
-// scan reads every managedFields entry, since Lodia's apply may be the last of
-// them, and keeps no more than maxManagers names.
+// scan reads every managedFields entry: Lodia's apply may be the last.
 func (o *object) scan(value []byte) error {
 	switch {
 	case jsonscan.Null(value):
@@ -98,8 +94,8 @@ func (o *object) scan(value []byte) error {
 	return nil
 }
 
-// managers keeps the first maxManagers names of the managedFields entries that
-// sort first, once each, and counts the entries of the others.
+// managers keeps the maxManagers names that sort first, once each, and counts
+// the entries of the others.
 type managers struct {
 	names  []string
 	counts []int
@@ -189,9 +185,6 @@ func workloadOf(kind string) func([]byte) (*workload, error) {
 
 type inventory struct{ entries []entry }
 
-// inventoryFrom reads the entries of the inventory ConfigMap's data.objects. An
-// entry's names are within the bound of a name, and an inventory of more than
-// maxEntries entries is as unreadable as one that is no JSON.
 func inventoryFrom(data []byte) (*inventory, error) {
 	var text string
 	err := jsonscan.Walk("the inventory", data, func(key, value []byte) error {

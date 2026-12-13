@@ -1,18 +1,12 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Command lodia-tunnel carries a tenant's in-cluster API traffic: serve beside
-// each API server, addr and proxy on each node, and probe, which asks proxy
-// whether it runs, its liveness, or whether it completes a TLS handshake with
-// the API server through its upstream, its readiness. Through a Gateway proxy
-// opens the tunnel's outer TLS session; without its client pair it splices to
-// the API server as it is. gate, an init container of every API server pod,
-// holds kube-apiserver's start until the konnectivity-server beside it holds
-// the tenant's ready agents, or a bound has passed. audit, a native sidecar of
-// every audited API server pod, copies kube-apiserver's audit log to its
-// stdout and writes nothing else there or to stderr. discovery, on the
-// management cluster, serves every published tenant's OIDC discovery from the
-// documents the operator writes.
+// Command lodia-tunnel is several small programs in one image. The modes serve,
+// addr, proxy and probe are the way of a tenant's pods to their API
+// (docs/decisions/apiserver-proxy.md). The gate waits for konnectivity's agents
+// (docs/decisions/konnectivity.md), audit copies the audit log
+// (docs/decisions/audit.md), and discovery serves the public discovery
+// (docs/decisions/public-discovery.md).
 package main
 
 import (
@@ -51,12 +45,10 @@ const (
 // terminationLog is the kubelet's default terminationMessagePath.
 var terminationLog = "/dev/termination-log"
 
-// main points audit's stderr at its termination file before anything else
-// runs, since the container runtime logs stderr beside the events on stdout,
-// and Go's runtime writes a panic to stderr whatever the code does; without
-// that file audit copies all the same, since a copier that never starts keeps
-// its API server's replica unready.
 func main() {
+	// First of all, since even a panic goes to stderr, which the container runtime
+	// logs among the events on stdout. Without the file audit copies all the same:
+	// a copier that never starts keeps its API server's replica unready.
 	if len(os.Args) > 1 && os.Args[1] == "audit" {
 		_ = redirectStderr(terminationLog)
 	}
@@ -173,8 +165,8 @@ func probe(ctx context.Context, args []string, stderr io.Writer, log *slog.Logge
 	return 0
 }
 
-// gate exits 0 on every path, an error it cannot outwait included: a gate
-// that fails keeps kube-apiserver from starting.
+// gate exits 0 on every path: one that fails keeps kube-apiserver from
+// starting.
 func gate(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger) int {
 	flags := newFlags("gate", stderr)
 	kubeconfig := flags.String("kubeconfig", "", "konnectivity-server's kubeconfig, which names its certificate files relative to itself; the agents are read through it. Required.")
@@ -208,7 +200,6 @@ func gate(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger
 	return 0
 }
 
-// audit copies until SIGTERM, then to the end of every file, and exits 0.
 func audit(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger) int {
 	flags := newFlags("audit", stderr)
 	file := flags.String("file", "", "kube-apiserver's audit log file, whose backups it reads from the same directory. Required.")
@@ -223,9 +214,6 @@ func audit(ctx context.Context, args []string, stderr io.Writer, log *slog.Logge
 	return finish(log, auditcopy.New(*file, *position, os.Stdout).Run(ctx))
 }
 
-// serveDiscovery reads the management API server as its pod's ServiceAccount
-// and exits on a --url the operator would refuse, so a bad value stalls its
-// rollout while the old replicas serve on.
 func serveDiscovery(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger) int {
 	flags := newFlags("discovery", stderr)
 	baseURL := flags.String("url", "", "The base URL of every published tenant's issuer, <url>/<ControlPlane UID>: https, a lowercase DNS host, no port. Required.")
@@ -239,6 +227,7 @@ func serveDiscovery(ctx context.Context, args []string, stderr io.Writer, log *s
 		log.ErrorContext(ctx, "--url and --namespace are required")
 		return exitUsage
 	}
+	// A bad value then stalls the rollout, and the old replicas serve on.
 	if err := discovery.ValidateURL(*baseURL); err != nil {
 		log.ErrorContext(ctx, "--url is no base URL of the public discovery", "error", err)
 		return exitUsage

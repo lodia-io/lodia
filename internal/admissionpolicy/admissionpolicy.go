@@ -1,9 +1,9 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package admissionpolicy tells whether a ValidatingAdmissionPolicy that
-// guards a requester's writes is in place. It links neither controller-runtime
-// nor the API package, so that lodia-tunnel imports it as the controllers do.
+// Package admissionpolicy says whether an admission policy that Lodia relies on
+// is in force (docs/decisions/no-admission-webhooks.md). It links neither
+// controller-runtime nor Lodia's API, since lodia-tunnel imports it, too.
 package admissionpolicy
 
 import (
@@ -13,9 +13,7 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 )
 
-// Unenforced says why the policy is not in place, empty when it is: the policy
-// and a binding that names it, denies, and is narrowed by neither
-// matchResources nor a paramRef. A nil object is one that does not exist.
+// Unenforced says why the policy is not in force, empty where it is.
 func Unenforced(policy *admissionregistrationv1.ValidatingAdmissionPolicy, binding *admissionregistrationv1.ValidatingAdmissionPolicyBinding) string {
 	switch {
 	case policy == nil:

@@ -27,19 +27,19 @@ const (
 	dispatchEvent = "workflow_dispatch"
 )
 
-// The one expression a run-name may hold, which GitHub evaluates for a
-// scheduled run, whose inputs are empty, to the text in quotes.
+// inputOrDefault is the one expression that a run-name may hold. A scheduled
+// run has no inputs, and GitHub makes it the text in quotes there.
 var inputOrDefault = regexp.MustCompile(`\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\|\|\s*'([^']*)'\s*\}\}`)
 
-// nightly is a workflow file at the commit, and the title its runs have at the
-// default of every input: a run title is the workflow's run-name, else its name.
 type nightly struct {
+	// title is that of a run at the default of every input: the run-name of the
+	// workflow, or else its name.
 	file, title string
 }
 
-// ci.yml's run is the one that counts: on the commit of a tag, release.yml's
-// own run is in progress.
 func requireGreenCI(ctx context.Context, gh GitHub, sha string) error {
+	// Of ci.yml alone: at the commit of a tag release.yml's own run is in
+	// progress.
 	all, err := gh.Runs(ctx, ciWorkflow, sha)
 	if err != nil {
 		return err
@@ -80,10 +80,8 @@ func requireGreenNightlies(ctx context.Context, dir string, gh GitHub, sha strin
 	return errors.Join(problems...)
 }
 
-// The newest run at the commit that is complete decides. A run in progress on
-// its first attempt is not counted. A run in progress on a later attempt is
-// counted as the attempt before it, which the run object no longer shows. A
-// dispatched run counts only at the default of its inputs.
+// The newest completed run at the commit decides, and a dispatched one counts
+// only at the default of its inputs.
 func requireGreenNightly(ctx context.Context, gh GitHub, sha string, n nightly) error {
 	runs, err := gh.Runs(ctx, n.file, sha)
 	if err != nil {
@@ -108,6 +106,7 @@ func requireGreenNightly(ctx context.Context, gh GitHub, sha string, n nightly) 
 			if run.Attempt <= 1 {
 				continue
 			}
+			// The attempt before the one in progress counts, which run does not show.
 			previous, err := gh.Attempt(ctx, run.ID, run.Attempt-1)
 			if err != nil {
 				return err
@@ -132,9 +131,9 @@ func requireGreenNightly(ctx context.Context, gh GitHub, sha string, n nightly) 
 	return nil
 }
 
-// The list is the files at the commit, so a nightly added or removed later does
-// not move it, and an empty list refuses.
 func nightliesAt(ctx context.Context, dir, sha string) ([]nightly, error) {
+	// At the commit: a nightly that main gains later is not asked for, and one
+	// that it loses later still is.
 	out, err := git(ctx, dir, "ls-tree", "-z", "--name-only", sha+":"+workflowsDir)
 	if err != nil {
 		return nil, err
@@ -160,9 +159,6 @@ func nightliesAt(ctx context.Context, dir, sha string) ([]nightly, error) {
 	return nightlies, nil
 }
 
-// An input of workflow_dispatch is part of a run's title at the defaults only
-// if the run-name states it with its default, and a boolean or a number is not:
-// || turns its false or 0 into the default.
 func parseNightly(file string, raw []byte) (nightly, error) {
 	var workflow struct {
 		Name    string `json:"name"`

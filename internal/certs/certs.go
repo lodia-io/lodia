@@ -1,8 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package certs issues CAs and leaf certificates with ECDSA P-256 keys, signs
-// certificates for keys it is given, and renders kubeconfigs.
+// Package certs makes certificates and kubeconfigs.
 package certs
 
 import (
@@ -26,25 +25,22 @@ import (
 	"k8s.io/client-go/util/keyutil"
 )
 
-// Backdate is kubeadm's, so a verifier whose clock runs behind still accepts
-// a new certificate.
+// Backdate, kubeadm's, lets a verifier whose clock runs behind accept a new
+// certificate.
 const Backdate = 5 * time.Minute
 
-// KubeletClientLifetime is how long the controller manager signs kubelet
-// client certificates for unless controllerManager.extraArgs shortens it.
-// The schema's upper bound for cluster-signing-duration is this value, which
-// the api module cannot import.
+// KubeletClientLifetime is how long the controller manager signs a kubelet's
+// certificate for, unless controllerManager.extraArgs shortens it. The schema
+// repeats it as the upper bound of cluster-signing-duration, since the API
+// module cannot import it.
 const KubeletClientLifetime = 30 * 24 * time.Hour
 
-// TunnelClientLifetime is how long the in-cluster tunnel's client certificate
-// lives. Renewed at two thirds, it outlasts 30 days without a renewal
-// (docs/decisions/apiserver-proxy.md).
+// TunnelClientLifetime outlasts 30 days without a renewal, which comes at two
+// thirds (docs/decisions/apiserver-proxy.md).
 const TunnelClientLifetime = 90 * 24 * time.Hour
 
-// KubeconfigRequestLifetime is the longest a KubeconfigRequest lives, the
-// schema's maximum of spec.expirationSeconds, and so how long a replaced
-// request CA stays in the client CA bundle, unless the end of a rotation of
-// the request CA drops it sooner.
+// KubeconfigRequestLifetime is the schema's maximum of a KubeconfigRequest's
+// spec.expirationSeconds.
 const KubeconfigRequestLifetime = 24 * time.Hour
 
 type Certificate struct {
@@ -58,7 +54,7 @@ type Profile struct {
 	DNSNames      []string
 	IPAddresses   []net.IP
 	Usages        []x509.ExtKeyUsage
-	// CA makes an intermediate that signs leaves and no further CA.
+	// CA makes an intermediate, which signs no further CA.
 	CA bool
 }
 
@@ -90,8 +86,6 @@ func (c *Certificate) Issue(p Profile, now time.Time, lifetime time.Duration) (*
 	return &Certificate{Cert: cert, Key: key}, nil
 }
 
-// Sign issues a certificate for a public key whose private key stays with
-// its holder.
 func (c *Certificate) Sign(p Profile, public crypto.PublicKey, now time.Time, lifetime time.Duration) (*x509.Certificate, error) {
 	if !now.Before(c.Cert.NotAfter) {
 		return nil, fmt.Errorf("the CA %s expired at %s", c.Cert.Subject.CommonName, c.Cert.NotAfter.UTC().Format(time.RFC3339))
@@ -107,11 +101,9 @@ func (c *Certificate) Sign(p Profile, public crypto.PublicKey, now time.Time, li
 	return create(tmpl, c.Cert, public, c.Key)
 }
 
-// Certify issues a certificate of another CA's intermediate for its key: its
-// subject, subject key identifier, first day, usages and constraints, under a
-// new serial, ending at notAfter, or at the CA's end if that is sooner. A
-// certificate the intermediate signed names its issuer by that subject and
-// key identifier, so it verifies against this one too.
+// Certify gives the intermediate of another CA a certificate of this one, for
+// the same key. What it has signed names its issuer by subject and key
+// identifier, so it verifies against the new certificate, too.
 func (c *Certificate) Certify(old *x509.Certificate, notAfter time.Time) (*x509.Certificate, error) {
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
@@ -188,8 +180,6 @@ func ipStrings(ips []net.IP) []string {
 	return out
 }
 
-// RenewalTime is two thirds of the way from issuance, NotBefore plus
-// Backdate, to NotAfter.
 func RenewalTime(c *x509.Certificate) time.Time {
 	issued := c.NotBefore.Add(Backdate)
 	if issued.After(c.NotAfter) {
@@ -198,7 +188,6 @@ func RenewalTime(c *x509.Certificate) time.Time {
 	return issued.Add(c.NotAfter.Sub(issued) * 2 / 3)
 }
 
-// Verify checks that c chains to ca and is valid at now.
 func Verify(c, ca *x509.Certificate, now time.Time) error {
 	roots := x509.NewCertPool()
 	roots.AddCert(ca)
@@ -210,8 +199,7 @@ func CertPEM(c *x509.Certificate) ([]byte, error) {
 	return cert.EncodeCertificates(c)
 }
 
-// Bundle encodes each certificate once, in DER order, so the bytes do not
-// depend on the order given.
+// Bundle's bytes do not depend on the order given.
 func Bundle(certs ...*x509.Certificate) ([]byte, error) {
 	set := slices.Clone(certs)
 	slices.SortFunc(set, func(a, b *x509.Certificate) int { return bytes.Compare(a.Raw, b.Raw) })

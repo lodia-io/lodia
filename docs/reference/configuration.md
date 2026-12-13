@@ -52,7 +52,7 @@ Its pods need the label `gardener.cloud/role: etcd-druid`.
 | `network.managementAPIPorts` | `[443, 6443]` | the ports of the management cluster's API |
 | `network.storeEgress` | `[]` | where etcd's pods may go besides public addresses |
 | `network.apiServerEgress` | `[]` | where API servers may go besides public addresses |
-| `network.blockCIDRs` | `[]` | public addresses that nothing may reach |
+| `network.blockCIDRs` | `[]` | addresses that are taken out of the public ones, such as your nodes' own |
 
 [Prepare a namespace](../operate/namespaces.md#what-the-pods-may-reach) has examples.
 

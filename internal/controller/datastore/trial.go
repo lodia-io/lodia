@@ -22,27 +22,22 @@ import (
 
 const inTheLog = "; the reason is in Lodia's log"
 
-// trial is what a held pass finds of the writes the grant's first pass would
-// send, which it tries by dry run: each refusal, with the errors for the log,
-// and the objects an admission webhook keeps from any verdict, with those
-// webhooks.
+// trial is what the dry run of the grant's writes found
+// (docs/decisions/held-writes-by-dry-run.md). A webhook keeps the untried ones
+// from any verdict.
 type trial struct {
 	refused, untried, webhooks []string
 	refusals                   error
 }
 
-// trying says whether a pass tries the writes of the grant's first pass it
-// does not send, which only a held pass leaves: while DatastoreReady holds a
-// refusal, which only what the pass sees now ends, or is not True, which may
-// hide one in its message (docs/decisions/held-writes-by-dry-run.md).
+// trying also takes a condition that is not True, since its message can hide a
+// refusal.
 func trying(cp *lodiav1alpha1.ControlPlane) bool {
 	c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
 	return c != nil && (c.Status != metav1.ConditionTrue || slices.Contains(contract.Refusals(), c.Reason))
 }
 
-// answer records the API server's answer to the dry run of named in t: a
-// refusal, with why, or a webhook that keeps it from any verdict. An error
-// that is no answer it returns.
+// answer returns an error that is no answer of the API server's.
 func (t *trial) answer(named string, err error, why string) error {
 	switch webhook := apistatus.DryRunUnsupported(err); {
 	case err == nil:
@@ -60,9 +55,6 @@ func (t *trial) answer(named string, err error, why string) error {
 	return nil
 }
 
-// tryEtcd sends the running revision's render of applied, the Etcd a held
-// pass has just copied, as the grant's first pass would render it from there,
-// by dry run.
 func (r *Reconciler) tryEtcd(ctx context.Context, p *pass, applied *etcddruid.Store) error {
 	class := p.class
 	if p.keep {
@@ -82,8 +74,6 @@ func (r *Reconciler) tryEtcd(ctx context.Context, p *pass, applied *etcddruid.St
 	return errors.Join(p.tried.answer(sent(p, render), err, why), heldErr)
 }
 
-// on is c with what t found after its message, as statusapply.Tried gives
-// it.
 func (t *trial) on(c metav1.Condition) metav1.Condition {
 	if t == nil {
 		return c

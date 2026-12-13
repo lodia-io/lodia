@@ -24,14 +24,10 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// withheld are the resources a dump leaves out, by name and group: a Secret
-// holds credentials, and the CustomResourceDefinitions are the chart's.
+// withheld is what a dump leaves out: a Secret holds credentials, and the
+// CustomResourceDefinitions are the chart's.
 var withheld = []string{"secrets", "customresourcedefinitions.apiextensions.k8s.io"}
 
-// Dump writes into dir what a failed run is read from: every object of the
-// cluster cfg reaches, events included, every container's log, and the
-// consoles and journals of the containers the suite started for the kind
-// cluster named cluster. It goes on past a failure and returns all of them.
 func Dump(ctx context.Context, cfg *rest.Config, cluster, dir string) error {
 	cfg = rest.CopyConfig(cfg)
 	cfg.QPS, cfg.Burst = 50, 100
