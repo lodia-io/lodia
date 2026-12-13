@@ -1,9 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Command sitelinks runs in the repository's root, and copies out of docs/ what
-// docs.lodia.io shows. A relative link that leaves it leads to GitHub then, at
-// the commit, and one that leads nowhere fails the command.
+// Command sitelinks runs in the repository's root, and copies out of docs/ what docs.lodia.io shows.
+// A relative link that leaves it leads to GitHub then, at the commit, and one that leads nowhere fails the command.
 package main
 
 import (

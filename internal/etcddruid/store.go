@@ -29,8 +29,7 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 )
 
-// The MaxLength of status.datastore.classRef's name and uid, which the API
-// server counts in characters.
+// The MaxLength of status.datastore.classRef's name and uid, which the API server counts in characters.
 const maxClassName, maxClassUID = 253, 36
 
 // Store is an Etcd, as it was read or rendered.
@@ -120,10 +119,10 @@ func (e *Engine) List(ctx context.Context, reader client.Reader) (map[types.Name
 	return byName, nil
 }
 
-// Rollout has to be read after the Etcd that shows a request as served. The
-// StatefulSet is synced before etcd-druid removes its annotation
-// (etcd-druid@v0.39.2 internal/controller/etcd/reconciler.go#L119-L142), so one
-// that was read earlier can be older than the request.
+// Rollout has to be read after the Etcd that shows a request as served.
+// The StatefulSet is synced before etcd-druid removes its annotation
+// (etcd-druid@v0.39.2 internal/controller/etcd/reconciler.go#L119-L142),
+// so one that was read earlier can be older than the request.
 func (e *Engine) Rollout(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane) (*Rollout, error) {
 	sts := &appsv1.StatefulSet{}
 	if err := reader.Get(ctx, etcdKey(cp), sts); err != nil {
@@ -135,9 +134,8 @@ func (e *Engine) Rollout(ctx context.Context, reader client.Reader, cp *lodiav1a
 	return &Rollout{sts: sts}, nil
 }
 
-// NamedGeneration is the certificate generation that the Etcd names, and never
-// goes below. While a Secret of it is being deleted the newest complete one is
-// older, and can have expired.
+// NamedGeneration is the certificate generation that the Etcd names, and never goes below.
+// While a Secret of it is being deleted the newest complete one is older, and can have expired.
 func (e *Engine) NamedGeneration(cp string, s *Store) (int, bool) {
 	etcd := s.object()
 	if etcd == nil || etcd.Spec.Etcd.ClientUrlTLS == nil {
@@ -147,8 +145,7 @@ func (e *Engine) NamedGeneration(cp string, s *Store) (int, bool) {
 	return generation, ok && role == contract.EtcdServerRole
 }
 
-// BackupReady passes on etcd-druid's condition, which goes by the renewals of
-// the snapshot Leases
+// BackupReady passes on etcd-druid's condition, which goes by the renewals of the snapshot Leases
 // (etcd-druid@v0.39.2 internal/health/condition/check_backup_ready.go#L34-L125).
 func (e *Engine) BackupReady(s *Store) metav1.Condition {
 	etcd := s.object()
@@ -203,8 +200,7 @@ func (s *Store) RecordedClass() (lodiav1alpha1.DatastoreClassStatus, bool) {
 	return recordedClass(s.etcd)
 }
 
-// recordedClass is false for a record that status.datastore.classRef cannot
-// hold, since a person can edit the annotations to any value.
+// recordedClass is false for a record that status.datastore.classRef cannot hold, since a person can edit the annotations to any value.
 func recordedClass(etcd *druidv1alpha1.Etcd) (lodiav1alpha1.DatastoreClassStatus, bool) {
 	generation, err := strconv.ParseInt(etcd.Annotations[lodiav1alpha1.DatastoreClassGenerationAnnotation], 10, 64)
 	class := lodiav1alpha1.DatastoreClassStatus{
@@ -244,15 +240,13 @@ func updatedMembers(etcd *druidv1alpha1.Etcd, sts *appsv1.StatefulSet) *int32 {
 		return nil
 	}
 	s := sts.Status
-	// A StatefulSet has no count of the members that are both updated and
-	// available, so each one of an older revision is taken for available.
+	// A StatefulSet has no count of the members that are both updated and available, so each one of an older revision is taken for available.
 	return new(max(0, min(s.UpdatedReplicas, s.AvailableReplicas-(s.Replicas-s.UpdatedReplicas))))
 }
 
 func (s *Store) RolledOut(rollout *Rollout) bool {
-	// The observed generation does not tell. A new operator revision can roll
-	// the members at the same one, and etcd-druid can mark one as observed that
-	// it did not reconcile
+	// The observed generation does not tell.
+	// A new operator revision can roll the members at the same one, and etcd-druid can mark one as observed that it did not reconcile
 	// (etcd-druid@v0.39.2 internal/controller/etcd/reconcile_complete.go#L33-L36).
 	// A class edit judged by it would free its slot before any member rolls.
 	updated := updatedMembers(s.etcd, rollout.statefulSet())
@@ -282,8 +276,7 @@ func readiness(etcd *druidv1alpha1.Etcd, missing []string) metav1.Condition {
 	}
 	observed := ptr.Deref(etcd.Status.ObservedGeneration, 0)
 	ready := min(etcd.Status.ReadyReplicas, etcd.Spec.Replicas)
-	// One ready member shows a quorum: it is ready only while it answers a
-	// linearizable read.
+	// One ready member shows a quorum: it is ready only while it answers a linearizable read.
 	switch {
 	case ready > 0 && !druidv1alpha1.HasScaleOperationCompleted(etcd):
 		return newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonReady,
@@ -307,8 +300,7 @@ func (s *Store) MemberNote(members int32) string {
 	if etcd.Spec.Replicas < members {
 		return fmt.Sprintf("highAvailability waits for Etcd %s to settle: every member on its current spec and available, etcd-druid's last scale completed", etcd.Name)
 	}
-	// The status that the apply returned can be newer than what membersHeld
-	// read.
+	// The status that the apply returned can be newer than what membersHeld read.
 	if kept, ready := keptMember(etcd); etcd.Spec.Replicas > members && !ready {
 		return fmt.Sprintf("removing highAvailability waits for etcd-druid to list member %s, the one it keeps, as ready", kept)
 	}
@@ -328,8 +320,8 @@ func (s *Store) RequestRefused() string {
 		s.etcd.Name, druidv1alpha1.DruidOperationAnnotation, lodiav1alpha1.EtcdReconcileRequestedAnnotation)
 }
 
-// Secrets are those that the Etcd mounts. One that is being deleted still
-// counts, since etcd-druid holds a finalizer on it while an Etcd names it
+// Secrets are those that the Etcd mounts.
+// One that is being deleted still counts, since etcd-druid holds a finalizer on it while an Etcd names it
 // (etcd-druid@v0.39.2 internal/controller/secret/reconciler.go#L44-L101).
 func (s *Store) Secrets() []string {
 	etcd := s.etcd
@@ -374,10 +366,8 @@ func (s *Store) OnStore(cp *lodiav1alpha1.ControlPlane, backup lodiav1alpha1.Etc
 	return equality.Semantic.DeepEqual(store(cp, backup, namespaceUID), s.etcd.Spec.Backup.Store)
 }
 
-// Endpoint is etcd-druid's client Service
-// (etcd-druid@v0.39.2 api/core/v1alpha1/helper.go#L27-L30). A member without a
-// leader leaves it about 30 s later, by the readiness probe that etcd-druid
-// gives it
+// Endpoint is etcd-druid's client Service (etcd-druid@v0.39.2 api/core/v1alpha1/helper.go#L27-L30).
+// A member without a leader leaves it about 30 s later, by the readiness probe that etcd-druid gives it
 // (etcd-druid@v0.39.2 internal/component/statefulset/builder.go#L603-L610).
 func (s *Store) Endpoint() (string, int32) { return clientEndpoint(s.etcd) }
 
@@ -385,9 +375,8 @@ func clientEndpoint(etcd *druidv1alpha1.Etcd) (string, int32) {
 	return druidv1alpha1.GetClientServiceName(etcd.ObjectMeta) + "." + etcd.Namespace + ".svc", druidv1alpha1.GetClientPort(etcd)
 }
 
-// Snapshots can be a location that no status can hold: etcd-druid's schema
-// takes any provider or none, no container, and a prefix and an endpoint of any
-// length (etcd-druid@v0.39.2 api/core/v1alpha1/store.go#L13-L35).
+// Snapshots can be a location that no status can hold: etcd-druid's schema takes any provider or none, no container, and a prefix and an endpoint of any length
+// (etcd-druid@v0.39.2 api/core/v1alpha1/store.go#L13-L35).
 func (s *Store) Snapshots() *lodiav1alpha1.SnapshotLocation {
 	store := s.etcd.Spec.Backup.Store
 	if store == nil {
@@ -422,10 +411,8 @@ func (s *Store) DeltaSnapshotPeriod() (time.Duration, bool) {
 	return period.Duration, true
 }
 
-// etcdChanged keeps out the new timestamps that etcd-druid writes into every
-// Etcd's status every StatusSync, 15 seconds by default
-// (etcd-druid@v0.39.2 api/config/v1alpha1/defaults.go#L104,
-// charts/values.yaml#L63).
+// etcdChanged keeps out the new timestamps that etcd-druid writes into every Etcd's status every StatusSync, 15 seconds by default
+// (etcd-druid@v0.39.2 api/config/v1alpha1/defaults.go#L104, charts/values.yaml#L63).
 func etcdChanged() predicate.Funcs {
 	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
 		before, ok := e.ObjectOld.(*druidv1alpha1.Etcd)
@@ -434,9 +421,7 @@ func etcdChanged() predicate.Funcs {
 	}}
 }
 
-// readinessInput has to hold what readiness, status.datastore, membersHeld and
-// a request read of an Etcd's status, since a change of anything else brings no
-// pass.
+// readinessInput has to hold what readiness, status.datastore, membersHeld and a request read of an Etcd's status, since a change of anything else brings no pass.
 func readinessInput(etcd *druidv1alpha1.Etcd) string {
 	var b strings.Builder
 	_, kept := keptMember(etcd)

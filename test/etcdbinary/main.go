@@ -1,9 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Command etcdbinary prints the path of etcd's release binary, which it fetches
-// where it is missing, with etcdutl beside it. The tests get the path from make
-// test in LODIA_ETCD_BINARY.
+// Command etcdbinary prints the path of etcd's release binary, which it fetches where it is missing, with etcdutl beside it.
+// The tests get the path from make test in LODIA_ETCD_BINARY.
 package main
 
 import (
@@ -36,8 +35,7 @@ const (
 	maxBinary  = 256 << 20
 )
 
-// binaries are written in this order, so that a cache that holds etcd holds
-// both.
+// binaries are written in this order, so that a cache that holds etcd holds both.
 var binaries = []string{"etcdutl", "etcd"}
 
 func main() {

@@ -59,14 +59,12 @@ const (
 	// The schema's bound of status.nodes.oldestKubeletVersion.
 	maxKubeletVersion = 64
 
-	// The raw bytes of a continue token. An invalid one is decoded to three, and
-	// the next request's query escapes each of those as three: 36,883 bytes of
-	// query at the bound.
+	// The raw bytes of a continue token.
+	// An invalid one is decoded to three, and the next request's query escapes each of those as three: 36,883 bytes of query at the bound.
 	maxContinue = 4096
 )
 
-// NodesReconciler has a queue of its own, so that a public endpoint that does
-// not answer, which holds a worker of Reconciler for Timeout, delays no sample
+// NodesReconciler has a queue of its own, so that a public endpoint that does not answer, which holds a worker of Reconciler for Timeout, delays no sample
 // (docs/decisions/controller-manager-hold.md).
 type NodesReconciler struct {
 	client.Client
@@ -99,24 +97,19 @@ type nodeCount struct {
 	silent, counted int
 }
 
-// sampling is what the passes of one control plane remember, and nobody else
-// touches. All that comes from the tenant is bounded in number and in bytes,
-// since its administrator can have any server answer (docs/review-checklist.md,
-// item 10).
+// sampling is what the passes of one control plane remember, and nobody else touches.
+// All that comes from the tenant is bounded in number and in bytes, since its administrator can have any server answer (docs/review-checklist.md, item 10).
 type sampling struct {
 	uid    types.UID
 	leases map[string]renewal
 	nodes  []node
-	// nodesStop and leasesStop say why the last list that did not fail ended
-	// early, if it did.
+	// nodesStop and leasesStop say why the last list that did not fail ended early, if it did.
 	nodesStop, leasesStop string
 	listedAt              time.Time
 	// restarted is when the clock of the node Leases last started.
 	restarted time.Time
-	// below is when a held pass first found too few nodes silent for the hold,
-	// once the clock had run SilentAfter: before that no node can be silent.
-	// Enough silent nodes, a restart of the clock or a failed read of a Secret
-	// make it zero again, and the release does not.
+	// below is when a held pass first found too few nodes silent for the hold, once the clock had run SilentAfter: before that no node can be silent.
+	// Enough silent nodes, a restart of the clock or a failed read of a Secret make it zero again, and the release does not.
 	below time.Time
 	// leader is of the controller manager's Lease.
 	leader renewal
@@ -126,14 +119,12 @@ type sampling struct {
 	count *nodeCount
 	// ranOut says that a read of this pass ran into its Timeout.
 	ranOut bool
-	// reread says that the last report had a change to write, as rereads of
-	// Reconciler does.
+	// reread says that the last report had a change to write, as rereads of Reconciler does.
 	reread bool
 }
 
-// restart is for a pass without a list of the Leases, and while the last list of
-// them or of the Nodes stopped at its bound. Where the list failed, the kubelets
-// could not renew them, either.
+// restart is for a pass without a list of the Leases, and while the last list of them or of the Nodes stopped at its bound.
+// Where the list failed, the kubelets could not renew them, either.
 func (s *sampling) restart() {
 	s.leases, s.below = nil, time.Time{}
 }
@@ -215,15 +206,13 @@ func (r *NodesReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	return result, nil
 }
 
-// again also returns when the next pass is due. For an error controller-runtime
-// would back off up to 1,000 s, and for a RequeueAfter that is not positive it
-// would not come back
+// again also returns when the next pass is due.
+// For an error controller-runtime would back off up to 1,000 s, and for a RequeueAfter that is not positive it would not come back
 // (https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.2/pkg/internal/controller/controller.go#L498-L516).
 func (r *NodesReconciler) again(now time.Time, ranOut bool) (ctrl.Result, time.Time) {
 	end := r.Clock.Now()
 	after := max(r.Period-end.Sub(now), time.Second)
-	// Counted from the end of the pass, so that a tenant that does not answer
-	// holds a worker for one Timeout in every Timeout and Period.
+	// Counted from the end of the pass, so that a tenant that does not answer holds a worker for one Timeout in every Timeout and Period.
 	if ranOut {
 		after = r.Period
 	}
@@ -255,8 +244,7 @@ func (r *NodesReconciler) sample(ctx context.Context, cp *lodiav1alpha1.ControlP
 	}
 	kubeconfig, waiting, err := lodiaKubeconfig(ctx, r.Secrets, r.Reader, cp)
 	if err != nil {
-		// A failed read of a management Secret says nothing about the kubelets, so
-		// the clock runs on, and only the count towards the release starts again.
+		// A failed read of a management Secret says nothing about the kubelets, so the clock runs on, and only the count towards the release starts again.
 		s.below = time.Time{}
 		return err
 	}
@@ -333,21 +321,18 @@ const (
 )
 
 func maxPages(size int64, most int) int {
-	// One more than most items fill. An API server fills every page, so a list
-	// that goes on after that has too many.
+	// One more than most items fill. An API server fills every page, so a list that goes on after that has too many.
 	return (most+int(size)-1)/int(size) + 1
 }
 
-// listPages holds one decoded page at a time. pager.ListPager would hold two:
-// its EachListItem fetches the next page while it hands over the last, even
-// unbuffered.
+// listPages holds one decoded page at a time.
+// pager.ListPager would hold two: its EachListItem fetches the next page while it hands over the last, even unbuffered.
 func listPages[T any](ctx context.Context, size int64, most int, page func(context.Context, metav1.ListOptions) ([]T, string, listEnd, error)) (kept []T, end listEnd, err error) {
 	// Without a resourceVersion every page is a consistent read.
 	options := metav1.ListOptions{Limit: size}
 	for read := 1; ; read++ {
 		items, next, end, err := page(ctx, options)
-		// Of a page that failed, too: a list that stopped at a bound counts what it
-		// read.
+		// Of a page that failed, too: a list that stopped at a bound counts what it read.
 		kept = append(kept, items...)
 		if err != nil {
 			return kept[:min(len(kept), most)], listEnded, err
@@ -393,8 +378,7 @@ type leaseVersion struct {
 	version uint64
 }
 
-// versionOf keeps 8 bytes of a resourceVersion in any format, of which the
-// clock only asks whether it changed.
+// versionOf keeps 8 bytes of a resourceVersion in any format, of which the clock only asks whether it changed.
 func versionOf(resourceVersion string) uint64 {
 	h := fnv.New64a()
 	_, _ = io.WriteString(h, resourceVersion)
@@ -454,9 +438,8 @@ func conditionStatus(status corev1.ConditionStatus) corev1.ConditionStatus {
 	return ""
 }
 
-// counts holds for a node that its kubelet reports Ready, or that the
-// controller manager marked Unknown less than unknownGrace before began. It
-// does not for one that its kubelet reports NotReady.
+// counts holds for a node that its kubelet reports Ready, or that the controller manager marked Unknown less than unknownGrace before began.
+// It does not for one that its kubelet reports NotReady.
 func (n node) counts(began time.Time) bool {
 	return n.ready == corev1.ConditionTrue || n.ready == corev1.ConditionUnknown && began.Sub(n.since) < unknownGrace
 }
@@ -534,13 +517,11 @@ func (r *NodesReconciler) report(ctx context.Context, cp *lodiav1alpha1.ControlP
 	if !s.reread && !changes(cp, nodes, health, c) {
 		return nil
 	}
-	// The apply goes by name: from a cache that still holds a deleted ControlPlane
-	// it would put that one's nodes on its successor.
+	// The apply goes by name: from a cache that still holds a deleted ControlPlane it would put that one's nodes on its successor.
 	if err := live.Nodes(ctx, r.Reader, cp, lodiav1alpha1.ConditionControllerManagerHeld); err != nil {
 		return err
 	}
-	// Without a list of this run, what is stored: an apply that leaves it out
-	// removes it.
+	// Without a list of this run, what is stored: an apply that leaves it out removes it.
 	written := cp.Status.Nodes
 	if nodes != nil {
 		written = *nodes
@@ -604,8 +585,7 @@ func (r *NodesReconciler) publish(key types.NamespacedName, s *sampling) {
 	r.counts[key] = *s.count
 }
 
-// unread is for a pass that could not read the ControlPlane, and so not its
-// UID.
+// unread is for a pass that could not read the ControlPlane, and so not its UID.
 func (r *NodesReconciler) unread(key types.NamespacedName) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

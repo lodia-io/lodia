@@ -25,22 +25,17 @@ import (
 	"k8s.io/client-go/util/keyutil"
 )
 
-// Backdate, kubeadm's, lets a verifier whose clock runs behind accept a new
-// certificate.
+// Backdate, kubeadm's, lets a verifier whose clock runs behind accept a new certificate.
 const Backdate = 5 * time.Minute
 
-// KubeletClientLifetime is how long the controller manager signs a kubelet's
-// certificate for, unless controllerManager.extraArgs shortens it. The schema
-// repeats it as the upper bound of cluster-signing-duration, since the API
-// module cannot import it.
+// KubeletClientLifetime is how long the controller manager signs a kubelet's certificate for, unless controllerManager.extraArgs shortens it.
+// The schema repeats it as the upper bound of cluster-signing-duration, since the API module cannot import it.
 const KubeletClientLifetime = 30 * 24 * time.Hour
 
-// TunnelClientLifetime outlasts 30 days without a renewal, which comes at two
-// thirds (docs/decisions/apiserver-proxy.md).
+// TunnelClientLifetime outlasts 30 days without a renewal, which comes at two thirds (docs/decisions/apiserver-proxy.md).
 const TunnelClientLifetime = 90 * 24 * time.Hour
 
-// KubeconfigRequestLifetime is the schema's maximum of a KubeconfigRequest's
-// spec.expirationSeconds.
+// KubeconfigRequestLifetime is the schema's maximum of a KubeconfigRequest's spec.expirationSeconds.
 const KubeconfigRequestLifetime = 24 * time.Hour
 
 type Certificate struct {
@@ -101,9 +96,8 @@ func (c *Certificate) Sign(p Profile, public crypto.PublicKey, now time.Time, li
 	return create(tmpl, c.Cert, public, c.Key)
 }
 
-// Certify gives the intermediate of another CA a certificate of this one, for
-// the same key. What it has signed names its issuer by subject and key
-// identifier, so it verifies against the new certificate, too.
+// Certify gives the intermediate of another CA a certificate of this one, for the same key.
+// What it has signed names its issuer by subject and key identifier, so it verifies against the new certificate, too.
 func (c *Certificate) Certify(old *x509.Certificate, notAfter time.Time) (*x509.Certificate, error) {
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {

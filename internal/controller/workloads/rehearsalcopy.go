@@ -38,14 +38,12 @@ const (
 	generationAnnotation = "lodia.io/rehearsal-generation"
 )
 
-// webhookPlugins are off in the copy, which reaches no webhook: each call would
-// wait for the webhook's whole timeout.
+// webhookPlugins are off in the copy, which reaches no webhook: each call would wait for the webhook's whole timeout.
 var webhookPlugins = []string{"MutatingAdmissionWebhook", "ValidatingAdmissionWebhook"}
 
 func copyName(cp string) string { return cp + "-rehearsal" }
 
-// rehearsalCopy is the API server's render with only the changes that
-// docs/decisions/rehearse-a-minor-step.md lists.
+// rehearsalCopy is the API server's render with only the changes that docs/decisions/rehearse-a-minor-step.md lists.
 func (r rendering) rehearsalCopy(version string, generation int64, quota resource.Quantity, etcd corev1.ResourceRequirements) *corev1.Pod {
 	cp := r.cp
 	pod := r.apiServer().Spec.Template.Spec
@@ -74,8 +72,8 @@ func (r rendering) rehearsalCopy(version string, generation int64, quota resourc
 	restricted(&pod)
 	for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
 		for i := range containers {
-			// The kubelet weighs all that the pod writes, the database in its volume
-			// too, against the sum of these limits. The volume's sizeLimit bounds it.
+			// The kubelet weighs all that the pod writes, the database in its volume too, against the sum of these limits.
+			// The volume's sizeLimit bounds it.
 			delete(containers[i].Resources.Limits, corev1.ResourceEphemeralStorage)
 		}
 	}
@@ -91,8 +89,8 @@ func copyCommand(command []string) []string {
 	flags := map[string][]string{}
 	for _, arg := range command[1:] {
 		name, value, _ := strings.Cut(strings.TrimPrefix(arg, "--"), "=")
-		// No request of the copy is recorded as the tenant's. The audit policy stays,
-		// since kube-apiserver loads it also without a log
+		// No request of the copy is recorded as the tenant's.
+		// The audit policy stays, since kube-apiserver loads it also without a log
 		// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/server/options/audit.go#L282-L287).
 		if strings.HasPrefix(name, "audit-log-") || slices.Contains([]string{"etcd-cafile", "etcd-certfile", "etcd-keyfile"}, name) {
 			continue
@@ -123,8 +121,7 @@ func copyCommand(command []string) []string {
 	return out
 }
 
-// plugins reads the flag as kube-apiserver does, as a CSV record, whose quotes
-// are no part of a name
+// plugins reads the flag as kube-apiserver does, as a CSV record, whose quotes are no part of a name
 // (https://github.com/kubernetes/apiserver/blob/v0.37.1/pkg/server/options/admission.go#L108-L116).
 func plugins(value string) ([]string, error) {
 	var list []string
@@ -222,13 +219,13 @@ func copyPolicy(cp *lodiav1alpha1.ControlPlane, operatorNamespace string, networ
 				}},
 				Ports: []networkingv1.NetworkPolicyPort{{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(kubernetesPort))}},
 			}},
-			// Nothing outside the control plane over TCP. There kube-apiserver would
-			// fetch a JWT issuer
+			// Nothing outside the control plane over TCP.
+			// There kube-apiserver would fetch a JWT issuer
 			// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/plugin/pkg/authenticator/token/oidc/oidc.go#L332-L338)
 			// and log the answer raw
 			// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/plugin/pkg/authenticator/token/oidc/oidc.go#L433),
-			// and the verdict quotes that log. Go's resolver needs TCP only after a
-			// truncated answer or with use-vc
+			// and the verdict quotes that log.
+			// Go's resolver needs TCP only after a truncated answer or with use-vc
 			// (https://github.com/golang/go/blob/go1.24.13/src/net/dnsclient_unix.go#L175-L215).
 			Egress: append(network.DNSOverUDP(), etcddruid.ClientEgress(cp)),
 		},

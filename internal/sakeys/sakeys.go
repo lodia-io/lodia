@@ -1,8 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package sakeys reads a tenant's ServiceAccount keys from its Secret
-// <cp>-sa-keys.
+// Package sakeys reads a tenant's ServiceAccount keys from its Secret <cp>-sa-keys.
 package sakeys
 
 import (
@@ -25,8 +24,7 @@ import (
 )
 
 const (
-	// signingKeyFile repeats api/v1alpha1's SigningKeyKey, since lodia-signer
-	// does not link the API package.
+	// signingKeyFile repeats api/v1alpha1's SigningKeyKey, since lodia-signer does not link the API package.
 	signingKeyFile    = "signing.key"
 	verifyKeyPattern  = "verify-*.pub"
 	minRSAKeySizeBits = 2048
@@ -90,8 +88,7 @@ func Load(entries map[string][]byte) (*Set, error) {
 	return &Set{Signing: private, SigningKey: signing, Keys: keys}, nil
 }
 
-// newKey gives the ID that kube-apiserver's keyIDFromPublicKey gives, so that a
-// token of a static --service-account-signing-key-file still verifies.
+// newKey gives the ID that kube-apiserver's keyIDFromPublicKey gives, so that a token of a static --service-account-signing-key-file still verifies.
 func newKey(public crypto.PublicKey) (Key, error) {
 	alg, err := Algorithm(public)
 	if err != nil {

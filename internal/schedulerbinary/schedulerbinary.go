@@ -1,8 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package schedulerbinary names the binaries that test/schedulerbinary builds
-// from the modules of test/schedulerconfig, and checks one against its module.
+// Package schedulerbinary names the binaries that test/schedulerbinary builds from the modules of test/schedulerconfig, and checks one against its module.
 package schedulerbinary
 
 import (
@@ -20,8 +19,7 @@ func Path(dir, minor string) string {
 	return filepath.Join(dir, "kube-scheduler-"+minor)
 }
 
-// Mismatch says which modules binary was built from at another version than the
-// go.mod mod gives them.
+// Mismatch says which modules binary was built from at another version than the go.mod mod gives them.
 func Mismatch(binary string, mod []byte) (string, error) {
 	info, err := buildinfo.ReadFile(binary)
 	if err != nil {

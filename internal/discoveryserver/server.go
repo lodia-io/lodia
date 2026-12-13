@@ -1,9 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package discoveryserver serves the public OIDC discovery of every published
-// tenant, and nothing while the policy that guards the documents is not in
-// place (docs/decisions/public-discovery.md).
+// Package discoveryserver serves the public OIDC discovery of every published tenant, and nothing while the policy that guards the documents is not in place
+// (docs/decisions/public-discovery.md).
 package discoveryserver
 
 import (
@@ -45,9 +44,7 @@ var (
 	readHeaderTimeout = 5 * time.Second
 	readTimeout       = 10 * time.Second
 	writeTimeout      = 10 * time.Second
-	// Longer than the 600 seconds for which a Google load balancer keeps an idle
-	// connection, or it could send a request on one that the server has just
-	// closed
+	// Longer than the 600 seconds for which a Google load balancer keeps an idle connection, or it could send a request on one that the server has just closed
 	// (https://docs.cloud.google.com/load-balancing/docs/https/request-distribution#timeout-keepalive-backends).
 	idleTimeout = 620 * time.Second
 )
@@ -83,8 +80,7 @@ type Server struct {
 
 type document struct {
 	resourceVersion string
-	// pending takes the place of served once the policy has been read live after
-	// its arrival.
+	// pending takes the place of served once the policy has been read live after its arrival.
 	pending, served *version
 }
 
@@ -324,8 +320,7 @@ func (s *Server) handlersSynced() bool {
 	return true
 }
 
-// decide reads the policy live before it serves a new version, since the watch
-// of the policy can be behind that of the documents.
+// decide reads the policy live before it serves a new version, since the watch of the policy can be behind that of the documents.
 func (s *Server) decide(ctx context.Context) {
 	if !cache.WaitForCacheSync(ctx.Done(), s.handlersSynced) {
 		return

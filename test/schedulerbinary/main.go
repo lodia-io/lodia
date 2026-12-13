@@ -1,10 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Command schedulerbinary builds kube-scheduler from each module of
-// test/schedulerconfig, unless the binary there has the module's versions
-// already, and prints the directory. The tests get it from make test in
-// LODIA_KUBE_SCHEDULER_DIR.
+// Command schedulerbinary builds kube-scheduler from each module of test/schedulerconfig, unless the binary there has the module's versions already, and prints the directory.
+// The tests get it from make test in LODIA_KUBE_SCHEDULER_DIR.
 package main
 
 import (
@@ -76,8 +74,7 @@ func build(ctx context.Context, module, binary string) (err error) {
 	defer func() { err = errors.Join(err, os.RemoveAll(caches)) }()
 	cmd := exec.CommandContext(ctx, "go", "build", "-modcacherw", "-o", binary, "k8s.io/kubernetes/cmd/kube-scheduler") //nolint:gosec // G204: the binary is in the directory this program is given, which make test gives it
 	cmd.Dir = module
-	// In caches of its own, which are removed before the next build, so that three
-	// minors of Kubernetes never fill those that all other builds share.
+	// In caches of its own, which are removed before the next build, so that three minors of Kubernetes never fill those that all other builds share.
 	cmd.Env = append(os.Environ(), "GOCACHE="+filepath.Join(caches, "build"), "GOMODCACHE="+filepath.Join(caches, "mod"))
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	return cmd.Run()

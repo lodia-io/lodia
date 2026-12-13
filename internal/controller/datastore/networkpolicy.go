@@ -28,8 +28,7 @@ func (r *Reconciler) applyMembersPolicy(ctx context.Context, cp *lodiav1alpha1.C
 	return r.applyNetworkPolicy(ctx, cp, policy, tried)
 }
 
-// applyJobPolicies comes before there is an Etcd, since a restore's copy needs
-// its policy.
+// applyJobPolicies comes before there is an Etcd, since a restore's copy needs its policy.
 func (r *Reconciler) applyJobPolicies(ctx context.Context, p *pass) error {
 	policies, err := r.Druid.JobPolicies(p.cp, r.Network)
 	if err != nil {
@@ -48,9 +47,8 @@ func (r *Reconciler) applyJobPolicies(ctx context.Context, p *pass) error {
 	return nil
 }
 
-// applyNetworkPolicy writes in a held pass only a policy that is missing. The
-// condition says why it was not written, and a refusal returns an error for the
-// log, too.
+// applyNetworkPolicy writes in a held pass only a policy that is missing.
+// The condition says why it was not written, and a refusal returns an error for the log, too.
 func (r *Reconciler) applyNetworkPolicy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, policy *networkingv1ac.NetworkPolicyApplyConfiguration, tried *trial) (*metav1.Condition, error) {
 	key := client.ObjectKey{Namespace: cp.Namespace, Name: *policy.Name}
 	current := &networkingv1.NetworkPolicy{}

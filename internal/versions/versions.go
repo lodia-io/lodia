@@ -1,8 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package versions is the table of the Kubernetes minors Lodia runs and the
-// images of each version.
+// Package versions is the table of the Kubernetes minors Lodia runs and the images of each version.
 package versions
 
 import (
@@ -28,11 +27,9 @@ type Images struct {
 	KonnectivityAgent  string
 }
 
-// CoreDNS is kubeadm's pin for each minor (kubernetes/kubernetes
-// cmd/kubeadm/app/constants/constants.go at v1.35.0, v1.36.0 and v1.37.1).
+// CoreDNS is kubeadm's pin for each minor (kubernetes/kubernetes cmd/kubeadm/app/constants/constants.go at v1.35.0, v1.36.0 and v1.37.1).
 // Konnectivity 0.NN serves Kubernetes 1.NN (apiserver-network-proxy README).
-// The newest patch is in https://dl.k8s.io/release/stable-<minor>.txt, and the
-// End of Life in https://kubernetes.io/releases/.
+// The newest patch is in https://dl.k8s.io/release/stable-<minor>.txt, and the End of Life in https://kubernetes.io/releases/.
 var minors = map[string]struct{ coreDNS, konnectivity, latest, endOfSupport string }{
 	"1.35": {"v1.13.1", "v0.35.0", "v1.35.12", "2027-02-28"},
 	"1.36": {"v1.14.2", "v0.36.0", "v1.36.8", "2027-06-28"},
@@ -43,8 +40,7 @@ var minors = map[string]struct{ coreDNS, konnectivity, latest, endOfSupport stri
 // (https://github.com/gardener/etcd-wrapper/blob/v0.8.4/go.mod#L10).
 const EtcdVersion = "v3.5.27"
 
-// EtcdArchives are the sums of what test/etcdbinary fetches, from the release's
-// SHA256SUMS.
+// EtcdArchives are the sums of what test/etcdbinary fetches, from the release's SHA256SUMS.
 var EtcdArchives = map[string]string{
 	"etcd-v3.5.27-darwin-amd64.zip":   "7e1655623b7c14cb5f3a20be7ff7bed1a61109aed4398b8be677fd9fc016c2e0",
 	"etcd-v3.5.27-darwin-arm64.zip":   "1b00a9739b8874e310d799a5cad1fae41a3af9387752fb4211946ee08b267ab4",
@@ -52,8 +48,8 @@ var EtcdArchives = map[string]string{
 	"etcd-v3.5.27-linux-arm64.tar.gz": "1277309f540c5a0329c428f95455c9f76d24f768c8d28fd2753e891c379053fa",
 }
 
-// EtcdImage runs the etcd of a minor step's rehearsal, which needs the etcdctl
-// and the etcdutl in it (https://github.com/etcd-io/etcd/releases/tag/v3.5.27).
+// EtcdImage runs the etcd of a minor step's rehearsal, which needs the etcdctl and the etcdutl in it
+// (https://github.com/etcd-io/etcd/releases/tag/v3.5.27).
 const EtcdImage = "gcr.io/etcd-development/etcd:" + EtcdVersion + "@sha256:8e402d61918b1d847c322c8eb11541884d76f3dbcc267afd98347493269bd007"
 
 func For(version string) (Images, bool) {

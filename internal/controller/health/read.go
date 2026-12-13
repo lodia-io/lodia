@@ -167,14 +167,12 @@ type nodeCondition struct {
 
 func nodeConditionOf(data []byte) (nodeCondition, error) {
 	var c nodeCondition
-	// Kept raw until the type is known: in a condition of another type they may
-	// hold anything.
+	// Kept raw until the type is known: in a condition of another type they may hold anything.
 	var status, since []byte
 	err := jsonscan.Walk("a condition", data, func(key, value []byte) (err error) {
 		switch string(key) {
 		case "type":
-			// The API server accepts a type of any length, so a longer one is another
-			// type and no error.
+			// The API server accepts a type of any length, so a longer one is another type and no error.
 			var s string
 			s, err = jsonscan.Word("status.conditions.type", value, tenantclient.MaxWordRaw)
 			c.Type = corev1.NodeConditionType(s)

@@ -24,8 +24,7 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// withheld is what a dump leaves out: a Secret holds credentials, and the
-// CustomResourceDefinitions are the chart's.
+// withheld is what a dump leaves out: a Secret holds credentials, and the CustomResourceDefinitions are the chart's.
 var withheld = []string{"secrets", "customresourcedefinitions.apiextensions.k8s.io"}
 
 func Dump(ctx context.Context, cfg *rest.Config, cluster, dir string) error {

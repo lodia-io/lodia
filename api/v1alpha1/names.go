@@ -11,10 +11,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// The names of the objects in a tenant namespace that an integrator reads, or
-// that a platform keeps free and may back up: each is "<ControlPlane>-<suffix>".
-// The names only Lodia's controllers share are in internal/contract, and a
-// name only its writer uses stays in the writer's package.
+// The names of the objects in a tenant namespace that an integrator reads, or that a platform keeps free and may back up: each is "<ControlPlane>-<suffix>".
+// The names only Lodia's controllers share are in internal/contract, and a name only its writer uses stays in the writer's package.
 
 // Secret is a Secret one controller writes and others read, by its suffix.
 // Each group below is written by PKI, with the keys its readers name.
@@ -30,8 +28,7 @@ const (
 	CACertKey = "ca.crt"
 )
 
-// The certificates, kubernetes.io/tls Secrets: a PEM certificate under
-// TLSCertKey and its key under TLSPrivateKeyKey.
+// The certificates, kubernetes.io/tls Secrets: a PEM certificate under TLSCertKey and its key under TLSPrivateKeyKey.
 const (
 	KubeletSignerSecret          Secret = "kubelet-signer"
 	APIServerServingSecret       Secret = "apiserver-serving"
@@ -44,22 +41,15 @@ const (
 	TLSPrivateKeyKey = corev1.TLSPrivateKeyKey
 )
 
-// The in-cluster tunnel's Secrets, which PKI writes for a ControlPlane with
-// endpoint.gateway only: TunnelServingSecret, from the cluster CA, which the
-// tunnel sidecar in every API server pod serves; TunnelCASecret, the CA of the
-// tunnel's clients under CACertKey, which the sidecar requires a client
-// certificate of; TunnelClientSecret, that client certificate, which Tenant
-// delivers to apiserver-proxy and Health presents.
+// The in-cluster tunnel's Secrets, which PKI writes for a ControlPlane with endpoint.gateway only: TunnelServingSecret, from the cluster CA, which the tunnel sidecar in every API server pod serves; TunnelCASecret, the CA of the tunnel's clients under CACertKey, which the sidecar requires a client certificate of; TunnelClientSecret, that client certificate, which Tenant delivers to apiserver-proxy and Health presents.
 const (
 	TunnelServingSecret Secret = "tunnel-serving"
 	TunnelCASecret      Secret = "tunnel-ca"
 	TunnelClientSecret  Secret = "tunnel-client"
 )
 
-// The kubeconfigs, under KubeconfigKey. A component's names its certificate,
-// key and CA as the files TLSCertKey, TLSPrivateKeyKey and CACertKey beside
-// it in the same Secret, which is mounted whole; Lodia's and the admin's
-// embed them.
+// The kubeconfigs, under KubeconfigKey.
+// A component's names its certificate, key and CA as the files TLSCertKey, TLSPrivateKeyKey and CACertKey beside it in the same Secret, which is mounted whole; Lodia's and the admin's embed them.
 const (
 	KonnectivityKubeconfigSecret      Secret = "konnectivity-kubeconfig"
 	ControllerManagerKubeconfigSecret Secret = "controller-manager-kubeconfig"
@@ -70,8 +60,7 @@ const (
 	KubeconfigKey = "kubeconfig"
 )
 
-// The ServiceAccount signing key, PEM under SigningKeyKey, which the
-// lodia-signer sidecar reads.
+// The ServiceAccount signing key, PEM under SigningKeyKey, which the lodia-signer sidecar reads.
 const (
 	ServiceAccountKeysSecret Secret = "sa-keys"
 
@@ -91,99 +80,60 @@ const EtcdBackupSecret Secret = "etcd-backup"
 // Name is the Secret's name for a ControlPlane.
 func (s Secret) Name(controlPlane string) string { return controlPlane + "-" + string(s) }
 
-// APIServerServiceName is the API server's in-namespace Service, which
-// Workloads writes and PKI names in certificates and kubeconfigs.
+// APIServerServiceName is the API server's in-namespace Service, which Workloads writes and PKI names in certificates and kubeconfigs.
 func APIServerServiceName(controlPlane string) string { return controlPlane + "-kube-apiserver" }
 
-// KonnectivityServiceName is konnectivity-server's Service, which Workloads
-// writes and which publishes the API server's pods before they are ready, so
-// that the agents reach a new pod's konnectivity-server before its
-// kube-apiserver serves.
+// KonnectivityServiceName is konnectivity-server's Service, which Workloads writes and which publishes the API server's pods before they are ready, so that the agents reach a new pod's konnectivity-server before its kube-apiserver serves.
 func KonnectivityServiceName(controlPlane string) string { return controlPlane + "-konnectivity" }
 
-// APIServerServiceURL is the address of APIServerServiceName's Service as the
-// pods of the namespace resolve it, which PKI's kubeconfigs dial and Health
-// probes.
+// APIServerServiceURL is the address of APIServerServiceName's Service as the pods of the namespace resolve it, which PKI's kubeconfigs dial and Health probes.
 func APIServerServiceURL(namespace, controlPlane string) string {
 	return "https://" + APIServerServiceName(controlPlane) + "." + namespace + ".svc:" + strconv.Itoa(APIServerServicePort)
 }
 
-// PreUpgradeBackupName is "<ControlPlane>-pre-upgrade-v<minor>-<UID>", the
-// Backup Lifecycle takes before a minor step to minor (1.37). A ControlPlane
-// steps to a minor once, so the name holds for every patch that step may go to.
-// A Backup outlives its source, so the UID keeps a predecessor's of the same
-// name from standing in for this ControlPlane's.
+// PreUpgradeBackupName is "<ControlPlane>-pre-upgrade-v<minor>-<UID>", the Backup Lifecycle takes before a minor step to minor (1.37).
+// A ControlPlane steps to a minor once, so the name holds for every patch that step may go to.
+// A Backup outlives its source, so the UID keeps a predecessor's of the same name from standing in for this ControlPlane's.
 func PreUpgradeBackupName(controlPlane, minor string, uid types.UID) string {
 	return controlPlane + "-pre-upgrade-v" + minor + "-" + string(uid)
 }
 
-// BackupEncryptionConfigSecretName is "<Backup>.encryption-config": the
-// union of the source's encryption keys when the Backup was sealed, under
-// EncryptionConfigKey, immutable and owned by the Backup, which the backup
-// reconciler writes and PKI copies into each ControlPlane restored from it.
+// BackupEncryptionConfigSecretName is "<Backup>.encryption-config": the union of the source's encryption keys when the Backup was sealed, under EncryptionConfigKey, immutable and owned by the Backup, which the backup reconciler writes and PKI copies into each ControlPlane restored from it.
 func BackupEncryptionConfigSecretName(backup string) string { return backup + ".encryption-config" }
 
-// KubeconfigRequestPolicy names both the ValidatingAdmissionPolicy that
-// decides who may create a KubeconfigRequest and its binding, which the chart
-// writes and the kubeconfig request reconciler of PKI reads.
+// KubeconfigRequestPolicy names both the ValidatingAdmissionPolicy that decides who may create a KubeconfigRequest and its binding, which the chart writes and the kubeconfig request reconciler of PKI reads.
 const KubeconfigRequestPolicy = "kubeconfigrequests.lodia.io"
 
-// CredentialRotationPolicy names both the ValidatingAdmissionPolicy that
-// decides who may create a CredentialRotation, who may change its spec and
-// whether its DecidedUIDAnnotation may change, and its binding, which the
-// chart writes.
+// CredentialRotationPolicy names both the ValidatingAdmissionPolicy that decides who may create a CredentialRotation, who may change its spec and whether its DecidedUIDAnnotation may change, and its binding, which the chart writes.
 const CredentialRotationPolicy = "credentialrotations.lodia.io"
 
-// The values beside the names that one controller renders and another relies
-// on.
+// The values beside the names that one controller renders and another relies on.
 const (
-	// APIServerServicePort is APIServerServiceName's port for the API server,
-	// which PKI's kubeconfigs dial.
+	// APIServerServicePort is APIServerServiceName's port for the API server, which PKI's kubeconfigs dial.
 	APIServerServicePort = 443
 
-	// APIServerComponent is the ComponentLabel of the API server's pods,
-	// which Workloads writes and the Datastore controller's etcd
-	// NetworkPolicy admits, and the name of the API server's container, which
-	// a platform's log collector selects the tenant's logs by.
+	// APIServerComponent is the ComponentLabel of the API server's pods, which Workloads writes and the Datastore controller's etcd NetworkPolicy admits, and the name of the API server's container, which a platform's log collector selects the tenant's logs by.
 	APIServerComponent = "kube-apiserver"
 
-	// ControllerManagerComponent is the ComponentLabel of the controller
-	// manager's pods and Deployment and the name of its container, which
-	// Workloads writes and a platform's log collector selects the tenant's
-	// logs by.
+	// ControllerManagerComponent is the ComponentLabel of the controller manager's pods and Deployment and the name of its container, which Workloads writes and a platform's log collector selects the tenant's logs by.
 	ControllerManagerComponent = "kube-controller-manager"
 
-	// SchedulerComponent is the ComponentLabel of the scheduler's pods and
-	// Deployment and the name of its container, which Workloads writes and a
-	// platform's log collector selects the tenant's logs by.
+	// SchedulerComponent is the ComponentLabel of the scheduler's pods and Deployment and the name of its container, which Workloads writes and a platform's log collector selects the tenant's logs by.
 	SchedulerComponent = "kube-scheduler"
 
-	// AuditContainer is the name of the API server pod's sidecar that copies
-	// the audit log to its own stdout, which runs with apiServer.audit and
-	// carries the audit events and the copier's gap records; Workloads
-	// writes it and a platform's log collector selects the tenant's audit
-	// events by it.
+	// AuditContainer is the name of the API server pod's sidecar that copies the audit log to its own stdout, which runs with apiServer.audit and carries the audit events and the copier's gap records; Workloads writes it and a platform's log collector selects the tenant's audit events by it.
 	AuditContainer = "audit"
 
-	// RehearsalComponent is the ComponentLabel of the copy of the API
-	// server that rehearses a minor step, which Workloads writes and the
-	// Datastore controller's etcd NetworkPolicy admits; nothing else selects
-	// it.
+	// RehearsalComponent is the ComponentLabel of the copy of the API server that rehearses a minor step, which Workloads writes and the Datastore controller's etcd NetworkPolicy admits; nothing else selects it.
 	RehearsalComponent = "rehearsal"
 
-	// DefaultAdvertiseAddress is the API server's advertise address where
-	// apiserver-proxy runs, when apiServer.advertiseAddress names none and the
-	// first service range is IPv4, which Workloads renders and publishes as
-	// status.endpoint.inCluster; the schema names it too. It can never change:
-	// no spec records it, so loadBalancer tenants would move at once, and
-	// gateway tenants once their status is lost.
+	// DefaultAdvertiseAddress is the API server's advertise address where apiserver-proxy runs, when apiServer.advertiseAddress names none and the first service range is IPv4, which Workloads renders and publishes as status.endpoint.inCluster; the schema names it too.
+	// It can never change: no spec records it, so loadBalancer tenants would move at once, and gateway tenants once their status is lost.
 	DefaultAdvertiseAddress = "240.0.0.1"
 )
 
-// NodeProxy is whether apiserver-proxy runs on the tenant's nodes for its
-// pods: in gateway mode, and in loadBalancer mode unless host is an IP
-// address. The schema spells it from the spec in apiServer.advertiseAddress's
-// rules.
+// NodeProxy is whether apiserver-proxy runs on the tenant's nodes for its pods: in gateway mode, and in loadBalancer mode unless host is an IP address.
+// The schema spells it from the spec in apiServer.advertiseAddress's rules.
 func (e Endpoint) NodeProxy() bool {
 	if e.Gateway != (GatewayEndpoint{}) {
 		return true
@@ -203,9 +153,7 @@ func (lb LoadBalancerEndpoint) KonnectivityHost() EndpointHost {
 	return lb.Konnectivity.Host
 }
 
-// AdvertiseAddress is the address apiserver-proxy owns on every node where
-// it runs: apiServer.advertiseAddress, else DefaultAdvertiseAddress; empty
-// where it does not run.
+// AdvertiseAddress is the address apiserver-proxy owns on every node where it runs: apiServer.advertiseAddress, else DefaultAdvertiseAddress; empty where it does not run.
 func (s ControlPlaneSpec) AdvertiseAddress() string {
 	if !s.Endpoint.NodeProxy() {
 		return ""

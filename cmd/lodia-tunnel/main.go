@@ -1,11 +1,13 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Command lodia-tunnel is several small programs in one image. The modes serve,
-// addr, proxy and probe are the way of a tenant's pods to their API
-// (docs/decisions/apiserver-proxy.md). The gate waits for konnectivity's agents
-// (docs/decisions/konnectivity.md), audit copies the audit log
-// (docs/decisions/audit.md), and discovery serves the public discovery
+// Command lodia-tunnel is several small programs in one image.
+// The modes serve, addr, proxy and probe are the way of a tenant's pods to their API (docs/decisions/apiserver-proxy.md).
+// The gate waits for konnectivity's agents
+// (docs/decisions/konnectivity.md),
+// audit copies the audit log
+// (docs/decisions/audit.md),
+// and discovery serves the public discovery
 // (docs/decisions/public-discovery.md).
 package main
 
@@ -46,9 +48,8 @@ const (
 var terminationLog = "/dev/termination-log"
 
 func main() {
-	// First of all, since even a panic goes to stderr, which the container runtime
-	// logs among the events on stdout. Without the file audit copies all the same:
-	// a copier that never starts keeps its API server's replica unready.
+	// First of all, since even a panic goes to stderr, which the container runtime logs among the events on stdout.
+	// Without the file audit copies all the same: a copier that never starts keeps its API server's replica unready.
 	if len(os.Args) > 1 && os.Args[1] == "audit" {
 		_ = redirectStderr(terminationLog)
 	}
@@ -165,8 +166,7 @@ func probe(ctx context.Context, args []string, stderr io.Writer, log *slog.Logge
 	return 0
 }
 
-// gate exits 0 on every path: one that fails keeps kube-apiserver from
-// starting.
+// gate exits 0 on every path: one that fails keeps kube-apiserver from starting.
 func gate(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger) int {
 	flags := newFlags("gate", stderr)
 	kubeconfig := flags.String("kubeconfig", "", "konnectivity-server's kubeconfig, which names its certificate files relative to itself; the agents are read through it. Required.")

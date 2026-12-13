@@ -18,8 +18,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// Location is where an Etcd rendered from backup would put cp's snapshots. It
-// names no class.
+// Location is where an Etcd rendered from backup would put cp's snapshots. It names no class.
 func (e *Engine) Location(cp *lodiav1alpha1.ControlPlane, backup lodiav1alpha1.EtcdBackup, namespaceUID types.UID) lodiav1alpha1.SnapshotLocation {
 	return *(&Store{etcd: &druidv1alpha1.Etcd{Spec: druidv1alpha1.EtcdSpec{Backup: druidv1alpha1.BackupSpec{Store: store(cp, backup, namespaceUID)}}}}).Snapshots()
 }
@@ -43,25 +42,20 @@ func (e *Engine) CopyGone(ctx context.Context, c client.Client, reader client.Re
 	return false, nil
 }
 
-// Writers are the Jobs and pods that may still write into a store for the Etcd
-// and the copy tasks of these names. The cache holds none of them, so reader
-// must not be it.
+// Writers are the Jobs and pods that may still write into a store for the Etcd and the copy tasks of these names.
+// The cache holds none of them, so reader must not be it.
 func (e *Engine) Writers(ctx context.Context, reader client.Reader, namespace string, names ...string) ([]string, error) {
 	var writers []string
 	for _, name := range names {
-		// What etcd-druid puts on the members, and on a compaction or copy Job
-		// and its pods
-		// (etcd-druid@v0.39.2 api/core/v1alpha1/helper.go#L284-L289,
-		// internal/controller/compaction/reconciler.go#L716-L724,
-		// internal/controller/etcdcopybackupstask/reconciler.go#L389-L396).
+		// What etcd-druid puts on the members, and on a compaction or copy Job and its pods
+		// (etcd-druid@v0.39.2 api/core/v1alpha1/helper.go#L284-L289, internal/controller/compaction/reconciler.go#L716-L724, internal/controller/etcdcopybackupstask/reconciler.go#L389-L396).
 		labels := client.MatchingLabels{druidv1alpha1.LabelManagedByKey: druidv1alpha1.LabelManagedByValue, druidv1alpha1.LabelPartOfKey: name}
 		jobs := &batchv1.JobList{}
 		if err := reader.List(ctx, jobs, client.InNamespace(namespace), labels); err != nil {
 			return nil, fmt.Errorf("list the Jobs of %s: %w", name, err)
 		}
 		for _, job := range jobs.Items {
-			// One that is being deleted makes no more pods
-			// (kubernetes@v1.37.3 pkg/controller/job/job_controller.go#L1139).
+			// One that is being deleted makes no more pods (kubernetes@v1.37.3 pkg/controller/job/job_controller.go#L1139).
 			if job.DeletionTimestamp.IsZero() {
 				writers = append(writers, "Job "+job.Name)
 			}

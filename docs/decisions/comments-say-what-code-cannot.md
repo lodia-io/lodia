@@ -11,7 +11,9 @@ Decided 2026-12-13.
 - A test needs none: its name and its messages say what it holds.
 - A claim about Kubernetes, etcd or a neighbour keeps its source, at a version.
 - `test/docs` fails on a sentence of more than 30 words and on a comment of more than 80, links not counted.
-- The comments of `api/v1alpha1` are the API reference, which `kubectl explain` prints, so they are not held to this.
+- A line of a comment breaks only between sentences, and short sentences share one.
+  A link of a long sentence stands on a line of its own.
+- The comments of `api/v1alpha1` are the API reference, which `kubectl explain` prints, so they may be longer.
 
 ## Why
 
@@ -21,6 +23,7 @@ Decided 2026-12-13.
   Only 3% stood inside a function, where Cluster API has half of its own.
 - A paragraph that retells the code goes stale without a failing test.
 - A limit that a test holds keeps comments short when nobody remembers why they are, as it does for [the docs](documentation-site.md).
+- The lines of the code have no limit here, and a comment broken at 80 columns left a word or two alone on many a line.
 
 ## Rejected
 
@@ -36,5 +39,5 @@ Decided 2026-12-13.
 
 ## Code
 
-- `test/docs/comments_test.go` — the limits.
+- `test/docs/comments_test.go` — the limits, and where a line breaks.
 - `.claude/rules/comments.md` — the rule for whoever writes one.

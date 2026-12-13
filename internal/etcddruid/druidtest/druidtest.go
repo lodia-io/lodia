@@ -1,8 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package druidtest writes what etcd-druid v0.39.2 writes, for tests that run
-// no etcd-druid. The paths in its comments are of that version.
+// Package druidtest writes what etcd-druid v0.39.2 writes, for tests that run no etcd-druid.
+// The paths in its comments are of that version.
 package druidtest
 
 import (
@@ -51,20 +51,14 @@ func CRDs() ([]*apiextensionsv1.CustomResourceDefinition, error) {
 
 type Option func(etcd string, generation int64, s *druidv1alpha1.EtcdStatus)
 
-// SetStatus writes the status of an Etcd that etcd-druid has reconciled, with
-// one member that is ready, and then applies the options.
+// SetStatus writes the status of an Etcd that etcd-druid has reconciled, with one member that is ready, and then applies the options.
 func SetStatus(ctx context.Context, c client.Client, namespace, cp string, options ...Option) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		etcd := &druidv1alpha1.Etcd{}
 		if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: contract.EtcdName(cp)}, etcd); err != nil {
 			return err
 		}
-		// etcd-druid stamps the generation
-		// (internal/controller/etcd/reconcile_complete.go#L33-L41), counts the
-		// StatefulSet's pods
-		// (internal/controller/etcd/reconcile_status.go#L70-L92) and lists the
-		// members by their Leases
-		// (internal/health/etcdmember/check_ready.go#L59-L111).
+		// etcd-druid stamps the generation (internal/controller/etcd/reconcile_complete.go#L33-L41), counts the StatefulSet's pods (internal/controller/etcd/reconcile_status.go#L70-L92) and lists the members by their Leases (internal/health/etcdmember/check_ready.go#L59-L111).
 		etcd.Status = druidv1alpha1.EtcdStatus{
 			LastOperation:      etcd.Status.LastOperation,
 			ObservedGeneration: new(etcd.Generation),
@@ -85,9 +79,8 @@ func SetStatus(ctx context.Context, c client.Client, namespace, cp string, optio
 	})
 }
 
-// synced are the conditions of etcd-druid's checks
-// (internal/health/status/check.go#L36-L44). Each keeps its transition time
-// while its status holds (internal/health/condition/builder.go#L91-L117).
+// synced are the conditions of etcd-druid's checks (internal/health/status/check.go#L36-L44).
+// Each keeps its transition time while its status holds (internal/health/condition/builder.go#L91-L117).
 func synced(etcd *druidv1alpha1.Etcd) []druidv1alpha1.Condition {
 	now := metav1.Now()
 	condition := func(conditionType druidv1alpha1.ConditionType, status druidv1alpha1.ConditionStatus, reason, message string) druidv1alpha1.Condition {
@@ -104,8 +97,7 @@ func synced(etcd *druidv1alpha1.Etcd) []druidv1alpha1.Condition {
 		condition(druidv1alpha1.ConditionTypeDataVolumesReady, druidv1alpha1.ConditionTrue, "NoWarningsFoundForDataVolumes", "No warning events found for PVCs used by StatefulSet "+etcd.Namespace+"/"+etcd.Name),
 		condition(druidv1alpha1.ConditionTypeReady, druidv1alpha1.ConditionTrue, "Quorate", "The majority of ETCD members is ready"),
 	}
-	// Only with a store
-	// (internal/health/condition/check_backup_ready.go#L43-L47).
+	// Only with a store (internal/health/condition/check_backup_ready.go#L43-L47).
 	if store := etcd.Spec.Backup.Store; store != nil && ptr.Deref(store.Provider, "") != "" {
 		conditions = append(conditions, condition(druidv1alpha1.ConditionTypeBackupReady, druidv1alpha1.ConditionTrue, "BackupSucceeded", "Snapshot backup succeeded"))
 	}
@@ -120,8 +112,7 @@ func put(s *druidv1alpha1.EtcdStatus, condition druidv1alpha1.Condition) {
 	s.Conditions = append(s.Conditions, condition)
 }
 
-// Members has the Etcd Ready only while every pod is
-// (internal/controller/etcd/reconcile_status.go#L73-L78).
+// Members has the Etcd Ready only while every pod is (internal/controller/etcd/reconcile_status.go#L73-L78).
 func Members(replicas, ready int32) Option {
 	return func(_ string, _ int64, s *druidv1alpha1.EtcdStatus) {
 		s.Replicas, s.CurrentReplicas, s.ReadyReplicas, s.Ready = replicas, replicas, ready, new(ready == replicas)
@@ -139,8 +130,7 @@ func Member(ordinal int, status druidv1alpha1.EtcdMemberConditionStatus, reason 
 	}
 }
 
-// Unlisted is for a member that never renewed its Lease
-// (internal/health/etcdmember/check_ready.go#L70-L78).
+// Unlisted is for a member that never renewed its Lease (internal/health/etcdmember/check_ready.go#L70-L78).
 func Unlisted(ordinal int) Option {
 	return func(etcd string, _ int64, s *druidv1alpha1.EtcdStatus) {
 		name := etcd + "-" + strconv.Itoa(ordinal)
@@ -163,8 +153,7 @@ func Observed(generation int64) Option {
 func SyncedAt(at time.Time) Option {
 	return func(_ string, _ int64, s *druidv1alpha1.EtcdStatus) {
 		for i := range s.Conditions {
-			// A sync leaves this one as it was
-			// (internal/health/condition/builder.go#L91-L128).
+			// A sync leaves this one as it was (internal/health/condition/builder.go#L91-L128).
 			if s.Conditions[i].Type != druidv1alpha1.ConditionTypeScaleOperationComplete {
 				s.Conditions[i].LastUpdateTime = metav1.NewTime(at)
 			}
@@ -172,9 +161,8 @@ func SyncedAt(at time.Time) Option {
 	}
 }
 
-// NotAllUpdated is for a member that does not run the spec yet
-// (internal/health/condition/check_all_members_updated.go#L48-L51). The
-// condition was True before, so its transition is at the sync.
+// NotAllUpdated is for a member that does not run the spec yet (internal/health/condition/check_all_members_updated.go#L48-L51).
+// The condition was True before, so its transition is at the sync.
 func NotAllUpdated() Option {
 	return func(_ string, _ int64, s *druidv1alpha1.EtcdStatus) {
 		i := slices.IndexFunc(s.Conditions, func(c druidv1alpha1.Condition) bool {
@@ -185,17 +173,14 @@ func NotAllUpdated() Option {
 	}
 }
 
-// LastError is of the last reconcile
-// (internal/controller/utils/etcdstatus.go#L76-L94).
+// LastError is of the last reconcile (internal/controller/utils/etcdstatus.go#L76-L94).
 func LastError(code druidapicommon.ErrorCode, description string) Option {
 	return func(_ string, _ int64, s *druidv1alpha1.EtcdStatus) {
 		s.LastErrors = []druidapicommon.LastError{{Code: code, Description: description, ObservedAt: metav1.Now()}}
 	}
 }
 
-// Scale is in flight with a reason
-// (internal/controller/etcd/reconcile_scale.go#L51-L96), and completed without
-// one (internal/controller/etcd/reconcile_spec.go#L124-L144).
+// Scale is in flight with a reason (internal/controller/etcd/reconcile_scale.go#L51-L96), and completed without one (internal/controller/etcd/reconcile_spec.go#L124-L144).
 func Scale(reason string) Option {
 	return func(_ string, _ int64, s *druidv1alpha1.EtcdStatus) {
 		complete := druidv1alpha1.Condition{
@@ -209,8 +194,7 @@ func Scale(reason string) Option {
 	}
 }
 
-// BackupReady is etcd-druid's condition
-// (internal/health/condition/check_backup_ready.go#L34-L125).
+// BackupReady is etcd-druid's condition (internal/health/condition/check_backup_ready.go#L34-L125).
 func BackupReady(status druidv1alpha1.ConditionStatus, reason, message string) Option {
 	return func(_ string, _ int64, s *druidv1alpha1.EtcdStatus) {
 		put(s, druidv1alpha1.Condition{
@@ -219,8 +203,7 @@ func BackupReady(status druidv1alpha1.ConditionStatus, reason, message string) O
 	}
 }
 
-// Ready is etcd-druid's condition
-// (internal/health/condition/check_ready.go#L42-L56).
+// Ready is etcd-druid's condition (internal/health/condition/check_ready.go#L42-L56).
 func Ready(quorate bool, transition, update time.Time) druidv1alpha1.Condition {
 	ready := druidv1alpha1.Condition{
 		Type: druidv1alpha1.ConditionTypeReady, Status: druidv1alpha1.ConditionFalse, Reason: "QuorumLost", Message: "The majority of ETCD members is not ready",
@@ -238,8 +221,7 @@ func Condition(condition druidv1alpha1.Condition) Option {
 	}
 }
 
-// Run is what etcd-druid writes at the start and at the end of a spec reconcile
-// (internal/controller/utils/etcdstatus.go#L45-L94).
+// Run is what etcd-druid writes at the start and at the end of a spec reconcile (internal/controller/utils/etcdstatus.go#L45-L94).
 func Run(ctx context.Context, c client.Client, namespace, cp, run string, state druidapicommon.LastOperationState, at time.Time) error {
 	return lastOperation(ctx, c, namespace, cp, druidapicommon.LastOperation{RunID: run, Type: druidv1alpha1.LastOperationTypeReconcile, State: state, Description: "etcd-druid's stand-in", LastUpdateTime: metav1.NewTime(at)})
 }
@@ -253,16 +235,14 @@ func lastOperation(ctx context.Context, c client.Client, namespace, cp string, l
 	return c.Status().Patch(ctx, etcd, client.RawPatch(types.MergePatchType, []byte(`{"status":{"lastOperation":`+string(content)+`}}`)), client.FieldOwner("etcd-druid"))
 }
 
-// Served is the end of a spec reconcile that succeeded
-// (internal/controller/etcd/reconcile_complete.go#L44-L55).
+// Served is the end of a spec reconcile that succeeded (internal/controller/etcd/reconcile_complete.go#L44-L55).
 func Served(ctx context.Context, c client.Client, namespace, cp string) error {
 	etcd := &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdName(cp), Namespace: namespace}}
 	patch := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+druidv1alpha1.DruidOperationAnnotation+`":null}}}`))
 	return c.Patch(ctx, etcd, patch, client.FieldOwner("etcd-druid"))
 }
 
-// FinishSnapshot is the end of an EtcdOpsTask
-// (internal/controller/etcdopstask/utils.go#L86-L97).
+// FinishSnapshot is the end of an EtcdOpsTask (internal/controller/etcdopstask/utils.go#L86-L97).
 func FinishSnapshot(ctx context.Context, c client.Client, namespace, name string, state druidv1alpha1.TaskState, at time.Time) error {
 	task := &druidv1alpha1.EtcdOpsTask{}
 	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, task); err != nil {
@@ -273,8 +253,7 @@ func FinishSnapshot(ctx context.Context, c client.Client, namespace, name string
 	return c.Status().Update(ctx, task)
 }
 
-// StartSnapshot is the admission of an EtcdOpsTask
-// (internal/controller/etcdopstask/utils.go#L91-L94).
+// StartSnapshot is the admission of an EtcdOpsTask (internal/controller/etcdopstask/utils.go#L91-L94).
 func StartSnapshot(ctx context.Context, c client.Client, namespace, name string, at time.Time) error {
 	task := &druidv1alpha1.EtcdOpsTask{}
 	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, task); err != nil {
@@ -284,8 +263,7 @@ func StartSnapshot(ctx context.Context, c client.Client, namespace, name string,
 	return c.Status().Update(ctx, task)
 }
 
-// FinishCopy writes the condition that etcd-druid carries over from the Job
-// (internal/controller/etcdcopybackupstask/reconciler.go#L249-L274).
+// FinishCopy writes the condition that etcd-druid carries over from the Job (internal/controller/etcdcopybackupstask/reconciler.go#L249-L274).
 func FinishCopy(ctx context.Context, c client.Client, namespace, name string, conditionType druidv1alpha1.ConditionType, message string, at time.Time) error {
 	task := &druidv1alpha1.EtcdCopyBackupsTask{}
 	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, task); err != nil {
@@ -298,8 +276,8 @@ func FinishCopy(ctx context.Context, c client.Client, namespace, name string, co
 	return c.Status().Update(ctx, task)
 }
 
-// Etcd stands in for the Datastore controller and not for etcd-druid. Of an
-// Etcd that exists it writes the quota and the resources alone.
+// Etcd stands in for the Datastore controller and not for etcd-druid.
+// Of an Etcd that exists it writes the quota and the resources alone.
 func Etcd(ctx context.Context, c client.Client, namespace, cp string, quota *resource.Quantity, resources corev1.ResourceRequirements) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		etcd := &druidv1alpha1.Etcd{}
@@ -317,8 +295,7 @@ func Etcd(ctx context.Context, c client.Client, namespace, cp string, quota *res
 	})
 }
 
-// MemberPod has the labels of etcd-druid's StatefulSet
-// (internal/component/statefulset/builder.go#L132-L138, #L205-L209).
+// MemberPod has the labels of etcd-druid's StatefulSet (internal/component/statefulset/builder.go#L132-L138, #L205-L209).
 func MemberPod(ctx context.Context, c client.Client, namespace, cp string, ordinal int) (*corev1.Pod, error) {
 	etcd := contract.EtcdName(cp)
 	labels := druidv1alpha1.GetDefaultLabels(metav1.ObjectMeta{Name: etcd})
@@ -326,8 +303,7 @@ func MemberPod(ctx context.Context, c client.Client, namespace, cp string, ordin
 	return runningPod(ctx, c, namespace, etcd+"-"+strconv.Itoa(ordinal), labels)
 }
 
-// CopyPod has etcd-druid's labels, and the task's podLabels over them
-// (internal/controller/etcdcopybackupstask/reconciler.go#L389-L400).
+// CopyPod has etcd-druid's labels, and the task's podLabels over them (internal/controller/etcdcopybackupstask/reconciler.go#L389-L400).
 func CopyPod(ctx context.Context, c client.Client, namespace, task string) (*corev1.Pod, error) {
 	copied := &druidv1alpha1.EtcdCopyBackupsTask{}
 	if err := client.IgnoreNotFound(c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: task}, copied)); err != nil {
@@ -343,8 +319,7 @@ func CopyPod(ctx context.Context, c client.Client, namespace, task string) (*cor
 	return runningPod(ctx, c, namespace, task+"-worker-x1y2z", labels)
 }
 
-// CompactionJob has etcd-druid's labels
-// (internal/controller/compaction/reconciler.go#L716-L724).
+// CompactionJob has etcd-druid's labels (internal/controller/compaction/reconciler.go#L716-L724).
 func CompactionJob(ctx context.Context, c client.Client, namespace, cp string) (*batchv1.Job, error) {
 	etcd := contract.EtcdName(cp)
 	labels := druidv1alpha1.GetDefaultLabels(metav1.ObjectMeta{Name: etcd})
@@ -359,9 +334,7 @@ func CompactionJob(ctx context.Context, c client.Client, namespace, cp string) (
 	return job, c.Create(ctx, job)
 }
 
-// HoldCopy puts etcd-druid's finalizer on a copy task, which stays until its
-// Job is gone
-// (internal/controller/etcdcopybackupstask/reconciler.go#L148-L212).
+// HoldCopy puts etcd-druid's finalizer on a copy task, which stays until its Job is gone (internal/controller/etcdcopybackupstask/reconciler.go#L148-L212).
 func HoldCopy(ctx context.Context, c client.Client, namespace, name string) error {
 	return copyFinalizer(ctx, c, namespace, name, true)
 }
@@ -387,8 +360,7 @@ func copyFinalizer(ctx context.Context, c client.Client, namespace, name string,
 func runningPod(ctx context.Context, c client.Client, namespace, name string, labels map[string]string) (*corev1.Pod, error) {
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: labels},
-		// On a node, so that only a forced deletion or a terminal phase ends
-		// the pod.
+		// On a node, so that only a forced deletion or a terminal phase ends the pod.
 		Spec: corev1.PodSpec{NodeName: "node-1", Containers: []corev1.Container{{Name: "main", Image: "etcd-wrapper"}}},
 	}
 	if err := c.Create(ctx, pod); err != nil {

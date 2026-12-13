@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package tunnel is the way of a tenant's pods to their API
-// (docs/decisions/apiserver-proxy.md): Server runs beside each API server,
-// Address and Proxy on each node.
+// (docs/decisions/apiserver-proxy.md):
+// Server runs beside each API server, Address and Proxy on each node.
 package tunnel
 
 import (

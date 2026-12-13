@@ -1,9 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Command apiloop sends requests to an API server at a fixed rate, on new
-// connections and on reused ones. The e2e suite reads its log
-// (test/e2e/loops.go).
+// Command apiloop sends requests to an API server at a fixed rate, on new connections and on reused ones.
+// The e2e suite reads its log (test/e2e/loops.go).
 package main
 
 import (
@@ -122,8 +121,7 @@ func clients(cfg *rest.Config) (*http.Client, *http.Client, error) {
 		return nil, nil, err
 	}
 	var made []*http.Client
-	// Each has a TLS configuration of its own, since an HTTP/2 transport adds its
-	// protocol to the one that it is given.
+	// Each has a TLS configuration of its own, since an HTTP/2 transport adds its protocol to the one that it is given.
 	for _, transport := range []*http.Transport{
 		{TLSClientConfig: tlsConfig.Clone(), DisableKeepAlives: true},
 		{TLSClientConfig: tlsConfig.Clone(), ForceAttemptHTTP2: true},
@@ -170,7 +168,8 @@ func send(ctx context.Context, c *http.Client, r request, name string, rate int,
 
 // call follows a Retry-After on a 429 or a 5xx, as client-go does
 // (https://github.com/kubernetes/client-go/blob/v0.37.1/rest/with_retry.go#L308-L318),
-// but only once. It also returns the answer that asked for it.
+// but only once.
+// It also returns the answer that asked for it.
 func call(ctx context.Context, c *http.Client, r request, timeout time.Duration) (bool, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -188,8 +187,7 @@ func call(ctx context.Context, c *http.Client, r request, timeout time.Duration)
 	return empty, followed, err
 }
 
-// callOnce says whether a read found the slice empty, and how long a
-// Retry-After asks to wait, or -1.
+// callOnce says whether a read found the slice empty, and how long a Retry-After asks to wait, or -1.
 func callOnce(ctx context.Context, c *http.Client, r request) (bool, time.Duration, error) {
 	method, body := http.MethodGet, io.Reader(nil)
 	if r.patch != nil {

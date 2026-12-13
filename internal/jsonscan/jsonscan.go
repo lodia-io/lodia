@@ -1,11 +1,9 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package jsonscan reads single fields of a JSON document that a hostile server
-// sent. With encoding/json it can take many times its size in memory: each
-// empty object of an array becomes a struct, and each invalid byte of a string
-// three. Here a value is a slice of the document, and a scalar is decoded only
-// within the bound that the caller names.
+// Package jsonscan reads single fields of a JSON document that a hostile server sent.
+// With encoding/json it can take many times its size in memory: each empty object of an array becomes a struct, and each invalid byte of a string three.
+// Here a value is a slice of the document, and a scalar is decoded only within the bound that the caller names.
 //
 // A function may panic on a document for which json.Valid is false.
 package jsonscan
@@ -20,8 +18,8 @@ import (
 	"unicode/utf8"
 )
 
-// MaxKey bounds a key with an escape, which has to be decoded to be compared. A
-// longer one names no field that a caller reads.
+// MaxKey bounds a key with an escape, which has to be decoded to be compared.
+// A longer one names no field that a caller reads.
 const MaxKey = 256
 
 // TooLong says nothing of the value, which a hostile server chose.
@@ -75,9 +73,8 @@ func Head(field string, value []byte, most int) (string, error) {
 	}
 	raw := value[1 : len(value)-1]
 	end := 0
-	// Each token, a byte or an escape, decodes to one byte at least. The few more
-	// keep a rune or an escaped pair that this cut splits past the end of what is
-	// returned.
+	// Each token, a byte or an escape, decodes to one byte at least.
+	// The few more keep a rune or an escaped pair that this cut splits past the end of what is returned.
 	for tokens := 0; end < len(raw) && tokens < most+utf8.UTFMax; tokens++ {
 		switch {
 		case raw[end] != '\\':
@@ -102,8 +99,7 @@ func Head(field string, value []byte, most int) (string, error) {
 	return strings.Clone(s[:cut]), nil
 }
 
-// Word is Text for a field that the caller only compares with words: a longer
-// string is none of them, and no error.
+// Word is Text for a field that the caller only compares with words: a longer string is none of them, and no error.
 func Word(field string, value []byte, most int) (string, error) {
 	if value[0] == '"' && !Within(value, most) {
 		return "", nil
@@ -137,8 +133,8 @@ func Boolean(field string, value []byte) (*bool, error) {
 	return nil, NotA(field, "a boolean")
 }
 
-// Walk visits the members of an object. A json.Decoder would copy each value
-// into a buffer of its own, and a value may be most of the document.
+// Walk visits the members of an object.
+// A json.Decoder would copy each value into a buffer of its own, and a value may be most of the document.
 func Walk(field string, data []byte, visit func(key, value []byte) error) error {
 	switch {
 	case Null(data):

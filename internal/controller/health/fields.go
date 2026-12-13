@@ -29,8 +29,7 @@ func optionalText(field string, value []byte, most int) (*string, error) {
 	return &s, err
 }
 
-// timeOf stands in for the UnmarshalJSON of metav1.Time and metav1.MicroTime,
-// which hand any token, an object included, to encoding/json.
+// timeOf stands in for the UnmarshalJSON of metav1.Time and metav1.MicroTime, which hand any token, an object included, to encoding/json.
 func timeOf(field string, value []byte, layout string) (time.Time, error) {
 	switch {
 	case jsonscan.Null(value):

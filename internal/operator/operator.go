@@ -59,8 +59,7 @@ func Scheme() *runtime.Scheme {
 	return scheme
 }
 
-// Served is what the management cluster served when the operator started, of
-// the kinds that Lodia can do without.
+// Served is what the management cluster served when the operator started, of the kinds that Lodia can do without.
 type Served struct {
 	GatewayAPI           bool
 	BackendTrafficPolicy bool
@@ -80,8 +79,7 @@ func Discover(cfg *rest.Config) (Served, error) {
 		if meta.IsNoMatchError(err) {
 			return false, nil
 		}
-		// Not taken for a kind that is not served: after a blip of the API server the
-		// operator would do without it until it restarts.
+		// Not taken for a kind that is not served: after a blip of the API server the operator would do without it until it restarts.
 		if err != nil {
 			return false, fmt.Errorf("discover %s: %w", kind.Kind, err)
 		}
@@ -104,9 +102,8 @@ func Discover(cfg *rest.Config) (Served, error) {
 	return s, nil
 }
 
-// Cache holds Lodia's own kinds, TLSRoutes and Gateways whole, and never the
-// data of a Secret, whichever informer reads it. Of any other kind it holds what
-// carries Lodia's label, but for the two exceptions below.
+// Cache holds Lodia's own kinds, TLSRoutes and Gateways whole, and never the data of a Secret, whichever informer reads it.
+// Of any other kind it holds what carries Lodia's label, but for the two exceptions below.
 func Cache(gatewayAPI bool, published DiscoveryConfig) (cache.Options, error) {
 	labelled, err := labels.NewRequirement(lodiav1alpha1.ControlPlaneLabel, selection.Exists, nil)
 	if err != nil {
@@ -118,8 +115,7 @@ func Cache(gatewayAPI bool, published DiscoveryConfig) (cache.Options, error) {
 	}
 	everything := cache.ByObject{Label: labels.Everything()}
 	byObject := map[client.Object]cache.ByObject{
-		// The copies that rehearse an upgrade alone. A cached list of a control
-		// plane's other Pods is empty, without an error.
+		// The copies that rehearse an upgrade alone. A cached list of a control plane's other Pods is empty, without an error.
 		&corev1.Pod{}:                       {Label: labels.NewSelector().Add(*labelled, *rehearsals)},
 		&lodiav1alpha1.ControlPlane{}:       everything,
 		&lodiav1alpha1.DatastoreClass{}:     everything,
@@ -132,8 +128,7 @@ func Cache(gatewayAPI bool, published DiscoveryConfig) (cache.Options, error) {
 		byObject[&gatewayv1.TLSRoute{}] = everything
 		byObject[&gatewayv1.Gateway{}] = everything
 	}
-	// By name, since they carry no label. The chart grants the read of these two
-	// only with a URL.
+	// By name, since they carry no label. The chart grants the read of these two only with a URL.
 	if published.URL != "" {
 		named := cache.ByObject{Label: labels.Everything(), Field: fields.OneTermEqualSelector("metadata.name", discovery.PolicyName(published.Namespace))}
 		byObject[&admissionregistrationv1.ValidatingAdmissionPolicy{}] = named
@@ -175,8 +170,7 @@ type Inputs struct {
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
-// Sources is where the metrics find what no status holds: what controllers keep
-// in memory, and the etcds.
+// Sources is where the metrics find what no status holds: what controllers keep in memory, and the etcds.
 type Sources struct {
 	Health *health.Reconciler
 	Nodes  *health.NodesReconciler
@@ -198,9 +192,8 @@ type controllers struct {
 	rehearsal *workloads.RehearsalReconciler
 }
 
-// storeCalls is for the Datastore controller and the backup reconciler
-// together. It is below the workers of either, so that a store that hangs, or a
-// namespace of tenants deleted at once, leaves workers for the others.
+// storeCalls is for the Datastore controller and the backup reconciler together.
+// It is below the workers of either, so that a store that hangs, or a namespace of tenants deleted at once, leaves workers for the others.
 const storeCalls = 3
 
 func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
@@ -256,8 +249,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 }
 
 func Setup(mgr ctrl.Manager, in Inputs) (*Sources, error) {
-	// The fences of Workloads and Lifecycle need client-go's informers to apply
-	// the changes of a kind in order.
+	// The fences of Workloads and Lifecycle need client-go's informers to apply the changes of a kind in order.
 	if err := fence.Ordered(features.FeatureGates()); err != nil {
 		return nil, err
 	}
@@ -306,9 +298,7 @@ func Setup(mgr ctrl.Manager, in Inputs) (*Sources, error) {
 	return &Sources{Health: c.health, Nodes: c.nodes, Etcd: c.sampler, Druid: c.sampler.Druid}, nil
 }
 
-// Metrics returns a collector that cmd/lodia registers, and not Setup:
-// controller-runtime's registry is global, and tests run Setup for many
-// managers in one process.
+// Metrics returns a collector that cmd/lodia registers, and not Setup: controller-runtime's registry is global, and tests run Setup for many managers in one process.
 func Metrics(reader client.Reader, elected <-chan struct{}, in Inputs, sources *Sources) (*metrics.Collector, error) {
 	revision, err := in.Revision()
 	if err != nil {
@@ -325,8 +315,8 @@ func newLifecycle(c client.Client, reader client.Reader, cfg Config, statusSync 
 		Client: c, Reader: reader, Clock: clock.RealClock{}, Revision: revision,
 		MaxConcurrentRollouts:   cfg.Fleet.MaxConcurrentRollouts,
 		MaxConcurrentRehearsals: cfg.Fleet.MaxConcurrentRehearsals,
-		// As long as Health takes to turn Reachable False, and then etcd-druid to
-		// report the loss of a member (docs/decisions/release-by-grant.md).
+		// As long as Health takes to turn Reachable False, and then etcd-druid to report the loss of a member
+		// (docs/decisions/release-by-grant.md).
 		Settling: time.Duration(cfg.Health.FailureThreshold)*(cfg.Health.Period.Duration+healthTimeout) + statusSync,
 	}
 }

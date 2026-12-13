@@ -16,8 +16,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// Lagging is a cache's NewInformer under which the ControlPlanes in the cache,
-// and no other kind, are always lag behind the API server.
+// Lagging is a cache's NewInformer under which the ControlPlanes in the cache, and no other kind, are always lag behind the API server.
 func Lagging(lag time.Duration) func(toolscache.ListerWatcher, runtime.Object, time.Duration, toolscache.Indexers) toolscache.SharedIndexInformer {
 	return func(lw toolscache.ListerWatcher, obj runtime.Object, resync time.Duration, indexers toolscache.Indexers) toolscache.SharedIndexInformer {
 		if listWatch, ok := lw.(*toolscache.ListWatch); ok {

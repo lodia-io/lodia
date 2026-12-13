@@ -28,9 +28,7 @@ type conn interface {
 	CloseWrite() error
 }
 
-// splice copies between the connection that a hop accepted, downstream, and the
-// one that it dialed, upstream, until both directions end, and returns the
-// first failure.
+// splice copies between the connection that a hop accepted, downstream, and the one that it dialed, upstream, until both directions end, and returns the first failure.
 func splice(ctx context.Context, log *slog.Logger, downstream, upstream conn) error {
 	var once sync.Once
 	var failure error
@@ -51,8 +49,8 @@ func splice(ctx context.Context, log *slog.Logger, downstream, upstream conn) er
 			failed, copyErr := copyAll(dst, src, srcIsDownstream, &answered)
 			switch {
 			case copyErr != nil:
-			// The pod has given up: a TLS client does not half-close before its
-			// handshake has an answer. An upstream that never answers would hold both.
+			// The pod has given up: a TLS client does not half-close before its handshake has an answer.
+			// An upstream that never answers would hold both.
 			case srcIsDownstream && !answered.Load():
 				finish(nil)
 			default:
@@ -64,9 +62,8 @@ func splice(ctx context.Context, log *slog.Logger, downstream, upstream conn) er
 		downstreamFailed := srcFailed == srcIsDownstream
 		switch {
 		case err == nil:
-		// Downstream the peer chose to end its connection, and a hop further down
-		// logs its own cause. Upstream a TLS session ends so against a peer that
-		// closed first.
+		// Downstream the peer chose to end its connection, and a hop further down logs its own cause.
+		// Upstream a TLS session ends so against a peer that closed first.
 		case peerGone(err) && (downstreamFailed || ended.Load()):
 			finish(nil)
 		default:
@@ -95,8 +92,7 @@ func copyAll(dst, src conn, srcIsDownstream bool, answered *atomic.Bool) (srcFai
 		}
 		return n, err
 	}
-	// Both are wrapped to hide ReadFrom and WriteTo, by which a TCP connection
-	// would copy with a 32 KiB buffer of its own.
+	// Both are wrapped to hide ReadFrom and WriteTo, by which a TCP connection would copy with a 32 KiB buffer of its own.
 	_, err = io.CopyBuffer(struct{ io.Writer }{dst}, readerFunc(read), *buf)
 	return readErr != nil && errors.Is(err, readErr), err
 }

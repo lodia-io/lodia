@@ -1,8 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package fence lets a controller check a cached list before it writes, and
-// still see every write that was made before its own.
+// Package fence lets a controller check a cached list before it writes, and still see every write that was made before its own.
 package fence
 
 import (
@@ -25,23 +24,19 @@ const (
 	pollEvery  = 5 * time.Millisecond
 )
 
-// A Fence lets one check and its write run at a time, and Wrote waits for the
-// cache to show the write. The cache applies the changes of a kind in the order
-// of their resourceVersion (Ordered), so it then shows every earlier one as
-// well, an earlier leader's too. Where it does not, the next check goes to the
-// API server (Cached).
+// A Fence lets one check and its write run at a time, and Wrote waits for the cache to show the write.
+// The cache applies the changes of a kind in the order of their resourceVersion (Ordered), so it then shows every earlier one as well, an earlier leader's too.
+// Where it does not, the next check goes to the API server (Cached).
 type Fence struct {
 	once   sync.Once
 	lock   *semaphore.Weighted
 	cached bool
 }
 
-// Ordered refuses gates under which client-go's informers may lose the order in
-// which a watch delivers the changes of a kind. InOrderInformers is for the
-// events of a watch, GA and locked on. AtomicFIFO is for the list that follows
-// a watch which cannot be resumed, Beta, on by default and not locked
-// (https://github.com/kubernetes/client-go/blob/v0.37.1/features/known_features.go#L112-L130,
-// https://github.com/kubernetes/client-go/blob/v0.37.1/tools/cache/controller.go#L1063-L1094).
+// Ordered refuses gates under which client-go's informers may lose the order in which a watch delivers the changes of a kind.
+// InOrderInformers is for the events of a watch, GA and locked on.
+// AtomicFIFO is for the list that follows a watch which cannot be resumed, Beta, on by default and not locked
+// (https://github.com/kubernetes/client-go/blob/v0.37.1/features/known_features.go#L112-L130, https://github.com/kubernetes/client-go/blob/v0.37.1/tools/cache/controller.go#L1063-L1094).
 func Ordered(gates features.Gates) error {
 	for _, gate := range []features.Feature{features.InOrderInformers, features.AtomicFIFO} {
 		if !gates.Enabled(gate) {
@@ -60,15 +55,13 @@ func (f *Fence) Release() {
 	f.lock.Release(1)
 }
 
-// Cached says whether the holder may check in the cache. Otherwise it has to
-// ask the API server.
+// Cached says whether the holder may check in the cache. Otherwise it has to ask the API server.
 func (f *Fence) Cached() bool {
 	return f.cached
 }
 
-// Wrote takes the outcome of the holder's write: err, and the resourceVersion
-// that it left in obj, none where nothing was written. It waits until cache
-// holds that version or a later one, and returns err.
+// Wrote takes the outcome of the holder's write: err, and the resourceVersion that it left in obj, none where nothing was written.
+// It waits until cache holds that version or a later one, and returns err.
 func (f *Fence) Wrote(ctx context.Context, cache client.Reader, obj client.Object, err error) error {
 	var status apierrors.APIStatus
 	switch {

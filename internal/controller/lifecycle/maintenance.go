@@ -27,8 +27,8 @@ const (
 	fleetRequeue = 30 * time.Second
 )
 
-// maintenance is what a pass grants, and how the change in the tenant's slot
-// stands, as the pass leaves them (docs/decisions/release-by-grant.md).
+// maintenance is what a pass grants, and how the change in the tenant's slot stands, as the pass leaves them
+// (docs/decisions/release-by-grant.md).
 type maintenance struct {
 	revision          string
 	scheduleTime      *metav1.Time
@@ -75,13 +75,11 @@ func fleetOf(cps []lodiav1alpha1.ControlPlane, cp *lodiav1alpha1.ControlPlane, n
 		}
 		key := queueKey{namespace: other.Namespace, name: other.Name}
 		switch s := scheduledOf(other); {
-		// A paused one as well, so that unpausing it never takes the fleet past
-		// its limit.
+		// A paused one as well, so that unpausing it never takes the fleet past its limit.
 		case slotOf(other) != nil:
 			fleet = append(fleet, member{slot: true, key: key})
 		case ptr.Deref(other.Spec.Paused, false):
-		// Whatever Progressing says: this wait can sit under a reason that
-		// ranks above FleetLimit.
+		// Whatever Progressing says: this wait can sit under a reason that ranks above FleetLimit.
 		case s != nil && !s.After(now):
 			key.scheduleTime = s.Time
 			fleet = append(fleet, member{key: key})
@@ -90,8 +88,7 @@ func fleetOf(cps []lodiav1alpha1.ControlPlane, cp *lodiav1alpha1.ControlPlane, n
 	return fleet
 }
 
-// pendingChanges is what the running operator may grant a tenant, by the rules
-// of docs/decisions/release-by-grant.md.
+// pendingChanges is what the running operator may grant a tenant, by the rules of docs/decisions/release-by-grant.md.
 type pendingChanges struct {
 	revision bool
 	patch    string
@@ -169,8 +166,7 @@ func (f facts) maintain(c *change, ready *metav1.Condition) maintenance {
 	return m
 }
 
-// grant goes by the rules of docs/decisions/release-by-grant.md, in their
-// order.
+// grant goes by the rules of docs/decisions/release-by-grant.md, in their order.
 func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, requested bool) {
 	cp := f.cp
 	// Rule 2.
@@ -197,8 +193,8 @@ func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, req
 	if c.unsupported != "" || c.failed(f, m.revision, f.retried(m.revision)) != "" {
 		return
 	}
-	// Rule 5. RefusedBeforeHold holds this grant, too: its first write may be
-	// refused, and the rest of the release would roll outside the window.
+	// Rule 5.
+	// RefusedBeforeHold holds this grant, too: its first write may be refused, and the rest of the release would roll outside the window.
 	if p.revision && (endpointMoved(cp) || issuerStepDue(cp)) && c.failed(f, m.revision, nil) == "" {
 		m.revision, p.revision = f.revision, false
 		if !p.any() {
@@ -223,8 +219,7 @@ func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, req
 	if notReady := readyForMaintenance(cp); notReady != nil {
 		reason, message := notReady.Reason, notReady.Message
 		if notReady.Status == metav1.ConditionUnknown {
-			// Ready's Unknown reasons, Reconciling and
-			// LatestGenerationNotObserved, say something else under False.
+			// Ready's Unknown reasons, Reconciling and LatestGenerationNotObserved, say something else under False.
 			reason, message = lodiav1alpha1.ReasonWaitingForReady, fmt.Sprintf("Ready is Unknown: %s: %s", notReady.Reason, notReady.Message)
 		}
 		m.waiting = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, reason, message)
@@ -296,9 +291,8 @@ func (f facts) atOnce(c change) bool {
 	return true
 }
 
-// endpointMoved says whether status.endpoint is another than the one that the
-// API server or the tenant is rendered for. A renderer that waits does not
-// count: the release would come outside the window and render nothing sooner.
+// endpointMoved says whether status.endpoint is another than the one that the API server or the tenant is rendered for.
+// A renderer that waits does not count: the release would come outside the window and render nothing sooner.
 // The end of the wait brings the next pass.
 func endpointMoved(cp *lodiav1alpha1.ControlPlane) bool {
 	moved := func(rendered lodiav1alpha1.EndpointStatus) bool {
@@ -309,36 +303,31 @@ func endpointMoved(cp *lodiav1alpha1.ControlPlane) bool {
 }
 
 // issuerStepDue says whether the second step of a change of issuer may be due.
-// A release that lands between the two would hold it until the window
-// (docs/decisions/service-account-issuer.md). Once that step is done it still
-// says so, until Workloads' next pass.
+// A release that lands between the two would hold it until the window (docs/decisions/service-account-issuer.md).
+// Once that step is done it still says so, until Workloads' next pass.
 func issuerStepDue(cp *lodiav1alpha1.ControlPlane) bool {
 	return len(contract.SteppingIssuers(cp.Status.ServiceAccount.Issuers)) > 0 && len(rollingOut(cp)) == 0 && apiServerRenders(cp)
 }
 
-// apiServerRenders says whether Workloads is past what its render of the API
-// server waits for.
+// apiServerRenders says whether Workloads is past what its render of the API server waits for.
 func apiServerRenders(cp *lodiav1alpha1.ControlPlane) bool {
 	return statusapply.TrueAt(cp, lodiav1alpha1.ConditionCertificatesReady) && statusapply.TrueAt(cp, lodiav1alpha1.ConditionDatastoreReady) && len(cp.Status.Datastore.EtcdServers) > 0
 }
 
-// tenantRenders says the same of Tenant. WaitingForAccess is its wait for the
-// Secrets that it reads. It writes through the tenant's API server, which
-// serves only while etcd has its quorum, so DatastoreReady counts at any
-// generation.
+// tenantRenders says the same of Tenant. WaitingForAccess is its wait for the Secrets that it reads.
+// It writes through the tenant's API server, which serves only while etcd has its quorum, so DatastoreReady counts at any generation.
 func tenantRenders(cp *lodiav1alpha1.ControlPlane) bool {
 	applied := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionAddonsApplied)
 	return statusapply.TrueAt(cp, lodiav1alpha1.ConditionAccessReady) && (applied == nil || applied.Reason != lodiav1alpha1.ReasonWaitingForAccess) &&
 		meta.IsStatusConditionTrue(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
 }
 
-// readyForMaintenance is what keeps Ready from True, at whatever generation
-// each input describes.
+// readyForMaintenance is what keeps Ready from True, at whatever generation each input describes.
 func readyForMaintenance(cp *lodiav1alpha1.ControlPlane) *metav1.Condition {
 	inputs := readiness(cp)
 	addons := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionAddonsApplied)
-	// A held Tenant cannot end this wait, and the grant does. AccessReady comes
-	// before it, so that one which is not True still names the reason.
+	// A held Tenant cannot end this wait, and the grant does.
+	// AccessReady comes before it, so that one which is not True still names the reason.
 	if addons != nil && addons.Status == metav1.ConditionFalse && strings.HasPrefix(addons.Reason, "WaitingFor") {
 		inputs = slices.DeleteFunc(inputs, func(conditionType string) bool { return conditionType == lodiav1alpha1.ConditionAddonsApplied })
 	}
@@ -367,8 +356,7 @@ func (f facts) free(key queueKey) bool {
 	return taken < f.limit
 }
 
-// settle says how the change in cp's slot stands, and frees the slot once Ready
-// has held for the settling time.
+// settle says how the change in cp's slot stands, and frees the slot once Ready has held for the settling time.
 func (f facts) settle(m *maintenance, c change, ready *metav1.Condition, granted string) {
 	cp := f.cp
 	rolling := c.rolling(f, m.revision)
@@ -406,8 +394,7 @@ func (f facts) settle(m *maintenance, c change, ready *metav1.Condition, granted
 	}
 }
 
-// readyChanged is when Ready took the status that next has: now where this pass
-// changes it, since the write stamps it.
+// readyChanged is when Ready took the status that next has: now where this pass changes it, since the write stamps it.
 func readyChanged(cp *lodiav1alpha1.ControlPlane, next *metav1.Condition, now time.Time) time.Time {
 	if stored := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionReady); stored != nil && stored.Status == next.Status {
 		return stored.LastTransitionTime.Time

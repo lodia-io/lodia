@@ -22,16 +22,14 @@ import (
 
 const inTheLog = "; the reason is in Lodia's log"
 
-// trial is what the dry run of the grant's writes found
-// (docs/decisions/held-writes-by-dry-run.md). A webhook keeps the untried ones
-// from any verdict.
+// trial is what the dry run of the grant's writes found (docs/decisions/held-writes-by-dry-run.md).
+// A webhook keeps the untried ones from any verdict.
 type trial struct {
 	refused, untried, webhooks []string
 	refusals                   error
 }
 
-// trying also takes a condition that is not True, since its message can hide a
-// refusal.
+// trying also takes a condition that is not True, since its message can hide a refusal.
 func trying(cp *lodiav1alpha1.ControlPlane) bool {
 	c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
 	return c != nil && (c.Status != metav1.ConditionTrue || slices.Contains(contract.Refusals(), c.Reason))

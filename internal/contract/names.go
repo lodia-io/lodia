@@ -1,8 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package contract holds the names and values that Lodia's controllers share
-// and that no importer relies on (docs/decisions/independent-controllers.md).
+// Package contract holds the names and values that Lodia's controllers share and that no importer relies on
+// (docs/decisions/independent-controllers.md).
 package contract
 
 import (
@@ -15,8 +15,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// EtcdCertificateRole is a Secret of one generation of etcd certificates, which
-// PKI writes and the Datastore controller names in the Etcd.
+// EtcdCertificateRole is a Secret of one generation of etcd certificates, which PKI writes and the Datastore controller names in the Etcd.
 type EtcdCertificateRole string
 
 const (
@@ -56,14 +55,14 @@ func EtcdName(controlPlane string) string { return controlPlane + "-etcd" }
 // OperatorPods are the labels that the chart gives the operator's pods.
 func OperatorPods() map[string]string { return map[string]string{"app.kubernetes.io/name": "lodia"} }
 
-// BackupSealKey shows in a restored etcd whose data it holds
-// (docs/decisions/backups-are-sealed.md).
+// BackupSealKey shows in a restored etcd whose data it holds (docs/decisions/backups-are-sealed.md).
 func BackupSealKey(backup types.UID) string { return "/lodia.io/backups/" + string(backup) }
 
-// Refusals are the reasons by which a condition, whatever its status, says that
-// something is refused. On one of them Lifecycle stops a change
-// (docs/decisions/conditions-report-availability.md), and a held writer tries
-// the grant's writes (docs/decisions/held-writes-by-dry-run.md).
+// Refusals are the reasons by which a condition, whatever its status, says that something is refused.
+// On one of them Lifecycle stops a change
+// (docs/decisions/conditions-report-availability.md),
+// and a held writer tries the grant's writes
+// (docs/decisions/held-writes-by-dry-run.md).
 func Refusals() []string {
 	return []string{
 		lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere, lodiav1alpha1.ReasonAuthenticationInvalid,
@@ -71,8 +70,8 @@ func Refusals() []string {
 	}
 }
 
-// SteppingIssuers are the issuers that a change under way brings in, or takes
-// the signing from (docs/decisions/service-account-issuer.md).
+// SteppingIssuers are the issuers that a change under way brings in, or takes the signing from
+// (docs/decisions/service-account-issuer.md).
 func SteppingIssuers(list []lodiav1alpha1.ServiceAccountIssuer) []string {
 	var out []string
 	for i := 1; i < len(list); i++ {
@@ -88,8 +87,7 @@ const (
 
 	APIServerReadyzPath = "/readyz"
 
-	// The components' leader Leases in the tenant: Workloads names them in the
-	// flags, and Health reads them.
+	// The components' leader Leases in the tenant: Workloads names them in the flags, and Health reads them.
 	ControllerManagerLease  = "kube-controller-manager"
 	SchedulerLease          = "kube-scheduler"
 	LeaderElectionNamespace = "kube-system"
@@ -97,16 +95,14 @@ const (
 	HoldHolderIdentity = "lodia"
 )
 
-// KubeconfigDrain is how long a client of Lodia's own may go on with a
-// kubeconfig that PKI has replaced. PKI keeps a replaced client CA that long
-// after it last wrote one. A mounted kubeconfig is taken up within PKI's
-// SignerPropagation, and five minutes more until client-go reloads it. A
-// rehearsal builds its clients once, so Workloads ends the rehearsal's copy
-// after this time.
+// KubeconfigDrain is how long a client of Lodia's own may go on with a kubeconfig that PKI has replaced.
+// PKI keeps a replaced client CA that long after it last wrote one.
+// A mounted kubeconfig is taken up within PKI's SignerPropagation, and five minutes more until client-go reloads it.
+// A rehearsal builds its clients once, so Workloads ends the rehearsal's copy after this time.
 const KubeconfigDrain = 15 * time.Minute
 
-// The controller manager's timings change only together, and Health's
-// thresholds have to fit them (docs/decisions/controller-manager-hold.md).
+// The controller manager's timings change only together, and Health's thresholds have to fit them
+// (docs/decisions/controller-manager-hold.md).
 const (
 	NodeMonitorGracePeriod         = 60 * time.Second
 	NodeMonitorPeriod              = 5 * time.Second
@@ -115,8 +111,7 @@ const (
 	ControllerManagerRetryPeriod   = 2 * time.Second
 )
 
-// These keys of the operator's defaults.resources name no container of a
-// Deployment, but etcd and its backup-restore sidecar.
+// These keys of the operator's defaults.resources name no container of a Deployment, but etcd and its backup-restore sidecar.
 const (
 	EtcdResources          = "etcd"
 	BackupRestoreResources = "etcd-backup-restore"

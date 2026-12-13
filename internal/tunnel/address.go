@@ -15,8 +15,7 @@ import (
 
 const (
 	loopback = "lo"
-	// addressLabel is how a later Address finds a predecessor's on lo. An IPv6
-	// address has no label.
+	// addressLabel is how a later Address finds a predecessor's on lo. An IPv6 address has no label.
 	addressLabel = "lo:lodia"
 )
 
@@ -38,8 +37,7 @@ type Kernel interface {
 	Routes() ([]HostRoute, error)
 	AddAddress(HostAddress) error
 	DeleteAddress(HostAddress) error
-	// Subscribe sends on address changes until ctx is done or the subscription
-	// fails, then closes the channel.
+	// Subscribe sends on address changes until ctx is done or the subscription fails, then closes the channel.
 	Subscribe(ctx context.Context) (<-chan struct{}, error)
 }
 
@@ -67,8 +65,7 @@ func (a *Address) Check() error {
 	return fmt.Errorf("%s is not on %s", a.IP, loopback)
 }
 
-// Run leaves the address on lo when ctx is done: the next pod of a rollout
-// holds the same.
+// Run leaves the address on lo when ctx is done: the next pod of a rollout holds the same.
 func (a *Address) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -133,9 +130,8 @@ func (a *Address) start(ctx context.Context) error {
 	return a.add()
 }
 
-// refuseOnLink refuses an address that a neighbour could own, since a node
-// answers ARP for what it holds on lo. A default route without a gateway does
-// not count, since it contains every address.
+// refuseOnLink refuses an address that a neighbour could own, since a node answers ARP for what it holds on lo.
+// A default route without a gateway does not count, since it contains every address.
 func refuseOnLink(ip netip.Addr, addresses []HostAddress, routes []HostRoute) error {
 	for _, have := range addresses {
 		if have.Interface != loopback && have.Prefix.Contains(ip) {

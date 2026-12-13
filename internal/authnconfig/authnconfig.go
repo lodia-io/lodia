@@ -1,8 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package authnconfig turns Lodia's copy of kube-apiserver's JWT authenticators
-// into upstream's type, and checks a file as kube-apiserver loads it.
+// Package authnconfig turns Lodia's copy of kube-apiserver's JWT authenticators into upstream's type, and checks a file as kube-apiserver loads it.
 package authnconfig
 
 import (

@@ -58,8 +58,7 @@ func PublicPEM(t testing.TB, key crypto.Signer) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: PKIX(t, key)})
 }
 
-// KID is the key's ID as kube-apiserver gives it, computed apart from the code
-// under test.
+// KID is the key's ID as kube-apiserver gives it, computed apart from the code under test.
 func KID(t testing.TB, key crypto.Signer) string {
 	t.Helper()
 	sum := sha256.Sum256(PKIX(t, key))

@@ -31,10 +31,8 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          Backup is a sealed copy of a ControlPlane's etcd in the DatastoreClass's
-          store, from which a new ControlPlane can start, and replace its source. It
-          outlives its source. The copy is restored only through this object, and
-          goes with it from an S3-compatible store.
+          Backup is a sealed copy of a ControlPlane's etcd in the DatastoreClass's store, from which a new ControlPlane can start, and replace its source.
+          It outlives its source. The copy is restored only through this object, and goes with it from an S3-compatible store.
         properties:
           apiVersion:
             description: |-
@@ -144,17 +142,14 @@ spec:
                 x-kubernetes-list-type: map
               kubernetesVersion:
                 description: |-
-                  kubernetesVersion is the version the source ran when the Backup was
-                  sealed: its status.kubernetes.version, or its status.target.version
-                  until Lifecycle writes the former. A ControlPlane restored from the
-                  Backup runs the same minor.
+                  kubernetesVersion is the version the source ran when the Backup was sealed: its status.kubernetes.version, or its status.target.version until Lifecycle writes the former.
+                  A ControlPlane restored from the Backup runs the same minor.
                 maxLength: 16
                 minLength: 1
                 type: string
               networking:
-                description: |-
-                  networking is the source's networking, which a ControlPlane restored
-                  from the Backup must have too.
+                description: networking is the source's networking, which a ControlPlane
+                  restored from the Backup must have too.
                 properties:
                   clusterDomain:
                     default: cluster.local
@@ -167,15 +162,12 @@ spec:
                       rule: self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
                         && !self.matches('^[0-9.]+$')
                   podCIDRs:
-                    description: |-
-                      podCIDRs are the ranges node CIDRs are allocated from: a /24 of
-                      IPv4 or a /64 of IPv6 for each node, unless
-                      controllerManager.extraArgs sets another mask, so a /16 ends at
-                      256 nodes.
+                    description: 'podCIDRs are the ranges node CIDRs are allocated
+                      from: a /24 of IPv4 or a /64 of IPv6 for each node, unless controllerManager.extraArgs
+                      sets another mask, so a /16 ends at 256 nodes.'
                     items:
-                      description: |-
-                        CIDR is an IPv4 or IPv6 network in CIDR notation, with no bits set beyond
-                        its prefix length.
+                      description: CIDR is an IPv4 or IPv6 network in CIDR notation,
+                        with no bits set beyond its prefix length.
                       maxLength: 43
                       type: string
                       x-kubernetes-validations:
@@ -187,13 +179,12 @@ spec:
                     type: array
                     x-kubernetes-list-type: atomic
                   serviceCIDRs:
-                    description: |-
-                      serviceCIDRs are the ranges Services get addresses from; the first
-                      address of the first range is the kubernetes Service, the tenth CoreDNS.
+                    description: serviceCIDRs are the ranges Services get addresses
+                      from; the first address of the first range is the kubernetes
+                      Service, the tenth CoreDNS.
                     items:
-                      description: |-
-                        CIDR is an IPv4 or IPv6 network in CIDR notation, with no bits set beyond
-                        its prefix length.
+                      description: CIDR is an IPv4 or IPv6 network in CIDR notation,
+                        with no bits set beyond its prefix length.
                       maxLength: 43
                       type: string
                       x-kubernetes-validations:
@@ -215,10 +206,10 @@ spec:
                     anyOf:
                     - type: integer
                     - type: string
-                    description: |-
-                      quotaBackendBytes is the source etcd's quota when it was sealed, the
-                      one bound Lodia has on the size of the copy: a ControlPlane restored
-                      from the Backup needs at least this quota.
+                    description: 'quotaBackendBytes is the source etcd''s quota when
+                      it was sealed, the one bound Lodia has on the size of the copy:
+                      a ControlPlane restored from the Backup needs at least this
+                      quota.'
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                   revision:
@@ -230,9 +221,8 @@ spec:
                 - revision
                 type: object
               snapshots:
-                description: |-
-                  snapshots is where the copy is: the store it was sealed in and the
-                  Backup's own prefix there.
+                description: 'snapshots is where the copy is: the store it was sealed
+                  in and the Backup''s own prefix there.'
                 properties:
                   bucket:
                     description: bucket is the bucket in the store.
@@ -240,10 +230,10 @@ spec:
                     minLength: 1
                     type: string
                   datastoreClassName:
-                    description: |-
-                      datastoreClassName is the DatastoreClass whose store and credentials
-                      the snapshots were written with, as the Etcd records it; absent when the
-                      Etcd's record is not one status.datastore.classRef takes.
+                    description: datastoreClassName is the DatastoreClass whose store
+                      and credentials the snapshots were written with, as the Etcd
+                      records it; absent when the Etcd's record is not one status.datastore.classRef
+                      takes.
                     maxLength: 253
                     minLength: 1
                     type: string
@@ -254,9 +244,8 @@ spec:
                     minLength: 1
                     type: string
                   fromSecret:
-                    description: |-
-                      fromSecret is the part of the store that the provider reads from the
-                      credentials Secret.
+                    description: fromSecret is the part of the store that the provider
+                      reads from the credentials Secret.
                     properties:
                       authURL:
                         description: authURL is Swift's Keystone, whose catalog names
@@ -273,9 +262,8 @@ spec:
                         description: endpoint is S3's deprecated endpoint key.
                         type: string
                       region:
-                        description: |-
-                          region is S3's, which picks the partition, and with it the bucket of
-                          that name.
+                        description: region is S3's, which picks the partition, and
+                          with it the bucket of that name.
                         type: string
                       storageAPIEndpoint:
                         description: storageAPIEndpoint is GCS's deprecated endpoint

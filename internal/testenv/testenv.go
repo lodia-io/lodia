@@ -1,9 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package testenv starts an API server for a controller's tests, and runs the
-// controller under its generated ClusterRole. Only test files import it, so
-// that none of it reaches a binary.
+// Package testenv starts an API server for a controller's tests, and runs the controller under its generated ClusterRole.
+// Only test files import it, so that none of it reaches a binary.
 package testenv
 
 import (
@@ -86,12 +85,10 @@ func Start(opts Options) *Env {
 		CRDs:                  opts.CRDs,
 		UseExistingCluster:    new(false),
 	}
-	// envtest's default range of 256 addresses is too few for a suite that
-	// creates a ControlPlane, and its Service, in most of its tests.
+	// envtest's default range of 256 addresses is too few for a suite that creates a ControlPlane, and its Service, in most of its tests.
 	env.ControlPlane.GetAPIServer().Configure().Set("service-cluster-ip-range", "10.0.0.0/16")
 	// @todo Drop once envtest runs 1.36 or later, where StrictIPCIDRValidation
-	// is on by default, and before its removal after GA makes the flag stop
-	// kube-apiserver; until then the policies meet the check 1.36 turns on.
+	// is on by default, and before its removal after GA makes the flag stop kube-apiserver; until then the policies meet the check 1.36 turns on.
 	env.ControlPlane.GetAPIServer().Configure().Set("feature-gates", "StrictIPCIDRValidation=true")
 	if opts.EnforceOwnerReferences {
 		env.ControlPlane.GetAPIServer().Configure().Append("enable-admission-plugins", "OwnerReferencesPermissionEnforcement")
@@ -148,8 +145,7 @@ func (e *Env) stopServers() error {
 	return errors.Join(second, e.env.Stop())
 }
 
-// AsController acts as a user with the chart's ClusterRole of the controller,
-// and with no other right.
+// AsController acts as a user with the chart's ClusterRole of the controller, and with no other right.
 func (e *Env) AsController(name string) *rest.Config {
 	cfg, err := e.impersonate(name)
 	if err != nil {
@@ -170,8 +166,8 @@ func (e *Env) impersonate(name string) (*rest.Config, error) {
 	return Impersonate(context.Background(), e.cfg, "lodia-"+name, role)
 }
 
-// Impersonate returns a configuration that acts as user, once user may watch
-// ControlPlanes. One of the roles has to allow that, or it fails after 30 s.
+// Impersonate returns a configuration that acts as user, once user may watch ControlPlanes.
+// One of the roles has to allow that, or it fails after 30 s.
 func Impersonate(ctx context.Context, cfg *rest.Config, user string, roles ...*rbacv1.ClusterRole) (*rest.Config, error) {
 	admin, err := client.New(cfg, client.Options{})
 	if err != nil {

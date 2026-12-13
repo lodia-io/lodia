@@ -71,10 +71,9 @@ func RefusingWebhook(hook Hook, rule admissionregistrationv1.RuleWithOperations,
 	}
 }
 
-// StoreWithSideEffects writes to etcd, since the API server takes None or
-// NoneOnDryRun alone, but from a configuration that has another already
-// (k8s.io/kubernetes@v1.37.3 pkg/apis/admissionregistration/validation/validation.go#L219-L228,
-// #L728-L738). One that was stored before that rule keeps it.
+// StoreWithSideEffects writes to etcd, since the API server takes None or NoneOnDryRun alone, but from a configuration that has another already
+// (k8s.io/kubernetes@v1.37.3 pkg/apis/admissionregistration/validation/validation.go#L219-L228, #L728-L738).
+// One that was stored before that rule keeps it.
 func StoreWithSideEffects(t *testing.T, endpoint string, configuration *admissionregistrationv1.ValidatingWebhookConfiguration, sideEffects admissionregistrationv1.SideEffectClass) {
 	t.Helper()
 	stored := configuration.DeepCopy()

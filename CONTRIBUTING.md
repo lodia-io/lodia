@@ -53,7 +53,7 @@ helm install lodia charts/lodia -n lodia-system --create-namespace \
 - A decision says what was decided, why, what was rejected and what follows, as it stands now, and every claim in it about Kubernetes or a neighbour carries a source.
 - Markdown uses one sentence per line.
 - A comment in the code says what the code cannot, at the line that it is about ([decision](docs/decisions/comments-say-what-code-cannot.md)).
-  The same test fails on a sentence of more than 30 words there, and on a comment of more than 80.
+  The same test fails on a sentence of more than 30 words there, on a comment of more than 80, and on a line that breaks inside a sentence.
 - `make site` builds docs.lodia.io into `work/docs/site` and fails on a link that leads nowhere.
 
 ## Commits

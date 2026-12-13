@@ -1,9 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package e2e is Lodia's end-to-end suite, behind the build tag e2e. It runs
-// only against a cluster that it is given by name
-// (docs/decisions/e2e-on-a-named-cluster.md).
+// Package e2e is Lodia's end-to-end suite, behind the build tag e2e.
+// It runs only against a cluster that it is given by name (docs/decisions/e2e-on-a-named-cluster.md).
 package e2e
 
 import (
@@ -16,8 +15,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 )
 
-// ContextPrefix is what kind puts before the name of a cluster, and then how
-// the names that make e2e gives begin.
+// ContextPrefix is what kind puts before the name of a cluster, and then how the names that make e2e gives begin.
 const ContextPrefix = "kind-lodia-e2e"
 
 // helmKubePrefix begins the variables that helm lays over its --kubeconfig

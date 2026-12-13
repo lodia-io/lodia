@@ -1,9 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package konnectivitygate is the init container that holds the start of
-// kube-apiserver until the konnectivity-server beside it has the tenant's ready
-// agents, or Bound has passed (docs/decisions/konnectivity.md).
+// Package konnectivitygate is the init container that holds the start of kube-apiserver until the konnectivity-server beside it has the tenant's ready agents, or Bound has passed
+// (docs/decisions/konnectivity.md).
 package konnectivitygate
 
 import (
@@ -26,16 +25,13 @@ import (
 )
 
 const (
-	// Bound counts from the start of konnectivity-server when that is earlier than
-	// the gate's own, so that a gate that restarts gets no second minute.
+	// Bound counts from the start of konnectivity-server when that is earlier than the gate's own, so that a gate that restarts gets no second minute.
 	Bound = 60 * time.Second
-	// MetricsEvery is how often the gate asks konnectivity-server, and also the
-	// tenant while that does not answer.
+	// MetricsEvery is how often the gate asks konnectivity-server, and also the tenant while that does not answer.
 	MetricsEvery = 250 * time.Millisecond
 	TenantEvery  = time.Second
-	// Silence is how long the tenant's API may give no answer before the gate
-	// opens, since nothing else says which agents to wait for. One request may
-	// take as long, so a slow API delays the exit on the agents, too.
+	// Silence is how long the tenant's API may give no answer before the gate opens, since nothing else says which agents to wait for.
+	// One request may take as long, so a slow API delays the exit on the agents, too.
 	Silence = 3 * time.Second
 
 	readyBackends = "konnectivity_network_proxy_server_ready_backends"
@@ -51,8 +47,7 @@ type Reason string
 const (
 	Agents  Reason = "agents"
 	NoAgent Reason = "no ready agent"
-	// NothingAnswers is how it ends for a new tenant, and for one whose only
-	// replica is gone.
+	// NothingAnswers is how it ends for a new tenant, and for one whose only replica is gone.
 	NothingAnswers Reason = "nothing answers"
 	Deadline       Reason = "deadline"
 	Stopped        Reason = "stopped"
@@ -72,8 +67,7 @@ type Gate struct {
 }
 
 type Counts struct {
-	// DestHost and Default are the agents that konnectivity-server holds, by its
-	// strategies.
+	// DestHost and Default are the agents that konnectivity-server holds, by its strategies.
 	DestHost, Default int
 	// DaemonSet and Deployment are the ready agents that the tenant runs.
 	DaemonSet, Deployment int32
@@ -153,9 +147,8 @@ func (g *Gate) Run(ctx context.Context) Outcome {
 	}
 }
 
-// holds compares each kind by a measure of its own. destHost counts distinct
-// identifiers, the nodes of a DaemonSet's agents, and default counts every
-// agent.
+// holds compares each kind by a measure of its own.
+// destHost counts distinct identifiers, the nodes of a DaemonSet's agents, and default counts every agent.
 func holds(c Counts) bool {
 	deployment := c.Default
 	// Both kinds exist only while the agents' mode changes.
@@ -206,8 +199,7 @@ func (g *Gate) backends(ctx context.Context) (destHost, defaults int, started ti
 // agents returns when the tenant's API last answered, the zero time for never.
 func (g *Gate) agents(ctx context.Context, c *Counts, bound time.Time) (time.Time, error) {
 	var answered atomic.Pointer[time.Time]
-	// The first byte is an answer, also when the body is then cut, too long or not
-	// decoded.
+	// The first byte is an answer, also when the body is then cut, too long or not decoded.
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotFirstResponseByte: func() {
 		now := time.Now()
 		answered.Store(&now)

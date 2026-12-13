@@ -1,8 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package secretcache keeps the data of Secrets in memory while their
-// resourceVersion in the manager's cache stays
+// Package secretcache keeps the data of Secrets in memory while their resourceVersion in the manager's cache stays
 // (docs/decisions/one-client-for-a-tenant.md).
 package secretcache
 
@@ -19,9 +18,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// Reader answers a Get of a Secret from its copies, and all else from live. It
-// keeps a copy only of what the cache holds, at the same UID and
-// resourceVersion.
+// Reader answers a Get of a Secret from its copies, and all else from live.
+// It keeps a copy only of what the cache holds, at the same UID and resourceVersion.
 type Reader struct {
 	cache cache.Cache
 	live  client.Reader
@@ -78,8 +76,7 @@ func (r *Reader) read(ctx context.Context, key client.ObjectKey, secret *corev1.
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	// Under the lock, so that a Secret deleted meanwhile leaves no copy: the cache
-	// has dropped it before deleted runs.
+	// Under the lock, so that a Secret deleted meanwhile leaves no copy: the cache has dropped it before deleted runs.
 	held, err := r.held(ctx, key)
 	if err == nil && held != nil && held.UID == secret.UID && held.ResourceVersion == secret.ResourceVersion {
 		r.copies[key] = secret.DeepCopy()
@@ -97,8 +94,7 @@ func (r *Reader) held(ctx context.Context, key client.ObjectKey) (*metav1.Partia
 	return held, nil
 }
 
-// watch has a deleted Secret drop its copy, or a deleted tenant would stay in
-// memory.
+// watch has a deleted Secret drop its copy, or a deleted tenant would stay in memory.
 func (r *Reader) watch(ctx context.Context) error {
 	if r.registered.Load() {
 		return nil

@@ -27,11 +27,10 @@ import (
 )
 
 const (
-	// bootstrapLifetime is for a certificate in system:masters, which exists in
-	// memory only (docs/decisions/no-system-masters.md).
+	// bootstrapLifetime is for a certificate in system:masters, which exists in memory only
+	// (docs/decisions/no-system-masters.md).
 	bootstrapLifetime = 10 * time.Minute
-	// bindTimeout bounds each exchange with the tenant, so that one which never
-	// answers leaves a pass the time to write its status.
+	// bindTimeout bounds each exchange with the tenant, so that one which never answers leaves a pass the time to write its status.
 	bindTimeout   = 10 * time.Second
 	clusterAdmins = "lodia:cluster-admins"
 )
@@ -49,8 +48,7 @@ type refusal struct {
 	err  error
 }
 
-// bind applies the bindings as lodia:operator and, where that is forbidden,
-// with a certificate that is never stored
+// bind applies the bindings as lodia:operator and, where that is forbidden, with a certificate that is never stored
 // (docs/decisions/no-system-masters.md).
 func (r *Reconciler) bind(ctx context.Context, t *tenant) ([]refusal, error) {
 	kubeconfig := t.existing[t.secret(lodiav1alpha1.LodiaKubeconfigSecret)].Data[lodiav1alpha1.KubeconfigKey]
@@ -95,9 +93,8 @@ func (r *Reconciler) bind(ctx context.Context, t *tenant) ([]refusal, error) {
 	return again, err
 }
 
-// held says whether a binding that the tenant refused to write stands there all
-// the same, and whether the tenant answered. No admission policy or webhook
-// judges a read, and lodia:operator can read only while its own binding stands.
+// held says whether a binding that the tenant refused to write stands there all the same, and whether the tenant answered.
+// No admission policy or webhook judges a read, and lodia:operator can read only while its own binding stands.
 func (r *Reconciler) held(ctx context.Context, t *tenant, name string) (bool, bool, error) {
 	operator, err := r.clientOf(client.ObjectKeyFromObject(t.cp), t.existing[t.secret(lodiav1alpha1.LodiaKubeconfigSecret)].Data[lodiav1alpha1.KubeconfigKey])
 	if err != nil {
@@ -133,8 +130,7 @@ func (r *Reconciler) options() tenantclient.Options {
 	return tenantclient.Options{Connections: 1, Timeout: bindTimeout, Dial: r.dial}
 }
 
-// dial reads Dial at each call, since tests change it under a client that
-// exists already.
+// dial reads Dial at each call, since tests change it under a client that exists already.
 func (r *Reconciler) dial(ctx context.Context, network, address string) (net.Conn, error) {
 	if r.Dial != nil {
 		return r.Dial(ctx, network, address)

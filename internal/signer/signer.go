@@ -39,8 +39,8 @@ func New(dir string, maxTokenExpiration, refreshHint time.Duration, log *slog.Lo
 	return &Signer{dir: dir, maxTokenExpiration: maxTokenExpiration, refreshHint: refreshHint, log: log}
 }
 
-// Ready stays true when a later key set does not load. Every replica reads the
-// same Secret, so to fail here would take every API server out at once.
+// Ready stays true when a later key set does not load.
+// Every replica reads the same Secret, so to fail here would take every API server out at once.
 func (s *Signer) Ready() bool {
 	return s.current.Load() != nil
 }
@@ -121,8 +121,7 @@ func (s *Signer) Sign(_ context.Context, req *externaljwtv1.SignJWTRequest) (*ex
 	if set == nil {
 		return nil, status.Error(codes.Unavailable, "no key set loaded")
 	}
-	// Strict takes only the canonical encoding, which go-jose writes again, so
-	// that the signed claims are the received ones byte for byte.
+	// Strict takes only the canonical encoding, which go-jose writes again, so that the signed claims are the received ones byte for byte.
 	payload, err := base64.RawURLEncoding.Strict().DecodeString(req.GetClaims())
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "claims are not unpadded base64url: %v", err)

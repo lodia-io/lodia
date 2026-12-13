@@ -1,11 +1,10 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package live reads from the API server what a writer decides from in a
-// ControlPlane's status, since the cache can be behind the writer's own last
-// write (docs/decisions/independent-controllers.md). The reader must not be a
-// cache. A read fails while the cache still holds a deleted predecessor of the
-// name, and the pass is tried again.
+// Package live reads from the API server what a writer decides from in a ControlPlane's status, since the cache can be behind the writer's own last write
+// (docs/decisions/independent-controllers.md).
+// The reader must not be a cache.
+// A read fails while the cache still holds a deleted predecessor of the name, and the pass is tried again.
 package live
 
 import (
@@ -27,9 +26,8 @@ func Conditions(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.Con
 	return err
 }
 
-// Datastore also returns the resourceVersion of its read, for a write that is
-// decided from it. cp keeps its own, since the rest of it is still the cached
-// copy.
+// Datastore also returns the resourceVersion of its read, for a write that is decided from it.
+// cp keeps its own, since the rest of it is still the cached copy.
 func Datastore(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane, conditionTypes ...string) (string, error) {
 	current, err := conditions(ctx, reader, cp, conditionTypes)
 	if err != nil {

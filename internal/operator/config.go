@@ -31,16 +31,13 @@ import (
 )
 
 const (
-	// renewalSpread is how long after the first silent node the last one can have
-	// renewed. A kubelet renews its Lease every quarter of its 40 s, with up to 4%
-	// jitter
-	// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/kubelet/kubelet.go#L1155-L1165,
-	// https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/kubelet/apis/config/v1beta1/defaults.go#L150,
-	// https://github.com/kubernetes/kubernetes/blob/v1.37.1/staging/src/k8s.io/component-helpers/apimachinery/lease/controller.go#L153).
+	// renewalSpread is how long after the first silent node the last one can have renewed.
+	// A kubelet renews its Lease every quarter of its 40 s, with up to 4% jitter
+	// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/kubelet/kubelet.go#L1155-L1165, https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/kubelet/apis/config/v1beta1/defaults.go#L150, https://github.com/kubernetes/kubernetes/blob/v1.37.1/staging/src/k8s.io/component-helpers/apimachinery/lease/controller.go#L153).
 	renewalSpread = 10*time.Second + 400*time.Millisecond
 
-	// holdSlack is for a delay in Health's queue, in the API or in a failover of
-	// the operator (docs/decisions/controller-manager-hold.md).
+	// holdSlack is for a delay in Health's queue, in the API or in a failover of the operator
+	// (docs/decisions/controller-manager-hold.md).
 	holdSlack = 10 * time.Second
 )
 
@@ -55,15 +52,13 @@ type Config struct {
 }
 
 type DiscoveryConfig struct {
-	// URL is the base of each issuer, <url>/<metadata.uid>. Without it nothing is
-	// published.
+	// URL is the base of each issuer, <url>/<metadata.uid>. Without it nothing is published.
 	URL       string `json:"url"`
 	Namespace string `json:"namespace"`
 }
 
 type DefaultsConfig struct {
-	// An entry in the file replaces the compiled one whole, and the resources of a
-	// ControlPlane or a DatastoreClass merge over it by name.
+	// An entry in the file replaces the compiled one whole, and the resources of a ControlPlane or a DatastoreClass merge over it by name.
 	Resources map[string]lodiav1alpha1.Resources `json:"resources"`
 }
 
@@ -99,8 +94,7 @@ type HealthConfig struct {
 	MaxNodes                 int             `json:"maxNodes"`
 }
 
-// Thousandths is a fraction in the file as a whole number, so that the check of
-// it and the share of the nodes compare the same one.
+// Thousandths is a fraction in the file as a whole number, so that the check of it and the share of the nodes compare the same one.
 type Thousandths int
 
 func (t *Thousandths) UnmarshalJSON(data []byte) error {
@@ -159,8 +153,7 @@ func LoadConfig(path string) (Config, error) {
 		if err != nil {
 			return Config{}, fmt.Errorf("read the configuration: %w", err)
 		}
-		// In two steps, as Kubernetes decodes an object: UnmarshalStrict of
-		// sigs.k8s.io/yaml would take a key in any case.
+		// In two steps, as Kubernetes decodes an object: UnmarshalStrict of sigs.k8s.io/yaml would take a key in any case.
 		data, err := yaml.YAMLToJSONStrict(raw)
 		if err != nil {
 			return Config{}, fmt.Errorf("decode %s: %w", path, err)
@@ -246,9 +239,8 @@ func validateResources(defaults map[string]lodiav1alpha1.Resources) error {
 	return nil
 }
 
-// validateNetwork refuses what the dry run of TryNetwork cannot. That is a rule
-// that the API server admits and some engines turn against the control plane,
-// and a section that cuts pods off from DNS or the management API.
+// validateNetwork refuses what the dry run of TryNetwork cannot.
+// That is a rule that the API server admits and some engines turn against the control plane, and a section that cuts pods off from DNS or the management API.
 func validateNetwork(n egress.Network) error {
 	if len(n.DNSPorts) == 0 {
 		return errors.New("network.dnsPorts is empty, want the target ports of the cluster's DNS: without one no control plane pod resolves a name")
@@ -294,12 +286,10 @@ func validateNetwork(n egress.Network) error {
 	return nil
 }
 
-// strictForm says why a management API server of 1.36 or later, where
-// StrictIPCIDRValidation is on, refuses prefix in a NetworkPolicy. The third
-// such form, a leading zero, netip refuses as it parses.
+// strictForm says why a management API server of 1.36 or later, where StrictIPCIDRValidation is on, refuses prefix in a NetworkPolicy.
+// The third such form, a leading zero, netip refuses as it parses.
 // @todo Drop once every minor Lodia supports for the management cluster has
-// StrictIPCIDRValidation locked on: the start's dry run then refuses these
-// forms itself.
+// StrictIPCIDRValidation locked on: the start's dry run then refuses these forms itself.
 func strictForm(prefix netip.Prefix) string {
 	switch {
 	case prefix.Addr().Is4In6():

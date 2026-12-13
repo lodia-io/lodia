@@ -35,8 +35,7 @@ const (
 	// (https://github.com/kubernetes/client-go/blob/v0.37.1/tools/leaderelection/leaderelection.go#L341-L347).
 	releasedLeaseSeconds int32 = 1
 
-	// maxQuoted bounds what a message quotes of the tenant's text, so that the
-	// rest of the message has room.
+	// maxQuoted bounds what a message quotes of the tenant's text, so that the rest of the message has room.
 	maxQuoted = 1024
 )
 
@@ -74,8 +73,7 @@ func (r *NodesReconciler) holdOrRelease(ctx context.Context, cp *lodiav1alpha1.C
 	var chosen row
 	first := true
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		// A conflict chooses a row again from the Lease as it is now, so that no
-		// retry writes over a holder that row 14 does not allow.
+		// A conflict chooses a row again from the Lease as it is now, so that no retry writes over a holder that row 14 does not allow.
 		if !first {
 			lease, readErr = r.readLease(ctx, t, s)
 		}
@@ -317,8 +315,7 @@ func (r *NodesReconciler) writeLease(ctx context.Context, t *tenant, s *sampling
 		}
 		return t.createLease(writing, body)
 	}
-	// With the resourceVersion the API server answers with a conflict once the
-	// Lease has moved.
+	// With the resourceVersion the API server answers with a conflict once the Lease has moved.
 	patch, err := json.Marshal(map[string]any{"metadata": map[string]string{"resourceVersion": read.Metadata.ResourceVersion}, "spec": spec})
 	if err != nil {
 		return nil, err

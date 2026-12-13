@@ -9,9 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// ControlPlane is one tenant cluster's control plane: an API server with its
-// konnectivity server, a controller manager, a scheduler and a datastore,
-// running as pods in this namespace.
+// ControlPlane is one tenant cluster's control plane: an API server with its konnectivity server, a controller manager, a scheduler and a datastore, running as pods in this namespace.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=cp
@@ -72,9 +70,8 @@ type ControlPlaneList struct {
 // +kubebuilder:validation:XValidation:rule="!(has(self.scheduler) && has(self.scheduler.featureGates) && 'CoordinatedLeaderElection' in self.scheduler.featureGates && self.scheduler.featureGates['CoordinatedLeaderElection']) || has(self.apiServer) && has(self.apiServer.featureGates) && 'CoordinatedLeaderElection' in self.apiServer.featureGates && self.apiServer.featureGates['CoordinatedLeaderElection']",message="CoordinatedLeaderElection on the scheduler needs it on kube-apiserver too: a component with the gate only renews a Lease that kube-apiserver's election gives it, which kube-apiserver without the gate never does, so the component never leads"
 // +kubebuilder:validation:XValidation:rule="!(has(self.apiServer) && has(self.apiServer.featureGates) && 'CoordinatedLeaderElection' in self.apiServer.featureGates && self.apiServer.featureGates['CoordinatedLeaderElection']) || has(self.apiServer.extraArgs) && self.apiServer.extraArgs.exists(a, a.name == 'runtime-config' && a.value.matches('(^|,)coordination[.]k8s[.]io/v1beta1=true(,|$)') && !a.value.matches('(^|,)coordination[.]k8s[.]io/v1beta1(/leasecandidates)?=false(,|$)'))",message="CoordinatedLeaderElection on kube-apiserver needs apiServer.extraArgs' runtime-config to hold coordination.k8s.io/v1beta1=true and to turn neither it nor its leasecandidates off: kube-apiserver waits for its informer of LeaseCandidates, which that group version serves, and is never ready without it"
 type ControlPlaneSpec struct {
-	// version is the Kubernetes version, vMAJOR.MINOR.PATCH, any patch of a
-	// minor Lodia runs. The minor never decreases; Lodia upgrades one minor
-	// at a time towards it.
+	// version is the Kubernetes version, vMAJOR.MINOR.PATCH, any patch of a minor Lodia runs.
+	// The minor never decreases; Lodia upgrades one minor at a time towards it.
 	// +required
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=16
@@ -82,13 +79,11 @@ type ControlPlaneSpec struct {
 	// +kubebuilder:validation:XValidation:rule="int(self.split('.')[1]) >= int(oldSelf.split('.')[1])",message="the Kubernetes minor version cannot decrease"
 	Version string `json:"version,omitempty"`
 
-	// highAvailability runs every component with more than one replica,
-	// spread by FailureTolerance, and etcd with three members.
+	// highAvailability runs every component with more than one replica, spread by FailureTolerance, and etcd with three members.
 	// +optional
 	HighAvailability HighAvailability `json:"highAvailability,omitzero"`
 
-	// datastoreClassName names the DatastoreClass the tenant's own etcd is
-	// built from; absent, the default class.
+	// datastoreClassName names the DatastoreClass the tenant's own etcd is built from; absent, the default class.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
@@ -119,15 +114,12 @@ type ControlPlaneSpec struct {
 	// +optional
 	Addons *Addons `json:"addons,omitempty"`
 
-	// placement says where this control plane's pods run, but for
-	// etcd's, which follow the DatastoreClass's placement.
+	// placement says where this control plane's pods run, but for etcd's, which follow the DatastoreClass's placement.
 	// +optional
 	Placement *Placement `json:"placement,omitempty"`
 
-	// maintenance is when Lodia may roll what it starts itself: a
-	// release of its own, a patch update or an edit of the
-	// DatastoreClass. An edit of spec rolls at once, and a waiting
-	// release with it.
+	// maintenance is when Lodia may roll what it starts itself: a release of its own, a patch update or an edit of the DatastoreClass.
+	// An edit of spec rolls at once, and a waiting release with it.
 	// +optional
 	Maintenance *Maintenance `json:"maintenance,omitempty"`
 
@@ -139,29 +131,22 @@ type ControlPlaneSpec struct {
 	// +optional
 	ServiceAccount *ServiceAccount `json:"serviceAccount,omitempty"`
 
-	// restoreFrom starts the datastore from a Backup, whose source this
-	// ControlPlane replaces; set only at creation. The restored cluster
-	// has new CAs, so its nodes join again and old kubeconfigs stop
-	// working.
+	// restoreFrom starts the datastore from a Backup, whose source this ControlPlane replaces; set only at creation.
+	// The restored cluster has new CAs, so its nodes join again and old kubeconfigs stop working.
 	// +optional
 	RestoreFrom RestoreFrom `json:"restoreFrom,omitzero"`
 
-	// paused stops Lodia's work here, a deletion included; everything
-	// keeps running. Nothing renews certificates or holds the controller
-	// manager meanwhile: in gateway mode every pod of the tenant loses
-	// its API 30 days after the renewal time of the tunnel's client
-	// certificate.
+	// paused stops Lodia's work here, a deletion included; everything keeps running.
+	// Nothing renews certificates or holds the controller manager meanwhile: in gateway mode every pod of the tenant loses its API 30 days after the renewal time of the tunnel's client certificate.
 	// +optional
 	Paused *bool `json:"paused,omitempty"`
 }
 
 // HighAvailability is the failure a control plane survives.
 type HighAvailability struct {
-	// failureTolerance is Node, replicas spread over nodes, or Zone,
-	// over zones by topology.kubernetes.io/zone too. etcd needs three
-	// nodes, or three zones, and a replica without a place stays
-	// Pending. It cannot change once set; highAvailability can be
-	// removed.
+	// failureTolerance is Node, replicas spread over nodes, or Zone, over zones by topology.kubernetes.io/zone too.
+	// etcd needs three nodes, or three zones, and a replica without a place stays Pending.
+	// It cannot change once set; highAvailability can be removed.
 	// +required
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="failureTolerance is immutable once set"
 	FailureTolerance FailureTolerance `json:"failureTolerance,omitempty"`
@@ -171,9 +156,8 @@ type HighAvailability struct {
 // +kubebuilder:validation:Enum=Node;Zone
 type FailureTolerance string
 
-// Endpoint is exactly one of Gateway, LoadBalancer and NodePort. It cannot
-// change but for the load balancer's annotations and source ranges and
-// konnectivity's annotations.
+// Endpoint is exactly one of Gateway, LoadBalancer and NodePort.
+// It cannot change but for the load balancer's annotations and source ranges and konnectivity's annotations.
 // +kubebuilder:validation:MinProperties=1
 // +kubebuilder:validation:XValidation:rule="[has(self.gateway), has(self.loadBalancer), has(self.nodePort)].filter(x, x).size() == 1",message="set exactly one of gateway, loadBalancer and nodePort"
 // +kubebuilder:validation:XValidation:rule="[has(self.gateway), has(self.loadBalancer), has(self.nodePort)] == [has(oldSelf.gateway), has(oldSelf.loadBalancer), has(oldSelf.nodePort)] && (!has(self.gateway) || self.gateway == oldSelf.gateway) && (!has(self.loadBalancer) || [has(self.loadBalancer.host), has(self.loadBalancer.loadBalancerClass), has(self.loadBalancer.konnectivity) && has(self.loadBalancer.konnectivity.host)] == [has(oldSelf.loadBalancer.host), has(oldSelf.loadBalancer.loadBalancerClass), has(oldSelf.loadBalancer.konnectivity) && has(oldSelf.loadBalancer.konnectivity.host)] && (!has(self.loadBalancer.host) || self.loadBalancer.host == oldSelf.loadBalancer.host) && (!has(self.loadBalancer.loadBalancerClass) || self.loadBalancer.loadBalancerClass == oldSelf.loadBalancer.loadBalancerClass) && (!has(self.loadBalancer.konnectivity) || !has(self.loadBalancer.konnectivity.host) || self.loadBalancer.konnectivity.host == oldSelf.loadBalancer.konnectivity.host))",message="endpoint is immutable in v1alpha1 but for loadBalancer.annotations, loadBalancer.loadBalancerSourceRanges and loadBalancer.konnectivity.annotations"
@@ -182,14 +166,11 @@ type Endpoint struct {
 	// +optional
 	Gateway GatewayEndpoint `json:"gateway,omitzero"`
 
-	// loadBalancer creates two Services of type LoadBalancer for this
-	// control plane, the API server's on 443 and konnectivity's on 8132.
+	// loadBalancer creates two Services of type LoadBalancer for this control plane, the API server's on 443 and konnectivity's on 8132.
 	// +optional
 	LoadBalancer *LoadBalancerEndpoint `json:"loadBalancer,omitempty"`
 
-	// nodePort creates two Services of type NodePort, reached at the
-	// address of one node of the management cluster; for development,
-	// since the joined nodes are cut off once that node is gone.
+	// nodePort creates two Services of type NodePort, reached at the address of one node of the management cluster; for development, since the joined nodes are cut off once that node is gone.
 	// +optional
 	NodePort *NodePortEndpoint `json:"nodePort,omitempty"`
 }
@@ -200,8 +181,7 @@ type GatewayEndpoint struct {
 	// +required
 	ParentRef ParentReference `json:"parentRef,omitzero"`
 
-	// hostnames are the names routed to this control plane; the
-	// platform's DNS points each of them at the Gateway.
+	// hostnames are the names routed to this control plane; the platform's DNS points each of them at the Gateway.
 	// +required
 	Hostnames GatewayHostnames `json:"hostnames,omitzero"`
 }
@@ -220,8 +200,7 @@ type ParentReference struct {
 	// +kubebuilder:validation:MaxLength=63
 	Namespace string `json:"namespace,omitempty"`
 
-	// sectionName is the listener's name, required since a route without it
-	// lands on every listener its hostname fits.
+	// sectionName is the listener's name, required since a route without it lands on every listener its hostname fits.
 	// +required
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
@@ -240,20 +219,15 @@ type GatewayHostnames struct {
 	// +required
 	Konnectivity Hostname `json:"konnectivity,omitempty"`
 
-	// tunnel is the hostname apiserver-proxy on every node dials, inside
-	// TLS, for the tenant's pods to reach their API server.
+	// tunnel is the hostname apiserver-proxy on every node dials, inside TLS, for the tenant's pods to reach their API server.
 	// +required
 	Tunnel Hostname `json:"tunnel,omitempty"`
 }
 
-// LoadBalancerEndpoint configures the control plane's two LoadBalancer
-// Services, the API server's and konnectivity's.
+// LoadBalancerEndpoint configures the control plane's two LoadBalancer Services, the API server's and konnectivity's.
 type LoadBalancerEndpoint struct {
-	// host is the address this tenant is reached at, which the platform
-	// owns and points at its load balancer: an IP address the load
-	// balancer itself reports, or a DNS name. Absent, it is the load
-	// balancer's own, and one made again with another address cuts off
-	// every joined node.
+	// host is the address this tenant is reached at, which the platform owns and points at its load balancer: an IP address the load balancer itself reports, or a DNS name.
+	// Absent, it is the load balancer's own, and one made again with another address cuts off every joined node.
 	// +optional
 	Host EndpointHost `json:"host,omitempty"`
 
@@ -263,34 +237,26 @@ type LoadBalancerEndpoint struct {
 	// +kubebuilder:validation:MaxLength=253
 	LoadBalancerClass string `json:"loadBalancerClass,omitempty"`
 
-	// loadBalancerSourceRanges limit who may connect to either load
-	// balancer. They must hold the nodes, and the management cluster,
-	// whose probes decide Reachable.
+	// loadBalancerSourceRanges limit who may connect to either load balancer.
+	// They must hold the nodes, and the management cluster, whose probes decide Reachable.
 	// +optional
 	// +listType=set
 	// +kubebuilder:validation:MaxItems=32
 	LoadBalancerSourceRanges []CIDR `json:"loadBalancerSourceRanges,omitempty"`
 
-	// annotations are added to the API server's Service alone; what
-	// konnectivity's load balancer needs too, such as an internal
-	// scheme, goes into konnectivity.annotations.
+	// annotations are added to the API server's Service alone; what konnectivity's load balancer needs too, such as an internal scheme, goes into konnectivity.annotations.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=32
 	Annotations map[string]string `json:"annotations,omitempty"`
 
-	// konnectivity configures the load balancer of konnectivity's own
-	// Service, <ControlPlane>-konnectivity, which the agents dial; its
-	// loadBalancerClass and loadBalancerSourceRanges are the ones above.
+	// konnectivity configures the load balancer of konnectivity's own Service, <ControlPlane>-konnectivity, which the agents dial; its loadBalancerClass and loadBalancerSourceRanges are the ones above.
 	// +optional
 	Konnectivity *KonnectivityLoadBalancer `json:"konnectivity,omitempty"`
 }
 
 // KonnectivityLoadBalancer configures konnectivity's load balancer.
 type KonnectivityLoadBalancer struct {
-	// host is the address the agents dial, which the platform owns and
-	// points at konnectivity's load balancer, host above where both share
-	// an address; absent, the load balancer's own, and the endpoint waits
-	// for it.
+	// host is the address the agents dial, which the platform owns and points at konnectivity's load balancer, host above where both share an address; absent, the load balancer's own, and the endpoint waits for it.
 	// +optional
 	Host EndpointHost `json:"host,omitempty"`
 
@@ -300,8 +266,7 @@ type KonnectivityLoadBalancer struct {
 	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
-// EndpointHost is an IP address, unicast, neither loopback nor link-local, in
-// canonical form, or a lowercase DNS name.
+// EndpointHost is an IP address, unicast, neither loopback nor link-local, in canonical form, or a lowercase DNS name.
 // +kubebuilder:validation:MinLength=1
 // +kubebuilder:validation:MaxLength=253
 // +kubebuilder:validation:XValidation:rule="isIP(self) && ip.isCanonical(self) && ip(self).isGlobalUnicast() || self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$') && !self.matches('^[0-9.]+$')",message="must be a unicast IP address in canonical form, neither loopback nor link-local, or a lowercase DNS name"
@@ -312,18 +277,14 @@ type NodePortEndpoint struct{}
 
 // Networking holds the tenant cluster's address ranges.
 type Networking struct {
-	// serviceCIDRs are the ranges Services get addresses from; the first
-	// address of the first range is the kubernetes Service, the tenth CoreDNS.
+	// serviceCIDRs are the ranges Services get addresses from; the first address of the first range is the kubernetes Service, the tenth CoreDNS.
 	// +required
 	// +listType=atomic
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=2
 	ServiceCIDRs []CIDR `json:"serviceCIDRs,omitempty"`
 
-	// podCIDRs are the ranges node CIDRs are allocated from: a /24 of
-	// IPv4 or a /64 of IPv6 for each node, unless
-	// controllerManager.extraArgs sets another mask, so a /16 ends at
-	// 256 nodes.
+	// podCIDRs are the ranges node CIDRs are allocated from: a /24 of IPv4 or a /64 of IPv6 for each node, unless controllerManager.extraArgs sets another mask, so a /16 ends at 256 nodes.
 	// +required
 	// +listType=atomic
 	// +kubebuilder:validation:MinItems=1
@@ -338,9 +299,8 @@ type Networking struct {
 
 // APIServer configures kube-apiserver.
 type APIServer struct {
-	// replicas of the API server; 1 by default, 2 with high
-	// availability. Only with it does each need a node of its own;
-	// without it several may share one.
+	// replicas of the API server; 1 by default, 2 with high availability.
+	// Only with it does each need a node of its own; without it several may share one.
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=5
@@ -352,37 +312,29 @@ type APIServer struct {
 	// +kubebuilder:validation:MaxItems=16
 	CertSANs []Hostname `json:"certSANs,omitempty"`
 
-	// advertiseAddress is the address apiserver-proxy owns on every node,
-	// which it does in gateway mode and in loadBalancer mode unless
-	// endpoint.loadBalancer.host is an IP address, and is set nowhere else:
-	// 240.0.0.1 by default when the first service range is IPv4, and required
-	// when it is IPv6. It cannot change.
+	// advertiseAddress is the address apiserver-proxy owns on every node, which it does in gateway mode and in loadBalancer mode unless endpoint.loadBalancer.host is an IP address, and is set nowhere else: 240.0.0.1 by default when the first service range is IPv4, and required when it is IPv6.
+	// It cannot change.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=45
 	// +kubebuilder:validation:XValidation:rule="isIP(self) && ip.isCanonical(self) && ip(self).isGlobalUnicast()",message="must be a unicast IP address in canonical form, neither loopback nor link-local"
 	AdvertiseAddress string `json:"advertiseAddress,omitempty"`
 
-	// authentication configures structured authentication; the anonymous
-	// section is Lodia's.
+	// authentication configures structured authentication; the anonymous section is Lodia's.
 	// +optional
 	Authentication *Authentication `json:"authentication,omitempty"`
 
-	// audit records the API server's requests by its policy to the log of the
-	// container audit of each of its pods; absent, nothing is recorded.
+	// audit records the API server's requests by its policy to the log of the container audit of each of its pods; absent, nothing is recorded.
 	// +optional
 	Audit Audit `json:"audit,omitzero"`
 
-	// encryption configures encryption of Secrets at rest; its provider
-	// cannot change, an absent one counting as secretbox.
+	// encryption configures encryption of Secrets at rest; its provider cannot change, an absent one counting as secretbox.
 	// +optional
 	Encryption *Encryption `json:"encryption,omitempty"`
 
-	// extraArgs are flags passed to kube-apiserver as written. The
-	// schema refuses those Lodia sets or relies on and those that name a
-	// file; one kube-apiserver refuses makes its new pods exit, which
-	// APIServerReady names. enable-admission-plugins and api-audiences
-	// add to Lodia's own values. featureGates sets feature-gates.
+	// extraArgs are flags passed to kube-apiserver as written.
+	// The schema refuses those Lodia sets or relies on and those that name a file; one kube-apiserver refuses makes its new pods exit, which APIServerReady names.
+	// enable-admission-plugins and api-audiences add to Lodia's own values. featureGates sets feature-gates.
 	// +optional
 	// +listType=map
 	// +listMapKey=name
@@ -408,10 +360,8 @@ type APIServer struct {
 	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'runtime-config' || !a.value.matches('(^|,)(admissionregistration[.]k8s[.]io|apiextensions[.]k8s[.]io|networking[.]k8s[.]io|node[.]k8s[.]io|resource[.]k8s[.]io|scheduling[.]k8s[.]io|storage[.]k8s[.]io)/v1(/[^,=]+)?=false(,|$)'))",message="runtime-config cannot turn off a group version kube-apiserver needs to become ready, or a resource of one: admissionregistration.k8s.io/v1, apiextensions.k8s.io/v1, networking.k8s.io/v1, node.k8s.io/v1, resource.k8s.io/v1, scheduling.k8s.io/v1 and storage.k8s.io/v1"
 	ExtraArgs []Arg `json:"extraArgs,omitempty"`
 
-	// featureGates are passed to kube-apiserver, each under its gate's
-	// bare name. A gate that needs an alpha or beta API needs that API
-	// in extraArgs' runtime-config too, or kube-apiserver may never
-	// become ready.
+	// featureGates are passed to kube-apiserver, each under its gate's bare name.
+	// A gate that needs an alpha or beta API needs that API in extraArgs' runtime-config too, or kube-apiserver may never become ready.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=64
 	// +kubebuilder:validation:XValidation:rule="!('ExternalServiceAccountTokenSigner' in self) || self['ExternalServiceAccountTokenSigner']",message="kube-apiserver refuses service-account-signing-endpoint, which Lodia sets, without ExternalServiceAccountTokenSigner"
@@ -420,16 +370,14 @@ type APIServer struct {
 	// +kubebuilder:validation:XValidation:rule="!('AllAlpha' in self) && !('AllBeta' in self)",message="AllAlpha and AllBeta are refused, true or false: each sets every alpha or beta gate the map does not name, a set that changes with every minor, true turning on gates that need an API kube-apiserver does not serve by default and AllBeta: false turning off those on by default; name each gate instead"
 	FeatureGates map[string]bool `json:"featureGates,omitempty"`
 
-	// resources merge by name over the operator's defaults.resources for
-	// the component's container.
+	// resources merge by name over the operator's defaults.resources for the component's container.
 	// +optional
 	Resources *Resources `json:"resources,omitempty"`
 }
 
 // Encryption is how Secrets are encrypted in the datastore.
 type Encryption struct {
-	// provider is secretbox or aescbc, which encrypt Secrets with a key
-	// Lodia makes, or identity, which stores them unencrypted.
+	// provider is secretbox or aescbc, which encrypt Secrets with a key Lodia makes, or identity, which stores them unencrypted.
 	// +optional
 	// +kubebuilder:default=secretbox
 	Provider EncryptionProvider `json:"provider,omitempty"`
@@ -458,12 +406,10 @@ type FlagValue string
 
 // Component configures kube-controller-manager.
 type Component struct {
-	// extraArgs are flags passed to the component as written. The schema
-	// refuses those Lodia sets or relies on and those that name a file.
-	// controllers adds to Lodia's list: with -csrapproving a platform
-	// approves the kubelets' certificates itself.
-	// cluster-signing-duration, 720h by default, can only shorten their
-	// life. featureGates sets feature-gates.
+	// extraArgs are flags passed to the component as written.
+	// The schema refuses those Lodia sets or relies on and those that name a file.
+	// controllers adds to Lodia's list: with -csrapproving a platform approves the kubelets' certificates itself.
+	// cluster-signing-duration, 720h by default, can only shorten their life. featureGates sets feature-gates.
 	// +optional
 	// +listType=map
 	// +listMapKey=name
@@ -483,28 +429,24 @@ type Component struct {
 	// +kubebuilder:validation:XValidation:rule="self.all(a, a.name != 'cluster-signing-duration' || a.value.matches('^[-+]?(0|(([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$') && duration(a.value) >= duration('10m') && duration(a.value) <= duration('720h'))",message="cluster-signing-duration is a duration as Go's time.ParseDuration reads it, at least 10m, the least certificates.k8s.io/v1 takes for a CSR's expirationSeconds, and at most 720h, the 30 days Lodia signs kubelet client certificates for without it"
 	ExtraArgs []Arg `json:"extraArgs,omitempty"`
 
-	// featureGates are passed to the component, each under its gate's
-	// bare name and set to the same value in apiServer.featureGates. If
-	// runtime-config there does not turn on the API a gate needs, its
-	// controllers stand still and no condition says so.
+	// featureGates are passed to the component, each under its gate's bare name and set to the same value in apiServer.featureGates.
+	// If runtime-config there does not turn on the API a gate needs, its controllers stand still and no condition says so.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=64
 	// +kubebuilder:validation:XValidation:rule="self.all(k, k.matches('^[A-Z][A-Za-z0-9]*$'))",message="a key must be a gate's bare name, a capital letter then letters and digits, with no component prefix and no spaces: the component reads kube:<gate> and a name with spaces around it as the gate, which the rules that name a gate would miss"
 	// +kubebuilder:validation:XValidation:rule="!('AllAlpha' in self) && !('AllBeta' in self)",message="AllAlpha and AllBeta are refused, true or false: each sets every alpha or beta gate the map does not name, a set that changes with every minor, true turning on gates that need an API kube-apiserver does not serve by default and AllBeta: false turning off those on by default; name each gate instead"
 	FeatureGates map[string]bool `json:"featureGates,omitempty"`
 
-	// resources merge by name over the operator's defaults.resources for
-	// the component's container.
+	// resources merge by name over the operator's defaults.resources for the component's container.
 	// +optional
 	Resources *Resources `json:"resources,omitempty"`
 }
 
 // Scheduler configures kube-scheduler.
 type Scheduler struct {
-	// extraArgs are flags passed to kube-scheduler as written. The
-	// schema refuses those Lodia sets or relies on, those that name a
-	// file, and those kube-scheduler ignores beside the configuration
-	// file Lodia passes. featureGates sets feature-gates.
+	// extraArgs are flags passed to kube-scheduler as written.
+	// The schema refuses those Lodia sets or relies on, those that name a file, and those kube-scheduler ignores beside the configuration file Lodia passes.
+	// featureGates sets feature-gates.
 	// +optional
 	// +listType=map
 	// +listMapKey=name
@@ -519,24 +461,20 @@ type Scheduler struct {
 	// +kubebuilder:validation:XValidation:rule="!self.exists(a, a.name in ['help', 'version', 'write-config-to'])",message="this flag makes the component exit, or report another version than the one it runs"
 	ExtraArgs []Arg `json:"extraArgs,omitempty"`
 
-	// featureGates are passed to kube-scheduler, each under its gate's
-	// bare name. A gate that needs an alpha or beta API needs that API
-	// in apiServer.extraArgs' runtime-config too, or kube-scheduler
-	// never becomes ready.
+	// featureGates are passed to kube-scheduler, each under its gate's bare name.
+	// A gate that needs an alpha or beta API needs that API in apiServer.extraArgs' runtime-config too, or kube-scheduler never becomes ready.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=64
 	// +kubebuilder:validation:XValidation:rule="self.all(k, k.matches('^[A-Z][A-Za-z0-9]*$'))",message="a key must be a gate's bare name, a capital letter then letters and digits, with no component prefix and no spaces: the component reads kube:<gate> and a name with spaces around it as the gate, which the rules that name a gate would miss"
 	// +kubebuilder:validation:XValidation:rule="!('AllAlpha' in self) && !('AllBeta' in self)",message="AllAlpha and AllBeta are refused, true or false: each sets every alpha or beta gate the map does not name, a set that changes with every minor, true turning on gates that need an API kube-apiserver does not serve by default and AllBeta: false turning off those on by default; name each gate instead"
 	FeatureGates map[string]bool `json:"featureGates,omitempty"`
 
-	// resources merge by name over the operator's defaults.resources for
-	// the component's container.
+	// resources merge by name over the operator's defaults.resources for the component's container.
 	// +optional
 	Resources *Resources `json:"resources,omitempty"`
 
-	// nodeResourcesFit configures the plugin of that name on the default
-	// profile, the one of the pods that name no scheduler. A change rolls the
-	// scheduler's pods, and no other component's.
+	// nodeResourcesFit configures the plugin of that name on the default profile, the one of the pods that name no scheduler.
+	// A change rolls the scheduler's pods, and no other component's.
 	// +optional
 	NodeResourcesFit NodeResourcesFit `json:"nodeResourcesFit,omitzero"`
 }
@@ -558,8 +496,7 @@ type Addons struct {
 
 // Konnectivity configures konnectivity-server and its agents.
 type Konnectivity struct {
-	// version pins the konnectivity version across a Kubernetes upgrade;
-	// absent follows the version table.
+	// version pins the konnectivity version across a Kubernetes upgrade; absent follows the version table.
 	// +optional
 	// +kubebuilder:validation:Pattern=`^v0\.[0-9]+\.[0-9]+$`
 	// +kubebuilder:validation:MinLength=1
@@ -602,9 +539,7 @@ type KubeProxy struct {
 	// +kubebuilder:default=iptables
 	Mode ProxyMode `json:"mode,omitempty"`
 
-	// healthzBindAddress is the IP address and the port kube-proxy serves its
-	// health check on, as kube-proxy takes them, an IPv6 address in brackets:
-	// beyond loopback for cloud load balancers; 127.0.0.1:10256 by default.
+	// healthzBindAddress is the IP address and the port kube-proxy serves its health check on, as kube-proxy takes them, an IPv6 address in brackets: beyond loopback for cloud load balancers; 127.0.0.1:10256 by default.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=53
@@ -618,9 +553,8 @@ type KubeProxy struct {
 
 // KubeProxyConntrack is kube-proxy's conntrack configuration.
 type KubeProxyConntrack struct {
-	// maxPerCore is kube-proxy's conntrack.maxPerCore, the connections tracked
-	// per CPU core; 0 leaves the node's nf_conntrack_max as it is. Unset
-	// means kube-proxy's default.
+	// maxPerCore is kube-proxy's conntrack.maxPerCore, the connections tracked per CPU core; 0 leaves the node's nf_conntrack_max as it is.
+	// Unset means kube-proxy's default.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	MaxPerCore *int32 `json:"maxPerCore,omitempty"`
@@ -632,9 +566,7 @@ type ProxyMode string
 
 // CoreDNS configures cluster DNS.
 type CoreDNS struct {
-	// enabled is false when the tenant brings its own DNS, which must
-	// answer at the tenth address of the first service range, where
-	// every kubelet sends its pods.
+	// enabled is false when the tenant brings its own DNS, which must answer at the tenth address of the first service range, where every kubelet sends its pods.
 	// +optional
 	// +kubebuilder:default=true
 	Enabled *bool `json:"enabled,omitempty"`
@@ -661,8 +593,7 @@ type Placement struct {
 	// +kubebuilder:validation:MaxItems=16
 	Tolerations []Toleration `json:"tolerations,omitempty"`
 
-	// priorityClassName for every pod, a lowercase DNS subdomain. While
-	// no PriorityClass has that name, no new pod is created.
+	// priorityClassName for every pod, a lowercase DNS subdomain. While no PriorityClass has that name, no new pod is created.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
@@ -697,9 +628,8 @@ func (p *Placement) PodTolerations() []corev1.Toleration {
 
 // Maintenance is when Lodia may roll the changes it initiates.
 type Maintenance struct {
-	// timeWindow is the daily window in which a change of Lodia's own
-	// may start; it may finish after the window ends. Without one, any
-	// time.
+	// timeWindow is the daily window in which a change of Lodia's own may start; it may finish after the window ends.
+	// Without one, any time.
 	// +optional
 	TimeWindow MaintenanceWindow `json:"timeWindow,omitzero"`
 
@@ -708,8 +638,7 @@ type Maintenance struct {
 	AutoUpdate *AutoUpdate `json:"autoUpdate,omitempty"`
 }
 
-// MaintenanceWindow is daily, from Begin up to End in its time zone; it
-// crosses midnight when End is before Begin.
+// MaintenanceWindow is daily, from Begin up to End in its time zone; it crosses midnight when End is before Begin.
 // +kubebuilder:validation:XValidation:rule="self.begin != self.end",message="begin and end must differ"
 type MaintenanceWindow struct {
 	// begin is HH:MM.
@@ -724,8 +653,7 @@ type MaintenanceWindow struct {
 	// +kubebuilder:validation:Pattern=`^([01][0-9]|2[0-3]):[0-5][0-9]$`
 	End string `json:"end,omitempty"`
 
-	// timeZone is an IANA time zone; UTC by default. One the operator's
-	// embedded zone database lacks is TimeZoneUnsupported.
+	// timeZone is an IANA time zone; UTC by default. One the operator's embedded zone database lacks is TimeZoneUnsupported.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=64
@@ -734,18 +662,15 @@ type MaintenanceWindow struct {
 
 // AutoUpdate lists the updates Lodia applies on its own.
 type AutoUpdate struct {
-	// kubernetesVersion moves, in the window, to the newest patch of the
-	// running minor that this release of Lodia knows. spec.version stays
-	// as written, and turning this off returns to it at once, a
-	// downgrade included.
+	// kubernetesVersion moves, in the window, to the newest patch of the running minor that this release of Lodia knows.
+	// spec.version stays as written, and turning this off returns to it at once, a downgrade included.
 	// +optional
 	KubernetesVersion *bool `json:"kubernetesVersion,omitempty"`
 }
 
 // Health configures the protection of the tenant's workloads.
 type Health struct {
-	// holdControllerManager holds the controller manager's leader lease while
-	// most nodes cannot reach the API, so nothing evicts their pods.
+	// holdControllerManager holds the controller manager's leader lease while most nodes cannot reach the API, so nothing evicts their pods.
 	// +optional
 	// +kubebuilder:default=true
 	HoldControllerManager *bool `json:"holdControllerManager,omitempty"`
@@ -754,58 +679,43 @@ type Health struct {
 // ServiceAccount configures ServiceAccount tokens.
 // +kubebuilder:validation:XValidation:rule="!has(self.issuer) || !has(self.discovery)",message="set at most one of issuer and discovery: discovery: Public makes the issuer the operator's discovery URL with this ControlPlane's UID"
 type ServiceAccount struct {
-	// issuer is the tokens' issuer, for a platform that serves the
-	// discovery documents itself;
-	// https://kubernetes.default.svc.<networking.clusterDomain> by
-	// default, as in every kubeadm cluster. A change rolls the API
-	// server twice, and the issuer it replaces stays accepted for 366
-	// days.
+	// issuer is the tokens' issuer, for a platform that serves the discovery documents itself; https://kubernetes.default.svc.<networking.clusterDomain> by default, as in every kubeadm cluster.
+	// A change rolls the API server twice, and the issuer it replaces stays accepted for 366 days.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=512
 	// +kubebuilder:validation:XValidation:rule="self.matches('^https://([^]/?#@:[]+|[[][^][/?#@]+[]])(:[0-9]*)?(/[^?#]*)?$') && isURL(self)",message="must be an https URL without a user, a query or a fragment"
 	Issuer string `json:"issuer,omitempty"`
 
-	// discovery Public makes the issuer the operator's discovery URL with this
-	// ControlPlane's UID as its last segment, <discovery.url>/<metadata.uid>,
-	// whose discovery document and key set the operator publishes to anyone.
-	// While the operator has no discovery URL, the API server keeps signing
-	// with the issuer it has, and APIServerReady says why
-	// (DiscoveryUnsupported).
+	// discovery Public makes the issuer the operator's discovery URL with this ControlPlane's UID as its last segment, <discovery.url>/<metadata.uid>, whose discovery document and key set the operator publishes to anyone.
+	// While the operator has no discovery URL, the API server keeps signing with the issuer it has, and APIServerReady says why (DiscoveryUnsupported).
 	// +optional
 	Discovery ServiceAccountDiscovery `json:"discovery,omitempty"`
 }
 
-// ServiceAccountDiscovery is who serves a ControlPlane's ServiceAccount
-// issuer discovery to the world: Public, the operator.
+// ServiceAccountDiscovery is who serves a ControlPlane's ServiceAccount issuer discovery to the world: Public, the operator.
 // +kubebuilder:validation:Enum=Public
 type ServiceAccountDiscovery string
 
-// ServiceAccountDiscoveryPublic has the operator publish the issuer's
-// discovery documents.
+// ServiceAccountDiscoveryPublic has the operator publish the issuer's discovery documents.
 const ServiceAccountDiscoveryPublic ServiceAccountDiscovery = "Public"
 
-// RestoreFrom names the Backup a new control plane starts from. The
-// ControlPlane serves the Backup's data from the start, but runs no
-// controller manager until it is released and no ControlPlane with the
-// Backup's source UID exists in the namespace.
+// RestoreFrom names the Backup a new control plane starts from.
+// The ControlPlane serves the Backup's data from the start, but runs no controller manager until it is released and no ControlPlane with the Backup's source UID exists in the namespace.
 type RestoreFrom struct {
-	// backupRef names a Backup in the ControlPlane's namespace, never another
-	// tenant's.
+	// backupRef names a Backup in the ControlPlane's namespace, never another tenant's.
 	// +required
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="restoreFrom.backupRef is immutable"
 	BackupRef LocalReference `json:"backupRef,omitzero"`
 
-	// release is Pending until the owner has made sure nothing outside the
-	// cluster acts on the restored objects, then Released, for good.
+	// release is Pending until the owner has made sure nothing outside the cluster acts on the restored objects, then Released, for good.
 	// +optional
 	// +kubebuilder:default=Pending
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf || oldSelf == 'Pending'",message="restoreFrom.release moves only from Pending to Released"
 	Release RestoreRelease `json:"release,omitempty"`
 }
 
-// RestoreRelease says whether a restored control plane may run its
-// controller manager.
+// RestoreRelease says whether a restored control plane may run its controller manager.
 // +kubebuilder:validation:Enum=Pending;Released
 type RestoreRelease string
 
@@ -824,16 +734,14 @@ const (
 // +kubebuilder:validation:XValidation:rule="!oldSelf.?components.?scheduler.?memberRestoreDetectionTime.hasValue() || self.?components.?scheduler.?memberRestoreDetectionTime.hasValue()",message="components.scheduler.memberRestoreDetectionTime cannot be removed once set"
 // +kubebuilder:validation:XValidation:rule="!oldSelf.?components.?apiServer.?clientTrustReductionTime.hasValue() || self.?components.?apiServer.?clientTrustReductionTime.hasValue()",message="components.apiServer.clientTrustReductionTime cannot be removed once set"
 type ControlPlaneStatus struct {
-	// conditions are each written by the one controller that owns its type, and
-	// Progressing and Ready by Lifecycle.
+	// conditions are each written by the one controller that owns its type, and Progressing and Ready by Lifecycle.
 	// +optional
 	// +listType=map
 	// +listMapKey=type
 	// +kubebuilder:validation:MaxItems=16
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
-	// observedGeneration is the newest generation every readiness condition
-	// has been reported for.
+	// observedGeneration is the newest generation every readiness condition has been reported for.
 	// +optional
 	ObservedGeneration *int64 `json:"observedGeneration,omitempty"`
 
@@ -849,8 +757,7 @@ type ControlPlaneStatus struct {
 	// +optional
 	Rehearsal RehearsalStatus `json:"rehearsal,omitzero"`
 
-	// components are the rollouts of the API server, the controller manager
-	// and the scheduler, and the endpoint the API server is rendered for.
+	// components are the rollouts of the API server, the controller manager and the scheduler, and the endpoint the API server is rendered for.
 	// +optional
 	Components *ComponentsStatus `json:"components,omitempty"`
 
@@ -858,8 +765,7 @@ type ControlPlaneStatus struct {
 	// +optional
 	ServiceAccount ServiceAccountStatus `json:"serviceAccount,omitzero"`
 
-	// addons is what Tenant last applied in full inside the tenant, and the
-	// endpoint the tenant is rendered for.
+	// addons is what Tenant last applied in full inside the tenant, and the endpoint the tenant is rendered for.
 	// +optional
 	Addons *AddonsStatus `json:"addons,omitempty"`
 
@@ -875,24 +781,18 @@ type ControlPlaneStatus struct {
 	// +optional
 	Datastore DatastoreStatus `json:"datastore,omitzero"`
 
-	// snapshots is where this ControlPlane's continuous snapshots are. The
-	// Datastore controller writes it from the Etcd while one exists, and from
-	// the target of a restore's copy before that copy starts, keeps it while
-	// no Etcd exists, and removes it during the deletion once the prefix is
-	// found empty or kept.
+	// snapshots is where this ControlPlane's continuous snapshots are.
+	// The Datastore controller writes it from the Etcd while one exists, and from the target of a restore's copy before that copy starts, keeps it while no Etcd exists, and removes it during the deletion once the prefix is found empty or kept.
 	// +optional
 	Snapshots SnapshotLocation `json:"snapshots,omitzero"`
 
-	// restore is the restore this ControlPlane's data came from. The Datastore
-	// controller writes it and keeps it for the ControlPlane's life, with or
-	// without a store.
+	// restore is the restore this ControlPlane's data came from.
+	// The Datastore controller writes it and keeps it for the ControlPlane's life, with or without a store.
 	// +optional
 	Restore RestoreStatus `json:"restore,omitzero"`
 
-	// memberRestore is the last etcd member that came back from the
-	// store's snapshots or empty; Lodia restarts the API server, then
-	// the controller manager and the scheduler, once for each. The next
-	// one replaces it.
+	// memberRestore is the last etcd member that came back from the store's snapshots or empty; Lodia restarts the API server, then the controller manager and the scheduler, once for each.
+	// The next one replaces it.
 	// +optional
 	MemberRestore MemberRestoreStatus `json:"memberRestore,omitzero"`
 
@@ -911,50 +811,36 @@ type ControlPlaneStatus struct {
 
 // Target is the state Lifecycle rolls towards now.
 type Target struct {
-	// version is the Kubernetes version the API server rolls to now: one
-	// minor at a time towards spec.version, and with
-	// maintenance.autoUpdate.kubernetesVersion the newest patch of that minor,
-	// moved in the window.
+	// version is the Kubernetes version the API server rolls to now: one minor at a time towards spec.version, and with maintenance.autoUpdate.kubernetesVersion the newest patch of that minor, moved in the window.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=16
 	Version string `json:"version,omitempty"`
 
-	// operatorRevision is the operator revision this tenant may be rendered
-	// with: the operator's build version and a digest of its rendering
-	// configuration, compared for equality only.
+	// operatorRevision is the operator revision this tenant may be rendered with: the operator's build version and a digest of its rendering configuration, compared for equality only.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=128
 	OperatorRevision string `json:"operatorRevision,omitempty"`
 
-	// datastoreClass is the UID and generation of the DatastoreClass that
-	// status.datastore.classRef names which the Etcd may run: an edit of the
-	// class, or a class created again under its name, reaches the Etcd once
-	// Lifecycle grants it, in the window.
+	// datastoreClass is the UID and generation of the DatastoreClass that status.datastore.classRef names which the Etcd may run: an edit of the class, or a class created again under its name, reaches the Etcd once Lifecycle grants it, in the window.
 	// +optional
 	DatastoreClass DatastoreClassGeneration `json:"datastoreClass,omitzero"`
 
-	// scheduleTime is when a change Lodia initiates may roll: while it waits
-	// for the window, the window's next start; while it waits for a slot of
-	// the fleet, when it became eligible, in its window and Ready, which
-	// orders the queue.
+	// scheduleTime is when a change Lodia initiates may roll: while it waits for the window, the window's next start; while it waits for a slot of the fleet, when it became eligible, in its window and Ready, which orders the queue.
 	// +optional
 	ScheduleTime *metav1.Time `json:"scheduleTime,omitempty"`
 }
 
 // KubernetesStatus is the running version and the upgrade in progress.
 type KubernetesStatus struct {
-	// version is the oldest of the versions the components and the addons
-	// report, and absent until all of them do.
+	// version is the oldest of the versions the components and the addons report, and absent until all of them do.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=16
 	Version string `json:"version,omitempty"`
 
-	// upgrade is present from the moment a version change starts, a patch
-	// moving the target or a minor step passing its preflight, until every
-	// component and the addons run target.version.
+	// upgrade is present from the moment a version change starts, a patch moving the target or a minor step passing its preflight, until every component and the addons run target.version.
 	// +optional
 	Upgrade UpgradeStatus `json:"upgrade,omitzero"`
 }
@@ -970,10 +856,7 @@ type RehearsalStatus struct {
 
 // UpgradeStatus is the version change in progress.
 type UpgradeStatus struct {
-	// step is Rehearsal while a minor step is rehearsed on a copy of the
-	// API server, then Backup while its pre-upgrade Backup is taken, both
-	// before the target moves, then the first of the others not at the
-	// target yet.
+	// step is Rehearsal while a minor step is rehearsed on a copy of the API server, then Backup while its pre-upgrade Backup is taken, both before the target moves, then the first of the others not at the target yet.
 	// +required
 	Step UpgradeStep `json:"step,omitempty"`
 
@@ -982,9 +865,7 @@ type UpgradeStatus struct {
 	StartTime metav1.Time `json:"startTime,omitzero"`
 }
 
-// UpgradeStep is a step of a version change, in their order: the rehearsal
-// and the pre-upgrade Backup of a minor step, then the API server, the
-// controller manager and the scheduler, and the objects inside the tenant.
+// UpgradeStep is a step of a version change, in their order: the rehearsal and the pre-upgrade Backup of a minor step, then the API server, the controller manager and the scheduler, and the objects inside the tenant.
 // +kubebuilder:validation:Enum=Rehearsal;Backup;APIServer;ControllerManager;Scheduler;Addons
 type UpgradeStep string
 
@@ -997,11 +878,9 @@ const (
 	UpgradeStepAddons            UpgradeStep = "Addons"
 )
 
-// ComponentsStatus is the rollout of each control plane component, and the
-// endpoint the API server is rendered for.
+// ComponentsStatus is the rollout of each control plane component, and the endpoint the API server is rendered for.
 type ComponentsStatus struct {
-	// apiServer is the rollout of the API server and the endpoint the granted
-	// operator revision has rendered it for.
+	// apiServer is the rollout of the API server and the endpoint the granted operator revision has rendered it for.
 	// +optional
 	APIServer APIServerStatus `json:"apiServer,omitzero"`
 	// controllerManager is the rollout of the controller manager.
@@ -1012,20 +891,15 @@ type ComponentsStatus struct {
 	Scheduler ComponentStatus `json:"scheduler,omitzero"`
 }
 
-// APIServerStatus is the API server's rollout and the endpoint the granted
-// operator revision has rendered it for.
+// APIServerStatus is the API server's rollout and the endpoint the granted operator revision has rendered it for.
 type APIServerStatus struct {
 	ComponentStatus `json:",inline"`
 
-	// endpoint is the status.endpoint the API server runs with, in
-	// nodePort mode alone; after a move it follows status.endpoint once
-	// the API server is rendered for it.
+	// endpoint is the status.endpoint the API server runs with, in nodePort mode alone; after a move it follows status.endpoint once the API server is rendered for it.
 	// +optional
 	Endpoint EndpointStatus `json:"endpoint,omitzero"`
 
-	// clientTrustReductionTime is the last loss of client trust that
-	// every replica of the API server has rolled for, such as the old
-	// client CA's leaving at the end of a CredentialRotation.
+	// clientTrustReductionTime is the last loss of client trust that every replica of the API server has rolled for, such as the old client CA's leaving at the end of a CredentialRotation.
 	// +optional
 	// +kubebuilder:validation:XValidation:rule="self >= oldSelf",message="clientTrustReductionTime cannot move back"
 	ClientTrustReductionTime *metav1.Time `json:"clientTrustReductionTime,omitempty"`
@@ -1034,11 +908,9 @@ type APIServerStatus struct {
 // ServiceAccountStatus is the ServiceAccount issuers the API server accepts.
 // +kubebuilder:validation:MinProperties=1
 type ServiceAccountStatus struct {
-	// issuers are the ServiceAccount issuers the API server accepts, the
-	// one it signs with first. One it no longer signs with stays for 366
-	// days, and there are 10 at most. Register
-	// <discovery.url>/<metadata.uid> with a cloud once it is listed, and
-	// remove it there once it leaves.
+	// issuers are the ServiceAccount issuers the API server accepts, the one it signs with first.
+	// One it no longer signs with stays for 366 days, and there are 10 at most.
+	// Register <discovery.url>/<metadata.uid> with a cloud once it is listed, and remove it there once it leaves.
 	// +optional
 	// +listType=map
 	// +listMapKey=url
@@ -1055,42 +927,33 @@ type ServiceAccountIssuer struct {
 	// +kubebuilder:validation:MaxLength=512
 	URL string `json:"url,omitempty"`
 
-	// stoppedSigningTime is when Workloads found that no replica of the API
-	// server signs with url any more; absent on the issuer that signs and on
-	// one a change brings in.
+	// stoppedSigningTime is when Workloads found that no replica of the API server signs with url any more; absent on the issuer that signs and on one a change brings in.
 	// +optional
 	StoppedSigningTime *metav1.Time `json:"stoppedSigningTime,omitempty"`
 }
 
-// AddonsStatus is what Tenant last applied in full inside the tenant, and the
-// endpoint the granted operator revision has rendered the tenant for.
+// AddonsStatus is what Tenant last applied in full inside the tenant, and the endpoint the granted operator revision has rendered the tenant for.
 type AddonsStatus struct {
 	Rendered `json:",inline"`
 
-	// endpoint is the status.endpoint that the objects inside the tenant
-	// name, cluster-info and kube-proxy's kubeconfig among them; after a
-	// move it follows status.endpoint once they are written.
+	// endpoint is the status.endpoint that the objects inside the tenant name, cluster-info and kube-proxy's kubeconfig among them; after a move it follows status.endpoint once they are written.
 	// +optional
 	Endpoint EndpointStatus `json:"endpoint,omitzero"`
 }
 
-// ComponentStatus counts one component's replicas, those its Deployment asks
-// for, and says what all of them run.
+// ComponentStatus counts one component's replicas, those its Deployment asks for, and says what all of them run.
 type ComponentStatus struct {
 	RolloutCount `json:",inline"`
 
 	Rendered `json:",inline"`
 
-	// memberRestoreDetectionTime is the memberRestore.detectionTime that
-	// every replica of the component has restarted for.
+	// memberRestoreDetectionTime is the memberRestore.detectionTime that every replica of the component has restarted for.
 	// +optional
 	// +kubebuilder:validation:XValidation:rule="self >= oldSelf",message="memberRestoreDetectionTime cannot move back"
 	MemberRestoreDetectionTime *metav1.Time `json:"memberRestoreDetectionTime,omitempty"`
 }
 
-// Rendered is what a renderer rolled out in full: for a component, its
-// template once every replica is updated and ready, the previous one until
-// then; for the addons, the render last applied whole.
+// Rendered is what a renderer rolled out in full: for a component, its template once every replica is updated and ready, the previous one until then; for the addons, the render last applied whole.
 type Rendered struct {
 	// version is the Kubernetes version of that render.
 	// +optional
@@ -1098,44 +961,37 @@ type Rendered struct {
 	// +kubebuilder:validation:MaxLength=16
 	Version string `json:"version,omitempty"`
 
-	// operatorRevision is the operator revision of that render, which the
-	// annotation lodia.io/operator-revision on its objects records.
+	// operatorRevision is the operator revision of that render, which the annotation lodia.io/operator-revision on its objects records.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=128
 	OperatorRevision string `json:"operatorRevision,omitempty"`
 }
 
-// EndpointStatus is where the control plane is reachable from outside the
-// management cluster and from the tenant's pods. Workloads writes it whole
-// once the API server's and konnectivity's public addresses exist; until then
-// it is absent.
+// EndpointStatus is where the control plane is reachable from outside the management cluster and from the tenant's pods.
+// Workloads writes it whole once the API server's and konnectivity's public addresses exist; until then it is absent.
 type EndpointStatus struct {
 	// apiServer is the API server's public endpoint.
 	// +required
 	APIServer HostPort `json:"apiServer,omitzero"`
 
-	// konnectivity is where konnectivity agents reach the konnectivity
-	// server.
+	// konnectivity is where konnectivity agents reach the konnectivity server.
 	// +required
 	Konnectivity HostPort `json:"konnectivity,omitzero"`
 
-	// inCluster is where the tenant's pods reach the API server: the
-	// endpoint of its kubernetes Service, which Tenant writes.
+	// inCluster is where the tenant's pods reach the API server: the endpoint of its kubernetes Service, which Tenant writes.
 	// +required
 	// +kubebuilder:validation:XValidation:rule="isIP(self.host)",message="must be an IP address"
 	InCluster HostPort `json:"inCluster,omitzero"`
 
-	// tunnel is where apiserver-proxy reaches the API server for the
-	// tenant's pods; in gateway mode only.
+	// tunnel is where apiserver-proxy reaches the API server for the tenant's pods; in gateway mode only.
 	// +optional
 	Tunnel HostPort `json:"tunnel,omitzero"`
 }
 
 // HostPort is a host and a port.
 type HostPort struct {
-	// host is an IP address, an IPv6 one without brackets, or a lowercase DNS
-	// name: labels of at most 63 characters, and not digits and dots alone.
+	// host is an IP address, an IPv6 one without brackets, or a lowercase DNS name: labels of at most 63 characters, and not digits and dots alone.
 	// +required
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
@@ -1151,29 +1007,22 @@ type HostPort struct {
 
 // CredentialsStatus names the Secrets clients need.
 type CredentialsStatus struct {
-	// adminKubeconfigSecretRef names the Secret whose key kubeconfig
-	// holds a cluster-admin's kubeconfig. Lodia renews it within the
-	// year its certificate lasts, so read it again rather than keep a
-	// copy.
+	// adminKubeconfigSecretRef names the Secret whose key kubeconfig holds a cluster-admin's kubeconfig.
+	// Lodia renews it within the year its certificate lasts, so read it again rather than keep a copy.
 	// +optional
 	AdminKubeconfigSecretRef LocalReference `json:"adminKubeconfigSecretRef,omitzero"`
 
-	// caBundleSecretRef names the Secret whose key ca.crt holds the CAs
-	// a client must trust now.
+	// caBundleSecretRef names the Secret whose key ca.crt holds the CAs a client must trust now.
 	// +optional
 	CABundleSecretRef LocalReference `json:"caBundleSecretRef,omitzero"`
 
-	// notAfter is the earliest expiry among the certificates PKI's Secrets
-	// hold for this ControlPlane, its CAs among them. It counts each Secret's
-	// own certificate and the newest complete etcd generation, and leaves out
-	// the replaced certificates in the CA bundles, the staged kubelet signer
-	// and a previous etcd generation.
+	// notAfter is the earliest expiry among the certificates PKI's Secrets hold for this ControlPlane, its CAs among them.
+	// It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged kubelet signer and a previous etcd generation.
 	// +optional
 	NotAfter *metav1.Time `json:"notAfter,omitempty"`
 }
 
-// DatastoreStatus is the store the API server uses. The Datastore
-// controller writes it whole once the store exists.
+// DatastoreStatus is the store the API server uses. The Datastore controller writes it whole once the store exists.
 type DatastoreStatus struct {
 	// etcdServers are where the API server reaches etcd, its --etcd-servers.
 	// +required
@@ -1195,8 +1044,7 @@ type DatastoreStatus struct {
 	OperatorRevision string `json:"operatorRevision,omitempty"`
 }
 
-// SnapshotLocation is where snapshots are: a store, a bucket in it and a
-// prefix in the bucket.
+// SnapshotLocation is where snapshots are: a store, a bucket in it and a prefix in the bucket.
 type SnapshotLocation struct {
 	// provider is the object store's kind.
 	// +required
@@ -1220,26 +1068,20 @@ type SnapshotLocation struct {
 	// +kubebuilder:validation:MaxLength=512
 	Prefix string `json:"prefix,omitempty"`
 
-	// datastoreClassName is the DatastoreClass whose store and credentials
-	// the snapshots were written with, as the Etcd records it; absent when the
-	// Etcd's record is not one status.datastore.classRef takes.
+	// datastoreClassName is the DatastoreClass whose store and credentials the snapshots were written with, as the Etcd records it; absent when the Etcd's record is not one status.datastore.classRef takes.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
 	DatastoreClassName string `json:"datastoreClassName,omitempty"`
 }
 
-// RestoreStatus is a completed restore from a Backup: the Datastore
-// controller writes it once the restored data is cleaned up and a full
-// snapshot of it is in the store.
+// RestoreStatus is a completed restore from a Backup: the Datastore controller writes it once the restored data is cleaned up and a full snapshot of it is in the store.
 type RestoreStatus struct {
 	// backupRef is the Backup restored.
 	// +required
 	BackupRef UIDReference `json:"backupRef,omitzero"`
 
-	// sourceRef is the ControlPlane the Backup was taken of, which this one
-	// replaces: while one with its UID exists in the namespace, the
-	// controller manager does not run.
+	// sourceRef is the ControlPlane the Backup was taken of, which this one replaces: while one with its UID exists in the namespace, the controller manager does not run.
 	// +required
 	SourceRef UIDReference `json:"sourceRef,omitzero"`
 
@@ -1248,9 +1090,7 @@ type RestoreStatus struct {
 	CompletionTime metav1.Time `json:"completionTime,omitzero"`
 }
 
-// MemberRestoreStatus is a member of the dedicated etcd that came back with a
-// new data life: restored by etcd-backup-restore from the store's snapshots,
-// at the revision of the last delta snapshot, or started empty.
+// MemberRestoreStatus is a member of the dedicated etcd that came back with a new data life: restored by etcd-backup-restore from the store's snapshots, at the revision of the last delta snapshot, or started empty.
 type MemberRestoreStatus struct {
 	// member is the member's name.
 	// +required
@@ -1258,16 +1098,12 @@ type MemberRestoreStatus struct {
 	// +kubebuilder:validation:MaxLength=253
 	Member string `json:"member,omitempty"`
 
-	// detectionTime is when an operator replica found the new data life, up
-	// to about two minutes after it began, or one second after the
-	// detectionTime of the record it replaced when that is not earlier.
+	// detectionTime is when an operator replica found the new data life, up to about two minutes after it began, or one second after the detectionTime of the record it replaced when that is not earlier.
 	// +required
 	// +kubebuilder:validation:XValidation:rule="self >= oldSelf",message="memberRestore.detectionTime cannot move back"
 	DetectionTime metav1.Time `json:"detectionTime,omitzero"`
 
-	// from is Snapshots for a member restored from the store's
-	// snapshots, which lost the writes after the last delta snapshot,
-	// and Empty for one that started empty, which lost every write.
+	// from is Snapshots for a member restored from the store's snapshots, which lost the writes after the last delta snapshot, and Empty for one that started empty, which lost every write.
 	// +required
 	From MemberRestoreFrom `json:"from,omitempty"`
 
@@ -1281,18 +1117,13 @@ type MemberRestoreStatus struct {
 type MemberRestoreFrom string
 
 const (
-	// MemberRestoreFromSnapshots is a member restored from the store's
-	// snapshots: the writes etcd acknowledged after the last delta snapshot
-	// are lost.
+	// MemberRestoreFromSnapshots is a member restored from the store's snapshots: the writes etcd acknowledged after the last delta snapshot are lost.
 	MemberRestoreFromSnapshots MemberRestoreFrom = "Snapshots"
-	// MemberRestoreFromEmpty is a member that started empty: every write is
-	// lost.
+	// MemberRestoreFromEmpty is a member that started empty: every write is lost.
 	MemberRestoreFromEmpty MemberRestoreFrom = "Empty"
 )
 
-// RolloutCount counts a component's replicas or an etcd's members: how many
-// the spec asks for, how many of them are ready, and how many run the current
-// spec.
+// RolloutCount counts a component's replicas or an etcd's members: how many the spec asks for, how many of them are ready, and how many run the current spec.
 type RolloutCount struct {
 	// desiredReplicas is how many the spec asks for.
 	// +required
@@ -1304,16 +1135,13 @@ type RolloutCount struct {
 	// +kubebuilder:validation:Minimum=0
 	ReadyReplicas *int32 `json:"readyReplicas,omitempty"`
 
-	// updatedReplicas run the current spec and are available, where a
-	// Deployment's counts every replica of the current spec; absent until the
-	// controllers that roll them out have observed that spec.
+	// updatedReplicas run the current spec and are available, where a Deployment's counts every replica of the current spec; absent until the controllers that roll them out have observed that spec.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	UpdatedReplicas *int32 `json:"updatedReplicas,omitempty"`
 }
 
-// DatastoreClassStatus is a DatastoreClass at the generation an etcd was
-// built from.
+// DatastoreClassStatus is a DatastoreClass at the generation an etcd was built from.
 type DatastoreClassStatus struct {
 	// name is the DatastoreClass's name.
 	// +required
@@ -1324,9 +1152,7 @@ type DatastoreClassStatus struct {
 	DatastoreClassGeneration `json:",inline"`
 }
 
-// DatastoreClassGeneration is a generation of one DatastoreClass: a class
-// deleted and created again under its name has another UID, and starts again
-// at generation 1.
+// DatastoreClassGeneration is a generation of one DatastoreClass: a class deleted and created again under its name has another UID, and starts again at generation 1.
 type DatastoreClassGeneration struct {
 	// uid of the class.
 	// +required
@@ -1368,9 +1194,7 @@ type NodesStatus struct {
 	// +kubebuilder:validation:MaxLength=64
 	OldestKubeletVersion string `json:"oldestKubeletVersion,omitempty"`
 
-	// truncated is true when Health stopped listing the Nodes at a bound: total
-	// and ready count what it read, and outdatedKubelets and
-	// oldestKubeletVersion are absent.
+	// truncated is true when Health stopped listing the Nodes at a bound: total and ready count what it read, and outdatedKubelets and oldestKubeletVersion are absent.
 	// +optional
 	Truncated *bool `json:"truncated,omitempty"`
 }
@@ -1384,23 +1208,17 @@ type HealthStatus struct {
 
 // MaintenanceStatus is the maintenance Lodia was asked for and did.
 type MaintenanceStatus struct {
-	// lastHandled is the value of the annotation
-	// lodia.io/maintain-requested-at that Lifecycle acted on last; a value
-	// longer than this field holds is not handled.
+	// lastHandled is the value of the annotation lodia.io/maintain-requested-at that Lifecycle acted on last; a value longer than this field holds is not handled.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=256
 	LastHandled string `json:"lastHandled,omitempty"`
 
-	// settlingStartTime is when Lifecycle first found the change it started in
-	// the tenant's slot of the fleet no longer rolling; the slot is kept for a
-	// settling time after it.
+	// settlingStartTime is when Lifecycle first found the change it started in the tenant's slot of the fleet no longer rolling; the slot is kept for a settling time after it.
 	// +optional
 	SettlingStartTime *metav1.Time `json:"settlingStartTime,omitempty"`
 
-	// slotAcquireTime is when the change Lifecycle started took a slot of the
-	// fleet: the tenant holds the slot while this is present, until the change
-	// settles or the ControlPlane is deleted.
+	// slotAcquireTime is when the change Lifecycle started took a slot of the fleet: the tenant holds the slot while this is present, until the change settles or the ControlPlane is deleted.
 	// +optional
 	SlotAcquireTime *metav1.Time `json:"slotAcquireTime,omitempty"`
 }

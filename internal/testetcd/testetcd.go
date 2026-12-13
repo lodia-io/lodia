@@ -1,8 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package testetcd starts the etcd that runs in production, for test files
-// alone.
+// Package testetcd starts the etcd that runs in production, for test files alone.
 package testetcd
 
 import (
@@ -32,8 +31,7 @@ import (
 
 const BinaryEnv = "LODIA_ETCD_BINARY"
 
-// readyLine shows that this process holds its client port, which an answer at
-// the port does not
+// readyLine shows that this process holds its client port, which an answer at the port does not
 // (https://github.com/etcd-io/etcd/blob/v3.5.27/server/embed/serve.go#L119-L124).
 const readyLine = "ready to serve client requests"
 
@@ -49,8 +47,8 @@ type Config struct {
 	QuotaBackendBytes     int64
 	AdvertiseClientURL    string
 	NoStrictReconfigCheck bool
-	// The member listens on its socket whatever PeerURL says. That is enough
-	// for a member alone, since none dials its own peer URL.
+	// The member listens on its socket whatever PeerURL says.
+	// That is enough for a member alone, since none dials its own peer URL.
 	Name, PeerURL, Token string
 }
 
@@ -114,9 +112,8 @@ func StartCluster(t testing.TB, n int, configure func(i int, cfg *Config)) *Clus
 // Prepare gives a member the peer URL that MemberAdd takes. Join starts it.
 func (c *Cluster) Prepare(name string, cfg Config) *Member {
 	c.t.Helper()
-	// This is the name of a file in the members' directory, which no other
-	// process can take. An advertised URL has to be host:port, also that of a
-	// socket
+	// This is the name of a file in the members' directory, which no other process can take.
+	// An advertised URL has to be host:port, also that of a socket
 	// (https://github.com/etcd-io/etcd/blob/v3.5.27/server/embed/config.go#L694-L701).
 	socket := "unix://127.0.0.1:" + strconv.Itoa(int(c.sockets.Add(1)))
 	m := &Member{
@@ -145,8 +142,7 @@ func (m *Member) Stop() {
 	m.stopLocked()
 }
 
-// Restart starts the member on the data that it has, so that a Token in cfg
-// changes nothing.
+// Restart starts the member on the data that it has, so that a Token in cfg changes nothing.
 func (m *Member) Restart(cfg Config) {
 	m.cluster.t.Helper()
 	m.relaunch(cfg, true)
@@ -157,8 +153,7 @@ func (m *Member) StartEmpty(cfg Config) {
 	m.relaunch(cfg, false)
 }
 
-// Restore leaves the member stopped, and Restart starts it on the restored
-// data.
+// Restore leaves the member stopped, and Restart starts it on the restored data.
 func (m *Member) Restore(snapshot string, cfg Config) {
 	c := m.cluster
 	c.t.Helper()
@@ -282,8 +277,7 @@ func (m *Member) launch(binary, state, initial string) {
 	m.stopping = false
 	m.attempts++
 	// A port, since a client runs in another directory than the sockets.
-	// Another process can take it before etcd does, and boot then launches
-	// again.
+	// Another process can take it before etcd does, and boot then launches again.
 	port, err := c.port()
 	if err != nil {
 		c.t.Fatal(err)

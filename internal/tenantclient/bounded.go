@@ -16,8 +16,8 @@ const (
 	// The tenant's administrator can make an answer as long as they like.
 	MaxResponseBytes = 8 << 20
 
-	// net/http reads up to 10 MiB of status line and headers otherwise. A
-	// kube-apiserver's are under 512 bytes (envtest, 1.35.0).
+	// net/http reads up to 10 MiB of status line and headers otherwise.
+	// A kube-apiserver's are under 512 bytes (envtest, 1.35.0).
 	MaxResponseHeaderBytes = 64 << 10
 
 	// Every pass of a tenant at rest uses this one again.
@@ -27,8 +27,7 @@ const (
 var ErrResponseTooLong = fmt.Errorf("the response is longer than maxResponseBytes, %d bytes", MaxResponseBytes)
 
 func capResponses(next http.RoundTripper, connections int, timeout time.Duration) http.RoundTripper {
-	// The transport is this client's alone: client-go shares none of a config that
-	// sets a proxy
+	// The transport is this client's alone: client-go shares none of a config that sets a proxy
 	// (https://github.com/kubernetes/client-go/blob/v0.37.4/transport/cache.go#L259-L262).
 	if transport, ok := next.(*http.Transport); ok {
 		transport.MaxResponseHeaderBytes = MaxResponseHeaderBytes
@@ -41,8 +40,7 @@ func capResponses(next http.RoundTripper, connections int, timeout time.Duration
 
 type (
 	cappedTransport struct{ next http.RoundTripper }
-	// cutKey is the key of a *bool that says whether the body was cut: client-go
-	// puts the status error of an answer outside 2xx in the place of the read's.
+	// cutKey is the key of a *bool that says whether the body was cut: client-go puts the status error of an answer outside 2xx in the place of the read's.
 	cutKey struct{}
 )
 
@@ -79,8 +77,8 @@ func (b cappedBody) Read(p []byte) (int, error) {
 }
 
 func (b cappedBody) Close() error {
-	// Before the close, where net/http would drain a body not read to its end, to
-	// use the connection again. One read to its end has given it back already.
+	// Before the close, where net/http would drain a body not read to its end, to use the connection again.
+	// One read to its end has given it back already.
 	b.cancel()
 	return b.ReadCloser.Close()
 }

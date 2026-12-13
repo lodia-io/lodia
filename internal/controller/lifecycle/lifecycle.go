@@ -36,8 +36,7 @@ const (
 	FieldManager = "lodia/" + Name
 )
 
-// readiness is what Ready is made of, in the order its reason is taken from: a
-// cause comes before what it brings about.
+// readiness is what Ready is made of, in the order its reason is taken from: a cause comes before what it brings about.
 func readiness(cp *lodiav1alpha1.ControlPlane) []string {
 	build := []string{
 		lodiav1alpha1.ConditionCertificatesReady,
@@ -50,12 +49,10 @@ func readiness(cp *lodiav1alpha1.ControlPlane) []string {
 	switch e := cp.Spec.Endpoint; {
 	case e.Gateway != (lodiav1alpha1.GatewayEndpoint{}):
 		return slices.Concat([]string{lodiav1alpha1.ConditionRoutesReady}, build, reach)
-	// Without a host in the spec the endpoint waits for the load balancer's
-	// address, and the build for the endpoint.
+	// Without a host in the spec the endpoint waits for the load balancer's address, and the build for the endpoint.
 	case e.LoadBalancer != nil && (e.LoadBalancer.Host == "" || cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) && e.LoadBalancer.KonnectivityHost() == ""):
 		return slices.Concat([]string{lodiav1alpha1.ConditionLoadBalancerReady}, build, reach)
-	// Otherwise it holds up nothing but Reachable, and comes just before that,
-	// to hide no refusal that stops the build.
+	// Otherwise it holds up nothing but Reachable, and comes just before that, to hide no refusal that stops the build.
 	case e.LoadBalancer != nil:
 		return slices.Concat(build, []string{lodiav1alpha1.ConditionLoadBalancerReady}, reach)
 	}
@@ -68,8 +65,7 @@ type Reconciler struct {
 	Reader client.Reader
 	Events events.EventRecorder
 	Clock  clock.PassiveClock
-	// Revision is the running operator's, which Lifecycle grants
-	// (docs/decisions/release-by-grant.md).
+	// Revision is the running operator's, which Lifecycle grants (docs/decisions/release-by-grant.md).
 	Revision              string
 	MaxConcurrentRollouts int
 	// Settling is how long a change keeps its slot once it has rolled out.
@@ -96,8 +92,7 @@ func backupsOwner(_ context.Context, obj client.Object) []reconcile.Request {
 	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: backup.Namespace, Name: backup.Spec.ControlPlaneRef.Name}}}
 }
 
-// controlPlanesOn goes by the class that an Etcd runs, since an edit of it is
-// pending for those tenants alone.
+// controlPlanesOn goes by the class that an Etcd runs, since an edit of it is pending for those tenants alone.
 func (r *Reconciler) controlPlanesOn(ctx context.Context, class client.Object) []reconcile.Request {
 	list := &lodiav1alpha1.ControlPlaneList{}
 	if err := r.List(ctx, list); err != nil {
@@ -131,8 +126,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if d := decide(gathered); d.createBackup == "" && !d.differs(cached) {
 		return ctrl.Result{RequeueAfter: d.requeue}, nil
 	}
-	// Decided again from the API server's copy: the cache may be behind
-	// Lifecycle's own last write, which the pass would undo
+	// Decided again from the API server's copy: the cache may be behind Lifecycle's own last write, which the pass would undo
 	// (docs/decisions/independent-controllers.md).
 	current, err := statusapply.Live(ctx, r.Reader, cached)
 	if err != nil {
@@ -144,8 +138,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	d := decide(gathered)
 	fenced := d.takesSlot
 	if fenced {
-		// Counted again under the fence, so that two passes never take one
-		// slot.
+		// Counted again under the fence, so that two passes never take one slot.
 		if err := r.slots.Acquire(ctx); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -161,8 +154,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	var lock string
 	if d.movesMinor {
-		// An edit made since makes the write conflict. The next pass decides at
-		// its generation, and has it rehearsed first.
+		// An edit made since makes the write conflict. The next pass decides at its generation, and has it rehearsed first.
 		lock = current.ResourceVersion
 	}
 	version, err := (statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events}).ApplyVersion(ctx, current, d.status, d.fieldsDiffer(current), lock)
@@ -256,8 +248,7 @@ func rollingOut(cp *lodiav1alpha1.ControlPlane) []string {
 	var rolling []string
 	for _, c := range counts {
 		switch {
-		// Its controller has not observed the spec yet, or the Deployment is
-		// gone.
+		// Its controller has not observed the spec yet, or the Deployment is gone.
 		case c.count.UpdatedReplicas == nil:
 			rolling = append(rolling, fmt.Sprintf("%s: its updated %s are not reported yet", c.name, c.unit))
 		case *c.count.UpdatedReplicas < ptr.Deref(c.count.DesiredReplicas, 0):
@@ -297,8 +288,7 @@ func readyOf(cp *lodiav1alpha1.ControlPlane, inputs []string) *metav1.Condition 
 		c := meta.FindStatusCondition(cp.Status.Conditions, conditionType)
 		return c == nil || c.Status != metav1.ConditionTrue
 	})
-	// With every input True a refusal gives the reason, RefusedBeforeHold last,
-	// since it keeps no release from its grant.
+	// With every input True a refusal gives the reason, RefusedBeforeHold last, since it keeps no release from its grant.
 	if first < 0 {
 		first = slices.IndexFunc(inputs, func(conditionType string) bool {
 			c := meta.FindStatusCondition(cp.Status.Conditions, conditionType)
@@ -342,8 +332,7 @@ func named(c *metav1.Condition) string {
 	return c.Type + ": " + c.Message
 }
 
-// oldest is the generation that Ready describes, so that Ready True at the
-// object's own means that every change is taken up.
+// oldest is the generation that Ready describes, so that Ready True at the object's own means that every change is taken up.
 func oldest(cp *lodiav1alpha1.ControlPlane) int64 {
 	generation := cp.Generation
 	for _, conditionType := range readiness(cp) {

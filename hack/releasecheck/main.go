@@ -1,9 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Command releasecheck refuses a bad release tag before it is pushed
-// (docs/decisions/releases-and-support.md). It runs in the repository's root,
-// and reads GitHub with $GITHUB_TOKEN.
+// Command releasecheck refuses a bad release tag before it is pushed (docs/decisions/releases-and-support.md).
+// It runs in the repository's root, and reads GitHub with $GITHUB_TOKEN.
 package main
 
 import (

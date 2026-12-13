@@ -25,9 +25,8 @@ func (s *Store) FullSnapshotLease() string {
 	return druidv1alpha1.GetFullSnapshotLeaseName(s.etcd.ObjectMeta)
 }
 
-// FullSnapshotRevision is what the full snapshot Lease shows, and a store that
-// moved can lack it. The sidecar writes the last revision of each full snapshot
-// there after its upload, and never lowers it
+// FullSnapshotRevision is what the full snapshot Lease shows, and a store that moved can lack it.
+// The sidecar writes the last revision of each full snapshot there after its upload, and never lowers it
 // (etcd-backup-restore@v0.45.3 pkg/health/heartbeat/heartbeat.go#L200-L222).
 func (e *Engine) FullSnapshotRevision(ctx context.Context, reader client.Reader, s *Store) (int64, bool, error) {
 	etcd := s.etcd
@@ -49,23 +48,19 @@ func (e *Engine) FullSnapshotRevision(ctx context.Context, reader client.Reader,
 	return 0, false, nil
 }
 
-// FullSnapshot returns the state of its task, and how long a finished one waits
-// until it is sent again (resend).
+// FullSnapshot returns the state of its task, and how long a finished one waits until it is sent again (resend).
 func (e *Engine) FullSnapshot(ctx context.Context, c client.Client, clk clock.PassiveClock, manager string, meta metav1.ObjectMeta, s *Store, start time.Time) (string, time.Duration, error) {
 	return fullSnapshot(ctx, c, clk, manager, meta, s.etcd, func(*druidv1alpha1.EtcdOpsTask) time.Time { return start })
 }
 
-// RestoredSnapshot counts the wait of FullSnapshot from when the Etcd became
-// Ready: before that etcd-druid rejects the task
-// (etcd-druid@v0.39.2 internal/controller/etcdopstask/handler/ondemandsnapshot/ondemandsnapshot.go#L181-L188,
-// internal/controller/etcdopstask/reconcile_task.go#L83-L121).
+// RestoredSnapshot counts the wait of FullSnapshot from when the Etcd became Ready: before that etcd-druid rejects the task
+// (etcd-druid@v0.39.2 internal/controller/etcdopstask/handler/ondemandsnapshot/ondemandsnapshot.go#L181-L188, internal/controller/etcdopstask/reconcile_task.go#L83-L121).
 func (e *Engine) RestoredSnapshot(ctx context.Context, c client.Client, clk clock.PassiveClock, manager string, meta metav1.ObjectMeta, s *Store) (string, time.Duration, error) {
 	etcd := s.etcd
 	return fullSnapshot(ctx, c, clk, manager, meta, etcd, func(task *druidv1alpha1.EtcdOpsTask) time.Time {
 		// An outage after the task's startedAt
 		// (etcd-druid@v0.39.2 internal/controller/etcdopstask/utils.go#L91-L94)
-		// must not shorten the wait: a task that was not rejected can have
-		// taken a snapshot.
+		// must not shorten the wait: a task that was not rejected can have taken a snapshot.
 		start := etcd.CreationTimestamp.Time
 		if ready := druidv1alpha1.GetCondition(etcd, druidv1alpha1.ConditionTypeReady); ready != nil && ready.Status == druidv1alpha1.ConditionTrue &&
 			(*task.Status.State == druidv1alpha1.TaskStateRejected || !ready.LastTransitionTime.After(ptr.Deref(task.Status.StartedAt, task.CreationTimestamp).Time)) {
@@ -99,14 +94,11 @@ func fullSnapshot(ctx context.Context, c client.Client, clk clock.PassiveClock, 
 	return string(ptr.Deref(task.Status.State, "not admitted yet")), 0, nil
 }
 
-// resend deletes a finished task, so that the next pass sends another: a task
-// does not say which revision it reached
-// (etcd-druid@v0.39.2 api/core/v1alpha1/etcdopstask.go#L137-L161). It waits
-// longer each time, an hour at most, since a Lease that never reaches the
-// revision costs a full snapshot for each task.
+// resend deletes a finished task, so that the next pass sends another: a task does not say which revision it reached
+// (etcd-druid@v0.39.2 api/core/v1alpha1/etcdopstask.go#L137-L161).
+// It waits longer each time, an hour at most, since a Lease that never reaches the revision costs a full snapshot for each task.
 func resend(ctx context.Context, c client.Client, now time.Time, task *druidv1alpha1.EtcdOpsTask, start time.Time) (string, time.Duration, error) {
-	// The end of the task
-	// (etcd-druid@v0.39.2 internal/controller/etcdopstask/utils.go#L95-L96).
+	// The end of the task (etcd-druid@v0.39.2 internal/controller/etcdopstask/utils.go#L95-L96).
 	finished := ptr.Deref(task.Status.LastTransitionTime, metav1.Time{}).Time
 	next := finished.Add(min(time.Hour, finished.Sub(start)))
 	if wait := next.Sub(now); wait > 0 {
@@ -155,9 +147,8 @@ func copyCondition(task *druidv1alpha1.EtcdCopyBackupsTask, conditionType druidv
 	return nil
 }
 
-// CopyTo copies the newest snapshots of from's store to another location, with
-// the same credentials. The name in meta has 56 characters at most: with
-// "-worker" after it, it is a label of the Job's pods
+// CopyTo copies the newest snapshots of from's store to another location, with the same credentials.
+// The name in meta has 56 characters at most: with "-worker" after it, it is a label of the Job's pods
 // (etcd-druid@v0.39.2 internal/controller/etcdcopybackupstask/reconciler.go#L389-L396).
 func (e *Engine) CopyTo(ctx context.Context, c client.Client, manager string, meta metav1.ObjectMeta, from *Store, to lodiav1alpha1.SnapshotLocation) error {
 	store := from.etcd.Spec.Backup.Store

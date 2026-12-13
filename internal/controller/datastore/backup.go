@@ -48,13 +48,11 @@ const (
 	BackupName         = "backup"
 	BackupFieldManager = "lodia/" + BackupName
 
-	// backupTaskPrefix stands before a UID, within the length that
-	// etcddruid.Engine.CopyTo takes.
+	// backupTaskPrefix stands before a UID, within the length that etcddruid.Engine.CopyTo takes.
 	backupTaskPrefix = "backup-"
 )
 
-// BackupReconciler seals a Backup in its source's etcd and copies the source's
-// snapshots under the Backup's own prefix
+// BackupReconciler seals a Backup in its source's etcd and copies the source's snapshots under the Backup's own prefix
 // (docs/decisions/backups-are-sealed.md).
 type BackupReconciler struct {
 	client.Client
@@ -96,8 +94,8 @@ func (r *BackupReconciler) backupsOf(ctx context.Context, obj client.Object) []r
 	var requests []reconcile.Request
 	for i := range backups.Items {
 		backup := &backups.Items[i]
-		// A Backup that is Ready waits for nothing from its source. One that is
-		// being deleted waits for those that restore from it.
+		// A Backup that is Ready waits for nothing from its source.
+		// One that is being deleted waits for those that restore from it.
 		source := backup.Spec.ControlPlaneRef.Name == cp.Name && !meta.IsStatusConditionTrue(backup.Status.Conditions, lodiav1alpha1.ConditionReady)
 		if source || cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}) && cp.Spec.RestoreFrom.BackupRef.Name == backup.Name {
 			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(backup)})
@@ -127,8 +125,7 @@ func (r *BackupReconciler) restoredKeys(ctx context.Context, secret client.Objec
 // +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcdopstasks;etcdcopybackupstasks,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
-// Reconcile writes one status in a pass at most, under the resourceVersion that
-// it read, so that a write from a stale copy drops no field that was recorded.
+// Reconcile writes one status in a pass at most, under the resourceVersion that it read, so that a write from a stale copy drops no field that was recorded.
 func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	backup := &lodiav1alpha1.Backup{}
 	if err := r.Reader.Get(ctx, req.NamespacedName, backup); err != nil {
@@ -140,8 +137,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if !backup.DeletionTimestamp.IsZero() {
 		return r.release(ctx, backup)
 	}
-	// From the first pass on, since the API server refuses a finalizer that is
-	// added once the deletion has started
+	// From the first pass on, since the API server refuses a finalizer that is added once the deletion has started
 	// (k8s.io/apimachinery@v0.37.1 pkg/api/validation/objectmeta.go#L126-L131).
 	if !controllerutil.ContainsFinalizer(backup, lodiav1alpha1.RestoreSourceFinalizer) {
 		if conflict, err := r.setFinalizer(ctx, backup, true); err != nil || conflict {
@@ -206,11 +202,9 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			return ctrl.Result{}, err
 		}
 		location = snapshotLocation(store, fromSecret, backup.UID)
-		// The holder of the full snapshot Lease never falls, so it can show a
-		// seal that the store lacks once the store has moved, or moved away and
-		// back. A copy task that exists changes nothing: its Job reads the
-		// credentials when it starts. The check comes before the wait for the
-		// datastore, since a move restarts a single member.
+		// The holder of the full snapshot Lease never falls, so it can show a seal that the store lacks once the store has moved, or moved away and back.
+		// A copy task that exists changes nothing: its Job reads the credentials when it starts.
+		// The check comes before the wait for the datastore, since a move restarts a single member.
 		if status.StartTime != nil && !noCredentials {
 			if key, from, to := storeMoved(status.Snapshots, location); from != "" {
 				if key != "" {
@@ -335,8 +329,7 @@ func snapshotLocation(store lodiav1alpha1.SnapshotLocation, fromSecret *lodiav1a
 	return lodiav1alpha1.BackupSnapshotLocation{SnapshotLocation: location, FromSecret: fromSecret}
 }
 
-// storeMoved returns the key of the credentials Secret that differs, if it is
-// one, and the two stores, which are empty where nothing has moved.
+// storeMoved returns the key of the credentials Secret that differs, if it is one, and the two stores, which are empty where nothing has moved.
 func storeMoved(recorded, now lodiav1alpha1.BackupSnapshotLocation) (string, string, string) {
 	if recorded.Provider != now.Provider || recorded.Endpoint != now.Endpoint || recorded.Bucket != now.Bucket || recorded.Prefix != now.Prefix {
 		return "", storeOf(recorded.SnapshotLocation), storeOf(now.SnapshotLocation)
@@ -363,8 +356,7 @@ type secretField struct {
 	value **string
 }
 
-// secretFields are the keys by which etcd-backup-restore@v0.45.3 finds a store,
-// and never key material.
+// secretFields are the keys by which etcd-backup-restore@v0.45.3 finds a store, and never key material.
 func secretFields(provider lodiav1alpha1.StoreProvider, fields *lodiav1alpha1.StoreSecretFields) []secretField {
 	switch provider {
 	case "S3":
@@ -391,9 +383,8 @@ func storeSecretFields(ctx context.Context, reader client.Reader, namespace stri
 	return fields, nil
 }
 
-// secretStoreFields reads the keys of a store as the sidecar does. For every
-// provider but GCS that is from a .json file, if there is one, and else each
-// from the key of its name
+// secretStoreFields reads the keys of a store as the sidecar does.
+// For every provider but GCS that is from a .json file, if there is one, and else each from the key of its name
 // (etcd-backup-restore@v0.45.3 pkg/snapstore/s3_snapstore.go#L106-L139).
 func secretStoreFields(provider lodiav1alpha1.StoreProvider, data map[string][]byte) (*lodiav1alpha1.StoreSecretFields, error) {
 	fields := &lodiav1alpha1.StoreSecretFields{}
@@ -448,8 +439,7 @@ func backupPrefix(source string, backup types.UID) string {
 	return path.Join(path.Dir(path.Dir(source)), "backups", string(backup))
 }
 
-// seal returns the revision that created the Backup's key. A second try does
-// not move it on.
+// seal returns the revision that created the Backup's key. A second try does not move it on.
 func (r *BackupReconciler) seal(ctx context.Context, etcd *etcddruid.Store, uid types.UID) (int64, error) {
 	c, err := r.EtcdClient(ctx, etcd)
 	if err != nil {
@@ -477,9 +467,8 @@ func (r *BackupReconciler) seal(ctx context.Context, etcd *etcddruid.Store, uid 
 	return kvs[0].GetCreateRevision(), nil
 }
 
-// flush asks for full snapshots until their Lease shows the seal. A delta that
-// holds it is not enough: the copy takes the newest full snapshot with the
-// deltas after it, and nothing from deltas alone
+// flush asks for full snapshots until their Lease shows the seal.
+// A delta that holds it is not enough: the copy takes the newest full snapshot with the deltas after it, and nothing from deltas alone
 // (etcd-backup-restore@v0.45.3 pkg/miscellaneous/miscellaneous.go#L196-L214).
 func (r *BackupReconciler) flush(ctx context.Context, backup *lodiav1alpha1.Backup, source *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, revision int64) (string, time.Duration, error) {
 	lease := etcd.FullSnapshotLease()
@@ -513,9 +502,8 @@ func taskMeta(backup *lodiav1alpha1.Backup, source *lodiav1alpha1.ControlPlane, 
 	}
 }
 
-// writeKeys copies the source's encryption keys after the copy of its data. PKI
-// keeps every key that it ever wrote there, so they open all that the copy
-// holds.
+// writeKeys copies the source's encryption keys after the copy of its data.
+// PKI keeps every key that it ever wrote there, so they open all that the copy holds.
 func (r *BackupReconciler) writeKeys(ctx context.Context, backup *lodiav1alpha1.Backup, source *lodiav1alpha1.ControlPlane) (string, string, error) {
 	name := lodiav1alpha1.BackupEncryptionConfigSecretName(backup.Name)
 	existing := &metav1.PartialObjectMetadata{}
@@ -525,8 +513,7 @@ func (r *BackupReconciler) writeKeys(ctx context.Context, backup *lodiav1alpha1.
 	case err == nil && metav1.IsControlledBy(existing, backup):
 		return "", "", nil
 	case err == nil:
-		// Keys that are held for another Backup of this name were left by one
-		// that went without its release, and nothing else lets them go.
+		// Keys that are held for another Backup of this name were left by one that went without its release, and nothing else lets them go.
 		if controllerutil.ContainsFinalizer(existing, lodiav1alpha1.RestoreSourceFinalizer) {
 			if _, err := r.setFinalizer(ctx, existing, false); err != nil {
 				return "", "", err
@@ -555,8 +542,7 @@ func (r *BackupReconciler) writeKeys(ctx context.Context, backup *lodiav1alpha1.
 			Namespace:       backup.Namespace,
 			Labels:          map[string]string{lodiav1alpha1.ControlPlaneLabel: source.Name},
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(backup, lodiav1alpha1.GroupVersion.WithKind("Backup"))},
-			// The garbage collector deletes the keys while a Backup that is
-			// deleted in the foreground still exists
+			// The garbage collector deletes the keys while a Backup that is deleted in the foreground still exists
 			// (kubernetes@v1.37.0 pkg/controller/garbagecollector/garbagecollector.go#L634-L659).
 			Finalizers: []string{lodiav1alpha1.RestoreSourceFinalizer},
 		},
@@ -571,8 +557,8 @@ func (r *BackupReconciler) writeKeys(ctx context.Context, backup *lodiav1alpha1.
 	return "", "", nil
 }
 
-// tidy marks the Backup with its UID before it deletes the tasks. Without the
-// mark, one whose status is lost later would pass for new, and be sealed again.
+// tidy marks the Backup with its UID before it deletes the tasks.
+// Without the mark, one whose status is lost later would pass for new, and be sealed again.
 func (r *BackupReconciler) tidy(ctx context.Context, backup *lodiav1alpha1.Backup, marked bool) (ctrl.Result, error) {
 	if !marked {
 		if conflict, err := r.mark(ctx, backup); err != nil || conflict {
@@ -604,8 +590,7 @@ func (r *BackupReconciler) mark(ctx context.Context, backup *lodiav1alpha1.Backu
 	return false, err
 }
 
-// release marks the copy as going before anything is deleted, so that every
-// restore from it is either registered and waited for, or refused.
+// release marks the copy as going before anything is deleted, so that every restore from it is either registered and waited for, or refused.
 func (r *BackupReconciler) release(ctx context.Context, backup *lodiav1alpha1.Backup) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(backup, lodiav1alpha1.RestoreSourceFinalizer) {
 		return ctrl.Result{}, nil
@@ -640,8 +625,7 @@ func (r *BackupReconciler) release(ctx context.Context, backup *lodiav1alpha1.Ba
 		return ctrl.Result{}, err
 	}
 	found := err == nil
-	// No restore needs a Backup that is not sealed, and no seal is made once
-	// the deletion has started.
+	// No restore needs a Backup that is not sealed, and no seal is made once the deletion has started.
 	if completed && backup.Annotations[lodiav1alpha1.SealedUIDAnnotation] == string(backup.UID) {
 		holder, err := r.restoring(ctx, backup, found)
 		switch {
@@ -669,11 +653,9 @@ func (r *BackupReconciler) release(ctx context.Context, backup *lodiav1alpha1.Ba
 	return ctrl.Result{RequeueAfter: requeueOnConflict(conflict)}, err
 }
 
-// restoring names a ControlPlane that still needs the Backup: its restore is
-// not complete, or it has no encryption configuration of its own yet.
+// restoring names a ControlPlane that still needs the Backup: its restore is not complete, or it has no encryption configuration of its own yet.
 func (r *BackupReconciler) restoring(ctx context.Context, backup *lodiav1alpha1.Backup, backupKeys bool) (string, error) {
-	// Live, since one that the cache does not hold yet would find no Backup to
-	// restore.
+	// Live, since one that the cache does not hold yet would find no Backup to restore.
 	controlPlanes := &lodiav1alpha1.ControlPlaneList{}
 	if err := r.Reader.List(ctx, controlPlanes, client.InNamespace(backup.Namespace)); err != nil {
 		return "", err
@@ -684,8 +666,7 @@ func (r *BackupReconciler) restoring(ctx context.Context, backup *lodiav1alpha1.
 		switch {
 		case !cp.DeletionTimestamp.IsZero(), cp.Status.Restore != (lodiav1alpha1.RestoreStatus{}) && cp.Status.Restore.BackupRef.UID != backup.UID:
 			continue
-		// One made after the mark is refused its restore, and would hold the
-		// Backup for good.
+		// One made after the mark is refused its restore, and would hold the Backup for good.
 		case marked && cp.Status.Restore == (lodiav1alpha1.RestoreStatus{}) && !slices.Contains(registered, cp.UID):
 			continue
 		case !marked && cp.Spec.RestoreFrom.BackupRef.Name != backup.Name:
@@ -731,8 +712,7 @@ func requeueOnConflict(conflict bool) time.Duration {
 	return 0
 }
 
-// applyStatus writes the whole status, since an apply removes what it leaves
-// out. The bool says that the read was stale.
+// applyStatus writes the whole status, since an apply removes what it leaves out. The bool says that the read was stale.
 func (r *BackupReconciler) applyStatus(ctx context.Context, backup *lodiav1alpha1.Backup, status *lodiav1alpha1.BackupStatus) (bool, error) {
 	read, fields := backup.Status, *status
 	read.Conditions, fields.Conditions = nil, nil

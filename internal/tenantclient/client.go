@@ -1,10 +1,9 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package tenantclient has every client of a tenant's API server
-// (docs/decisions/one-client-for-a-tenant.md). The tenant's administrator is
-// untrusted, and can put a server of their own in the place of a built-in API
-// group (docs/decisions/who-is-trusted.md).
+// Package tenantclient has every client of a tenant's API server (docs/decisions/one-client-for-a-tenant.md).
+// The tenant's administrator is untrusted, and can put a server of their own in the place of a built-in API group
+// (docs/decisions/who-is-trusted.md).
 package tenantclient
 
 import (
@@ -26,11 +25,9 @@ import (
 )
 
 type Options struct {
-	// Connections caps the connections of a client, so it has to be as many as the
-	// requests that the controller sends one tenant at once.
+	// Connections caps the connections of a client, so it has to be as many as the requests that the controller sends one tenant at once.
 	Connections int
-	// Timeout bounds a dial and a TLS handshake, which net/http runs on a
-	// context detached from the request's.
+	// Timeout bounds a dial and a TLS handshake, which net/http runs on a context detached from the request's.
 	Timeout time.Duration
 	// Dial is for tests.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
@@ -48,22 +45,18 @@ func Config(kubeconfig []byte) (*rest.Config, error) {
 
 func New(cfg *rest.Config, opts Options) (*Client, error) {
 	cfg = rest.CopyConfig(cfg)
-	// Read once, here: client-go wraps the transport of a CA or a client pair that
-	// it reads from files, and capResponses bounds only a bare one
-	// (https://github.com/kubernetes/client-go/blob/v0.37.3/transport/transport.go#L216-L229,
-	// https://github.com/kubernetes/client-go/blob/v0.37.3/transport/cache.go#L128-L172).
+	// Read once, here: client-go wraps the transport of a CA or a client pair that it reads from files, and capResponses bounds only a bare one
+	// (https://github.com/kubernetes/client-go/blob/v0.37.3/transport/transport.go#L216-L229, https://github.com/kubernetes/client-go/blob/v0.37.3/transport/cache.go#L128-L172).
 	if err := rest.LoadTLSFiles(cfg); err != nil {
 		return nil, err
 	}
 	// The Service in the namespace is never behind a proxy from the environment.
-	// This also has client-go build a transport for this client alone, as
-	// capResponses needs it.
+	// This also has client-go build a transport for this client alone, as capResponses needs it.
 	cfg.Proxy = http.ProxyURL(nil)
 	cfg.UserAgent = rest.DefaultKubernetesUserAgent()
-	// Below zero client-go has no limiter. Its default, 5 requests a second with a
-	// burst of 10, stops a list of the Nodes at about 34 pages inside Timeout. A
-	// pass sends a bounded number of requests, and the tenant's API server limits
-	// what it serves
+	// Below zero client-go has no limiter.
+	// Its default, 5 requests a second with a burst of 10, stops a list of the Nodes at about 34 pages inside Timeout.
+	// A pass sends a bounded number of requests, and the tenant's API server limits what it serves
 	// (https://kubernetes.io/docs/concepts/cluster-administration/flow-control/).
 	cfg.QPS = -1
 	var below http.RoundTripper
@@ -127,9 +120,8 @@ func (c *Client) Patch(patch types.PatchType) *rest.Request { return c.api.Patch
 
 func (c *Client) Delete() *rest.Request { return c.api.Delete() }
 
-// Clients keep a client for each control plane. Each controller has Clients of
-// its own, so that a tenant that hangs in one holds no connection that another
-// waits for.
+// Clients keep a client for each control plane.
+// Each controller has Clients of its own, so that a tenant that hangs in one holds no connection that another waits for.
 type Clients struct {
 	opts Options
 	mu   sync.Mutex

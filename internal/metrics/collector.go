@@ -23,8 +23,7 @@ import (
 	"go.lodia.io/lodia/internal/versions"
 )
 
-// listTimeout is below Prometheus' default scrape timeout of 10 s: a list waits
-// for an informer that has not synced as long as its context lets it.
+// listTimeout is below Prometheus' default scrape timeout of 10 s: a list waits for an informer that has not synced as long as its context lets it.
 const listTimeout = 5 * time.Second
 
 var (
@@ -159,8 +158,7 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 }
 
 func (c *Collector) Collect(ch chan<- prometheus.Metric) {
-	// In the standby a list would start the informers, which run in the leader
-	// alone, and every series would be served twice.
+	// In the standby a list would start the informers, which run in the leader alone, and every series would be served twice.
 	select {
 	case <-c.Elected:
 	default:

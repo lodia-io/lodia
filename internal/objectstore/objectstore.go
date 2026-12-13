@@ -1,8 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package objectstore deletes what lies under an object's own prefix in an S3
-// store, and alone builds clients of one
+// Package objectstore deletes what lies under an object's own prefix in an S3 store, and alone builds clients of one
 // (docs/decisions/one-client-for-a-store.md).
 package objectstore
 
@@ -29,14 +28,12 @@ type Credentials map[string][]byte
 
 // Progress is what one call did.
 type Progress struct {
-	// Empty says that a listing found nothing, old versions and unfinished
-	// uploads included, or that the bucket is gone.
+	// Empty says that a listing found nothing, old versions and unfinished uploads included, or that the bucket is gone.
 	Empty   bool
 	Deleted int
 }
 
-// Refused is a failure that holds until a person mends the store, its
-// credentials or its policy.
+// Refused is a failure that holds until a person mends the store, its credentials or its policy.
 type Refused struct {
 	Code    string
 	Message string
@@ -52,8 +49,7 @@ func (r *Refused) Unwrap() error {
 	return r.Err
 }
 
-// What Quote reads of the SDK's errors, so that a test of a controller, which
-// may not import the SDK, can build one.
+// What Quote reads of the SDK's errors, so that a test of a controller, which may not import the SDK, can build one.
 type (
 	apiError interface {
 		error
@@ -66,8 +62,7 @@ type (
 	}
 )
 
-// Quote is a failed call as a condition quotes it, without what changes from
-// try to try: the IDs of the request, the ports, the current time.
+// Quote is a failed call as a condition quotes it, without what changes from try to try: the IDs of the request, the ports, the current time.
 func Quote(err error) string {
 	if s, ok := errors.AsType[*stalled](err); ok {
 		return s.quote()
@@ -119,9 +114,8 @@ var ErrBusy = errors.New("every store call slot is taken")
 // budget leaves time in the reconcile's minute to report what a call did.
 var budget = 30 * time.Second
 
-// Store deletes prefixes, a fixed number at once in the process. A call that
-// finds no slot does not wait, so that a store that hangs cannot take every
-// worker.
+// Store deletes prefixes, a fixed number at once in the process.
+// A call that finds no slot does not wait, so that a store that hangs cannot take every worker.
 type Store struct {
 	slots chan struct{}
 }
@@ -145,20 +139,16 @@ var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-
 // control is what the class's CEL rule refuses in a prefix, too.
 var control = regexp.MustCompile(`[\p{Cc}\x{FFFE}\x{FFFF}]`)
 
-// CleanPrefix says whether a listing under prefix shows what the sidecar wrote
-// there, so that an empty one is the truth. The sidecar writes under
-// path.Join(prefix, "v2"), so a prefix in another spelling lists nothing. A
-// store may drop a leading slash from a key and not from a listing. S3 takes
-// no key whose first segment is "..". Under a control character, U+FFFE or
-// U+FFFF a listing can fail for good: rustfs answers 500, or XML that nobody
-// can read.
+// CleanPrefix says whether a listing under prefix shows what the sidecar wrote there, so that an empty one is the truth.
+// The sidecar writes under path.Join(prefix, "v2"), so a prefix in another spelling lists nothing.
+// A store may drop a leading slash from a key and not from a listing. S3 takes no key whose first segment is "..".
+// Under a control character, U+FFFE or U+FFFF a listing can fail for good: rustfs answers 500, or XML that nobody can read.
 func CleanPrefix(prefix string) bool {
 	first, _, _ := strings.Cut(prefix, "/")
 	return path.Clean(prefix) == prefix && !strings.HasPrefix(prefix, "/") && first != ".." && !control.MatchString(prefix)
 }
 
-// OwnPrefix returns the two UIDs of a prefix that ends in
-// <namespace UID>/controlplanes/<UID> or <namespace UID>/backups/<UID>.
+// OwnPrefix returns the two UIDs of a prefix that ends in <namespace UID>/controlplanes/<UID> or <namespace UID>/backups/<UID>.
 func OwnPrefix(prefix string) (namespace, object string, ok bool) {
 	segments := strings.Split(prefix, "/")
 	if len(segments) < 3 || !CleanPrefix(prefix) {
@@ -171,8 +161,7 @@ func OwnPrefix(prefix string) (namespace, object string, ok bool) {
 	return namespace, object, true
 }
 
-// Delete deletes what lies under location.Prefix, as far as one call's budget
-// goes.
+// Delete deletes what lies under location.Prefix, as far as one call's budget goes.
 func Delete(ctx context.Context, location Location, credentials Credentials) (Progress, error) {
 	if _, _, ok := OwnPrefix(location.Prefix); !ok {
 		return Progress{}, &Refused{Code: "NotAnObjectsPrefix", Message: fmt.Sprintf("prefix %q begins with / or a .. segment, or holds a control character, U+FFFE or U+FFFF, or is not spelled as path.Clean spells it, or does not end in <namespace UID>/controlplanes/<UID> or <namespace UID>/backups/<UID>", location.Prefix)}

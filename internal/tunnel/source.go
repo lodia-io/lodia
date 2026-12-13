@@ -29,8 +29,7 @@ const (
 	reloadRetry = 5 * time.Second
 )
 
-// source is the parsed content of a mounted directory. A version that does not
-// load leaves the last good one in use.
+// source is the parsed content of a mounted directory. A version that does not load leaves the last good one in use.
 type source[T any] struct {
 	dir   string
 	files []string
@@ -63,8 +62,8 @@ func parsePair(raw [][]byte) (*tls.Certificate, error) {
 	return &pair, nil
 }
 
-// parseCA refuses a bundle that it cannot parse whole. AppendCertsFromPEM would
-// skip a part, and in a rotation that drops a CA in use.
+// parseCA refuses a bundle that it cannot parse whole.
+// AppendCertsFromPEM would skip a part, and in a rotation that drops a CA in use.
 func parseCA(raw [][]byte) (*x509.CertPool, error) {
 	pool := x509.NewCertPool()
 	rest := bytes.TrimSpace(raw[0])
@@ -163,8 +162,7 @@ func (s *source[T]) reload(ctx context.Context) bool {
 
 func (s *source[T]) read() ([][]byte, error) {
 	dir := s.dir
-	// Resolved once for all files, since the kubelet swaps this link, and two
-	// versions of the volume must not mix.
+	// Resolved once for all files, since the kubelet swaps this link, and two versions of the volume must not mix.
 	if resolved, err := filepath.EvalSymlinks(filepath.Join(dir, dataLink)); err == nil {
 		dir = resolved
 	} else if !errors.Is(err, os.ErrNotExist) {

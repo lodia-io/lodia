@@ -32,9 +32,7 @@ import (
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
-// S3Credentials are read as etcd-backup-restore v0.45.3 reads them
-// (pkg/snapstore/s3_snapstore.go#L50-L65, #L106-L139, #L273-L366,
-// pkg/snapstore/utils.go#L221-L235).
+// S3Credentials are read as etcd-backup-restore v0.45.3 reads them (pkg/snapstore/s3_snapstore.go#L50-L65, #L106-L139, #L273-L366, pkg/snapstore/utils.go#L221-L235).
 type S3Credentials struct {
 	AccessKeyID                string  `json:"accessKeyID"`
 	SecretAccessKey            string  `json:"secretAccessKey"`
@@ -91,9 +89,8 @@ func ParseS3(credentials Credentials) (S3Credentials, error) {
 	return parsed, nil
 }
 
-// s3Client never takes the SDK's default chain of credentials, which would
-// reach the operator's own identity. Without accessKeyID the sidecar takes the
-// credentials as a web identity (s3_snapstore.go#L206-L210).
+// s3Client never takes the SDK's default chain of credentials, which would reach the operator's own identity.
+// Without accessKeyID the sidecar takes the credentials as a web identity (s3_snapstore.go#L206-L210).
 func s3Client(location Location, credentials Credentials) (*s3.Client, error) {
 	parsed, err := ParseS3(credentials)
 	if err != nil {
@@ -125,8 +122,7 @@ func s3Client(location Location, credentials Credentials) (*s3.Client, error) {
 	if options.ResponseChecksumValidation, err = checksum(parsed.ResponseChecksumValidation, aws.ResponseChecksumValidationWhenSupported, aws.ResponseChecksumValidationWhenRequired); err != nil {
 		return nil, &Refused{Code: "CredentialsUnusable", Message: "responseChecksumValidation: " + err.Error()}
 	}
-	// A trusted CA counts before insecureSkipVerify, as in the sidecar
-	// (s3_snapstore.go#L173-L189).
+	// A trusted CA counts before insecureSkipVerify, as in the sidecar (s3_snapstore.go#L173-L189).
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	switch {
 	case parsed.TrustedCaCert != nil:
@@ -163,10 +159,8 @@ func deleteS3(ctx context.Context, location Location, credentials Credentials) (
 		return Progress{}, err
 	}
 	bucket, prefix := location.Bucket, location.Prefix+"/"
-	// A bucket with versions, or with them suspended, keeps what is deleted
-	// without its version id. The root of this answer is not checked as the
-	// listings' are: SeaweedFS 3.59 answers with a listing of objects, and is
-	// right when read as a bucket without versions.
+	// A bucket with versions, or with them suspended, keeps what is deleted without its version id.
+	// The root of this answer is not checked as the listings' are: SeaweedFS 3.59 answers with a listing of objects, and is right when read as a bucket without versions.
 	versioning, err := client.GetBucketVersioning(ctx, &s3.GetBucketVersioningInput{Bucket: &bucket})
 	if err != nil {
 		return done(ctx, Progress{}, err)
@@ -201,8 +195,7 @@ func deleteS3(ctx context.Context, location Location, credentials Credentials) (
 }
 
 func listObjects(ctx context.Context, client *s3.Client, bucket, prefix string, versioned bool) ([]s3types.ObjectIdentifier, error) {
-	// The first page alone: the next round lists from the start again, so that a
-	// call deletes what it has time for.
+	// The first page alone: the next round lists from the start again, so that a call deletes what it has time for.
 	var objects []s3types.ObjectIdentifier
 	if versioned {
 		page, err := client.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: &bucket, Prefix: &prefix}, answersWith("ListVersionsResult", prefix))
@@ -232,10 +225,8 @@ func listObjects(ctx context.Context, client *s3.Client, bucket, prefix string, 
 	return objects, nil
 }
 
-// answersWith has a listing refused whose answer of 2xx is not the listing
-// asked for.
-// The SDK ignores the root of an answer, so that an empty body, JSON or a web
-// page reads as a listing without objects.
+// answersWith has a listing refused whose answer of 2xx is not the listing asked for.
+// The SDK ignores the root of an answer, so that an empty body, JSON or a web page reads as a listing without objects.
 func answersWith(root, prefix string) func(*s3.Options) {
 	return func(options *s3.Options) {
 		options.APIOptions = append(options.APIOptions, func(stack *middleware.Stack) error {
@@ -244,12 +235,9 @@ func answersWith(root, prefix string) func(*s3.Options) {
 	}
 }
 
-// listingRoot stands at the end of the deserialize step, which runs from its
-// end back, so that it reads the answer before the operation's deserializer.
-// Left to the SDK are an answer outside 2xx, a root of Error, which it takes for
-// a 500, and a body or XML declaration that it cannot read. An answer of 2xx that
-// is not well formed before its root fails there, too, but is refused here, like
-// one with another root or none.
+// listingRoot stands at the end of the deserialize step, which runs from its end back, so that it reads the answer before the operation's deserializer.
+// Left to the SDK are an answer outside 2xx, a root of Error, which it takes for a 500, and a body or XML declaration that it cannot read.
+// An answer of 2xx that is not well formed before its root fails there, too, but is refused here, like one with another root or none.
 type listingRoot struct {
 	root, prefix string
 }
@@ -297,8 +285,8 @@ func under(prefix string, key *string) error {
 	return nil
 }
 
-// deleteObjects reads the errors of an answer, which is 200 whatever became of
-// each key (https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObjects.html).
+// deleteObjects reads the errors of an answer, which is 200 whatever became of each key
+// (https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObjects.html).
 func deleteObjects(ctx context.Context, client *s3.Client, bucket string, objects []s3types.ObjectIdentifier) (int, error) {
 	deleted := 0
 	for batch := range slices.Chunk(objects, 1000) {
@@ -314,8 +302,8 @@ func deleteObjects(ctx context.Context, client *s3.Client, bucket string, object
 	return deleted, nil
 }
 
-// keyErrors leaves the number of keys out of what a condition quotes, since it
-// changes while the cause stays. The log has it.
+// keyErrors leaves the number of keys out of what a condition quotes, since it changes while the cause stays.
+// The log has it.
 func keyErrors(errs []s3types.Error, answer middleware.Metadata) error {
 	requestID, _ := awsmiddleware.GetRequestIDMetadata(answer)
 	hostID, _ := s3.GetHostIDMetadata(answer)
@@ -371,8 +359,7 @@ func abortUploads(ctx context.Context, client *s3.Client, bucket, prefix string)
 	return aborted, nil
 }
 
-// done is what a call returns once a request failed: a Refused where no retry
-// would help.
+// done is what a call returns once a request failed: a Refused where no retry would help.
 func done(ctx context.Context, progress Progress, err error) (Progress, error) {
 	select {
 	case <-ctx.Done():
@@ -397,8 +384,7 @@ func done(ctx context.Context, progress Progress, err error) (Progress, error) {
 	operation, ok := errors.AsType[*smithy.OperationError](err)
 	badListing := ok && strings.HasPrefix(operation.Operation(), "List") && status == http.StatusBadRequest
 	switch {
-	// As Gardener's providers take it
-	// (gardener-extension-provider-aws@v1.76.2 pkg/aws/client/client.go#L354-L366).
+	// As Gardener's providers take it (gardener-extension-provider-aws@v1.76.2 pkg/aws/client/client.go#L354-L366).
 	case errors.As(err, &api) && api.ErrorCode() == "NoSuchBucket":
 		return Progress{Empty: true, Deleted: progress.Deleted}, nil
 	case errors.As(err, &api) && (refusal(api.ErrorCode(), status) || badListing):
@@ -413,8 +399,7 @@ func done(ctx context.Context, progress Progress, err error) (Progress, error) {
 	return progress, err
 }
 
-// refusal takes a redirect as well, by which S3 answers for a bucket in another
-// region.
+// refusal takes a redirect as well, by which S3 answers for a bucket in another region.
 func refusal(code string, status int) bool {
 	switch code {
 	case "AccessDenied", "AllAccessDisabled", "AccountProblem", "InvalidAccessKeyId", "SignatureDoesNotMatch", "ExpiredToken", "InvalidToken",

@@ -13,8 +13,8 @@ import (
 	"go.lodia.io/lodia/internal/yamlsafe"
 )
 
-// The types are Lodia's own. Upstream's write fields that an older minor does
-// not know, and every kube-scheduler decodes the file strictly
+// The types are Lodia's own.
+// Upstream's write fields that an older minor does not know, and every kube-scheduler decodes the file strictly
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/scheduler/apis/config/scheme/scheme.go#L32).
 type configuration struct {
 	APIVersion       string           `json:"apiVersion"`

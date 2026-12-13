@@ -153,8 +153,7 @@ type foreignObject struct {
 	managers managers
 }
 
-// owners names the field managers, which tell a person whether it helps to
-// delete the object: one that a tool applies comes back.
+// owners names the field managers, which tell a person whether it helps to delete the object: one that a tool applies comes back.
 func (o foreignObject) owners() string {
 	if len(o.managers.names) == 0 {
 		return "it has no field manager"
@@ -200,8 +199,7 @@ func readEntry(ctx context.Context, a tenantAPI, e entry) (*object, error) {
 
 func prune(ctx context.Context, a tenantAPI, e entry) error {
 	existing, err := readEntry(ctx, a, e)
-	// The tenant's administrator can write any object into the inventory, and
-	// Lodia deletes only what it applied itself.
+	// The tenant's administrator can write any object into the inventory, and Lodia deletes only what it applied itself.
 	if err != nil || existing == nil || !existing.applied {
 		return err
 	}
@@ -211,11 +209,10 @@ func prune(ctx context.Context, a tenantAPI, e entry) error {
 	return nil
 }
 
-// applyInventory goes on past an object that the tenant refuses. It prunes only
-// where the tenant refused no apply, and goes on past a refused prune, too. It
-// returns the objects of other owners, the refusals, what it applied, and the
-// failure that stopped it. After the first apply that is the lack of an answer
-// alone.
+// applyInventory goes on past an object that the tenant refuses.
+// It prunes only where the tenant refused no apply, and goes on past a refused prune, too.
+// It returns the objects of other owners, the refusals, what it applied, and the failure that stopped it.
+// After the first apply that is the lack of an answer alone.
 func applyInventory(ctx context.Context, a tenantAPI, objects []*unstructured.Unstructured) ([]foreignObject, []*failure, []entry, error) {
 	previous, err := readInventory(ctx, a)
 	if err != nil {
@@ -235,8 +232,7 @@ func applyInventory(ctx context.Context, a tenantAPI, objects []*unstructured.Un
 	}
 	desired = union(desired)
 	stored := previous
-	// Before an object is first written, so that a pass that stops anywhere leaves
-	// none that a later one could not prune.
+	// Before an object is first written, so that a pass that stops anywhere leaves none that a later one could not prune.
 	if both := union(desired, previous); !slices.Equal(both, previous) {
 		if err := writeInventory(ctx, a, both); err != nil {
 			return nil, nil, nil, err
@@ -286,9 +282,8 @@ func apply(ctx context.Context, a tenantAPI, obj *unstructured.Unstructured) err
 	return nil
 }
 
-// heldInventory returns the stored inventory, what the tenant lacks of it, and
-// what another owner keeps of the render. The bool says that it lists
-// something, and that Lodia applied all the rest of it.
+// heldInventory returns the stored inventory, what the tenant lacks of it, and what another owner keeps of the render.
+// The bool says that it lists something, and that Lodia applied all the rest of it.
 func heldInventory(ctx context.Context, a tenantAPI, objects []*unstructured.Unstructured) ([]entry, []*unstructured.Unstructured, []foreignObject, bool, error) {
 	listed, err := readInventory(ctx, a)
 	if err != nil || objects == nil {

@@ -1,9 +1,9 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package admissionpolicy says whether an admission policy that Lodia relies on
-// is in force (docs/decisions/no-admission-webhooks.md). It links neither
-// controller-runtime nor Lodia's API, since lodia-tunnel imports it, too.
+// Package admissionpolicy says whether an admission policy that Lodia relies on is in force
+// (docs/decisions/no-admission-webhooks.md).
+// It links neither controller-runtime nor Lodia's API, since lodia-tunnel imports it, too.
 package admissionpolicy
 
 import (

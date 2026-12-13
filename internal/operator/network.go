@@ -17,10 +17,9 @@ import (
 	"go.lodia.io/lodia/internal/egress"
 )
 
-// TryNetwork sends every rule of network in one NetworkPolicy by dry run. A
-// value that the management API server refuses then stops the start, and not
-// the next pass of every tenant. It returns the name of a webhook that takes no
-// dry run, which is no verdict.
+// TryNetwork sends every rule of network in one NetworkPolicy by dry run.
+// A value that the management API server refuses then stops the start, and not the next pass of every tenant.
+// It returns the name of a webhook that takes no dry run, which is no verdict.
 func TryNetwork(ctx context.Context, cfg *rest.Config, namespace string, network egress.Network) (string, error) {
 	c, err := client.New(cfg, client.Options{Scheme: Scheme()})
 	if err != nil {

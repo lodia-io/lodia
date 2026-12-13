@@ -33,16 +33,14 @@ import (
 	"go.lodia.io/lodia/internal/goruntime"
 )
 
-// allowUnhealthyPodEviction on an Etcd gives its PodDisruptionBudget the policy
-// AlwaysAllow for unhealthy members
+// allowUnhealthyPodEviction on an Etcd gives its PodDisruptionBudget the policy AlwaysAllow for unhealthy members
 // (etcd-druid@v0.39.2 internal/component/poddistruptionbudget/poddisruptionbudget.go#L36-L38).
 const allowUnhealthyPodEviction = "resources.druid.gardener.cloud/allow-unhealthy-pod-eviction"
 
 // Render also returns a note on a quota that it capped.
 func (e *Engine) Render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, namespaceUID types.UID, generation int, current *Store, claims []corev1.PersistentVolumeClaim, rollout *Rollout, members int32, defaults map[string]lodiav1alpha1.Resources) (*Store, string) {
 	etcd, capped := render(cp, class, namespaceUID, generation, current.object(), claims, rollout.statefulSet(), members, defaults)
-	// The sidecar gets no GOMEMLIMIT: etcd-druid copies spec.backup.env into
-	// the compaction Job, which has no limit
+	// The sidecar gets no GOMEMLIMIT: etcd-druid copies spec.backup.env into the compaction Job, which has no limit
 	// (etcd-druid@v0.39.2 internal/controller/compaction/reconciler.go#L550).
 	etcd.Spec.Etcd.EnvVar = goruntime.Env(ptr.Deref(etcd.Spec.Etcd.Resources, corev1.ResourceRequirements{}), true)
 	return &Store{etcd: etcd}, capped
@@ -52,10 +50,8 @@ func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass,
 	secret := func(certificate contract.EtcdCertificateRole) corev1.SecretReference {
 		return corev1.SecretReference{Name: contract.EtcdCertificateSecretName(cp.Name, certificate, generation)}
 	}
-	// etcd-druid reads the CA under ca.crt for the members and under
-	// bundle.crt for its own calls to the sidecar unless the key is named
-	// (etcd-druid@v0.39.2 internal/component/statefulset/builder.go#L468,
-	// internal/controller/compaction/snapshot.go#L87).
+	// etcd-druid reads the CA under ca.crt for the members and under bundle.crt for its own calls to the sidecar unless the key is named
+	// (etcd-druid@v0.39.2 internal/component/statefulset/builder.go#L468, internal/controller/compaction/snapshot.go#L87).
 	ca := druidv1alpha1.SecretReference{SecretReference: secret(contract.EtcdCARole), DataKey: new(lodiav1alpha1.CACertKey)}
 	etcd := &druidv1alpha1.Etcd{
 		TypeMeta:   metav1.TypeMeta{APIVersion: druidv1alpha1.SchemeGroupVersion.String(), Kind: "Etcd"},
@@ -68,16 +64,13 @@ func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass,
 				PeerUrlTLS:   &druidv1alpha1.PeerTLSConfig{TLSConfig: druidv1alpha1.TLSConfig{TLSCASecretRef: ca, ServerTLSSecretRef: secret(contract.EtcdPeerRole)}},
 			},
 			Backup: druidv1alpha1.BackupSpec{
-				// Client TLS makes the members serve HTTPS, and their readiness
-				// probe takes HTTPS only with backup.tls, so neither goes
-				// without the other
+				// Client TLS makes the members serve HTTPS, and their readiness probe takes HTTPS only with backup.tls, so neither goes without the other
 				// (etcd-druid@v0.39.2 internal/component/statefulset/builder.go#L613-L619).
 				TLS: &druidv1alpha1.TLSConfig{TLSCASecretRef: ca, ServerTLSSecretRef: secret(contract.EtcdBackupRestoreRole), ClientTLSSecretRef: secret(contract.EtcdClientRole)},
 			},
 		},
 	}
-	// An apply with a UID creates nothing, so a pass whose cache still holds a
-	// deleted Etcd brings none back
+	// An apply with a UID creates nothing, so a pass whose cache still holds a deleted Etcd brings none back
 	// (k8s.io/apiserver@v0.37.1 pkg/endpoints/handlers/patch.go#L608-L618).
 	if current != nil {
 		etcd.UID = current.UID
@@ -96,9 +89,8 @@ func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass,
 	if current != nil && (formed(current) || current.Status.ReadyReplicas > 0) {
 		metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, lodiav1alpha1.EtcdFormedAnnotation, string(current.UID))
 	}
-	// The class waits, is held or is gone, and what it and the defaults gave
-	// the Etcd stays. A stale cache conflicts, and writes no older class back
-	// outside the window.
+	// The class waits, is held or is gone, and what it and the defaults gave the Etcd stays.
+	// A stale cache conflicts, and writes no older class back outside the window.
 	if class == nil {
 		keep(etcd, current)
 		etcd.ResourceVersion = current.ResourceVersion
@@ -113,17 +105,14 @@ func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass,
 	}
 	volume := spec.Storage.Size
 	if current != nil {
-		// Neither can change in place: the Etcd refuses another storage class,
-		// and the StatefulSet another size.
+		// Neither can change in place: the Etcd refuses another storage class, and the StatefulSet another size.
 		etcd.Spec.StorageClass = current.Spec.StorageClass
 		volume = ptr.Deref(current.Spec.StorageCapacity, volume)
 	} else {
-		// The StatefulSet binds the claims that are left by their names,
-		// whatever size the class gives.
+		// The StatefulSet binds the claims that are left by their names, whatever size the class gives.
 		var smallest *resource.Quantity
 		for _, claim := range claims {
-			// The StatefulSet never attaches a claim being deleted: it creates
-			// a new one from its template once the old one is gone
+			// The StatefulSet never attaches a claim being deleted: it creates a new one from its template once the old one is gone
 			// (kubernetes/kubernetes@v1.35.0 pkg/controller/statefulset/stateful_pod_control.go#L337-L352).
 			if claim.DeletionTimestamp != nil {
 				continue
@@ -195,9 +184,9 @@ func store(cp *lodiav1alpha1.ControlPlane, backup lodiav1alpha1.EtcdBackup, name
 	spec := &druidv1alpha1.StoreSpec{
 		Provider:  new(druidv1alpha1.StorageProvider(backup.Store.Provider)),
 		Container: new(backup.Store.Bucket),
-		// UIDs, and no name (docs/decisions/etcd-data-belongs-to-a-uid.md): the
-		// sidecar takes the last v1/ in a key for its own layout, and ignores
-		// the snapshots that it misreads
+		// UIDs, and no name
+		// (docs/decisions/etcd-data-belongs-to-a-uid.md):
+		// the sidecar takes the last v1/ in a key for its own layout, and ignores the snapshots that it misreads
 		// (etcd-backup-restore@v0.45.3 pkg/snapstore/snapshot.go#L39-L59).
 		Prefix:    path.Join(backup.Store.Prefix, string(namespaceUID), "controlplanes", string(cp.UID)),
 		SecretRef: &corev1.SecretReference{Name: lodiav1alpha1.EtcdBackupSecret.Name(cp.Name)},
@@ -217,8 +206,7 @@ func etcdMeta(cp *lodiav1alpha1.ControlPlane) metav1.ObjectMeta {
 	}
 }
 
-// Copy is the Etcd that a held pass applies: the stored one, on the certificate
-// generation given.
+// Copy is the Etcd that a held pass applies: the stored one, on the certificate generation given.
 func (e *Engine) Copy(cp *lodiav1alpha1.ControlPlane, current *Store, generation int) *Store {
 	return &Store{etcd: copied(cp, current.etcd, generation)}
 }
@@ -231,9 +219,8 @@ func copied(cp *lodiav1alpha1.ControlPlane, current *druidv1alpha1.Etcd, generat
 	}
 	// From a stale cache the copy conflicts, and writes no older spec back.
 	etcd.UID, etcd.ResourceVersion = current.UID, current.ResourceVersion
-	// An apply that leaves one of these out removes it. The annotations of a
-	// request stay out of every apply: one that carried them would ask for
-	// ever, or take a request back before etcd-druid has run.
+	// An apply that leaves one of these out removes it.
+	// The annotations of a request stay out of every apply: one that carried them would ask for ever, or take a request back before etcd-druid has run.
 	for _, key := range []string{lodiav1alpha1.OperatorRevisionAnnotation, lodiav1alpha1.DatastoreClassAnnotation, lodiav1alpha1.DatastoreClassUIDAnnotation, lodiav1alpha1.DatastoreClassGenerationAnnotation, allowUnhealthyPodEviction} {
 		if value, ok := current.Annotations[key]; ok {
 			metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, key, value)
@@ -372,12 +359,10 @@ func applied(rendered *Store) (*unstructured.Unstructured, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The typed Etcd marshals an unset selector as null, and an unset status as
-	// an empty object.
+	// The typed Etcd marshals an unset selector as null, and an unset status as an empty object.
 	unstructured.RemoveNestedField(content, "spec", "selector")
 	unstructured.RemoveNestedField(content, "status")
-	// An object that is applied empty, where the apply set fields in it before,
-	// comes back null, which the schema refuses
+	// An object that is applied empty, where the apply set fields in it before, comes back null, which the schema refuses
 	// (sigs.k8s.io/structured-merge-diff/v6@v6.4.2 typed/remove.go#L171-L173).
 	// @todo: the drop goes once every minor a management cluster runs keeps an object its removal empties (todo.md).
 	for _, object := range [][]string{{"spec", "schedulingConstraints"}, {"spec", "sharedConfig"}, {"spec", "etcd", "resources"}, {"spec", "backup", "resources"}} {
@@ -390,10 +375,9 @@ func applied(rendered *Store) (*unstructured.Unstructured, error) {
 
 // @todo: goes with the drop in applied once every minor a management cluster runs keeps an object its removal empties (todo.md).
 
-// HeldEmpty names each object that the apply empties while another manager
-// holds it. The API server leaves it null then, or empty without a field that
-// the schema requires, and refuses the apply. explained says that the refusal
-// has no other cause. The cache strips managedFields, so reader must not be it.
+// HeldEmpty names each object that the apply empties while another manager holds it.
+// The API server leaves it null then, or empty without a field that the schema requires, and refuses the apply.
+// explained says that the refusal has no other cause. The cache strips managedFields, so reader must not be it.
 func (e *Engine) HeldEmpty(ctx context.Context, reader client.Reader, manager string, rendered *Store, refused error) (held []string, explained bool, err error) {
 	var status apierrors.APIStatus
 	if !errors.As(refused, &status) || status.Status().Details == nil {
@@ -457,8 +441,7 @@ func (e *Engine) HeldEmpty(ctx context.Context, reader client.Reader, manager st
 	return held, explained, nil
 }
 
-// skippedRules is the field of the cause that the API server adds when a schema
-// error kept it from evaluating the rules
+// skippedRules is the field of the cause that the API server adds when a schema error kept it from evaluating the rules
 // (k8s.io/apiextensions-apiserver@v0.37.2 pkg/registry/customresource/strategy.go#L405-L412).
 const skippedRules = "<nil>"
 
@@ -485,8 +468,7 @@ func holding(field string, holders []holder) string {
 	release := "until " + holders[0].manager + " applies without it"
 	switch {
 	case update:
-		// An apply releases only what was applied, since the API server keys a
-		// manager's fields by its operation, too
+		// An apply releases only what was applied, since the API server keys a manager's fields by its operation, too
 		// (k8s.io/apimachinery@v0.37.2 pkg/util/managedfields/internal/managedfields.go#L134-L153).
 		release = `until the JSON patch [{"op":"remove","path":"/` + strings.ReplaceAll(field, ".", "/") + `"}] removes it`
 	case len(holders) > 1:
@@ -499,11 +481,9 @@ func (e *Engine) Delete(ctx context.Context, c client.Client, s *Store) error {
 	return c.Delete(ctx, s.etcd, client.Preconditions{UID: &s.etcd.UID})
 }
 
-// ClaimOrdinal is the member that a claim of this name belongs to. A
-// StatefulSet names it <template>-<StatefulSet>-<ordinal>, and etcd-druid names
-// the template after the Etcd
-// (kubernetes/kubernetes@v1.35.0 pkg/controller/statefulset/stateful_set_utils.go#L116-L119,
-// etcd-druid@v0.39.2 internal/component/statefulset/builder.go#L234).
+// ClaimOrdinal is the member that a claim of this name belongs to.
+// A StatefulSet names it <template>-<StatefulSet>-<ordinal>, and etcd-druid names the template after the Etcd
+// (kubernetes/kubernetes@v1.35.0 pkg/controller/statefulset/stateful_set_utils.go#L116-L119, etcd-druid@v0.39.2 internal/component/statefulset/builder.go#L234).
 func (e *Engine) ClaimOrdinal(cp, claim string) (int, bool) {
 	ordinal, named := strings.CutPrefix(claim, contract.EtcdName(cp)+"-"+contract.EtcdName(cp)+"-")
 	n, err := strconv.Atoi(ordinal)

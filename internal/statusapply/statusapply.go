@@ -1,10 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package statusapply writes a controller's part of an object's status, by the
-// rules of docs/decisions/independent-controllers.md and
-// docs/decisions/conditions-report-availability.md. The generation that a
-// condition describes is its writer's to set.
+// Package statusapply writes a controller's part of an object's status, by the rules of docs/decisions/independent-controllers.md and docs/decisions/conditions-report-availability.md.
+// The generation that a condition describes is its writer's to set.
 package statusapply
 
 import (
@@ -41,8 +39,7 @@ func TrueAt(cp *lodiav1alpha1.ControlPlane, conditionType string) bool {
 	return c != nil && c.Status == metav1.ConditionTrue && c.ObservedGeneration == cp.Generation
 }
 
-// Wait is the condition of a writer that waits: what it said of an earlier
-// generation stands until it can say something of this one.
+// Wait is the condition of a writer that waits: what it said of an earlier generation stands until it can say something of this one.
 func Wait(cp *lodiav1alpha1.ControlPlane, kept *metav1.Condition, waiting metav1.Condition) metav1.Condition {
 	if kept != nil && kept.ObservedGeneration < cp.Generation {
 		return *kept
@@ -50,8 +47,7 @@ func Wait(cp *lodiav1alpha1.ControlPlane, kept *metav1.Condition, waiting metav1
 	return waiting
 }
 
-// Described is the generation at which a held pass and a refusal report, so
-// that an owner's edit does not read as taken up.
+// Described is the generation at which a held pass and a refusal report, so that an owner's edit does not read as taken up.
 func Described(cp *lodiav1alpha1.ControlPlane, conditionType string) int64 {
 	if c := meta.FindStatusCondition(cp.Status.Conditions, conditionType); c != nil {
 		return c.ObservedGeneration
@@ -68,8 +64,7 @@ func Refusing(c, refused metav1.Condition) metav1.Condition {
 	return c
 }
 
-// Tried is c with what the dry run of a held pass found: the writes that would
-// be refused, and untried, those that no dry run can try
+// Tried is c with what the dry run of a held pass found: the writes that would be refused, and untried, those that no dry run can try
 // (docs/decisions/held-writes-by-dry-run.md).
 func Tried(c metav1.Condition, refused, untried string) metav1.Condition {
 	for _, found := range []metav1.Condition{{Reason: lodiav1alpha1.ReasonRefused, Message: refused}, {Reason: lodiav1alpha1.ReasonRefusedBeforeHold, Message: untried}} {
@@ -86,25 +81,21 @@ func Tried(c metav1.Condition, refused, untried string) metav1.Condition {
 }
 
 func Differs(previous *metav1.Condition, c metav1.Condition) bool {
-	// As the apply stores it, or a message with an escape would be written on
-	// every pass.
+	// As the apply stores it, or a message with an escape would be written on every pass.
 	c = escaped(c)
 	return previous == nil || previous.Status != c.Status || previous.Reason != c.Reason || previous.Message != c.Message || previous.ObservedGeneration != c.ObservedGeneration
 }
 
-// maxMessage is the API's bound, in characters
-// (k8s.io/apimachinery@v0.37.3 pkg/apis/meta/v1/types.go#L1693).
+// maxMessage is the API's bound, in characters (k8s.io/apimachinery@v0.37.3 pkg/apis/meta/v1/types.go#L1693).
 const maxMessage = 32768
 
-// escaped is for a message that quotes what Lodia does not choose, such as a
-// tenant's Lease holder: an apply refuses some runes (yamlsafe).
+// escaped is for a message that quotes what Lodia does not choose, such as a tenant's Lease holder: an apply refuses some runes (yamlsafe).
 func escaped(c metav1.Condition) metav1.Condition {
 	c.Message = yamlsafe.Within(c.Message, maxMessage)
 	return c
 }
 
-// Merge returns current with conditions in it, those conditions as an apply
-// carries them, and whether one of them differs.
+// Merge returns current with conditions in it, those conditions as an apply carries them, and whether one of them differs.
 func Merge(current []metav1.Condition, conditions ...metav1.Condition) ([]metav1.Condition, []any, bool, error) {
 	all := slices.Clone(current)
 	changed := false
@@ -121,8 +112,7 @@ func Merge(current []metav1.Condition, conditions ...metav1.Condition) ([]metav1
 	return all, applied, changed, nil
 }
 
-// Writer writes one controller's part of an object's status, and records an
-// event for each transition.
+// Writer writes one controller's part of an object's status, and records an event for each transition.
 type Writer struct {
 	Client client.StatusClient
 	// Reader must not be a cache.
@@ -132,18 +122,16 @@ type Writer struct {
 	Events events.EventRecorder
 }
 
-// Apply writes desired, which has to hold every field and condition that the
-// manager owns, since an apply that leaves one out removes it. With changed the
-// caller says that a field other than the conditions differs.
+// Apply writes desired, which has to hold every field and condition that the manager owns, since an apply that leaves one out removes it.
+// With changed the caller says that a field other than the conditions differs.
 func (w Writer) Apply(ctx context.Context, cp *lodiav1alpha1.ControlPlane, desired lodiav1alpha1.ControlPlaneStatus, changed bool) error {
 	_, _, err := w.write(ctx, cp, desired, changed, "")
 	return err
 }
 
-// ApplyVersion is ApplyInto locked on resourceVersion, unless that is empty,
-// and returns the one that its write left. A locked write reads nothing first:
-// it conflicts once the object has changed, or is another of the name. So cp's
-// conditions have to be the API server's at that version.
+// ApplyVersion is ApplyInto locked on resourceVersion, unless that is empty, and returns the one that its write left.
+// A locked write reads nothing first: it conflicts once the object has changed, or is another of the name.
+// So cp's conditions have to be the API server's at that version.
 func (w Writer) ApplyVersion(ctx context.Context, cp *lodiav1alpha1.ControlPlane, desired lodiav1alpha1.ControlPlaneStatus, changed bool, resourceVersion string) (string, error) {
 	written, version, err := w.write(ctx, cp, desired, changed, resourceVersion)
 	if written != nil {
@@ -152,8 +140,7 @@ func (w Writer) ApplyVersion(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 	return version, err
 }
 
-// ApplyInto is Apply for a writer that goes on from the conditions that it
-// wrote: it leaves them in cp.
+// ApplyInto is Apply for a writer that goes on from the conditions that it wrote: it leaves them in cp.
 func (w Writer) ApplyInto(ctx context.Context, cp *lodiav1alpha1.ControlPlane, desired lodiav1alpha1.ControlPlaneStatus, changed bool) error {
 	written, _, err := w.write(ctx, cp, desired, changed, "")
 	if written != nil {
@@ -162,8 +149,7 @@ func (w Writer) ApplyInto(ctx context.Context, cp *lodiav1alpha1.ControlPlane, d
 	return err
 }
 
-// Live is live.Object with a deadline of its own, so that a pass which has used
-// up its time can still say why.
+// Live is live.Object with a deadline of its own, so that a pass which has used up its time can still say why.
 func Live(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane) (*lodiav1alpha1.ControlPlane, error) {
 	ctx, cancel, err := ownDeadline(ctx)
 	if err != nil {
@@ -173,8 +159,7 @@ func Live(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPl
 	return live.Object(ctx, reader, cp)
 }
 
-// write returns cp's conditions after it, nil where it wrote none, and the
-// resourceVersion that it left.
+// write returns cp's conditions after it, nil where it wrote none, and the resourceVersion that it left.
 func (w Writer) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, desired lodiav1alpha1.ControlPlaneStatus, changed bool, resourceVersion string) ([]metav1.Condition, string, error) {
 	ctx, cancel, err := ownDeadline(ctx)
 	if err != nil {
@@ -193,9 +178,8 @@ func (w Writer) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, desir
 			conditionTypes = append(conditionTypes, c.Type)
 		}
 		read = cp.DeepCopy()
-		// This fails for another UID, as while the cache holds a deleted
-		// predecessor. A metadata.uid in the apply would not stop the write,
-		// since a custom resource's status update takes the stored metadata
+		// This fails for another UID, as while the cache holds a deleted predecessor.
+		// A metadata.uid in the apply would not stop the write, since a custom resource's status update takes the stored metadata
 		// (k8s.io/apiextensions-apiserver@v0.37.0 pkg/registry/customresource/status_strategy.go#L81).
 		if err := live.Conditions(ctx, w.Reader, read, conditionTypes...); err != nil {
 			return nil, "", err
@@ -204,8 +188,7 @@ func (w Writer) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, desir
 	conditions := slices.Clone(desired.Conditions)
 	for i, c := range conditions {
 		conditions[i] = escaped(c)
-		// A writer tells its first pass from the cache, which can be behind its
-		// own last write.
+		// A writer tells its first pass from the cache, which can be behind its own last write.
 		first := FirstPass(cp, c.Type)
 		if held := meta.FindStatusCondition(read.Status.Conditions, c.Type); held != nil && !Differs(&first, c) && held.Reason != c.Reason {
 			conditions[i] = *held
@@ -235,9 +218,8 @@ func (w Writer) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, desir
 	return all, version, nil
 }
 
-// ApplyLocked is for a kind with one writer: a write from a stale copy
-// conflicts, and the watch brings another pass. Its argument read has to be
-// obj's conditions at that resourceVersion.
+// ApplyLocked is for a kind with one writer: a write from a stale copy conflicts, and the watch brings another pass.
+// Its argument read has to be obj's conditions at that resourceVersion.
 func (w Writer) ApplyLocked(ctx context.Context, kind string, obj client.Object, read []metav1.Condition, fields map[string]any, conditions ...metav1.Condition) error {
 	ctx, cancel, err := ownDeadline(ctx)
 	if err != nil {
@@ -263,8 +245,8 @@ func (w Writer) ApplyLocked(ctx context.Context, kind string, obj client.Object,
 	return nil
 }
 
-// ownDeadline lets a pass that has used up its timeout still say why. One that
-// was cancelled, by the manager's shutdown, observed nothing to report.
+// ownDeadline lets a pass that has used up its timeout still say why.
+// One that was cancelled, by the manager's shutdown, observed nothing to report.
 func ownDeadline(ctx context.Context) (context.Context, context.CancelFunc, error) {
 	if err := ctx.Err(); errors.Is(err, context.Canceled) {
 		return nil, nil, err
@@ -288,8 +270,7 @@ func (w Writer) record(kind string, obj metav1.Object, replaced []metav1.Conditi
 	if w.Events == nil {
 		return
 	}
-	// Without the resourceVersion, or client-go would not fold a repeat into a
-	// series.
+	// Without the resourceVersion, or client-go would not fold a repeat into a series.
 	regarding := &corev1.ObjectReference{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: kind, Namespace: obj.GetNamespace(), Name: obj.GetName(), UID: obj.GetUID()}
 	for _, c := range written {
 		previous := meta.FindStatusCondition(replaced, c.Type)

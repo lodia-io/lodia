@@ -20,11 +20,10 @@ import (
 	"go.lodia.io/lodia/internal/statusapply"
 )
 
-// trial is what a held pass learns by dry run of the writes that its grant
-// would send (docs/decisions/held-writes-by-dry-run.md).
+// trial is what a held pass learns by dry run of the writes that its grant would send
+// (docs/decisions/held-writes-by-dry-run.md).
 type trial struct {
-	// untried are objects without a verdict, since one of webhooks takes no dry
-	// run.
+	// untried are objects without a verdict, since one of webhooks takes no dry run.
 	refused, untried, webhooks []string
 	refusals                   error
 }
@@ -42,10 +41,8 @@ func (r *Reconciler) trying(cp *lodiav1alpha1.ControlPlane) bool {
 	return false
 }
 
-// triesPast says whether a wait for CertificatesReady or DatastoreReady tries
-// the grant's writes, too. It need not while APIServerReady is itself a wait or
-// missing: it then stays other than True, so the first pass after the wait
-// tries.
+// triesPast says whether a wait for CertificatesReady or DatastoreReady tries the grant's writes, too.
+// It need not while APIServerReady is itself a wait or missing: it then stays other than True, so the first pass after the wait tries.
 func (r *Reconciler) triesPast(cp *lodiav1alpha1.ControlPlane) bool {
 	c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady)
 	return r.trying(cp) && c != nil && (reportsAvailability(*c) || slices.Contains(contract.Refusals(), c.Reason))
@@ -88,8 +85,8 @@ func (t *trial) on(c metav1.Condition) metav1.Condition {
 }
 
 func (t *trial) over(c metav1.Condition, refused string) metav1.Condition {
-	// Lifecycle grants this wait at once, so a refusal takes a reason of its own,
-	// which holds the grant. An object that is only untried holds nothing.
+	// Lifecycle grants this wait at once, so a refusal takes a reason of its own, which holds the grant.
+	// An object that is only untried holds nothing.
 	if c.Reason == lodiav1alpha1.ReasonWaitingForTarget {
 		switch {
 		case refused != "":

@@ -1,10 +1,9 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Command auditpolicy loads audit policies as kube-apiserver of its module's
-// minor does, for test/api (.claude/rules/upstream-types.md). It reads a JSON
-// list of them from stdin. With the argument paths it writes the JSON paths of
-// that minor's Policy instead.
+// Command auditpolicy loads audit policies as kube-apiserver of its module's minor does, for test/api (.claude/rules/upstream-types.md).
+// It reads a JSON list of them from stdin.
+// With the argument paths it writes the JSON paths of that minor's Policy instead.
 package main
 
 import (

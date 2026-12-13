@@ -24,8 +24,7 @@ const (
 	// A render has fewer than 50 objects.
 	maxEntries = 256
 
-	// maxEntries entries of five names of 253 bytes have 324,000, and the string
-	// in the ConfigMap escapes them to at most twice that.
+	// maxEntries entries of five names of 253 bytes have 324,000, and the string in the ConfigMap escapes them to at most twice that.
 	maxInventoryRaw = 1 << 20
 )
 
@@ -94,8 +93,7 @@ func (o *object) scan(value []byte) error {
 	return nil
 }
 
-// managers keeps the maxManagers names that sort first, once each, and counts
-// the entries of the others.
+// managers keeps the maxManagers names that sort first, once each, and counts the entries of the others.
 type managers struct {
 	names  []string
 	counts []int

@@ -27,19 +27,17 @@ const (
 	dispatchEvent = "workflow_dispatch"
 )
 
-// inputOrDefault is the one expression that a run-name may hold. A scheduled
-// run has no inputs, and GitHub makes it the text in quotes there.
+// inputOrDefault is the one expression that a run-name may hold.
+// A scheduled run has no inputs, and GitHub makes it the text in quotes there.
 var inputOrDefault = regexp.MustCompile(`\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\|\|\s*'([^']*)'\s*\}\}`)
 
 type nightly struct {
-	// title is that of a run at the default of every input: the run-name of the
-	// workflow, or else its name.
+	// title is that of a run at the default of every input: the run-name of the workflow, or else its name.
 	file, title string
 }
 
 func requireGreenCI(ctx context.Context, gh GitHub, sha string) error {
-	// Of ci.yml alone: at the commit of a tag release.yml's own run is in
-	// progress.
+	// Of ci.yml alone: at the commit of a tag release.yml's own run is in progress.
 	all, err := gh.Runs(ctx, ciWorkflow, sha)
 	if err != nil {
 		return err
@@ -80,8 +78,7 @@ func requireGreenNightlies(ctx context.Context, dir string, gh GitHub, sha strin
 	return errors.Join(problems...)
 }
 
-// The newest completed run at the commit decides, and a dispatched one counts
-// only at the default of its inputs.
+// The newest completed run at the commit decides, and a dispatched one counts only at the default of its inputs.
 func requireGreenNightly(ctx context.Context, gh GitHub, sha string, n nightly) error {
 	runs, err := gh.Runs(ctx, n.file, sha)
 	if err != nil {
@@ -132,8 +129,7 @@ func requireGreenNightly(ctx context.Context, gh GitHub, sha string, n nightly) 
 }
 
 func nightliesAt(ctx context.Context, dir, sha string) ([]nightly, error) {
-	// At the commit: a nightly that main gains later is not asked for, and one
-	// that it loses later still is.
+	// At the commit: a nightly that main gains later is not asked for, and one that it loses later still is.
 	out, err := git(ctx, dir, "ls-tree", "-z", "--name-only", sha+":"+workflowsDir)
 	if err != nil {
 		return nil, err

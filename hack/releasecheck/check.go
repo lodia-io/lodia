@@ -78,8 +78,7 @@ func parseTag(tag string) (*version.Version, error) {
 	if tag != "v"+v.String() {
 		return nil, fmt.Errorf("%q is not written vMAJOR.MINOR.PATCH[-PRERELEASE]", tag)
 	}
-	// The chart's version has no place for it, either, and the operator revision
-	// appends a "+" of its own.
+	// The chart's version has no place for it, either, and the operator revision appends a "+" of its own.
 	if v.BuildMetadata() != "" {
 		return nil, fmt.Errorf("%q has build metadata, which an image tag cannot carry", tag)
 	}
@@ -99,8 +98,7 @@ func requireOnMain(ctx context.Context, dir, sha string) error {
 
 func requireTags(ctx context.Context, dir, tag, sha string) error {
 	var problems []error
-	// Go reads the version of a module in a subdirectory from the second
-	// (https://go.dev/ref/mod#vcs-version).
+	// Go reads the version of a module in a subdirectory from the second (https://go.dev/ref/mod#vcs-version).
 	for _, of := range []struct{ name, what string }{{tag, "the release"}, {"api/" + tag, "the API module"}} {
 		out, err := git(ctx, dir, "rev-parse", "--verify", "--quiet", "--end-of-options", "refs/tags/"+of.name+"^{commit}")
 		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
@@ -117,8 +115,7 @@ func requireTags(ctx context.Context, dir, tag, sha string) error {
 	return errors.Join(problems...)
 }
 
-// A tag that is not above the published releases of its line would go to an
-// older commit, and a tag runs the release.yml of its own commit.
+// A tag that is not above the published releases of its line would go to an older commit, and a tag runs the release.yml of its own commit.
 func requireAbovePublished(ctx context.Context, gh GitHub, tag *version.Version) error {
 	names, err := gh.Releases(ctx)
 	if err != nil {

@@ -11,8 +11,8 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// window opens every day. Its begin and end are minutes after midnight in zone,
-// and end is on the next day unless it is after begin.
+// window opens every day.
+// Its begin and end are minutes after midnight in zone, and end is on the next day unless it is after begin.
 type window struct {
 	begin, end int
 	zone       *time.Location
@@ -62,10 +62,9 @@ func (w *window) state(now time.Time) (open bool, next time.Time) {
 	return open, next
 }
 
-// span is the window of a local date, given as a UTC midnight. It lasts from
-// when the clock first shows begin until it first shows end. So it is empty
-// inside an hour that daylight saving skips, and opens once inside one that it
-// repeats.
+// span is the window of a local date, given as a UTC midnight.
+// It lasts from when the clock first shows begin until it first shows end.
+// So it is empty inside an hour that daylight saving skips, and opens once inside one that it repeats.
 func (w *window) span(date time.Time) (start, end time.Time) {
 	start = w.first(date, w.begin)
 	if w.end > w.begin {
@@ -74,9 +73,8 @@ func (w *window) span(date time.Time) (start, end time.Time) {
 	return start, w.first(date.AddDate(0, 0, 1), w.end)
 }
 
-// first is when the clock first shows minute or later on date. Where daylight
-// saving repeats that time it is the earlier of the two, and where it skips it
-// the end of the jump.
+// first is when the clock first shows minute or later on date.
+// Where daylight saving repeats that time it is the earlier of the two, and where it skips it the end of the jump.
 func (w *window) first(date time.Time, minute int) time.Time {
 	wall := date.Add(time.Duration(minute) * time.Minute)
 	var found time.Time

@@ -1,11 +1,10 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package yamlsafe writes text that a server-side apply carries unchanged. The
-// API server reads an apply as YAML
+// Package yamlsafe writes text that a server-side apply carries unchanged.
+// The API server reads an apply as YAML
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/endpoints/handlers/patch.go#L683-L684).
-// That reader refuses U+007F to U+009F, U+FFFE and U+FFFF, but for U+0085,
-// which it takes for a line break
+// That reader refuses U+007F to U+009F, U+FFFE and U+FFFF, but for U+0085, which it takes for a line break
 // (https://github.com/yaml/go-yaml/blob/v2.4.4/readerc.go#L342-L358).
 // encoding/json leaves all of them raw in a string.
 package yamlsafe

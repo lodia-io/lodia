@@ -1,8 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Command oidcissuer serves the discovery documents and the keys of the issuers
-// for which the e2e suite signs tokens.
+// Command oidcissuer serves the discovery documents and the keys of the issuers for which the e2e suite signs tokens.
 package main
 
 import (

@@ -33,19 +33,17 @@ import (
 )
 
 type publication struct {
-	// waits says that the public issuer is wanted and its documents are not
-	// served, so that no change to it begins.
+	// waits says that the public issuer is wanted and its documents are not served, so that no change to it begins.
 	waits bool
-	// unserved says why the documents are not served. It is empty, too, while PKI
-	// has not written the keys.
+	// unserved says why the documents are not served. It is empty, too, while PKI has not written the keys.
 	unserved string
 	// requeue is how soon the write policy's grace ends.
 	requeue time.Duration
 }
 
-// publish writes the documents while the public issuer is wanted or still
-// accepted, on a held pass, too (docs/decisions/public-discovery.md). A nil
-// publication stops the pass.
+// publish writes the documents while the public issuer is wanted or still accepted, on a held pass, too
+// (docs/decisions/public-discovery.md).
+// A nil publication stops the pass.
 func (r *Reconciler) publish(ctx context.Context, cp *lodiav1alpha1.ControlPlane, wanted string, list []lodiav1alpha1.ServiceAccountIssuer, now time.Time) (*publication, error) {
 	if r.DiscoveryURL == "" {
 		return &publication{}, nil
@@ -153,9 +151,8 @@ func (r *Reconciler) publish(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 	return pub, nil
 }
 
-// kept is for a key set that does not load. The stored documents stay, as the
-// signer goes on with its last good set, and count as served by the discovery
-// server's own rule.
+// kept is for a key set that does not load.
+// The stored documents stay, as the signer goes on with its last good set, and count as served by the discovery server's own rule.
 func (r *Reconciler) kept(ctx context.Context, pub *publication, doc *metav1.PartialObjectMetadata, unpublished string, from *metav1.Time) (*publication, error) {
 	if doc == nil {
 		return pub, nil
@@ -179,9 +176,8 @@ func (r *Reconciler) kept(ctx context.Context, pub *publication, doc *metav1.Par
 	return pub, nil
 }
 
-// replaced deletes a ConfigMap that no apply can make right, and says whether
-// it did. That is one from before the end of the write policy's grace, or one
-// that somebody made immutable.
+// replaced deletes a ConfigMap that no apply can make right, and says whether it did.
+// That is one from before the end of the write policy's grace, or one that somebody made immutable.
 func (r *Reconciler) replaced(ctx context.Context, doc, written *corev1.ConfigMap, err error, from *metav1.Time, paced bool) (bool, error) {
 	stale := written
 	switch {
@@ -247,8 +243,7 @@ func (r *Reconciler) unpublish(ctx context.Context, key types.NamespacedName) er
 	return errors.Join(errs...)
 }
 
-// replacesAfter is until when a document that came too early stays, so that an
-// API server's slow clock does not have it replaced on every pass.
+// replacesAfter is until when a document that came too early stays, so that an API server's slow clock does not have it replaced on every pass.
 func (r *Reconciler) replacesAfter(key types.NamespacedName) time.Time {
 	r.replacing.Lock()
 	defer r.replacing.Unlock()
@@ -279,9 +274,8 @@ func (r *Reconciler) discard(ctx context.Context, obj client.Object) error {
 	return nil
 }
 
-// dropFinalizers keeps a finalizer of somebody else's from holding an old
-// document in the place of the new one. One that changed meanwhile is no error:
-// the watch brings the next pass.
+// dropFinalizers keeps a finalizer of somebody else's from holding an old document in the place of the new one.
+// One that changed meanwhile is no error: the watch brings the next pass.
 func (r *Reconciler) dropFinalizers(ctx context.Context, obj client.Object) error {
 	if len(obj.GetFinalizers()) == 0 {
 		return nil
@@ -316,8 +310,7 @@ func (r *Reconciler) documentsPolicy(ctx context.Context) (*admissionregistratio
 	return policy, binding, nil
 }
 
-// keySet gives the keys, or why there are none, and neither while PKI has not
-// written them.
+// keySet gives the keys, or why there are none, and neither while PKI has not written them.
 func (r *Reconciler) keySet(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*sakeys.Set, string, error) {
 	key := client.ObjectKey{Namespace: cp.Namespace, Name: lodiav1alpha1.ServiceAccountKeysSecret.Name(cp.Name)}
 	secret := &corev1.Secret{}
@@ -376,8 +369,8 @@ func (r *Reconciler) publishing(ctx context.Context, _ client.Object) []reconcil
 	return out
 }
 
-// mappedOnce maps an update once. handler.EnqueueRequestsFromMapFunc maps the
-// old object, too, and publishing lists every ControlPlane each time.
+// mappedOnce maps an update once.
+// handler.EnqueueRequestsFromMapFunc maps the old object, too, and publishing lists every ControlPlane each time.
 func mappedOnce(fn handler.MapFunc) handler.EventHandler {
 	enqueue := func(ctx context.Context, obj client.Object, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 		for _, req := range fn(ctx, obj) {

@@ -72,8 +72,7 @@ func everyMinute() rate.Sometimes {
 	return rate.Sometimes{Interval: time.Minute}
 }
 
-// Run closes at once when ctx is done: a native sidecar gets SIGTERM after the
-// API server has exited.
+// Run closes at once when ctx is done: a native sidecar gets SIGTERM after the API server has exited.
 func (s *Server) Run(ctx context.Context) error {
 	s.pair = pairSource(s.CertDir, s.ReloadRetry, s.Log)
 	s.clientCA = caSource(s.ClientCADir, s.ReloadRetry, s.Log)
@@ -134,8 +133,7 @@ func (s *Server) admit(ctx context.Context) func(net.Conn) {
 
 func (s *Server) tlsConfig() *tls.Config {
 	return &tls.Config{
-		// The name is checked here, since a resumed session skips the choice of a
-		// certificate.
+		// The name is checked here, since a resumed session skips the choice of a certificate.
 		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 			if hello.ServerName != s.Hostname {
 				return nil, fmt.Errorf("server name %q is not %s", hello.ServerName, s.Hostname)

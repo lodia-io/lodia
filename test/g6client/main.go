@@ -1,9 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Command g6client measures what the paths through the Gateway and the tunnel
-// add to a direct one to the same API server (gate G6, test/e2e/README.md). The
-// suite reads its last line, and the others are for a person.
+// Command g6client measures what the paths through the Gateway and the tunnel add to a direct one to the same API server (gate G6, test/e2e/README.md).
+// The suite reads its last line, and the others are for a person.
 package main
 
 import (
@@ -202,8 +201,7 @@ func computeStatistics(paths []*path, seed uint64) {
 	}
 }
 
-// bootstrapInterval is the 95% interval of the difference in p99, from
-// resamples of the pairs.
+// bootstrapInterval is the 95% interval of the difference in p99, from resamples of the pairs.
 func bootstrapInterval(direct, other []float64, seed uint64) (float64, float64) {
 	source := rand.New(rand.NewPCG(seed, 2))
 	n := min(len(direct), len(other))

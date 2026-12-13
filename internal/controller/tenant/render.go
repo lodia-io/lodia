@@ -36,9 +36,8 @@ import (
 // apiserverProxyClientSecret is what manifests/apiserver-proxy.yaml mounts.
 const apiserverProxyClientSecret = "apiserver-proxy-client"
 
-// configHashAnnotation rolls kube-proxy when its ConfigMap changes, which it
-// does not notice by itself. It exits only on a write or a rename of its
-// config.conf
+// configHashAnnotation rolls kube-proxy when its ConfigMap changes, which it does not notice by itself.
+// It exits only on a write or a rename of its config.conf
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.3/cmd/kube-proxy/app/options.go#L294-L313),
 // and the kubelet swaps a symlink to a new directory
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/volume/util/atomic_writer.go#L97-L140).
@@ -62,9 +61,8 @@ var namingEndpoint = append([]entry{
 	{Group: "apps", Version: "v1", Kind: "DaemonSet", Namespace: metav1.NamespaceSystem, Name: "apiserver-proxy"},
 }, namingInCluster...)
 
-// rendersEndpoint says whether every object that names endpoint holds it. Those
-// that name inCluster alone hold it already where the previous report has the
-// same, since a report moves only once all of them are applied.
+// rendersEndpoint says whether every object that names endpoint holds it.
+// Those that name inCluster alone hold it already where the previous report has the same, since a report moves only once all of them are applied.
 func rendersEndpoint(objects []*unstructured.Unstructured, applied []entry, previous, endpoint lodiav1alpha1.EndpointStatus) bool {
 	for _, obj := range objects {
 		if e := entryOf(obj); contains(namingEndpoint, e) && !contains(applied, e) && (previous.InCluster != endpoint.InCluster || !contains(namingInCluster, e)) {
@@ -130,9 +128,8 @@ func waitsFor(cp *lodiav1alpha1.ControlPlane) (string, string) {
 	return "", ""
 }
 
-// newValues needs what waitsFor waits for. In place of values it returns a
-// message where the running operator does not know the oldest version that
-// runs.
+// newValues needs what waitsFor waits for.
+// In place of values it returns a message where the running operator does not know the oldest version that runs.
 func newValues(cp *lodiav1alpha1.ControlPlane, clusterCA []byte) (*values, string, error) {
 	endpoint := cp.Status.Endpoint
 	oldest, ok := versions.Oldest(runningVersions(cp)...)
@@ -249,8 +246,7 @@ func reported(cp *lodiav1alpha1.ControlPlane) [3]string {
 	return out
 }
 
-// runningVersions takes the target for a component without a report: it has had
-// no full rollout, and so cannot have stayed behind.
+// runningVersions takes the target for a component without a report: it has had no full rollout, and so cannot have stayed behind.
 func runningVersions(cp *lodiav1alpha1.ControlPlane) []string {
 	out := reported(cp)
 	for i := range out {
@@ -261,8 +257,8 @@ func runningVersions(cp *lodiav1alpha1.ControlPlane) []string {
 	return out[:]
 }
 
-// tenthAddress is CoreDNS's ClusterIP, as kubeadm takes it (kubernetes@v1.35.0
-// cmd/kubeadm/app/constants/constants.go, GetDNSIP).
+// tenthAddress is CoreDNS's ClusterIP, as kubeadm takes it
+// (kubernetes@v1.35.0 cmd/kubeadm/app/constants/constants.go, GetDNSIP).
 func tenthAddress(cidr string) (netip.Addr, error) {
 	prefix, err := netip.ParsePrefix(cidr)
 	if err != nil {
@@ -350,9 +346,8 @@ func hashKubeProxyConfig(objects []*unstructured.Unstructured) error {
 	return unstructured.SetNestedField(daemonSet.Object, hex.EncodeToString(sum[:]), "spec", "template", "metadata", "annotations", configHashAnnotation)
 }
 
-// apiserverProxyClient is the whole Secret for both of its writers, render and
-// deliverTunnelClient. They share a field manager, so that an apply without a
-// field would remove it, and one without type would be refused.
+// apiserverProxyClient is the whole Secret for both of its writers, render and deliverTunnelClient.
+// They share a field manager, so that an apply without a field would remove it, and one without type would be refused.
 func apiserverProxyClient(cert, key []byte) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1",

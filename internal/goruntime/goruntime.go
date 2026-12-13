@@ -1,8 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package goruntime tells the Go runtime of a control plane container its
-// memory limit (docs/decisions/control-plane-memory-limits.md).
+// Package goruntime tells the Go runtime of a control plane container its memory limit
+// (docs/decisions/control-plane-memory-limits.md).
 package goruntime
 
 import (

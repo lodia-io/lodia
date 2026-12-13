@@ -19,14 +19,12 @@ import (
 	"time"
 )
 
-// backupTime is how lumberjack writes the time of the rotation into the name of
-// a backup.
+// backupTime is how lumberjack writes the time of the rotation into the name of a backup.
 const backupTime = "2006-01-02T15-04-05.000"
 
-// file is known by its inode and the hash of its whole first line. The inode
-// alone would not do, since the next log file can get that of a removed one. No
-// client chooses the timestamps in a first line. Without a whole first line
-// there is no fingerprint.
+// file is known by its inode and the hash of its whole first line.
+// The inode alone would not do, since the next log file can get that of a removed one.
+// No client chooses the timestamps in a first line. Without a whole first line there is no fingerprint.
 type file struct {
 	Inode       uint64 `json:"inode"`
 	Fingerprint string `json:"fingerprint"`
@@ -128,8 +126,8 @@ func (c *Copier) backups() ([]string, error) {
 	return names, nil
 }
 
-// kept returns the files that hold a whole line, oldest first. final says that
-// kube-apiserver has exited: then a log file with only a cut line counts, too.
+// kept returns the files that hold a whole line, oldest first.
+// final says that kube-apiserver has exited: then a log file with only a cut line counts, too.
 func (c *Copier) kept(final bool) ([]file, error) {
 	known := make(map[string]file, len(c.known))
 	name := func(path string, info fs.FileInfo) (file, bool, error) {
@@ -149,8 +147,7 @@ func (c *Copier) kept(final bool) ([]file, error) {
 	}
 	var current file
 	var hasCurrent bool
-	// Before the backups are listed, so that a rotation between the two cannot
-	// hide it.
+	// Before the backups are listed, so that a rotation between the two cannot hide it.
 	if info, err := os.Lstat(c.file); err == nil {
 		if current, hasCurrent, err = name(c.file, info); err != nil {
 			return nil, err
@@ -191,8 +188,7 @@ func (c *Copier) find(id file) (*os.File, error) {
 	if f != nil || err != nil {
 		return f, err
 	}
-	// After the look at the log file, so that a rotation between the two cannot
-	// hide the file.
+	// After the look at the log file, so that a rotation between the two cannot hide the file.
 	backups, err := c.backups()
 	if err != nil {
 		return nil, err

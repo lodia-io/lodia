@@ -11,8 +11,7 @@ import (
 	"go.lodia.io/lodia/internal/admissionpolicy"
 )
 
-// PolicyGrace is the age from which the write policy and its binding count,
-// since each management API server enforces them only once it has loaded them
+// PolicyGrace is the age from which the write policy and its binding count, since each management API server enforces them only once it has loaded them
 // (https://github.com/kubernetes/apiserver/blob/v0.37.3/pkg/admission/plugin/policy/generic/policy_source.go#L282-L325).
 const PolicyGrace = 10 * time.Second
 
@@ -29,8 +28,7 @@ func EnforcedFrom(policy *admissionregistrationv1.ValidatingAdmissionPolicy, bin
 	return latest.Add(PolicyGrace)
 }
 
-// Unchecked says why the write policy may have missed an object, empty when it
-// has checked it.
+// Unchecked says why the write policy may have missed an object, empty when it has checked it.
 func Unchecked(policy *admissionregistrationv1.ValidatingAdmissionPolicy, binding *admissionregistrationv1.ValidatingAdmissionPolicyBinding, created time.Time) string {
 	if why := admissionpolicy.Unenforced(policy, binding); why != "" {
 		return why

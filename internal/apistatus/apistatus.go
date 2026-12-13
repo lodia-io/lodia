@@ -14,12 +14,10 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
-// What kube-apiserver answers, the same at the patches of 1.35, 1.36 and 1.37
-// that Lodia runs.
+// What kube-apiserver answers, the same at the patches of 1.35, 1.36 and 1.37 that Lodia runs.
 const (
 	// A 500, for a webhook that has to admit the request and cannot be called
-	// (k8s.io/apiserver@v0.37.3 pkg/util/webhook/error.go#L34-L39,
-	// k8s.io/apimachinery@v0.37.3 pkg/api/errors/errors.go#L387-L397).
+	// (k8s.io/apiserver@v0.37.3 pkg/util/webhook/error.go#L34-L39, k8s.io/apimachinery@v0.37.3 pkg/api/errors/errors.go#L387-L397).
 	uncalled = `Internal error occurred: failed calling webhook "`
 	// A webhook's own denial, with the webhook's code, from 400 up
 	// (k8s.io/apiserver@v0.37.3 pkg/admission/plugin/webhook/errors/statuserror.go#L28-L57).
@@ -30,10 +28,8 @@ const (
 	notReady = "forbidden: not yet ready to handle request"
 )
 
-// Refused says whether err is the API server's verdict on a request, which
-// somebody has to mend, and not a failure that may go by itself. A webhook that
-// cannot be called counts as a verdict, too: until it answers, every such
-// request fails.
+// Refused says whether err is the API server's verdict on a request, which somebody has to mend, and not a failure that may go by itself.
+// A webhook that cannot be called counts as a verdict, too: until it answers, every such request fails.
 func Refused(err error) bool {
 	var status apierrors.APIStatus
 	if !errors.As(err, &status) || DryRunUnsupported(err) != "" {
@@ -52,8 +48,7 @@ func Refused(err error) bool {
 	return !apierrors.HasStatusCause(err, corev1.NamespaceTerminatingCause)
 }
 
-// Webhook names the admission webhook that denied the request, or that could
-// not be called.
+// Webhook names the admission webhook that denied the request, or that could not be called.
 func Webhook(err error) (name string, denied bool) {
 	var status apierrors.APIStatus
 	if !errors.As(err, &status) {

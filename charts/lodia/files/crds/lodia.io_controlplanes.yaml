@@ -36,10 +36,9 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: |-
-          ControlPlane is one tenant cluster's control plane: an API server with its
-          konnectivity server, a controller manager, a scheduler and a datastore,
-          running as pods in this namespace.
+        description: 'ControlPlane is one tenant cluster''s control plane: an API
+          server with its konnectivity server, a controller manager, a scheduler and
+          a datastore, running as pods in this namespace.'
         properties:
           apiVersion:
             description: |-
@@ -69,10 +68,9 @@ spec:
                     properties:
                       enabled:
                         default: true
-                        description: |-
-                          enabled is false when the tenant brings its own DNS, which must
-                          answer at the tenth address of the first service range, where
-                          every kubelet sends its pods.
+                        description: enabled is false when the tenant brings its own
+                          DNS, which must answer at the tenth address of the first
+                          service range, where every kubelet sends its pods.
                         type: boolean
                       replicas:
                         default: 2
@@ -105,9 +103,8 @@ spec:
                             type: integer
                         type: object
                       version:
-                        description: |-
-                          version pins the konnectivity version across a Kubernetes upgrade;
-                          absent follows the version table.
+                        description: version pins the konnectivity version across
+                          a Kubernetes upgrade; absent follows the version table.
                         maxLength: 16
                         minLength: 1
                         pattern: ^v0\.[0-9]+\.[0-9]+$
@@ -128,9 +125,8 @@ spec:
                         properties:
                           maxPerCore:
                             description: |-
-                              maxPerCore is kube-proxy's conntrack.maxPerCore, the connections tracked
-                              per CPU core; 0 leaves the node's nf_conntrack_max as it is. Unset
-                              means kube-proxy's default.
+                              maxPerCore is kube-proxy's conntrack.maxPerCore, the connections tracked per CPU core; 0 leaves the node's nf_conntrack_max as it is.
+                              Unset means kube-proxy's default.
                             format: int32
                             minimum: 0
                             type: integer
@@ -140,10 +136,10 @@ spec:
                         description: enabled is false for CNIs that replace kube-proxy.
                         type: boolean
                       healthzBindAddress:
-                        description: |-
-                          healthzBindAddress is the IP address and the port kube-proxy serves its
-                          health check on, as kube-proxy takes them, an IPv6 address in brackets:
-                          beyond loopback for cloud load balancers; 127.0.0.1:10256 by default.
+                        description: 'healthzBindAddress is the IP address and the
+                          port kube-proxy serves its health check on, as kube-proxy
+                          takes them, an IPv6 address in brackets: beyond loopback
+                          for cloud load balancers; 127.0.0.1:10256 by default.'
                         maxLength: 53
                         minLength: 1
                         type: string
@@ -170,11 +166,8 @@ spec:
                 properties:
                   advertiseAddress:
                     description: |-
-                      advertiseAddress is the address apiserver-proxy owns on every node,
-                      which it does in gateway mode and in loadBalancer mode unless
-                      endpoint.loadBalancer.host is an IP address, and is set nowhere else:
-                      240.0.0.1 by default when the first service range is IPv4, and required
-                      when it is IPv6. It cannot change.
+                      advertiseAddress is the address apiserver-proxy owns on every node, which it does in gateway mode and in loadBalancer mode unless endpoint.loadBalancer.host is an IP address, and is set nowhere else: 240.0.0.1 by default when the first service range is IPv4, and required when it is IPv6.
+                      It cannot change.
                     maxLength: 45
                     minLength: 1
                     type: string
@@ -183,25 +176,23 @@ spec:
                         loopback nor link-local
                       rule: isIP(self) && ip.isCanonical(self) && ip(self).isGlobalUnicast()
                   audit:
-                    description: |-
-                      audit records the API server's requests by its policy to the log of the
-                      container audit of each of its pods; absent, nothing is recorded.
+                    description: audit records the API server's requests by its policy
+                      to the log of the container audit of each of its pods; absent,
+                      nothing is recorded.
                     properties:
                       policy:
-                        description: |-
-                          policy is the audit policy the API server records requests by:
-                          kube-apiserver's audit.k8s.io/v1 Policy field for field, without its
-                          object metadata.
+                        description: 'policy is the audit policy the API server records
+                          requests by: kube-apiserver''s audit.k8s.io/v1 Policy field
+                          for field, without its object metadata.'
                         properties:
                           omitManagedFields:
-                            description: |-
-                              omitManagedFields leaves the managed fields out of the request and
-                              response bodies an event records, unless a rule says otherwise.
+                            description: omitManagedFields leaves the managed fields
+                              out of the request and response bodies an event records,
+                              unless a rule says otherwise.
                             type: boolean
                           omitStages:
-                            description: |-
-                              omitStages are the stages no event is recorded at, beside each rule's
-                              own.
+                            description: omitStages are the stages no event is recorded
+                              at, beside each rule's own.
                             items:
                               description: AuditStage is a stage of a request an event
                                 is recorded at.
@@ -215,19 +206,16 @@ spec:
                             type: array
                             x-kubernetes-list-type: atomic
                           rules:
-                            description: |-
-                              rules give a request the level of the first that matches it, None when
-                              none does.
+                            description: rules give a request the level of the first
+                              that matches it, None when none does.
                             items:
                               description: AuditPolicyRule gives the requests it matches
                                 a level.
                               properties:
                                 level:
                                   description: |-
-                                    level is what an event of a request the rule matches records:
-                                    None, nothing; Metadata, who asked for what; Request, the
-                                    request's body too; RequestResponse, both bodies. The body of a
-                                    Secret holds its values.
+                                    level is what an event of a request the rule matches records: None, nothing; Metadata, who asked for what; Request, the request's body too; RequestResponse, both bodies.
+                                    The body of a Secret holds its values.
                                   enum:
                                   - None
                                   - Metadata
@@ -235,9 +223,9 @@ spec:
                                   - RequestResponse
                                   type: string
                                 namespaces:
-                                  description: |-
-                                    namespaces the rule matches, "" matching resources outside any
-                                    namespace, and every namespace when empty.
+                                  description: namespaces the rule matches, "" matching
+                                    resources outside any namespace, and every namespace
+                                    when empty.
                                   items:
                                     maxLength: 253
                                     type: string
@@ -245,9 +233,9 @@ spec:
                                   type: array
                                   x-kubernetes-list-type: atomic
                                 nonResourceURLs:
-                                  description: |-
-                                    nonResourceURLs are the paths outside the API the rule matches, each
-                                    * or a path that starts with / and may end with *.
+                                  description: nonResourceURLs are the paths outside
+                                    the API the rule matches, each * or a path that
+                                    starts with / and may end with *.
                                   items:
                                     maxLength: 512
                                     type: string
@@ -259,14 +247,14 @@ spec:
                                   type: array
                                   x-kubernetes-list-type: atomic
                                 omitManagedFields:
-                                  description: |-
-                                    omitManagedFields says for the requests the rule matches, when set,
-                                    what the policy's omitManagedFields says for the others.
+                                  description: omitManagedFields says for the requests
+                                    the rule matches, when set, what the policy's
+                                    omitManagedFields says for the others.
                                   type: boolean
                                 omitStages:
-                                  description: |-
-                                    omitStages are the stages no event of a request the rule matches is
-                                    recorded at, beside the policy's.
+                                  description: omitStages are the stages no event
+                                    of a request the rule matches is recorded at,
+                                    beside the policy's.
                                   items:
                                     description: AuditStage is a stage of a request
                                       an event is recorded at.
@@ -300,9 +288,9 @@ spec:
                                             refuses it: name each group'
                                           rule: self != '*'
                                       resourceNames:
-                                        description: |-
-                                          resourceNames are the names of the objects the rule matches, which
-                                          need resources, every object when empty.
+                                        description: resourceNames are the names of
+                                          the objects the rule matches, which need
+                                          resources, every object when empty.
                                         items:
                                           maxLength: 253
                                           type: string
@@ -310,11 +298,12 @@ spec:
                                         type: array
                                         x-kubernetes-list-type: atomic
                                       resources:
-                                        description: |-
-                                          resources the rule matches in the group: pods, pods/log for a
-                                          subresource, * for every resource and subresource, pods/* for every
-                                          subresource of pods and */scale for every scale subresource; every
-                                          resource of the group when empty.
+                                        description: 'resources the rule matches in
+                                          the group: pods, pods/log for a subresource,
+                                          * for every resource and subresource, pods/*
+                                          for every subresource of pods and */scale
+                                          for every scale subresource; every resource
+                                          of the group when empty.'
                                         items:
                                           maxLength: 253
                                           type: string
@@ -331,9 +320,8 @@ spec:
                                   type: array
                                   x-kubernetes-list-type: atomic
                                 userGroups:
-                                  description: |-
-                                    userGroups are the groups whose members the rule matches, every group
-                                    when empty.
+                                  description: userGroups are the groups whose members
+                                    the rule matches, every group when empty.
                                   items:
                                     maxLength: 1024
                                     type: string
@@ -341,9 +329,8 @@ spec:
                                   type: array
                                   x-kubernetes-list-type: atomic
                                 users:
-                                  description: |-
-                                    users are the names of the users the rule matches, every user when
-                                    empty.
+                                  description: users are the names of the users the
+                                    rule matches, every user when empty.
                                   items:
                                     maxLength: 1024
                                     type: string
@@ -392,16 +379,13 @@ spec:
                     - policy
                     type: object
                   authentication:
-                    description: |-
-                      authentication configures structured authentication; the anonymous
-                      section is Lodia's.
+                    description: authentication configures structured authentication;
+                      the anonymous section is Lodia's.
                     properties:
                       jwt:
                         description: |-
-                          jwt are JWT authenticators, kube-apiserver's
-                          apiserver.config.k8s.io/v1 JWTAuthenticator field for field. Lodia
-                          adds a rule to each: a token whose user or group begins with
-                          system: or lodia: is refused.
+                          jwt are JWT authenticators, kube-apiserver's apiserver.config.k8s.io/v1 JWTAuthenticator field for field.
+                          Lodia adds a rule to each: a token whose user or group begins with system: or lodia: is refused.
                         items:
                           description: JWTAuthenticator accepts the tokens of one
                             issuer.
@@ -527,13 +511,13 @@ spec:
                               - username
                               type: object
                             claimValidationRules:
-                              description: |-
-                                claimValidationRules are claims a token must hold, or CEL expressions on
-                                its claims that must be true.
+                              description: claimValidationRules are claims a token
+                                must hold, or CEL expressions on its claims that must
+                                be true.
                               items:
-                                description: |-
-                                  ClaimValidationRule is a claim a token must hold, or a CEL expression on its
-                                  claims that must be true.
+                                description: ClaimValidationRule is a claim a token
+                                  must hold, or a CEL expression on its claims that
+                                  must be true.
                                 properties:
                                   claim:
                                     description: claim is the name of a required claim.
@@ -599,15 +583,14 @@ spec:
                                   type: array
                                   x-kubernetes-list-type: set
                                 certificateAuthority:
-                                  description: |-
-                                    certificateAuthority is the PEM bundle the issuer's serving certificate
-                                    is verified against; the API server image's roots when empty.
+                                  description: certificateAuthority is the PEM bundle
+                                    the issuer's serving certificate is verified against;
+                                    the API server image's roots when empty.
                                   maxLength: 16384
                                   type: string
                                 discoveryURL:
-                                  description: |-
-                                    discoveryURL is where the discovery document is fetched from, when not
-                                    under url.
+                                  description: discoveryURL is where the discovery
+                                    document is fetched from, when not under url.
                                   maxLength: 512
                                   type: string
                                   x-kubernetes-validations:
@@ -617,12 +600,12 @@ spec:
                                       && !self.matches('[?][^#]') && !self.matches('#.')
                                 egressSelectorType:
                                   default: cluster
-                                  description: |-
-                                    egressSelectorType is cluster, where the API server reaches the
-                                    issuer from the tenant's nodes, so nobody signs in before the
-                                    first node joins, or controlplane, where it dials the issuer from
-                                    its own pod: a private address then needs a rule of the operator's
-                                    network.apiServerEgress.
+                                  description: 'egressSelectorType is cluster, where
+                                    the API server reaches the issuer from the tenant''s
+                                    nodes, so nobody signs in before the first node
+                                    joins, or controlplane, where it dials the issuer
+                                    from its own pod: a private address then needs
+                                    a rule of the operator''s network.apiServerEgress.'
                                   enum:
                                   - ""
                                   - cluster
@@ -695,9 +678,9 @@ spec:
                     description: certSANs are extra names on the API server's serving
                       certificate.
                     items:
-                      description: |-
-                        Hostname is a lowercase DNS name: labels of at most 63 characters, and not
-                        digits and dots alone, which read as an IP address.
+                      description: 'Hostname is a lowercase DNS name: labels of at
+                        most 63 characters, and not digits and dots alone, which read
+                        as an IP address.'
                       maxLength: 253
                       minLength: 1
                       type: string
@@ -709,15 +692,14 @@ spec:
                     type: array
                     x-kubernetes-list-type: set
                   encryption:
-                    description: |-
-                      encryption configures encryption of Secrets at rest; its provider
-                      cannot change, an absent one counting as secretbox.
+                    description: encryption configures encryption of Secrets at rest;
+                      its provider cannot change, an absent one counting as secretbox.
                     properties:
                       provider:
                         default: secretbox
-                        description: |-
-                          provider is secretbox or aescbc, which encrypt Secrets with a key
-                          Lodia makes, or identity, which stores them unencrypted.
+                        description: provider is secretbox or aescbc, which encrypt
+                          Secrets with a key Lodia makes, or identity, which stores
+                          them unencrypted.
                         enum:
                         - identity
                         - secretbox
@@ -726,11 +708,9 @@ spec:
                     type: object
                   extraArgs:
                     description: |-
-                      extraArgs are flags passed to kube-apiserver as written. The
-                      schema refuses those Lodia sets or relies on and those that name a
-                      file; one kube-apiserver refuses makes its new pods exit, which
-                      APIServerReady names. enable-admission-plugins and api-audiences
-                      add to Lodia's own values. featureGates sets feature-gates.
+                      extraArgs are flags passed to kube-apiserver as written.
+                      The schema refuses those Lodia sets or relies on and those that name a file; one kube-apiserver refuses makes its new pods exit, which APIServerReady names.
+                      enable-admission-plugins and api-audiences add to Lodia's own values. featureGates sets feature-gates.
                     items:
                       description: Arg is a flag of a component and its value.
                       properties:
@@ -859,10 +839,8 @@ spec:
                     additionalProperties:
                       type: boolean
                     description: |-
-                      featureGates are passed to kube-apiserver, each under its gate's
-                      bare name. A gate that needs an alpha or beta API needs that API
-                      in extraArgs' runtime-config too, or kube-apiserver may never
-                      become ready.
+                      featureGates are passed to kube-apiserver, each under its gate's bare name.
+                      A gate that needs an alpha or beta API needs that API in extraArgs' runtime-config too, or kube-apiserver may never become ready.
                     maxProperties: 64
                     type: object
                     x-kubernetes-validations:
@@ -886,17 +864,15 @@ spec:
                       rule: '!(''AllAlpha'' in self) && !(''AllBeta'' in self)'
                   replicas:
                     description: |-
-                      replicas of the API server; 1 by default, 2 with high
-                      availability. Only with it does each need a node of its own;
-                      without it several may share one.
+                      replicas of the API server; 1 by default, 2 with high availability.
+                      Only with it does each need a node of its own; without it several may share one.
                     format: int32
                     maximum: 5
                     minimum: 1
                     type: integer
                   resources:
-                    description: |-
-                      resources merge by name over the operator's defaults.resources for
-                      the component's container.
+                    description: resources merge by name over the operator's defaults.resources
+                      for the component's container.
                     properties:
                       limits:
                         additionalProperties:
@@ -905,9 +881,9 @@ spec:
                           - type: string
                           pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                           x-kubernetes-int-or-string: true
-                        description: |-
-                          limits are the most the container may use. A limit without a
-                          request becomes the request too, as Kubernetes defaults it.
+                        description: limits are the most the container may use. A
+                          limit without a request becomes the request too, as Kubernetes
+                          defaults it.
                         maxProperties: 3
                         type: object
                         x-kubernetes-validations:
@@ -954,12 +930,10 @@ spec:
                 properties:
                   extraArgs:
                     description: |-
-                      extraArgs are flags passed to the component as written. The schema
-                      refuses those Lodia sets or relies on and those that name a file.
-                      controllers adds to Lodia's list: with -csrapproving a platform
-                      approves the kubelets' certificates itself.
-                      cluster-signing-duration, 720h by default, can only shorten their
-                      life. featureGates sets feature-gates.
+                      extraArgs are flags passed to the component as written.
+                      The schema refuses those Lodia sets or relies on and those that name a file.
+                      controllers adds to Lodia's list: with -csrapproving a platform approves the kubelets' certificates itself.
+                      cluster-signing-duration, 720h by default, can only shorten their life. featureGates sets feature-gates.
                     items:
                       description: Arg is a flag of a component and its value.
                       properties:
@@ -1054,10 +1028,8 @@ spec:
                     additionalProperties:
                       type: boolean
                     description: |-
-                      featureGates are passed to the component, each under its gate's
-                      bare name and set to the same value in apiServer.featureGates. If
-                      runtime-config there does not turn on the API a gate needs, its
-                      controllers stand still and no condition says so.
+                      featureGates are passed to the component, each under its gate's bare name and set to the same value in apiServer.featureGates.
+                      If runtime-config there does not turn on the API a gate needs, its controllers stand still and no condition says so.
                     maxProperties: 64
                     type: object
                     x-kubernetes-validations:
@@ -1073,9 +1045,8 @@ spec:
                         false turning off those on by default; name each gate instead'
                       rule: '!(''AllAlpha'' in self) && !(''AllBeta'' in self)'
                   resources:
-                    description: |-
-                      resources merge by name over the operator's defaults.resources for
-                      the component's container.
+                    description: resources merge by name over the operator's defaults.resources
+                      for the component's container.
                     properties:
                       limits:
                         additionalProperties:
@@ -1084,9 +1055,9 @@ spec:
                           - type: string
                           pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                           x-kubernetes-int-or-string: true
-                        description: |-
-                          limits are the most the container may use. A limit without a
-                          request becomes the request too, as Kubernetes defaults it.
+                        description: limits are the most the container may use. A
+                          limit without a request becomes the request too, as Kubernetes
+                          defaults it.
                         maxProperties: 3
                         type: object
                         x-kubernetes-validations:
@@ -1129,9 +1100,8 @@ spec:
                         || quantity(string(self.limits[''ephemeral-storage''])).isGreaterThan(quantity(''0''))'
                 type: object
               datastoreClassName:
-                description: |-
-                  datastoreClassName names the DatastoreClass the tenant's own etcd is
-                  built from; absent, the default class.
+                description: datastoreClassName names the DatastoreClass the tenant's
+                  own etcd is built from; absent, the default class.
                 maxLength: 253
                 minLength: 1
                 type: string
@@ -1145,9 +1115,8 @@ spec:
                       routes by SNI.
                     properties:
                       hostnames:
-                        description: |-
-                          hostnames are the names routed to this control plane; the
-                          platform's DNS points each of them at the Gateway.
+                        description: hostnames are the names routed to this control
+                          plane; the platform's DNS points each of them at the Gateway.
                         properties:
                           apiServer:
                             description: apiServer is the public API hostname.
@@ -1169,9 +1138,9 @@ spec:
                               rule: self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
                                 && !self.matches('^[0-9.]+$')
                           tunnel:
-                            description: |-
-                              tunnel is the hostname apiserver-proxy on every node dials, inside
-                              TLS, for the tenant's pods to reach their API server.
+                            description: tunnel is the hostname apiserver-proxy on
+                              every node dials, inside TLS, for the tenant's pods
+                              to reach their API server.
                             maxLength: 253
                             minLength: 1
                             type: string
@@ -1205,9 +1174,9 @@ spec:
                             minLength: 1
                             type: string
                           sectionName:
-                            description: |-
-                              sectionName is the listener's name, required since a route without it
-                              lands on every listener its hostname fits.
+                            description: sectionName is the listener's name, required
+                              since a route without it lands on every listener its
+                              hostname fits.
                             maxLength: 253
                             minLength: 1
                             pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
@@ -1222,26 +1191,22 @@ spec:
                     - parentRef
                     type: object
                   loadBalancer:
-                    description: |-
-                      loadBalancer creates two Services of type LoadBalancer for this
-                      control plane, the API server's on 443 and konnectivity's on 8132.
+                    description: loadBalancer creates two Services of type LoadBalancer
+                      for this control plane, the API server's on 443 and konnectivity's
+                      on 8132.
                     properties:
                       annotations:
                         additionalProperties:
                           type: string
-                        description: |-
-                          annotations are added to the API server's Service alone; what
-                          konnectivity's load balancer needs too, such as an internal
-                          scheme, goes into konnectivity.annotations.
+                        description: annotations are added to the API server's Service
+                          alone; what konnectivity's load balancer needs too, such
+                          as an internal scheme, goes into konnectivity.annotations.
                         maxProperties: 32
                         type: object
                       host:
                         description: |-
-                          host is the address this tenant is reached at, which the platform
-                          owns and points at its load balancer: an IP address the load
-                          balancer itself reports, or a DNS name. Absent, it is the load
-                          balancer's own, and one made again with another address cuts off
-                          every joined node.
+                          host is the address this tenant is reached at, which the platform owns and points at its load balancer: an IP address the load balancer itself reports, or a DNS name.
+                          Absent, it is the load balancer's own, and one made again with another address cuts off every joined node.
                         maxLength: 253
                         minLength: 1
                         type: string
@@ -1252,10 +1217,10 @@ spec:
                             || self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
                             && !self.matches('^[0-9.]+$')
                       konnectivity:
-                        description: |-
-                          konnectivity configures the load balancer of konnectivity's own
-                          Service, <ControlPlane>-konnectivity, which the agents dial; its
-                          loadBalancerClass and loadBalancerSourceRanges are the ones above.
+                        description: konnectivity configures the load balancer of
+                          konnectivity's own Service, <ControlPlane>-konnectivity,
+                          which the agents dial; its loadBalancerClass and loadBalancerSourceRanges
+                          are the ones above.
                         properties:
                           annotations:
                             additionalProperties:
@@ -1264,11 +1229,11 @@ spec:
                             maxProperties: 32
                             type: object
                           host:
-                            description: |-
-                              host is the address the agents dial, which the platform owns and
-                              points at konnectivity's load balancer, host above where both share
-                              an address; absent, the load balancer's own, and the endpoint waits
-                              for it.
+                            description: host is the address the agents dial, which
+                              the platform owns and points at konnectivity's load
+                              balancer, host above where both share an address; absent,
+                              the load balancer's own, and the endpoint waits for
+                              it.
                             maxLength: 253
                             minLength: 1
                             type: string
@@ -1288,13 +1253,11 @@ spec:
                         type: string
                       loadBalancerSourceRanges:
                         description: |-
-                          loadBalancerSourceRanges limit who may connect to either load
-                          balancer. They must hold the nodes, and the management cluster,
-                          whose probes decide Reachable.
+                          loadBalancerSourceRanges limit who may connect to either load balancer.
+                          They must hold the nodes, and the management cluster, whose probes decide Reachable.
                         items:
-                          description: |-
-                            CIDR is an IPv4 or IPv6 network in CIDR notation, with no bits set beyond
-                            its prefix length.
+                          description: CIDR is an IPv4 or IPv6 network in CIDR notation,
+                            with no bits set beyond its prefix length.
                           maxLength: 43
                           type: string
                           x-kubernetes-validations:
@@ -1306,9 +1269,8 @@ spec:
                         x-kubernetes-list-type: set
                     type: object
                   nodePort:
-                    description: |-
-                      nodePort creates two Services of type NodePort, reached at the
-                      address of one node of the management cluster; for development,
+                    description: nodePort creates two Services of type NodePort, reached
+                      at the address of one node of the management cluster; for development,
                       since the joined nodes are cut off once that node is gone.
                     type: object
                 type: object
@@ -1335,23 +1297,20 @@ spec:
                 properties:
                   holdControllerManager:
                     default: true
-                    description: |-
-                      holdControllerManager holds the controller manager's leader lease while
-                      most nodes cannot reach the API, so nothing evicts their pods.
+                    description: holdControllerManager holds the controller manager's
+                      leader lease while most nodes cannot reach the API, so nothing
+                      evicts their pods.
                     type: boolean
                 type: object
               highAvailability:
-                description: |-
-                  highAvailability runs every component with more than one replica,
-                  spread by FailureTolerance, and etcd with three members.
+                description: highAvailability runs every component with more than
+                  one replica, spread by FailureTolerance, and etcd with three members.
                 properties:
                   failureTolerance:
                     description: |-
-                      failureTolerance is Node, replicas spread over nodes, or Zone,
-                      over zones by topology.kubernetes.io/zone too. etcd needs three
-                      nodes, or three zones, and a replica without a place stays
-                      Pending. It cannot change once set; highAvailability can be
-                      removed.
+                      failureTolerance is Node, replicas spread over nodes, or Zone, over zones by topology.kubernetes.io/zone too.
+                      etcd needs three nodes, or three zones, and a replica without a place stays Pending.
+                      It cannot change once set; highAvailability can be removed.
                     enum:
                     - Node
                     - Zone
@@ -1364,10 +1323,8 @@ spec:
                 type: object
               maintenance:
                 description: |-
-                  maintenance is when Lodia may roll what it starts itself: a
-                  release of its own, a patch update or an edit of the
-                  DatastoreClass. An edit of spec rolls at once, and a waiting
-                  release with it.
+                  maintenance is when Lodia may roll what it starts itself: a release of its own, a patch update or an edit of the DatastoreClass.
+                  An edit of spec rolls at once, and a waiting release with it.
                 properties:
                   autoUpdate:
                     description: autoUpdate opts into updates Lodia applies in the
@@ -1375,17 +1332,14 @@ spec:
                     properties:
                       kubernetesVersion:
                         description: |-
-                          kubernetesVersion moves, in the window, to the newest patch of the
-                          running minor that this release of Lodia knows. spec.version stays
-                          as written, and turning this off returns to it at once, a
-                          downgrade included.
+                          kubernetesVersion moves, in the window, to the newest patch of the running minor that this release of Lodia knows.
+                          spec.version stays as written, and turning this off returns to it at once, a downgrade included.
                         type: boolean
                     type: object
                   timeWindow:
                     description: |-
-                      timeWindow is the daily window in which a change of Lodia's own
-                      may start; it may finish after the window ends. Without one, any
-                      time.
+                      timeWindow is the daily window in which a change of Lodia's own may start; it may finish after the window ends.
+                      Without one, any time.
                     properties:
                       begin:
                         description: begin is HH:MM.
@@ -1398,9 +1352,8 @@ spec:
                         pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
                         type: string
                       timeZone:
-                        description: |-
-                          timeZone is an IANA time zone; UTC by default. One the operator's
-                          embedded zone database lacks is TimeZoneUnsupported.
+                        description: timeZone is an IANA time zone; UTC by default.
+                          One the operator's embedded zone database lacks is TimeZoneUnsupported.
                         maxLength: 64
                         minLength: 1
                         type: string
@@ -1426,15 +1379,12 @@ spec:
                       rule: self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
                         && !self.matches('^[0-9.]+$')
                   podCIDRs:
-                    description: |-
-                      podCIDRs are the ranges node CIDRs are allocated from: a /24 of
-                      IPv4 or a /64 of IPv6 for each node, unless
-                      controllerManager.extraArgs sets another mask, so a /16 ends at
-                      256 nodes.
+                    description: 'podCIDRs are the ranges node CIDRs are allocated
+                      from: a /24 of IPv4 or a /64 of IPv6 for each node, unless controllerManager.extraArgs
+                      sets another mask, so a /16 ends at 256 nodes.'
                     items:
-                      description: |-
-                        CIDR is an IPv4 or IPv6 network in CIDR notation, with no bits set beyond
-                        its prefix length.
+                      description: CIDR is an IPv4 or IPv6 network in CIDR notation,
+                        with no bits set beyond its prefix length.
                       maxLength: 43
                       type: string
                       x-kubernetes-validations:
@@ -1446,13 +1396,12 @@ spec:
                     type: array
                     x-kubernetes-list-type: atomic
                   serviceCIDRs:
-                    description: |-
-                      serviceCIDRs are the ranges Services get addresses from; the first
-                      address of the first range is the kubernetes Service, the tenth CoreDNS.
+                    description: serviceCIDRs are the ranges Services get addresses
+                      from; the first address of the first range is the kubernetes
+                      Service, the tenth CoreDNS.
                     items:
-                      description: |-
-                        CIDR is an IPv4 or IPv6 network in CIDR notation, with no bits set beyond
-                        its prefix length.
+                      description: CIDR is an IPv4 or IPv6 network in CIDR notation,
+                        with no bits set beyond its prefix length.
                       maxLength: 43
                       type: string
                       x-kubernetes-validations:
@@ -1472,22 +1421,18 @@ spec:
                   rule: self == oldSelf
               paused:
                 description: |-
-                  paused stops Lodia's work here, a deletion included; everything
-                  keeps running. Nothing renews certificates or holds the controller
-                  manager meanwhile: in gateway mode every pod of the tenant loses
-                  its API 30 days after the renewal time of the tunnel's client
-                  certificate.
+                  paused stops Lodia's work here, a deletion included; everything keeps running.
+                  Nothing renews certificates or holds the controller manager meanwhile: in gateway mode every pod of the tenant loses its API 30 days after the renewal time of the tunnel's client certificate.
                 type: boolean
               placement:
-                description: |-
-                  placement says where this control plane's pods run, but for
-                  etcd's, which follow the DatastoreClass's placement.
+                description: placement says where this control plane's pods run, but
+                  for etcd's, which follow the DatastoreClass's placement.
                 properties:
                   nodeSelector:
                     additionalProperties:
-                      description: |-
-                        LabelValue is a label's value: empty, or at most 63 alphanumerics, dashes,
-                        underscores and dots that begin and end with an alphanumeric.
+                      description: 'LabelValue is a label''s value: empty, or at most
+                        63 alphanumerics, dashes, underscores and dots that begin
+                        and end with an alphanumeric.'
                       maxLength: 63
                       type: string
                       x-kubernetes-validations:
@@ -1507,9 +1452,9 @@ spec:
                         && (k.contains(''/'') ? size(k.split(''/'')[0]) <= 253 &&
                         size(k.split(''/'')[1]) <= 63 : size(k) <= 63))'
                   priorityClassName:
-                    description: |-
-                      priorityClassName for every pod, a lowercase DNS subdomain. While
-                      no PriorityClass has that name, no new pod is created.
+                    description: priorityClassName for every pod, a lowercase DNS
+                      subdomain. While no PriorityClass has that name, no new pod
+                      is created.
                     maxLength: 253
                     minLength: 1
                     type: string
@@ -1519,23 +1464,22 @@ spec:
                   tolerations:
                     description: tolerations for every pod.
                     items:
-                      description: |-
-                        Toleration is a pod's toleration as pod validation takes it, without the
-                        operators Lt and Gt.
+                      description: Toleration is a pod's toleration as pod validation
+                        takes it, without the operators Lt and Gt.
                       properties:
                         effect:
-                          description: |-
-                            effect is the taint's effect, NoSchedule, PreferNoSchedule or NoExecute;
-                            without it the toleration matches every effect.
+                          description: effect is the taint's effect, NoSchedule, PreferNoSchedule
+                            or NoExecute; without it the toleration matches every
+                            effect.
                           enum:
                           - NoSchedule
                           - PreferNoSchedule
                           - NoExecute
                           type: string
                         key:
-                          description: |-
-                            key is the taint's key, a label's name; without it, and with operator
-                            Exists, the toleration matches every taint.
+                          description: key is the taint's key, a label's name; without
+                            it, and with operator Exists, the toleration matches every
+                            taint.
                           maxLength: 317
                           minLength: 1
                           type: string
@@ -1549,17 +1493,16 @@ spec:
                               <= 253 && size(self.split(''/'')[1]) <= 63 : size(self)
                               <= 63)'
                         operator:
-                          description: |-
-                            operator is Equal, the taint's value equal to value, or Exists, any
-                            value; Equal by default.
+                          description: operator is Equal, the taint's value equal
+                            to value, or Exists, any value; Equal by default.
                           enum:
                           - Equal
                           - Exists
                           type: string
                         tolerationSeconds:
-                          description: |-
-                            tolerationSeconds is how long a pod stays on a node tainted NoExecute;
-                            without it, for as long as the taint.
+                          description: tolerationSeconds is how long a pod stays on
+                            a node tainted NoExecute; without it, for as long as the
+                            taint.
                           format: int64
                           type: integer
                         value:
@@ -1590,15 +1533,12 @@ spec:
                 type: object
               restoreFrom:
                 description: |-
-                  restoreFrom starts the datastore from a Backup, whose source this
-                  ControlPlane replaces; set only at creation. The restored cluster
-                  has new CAs, so its nodes join again and old kubeconfigs stop
-                  working.
+                  restoreFrom starts the datastore from a Backup, whose source this ControlPlane replaces; set only at creation.
+                  The restored cluster has new CAs, so its nodes join again and old kubeconfigs stop working.
                 properties:
                   backupRef:
-                    description: |-
-                      backupRef names a Backup in the ControlPlane's namespace, never another
-                      tenant's.
+                    description: backupRef names a Backup in the ControlPlane's namespace,
+                      never another tenant's.
                     properties:
                       name:
                         description: name of the object.
@@ -1613,9 +1553,9 @@ spec:
                       rule: self == oldSelf
                   release:
                     default: Pending
-                    description: |-
-                      release is Pending until the owner has made sure nothing outside the
-                      cluster acts on the restored objects, then Released, for good.
+                    description: release is Pending until the owner has made sure
+                      nothing outside the cluster acts on the restored objects, then
+                      Released, for good.
                     enum:
                     - Pending
                     - Released
@@ -1631,10 +1571,9 @@ spec:
                 properties:
                   extraArgs:
                     description: |-
-                      extraArgs are flags passed to kube-scheduler as written. The
-                      schema refuses those Lodia sets or relies on, those that name a
-                      file, and those kube-scheduler ignores beside the configuration
-                      file Lodia passes. featureGates sets feature-gates.
+                      extraArgs are flags passed to kube-scheduler as written.
+                      The schema refuses those Lodia sets or relies on, those that name a file, and those kube-scheduler ignores beside the configuration file Lodia passes.
+                      featureGates sets feature-gates.
                     items:
                       description: Arg is a flag of a component and its value.
                       properties:
@@ -1692,10 +1631,8 @@ spec:
                     additionalProperties:
                       type: boolean
                     description: |-
-                      featureGates are passed to kube-scheduler, each under its gate's
-                      bare name. A gate that needs an alpha or beta API needs that API
-                      in apiServer.extraArgs' runtime-config too, or kube-scheduler
-                      never becomes ready.
+                      featureGates are passed to kube-scheduler, each under its gate's bare name.
+                      A gate that needs an alpha or beta API needs that API in apiServer.extraArgs' runtime-config too, or kube-scheduler never becomes ready.
                     maxProperties: 64
                     type: object
                     x-kubernetes-validations:
@@ -1712,14 +1649,13 @@ spec:
                       rule: '!(''AllAlpha'' in self) && !(''AllBeta'' in self)'
                   nodeResourcesFit:
                     description: |-
-                      nodeResourcesFit configures the plugin of that name on the default
-                      profile, the one of the pods that name no scheduler. A change rolls the
-                      scheduler's pods, and no other component's.
+                      nodeResourcesFit configures the plugin of that name on the default profile, the one of the pods that name no scheduler.
+                      A change rolls the scheduler's pods, and no other component's.
                     properties:
                       scoringStrategy:
-                        description: |-
-                          scoringStrategy is how the plugin scores the nodes a pod fits on, for
-                          the pods that run under the default scheduler.
+                        description: scoringStrategy is how the plugin scores the
+                          nodes a pod fits on, for the pods that run under the default
+                          scheduler.
                         properties:
                           resources:
                             default:
@@ -1728,19 +1664,16 @@ spec:
                             - name: memory
                               weight: 1
                             description: |-
-                              resources are the resources whose use a node's score counts, each
-                              with a weight against the others; cpu and memory, each at weight
-                              1, by default. A resource other than cpu, memory and
-                              ephemeral-storage weighs nothing for a pod that does not request
-                              it.
+                              resources are the resources whose use a node's score counts, each with a weight against the others; cpu and memory, each at weight 1, by default.
+                              A resource other than cpu, memory and ephemeral-storage weighs nothing for a pod that does not request it.
                             items:
                               description: ScoringResource is a resource a node's
                                 score counts, and its weight.
                               properties:
                                 name:
-                                  description: |-
-                                    name is the resource's name, as a pod's request names it: cpu, memory,
-                                    ephemeral-storage or an extended resource such as nvidia.com/gpu.
+                                  description: 'name is the resource''s name, as a
+                                    pod''s request names it: cpu, memory, ephemeral-storage
+                                    or an extended resource such as nvidia.com/gpu.'
                                   maxLength: 317
                                   minLength: 1
                                   type: string
@@ -1750,9 +1683,9 @@ spec:
                                     rule: '!format.qualifiedName().validate(self).hasValue()'
                                 weight:
                                   default: 1
-                                  description: |-
-                                    weight is the resource's weight against the others', 1 to 100. The API
-                                    server writes 1 when the field is left out.
+                                  description: weight is the resource's weight against
+                                    the others', 1 to 100. The API server writes 1
+                                    when the field is left out.
                                   format: int64
                                   maximum: 100
                                   minimum: 1
@@ -1769,11 +1702,8 @@ spec:
                               rule: self.all(r, self.exists_one(s, s.name == r.name))
                           type:
                             description: |-
-                              type is LeastAllocated, which prefers the nodes with the most of the
-                              resources left and spreads pods across nodes, kube-scheduler's default,
-                              or MostAllocated, which prefers the nodes with the least of the resources
-                              left and packs pods onto fewer nodes. The scheduler's default spreading
-                              of one workload's replicas is scored beside either and can outweigh it.
+                              type is LeastAllocated, which prefers the nodes with the most of the resources left and spreads pods across nodes, kube-scheduler's default, or MostAllocated, which prefers the nodes with the least of the resources left and packs pods onto fewer nodes.
+                              The scheduler's default spreading of one workload's replicas is scored beside either and can outweigh it.
                             enum:
                             - LeastAllocated
                             - MostAllocated
@@ -1785,9 +1715,8 @@ spec:
                     - scoringStrategy
                     type: object
                   resources:
-                    description: |-
-                      resources merge by name over the operator's defaults.resources for
-                      the component's container.
+                    description: resources merge by name over the operator's defaults.resources
+                      for the component's container.
                     properties:
                       limits:
                         additionalProperties:
@@ -1796,9 +1725,9 @@ spec:
                           - type: string
                           pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                           x-kubernetes-int-or-string: true
-                        description: |-
-                          limits are the most the container may use. A limit without a
-                          request becomes the request too, as Kubernetes defaults it.
+                        description: limits are the most the container may use. A
+                          limit without a request becomes the request too, as Kubernetes
+                          defaults it.
                         maxProperties: 3
                         type: object
                         x-kubernetes-validations:
@@ -1845,23 +1774,15 @@ spec:
                 properties:
                   discovery:
                     description: |-
-                      discovery Public makes the issuer the operator's discovery URL with this
-                      ControlPlane's UID as its last segment, <discovery.url>/<metadata.uid>,
-                      whose discovery document and key set the operator publishes to anyone.
-                      While the operator has no discovery URL, the API server keeps signing
-                      with the issuer it has, and APIServerReady says why
-                      (DiscoveryUnsupported).
+                      discovery Public makes the issuer the operator's discovery URL with this ControlPlane's UID as its last segment, <discovery.url>/<metadata.uid>, whose discovery document and key set the operator publishes to anyone.
+                      While the operator has no discovery URL, the API server keeps signing with the issuer it has, and APIServerReady says why (DiscoveryUnsupported).
                     enum:
                     - Public
                     type: string
                   issuer:
                     description: |-
-                      issuer is the tokens' issuer, for a platform that serves the
-                      discovery documents itself;
-                      https://kubernetes.default.svc.<networking.clusterDomain> by
-                      default, as in every kubeadm cluster. A change rolls the API
-                      server twice, and the issuer it replaces stays accepted for 366
-                      days.
+                      issuer is the tokens' issuer, for a platform that serves the discovery documents itself; https://kubernetes.default.svc.<networking.clusterDomain> by default, as in every kubeadm cluster.
+                      A change rolls the API server twice, and the issuer it replaces stays accepted for 366 days.
                     maxLength: 512
                     minLength: 1
                     type: string
@@ -1877,9 +1798,8 @@ spec:
                   rule: '!has(self.issuer) || !has(self.discovery)'
               version:
                 description: |-
-                  version is the Kubernetes version, vMAJOR.MINOR.PATCH, any patch of a
-                  minor Lodia runs. The minor never decreases; Lodia upgrades one minor
-                  at a time towards it.
+                  version is the Kubernetes version, vMAJOR.MINOR.PATCH, any patch of a minor Lodia runs.
+                  The minor never decreases; Lodia upgrades one minor at a time towards it.
                 maxLength: 16
                 minLength: 1
                 pattern: ^v1\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$
@@ -2080,23 +2000,22 @@ spec:
             minProperties: 1
             properties:
               addons:
-                description: |-
-                  addons is what Tenant last applied in full inside the tenant, and the
-                  endpoint the tenant is rendered for.
+                description: addons is what Tenant last applied in full inside the
+                  tenant, and the endpoint the tenant is rendered for.
                 properties:
                   endpoint:
-                    description: |-
-                      endpoint is the status.endpoint that the objects inside the tenant
-                      name, cluster-info and kube-proxy's kubeconfig among them; after a
-                      move it follows status.endpoint once they are written.
+                    description: endpoint is the status.endpoint that the objects
+                      inside the tenant name, cluster-info and kube-proxy's kubeconfig
+                      among them; after a move it follows status.endpoint once they
+                      are written.
                     properties:
                       apiServer:
                         description: apiServer is the API server's public endpoint.
                         properties:
                           host:
-                            description: |-
-                              host is an IP address, an IPv6 one without brackets, or a lowercase DNS
-                              name: labels of at most 63 characters, and not digits and dots alone.
+                            description: 'host is an IP address, an IPv6 one without
+                              brackets, or a lowercase DNS name: labels of at most
+                              63 characters, and not digits and dots alone.'
                             maxLength: 253
                             minLength: 1
                             type: string
@@ -2115,14 +2034,14 @@ spec:
                         - port
                         type: object
                       inCluster:
-                        description: |-
-                          inCluster is where the tenant's pods reach the API server: the
-                          endpoint of its kubernetes Service, which Tenant writes.
+                        description: 'inCluster is where the tenant''s pods reach
+                          the API server: the endpoint of its kubernetes Service,
+                          which Tenant writes.'
                         properties:
                           host:
-                            description: |-
-                              host is an IP address, an IPv6 one without brackets, or a lowercase DNS
-                              name: labels of at most 63 characters, and not digits and dots alone.
+                            description: 'host is an IP address, an IPv6 one without
+                              brackets, or a lowercase DNS name: labels of at most
+                              63 characters, and not digits and dots alone.'
                             maxLength: 253
                             minLength: 1
                             type: string
@@ -2144,14 +2063,13 @@ spec:
                         - message: must be an IP address
                           rule: isIP(self.host)
                       konnectivity:
-                        description: |-
-                          konnectivity is where konnectivity agents reach the konnectivity
-                          server.
+                        description: konnectivity is where konnectivity agents reach
+                          the konnectivity server.
                         properties:
                           host:
-                            description: |-
-                              host is an IP address, an IPv6 one without brackets, or a lowercase DNS
-                              name: labels of at most 63 characters, and not digits and dots alone.
+                            description: 'host is an IP address, an IPv6 one without
+                              brackets, or a lowercase DNS name: labels of at most
+                              63 characters, and not digits and dots alone.'
                             maxLength: 253
                             minLength: 1
                             type: string
@@ -2170,14 +2088,13 @@ spec:
                         - port
                         type: object
                       tunnel:
-                        description: |-
-                          tunnel is where apiserver-proxy reaches the API server for the
-                          tenant's pods; in gateway mode only.
+                        description: tunnel is where apiserver-proxy reaches the API
+                          server for the tenant's pods; in gateway mode only.
                         properties:
                           host:
-                            description: |-
-                              host is an IP address, an IPv6 one without brackets, or a lowercase DNS
-                              name: labels of at most 63 characters, and not digits and dots alone.
+                            description: 'host is an IP address, an IPv6 one without
+                              brackets, or a lowercase DNS name: labels of at most
+                              63 characters, and not digits and dots alone.'
                             maxLength: 253
                             minLength: 1
                             type: string
@@ -2201,9 +2118,9 @@ spec:
                     - konnectivity
                     type: object
                   operatorRevision:
-                    description: |-
-                      operatorRevision is the operator revision of that render, which the
-                      annotation lodia.io/operator-revision on its objects records.
+                    description: operatorRevision is the operator revision of that
+                      render, which the annotation lodia.io/operator-revision on its
+                      objects records.
                     maxLength: 128
                     minLength: 1
                     type: string
@@ -2214,20 +2131,19 @@ spec:
                     type: string
                 type: object
               components:
-                description: |-
-                  components are the rollouts of the API server, the controller manager
-                  and the scheduler, and the endpoint the API server is rendered for.
+                description: components are the rollouts of the API server, the controller
+                  manager and the scheduler, and the endpoint the API server is rendered
+                  for.
                 properties:
                   apiServer:
-                    description: |-
-                      apiServer is the rollout of the API server and the endpoint the granted
-                      operator revision has rendered it for.
+                    description: apiServer is the rollout of the API server and the
+                      endpoint the granted operator revision has rendered it for.
                     properties:
                       clientTrustReductionTime:
-                        description: |-
-                          clientTrustReductionTime is the last loss of client trust that
-                          every replica of the API server has rolled for, such as the old
-                          client CA's leaving at the end of a CredentialRotation.
+                        description: clientTrustReductionTime is the last loss of
+                          client trust that every replica of the API server has rolled
+                          for, such as the old client CA's leaving at the end of a
+                          CredentialRotation.
                         format: date-time
                         type: string
                         x-kubernetes-validations:
@@ -2239,18 +2155,17 @@ spec:
                         minimum: 0
                         type: integer
                       endpoint:
-                        description: |-
-                          endpoint is the status.endpoint the API server runs with, in
-                          nodePort mode alone; after a move it follows status.endpoint once
-                          the API server is rendered for it.
+                        description: endpoint is the status.endpoint the API server
+                          runs with, in nodePort mode alone; after a move it follows
+                          status.endpoint once the API server is rendered for it.
                         properties:
                           apiServer:
                             description: apiServer is the API server's public endpoint.
                             properties:
                               host:
-                                description: |-
-                                  host is an IP address, an IPv6 one without brackets, or a lowercase DNS
-                                  name: labels of at most 63 characters, and not digits and dots alone.
+                                description: 'host is an IP address, an IPv6 one without
+                                  brackets, or a lowercase DNS name: labels of at
+                                  most 63 characters, and not digits and dots alone.'
                                 maxLength: 253
                                 minLength: 1
                                 type: string
@@ -2270,14 +2185,14 @@ spec:
                             - port
                             type: object
                           inCluster:
-                            description: |-
-                              inCluster is where the tenant's pods reach the API server: the
-                              endpoint of its kubernetes Service, which Tenant writes.
+                            description: 'inCluster is where the tenant''s pods reach
+                              the API server: the endpoint of its kubernetes Service,
+                              which Tenant writes.'
                             properties:
                               host:
-                                description: |-
-                                  host is an IP address, an IPv6 one without brackets, or a lowercase DNS
-                                  name: labels of at most 63 characters, and not digits and dots alone.
+                                description: 'host is an IP address, an IPv6 one without
+                                  brackets, or a lowercase DNS name: labels of at
+                                  most 63 characters, and not digits and dots alone.'
                                 maxLength: 253
                                 minLength: 1
                                 type: string
@@ -2300,14 +2215,13 @@ spec:
                             - message: must be an IP address
                               rule: isIP(self.host)
                           konnectivity:
-                            description: |-
-                              konnectivity is where konnectivity agents reach the konnectivity
-                              server.
+                            description: konnectivity is where konnectivity agents
+                              reach the konnectivity server.
                             properties:
                               host:
-                                description: |-
-                                  host is an IP address, an IPv6 one without brackets, or a lowercase DNS
-                                  name: labels of at most 63 characters, and not digits and dots alone.
+                                description: 'host is an IP address, an IPv6 one without
+                                  brackets, or a lowercase DNS name: labels of at
+                                  most 63 characters, and not digits and dots alone.'
                                 maxLength: 253
                                 minLength: 1
                                 type: string
@@ -2327,14 +2241,13 @@ spec:
                             - port
                             type: object
                           tunnel:
-                            description: |-
-                              tunnel is where apiserver-proxy reaches the API server for the
-                              tenant's pods; in gateway mode only.
+                            description: tunnel is where apiserver-proxy reaches the
+                              API server for the tenant's pods; in gateway mode only.
                             properties:
                               host:
-                                description: |-
-                                  host is an IP address, an IPv6 one without brackets, or a lowercase DNS
-                                  name: labels of at most 63 characters, and not digits and dots alone.
+                                description: 'host is an IP address, an IPv6 one without
+                                  brackets, or a lowercase DNS name: labels of at
+                                  most 63 characters, and not digits and dots alone.'
                                 maxLength: 253
                                 minLength: 1
                                 type: string
@@ -2359,18 +2272,17 @@ spec:
                         - konnectivity
                         type: object
                       memberRestoreDetectionTime:
-                        description: |-
-                          memberRestoreDetectionTime is the memberRestore.detectionTime that
-                          every replica of the component has restarted for.
+                        description: memberRestoreDetectionTime is the memberRestore.detectionTime
+                          that every replica of the component has restarted for.
                         format: date-time
                         type: string
                         x-kubernetes-validations:
                         - message: memberRestoreDetectionTime cannot move back
                           rule: self >= oldSelf
                       operatorRevision:
-                        description: |-
-                          operatorRevision is the operator revision of that render, which the
-                          annotation lodia.io/operator-revision on its objects records.
+                        description: operatorRevision is the operator revision of
+                          that render, which the annotation lodia.io/operator-revision
+                          on its objects records.
                         maxLength: 128
                         minLength: 1
                         type: string
@@ -2380,10 +2292,10 @@ spec:
                         minimum: 0
                         type: integer
                       updatedReplicas:
-                        description: |-
-                          updatedReplicas run the current spec and are available, where a
-                          Deployment's counts every replica of the current spec; absent until the
-                          controllers that roll them out have observed that spec.
+                        description: updatedReplicas run the current spec and are
+                          available, where a Deployment's counts every replica of
+                          the current spec; absent until the controllers that roll
+                          them out have observed that spec.
                         format: int32
                         minimum: 0
                         type: integer
@@ -2406,18 +2318,17 @@ spec:
                         minimum: 0
                         type: integer
                       memberRestoreDetectionTime:
-                        description: |-
-                          memberRestoreDetectionTime is the memberRestore.detectionTime that
-                          every replica of the component has restarted for.
+                        description: memberRestoreDetectionTime is the memberRestore.detectionTime
+                          that every replica of the component has restarted for.
                         format: date-time
                         type: string
                         x-kubernetes-validations:
                         - message: memberRestoreDetectionTime cannot move back
                           rule: self >= oldSelf
                       operatorRevision:
-                        description: |-
-                          operatorRevision is the operator revision of that render, which the
-                          annotation lodia.io/operator-revision on its objects records.
+                        description: operatorRevision is the operator revision of
+                          that render, which the annotation lodia.io/operator-revision
+                          on its objects records.
                         maxLength: 128
                         minLength: 1
                         type: string
@@ -2427,10 +2338,10 @@ spec:
                         minimum: 0
                         type: integer
                       updatedReplicas:
-                        description: |-
-                          updatedReplicas run the current spec and are available, where a
-                          Deployment's counts every replica of the current spec; absent until the
-                          controllers that roll them out have observed that spec.
+                        description: updatedReplicas run the current spec and are
+                          available, where a Deployment's counts every replica of
+                          the current spec; absent until the controllers that roll
+                          them out have observed that spec.
                         format: int32
                         minimum: 0
                         type: integer
@@ -2452,18 +2363,17 @@ spec:
                         minimum: 0
                         type: integer
                       memberRestoreDetectionTime:
-                        description: |-
-                          memberRestoreDetectionTime is the memberRestore.detectionTime that
-                          every replica of the component has restarted for.
+                        description: memberRestoreDetectionTime is the memberRestore.detectionTime
+                          that every replica of the component has restarted for.
                         format: date-time
                         type: string
                         x-kubernetes-validations:
                         - message: memberRestoreDetectionTime cannot move back
                           rule: self >= oldSelf
                       operatorRevision:
-                        description: |-
-                          operatorRevision is the operator revision of that render, which the
-                          annotation lodia.io/operator-revision on its objects records.
+                        description: operatorRevision is the operator revision of
+                          that render, which the annotation lodia.io/operator-revision
+                          on its objects records.
                         maxLength: 128
                         minLength: 1
                         type: string
@@ -2473,10 +2383,10 @@ spec:
                         minimum: 0
                         type: integer
                       updatedReplicas:
-                        description: |-
-                          updatedReplicas run the current spec and are available, where a
-                          Deployment's counts every replica of the current spec; absent until the
-                          controllers that roll them out have observed that spec.
+                        description: updatedReplicas run the current spec and are
+                          available, where a Deployment's counts every replica of
+                          the current spec; absent until the controllers that roll
+                          them out have observed that spec.
                         format: int32
                         minimum: 0
                         type: integer
@@ -2491,9 +2401,8 @@ spec:
                     type: object
                 type: object
               conditions:
-                description: |-
-                  conditions are each written by the one controller that owns its type, and
-                  Progressing and Ready by Lifecycle.
+                description: conditions are each written by the one controller that
+                  owns its type, and Progressing and Ready by Lifecycle.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -2558,10 +2467,8 @@ spec:
                 properties:
                   adminKubeconfigSecretRef:
                     description: |-
-                      adminKubeconfigSecretRef names the Secret whose key kubeconfig
-                      holds a cluster-admin's kubeconfig. Lodia renews it within the
-                      year its certificate lasts, so read it again rather than keep a
-                      copy.
+                      adminKubeconfigSecretRef names the Secret whose key kubeconfig holds a cluster-admin's kubeconfig.
+                      Lodia renews it within the year its certificate lasts, so read it again rather than keep a copy.
                     properties:
                       name:
                         description: name of the object.
@@ -2572,9 +2479,8 @@ spec:
                     - name
                     type: object
                   caBundleSecretRef:
-                    description: |-
-                      caBundleSecretRef names the Secret whose key ca.crt holds the CAs
-                      a client must trust now.
+                    description: caBundleSecretRef names the Secret whose key ca.crt
+                      holds the CAs a client must trust now.
                     properties:
                       name:
                         description: name of the object.
@@ -2586,11 +2492,8 @@ spec:
                     type: object
                   notAfter:
                     description: |-
-                      notAfter is the earliest expiry among the certificates PKI's Secrets
-                      hold for this ControlPlane, its CAs among them. It counts each Secret's
-                      own certificate and the newest complete etcd generation, and leaves out
-                      the replaced certificates in the CA bundles, the staged kubelet signer
-                      and a previous etcd generation.
+                      notAfter is the earliest expiry among the certificates PKI's Secrets hold for this ControlPlane, its CAs among them.
+                      It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged kubelet signer and a previous etcd generation.
                     format: date-time
                     type: string
                 type: object
@@ -2633,9 +2536,9 @@ spec:
                       description: HostPort is a host and a port.
                       properties:
                         host:
-                          description: |-
-                            host is an IP address, an IPv6 one without brackets, or a lowercase DNS
-                            name: labels of at most 63 characters, and not digits and dots alone.
+                          description: 'host is an IP address, an IPv6 one without
+                            brackets, or a lowercase DNS name: labels of at most 63
+                            characters, and not digits and dots alone.'
                           maxLength: 253
                           minLength: 1
                           type: string
@@ -2669,10 +2572,10 @@ spec:
                     minimum: 0
                     type: integer
                   updatedReplicas:
-                    description: |-
-                      updatedReplicas run the current spec and are available, where a
-                      Deployment's counts every replica of the current spec; absent until the
-                      controllers that roll them out have observed that spec.
+                    description: updatedReplicas run the current spec and are available,
+                      where a Deployment's counts every replica of the current spec;
+                      absent until the controllers that roll them out have observed
+                      that spec.
                     format: int32
                     minimum: 0
                     type: integer
@@ -2688,9 +2591,9 @@ spec:
                     description: apiServer is the API server's public endpoint.
                     properties:
                       host:
-                        description: |-
-                          host is an IP address, an IPv6 one without brackets, or a lowercase DNS
-                          name: labels of at most 63 characters, and not digits and dots alone.
+                        description: 'host is an IP address, an IPv6 one without brackets,
+                          or a lowercase DNS name: labels of at most 63 characters,
+                          and not digits and dots alone.'
                         maxLength: 253
                         minLength: 1
                         type: string
@@ -2709,14 +2612,14 @@ spec:
                     - port
                     type: object
                   inCluster:
-                    description: |-
-                      inCluster is where the tenant's pods reach the API server: the
-                      endpoint of its kubernetes Service, which Tenant writes.
+                    description: 'inCluster is where the tenant''s pods reach the
+                      API server: the endpoint of its kubernetes Service, which Tenant
+                      writes.'
                     properties:
                       host:
-                        description: |-
-                          host is an IP address, an IPv6 one without brackets, or a lowercase DNS
-                          name: labels of at most 63 characters, and not digits and dots alone.
+                        description: 'host is an IP address, an IPv6 one without brackets,
+                          or a lowercase DNS name: labels of at most 63 characters,
+                          and not digits and dots alone.'
                         maxLength: 253
                         minLength: 1
                         type: string
@@ -2738,14 +2641,13 @@ spec:
                     - message: must be an IP address
                       rule: isIP(self.host)
                   konnectivity:
-                    description: |-
-                      konnectivity is where konnectivity agents reach the konnectivity
-                      server.
+                    description: konnectivity is where konnectivity agents reach the
+                      konnectivity server.
                     properties:
                       host:
-                        description: |-
-                          host is an IP address, an IPv6 one without brackets, or a lowercase DNS
-                          name: labels of at most 63 characters, and not digits and dots alone.
+                        description: 'host is an IP address, an IPv6 one without brackets,
+                          or a lowercase DNS name: labels of at most 63 characters,
+                          and not digits and dots alone.'
                         maxLength: 253
                         minLength: 1
                         type: string
@@ -2764,14 +2666,13 @@ spec:
                     - port
                     type: object
                   tunnel:
-                    description: |-
-                      tunnel is where apiserver-proxy reaches the API server for the
-                      tenant's pods; in gateway mode only.
+                    description: tunnel is where apiserver-proxy reaches the API server
+                      for the tenant's pods; in gateway mode only.
                     properties:
                       host:
-                        description: |-
-                          host is an IP address, an IPv6 one without brackets, or a lowercase DNS
-                          name: labels of at most 63 characters, and not digits and dots alone.
+                        description: 'host is an IP address, an IPv6 one without brackets,
+                          or a lowercase DNS name: labels of at most 63 characters,
+                          and not digits and dots alone.'
                         maxLength: 253
                         minLength: 1
                         type: string
@@ -2820,21 +2721,19 @@ spec:
                   upgrade in progress.
                 properties:
                   upgrade:
-                    description: |-
-                      upgrade is present from the moment a version change starts, a patch
-                      moving the target or a minor step passing its preflight, until every
-                      component and the addons run target.version.
+                    description: upgrade is present from the moment a version change
+                      starts, a patch moving the target or a minor step passing its
+                      preflight, until every component and the addons run target.version.
                     properties:
                       startTime:
                         description: startTime is when the version change started.
                         format: date-time
                         type: string
                       step:
-                        description: |-
-                          step is Rehearsal while a minor step is rehearsed on a copy of the
-                          API server, then Backup while its pre-upgrade Backup is taken, both
-                          before the target moves, then the first of the others not at the
-                          target yet.
+                        description: step is Rehearsal while a minor step is rehearsed
+                          on a copy of the API server, then Backup while its pre-upgrade
+                          Backup is taken, both before the target moves, then the
+                          first of the others not at the target yet.
                         enum:
                         - Rehearsal
                         - Backup
@@ -2848,9 +2747,8 @@ spec:
                     - step
                     type: object
                   version:
-                    description: |-
-                      version is the oldest of the versions the components and the addons
-                      report, and absent until all of them do.
+                    description: version is the oldest of the versions the components
+                      and the addons report, and absent until all of them do.
                     maxLength: 16
                     minLength: 1
                     type: string
@@ -2860,50 +2758,46 @@ spec:
                   did.
                 properties:
                   lastHandled:
-                    description: |-
-                      lastHandled is the value of the annotation
-                      lodia.io/maintain-requested-at that Lifecycle acted on last; a value
-                      longer than this field holds is not handled.
+                    description: lastHandled is the value of the annotation lodia.io/maintain-requested-at
+                      that Lifecycle acted on last; a value longer than this field
+                      holds is not handled.
                     maxLength: 256
                     minLength: 1
                     type: string
                   settlingStartTime:
-                    description: |-
-                      settlingStartTime is when Lifecycle first found the change it started in
-                      the tenant's slot of the fleet no longer rolling; the slot is kept for a
-                      settling time after it.
+                    description: settlingStartTime is when Lifecycle first found the
+                      change it started in the tenant's slot of the fleet no longer
+                      rolling; the slot is kept for a settling time after it.
                     format: date-time
                     type: string
                   slotAcquireTime:
-                    description: |-
-                      slotAcquireTime is when the change Lifecycle started took a slot of the
-                      fleet: the tenant holds the slot while this is present, until the change
-                      settles or the ControlPlane is deleted.
+                    description: 'slotAcquireTime is when the change Lifecycle started
+                      took a slot of the fleet: the tenant holds the slot while this
+                      is present, until the change settles or the ControlPlane is
+                      deleted.'
                     format: date-time
                     type: string
                 type: object
               memberRestore:
                 description: |-
-                  memberRestore is the last etcd member that came back from the
-                  store's snapshots or empty; Lodia restarts the API server, then
-                  the controller manager and the scheduler, once for each. The next
-                  one replaces it.
+                  memberRestore is the last etcd member that came back from the store's snapshots or empty; Lodia restarts the API server, then the controller manager and the scheduler, once for each.
+                  The next one replaces it.
                 properties:
                   detectionTime:
-                    description: |-
-                      detectionTime is when an operator replica found the new data life, up
-                      to about two minutes after it began, or one second after the
-                      detectionTime of the record it replaced when that is not earlier.
+                    description: detectionTime is when an operator replica found the
+                      new data life, up to about two minutes after it began, or one
+                      second after the detectionTime of the record it replaced when
+                      that is not earlier.
                     format: date-time
                     type: string
                     x-kubernetes-validations:
                     - message: memberRestore.detectionTime cannot move back
                       rule: self >= oldSelf
                   from:
-                    description: |-
-                      from is Snapshots for a member restored from the store's
-                      snapshots, which lost the writes after the last delta snapshot,
-                      and Empty for one that started empty, which lost every write.
+                    description: from is Snapshots for a member restored from the
+                      store's snapshots, which lost the writes after the last delta
+                      snapshot, and Empty for one that started empty, which lost every
+                      write.
                     enum:
                     - Snapshots
                     - Empty
@@ -2948,19 +2842,17 @@ spec:
                     minimum: 0
                     type: integer
                   truncated:
-                    description: |-
-                      truncated is true when Health stopped listing the Nodes at a bound: total
-                      and ready count what it read, and outdatedKubelets and
-                      oldestKubeletVersion are absent.
+                    description: 'truncated is true when Health stopped listing the
+                      Nodes at a bound: total and ready count what it read, and outdatedKubelets
+                      and oldestKubeletVersion are absent.'
                     type: boolean
                 required:
                 - ready
                 - total
                 type: object
               observedGeneration:
-                description: |-
-                  observedGeneration is the newest generation every readiness condition
-                  has been reported for.
+                description: observedGeneration is the newest generation every readiness
+                  condition has been reported for.
                 format: int64
                 type: integer
               rehearsal:
@@ -2977,9 +2869,8 @@ spec:
                 type: object
               restore:
                 description: |-
-                  restore is the restore this ControlPlane's data came from. The Datastore
-                  controller writes it and keeps it for the ControlPlane's life, with or
-                  without a store.
+                  restore is the restore this ControlPlane's data came from.
+                  The Datastore controller writes it and keeps it for the ControlPlane's life, with or without a store.
                 properties:
                   backupRef:
                     description: backupRef is the Backup restored.
@@ -3004,10 +2895,9 @@ spec:
                     format: date-time
                     type: string
                   sourceRef:
-                    description: |-
-                      sourceRef is the ControlPlane the Backup was taken of, which this one
-                      replaces: while one with its UID exists in the namespace, the
-                      controller manager does not run.
+                    description: 'sourceRef is the ControlPlane the Backup was taken
+                      of, which this one replaces: while one with its UID exists in
+                      the namespace, the controller manager does not run.'
                     properties:
                       name:
                         description: name of the object.
@@ -3035,20 +2925,18 @@ spec:
                 properties:
                   issuers:
                     description: |-
-                      issuers are the ServiceAccount issuers the API server accepts, the
-                      one it signs with first. One it no longer signs with stays for 366
-                      days, and there are 10 at most. Register
-                      <discovery.url>/<metadata.uid> with a cloud once it is listed, and
-                      remove it there once it leaves.
+                      issuers are the ServiceAccount issuers the API server accepts, the one it signs with first.
+                      One it no longer signs with stays for 366 days, and there are 10 at most.
+                      Register <discovery.url>/<metadata.uid> with a cloud once it is listed, and remove it there once it leaves.
                     items:
                       description: ServiceAccountIssuer is a ServiceAccount issuer
                         the API server accepts.
                       properties:
                         stoppedSigningTime:
-                          description: |-
-                            stoppedSigningTime is when Workloads found that no replica of the API
-                            server signs with url any more; absent on the issuer that signs and on
-                            one a change brings in.
+                          description: stoppedSigningTime is when Workloads found
+                            that no replica of the API server signs with url any more;
+                            absent on the issuer that signs and on one a change brings
+                            in.
                           format: date-time
                           type: string
                         url:
@@ -3069,11 +2957,8 @@ spec:
                 type: object
               snapshots:
                 description: |-
-                  snapshots is where this ControlPlane's continuous snapshots are. The
-                  Datastore controller writes it from the Etcd while one exists, and from
-                  the target of a restore's copy before that copy starts, keeps it while
-                  no Etcd exists, and removes it during the deletion once the prefix is
-                  found empty or kept.
+                  snapshots is where this ControlPlane's continuous snapshots are.
+                  The Datastore controller writes it from the Etcd while one exists, and from the target of a restore's copy before that copy starts, keeps it while no Etcd exists, and removes it during the deletion once the prefix is found empty or kept.
                 properties:
                   bucket:
                     description: bucket is the bucket in the store.
@@ -3081,10 +2966,10 @@ spec:
                     minLength: 1
                     type: string
                   datastoreClassName:
-                    description: |-
-                      datastoreClassName is the DatastoreClass whose store and credentials
-                      the snapshots were written with, as the Etcd records it; absent when the
-                      Etcd's record is not one status.datastore.classRef takes.
+                    description: datastoreClassName is the DatastoreClass whose store
+                      and credentials the snapshots were written with, as the Etcd
+                      records it; absent when the Etcd's record is not one status.datastore.classRef
+                      takes.
                     maxLength: 253
                     minLength: 1
                     type: string
@@ -3116,11 +3001,11 @@ spec:
                 description: target is what Lifecycle rolls now.
                 properties:
                   datastoreClass:
-                    description: |-
-                      datastoreClass is the UID and generation of the DatastoreClass that
-                      status.datastore.classRef names which the Etcd may run: an edit of the
-                      class, or a class created again under its name, reaches the Etcd once
-                      Lifecycle grants it, in the window.
+                    description: 'datastoreClass is the UID and generation of the
+                      DatastoreClass that status.datastore.classRef names which the
+                      Etcd may run: an edit of the class, or a class created again
+                      under its name, reaches the Etcd once Lifecycle grants it, in
+                      the window.'
                     properties:
                       generation:
                         description: generation is the class's generation.
@@ -3137,27 +3022,24 @@ spec:
                     - uid
                     type: object
                   operatorRevision:
-                    description: |-
-                      operatorRevision is the operator revision this tenant may be rendered
-                      with: the operator's build version and a digest of its rendering
-                      configuration, compared for equality only.
+                    description: 'operatorRevision is the operator revision this tenant
+                      may be rendered with: the operator''s build version and a digest
+                      of its rendering configuration, compared for equality only.'
                     maxLength: 128
                     minLength: 1
                     type: string
                   scheduleTime:
-                    description: |-
-                      scheduleTime is when a change Lodia initiates may roll: while it waits
-                      for the window, the window's next start; while it waits for a slot of
-                      the fleet, when it became eligible, in its window and Ready, which
-                      orders the queue.
+                    description: 'scheduleTime is when a change Lodia initiates may
+                      roll: while it waits for the window, the window''s next start;
+                      while it waits for a slot of the fleet, when it became eligible,
+                      in its window and Ready, which orders the queue.'
                     format: date-time
                     type: string
                   version:
-                    description: |-
-                      version is the Kubernetes version the API server rolls to now: one
-                      minor at a time towards spec.version, and with
-                      maintenance.autoUpdate.kubernetesVersion the newest patch of that minor,
-                      moved in the window.
+                    description: 'version is the Kubernetes version the API server
+                      rolls to now: one minor at a time towards spec.version, and
+                      with maintenance.autoUpdate.kubernetesVersion the newest patch
+                      of that minor, moved in the window.'
                     maxLength: 16
                     minLength: 1
                     type: string

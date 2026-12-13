@@ -24,11 +24,9 @@ import (
 // facts is all that a pass decides from.
 type facts struct {
 	cp *lodiav1alpha1.ControlPlane
-	// backup is the one of the minor that backupMinor names, nil while it does
-	// not exist.
+	// backup is the one of the minor that backupMinor names, nil while it does not exist.
 	backup *lodiav1alpha1.Backup
-	// class is the present generation of the class that the Etcd runs, noClass
-	// where that is gone.
+	// class is the present generation of the class that the Etcd runs, noClass where that is gone.
 	class    lodiav1alpha1.DatastoreClassGeneration
 	now      time.Time
 	revision string
@@ -42,8 +40,7 @@ type facts struct {
 var noClass lodiav1alpha1.DatastoreClassGeneration
 
 type decision struct {
-	// status holds every field that Lifecycle owns, since an apply that leaves
-	// one out removes it.
+	// status holds every field that Lifecycle owns, since an apply that leaves one out removes it.
 	status       lodiav1alpha1.ControlPlaneStatus
 	createBackup string
 	requeue      time.Duration
@@ -98,8 +95,7 @@ func decide(f facts) decision {
 		progressing = deletingProgressing(cp)
 	case ptr.Deref(cp.Spec.Paused, false):
 		progressing = pausedProgressing(cp)
-		// A pause keeps the slot, as an edit does
-		// (docs/decisions/release-by-grant.md).
+		// A pause keeps the slot, as an edit does (docs/decisions/release-by-grant.md).
 		status.Maintenance = newMaintenance(lastHandledOf(cp), settlingOf(cp), slotOf(cp))
 	default:
 		c := f.versionChange()
@@ -251,8 +247,7 @@ func upgradeOf(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.UpgradeStatus {
 	return nil
 }
 
-// versionChange moves the target towards spec.version
-// (docs/decisions/upgrade-order.md).
+// versionChange moves the target towards spec.version (docs/decisions/upgrade-order.md).
 func (f facts) versionChange() change {
 	cp := f.cp
 	want := cp.Spec.Version
@@ -268,15 +263,13 @@ func (f facts) versionChange() change {
 	}
 	ahead, ok := versions.MinorsAhead(c.target, want)
 	switch {
-	// CEL keeps spec's minor from decreasing, so this is a hand-edited status,
-	// and a minor is never rolled back.
+	// CEL keeps spec's minor from decreasing, so this is a hand-edited status, and a minor is never rolled back.
 	case !ok || ahead < 0:
 		c.unsupported = fmt.Sprintf("spec.version %s is an older minor than the target %s, which stays", want, c.target)
 		c.settle(cp)
 	case ahead > 0:
 		f.minorStep(&c)
-	// With patch updates the target only moves up: one may have taken it past
-	// spec.version.
+	// With patch updates the target only moves up: one may have taken it past spec.version.
 	case want != c.target && (!patchUpdates(cp) || versions.Newer(want, c.target)):
 		c.upgrade = moved(c.upgrade, f.now)
 		c.target = want
@@ -286,9 +279,8 @@ func (f facts) versionChange() change {
 	return c
 }
 
-// classTarget is what the Etcd runs where no target is stored, and where no grant
-// can bring it to the stored one. There the class is at what the Etcd runs
-// already, as after somebody has made the Etcd again by hand, or it is gone.
+// classTarget is what the Etcd runs where no target is stored, and where no grant can bring it to the stored one.
+// There the class is at what the Etcd runs already, as after somebody has made the Etcd again by hand, or it is gone.
 func (f facts) classTarget() lodiav1alpha1.DatastoreClassGeneration {
 	stored, running := classTargetOf(f.cp), runningClass(f.cp)
 	if running != nil && (stored == noClass || f.class == running.DatastoreClassGeneration || f.class == noClass) {
@@ -367,8 +359,7 @@ func (c *change) settle(cp *lodiav1alpha1.ControlPlane) {
 	c.upgrade = nil
 }
 
-// recorded is for the steps that only status can tell: during them the same
-// runs as after a finished upgrade.
+// recorded is for the steps that only status can tell: during them the same runs as after a finished upgrade.
 func recorded(step lodiav1alpha1.UpgradeStep) bool {
 	return step == lodiav1alpha1.UpgradeStepRehearsal || step == lodiav1alpha1.UpgradeStepBackup
 }
@@ -460,19 +451,16 @@ func rehearsedAbout(cp *lodiav1alpha1.ControlPlane, next string) *metav1.Conditi
 	return meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionRehearsed)
 }
 
-// passedAt goes by the object's generation: a spec that was edited after the
-// rehearsal is rehearsed again, even at the Backup.
+// passedAt goes by the object's generation: a spec that was edited after the rehearsal is rehearsed again, even at the Backup.
 func passedAt(cp *lodiav1alpha1.ControlPlane, next string) bool {
 	rehearsed := rehearsedAbout(cp, next)
 	return rehearsed != nil && rehearsed.ObservedGeneration == cp.Generation && rehearsed.Status == metav1.ConditionTrue && rehearsed.Reason == lodiav1alpha1.ReasonPassed
 }
 
-// maxKubeletSkew is what the version skew policy allows
-// (https://kubernetes.io/releases/version-skew-policy/#kubelet).
+// maxKubeletSkew is what the version skew policy allows (https://kubernetes.io/releases/version-skew-policy/#kubelet).
 const maxKubeletSkew = 3
 
-// clockSkew is how far the operator's clock, which gives upgrade.startTime, may
-// be from the API server's, which gives a Backup's creationTimestamp.
+// clockSkew is how far the operator's clock, which gives upgrade.startTime, may be from the API server's, which gives a Backup's creationTimestamp.
 const clockSkew = time.Minute
 
 func notInTable(minor string) string {
@@ -515,8 +503,7 @@ func noBackupStore(ready *metav1.Condition) bool {
 	return ready != nil && ready.Status == metav1.ConditionFalse && ready.Reason == lodiav1alpha1.ReasonNoBackupStore
 }
 
-// backupMinor names the minor whose Backup the pass reads: that of the upgrade
-// under way, or of the next step, also where this pass starts it.
+// backupMinor names the minor whose Backup the pass reads: that of the upgrade under way, or of the next step, also where this pass starts it.
 func backupMinor(cp *lodiav1alpha1.ControlPlane) string {
 	target, upgrade := targetOf(cp), upgradeOf(cp)
 	if target == "" {
@@ -583,8 +570,7 @@ func notAtTarget(cp *lodiav1alpha1.ControlPlane, target string) []string {
 
 var refusals = contract.Refusals()
 
-// upgradeFailures are the reasons that stop a change
-// (docs/decisions/upgrade-order.md).
+// upgradeFailures are the reasons that stop a change (docs/decisions/upgrade-order.md).
 var upgradeFailures = append(slices.Clone(refusals), lodiav1alpha1.ReasonProgressDeadlineExceeded)
 
 // retried leaves out a refusal that only the grant can try, until that has come
@@ -603,9 +589,8 @@ func (c change) failure(cp *lodiav1alpha1.ControlPlane) string {
 	return c.cause(cp, nil)
 }
 
-// failed is why a change has stopped, by the conditions that counts takes, or
-// by all where it is nil. With no change on its way only a refusal counts,
-// since that needs a person.
+// failed is why a change has stopped, by the conditions that counts takes, or by all where it is nil.
+// With no change on its way only a refusal counts, since that needs a person.
 func (c change) failed(f facts, granted string, counts func(*metav1.Condition) bool) string {
 	if c.upgrade == nil && len(behind(f.cp, granted, f.revision)) == 0 && len(classBehind(f.cp, c.class)) == 0 {
 		return quoted(stopping(f.cp, refusals, counts))
@@ -630,8 +615,7 @@ func quoted(condition *metav1.Condition) string {
 	return fmt.Sprintf("%s: %s: %s", condition.Type, condition.Reason, condition.Message)
 }
 
-// stopping is the first input of Ready with one of reasons, RefusedBeforeHold
-// after any other, since it keeps no release from its grant.
+// stopping is the first input of Ready with one of reasons, RefusedBeforeHold after any other, since it keeps no release from its grant.
 func stopping(cp *lodiav1alpha1.ControlPlane, reasons []string, counts func(*metav1.Condition) bool) *metav1.Condition {
 	var untried *metav1.Condition
 	for _, conditionType := range readiness(cp) {

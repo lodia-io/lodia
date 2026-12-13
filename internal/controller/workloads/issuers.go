@@ -23,9 +23,8 @@ import (
 )
 
 const (
-	// issuerKept is the longest life of a token, and a day for kube-apiserver's
-	// leeway on exp and a late stamp. The limit is 8760 hours: lodia-signer tells
-	// it to kube-apiserver, and the schema takes no more.
+	// issuerKept is the longest life of a token, and a day for kube-apiserver's leeway on exp and a late stamp.
+	// The limit is 8760 hours: lodia-signer tells it to kube-apiserver, and the schema takes no more.
 	issuerKept = 8784 * time.Hour
 	// maxIssuers is the most to which a change of issuer may bring the list.
 	maxIssuers = 10
@@ -69,10 +68,8 @@ func templateIssuers(d *appsv1.Deployment) []string {
 	return out
 }
 
-// rolledOutWhole also waits for the last pod of an older template to be gone,
-// one that terminates included. A missing count is none: the gate that gives
-// it, DeploymentReplicaSetTerminatingReplicas, is on by default from 1.35, the
-// oldest minor that the chart installs on.
+// rolledOutWhole also waits for the last pod of an older template to be gone, one that terminates included.
+// A missing count is none: the gate that gives it, DeploymentReplicaSetTerminatingReplicas, is on by default from 1.35, the oldest minor that the chart installs on.
 func rolledOutWhole(d *appsv1.Deployment) bool {
 	s := d.Status
 	return s.ObservedGeneration >= d.Generation && s.UpdatedReplicas >= ptr.Deref(d.Spec.Replicas, 1) && s.Replicas <= s.UpdatedReplicas &&
@@ -82,8 +79,7 @@ func rolledOutWhole(d *appsv1.Deployment) bool {
 type issuerInputs struct {
 	// status is status.serviceAccount.issuers, read live.
 	status []lodiav1alpha1.ServiceAccountIssuer
-	// stored is the API server's Deployment, read live, and nil while this
-	// ControlPlane controls none.
+	// stored is the API server's Deployment, read live, and nil while this ControlPlane controls none.
 	stored *appsv1.Deployment
 	wanted string
 	// unset signs in a new tenant for which no issuer is wanted.
@@ -91,8 +87,7 @@ type issuerInputs struct {
 	url   string
 	// jwt are the issuer URLs of the spec's JWT authenticators.
 	jwt []string
-	// unpublished says that the public issuer is wanted and its documents are not
-	// served.
+	// unpublished says that the public issuer is wanted and its documents are not served.
 	unpublished bool
 	// documents says why the documents of a public issuer are not served.
 	documents string
@@ -101,18 +96,16 @@ type issuerInputs struct {
 	now       time.Time
 }
 
-// issuers is what a pass decides of the ServiceAccount issuers
-// (docs/decisions/service-account-issuer.md).
+// issuers is what a pass decides of the ServiceAccount issuers (docs/decisions/service-account-issuer.md).
 type issuers struct {
 	in     issuerInputs
 	list   []lodiav1alpha1.ServiceAccountIssuer
 	stored []string
 	render []string
-	// checked is render, and on a held pass what its grant would render. The
-	// authentication configuration is validated against it.
+	// checked is render, and on a held pass what its grant would render.
+	// The authentication configuration is validated against it.
 	checked []string
-	// full says that a change waits for a place in the list, and leaves when the
-	// first entry may go.
+	// full says that a change waits for a place in the list, and leaves when the first entry may go.
 	full   bool
 	leaves time.Time
 	// requeue is how soon an entry may go that the pass waits for.
@@ -158,8 +151,7 @@ func planIssuers(in issuerInputs) *issuers {
 		return p
 	}
 	newRevision := in.stored == nil || in.stored.Annotations[lodiav1alpha1.OperatorRevisionAnnotation] != in.revision
-	// An issuer that may leave is no reason to restart by itself. It goes with one
-	// of these.
+	// An issuer that may leave is no reason to restart by itself. It goes with one of these.
 	p.render = p.rendered(newRevision || incoming || named, incoming)
 	if signs {
 		p.render = signingFirst(p.render, in.wanted)
@@ -168,9 +160,8 @@ func planIssuers(in issuerInputs) *issuers {
 	return p
 }
 
-// list follows the stored template, which is what the API server accepts, and
-// takes the times from status. The others of status come after: some replica
-// may accept them still. The first signs.
+// list follows the stored template, which is what the API server accepts, and takes the times from status.
+// The others of status come after: some replica may accept them still. The first signs.
 func (in issuerInputs) list() []lodiav1alpha1.ServiceAccountIssuer {
 	var out []lodiav1alpha1.ServiceAccountIssuer
 	if in.stored != nil {
@@ -208,8 +199,8 @@ func (p *issuers) mayLeave(e lodiav1alpha1.ServiceAccountIssuer) bool {
 	return e.StoppedSigningTime != nil && !p.in.now.Before(leavesAt(e)) && e.URL != p.in.wanted
 }
 
-// rendered leaves out an issuer that may leave. Without prune it keeps one that
-// the stored template has, since to take it out restarts the API server.
+// rendered leaves out an issuer that may leave.
+// Without prune it keeps one that the stored template has, since to take it out restarts the API server.
 func (p *issuers) rendered(prune, incoming bool) []string {
 	var out []string
 	for _, e := range p.list {
@@ -241,8 +232,7 @@ func (p *issuers) firstLeave() time.Time {
 	return soonest
 }
 
-// accepted are all the issuers that some replica may accept while the pass
-// runs.
+// accepted are all the issuers that some replica may accept while the pass runs.
 func (p *issuers) accepted() []string {
 	out := slices.Clone(p.checked)
 	for _, url := range p.stored {
@@ -258,10 +248,8 @@ func (p *issuers) accepted() []string {
 	return out
 }
 
-// left is status.serviceAccount.issuers after a pass that leaves the API
-// server's Deployment as d. Until d has rolled out no issuer is stamped as
-// stopped and none goes, since an older replica still signs and accepts by its
-// own template.
+// left is status.serviceAccount.issuers after a pass that leaves the API server's Deployment as d.
+// Until d has rolled out no issuer is stamped as stopped and none goes, since an older replica still signs and accepts by its own template.
 func (p *issuers) left(d *appsv1.Deployment) []lodiav1alpha1.ServiceAccountIssuer {
 	if d == nil {
 		return p.in.status
@@ -320,9 +308,8 @@ func (r *Reconciler) readIssuers(ctx context.Context, cp *lodiav1alpha1.ControlP
 	}, nil
 }
 
-// notes ends the message of APIServerReady with what there is to say of the
-// issuers. A note that c carries from an earlier pass is replaced, but the one
-// on pending issuers stays when this pass has not decided them.
+// notes ends the message of APIServerReady with what there is to say of the issuers.
+// A note that c carries from an earlier pass is replaced, but the one on pending issuers stays when this pass has not decided them.
 func (p *issuers) notes(cp *lodiav1alpha1.ControlPlane, c metav1.Condition, list []lodiav1alpha1.ServiceAccountIssuer, d *appsv1.Deployment, pending []string, decided bool) metav1.Condition {
 	var notes []string
 	if i := strings.Index(c.Message, "; "+issuerNote); i >= 0 {
@@ -374,8 +361,7 @@ func (p *issuers) notes(cp *lodiav1alpha1.ControlPlane, c metav1.Condition, list
 
 const (
 	// Every note begins with issuerNote, also the one that documents.go makes.
-	// By it notes finds what an earlier pass wrote, and any other would be added
-	// again on each pass that keeps the condition.
+	// By it notes finds what an earlier pass wrote, and any other would be added again on each pass that keeps the condition.
 	issuerNote = "the ServiceAccount issuer"
 	keepsOut   = " keeps out the JWT authenticators of spec.apiServer.authentication with that issuer until no replica of the API server accepts it"
 )

@@ -1,8 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package restore holds what more than one controller reads to restore a
-// ControlPlane and to release it (docs/decisions/restore-replaces-the-source.md).
+// Package restore holds what more than one controller reads to restore a ControlPlane and to release it
+// (docs/decisions/restore-replaces-the-source.md).
 package restore
 
 import (
@@ -17,8 +17,8 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// Source is the ControlPlane that cp replaces, also while that one is being
-// deleted. It is nil until cp's restore is complete.
+// Source is the ControlPlane that cp replaces, also while that one is being deleted.
+// It is nil until cp's restore is complete.
 func Source(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane) (*lodiav1alpha1.ControlPlane, error) {
 	if cp.Status.Restore == (lodiav1alpha1.RestoreStatus{}) {
 		return nil, nil
@@ -50,9 +50,8 @@ func Final(backup *lodiav1alpha1.Backup, ready *metav1.Condition) bool {
 	return false
 }
 
-// Failed says whether Datastore and PKI stop waiting for a Backup and ask a
-// person to restore another. An object of another owner's is enough for that,
-// although the Backup goes on once that object is gone.
+// Failed says whether Datastore and PKI stop waiting for a Backup and ask a person to restore another.
+// An object of another owner's is enough for that, although the Backup goes on once that object is gone.
 func Failed(backup *lodiav1alpha1.Backup, ready *metav1.Condition) bool {
 	if Final(backup, ready) {
 		return true

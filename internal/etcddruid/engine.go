@@ -1,8 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package etcddruid runs a ControlPlane's etcd through etcd-druid, and alone
-// names it in production code (docs/decisions/etcd-druid-behind-a-seam.md).
+// Package etcddruid runs a ControlPlane's etcd through etcd-druid, and alone names it in production code
+// (docs/decisions/etcd-druid-behind-a-seam.md).
 package etcddruid
 
 import (
@@ -17,8 +17,7 @@ import (
 type Engine struct {
 	Namespace  string
 	Deployment string
-	// Version is the tag and the digest that the operator was given. The
-	// Deployment can still run another.
+	// Version is the tag and the digest that the operator was given. The Deployment can still run another.
 	Version string
 	// StatusSync is etcd-druid's etcdStatusSyncPeriod.
 	StatusSync time.Duration

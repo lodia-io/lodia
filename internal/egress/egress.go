@@ -1,8 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package egress builds the egress rules of a control plane's
-// NetworkPolicies from the operator configuration's network section
+// Package egress builds the egress rules of a control plane's NetworkPolicies from the operator configuration's network section
 // (docs/decisions/control-plane-pods-locked-down.md).
 package egress
 
@@ -16,15 +15,14 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
-// Network is the operator configuration's network section. Each list has
-// omitempty, so that an empty one and a missing one give one operator revision.
+// Network is the operator configuration's network section.
+// Each list has omitempty, so that an empty one and a missing one give one operator revision.
 type Network struct {
 	// DNSPorts are the target ports of the cluster's DNS.
 	DNSPorts []int32 `json:"dnsPorts,omitempty"`
 	// BlockCIDRs are taken out of the public networks alone.
 	BlockCIDRs []netip.Prefix `json:"blockCIDRs,omitempty"`
-	// APIServerEgress and StoreEgress, for etcd's pods, come on top of the public
-	// networks.
+	// APIServerEgress and StoreEgress, for etcd's pods, come on top of the public networks.
 	APIServerEgress []networkingv1.NetworkPolicyEgressRule `json:"apiServerEgress,omitempty"`
 	StoreEgress     []networkingv1.NetworkPolicyEgressRule `json:"storeEgress,omitempty"`
 	// ManagementAPIPorts are for etcd's sidecar and the compaction Job.
@@ -32,8 +30,7 @@ type Network struct {
 }
 
 func Default() Network {
-	// 443 is the kubernetes Service's port, for an engine that checks a rule
-	// before the address is rewritten, and 6443 the API server's own.
+	// 443 is the kubernetes Service's port, for an engine that checks a rule before the address is rewritten, and 6443 the API server's own.
 	return Network{DNSPorts: []int32{53}, ManagementAPIPorts: []int32{443, 6443}}
 }
 
@@ -73,8 +70,7 @@ func (n Network) ManagementAPI() []networkingv1.NetworkPolicyEgressRule {
 	for _, number := range n.ManagementAPIPorts {
 		ports = append(ports, port(corev1.ProtocolTCP, number))
 	}
-	// The address is the node's or the cloud's, and no peer names that on every
-	// engine.
+	// The address is the node's or the cloud's, and no peer names that on every engine.
 	return portsAlone(ports)
 }
 
@@ -86,8 +82,8 @@ func portsAlone(ports []networkingv1.NetworkPolicyPort) []networkingv1.NetworkPo
 	return []networkingv1.NetworkPolicyEgressRule{{Ports: ports}}
 }
 
-// Public spells the public networks out as plain prefixes. Some engines read a
-// /0 as every address, and an except as a deny of every port
+// Public spells the public networks out as plain prefixes.
+// Some engines read a /0 as every address, and an except as a deny of every port
 // (docs/decisions/control-plane-pods-locked-down.md).
 func (n Network) Public() []networkingv1.NetworkPolicyEgressRule {
 	var peers []networkingv1.NetworkPolicyPeer

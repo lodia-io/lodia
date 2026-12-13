@@ -25,8 +25,7 @@ const (
 )
 
 func listenSocket(ctx context.Context, path string) (net.Listener, error) {
-	// An emptyDir outlives its container, and a socket left there would crash-loop
-	// the next one.
+	// An emptyDir outlives its container, and a socket left there would crash-loop the next one.
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -61,8 +60,7 @@ func (p *Proxy) answer(ctx context.Context) func(net.Conn) {
 	}
 }
 
-// check does what a pod's connection does, up to the TLS handshake with the API
-// server.
+// check does what a pod's connection does, up to the TLS handshake with the API server.
 func (p *Proxy) check(ctx context.Context) error {
 	if !p.limits.acquireTotal(p.MaxConns) {
 		return fmt.Errorf("the proxy carries its cap of %d connections", p.MaxConns)
@@ -90,8 +88,7 @@ func (p *Proxy) check(ctx context.Context) error {
 }
 
 // checkSide ends its own side before it closes, as a pod that gives up does.
-// Else a handshake that check gave up on would count as a failure of the
-// upstream.
+// Else a handshake that check gave up on would count as a failure of the upstream.
 type checkSide struct {
 	*answering
 }

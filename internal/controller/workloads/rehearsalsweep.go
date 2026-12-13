@@ -31,20 +31,16 @@ import (
 )
 
 const (
-	// sweepBudget is how much of a pass's minute goes to reads. The next pass goes
-	// on at once.
+	// sweepBudget is how much of a pass's minute goes to reads. The next pass goes on at once.
 	sweepBudget = 45 * time.Second
-	// readTimeout is the longest that kube-apiserver waits for a conversion
-	// webhook
+	// readTimeout is the longest that kube-apiserver waits for a conversion webhook
 	// (https://github.com/kubernetes/kubernetes/blob/v1.37.2/staging/src/k8s.io/apiserver/pkg/util/webhook/webhook.go#L36-L38).
 	readTimeout = 30 * time.Second
 	sweepAgain  = time.Millisecond
 	readAgain   = 5 * time.Second
 
 	listPage = 500
-	// crdPage keeps a page under tenantclient.MaxResponseBytes: a
-	// CustomResourceDefinition can have 1.5 MiB, the most that etcd takes in a
-	// request.
+	// crdPage keeps a page under tenantclient.MaxResponseBytes: a CustomResourceDefinition can have 1.5 MiB, the most that etcd takes in a request.
 	crdPage = 5
 
 	maxGroups    = 10000
@@ -53,8 +49,7 @@ const (
 	maxVerbs     = 32
 	// maxContinueRaw is for a token that carries the key of the next object.
 	maxContinueRaw = 64 << 10
-	// maxKindRaw is for the longest kind that a sweep compares with, every
-	// character escaped.
+	// maxKindRaw is for the longest kind that a sweep compares with, every character escaped.
 	maxKindRaw  = 6 * len("APIGroupDiscoveryList")
 	maxFindings = 5
 
@@ -78,8 +73,7 @@ const (
 	swept
 )
 
-// sweep is kept in memory between passes, so a restarted operator begins it
-// anew.
+// sweep is kept in memory between passes, so a restarted operator begins it anew.
 type sweep struct {
 	controlPlane types.UID
 	key          types.NamespacedName
@@ -89,8 +83,7 @@ type sweep struct {
 
 	copyAPIs, tenantAPIs map[string]served
 	aggregated           map[string]bool
-	// crds are what the copy's own CustomResourceDefinitions serve, by
-	// group-version and plural.
+	// crds are what the copy's own CustomResourceDefinitions serve, by group-version and plural.
 	crds     map[string]bool
 	webhooks map[string]bool
 
@@ -107,8 +100,7 @@ type sweep struct {
 // failing is a read that is sent again.
 type failing struct {
 	what, err string
-	// stops makes the verdict ListFailed, and not CopyFailed, if the read still
-	// fails at the copy's deadline.
+	// stops makes the verdict ListFailed, and not CopyFailed, if the read still fails at the copy's deadline.
 	stops bool
 }
 
@@ -304,8 +296,8 @@ func transient(err error) bool {
 		apierrors.IsServiceUnavailable(err) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err)
 }
 
-// cut says whether the body of an answer ended early. An API server ends one
-// that it began when the request times out
+// cut says whether the body of an answer ended early.
+// An API server ends one that it began when the request times out
 // (https://github.com/kubernetes/apiserver/blob/v0.37.2/pkg/server/filters/timeout.go#L274),
 // and so does a replica that dies.
 func cut(err error) bool {
@@ -336,8 +328,7 @@ func read(pass context.Context, c *tenantclient.Client, path, accept string, par
 
 var errSlow = fmt.Errorf("no answer within %s", readTimeout)
 
-// failedThroughCopy is for the reads without which nothing can be listed, so a
-// failure that is not transient ends the sweep.
+// failedThroughCopy is for the reads without which nothing can be listed, so a failure that is not transient ends the sweep.
 func (s *sweep) failedThroughCopy(what string, err error) error {
 	switch {
 	case errors.Is(err, errBudget):
@@ -472,8 +463,7 @@ func (s *sweep) plan() {
 			for _, resource := range tenant.resources {
 				switch {
 				case slices.Contains(copyServes.resources, resource):
-				// By the copy's own CustomResourceDefinitions, since one made after the
-				// snapshot is the tenant's alone.
+				// By the copy's own CustomResourceDefinitions, since one made after the snapshot is the tenant's alone.
 				case s.crds[key+"/"+resource]:
 					s.stopping = append(s.stopping, "the copy does not serve "+resource+" of "+key+", which its own CustomResourceDefinition serves")
 				default:
@@ -516,10 +506,9 @@ func (s *sweep) listCopy(pass context.Context) error {
 	return nil
 }
 
-// checkTenant lists through the tenant what failed through the copy. What fails
-// there, too, was broken before the step, and does not stop it. Not so a
-// transient failure: it is read again, and stops the step if it lasts until the
-// copy's deadline.
+// checkTenant lists through the tenant what failed through the copy.
+// What fails there, too, was broken before the step, and does not stop it.
+// Not so a transient failure: it is read again, and stops the step if it lasts until the copy's deadline.
 func (s *sweep) checkTenant(pass context.Context) error {
 	if s.checked == len(s.failed) {
 		s.stage = swept
@@ -558,9 +547,8 @@ type table struct {
 	rows       int
 }
 
-// readTable asks for rows without their objects. By default each brings its
-// metadata, and 500 with 256 KiB of annotations each would pass
-// tenantclient.MaxResponseBytes.
+// readTable asks for rows without their objects.
+// By default each brings its metadata, and 500 with 256 KiB of annotations each would pass tenantclient.MaxResponseBytes.
 func readTable(pass context.Context, c *tenantclient.Client, path, token string) (*table, error) {
 	body, err := read(pass, c, path, tableAccept, "limit", strconv.Itoa(listPage), "includeObject", "None", "continue", token)
 	page, err := tenantclient.Decode(body, err, tableOf)

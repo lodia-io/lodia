@@ -16,11 +16,9 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// Latches hold, for each ControlPlane, the newest restore of a member that the
-// sampler told and the reconciler has not recorded yet. They live in the
-// operator's memory. The next leader's sampler tells a lost one again only if
-// it came from snapshots and the newest on record did not
-// (SampleReconciler.tell).
+// Latches hold, for each ControlPlane, the newest restore of a member that the sampler told and the reconciler has not recorded yet.
+// They live in the operator's memory.
+// The next leader's sampler tells a lost one again only if it came from snapshots and the newest on record did not (SampleReconciler.tell).
 type Latches struct {
 	told chan event.GenericEvent
 	mu   sync.Mutex
@@ -34,21 +32,18 @@ func NewLatches() *Latches {
 type latch struct {
 	uid  types.UID
 	told lodiav1alpha1.MemberRestoreStatus
-	// based says that a pass has taken the latch. base is the record that it
-	// read live, which can be none.
+	// based says that a pass has taken the latch. base is the record that it read live, which can be none.
 	based bool
 	base  lodiav1alpha1.MemberRestoreStatus
 }
 
-// is says whether the sampler has told nothing else since other was taken. It
-// never compares which time is later, since each is from the clock of the
-// replica that told it.
+// is says whether the sampler has told nothing else since other was taken.
+// It never compares which time is later, since each is from the clock of the replica that told it.
 func (l *latch) is(other latch) bool {
 	return l.uid == other.uid && same(l.told, other.told)
 }
 
-// record is always later than base, whatever the clocks of the replicas say, so
-// that the annotation that restarts the control plane moves.
+// record is always later than base, whatever the clocks of the replicas say, so that the annotation that restarts the control plane moves.
 func (l latch) record(base lodiav1alpha1.MemberRestoreStatus) lodiav1alpha1.MemberRestoreStatus {
 	record := l.told
 	if base != (lodiav1alpha1.MemberRestoreStatus{}) && !record.DetectionTime.After(base.DetectionTime.Time) {
@@ -112,8 +107,7 @@ func (s *Latches) forget(key types.NamespacedName) {
 	delete(s.held, key)
 }
 
-// send does not hold the lock, and ends with its pass where nobody takes it:
-// the channel is read only while the reconciler's controller runs
+// send does not hold the lock, and ends with its pass where nobody takes it: the channel is read only while the reconciler's controller runs
 // (https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/source/source.go#L175-L266).
 func (s *Latches) send(ctx context.Context, cp client.Object) {
 	select {

@@ -26,16 +26,13 @@ import (
 	"go.lodia.io/lodia/internal/objectstore"
 )
 
-// finalize writes status.snapshots away once the prefix is kept or empty, so
-// that a pass that runs again after a conflict finds nothing left to delete.
+// finalize writes status.snapshots away once the prefix is kept or empty, so that a pass that runs again after a conflict finds nothing left to delete.
 func (r *Reconciler) finalize(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock) (time.Duration, error) {
 	if !controllerutil.ContainsFinalizer(cp, lodiav1alpha1.DatastoreFinalizer) {
-		// A person removed it. In a foreground deletion the copy would then
-		// keep the ControlPlane, its owner.
+		// A person removed it. In a foreground deletion the copy would then keep the ControlPlane, its owner.
 		return 0, r.releaseCopy(ctx, cp.Namespace, cp.Name, controlledBy(cp))
 	}
-	// Live: for a deleted Etcd that the cache still holds, the claims of the
-	// one that has its name now would be labelled and reclaimed.
+	// Live: for a deleted Etcd that the cache still holds, the claims of the one that has its name now would be labelled and reclaimed.
 	etcd, err := r.Druid.Get(ctx, r.Reader, cp)
 	if err != nil {
 		return 0, err
@@ -54,8 +51,7 @@ func (r *Reconciler) finalize(ctx context.Context, cp *lodiav1alpha1.ControlPlan
 		if err := report("the Etcd goes first, then its snapshots and its claims as the class says", snapshots); err != nil {
 			return 0, err
 		}
-		// A claim that has no label yet can only be this Etcd's: VolumesExist
-		// kept that from being created while anything else stood there.
+		// A claim that has no label yet can only be this Etcd's: VolumesExist kept that from being created while anything else stood there.
 		class, _ := etcd.Class()
 		if err := r.labelClaims(ctx, cp, class); err != nil {
 			return 0, err
@@ -126,8 +122,7 @@ func (r *Reconciler) decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	if err != nil {
 		return decision{}, err
 	}
-	// A person can edit the Etcd's store, so the prefix has to end in the UIDs
-	// as read live.
+	// A person can edit the Etcd's store, so the prefix has to end in the UIDs as read live.
 	own := string(namespaceUID) + "/controlplanes/" + string(cp.UID)
 	if !objectstore.CleanPrefix(location.Prefix) {
 		return decision{keep: fmt.Sprintf("the prefix begins with / or a .. segment, or holds a control character, U+FFFE or U+FFFF, or is not spelled as path.Clean spells it, the spelling the sidecar writes under, and only a prefix so spelled, without a leading / or .. segment and with no control character, U+FFFE or U+FFFF, that ends in %s is this ControlPlane's own", own)}, nil
@@ -151,8 +146,7 @@ func (r *Reconciler) decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	return decision{class: class, namespaceUID: namespaceUID}, nil
 }
 
-// deleteSnapshots makes one call to the store in a pass, and returns a requeue
-// until a call finds the prefix empty.
+// deleteSnapshots makes one call to the store in a pass, and returns a requeue until a call finds the prefix empty.
 func (r *Reconciler) deleteSnapshots(ctx context.Context, cp *lodiav1alpha1.ControlPlane, location lodiav1alpha1.SnapshotLocation, decided decision, report func(string, lodiav1alpha1.SnapshotLocation) error) (time.Duration, error) {
 	at := where(location)
 	keep := fmt.Sprintf(`, or keep the snapshots with %s: "true"`, lodiav1alpha1.KeepSnapshotsAnnotation)
@@ -208,9 +202,10 @@ func (r *Reconciler) deleteSnapshots(ctx context.Context, cp *lodiav1alpha1.Cont
 	return 0, report(fmt.Sprintf("its snapshots at %s are deleted, and its claims go as the class says", at), lodiav1alpha1.SnapshotLocation{})
 }
 
-// refreshCopy brings rotated keys of the class into the copy. A person revokes
-// the old ones once every sidecar has the new (docs/install/backups.md), and a
-// deletion has no sidecar left.
+// refreshCopy brings rotated keys of the class into the copy.
+// A person revokes the old ones once every sidecar has the new
+// (docs/install/backups.md),
+// and a deletion has no sidecar left.
 func (r *Reconciler) refreshCopy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, location lodiav1alpha1.SnapshotLocation, namespaceUID types.UID) error {
 	if class.Spec.Backup == (lodiav1alpha1.EtcdBackup{}) {
 		return nil
@@ -233,9 +228,8 @@ func (r *Reconciler) refreshCopy(ctx context.Context, cp *lodiav1alpha1.ControlP
 	if !metav1.IsControlledBy(existing, cp) || maps.EqualFunc(data, existing.Data, bytes.Equal) {
 		return nil
 	}
-	// With the keys of another account the prefix would look empty, and the
-	// snapshots would stay. Two accounts of a store whose bucket names are per
-	// account look the same here (docs/install/backups.md).
+	// With the keys of another account the prefix would look empty, and the snapshots would stay.
+	// Two accounts of a store whose bucket names are per account look the same here (docs/install/backups.md).
 	if !sameStore(location.Provider, existing.Data, data) {
 		logf.FromContext(ctx).Info("leaving the credentials copy as it is: the class's Secret names another store", "secret", existing.Name)
 		return nil
@@ -285,8 +279,7 @@ func (r *Reconciler) goneController(ctx context.Context, namespace, name string)
 		if controller == nil {
 			return true, nil
 		}
-		// Live: the cache can lack a ControlPlane that was created again, and
-		// its copy would be let go.
+		// Live: the cache can lack a ControlPlane that was created again, and its copy would be let go.
 		cp := &lodiav1alpha1.ControlPlane{}
 		if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, cp); err != nil {
 			if apierrors.IsNotFound(err) {

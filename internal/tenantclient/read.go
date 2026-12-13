@@ -24,19 +24,17 @@ var ErrNotJSON = errors.New("the response is not JSON")
 
 func (c *Client) Do(ctx context.Context, request *rest.Request) ([]byte, error) {
 	var cut bool
-	// client-go would send the request up to ten times more on a 429 or a 5xx that
-	// carries Retry-After. The caller's next pass is the retry.
+	// client-go would send the request up to ten times more on a 429 or a 5xx that carries Retry-After.
+	// The caller's next pass is the retry.
 	body, err := request.MaxRetries(0).DoRaw(context.WithValue(ctx, cutKey{}, &cut))
 	if cut {
 		return nil, ErrResponseTooLong
 	}
-	// The query that net/http's error holds can carry the continue token of a
-	// later page, up to 36,883 bytes.
+	// The query that net/http's error holds can carry the continue token of a later page, up to 36,883 bytes.
 	if failed := new(url.Error); errors.As(err, &failed) {
 		return nil, &url.Error{Op: failed.Op, URL: request.URL().Path, Err: failed.Err}
 	}
-	// A body that is no Status is the tenant's text. client-go puts it into its
-	// error, and no log or message may carry it.
+	// A body that is no Status is the tenant's text. client-go puts it into its error, and no log or message may carry it.
 	if apierrors.IsUnexpectedServerError(err) {
 		if failure, ok := FailureOf(body); ok {
 			return nil, &apierrors.StatusError{ErrStatus: failure}
@@ -48,8 +46,7 @@ func (c *Client) Do(ctx context.Context, request *rest.Request) ([]byte, error) 
 
 const NoStatusMessage = "the answer is no Status Lodia can read"
 
-// Refused follows the name of an object in a message, and says who in the
-// tenant refused it.
+// Refused follows the name of an object in a message, and says who in the tenant refused it.
 func Refused(err error) string {
 	name, denied := apistatus.Webhook(err)
 	switch {

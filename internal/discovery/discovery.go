@@ -1,10 +1,9 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package discovery is what the operator and lodia-tunnel's discovery server
-// share of a tenant's public OIDC discovery
-// (docs/decisions/public-discovery.md). It links neither controller-runtime nor
-// client-go's typed clients, which would grow lodia-tunnel.
+// Package discovery is what the operator and lodia-tunnel's discovery server share of a tenant's public OIDC discovery
+// (docs/decisions/public-discovery.md).
+// It links neither controller-runtime nor client-go's typed clients, which would grow lodia-tunnel.
 package discovery
 
 import (
@@ -33,19 +32,16 @@ const (
 	ConfigurationKey = "openid-configuration"
 	JWKSKey          = "jwks"
 
-	// The first two are api/v1alpha1's, which lodia-tunnel does not import. A
-	// test holds them equal.
+	// The first two are api/v1alpha1's, which lodia-tunnel does not import. A test holds them equal.
 	ControlPlaneLabel          = "lodia.io/control-plane"
 	ControlPlaneUIDLabel       = "lodia.io/control-plane-uid"
 	ControlPlaneNamespaceLabel = "lodia.io/control-plane-namespace"
 
-	// maxURLLength is the 255 characters that an AWS IAM OIDC provider's URL may
-	// have, less "/" and a UID.
+	// maxURLLength is the 255 characters that an AWS IAM OIDC provider's URL may have, less "/" and a UID.
 	maxURLLength = 218
 )
 
-// ValidateURL takes https, a DNS name without a port, and only a path that
-// neither path.Clean nor percent-encoding would change.
+// ValidateURL takes https, a DNS name without a port, and only a path that neither path.Clean nor percent-encoding would change.
 func ValidateURL(raw string) error {
 	if len(raw) > maxURLLength {
 		return fmt.Errorf("%d characters, more than %d", len(raw), maxURLLength)
@@ -130,8 +126,7 @@ func Render(issuer string, set *sakeys.Set) (map[string]string, error) {
 	return map[string]string{ConfigurationKey: string(doc), JWKSKey: string(jwks)}, nil
 }
 
-// publicMembers are those of a public RSA or ECDSA key's JWK. A private key is
-// refused for a member that is not here.
+// publicMembers are those of a public RSA or ECDSA key's JWK. A private key is refused for a member that is not here.
 type publicMembers struct {
 	Use string `json:"use"`
 	Kty string `json:"kty"`

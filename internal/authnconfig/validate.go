@@ -52,11 +52,9 @@ func (i *Invalid) Error() string {
 	return "kube-apiserver " + i.Minor + " refuses it: " + strings.Join(parts, "; ")
 }
 
-// Validate loads data as kube-apiserver of minor loads its
-// --authentication-config beside egress, its --egress-selector-config-file. One
-// of an older minor may still refuse it. No JWT authenticator may name one of
-// issuers, the ServiceAccount issuers. An *Invalid refuses data, and any other
-// error says nothing of it.
+// Validate loads data as kube-apiserver of minor loads its --authentication-config beside egress, its --egress-selector-config-file.
+// One of an older minor may still refuse it. No JWT authenticator may name one of issuers, the ServiceAccount issuers.
+// An *Invalid refuses data, and any other error says nothing of it.
 func Validate(data []byte, issuers []string, egress []byte) error {
 	lookup, err := egressLookup(egress)
 	if err != nil {
@@ -114,9 +112,8 @@ func egressLookup(egress []byte) (egressselector.Lookup, error) {
 	return selector.Lookup, nil
 }
 
-// undialed says why kube-apiserver would not build an authenticator with this
-// egress selector type (k8s.io/apiserver@v0.37.1
-// plugin/pkg/authenticator/token/oidc/oidc.go#L316-L330, #L473-L487).
+// undialed says why kube-apiserver would not build an authenticator with this egress selector type
+// (k8s.io/apiserver@v0.37.1 plugin/pkg/authenticator/token/oidc/oidc.go#L316-L330, #L473-L487).
 func undialed(lookup egressselector.Lookup, selectorType apiserver.EgressSelectorType) string {
 	var egress egressselector.EgressType
 	switch selectorType {
