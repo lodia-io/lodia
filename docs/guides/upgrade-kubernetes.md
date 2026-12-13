@@ -79,4 +79,4 @@ For anything else, see [An upgrade is stuck](../runbooks/stuck-upgrade.md).
 
 You can return to an older patch: turn automatic patches off and set it in `spec.version`.
 Kubernetes cannot go back to an older minor version.
-[Restore](backup.md) the `Backup` from step 2 into a new `ControlPlane` instead.
+[Replace the cluster](replace.md) with the `Backup` from step 2 instead.

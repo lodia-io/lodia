@@ -6,6 +6,7 @@ Lodia installs nothing on it.
 Print the command, with the cluster's [admin kubeconfig](access.md#for-automation):
 
 ```sh
+umask 077
 kubectl -n team-a get secret prod-eu-admin-kubeconfig \
   -o jsonpath='{.data.kubeconfig}' | base64 -d > prod-eu.kubeconfig
 kubeadm token create --print-join-command --kubeconfig prod-eu.kubeconfig
@@ -13,6 +14,7 @@ kubeadm token create --print-join-command --kubeconfig prod-eu.kubeconfig
 
 Then run what it printed on the machine, as root.
 On a machine that was a node before, run `kubeadm reset` first, and delete its old Node: while that one still says `Ready`, the join is refused.
+The labels and taints that you gave it go with it, so note them first.
 
 ```sh
 kubectl --kubeconfig prod-eu.kubeconfig delete node <name>

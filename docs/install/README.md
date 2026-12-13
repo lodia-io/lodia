@@ -92,4 +92,6 @@ Now [add a bucket](backups.md), and [create a cluster](../guides/create.md).
 
 `helm uninstall` takes Lodia away and leaves the CRDs and your clusters.
 The clusters go on running, but nothing renews their certificates, and nothing guards them against an accidental deletion.
+With the chart go the public keys for [workload identity](../guides/workload-identity.md), so pods lose their roles in the clouds.
+
 To be rid of the clusters, too, [delete them](../guides/delete.md) first: without Lodia a deletion never ends.

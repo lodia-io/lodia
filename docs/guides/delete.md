@@ -1,7 +1,7 @@
 # Delete a cluster
 
 Lodia takes no last snapshot.
-If you may want the cluster back, [take a `Backup`](backup.md) first, and see that a cluster starts from it.
+If you may want the cluster back, [take a `Backup`](backup.md) first, and see that [a cluster starts from it](replace.md).
 It stays when the cluster goes.
 
 Confirm, then delete:

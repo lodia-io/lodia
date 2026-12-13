@@ -25,7 +25,8 @@ Lodia serves them.
 Let nobody else write in that namespace.
 Who can write there can sign in to the clouds as any of your clusters.
 
-Uninstalling the chart or changing `discovery.namespace` deletes that namespace, and your route with it.
+Uninstalling the chart, changing `discovery.namespace`, or an upgrade with new values that leave out `discovery.url` deletes that namespace.
+Your route goes with it, and pods lose their roles in the clouds.
 
 ## For each cluster
 
@@ -59,7 +60,7 @@ To check, open `<issuer>/.well-known/openid-configuration`.
   Never accept `https://kubernetes.default.svc.cluster.local`: every pod has a token for that.
 - An issuer that a cluster used before stays valid for a year.
   Remove a registration once `status.serviceAccount.issuers` no longer lists it, or when you delete the cluster.
-- A cluster that you [restore](backup.md) has a new UID, and so a new issuer to register.
+- A cluster that [replaces another](replace.md) has a new UID, and so a new issuer to register.
 - AWS allows 100 OIDC providers in an account until you ask for more.
 - Do not add a cloud's audience to the flag `api-audiences`: every pod's token would be good for that cloud.
 - If you serve the documents yourself, set `serviceAccount.issuer` instead.

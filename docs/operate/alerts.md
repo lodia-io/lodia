@@ -76,7 +76,7 @@ See [etcd lost its quorum](../runbooks/etcd-quorum.md).
 Critical, after a minute.
 etcd has refused writes to protect itself.
 `NOSPACE` means that it is [full](../runbooks/etcd-full.md).
-`CORRUPT` means that its data is damaged: [restore](../guides/backup.md) the cluster.
+`CORRUPT` means that its data is damaged: [replace the cluster](../guides/replace.md) with a `Backup`.
 
 ### LodiaEtcdSpaceNearQuota
 
@@ -95,7 +95,7 @@ The writes of the last few minutes are lost: tell the cluster's owner.
 Critical, for a day.
 etcd lost its data, and there was no snapshot to come back from.
 The cluster has started again from nothing.
-If it has a `Backup`, [replace it](../guides/backup.md#replace-a-cluster).
+If it has a `Backup`, [replace it](../guides/replace.md).
 
 ### LodiaBackupStale
 

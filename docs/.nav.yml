@@ -14,7 +14,9 @@ nav:
       - Give people access: guides/access.md
       - Sign in with OIDC: guides/oidc.md
       - Upgrade Kubernetes: guides/upgrade-kubernetes.md
-      - Back up and restore: guides/backup.md
+      - Back up a cluster: guides/backup.md
+      - Replace a cluster: guides/replace.md
+      - Clone a cluster: guides/clone.md
       - Rotate credentials: guides/rotate-credentials.md
       - Record an audit log: guides/audit.md
       - Collect the logs: guides/logs.md

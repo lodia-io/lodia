@@ -67,5 +67,5 @@ A newer release reaches this cluster at once.
 ## 4. Go back
 
 Kubernetes cannot go back to an older minor version in place.
-[Replace the cluster](../guides/backup.md#replace-a-cluster) with the `Backup` from before the upgrade, and the old version in `spec.version`.
+[Replace the cluster](../guides/replace.md) with the `Backup` from before the upgrade, and the old version in `spec.version`.
 Everything written since then is lost.

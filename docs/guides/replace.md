@@ -1,0 +1,99 @@
+# Replace a cluster
+
+A running cluster cannot go back in time.
+Instead, a new one starts from a [`Backup`](backup.md) and takes the place of the old one, with the same objects, volumes and load balancers.
+Two such clusters must never work at once.
+So the new one answers requests, but its controllers wait until the old one is gone and you release it.
+
+1. Create it in the same namespace, with the same minor version, address ranges and cluster domain.
+   Its `DatastoreClass` needs the same bucket and a quota that is not smaller:
+
+    ```yaml
+    spec:
+      restoreFrom:
+        backupRef: {name: prod-eu-before-migration}
+    ```
+
+    If external-dns writes the endpoint's names, give them as `host`, but leave its annotations out until step 3 is done.
+    With them, the running cluster's names would lead to both.
+
+2. Look at it, through a port-forward, since the old cluster may still hold the endpoint:
+
+    ```sh
+    umask 077
+    kubectl -n team-a get secret prod-eu-2-admin-kubeconfig \
+      -o jsonpath='{.data.kubeconfig}' | base64 -d > new.kubeconfig
+    kubectl -n team-a port-forward service/prod-eu-2-kube-apiserver 6443:443 &
+    new() { kubectl --kubeconfig new.kubeconfig --server https://127.0.0.1:6443 "$@"; }
+    new get namespaces
+    ```
+
+3. Save the old cluster's Nodes, since the new one starts without them, and so without your labels and taints:
+
+    ```sh
+    kubectl --kubeconfig prod-eu.kubeconfig get nodes -o yaml > nodes.yaml
+    ```
+
+    Then [delete](delete.md) the old cluster, and add the annotations that you left out.
+    If it runs on another management cluster, stop it there: Lodia does not see it.
+
+4. [Make it safe](#before-you-release-it) to let the controllers go.
+5. Release it:
+
+    ```sh
+    kubectl -n team-a patch controlplane prod-eu-2 --type merge \
+      -p '{"spec":{"restoreFrom":{"release":"Released"}}}'
+    ```
+
+6. Run `kubeadm reset` on every old node, or switch it off: until then its pods run on and write to the same volumes.
+   Then [join the nodes](join-nodes.md), give them their labels and taints back, and hand out new kubeconfigs: the new cluster has new CAs.
+
+If the old cluster is already lost, only step 3 falls away: its disks, load balancers and DNS records are still there.
+
+If you only wanted to see that the `Backup` restores, delete the new cluster after step 2, and never release it.
+
+## Before you release it
+
+The moment the controllers start, they tidy up what the old cluster left, and some of that lives outside: disks, load balancers, DNS records.
+The message of `ControllersLeading` counts what they will act on.
+
+First save what you will bring back at the end, with the `new` from above.
+Do it only once: a second run would save what the steps below have changed.
+
+```sh
+new get pv,pvc,cronjobs,deployments,daemonsets,statefulsets,validatingwebhookconfigurations,mutatingwebhookconfigurations \
+  -A -o yaml > before.yaml
+new get volumesnapshotcontents -o yaml > snapshots.yaml
+```
+
+Then, in this order:
+
+1. Delete the webhooks that call a URL, and those that fail closed: without nodes they refuse the next steps.
+
+    ```sh
+    new get validatingwebhookconfigurations,mutatingwebhookconfigurations -o jsonpath=\
+    '{range .items[*]}{.kind}/{.metadata.name}:{range .webhooks[*]} [{.failurePolicy} {.clientConfig.url}]{end}{"\n"}{end}'
+    ```
+
+2. Delete the controllers that act on your cloud with credentials of their own, such as a cloud controller manager, CSI drivers and external-dns.
+   The message does not count them.
+3. Keep every disk and snapshot, and stop the CronJobs:
+
+    ```sh
+    new get pv -o name | while read -r pv; do
+      new patch "$pv" --type merge -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'; done
+    new get volumesnapshotcontents -o name | while read -r content; do
+      new patch "$content" --type merge -p '{"spec":{"deletionPolicy":"Retain"}}'; done
+    new get cronjobs -A --no-headers | while read -r ns name rest; do
+      new -n "$ns" patch cronjob "$name" --type merge -p '{"spec":{"suspend":true}}'; done
+    ```
+
+4. Delete the claims that still wait for a disk, or they may get one of the old cluster:
+
+    ```sh
+    new get pvc -A --no-headers | awk '$3 == "Pending" {print $1, $2}' | while read -r ns name; do
+      new -n "$ns" delete pvc "$name" --wait=false; done
+    ```
+
+Until the release, delete no namespace and no Service of type `LoadBalancer`.
+Once the nodes are back, put everything back as `before.yaml` has it.

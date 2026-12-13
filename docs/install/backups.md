@@ -14,6 +14,9 @@ kubectl -n lodia-system create secret generic s3-backups \
   --from-literal=region=eu-central-1
 ```
 
+If clusters use the class already, first try the bucket with a class and a cluster of its own, until `BackupReady` is true.
+The change restarts their etcds, and a single one does not start while the bucket refuses it or cannot be reached.
+
 Then name the bucket in the `DatastoreClass`:
 
 ```yaml
@@ -76,11 +79,12 @@ Never change the account while the deletion of a cluster waits for the bucket: t
 
 ## Move to another bucket
 
-Change `bucket`, `prefix` or `endpoint` in the class.
+[Try the new bucket](#give-a-class-a-bucket) first, then change `bucket`, `prefix` or `endpoint` in the class.
 Each cluster moves in its [maintenance window](../guides/upgrade-kubernetes.md#maintenance-windows), and its etcd restarts.
 
 Until the `backup-restore` log of a pod that started after the change says `Successfully saved full snapshot`, take no `Backup` of that cluster and start no minor upgrade.
 A `Backup` from that time may not restore.
 
 Lodia forgets the old bucket.
-Delete the old snapshots yourself, but never what is under `<prefix>/<namespace UID>/backups/` while its `Backup` exists.
+Keep it and its keys until every cluster's log says so: one that has not moved saves to it alone, and a single etcd does not start without it.
+Then delete the old snapshots yourself, but never what is under `<prefix>/<namespace UID>/backups/` while its `Backup` exists.

@@ -91,7 +91,7 @@ kubectl -n team-a annotate etcd prod-eu-etcd druid.gardener.cloud/operation=reco
 kubectl -n team-a wait controlplane/prod-eu --for=jsonpath='{.status.datastore.readyReplicas}'=3 --timeout=30m
 ```
 
-The other way is to [replace the cluster](../guides/backup.md#replace-a-cluster) with its newest `Backup`, after which the nodes join again.
+The other way is to [replace the cluster](../guides/replace.md) with its newest `Backup`, after which the nodes join again.
 
 ## 4. After a restore, see that the rest restarted
 
