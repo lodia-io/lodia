@@ -19,7 +19,15 @@ const (
 	apiLoopTimeout = 5 * time.Second
 )
 
-// endedWithoutStatus are the errors of the API server's etcd client for a call that etcd ended without a gRPC status (test/e2e/README.md, gate G2).
+// endedWithoutStatus are the errors that the API server's etcd client has for a call that etcd ended without a gRPC status (gate G2, todo.md).
+// Over TLS etcd serves gRPC under its HTTP server, and so stops it without grace
+// (https://github.com/etcd-io/etcd/blob/v3.5.27/server/embed/etcd.go#L482-L488).
+// The HTTP server then ends the open calls, after gRPC's headers or with a bare 200, for which grpc-go has these words
+// (https://github.com/grpc/grpc-go/blob/v1.82.1/internal/transport/http2_client.go#L1264-L1271,
+// https://github.com/grpc/grpc-go/blob/v1.82.1/internal/transport/http2_client.go#L1562-L1611).
+// The client repeats a read only on Unavailable
+// (https://github.com/etcd-io/etcd/blob/v3.7.0/client/v3/retry.go#L54-L75),
+// so the API server answers 500.
 var endedWithoutStatus = []string{
 	"rpc error: code = Internal desc = server closed the stream without sending trailers",
 	"rpc error: code = Unknown desc = unexpected HTTP status code received from server: 200 (OK); malformed header: missing HTTP content-type",

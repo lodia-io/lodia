@@ -415,7 +415,7 @@ e2e-hold: ## gate G4: both nodes of a highly available tenant behind the Gateway
 e2e-upgrade: E2E_TAGS = e2e,upgrade
 e2e-upgrade: E2E_TIMEOUT = 40m
 e2e-upgrade: E2E_RUN = $(E2E_UPGRADE_TEST)
-e2e-upgrade: ## gate G1, a minor upgrade under two loops, on a kind cluster of its own that it deletes afterwards; E2E_UPGRADE_TEST=TestMinorUpgradeChain runs the nightly chain instead
+e2e-upgrade: ## gate G1, a minor upgrade under three loops, on a kind cluster of its own that it deletes afterwards; E2E_UPGRADE_TEST=TestMinorUpgradeChain runs the nightly chain instead
 	$(e2e-on-kind)
 
 .PHONY: e2e-upgrade-ha
