@@ -61,7 +61,7 @@ const (
 	quietAfterRelease  = time.Minute
 	kubeletRenewSpread = 10400 * time.Millisecond
 	unknownLate        = 10 * time.Second
-	taintWithin        = 10 * time.Second
+	taintWithin        = 15 * time.Second
 	evictionDelay      = 300 * time.Second
 	evictionSlack      = 15 * time.Second
 	replacedWithin     = time.Minute
