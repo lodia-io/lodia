@@ -40,15 +40,18 @@ const (
 // readiness condition keeps the status of what exists and serves, True with
 // the refusal's reason or False with its own, the refusal ending the message
 // and the condition staying at the generation it describes, and is False
-// with the refusal's while what it reports is missing. A writer held for the
-// running operator revision tries the grant's writes by dry run while its
-// condition holds a refusal: a dry run refused is Refused, and
-// RefusedBeforeHold, True, is a refusal that no dry run can try, since an
-// admission webhook does not support dry run, named in the message with the
-// webhook. APIServerReady's DiscoveryUnsupported and TooManyIssuers are no
-// refusals: they say why the API server keeps signing with an issuer the
-// spec does not ask for, hold nothing, and are the reason, True, while the
-// condition would read Ready, and the end of the message under any other.
+// with the refusal's while what it reports is missing. The exceptions:
+// CertificatesReady is False as soon as one Secret cannot be written, and
+// another owner's object turns it, DatastoreReady over the Etcd, RoutesReady
+// and LoadBalancerReady False. A writer held for the running operator revision
+// tries the grant's writes by dry run while its condition holds a refusal: a
+// dry run refused is Refused, and RefusedBeforeHold, True, is a refusal that
+// no dry run can try, since an admission webhook does not support dry run,
+// named in the message with the webhook. APIServerReady's DiscoveryUnsupported
+// and TooManyIssuers are no refusals: they say why the API server keeps
+// signing with an issuer the spec does not ask for, hold nothing, and are the
+// reason, True, while the condition would read Ready, and the end of the
+// message under any other.
 const (
 	ReasonReconciling                = "Reconciling"
 	ReasonReady                      = "Ready"

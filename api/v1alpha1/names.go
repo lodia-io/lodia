@@ -174,7 +174,9 @@ const (
 	// DefaultAdvertiseAddress is the API server's advertise address where
 	// apiserver-proxy runs, when apiServer.advertiseAddress names none and the
 	// first service range is IPv4, which Workloads renders and publishes as
-	// status.endpoint.inCluster; the schema names it too.
+	// status.endpoint.inCluster; the schema names it too. It can never change:
+	// no spec records it, so loadBalancer tenants would move at once, and
+	// gateway tenants once their status is lost.
 	DefaultAdvertiseAddress = "240.0.0.1"
 )
 

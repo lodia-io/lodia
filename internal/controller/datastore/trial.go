@@ -34,7 +34,7 @@ type trial struct {
 // trying says whether a pass tries the writes of the grant's first pass it
 // does not send, which only a held pass leaves: while DatastoreReady holds a
 // refusal, which only what the pass sees now ends, or is not True, which may
-// hide one in its message (docs/decisions/upgrades-and-maintenance-windows.md).
+// hide one in its message (docs/decisions/held-writes-by-dry-run.md).
 func trying(cp *lodiav1alpha1.ControlPlane) bool {
 	c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
 	return c != nil && (c.Status != metav1.ConditionTrue || slices.Contains(contract.Refusals(), c.Reason))

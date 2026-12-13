@@ -75,7 +75,7 @@ type Reconciler struct {
 	Events events.EventRecorder
 	Clock  clock.PassiveClock
 	// Revision is the running operator revision, which Lifecycle grants by the
-	// rules of docs/decisions/upgrades-and-maintenance-windows.md.
+	// rules of docs/decisions/release-by-grant.md.
 	Revision string
 	// MaxConcurrentRollouts is how many tenants hold a slot of the fleet.
 	MaxConcurrentRollouts int

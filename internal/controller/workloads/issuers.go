@@ -24,8 +24,8 @@ import (
 
 const (
 	// issuerKept is how long an issuer stays accepted after it stopped
-	// signing: 8760 hours, the longest token lodia-signer signs and the
-	// schema lets service-account-max-token-expiration ask for, and a day
+	// signing: 8760 hours, the limit that lodia-signer tells kube-apiserver and
+	// the most the schema takes in service-account-max-token-expiration, and a day
 	// for kube-apiserver's leeway on exp and the stamp's lateness.
 	issuerKept = 8784 * time.Hour
 	// maxIssuers is the most entries a change of issuer leaves the list at.
@@ -77,7 +77,9 @@ func templateIssuers(d *appsv1.Deployment) []string {
 
 // rolledOutWhole says whether every replica of d runs its template and is
 // available, and no pod of an older template exists, a terminating one
-// included, a missing count as none.
+// included. A missing count is none: the gate that gives it,
+// DeploymentReplicaSetTerminatingReplicas, is on by default from 1.35, the
+// oldest minor the chart installs on.
 func rolledOutWhole(d *appsv1.Deployment) bool {
 	s := d.Status
 	return s.ObservedGeneration >= d.Generation && s.UpdatedReplicas >= ptr.Deref(d.Spec.Replicas, 1) && s.Replicas <= s.UpdatedReplicas &&

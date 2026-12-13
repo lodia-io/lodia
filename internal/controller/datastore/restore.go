@@ -44,6 +44,8 @@ const cleanupBound = 10240
 // The keys a restore's cleanup deletes, under the API server's default
 // prefix, which Workloads keeps (docs/decisions/restore-replaces-the-source.md):
 // each of cleanupRanges with every key it starts, and cleanupKey.
+// VolumeAttachments stay: by them the restored cluster detaches the source's
+// disks, which the cloud would keep attached otherwise.
 var cleanupRanges = []string{
 	"/registry/minions/",
 	"/registry/leases/kube-system/",
@@ -57,7 +59,8 @@ const cleanupKey = "/registry/configmaps/kube-system/extension-apiserver-authent
 
 // RestoreMarkerKey is the etcd key of the cleanup of a restored etcd: its one
 // transaction deletes what bound the data to the source unless the key
-// exists, and creates it.
+// exists, and creates it. It holds the UID because a Backup of this ControlPlane
+// carries the key, and a restore from that Backup has to clean up again.
 func RestoreMarkerKey(controlPlane types.UID) string {
 	return "/lodia.io/restores/" + string(controlPlane)
 }
@@ -369,6 +372,8 @@ func (r *Reconciler) checkRestore(ctx context.Context, cp *lodiav1alpha1.Control
 		return unanswered(ctx, cp, etcd, fmt.Errorf("connect to the etcd of Etcd %s: %w", etcd.Name(), err)), nil
 	}
 	defer func() { _ = c.Close() }()
+	// Read before the cleanup is sent: at its quota etcd refuses a transaction that
+	// holds a Put whichever branch it takes (etcd@v3.5.27 server/etcdserver/quota.go#L160-L173).
 	var marker *clientv3.GetResponse
 	if err := request(ctx, func(ctx context.Context) (err error) {
 		marker, err = c.Get(ctx, RestoreMarkerKey(cp.UID))
@@ -509,7 +514,7 @@ func (r *Reconciler) tidyRestore(ctx context.Context, cp *lodiav1alpha1.ControlP
 // caPredates refuses the first Etcd of a ControlPlane whose cluster CA was
 // issued before the ControlPlane was created: PKI adopted CA Secrets that came
 // back without their data, and nodes that trust the CA would join an empty
-// cluster (docs/decisions/restore-replaces-the-source.md). PKI backdates
+// cluster (docs/decisions/etcd-data-belongs-to-a-uid.md). PKI backdates
 // every certificate by certs.Backdate and x509 keeps seconds, so NotBefore
 // plus that is the second PKI issued it in, never before the second of the
 // ControlPlane it was issued for. PKI writes the bundle before every etcd

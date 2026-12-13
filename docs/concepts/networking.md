@@ -51,5 +51,5 @@ Each cluster takes three names: for the API, for konnectivity and for the proxie
 
 ## Inside the management cluster
 
-A control plane's pods may reach only what they need: the DNS, each other, the bucket and public addresses.
+A control plane's pods may reach only what they need: the DNS, each other, the bucket, public addresses and, for etcd, the management cluster's API.
 [Prepare a namespace](../operate/namespaces.md#what-the-pods-may-reach) says how to allow more.

@@ -113,7 +113,8 @@ const (
 	// confirms its deletion: the chart's admission policies
 	// controlplanes.lodia.io, controlplanes-crd.lodia.io, backups.lodia.io and
 	// backups-crd.lodia.io refuse a delete of any of them without it, and no
-	// controller of Lodia reads or writes it.
+	// controller of Lodia reads or writes it. Lodia's Cluster API provider sets
+	// it when its Cluster is deleted.
 	DeletionConfirmedAnnotation = "lodia.io/deletion-confirmed"
 
 	// OperatorRevisionAnnotation, written by Workloads on its Deployments and

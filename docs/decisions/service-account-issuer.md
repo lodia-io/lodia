@@ -1,64 +1,50 @@
-# A tenant's ServiceAccount issuer names no endpoint, its API has one audience, and every issuer it signed with stays accepted for a year
+# A tenant's ServiceAccount issuer names no endpoint, and an old one stays for a year
 
 Decided 2026-12-06.
-Built; `internal/controller/workloads` (`issuers.go`, `render.go`) and `internal/controller/lifecycle` hold it.
 
 ## Decision
 
-- **The default issuer is `https://kubernetes.default.svc.<networking.clusterDomain>`**, kubeadm's default since [kubernetes#93258](https://github.com/kubernetes/kubernetes/pull/93258), which `spec.networking`, immutable, never moves.
-  `serviceAccount.issuer` names one of the platform's, an `https` URL without userinfo, query or fragment: kube-apiserver's discovery refuses a query or a fragment ([openidmetadata.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/serviceaccount/openidmetadata.go#L127-L139)), and a URL that carries credentials is no identity to register, which kube-apiserver refuses in a JWT issuer too ([validation.go](https://github.com/kubernetes/apiserver/blob/v0.37.3/pkg/apis/apiserver/validation/validation.go#L166-L168)).
-  `serviceAccount.discovery: Public` makes it `<discovery.url>/<metadata.uid>`, published to anyone ([public-discovery](public-discovery.md)), and none while the operator has no URL, the signing issuer then staying as it is.
-  The issuer the spec asks for is a function of the spec and the operator's configuration alone.
-- **`--service-account-jwks-uri` is `<signing issuer>/openid/v1/jwks`**, the issuer's trailing `/` trimmed, so the API server's own copy of the documents agrees with the published one.
-- **The API has one audience, `https://kubernetes.default.svc.<networking.clusterDomain>`**, rendered as `--api-audiences` for every tenant in place of kube-apiserver's default, every issuer ([authentication.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubeapiserver/options/authentication.go#L614-L618)); a tenant's own entries in `apiServer.extraArgs` follow it, as for `enable-admission-plugins`.
-  A tenant's entry becomes an audience of every token asked for without audiences, and of the year-long extension of a pod's default token ([token.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/registry/core/serviceaccount/storage/token.go#L130-L132), [token.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/registry/core/serviceaccount/storage/token.go#L286)), so the field reference says that a relying party takes a projected token of its own audience.
-- **`status.serviceAccount.issuers` is the list the API server accepts**, the signing one first, Workloads', a map keyed by `url` of at most 20 entries, to which a change adds none past 10, each rendered as one `--service-account-issuer` in its order.
-  - Workloads works from the list read live, joined with the issuers of the API server's Deployment read live while this `ControlPlane` controls it: the template's first signs and carries no time, and so does the issuer the spec asks for, chosen again; an issuer the template accepts and the list lacks joins without a time; with neither, a new `ControlPlane` signs with the issuer it asks for from its first render.
-  - The list follows the template as the pass leaves it: an entry enters once that template carries it and leaves only once it may, that template lacks it and its rollout is done, so no replica that still accepts an issuer forgets it, and no change, held pass, refused write or lost status write drops one.
-  - **A change takes two rollouts**, each decided from the stored template: while the template does not accept the issuer asked for, the pass writes it accepted after the signing one, and the first rollout makes every replica accept it; once the template accepts it and its rollout is done, the pass writes it first.
-    A rollout is done when the Deployment has observed its generation, its template is the stored one, every replica is updated and available, and no pod of an older template is left, terminating ones included, read from `status.terminatingReplicas`, a missing count as none, since an old pod serves through its `preStop` sleep and grace.
-    A first step to a public issuer waits for documents the discovery server serves ([public-discovery](public-discovery.md)).
-  - **The stamp**: an entry without a time that the template does not sign with and that is not the issuer asked for gets `stoppedSigningTime` on the pass that finds the template rolled out; one rule covers the issuer a second step replaces, an incoming one a change abandoned and one the join brought back.
-  - **An entry may leave 8784 hours (366 days) after its stamp**: the longest token is 8760 hours, the most `lodia-signer` signs ([main.go](../../cmd/lodia-signer/main.go)) and kube-apiserver's extension of a default token ([claims.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/serviceaccount/claims.go#L44-L47)), and the day covers the minute of leeway kube-apiserver allows on `exp` ([claims.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/serviceaccount/claims.go#L164-L166), [validation.go](https://github.com/go-jose/go-jose/blob/v2.6.3/jwt/validation.go#L23-L24)) and the stamp's lateness.
-  - **It leaves the render only on a write of the template for a reason of its own**: the grant of a new operator revision, by the stored Deployment's `lodia.io/operator-revision`, the first step of a change, or a JWT authenticator of the spec that names it; an entry that may leave and that the template lacks never enters the render.
-  - **The list is full at 10 after the pass's prune**: a change that needs an eleventh keeps the signing issuer under `TooManyIssuers`, and the pass comes again when the first entry may leave.
-  - **A held pass works from the list the grant's first pass renders**, its step and prune taken: its validation of the authentication configuration, its count toward 10, the two reasons and the dry run of the API server's Deployment use that list, so neither `AuthenticationInvalid` nor `TooManyIssuers` holds a grant that would end it.
-- **The authentication configuration is validated against the list the pass renders**, an incoming issuer included, since kube-apiserver refuses at start a JWT issuer equal to any ServiceAccount issuer ([validation.go](https://github.com/kubernetes/apiserver/blob/v0.37.3/pkg/apis/apiserver/validation/validation.go#L151-L156)), and against the template's issuers and the list in status: a file refused only by entries the render prunes keeps the stored file, or is written without the JWT authenticators that name them, until those entries leave ([structured-authentication](structured-authentication.md)).
-- **No new condition**: `APIServerReady` keeps the generation it describes through both rollouts, as a wait does, and names the issuer that signs next and the replicas of an older template that terminate, so `Ready` at the object's generation follows unchanged and PKI and Tenant, which wait for `APIServerReady` at the generation, take up an edit made during a step after it.
-  `DiscoveryUnsupported`, the public discovery of an issuer not served or the operator without a URL, and `TooManyIssuers` hold nothing: True over `Ready`, set on every pass in one place before the status apply, and counted as availability by the waits and the held passes ([independent-controllers](independent-controllers.md)).
-- **Lifecycle sees a step**: an entry after the first without a time is a step under way, which `rolling` names, so `RollingOut` and a fleet slot span both rollouts and the gap between them, and which grants the running revision at once while no component rolls, Workloads gets past its waits and no refusal stands, since a release between the two steps would otherwise hold the second until the window ([upgrades-and-maintenance-windows](upgrades-and-maintenance-windows.md)).
-  While a step is under way the API server's updated count leaves out the replicas of an older template that terminate or still run, since a ReplicaSet counts no terminating pod ([replica_set_utils.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/replicaset/replica_set_utils.go#L138)).
-- **Workloads reports `status.components.apiServer.endpoint` in `nodePort` mode alone**, where the template follows the endpoint through `--advertise-address`; in `loadBalancer` mode Tenant's report grants a move.
-- **The rehearsal's copy renders the same list**, repeated flags in their order.
-- **A platform registers the public issuer, `<discovery.url>/<metadata.uid>`, with the clouds that trust the tenant** once it is listed, which is when its documents are served, and deletes the registration once it leaves, when no token it signed can be valid, and every registration of a `ControlPlane` once it is deleted.
-  Lodia's recipe registers no other entry: the default issuer is every kubeadm-family cluster's, and an issuer of `serviceAccount.issuer` is the platform's own to register.
+- The default issuer is [kubeadm's](https://github.com/kubernetes/kubernetes/pull/93258), `https://kubernetes.default.svc.<clusterDomain>`.
+  A platform may name one of its own, or let Lodia [publish one](public-discovery.md) with `discovery: Public`.
+- The API's audience is always that default, whatever the issuer is, and `api-audiences` in `extraArgs` only adds to it.
+- A change of issuer takes two restarts of the API server.
+  After the first every replica accepts the new issuer, and with the second it signs.
+  A change back to an issuer that is still accepted takes only the second.
+- An issuer that no longer signs is accepted for another 366 days.
+  `status.serviceAccount.issuers` lists all that are accepted, ten at most, with the one that signs first.
 
 ## Why
 
-- **The issuer moved with the endpoint**: a load balancer made again without `host`, or a `nodePort` node that goes, changed it with no edit, and kube-apiserver, which accepts only the issuers it is given, then refused every token in the tenant until the kubelet renewed it, konnectivity's agents, kube-proxy and CoreDNS among them.
-- **Two rollouts, not one**: a replica that signs with the new issuer before every replica accepts it issues tokens the others refuse, which kops's procedure avoids by hand ([kops#14201](https://github.com/kubernetes/kops/issues/14201)).
-- **A year, not a day**: a token lives up to a year, and a client that never reloads its extended token would be refused before it ends.
-- **One fixed audience**: an issuer change never moves a token's `aud`; no issuer enters a CSV flag, where a `,` splits it ([authentication.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubeapiserver/options/authentication.go#L350)); and no pod's default token carries the public issuer as an audience, which a cloud trusting that issuer could be told to accept.
-- **The prune by the pass's occasion**: a prune of its own would roll the API server outside the window and the fleet's slots, and the stored object, which carries the API server's defaults, always differs from the render.
+- The issuer used to be the endpoint.
+  When a load balancer got another address, kube-apiserver refused every token of the tenant, CoreDNS's and the konnectivity agents' among them.
+- With one restart, a new replica would sign tokens that the older ones refuse ([kops#14201](https://github.com/kubernetes/kops/issues/14201)).
+- A token can live for a year, since kube-apiserver extends the default token of a pod to that ([claims.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/serviceaccount/claims.go#L44-L47)).
+- By default, every issuer is an audience, too ([authentication.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubeapiserver/options/authentication.go#L614-L618)).
+  A change would then move the audience of every token.
+  Each pod's token would name the public issuer there, which a cloud may be told to accept.
 
 ## Rejected
 
-- **The endpoint as the default issuer**, Lodia's earlier behaviour, which Talos's legacy configuration and Kubermatic follow ([siderolabs/talos#9609](https://github.com/siderolabs/talos/issues/9609), [deployment.go](https://github.com/kubermatic/kubermatic/blob/v2.31.4/pkg/resources/apiserver/deployment.go#L409-L414)).
-- **A kept issuer pruned after 24 hours**, OpenShift's figure ([serviceaccountissuer_controller.go](https://github.com/openshift/cluster-kube-apiserver-operator/blob/2338c31f527f7e15e6a90fad4e36d4aed129d7a9/pkg/operator/serviceaccountissuercontroller/serviceaccountissuer_controller.go#L22-L23)): it refuses unexpired tokens.
-- **Audiences that follow the issuers**, kube-apiserver's default: an issuer change moves `aud`, issuers enter a CSV flag, and the public issuer becomes every pod's audience.
-- **The prune decided by comparing the render with the stored Deployment**: they always differ.
-- **A condition of its own for the issuer**: it repeats the list and `Progressing`, and as an input of `Ready` it would hold grants.
-- **A live pod list for a management cluster without `DeploymentReplicaSetTerminatingReplicas`**, on by default from 1.35, which the chart requires: a default turned off, which CI never runs, so the gate is a prerequisite.
+- **The endpoint as the issuer**, as in [Kubermatic](https://github.com/kubermatic/kubermatic/blob/v2.31.4/pkg/resources/apiserver/deployment.go#L409-L414): see above.
+- **An old issuer for 24 hours**, as in [OpenShift](https://github.com/openshift/cluster-kube-apiserver-operator/blob/2338c31f527f7e15e6a90fad4e36d4aed129d7a9/pkg/operator/serviceaccountissuercontroller/serviceaccountissuer_controller.go#L22-L23): tokens that have not ended would be refused.
+- **A restart to drop an old issuer:** it would come outside the window, for nothing.
+  It leaves with the next release of Lodia, the next change of issuer, or a JWT authenticator that names it.
+- **A comparison of the render with the stored Deployment, to find such a change:** they always differ, since the API server fills in defaults.
+- **A condition of its own for a change under way:** as a part of `Ready` it would hold back releases.
 
 ## Consequences
 
-- A tenant on the default issuer cannot trust the tokens of a kubeadm-family cluster, whose issuer is the same string, nor another default Lodia tenant's, since kube-apiserver refuses a JWT authenticator that names an accepted ServiceAccount issuer; trust between clusters takes `issuer` or `discovery: Public`, chosen at creation, since a default left behind stays accepted for a year, and the schema refuses the default as a JWT issuer where it signs.
-- A step stuck on a pod that never ends terminating, on a node gone without the `node.kubernetes.io/out-of-service` taint, keeps the tenant's fleet slot, holds PKI's bindings and Tenant's addons for every later edit, and fires `LodiaRolloutStuck` after an hour ([operations](../operate/alerts.md#lodiarolloutstuck)).
-- A restore is a new `ControlPlane` with a new UID and key, so a published tenant restored signs as a new issuer, which the platform registers again ([restore-replaces-the-source](restore-replaces-the-source.md)).
-- AWS allows 100 OIDC providers per account by default and up to 700 on request ([IAM quotas](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html)), one per registered issuer: two per published tenant for a year after a change of URL.
+- **Three limits belong together.**
+  `lodia-signer` lets a token live for 8,760 hours at most, the schema allows no more in `service-account-max-token-expiration`, and an issuer stays for 8,784.
+- The second restart waits for the last older pod, also one that is still terminating.
+  A pod on a lost node can hold it up, and with it the tenant's slot in the fleet, which [`LodiaRolloutStuck`](../operate/alerts.md#lodiarolloutstuck) reports.
+- A release of Lodia that lands between the two restarts is [granted at once](release-by-grant.md), or the second would wait for the window.
+- kube-apiserver takes no token of another cluster whose issuer it accepts as its own ([structured-authentication](structured-authentication.md)).
+  So clusters on the default issuer and the same `clusterDomain` cannot trust each other, and an old issuer cannot become a JWT issuer for a year.
+- A restored tenant has a new UID, and so a new public issuer.
 
 ## Code
 
-- `internal/controller/workloads/issuers.go` — the issuer asked for, the record, the two steps, the stamp, the prune, the cap, the held pass's list and the notes of `APIServerReady`; `render.go` — the repeated flag, `--api-audiences` and `--service-account-jwks-uri`; `workloads.go` — the validation against the list, the cache keyed by the list's JSON, the updated count during a step and the dry run with the grant's list.
-- `internal/contract` — `SteppingIssuers`, a step under way as Workloads and Lifecycle read it; `internal/controller/lifecycle` — `issuerStep`, which `rolling` reads, and `issuerStepDue`, the grant at once.
-- `api/v1alpha1` — the issuer's rules, `discovery`, the default issuer's rule on a JWT issuer, `status.serviceAccount.issuers` and the two reasons; `test/api` holds them.
+- `internal/controller/workloads/issuers.go` — the list, the two steps and what leaves.
+  `TestAChangeOfIssuerTakesTwoRolloutsAndStampsTheIssuerItReplaces` holds the steps, and `TestAnEntryThatMayLeaveLeavesTheRenderOnlyOnAWriteOfItsOwn` what leaves.
+- `internal/contract/names.go` — `SteppingIssuers`, a change under way, which Lifecycle reads, too.

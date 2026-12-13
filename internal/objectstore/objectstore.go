@@ -33,8 +33,9 @@ type Location = lodiav1alpha1.SnapshotLocation
 type Credentials map[string][]byte
 
 // Progress is what one call did: Empty once a listing found nothing under
-// the prefix, every version, delete marker and incomplete upload included,
-// and Deleted, how many objects, versions, markers and uploads it deleted.
+// the prefix, every version, delete marker and incomplete upload included, or
+// the store answered that the bucket is gone, and Deleted, how many objects,
+// versions, markers and uploads it deleted.
 type Progress struct {
 	Empty   bool
 	Deleted int

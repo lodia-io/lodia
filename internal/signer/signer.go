@@ -43,7 +43,9 @@ func New(dir string, maxTokenExpiration, refreshHint time.Duration, log *slog.Lo
 	return &Signer{dir: dir, maxTokenExpiration: maxTokenExpiration, refreshHint: refreshHint, log: log}
 }
 
-// Ready reports whether a key set has loaded.
+// Ready reports whether a key set has loaded. It stays true when a later one
+// does not: every replica reads the same Secret, so to fail here would take
+// every API server out at once.
 func (s *Signer) Ready() bool {
 	return s.current.Load() != nil
 }

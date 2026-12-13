@@ -258,7 +258,7 @@ func settlingOf(cp *lodiav1alpha1.ControlPlane) *metav1.Time {
 
 // slotOf is when the change Lodia started in cp took its slot of the fleet,
 // nil while cp holds none; only that change settling and deletion end it, an
-// owner's edit and a pause do not (docs/decisions/upgrades-and-maintenance-windows.md).
+// owner's edit and a pause do not (docs/decisions/release-by-grant.md).
 func slotOf(cp *lodiav1alpha1.ControlPlane) *metav1.Time {
 	if cp.Status.Maintenance != nil {
 		return cp.Status.Maintenance.SlotAcquireTime
@@ -274,8 +274,7 @@ func upgradeOf(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.UpgradeStatus {
 }
 
 // versionChange moves the target and upgrade towards spec.version, and the
-// class generation as far as no grant does
-// (docs/decisions/upgrades-and-maintenance-windows.md).
+// class generation as far as no grant does (docs/decisions/upgrade-order.md).
 func (f facts) versionChange() change {
 	cp := f.cp
 	want := cp.Spec.Version
@@ -633,14 +632,13 @@ func notAtTarget(cp *lodiav1alpha1.ControlPlane, target string) []string {
 var refusals = contract.Refusals()
 
 // upgradeFailures are the reasons that stop a change: a refusal, or a rollout
-// past its deadline (docs/decisions/upgrades-and-maintenance-windows.md).
+// past its deadline (docs/decisions/upgrade-order.md).
 var upgradeFailures = append(slices.Clone(refusals), lodiav1alpha1.ReasonProgressDeadlineExceeded)
 
 // retried says whether a condition's refusal is one its writer tries again on
 // every pass while granted is the revision after the pass: not one no dry run
 // of a held writer can try while the running revision is not granted, which
-// only the grant tries
-// (docs/decisions/upgrades-and-maintenance-windows.md).
+// only the grant tries (docs/decisions/held-writes-by-dry-run.md).
 func (f facts) retried(granted string) func(*metav1.Condition) bool {
 	return func(condition *metav1.Condition) bool {
 		return granted == f.revision || condition.Reason != lodiav1alpha1.ReasonRefusedBeforeHold

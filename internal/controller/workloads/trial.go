@@ -32,7 +32,7 @@ type trial struct {
 // trying says whether a held pass tries the grant's writes: while a condition
 // Workloads writes holds a refusal, which only what the pass sees now ends,
 // or is not True, which may hide one in its message
-// (docs/decisions/upgrades-and-maintenance-windows.md).
+// (docs/decisions/held-writes-by-dry-run.md).
 func (r *Reconciler) trying(cp *lodiav1alpha1.ControlPlane) bool {
 	if !r.held(cp) {
 		return false

@@ -38,7 +38,7 @@ const KubeletClientLifetime = 30 * 24 * time.Hour
 
 // TunnelClientLifetime is how long the in-cluster tunnel's client certificate
 // lives. Renewed at two thirds, it outlasts 30 days without a renewal
-// (docs/decisions/api-exposure.md).
+// (docs/decisions/apiserver-proxy.md).
 const TunnelClientLifetime = 90 * 24 * time.Hour
 
 // KubeconfigRequestLifetime is the longest a KubeconfigRequest lives, the

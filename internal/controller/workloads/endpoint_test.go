@@ -145,6 +145,9 @@ func TestAHeldNodePortEndpointThatMovesIsGrantedAtOnceAndRendered(t *testing.T) 
 	passOf(t, held, cp)
 	passOf(t, held, cp)
 	moved := expectUnrenderedMove(t, cp, before)
+	if a := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionAPIServerReady); a == nil || a.Status != metav1.ConditionTrue {
+		t.Errorf("APIServerReady is %+v while the move waits for its grant, want True", a)
+	}
 	granted := operatorAt(unpaused(), next)
 	granted.Reader = held.Reader
 	expectGrantedAndRendered(t, cp, granted, moved)

@@ -29,6 +29,9 @@ func main() {
 	var maxTokenExpiration, refreshHint time.Duration
 	flag.StringVar(&socket, "socket", "", "Path of the Unix socket kube-apiserver dials through --service-account-signing-endpoint.")
 	flag.StringVar(&keysDir, "keys-dir", "", "Directory of the mounted Secret <cp>-sa-keys: signing.key and verify-*.pub.")
+	// A year, since kube-apiserver cuts its extension of a pod's default token
+	// to this, and a client that never reloads its token lives on the extension
+	// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controlplane/apiserver/options/options.go#L341-L342).
 	flag.DurationVar(&maxTokenExpiration, "max-token-expiration", 8760*time.Hour, "Longest token lifetime the signer accepts; kube-apiserver defaults --service-account-max-token-expiration to it.")
 	flag.DurationVar(&refreshHint, "refresh-hint", time.Minute, "How often kube-apiserver re-fetches the verification keys.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "Address of the health and readiness probes.")

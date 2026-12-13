@@ -1,0 +1,129 @@
+# What Lodia relies on in etcd-druid and its sidecar
+
+Read at etcd-druid v0.39.2 and at etcd-backup-restore v0.45.3, the sidecar that it runs.
+
+Lodia rests on what the two do, not only on their API ([etcd-druid-behind-a-seam](etcd-druid-behind-a-seam.md)).
+A new release may change any line below without saying so.
+Whoever makes Lodia rely on something new adds a row.
+
+## Raise etcd-druid's version
+
+1. Take Renovate's pull request, which moves the module, the chart and the image together.
+   `internal/etcddruid/versions_test.go` fails while they differ.
+2. Write the new archive's sum and name into `charts/etcd-druid.sha256`.
+3. Move `druidBefore` and `druidAfter` in `test/e2e/etcddruid_nightly_test.go`, which runs the nightly on the pull request.
+   `nightly-restore.yml` does not run there by itself: start it on the branch.
+   Merge last, once both are green: a red nightly at the head of `main` stops every release.
+4. Read the [rows that nothing checks](#nothing-checks-these) at the new version.
+   The code cites the same lines: `grep -rn 'etcd-druid[@ ]v\|etcd-backup-restore[@ ]v' internal`.
+   `internal/etcddruid/druidtest` and `druid` in `test/fleet/platform_test.go` write what etcd-druid writes, so change both with them.
+5. If its etcd moved, move `EtcdVersion`, `EtcdArchives` and `EtcdImage` in `internal/versions/versions.go`.
+6. Settle how its new CRDs reach a management cluster, which `todo.md` asks of the first such pull request.
+
+## Nothing checks these
+
+A test may run on them, but on what Lodia takes them to be.
+
+### Reconciles
+
+| What they do | What relies on it |
+|---|---|
+| A spec reconcile sets `observedGeneration` only once it has synced a spec, which may be an older one ([reconcile_complete.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcd/reconcile_complete.go#L33-L41)). | `status.datastore.updatedReplicas` |
+| A spec reconcile writes `lastOperation` at its start and at its end only ([reconcile_spec.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcd/reconcile_spec.go#L33-L49)), and a request in between waits for the next periodic pass ([register.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcd/register.go#L61-L64)). | `inFlight`, which asks for nothing meanwhile, for three minutes at most |
+| A spec reconcile that runs when a request lands removes that request's annotation at its end ([reconcile_complete.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcd/reconcile_complete.go#L44-L55)). | `inFlight`, the same |
+| A spec reconcile leaves `Processing` before it removes the annotation ([reconciler.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcd/reconciler.go#L118-L145)). | `inFlight`: a request in between costs one more reconcile at most |
+| A spec reconcile syncs the StatefulSet before it removes the annotation ([reconciler.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcd/reconciler.go#L119-L142)). | `applyEtcd`, which reads the StatefulSet again after its request |
+| The first reconcile of a new `Etcd` has a run ID and the type `Reconcile`, as any other ([reconcile_spec.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcd/reconcile_spec.go#L112-L118)). | `served` |
+
+### Pods, Jobs and Secrets
+
+| What they do | What relies on it |
+|---|---|
+| Members, the compaction Job and its pods carry `app.kubernetes.io/managed-by: etcd-druid` and `app.kubernetes.io/part-of: <etcd>` ([helper.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/api/core/v1alpha1/helper.go#L284-L289)), and a copy Job's pods `part-of: <task>` ([reconciler.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcdcopybackupstask/reconciler.go#L389-L400)). | `Writers`: a deletion waits for what may still write into a prefix |
+| A copy task stays until its Job is gone ([reconciler.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcdcopybackupstask/reconciler.go#L148-L212)). | `CopyGone`, before a prefix is deleted |
+| A copy task's name with `-worker` after it is a label of its Job's pods ([reconciler.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcdcopybackupstask/reconciler.go#L389-L396)). | the names `backup-<UID>` and `restore-<UID>`, short enough for a label |
+| `spec.etcd.env` reaches etcd's container alone ([builder.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/component/statefulset/builder.go#L649-L651)). | etcd's `GOMEMLIMIT` and `GOGC` |
+| `spec.backup.resources` are the sidecar's in every member, also without a store ([builder.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/component/statefulset/builder.go#L422)). | a class's `etcd.sidecarResources` |
+| `spec.backup.env` reaches the compaction Job, too ([reconciler.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/compaction/reconciler.go#L550)). | no `GOMEMLIMIT` for the sidecar |
+| The compaction Job requests 600m and 3Gi without a limit ([reconciler.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/compaction/reconciler.go#L511-L516)), and a copy Job sets no resources ([reconciler.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcdcopybackupstask/reconciler.go#L338-L349)). | the [LimitRange](../operate/namespaces.md#quotas-and-limits) that a quota needs |
+| The annotation `resources.druid.gardener.cloud/allow-unhealthy-pod-eviction` lets an unhealthy member be evicted, and may go at any time ([poddisruptionbudget.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/component/poddistruptionbudget/poddisruptionbudget.go#L36-L38)). | `highAvailability` |
+| etcd-druid holds a finalizer on every Secret that an `Etcd` names ([reconciler.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/secret/reconciler.go#L44-L101)). | `Secrets`: one that is being deleted still counts as mounted |
+| A member without a leader leaves the client Service by its readiness probe ([builder.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/component/statefulset/builder.go#L603-L610)). | the leader that the sampler reports |
+
+### Snapshots and restores
+
+| What they do | What relies on it |
+|---|---|
+| The sidecar takes the last `v1/` anywhere in a key for its layout ([snapshot.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapstore/snapshot.go#L39-L59)). | the prefix of UIDs, and the schema's rule on a class's prefix |
+| With `LimitBased` collection and no retention of deltas the sidecar keeps the newest full snapshots, and the deltas after the newest alone ([garbagecollector.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapshot/snapshotter/garbagecollector.go#L171-L203), [builder.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/component/statefulset/builder.go#L571-L578)). | `retention.fullSnapshots` |
+| A copy takes the full snapshot that was saved last, not the one of the highest revision ([miscellaneous.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/miscellaneous/miscellaneous.go#L175-L177)). | a `Backup`'s copy, and the restore's check of its seal (`todo.md`) |
+| A member that is new to a running `Etcd` of more than one joins as a learner and restores nothing ([initializer.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/initializer/initializer.go#L56-L105)). | a restore, which asks for one member until it is complete |
+| A revision of a delta is replayed in one transaction of 10,240 operations at most ([restorer.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/types/restorer.go#L27)). | `cleanupBound` |
+| A scheduled defragmentation is skipped while the database is under 3 GiB and has little free space ([etcdutil.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/etcdutil/etcdutil.go#L443-L465)). | a class's `defragmentationSchedule`, which then seems to do nothing |
+| The sidecar reads the S3 credentials from the first key that ends in `.json`, else from a key for each ([utils.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapstore/utils.go#L221-L235), [s3_snapstore.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapstore/s3_snapstore.go#L273-L366)). | `ParseS3` and `s3Client`, which delete the snapshots |
+| For GCS, ABS and Swift, too, keys of the credentials Secret name a part of the store ([s3_snapstore.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapstore/s3_snapstore.go#L106-L139) for S3). | `status.snapshots.fromSecret` of a `Backup` |
+
+### etcd
+
+| What they do | What relies on it |
+|---|---|
+| `UpgradeEtcdVersion` is on by default ([feature-gates.md](https://github.com/gardener/etcd-druid/blob/v0.39.2/docs/deployment/feature-gates.md#L26)) and selects the image `etcd-wrapper-next` ([image.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/utils/image.go#L40-L41)), v0.8.4 ([images.yaml](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/images/images.yaml#L8-L13)), which runs etcd 3.5.27 ([go.mod](https://github.com/gardener/etcd-wrapper/blob/v0.8.4/go.mod#L10)). | `versions.EtcdVersion`, the etcd of the tests and of a rehearsal |
+
+## A test or a gate checks these
+
+G2 and G3 are [gates](../../test/e2e/README.md), and the nightly is `TestEtcdDruidPatchUpgradeUnderAHeldTenant`.
+`TestOneMemberRestoredThroughDeltas` is one too, in `nightly-restore.yml`.
+
+### Names and schema
+
+| What they do | What relies on it | Checked by |
+|---|---|---|
+| The names that etcd-druid derives fit while a `ControlPlane`'s has 32 characters at most ([helper.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/api/core/v1alpha1/helper.go#L224-L246)). | the length of a `ControlPlane`'s name | `test/api/names_test.go` |
+| The schema of `Etcd` takes what a class renders. | the schema of `DatastoreClass` | `test/api/etcddruid_test.go` |
+| That schema takes no null, nor a store without `prefix` ([druid.gardener.cloud_etcds.yaml](https://github.com/gardener/etcd-druid/blob/v0.39.2/api/core/v1alpha1/crds/druid.gardener.cloud_etcds.yaml#L518-L519)), which an apply leaves of an object that it empties ([remove.go](https://github.com/kubernetes-sigs/structured-merge-diff/blob/v6.4.2/typed/remove.go#L171-L173)). | `applied`, which leaves empty objects out, and `HeldEmpty` | `TestAnObjectTheClassEmptiesWhileAnotherManagerHoldsItNamesThatManager` and `TestAStoreTheClassDropsWhileAnotherManagerHoldsItNamesThatManager` for null; nothing for a store without `prefix` |
+| That schema takes a store that a status cannot hold: any provider, and a prefix and an endpoint of any length ([store.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/api/core/v1alpha1/store.go#L13-L35)). | `unrecordable` | `TestAStoreTheStatusCannotHoldIsLeftOutAndSaid` for the provider and the container, `TestABackupWaitsWhileItsSourceNamesAStoreItsStatusCannotHold` for the prefix; nothing for the endpoint |
+| The sidecar parses schedules with robfig/cron v3.0.1 ([snapshotter.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/types/snapshotter.go#L68), [go.mod](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/go.mod#L23)). | the pattern of `CronSchedule` | `TestTheBackupSidecarParsesEveryAcceptedSchedule`, while `go.mod` names the same version |
+
+### Reconciles, checked
+
+| What they do | What relies on it | Checked by |
+|---|---|---|
+| Without its automatic reconcile, etcd-druid reconciles the spec of a new `Etcd`, or on request ([reconcile_spec.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcd/reconcile_spec.go#L200-L224)). | `RequestReconcile` | `make chart` for the setting, the nightly |
+| A spec reconcile writes a new run ID first, syncs the `Etcd` that this write returned ([reconcile_spec.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcd/reconcile_spec.go#L33-L42)), and removes the annotation once it has succeeded ([reconcile_complete.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcd/reconcile_complete.go#L44-L55)). | `served` | the nightly |
+| With leader election one etcd-druid reconciles at a time, so a new run ID is a later reconcile, and its Deployment shows which version serves. | `served` and `druidPending` | `make chart` for the setting, the nightly |
+| etcd-druid syncs the status of an `Etcd` every `etcdStatusSyncPeriod` and watches no StatefulSet ([reconciler.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcd/reconciler.go#L147)). | the poll of a rollout, and Lifecycle's settling time | `make chart`: both get one value |
+| A new etcd-druid renders anew every `Etcd` that it reconciles. | etcd-druid's version in the operator revision | the nightly |
+
+### Certificates and Services
+
+| What they do | What relies on it | Checked by |
+|---|---|---|
+| etcd-druid rolls the members only for a Secret of a new name, and the sidecar keeps the certificate that it started with. | PKI's generations of certificates | `TestDatastoreOnKind` |
+| The members are reached at etcd-druid's client and peer Services ([helper.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/api/core/v1alpha1/helper.go#L22-L30)). | the names in PKI's certificates | `internal/controller/pki/names_test.go` |
+| etcd and the sidecar reach each other at `<etcd>-local` ([builder.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/component/statefulset/builder.go#L626-L627)). | the names in PKI's certificates | every gate |
+| Unless a key is named, etcd-druid reads the CA under `ca.crt` for the members ([builder.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/component/statefulset/builder.go#L468)) and under `bundle.crt` for its own calls ([snapshot.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/compaction/snapshot.go#L87)). | `dataKey` in `render` | every gate |
+
+### Volumes, labels and ports
+
+| What they do | What relies on it | Checked by |
+|---|---|---|
+| etcd-druid names the volume claim template after the `Etcd` ([builder.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/component/statefulset/builder.go#L234)). | `ClaimOrdinal`, which finds the claims | `TestPhase1Gate` |
+| etcd-druid mounts a store's Secret from the `Etcd`'s namespace. | the copy `<cluster>-etcd-backup` | G3 |
+| The members carry etcd-druid's default labels and listen on 2380 and 8080 ([constants.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/common/constants.go#L55-L60)). | etcd's NetworkPolicy | every gate, G2 for three members |
+| The client Service selects the members by those labels and `app.kubernetes.io/component: etcd-statefulset` ([clientservice.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/component/clientservice/clientservice.go#L117)). | `ClientEgress` | every gate |
+| etcd-druid's own pods carry `gardener.cloud/role: etcd-druid` ([deployment.yaml](https://github.com/gardener/etcd-druid/blob/v0.39.2/charts/templates/deployment.yaml#L12-L19)). | etcd's NetworkPolicy | `make chart`, G3; nothing for an etcd-druid that a platform installs itself |
+| The compaction Job's pods carry those default labels, and the Job's name in `app.kubernetes.io/name` ([reconciler.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/compaction/reconciler.go#L716-L725)). | the policy `<cluster>-etcd-compaction` | `TestSnapshotCompaction` |
+| A copy Job's pods take the task's `podLabels` over etcd-druid's ([etcdcopybackupstask.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/api/core/v1alpha1/etcdcopybackupstask.go#L40-L42)). | the policy `<cluster>-etcd-copy` | `TestRestoreGate` |
+
+### Snapshots and restores, checked
+
+| What they do | What relies on it | Checked by |
+|---|---|---|
+| The holder of the full snapshot Lease is the last revision of the newest full snapshot, and never falls ([heartbeat.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/health/heartbeat/heartbeat.go#L200-L222)). | `FullSnapshotRevision` | G3 |
+| The sidecar and the compaction Job renew the Leases through the management API ([compactor.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/compactor/compactor.go#L170-L175)). | its ports in two policies | G3, `TestSnapshotCompaction` |
+| etcd-druid takes a snapshot on demand only while the `Etcd` is `Ready` ([ondemandsnapshot.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcdopstask/handler/ondemandsnapshot/ondemandsnapshot.go#L181-L188)), and the finished task names no revision ([etcdopstask.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/api/core/v1alpha1/etcdopstask.go#L137-L161)). | `resend`, which asks again | G3 |
+| A copy with `maxBackups: 1` takes one full snapshot with the deltas after it ([miscellaneous.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/miscellaneous/miscellaneous.go#L196-L214)), and only what the target lacks ([copier.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapshot/copier/copier.go#L127-L151)). | the copies of a `Backup` and of a restore | G3 |
+| A single member without valid data restores the newest full snapshot and the deltas after it ([initializer.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/initializer/initializer.go#L134-L145)). | a restore, and a tenant that lost its volume | G3, `TestOneMemberRestoredThroughDeltas` |
+| The sidecar restores under its own default names ([restorer.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/types/restorer.go#L20-L23)), so every restored member has the same cluster ID ([cluster.go](https://github.com/etcd-io/etcd/blob/v3.5.27/server/etcdserver/api/membership/cluster.go#L86-L100)). | `RestoredFromSnapshots` | `TestOnlyTheSidecarsNamesGiveTheClusterIDOfARestore` for etcd's part, `TestOneMemberRestoredThroughDeltas` for the sidecar's |
+| etcd-druid's `BackupReady` follows the renewals of the snapshot Leases ([check_backup_ready.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/health/condition/check_backup_ready.go#L34-L125)). | the condition `BackupReady` | G3 |
+| An `Etcd` goes once its objects are gone, not their pods ([reconcile_delete.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcd/reconcile_delete.go#L56-L72)), and its compaction Job goes after it, as its dependent ([reconciler.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/compaction/reconciler.go#L475-L489)). | the deletion, which waits for those pods and that Job | `TestDeletedTenantSnapshots` for the pods; nothing for the Job |

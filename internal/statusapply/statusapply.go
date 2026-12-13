@@ -3,7 +3,8 @@
 
 // Package statusapply writes a controller's part of an object's status with
 // server-side apply, and holds the rules of
-// docs/decisions/independent-controllers.md for the conditions it carries.
+// docs/decisions/independent-controllers.md and
+// docs/decisions/conditions-report-availability.md for the conditions it carries.
 // What generation a condition describes stays with its writer.
 package statusapply
 

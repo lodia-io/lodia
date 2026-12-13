@@ -223,6 +223,8 @@ func konnectivityRoute(cp string) string { return cp + "-konnectivity" }
 // whatever its ready says
 // (https://github.com/envoyproxy/gateway/blob/v1.9.3/internal/gatewayapi/route.go#L3374-L3383,
 // https://github.com/envoyproxy/gateway/blob/v1.9.3/api/v1alpha1/backendtrafficpolicy_types.go#L149-L155).
+// It is merged, so that a policy of the platform's on the Gateway stays in
+// force for the route.
 // @todo: remove, with its write and the kind's detection, once every Envoy Gateway release still supported upstream routes on ready (envoyproxy/gateway#10729) and the gateway gate pins one (todo.md).
 func konnectivityPolicy(cp *lodiav1alpha1.ControlPlane) *envoygateway.BackendTrafficPolicy {
 	name := konnectivityRoute(cp.Name)

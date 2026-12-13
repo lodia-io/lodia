@@ -3,24 +3,28 @@
 Why Lodia is built the way it is, for those who work on it.
 What it does is in [the docs](../README.md).
 
+Each file holds one decision as it stands now: what was decided, why, what was rejected, what follows, and where the code is.
+A change of mind changes the file, and git keeps the old text.
+
 ## The API
 
-- [one-controlplane-per-cluster](one-controlplane-per-cluster.md) — one `ControlPlane` is a whole cluster; operations are small objects beside it.
+- [one-controlplane-per-cluster](one-controlplane-per-cluster.md) — one `ControlPlane` is a whole tenant, and an operation on it is an object of its own.
 - [no-admission-webhooks](no-admission-webhooks.md) — the schema and admission policies check objects, so that an outage of Lodia blocks nothing.
-- [metrics-are-part-of-the-api](metrics-are-part-of-the-api.md) — metrics are built from `status`, and change by the API's rules.
+- [metrics-are-part-of-the-api](metrics-are-part-of-the-api.md) — a metric changes by the API's rules.
 
 ## Controllers
 
 - [independent-controllers](independent-controllers.md) — six controllers share one object and meet only through its conditions.
-- [tenant-resources-by-inventory](tenant-resources-by-inventory.md) — objects inside a tenant are applied with an inventory and pruned.
-- [one-client-for-a-tenant](one-client-for-a-tenant.md) — every request to a tenant goes through `internal/tenantclient`.
-- [tenant-clients-speak-http1](tenant-clients-speak-http1.md) — those clients speak HTTP/1.1 with few connections.
-- [one-client-for-a-store](one-client-for-a-store.md) — only `internal/objectstore` deletes in a bucket, and only under an object's own prefix.
+- [conditions-report-availability](conditions-report-availability.md) — a condition says whether a tenant works, and a refused change does not take that away.
+- [tenant-resources-by-inventory](tenant-resources-by-inventory.md) — objects inside a tenant are applied on a timer and pruned by an inventory.
+- [one-client-for-a-tenant](one-client-for-a-tenant.md) — every request to a tenant goes through one package, with bounds on the answer.
+- [tenant-clients-speak-http1](tenant-clients-speak-http1.md) — why those clients speak HTTP/1.1.
 
 ## The control plane's pods
 
 - [component-per-deployment](component-per-deployment.md) — each component runs in a Deployment of its own.
 - [control-plane-pods-locked-down](control-plane-pods-locked-down.md) — Pod Security `restricted`, and egress to named destinations only.
+- [control-plane-memory-limits](control-plane-memory-limits.md) — by default every container has a memory limit, and Go knows it.
 - [scheduler-configuration](scheduler-configuration.md) — kube-scheduler runs with a configuration file of Lodia's.
 - [audit](audit.md) — a tenant's audit policy is in its `ControlPlane`, and its events go to a container's log.
 - [control-plane-logs](control-plane-logs.md) — the platform's collector ships the logs, by names that Lodia promises.
@@ -28,19 +32,31 @@ What it does is in [the docs](../README.md).
 ## etcd and backups
 
 - [dedicated-etcd-by-default](dedicated-etcd-by-default.md) — an etcd for each tenant, run by etcd-druid.
+- [etcd-data-belongs-to-a-uid](etcd-data-belongs-to-a-uid.md) — a name that is used again never brings old data back.
 - [etcd-druid-behind-a-seam](etcd-druid-behind-a-seam.md) — only `internal/etcddruid` knows etcd-druid.
+- [etcd-druid-assumptions](etcd-druid-assumptions.md) — what to read again when etcd-druid's version is raised.
+- [backups-are-sealed](backups-are-sealed.md) — a key in etcd proves whose a copy is, and the encryption key stays out of the bucket.
 - [restore-replaces-the-source](restore-replaces-the-source.md) — a restored `ControlPlane` replaces the `Backup`'s source.
+- [one-client-for-a-store](one-client-for-a-store.md) — only `internal/objectstore` deletes in a bucket, and only under an object's own prefix.
 
 ## Networking
 
-- [api-exposure](api-exposure.md) — a shared Gateway by SNI is the default, and pods reach their API through a proxy on each node.
+- [api-exposure](api-exposure.md) — many tenants share a Gateway, which tells them apart by their hostnames.
+- [apiserver-proxy](apiserver-proxy.md) — pods reach their API through a proxy on each node, at a fixed address.
+- [konnectivity](konnectivity.md) — the API server reaches the nodes through their agents, and its rollout waits for them.
 - [nodes-join-with-kubeadm](nodes-join-with-kubeadm.md) — nodes join with plain `kubeadm`.
 
 ## Credentials
 
 - [who-is-trusted](who-is-trusted.md) — the platform is trusted, and a tenant's administrator is not.
-- [staged-credential-rotation](staged-credential-rotation.md) — a CA for each purpose, so that a routine rotation touches no node.
+- [a-ca-for-each-purpose](a-ca-for-each-purpose.md) — a CA for each purpose, so that a routine rotation touches no node.
+- [staged-credential-rotation](staged-credential-rotation.md) — a new CA is trusted before it signs, and the old one leaves last.
+- [trust-ends-with-a-restart](trust-ends-with-a-restart.md) — why the API server restarts when a certificate leaves its client bundle.
+- [rotations-run-from-secrets](rotations-run-from-secrets.md) — what a `CredentialRotation` asks stands in PKI's Secrets, so deleting it stops nothing.
+- [lost-keys-are-put-back](lost-keys-are-put-back.md) — a lost key is reported and put back, not made again.
+- [tokens-signed-by-a-sidecar](tokens-signed-by-a-sidecar.md) — `lodia-signer` signs ServiceAccount tokens, so a new key needs no restart.
 - [short-lived-kubeconfigs](short-lived-kubeconfigs.md) — people get kubeconfigs that expire.
+- [no-system-masters](no-system-masters.md) — Lodia's own rights in a tenant are ordinary role bindings.
 - [structured-authentication](structured-authentication.md) — OIDC through upstream's own `JWTAuthenticator`.
 - [kubelet-client-certificates](kubelet-client-certificates.md) — a platform may approve kubelets' certificates itself.
 - [service-account-issuer](service-account-issuer.md) — the issuer names no endpoint, so an address can change.
@@ -48,14 +64,18 @@ What it does is in [the docs](../README.md).
 
 ## Upgrades and outages
 
-- [upgrades-and-maintenance-windows](upgrades-and-maintenance-windows.md) — the order of an upgrade, and who waits for a window.
+- [upgrade-order](upgrade-order.md) — one minor at a time, and each part follows what already runs.
+- [upgrades-and-maintenance-windows](upgrades-and-maintenance-windows.md) — what waits for a window, and what rolls at once.
 - [rehearse-a-minor-step](rehearse-a-minor-step.md) — a minor upgrade is tried on a copy first.
+- [release-by-grant](release-by-grant.md) — a new release of Lodia reaches the tenants a few at a time.
+- [held-writes-by-dry-run](held-writes-by-dry-run.md) — how a tenant that waits finds out that a refusal has ended.
 - [controller-manager-hold](controller-manager-hold.md) — a broken link to the nodes evicts nothing.
 
 ## The project
 
 - [project-home](project-home.md) — the name, the license, the module and the API group.
-- [releases-and-support](releases-and-support.md) — how a release is built and signed, and what is supported.
+- [releases-and-support](releases-and-support.md) — how a release is cut, signed and verified.
+- [kubernetes-versions](kubernetes-versions.md) — which Kubernetes minors Lodia runs, and when one leaves.
 - [e2e-on-a-named-cluster](e2e-on-a-named-cluster.md) — end-to-end tests never run on the current kube context.
-- [documentation-site](documentation-site.md) — docs.lodia.io is built from `docs/`.
+- [documentation-site](documentation-site.md) — docs.lodia.io is built from `docs/`, one short page a question.
 - [todo-holds-what-waits](todo-holds-what-waits.md) — `todo.md` holds only what waits on a condition.

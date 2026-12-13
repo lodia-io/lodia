@@ -79,6 +79,8 @@ subjects:
 - {kind: ServiceAccount, name: konnectivity-agent, namespace: kube-system}
 {{- if .NodeProxy }}
 ---
+# An agent dials no server before it has counted their leases, so it counts
+# them at the public endpoint and not through the proxy on its node.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -160,6 +162,8 @@ spec:
         - --service-account-token-path=/var/run/secrets/tokens/konnectivity-agent-token
         - --count-server-leases
         - --lease-namespace=kube-public
+        # As often as the server allows, which cuts off an agent that pings more
+        # often. Less often, an idle timeout on the way could cut the tunnel.
         - --keepalive-time=30s
 {{- if .NodeProxy }}
         - --kubeconfig=/etc/konnectivity-agent/kubeconfig

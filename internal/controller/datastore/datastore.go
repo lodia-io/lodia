@@ -435,7 +435,7 @@ type pass struct {
 	// while the class waits for its grant or is held for its credentials.
 	copied, keep bool
 	// tried is what the pass's dry run of the grant's writes found, while
-	// DatastoreReady holds a refusal, and nil otherwise.
+	// DatastoreReady holds a refusal or is not True, and nil otherwise.
 	tried *trial
 	// held is the note on DatastoreReady of a class held or waiting for its
 	// generation, of a quota capped, and of a request that waits for

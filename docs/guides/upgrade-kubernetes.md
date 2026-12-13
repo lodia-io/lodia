@@ -20,7 +20,7 @@ kubectl -n team-a wait controlplane/prod-eu --timeout=30m \
 
 For a new minor version:
 
-1. It starts a copy of the API server at the new version and checks that the copy can read everything in the cluster.
+1. It starts a copy of the API server at the new version and checks that the copy can list your objects, [with a few exceptions](../concepts/rehearsed-upgrades.md#what-the-copy-cannot-find).
    Your cluster is not touched yet.
 2. It takes a `Backup`.
    Without a [bucket](../install/backups.md) it goes on without one, and then there is no way back.
@@ -78,5 +78,5 @@ For anything else, see [An upgrade is stuck](../runbooks/stuck-upgrade.md).
 ## Go back
 
 You can return to an older patch: turn automatic patches off and set it in `spec.version`.
-Kubernetes cannot go back to an older minor version.
+Lodia does not go back to an older minor version.
 [Replace the cluster](replace.md) with the `Backup` from step 2 instead.

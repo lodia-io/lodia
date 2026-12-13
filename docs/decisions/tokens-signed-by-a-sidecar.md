@@ -1,0 +1,36 @@
+# ServiceAccount tokens are signed by a sidecar, `lodia-signer`
+
+Decided 2026-10-25.
+
+## Decision
+
+- `lodia-signer` runs in each API server pod, and signs every ServiceAccount token that kube-apiserver asks it for, over a Unix socket.
+- It reads the Secret `<cp>-sa-keys`, which PKI writes: `signing.key` signs, and each `verify-*.pub` is only published, so that tokens of that key are accepted.
+  It takes up a changed Secret without a restart.
+- Neither kube-apiserver nor the controller manager gets a key.
+
+## Why
+
+- kube-apiserver reads a ServiceAccount key only at its start, so a new key would restart every API server.
+  Kubernetes lets an external signer do it instead, for that very reason ([KEP-740](https://github.com/kubernetes/enhancements/blob/master/keps/sig-auth/740-service-account-external-signing/README.md)).
+- The feature is on in every minor that Lodia runs, and cannot be turned off since 1.36 ([kube_features.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/features/kube_features.go#L1612-L1616)).
+
+## Rejected
+
+- **Several keys in files of kube-apiserver's own:** each step of a rotation would restart every API server.
+
+## Consequences
+
+- A rotation of the key, which is not built, needs three writes of that one Secret and no restart: publish the new key, sign with it, drop the old one.
+  Before the new key signs, every replica has to publish it, and [the public documents](public-discovery.md) for an hour.
+  Before the old one goes, the owner has to say so, since a token can live for a year.
+- Secrets of the type `kubernetes.io/service-account-token` stay empty: the controller manager fills them only with the key ([service_accounts.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/cmd/kube-controller-manager/app/service_accounts.go#L49-L52)).
+  `kubectl create token` takes their place.
+- The signer lets a token live for 8,760 hours at most, and the time that an old issuer stays accepted is counted from that ([service-account-issuer](service-account-issuer.md)).
+
+## Code
+
+- `cmd/lodia-signer`, `internal/signer` — the sidecar.
+  `TestRotationUnderARunningAPIServer` takes one kube-apiserver through all three steps.
+- `internal/sakeys` — what the Secret may hold.
+  Workloads reads it there, too, for the public documents.
