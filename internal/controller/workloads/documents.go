@@ -28,6 +28,7 @@ import (
 	"go.lodia.io/lodia/internal/admissionpolicy"
 	"go.lodia.io/lodia/internal/apistatus"
 	publicdiscovery "go.lodia.io/lodia/internal/discovery"
+	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/sakeys"
 )
 
@@ -344,20 +345,24 @@ func (r *Reconciler) documentsPolicy(ctx context.Context) (*admissionregistratio
 	return policy, binding, nil
 }
 
-// keySet is the key set of <cp>-sa-keys, or, with none, why it does not load,
-// empty while PKI has not written it. A set that does not load from the copy
-// is read again live, so that no copy decides it.
+// keySet is the key set of <cp>-sa-keys, or, with none, why there is none,
+// empty while PKI has not written it. A copy that does not load, or that
+// another owner keeps, is read again live, so that no copy decides it.
 func (r *Reconciler) keySet(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*sakeys.Set, string, error) {
 	key := client.ObjectKey{Namespace: cp.Namespace, Name: lodiav1alpha1.ServiceAccountKeysSecret.Name(cp.Name)}
 	secret := &corev1.Secret{}
 	if err := r.Secrets.Get(ctx, key, secret); err != nil {
 		return nil, "", client.IgnoreNotFound(err)
 	}
-	if set, err := sakeys.Load(secret.Data); err == nil {
+	if set, err := sakeys.Load(secret.Data); err == nil && ownership.ControlledElsewhere(secret, cp) == nil {
 		return set, "", nil
 	}
+	secret = &corev1.Secret{}
 	if err := r.Reader.Get(ctx, key, secret); err != nil {
 		return nil, "", client.IgnoreNotFound(err)
+	}
+	if owner := ownership.ControlledElsewhere(secret, cp); owner != nil {
+		return nil, fmt.Sprintf("%sSecret %s: %s %s (UID %s)", keeps, key.Name, owner.Kind, owner.Name, owner.UID), nil
 	}
 	set, err := sakeys.Load(secret.Data)
 	if err != nil {
