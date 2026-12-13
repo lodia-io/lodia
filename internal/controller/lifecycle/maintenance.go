@@ -29,7 +29,7 @@ const (
 
 // maintenance is what a pass grants of a pending change, and how the change
 // Lodia started in the tenant's slot of the fleet stands
-// (docs/decisions/upgrades-and-maintenance-windows.md).
+// (docs/decisions/release-by-grant.md).
 type maintenance struct {
 	// revision is target.operatorRevision after the pass.
 	revision          string
@@ -101,8 +101,7 @@ func fleetOf(cps []lodiav1alpha1.ControlPlane, cp *lodiav1alpha1.ControlPlane, n
 
 // pendingChanges is what the running operator may grant a tenant, each kind
 // granted at once on its own paths of rule 3, the revision also by rule 5,
-// and all of them in one slot by rule 8
-// (docs/decisions/upgrades-and-maintenance-windows.md).
+// and all of them in one slot by rule 8 (docs/decisions/release-by-grant.md).
 type pendingChanges struct {
 	revision bool
 	// patch is the version a patch update moves the target to.
@@ -300,7 +299,7 @@ func unrenderable(cp *lodiav1alpha1.ControlPlane, target string) string {
 
 // atOnce says whether a pending change is granted with no slot: the tenant has
 // no target yet, its owner's change is not taken up or upgrades it, or only
-// the grant brings it back to Ready (docs/decisions/upgrades-and-maintenance-windows.md).
+// the grant brings it back to Ready (docs/decisions/release-by-grant.md).
 func (f facts) atOnce(c change) bool {
 	cp := f.cp
 	progressing := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionProgressing)

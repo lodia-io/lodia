@@ -862,7 +862,9 @@ func (t *tenant) signs(ca, c *x509.Certificate) bool {
 }
 
 // appliedAt is when PKI last changed s, the time the API server keeps in PKI's
-// entry of its managed fields.
+// entry of its managed fields, and zero once somebody has cleared them. What
+// waits for that time then goes on at once: PKI does not write again what is
+// already right, so the entry would never come back.
 func appliedAt(s *corev1.Secret) time.Time {
 	for _, f := range s.ManagedFields {
 		if f.Manager == fieldManager && f.Operation == metav1.ManagedFieldsOperationApply && f.Time != nil {

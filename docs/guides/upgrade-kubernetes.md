@@ -78,5 +78,5 @@ For anything else, see [An upgrade is stuck](../runbooks/stuck-upgrade.md).
 ## Go back
 
 You can return to an older patch: turn automatic patches off and set it in `spec.version`.
-Kubernetes cannot go back to an older minor version.
+Lodia does not go back to an older minor version.
 [Replace the cluster](replace.md) with the `Backup` from step 2 instead.

@@ -79,6 +79,8 @@ subjects:
 - {kind: ServiceAccount, name: konnectivity-agent, namespace: kube-system}
 {{- if .NodeProxy }}
 ---
+# An agent dials no server before it has counted their leases, so it counts
+# them at the public endpoint and not through the proxy on its node.
 apiVersion: v1
 kind: ConfigMap
 metadata:

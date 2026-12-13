@@ -53,7 +53,7 @@ func (e *Engine) Render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.Dat
 
 // TLS is set on client, peer and backup-restore together: etcd-druid probes
 // the members over HTTPS only with backup.tls, while they serve HTTPS whenever
-// client TLS is on (docs/decisions/dedicated-etcd-by-default.md). The storage
+// client TLS is on. The storage
 // class and size come from the current Etcd once it exists: the first is
 // immutable in the Etcd, the second a StatefulSet field that cannot change in
 // place. Without one, the size is that of the smallest claim left, which the

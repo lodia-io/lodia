@@ -41,8 +41,7 @@ const (
 	// sampleTimeout bounds a pass, and a sample is served from its pass's
 	// start plus sampleTimeout until the next one is, so each stands
 	// sampleEvery whatever its pass took: an alert that holds for a minute
-	// then fires on two samples and never on one
-	// (docs/decisions/metrics-are-part-of-the-api.md).
+	// then fires on two samples and never on one.
 	sampleTimeout = 5 * time.Second
 
 	// etcdCallsTime is what a pass keeps of its deadline for MemberList and

@@ -1,5 +1,5 @@
 # apiserver-proxy, the node half of the in-cluster path of a gateway tenant and
-# of a loadBalancer tenant without an IP host (docs/decisions/api-exposure.md):
+# of a loadBalancer tenant without an IP host (docs/decisions/apiserver-proxy.md):
 # lodia-tunnel's addr and proxy, whose flags are in cmd/lodia-tunnel; proxy
 # wraps each connection in the tunnel in gateway mode and splices it to the
 # public endpoint otherwise. proxy is ready while a connection through its own
@@ -108,6 +108,8 @@ spec:
           capabilities:
             drop:
             - ALL
+        # Asked over the pod's own socket: in a rollout two pods listen on the
+        # address, and the other one could answer a probe that dials it.
         readinessProbe:
           exec:
             command:

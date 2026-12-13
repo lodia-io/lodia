@@ -79,7 +79,7 @@ func BackupSealKey(backup types.UID) string { return "/lodia.io/backups/" + stri
 // a write of the grant no dry run can try. Lifecycle stops a change on one,
 // and a writer held for the running operator revision tries the grant's
 // writes by dry run while its condition holds one
-// (docs/decisions/upgrades-and-maintenance-windows.md).
+// (docs/decisions/held-writes-by-dry-run.md).
 func Refusals() []string {
 	return []string{
 		lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere, lodiav1alpha1.ReasonAuthenticationInvalid,

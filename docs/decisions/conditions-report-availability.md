@@ -1,0 +1,43 @@
+# A readiness condition says whether a tenant works, not how far a change has come
+
+Decided 2026-10-30.
+
+## Decision
+
+- **A readiness condition is True while what it names serves.**
+  `APIServerReady` needs a ready pod of each component, and `DatastoreReady` etcd's quorum.
+  `ControllersLeading` needs a controller manager and a scheduler that lead.
+- **A rollout shows elsewhere:** in the counts in `status`, in the condition's message, and in `Progressing`.
+- **A refused change takes no availability away.**
+  While an API server refuses an object, or another owner keeps one, the condition keeps its status.
+  A True one takes the refusal's reason, and its message ends with the refusal.
+  It goes on describing the generation it had, so the edit does not read as taken up.
+  If what it reports does not exist yet, the refusal is the whole condition, and it is False.
+- **Lifecycle computes `Ready` from the others**, and nothing in it waits for a node.
+
+## Why
+
+- A rollout starts a new pod before it stops an old one, and never stops serving.
+  A `Ready` that dropped for it would report an outage that is not there.
+- Cluster API asks the same of a control plane's `Available` ([contract](https://github.com/kubernetes-sigs/cluster-api/blob/v1.14.3/docs/book/src/developer/providers/contracts/control-plane.md#L756-L759)).
+- A refusal waits for the platform or the owner to mend it while the tenant serves, so it must not page as an outage.
+  `Progressing` says that the change has failed, which has [an alert of its own](../operate/alerts.md#lodiaupgradefailed).
+
+## Rejected
+
+- **The addons' pods as a part of `Ready`:** they need a node and a CNI, and an owner joins nodes only once the control plane is `Ready`.
+  `AddonsAvailable` reports them.
+
+## Consequences
+
+- `Ready` can be True under the reason of a refusal.
+- What Lodia stops on purpose counts as available: the controller manager of a tenant that is [restored and not yet released](restore-replaces-the-source.md), or [held](controller-manager-hold.md).
+- No controller reads a message to decide something: the reason and the status say it all.
+  So a new refusal needs a reason of its own, and a place in `contract.Refusals`, or Lifecycle does not stop for it.
+
+## Code
+
+- `internal/statusapply` — `Refusing` and `Described`, with which every writer reports a refusal.
+- `internal/contract/names.go` — `Refusals`, the reasons that stand for one.
+- `internal/controller/lifecycle/lifecycle.go` — what `Ready` is made of, and in which order.
+  `TestReadyStaysTrueWhileTheWritersTakeAChangeUp` and `TestReadyTrueTakesTheFirstRefusalAmongItsInputs` hold it.

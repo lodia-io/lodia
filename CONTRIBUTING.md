@@ -47,10 +47,10 @@ helm install lodia charts/lodia -n lodia-system --create-namespace \
 ## Docs
 
 - A page is for someone who runs Lodia: one task or one question, in plain words and short sentences.
-  `go test ./test/docs` fails on a sentence of more than 30 words and on a page of more than 700.
+  `go test ./test/docs` fails on a sentence of more than 30 words and on a page of more than 700, the decisions included.
 - Each fact once, in its home, and a link to it elsewhere.
   A field's home is its comment in `api/v1alpha1`, and a reason's is [`docs/decisions/`](docs/decisions/README.md).
-- In a decision every claim about Kubernetes or a neighbour carries a source.
+- A decision says what was decided, why, what was rejected and what follows, as it stands now, and every claim in it about Kubernetes or a neighbour carries a source.
 - Markdown uses one sentence per line.
 - `make site` builds docs.lodia.io into `work/docs/site` and fails on a link that leads nowhere.
 
@@ -77,7 +77,7 @@ A release is two signed annotated tags at one commit, `v<version>` and `api/v<ve
    `site.yml` publishes docs.lodia.io once `release.yml` has succeeded.
 5. Move the version on the front page, in [`lodia-io/lodia.io`](https://github.com/lodia-io/lodia.io).
 
-The four packages `lodia`, `lodia-signer`, `lodia-tunnel` and `charts/lodia` take the repository's visibility, public, when a run's push creates them ([releases-and-support](docs/decisions/releases-and-support.md)).
+The four packages `lodia`, `lodia-signer`, `lodia-tunnel` and `charts/lodia` take the repository's visibility, public, when a run's push creates them ([GitHub's docs](https://github.com/github/docs/blob/d7487f5debb5a5a2a6e65e6f9fa539266f5f8db6/content/packages/managing-github-packages-using-github-actions-workflows/publishing-and-installing-a-package-with-github-actions.md?plain=1#L60-L62)).
 A run that finds any of them private stops at the anonymous pull: make it public in its package settings (Danger Zone, Change visibility), then re-run the job on the same tag.
 The chart is reproducible, so the re-run pushes the chart digest the first run pushed.
 

@@ -226,6 +226,9 @@ spec:
         {{- end }}
     {{- end }}
 ---
+{{- /* The server trusts a document by its age against this policy's and its
+binding's, which an edit in place leaves as it is: a stricter rule that stored
+documents have to meet needs both made again. */}}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:

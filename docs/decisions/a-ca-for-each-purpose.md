@@ -1,0 +1,50 @@
+# A tenant has a CA for each purpose
+
+Decided 2026-10-25.
+
+## Decision
+
+| CA | What it signs | Who trusts it | Life |
+|---|---|---|---|
+| cluster CA | what the control plane serves with, and the certificate that the API server shows to kubelets | every client and every node | 10 years |
+| client CA | the certificates of Lodia, the components and the admin kubeconfig, and the kubelet signer | the API server | 5 years |
+| kubelet signer | the kubelets' client certificates | the API server | a year |
+| request CA | the kubeconfigs of [`KubeconfigRequest`s](short-lived-kubeconfigs.md) | the API server | a year |
+| front-proxy CA | what the API server shows to extension API servers | the API server and extension API servers | 5 years |
+| etcd CA | etcd's certificates, and the API server's one for etcd | etcd and the API server | 5 years |
+| tunnel CA | what the nodes and Lodia show to [the tunnel](apiserver-proxy.md) behind a Gateway | the tunnel | 5 years |
+
+Each is a root of its own, but for the kubelet signer, which the client CA signs.
+The signer is also the only CA whose key is in a pod, the controller manager's.
+
+## Why
+
+- A routine rotation must not touch a node.
+  The CA that a node trusts is in files that `kubeadm join` wrote, and only the node's owner can change them.
+  So that CA signs nobody who signs in to the API server, and all their certificates can be replaced without it.
+  HyperShift splits them, too ([HyperShift](https://github.com/openshift/hypershift/blob/main/docs/content/how-to/pki/control-plane-certificates.md)).
+- A CA that another one has signed is accepted wherever that one is trusted, so each is a root.
+
+## Rejected
+
+- **One CA for servers and clients**, as [kubeadm](https://kubernetes.io/docs/setup/best-practices/certificates/) has it: to replace any identity, every node would need a new CA.
+- **The client CA's key in the controller manager**, as [kubeadm](https://github.com/kubernetes/kubernetes/blob/v1.37.3/cmd/kubeadm/app/phases/controlplane/manifests.go#L357-L360) does it, too: whoever breaks into that pod could sign for as long as the CA lives.
+
+## Consequences
+
+- **The kubelet signer can sign anybody, an administrator too.**
+  The API server takes the user and the groups from any certificate that chains to its bundle ([x509.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/apiserver/pkg/authentication/request/x509/x509.go#L288-L310)).
+  To take a leaked signer out of the bundle is not enough: a client may send the signer's certificate along, and the client CA stands behind it.
+  Only a rotation of the client CA with `Revoke` ends it.
+- **The API server's certificate for kubelets comes from the cluster CA on purpose.**
+  A kubelet checks it against the only CA that it knows, the one from its join.
+- No CA signs what a kubelet serves with, so `serverTLSBootstrap` stays off.
+- Certificates, the kubelet signer and the request CA are renewed at two thirds of their life.
+  The other CAs wait for a person, so `CAValidityAcceptable` warns a year ahead.
+- etcd's certificates are renewed together, as Secrets with new names, since etcd-druid restarts no member for new content under an old name ([etcd-druid-behind-a-seam](etcd-druid-behind-a-seam.md)).
+
+## Code
+
+- `internal/controller/pki/secrets.go` — `issue` says which CA signs what.
+  `TestEveryCertificateVerifiesAgainstItsCA` and `TestNoSecretButTheCAKeysAndTheKubeletSignerHoldsACAKey` hold it.
+- `internal/operator/operator.go` — how long each lives.

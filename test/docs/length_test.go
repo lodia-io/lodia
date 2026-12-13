@@ -1,8 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package docs holds the pages of docs.lodia.io to a length that a person
-// reads.
+// Package docs holds the pages of docs/, the decisions included, to a length
+// that a person reads.
 package docs
 
 import (
@@ -18,6 +18,9 @@ const (
 	maxSentence  = 30
 	maxPage      = 700
 	maxReference = 2000
+
+	// assumptions is a list to look things up in, beside the decisions.
+	assumptions = "decisions/etcd-druid-assumptions.md"
 )
 
 var (
@@ -31,7 +34,7 @@ var (
 func TestAPageIsShortEnoughToRead(t *testing.T) {
 	for name, page := range pages(t) {
 		limit := maxPage
-		if strings.HasPrefix(name, "reference/") {
+		if strings.HasPrefix(name, "reference/") || name == assumptions {
 			limit = maxReference
 		}
 		words := 0
@@ -48,7 +51,7 @@ func TestAPageIsShortEnoughToRead(t *testing.T) {
 	}
 }
 
-// pages are the pages of the site that a person writes, by their path in docs/.
+// pages are the pages that a person writes, by their path in docs/.
 func pages(t *testing.T) map[string]string {
 	t.Helper()
 	root := filepath.Join("..", "..", "docs")
@@ -62,7 +65,7 @@ func pages(t *testing.T) map[string]string {
 			return err
 		}
 		name = filepath.ToSlash(name)
-		if entry.IsDir() || filepath.Ext(name) != ".md" || strings.HasPrefix(name, "decisions/") || name == "reference/api.md" {
+		if entry.IsDir() || filepath.Ext(name) != ".md" || name == "reference/api.md" {
 			return nil
 		}
 		raw, err := os.ReadFile(file)

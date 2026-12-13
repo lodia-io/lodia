@@ -56,7 +56,7 @@ const (
 
 // BackupReconciler seals a Backup in its source's etcd and copies the source's
 // snapshots under the Backup's own prefix
-// (docs/decisions/restore-replaces-the-source.md).
+// (docs/decisions/backups-are-sealed.md).
 type BackupReconciler struct {
 	client.Client
 	// Reader reads the API server: the Backup in every pass, the full

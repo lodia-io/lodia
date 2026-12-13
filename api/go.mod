@@ -4,6 +4,8 @@ go 1.26.0
 
 toolchain go1.27.4
 
+// The oldest minor that Lodia runs, so that an importer keeps its client-go; it
+// moves by hand (docs/decisions/kubernetes-versions.md).
 require (
 	k8s.io/api v0.35.0
 	k8s.io/apimachinery v0.35.0

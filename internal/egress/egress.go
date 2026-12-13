@@ -35,7 +35,8 @@ type Network struct {
 }
 
 // Default is the network section the operator runs with when its file sets
-// none.
+// none. 443 is the kubernetes Service's port, for an engine that checks a rule
+// before the address is rewritten, and 6443 the API server's own.
 func Default() Network {
 	return Network{DNSPorts: []int32{53}, ManagementAPIPorts: []int32{443, 6443}}
 }

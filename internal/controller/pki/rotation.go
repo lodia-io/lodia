@@ -329,7 +329,9 @@ func readReplaced(key *corev1.Secret) []*x509.Certificate {
 // where that Secret holds no CA's certificate but the staged CA's, the valid
 // roots of the stored bundle other than the staged CA that are no request CAs,
 // whatever their subject, since a client CA of the owner's own is not named as
-// PKI's are; and nothing of a CA that expired. It never takes the staged CA.
+// PKI's are; and nothing of a CA that expired. It never takes the staged CA: a
+// CA recorded as its own predecessor would push the old one and the signer in
+// use out of the bundle at once, and every node would be refused.
 func (t *tenant) replacedBy(key *corev1.Secret, staged *x509.Certificate) []*x509.Certificate {
 	valid := func(c *x509.Certificate) bool { return !t.now.Before(c.NotBefore) && t.now.Before(c.NotAfter) }
 	if own, err := certs.ParseCerts(data(key, lodiav1alpha1.TLSCertKey)); err == nil && len(own) == 1 && own[0].IsCA && bytes.Equal(own[0].RawIssuer, own[0].RawSubject) && !own[0].Equal(staged) {

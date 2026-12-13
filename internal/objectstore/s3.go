@@ -174,6 +174,8 @@ func deleteS3(ctx context.Context, location Location, credentials Credentials) (
 		return Progress{}, err
 	}
 	bucket, prefix := location.Bucket, location.Prefix+"/"
+	// Its root is not checked as the listings' are: SeaweedFS 3.59 answers with a
+	// listing of objects, and is right when read as a bucket without versions.
 	versioning, err := client.GetBucketVersioning(ctx, &s3.GetBucketVersioningInput{Bucket: &bucket})
 	if err != nil {
 		return done(ctx, Progress{}, err)

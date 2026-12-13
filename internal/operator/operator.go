@@ -346,7 +346,7 @@ func Metrics(reader client.Reader, elected <-chan struct{}, in Inputs, sources *
 
 // newLifecycle settles a change Lodia started for as long as Health takes to
 // turn Reachable False and etcd-druid to sync a member's loss into
-// DatastoreReady (docs/decisions/upgrades-and-maintenance-windows.md).
+// DatastoreReady (docs/decisions/release-by-grant.md).
 func newLifecycle(c client.Client, reader client.Reader, cfg Config, statusSync time.Duration, revision string) *lifecycle.Reconciler {
 	return &lifecycle.Reconciler{
 		Client: c, Reader: reader, Clock: clock.RealClock{}, Revision: revision,

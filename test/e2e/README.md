@@ -47,7 +47,7 @@ The suite leaves the chart installed.
   The write loop sends, at the same rates, a merge patch of the ConfigMap `apiloop-write/apiloop` with the data the suite created it with, so no request changes it: kube-apiserver runs the validating webhooks on the patched object ([store.go](https://github.com/kubernetes/apiserver/blob/v0.37.3/pkg/registry/generic/registry/store.go#L837-L843)) and its storage then writes nothing, since the object is what etcd holds ([store.go](https://github.com/kubernetes/apiserver/blob/v0.37.3/pkg/storage/etcd3/store.go#L562-L575)).
   Every write of a ConfigMap in that namespace goes through a `failurePolicy: Fail` validating webhook: agnhost's `webhook`, pinned by digest as `web` is, on the joined node behind a Service, with a serving pair the test makes, whose `/configmaps` allows every ConfigMap but one with a key the loop does not write ([configmap.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/test/images/agnhost/webhook/configmap.go#L36-L74)).
   kube-apiserver reaches the Service through konnectivity's `cluster` egress, so every write needs a tunnel from the serving replica's konnectivity-server to an agent.
-  They follow an answer's `Retry-After` once, as client-go does ([with_retry.go](https://github.com/kubernetes/client-go/blob/v0.37.1/rest/with_retry.go#L308-L318)), which a draining API server sends ([api-exposure](../../docs/decisions/api-exposure.md)).
+  They follow an answer's `Retry-After` once, as client-go does ([with_retry.go](https://github.com/kubernetes/client-go/blob/v0.37.1/rest/with_retry.go#L308-L318)), which a draining API server sends ([waitgroup.go](https://github.com/kubernetes/kubernetes/blob/v1.37.1/staging/src/k8s.io/apiserver/pkg/server/filters/waitgroup.go#L79-L96)).
   They retry nothing else, since client-go would also retry a GET whose connection broke, which hides a lost request ([request.go](https://github.com/kubernetes/client-go/blob/v0.37.1/rest/request.go#L1066-L1078)).
   Each loop prints each failure, numbered, and, every second, its counts.
   Between the counts before the change and the first each loop reports more than 6 seconds after the old pod is gone, past the 5 seconds a request may take, the suite wants no request failed, no answer with an empty slice, and answers to at least 95% of the requests the rate sends, and it logs how many followed a `Retry-After`.
@@ -169,7 +169,7 @@ The four become eligible within one second, so the order by `target.scheduleTime
 ## Nightly: etcd-druid upgraded across a patch
 
 `TestEtcdDruidPatchUpgradeUnderAHeldTenant` (`make e2e-maintenance E2E_MAINTENANCE_TEST=TestEtcdDruidPatchUpgradeUnderAHeldTenant`), in the build tag of G5, runs every night in [`nightly-etcd-druid.yml`](../../.github/workflows/nightly-etcd-druid.yml), on demand, and on a pull request that changes the workflow or the test.
-It runs the handshake of the Datastore controller with etcd-druid, `requestReconcile` in [`datastore.go`](../../internal/controller/datastore/datastore.go), against two releases of etcd-druid, which no other test does.
+It runs the handshake of the Datastore controller with etcd-druid, `RequestReconcile` in [`handshake.go`](../../internal/etcddruid/handshake.go), against two releases of etcd-druid, which no other test does.
 
 The chart pins etcd-druid v0.39.2.
 The test names that release and the one before it, v0.39.1 by its image index digest, each with the sidecars it renders: etcd-wrapper v0.8.3 and etcdbrctl v0.45.2 at v0.39.1 ([images.yaml](https://github.com/gardener/etcd-druid/blob/v0.39.1/internal/images/images.yaml#L8-L25)), v0.8.4 and v0.45.3 at v0.39.2 ([images.yaml](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/images/images.yaml#L8-L25)).
@@ -184,7 +184,7 @@ The test fails when the chart pins another release than the one it names.
    The Deployment then asks for v0.39.2 and still runs v0.39.1, the state a rollout passes through, held so that the wait for the rollout, and not the order of the steps, keeps the request back.
    The operator restarts with the new `--etcd-druid-version`, and the tenant is `WaitingForWindow` at revision A in every part for 2 minutes: the `Etcd` carries no `druid.gardener.cloud/operation`, its request annotation and the member pod are those of step 1, and no status of the tenant was seen with `Ready` other than True.
 3. The tenant's window is edited to hold now.
-   An edit of `spec` grants the pending revision, B, at once ([upgrades-and-maintenance-windows](../../docs/decisions/upgrades-and-maintenance-windows.md)), and this one changes nothing the Datastore controller renders.
+   An edit of `spec` grants the pending revision, B, at once ([release-by-grant](../../docs/decisions/release-by-grant.md)), and this one changes nothing the Datastore controller renders.
    For a minute, with the Deployment still paused, etcd-druid is asked for nothing and `status.datastore.operatorRevision` stays A.
 4. The Deployment is resumed.
    The tenant reports every part at B, `Ready` and `Idle`, within 10 minutes, and stays so for 30 seconds.
@@ -459,7 +459,7 @@ A, both nodes cut:
 B, one node cut, once the tenant has recovered:
 
 6. The Lease is never `lodia`'s and `ControllerManagerHeld` stays False, `NotHeld`.
-7. The node turns `Ready=Unknown` between 49.6 seconds and 70 seconds after the cut: the grace period of 60 seconds, less the 10.4 seconds by which the last renewal can precede the cut, and 10 seconds for the two periods of the node monitor, which sees a renewal up to a period late and marks the node on its next pass ([node_lifecycle_controller.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/controller/nodelifecycle/node_lifecycle_controller.go#L952-L962); [the margin](../../docs/decisions/controller-manager-hold.md#decision)).
+7. The node turns `Ready=Unknown` between 49.6 seconds and 70 seconds after the cut: the grace period of 60 seconds, less the 10.4 seconds by which the last renewal can precede the cut, and 10 seconds for the two periods of the node monitor, which sees a renewal up to a period late and marks the node on its next pass ([node_lifecycle_controller.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/controller/nodelifecycle/node_lifecycle_controller.go#L952-L962); [the margin](../../docs/decisions/controller-manager-hold.md#why)).
    It carries `node.kubernetes.io/unreachable:NoExecute` within 10 seconds of that.
 8. Its `web` pods are deleted 300 seconds, 15 either way, after the taint, and replaced by pods that run on the other node within a minute.
    The DaemonSet pods of the node and the `web` pods of the other one are not deleted.

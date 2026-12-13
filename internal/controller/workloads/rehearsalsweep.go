@@ -61,7 +61,9 @@ const (
 	maxFindings = 5
 
 	discoveryAccept = "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList"
-	tableAccept     = "application/json;as=Table;v=v1;g=meta.k8s.io"
+	// tableAccept asks for rows without their objects: 500 objects with 256 KiB
+	// of annotations each would pass tenantclient.MaxResponseBytes.
+	tableAccept = "application/json;as=Table;v=v1;g=meta.k8s.io"
 )
 
 var (

@@ -1,0 +1,43 @@
+# Lodia runs the Kubernetes minors that upstream maintains
+
+Decided 2026-10-25.
+
+## Decision
+
+- A release of Lodia carries a table of the minors that it runs, with their images, their newest patch and [the end of their support](../reference/versions.md).
+  Upstream maintains [three at a time](https://kubernetes.io/releases/).
+- A tenant may run any patch of those minors.
+  The newest patch is only what automatic updates go to.
+- The first release after a minor's end drops it, but can still render it, so that its tenants can upgrade.
+  Not built: no minor has left the table yet ([todo](../../todo.md#releases-and-tooling)).
+- The management cluster runs Kubernetes 1.35 or newer.
+- The API module requires `k8s.io/api` of the oldest minor in the table, not of the newest.
+
+## Why
+
+- A minor without security fixes is one that nobody should run, and each costs a column of tests.
+- Lodia has to see when the last old pod is gone, for example between the two rollouts of a change of ServiceAccount issuer.
+  A Deployment counts the pods that terminate by default only [from 1.35](https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/features/kube_features.go#L1554-L1557).
+- Whoever imports the API types brings a `client-go` of their own, and Go builds with [the highest version](https://go.dev/ref/mod#minimal-version-selection) that any module asks for.
+  A newer `k8s.io/api` can break an older `client-go`: 0.37 dropped a package that the `client-go` of 0.36 [imports](https://github.com/kubernetes/client-go/blob/v0.36.3/kubernetes/scheme/register.go#L69).
+
+## Rejected
+
+- **More minors than upstream:** more tests, for versions that get no fixes.
+- **A forced upgrade at the end of support:** it could come as a setting of the operator, off by default.
+  For now Lodia only warns.
+
+## Consequences
+
+- A new minor is a release of Lodia: a row in the table, and modules of its own under `test/auditpolicy` and `test/schedulerconfig`, which the tests ask for.
+- Renovate moves the patches and konnectivity.
+  CoreDNS moves by hand, since it is kubeadm's pin for the minor.
+- The `k8s.io/api` of `api/go.mod` moves by hand too, once its minor leaves the table.
+  No test notices if something raises it.
+- Whoever changes the table also looks through the `@todo`s that wait for a Kubernetes release.
+
+## Code
+
+- `internal/versions/versions.go` — the table.
+- `test/docs/reference_test.go` — the documented table is the same.
+- `api/go.mod` and `.github/renovate.json5` — the floor of the API module, which Renovate leaves alone.

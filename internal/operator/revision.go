@@ -17,10 +17,11 @@ import (
 const maxRevisionLength = 128
 
 // Revision is the operator revision, "<version>+<digest>"
-// (docs/decisions/upgrades-and-maintenance-windows.md). The configuration's
+// (docs/decisions/release-by-grant.md). The configuration's
 // sections a render reads go in by encoding/json, which sorts a map's keys,
 // follows pointers and writes a quantity in its canonical form, so that equal
-// values give one digest at every start.
+// values give one digest at every start. Served is left out: a tenant that
+// waits for the Gateway API would wait for its window too.
 func (in Inputs) Revision() (string, error) {
 	if in.Version == "" {
 		return "", errors.New("the operator was built without a version: set VERSION when building it with ko")

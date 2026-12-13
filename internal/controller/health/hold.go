@@ -51,11 +51,10 @@ const (
 	releaseLease
 )
 
-// row is what selectRow decides, a row of the table in
-// docs/decisions/controller-manager-hold.md: what the pass writes in the
-// tenant, and what it reports once that is written. A nil condition applies
-// nothing. silent and counted are status.health's, when counts says the row
-// has a list to count from.
+// row is what selectRow decides, one of the rows numbered there, by which the
+// tests are named: what the pass writes in the tenant, and what it reports once
+// that is written. A nil condition applies nothing. silent and counted are
+// status.health's, when counts says the row has a list to count from.
 type row struct {
 	write           leaseWrite
 	condition       *metav1.Condition
@@ -126,7 +125,7 @@ func (r *NodesReconciler) readLease(ctx context.Context, t *tenant, s *sampling)
 	return lease, nil
 }
 
-// selectRow selects the first row of that table that matches. A pass that gets here with no
+// selectRow selects the first row that matches. A pass that gets here with no
 // list of the node Leases behind it, or with a list stopped at a bound,
 // restarts the clock and clears the count towards the release, whichever row
 // follows; a hold with no list goes on renewing, and one beyond a bound ends.
@@ -137,9 +136,9 @@ func (r *NodesReconciler) selectRow(ctx context.Context, cp *lodiav1alpha1.Contr
 	}
 	if readErr != nil {
 		if !access(cp) {
-			return row{condition: held(cp, lodiav1alpha1.ReasonWaitingForAccess, accessNotTrue)}, nil
+			return row{condition: held(cp, lodiav1alpha1.ReasonWaitingForAccess, accessNotTrue)}, nil // row 1
 		}
-		return row{}, nil
+		return row{}, nil // row 2
 	}
 	if lease != nil {
 		if version := versionOf(lease.Metadata.ResourceVersion); s.leader.version != version {
@@ -152,32 +151,32 @@ func (r *NodesReconciler) selectRow(ctx context.Context, cp *lodiav1alpha1.Contr
 	case cp.Spec.Health != nil && !ptr.Deref(cp.Spec.Health.HoldControllerManager, true):
 		disabled := held(cp, lodiav1alpha1.ReasonDisabled, "spec.health.holdControllerManager is false")
 		if ours {
-			return row{write: releaseLease, condition: disabled}, nil
+			return row{write: releaseLease, condition: disabled}, nil // row 3
 		}
-		return row{condition: disabled}, nil
+		return row{condition: disabled}, nil // row 4
 	case stop != "":
 		beyond := held(cp, lodiav1alpha1.ReasonTooManyNodes, stop+": Lodia does not count this tenant's nodes")
 		if ours {
-			return row{write: releaseLease, condition: beyond}, nil
+			return row{write: releaseLease, condition: beyond}, nil // row 5
 		}
-		return row{condition: beyond}, nil
+		return row{condition: beyond}, nil // row 6
 	case !access(cp):
 		if ours {
-			return row{write: renewLease, condition: nodesSilent(cp, accessNotTrue+keepsHolding)}, nil
+			return row{write: renewLease, condition: nodesSilent(cp, accessNotTrue+keepsHolding)}, nil // row 7
 		}
-		return row{condition: held(cp, lodiav1alpha1.ReasonWaitingForAccess, accessNotTrue)}, nil
+		return row{condition: held(cp, lodiav1alpha1.ReasonWaitingForAccess, accessNotTrue)}, nil // row 8
 	case !listed:
 		const failed = "the Leases of " + corev1.NamespaceNodeLease + " could not be listed"
 		if ours {
-			return row{write: renewLease, condition: nodesSilent(cp, failed+keepsHolding)}, nil
+			return row{write: renewLease, condition: nodesSilent(cp, failed+keepsHolding)}, nil // row 9
 		}
-		return row{condition: held(cp, lodiav1alpha1.ReasonNotHeld, failed)}, nil
+		return row{condition: held(cp, lodiav1alpha1.ReasonNotHeld, failed)}, nil // row 10
 	case s.listedAt.IsZero():
 		const notListed = "the nodes are not listed yet"
 		if ours {
-			return row{write: renewLease, condition: nodesSilent(cp, notListed+keepsHolding)}, nil
+			return row{write: renewLease, condition: nodesSilent(cp, notListed+keepsHolding)}, nil // row 11
 		}
-		return row{condition: held(cp, lodiav1alpha1.ReasonNotHeld, notListed)}, nil
+		return row{condition: held(cp, lodiav1alpha1.ReasonNotHeld, notListed)}, nil // row 12
 	}
 	began := now
 	if ours && lease.Spec.AcquireTime != nil {
@@ -197,7 +196,7 @@ func (r *NodesReconciler) selectRow(ctx context.Context, cp *lodiav1alpha1.Contr
 		s.below = time.Time{}
 		share += ", at or above " + percent
 		if ours {
-			return decide(renewLease, nodesSilent(cp, share+holds))
+			return decide(renewLease, nodesSilent(cp, share+holds)) // row 13
 		}
 		if holder != "" && !s.expired(lease, now) {
 			pod, err := r.podOfControlPlane(ctx, cp, holder)
@@ -205,24 +204,24 @@ func (r *NodesReconciler) selectRow(ctx context.Context, cp *lodiav1alpha1.Contr
 				return row{}, fmt.Errorf("list the pods of the ControlPlane: %w", err)
 			}
 			if !pod {
-				return row{condition: held(cp, lodiav1alpha1.ReasonHoldBlocked, share+", but "+quoted(holder)+" holds Lease "+contract.LeaderElectionNamespace+"/"+contract.ControllerManagerLease)}, nil
+				return row{condition: held(cp, lodiav1alpha1.ReasonHoldBlocked, share+", but "+quoted(holder)+" holds Lease "+contract.LeaderElectionNamespace+"/"+contract.ControllerManagerLease)}, nil // row 15
 			}
 		}
-		return decide(takeLease, nodesSilent(cp, share+holds))
+		return decide(takeLease, nodesSilent(cp, share+holds)) // row 14
 	}
 	if counted < 2 {
 		share += "; fewer than 2 are counted"
 	}
 	if !ours {
-		return row{condition: held(cp, lodiav1alpha1.ReasonNotHeld, share)}, nil
+		return row{condition: held(cp, lodiav1alpha1.ReasonNotHeld, share)}, nil // row 18
 	}
 	if s.below.IsZero() && trusted {
 		s.below = now
 	}
 	if !s.below.IsZero() && now.Sub(s.below) >= r.ReleaseAfter {
-		return decide(releaseLease, held(cp, lodiav1alpha1.ReasonNotHeld, share))
+		return decide(releaseLease, held(cp, lodiav1alpha1.ReasonNotHeld, share)) // row 17
 	}
-	return decide(renewLease, nodesSilent(cp, share+", below "+percent+holds+" until they have been back for "+r.ReleaseAfter.String()))
+	return decide(renewLease, nodesSilent(cp, share+", below "+percent+holds+" until they have been back for "+r.ReleaseAfter.String())) // row 16
 }
 
 const (
