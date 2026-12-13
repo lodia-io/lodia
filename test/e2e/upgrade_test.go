@@ -199,12 +199,15 @@ func TestMinorUpgradeGate(t *testing.T) {
 			}
 			return ctx
 		}).
-		Assess("the upgrade ends with every part at the new version, the older node kept, and no loop lost a request", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("the upgrade ends with every part at the new version and the older node kept, Ready stayed True, and no loop lost a request", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			until(ctx, t, 10*time.Minute, "the upgrade ends", func(ctx context.Context) error {
 				return upgradeEnded(ctx, k8s, key, upgradeTo)
 			})
 			end := time.Now()
 			history.log(t, start, end)
+			if gap := history.longestNotTrue(lodiav1alpha1.ConditionReady, start, end); gap > 0 {
+				t.Errorf("Ready was not True for %s of the upgrade", gap)
+			}
 			after, logs := readLoopsPast(ctx, t, end, loops)
 			checkLoops(t, loops, before, after, logs)
 			stopLoops(ctx, t, loops)

@@ -30,6 +30,10 @@ import (
 const (
 	slicePath = "/apis/discovery.k8s.io/v1/namespaces/default/endpointslices/kubernetes"
 	// test/e2e creates the ConfigMap with this data, so that no patch changes it.
+	// kube-apiserver calls the webhooks for such a patch all the same
+	// (https://github.com/kubernetes/apiserver/blob/v0.37.3/pkg/registry/generic/registry/store.go#L837-L843),
+	// and writes nothing to etcd
+	// (https://github.com/kubernetes/apiserver/blob/v0.37.3/pkg/storage/etcd3/store.go#L562-L575).
 	writePatch    = `{"data":{"apiloop":"unchanged"}}`
 	maxFailedBody = 4096
 )
@@ -130,6 +134,8 @@ func clients(cfg *rest.Config) (*http.Client, *http.Client, error) {
 		if err != nil {
 			return nil, nil, err
 		}
+		// Not client-go's client: that repeats a GET whose connection broke, which would hide a lost request
+		// (https://github.com/kubernetes/client-go/blob/v0.37.1/rest/request.go#L1066-L1078).
 		made = append(made, &http.Client{Transport: authenticated})
 	}
 	return made[0], made[1], nil
