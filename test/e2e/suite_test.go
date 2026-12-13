@@ -52,7 +52,7 @@ var (
 	testenv  env.Environment
 	root     = filepath.Join("..", "..")
 	chart    = filepath.Join(root, "charts", "lodia")
-	examples = filepath.Join(root, "docs", "api", "examples")
+	examples = filepath.Join(root, "docs", "examples")
 )
 
 var beforeLodia []env.Func

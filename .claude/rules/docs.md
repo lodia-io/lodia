@@ -1,0 +1,21 @@
+---
+paths:
+  - "docs/**"
+  - "mkdocs.yml"
+  - "hack/apidocs/**"
+  - "hack/site/**"
+  - "hack/sitelinks/**"
+  - "test/docs/**"
+---
+
+# The documentation
+
+- A page is for someone who runs Lodia, perhaps at night with an alert: one task or one question, what to type first, and how to see that it worked.
+- It leaves out how Lodia does it inside, which controller writes what, measurements, lists of tests and reasons: the code, the tests, commit messages and `docs/decisions/` hold those.
+- Plain words and short sentences: `test/docs` fails on a sentence of more than 30 words and on a page of more than 700.
+- A change replaces text: when a page grows, something in it goes.
+- `docs/reference/api.md` is written by `make generate` from the comments in `api/v1alpha1`: change the comment, never the page.
+- docs.lodia.io shows `docs/` but for `docs/decisions/` and `docs/review-checklist.md` ([decision](../../docs/decisions/documentation-site.md)).
+  A new page gets a line in `docs/.nav.yml`.
+- A block or a list inside a list item is indented by four spaces: with fewer the site ends the list there, which GitHub does not show.
+- Links inside the repository are relative, as GitHub reads them; run `make site` after a change to a page, a heading or a link.

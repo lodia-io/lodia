@@ -1,0 +1,152 @@
+# A CA key is lost
+
+`CertificatesReady` says `CAMissing` or `SecretUnreadable`, and its message names the Secret.
+
+The cluster goes on working, but nothing is renewed, and no change of `spec` is applied.
+Lodia does not make a new key by itself, because that would cut off everything that trusts the old one.
+
+**Until the Secrets are back, restart no API server pod and drain no node under one.**
+A running pod may hold the last copy of a key.
+
+## Put a Secret back
+
+These commands take a Secret from a file and make it belong to this cluster again.
+The name of the file has to be the name of the Secret:
+
+```sh
+umask 077
+uid=$(kubectl -n team-a get controlplane prod-eu -o jsonpath='{.metadata.uid}')
+put() {
+  owner='{"metadata":{"name":"'"$(basename "$1" .yaml)"'","uid":null,"resourceVersion":null,
+    "creationTimestamp":null,"managedFields":null,"finalizers":null,
+    "deletionTimestamp":null,"deletionGracePeriodSeconds":null,
+    "annotations":{"kubectl.kubernetes.io/last-applied-configuration":null},
+    "labels":{"lodia.io/control-plane":"prod-eu"},
+    "ownerReferences":[{"apiVersion":"lodia.io/v1alpha1","kind":"ControlPlane",
+      "name":"prod-eu","uid":"'"$uid"'","controller":true}]},"immutable":null}'
+  kubectl patch --local -f "$1" --type merge -p "$owner" -o yaml |
+    kubectl apply --server-side --force-conflicts -f -
+}
+```
+
+With [the copies that you keep](../operate/ca-keys.md), that is all there is to do:
+
+```sh
+put "$uid/prod-eu-encryption-config.yaml"
+put "$uid/prod-eu-sa-keys.yaml"
+put "$uid/prod-eu-cakey-cluster.yaml"
+```
+
+Put back only what is missing: first `encryption-config`, then `sa-keys`, then the CA keys.
+`client-ca` comes last, and only if the message still asks for it.
+
+`CertificatesReady` is true again within a minute.
+
+## Without a copy
+
+Each of these makes files with the cluster's keys in the folder where you are.
+Delete them afterwards: whoever has them has the cluster.
+
+### encryption-config
+
+Without it, every Secret in the cluster is lost.
+The newest `Backup` of this very cluster has it:
+
+```sh
+kubectl -n team-a get backups -o jsonpath=\
+'{range .items[?(@.status.sourceRef.uid=="'"$uid"'")]}{.status.completionTime} {.metadata.name}{"\n"}{end}' | sort | tail -1
+kubectl -n team-a get secret <backup>.encryption-config -o yaml > prod-eu-encryption-config.yaml
+put prod-eu-encryption-config.yaml
+```
+
+### encryption-config and sa-keys
+
+A running API server pod has both.
+Read them through a debug container, with this in `read.json`:
+
+```json
+{"securityContext": {"runAsUser": 65532}, "volumeMounts": [
+  {"name": "encryption", "mountPath": "/etc/lodia/encryption", "readOnly": true},
+  {"name": "sa-keys", "mountPath": "/keys", "readOnly": true}]}
+```
+
+```sh
+pod=$(kubectl -n team-a get pods -o name --field-selector=status.phase=Running \
+  -l lodia.io/control-plane=prod-eu,app.kubernetes.io/name=kube-apiserver | head -1)
+kubectl -n team-a debug "$pod" -c read --image=busybox:1.37 --profile=restricted --custom=read.json -- sleep 600
+kubectl -n team-a wait "$pod" --timeout=2m \
+  --for=jsonpath='{.status.ephemeralContainerStatuses[?(@.name=="read")].state.running}' &&
+kubectl -n team-a exec "$pod" -c read -- cat /etc/lodia/encryption/encryption-config.yaml > encryption-config.yaml &&
+kubectl -n team-a exec "$pod" -c read -- cat /keys/signing.key > signing.key &&
+kubectl -n team-a create secret generic prod-eu-encryption-config \
+  --from-file=encryption-config.yaml --dry-run=client -o yaml > prod-eu-encryption-config.yaml &&
+kubectl -n team-a create secret generic prod-eu-sa-keys \
+  --from-file=signing.key --dry-run=client -o yaml > prod-eu-sa-keys.yaml
+```
+
+Look into both files, then `put` them back.
+An empty one would reach the running pods, too, and take the place of the last copy.
+
+To start the container once more, give it another name than `read`, in every line: under the old one the command does nothing.
+
+If no pod runs, make a new `sa-keys`.
+Every ServiceAccount token stops working, pods get new ones within a day, and others have to be asked for again:
+
+```sh
+openssl genrsa -out signing.key 2048
+kubectl -n team-a create secret generic prod-eu-sa-keys \
+  --from-file=signing.key --dry-run=client -o yaml > prod-eu-sa-keys.yaml
+put prod-eu-sa-keys.yaml
+```
+
+### cakey-client
+
+[Rotate it](../guides/rotate-credentials.md#a-leaked-kubeconfig).
+The nodes stay.
+
+### cakey-cluster
+
+First set `spec.health.holdControllerManager: false`, or Lodia takes the cut-off nodes for a broken link and none can join.
+Then make a new CA.
+Every node has to [join again](../guides/join-nodes.md), and everybody has to fetch a new kubeconfig:
+
+```sh
+ca=cakey-cluster
+openssl ecparam -name prime256v1 -genkey -noout -out tls.key
+openssl req -x509 -new -key tls.key -days 1825 -subj "/CN=$ca" \
+  -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -out tls.crt
+kubectl -n team-a create secret tls "prod-eu-$ca" \
+  --cert tls.crt --key tls.key --dry-run=client -o yaml > "prod-eu-$ca.yaml"
+put "prod-eu-$ca.yaml"
+```
+
+Once the nodes have joined, set `holdControllerManager` back to `true`.
+
+### cakey-front-proxy and cakey-tunnel
+
+Make a new CA in the same way, with `ca=cakey-front-proxy` or `ca=cakey-tunnel` in the first line.
+With a new `cakey-tunnel`, the cluster's pods lose the API for up to ten minutes.
+An extension API server that keeps the front proxy's CA in a file of its own needs the new one by hand.
+
+### cakey-etcd
+
+Make a new CA in the same way, with `ca=cakey-etcd` in the first line.
+The API is down for a minute or two, and no data is lost.
+
+Of three members only `prod-eu-etcd-2` restarts, and the others refuse its certificate.
+So once it has restarted, delete their pods, too:
+
+```sh
+kubectl -n team-a delete pod prod-eu-etcd-0 prod-eu-etcd-1
+```
+
+### cakey-kubeconfig-requests
+
+Lodia makes a new one by itself.
+The kubeconfigs that people have already work until they expire, and only a [rotation](../guides/rotate-credentials.md) ends them sooner.
+
+### client-ca, together with the kubelet signer or cakey-client
+
+This takes certificates out of the running cluster, one by one.
+[The long form](https://github.com/lodia-io/lodia/blob/f419d9db/docs/operations.md#a-ca-key-or-a-tenants-key-is-lost) of this page has every step.
+If your nodes can join again, replacing the cluster with a `Backup` is simpler.

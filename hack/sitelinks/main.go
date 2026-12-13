@@ -1,13 +1,14 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Command sitelinks copies docs/ for the build of docs.lodia.io, in the
-// repository's root, and points every relative link that leaves docs/ at
+// Command sitelinks copies the pages of docs.lodia.io out of docs/, in the
+// repository's root, and points every relative link that leaves them at
 // GitHub, at the commit the site is built from:
 //
 //	sitelinks <commit> <copy>
 //
-// It fails on a relative link whose file does not exist.
+// It fails on a relative link, in any page of docs/, whose file or heading
+// does not exist.
 package main
 
 import (
@@ -19,10 +20,15 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 )
 
 const repository = "https://github.com/lodia-io/lodia"
+
+// unpublished is what docs/ holds for those who work on Lodia.
+var unpublished = []string{"docs/decisions", "docs/review-checklist.md"}
 
 var link = regexp.MustCompile(`\]\(([^)\s]+)\)`)
 
@@ -64,7 +70,16 @@ func run(root fs.FS, commit, dst string) error {
 		}
 		return out.WriteFile(name, page, 0o600)
 	})
+	for _, file := range unpublished {
+		err = errors.Join(err, out.RemoveAll(strings.TrimPrefix(file, "docs/")))
+	}
 	return errors.Join(append(problems, err, out.Close())...)
+}
+
+func published(file string) bool {
+	return (file == "docs" || strings.HasPrefix(file, "docs/")) && !slices.ContainsFunc(unpublished, func(out string) bool {
+		return file == out || strings.HasPrefix(file, out+"/")
+	})
 }
 
 func rewrite(root fs.FS, name, commit string, page []byte) ([]byte, error) {
@@ -80,16 +95,22 @@ func rewrite(root fs.FS, name, commit string, page []byte) ([]byte, error) {
 		}
 		lines[i] = link.ReplaceAllFunc(line, func(match []byte) []byte {
 			target, err := url.Parse(string(match[2 : len(match)-1]))
-			if err != nil || target.Scheme != "" || target.Path == "" {
+			if err != nil || target.Scheme != "" {
 				return match
 			}
-			file := path.Join(path.Dir(name), target.Path)
+			file := name
+			if target.Path != "" {
+				file = path.Join(path.Dir(name), target.Path)
+			}
 			info, err := fs.Stat(root, file)
+			if err == nil && target.Fragment != "" && path.Ext(file) == ".md" {
+				err = hasHeading(root, file, target.Fragment)
+			}
 			if err != nil {
 				problems = append(problems, fmt.Errorf("%s links %s: %w", name, target, err))
 				return match
 			}
-			if file == "docs" || strings.HasPrefix(file, "docs/") {
+			if target.Path == "" || published(file) {
 				return match
 			}
 			kind := "blob"
@@ -104,4 +125,34 @@ func rewrite(root fs.FS, name, commit string, page []byte) ([]byte, error) {
 		})
 	}
 	return bytes.Join(lines, nil), errors.Join(problems...)
+}
+
+// hasHeading reads a heading's anchor as GitHub and the site make it.
+func hasHeading(root fs.FS, file, anchor string) error {
+	page, err := fs.ReadFile(root, file)
+	if err != nil {
+		return err
+	}
+	fenced := false
+	for line := range strings.Lines(string(page)) {
+		if strings.HasPrefix(strings.TrimLeft(line, " "), "```") {
+			fenced = !fenced
+		}
+		if heading := strings.TrimLeft(line, "#"); !fenced && heading != line && strings.HasPrefix(heading, " ") && slug(strings.TrimSpace(heading)) == anchor {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s has no heading of the anchor #%s", file, anchor)
+}
+
+func slug(heading string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == ' ':
+			return '-'
+		case r == '-', r == '_', unicode.IsLetter(r), unicode.IsDigit(r):
+			return unicode.ToLower(r)
+		}
+		return -1
+	}, heading)
 }

@@ -1,0 +1,83 @@
+# Rotate credentials
+
+Lodia renews certificates by itself, and no node notices.
+About every eight months that restarts etcd and the API server, whatever the maintenance window says.
+With a single etcd the API is then gone for about 20 seconds.
+
+Rotate when something has leaked, or before a CA expires.
+
+| What leaked | `credential` | What happens |
+|---|---|---|
+| The admin kubeconfig, or the kubeconfig of a component | `ClientCA` | every copy stops working, the nodes keep working |
+| A kubeconfig from a `KubeconfigRequest` | `KubeconfigRequestCA` | every such kubeconfig of the cluster stops working |
+| The Secret `<cluster>-kubelet-signer` | `ClientCA` with `Revoke` | every node has to [join again](#when-the-nodes-have-to-join-again) |
+
+## A leaked kubeconfig
+
+```yaml
+apiVersion: lodia.io/v1alpha1
+kind: CredentialRotation
+metadata:
+  name: prod-eu-leak-2026-12
+  namespace: team-a
+spec:
+  controlPlaneRef: {name: prod-eu}
+  credential: ClientCA
+  requestedBy: alice
+  gracePeriodSeconds: 0
+```
+
+`requestedBy` is your own name in the management cluster, the one that `kubectl auth whoami` prints.
+You need the right to `create` on `controlplanes/credentialrotation`, and to `update` it if you want to shorten the grace period.
+
+Wait for the end:
+
+```sh
+kubectl -n team-a wait credentialrotation/prod-eu-leak-2026-12 --for=condition=Ready --timeout=1h
+```
+
+The client CA takes about half an hour, the other one a few minutes.
+Only then does the leaked kubeconfig stop working.
+Read the admin kubeconfig again: its Secret holds a new one.
+
+You cannot stop a rotation that has started, not even by deleting the object.
+
+Nothing else takes a leaked kubeconfig's power away.
+If you delete its ClusterRoleBinding in the cluster or its Secret, Lodia puts it back.
+
+## Once a year, without haste
+
+Give it a grace period, here of a week:
+
+```yaml
+spec:
+  credential: ClientCA
+  gracePeriodSeconds: 604800
+```
+
+Both CAs are trusted meanwhile, so people and automation have time to take the new kubeconfig.
+You can lower the period later, but not raise it.
+
+## When the nodes have to join again
+
+If the kubelet signer leaked, its certificates must go, too:
+
+1. Set `spec.health.holdControllerManager: false`.
+   Otherwise Lodia takes the cut-off nodes for [a broken link](../concepts/silent-nodes.md).
+2. Delete the join tokens of the cluster, or a node that still has one gets a new certificate by itself.
+3. Create the rotation with `gracePeriodSeconds: 0` and `kubeletCertificates: Revoke`.
+4. Once it is `Completed`, run `kubeadm reset` on every node and [join it](join-nodes.md) with a new token.
+5. Set `holdControllerManager` back.
+
+## Afterwards
+
+[Copy the CA keys](../operate/ca-keys.md) again: an older copy would bring the old CA back.
+
+Meanwhile, leave the Secret `<cluster>-cakey-client-next` alone: without it the nodes are cut off.
+
+## What cannot be rotated yet
+
+The cluster CA, the CAs of etcd, the front proxy and the tunnel, the ServiceAccount key and the encryption key.
+Nor can the certificates that these CAs signed, such as `<cluster>-apiserver-etcd-client`.
+A leaked one works until it expires, at most a year, or until you [put in a new CA by hand](../runbooks/ca-key.md#without-a-copy).
+The cluster CA lives for ten years and the others for five, and the alert [`LodiaCAExpiring`](../operate/alerts.md#lodiacaexpiring) warns a year ahead.

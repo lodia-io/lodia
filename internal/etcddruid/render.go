@@ -271,7 +271,7 @@ func claimSize(claim corev1.PersistentVolumeClaim) resource.Quantity {
 }
 
 // membersHeld keeps the Etcd's members, spread and eviction annotation as they
-// are (docs/README.md, the highAvailability row of the Etcd's fields).
+// are while its last scale is not settled.
 func membersHeld(members int32, current *druidv1alpha1.Etcd, sts *appsv1.StatefulSet) bool {
 	if current == nil {
 		return false

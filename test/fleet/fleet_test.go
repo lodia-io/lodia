@@ -3,8 +3,7 @@
 
 // Package fleet runs the operator against a synthetic fleet of ControlPlanes
 // on envtest, with their tenants and the management cluster's other
-// controllers stood in for, and measures what it costs (docs/operations.md,
-// Scale).
+// controllers stood in for, and measures what it costs.
 package fleet
 
 import (

@@ -45,9 +45,9 @@ func goodFiles(version string) map[string]string {
 		".github/workflows/release.yml":     "name: release\n",
 		chartFile:                           "apiVersion: v2\nname: lodia\nversion: 0.0.0-dev\nappVersion: 0.0.0-dev\n",
 		"README.md":                         installCommand(version),
-		"docs/README.md":                    "# Lodia\n\n" + installCommand(version),
+		"docs/install/README.md":            "# Install Lodia\n\n" + installCommand(version),
 		"docs/getting-started.md":           "# Get started\n\n" + installCommand(version),
-		"docs/operations.md":                "## Upgrading Lodia\n\n" + upgradeCommand(version),
+		"docs/install/upgrade.md":           "# Upgrade Lodia\n\n" + upgradeCommand(version),
 	}
 }
 
@@ -302,7 +302,7 @@ func TestTheTagCheckAccepts(t *testing.T) {
 			w.files["README.md"] = "helm install lodia chart --version=0.1.0-alpha.1\n"
 		}},
 		{name: "the install commands end the file with the version", change: func(w *world) {
-			w.files["docs/README.md"] = "helm install lodia chart --version 0.1.0-alpha.1"
+			w.files["docs/install/README.md"] = "helm install lodia chart --version 0.1.0-alpha.1"
 		}},
 		{name: "the install command of a longer version beside the right one", change: func(w *world) {
 			w.files["README.md"] = installCommand("0.1.0-alpha.10") + installCommand("0.1.0-alpha.1")
@@ -534,9 +534,9 @@ func TestTheTagCheckRefuses(t *testing.T) {
 		{name: "a README that does not name the version names the fix", change: func(w *world) {
 			w.files["README.md"] = "helm install lodia charts/lodia\n"
 		}, want: "does not name `--version 0.1.0-alpha.1`"},
-		{name: "a docs README that does not name the version", change: func(w *world) {
-			w.files["docs/README.md"] = "helm install lodia charts/lodia\n"
-		}, want: "docs/README.md at"},
+		{name: "an install page that does not name the version", change: func(w *world) {
+			w.files["docs/install/README.md"] = "helm install lodia charts/lodia\n"
+		}, want: "docs/install/README.md at"},
 		{name: "a README that names the version before the previous one", change: func(w *world) {
 			w.files["README.md"] = installCommand("0.1.0-alpha.0")
 		}, want: "README.md at"},
@@ -549,23 +549,23 @@ func TestTheTagCheckRefuses(t *testing.T) {
 		{name: "a README that names the tag with its v", change: func(w *world) {
 			w.files["README.md"] = "helm install lodia chart --version v0.1.0-alpha.1\n"
 		}, want: "README.md at"},
-		{name: "a docs README that is gone", change: func(w *world) { delete(w.files, "docs/README.md") }, want: "docs/README.md"},
+		{name: "an install page that is gone", change: func(w *world) { delete(w.files, "docs/install/README.md") }, want: "docs/install/README.md"},
 		{name: "a quick start that does not name the version", change: func(w *world) {
 			w.files["docs/getting-started.md"] = "helm install lodia charts/lodia\n"
 		}, want: "docs/getting-started.md at"},
-		{name: "an operations doc that does not name the version", change: func(w *world) {
-			w.files["docs/operations.md"] = "## Upgrading Lodia\n\nhelm upgrade lodia oci://ghcr.io/lodia-io/charts/lodia -n lodia-system\n"
-		}, want: "docs/operations.md at"},
-		{name: "an operations doc that does not name the version names the fix", change: func(w *world) {
-			w.files["docs/operations.md"] = "helm upgrade\n"
+		{name: "an upgrade page that does not name the version", change: func(w *world) {
+			w.files["docs/install/upgrade.md"] = "# Upgrade Lodia\n\nhelm upgrade lodia oci://ghcr.io/lodia-io/charts/lodia -n lodia-system\n"
+		}, want: "docs/install/upgrade.md at"},
+		{name: "an upgrade page that does not name the version names the fix", change: func(w *world) {
+			w.files["docs/install/upgrade.md"] = "helm upgrade\n"
 		}, want: "does not name `--version 0.1.0-alpha.1`: bump its install and upgrade commands"},
-		{name: "an operations doc that names the previous version", change: func(w *world) {
-			w.files["docs/operations.md"] = upgradeCommand("0.1.0-alpha.0")
-		}, want: "docs/operations.md at"},
-		{name: "an operations doc that names a longer version", change: func(w *world) {
-			w.files["docs/operations.md"] = upgradeCommand("0.1.0-alpha.10")
-		}, want: "docs/operations.md at"},
-		{name: "an operations doc that is gone", change: func(w *world) { delete(w.files, "docs/operations.md") }, want: "docs/operations.md"},
+		{name: "an upgrade page that names the previous version", change: func(w *world) {
+			w.files["docs/install/upgrade.md"] = upgradeCommand("0.1.0-alpha.0")
+		}, want: "docs/install/upgrade.md at"},
+		{name: "an upgrade page that names a longer version", change: func(w *world) {
+			w.files["docs/install/upgrade.md"] = upgradeCommand("0.1.0-alpha.10")
+		}, want: "docs/install/upgrade.md at"},
+		{name: "an upgrade page that is gone", change: func(w *world) { delete(w.files, "docs/install/upgrade.md") }, want: "docs/install/upgrade.md"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -593,7 +593,7 @@ func TestTheTagCheckNamesEveryRuleTheTagBreaks(t *testing.T) {
 	w.nightly(nightlyFleet, done(3, scheduleEvent, "failure", 0))
 	w.files[chartFile] = "apiVersion: v2\nname: lodia\nversion: 0.1.0-alpha.1\nappVersion: 0.1.0-alpha.1\n"
 	w.files["README.md"] = "no install command\n"
-	w.files["docs/operations.md"] = "no upgrade command\n"
+	w.files["docs/install/upgrade.md"] = "no upgrade command\n"
 	w.gh.releases = []string{"v0.1.0-alpha.1"}
 	w.offMain = true
 
@@ -612,13 +612,13 @@ func TestTheTagCheckNamesEveryRuleTheTagBreaks(t *testing.T) {
 		"runs/3, the newest run of nightly-fleet.yml",
 		"has version",
 		"README.md at",
-		"docs/operations.md at",
+		"docs/install/upgrade.md at",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("want the refusal to contain %q, got:\n%v", want, err)
 		}
 	}
-	for _, unwanted := range []string{"nightly.yml has no", "docs/README.md at"} {
+	for _, unwanted := range []string{"nightly.yml has no", "docs/install/README.md at"} {
 		if strings.Contains(err.Error(), unwanted) {
 			t.Errorf("want the refusal not to contain %q, got:\n%v", unwanted, err)
 		}

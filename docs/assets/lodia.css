@@ -113,20 +113,13 @@
 .md-code__button { color: var(--dim); }
 .md-code__button:hover { color: var(--strong); }
 
-/* tables: a quiet head, hairlines, and columns wide enough that only a long name breaks */
+/* tables: a quiet head and hairlines; a column is as wide as its words, and a wide table scrolls on its own */
 .md-typeset table:not([class]) { border: 0; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line); background: none; font-size: .7rem; }
-.md-typeset table:not([class]) :is(th, td) { overflow-wrap: anywhere; }
 .md-typeset table:not([class]) th { padding: .8em 1.05em; background: var(--surface); font-weight: 500; color: var(--dim); }
-.md-typeset table:not([class]) td { min-width: 6.1rem; padding: .9em 1.05em; border-top: 1px solid var(--line); }
+.md-typeset table:not([class]) td { padding: .9em 1.05em; border-top: 1px solid var(--line); }
+.md-typeset table:not([class]) td:last-child { min-width: 9rem; }
 .md-typeset table:not([class]) code { font-size: .82em; word-break: normal; }
 .md-typeset table:not([class]) tbody tr:hover { box-shadow: none; }
-.md-typeset table:not([class]) td:first-child { min-width: 10.5rem; }
-.md-typeset table:not([class]) td:last-child { min-width: 10rem; }
-.md-typeset table:not([class]):not(:has(th:nth-child(5))) td:nth-child(3):not(:last-child) { min-width: 7.4rem; }
-.md-typeset table:not([class]):has(th:nth-child(5)) td:is(:first-child, :last-child) { min-width: 7.5rem; }
-@media (min-width: 1400px) {
-  .md-typeset table:not([class]):not(:has(th:nth-child(5))) td:first-child { min-width: 15rem; }
-}
 
 /* notes */
 .md-typeset :is(.admonition, details)[class] { border-radius: 10px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); font-size: .74rem; }

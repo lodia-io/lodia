@@ -1,13 +1,56 @@
 nav:
   - Overview: README.md
   - Get started: getting-started.md
-  - Operations: operations.md
+  - Install:
+      - Install Lodia: install/README.md
+      - Choose an endpoint: install/endpoints.md
+      - Keep an address: install/addresses.md
+      - Store backups: install/backups.md
+      - Verify a release: install/verify.md
+      - Upgrade Lodia: install/upgrade.md
+  - Guides:
+      - Create a cluster: guides/create.md
+      - Join nodes: guides/join-nodes.md
+      - Give people access: guides/access.md
+      - Sign in with OIDC: guides/oidc.md
+      - Upgrade Kubernetes: guides/upgrade-kubernetes.md
+      - Back up a cluster: guides/backup.md
+      - Replace a cluster: guides/replace.md
+      - Clone a cluster: guides/clone.md
+      - Rotate credentials: guides/rotate-credentials.md
+      - Record an audit log: guides/audit.md
+      - Collect the logs: guides/logs.md
+      - Tune the components: guides/components.md
+      - Workload identity: guides/workload-identity.md
+      - Delete a cluster: guides/delete.md
+  - Operate:
+      - Size the management cluster: operate/sizing.md
+      - Prepare a namespace: operate/namespaces.md
+      - Approve kubelet certificates: operate/kubelet-certificates.md
+      - Keep the CA keys: operate/ca-keys.md
+      - Monitor: operate/monitor.md
+      - Alerts: operate/alerts.md
+      - Troubleshooting: operate/troubleshooting.md
+  - Runbooks:
+      - Nodes are cut off: runbooks/nodes-cut-off.md
+      - An upgrade is stuck: runbooks/stuck-upgrade.md
+      - etcd lost its quorum: runbooks/etcd-quorum.md
+      - etcd is full: runbooks/etcd-full.md
+      - A CA key is lost: runbooks/ca-key.md
+  - How it works:
+      - Controllers: concepts/controllers.md
+      - Networking: concepts/networking.md
+      - An etcd per cluster: concepts/etcd.md
+      - When nodes go silent: concepts/silent-nodes.md
+      - Rehearsed upgrades: concepts/rehearsed-upgrades.md
+      - Security: concepts/security.md
   - Reference:
-      - ControlPlane: api/controlplane.md
-      - Examples: api/examples
-  - Decisions: decisions
-  - Project:
-      - Roadmap: roadmap.md
-      - What came before: analysis.md
-      - The etcd spike: etcd-spike-2026-10.md
-      - Review checklist: review-checklist.md
+      - API: reference/api.md
+      - Conditions: reference/conditions.md
+      - Names and labels: reference/names.md
+      - Configuration: reference/configuration.md
+      - Metrics: reference/metrics.md
+      - Versions: reference/versions.md
+      - Examples: examples/README.md
+  - Roadmap: roadmap.md
+  - What came before: analysis.md

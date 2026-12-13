@@ -257,7 +257,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if status.Seal == (lodiav1alpha1.BackupSeal{}) {
 		revision, err := r.seal(ctx, etcd, backup.UID)
 		if errors.Is(err, rpctypes.ErrNoSpace) {
-			return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, fmt.Sprintf(`etcd of %s refuses the seal: %v; see "etcd space quota" in docs/operations.md`, name, err), time.Minute)
+			return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, fmt.Sprintf(`etcd of %s refuses the seal: %v; see https://docs.lodia.io/runbooks/etcd-full/`, name, err), time.Minute)
 		}
 		if err != nil {
 			return ctrl.Result{}, err

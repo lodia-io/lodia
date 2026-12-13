@@ -297,9 +297,8 @@ func formed(etcd *druidv1alpha1.Etcd) bool {
 // Readiness is DatastoreReady of the Etcd, whose Secrets missing do not exist.
 func (s *Store) Readiness(missing []string) metav1.Condition { return readiness(s.etcd, missing) }
 
-// readiness reports quorum (docs/README.md, A tenant namespace), which one
-// ready member shows, since a member is ready only while it answers a
-// linearizable read. Without one, an etcd marked formed has lost it, and any
+// readiness reports quorum, which one ready member shows, since a member is
+// ready only while it answers a linearizable read. Without one, an etcd marked formed has lost it, and any
 // other is on its way.
 func readiness(etcd *druidv1alpha1.Etcd, missing []string) metav1.Condition {
 	not := func(message string) metav1.Condition {

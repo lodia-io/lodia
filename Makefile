@@ -1,6 +1,6 @@
 # Every tool runs through `go tool` (see the tool block in go.mod), except
 # golangci-lint, helm, promtool, dashboard-linter, cosign and gh, which are installed on their own,
-# and ko, hydrophone, yq, crane and kube-api-linter, which run as `go run <module>@<version>`:
+# and ko, hydrophone, yq, crane, kube-api-linter and crd-ref-docs, which run as `go run <module>@<version>`:
 # their dependency graphs would move the operator's own dependencies.
 
 ENVTEST_K8S_VERSION ?= 1.35.0
@@ -59,11 +59,12 @@ APART = \
 APART_TESTS = $(subst $(space),|,$(strip $(APART)))
 DASHBOARDS = $(wildcard $(CHART)/files/dashboards/*.json)
 METRICS = metrics.service.enabled=true,metrics.serviceMonitor.enabled=true,metrics.rules.enabled=true,metrics.dashboards.enabled=true
-GENERATED = api/v1alpha1/zz_generated.deepcopy.go internal/envoygateway/zz_generated.deepcopy.go api/crds/*.yaml $(CHART)/files/crds/*.yaml $(CHART)/files/policies/*.yaml $(CHART)/files/rbac/*.yaml
+GENERATED = api/v1alpha1/zz_generated.deepcopy.go internal/envoygateway/zz_generated.deepcopy.go api/crds/*.yaml $(CHART)/files/crds/*.yaml $(CHART)/files/policies/*.yaml $(CHART)/files/rbac/*.yaml docs/reference/api.md
 DIGEST = sha256:0000000000000000000000000000000000000000000000000000000000000000
 KO = go run github.com/google/ko@v0.19.1
 YQ = go run github.com/mikefarah/yq/v4@v4.54.1
 CRANE = go run github.com/google/go-containerregistry/cmd/crane@v0.22.1
+CRD_REF_DOCS = go run github.com/elastic/crd-ref-docs@v0.3.0
 KUBE_API_LINTER = go run sigs.k8s.io/kube-api-linter/cmd/golangci-lint-kube-api-linter@v0.0.0-20261030144752-d90122c89087
 IMAGE_REGISTRY = ghcr.io/lodia-io
 CHART_REGISTRY = ghcr.io/lodia-io/charts
@@ -90,13 +91,14 @@ cd $(1)/charts && $(SHA256) --check --strict $(DRUID_SUM) || { echo "the etcd-dr
 endef
 
 .PHONY: generate
-generate: ## regenerate deepcopy functions and CRDs from api/, the chart's copies of the CRDs and of the admission policies in api/policies, and each controller's ClusterRole from its RBAC markers
+generate: ## regenerate deepcopy functions, CRDs and docs/reference/api.md from api/, the chart's copies of the CRDs and of the admission policies in api/policies, and each controller's ClusterRole from its RBAC markers
 	go tool controller-gen object:headerFile=hack/boilerplate.go.txt paths="./api/...;./internal/envoygateway/..."
 	go tool controller-gen crd paths=./api/... output:crd:artifacts:config=api/crds
 	rm -f $(CHART)/files/crds/*.yaml && cp api/crds/*.yaml $(CHART)/files/crds/
 	rm -f $(CHART)/files/policies/*.yaml && cp api/policies/*.yaml $(CHART)/files/policies/
 	rm -f $(CHART)/files/rbac/*.yaml
 	for c in $(CONTROLLERS); do go tool controller-gen rbac:roleName=lodia-$$c,fileName=$$c.yaml paths=./internal/controller/$$c output:rbac:artifacts:config=$(CHART)/files/rbac || exit 1; done
+	$(CRD_REF_DOCS) --log-level=ERROR --source-path=api/v1alpha1 --config=hack/apidocs/config.yaml --templates-dir=hack/apidocs/templates --renderer=markdown --output-path=docs/reference/api.md
 
 .PHONY: lint
 lint:
@@ -140,7 +142,7 @@ test: etcd kube-scheduler ## unit and envtest tests, those of RACE_PACKAGES with
 	for module in $(AUDIT_POLICY_MODULES); do (cd $$module && go test ./...) || exit 1; done
 
 .PHONY: fleet
-fleet: etcd ## the operator against a synthetic fleet of FLEET_TENANTS ControlPlanes on envtest, FLEET_HANGING of whose tenants hang in one phase; the report and the logs go to FLEET_DIR (docs/operations.md, Scale)
+fleet: etcd ## the operator against a synthetic fleet of FLEET_TENANTS ControlPlanes on envtest, FLEET_HANGING of whose tenants hang in one phase; the report and the logs go to FLEET_DIR
 	mkdir -p $(FLEET_DIR)
 	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" $(ETCD_BINARY) LODIA_FLEET_TENANTS=$(FLEET_TENANTS) LODIA_FLEET_HANGING=$(FLEET_HANGING) LODIA_FLEET_REPORT=$(FLEET_DIR)/report.txt \
 		go test -count=1 -v -timeout 4h -run '^TestFleet$$' ./test/fleet
@@ -455,7 +457,7 @@ conformance: ## the Kubernetes conformance suite through hydrophone against a te
 COMMIT ?= HEAD
 
 .PHONY: release-check
-release-check: ## refuse TAG before it is pushed, naming every rule it breaks: a semver tag above every published release of its line, COMMIT on origin/main with ci.yml and every nightly green at it, the local tags TAG and api/TAG at COMMIT, the chart at 0.0.0-dev, README.md, docs/README.md and docs/operations.md naming `--version` of TAG; reads GitHub with $$GITHUB_TOKEN, else with gh's
+release-check: ## refuse TAG before it is pushed, naming every rule it breaks: a semver tag above every published release of its line, COMMIT on origin/main with ci.yml and every nightly green at it, the local tags TAG and api/TAG at COMMIT, the chart at 0.0.0-dev, README.md, docs/getting-started.md, docs/install/README.md and docs/install/upgrade.md naming `--version` of TAG; reads GitHub with $$GITHUB_TOKEN, else with gh's
 	@[ -n "$(TAG)" ] || { echo "usage: make release-check TAG=vX.Y.Z [COMMIT=<sha>]"; exit 1; }
 	git fetch --quiet --tags origin main
 	GITHUB_TOKEN="$${GITHUB_TOKEN:-$$(gh auth token)}" go run ./hack/releasecheck tag --commit="$(COMMIT)" "$(TAG)"

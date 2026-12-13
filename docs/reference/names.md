@@ -1,0 +1,82 @@
+# Names and labels
+
+What your own tools may rely on.
+`<cluster>` is the name of the `ControlPlane`.
+
+Do not edit what Lodia makes: it puts every field that it sets back.
+Labels and annotations of your own stay.
+
+## Annotations that you set
+
+| Annotation | On | What it does |
+|---|---|---|
+| `lodia.io/deletion-confirmed: "true"` | a `ControlPlane`, a `Backup`, the CRDs of both | [allows its deletion](../guides/delete.md) |
+| `lodia.io/keep-snapshots: "true"` | a `ControlPlane`, a `Backup` | keeps its snapshots in the bucket when it is deleted |
+| `lodia.io/maintain-requested-at` | a `ControlPlane` | [makes the waiting changes now](../install/upgrade.md); every new value works once |
+| `lodia.io/is-default-class: "true"` | a `DatastoreClass` | makes it the class of clusters that name none; set it on exactly one |
+
+## Labels to select by
+
+| Label | On |
+|---|---|
+| `lodia.io/control-plane: <cluster>` | everything that Lodia makes for a cluster, and etcd's pods |
+| `app.kubernetes.io/name` | a cluster's pods and Deployments, by component, below |
+| `lodia.io/control-plane-uid` | etcd's volumes, with the UID of the cluster they belong to |
+| `lodia.io/etcd-certificates` | etcd's certificates, with their number |
+| `app.kubernetes.io/managed-by: lodia` | everything that Lodia makes inside a cluster |
+
+| `app.kubernetes.io/name` | Constant in `api/v1alpha1` | Pods |
+|---|---|---|
+| `kube-apiserver` | `APIServerComponent` | the API server |
+| `kube-controller-manager` | `ControllerManagerComponent` | the controller manager |
+| `kube-scheduler` | `SchedulerComponent` | the scheduler |
+| `rehearsal` | `RehearsalComponent` | the copy that [rehearses an upgrade](../concepts/rehearsed-upgrades.md) |
+
+## Containers
+
+A log collector may rely on the names of these containers: `kube-apiserver`, `kube-controller-manager`, `kube-scheduler` and `audit`.
+The names of the others may change.
+
+## Secrets
+
+In the namespace of the cluster.
+Keep these names free: Lodia takes over a Secret of such a name that nobody owns.
+
+| Secret | Keys | What it is |
+|---|---|---|
+| `<cluster>-admin-kubeconfig` | `kubeconfig` | full access to the cluster, for automation |
+| `<cluster>-ca-bundle` | `ca.crt` | the CA of the cluster's API |
+| `<cluster>-cakey-…`, `<cluster>-sa-keys`, `<cluster>-encryption-config` | | the keys of the cluster: [keep a copy](../operate/ca-keys.md) |
+| `<cluster>-etcd-backup` | as in the class | the credentials of the bucket |
+
+The rest are certificates and kubeconfigs of the components.
+Lodia makes them again if they are lost, but leave `<cluster>-etcd-…` alone: an etcd that restarts without them does not start.
+
+## Services
+
+| Service | Port | For |
+|---|---|---|
+| `<cluster>-kube-apiserver` | 443 | the API, also from inside the management cluster |
+| `<cluster>-konnectivity` | 8132 | the agents on the nodes |
+
+## Users and groups inside a cluster
+
+| Who | User | Group |
+|---|---|---|
+| the admin kubeconfig | `kubernetes-admin` | `lodia:cluster-admins` |
+| a `KubeconfigRequest` | `lodia:user:<username>` | `lodia:cluster-admins` with `ClusterAdmin` |
+| a `KubeconfigRequest` for `View` | `lodia:viewer:<username>` | `lodia:viewers` |
+| Lodia | `lodia:operator` | |
+
+## Lodia's own marks
+
+Leave these alone, and do not copy them to another object:
+
+| On | Annotations and finalizers |
+|---|---|
+| a `ControlPlane` | the finalizer `lodia.io/datastore` |
+| a `Backup` | the finalizer `lodia.io/restore-source`; `lodia.io/restores`, `lodia.io/sealed-uid` |
+| a `CredentialRotation` | `lodia.io/decided-uid` |
+| an `Etcd` and its volumes | `lodia.io/datastore-class`, `lodia.io/datastore-class-generation`, `lodia.io/datastore-class-uid`, `lodia.io/etcd-formed`, `lodia.io/etcd-reconcile-requested` |
+| Deployments and their pods | `lodia.io/operator-revision`, `lodia.io/member-restore-detection-time`, `lodia.io/client-trust-reduction-time` |
+| Secrets | `lodia.io/data-hash`, `lodia.io/client-trust-published-time` |

@@ -5,7 +5,7 @@ Built; `api/v1alpha1/audit_types.go`, `internal/auditpolicy`, `internal/auditcop
 
 ## Decision
 
-- **`spec.apiServer.audit.policy` is kube-apiserver's `audit.k8s.io/v1` `Policy`**, field for field without its object metadata, hand-written beside the JWT authenticators' copy, since the API module imports only `k8s.io/api` and `k8s.io/apimachinery` ([field reference](../api/controlplane.md#spec)).
+- **`spec.apiServer.audit.policy` is kube-apiserver's `audit.k8s.io/v1` `Policy`**, field for field without its object metadata, hand-written beside the JWT authenticators' copy, since the API module imports only `k8s.io/api` and `k8s.io/apimachinery` ([field reference](../reference/api.md#controlplanespec)).
   Without `audit` nothing is recorded; there is no operator-wide default policy.
   `rules` is ordered and atomic, as kube-apiserver reads it, every list and every string has a bound, and one rule bounds the entries of all the rules together, so that the file, escaped, fits a ConfigMap.
 - **The schema refuses what kube-apiserver refuses when it loads the policy**, at every minor Lodia runs, and nothing else but its bounds: kube-apiserver decodes the file strictly, with a lenient fallback, checks its group and version, validates each rule on its own fields and wants one rule at least ([reader.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/audit/policy/reader.go#L63-L101), [validation.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/apis/audit/validation/validation.go)), all of which a schema can hold.
@@ -34,7 +34,7 @@ Built; `api/v1alpha1/audit_types.go`, `internal/auditpolicy`, `internal/auditcop
   - It runs under the pod's `restricted` context on a read-only root, with the requests and limit of `defaults.resources.audit`, its ephemeral-storage request among them.
 - **A tenant's events are told apart** by the pod's namespace, its `lodia.io/control-plane` label and the container `audit`, which the platform's log collector reads from the kubelet and the API, not from anything the tenant writes.
 - **`extraArgs` refuses every `audit-*` flag** under a rule of its own: Lodia sets those it renders, and the others act only with `--audit-policy-file`.
-- **Every tenant's API server reports its exit without its log**: it runs with `terminationMessagePolicy: File` and writes no termination file, since a tenant's webhook can have it write a line break and a forged klog line to its log, as kube-controller-manager and konnectivity-server can theirs ([README](../README.md#a-tenant-namespace)).
+- **Every tenant's API server reports its exit without its log**: it runs with `terminationMessagePolicy: File` and writes no termination file, since a tenant's webhook can have it write a line break and a forged klog line to its log, as kube-controller-manager and konnectivity-server can theirs ([README](https://github.com/lodia-io/lodia/blob/f419d9db/docs/README.md#a-tenant-namespace)).
 - **The rehearsal's copy loads the policy and records nothing**: it keeps `--audit-policy-file` and its mount, since kube-apiserver loads the policy before any backend ([audit.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/server/options/audit.go#L282-L287)), and drops the log flags, the `emptyDir` and the copier ([rehearse-a-minor-step](rehearse-a-minor-step.md)).
 
 ## Why
@@ -58,12 +58,12 @@ Built; `api/v1alpha1/audit_types.go`, `internal/auditpolicy`, `internal/auditcop
 
 - A policy edit restarts the API server's replicas, one surge at a time.
 - Events a pod's end cuts off are lost without a record: what an eviction's grace or a pod's grace running out leaves uncopied, and what a node's failure takes, the copier's files and what the container runtime had not handed to the collector; the copier on a pod's new node starts on an empty directory.
-- Events cut or lost while the pod stays are lost without a record too: the event kube-apiserver's container was writing when it was killed, which its restart in the same pod joins to the next one in a line that is no JSON, a write a full disk cut short alike, and the tail of a file past the copier's position that a node's crash took with the pod still bound; the signals to alert on are the container's restart count and a record the collector's parser refuses ([operations](../operations.md#audit)).
-- Neither the copier's saves nor kube-apiserver's file is synced to the node's disk, so after a node's crash with the pod still bound a restart repeats what the copier had copied since its last save that reached the disk, and, when the crash took the log file's first line, writes a `FileRemoved` record for that file that names rotation and copies every kept backup again from its start ([operations](../operations.md#audit)).
+- Events cut or lost while the pod stays are lost without a record too: the event kube-apiserver's container was writing when it was killed, which its restart in the same pod joins to the next one in a line that is no JSON, a write a full disk cut short alike, and the tail of a file past the copier's position that a node's crash took with the pod still bound; the signals to alert on are the container's restart count and a record the collector's parser refuses ([operations](../guides/audit.md)).
+- Neither the copier's saves nor kube-apiserver's file is synced to the node's disk, so after a node's crash with the pod still bound a restart repeats what the copier had copied since its last save that reached the disk, and, when the crash took the log file's first line, writes a `FileRemoved` record for that file that names rotation and copies every kept backup again from its start ([operations](../guides/audit.md)).
 - A collector more than one of the kubelet's rotations behind the copier's log loses lines to the kubelet's compression and removal of rotated files, with no record.
 - A copier that exits is restarted by the kubelet, and its pod is not ready meanwhile, as with every sidecar of the pod.
 - A tenant loses the line kube-apiserver, kube-controller-manager and konnectivity-server exit on from `APIServerReady`, which says where to read it: an `extraArgs` mistake, a failed post-start hook, an etcd unreachable at start.
-- `sourceIPs` holds what reaches the API server, which the "Client addresses" paragraph of [operations](../operations.md#audit) gives per mode and per client.
+- `sourceIPs` holds what reaches the API server, which the "Client addresses" paragraph of [operations](../guides/audit.md) gives per mode and per client.
 
 ## Code
 

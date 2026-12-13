@@ -31,10 +31,10 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          Backup is a sealed copy of a ControlPlane's etcd, kept in the
-          DatastoreClass's store under a prefix of its own that nothing writes again;
-          a new ControlPlane can start from it, and replaces its source. It outlives
-          its source.
+          Backup is a sealed copy of a ControlPlane's etcd in the DatastoreClass's
+          store, from which a new ControlPlane can start, and replace its source. It
+          outlives its source. The copy is restored only through this object, and
+          goes with it from an S3-compatible store.
         properties:
           apiVersion:
             description: |-
@@ -167,8 +167,11 @@ spec:
                       rule: self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
                         && !self.matches('^[0-9.]+$')
                   podCIDRs:
-                    description: podCIDRs are the ranges node CIDRs are allocated
-                      from.
+                    description: |-
+                      podCIDRs are the ranges node CIDRs are allocated from: a /24 of
+                      IPv4 or a /64 of IPv6 for each node, unless
+                      controllerManager.extraArgs sets another mask, so a /16 ends at
+                      256 nodes.
                     items:
                       description: |-
                         CIDR is an IPv4 or IPv6 network in CIDR notation, with no bits set beyond

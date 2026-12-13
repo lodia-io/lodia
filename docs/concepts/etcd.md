@@ -1,0 +1,41 @@
+# An etcd per cluster
+
+Every cluster has an etcd of its own, in the cluster's namespace.
+It has one member, or three when the cluster is highly available.
+
+## Why not one for all
+
+A shared etcd would take fewer pods.
+But it has one space quota and one leader for everyone in it:
+
+- one cluster that fills the quota stops all the others;
+- a slow disk or a lost quorum is everybody's outage;
+- one mistake in a key prefix shows a tenant the Secrets of another.
+
+With an etcd per cluster, each of these stays with the cluster that caused it.
+A snapshot holds exactly one cluster, too.
+
+## Who looks after it
+
+Lodia runs etcd through [etcd-druid](https://gardener.github.io/etcd-druid/), the operator behind Gardener's clusters.
+etcd-druid creates the members, takes the snapshots, defragments, and brings a lost member back.
+Lodia adds the certificates, the network policies, the [`Backup`](../guides/backup.md) and the clean-up after a deleted cluster.
+
+How an etcd looks is written once, in a `DatastoreClass` that many clusters share: the disk, the quota, the snapshots.
+
+## When a member is lost
+
+| | One member | Three members |
+|---|---|---|
+| It restarts | the API pauses for about 20 seconds | nothing happens |
+| It loses its disk | it comes back from the last snapshot, and the writes of the last few minutes are lost | the other two fill it again, and nothing is lost |
+| It loses its disk, and there is no bucket | the cluster starts again empty | the other two fill it again, and nothing is lost |
+| Two members are gone | | nothing can be written until [you bring the quorum back](../runbooks/etcd-quorum.md) |
+
+So give every class a [bucket for backups](../install/backups.md).
+
+## Space
+
+An etcd holds 4 GiB unless its class says otherwise.
+At the quota it takes only reads and deletes until [someone makes room](../runbooks/etcd-full.md), and an alert warns at 80%.
+The disk has to be at least twice the quota.

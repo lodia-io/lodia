@@ -23,7 +23,7 @@ const (
 	MaxResponseHeaderBytes = 64 << 10
 
 	// IdleConnections is how many connections a tenant client keeps idle
-	// between passes (docs/operations.md, Capacity).
+	// between passes.
 	IdleConnections = 1
 )
 

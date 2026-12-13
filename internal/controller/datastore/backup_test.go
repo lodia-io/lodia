@@ -1057,7 +1057,7 @@ func TestASealTheEtcdRefuses(t *testing.T) {
 	r := src.reconciler(cached)
 	created := createBackup(t, src.ns, "refused", nil)
 	passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting,
-		`etcd of src refuses the seal: etcdserver: mvcc: database space exceeded; see "etcd space quota" in docs/operations.md`))
+		`etcd of src refuses the seal: etcdserver: mvcc: database space exceeded; see https://docs.lodia.io/runbooks/etcd-full/`))
 	if result, err := reconcileBackup(r, src.ns, created.Name); err != nil || result.RequeueAfter != time.Minute {
 		t.Fatalf("a refused seal returned %+v, %v; want a requeue after a minute", result, err)
 	}

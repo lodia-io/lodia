@@ -53,7 +53,7 @@ Built; `internal/controller/workloads` (`issuers.go`, `render.go`) and `internal
 ## Consequences
 
 - A tenant on the default issuer cannot trust the tokens of a kubeadm-family cluster, whose issuer is the same string, nor another default Lodia tenant's, since kube-apiserver refuses a JWT authenticator that names an accepted ServiceAccount issuer; trust between clusters takes `issuer` or `discovery: Public`, chosen at creation, since a default left behind stays accepted for a year, and the schema refuses the default as a JWT issuer where it signs.
-- A step stuck on a pod that never ends terminating, on a node gone without the `node.kubernetes.io/out-of-service` taint, keeps the tenant's fleet slot, holds PKI's bindings and Tenant's addons for every later edit, and fires `LodiaRolloutStuck` after an hour ([operations](../operations.md#lodiarolloutstuck)).
+- A step stuck on a pod that never ends terminating, on a node gone without the `node.kubernetes.io/out-of-service` taint, keeps the tenant's fleet slot, holds PKI's bindings and Tenant's addons for every later edit, and fires `LodiaRolloutStuck` after an hour ([operations](../operate/alerts.md#lodiarolloutstuck)).
 - A restore is a new `ControlPlane` with a new UID and key, so a published tenant restored signs as a new issuer, which the platform registers again ([restore-replaces-the-source](restore-replaces-the-source.md)).
 - AWS allows 100 OIDC providers per account by default and up to 700 on request ([IAM quotas](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html)), one per registered issuer: two per published tenant for a year after a change of URL.
 

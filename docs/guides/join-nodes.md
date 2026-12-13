@@ -1,0 +1,82 @@
+# Join nodes
+
+A node is any Linux machine with a container runtime, `kubelet` and `kubeadm` ([how to install them](https://kubernetes.io/docs/setup/production-environment/tools/kubeadm/install-kubeadm/)).
+Lodia installs nothing on it.
+
+Print the command, with the cluster's [admin kubeconfig](access.md#for-automation):
+
+```sh
+umask 077
+kubectl -n team-a get secret prod-eu-admin-kubeconfig \
+  -o jsonpath='{.data.kubeconfig}' | base64 -d > prod-eu.kubeconfig
+kubeadm token create --print-join-command --kubeconfig prod-eu.kubeconfig
+```
+
+Then run what it printed on the machine, as root.
+On a machine that was a node before, run `kubeadm reset` first, and delete its old Node: while that one still says `Ready`, the join is refused.
+The labels and taints that you gave it go with it, so note them first.
+
+```sh
+kubectl --kubeconfig prod-eu.kubeconfig delete node <name>
+```
+
+After a refused join run `kubeadm reset` once more, since it leaves files behind.
+
+The node is `Ready` once the cluster has a network plugin.
+Lodia does not choose one for you: install [the one you like](https://kubernetes.io/docs/concepts/cluster-administration/addons/#networking-and-network-policy), as in any cluster.
+
+```sh
+kubectl --kubeconfig prod-eu.kubeconfig get nodes
+```
+
+## What a node needs
+
+- **The way out** to the cluster's endpoint, and no way in:
+    - a Gateway: port 443;
+    - a load balancer: ports 443 and 8132;
+    - a node port: both ports in `status.endpoint`.
+
+    If only the first port is open, the node joins, but `logs`, `exec` and webhooks do not work.
+    `curl -k https://<the endpoint>/readyz` on the machine should print `ok`.
+- **A kubelet** that is not newer than the cluster, and at most three minor versions older.
+- **Names that resolve.**
+  With an endpoint that has a name, the node's own DNS has to know it.
+- **Images** from `registry.k8s.io` and `ghcr.io/lodia-io`.
+- **The systemd cgroup driver** in its container runtime.
+
+The token works for 24 hours.
+Nodes that joined stay, whatever becomes of it.
+
+Leave the kubelet's `serverTLSBootstrap` off: no Lodia cluster signs those certificates.
+
+## What the cluster has to allow
+
+Lodia runs kube-proxy on every node, and `apiserver-proxy` too, unless the endpoint is a node port or an IP address that you named.
+Through the second one, pods [reach their API](../concepts/networking.md#from-a-pod-to-the-api).
+
+- If you enforce Pod Security in `kube-system`, use `privileged`: both need the node's network.
+- A webhook or a policy of yours has to let the users `lodia:operator` and `lodia:bootstrap` through.
+- If you limit what pods may reach, allow the address in `status.endpoint.inCluster`, which is `240.0.0.1` with port 6443 by default.
+- Pods on Windows and virtual-kubelet nodes cannot reach the API by the name `kubernetes`.
+- A node that reaches the outside only through an HTTP proxy cannot give its pods the API.
+
+A network plugin that replaces kube-proxy needs the API before any Service works.
+Give it the endpoint itself, and [turn kube-proxy off](components.md#kube-proxy-and-coredns).
+For Cilium:
+
+```sh
+helm upgrade --install cilium oci://quay.io/cilium/charts/cilium --kubeconfig prod-eu.kubeconfig -n kube-system \
+  --set kubeProxyReplacement=true,k8sServiceHost=<the endpoint's name>,k8sServicePort=443,dnsPolicy=Default,ipam.mode=kubernetes
+```
+
+## Services of type LoadBalancer
+
+A new cluster knows no cloud.
+Services of type `LoadBalancer` get an address once you install your cloud's controller manager in the cluster, or something like MetalLB.
+
+Some clouds, Google's among them, ask every node at port 10256 whether it is healthy.
+There, set `addons.kubeProxy.healthzBindAddress: 0.0.0.0:10256`, or the load balancer finds no healthy node.
+
+## Cluster API
+
+With [Lodia's provider](https://github.com/lodia-io/cluster-api-provider-lodia), Cluster API creates the machines and joins them for you.

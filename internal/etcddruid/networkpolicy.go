@@ -144,8 +144,8 @@ func policy(cp *lodiav1alpha1.ControlPlane, name string) *networkingv1ac.Network
 }
 
 // networkPolicy admits to the members of the Etcd what dials them, at any
-// member count (docs/README.md, A tenant namespace), and lets them dial each
-// other, DNS, the management API server, public networks and storeEgress.
+// member count, and lets them dial each other, DNS, the management API server,
+// public networks and storeEgress.
 func networkPolicy(cp *lodiav1alpha1.ControlPlane, etcd *druidv1alpha1.Etcd, druidNamespace, operatorNamespace string, network egress.Network) (*networkingv1ac.NetworkPolicyApplyConfiguration, error) {
 	members := metav1ac.LabelSelector().WithMatchLabels(memberLabels(etcd))
 	component := func(name string) *metav1ac.LabelSelectorApplyConfiguration {

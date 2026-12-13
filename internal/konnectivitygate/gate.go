@@ -4,11 +4,11 @@
 // Package konnectivitygate holds kube-apiserver's start until the
 // konnectivity-server beside it holds the tenant's ready agents, or a bound
 // has passed: lodia-tunnel gate, a regular init container after
-// konnectivity-server, lodia-signer and, in gateway mode, the tunnel
-// (docs/README.md, Workloads). The agents reach a new pod's
-// konnectivity-server through a Service that publishes it before it is ready,
-// so without the gate a new kube-apiserver serves before any agent has
-// reached it, and its requests through the tunnel fail meanwhile.
+// konnectivity-server, lodia-signer and, in gateway mode, the tunnel. The
+// agents reach a new pod's konnectivity-server through a Service that
+// publishes it before it is ready, so without the gate a new kube-apiserver
+// serves before any agent has reached it, and its requests through the tunnel
+// fail meanwhile.
 package konnectivitygate
 
 import (

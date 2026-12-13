@@ -231,7 +231,7 @@ func (r *Reconciler) deleteSnapshots(ctx context.Context, cp *lodiav1alpha1.Cont
 // of a Secret, and keys moved to another account would find the prefix
 // empty there and leave the snapshots. The keys that name a store cannot
 // tell apart two accounts of a store whose bucket names are per account,
-// which the rotation runbook in docs/operations.md warns of.
+// which docs/install/backups.md warns of.
 func (r *Reconciler) refreshCopy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, location lodiav1alpha1.SnapshotLocation, namespaceUID types.UID) error {
 	if class.Spec.Backup == (lodiav1alpha1.EtcdBackup{}) {
 		return nil

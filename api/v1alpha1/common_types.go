@@ -123,7 +123,8 @@ type Resources struct {
 	// +kubebuilder:validation:XValidation:rule="self.all(k, !quantity(string(self[k])).isLessThan(quantity('0')))",message="a quantity cannot be negative"
 	Requests corev1.ResourceList `json:"requests,omitempty"`
 
-	// limits are the most the container may use.
+	// limits are the most the container may use. A limit without a
+	// request becomes the request too, as Kubernetes defaults it.
 	// +optional
 	// +kubebuilder:validation:MaxProperties=3
 	// +kubebuilder:validation:XValidation:rule="self.all(k, k in ['cpu', 'memory', 'ephemeral-storage'])",message="a control plane container takes cpu, memory and ephemeral-storage alone"

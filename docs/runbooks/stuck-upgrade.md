@@ -1,0 +1,71 @@
+# An upgrade is stuck
+
+Alerts: [`LodiaUpgradeFailed`](../operate/alerts.md#lodiaupgradefailed), [`LodiaUpgradeStalled`](../operate/alerts.md#lodiaupgradestalled).
+
+The cluster goes on working, and the upgrade goes on by itself once its obstacle is gone.
+
+## 1. Find the step
+
+```sh
+kubectl -n team-a get controlplane prod-eu -o jsonpath='{.status.kubernetes.upgrade}'
+kubectl -n team-a get controlplane prod-eu \
+  -o jsonpath='{.status.conditions[?(@.type=="Progressing")].message}'
+```
+
+The first prints the step, the second says what went wrong.
+
+## 2. Mend it
+
+### Rehearsal
+
+The [copy](../concepts/rehearsed-upgrades.md) found something.
+The message of `Rehearsed` says what.
+
+- **A flag or a feature gate** that the new version no longer has: take it out of `spec`.
+- **Objects that the new version cannot read:** delete them, or write them again in a newer version.
+- **The copy could not run:** an image, a node or a memory limit.
+  Lodia tries again by itself.
+
+If the rehearsal is wrong about your cluster, turn it off for the length of this upgrade, with `fleet.maxConcurrentRehearsals: 0` in the chart's values.
+
+### Backup
+
+```sh
+kubectl -n team-a get backups
+```
+
+The upgrade waits for the one named `prod-eu-pre-upgrade-v<minor>-…`.
+If it has failed, its message says why.
+Mend that and delete the `Backup`: Lodia takes a new one.
+
+If the `Backup` is `Completed` and the upgrade still waits, the message of `Progressing` names something else that holds it.
+If that took long, [delete the `Backup`](../guides/backup.md#delete-a-backup) before you mend it, and Lodia takes a fresh one: once it is mended, the upgrade goes on at once.
+At any later step keep the `Backup`: it is the only way back.
+
+### APIServer, ControllerManager, Scheduler
+
+A new pod does not start.
+Look at its events and its log:
+
+```sh
+kubectl -n team-a get pods -l lodia.io/control-plane=prod-eu
+```
+
+What a rehearsal cannot find shows here, such as a webhook of the cluster that refuses the new version's writes.
+
+### Addons
+
+An object in the cluster was refused.
+The message of `AddonsApplied` names it.
+
+## 3. If it was an update by Lodia
+
+`MaintenanceFailed` means that the cluster did not survive a new release of Lodia or another change that you did not make.
+Mend what the message names.
+A newer release reaches this cluster at once.
+
+## 4. Go back
+
+Kubernetes cannot go back to an older minor version in place.
+[Replace the cluster](../guides/replace.md) with the `Backup` from before the upgrade, and the old version in `spec.version`.
+Everything written since then is lost.

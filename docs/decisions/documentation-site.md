@@ -1,28 +1,38 @@
-# docs.lodia.io is built from `docs/` and published with each release
+# docs.lodia.io is built from `docs/`, one short page a question
 
-Decided 2026-12-12.
+Decided 2026-12-12, the pages written anew on 2026-12-13.
 Built.
 
 ## Decision
 
 - docs.lodia.io is this repository's `docs/`, never a second copy, built by [Zensical](https://zensical.org/) and served by GitHub Pages.
-- `make site` builds it, and the job `docs` runs that on every pull request: a link, an anchor or a picture that leads nowhere fails it.
+- A page is for someone who runs Lodia: one task or one question, in plain words ([rule](../../.claude/rules/docs.md)).
+- `test/docs` fails on a sentence of more than 30 words, and on a page of more than 700, or 2,000 in the reference.
+- The field reference, `docs/reference/api.md`, is generated from the comments in `api/v1alpha1` by [crd-ref-docs](https://github.com/elastic/crd-ref-docs), with templates in `hack/apidocs`.
+- The decisions and the review checklist are for contributors: they stay on GitHub, and links to them lead there.
+- `make site` builds the site, and the job `docs` runs that on every pull request: a link, an anchor or a picture that leads nowhere fails it.
 - `site.yml` publishes it once a release's run has succeeded, at the release's commit, or by hand.
-- Links inside the repository stay relative; `hack/sitelinks` points those that leave `docs/` at GitHub, in the copy that is built.
+- Links inside the repository stay relative; `hack/sitelinks` points those that leave the site at GitHub, in the copy that is built.
 - A page asks no other host: the fonts are the system's, and the site carries [Mermaid](https://mermaid.js.org/).
 
 ## Why
 
 - The text is reviewed with the code it describes, and the site shows what the newest release does.
-- Zensical comes from the authors of Material for MkDocs ([announcement](https://squidfunk.github.io/mkdocs-material/blog/2025/11/05/zensical/)) and takes `docs/` as it lies here; mdBook needs a list of every page and Hugo a layout of our own.
+- The first pages told how Lodia works inside: 190,000 words on 42 pages, more than half of them in sentences of over 40 words.
+  Nobody reads that at night, so the pages were written anew and the old ones are in git, at [f419d9db](https://github.com/lodia-io/lodia/tree/f419d9db/docs).
+- A limit that a test holds keeps the pages short when nobody remembers why they are.
+- Zensical comes from the authors of Material for MkDocs ([announcement](https://squidfunk.github.io/mkdocs-material/blog/2025/11/05/zensical/)) and takes `docs/` as it lies here; Hugo needs a layout of our own.
 
 ## Rejected
 
 - A site with a text of its own — a second copy drifts from the first.
 - Publishing from every merge — `main` describes what no release has yet.
+- A reference written by hand — it repeated the comments and drifted from them.
+- A linter of prose such as [Vale](https://vale.sh/) — one more tool to install for two numbers that a short test counts.
 
 ## Consequences
 
-- A new page needs a line in `docs/.nav.yml`, a new decision none.
+- A new page needs a line in `docs/.nav.yml`.
+- A field that a person has to understand is explained in its Go comment, which `kubectl explain` prints as well.
 - The front page, lodia.io, is a repository of its own, [`lodia-io/lodia.io`](https://github.com/lodia-io/lodia.io): plain HTML with no build.
 - Mermaid's version in the `Makefile` is moved by hand, to the major that Zensical's theme asks for.

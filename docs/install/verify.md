@@ -1,0 +1,25 @@
+# Verify a release
+
+The chart and the three images of a release are signed, and each carries a record of the workflow that built it.
+You need [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3 or newer and the [GitHub CLI](https://cli.github.com/) 2.102 or newer, signed in.
+
+The [release notes](https://github.com/lodia-io/lodia/releases) list the four references by digest.
+Check each of them:
+
+```sh
+TAG=<tag of the release>
+REF=ghcr.io/lodia-io/lodia@<digest>
+
+cosign verify "$REF" \
+  --certificate-identity "https://github.com/lodia-io/lodia/.github/workflows/release.yml@refs/tags/$TAG" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+gh attestation verify "oci://$REF" -R lodia-io/lodia \
+  --signer-workflow lodia-io/lodia/.github/workflows/release.yml \
+  --source-ref "refs/tags/$TAG"
+```
+
+The first command proves that Lodia's release workflow signed the image, the second that it was built from that tag.
+
+The other three are `lodia-signer`, `lodia-tunnel` and `charts/lodia`.
+The chart names its images by digest, so what you checked is what it installs.

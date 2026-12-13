@@ -8,7 +8,7 @@ Built; `api/v1alpha1/controlplane_types.go`, `internal/controller/workloads/rend
 - **`controllerManager.extraArgs` admits turning off `csrapproving`.**
   `controllers` may name `-csrapproving`, or its long name `-certificatesigningrequest-approving-controller`.
   It still refuses turning off `csrsigning`, the bootstrap signer, the token cleaner and the root CA publisher, which nodes join by.
-  With the approver off, a kubelet client certificate, a new node's or a renewal, is approved only by a subject the tenant's RBAC lets approve one, the platform's approver or a cluster-admin of the tenant, and the controller manager signs what either approves ([operations](../operations.md#approving-kubelet-client-certificates)).
+  With the approver off, a kubelet client certificate, a new node's or a renewal, is approved only by a subject the tenant's RBAC lets approve one, the platform's approver or a cluster-admin of the tenant, and the controller manager signs what either approves ([operations](../operate/kubelet-certificates.md)).
 - **`cluster-signing-duration` is admitted from `10m` to `720h`.**
   Workloads renders the value `extraArgs` gives, else 720 hours, `certs.KubeletClientLifetime`.
   A platform may shorten the lifetime and never lengthen it.
@@ -24,7 +24,7 @@ Built; `api/v1alpha1/controlplane_types.go`, `internal/controller/workloads/rend
   A kubelet registers its Node once per process, so with its Node deleted it keeps failing its status updates until its next start registers the Node again ([kubelet_node_status.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/kubelet_node_status.go#L49-L83), [#L489-L506](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/kubelet_node_status.go#L489-L506)).
   Where the machine goes with its node nothing remains; where machines outlive their membership of a cluster, the access ends only with the certificate, and the certificate is renewed as long as the renewals are approved.
 - **Lodia cannot know which nodes are members; the platform that owns the machines can.**
-  The approver is the platform's, as is the tenant's RBAC, and the approver decides on what the platform knows: the machine behind a CSR, its token and its name ([operations](../operations.md#approving-kubelet-client-certificates)).
+  The approver is the platform's, as is the tenant's RBAC, and the approver decides on what the platform knows: the machine behind a CSR, its token and its name ([operations](../operate/kubelet-certificates.md)).
 - **The flags are upstream's, and a field would be Lodia's to keep.**
   A platform that needs the approver off needs one entry in `controllers`, which `extraArgs` already carries, and Lodia adds no field to follow across minors; the controller manager's approver approves nothing but kubelet client CSRs, so turning it off changes no other approval ([sarapprove.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/certificates/approver/sarapprove.go#L62-L75)).
 - **The lifetime may only be shortened.**
@@ -70,11 +70,11 @@ Built; `api/v1alpha1/controlplane_types.go`, `internal/controller/workloads/rend
 
 ## Consequences
 
-- **The platform runs the approver**, with the RBAC of [the operations section](../operations.md#approving-kubelet-client-certificates), and a tenant whose `extraArgs` turn `csrapproving` off with no approver running admits no node.
-- **A stopped approver costs** a new node's join, and a running kubelet's renewal: it asks with 10 to 30% of its lifetime left ([certificate_manager.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/client-go/util/certificate/certificate_manager.go#L706-L738)), and once its certificate has expired it can ask for a new one only with a bootstrap credential ([operations](../operations.md#approving-kubelet-client-certificates)).
+- **The platform runs the approver**, with the RBAC of [the operations section](../operate/kubelet-certificates.md), and a tenant whose `extraArgs` turn `csrapproving` off with no approver running admits no node.
+- **A stopped approver costs** a new node's join, and a running kubelet's renewal: it asks with 10 to 30% of its lifetime left ([certificate_manager.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/client-go/util/certificate/certificate_manager.go#L706-L738)), and once its certificate has expired it can ask for a new one only with a bootstrap credential ([operations](../operate/kubelet-certificates.md)).
   A shorter lifetime shortens the outage a node survives.
 - **A cut between the nodes and the control plane can expire a node's certificate while the controller manager is held.**
-  The controller manager that signs a new one is the one held, so such a node cannot come back while the hold lasts, and the hold has no end of its own while the nodes whose certificates expired are at least the share `health.nodeLeaseFailureFraction` sets of the nodes that count; `spec.health.holdControllerManager: false` ends it, and such a node can ask for a new certificate only with a bootstrap credential ([operations](../operations.md#nodes-cut-off-from-the-control-plane)).
+  The controller manager that signs a new one is the one held, so such a node cannot come back while the hold lasts, and the hold has no end of its own while the nodes whose certificates expired are at least the share `health.nodeLeaseFailureFraction` sets of the nodes that count; `spec.health.holdControllerManager: false` ends it, and such a node can ask for a new certificate only with a bootstrap credential ([operations](../runbooks/nodes-cut-off.md)).
   A cut longer than a tenth of a certificate's lifetime can do it, 3 days of the 30, and a shorter lifetime shortens the cut a node survives.
 - **A node leaves** when its CSRs are no longer approved and its Node is deleted; its access ends with its certificate, at most one lifetime after its last approved renewal, and until then a kubelet that restarts registers its Node again.
 - **A client CA rotation that keeps the old kubelet signers certifies each for `certs.KubeletClientLifetime`, an hour and `SignerPropagation`, or until the signer's own end if that is sooner**, whatever lifetime a platform sets, since 30 days is the longest lifetime admitted.

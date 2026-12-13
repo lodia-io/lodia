@@ -13,9 +13,9 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-const runbooks = "https://github.com/lodia-io/lodia/blob/main/docs/operations.md#"
+const runbooks = "https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#"
 
-func TestEveryAlertLinksItsSectionOfOperations(t *testing.T) {
+func TestEveryAlertLinksItsSectionOfTheAlertsPage(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "charts", "lodia", "files", "rules", "lodia.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -31,7 +31,7 @@ func TestEveryAlertLinksItsSectionOfOperations(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &file); err != nil {
 		t.Fatal(err)
 	}
-	doc, err := os.ReadFile(filepath.Join("..", "..", "docs", "operations.md"))
+	doc, err := os.ReadFile(filepath.Join("..", "..", "docs", "operate", "alerts.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func TestEveryAlertLinksItsSectionOfOperations(t *testing.T) {
 				t.Errorf("%s: runbook_url %q, want %q", rule.Alert, got, want)
 			}
 			if !anchors[anchor] {
-				t.Errorf("%s: docs/operations.md has no heading whose anchor is %q", rule.Alert, anchor)
+				t.Errorf("%s: docs/operate/alerts.md has no heading whose anchor is %q", rule.Alert, anchor)
 			}
 		}
 	}

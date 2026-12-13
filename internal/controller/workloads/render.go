@@ -94,8 +94,7 @@ func messagePolicy(container string) corev1.TerminationMessagePolicy {
 }
 
 // restartOnly are the PKI Secrets whose renewal rolls a component: what it
-// reads once at start. The component reloads the rest (docs/README.md, A
-// tenant namespace).
+// reads once at start. The component reloads the rest.
 var restartOnly = map[string][]lodiav1alpha1.Secret{
 	apiServer:         {lodiav1alpha1.EtcdCASecret, lodiav1alpha1.KonnectivityServerSecret},
 	controllerManager: {lodiav1alpha1.CABundleSecret},

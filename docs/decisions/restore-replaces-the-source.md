@@ -12,10 +12,10 @@ The restored `ControlPlane` gets new CAs, a new ServiceAccount key and a new enc
 
 **Inert until released.**
 The controller manager runs only once `spec.restoreFrom.release` is `Released` and no `ControlPlane` with the Backup's source UID exists in the namespace.
-`release` may be `Released` when the `ControlPlane` is created, for a source that is already gone ([the field](../api/controlplane.md#spec)).
+`release` may be `Released` when the `ControlPlane` is created, for a source that is already gone ([the field](../reference/api.md#controlplanespec)).
 Until then Workloads renders the controller manager at 0 replicas; `APIServerReady` counts a component Lodia runs at 0 on purpose as available, its message saying the controller manager is held, so `AccessReady`, Tenant and Health, which wait on it, go on.
 The API server serves the restored data, and the scheduler runs, harmless without nodes.
-Health reports `ControllersLeading=False`, reason `AwaitingRelease`, or `SourceExists` while the source does ([reasons](../api/controlplane.md#conditions-and-their-reasons)).
+Health reports `ControllersLeading=False`, reason `AwaitingRelease`, or `SourceExists` while the source does ([reasons](../reference/conditions.md)).
 
 **The release goes through published conditions.**
 Once `release` is `Released` and no `ControlPlane` with the source's UID exists, Workloads scales the controller manager up only when `AddonsApplied` is True for that generation: Tenant applies the cluster's objects first, and no controller calls another.
@@ -27,11 +27,11 @@ Before it copies, the backup reconciler of the Datastore controller puts the key
 Deltas do not count: the copy takes the newest full snapshot with the deltas after it, and nothing from deltas alone ([miscellaneous.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/miscellaneous/miscellaneous.go#L196-L214)), which is all a store moved through `<cp>-etcd-backup` holds until its next scheduled full snapshot, and a copy that finds nothing succeeds ([copier.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapshot/copier/copier.go#L121-L125)).
 A finished `EtcdOpsTask` names no revision ([etcdopstask.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/api/core/v1alpha1/etcdopstask.go#L137-L161)), so the reconciler asks again until the Lease shows the seal, each time no sooner after the last task finished than the `Backup` has run, at most an hour, since each costs the source a full snapshot; a Lease created before the source's `Etcd` is a predecessor's and counts for nothing.
 The copy holds the source's data at least up to the seal, but for one race with etcd-druid's compaction ([Consequences](#consequences)).
-The `Backup` records where the copy is, the seal's revision, and the source's name, UID, version and network ([fields](../api/controlplane.md#backup)), and outlives its source.
+The `Backup` records where the copy is, the seal's revision, and the source's name, UID, version and network ([fields](../reference/api.md#backup)), and outlives its source.
 
 **The restore checks before it starts anything.**
 The Datastore controller copies only from the store the `Backup` records, and only while it equals the class's store; then it requires the seal key in the restored etcd.
-Otherwise it reports `DatastoreReady=False`, `RestoreFailed`, cleans up nothing and lets no API server start ([the other reasons](../api/controlplane.md#conditions-and-their-reasons)).
+Otherwise it reports `DatastoreReady=False`, `RestoreFailed`, cleans up nothing and lets no API server start ([the other reasons](../reference/conditions.md)).
 
 **One transaction unbinds the data from the source.**
 Before any API server reads the data, one conditional transaction keyed `/lodia.io/restores/<ControlPlane UID>` (`RestoreMarkerKey`) deletes the Nodes, the Leases in `kube-system` and `kube-node-lease`, the CertificateSigningRequests, PodCertificateRequests, bootstrap token Secrets and `extension-apiserver-authentication`, and creates the key.
@@ -44,7 +44,7 @@ The keys are the API server's own under its default prefix, Nodes as `minions` (
 **Durable before ready.**
 A full snapshot follows the transaction, and `DatastoreReady` turns True only once a snapshot Lease shows it in the store: a member that loses its volume afterwards restores the cleaned data, not the source's.
 Datastore asks for it again as the backup reconciler does for the seal's, timed from when the `Etcd`'s `Ready` condition turned True instead of from the `Backup`'s start, since etcd-druid takes no on-demand snapshot before ([ondemandsnapshot.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcdopstask/handler/ondemandsnapshot/ondemandsnapshot.go#L181-L188)), and from the `Etcd`'s creation while it is not True or, for a task etcd-druid ran rather than rejected at admission ([reconcile_task.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcdopstask/reconcile_task.go#L83-L121)), when it turned True after etcd-druid admitted the task ([utils.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcdopstask/utils.go#L91-L94)).
-Datastore then writes `status.restore` ([field](../api/controlplane.md#status)), and from then on the restore needs the `Backup` no more: an `Etcd` created again restores from the `ControlPlane`'s prefix, and an etcd that lost the marker is checked against the seal of the `Backup` that status names.
+Datastore then writes `status.restore` ([field](../reference/api.md#controlplanestatus)), and from then on the restore needs the `Backup` no more: an `Etcd` created again restores from the `ControlPlane`'s prefix, and an etcd that lost the marker is checked against the seal of the `Backup` that status names.
 
 **The encryption key stays in the management cluster.**
 Once the copy has succeeded, and before the `Backup` is `Completed`, the backup reconciler writes `<backup>.encryption-config` (`BackupEncryptionConfigSecretName`), owned by the `Backup`, immutable, with every key of the source's encryption configuration as it is then.
@@ -61,9 +61,9 @@ The registrations are made before the mark, by the backup reconciler for every `
 It holds `<backup>.encryption-config` as well, which the garbage collector deletes while a `Backup` deleted in the foreground still exists ([garbagecollector.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/controller/garbagecollector/garbagecollector.go#L634-L659)).
 A `ControlPlane` without that configuration holds the `Backup` only while those keys exist, whoever controls them: one created once they are gone could never get them, and would hold it for good.
 A `Backup` deleted before it is `Completed` waits for no restore, since none can use it, and goes once its partial copy is deleted, after its tasks.
-A deleted `Backup`'s copy goes with it on S3 and S3-compatible stores, with the credentials of the class it recorded in `status.snapshots.datastoreClassName` while that class names the store it recorded, unless `lodia.io/keep-snapshots: "true"` keeps it ([Backup](../api/controlplane.md#backup), [one-client-for-a-store](one-client-for-a-store.md)).
+A deleted `Backup`'s copy goes with it on S3 and S3-compatible stores, with the credentials of the class it recorded in `status.snapshots.datastoreClassName` while that class names the store it recorded, unless `lodia.io/keep-snapshots: "true"` keeps it ([Backup](../reference/api.md#backup), [one-client-for-a-store](one-client-for-a-store.md)).
 PKI adopts no Secret under its names for a restored `ControlPlane`: one that exists is `SecretsExist`, but one that names this `ControlPlane` as its controller, which is how a Secret of its own goes back after a loss.
-The platform backs up Lodia's Secrets, as it must for the CAs ([Keep a copy of the CA keys](../operations.md#keep-a-copy-of-the-ca-keys)); a KMS provider is the long-term path, its key wrapped beside the snapshots.
+The platform backs up Lodia's Secrets, as it must for the CAs ([Keep a copy of the CA keys](../operate/ca-keys.md)); a KMS provider is the long-term path, its key wrapped beside the snapshots.
 
 **A management cluster comes back only with its UIDs.**
 Datastore refuses to start an empty etcd when the cluster CA PKI adopted was issued before the `ControlPlane` existed, `DatastoreReady=False`, `CAPredatesControlPlane`: that is an identity whose data is lost, and old kubelets would follow it to an empty cluster.
@@ -88,7 +88,7 @@ A ValidatingAdmissionPolicy could require a `restore` verb on the named `Backup`
   Lodia sees a source on its own management cluster, so it checks cheaply; for one it cannot see, the owner's release is the assertion.
 - **The inert phase still pays.**
   The owner can check the copy while the source is intact, as Stork keeps a migrated application scaled to 0 until it is activated ([migration.go](https://github.com/libopenstorage/stork/blob/v25.1.0/pkg/migration/controllers/migration.go#L212-L215)), and it covers a source Lodia cannot see.
-  In `gateway` mode a copy with its source's hostnames holds no route while the source exists, so that check goes through a port-forward to the copy's Service ([operations](../operations.md#replace-a-cluster-from-a-backup)).
+  In `gateway` mode a copy with its source's hostnames holds no route while the source exists, so that check goes through a port-forward to the copy's Service ([operations](../guides/replace.md)).
   In `loadBalancer` mode a copy is built while its source exists once konnectivity's address is known, named in `endpoint.loadBalancer.konnectivity.host` or got by its own load balancer, so a copy that keeps its source's addresses names both hosts; one that names `host` alone while its own `konnectivity.annotations` ask for the address the source's konnectivity load balancer holds is not built until the source goes.
 - **The release is spec, not a token or a status.**
   A server-side apply drops an annotation its applier stops declaring, the schema's CEL cannot read annotations, and a status is lost on a move or a restore of the management cluster; a one-way field in spec fails a sync loudly instead.
@@ -111,7 +111,7 @@ A ValidatingAdmissionPolicy could require a `restore` verb on the named `Backup`
 ## Consequences
 
 - The restored cluster's `kube-system` UID, the cluster ID some tools use, is the source's.
-- Every `Backup` takes a full snapshot of its source's etcd, which counts toward the class's `retention.fullSnapshots` ([what it keeps](../README.md#a-tenant-namespace)).
+- Every `Backup` takes a full snapshot of its source's etcd, which counts toward the class's `retention.fullSnapshots` ([what it keeps](https://github.com/lodia-io/lodia/blob/f419d9db/docs/README.md#a-tenant-namespace)).
 - Until etcd-backup-restore orders snapshot sets by revision, a `Completed` `Backup` may lack its seal: its copier takes the set whose full snapshot was saved last ([miscellaneous.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/miscellaneous/miscellaneous.go#L175-L177)), which an etcd-druid compaction Job running across the `Backup`'s full snapshot saves below the seal; the restore's seal check refuses such a `Backup` (`todo.md`).
 - The phase 2 gate restores a `Backup` ([roadmap](../roadmap.md)).
 

@@ -9,7 +9,7 @@ groups:
           severity: critical
         annotations:
           summary: "No replica of Lodia has led for 5 minutes, so nothing reconciles the tenants."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operations.md#lodiaoperatordown
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaoperatordown
 
       - alert: LodiaControlPlaneNotReady
         expr: |
@@ -30,7 +30,7 @@ groups:
           severity: critical
         annotations:
           summary: "ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} has not been Ready for 10 minutes."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operations.md#lodiacontrolplanenotready
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacontrolplanenotready
 
       - alert: LodiaControlPlaneDeletionStuck
         expr: |
@@ -42,7 +42,7 @@ groups:
           severity: warning
         annotations:
           summary: "ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} has been deleting for 30 minutes."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operations.md#lodiacontrolplanedeletionstuck
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacontrolplanedeletionstuck
 
       - alert: LodiaRedundancyLost
         expr: |
@@ -70,7 +70,7 @@ groups:
           severity: warning
         annotations:
           summary: "ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} has fewer ready {{ with $labels.component }}replicas of {{ . }}{{ else }}etcd members{{ end }} than it runs."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operations.md#lodiaredundancylost
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaredundancylost
 
       - alert: LodiaRolloutStuck
         expr: |
@@ -95,7 +95,7 @@ groups:
           severity: warning
         annotations:
           summary: "A roll of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }}'s etcd or of a component's Deployment, or a change it rolls outside a slot, has not finished for an hour."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operations.md#lodiarolloutstuck
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiarolloutstuck
 
       - alert: LodiaCertificateExpiring
         expr: |
@@ -107,7 +107,7 @@ groups:
           severity: warning
         annotations:
           summary: "A certificate of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} expires within 14 days."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operations.md#lodiacertificateexpiring
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacertificateexpiring
 
       - alert: LodiaCAExpiring
         expr: |
@@ -120,7 +120,7 @@ groups:
           severity: warning
         annotations:
           summary: "A CA of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} is in its last year."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operations.md#lodiacaexpiring
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacaexpiring
 
       - alert: LodiaBackupStale
         expr: |
@@ -140,7 +140,7 @@ groups:
           severity: warning
         annotations:
           summary: "The etcd of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} takes no snapshots."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operations.md#lodiabackupstale
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiabackupstale
 
       - alert: LodiaEtcdSpaceNearQuota
         expr: |
@@ -152,7 +152,7 @@ groups:
           severity: warning
         annotations:
           summary: "The etcd of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} is above 80% of its quota."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operations.md#lodiaetcdspacenearquota
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdspacenearquota
 
       - alert: LodiaEtcdNoLeader
         expr: max without (pod, instance) (lodia_controlplane_datastore_has_leader) == 0
@@ -162,7 +162,7 @@ groups:
           severity: critical
         annotations:
           summary: "The etcd of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} has had no leader in two samples."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operations.md#lodiaetcdnoleader
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdnoleader
 
       - alert: LodiaEtcdAlarm
         expr: max without (pod, instance) (lodia_controlplane_datastore_alarm) == 1
@@ -172,7 +172,7 @@ groups:
           severity: critical
         annotations:
           summary: "The etcd of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} has armed {{ $labels.alarm }}."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operations.md#lodiaetcdalarm
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdalarm
 
       - alert: LodiaEtcdMemberRestored
         expr: |
@@ -183,7 +183,7 @@ groups:
           severity: warning
         annotations:
           summary: "A member of the etcd of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} was restored from the store's snapshots: the writes after the last delta snapshot are lost."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operations.md#lodiaetcdmemberrestored
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdmemberrestored
 
       - alert: LodiaEtcdMemberStartedEmpty
         expr: |
@@ -194,7 +194,7 @@ groups:
           severity: critical
         annotations:
           summary: "A member of the etcd of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} started empty: every write of the tenant's cluster is lost."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operations.md#lodiaetcdmemberstartedempty
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaetcdmemberstartedempty
 
       - alert: LodiaControllerManagerHeld
         expr: |
@@ -207,7 +207,7 @@ groups:
           severity: critical
         annotations:
           summary: "Lodia has held the controller manager of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} for 15 minutes, since most of its nodes are silent."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operations.md#lodiacontrollermanagerheld
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacontrollermanagerheld
 
       - alert: LodiaControllerManagerHoldBlocked
         expr: |
@@ -220,7 +220,7 @@ groups:
           severity: critical
         annotations:
           summary: "Most nodes of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} are silent, and Lodia cannot hold its controller manager."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operations.md#lodiacontrollermanagerholdblocked
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacontrollermanagerholdblocked
 
       - alert: LodiaUpgradeFailed
         expr: |
@@ -231,7 +231,7 @@ groups:
           severity: warning
         annotations:
           summary: "A change of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} failed, or a refusal stands on it."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operations.md#lodiaupgradefailed
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaupgradefailed
 
       - alert: LodiaUpgradeStalled
         expr: |
@@ -243,7 +243,7 @@ groups:
           severity: warning
         annotations:
           summary: "The upgrade of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} started more than 2 hours ago and has neither ended nor failed."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operations.md#lodiaupgradestalled
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiaupgradestalled
 
       - alert: LodiaMaintenanceHalted
         expr: |
@@ -258,7 +258,7 @@ groups:
           severity: warning
         annotations:
           summary: "Tenants that wait for a person hold every slot of the fleet, so no change Lodia starts rolls."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operations.md#lodiamaintenancehalted
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiamaintenancehalted
 
       - alert: LodiaMaintenanceSlotHeldLong
         expr: |
@@ -269,7 +269,7 @@ groups:
           severity: warning
         annotations:
           summary: "ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} has held a slot of the fleet for more than an hour."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operations.md#lodiamaintenanceslotheldlong
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiamaintenanceslotheldlong
 
       - alert: LodiaReconcileErrors
         expr: |
@@ -282,7 +282,7 @@ groups:
           severity: warning
         annotations:
           summary: "More than 5% of the reconciles of Lodia's controller {{ $labels.controller }} failed over 15 minutes."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operations.md#lodiareconcileerrors
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiareconcileerrors
 
       - alert: LodiaHealthSamplingLate
         expr: |
@@ -294,7 +294,7 @@ groups:
           severity: warning
         annotations:
           summary: "A pass of health-nodes started more than 10 seconds after its due time in the last 10 minutes."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operations.md#lodiahealthsamplinglate
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiahealthsamplinglate
 
       - alert: LodiaKubernetesEndOfSupport
         expr: |
@@ -306,4 +306,4 @@ groups:
           severity: warning
         annotations:
           summary: "The Kubernetes minor of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} reaches its end of support within 30 days, or has reached it."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operations.md#lodiakubernetesendofsupport
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiakubernetesendofsupport
