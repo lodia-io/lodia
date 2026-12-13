@@ -104,8 +104,8 @@ func Discover(cfg *rest.Config) (Served, error) {
 	return s, nil
 }
 
-// Cache holds Lodia's own kinds and the Gateway API's whole, and never the data
-// of a Secret, whichever informer reads it. Of any other kind it holds what
+// Cache holds Lodia's own kinds, TLSRoutes and Gateways whole, and never the
+// data of a Secret, whichever informer reads it. Of any other kind it holds what
 // carries Lodia's label, but for the two exceptions below.
 func Cache(gatewayAPI bool, published DiscoveryConfig) (cache.Options, error) {
 	labelled, err := labels.NewRequirement(lodiav1alpha1.ControlPlaneLabel, selection.Exists, nil)

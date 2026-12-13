@@ -517,7 +517,9 @@ func (s *sweep) listCopy(pass context.Context) error {
 }
 
 // checkTenant lists through the tenant what failed through the copy. What fails
-// there, too, was broken before the step, and does not stop it.
+// there, too, was broken before the step, and does not stop it. Not so a
+// transient failure: it is read again, and stops the step if it lasts until the
+// copy's deadline.
 func (s *sweep) checkTenant(pass context.Context) error {
 	if s.checked == len(s.failed) {
 		s.stage = swept

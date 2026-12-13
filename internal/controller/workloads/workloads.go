@@ -648,9 +648,10 @@ const (
 )
 
 // validated is config with the authentication file that the pass writes. When
-// the spec's is refused or has to wait, the stored one stays if every replica
-// would still load it. Else one is written without any JWT authenticator, or
-// without those that wait. The string says what the API server then serves.
+// the spec's is refused or has to wait, the stored one stays if it passes
+// authnconfig.Validate under every issuer that a replica may accept. Else one is
+// written without any JWT authenticator, or without those that wait. The string
+// says what the API server then serves.
 func (r *Reconciler) validated(ctx context.Context, cp *lodiav1alpha1.ControlPlane, plan *issuers, refused string, pending []string, config, hashed []*corev1.ConfigMap) ([]*corev1.ConfigMap, string, error) {
 	if refused == "" && len(pending) == 0 {
 		return config, "", nil

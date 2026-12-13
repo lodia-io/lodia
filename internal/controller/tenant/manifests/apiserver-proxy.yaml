@@ -1,13 +1,7 @@
-# apiserver-proxy, the node half of the in-cluster path of a gateway tenant and
-# of a loadBalancer tenant without an IP host (docs/decisions/apiserver-proxy.md):
-# lodia-tunnel's addr and proxy, whose flags are in cmd/lodia-tunnel; proxy
-# wraps each connection in the tunnel in gateway mode and splices it to the
-# public endpoint otherwise. proxy is ready while a connection through its own
-# upstream completes a TLS handshake with the API server for the advertise
-# address, verified against kube-root-ca.crt as a pod's is, and live while its
-# accept loop runs, so that a control plane that is down restarts no proxy.
-# Virtual Kubelet's nodes carry type=virtual-kubelet (virtual-kubelet v1.14.1,
-# node/nodeutil/controller.go).
+# The node's half of a tenant's way to its API, behind a Gateway and behind a load balancer without an IP host
+# (docs/decisions/apiserver-proxy.md).
+# proxy is ready while its own way to the API server works, checked against kube-root-ca.crt as a pod's is.
+# It is live while it accepts connections, so that a control plane that is down restarts no proxy.
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -46,6 +40,7 @@ spec:
               - key: type
                 operator: NotIn
                 values:
+                # Virtual Kubelet's nodes carry it (virtual-kubelet v1.14.1, node/nodeutil/controller.go).
                 - virtual-kubelet
       securityContext:
 {{- if .Tunnel }}
@@ -108,8 +103,7 @@ spec:
           capabilities:
             drop:
             - ALL
-        # Asked over the pod's own socket: in a rollout two pods listen on the
-        # address, and the other one could answer a probe that dials it.
+        # Asked over the pod's own socket: in a rollout two pods listen on the address, and the other one could answer a probe that dials it.
         readinessProbe:
           exec:
             command:
@@ -118,8 +112,7 @@ spec:
             - --socket=/run/lodia/proxy.sock
             - --ready
           periodSeconds: 10
-          # Over the nine seconds a check may take: six to dial, two for the
-          # handshake, one for the answer (internal/tunnel).
+          # Over the nine seconds that a check may take: six to dial, two for the handshake, one for the answer (internal/tunnel).
           timeoutSeconds: 10
           failureThreshold: 3
         livenessProbe:

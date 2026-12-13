@@ -291,8 +291,9 @@ func (c *Copier) pop() {
 	c.mu.Unlock()
 }
 
-// copy writes the whole lines that the held file has by now, and says whether
-// it read anything.
+// copy reads as much of the held file as the buffer takes, writes the whole
+// lines of it, and says whether it read anything. So the file is at its end only
+// once a call has read nothing.
 func (c *Copier) copy() (bool, error) {
 	if len(c.buf) == cap(c.buf) {
 		c.buf = slices.Grow(c.buf, cap(c.buf))

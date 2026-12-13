@@ -286,9 +286,9 @@ func (f facts) versionChange() change {
 	return c
 }
 
-// classTarget is what the Etcd runs, where no grant can bring it to the stored
-// target. The class is then at what the Etcd runs already, as after somebody
-// has made the Etcd again by hand, or it is gone.
+// classTarget is what the Etcd runs where no target is stored, and where no grant
+// can bring it to the stored one. There the class is at what the Etcd runs
+// already, as after somebody has made the Etcd again by hand, or it is gone.
 func (f facts) classTarget() lodiav1alpha1.DatastoreClassGeneration {
 	stored, running := classTargetOf(f.cp), runningClass(f.cp)
 	if running != nil && (stored == noClass || f.class == running.DatastoreClassGeneration || f.class == noClass) {

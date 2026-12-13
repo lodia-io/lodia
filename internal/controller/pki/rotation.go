@@ -109,9 +109,9 @@ type rotation struct {
 	// certified are the old kubelet signers' certificates under the new client
 	// CA.
 	certified []*x509.Certificate
-	// driver is the object that a Secret names, or that takes the rotation
-	// over. Without one, starter is the object that may start a rotation, and
-	// stage says that the pass starts it.
+	// driver is the object that a Secret names, unless it is final, or that takes
+	// the rotation over. Without one, starter is the object that may start a
+	// rotation, and stage says that the pass starts it.
 	driver, starter *lodiav1alpha1.CredentialRotation
 	takeOver, stage bool
 	// unenforced says, by UID, why the admission policy may not have checked a
@@ -131,10 +131,10 @@ func (r *rotation) underWay() bool {
 	return r.staged != nil || len(r.replaced) > 0 || r.open
 }
 
-// final says whether PKI writes nothing over o's Ready any more: it is
-// Completed, or refused for good. RecordLost is not final, since the Secret may
-// come back. An object older than its ControlPlane is final by the two creation
-// times, also where its status is lost.
+// final says whether o drives no rotation any more: it is Completed, refused for
+// good, or older than its ControlPlane. RecordLost is not final, since the Secret
+// may come back. The creation times tell an older one, also where its status is
+// lost, and PKI still writes ControlPlaneNotFound to it.
 func final(o *lodiav1alpha1.CredentialRotation, cp *lodiav1alpha1.ControlPlane) bool {
 	c := meta.FindStatusCondition(o.Status.Conditions, lodiav1alpha1.ConditionReady)
 	return c != nil && (c.Status == metav1.ConditionTrue || c.Reason == lodiav1alpha1.ReasonRotationInProgress || c.Reason == lodiav1alpha1.ReasonPolicyNotEnforced) || predates(o, cp)
@@ -480,9 +480,10 @@ func (r *Reconciler) trustStaged(ctx context.Context, t *tenant) error {
 	return r.writeClientBundle(ctx, t, stored, kept, nil)
 }
 
-// bundleStored is asked before a rotation starts and before an old CA leaves:
-// the bundle is the one record of what the API servers trust
-// (docs/decisions/lost-keys-are-put-back.md).
+// bundleStored is asked before a rotation starts and before the old client CA
+// leaves: the bundle is the one record of what the API servers trust
+// (docs/decisions/lost-keys-are-put-back.md). The old request CAs leave at their
+// time also where it is lost.
 func (t *tenant) bundleStored() bool {
 	trusted, _ := certs.ParseCerts(data(t.existing[t.secret(lodiav1alpha1.ClientCASecret)], lodiav1alpha1.CACertKey))
 	return len(trusted) > 0

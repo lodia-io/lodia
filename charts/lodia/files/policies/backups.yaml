@@ -10,9 +10,8 @@ spec:
         apiVersions: ["*"]
         operations: [DELETE]
         resources: [backups]
-  # Only a Backup a restore could use: Completed and marked with its own UID,
-  # or not marked yet. A Failed, SealLost, unfinished or storeless one is
-  # deleted unconfirmed, as Lifecycle tells a person to.
+  # Only a Backup that a restore could use: Completed and marked with its own UID, or not marked yet.
+  # A Failed, SealLost, unfinished or storeless one is deleted unconfirmed, as Lifecycle tells a person to.
   variables:
     - name: restorable
       expression: >-
@@ -48,8 +47,7 @@ spec:
         apiVersions: ["*"]
         operations: [DELETE]
         resources: [customresourcedefinitions]
-  # Not resourceNames: each item of a collection's delete reaches admission
-  # with an empty name, which resourceNames never matches.
+  # Not resourceNames: each item of a collection's delete reaches admission with an empty name, which resourceNames never matches.
   matchConditions:
     - name: backups-crd
       expression: oldObject.metadata.name == 'backups.lodia.io'

@@ -1,11 +1,7 @@
-# The konnectivity agents, which dial the servers and count them from the
-# servers' leases in kube-public, and what the servers need in the tenant:
-# TokenReviews for the agents' tokens, their own leases in kube-public
-# (apiserver-network-proxy v0.35.0, cmd/agent/app/options and
-# pkg/server/leases), and the agents' DaemonSet and Deployment in kube-system,
-# whose ready agents lodia-tunnel gate reads as the servers' identity before
-# each API server starts. kube-public holds no other Lease, so the agents'
-# cache of its Leases stays small, and the API server refuses its deletion.
+# The konnectivity agents, and what the servers need in the tenant: TokenReviews for the agents' tokens, and leases of their own in kube-public
+# (apiserver-network-proxy v0.35.0, cmd/agent/app/options and pkg/server/leases).
+# The agents count the servers by these leases. kube-public holds no others, so the agents' cache of them stays small, and the API server refuses its deletion.
+# As the servers, lodia-tunnel gate reads the agents' DaemonSet or Deployment before each API server starts.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -79,8 +75,7 @@ subjects:
 - {kind: ServiceAccount, name: konnectivity-agent, namespace: kube-system}
 {{- if .NodeProxy }}
 ---
-# An agent dials no server before it has counted their leases, so it counts
-# them at the public endpoint and not through the proxy on its node.
+# An agent dials no server before it has counted their leases, so it counts them at the public endpoint and not through the proxy on its node.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -162,8 +157,8 @@ spec:
         - --service-account-token-path=/var/run/secrets/tokens/konnectivity-agent-token
         - --count-server-leases
         - --lease-namespace=kube-public
-        # As often as the server allows, which cuts off an agent that pings more
-        # often. Less often, an idle timeout on the way could cut the tunnel.
+        # As often as the server allows, which cuts off an agent that pings more often.
+        # Less often, an idle timeout on the way could cut the tunnel.
         - --keepalive-time=30s
 {{- if .NodeProxy }}
         - --kubeconfig=/etc/konnectivity-agent/kubeconfig

@@ -114,8 +114,9 @@ type sampling struct {
 	// restarted is when the clock of the node Leases last started.
 	restarted time.Time
 	// below is when a held pass first found too few nodes silent for the hold,
-	// once the clock had run SilentAfter: before that no node can be silent. It
-	// is zero while no such time runs.
+	// once the clock had run SilentAfter: before that no node can be silent.
+	// Enough silent nodes, a restart of the clock or a failed read of a Secret
+	// make it zero again, and the release does not.
 	below time.Time
 	// leader is of the controller manager's Lease.
 	leader renewal
@@ -130,8 +131,9 @@ type sampling struct {
 	reread bool
 }
 
-// restart is for a pass without a whole list of the Leases. Where the list
-// failed, the kubelets could not renew them, either.
+// restart is for a pass without a list of the Leases, and while the last list of
+// them or of the Nodes stopped at its bound. Where the list failed, the kubelets
+// could not renew them, either.
 func (s *sampling) restart() {
 	s.leases, s.below = nil, time.Time{}
 }

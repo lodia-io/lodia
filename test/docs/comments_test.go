@@ -46,8 +46,8 @@ func TestACommentIsShortEnoughToRead(t *testing.T) {
 	}
 }
 
-// commentsOfTheCode are the comments of what ships, by file and line. Those of
-// api/v1alpha1 are the API reference.
+// commentsOfTheCode are the comments of the Go files, by file and line, but for
+// tests and generated ones. Those of api/v1alpha1 are the API reference.
 func commentsOfTheCode(t *testing.T) map[string]map[int]string {
 	t.Helper()
 	root := filepath.Join("..", "..")

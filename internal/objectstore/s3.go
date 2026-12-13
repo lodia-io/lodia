@@ -232,7 +232,8 @@ func listObjects(ctx context.Context, client *s3.Client, bucket, prefix string, 
 	return objects, nil
 }
 
-// answersWith has a listing refused whose answer is not the listing asked for.
+// answersWith has a listing refused whose answer of 2xx is not the listing
+// asked for.
 // The SDK ignores the root of an answer, so that an empty body, JSON or a web
 // page reads as a listing without objects.
 func answersWith(root, prefix string) func(*s3.Options) {
@@ -245,10 +246,10 @@ func answersWith(root, prefix string) func(*s3.Options) {
 
 // listingRoot stands at the end of the deserialize step, which runs from its
 // end back, so that it reads the answer before the operation's deserializer.
-// Left to the SDK are an answer whose root is Error, which it takes for a 500,
-// and one whose body or XML declaration it cannot read. One that is not well
-// formed fails there, too, but is refused here, like every other answer that is
-// no listing.
+// Left to the SDK are an answer outside 2xx, a root of Error, which it takes for
+// a 500, and a body or XML declaration that it cannot read. An answer of 2xx that
+// is not well formed before its root fails there, too, but is refused here, like
+// one with another root or none.
 type listingRoot struct {
 	root, prefix string
 }

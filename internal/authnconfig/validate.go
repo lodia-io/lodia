@@ -52,10 +52,11 @@ func (i *Invalid) Error() string {
 	return "kube-apiserver " + i.Minor + " refuses it: " + strings.Join(parts, "; ")
 }
 
-// Validate loads data as kube-apiserver loads its --authentication-config
-// beside egress, its --egress-selector-config-file. No JWT authenticator may
-// name one of issuers, the ServiceAccount issuers. An *Invalid refuses data,
-// and any other error says nothing of it.
+// Validate loads data as kube-apiserver of minor loads its
+// --authentication-config beside egress, its --egress-selector-config-file. One
+// of an older minor may still refuse it. No JWT authenticator may name one of
+// issuers, the ServiceAccount issuers. An *Invalid refuses data, and any other
+// error says nothing of it.
 func Validate(data []byte, issuers []string, egress []byte) error {
 	lookup, err := egressLookup(egress)
 	if err != nil {

@@ -211,10 +211,11 @@ func prune(ctx context.Context, a tenantAPI, e entry) error {
 	return nil
 }
 
-// applyInventory goes on past an object that the tenant refuses, and prunes
-// only in a pass that met no refusal. It returns the objects of other owners,
-// the refusals, what it applied, and the failure that stopped it. After the
-// first apply that is the lack of an answer alone.
+// applyInventory goes on past an object that the tenant refuses. It prunes only
+// where the tenant refused no apply, and goes on past a refused prune, too. It
+// returns the objects of other owners, the refusals, what it applied, and the
+// failure that stopped it. After the first apply that is the lack of an answer
+// alone.
 func applyInventory(ctx context.Context, a tenantAPI, objects []*unstructured.Unstructured) ([]foreignObject, []*failure, []entry, error) {
 	previous, err := readInventory(ctx, a)
 	if err != nil {

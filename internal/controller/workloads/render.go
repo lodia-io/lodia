@@ -72,8 +72,8 @@ const (
 
 var components = []string{apiServer, controllerManager, scheduler}
 
-// tenantsLogged are the containers whose log holds text that a tenant chooses,
-// a forged klog line too. So they run with the policy File, and since none
+// tenantsLogged are the containers whose log holds a tenant's text raw, so that a
+// klog line in it can be forged. They run with the policy File, and since none
 // writes that file, the kubelet never shows their log as a message. The API
 // server logs the error of a tenant's webhook
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/validating/dispatcher.go#L205-L217),

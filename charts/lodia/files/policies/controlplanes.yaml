@@ -40,8 +40,7 @@ spec:
         apiVersions: ["*"]
         operations: [DELETE]
         resources: [customresourcedefinitions]
-  # Not resourceNames: each item of a collection's delete reaches admission
-  # with an empty name, which resourceNames never matches.
+  # Not resourceNames: each item of a collection's delete reaches admission with an empty name, which resourceNames never matches.
   matchConditions:
     - name: controlplanes-crd
       expression: oldObject.metadata.name == 'controlplanes.lodia.io'

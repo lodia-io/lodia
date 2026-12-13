@@ -144,8 +144,8 @@ type tenant struct {
 	generations map[int]bool
 	now         time.Time
 	wake        time.Time
-	// cas can sign. In caCerts is every CA that a stored Secret holds with its
-	// key, an expired one, too.
+	// Of caBundles, cas are those that can sign, and caCerts those that a Secret
+	// holds with their key, an expired one, too. The request CA is in neither.
 	cas        map[string]*certs.Certificate
 	caCerts    map[string]*x509.Certificate
 	missingCAs []string
@@ -707,8 +707,9 @@ func (r *Reconciler) writeClientBundle(ctx context.Context, t *tenant, stored *c
 }
 
 // reduction is the time that the client CA bundle carries once the pass writes
-// kept. It is a new one where kept drops a certificate that still counts, and
-// else the stored one (docs/decisions/trust-ends-with-a-restart.md). A root
+// kept. It is a new one where kept drops a certificate that still counts, or
+// where the stored bundle has no time, and else the stored one
+// (docs/decisions/trust-ends-with-a-restart.md). A root
 // counts, expired or not. Any other certificate counts until it expires, since
 // the controller manager ends all that a signer signs at the signer's own end
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/controller/certificates/authority/policies.go#L99-L101).

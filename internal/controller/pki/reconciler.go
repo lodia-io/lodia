@@ -364,7 +364,8 @@ func listed(items []string) string {
 }
 
 // access takes a refusal by the tenant for an answer. Without an answer it
-// keeps a True: whether the tenant can be reached is Health's to report.
+// keeps a True: whether the tenant can be reached is Health's to report. While
+// APIServerReady is not True it asks nothing, and waits.
 func (r *Reconciler) access(ctx context.Context, t *tenant) (metav1.Condition, error) {
 	c := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForAPIServer, Message: "APIServerReady is not True for this generation"}
 	kept := meta.FindStatusCondition(t.cp.Status.Conditions, c.Type)

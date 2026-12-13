@@ -397,7 +397,8 @@ type pass struct {
 	// copied says that rendered is the stored Etcd, which a held pass applies,
 	// and keep that the Etcd keeps what its class gave it.
 	copied, keep bool
-	// tried is nil unless the pass tries the grant's writes.
+	// tried is set where trying says so, also in a granted pass, which tries
+	// nothing.
 	tried *trial
 	// held is a note for DatastoreReady. It and refusal are reported whichever
 	// step the pass ends on.
@@ -406,8 +407,8 @@ type pass struct {
 	refusal     error
 	jobPolicies []metav1.Condition
 	// heldReason is DatastoreReady's reason while the class is held for its
-	// credentials. Lifecycle grants no slot under it, and fails a change in
-	// one.
+	// credentials and the condition is True. A False one keeps its own reason.
+	// Under heldReason Lifecycle grants no slot, and fails a change in one.
 	heldReason string
 }
 
