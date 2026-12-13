@@ -5,7 +5,7 @@ Decided 2026-12-02.
 ## Decision
 
 - **The operator's configuration holds requests and a memory limit for each container,** etcd and its sidecar included (`defaults.resources`).
-- **Each Go container runs with `GOMEMLIMIT` at nine tenths of its limit.**
+- **Each Go container but etcd's sidecar runs with `GOMEMLIMIT` at nine tenths of its limit.**
   kube-apiserver, the controller manager, the scheduler and etcd run with `GOGC=50` as well.
 - **A `ControlPlane` and a `DatastoreClass` override by resource name, always a request with its limit.**
   A name that they set replaces both of the default's, and a name that they leave out keeps both.

@@ -21,6 +21,7 @@ A minor step has this order:
 If `spec.version` is several minors ahead, each minor on the way takes all four, and those between go to their newest patch.
 A patch goes straight to the roll.
 A step that fails stops the upgrade, which goes on by itself once the cause is gone.
+A failed `Backup` stays failed, though: somebody has to delete it, and Lodia then takes another.
 
 ## Why
 

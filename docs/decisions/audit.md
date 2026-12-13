@@ -38,6 +38,7 @@ Decided 2026-12-05.
 
 - An edit of the policy rolls the API server, which loads the file once.
 - Events that are not copied yet when a pod or its node ends are lost, and no record says so.
+  When kube-apiserver's container is killed in a pod that stays, its last event and the next one run together in one broken line, without a record.
 - The group `*` is refused for every tenant while Lodia runs 1.35, since kube-apiserver loads it only from 1.36 on ([validation.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/apis/audit/validation/validation.go#L101), `todo.md`).
 
 ## Code

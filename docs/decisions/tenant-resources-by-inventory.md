@@ -31,6 +31,7 @@ Decided 2026-10-25.
 ## Consequences
 
 - Repair is not instant: a CoreDNS that somebody deletes comes back within ten minutes.
+  While a tenant waits for [a release](release-by-grant.md), Tenant only makes again what is missing: an edit by hand stays until the grant.
 - A field that Lodia renders stays Lodia's.
   An autoscaler that changes the replicas of CoreDNS is set back at the next apply.
 - Another owner's object under a name that Lodia renders keeps Lodia's out until it is deleted, and `AddonsApplied` names it.

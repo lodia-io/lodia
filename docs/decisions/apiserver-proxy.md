@@ -45,10 +45,10 @@ Decided 2026-10-25.
 
 - No Service selects the proxy, so one that is not ready still serves.
   Readiness steers only its rollout and `AddonsAvailable`.
-- Kubelets and kube-proxy dial the public endpoint by name and do not need it.
+- Kubelets and kube-proxy dial the public endpoint itself and do not need it.
 - Behind a Gateway each connection of a pod carries a second TLS session.
   The nightly `TestGatewayOverhead` wants it to cost less than 5 ms at p99.
-- An endpoint that somebody edits in the tenant comes back with Tenant's next pass, within ten minutes.
+- An endpoint that somebody edits in the tenant comes back within ten minutes, or with the release that the tenant waits for.
 
 ## Code
 

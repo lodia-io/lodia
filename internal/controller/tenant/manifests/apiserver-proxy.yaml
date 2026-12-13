@@ -118,6 +118,8 @@ spec:
             - --socket=/run/lodia/proxy.sock
             - --ready
           periodSeconds: 10
+          # Over the nine seconds a check may take: six to dial, two for the
+          # handshake, one for the answer (internal/tunnel).
           timeoutSeconds: 10
           failureThreshold: 3
         livenessProbe:

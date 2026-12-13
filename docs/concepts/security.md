@@ -40,6 +40,7 @@ It limits what it reads from a cluster, and gives a cluster no way into the mana
   Its power is an ordinary role binding, and a [rotation](../guides/rotate-credentials.md) ends every copy of it.
 - People get [kubeconfigs that expire](../guides/access.md).
 - Secrets are encrypted in each cluster's etcd, with a key that never goes into the bucket.
+  Only `encryption.provider: identity` turns that off.
 - Without signing in, one can read a cluster's address, its CA and whether it is healthy, and nothing else.
 - Inside a cluster, Lodia is the user `lodia:operator`, an administrator.
 - Deleting a cluster, a usable `Backup` or their CRDs [needs a confirmation](../guides/delete.md).

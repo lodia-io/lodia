@@ -12,6 +12,7 @@ Decided 2026-10-25.
 - **A controller that cannot go on says so in a condition, with a reason.**
   It takes up an edit only once the conditions it waits for are True for that edit.
   Until then its own condition goes on describing the generation before ([what a condition says](conditions-report-availability.md)).
+  Health is the exception: it waits for `AccessReady` at any generation, and writes its conditions at the object's own.
 - **What another owner keeps is neither used nor overwritten.**
 
 ## Why
@@ -35,16 +36,18 @@ Decided 2026-10-25.
   A controller that decides from its own status therefore reads it live at the start of a pass.
   The same read shows whether the object is still the one that the cache holds, and not a new one of its name.
   Every other write of the pass relies on that.
+  Lifecycle and Health read it live only where they are about to write or to keep something.
 - **Every write of `status` wakes four of the six.**
   So a message holds nothing that differs from pass to pass, such as the time, and a pass that changes nothing writes nothing.
 - **The cache holds Lodia's own kinds, Gateways and their routes, and of the rest only what carries Lodia's label**, without the data of Secrets.
+  With a `discovery.url` it also holds the policy on the public documents, by its name.
   Of anything else it says that there is none, so a controller reads that uncached.
   Of Pods it holds only the copies that rehearse a minor step, so a cached list of a component's Pods is empty, without an error.
   A cached read of one more kind starts an informer, which the suites refuse (`ReaderFailOnMissingInformer`).
 - No event tells of a change outside the cache.
-  So a wait on a Node, a volume claim or somebody else's object looks again by itself, within a minute.
-- An object under Lodia's name that nobody owns is adopted.
-  The exceptions are an `Etcd` and its volumes, which could start a tenant on another's data, the copied keys of a `Backup`, and the Secrets of [a restored tenant](restore-replaces-the-source.md).
+  So a wait on a Node, a volume claim or somebody else's object looks again by itself, within a minute, and inside a tenant within ten.
+- An object under Lodia's name that nobody owns is adopted, but nothing [inside a tenant](tenant-resources-by-inventory.md) is.
+  The other exceptions are an `Etcd` and its volumes, which could start a tenant on another's data, the copied keys of a `Backup`, and the Secrets of [a restored tenant](restore-replaces-the-source.md).
 
 ## Code
 
@@ -53,4 +56,4 @@ Decided 2026-10-25.
 - `internal/live`, `internal/statusapply`, `internal/ownership` — the live reads, the writes of `status`, and whose an object is.
 - `internal/controller/writers_test.go` — one writer for each condition, and for each field that its run writes.
   Eight of the fields it never sees written, such as `nodes`.
-- `test/fleet/lag_test.go` — every controller on a cache that is a second behind.
+- `test/fleet/lag_test.go` — every controller on a cache whose `ControlPlane`s are a second behind.

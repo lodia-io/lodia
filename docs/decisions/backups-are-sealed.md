@@ -31,6 +31,7 @@ Decided 2026-10-27.
   Lodia never seals it again, since its source may be empty by then.
 - Every `Backup` costs its source a full snapshot, which counts toward the class's `retention.fullSnapshots`.
 - The Secrets in a copy can be read only with the keys that the management cluster holds ([Keep the CA keys](../operate/ca-keys.md#the-management-cluster-itself)).
+  With `spec.apiServer.encryption.provider: identity` the tenant's Secrets lie there in plain text.
 
 ## Code
 

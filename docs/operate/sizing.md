@@ -61,3 +61,4 @@ The chart's defaults fit about 100 clusters.
 
 1,000 clusters is the most that was measured, and they were synthetic.
 If you raise `controllers.<name>.concurrentSyncs`, raise the memory limit by 30 MiB for each worker.
+Do not lower the 100 of `healthNodes`: clusters that hang would hold up the checks of the others.

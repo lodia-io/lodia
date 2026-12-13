@@ -31,6 +31,7 @@ Decided 2026-10-25.
 
 - A new minor is a release of Lodia: a row in the table, and modules of its own under `test/auditpolicy` and `test/schedulerconfig`, which the tests ask for.
   Before that the gates and conformance have to pass on it, which nothing asks for: they run on the minor of kind's default node.
+  The upgrade gates and two more tests name their versions themselves, so those move by hand (`grep -rn '"v1\.' test/e2e`).
 - Renovate moves the patches and konnectivity.
   CoreDNS moves by hand, since it is kubeadm's pin for the minor.
 - The `k8s.io/api` of `api/go.mod` moves by hand too, once its minor leaves the table.
@@ -40,5 +41,5 @@ Decided 2026-10-25.
 ## Code
 
 - `internal/versions/versions.go` — the table.
-- `test/docs/reference_test.go` — the documented table is the same.
+- `test/docs/reference_test.go` — the documented table has each minor with its end of support; nothing checks the rest of it.
 - `api/go.mod` and `.github/renovate.json5` — the floor of the API module, which Renovate leaves alone.

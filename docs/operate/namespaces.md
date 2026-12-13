@@ -54,7 +54,9 @@ With the admission plugins `PodNodeSelector` or `PodTolerationRestriction`, the 
 
 ## What the pods may reach
 
-By default a control plane's pods reach the DNS, each other, and every public address, but no private one.
+By default a control plane's pods reach each other, every public address, and any address at the DNS ports.
+etcd's pods also reach any address, a private one too, at the ports of the management cluster's API.
+Nothing else that is private is open.
 To allow more, set it in the chart's values.
 It holds for all clusters, whoever edits them, so keep it narrow:
 

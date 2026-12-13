@@ -7,10 +7,10 @@ Decided 2026-12-12.
 - docs.lodia.io is this repository's `docs/`, never a second copy, built by [Zensical](https://zensical.org/) and served by GitHub Pages.
 - A page is for someone who runs Lodia: one task or one question, in plain words ([rule](../../.claude/rules/docs.md)).
 - `test/docs` fails on a sentence of more than 30 words, and on a page of more than 700, or 2,000 in the reference.
-  It holds the decisions to the same.
+  It holds the decisions to the same, but for the list `etcd-druid-assumptions.md`, which may have 2,000.
 - The field reference, `docs/reference/api.md`, is generated from the comments in `api/v1alpha1` by [crd-ref-docs](https://github.com/elastic/crd-ref-docs), with templates in `hack/apidocs`.
 - The decisions and the review checklist are for contributors: they stay on GitHub, and links to them lead there.
-- `make site` builds the site, and the job `docs` runs that on every pull request: a link, an anchor or a picture that leads nowhere fails it.
+- `make site` builds the site, and the job `docs` runs that on every pull request: a relative link, an anchor or a picture that leads nowhere fails it.
 - `site.yml` publishes it once a release's run has succeeded, at the release's commit, or by hand.
 - Links inside the repository stay relative; `hack/sitelinks` points those that leave the site at GitHub, in the copy that is built.
 - A page asks no other host: the fonts are the system's, and the site carries [Mermaid](https://mermaid.js.org/).

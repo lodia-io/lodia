@@ -22,7 +22,7 @@ Decided 2026-10-26.
 
 - Platforms build rules and dashboards of their own on these names, and a rename breaks them without an error.
 - What is built at the scrape cannot drift from `status`, and a new leader has it at once.
-  Only etcd's samples and the counts of silent nodes start anew, since they are in the leader's memory.
+  Only what is in the leader's memory starts anew: etcd's samples, the counts of silent nodes, the failed probes and the lag of the node checks.
 - etcd serves its metrics behind a client certificate ([etcdconfig.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/component/configmap/etcdconfig.go#L136-L146)), and one that may scrape may also read every key.
   The backup sidecar serves its own beside the calls that start snapshots ([httpAPI.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/server/httpAPI.go#L137-L144)).
   So a platform that wants them [opens them itself](../operate/monitor.md#etcds-own-metrics).

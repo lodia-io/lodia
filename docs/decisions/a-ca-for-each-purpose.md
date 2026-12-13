@@ -35,7 +35,7 @@ The signer is also the only CA whose key is in a pod, the controller manager's.
 - **The kubelet signer can sign anybody, an administrator too.**
   The API server takes the user and the groups from any certificate that chains to its bundle ([x509.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/apiserver/pkg/authentication/request/x509/x509.go#L288-L310)).
   To take a leaked signer out of the bundle is not enough: a client may send the signer's certificate along, and the client CA stands behind it.
-  Only a rotation of the client CA with `Revoke` ends it.
+  Only a rotation of the client CA ends it early: with `Revoke` when the old CA leaves, and without it 30 days after the new one takes over.
 - **The API server's certificate for kubelets comes from the cluster CA on purpose.**
   A kubelet checks it against the only CA that it knows, the one from its join.
 - No CA signs what a kubelet serves with, so `serverTLSBootstrap` stays off.

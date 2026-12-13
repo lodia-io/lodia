@@ -11,6 +11,7 @@ Decided 2026-11-19.
   Otherwise `APIServerReady` says `AuthenticationInvalid`, and the file stays as it was.
   If that one would not load either, the API server gets one without any authenticator.
 - An edit restarts nothing, since kube-apiserver loads the file again by itself.
+  Only an authenticator that names [an issuer left more than a year ago](service-account-issuer.md) restarts the API server, which has to drop that issuer first.
 
 ## Why
 

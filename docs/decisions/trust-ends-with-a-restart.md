@@ -8,6 +8,7 @@ When PKI takes a certificate that still counts out of `<cp>-client-ca`, three th
 
 1. The write that takes it out also puts its time on that Secret, as the annotation `lodia.io/client-trust-reduction-time`.
 2. Workloads copies that time into the API server's pod template, which restarts every replica: at once, [outside the window](upgrades-and-maintenance-windows.md), and also on a tenant that waits for a release.
+   It comes later where Workloads cannot write: `CertificatesReady` or `DatastoreReady` is not True, another owner keeps one of its objects, or the waiting release does not run the tenant's version.
 3. Once no older pod is left and five minutes have passed since that time, PKI writes the bundle into the tenant's copy of it.
    That is `client-ca-file` in the ConfigMap `kube-system/extension-apiserver-authentication`.
 

@@ -16,7 +16,7 @@ Whoever makes Lodia rely on something new adds a row.
    Merge last, once both are green: a red nightly at the head of `main` stops every release.
 4. Read the [rows that nothing checks](#nothing-checks-these) at the new version.
    The code cites the same lines: `grep -rn 'etcd-druid[@ ]v\|etcd-backup-restore[@ ]v' internal`.
-   `internal/etcddruid/druidtest` writes what etcd-druid writes, so change it with them.
+   `internal/etcddruid/druidtest` and `druid` in `test/fleet/platform_test.go` write what etcd-druid writes, so change both with them.
 5. If its etcd moved, move `EtcdVersion`, `EtcdArchives` and `EtcdImage` in `internal/versions/versions.go`.
 6. Settle how its new CRDs reach a management cluster, which `todo.md` asks of the first such pull request.
 
@@ -57,7 +57,7 @@ A test may run on them, but on what Lodia takes them to be.
 | The sidecar takes the last `v1/` anywhere in a key for its layout ([snapshot.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapstore/snapshot.go#L39-L59)). | the prefix of UIDs, and the schema's rule on a class's prefix |
 | With `LimitBased` collection and no retention of deltas the sidecar keeps the newest full snapshots, and the deltas after the newest alone ([garbagecollector.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapshot/snapshotter/garbagecollector.go#L171-L203), [builder.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/component/statefulset/builder.go#L571-L578)). | `retention.fullSnapshots` |
 | A copy takes the full snapshot that was saved last, not the one of the highest revision ([miscellaneous.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/miscellaneous/miscellaneous.go#L175-L177)). | a `Backup`'s copy, and the restore's check of its seal (`todo.md`) |
-| A new member of an `Etcd` of more than one joins as a learner and restores nothing ([initializer.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/initializer/initializer.go#L56-L105)). | a restore, which asks for one member until it is complete |
+| A member that is new to a running `Etcd` of more than one joins as a learner and restores nothing ([initializer.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/initializer/initializer.go#L56-L105)). | a restore, which asks for one member until it is complete |
 | A revision of a delta is replayed in one transaction of 10,240 operations at most ([restorer.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/types/restorer.go#L27)). | `cleanupBound` |
 | A scheduled defragmentation is skipped while the database is under 3 GiB and has little free space ([etcdutil.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/etcdutil/etcdutil.go#L443-L465)). | a class's `defragmentationSchedule`, which then seems to do nothing |
 | The sidecar reads the S3 credentials from the first key that ends in `.json`, else from a key for each ([utils.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapstore/utils.go#L221-L235), [s3_snapstore.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapstore/s3_snapstore.go#L273-L366)). | `ParseS3` and `s3Client`, which delete the snapshots |

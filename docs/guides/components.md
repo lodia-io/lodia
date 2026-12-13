@@ -89,7 +89,7 @@ spec:
 `coreDNS` takes the same field, but your own DNS then has to answer at the tenth address of the first Service range.
 
 Lodia then deletes what it installed.
-While they are on, it undoes your edits of them every ten minutes.
+While they are on, it undoes your edits of them every ten minutes, or with the release of Lodia that the cluster waits for.
 
 `kubeProxy.mode` is `iptables`, `nftables` or `ipvs`.
 If your nodes are containers, as in kind, set `kubeProxy.conntrack.maxPerCore: 0`, or kube-proxy does not start.

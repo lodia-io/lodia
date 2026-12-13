@@ -8,6 +8,7 @@ Decided 2026-10-24.
   While volumes or an `Etcd` of another UID stand under its name, it waits with `VolumesExist` until a person deletes them.
 - **Volumes carry the UID as a label,** and a deletion takes only those that carry it.
 - **Below the class's prefix, snapshots lie under UIDs alone:** `<namespace UID>/controlplanes/<UID>`, and the copy of a `Backup` under `<namespace UID>/backups/<UID>`.
+  The namespace's UID comes first, so that a bucket's policy can keep credentials to one namespace.
 - **To start from old data is a restore,** which somebody asks for ([restore-replaces-the-source](restore-replaces-the-source.md)).
 - **No empty etcd starts under a cluster CA that is older than its `ControlPlane`.**
 

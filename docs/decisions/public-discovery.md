@@ -25,6 +25,7 @@ Decided 2026-12-06.
 - **The tenant's API server as the public address:** it would take anonymous requests from the internet.
 - **A bucket:** the operator would hold credentials of the cloud, and know one provider's API.
 - **The documents in the tenant's namespace:** the server that faces the internet would read ConfigMaps in every namespace.
+- **PKI as the writer of the documents, since it has the keys:** Workloads decides on the issuer, and waits for its documents before the API server signs with it.
 - **TLS in the server:** a certificate to load again and a load balancer of its own, where the platform has a proxy.
 - **Metrics of the server:** only the operator writes documents, so one that stays refused is a defect of Lodia's, and the log names it.
 - **A refusal that holds releases while the documents are not served:** it matters to nobody but the clouds.
@@ -35,7 +36,7 @@ Decided 2026-12-06.
   If it does, the server moves at once and each tenant in its own window, and in between the clouds refuse its tokens.
 - The documents are written on every pass, also for a tenant that waits for its window: they follow PKI's keys, and restart nothing.
 - A tenant changes to its public issuer only once the server has its documents.
-  When a quota or a policy that kept them out goes, all tenants that waited restart at once, outside their windows.
+  When a quota or a policy that kept them out goes, all tenants that waited restart at once, outside their windows, but for those that also wait for a release.
 - The server goes by the age of the policy and its binding, which an edit does not change.
   So either is deleted and made again, never edited.
 - A new ServiceAccount key has to be published for an hour before it signs ([tokens-signed-by-a-sidecar](tokens-signed-by-a-sidecar.md)).

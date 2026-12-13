@@ -7,7 +7,7 @@ Decided 2026-11-28.
 A tenant can wait for a release of Lodia for a day or more, and its controllers change little meanwhile ([release-by-grant](release-by-grant.md)).
 So they would not notice that a quota, a policy or a webhook no longer refuses a write.
 
-- While a condition of a held controller is not true, or names a refusal, every pass sends the writes of the grant as a dry run and reports the answers.
+- While `APIServerReady`, `RoutesReady`, `LoadBalancerReady`, `AddonsApplied` or `DatastoreReady` is not true or names a refusal, its controller sends the grant's writes as a dry run on every pass.
 - A write that is refused is `Refused`, and the release waits until that has ended.
 - A webhook that takes no dry run gives no verdict.
   That is `RefusedBeforeHold`: the release still comes, in the window and in a slot, since only the real write can tell.
@@ -40,5 +40,6 @@ So they would not notice that a quota, a policy or a webhook no longer refuses a
 
 - `trial.go` in `internal/controller/workloads` and `internal/controller/datastore`, and `hold` in `internal/controller/tenant/tenant.go`.
 - `internal/apistatus/dryrun.go` — a webhook's "no verdict".
-- `TestAHeldPassTriesTheGrantOnlyUnderARefusal` and `TestAHeldPassTriesTheGrantOverAConditionNotTrue` hold when a pass tries.
+- `TestAHeldPassTriesTheGrantOnlyUnderARefusal` holds when a pass tries.
+  Over a condition that is not true, `TestAHeldPassTriesTheGrantOverAConditionNotTrue` (Tenant), `TestAHeldPassOverAnOutageTriesTheGrantAgain` (Workloads) and `TestAHeldPassOverALostQuorumTriesTheGrantAgain` (Datastore) do.
   `TestARefusalNoDryRunCanTryIsGrantedInTheWindowAndASlot` holds what is granted.

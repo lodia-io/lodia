@@ -369,10 +369,10 @@ type CredentialRotationSpec struct {
 	GracePeriodSeconds *int64 `json:"gracePeriodSeconds,omitempty"`
 
 	// kubeletCertificates is what becomes of the nodes: Keep, also when
-	// absent, and they go on working; or Revoke, and every node the old
-	// client CA let in is refused until it joins again. With Revoke set
-	// spec.health.holdControllerManager to false first, since the
-	// controller manager signs their new certificates. It is set only
+	// absent, and they go on working; or Revoke, and every node that still
+	// shows a certificate of an old signer is refused until it joins again.
+	// With Revoke set spec.health.holdControllerManager to false first, since
+	// the controller manager signs their new certificates. It is set only
 	// with ClientCA, at creation or never.
 	// +optional
 	KubeletCertificates KubeletCertificates `json:"kubeletCertificates,omitempty"`

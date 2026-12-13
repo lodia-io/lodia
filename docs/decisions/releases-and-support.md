@@ -15,7 +15,7 @@ Decided 2026-10-25.
   The workflow pushes all four, pulls them with no credentials, signs them, attests where they came from, and [verifies all that](../install/verify.md) as a user does.
 - **The signature needs no key:** it names the workflow and the tag, through GitHub's OIDC.
 - **Lodia's CRDs are templates of the chart**, and they stay when the chart is uninstalled.
-- **Renovate** opens its pull requests once a week, with all the small updates in one.
+- **Renovate** opens its pull requests once a week, most small updates in one; a fix for a security alert comes at any time.
 - **Support:** until 1.0 only the newest release gets fixes, from 1.0 on the two newest minors.
 
 ## Why
@@ -24,7 +24,8 @@ Decided 2026-10-25.
 - What a user checks in a signature is the tag, so a tag has to mean one commit for good.
   What is wrong with it therefore has to be found before the push.
 - The order keeps a release from existing while somebody cannot pull it or verify it.
-- Helm [never upgrades](https://github.com/helm/helm-www/blob/d869ccd3db838b63cee08bffb8400e1a9221c3ee/docs/topics/charts.mdx?plain=1#L1052-L1056) what is in a chart's `crds/`, and with old CRDs the API server [drops](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/#field-pruning) new fields without a word.
+- Helm [never upgrades](https://github.com/helm/helm-www/blob/d869ccd3db838b63cee08bffb8400e1a9221c3ee/docs/topics/charts.mdx?plain=1#L1052-L1056) what is in a chart's `crds/`.
+  With old CRDs the API server refuses an apply that carries a new field, the operator's own too, and [drops](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/#field-pruning) it from other writes.
   As templates they come with the operator that needs them.
 
 ## Rejected

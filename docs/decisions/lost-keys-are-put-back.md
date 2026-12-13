@@ -9,7 +9,7 @@ If one is lost or damaged later, `CertificatesReady` says `CAMissing` or `Secret
 
 Three are not like that:
 
-- **The request CA** is made again at once.
+- **The request CA** is made again at once, unless the client CA cannot sign, or the kubelet signer and the bundle are lost together.
 - **The kubelet signer** is replaced [in stages](staged-credential-rotation.md), as long as the client bundle is there.
 - **The client CA** is replaced by a `CredentialRotation`, and by nothing else.
 

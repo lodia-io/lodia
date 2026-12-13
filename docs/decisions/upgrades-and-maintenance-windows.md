@@ -5,7 +5,7 @@ Decided 2026-10-25.
 ## Decision
 
 A change that Lodia starts waits for `spec.maintenance.timeWindow` and for a slot of the fleet ([release-by-grant](release-by-grant.md)).
-Without a window it waits for the slot alone.
+Without a window it waits for the slot, and in any case until the tenant is `Ready` with nothing to mend.
 
 | Change | When it rolls |
 |---|---|
@@ -13,7 +13,7 @@ Without a window it waits for the slot alone.
 | a credential rotation that the owner started | at once |
 | a new release of Lodia, or an operator setting that it renders from | in the window |
 | an edit of the `DatastoreClass` | in the window: a class is shared, and an edit can restart the etcd of every tenant on it |
-| new keys for the class's bucket | at once, and nothing restarts |
+| new keys for the class's bucket, in a Secret that `secretRef` newly names | at once, and nothing restarts |
 | a newer patch, with `autoUpdate.kubernetesVersion` | in the window |
 | a ServiceAccount issuer that may leave [after its year](service-account-issuer.md) | with the next release, the next change of issuer, or a JWT authenticator that names it |
 | a renewed certificate that a component reads only at its start | at once, but while a release waits, only etcd's does, and the control plane's comes with the release |
@@ -51,7 +51,7 @@ Lodia never writes `spec`: an automatic patch moves `status.target.version`.
 
 ## Consequences
 
-- A repair reaches a tenant that waits for a release, too.
+- A repair reaches a tenant that waits for a release, too, unless its version is one that the release does not know.
   Workloads then writes only the repair's annotation into the stored Deployment, so the pods restart as they were.
 - A renewal restarts etcd and the API server outside the window, [about every eight months](../guides/rotate-credentials.md).
 

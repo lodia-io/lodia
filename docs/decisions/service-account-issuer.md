@@ -6,9 +6,10 @@ Decided 2026-12-06.
 
 - The default issuer is [kubeadm's](https://github.com/kubernetes/kubernetes/pull/93258), `https://kubernetes.default.svc.<clusterDomain>`.
   A platform may name one of its own, or let Lodia [publish one](public-discovery.md) with `discovery: Public`.
-- The API's audience is always that default, whatever the issuer is.
+- The API's audience is always that default, whatever the issuer is, and `api-audiences` in `extraArgs` only adds to it.
 - A change of issuer takes two restarts of the API server.
   After the first every replica accepts the new issuer, and with the second it signs.
+  A change back to an issuer that is still accepted takes only the second.
 - An issuer that no longer signs is accepted for another 366 days.
   `status.serviceAccount.issuers` lists all that are accepted, ten at most, with the one that signs first.
 
@@ -39,11 +40,11 @@ Decided 2026-12-06.
   A pod on a lost node can hold it up, and with it the tenant's slot in the fleet, which [`LodiaRolloutStuck`](../operate/alerts.md#lodiarolloutstuck) reports.
 - A release of Lodia that lands between the two restarts is [granted at once](release-by-grant.md), or the second would wait for the window.
 - kube-apiserver takes no token of another cluster whose issuer it accepts as its own ([structured-authentication](structured-authentication.md)).
-  So clusters on the default issuer cannot trust each other, and an old issuer cannot become a JWT issuer for a year.
+  So clusters on the default issuer and the same `clusterDomain` cannot trust each other, and an old issuer cannot become a JWT issuer for a year.
 - A restored tenant has a new UID, and so a new public issuer.
 
 ## Code
 
 - `internal/controller/workloads/issuers.go` — the list, the two steps and what leaves.
-  `TestAChangeOfIssuerTakesTwoRolloutsAndStampsTheIssuerItReplaces` holds them.
+  `TestAChangeOfIssuerTakesTwoRolloutsAndStampsTheIssuerItReplaces` holds the steps, and `TestAnEntryThatMayLeaveLeavesTheRenderOnlyOnAWriteOfItsOwn` what leaves.
 - `internal/contract/names.go` — `SteppingIssuers`, a change under way, which Lifecycle reads, too.

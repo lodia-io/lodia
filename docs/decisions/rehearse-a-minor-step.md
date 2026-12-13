@@ -14,10 +14,10 @@ The copy is the render of the tenant's own API server at the next version, and o
 - it calls no admission webhook, and has no konnectivity-server, no gate that waits for one and no lodia-tunnel;
 - it loads the audit policy and records nothing;
 - of the probes only a readiness probe is left, it has no `preStop` sleep, and its termination message quotes its log;
-- it is one Pod that no Service selects, without a limit on its ephemeral storage, and gone after 15 minutes at the latest.
+- it is one Pod that no Service selects, without a limit on its ephemeral storage, and gone after 15 minutes at the latest, unless the `ControlPlane` is paused.
 
 An edit of `spec` is rehearsed again at once, even after the `Backup`, which then still counts.
-A rehearsal that failed runs again by itself every 10 to 20 minutes.
+A rehearsal that failed runs again by itself every 10 to 20 minutes, or sooner if the copy could not be created.
 At most `fleet.maxConcurrentRehearsals` copies run at a time, five by default, apart from the slots of a [release](release-by-grant.md).
 `0` turns rehearsals off for every tenant.
 

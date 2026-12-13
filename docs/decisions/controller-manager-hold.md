@@ -49,12 +49,15 @@ A node is silent once its lease has not changed for 20 seconds by the operator's
   They are constants in `internal/contract`, the schema refuses the flags, and the operator does not start with settings that break the margin.
 - The clock is in memory, and a list that fails starts it again, since the kubelets could not renew then either.
   So a hold can come too late when the operator fails over during a cut, or when a read hangs in the first half minute of one.
+- Health has a hundred workers for its probes and a hundred for the nodes, the other controllers ten.
+  A tenant that hangs holds one for half of the time, and many hang at once just when the others need their hold.
 - Where Health cannot list the leases it keeps the hold that it has and takes none.
+- A tenant with more nodes than `health.maxNodes`, 5,000 by default, is never held, and a hold that it has ends at once.
 - A rotation that revokes the kubelets' certificates looks like a cut, so the hold is [turned off first](../guides/rotate-credentials.md#when-the-nodes-have-to-join-again).
 
 ## Code
 
 - `internal/controller/health/nodes.go` — who is silent; `hold.go`, the lease.
-  `hold_test.go` has a test for each case.
+  `hold_test.go` and `bounded_test.go` have a test for each case.
 - `validate` in `internal/operator/config.go` — the margin, held by `TestTheHealthSettingsAreCheckedBeforeTheManagerStarts`.
 - `test/e2e/hold_test.go` — every night both nodes of a tenant are cut off for ten minutes, and no pod may move.

@@ -6,14 +6,15 @@ Decided 2026-10-30.
 
 - **A readiness condition is True while what it names serves.**
   `APIServerReady` needs a ready pod of each component, and `DatastoreReady` etcd's quorum.
-  `ControllersLeading` needs a controller manager and a scheduler that lead.
+  `ControllersLeading` needs a controller manager and a scheduler that lead, and is True as well while Health [holds the controller manager](controller-manager-hold.md).
 - **A rollout shows elsewhere:** in the counts in `status`, in the condition's message, and in `Progressing`.
 - **A refused change takes no availability away.**
-  While an API server refuses an object, or another owner keeps one, the condition keeps its status.
+  While an API server refuses an object, the condition keeps its status.
   A True one takes the refusal's reason, and its message ends with the refusal.
   It goes on describing the generation it had, so the edit does not read as taken up.
   If what it reports does not exist yet, the refusal is the whole condition, and it is False.
-  `CertificatesReady` is the exception: it turns False as soon as one Secret cannot be written, or another owner keeps one.
+- **Four conditions do turn False over an object that another owner keeps:** `CertificatesReady` over a Secret, `DatastoreReady` over the `Etcd`, `RoutesReady` over a route and `LoadBalancerReady` over a Service.
+  `CertificatesReady` does so, too, as soon as one Secret cannot be written.
 - **Lifecycle computes `Ready` from the others**, and nothing in it waits for a node.
 
 ## Why
@@ -35,7 +36,8 @@ Decided 2026-10-30.
 - `Ready` can be True under the reason of a refusal.
 - In `APIServerReady` what Lodia stops on purpose counts as available: the controller manager of a tenant that is [restored and not yet released](restore-replaces-the-source.md), or [held](controller-manager-hold.md).
   `ControllersLeading`, and with it `Ready`, stays False until the restored tenant is released.
-- No controller reads a message to decide something: the reason and the status say it all.
+- No controller reads another's message to decide something: the reason and the status say it all.
+  Workloads reads one of its own, its note of a JWT authenticator that is left out (`notes` in `issuers.go`).
   So a new refusal needs a reason of its own, and a place in `contract.Refusals`, or Lifecycle does not stop for it.
 
 ## Code
