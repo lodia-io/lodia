@@ -95,6 +95,9 @@ const (
 	HoldHolderIdentity = "lodia"
 )
 
+// ClockSkew is how far the operator's clock may be from the API server's, which gives a creationTimestamp.
+const ClockSkew = time.Minute
+
 // KubeconfigDrain is how long a client of Lodia's own may go on with a kubeconfig that PKI has replaced.
 // PKI keeps a replaced client CA that long after it last wrote one.
 // A mounted kubeconfig is taken up within PKI's SignerPropagation, and five minutes more until client-go reloads it.

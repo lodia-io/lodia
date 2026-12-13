@@ -492,9 +492,8 @@ func (r *Reconciler) caPredates(ctx context.Context, cp *lodiav1alpha1.ControlPl
 		return nil, fmt.Errorf("read the CAs in Secret %s: %w", name, err)
 	}
 	for _, ca := range cas {
-		// PKI backdates each certificate by this much.
-		// Both times are whole seconds, so a CA that was issued for this ControlPlane is not before it, unless the operator's clock is behind the API server's.
-		if issued := ca.NotBefore.Add(certs.Backdate); issued.Before(cp.CreationTimestamp.Time) {
+		// PKI backdates each certificate by this much, by the operator's clock.
+		if issued := ca.NotBefore.Add(certs.Backdate); issued.Add(contract.ClockSkew).Before(cp.CreationTimestamp.Time) {
 			condition := notReady(lodiav1alpha1.ReasonCAPredatesControlPlane, fmt.Sprintf(
 				"the cluster CA %s in %s was issued at %s, before this ControlPlane was created at %s: its Secrets came back and its data did not, and nodes that trust it would join an empty cluster. Restore the management cluster from a backup that keeps UIDs, or, for a new identity, write a new CA into %s, which PKI then writes into %s",
 				ca.Subject.String(), name, issued.UTC().Format(time.RFC3339), cp.CreationTimestamp.UTC().Format(time.RFC3339), cp.Name+"-cakey-cluster", name))
