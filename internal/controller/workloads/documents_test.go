@@ -747,6 +747,45 @@ func TestAKeySetThatDoesNotLoadKeepsTheStoredDocumentsAndARefusedRenderIsNamed(t
 	})
 }
 
+func TestAKeySetAnotherOwnerKeepsIsNotPublished(t *testing.T) {
+	cp := running(t)
+	pause(t, cp)
+	setSigningKey(t, cp, p256(t))
+	keys := &corev1.Secret{}
+	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: lodiav1alpha1.ServiceAccountKeysSecret.Name(cp.Name)}, keys); err != nil {
+		t.Fatal(err)
+	}
+	predecessor := metav1.OwnerReference{
+		APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: cp.Name, UID: "6a0f3c2d-1e4b-4d7a-9c85-2f1e0d3b4a69", Controller: new(true),
+	}
+	keys.OwnerReferences = []metav1.OwnerReference{predecessor}
+	if err := k8s.Update(t.Context(), keys); err != nil {
+		t.Fatal(err)
+	}
+	update(t, cp, public)
+	r, issuer := publishing(discoveryURL), discoveryURL+"/"+string(cp.UID)
+	passOf(t, r, cp)
+	if doc := documentIn(t, cp, discoveryNamespace); doc != nil {
+		t.Errorf("a predecessor's key set is published under %s: %v", issuer, doc.Data)
+	}
+	if got := apiServerIssuers(t, cp); !slices.Equal(got, []string{defaultIssuer}) {
+		t.Errorf("the API server accepts %v, want no step to %s, which has no documents", got, issuer)
+	}
+	held := allReady + unpublishedNote(issuer) + ": another owner keeps Secret dev-sa-keys: ControlPlane dev (UID 6a0f3c2d-1e4b-4d7a-9c85-2f1e0d3b4a69)"
+	if c := condition(t, cp); c.Reason != lodiav1alpha1.ReasonDiscoveryUnsupported || c.Message != held {
+		t.Errorf("APIServerReady is %+v, want DiscoveryUnsupported saying %q", c, held)
+	}
+
+	if err := k8s.Delete(t.Context(), keys); err != nil {
+		t.Fatal(err)
+	}
+	setSigningKey(t, cp, p256(t))
+	passOf(t, r, cp)
+	if err := expectedDocuments(cp, discoveryNamespace, issuer); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestKeptDocumentsOfAnotherURLAreNotTakenForServed(t *testing.T) {
 	const moved = "https://moved.example.com/lodia"
 	cp, _, issuer := published(t)
