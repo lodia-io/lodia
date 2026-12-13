@@ -100,6 +100,7 @@ G2 and G3 are [gates](../../test/e2e/README.md), and the nightly is `TestEtcdDru
 |---|---|---|
 | etcd-druid rolls the members only for a Secret of a new name, and the sidecar keeps the certificate that it started with. | PKI's generations of certificates | `TestDatastoreOnKind` |
 | The members are reached at etcd-druid's client and peer Services ([helper.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/api/core/v1alpha1/helper.go#L22-L30)). | the names in PKI's certificates | `internal/controller/pki/names_test.go` |
+| A sidecar that does not lead hands a request for a snapshot to the leader's, at that member's peer name ([httpAPI.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/server/httpAPI.go#L662-L683)). | the peer names in the sidecar's certificate | `internal/controller/pki/names_test.go`, `nightly-upgrade` |
 | etcd and the sidecar reach each other at `<etcd>-local` ([builder.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/component/statefulset/builder.go#L626-L627)). | the names in PKI's certificates | every gate |
 | Unless a key is named, etcd-druid reads the CA under `ca.crt` for the members ([builder.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/component/statefulset/builder.go#L468)) and under `bundle.crt` for its own calls ([snapshot.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/compaction/snapshot.go#L87)). | `dataKey` in `render` | every gate |
 

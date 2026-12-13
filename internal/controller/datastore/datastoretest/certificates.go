@@ -49,7 +49,7 @@ func Generation(controlPlane *lodiav1alpha1.ControlPlane, g int) ([]*corev1.Secr
 	}{
 		{contract.EtcdServerRole, etcd, serverAndClient, append(append([]string{etcd + "-local"}, service(etcd+"-client", "*."+etcd+"-peer")...), "localhost"), loopback},
 		{contract.EtcdPeerRole, etcd + "-peer", serverAndClient, service(etcd+"-peer", "*."+etcd+"-peer"), nil},
-		{contract.EtcdBackupRestoreRole, etcd + "-backup-restore", []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, append(append([]string{etcd + "-local"}, service(etcd+"-client")...), "localhost"), loopback},
+		{contract.EtcdBackupRestoreRole, etcd + "-backup-restore", []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, append(append([]string{etcd + "-local"}, service(etcd+"-client", "*."+etcd+"-peer")...), "localhost"), loopback},
 		{contract.EtcdClientRole, etcd + "-client", []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, nil, nil},
 	}
 	labels := map[string]string{lodiav1alpha1.ControlPlaneLabel: cp, lodiav1alpha1.EtcdCertificatesLabel: strconv.Itoa(g)}
