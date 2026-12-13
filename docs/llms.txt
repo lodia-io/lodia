@@ -7,26 +7,31 @@ Every feature is open source under the Apache License 2.0; there is no paid edit
 
 ## Docs
 
-- [Overview](https://docs.lodia.io/): the objects, the controllers, a tenant's namespace, networking and installation
 - [Get started](https://docs.lodia.io/getting-started/): a first cluster on kind, on one machine with Docker
-- [ControlPlane reference](https://docs.lodia.io/api/controlplane/): every field, its conditions and their reasons
-- [Examples](https://docs.lodia.io/api/examples/): manifests of a single and a highly available control plane, load balancers, OIDC, a backup, a rotation and a kubeconfig request
-- [Operations](https://docs.lodia.io/operations/): upgrades, backups, alerts, capacity and the runbooks
+- [Install Lodia](https://docs.lodia.io/install/): what the management cluster needs, the Helm chart, endpoints, backups, upgrades
+- [Create a cluster](https://docs.lodia.io/guides/create/): the first of the guides: nodes, access, OIDC, upgrades, restores, rotations
+- [Troubleshooting](https://docs.lodia.io/operate/troubleshooting/): where to look, with the alerts and the runbooks beside it
+
+## Reference
+
+- [API](https://docs.lodia.io/reference/api/): every field of every object
+- [Conditions](https://docs.lodia.io/reference/conditions/): every reason, and what to do about it
+- [Names and labels](https://docs.lodia.io/reference/names/): what a platform's own tools may rely on
+- [Examples](https://docs.lodia.io/examples/): manifests to start from
 
 ## How it works
 
-- [Every tenant has its own etcd](https://docs.lodia.io/decisions/dedicated-etcd-by-default/): run by etcd-druid, one member or three
-- [Nodes join with kubeadm](https://docs.lodia.io/decisions/nodes-join-with-kubeadm/): nothing of Lodia's is installed on a node to join it
-- [A minor step is rehearsed first](https://docs.lodia.io/decisions/rehearse-a-minor-step/): a copy of the API server at the next minor lists every resource before anything rolls
-- [A lost link evicts nothing](https://docs.lodia.io/decisions/controller-manager-hold/): while most nodes are silent, Lodia holds the controller manager's lease
-- [Backups that restore](https://docs.lodia.io/decisions/restore-replaces-the-source/): a new control plane starts from a sealed backup and takes the source's place
+- [An etcd per cluster](https://docs.lodia.io/concepts/etcd/): why none is shared, and what happens when a member is lost
+- [Networking](https://docs.lodia.io/concepts/networking/): nodes open every connection, so they may sit behind a firewall
+- [Rehearsed upgrades](https://docs.lodia.io/concepts/rehearsed-upgrades/): a copy of the cluster tries the next Kubernetes minor first
+- [When nodes go silent](https://docs.lodia.io/concepts/silent-nodes/): a broken link evicts no pods
 
 ## Source
 
-- [lodia](https://github.com/lodia-io/lodia): the operator, its Helm chart and its tests
+- [lodia](https://github.com/lodia-io/lodia): the operator, its Helm chart, its tests and its decisions
 - [cluster-api-provider-lodia](https://github.com/lodia-io/cluster-api-provider-lodia): the Cluster API control plane provider
 
 ## Optional
 
-- [Roadmap](https://docs.lodia.io/roadmap/): the phases, and how each is verified
+- [Roadmap](https://docs.lodia.io/roadmap/): what is ready and what comes next
 - [What came before](https://docs.lodia.io/analysis/): what Lodia learned from the other hosted control plane projects

@@ -1,0 +1,102 @@
+# Workload identity
+
+Pods can use the roles of a cloud, or of Vault, without a key in a Secret.
+The cloud checks the token of the pod's ServiceAccount, and for that it has to read the cluster's public keys at a public address.
+Lodia serves them.
+
+## Once, for the platform
+
+1. Choose a URL and keep it for good, such as `https://oidc.example.com`.
+   It becomes part of every cluster's identity, and a change breaks what the clouds trust.
+2. Set it in the chart's values:
+
+    ```yaml
+    discovery:
+      url: https://oidc.example.com
+    ```
+
+    The chart then runs a small server in the namespace `lodia-discovery`.
+
+3. Send the URL there: to port 80 of the Service `lodia-discovery`, through your Ingress or Gateway.
+   End TLS there, and leave the path as it is.
+   The proxy's idle timeout has to be under 620 seconds, and its health check goes to `/readyz` on port [8081](#health-checks-in-the-clouds).
+   Take a host name that no listener for your clusters covers, or one of them could claim it.
+
+Let nobody else write in that namespace.
+Who can write there can sign in to the clouds as any of your clusters.
+
+Uninstalling the chart or changing `discovery.namespace` deletes that namespace, and your route with it.
+
+## For each cluster
+
+1. Set this, best when you create the cluster:
+
+    ```yaml
+    spec:
+      serviceAccount:
+        discovery: Public
+    ```
+
+    On a running cluster it replaces the API server's pods twice.
+
+2. Wait until `status.serviceAccount.issuers` lists `https://oidc.example.com/<UID of the ControlPlane>`.
+3. Register that issuer:
+
+    | | What to register | What to run in the cluster |
+    |---|---|---|
+    | AWS | an IAM OIDC provider | [amazon-eks-pod-identity-webhook](https://github.com/aws/amazon-eks-pod-identity-webhook) |
+    | Azure | a federated credential | [azure-workload-identity](https://azure.github.io/azure-workload-identity/) |
+    | Google Cloud | a workload identity pool provider | nothing |
+    | Vault | a JWT auth method with this `oidc_discovery_url` | nothing |
+
+4. Restart the pods that need the identity.
+
+To check, open `<issuer>/.well-known/openid-configuration`.
+
+## Keep in mind
+
+- Give each cloud a token with an audience of its own.
+  Never accept `https://kubernetes.default.svc.cluster.local`: every pod has a token for that.
+- An issuer that a cluster used before stays valid for a year.
+  Remove a registration once `status.serviceAccount.issuers` no longer lists it, or when you delete the cluster.
+- A cluster that you [restore](backup.md) has a new UID, and so a new issuer to register.
+- AWS allows 100 OIDC providers in an account until you ask for more.
+- Do not add a cloud's audience to the flag `api-audiences`: every pod's token would be good for that cloud.
+- If you serve the documents yourself, set `serviceAccount.issuer` instead.
+- Without either, all clusters have the same issuer, so nobody outside can tell their tokens apart.
+
+If the issuer does not come, the message of `APIServerReady` says why, although the condition is true.
+
+## Health checks in the clouds
+
+On GKE, in the namespace `lodia-discovery`:
+
+```yaml
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: lodia-discovery
+  namespace: lodia-discovery
+spec:
+  healthCheck: {type: HTTP, port: 8081, requestPath: /readyz}
+```
+
+and in the chart's values:
+
+```yaml
+discovery:
+  service:
+    annotations:
+      cloud.google.com/backend-config: '{"default": "lodia-discovery"}'
+      cloud.google.com/neg: '{"ingress": true}'
+```
+
+On AWS, annotate the Ingress of an Application Load Balancer:
+
+```yaml
+alb.ingress.kubernetes.io/target-type: ip
+alb.ingress.kubernetes.io/healthcheck-port: '8081'
+alb.ingress.kubernetes.io/healthcheck-path: /readyz
+```
+
+and set `elbv2.k8s.aws/pod-readiness-gate-inject: enabled` in `discovery.namespaceLabels`.

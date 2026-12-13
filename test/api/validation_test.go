@@ -90,7 +90,7 @@ func suite(m *testing.M) int {
 
 func examples(t *testing.T) []*unstructured.Unstructured {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join("..", "..", "docs", "api", "examples", "*.yaml"))
+	files, err := filepath.Glob(filepath.Join("..", "..", "docs", "examples", "*.yaml"))
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no examples found: %v", err)
 	}
@@ -107,7 +107,7 @@ func examples(t *testing.T) []*unstructured.Unstructured {
 
 func example(t *testing.T, file, name string) *unstructured.Unstructured {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "api", "examples", file))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "examples", file))
 	if err != nil {
 		t.Fatal(err)
 	}

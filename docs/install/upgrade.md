@@ -1,0 +1,50 @@
+# Upgrade Lodia
+
+Read the [release notes](https://github.com/lodia-io/lodia/releases) first: a change marked with `!` breaks something.
+
+If the release brings a newer etcd-druid, apply its CRDs, since Helm installs those of a dependency only once:
+
+```sh
+dir=$(mktemp -d)
+helm pull oci://europe-docker.pkg.dev/gardener-project/releases/charts/gardener/etcd-druid \
+  --version <its version> --untar --untardir "$dir"
+kubectl apply --server-side --force-conflicts -f "$dir/etcd-druid/crds"
+```
+
+Then upgrade the chart, which updates Lodia's CRDs and the operator:
+
+```sh
+helm upgrade lodia oci://ghcr.io/lodia-io/charts/lodia --version 0.1.0-alpha.3 -n lodia-system
+```
+
+Name the version: every release is a pre-release for now, and Helm skips those otherwise.
+
+## How it reaches your clusters
+
+A new release does not restart every cluster at once.
+Each cluster moves to it in its own [maintenance window](../guides/upgrade-kubernetes.md#maintenance-windows), five at a time.
+A cluster without a window moves when its turn comes.
+
+1,000 clusters take about three and a half hours this way.
+`fleet.maxConcurrentRollouts` in the [chart's values](../reference/configuration.md) sets how many move at once.
+
+An edit of a cluster's `spec` moves that cluster at once.
+So does this, once the change is there to be made:
+
+```sh
+kubectl -n team-a annotate controlplane prod-eu --overwrite \
+  lodia.io/maintain-requested-at="$(date -u +%FT%TZ)"
+```
+
+`Progressing` says what a cluster waits for, and the dashboard `Lodia / Fleet` shows how far the release has come.
+
+A release with a new `lodia-tunnel` image also restarts the proxy on every node.
+That ends the connections of the cluster's pods to their API, and they connect again.
+
+## When a release breaks clusters
+
+A cluster that does not become `Ready` again keeps its place.
+So after five failures the rest are left alone, and the alert [`LodiaMaintenanceHalted`](../operate/alerts.md#lodiamaintenancehalted) fires.
+
+Install a fixed release, or go back to the old one with `helm rollback`.
+The clusters that failed take it at once.

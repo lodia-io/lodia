@@ -19,12 +19,12 @@ import (
 )
 
 type constant struct {
-	name, value, comment string
+	name, value string
 }
 
 func constants(t *testing.T, file string) []constant {
 	t.Helper()
-	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join("..", "..", "api", "v1alpha1", file), nil, parser.ParseComments)
+	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join("..", "..", "api", "v1alpha1", file), nil, parser.SkipObjectResolution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,36 +44,30 @@ func constants(t *testing.T, file string) []constant {
 			if err != nil {
 				t.Fatal(err)
 			}
-			out = append(out, constant{v.Names[0].Name, value, strings.TrimSpace(v.Comment.Text())})
+			out = append(out, constant{v.Names[0].Name, value})
 		}
 	}
 	return out
 }
 
-func table(t *testing.T, doc, after string) []string {
+func reference(t *testing.T, page string) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "..", "docs", doc))
+	b, err := os.ReadFile(filepath.Join("..", "..", "docs", "reference", page))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, rest, ok := strings.Cut(string(b), after)
-	if !ok {
-		t.Fatalf("docs/%s has no %q", doc, after)
-	}
-	var rows []string
-	for line := range strings.Lines(rest) {
-		if strings.HasPrefix(line, "|") {
-			rows = append(rows, line)
-		} else if len(rows) > 0 {
-			break
-		}
-	}
-	return rows
+	return string(b)
 }
 
 func TestEveryReasonIsNamedByItsValueAndDocumented(t *testing.T) {
-	doc := filepath.Join("api", "controlplane.md")
-	rows := strings.Join(slices.Concat(table(t, doc, "## Conditions and their reasons"), table(t, doc, "The `Backup`'s conditions:"), table(t, doc, "The `KubeconfigRequest`'s condition:"), table(t, doc, "The `CredentialRotation`'s condition:")), "")
+	documented := map[string]bool{}
+	for line := range strings.Lines(reference(t, "conditions.md")) {
+		if cells := strings.Split(line, "|"); len(cells) > 1 {
+			for reason := range strings.SplitSeq(cells[1], ",") {
+				documented[strings.Trim(reason, " `")] = true
+			}
+		}
+	}
 	for _, c := range constants(t, "conditions.go") {
 		reason, ok := strings.CutPrefix(c.name, "Reason")
 		if !ok {
@@ -82,28 +76,23 @@ func TestEveryReasonIsNamedByItsValueAndDocumented(t *testing.T) {
 		if c.value != reason {
 			t.Errorf("%s is %q", c.name, c.value)
 		}
-		if !strings.Contains(rows, "`"+c.value+"`") {
-			t.Errorf("no conditions table of docs/api/controlplane.md names the reason %s", c.value)
+		if !documented[c.value] {
+			t.Errorf("no table of docs/reference/conditions.md has a row for the reason %s", c.value)
 		}
 	}
 }
 
-func TestEveryConditionIsDocumentedWithItsWriter(t *testing.T) {
-	doc := filepath.Join("api", "controlplane.md")
-	rows := slices.Concat(table(t, doc, "## Conditions and their reasons"), table(t, doc, "The `Backup`'s conditions:"))
+func TestEveryConditionIsDocumented(t *testing.T) {
+	page := reference(t, "conditions.md")
 	for _, c := range constants(t, "conditions.go") {
-		if !strings.HasPrefix(c.name, "Condition") {
-			continue
-		}
-		row := "| `" + c.value + "` | " + c.comment + " |"
-		if !strings.Contains(strings.Join(rows, ""), row) {
-			t.Errorf("no conditions table of docs/api/controlplane.md has a row %q", row)
+		if strings.HasPrefix(c.name, "Condition") && !strings.Contains(page, "`"+c.value+"`") {
+			t.Errorf("docs/reference/conditions.md does not name the condition %s", c.value)
 		}
 	}
 }
 
 func TestEveryLabelIsDocumented(t *testing.T) {
-	rows := strings.Join(table(t, "README.md", "`api/v1alpha1/labels.go`:"), "")
+	page := reference(t, "names.md")
 	keys := map[string]string{}
 	all := constants(t, "labels.go")
 	for _, c := range all {
@@ -114,52 +103,32 @@ func TestEveryLabelIsDocumented(t *testing.T) {
 		if key, ok := keys[c.name+"Label"]; ok {
 			want = []string{"`" + key + ": " + c.value + "`"}
 		}
-		if !slices.ContainsFunc(want, func(s string) bool { return strings.Contains(rows, s) }) {
-			t.Errorf("the labels table of docs/README.md has no %s for %s", want[0], c.name)
+		if !slices.ContainsFunc(want, func(s string) bool { return strings.Contains(page, s) }) {
+			t.Errorf("docs/reference/names.md has no %s for %s", want[0], c.name)
 		}
 	}
 }
 
-func TestTheReadmePromisesTheNamesOfTheTenantsContainers(t *testing.T) {
-	var row string
-	for _, r := range table(t, "README.md", "`api/v1alpha1/labels.go`:") {
-		if strings.HasPrefix(r, "| label `"+lodiav1alpha1.ComponentLabel+": ") {
-			row = r
-		}
-	}
-	if row == "" {
-		t.Fatalf("the labels table of docs/README.md has no row for %s", lodiav1alpha1.ComponentLabel)
-	}
+func TestTheNamesOfTheTenantsContainersArePromised(t *testing.T) {
+	page := reference(t, "names.md")
 	for _, c := range []struct{ name, value string }{
 		{"APIServerComponent", lodiav1alpha1.APIServerComponent},
 		{"ControllerManagerComponent", lodiav1alpha1.ControllerManagerComponent},
 		{"SchedulerComponent", lodiav1alpha1.SchedulerComponent},
 		{"RehearsalComponent", lodiav1alpha1.RehearsalComponent},
 	} {
-		for _, want := range []string{"`" + c.value + "`", "`" + c.name + "`"} {
-			if !strings.Contains(row, want) {
-				t.Errorf("the %s row of docs/README.md has no %s for %s", lodiav1alpha1.ComponentLabel, want, c.name)
-			}
+		if row := "| `" + c.value + "` | `" + c.name + "` |"; !strings.Contains(page, row) {
+			t.Errorf("docs/reference/names.md has no row %q", row)
 		}
 	}
-
-	b, err := os.ReadFile(filepath.Join("..", "..", "docs", "README.md"))
-	if err != nil {
-		t.Fatal(err)
+	_, promise, ok := strings.Cut(page, "A log collector may rely on the names of these containers:")
+	if !ok {
+		t.Fatal("docs/reference/names.md has no sentence that promises the names of the tenant's containers")
 	}
-	var sentence string
-	for line := range strings.Lines(string(b)) {
-		if strings.HasPrefix(line, "A platform's log collector may rely on the names of the containers:") {
-			sentence = line
-		}
-	}
-	if sentence == "" {
-		t.Fatal("docs/README.md has no sentence that promises the names of the tenant's containers")
-	}
-	promise, _, _ := strings.Cut(sentence, ";")
+	promise, _, _ = strings.Cut(promise, "\n")
 	for _, name := range []string{lodiav1alpha1.APIServerComponent, lodiav1alpha1.ControllerManagerComponent, lodiav1alpha1.SchedulerComponent, lodiav1alpha1.AuditContainer} {
 		if !strings.Contains(promise, "`"+name+"`") {
-			t.Errorf("the sentence of docs/README.md that promises the tenant's containers has no `%s` before its semicolon", name)
+			t.Errorf("the sentence of docs/reference/names.md that promises the tenant's containers has no `%s`", name)
 		}
 	}
 }

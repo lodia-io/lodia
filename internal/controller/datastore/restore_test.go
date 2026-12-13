@@ -1956,7 +1956,7 @@ func TestACleanupTheEtcdRefusesAtItsQuota(t *testing.T) {
 	}})
 	r.copied(t)
 	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring,
-		`etcd refuses the cleanup: etcdserver: mvcc: database space exceeded; see "etcd space quota" in docs/operations.md`)
+		`etcd refuses the cleanup: etcdserver: mvcc: database space exceeded; see https://docs.lodia.io/runbooks/etcd-full/`)
 	if r.marker(t) != 0 {
 		t.Fatal("a cleanup the etcd refused left the marker")
 	}

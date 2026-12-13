@@ -24,10 +24,10 @@ The suite leaves the chart installed.
 
 - `TestDatastoreOnKind`: PKI issues the etcd certificate generations, and generation 2 is the one it issues under the same CA once a member Secret of generation 1 is deleted, the roll a tenant sees in production.
 - `TestOperatorFromTheChart`: the operator's Deployment is Available, a running replica holds the leader Lease `lodia.io`, and a namespace that enforces Pod Security `restricted` admits the operator's pod in a dry run.
-- `TestExamplesOnAKindCluster`: the CRDs the chart installed accept every example in [`docs/api/examples`](../../docs/api/examples), created once the admission policy of `CredentialRotation`s and its binding are older than PKI's 10 s grace, and PKI starts the example's rotation of `prod-eu`'s client CA: it reads `Preparing` within 2 minutes.
+- `TestExamplesOnAKindCluster`: the CRDs the chart installed accept every example in [`docs/examples`](../../docs/examples/), created once the admission policy of `CredentialRotation`s and its binding are older than PKI's 10 s grace, and PKI starts the example's rotation of `prod-eu`'s client CA: it reads `Preparing` within 2 minutes.
   The teardown deletes the examples; the rotation ends with its `ControlPlane`.
 - `TestAPIServerOnKind`: a `ControlPlane` in `nodePort` mode reports `APIServerReady=True`: a real kube-apiserver, controller manager and scheduler on PKI's certificates and the Datastore's etcd, each as 65532 on a read-only root, and a namespace that enforces Pod Security `restricted` admits each of the three pods in a dry run.
-- `TestPhase1Gate`: the per-pull-request part of the [phase 1 gate](../../docs/roadmap.md#phase-1--walking-skeleton).
+- `TestPhase1Gate`: the per-pull-request part of the [phase 1 gate](https://github.com/lodia-io/lodia/blob/f419d9db/docs/roadmap.md#phase-1--walking-skeleton).
   A `ControlPlane` in `nodePort` mode, at the version of kind's default node image, turns `Ready` under 90 seconds from its creation.
   The suite logs each stage on the way, one line each, in the order of the times their objects record: each condition's last transition, each control plane pod's creation and readiness, the start of the `etcd` container, and etcd-druid's `Ready` condition on the `Etcd`.
   Its `status.target.operatorRevision` is that `VERSION` and a digest.
@@ -80,7 +80,7 @@ Every e2e job of the workflows uploads `work/e2e/lodia-e2e-local/_artifacts/` un
 
 ## Structured authentication with an issuer inside the tenant and one beside the platform
 
-`TestStructuredAuthenticationOnKind` checks the structured authentication item of the [phase 3 gate](../../docs/roadmap.md#phase-3--released-hardened-ahead) ([structured-authentication](../../docs/decisions/structured-authentication.md)).
+`TestStructuredAuthenticationOnKind` checks the structured authentication item of the [phase 3 gate](https://github.com/lodia-io/lodia/blob/f419d9db/docs/roadmap.md#phase-3--released-hardened-ahead) ([structured-authentication](../../docs/decisions/structured-authentication.md)).
 A `ControlPlane` in `nodePort` mode, as the phase 1 gate's, names in `apiServer.authentication.jwt` the issuer `https://oidcissuer.oidcissuer.svc/first`, with a claim rule, the username, groups, `uid` and an extra key mapped by CEL, and a user rule, the issuer `…/verbatim`, whose `sub` and `groups` claims map to the username and groups as they are, and on `egressSelectorType: controlplane` the issuer `https://oidcissuer.lodia-e2e-oidc.svc/platform`, whose `sub` maps under the prefix `platform:`.
 Before the tenant, [`test/oidcissuer`](../oidcissuer), built with ko into the kind cluster, serves that last issuer from a Deployment and a Service in the management cluster's namespace `lodia-e2e-oidc`, which the suite's chart values admit in `network.apiServerEgress` by its pods' labels on their port 8443, not the Service's 443, since an engine that checks a rule after kube-proxy's rewrite sees the pod's port.
 Once the `ControlPlane` is `Ready`, and before any node joins, so with no agent connected, a token of it logs in as `platform:carol`: kube-apiserver dials that issuer from its own pod and resolves its name through the management cluster's DNS.
@@ -99,10 +99,10 @@ Then the policy moves to `RequestResponse`, and the test waits, logging how long
 
 ## Gate G7: the leader's metrics
 
-G7 checks the metrics item of the [phase 2 gate](../../docs/roadmap.md#phase-2--production) ([metrics-are-part-of-the-api](../../docs/decisions/metrics-are-part-of-the-api.md)), as a step of `TestPhase1Gate` right after its tenant turns `Ready`.
+G7 checks the metrics item of the [phase 2 gate](https://github.com/lodia-io/lodia/blob/f419d9db/docs/roadmap.md#phase-2--production) ([metrics-are-part-of-the-api](../../docs/decisions/metrics-are-part-of-the-api.md)), as a step of `TestPhase1Gate` right after its tenant turns `Ready`.
 The kind cluster runs no prometheus-operator, so G7 checks the filter, the token and the leader, and `make chart` the ServiceMonitor.
 
-The test binds a ServiceAccount of its own to a ClusterRole with `get` on the non-resource URL `/metrics` and takes its token by TokenRequest, as a Prometheus's token is bound ([Scraping the operator](../../docs/README.md#scraping-the-operator)); it also takes a token of the namespace's `default` ServiceAccount, which holds no such rule.
+The test binds a ServiceAccount of its own to a ClusterRole with `get` on the non-resource URL `/metrics` and takes its token by TokenRequest, as a Prometheus's token is bound ([Scraping the operator](../../docs/operate/monitor.md)); it also takes a token of the namespace's `default` ServiceAccount, which holds no such rule.
 Then, for up to 2 minutes, it reads the holder of the Lease `lodia.io`, port-forwards to each pod the Service `lodia-metrics` lists as ready, on the port the Service names `metrics`, and reads the Lease again.
 It wants:
 
@@ -117,7 +117,7 @@ Then, for up to 2 minutes, it wants an event regarding the tenant, by its UID, w
 
 ## Gate G1: a minor upgrade
 
-`TestMinorUpgradeGate` checks the minor upgrade of [gate G1](../../docs/roadmap.md#phase-2--production) under the three loops of the phase 1 gate.
+`TestMinorUpgradeGate` checks the minor upgrade of [gate G1](https://github.com/lodia-io/lodia/blob/f419d9db/docs/roadmap.md#phase-2--production) under the three loops of the phase 1 gate.
 It sits behind the build tag `upgrade` with `e2e`, and `make e2e-upgrade` runs it on a kind cluster of its own as `make e2e-restore` runs G3; the `e2e-upgrade` job of [`ci.yml`](../../.github/workflows/ci.yml) runs that on every pull request.
 It reuses G3's versitygw store ([Gate G3](#gate-g3-a-backup-and-a-restore)) for the class `e2e-upgrade`, and needs nothing else of G3.
 
@@ -144,7 +144,7 @@ Each is a job of its own, with its own kind cluster.
 
 ## Gate G5: an operator upgrade in windows
 
-`TestOperatorUpgradeInWindows` checks the window item of the [phase 2 gate](../../docs/roadmap.md#phase-2--production) ([upgrades-and-maintenance-windows](../../docs/decisions/upgrades-and-maintenance-windows.md)).
+`TestOperatorUpgradeInWindows` checks the window item of the [phase 2 gate](https://github.com/lodia-io/lodia/blob/f419d9db/docs/roadmap.md#phase-2--production) ([upgrades-and-maintenance-windows](../../docs/decisions/upgrades-and-maintenance-windows.md)).
 It sits behind the build tag `maintenance` with `e2e`, and `make e2e-maintenance` runs it on a kind cluster of its own; the `e2e-maintenance` job of [`ci.yml`](../../.github/workflows/ci.yml) runs that on every pull request.
 
 Three `ControlPlane`s in `nodePort` mode, with windows in UTC around the time the test starts: `open` from two hours before to two hours after, `closed` from four hours after to five, and `anytime` with none, so that every edge is at least an hour away.
@@ -197,7 +197,7 @@ The test logs the record, one line for each change of what it watches, with the 
 
 ## Gate G2: a highly available control plane
 
-`TestHighAvailabilityGate` checks the second item of the [phase 2 gate](../../docs/roadmap.md#phase-2--production).
+`TestHighAvailabilityGate` checks the second item of the [phase 2 gate](https://github.com/lodia-io/lodia/blob/f419d9db/docs/roadmap.md#phase-2--production).
 It sits behind a build tag of its own, `ha` with `e2e`, since it needs a cluster of another shape: [`testdata/kind-ha.yaml`](testdata/kind-ha.yaml), a control plane node and three workers in the zones `a`, `b` and `c`.
 `make e2e-ha` runs it on such a cluster of its own as `make conformance` runs `TestConformance`, and the `e2e-ha` job of [`ci.yml`](../../.github/workflows/ci.yml) runs that on every pull request.
 
@@ -225,7 +225,7 @@ Zero stays the target (`todo.md`).
 
 ## Gate G3: a Backup and a restore
 
-`TestRestoreGate` checks the backup and restore item of the [phase 2 gate](../../docs/roadmap.md#phase-2--production).
+`TestRestoreGate` checks the backup and restore item of the [phase 2 gate](https://github.com/lodia-io/lodia/blob/f419d9db/docs/roadmap.md#phase-2--production).
 It sits behind a build tag of its own, `restore` with `e2e`, and `make e2e-restore` runs it on a kind cluster of its own as `make e2e-ha` runs G2; the `e2e-restore` job of [`ci.yml`](../../.github/workflows/ci.yml) runs that on every pull request.
 
 Before any class exists, the test runs versitygw v1.10.0, by digest, in the namespace `lodia-e2e-s3` with its posix backend on an emptyDir and random root keys, waits for its Deployment to be `Available`, and creates the bucket `lodia-e2e` with an `amazon/aws-cli` Job, by digest, that must be `Complete`.
@@ -266,7 +266,7 @@ Every wait is bounded and waits for a condition; no duration is asserted.
 ## Gate G3: a deleted tenant's snapshots
 
 `TestDeletedTenantSnapshots`, in the build tag of G3, runs after `TestRestoreGate` in `make e2e-restore` and in the `e2e-restore` job, on the same versitygw store, which each test of the store starts after the namespace `lodia-e2e-s3` of an earlier one is gone, and deletes before it ends.
-It checks that a deleted tenant's snapshots and a deleted `Backup`'s copy leave the store ([deleted tenants' snapshots](../../docs/operations.md#delete-a-cluster)).
+It checks that a deleted tenant's snapshots and a deleted `Backup`'s copy leave the store ([deleted tenants' snapshots](../../docs/guides/delete.md)).
 
 The class `e2e-snapshots` stores under the prefix `snapshots`, with `storage.reclaimPolicy: Delete` and a delta snapshot every 10 seconds.
 The class `e2e-snapshots-versioned` stores on a second versitygw v1.10.0, in the namespace `lodia-e2e-s3-versioned`, whose posix backend versions objects in a directory of its own outside `/data` (`--versioning-dir`, [posix.go](https://github.com/versity/versitygw/blob/v1.10.0/cmd/internal/gwcli/posix.go#L88-L93)), with versioning enabled on the bucket by `put-bucket-versioning`.
@@ -281,7 +281,7 @@ The teardown waits for the tenants' namespaces to go, then deletes the classes, 
 ## Gate G3: a snapshot compaction through its NetworkPolicy
 
 `TestSnapshotCompaction`, in the build tag of G3, runs first in `make e2e-restore` and in the `e2e-restore` job, on a versitygw store of its own as the other tests of the store do.
-It checks that etcd-druid's compaction Job reaches the store and the management API server through `<cp>-etcd-compaction` ([A tenant namespace](../../docs/README.md#a-tenant-namespace)), on a tenant that takes no `Backup`, so that compaction and a `Backup`'s snapshots do not race.
+It checks that etcd-druid's compaction Job reaches the store and the management API server through `<cp>-etcd-compaction` ([A tenant namespace](https://github.com/lodia-io/lodia/blob/f419d9db/docs/README.md#a-tenant-namespace)), on a tenant that takes no `Backup`, so that compaction and a `Backup`'s snapshots do not race.
 
 The class `e2e-compaction` stores under the prefix `compaction`, with a delta snapshot every 10 seconds and its daily full snapshot 12 hours ahead, so that no scheduled full snapshot comes first.
 
@@ -414,7 +414,7 @@ For the first two, an API server rollout, as in the phase 1 gate, follows under 
 [`nightly-gateway.yml`](../../.github/workflows/nightly-gateway.yml) runs two tests in the same build tag and kind cluster setup as the gate, every night, on demand, and on a pull request that changes the workflow, `test/e2e/gateway_nightly_test.go` or `test/g6client`.
 Each is a job of its own.
 
-`TestGatewayOverhead` (`make e2e-gateway-g6`) is gate G6 ([roadmap](../../docs/roadmap.md#phase-2--production)): the `ControlPlane` `team-g6` behind the Gateway, one API server replica, one joined node, and a test-owned NodePort Service `dev-g6-direct` to the API server.
+`TestGatewayOverhead` (`make e2e-gateway-g6`) is gate G6 ([roadmap](https://github.com/lodia-io/lodia/blob/f419d9db/docs/roadmap.md#phase-2--production)): the `ControlPlane` `team-g6` behind the Gateway, one API server replica, one joined node, and a test-owned NodePort Service `dev-g6-direct` to the API server.
 [`test/g6client`](../g6client) runs in a pod on the node: authenticated `GET /version` over HTTP/2 to the three paths, sequentially, interleaved with the starting path rotated, on one reused connection per path (M1, 1,000 warm-up and 20,000 requests each) and on a new connection per request (M2, 200 and 3,000).
 The paths are the direct one, the management node's address and the NodePort; the Gateway, its address on 443 with the API hostname as TLS server name; and the tunnel, the `kubernetes` ClusterIP, through `apiserver-proxy`.
 p99 is the nearest rank, and the difference from the direct path has a 95% bootstrap interval of the pairs, 1,000 resamples with a fixed seed.
@@ -427,14 +427,14 @@ It wants Δp99 under 5 ms for the Gateway and for the tunnel in both mixes, no e
 `TestHighAvailabilityRemovedAndRestored`, in the same build tag and on the same cluster shape as G2, runs every night in [`nightly-ha.yml`](../../.github/workflows/nightly-ha.yml), on demand, and on a pull request that changes the workflow or the test; `make e2e-ha E2E_HA_TEST=TestHighAvailabilityRemovedAndRestored` runs it locally.
 A tenant with `failureTolerance: Zone` turns `Ready` with three etcd members and two replicas of each component, and G7's check runs on it: the leader serves its etcd's leader, which a quorum of the three members names, and its size.
 Removing `highAvailability` must then leave it `Ready` with one member, one replica of each component and no PodDisruptionBudget, and adding it back must bring the three members, the two replicas and the budgets back, each within 10 minutes.
-A step ends once etcd-druid has completed its scale and the StatefulSet runs every member on its current revision, ready, since etcd-druid's count of ready members trails them ([A tenant namespace](../../docs/README.md#a-tenant-namespace)).
+A step ends once etcd-druid has completed its scale and the StatefulSet runs every member on its current revision, ready, since etcd-druid's count of ready members trails them ([A tenant namespace](https://github.com/lodia-io/lodia/blob/f419d9db/docs/README.md#a-tenant-namespace)).
 The recorder of G2 watches both steps and logs every change, with the events of the control plane's objects, every change of their pods and the last lines a restarted container logged.
-Removing `highAvailability` restarts the remaining etcd member ([A tenant namespace](../../docs/README.md#a-tenant-namespace)), so that step only logs the restarts and wants `Ready` back `True`.
+Removing `highAvailability` restarts the remaining etcd member ([A tenant namespace](https://github.com/lodia-io/lodia/blob/f419d9db/docs/README.md#a-tenant-namespace)), so that step only logs the restarts and wants `Ready` back `True`.
 Adding it back must keep `Ready` and every condition it is built from `True` throughout; a restart of any control plane container fails it.
 
 ## Nightly: gate G4, nodes cut off from the Gateway
 
-`TestControllerManagerHold` checks the hold item of the [phase 2 gate](../../docs/roadmap.md#phase-2--production) ([controller-manager-hold](../../docs/decisions/controller-manager-hold.md)).
+`TestControllerManagerHold` checks the hold item of the [phase 2 gate](https://github.com/lodia-io/lodia/blob/f419d9db/docs/roadmap.md#phase-2--production) ([controller-manager-hold](../../docs/decisions/controller-manager-hold.md)).
 It sits behind the build tag `hold` with `e2e`, on the cluster shape of G2.
 [`nightly-hold.yml`](../../.github/workflows/nightly-hold.yml) runs it every night, on demand, and on a pull request that changes the workflow or the test; `make e2e-hold` runs it locally on a kind cluster of its own, without the other gates, since it creates the Gateway `gateway/tenants` as the gateway gate does.
 
@@ -470,7 +470,7 @@ The test lifts the rules when a step ends, pass or fail, and once more when it e
 
 ## Nightly: the client CA and request CA rotations
 
-`TestClientCARotation` checks the client CA's and the request CA's part of the rotation item of the [phase 3 gate](../../docs/roadmap.md#phase-3--released-hardened-ahead) ([staged-credential-rotation](../../docs/decisions/staged-credential-rotation.md)): the client CA's rotation first, then the request CA's in the same tenant.
+`TestClientCARotation` checks the client CA's and the request CA's part of the rotation item of the [phase 3 gate](https://github.com/lodia-io/lodia/blob/f419d9db/docs/roadmap.md#phase-3--released-hardened-ahead) ([staged-credential-rotation](../../docs/decisions/staged-credential-rotation.md)): the client CA's rotation first, then the request CA's in the same tenant.
 It sits behind the build tag `rotation` with `e2e`; [`nightly-rotation.yml`](../../.github/workflows/nightly-rotation.yml) runs it every night, on demand, and on a pull request that changes the workflow or the test, and `make e2e-rotation` runs it locally on a kind cluster of its own.
 
 The tenant has the phase 1 gate's shape, and two containers of kind's node image join it as that gate's one does.
@@ -495,7 +495,7 @@ With no grace the client CA's rotation takes about half an hour and the request 
 
 ## Nightly: conformance and the idle control plane
 
-`TestConformance` checks the conformance item of the [phase 1 gate](../../docs/roadmap.md#phase-1--walking-skeleton), and records the idle footprint and each container's peak through the suite without asserting them.
+`TestConformance` checks the conformance item of the [phase 1 gate](https://github.com/lodia-io/lodia/blob/f419d9db/docs/roadmap.md#phase-1--walking-skeleton), and records the idle footprint and each container's peak through the suite without asserting them.
 It sits behind a build tag of its own, `conformance` with `e2e`, so the per-pull-request suite never builds it; [`nightly.yml`](../../.github/workflows/nightly.yml) runs it every night, on demand, and on a pull request that changes the workflow or the test.
 `make conformance` runs it as `make e2e` runs the suite: a kind cluster of its own (`E2E_CLUSTER`), the suite's setup with the operator from the chart, `TestConformance` alone, then the node containers and the cluster removed.
 `CONFORMANCE_FOCUS`, a regular expression, takes the place of the focus `\[Conformance\]` and runs the e2e tests it matches, conformance or not ([root.go](https://github.com/kubernetes-sigs/hydrophone/blob/v0.8.0/cmd/root.go#L147-L149), [deploy.go](https://github.com/kubernetes-sigs/hydrophone/blob/v0.8.0/pkg/conformance/deploy.go#L97-L100)), to check the plumbing in a quarter of an hour:
@@ -510,7 +510,7 @@ make conformance E2E_CLUSTER=lodia-e2e-conformance CONFORMANCE_FOCUS='Pods shoul
 The tenant has the gate's shape, and two containers of kind's node image, `<cluster>-tenant-node-1` and `-2`, join it as the gate's one does.
 Once the `ControlPlane` is `Ready`, both nodes are `Ready` with a ready konnectivity agent and CoreDNS is available, the test leaves the tenant idle for 3 minutes, then reads the resource metrics of the management kubelets, `/metrics/resource`, through the management API server's node proxy, twice, 5 minutes apart, for every container of the control plane's pods.
 CPU is the rate of `container_cpu_usage_seconds_total`, the container's cumulative CPU time in core-seconds, between the two samples' timestamps; memory is `container_memory_working_set_bytes` at the second, the working set: recently accessed, dirty and kernel memory ([resource_metrics.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/kubelet/metrics/collectors/resource_metrics.go#L51-L63), [collected](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/kubelet/metrics/collectors/resource_metrics.go#L228-L246), [types.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/kubelet/pkg/apis/stats/v1alpha1/types.go#L234-L256), at v1.37.0, the version of kind's node image the management cluster runs).
-The table, per container and summed, goes to the test log and the artifacts; [Capacity](../../docs/operations.md#capacity) states it.
+The table, per container and summed, goes to the test log and the artifacts; [Capacity](https://github.com/lodia-io/lodia/blob/f419d9db/docs/operations.md#capacity) states it.
 
 Then hydrophone v0.8.0, one of the two runners the CNCF names for conformance ([instructions.md](https://github.com/cncf/k8s-conformance/blob/e40cba7bf280b59739c51e314e77b2fb28c6e1d9/instructions.md#L11-L13)), runs the suite in the tenant, as `go run sigs.k8s.io/hydrophone@v0.8.0`: as a `go tool` it would raise `k8s.io/utils` and `k8s.io/kube-openapi` in `go.mod`.
 Its flags:

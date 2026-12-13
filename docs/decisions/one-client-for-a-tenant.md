@@ -52,7 +52,7 @@ Built; `internal/tenantclient` and `internal/secretcache` hold it.
   A pass that waits sends that read, and a tenant at rest never does.
 - **At rest the operator sends the API server no `get` of a Secret.**
   Before this change it sent three in each pass of `health` and one in each of `health-nodes`, every 5 s, and the two of the etcd's dialer in the sampler's pass once a minute, 833 a second at 1,000 tenants, and Tenant's every 10 minutes beside them, five in a gateway pass, 8.3 a second, and two in a load-balancer pass, 3.3 a second.
-  PKI's two lists of the namespace's Secrets in its pass over each tenant every 10 minutes, the labelled ones whole and every one's metadata, are as they were, about 3.3 a second at 1,000 tenants ([operations](../operations.md#scale)).
+  PKI's two lists of the namespace's Secrets in its pass over each tenant every 10 minutes, the labelled ones whole and every one's metadata, are as they were, about 3.3 a second at 1,000 tenants ([operations](https://github.com/lodia-io/lodia/blob/f419d9db/docs/operations.md#scale)).
   The cache already knows each Secret's `resourceVersion`, since PKI's `Owns(&corev1.Secret{}, builder.OnlyMetadata)` holds the metadata of the Secrets under the operator's label selector.
 
 ## Rejected
@@ -64,9 +64,9 @@ Built; `internal/tenantclient` and `internal/secretcache` hold it.
 ## Consequences
 
 - A tenant that answers 429 or 5xx with `Retry-After` is no longer waited for inside a pass: the pass fails, and the next one is the retry.
-- A tenant keeps up to four idle connections, one of each client, and Tenant's and PKI's close 90 s after a pass, where their client of each pass left about 7 for each tenant after its creation ([operations](../operations.md#scale)).
-- An answer of a tenant is read within the bounds of [operations](../operations.md#capacity) whichever controller reads it.
-- The copies of a tenant's five Secrets and the clients Tenant and PKI keep for it are in the memory of a tenant at rest ([Capacity](../operations.md#capacity)).
+- A tenant keeps up to four idle connections, one of each client, and Tenant's and PKI's close 90 s after a pass, where their client of each pass left about 7 for each tenant after its creation ([operations](https://github.com/lodia-io/lodia/blob/f419d9db/docs/operations.md#scale)).
+- An answer of a tenant is read within the bounds of [operations](https://github.com/lodia-io/lodia/blob/f419d9db/docs/operations.md#capacity) whichever controller reads it.
+- The copies of a tenant's five Secrets and the clients Tenant and PKI keep for it are in the memory of a tenant at rest ([Capacity](https://github.com/lodia-io/lodia/blob/f419d9db/docs/operations.md#capacity)).
 - A tenant that is deleted leaves no copy, and a Secret the cache lacks is read from the API server each time, as it was before.
 
 ## Code

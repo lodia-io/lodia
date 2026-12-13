@@ -470,7 +470,7 @@ func (r *Reconciler) cleanUp(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 	})
 	switch {
 	case errors.Is(err, rpctypes.ErrNoSpace):
-		return restoreMarker{}, 0, &restoreCheck{condition: restoring(fmt.Sprintf(`etcd refuses the cleanup: %v; see "etcd space quota" in docs/operations.md`, err)), requeueAfter: time.Minute}, nil
+		return restoreMarker{}, 0, &restoreCheck{condition: restoring(fmt.Sprintf(`etcd refuses the cleanup: %v; see https://docs.lodia.io/runbooks/etcd-full/`, err)), requeueAfter: time.Minute}, nil
 	case err != nil:
 		return restoreMarker{}, 0, new(unanswered(ctx, cp, etcd, err)), nil
 	case revision == 0:

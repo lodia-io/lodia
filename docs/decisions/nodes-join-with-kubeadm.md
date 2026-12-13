@@ -7,7 +7,7 @@ The bootstrap objects are built, and the e2e suite joins a node with them on eve
 
 - A worker joins a Lodia control plane with the standard `kubeadm join <endpoint> --token … --discovery-token-ca-cert-hash sha256:…`.
   Nothing Lodia-specific runs on the node; the node needs outbound TCP 443 to the control plane endpoint and nothing inbound.
-- The Tenant controller creates in the tenant cluster everything `kubeadm join` reads and every permission it needs ([the list](../README.md#inside-the-tenant)).
+- The Tenant controller creates in the tenant cluster everything `kubeadm join` reads and every permission it needs ([the list](https://github.com/lodia-io/lodia/blob/f419d9db/docs/README.md#inside-the-tenant)).
 - The controller manager runs with `bootstrap-signer-controller` and `token-cleaner-controller` enabled (both are off by default), so `cluster-info` carries a valid JWS signature for every bootstrap token and expired tokens disappear; the API server runs with `--enable-bootstrap-token-auth` and lets anonymous requests read `cluster-info` and nothing else but the health paths ([bootstrap tokens](https://kubernetes.io/docs/reference/access-authn-authz/bootstrap-tokens/), [kubeadm join implementation](https://kubernetes.io/docs/reference/setup-tools/kubeadm/implementation-details/)).
 - Bootstrap tokens are created by the cluster's owner with an admin kubeconfig (`kubeadm token create --print-join-command`), by a platform on top, or by hand; Lodia does not mint them.
 - These objects are rendered from Lodia's own templates of the `ClusterConfiguration` and `KubeletConfiguration` documents.

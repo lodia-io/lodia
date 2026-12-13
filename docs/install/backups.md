@@ -1,0 +1,86 @@
+# Store backups
+
+With a bucket, Lodia saves the etcd of every cluster all the time: everything once a day, and the changes every five minutes.
+An etcd that loses its only disk comes back from there by itself, and only the last few minutes are lost.
+
+## Give a class a bucket
+
+Put the credentials into a Secret in Lodia's namespace:
+
+```sh
+kubectl -n lodia-system create secret generic s3-backups \
+  --from-literal=accessKeyID=<key> \
+  --from-literal=secretAccessKey=<secret> \
+  --from-literal=region=eu-central-1
+```
+
+Then name the bucket in the `DatastoreClass`:
+
+```yaml
+spec:
+  backup:
+    store:
+      provider: S3
+      bucket: lodia-backups
+      region: eu-central-1
+      endpoint: https://s3.example.com   # for a store other than AWS
+      secretRef: {name: s3-backups, namespace: lodia-system}
+```
+
+`provider` is `S3`, also for compatible stores, or `GCS`, `ABS` for Azure, or `Swift`.
+The keys of the Secret differ for each: etcd-backup-restore has [an example of every one](https://github.com/gardener/etcd-backup-restore/tree/v0.45.3/example/storage-provider-secrets).
+
+| Setting of `spec.backup` | Default | Meaning |
+|---|---|---|
+| `fullSnapshotSchedule` | `0 0 * * *` | when everything is saved |
+| `deltaSnapshotPeriodSeconds` | `300` | how often the changes are, and so how much a restore can lose |
+| `retention.fullSnapshots` | `7` without `retention` | how many full ones stay, the newest; those of a `Backup` and of a restart of etcd count, too |
+
+The condition `BackupReady` of a cluster says whether its snapshots arrive, and the alert [`LodiaBackupStale`](../operate/alerts.md#lodiabackupstale) fires when they stop.
+With `deltaSnapshotPeriodSeconds: 0` neither works, so look into the bucket yourself.
+
+An S3 store needs a `region`, even one that has none of its own.
+For most compatible stores, add `s3ForcePathStyle=true` to the Secret.
+Lodia uses the keys in this Secret and nothing else, so a role of the machine does not help.
+
+A bucket on a private address needs a rule in [`network.storeEgress`](../operate/namespaces.md#what-the-pods-may-reach).
+Lodia's own pods have to reach it, too.
+
+## What the credentials must allow
+
+Reading, writing and deleting objects, and listing the bucket.
+On S3 also these, or etcd does not start, or does not come back from its snapshots:
+
+- `s3:GetBucketVersioning`;
+- if the bucket keeps versions, or ever did: `s3:ListBucketVersions`, `s3:GetObjectVersion` and `s3:DeleteObjectVersion`.
+
+To clean up after deleted clusters, Lodia needs `s3:ListBucketMultipartUploads` and `s3:AbortMultipartUpload` as well.
+
+An object lock on the bucket stops that clean-up.
+Let no lifecycle rule delete from this bucket: the copies of `Backup`s lie under `<prefix>/<namespace UID>/backups/` and exist nowhere else.
+
+These credentials reach the snapshots of every cluster on the class, so [guard them](../concepts/security.md).
+
+## Change the credentials
+
+1. Create a new Secret with new keys of the same account, and point `secretRef` at it.
+   Every cluster that is not paused gets them at once, and nothing restarts.
+   An edit of the old Secret can go unnoticed for hours.
+2. Wait until the container `backup-restore` of every cluster's etcd logs, after your change, `Updated the snapstore object with new credentials` and then `Successfully saved delta snapshot`.
+   It logs the same after every start, so look at the time.
+   Of three members only the one that leads logs it.
+3. Revoke the old keys.
+
+Keys of another account mean another store, even under the same bucket name.
+Never change the account while the deletion of a cluster waits for the bucket: the snapshots would stay for good.
+
+## Move to another bucket
+
+Change `bucket`, `prefix` or `endpoint` in the class.
+Each cluster moves in its [maintenance window](../guides/upgrade-kubernetes.md#maintenance-windows), and its etcd restarts.
+
+Until the `backup-restore` log of a pod that started after the change says `Successfully saved full snapshot`, take no `Backup` of that cluster and start no minor upgrade.
+A `Backup` from that time may not restore.
+
+Lodia forgets the old bucket.
+Delete the old snapshots yourself, but never what is under `<prefix>/<namespace UID>/backups/` while its `Backup` exists.

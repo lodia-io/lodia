@@ -5,12 +5,13 @@ The fact that frames everything: **controllers never call each other** — each 
 
 ## Where truth lives
 
-- `docs/README.md` — what Lodia is and does: objects, controllers, the tenant namespace, networking, lifecycle, install, operations.
-  It describes the design now and the code once it exists; a change to behaviour updates it in the same commit.
-- `docs/decisions/` — indexed in `docs/README.md`.
+- `docs/` — for people who run Lodia, published at docs.lodia.io: one task or one question a page.
+  A change that they would notice updates its page in the same commit, and nothing else goes there ([rule](.claude/rules/docs.md)).
+- `docs/decisions/` — why it is built this way, indexed in `docs/decisions/README.md`.
   Read the relevant ones before changing an API, a controller boundary or a security property; a decision is changed in its file, never worked around in code.
-- `docs/api/` — the field reference and examples; a CRD field changes there and in the Go types in the same commit.
-- `docs/roadmap.md` — the current phase and its verification gate.
+- `api/v1alpha1` — the comments of the Go types are the API reference: `kubectl explain` prints them, and `make generate` writes `docs/reference/api.md` from them.
+- `test/e2e/README.md` — the gates, and what each proves.
+- `docs/roadmap.md` — what is ready and what comes next.
 - The platform rules of Segla's handbook apply to how we work (https://gitlab.com/segla/handbook/-/blob/main/README.md): decisions in the format of `writing/decisions.md`, documentation layout from `writing/docs-layout.md`.
 
 ## Working from a task
@@ -22,7 +23,7 @@ A task is not Done until **Landing** is paid: the docs above, in the same change
 
 ## Commands
 
-- `make generate` — deepcopy functions and the CRDs in `api/crds/` from `api/`, their copies in `charts/lodia/files/crds/`, the copies of the admission policies of `api/policies/` in `charts/lodia/files/policies/`, and each controller's ClusterRole in `charts/lodia/files/rbac/` from the `+kubebuilder:rbac` markers in its package; commit the result.
+- `make generate` — deepcopy functions, the CRDs in `api/crds/` and `docs/reference/api.md` from `api/`, the CRDs' copies in `charts/lodia/files/crds/`, the copies of the admission policies of `api/policies/` in `charts/lodia/files/policies/`, and each controller's ClusterRole in `charts/lodia/files/rbac/` from the `+kubebuilder:rbac` markers in its package; commit the result.
 - `make verify` — the one check whose exit code says a change is done: generated files current, the modules tidy (`.`, `api/`, which is `go.lodia.io/lodia/api`, `test/monitoring/` and each `test/auditpolicy/<minor>/`), the chart linted and rendered, the release's images built for two platforms with no push and its chart packaged with their digests and rendered, golangci-lint, kube-api-linter on `api/`, the metrics' golden and the alert rules checked by promtool, the rules' promtool tests, the dashboards linted by dashboard-linter, the metric names they and the rules read checked against what Lodia serves, unit and envtest tests, and the etcd keys a restore's cleanup deletes against each minor Lodia runs (`make restore-keys`); `helm`, golangci-lint, promtool and dashboard-linter are installed on their own.
   CI's `verify` job runs it on every pull request, and `npx --yes --package renovate@44.257.9 -- renovate-config-validator --strict` beside it; `make verify` does not validate `.github/renovate.json5`, so run that command when the file changes.
 - `make kube-scheduler` — builds kube-scheduler of each minor Lodia runs from the modules in `test/schedulerconfig/` into `work/kube-scheduler/`, unless a binary there already names every module at the version its module gives it; `make test` runs it first and hands the directory to the tests in `LODIA_KUBE_SCHEDULER_DIR`, and a test of the scheduler's file run without it fails with the command to run.
@@ -31,7 +32,7 @@ A task is not Done until **Landing** is paid: the docs above, in the same change
 ## Rules
 
 - English everywhere in the repository; diagrams are mermaid inside Markdown.
-- A claim about Kubernetes, etcd or a neighbour project carries a link to a primary source (kubernetes.io, a KEP, the project's docs or code at a commit).
+- In `docs/decisions/` a claim about Kubernetes, etcd or a neighbour project carries a link to a primary source (kubernetes.io, a KEP, the project's docs or code at a commit).
   No source, no claim.
 - Other projects are described, never judged: `docs/analysis.md` states what each does and cites it; our reasons live in `docs/decisions/`.
 - No admission webhooks: validation is CEL in the CRD schema, and the requester's check an admission policy the API server evaluates (`docs/decisions/no-admission-webhooks.md`).

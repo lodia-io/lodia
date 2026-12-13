@@ -1,0 +1,95 @@
+# Install Lodia
+
+To try Lodia on one machine, [start on kind](../getting-started.md) instead.
+
+## What the management cluster needs
+
+- **Kubernetes 1.35 or newer**, with its default feature gates and nothing else in it.
+  Lodia can read [every Secret](../concepts/security.md) there.
+  One Lodia looks after the whole cluster.
+- **Secrets encrypted at rest.**
+  The keys of all your clusters are Secrets, so turn this on before the first one.
+  EKS and GKE encrypt them, on AKS turn on KMS data encryption, and on a cluster of your own [configure it](https://kubernetes.io/docs/tasks/administer-cluster/encrypt-data/).
+- **A network plugin that enforces NetworkPolicies**, both ways.
+  On EKS, AKS and GKE Standard this is off until you turn it on, and Lodia cannot tell.
+  Azure Network Policy Manager does not work with Lodia.
+- **A StorageClass with a fast disk**, for etcd.
+- **A bucket**, for [backups](backups.md).
+  Lodia runs without one, but then a lost disk is a lost cluster.
+
+For clusters behind a Gateway, [install that first](endpoints.md#gateway).
+
+## Install the chart
+
+On GKE, [make the namespace and its quota](#on-gke) first.
+
+```sh
+helm install lodia oci://ghcr.io/lodia-io/charts/lodia --version 0.1.0-alpha.3 \
+  -n lodia-system --create-namespace --wait
+```
+
+Name the version: every release is a pre-release for now, and Helm skips those otherwise.
+You can [verify it](verify.md) first.
+
+The chart also installs [etcd-druid](https://gardener.github.io/etcd-druid/), which runs the etcds.
+If you run it already, see [Configuration](../reference/configuration.md#etcd-druid).
+
+The namespace cannot enforce Pod Security `restricted`, because of etcd-druid.
+If your own policies deny traffic there, let Lodia reach the DNS, the API of the management cluster, your buckets, and every cluster's pods and endpoint.
+
+### On GKE
+
+GKE allows critical pods, such as Lodia's, only in a namespace with a quota for them.
+Create both before the chart:
+
+```yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: lodia-system
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: critical-pods
+  namespace: lodia-system
+spec:
+  hard:
+    pods: "10"
+  scopeSelector:
+    matchExpressions:
+    - scopeName: PriorityClass
+      operator: In
+      values: [system-cluster-critical]
+```
+
+## Say how etcd is stored
+
+Every cluster gets an etcd, built by a `DatastoreClass`.
+Make a default one:
+
+```yaml
+apiVersion: lodia.io/v1alpha1
+kind: DatastoreClass
+metadata:
+  name: default
+  annotations:
+    lodia.io/is-default-class: "true"
+spec:
+  storage:
+    storageClassName: fast-ssd
+    size: 20Gi
+```
+
+The disk has to be at least twice etcd's quota, which is 4 GiB by default.
+Choose the size with care: a later change of `size` or `storageClassName` applies to new clusters only.
+A change of `etcd`, `placement` or `backup` restarts the etcd of every cluster on the class, each in its [maintenance window](../guides/upgrade-kubernetes.md#maintenance-windows).
+Only `region` and `secretRef` do not.
+
+Now [add a bucket](backups.md), and [create a cluster](../guides/create.md).
+
+## Uninstall
+
+`helm uninstall` takes Lodia away and leaves the CRDs and your clusters.
+The clusters go on running, but nothing renews their certificates, and nothing guards them against an accidental deletion.
+To be rid of the clusters, too, [delete them](../guides/delete.md) first: without Lodia a deletion never ends.

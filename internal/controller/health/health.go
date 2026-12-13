@@ -381,7 +381,7 @@ func answered(code int) string {
 }
 
 // leading returns nil to keep the condition as the API server holds it when a
-// read of a Lease fails (docs/README.md, Health). When the in-namespace
+// read of a Lease fails, which is Reachable's to report. When the in-namespace
 // Service, the address of every read in the tenant, has just failed its probe,
 // it decides only what reads nothing in the tenant and keeps the condition
 // otherwise, so that a tenant that hangs holds a worker for one Timeout.

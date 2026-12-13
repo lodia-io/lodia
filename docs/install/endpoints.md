@@ -1,0 +1,91 @@
+# Choose an endpoint
+
+The endpoint is the address at which nodes, people and pods reach a cluster's API.
+A cluster keeps its kind of endpoint for life, so choose before you create it.
+
+| | Gateway | Load balancer | Node port |
+|---|---|---|---|
+| Good for | many clusters | a few clusters | trying Lodia out |
+| Addresses | one for all clusters | one or two for each | a node of the management cluster |
+| You need | a Gateway and DNS names | a provider of load balancers | nothing |
+
+## Gateway
+
+Install the [Gateway API](https://gateway-api.sigs.k8s.io/) 1.5 or newer and an implementation that passes TLS through by name, with a `TLSRoute`.
+Do it before you install Lodia, or restart Lodia afterwards: it looks for them only when it starts.
+
+Lodia is tested on every change with [Envoy Gateway](https://gateway.envoyproxy.io/), which has to be 1.8 or newer.
+Cilium, Istio, kgateway, agentgateway, NGINX Gateway Fabric and Traefik pass the same part of the Gateway API's conformance tests.
+
+One Gateway serves all clusters:
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: tenants
+  namespace: gateway
+spec:
+  gatewayClassName: envoy
+  listeners:
+  - name: tls
+    protocol: TLS
+    port: 443
+    hostname: "*.k8s.example.com"
+    tls: {mode: Passthrough}
+    allowedRoutes:
+      namespaces: {from: All}
+```
+
+Point `*.k8s.example.com` at its address, in a DNS that your nodes can ask.
+Every cluster then takes three names of its own:
+
+```yaml
+spec:
+  endpoint:
+    gateway:
+      parentRef: {name: tenants, namespace: gateway, sectionName: tls}
+      hostnames:
+        apiServer: api.prod-eu.k8s.example.com
+        konnectivity: konnectivity.prod-eu.k8s.example.com
+        tunnel: tunnel.prod-eu.k8s.example.com
+```
+
+Never rename that listener or change its port: every cluster that uses it would lose its routes.
+
+Allow nobody but Lodia to create `TLSRoute`s in the namespaces that the listener admits, here all of them: a route can take another cluster's name.
+A name belongs to the cluster that took it first.
+If tenants could pick each other's names, [bind the names to namespaces](../operate/namespaces.md#names-behind-a-shared-gateway).
+
+## Load balancer
+
+```yaml
+spec:
+  endpoint:
+    loadBalancer: {}
+```
+
+Lodia makes two Services of type `LoadBalancer`: one for the API on port 443, and one for konnectivity on port 8132.
+The cluster takes the addresses that they get.
+If an address changes later, the cluster follows, but nodes that have joined go on calling the old one.
+
+To keep an address for good, [name it yourself](addresses.md) when you create the cluster.
+You cannot add it later.
+
+Annotations for the provider go under `annotations` and once more under `konnectivity.annotations`.
+If the second set is missing, an internal cluster gets a public address for konnectivity.
+
+`loadBalancerSourceRanges` limits who may connect.
+The list has to hold the cluster's nodes, the people who use it, and the management cluster, from which Lodia checks the endpoint.
+If you named an IP address, add the cluster's pods.
+
+## Node port
+
+```yaml
+spec:
+  endpoint:
+    nodePort: {}
+```
+
+The address is that of one node of the management cluster.
+When that node goes away, the address changes, and every node of the cluster has to be pointed at the new one.

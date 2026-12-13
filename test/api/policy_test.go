@@ -336,7 +336,7 @@ func TestTheHostnamePolicyOfOperationsBindsHostnamesToTheirNamespace(t *testing.
 
 func hostnamePolicy(t *testing.T) []*unstructured.Unstructured {
 	t.Helper()
-	out := recipe(t, "### Hostnames on a shared Gateway\n")
+	out := recipe(t, filepath.Join("operate", "namespaces.md"), "## Names behind a shared Gateway\n")
 	var kinds []string
 	for _, obj := range out {
 		kinds = append(kinds, obj.GetKind())
@@ -347,9 +347,9 @@ func hostnamePolicy(t *testing.T) []*unstructured.Unstructured {
 	return out
 }
 
-func recipe(t *testing.T, heading string) []*unstructured.Unstructured {
+func recipe(t *testing.T, page, heading string) []*unstructured.Unstructured {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "operations.md"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", page))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +357,7 @@ func recipe(t *testing.T, heading string) []*unstructured.Unstructured {
 	_, block, found := strings.Cut(section, "```yaml\n")
 	block, _, closed := strings.Cut(block, "```")
 	if !ok || !found || !closed {
-		t.Fatalf("docs/operations.md has no YAML block under %s", strings.TrimSpace(heading))
+		t.Fatalf("docs/%s has no YAML block under %s", page, strings.TrimSpace(heading))
 	}
 	var out []*unstructured.Unstructured
 	docs := utilyaml.NewYAMLReader(bufio.NewReader(strings.NewReader(block)))
@@ -665,7 +665,7 @@ func TestTheNamespacePolicyOfOperationsRefusesTheDeletionOfATenantNamespaceUnles
 	ctx := context.Background()
 	const tenant = "example.com/tenant"
 	confirmed := lodiav1alpha1.DeletionConfirmedAnnotation
-	objects := recipe(t, "### Deleting a namespace that holds tenants\n")
+	objects := recipe(t, filepath.Join("guides", "delete.md"), "## Delete a namespace\n")
 	namespace := func(name string, labels, annotations map[string]string) *corev1.Namespace {
 		return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels, Annotations: annotations}}
 	}

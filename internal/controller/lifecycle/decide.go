@@ -713,8 +713,8 @@ func (c change) rolling(f facts, granted string) []string {
 	return slices.Concat(rollingOut(f.cp), issuerStep(f.cp), notAtTarget(f.cp, c.target), behind(f.cp, granted, f.revision), classBehind(f.cp, c.class))
 }
 
-// progressing writes the first of Progressing's reasons that applies, in the
-// order docs/api/controlplane.md gives, and m's note after its message.
+// progressing writes the first of Progressing's reasons that applies, and m's
+// note after its message.
 func (c change) progressing(f facts, m maintenance) *metav1.Condition {
 	condition := c.reason(f, m)
 	if m.note != "" {
