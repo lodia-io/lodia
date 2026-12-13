@@ -13,8 +13,9 @@ Decided 2026-10-30.
   A True one takes the refusal's reason, and its message ends with the refusal.
   It goes on describing the generation it had, so the edit does not read as taken up.
   If what it reports does not exist yet, the refusal is the whole condition, and it is False.
-- **Four conditions do turn False over an object that another owner keeps:** `CertificatesReady` over a Secret, `DatastoreReady` over the `Etcd`, `RoutesReady` over a route and `LoadBalancerReady` over a Service.
-  `CertificatesReady` does so, too, as soon as one Secret cannot be written.
+- **Four conditions do turn False over an object of their own controller's that another owner keeps:** `CertificatesReady` over a Secret, `DatastoreReady` over the `Etcd`, `RoutesReady` over a route or its policy, and `LoadBalancerReady` over a Service.
+  Over a Secret of PKI's that they read, `Reachable`, `ControllersLeading` and `AddonsApplied` do as well.
+  `CertificatesReady` is False, too, as soon as one Secret cannot be written.
 - **Lifecycle computes `Ready` from the others**, and nothing in it waits for a node.
 
 ## Why

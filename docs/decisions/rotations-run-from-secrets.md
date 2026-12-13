@@ -9,7 +9,8 @@ Decided 2026-12-09.
   From then on it reads that Secret, and of the object only a lowered `gracePeriodSeconds`.
 - So deleting the object stops nothing.
   There is no way back once the new CA signs.
-- That time can only be brought forward, and the old CA leaves later than it only for [a fresh kubeconfig](staged-credential-rotation.md).
+- That time can only be brought forward.
+  The old CA can leave later: for [a fresh kubeconfig](staged-credential-rotation.md), and while PKI cannot write, as with another CA's key lost or a paused `ControlPlane`.
 - While an object drives a rotation, every other one for the same credential is refused for good.
   If the driver is gone, the oldest object that asks for the same takes over.
 - PKI marks each object that it has decided with `lodia.io/decided-uid`, and a marked one starts nothing.

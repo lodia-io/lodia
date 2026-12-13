@@ -5,7 +5,8 @@ Decided 2026-10-25.
 ## Decision
 
 A change that Lodia starts waits for `spec.maintenance.timeWindow` and for a slot of the fleet ([release-by-grant](release-by-grant.md)).
-Without a window it waits for the slot, and in any case until the tenant is `Ready` with nothing to mend.
+Without a window it waits for the slot alone, and either way until the tenant is `Ready` with nothing to mend.
+Some cases wait for none of these ([rules 3 and 5](release-by-grant.md)): the next release reaches a tenant that the last one broke at once.
 
 | Change | When it rolls |
 |---|---|
