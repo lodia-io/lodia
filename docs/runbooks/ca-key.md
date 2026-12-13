@@ -126,6 +126,7 @@ Once the nodes have joined, set `holdControllerManager` back to `true`.
 
 Make a new CA in the same way, with `ca=cakey-front-proxy` or `ca=cakey-tunnel` in the first line.
 With a new `cakey-tunnel`, the cluster's pods lose the API for up to ten minutes.
+An extension API server that keeps the front proxy's CA in a file of its own needs the new one by hand.
 
 ### cakey-etcd
 

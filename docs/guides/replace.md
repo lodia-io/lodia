@@ -48,7 +48,8 @@ So the new one answers requests, but its controllers wait until the old one is g
 6. Run `kubeadm reset` on every old node, or switch it off: until then its pods run on and write to the same volumes.
    Then [join the nodes](join-nodes.md), give them their labels and taints back, and hand out new kubeconfigs: the new cluster has new CAs.
 
-If the old cluster is already lost, only step 3 falls away: its disks, load balancers and DNS records are still there.
+If the old cluster is already lost, only step 3 falls away, so leave no annotations out in step 1.
+Its disks, load balancers and DNS records are still there.
 
 If you only wanted to see that the `Backup` restores, delete the new cluster after step 2, and never release it.
 

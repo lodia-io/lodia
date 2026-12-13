@@ -80,11 +80,11 @@ Never change the account while the deletion of a cluster waits for the bucket: t
 ## Move to another bucket
 
 [Try the new bucket](#give-a-class-a-bucket) first, then change `bucket`, `prefix` or `endpoint` in the class.
-Each cluster moves in its [maintenance window](../guides/upgrade-kubernetes.md#maintenance-windows), and its etcd restarts.
+Each cluster moves in its [maintenance window](../guides/upgrade-kubernetes.md#maintenance-windows): its `status.snapshots` then names the new place, and its etcd restarts.
 
-Until the `backup-restore` log of a pod that started after the change says `Successfully saved full snapshot`, take no `Backup` of that cluster and start no minor upgrade.
+Until the `backup-restore` log of a pod that started after that says `Successfully saved full snapshot`, take no `Backup` of that cluster and start no minor upgrade.
 A `Backup` from that time may not restore.
 
 Lodia forgets the old bucket.
-Keep it and its keys until every cluster's log says so: one that has not moved saves to it alone, and a single etcd does not start without it.
+Keep it and its keys until both are true of every cluster: one that has not moved saves to it alone, and a single etcd does not start without it.
 Then delete the old snapshots yourself, but never what is under `<prefix>/<namespace UID>/backups/` while its `Backup` exists.
