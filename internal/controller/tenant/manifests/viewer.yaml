@@ -1,17 +1,14 @@
-# What a View request's certificate reads: get, list and watch on every
-# top-level resource upstream's view reads at v1.37.3, its feature-gated rules
-# included, and on pods/log
-# (https://github.com/kubernetes/kubernetes/blob/v1.37.3/plugin/pkg/auth/authorizer/rbac/bootstrappolicy/policy.go#L113-L160),
-# a rule on a resource that a minor or a gate does not serve taking no effect,
-# and on nodes, persistentvolumes, storageclasses and customresourcedefinitions.
+# What a View request's certificate reads: get, list and watch on each top-level resource that upstream's view reads at v1.37.3, and on pods/log
+# (https://github.com/kubernetes/kubernetes/blob/v1.37.3/plugin/pkg/auth/authorizer/rbac/bootstrappolicy/policy.go#L113-L160).
+# The rules behind feature gates are in: one on a resource that is not served has no effect.
+# Beside these it reads nodes, persistentvolumes, storageclasses and customresourcedefinitions.
 # No secrets, which list and watch return whole as get does
-# (https://kubernetes.io/docs/concepts/security/rbac-good-practices/#listing-secrets);
-# no other subresource, since get on nodes/proxy runs commands in the node's
-# containers
-# (https://kubernetes.io/docs/reference/access-authn-authz/kubelet-authn-authz/),
-# and no wildcard, since a resource * matches every subresource
-# (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/rbac/v1/evaluation_helpers.go#L52-L57);
-# no custom resource's objects, which may hold credentials.
+# (https://kubernetes.io/docs/concepts/security/rbac-good-practices/#listing-secrets).
+# No other subresource, since get on nodes/proxy runs commands in the node's containers
+# (https://kubernetes.io/docs/reference/access-authn-authz/kubelet-authn-authz/).
+# No wildcard, since a resource * matches every subresource
+# (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/rbac/v1/evaluation_helpers.go#L52-L57).
+# No objects of custom resources, which may hold credentials.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

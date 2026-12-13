@@ -9,14 +9,11 @@ import (
 	"time"
 )
 
-// stage is a step on the way to Ready, at the time an object records it.
 type stage struct {
 	at   time.Time
 	what string
 }
 
-// timeline is one line a stage, in the order of their times, each with its
-// time from created; stages at the same time keep the order given.
 func timeline(created time.Time, stages []stage) []string {
 	stages = slices.Clone(stages)
 	slices.SortStableFunc(stages, func(a, b stage) int { return a.at.Compare(b.at) })

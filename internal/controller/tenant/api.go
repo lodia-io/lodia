@@ -16,21 +16,17 @@ import (
 	"go.lodia.io/lodia/internal/tenantclient"
 )
 
-// tenantAPI sends a pass's requests to the tenant, each within timeout, and
-// its writes by dry run when dry is set.
 type tenantAPI struct {
 	client  *tenantclient.Client
 	timeout time.Duration
 	dry     bool
 }
 
-// dryRun is a with every write sent by dry run.
 func (a tenantAPI) dryRun() tenantAPI {
 	a.dry = true
 	return a
 }
 
-// dryRuns is a write's dryRun parameter.
 func (a tenantAPI) dryRuns() []string {
 	if a.dry {
 		return []string{metav1.DryRunAll}

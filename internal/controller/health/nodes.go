@@ -44,142 +44,95 @@ const (
 	NodesName         = "health-nodes"
 	NodesFieldManager = "lodia/" + NodesName
 
-	// nodesEvery is how old the last list of Nodes gets before the next: they
-	// are large objects, and the set the hold counts changes slowly.
+	// Nodes are large objects, and the set that the hold counts changes slowly.
 	nodesEvery = 30 * time.Second
 
-	// nodesReads is how many reads a pass has in flight at once: its lists go
-	// one after the other, so that a pass holds one response at a time.
+	// The lists go one after the other, so that a pass holds one answer at a time.
 	nodesReads = 1
 
-	// leasePage and nodePage are the limits of the pages of the two lists; a Node
-	// is the larger object.
 	leasePage = 500
-	nodePage  = 100
+	// A Node is larger than a Lease.
+	nodePage = 100
 
-	// unknownGrace is how long after the controller manager marked a node
-	// Unknown it still counts.
 	unknownGrace = 5 * time.Minute
 
-	// maxKubeletVersion is status.nodes.oldestKubeletVersion's schema bound.
+	// The schema's bound of status.nodes.oldestKubeletVersion.
 	maxKubeletVersion = 64
 
-	// maxContinue is the longest continue token Health reads, in raw bytes. The
-	// next request carries it decoded, up to three times as long when every byte
-	// is invalid UTF-8, and client-go's query escapes each byte outside the
-	// unreserved set as three: 36,883 bytes of query at the bound.
+	// The raw bytes of a continue token.
+	// An invalid one is decoded to three, and the next request's query escapes each of those as three: 36,883 bytes of query at the bound.
 	maxContinue = 4096
 )
 
-// NodesReconciler samples a tenant's nodes, reports status.nodes, and holds the
-// controller manager's leader Lease while most of them are silent. It has a
-// queue of its own, and touches only the in-namespace Service, so a public
-// endpoint that does not answer, which holds a worker of Reconciler for
-// Timeout, delays no sample (docs/decisions/controller-manager-hold.md).
+// NodesReconciler has a queue of its own, so that a public endpoint that does not answer, which holds a worker of Reconciler for Timeout, delays no sample
+// (docs/decisions/controller-manager-hold.md).
 type NodesReconciler struct {
 	client.Client
-	// Reader reads the status NodesReconciler keeps from the API server, and
-	// Lodia's kubeconfig again when its copy makes a pass wait.
+	// Reader reads past the cache.
 	Reader client.Reader
-	// Secrets reads Lodia's kubeconfig, whose data the cache does not hold.
-	Secrets client.Reader
-	// Events records the transitions of the conditions it writes;
-	// SetupWithManager sets it.
-	Events events.EventRecorder
-	// Period is how often a control plane is sampled, Timeout how long its
-	// lists wait for an answer.
+	// Secrets reads copies (internal/secretcache), since the cache drops the data.
+	Secrets         client.Reader
+	Events          events.EventRecorder
 	Period, Timeout time.Duration
-	// MaxNodes is the most Nodes, and the most Leases of kube-node-lease, of a
-	// tenant that Lodia counts: a list that has read more stops, and the
-	// tenant is not counted. It is positive.
-	MaxNodes int
-	// SilentAfter is how long a node's Lease may stay unchanged before the node
-	// is silent, NodeLeaseFailureFraction the share of the counted nodes that
-	// are silent, in thousandths, at which the controller manager is held, and
-	// ReleaseAfter how long the nodes have to stay below it before the hold
-	// ends.
-	SilentAfter              time.Duration
+	// A tenant with more than MaxNodes Nodes, or node Leases, is not counted.
+	MaxNodes    int
+	SilentAfter time.Duration
+	// NodeLeaseFailureFraction is in thousandths.
 	NodeLeaseFailureFraction int
 	ReleaseAfter             time.Duration
-	// Clock tells when a Lease was seen to change, and how old the last list of
-	// Nodes is.
-	Clock clock.PassiveClock
-	// SampleLag observes how much later than its due time each pass starts;
-	// nil observes nothing.
-	SampleLag prometheus.Histogram
-	// DialContext, when set, opens the tenant clients' connections, as
-	// Reconciler's does. It is nil in production.
+	Clock                    clock.PassiveClock
+	SampleLag                prometheus.Histogram
+	// DialContext is for tests, as Reconciler's is.
 	DialContext func(ctx context.Context, network, address string) (net.Conn, error)
 
 	mu      sync.Mutex
 	samples map[types.NamespacedName]*sampling
 	clients *tenantclient.Clients
-	// counts is what each control plane's last pass counted, for Counts, which
-	// reads it under mu, since a pass writes its sampling without.
+	// counts is for Counts: a pass writes its sampling without mu.
 	counts map[types.NamespacedName]nodeCount
 }
 
-// nodeCount is what a pass counted of the control plane with uid: the silent
-// nodes and those that count, as status.health has them.
 type nodeCount struct {
 	uid             types.UID
 	silent, counted int
 }
 
-// sampling is what a pass remembers of one control plane; only that control
-// plane's pass touches it. Its leases and nodes hold at most MaxNodes entries
-// each, and each string in them is bounded here, since the tenant's
-// administrator can have any server answer the lists
-// (docs/review-checklist.md, item 10): leaseVersions and summarize keep no
-// object whose name is over tenantclient.MaxName; a Lease's resourceVersion is kept as a
-// digest of 8 bytes; summarize keeps no kubelet version over maxKubeletVersion
-// and no Ready status but the three a condition has.
+// sampling is what the passes of one control plane remember, and nobody else touches.
+// All that comes from the tenant is bounded in number and in bytes, since its administrator can have any server answer (docs/review-checklist.md, item 10).
 type sampling struct {
 	uid    types.UID
 	leases map[string]renewal
 	nodes  []node
-	// nodesStop and leasesStop say why the last list of the Nodes, and the last
-	// list of the node Leases that did not fail, ended before its end; they are
-	// empty when it did not.
+	// nodesStop and leasesStop say why the last list that did not fail ended early, if it did.
 	nodesStop, leasesStop string
 	listedAt              time.Time
 	// restarted is when the clock of the node Leases last started.
 	restarted time.Time
-	// below is when a held pass the clock trusted first read the nodes below
-	// the hold fraction, zero while the count towards the release is clear.
+	// below is when a held pass first found too few nodes silent for the hold, once the clock had run SilentAfter: before that no node can be silent.
+	// Enough silent nodes, a restart of the clock or a failed read of a Secret make it zero again, and the release does not.
 	below time.Time
-	// leader is the version of the controller manager's Lease the pass saw
-	// last, and when it saw that version first.
+	// leader is of the controller manager's Lease.
 	leader renewal
-	// due is when the next pass is due, the end of the last one plus the
-	// requeue it returned; zero before the first pass and after one that could
-	// not read the ControlPlane.
+	// due is zero where nothing says when this pass was due.
 	due time.Time
-	// count is what this pass counted, once the clock of the node Leases has
-	// run SilentAfter and while the hold is on, else nil.
+	// count is nil where this pass counted nothing, or no node can be silent yet.
 	count *nodeCount
-	// ranOut is whether a read of this pass ran into its Timeout.
+	// ranOut says that a read of this pass ran into its Timeout.
 	ranOut bool
-	// reread is whether the last report found a change to write: the next
-	// reads the status live before it compares, since the cache can lag that
-	// write, and a report that compared with a cache still holding what the
-	// write replaced would write nothing.
+	// reread says that the last report had a change to write, as rereads of Reconciler does.
 	reread bool
 }
 
-// restart forgets the clock of the node Leases and the count towards the
-// release: no list of the Leases stands behind this pass.
+// restart is for a pass without a list of the Leases, and while the last list of them or of the Nodes stopped at its bound.
+// Where the list failed, the kubelets could not renew them, either.
 func (s *sampling) restart() {
 	s.leases, s.below = nil, time.Time{}
 }
 
-// stopped says why a list of this control plane ended before its end: the
-// tenant is then not counted.
 func (s *sampling) stopped() string {
 	return cmp.Or(s.leasesStop, s.nodesStop)
 }
 
-// observe starts the clock, when it was forgotten, and notes the Leases listed.
 func (s *sampling) observe(leases []leaseVersion, now time.Time) {
 	if s.leases == nil {
 		s.restarted = now
@@ -229,6 +182,7 @@ func (r *NodesReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			r.forget(req.NamespacedName)
 			return ctrl.Result{}, nil
 		}
+		// No path returns an error, as again says.
 		logf.FromContext(ctx).Error(err, "read the ControlPlane")
 		r.unread(req.NamespacedName)
 		result, _ := r.again(now, false)
@@ -252,25 +206,20 @@ func (r *NodesReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	return result, nil
 }
 
-// again requeues a Period after now, or in a second when the pass took longer,
-// and a Period after the pass's end when one of its reads ran into its
-// Timeout, as Reconciler does, so that a tenant that does not answer holds a
-// worker for one Timeout in every Timeout and Period. It returns when the next
-// pass is due: controller-runtime adds the request once Reconcile returns. It
-// returns no error on any path: controller-runtime does not requeue a
-// non-positive RequeueAfter, and an error goes to a backoff that reaches
-// 1,000 s (https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.2/pkg/internal/controller/controller.go#L498-L516).
+// again also returns when the next pass is due.
+// For an error controller-runtime would back off up to 1,000 s, and for a RequeueAfter that is not positive it would not come back
+// (https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.2/pkg/internal/controller/controller.go#L498-L516).
 func (r *NodesReconciler) again(now time.Time, ranOut bool) (ctrl.Result, time.Time) {
 	end := r.Clock.Now()
 	after := max(r.Period-end.Sub(now), time.Second)
+	// Counted from the end of the pass, so that a tenant that does not answer holds a worker for one Timeout in every Timeout and Period.
 	if ranOut {
 		after = r.Period
 	}
 	return ctrl.Result{RequeueAfter: after}, end.Add(after)
 }
 
-// within bounds one read of the tenant by Timeout; its cancel notes on s that
-// the read ran into it.
+// within bounds a read by Timeout, and its cancel notes whether it ran out.
 func (r *NodesReconciler) within(ctx context.Context, s *sampling) (context.Context, context.CancelFunc) {
 	bounded, cancel := context.WithTimeout(ctx, r.Timeout)
 	return bounded, func() {
@@ -281,7 +230,6 @@ func (r *NodesReconciler) within(ctx context.Context, s *sampling) (context.Cont
 	}
 }
 
-// sample takes one pass over cp; an error only ends it, to be logged.
 func (r *NodesReconciler) sample(ctx context.Context, cp *lodiav1alpha1.ControlPlane, s *sampling, now time.Time) error {
 	key := client.ObjectKeyFromObject(cp)
 	if meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionControllerManagerHeld) == nil {
@@ -296,8 +244,7 @@ func (r *NodesReconciler) sample(ctx context.Context, cp *lodiav1alpha1.ControlP
 	}
 	kubeconfig, waiting, err := lodiaKubeconfig(ctx, r.Secrets, r.Reader, cp)
 	if err != nil {
-		// No list stands behind this pass, so it clears the count; a failed read
-		// of a management Secret says nothing about the kubelets, so the clock runs on.
+		// A failed read of a management Secret says nothing about the kubelets, so the clock runs on, and only the count towards the release starts again.
 		s.below = time.Time{}
 		return err
 	}
@@ -313,9 +260,6 @@ func (r *NodesReconciler) sample(ctx context.Context, cp *lodiav1alpha1.ControlP
 	return r.holdOrRelease(ctx, cp, tenant, s, now)
 }
 
-// list reads the node Leases and then, when the last list of Nodes is old,
-// the Nodes, both under one Timeout. A failed list of Nodes leaves the last
-// good one.
 func (r *NodesReconciler) list(ctx context.Context, tenant *tenant, s *sampling, now time.Time) ([]leaseVersion, error) {
 	listing, cancel := r.within(ctx, s)
 	defer cancel()
@@ -376,29 +320,19 @@ const (
 	nodeTooLarge
 )
 
-// maxPages is the most pages a list of most items reads: the pages that most
-// items fill, and one more, since a tenant's API server fills every page, so by
-// then the list has ended or holds more than most items.
 func maxPages(size int64, most int) int {
+	// One more than most items fill. An API server fills every page, so a list that goes on after that has too many.
 	return (most+int(size)-1)/int(size) + 1
 }
 
-// listPages reads a list a page at a time and keeps its first most items. It
-// asks for no page after one that left it with more than most items, nor after
-// maxPages(size, most) pages, whatever they hold: the administrator of a tenant
-// can serve the list from a server whose pages hold no item. The page function
-// reads no token longer than maxContinue. It reduces a decoded page to
-// what the pass keeps, so that no list holds more than one decoded page, and
-// says whether the page ended the list early: it held more than size items, or
-// an object of it was too large. It does not use pager.ListPager, whose
-// EachListItem fetches the next page while it hands over the last, even
-// unbuffered. Every page is a consistent read: the list sets no resourceVersion.
-// A failure returns the items of the pages before it and those of its own page
-// that it read before the failure, at most most of them.
+// listPages holds one decoded page at a time.
+// pager.ListPager would hold two: its EachListItem fetches the next page while it hands over the last, even unbuffered.
 func listPages[T any](ctx context.Context, size int64, most int, page func(context.Context, metav1.ListOptions) ([]T, string, listEnd, error)) (kept []T, end listEnd, err error) {
+	// Without a resourceVersion every page is a consistent read.
 	options := metav1.ListOptions{Limit: size}
 	for read := 1; ; read++ {
 		items, next, end, err := page(ctx, options)
+		// Of a page that failed, too: a list that stopped at a bound counts what it read.
 		kept = append(kept, items...)
 		if err != nil {
 			return kept[:min(len(kept), most)], listEnded, err
@@ -410,6 +344,7 @@ func listPages[T any](ctx context.Context, size int64, most int, page func(conte
 			return kept, end, nil
 		case next == "":
 			return kept, listEnded, nil
+		// The administrator of a tenant can serve pages without items, and no end.
 		case read == maxPages(size, most):
 			return kept, tooManyPages, nil
 		}
@@ -417,11 +352,6 @@ func listPages[T any](ctx context.Context, size int64, most int, page func(conte
 	}
 }
 
-// stop says why the list of what ended before its end, or nothing when it did
-// not: it saw more than MaxNodes items or a page after maxPages, a page of more
-// than size items or a Node of more than maxConditions conditions, a field
-// longer than its bound, or a response of it was longer than tenantclient.MaxResponseBytes.
-// Another failure of the list is returned.
 func (r *NodesReconciler) stop(what string, size int64, end listEnd, err error) (string, error) {
 	var tooLong *jsonscan.TooLong
 	switch {
@@ -448,8 +378,7 @@ type leaseVersion struct {
 	version uint64
 }
 
-// versionOf digests a resourceVersion: the clock only asks whether it changed,
-// and a digest asks no format of it and takes 8 bytes.
+// versionOf keeps 8 bytes of a resourceVersion in any format, of which the clock only asks whether it changed.
 func versionOf(resourceVersion string) uint64 {
 	h := fnv.New64a()
 	_, _ = io.WriteString(h, resourceVersion)
@@ -466,8 +395,6 @@ func leaseVersions(leases []leaseItem) []leaseVersion {
 	return out
 }
 
-// seen keeps, for every Lease listed, when its version was first seen: now for
-// a Lease new to the list or changed since the last one.
 func seen(previous map[string]renewal, leases []leaseVersion, now time.Time) map[string]renewal {
 	next := make(map[string]renewal, len(leases))
 	for _, l := range leases {
@@ -480,8 +407,6 @@ func seen(previous map[string]renewal, leases []leaseVersion, now time.Time) map
 	return next
 }
 
-// summarize keeps the Nodes before the first that has more than maxConditions
-// conditions, and says by nodeTooLarge that it stopped there.
 func summarize(nodes []nodeObject) ([]node, listEnd) {
 	out := make([]node, 0, len(nodes))
 	for _, n := range nodes {
@@ -505,8 +430,6 @@ func summarize(nodes []nodeObject) ([]node, listEnd) {
 	return out, listEnded
 }
 
-// conditionStatus is status when it is one of the three a condition has, else
-// none: any other counts as a node that is not Ready.
 func conditionStatus(status corev1.ConditionStatus) corev1.ConditionStatus {
 	switch status {
 	case corev1.ConditionTrue, corev1.ConditionFalse, corev1.ConditionUnknown:
@@ -515,16 +438,13 @@ func conditionStatus(status corev1.ConditionStatus) corev1.ConditionStatus {
 	return ""
 }
 
-// counts says whether a node's silence counts: its kubelet reports it Ready,
-// or the controller manager marked it Unknown less than unknownGrace before
-// began. A node its kubelet reports NotReady does not.
+// counts holds for a node that its kubelet reports Ready, or that the controller manager marked Unknown less than unknownGrace before began.
+// It does not for one that its kubelet reports NotReady.
 func (n node) counts(began time.Time) bool {
 	return n.ready == corev1.ConditionTrue || n.ready == corev1.ConditionUnknown && began.Sub(n.since) < unknownGrace
 }
 
-// silence returns how many of the nodes that count have a Lease, and how many
-// of those have it unchanged for SilentAfter; began is when the hold began, or
-// now without one.
+// silence takes as began when the hold began, or now without one.
 func (r *NodesReconciler) silence(s *sampling, now, began time.Time) (silent, counted int) {
 	for _, n := range s.nodes {
 		lease, ok := s.leases[n.name]
@@ -554,9 +474,6 @@ func (s *sampling) status(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.NodesSt
 	return nodesStatus(s.nodes, running, s.nodesStop != "")
 }
 
-// nodesStatus counts the nodes; a kubelet is outdated when its minor is below
-// the minor of running, which counts none while it is absent or unparsable. A
-// truncated list counts the nodes it read and tells nothing of the kubelets.
 func nodesStatus(nodes []node, running string, truncated bool) *lodiav1alpha1.NodesStatus {
 	ready := int32(0)
 	status := &lodiav1alpha1.NodesStatus{Count: lodiav1alpha1.Count{Total: new(int32(len(nodes))), Ready: &ready}}
@@ -596,19 +513,15 @@ func kubeletVersion(reported string) *version.Version {
 	return v
 }
 
-// report applies status.nodes, status.health and ControllerManagerHeld when
-// any differs from the cache's, or after a report that found a change, after
-// a live read: the apply names the object by name, and a cache still holding
-// a deleted predecessor must not leave its list on the successor, which
-// carries it forward. An apply that leaves a field out removes it, so without
-// a list of Nodes of this run it carries the status the API server holds.
 func (r *NodesReconciler) report(ctx context.Context, cp *lodiav1alpha1.ControlPlane, s *sampling, nodes *lodiav1alpha1.NodesStatus, health *lodiav1alpha1.HealthStatus, c metav1.Condition) error {
 	if !s.reread && !changes(cp, nodes, health, c) {
 		return nil
 	}
+	// The apply goes by name: from a cache that still holds a deleted ControlPlane it would put that one's nodes on its successor.
 	if err := live.Nodes(ctx, r.Reader, cp, lodiav1alpha1.ConditionControllerManagerHeld); err != nil {
 		return err
 	}
+	// Without a list of this run, what is stored: an apply that leaves it out removes it.
 	written := cp.Status.Nodes
 	if nodes != nil {
 		written = *nodes
@@ -623,8 +536,7 @@ func changes(cp *lodiav1alpha1.ControlPlane, nodes *lodiav1alpha1.NodesStatus, h
 	return statusapply.Differs(meta.FindStatusCondition(cp.Status.Conditions, c.Type), c) || nodes != nil && !equality.Semantic.DeepEqual(*nodes, cp.Status.Nodes) || !equality.Semantic.DeepEqual(health, cp.Status.Health)
 }
 
-// apply writes every field each time, since an apply that leaves one out
-// removes it; it leaves cp with what it wrote.
+// apply needs every field each time: an apply that leaves one out removes it.
 func (r *NodesReconciler) apply(ctx context.Context, cp *lodiav1alpha1.ControlPlane, nodes lodiav1alpha1.NodesStatus, health *lodiav1alpha1.HealthStatus, c metav1.Condition) error {
 	if err := (statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: NodesFieldManager, Events: r.Events}).ApplyInto(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{c}, Nodes: nodes, Health: health}, true); err != nil {
 		return err
@@ -633,8 +545,6 @@ func (r *NodesReconciler) apply(ctx context.Context, cp *lodiav1alpha1.ControlPl
 	return nil
 }
 
-// sampling returns what is remembered of the control plane, or nothing of a
-// predecessor under the same name.
 func (r *NodesReconciler) sampling(key types.NamespacedName, uid types.UID) *sampling {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -662,7 +572,6 @@ func (r *NodesReconciler) tenant(key types.NamespacedName, kubeconfig []byte) (*
 	return newTenant(client), nil
 }
 
-// publish makes the pass's count the one Counts returns, or leaves none.
 func (r *NodesReconciler) publish(key types.NamespacedName, s *sampling) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -676,8 +585,7 @@ func (r *NodesReconciler) publish(key types.NamespacedName, s *sampling) {
 	r.counts[key] = *s.count
 }
 
-// unread forgets the due time and the count of the control plane under key,
-// whichever its UID: a pass that cannot read it has neither.
+// unread is for a pass that could not read the ControlPlane, and so not its UID.
 func (r *NodesReconciler) unread(key types.NamespacedName) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -687,11 +595,6 @@ func (r *NodesReconciler) unread(key types.NamespacedName) {
 	delete(r.counts, key)
 }
 
-// Counts returns the silent nodes and those that count of the control plane
-// with key and uid, as its last pass counted them: nothing when that pass had
-// no list of the node Leases or found the hold off, before the first list of
-// the Nodes, or before their clock has run SilentAfter, when no node can be
-// silent yet.
 func (r *NodesReconciler) Counts(key types.NamespacedName, uid types.UID) (silent, counted int, ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

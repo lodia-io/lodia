@@ -1,9 +1,9 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package tunnel implements lodia-tunnel, which carries a tenant's in-cluster
-// API traffic, through its Gateway or straight to the API server: Server beside
-// each API server, Address and Proxy on each node.
+// Package tunnel is the way of a tenant's pods to their API
+// (docs/decisions/apiserver-proxy.md):
+// Server runs beside each API server, Address and Proxy on each node.
 package tunnel
 
 import (
@@ -33,8 +33,7 @@ func tcpDialer() *net.Dialer {
 	return &net.Dialer{KeepAliveConfig: keepAlive}
 }
 
-// accept calls admit, on this goroutine, for each connection of ln, until ctx
-// is done or the listener fails; it leaves ln closed.
+// accept calls admit in its loop, so admit must not block.
 func accept(ctx context.Context, ln net.Listener, log *slog.Logger, admit func(net.Conn)) error {
 	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
 	defer stop()
@@ -67,8 +66,6 @@ func transientAcceptError(err error) bool {
 		errors.Is(err, syscall.ENOBUFS) || errors.Is(err, syscall.ENOMEM)
 }
 
-// recovered keeps a panic in one connection's handling from ending the
-// process.
 func recovered(ctx context.Context, log *slog.Logger, handle func()) {
 	defer func() {
 		if r := recover(); r != nil {

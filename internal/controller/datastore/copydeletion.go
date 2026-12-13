@@ -25,8 +25,6 @@ import (
 	"go.lodia.io/lodia/internal/objectstore"
 )
 
-// restoresOf is the set of ControlPlane UIDs lodia.io/restores registers on
-// backup.
 func restoresOf(backup *lodiav1alpha1.Backup) []types.UID {
 	value := backup.Annotations[lodiav1alpha1.RestoresAnnotation]
 	if value == "" {
@@ -39,8 +37,6 @@ func restoresOf(backup *lodiav1alpha1.Backup) []types.UID {
 	return uids
 }
 
-// setRestores writes the set uids into backup's lodia.io/restores, sorted,
-// and removes the annotation once the set is empty.
 func setRestores(backup *lodiav1alpha1.Backup, uids []types.UID) {
 	slices.Sort(uids)
 	uids = slices.Compact(uids)
@@ -55,32 +51,25 @@ func setRestores(backup *lodiav1alpha1.Backup, uids []types.UID) {
 	metav1.SetMetaDataAnnotation(&backup.ObjectMeta, lodiav1alpha1.RestoresAnnotation, strings.Join(values, ","))
 }
 
-// patchRestores writes the set of restores registered on backup, as read
-// live, through a patch locked on its resourceVersion, which conflicts once
-// the Backup changed since that read.
 func patchRestores(ctx context.Context, c client.Client, manager string, backup *lodiav1alpha1.Backup, uids []types.UID) error {
 	patch := client.MergeFromWithOptions(backup.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	setRestores(backup, uids)
 	return c.Patch(ctx, backup, patch, client.FieldOwner(manager))
 }
 
-// copyMarked says whether a Backup's copy is marked as going: CopyDeleted is
-// there, whatever its status and reason, so that no restore registers on a
-// copy kept after its deletion began, or on a prefix already empty.
+// copyMarked goes by CopyDeleted whatever its status, so that no restore registers on a copy that was kept after its deletion began, or on an empty prefix.
 func copyMarked(backup *lodiav1alpha1.Backup) bool {
 	return meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionCopyDeleted) != nil
 }
 
-// dropRestores drops from lodia.io/restores the UID of a ControlPlane that is
-// gone or whose restore is complete, decided from a list taken after the
-// Backup's live read, whose resourceVersion locks the patch: a drop retried
-// on a fresh read with an old list could drop a registration made meanwhile,
-// so a conflict ends the pass, which the first result says.
+// dropRestores drops the registrations of ControlPlanes that are gone or have completed their restore.
 func (r *BackupReconciler) dropRestores(ctx context.Context, backup *lodiav1alpha1.Backup) (bool, error) {
 	registered := restoresOf(backup)
 	if len(registered) == 0 {
 		return false, nil
 	}
+	// The list is newer than the read of the Backup, which locks the patch.
+	// In an older one a ControlPlane that has registered since would be missing, so a conflict ends the pass and no second try uses this list.
 	controlPlanes := &lodiav1alpha1.ControlPlaneList{}
 	if err := r.Reader.List(ctx, controlPlanes, client.InNamespace(backup.Namespace)); err != nil {
 		return false, err
@@ -99,22 +88,14 @@ func (r *BackupReconciler) dropRestores(ctx context.Context, backup *lodiav1alph
 	return false, err
 }
 
-// copyDecision is whether a deleted Backup's copy goes: keep says why it
-// stays when there is a reason worth saying, and namespaceUID is what the
-// decision read live for a copy that goes.
+// copyDecision is empty where there is no copy, or none any more.
 type copyDecision struct {
 	goes         bool
 	keep         string
 	namespaceUID types.UID
 }
 
-// decideCopy decides whether the copy goes: not once CopyDeleted is True or
-// for a Backup that never started; and then only on S3, as status.snapshots
-// records the provider, from the Backup's own clean prefix in its namespace,
-// read live, with the class the copy was written under recorded, and without
-// lodia.io/keep-snapshots. A copy goes whatever its class's reclaimPolicy
-// says: a Backup is what a person keeps on purpose, and deletes through the
-// gate.
+// decideCopy does not ask the class's reclaimPolicy: a Backup is what a person keeps on purpose, and deletes with a confirmation.
 func (r *BackupReconciler) decideCopy(ctx context.Context, backup *lodiav1alpha1.Backup) (copyDecision, error) {
 	location := backup.Status.Snapshots.SnapshotLocation
 	switch {
@@ -131,6 +112,7 @@ func (r *BackupReconciler) decideCopy(ctx context.Context, backup *lodiav1alpha1
 	if err := r.Reader.Get(ctx, client.ObjectKey{Name: backup.Namespace}, namespace); err != nil {
 		return copyDecision{}, fmt.Errorf("read Namespace %s: %w", backup.Namespace, err)
 	}
+	// The prefix comes from a status, so it has to end in the UIDs as read live.
 	own := string(namespace.UID) + "/backups/" + string(backup.UID)
 	if !objectstore.CleanPrefix(location.Prefix) {
 		return copyDecision{keep: fmt.Sprintf("the prefix begins with / or a .. segment, or holds a control character, U+FFFE or U+FFFF, or is not spelled as path.Clean spells it, the spelling the sidecar writes under, and only a prefix so spelled, without a leading / or .. segment and with no control character, U+FFFE or U+FFFF, that ends in %s is this Backup's own", own)}, nil
@@ -141,14 +123,8 @@ func (r *BackupReconciler) decideCopy(ctx context.Context, backup *lodiav1alpha1
 	return copyDecision{goes: true, namespaceUID: namespace.UID}, nil
 }
 
-// markCopy registers on the Backup every ControlPlane of its waiting set
-// that a live list finds missing: those of the namespace not being deleted
-// whose restoreFrom names it and whose restore is not recorded. Only on a
-// pass whose list finds none missing does it write the mark, CopyDeleted
-// False Deleting, under the resourceVersion of the Backup's live read, which
-// the list follows, so that a registration by a restore lands before the mark,
-// which then counts it, or meets the mark and is refused. It deletes nothing:
-// the store is called on a later pass.
+// markCopy registers every ControlPlane that waits for the Backup, and writes the mark in a pass that finds none missing.
+// The mark is locked on the Backup as read before the list, so that a restore registers before it and is waited for, or conflicts with it and is refused.
 func (r *BackupReconciler) markCopy(ctx context.Context, backup *lodiav1alpha1.Backup) (ctrl.Result, error) {
 	controlPlanes := &lodiav1alpha1.ControlPlaneList{}
 	if err := r.Reader.List(ctx, controlPlanes, client.InNamespace(backup.Namespace)); err != nil {
@@ -174,9 +150,6 @@ func (r *BackupReconciler) markCopy(ctx context.Context, backup *lodiav1alpha1.B
 	return ctrl.Result{RequeueAfter: time.Second}, nil
 }
 
-// copyDeleted applies CopyDeleted beside Ready, under the resourceVersion of
-// the Backup's live read; the first result says the API server refused it as
-// computed from a stale copy.
 func (r *BackupReconciler) copyDeleted(ctx context.Context, backup *lodiav1alpha1.Backup, status metav1.ConditionStatus, reason, message string) (bool, error) {
 	desired := backup.Status.DeepCopy()
 	meta.SetStatusCondition(&desired.Conditions, metav1.Condition{
@@ -185,13 +158,7 @@ func (r *BackupReconciler) copyDeleted(ctx context.Context, backup *lodiav1alpha
 	return r.applyStatus(ctx, backup, desired)
 }
 
-// deleteCopy deletes a marked Backup's copy: once its tasks backup-<UID> are
-// deleted and gone and no pod of its copy task is left, read live, since the
-// copy Job writes into the Backup's prefix; with the Secret of the class
-// status.snapshots names, read live, the class's region laid over it, while
-// that class and Secret name the store the copy is in, as a restore compares
-// them; call by call. It says when the copy is found gone, which the pass
-// writes as CopyDeleted True Deleted, and otherwise what holds it.
+// deleteCopy makes one call to the store in a pass, and is done once a call finds the prefix empty.
 func (r *BackupReconciler) deleteCopy(ctx context.Context, backup *lodiav1alpha1.Backup, decided copyDecision) (ctrl.Result, bool, error) {
 	recorded := backup.Status.Snapshots
 	at := where(recorded.SnapshotLocation)
@@ -275,8 +242,7 @@ func (r *BackupReconciler) deleteCopy(ctx context.Context, backup *lodiav1alpha1
 	return ctrl.Result{RequeueAfter: requeueOnConflict(conflict)}, err == nil && !conflict, err
 }
 
-// taskGone deletes the task key names, read live, and says whether it is
-// gone: etcd-druid keeps a copy task until its Job is gone.
+// taskGone deletes a task, which can stay until its Job is gone (etcddruid.Engine.CopyGone).
 func (r *BackupReconciler) taskGone(ctx context.Context, task client.Object, key client.ObjectKey) (bool, error) {
 	if err := r.Reader.Get(ctx, key, task); err != nil {
 		if apierrors.IsNotFound(err) {

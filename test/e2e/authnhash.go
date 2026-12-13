@@ -13,9 +13,7 @@ import (
 
 const lastConfigInfo = "apiserver_authentication_config_controller_last_config_info"
 
-// loadedConfigHash is the label hash of the one sample of
-// apiserver_authentication_config_controller_last_config_info in metrics, the
-// SHA-256 of the authentication configuration the API server loaded.
+// loadedConfigHash is the SHA-256 of the authentication configuration that the API server loaded.
 func loadedConfigHash(metrics string) (string, error) {
 	parser := expfmt.NewTextParser(model.UTF8Validation)
 	families, err := parser.TextToMetricFamilies(strings.NewReader(metrics))

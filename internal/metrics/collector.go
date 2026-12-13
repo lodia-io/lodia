@@ -1,9 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package metrics builds Lodia's metrics of each ControlPlane from its status,
-// its etcd's samples and Health's counts at scrape time, in the leader alone,
-// and serves Health's histogram and counter
+// Package metrics builds Lodia's metrics at each scrape, in the leader alone
 // (docs/decisions/metrics-are-part-of-the-api.md).
 package metrics
 
@@ -25,9 +23,7 @@ import (
 	"go.lodia.io/lodia/internal/versions"
 )
 
-// listTimeout is below Prometheus' default scrape timeout of 10 s: an
-// informer that has not synced yet holds a list for as long as its context
-// allows.
+// listTimeout is below Prometheus' default scrape timeout of 10 s: a list waits for an informer that has not synced as long as its context lets it.
 const listTimeout = 5 * time.Second
 
 var (
@@ -117,8 +113,6 @@ func perControlPlane(name, help string, labels ...string) *prometheus.Desc {
 	return prometheus.NewDesc(name, help, append([]string{"namespace", "controlplane"}, labels...), nil)
 }
 
-// NewSampleLag returns the histogram health-nodes observes and the collector
-// serves.
 func NewSampleLag() prometheus.Histogram {
 	return prometheus.NewHistogram(prometheus.HistogramOpts{
 		Name:    "lodia_health_nodes_sample_lag_seconds",
@@ -127,31 +121,21 @@ func NewSampleLag() prometheus.Histogram {
 	})
 }
 
-// NewProbeFailures returns the counter Health's probes count into and the
-// collector serves, with a series of each path from the start.
 func NewProbeFailures() *prometheus.CounterVec {
 	failures := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "lodia_health_probe_failures_total",
 		Help: "Health's probes that failed, by path, whether or not three failed passes in a row turned Reachable False.",
 	}, []string{"path"})
+	// Each path has a series before its first failure.
 	for _, path := range []string{lodiav1alpha1.MetricProbeAPI, lodiav1alpha1.MetricProbeInternal, lodiav1alpha1.MetricProbeTunnel, lodiav1alpha1.MetricProbeKonnectivity} {
 		failures.WithLabelValues(path)
 	}
 	return failures
 }
 
-// Collector builds the metrics from Reader, the manager's cache, which Druid
-// reads the etcds from, once Elected, the manager's, is closed, with Revision,
-// the running operator revision, MaxConcurrentRollouts,
-// fleet.maxConcurrentRollouts, NodeLeaseFailureFraction,
-// health.nodeLeaseFailureFraction in thousandths, EtcdSample, the sample the
-// etcd sampler serves of a ControlPlane's etcd, by its name and UID, and
-// NodeCounts, the count of a ControlPlane's nodes health-nodes published, by
-// its name and UID.
-// It serves SampleLag and ProbeFailures, Health's, which no registry holds, so
-// that the standby serves neither. It keeps no state, so scrapes may run at
-// once.
+// Collector keeps no state, since scrapes may run at once.
 type Collector struct {
+	// Reader is the manager's cache.
 	Reader                   client.Reader
 	Druid                    *etcddruid.Engine
 	Elected                  <-chan struct{}
@@ -160,8 +144,9 @@ type Collector struct {
 	NodeLeaseFailureFraction int
 	EtcdSample               func(types.NamespacedName, types.UID) (datastore.EtcdSample, bool)
 	NodeCounts               func(types.NamespacedName, types.UID) (silent, counted int, ok bool)
-	SampleLag                prometheus.Histogram
-	ProbeFailures            *prometheus.CounterVec
+	// No registry holds these two, or the standby would serve them, too.
+	SampleLag     prometheus.Histogram
+	ProbeFailures *prometheus.CounterVec
 }
 
 func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
@@ -172,10 +157,8 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	c.ProbeFailures.Describe(ch)
 }
 
-// Collect emits nothing in a replica that does not lead: the cache's
-// informers start with the controllers, in the leader alone, and a list
-// would start them in the standby too, which would serve the same series.
 func (c *Collector) Collect(ch chan<- prometheus.Metric) {
+	// In the standby a list would start the informers, which run in the leader alone, and every series would be served twice.
 	select {
 	case <-c.Elected:
 	default:

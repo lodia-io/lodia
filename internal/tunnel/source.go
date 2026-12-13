@@ -29,8 +29,7 @@ const (
 	reloadRetry = 5 * time.Second
 )
 
-// source is the parsed content of a mounted directory, which keeps its last
-// good content when a later version does not load.
+// source is the parsed content of a mounted directory. A version that does not load leaves the last good one in use.
 type source[T any] struct {
 	dir   string
 	files []string
@@ -63,8 +62,8 @@ func parsePair(raw [][]byte) (*tls.Certificate, error) {
 	return &pair, nil
 }
 
-// parseCA refuses a bundle with anything it cannot parse, which
-// AppendCertsFromPEM would skip: during a rotation that drops a CA in use.
+// parseCA refuses a bundle that it cannot parse whole.
+// AppendCertsFromPEM would skip a part, and in a rotation that drops a CA in use.
 func parseCA(raw [][]byte) (*x509.CertPool, error) {
 	pool := x509.NewCertPool()
 	rest := bytes.TrimSpace(raw[0])
@@ -86,10 +85,6 @@ func parseCA(raw [][]byte) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// watch loads the directory, then reloads it whenever it changes, until ctx is
-// done. Without a watch or after a failed load it retries on a timer, since no
-// event may follow: the kubelet's swap is over. A watch error reloads too, since
-// the one inotify reports means it dropped events.
 func (s *source[T]) watch(ctx context.Context) {
 	s.watchWith(ctx, s.newWatcher)
 }
@@ -113,6 +108,7 @@ func (s *source[T]) watchWith(ctx context.Context, newWatcher func(context.Conte
 		if w != nil {
 			events, errs = w.Events, w.Errors
 		}
+		// After a failed load no event may follow: the kubelet's swap is over.
 		if w == nil || !ok {
 			retry = time.After(s.retry)
 		}
@@ -120,6 +116,7 @@ func (s *source[T]) watchWith(ctx context.Context, newWatcher func(context.Conte
 		case <-ctx.Done():
 			return
 		case <-events:
+		// inotify reports an error when it has dropped events.
 		case err := <-errs:
 			s.log.WarnContext(ctx, "watch failed, reloading", "dir", s.dir, "error", err)
 		case <-retry:
@@ -139,7 +136,7 @@ func (s *source[T]) newWatcher(ctx context.Context) *fsnotify.Watcher {
 	return nil
 }
 
-// reload returns whether the directory's content is the one in use.
+// reload says whether the content of the directory is the one in use.
 func (s *source[T]) reload(ctx context.Context) bool {
 	raw, err := s.read()
 	if err == nil && slices.EqualFunc(raw, s.raw, bytes.Equal) {
@@ -163,10 +160,9 @@ func (s *source[T]) reload(ctx context.Context) bool {
 	return true
 }
 
-// read goes through one resolved ..data, the link the kubelet swaps, so a swap
-// cannot mix two versions of the volume.
 func (s *source[T]) read() ([][]byte, error) {
 	dir := s.dir
+	// Resolved once for all files, since the kubelet swaps this link, and two versions of the volume must not mix.
 	if resolved, err := filepath.EvalSymlinks(filepath.Join(dir, dataLink)); err == nil {
 		dir = resolved
 	} else if !errors.Is(err, os.ErrNotExist) {

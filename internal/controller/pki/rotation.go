@@ -28,13 +28,10 @@ import (
 	"go.lodia.io/lodia/internal/statusapply"
 )
 
-// clientCANext is <cp>-cakey-client-next: the client CA a CredentialRotation
-// staged, with the kubelet signer it signed, which no component mounts.
+// clientCANext holds a staged client CA and the kubelet signer that it signed, which no component mounts.
 const clientCANext = "cakey-client-next"
 
-// The keys of <cp>-cakey-client-next beside the staged CA's tls.crt and
-// tls.key, and those of the request it carries, which <cp>-cakey-client takes
-// at the promotion and keeps until another CA takes its place.
+// Keys beside tls.crt and tls.key: the kubelet signer of a staged client CA, and what was asked of a rotation (request).
 const (
 	signerCertKey                  = "signer.crt"
 	signerKeyKey                   = "signer.key"
@@ -43,20 +40,15 @@ const (
 	rotationKubeletCertificatesKey = "rotation-kubelet-certificates"
 )
 
-// certifiedFor, with SignerPropagation, is how long after its promotion the
-// new client CA certifies an old kubelet signer: the longest a kubelet
-// certificate lives, and an hour of slack.
+// certifiedFor, with SignerPropagation, is how long the new client CA certifies an old kubelet signer: the longest that a kubelet's certificate lives, and an hour of slack.
 const certifiedFor = certs.KubeletClientLifetime + time.Hour
 
-// request is what a rotation's Secret records of the object that asked: its
-// UID, when the old credential leaves the bundle, and, for the client CA,
-// Revoke.
+// request is what a Secret records of the object that asked for its rotation
+// (docs/decisions/rotations-run-from-secrets.md).
 type request struct {
 	uid types.UID
-	// distrust is zero where the Secret holds no time that parses. For the
-	// client CA only a hand edit leaves that, and it counts as a time that has
-	// come; for the request CA an absent time, which a renewal leaves, is no
-	// rotation's, and only one present that does not parse has come.
+	// distrust is when the old credential leaves. A time that does not parse, as after an edit by hand, is zero and has come.
+	// The request CA's Secret has none at all after a renewal, which is no rotation.
 	distrust time.Time
 	revoke   bool
 }
@@ -84,8 +76,6 @@ func (q request) into(content map[string][]byte) {
 	}
 }
 
-// lowered is q with its time no later than start plus grace: the time on the
-// Secret only falls, and one that does not parse stays as it is.
 func (q request) lowered(start time.Time, grace *int64) request {
 	if want := start.Add(time.Duration(ptr.Deref(grace, 0)) * time.Second); !q.distrust.IsZero() && want.Before(q.distrust) {
 		q.distrust = want
@@ -93,49 +83,32 @@ func (q request) lowered(start time.Time, grace *int64) request {
 	return q
 }
 
-// rotation is the rotation of one credential of a ControlPlane: what the pass
-// found and what it does.
 type rotation struct {
-	// credential is the credential it replaces, and objects the ControlPlane's
-	// CredentialRotations of that credential.
 	credential lodiav1alpha1.RotationCredential
 	objects    []lodiav1alpha1.CredentialRotation
-	// staged and stagedSigner are the CA and the kubelet signer
-	// <cp>-cakey-client-next holds, nil unless both can be used, and next the
-	// request it carries; held is the request the credential's own Secret
-	// carries, <cp>-cakey-client or <cp>-cakey-kubeconfig-requests, and for
-	// the request CA, from the pass that writes it, the request it writes.
+	// staged and stagedSigner are nil unless both can be used.
+	// The request on their Secret is next, and the one on the credential's own Secret is held.
 	staged, stagedSigner *certs.Certificate
 	next, held           request
-	// replaced is what <cp>-cakey-client records under replacedKey of the
-	// client CA a promotion replaced, until it leaves the bundle.
+	// replaced is the client CA that a promotion replaced, until it leaves the bundle.
 	replaced []*x509.Certificate
-	// open says a rotation of the request CA is under way, and ends that the
-	// time on its Secret, as the pass read it, has come, so that the pass
-	// keeps no request CA issued before the one the Secret holds.
+	// open says that a rotation of the request CA is under way, and ends that its time has come, so that the old request CAs leave.
 	open, ends bool
-	// promotion is when the staged CA takes the client CA's place once the
-	// bundle holds it; promoting says the pass promotes it, or finishes a
-	// promotion a restart or a failed write left, which the pass reads from
-	// <cp>-cakey-client holding the staged CA's certificate.
+	// promotion is when the staged CA takes the client CA's place, once the bundle holds it.
+	// With promoting it does so in this pass, or the pass finishes what one before it began.
 	promotion time.Time
 	promoting bool
-	// certified are the old kubelet signers the new client CA certified in the
-	// pass that promotes it.
+	// certified are the old kubelet signers' certificates under the new client CA.
 	certified []*x509.Certificate
-	// driver is the object a Secret names, with no final condition, or the
-	// one that takes the rotation over; starter is the object whose rotation
-	// the pass would stage, and stage says it does.
+	// driver is the object that a Secret names, unless it is final, or that takes the rotation over.
+	// Without one, starter is the object that may start a rotation, and stage says that the pass starts it.
 	driver, starter *lodiav1alpha1.CredentialRotation
 	takeOver, stage bool
-	// unenforced says, by UID, why the admission policy may not have checked a
-	// candidate.
+	// unenforced says, by UID, why the admission policy may not have checked a candidate.
 	unenforced map[types.UID]string
 }
 
-// request is the rotation's request: the staged Secret's while it holds a
-// staged CA that <cp>-cakey-client does not hold yet, <cp>-cakey-client's
-// otherwise.
+// request is on the staged Secret until <cp>-cakey-client holds the staged CA.
 func (r *rotation) request() request {
 	if r.staged != nil && !r.promoting {
 		return r.next
@@ -143,37 +116,30 @@ func (r *rotation) request() request {
 	return r.held
 }
 
-// underWay says whether a rotation is under way: from its staging until the
-// old client CA, or the old request CAs, have left the bundle.
 func (r *rotation) underWay() bool {
 	return r.staged != nil || len(r.replaced) > 0 || r.open
 }
 
-// final says whether o's Ready is one PKI writes nothing over: Completed or
-// a refusal, and ControlPlaneNotFound on an object created before cp, which
-// both creation times decide, so that it needs no status; cp is nil where no
-// ControlPlane of the name exists.
+// final says whether o drives no rotation any more: it is Completed, refused for good, or older than its ControlPlane.
+// RecordLost is not final, since the Secret may come back.
+// The creation times tell an older one, also where its status is lost, and PKI still writes ControlPlaneNotFound to it.
 func final(o *lodiav1alpha1.CredentialRotation, cp *lodiav1alpha1.ControlPlane) bool {
 	c := meta.FindStatusCondition(o.Status.Conditions, lodiav1alpha1.ConditionReady)
 	return c != nil && (c.Status == metav1.ConditionTrue || c.Reason == lodiav1alpha1.ReasonRotationInProgress || c.Reason == lodiav1alpha1.ReasonPolicyNotEnforced) || predates(o, cp)
 }
 
-// predates says whether o was created before cp: the ControlPlane it asked
-// about is gone, and one made again under the name is another.
+// predates says whether o asked about an earlier ControlPlane of the name.
 func predates(o *lodiav1alpha1.CredentialRotation, cp *lodiav1alpha1.ControlPlane) bool {
 	return cp != nil && o.CreationTimestamp.Before(&cp.CreationTimestamp)
 }
 
-// marked says whether PKI, or anyone, has marked o as decided: a marked object
-// is never a candidate, whatever UID the mark holds.
+// marked takes a mark of any UID: a copy of a decided object, as a restore makes it, starts nothing either
+// (docs/decisions/rotations-run-from-secrets.md).
 func marked(o *lodiav1alpha1.CredentialRotation) bool {
 	_, ok := o.Annotations[lodiav1alpha1.DecidedUIDAnnotation]
 	return ok
 }
 
-// rotationsIn lists the CredentialRotations that name the ControlPlane, of
-// every credential, through reader: the manager's cache, which holds the kind
-// whole, or the API server.
 func rotationsIn(ctx context.Context, reader client.Reader, namespace, name string) ([]lodiav1alpha1.CredentialRotation, error) {
 	var list lodiav1alpha1.CredentialRotationList
 	if err := reader.List(ctx, &list, client.InNamespace(namespace)); err != nil {
@@ -184,22 +150,16 @@ func rotationsIn(ctx context.Context, reader client.Reader, namespace, name stri
 	}), nil
 }
 
-// of keeps the objects of credential: a rotation of one credential never
-// drives, starts, takes over or refuses an object of another.
 func of(objects []lodiav1alpha1.CredentialRotation, credential lodiav1alpha1.RotationCredential) []lodiav1alpha1.CredentialRotation {
 	return slices.DeleteFunc(slices.Clone(objects), func(o lodiav1alpha1.CredentialRotation) bool {
 		return o.Spec.Credential != credential
 	})
 }
 
-// rotations are the ControlPlane's rotations, one per credential.
 func (t *tenant) rotations() []*rotation {
 	return []*rotation{&t.clientRotation, &t.requestRotation}
 }
 
-// readRotation reads the client CA's rotation from <cp>-cakey-client-next and
-// <cp>-cakey-client, and the request CA's from
-// <cp>-cakey-kubeconfig-requests, as the pass found them.
 func (t *tenant) readRotation() {
 	rot := &t.clientRotation
 	rot.credential = lodiav1alpha1.RotationCredentialClientCA
@@ -216,13 +176,8 @@ func (t *tenant) readRotation() {
 	t.bundleFound = t.bundleStored()
 }
 
-// requestRotationOf reads what s, <cp>-cakey-kubeconfig-requests, holds of a
-// rotation of the request CA: the request, beside a request CA PKI can use
-// alone, since a lost or unreadable one is replaced at once by a CA no
-// rotation made; and whether the rotation is under way: the time on s has not
-// come, or the stored bundle or s's record still holds a request CA issued
-// before the one s holds. A time that does not parse has come, and an absent
-// one is no rotation's.
+// requestRotationOf reads the request on s, the request CA's Secret, and whether that rotation is under way.
+// Beside a CA that cannot be used there is none: such a CA is replaced at once, by no rotation.
 func (t *tenant) requestRotationOf(s *corev1.Secret) (request, bool) {
 	ca := readRequestCA(s)
 	if ca == nil {
@@ -234,14 +189,11 @@ func (t *tenant) requestRotationOf(s *corev1.Secret) (request, bool) {
 	return q, timed && (!q.come(t.now) || t.outlived(s, ca.Cert))
 }
 
-// outlived says whether the stored bundle or s's record holds a request CA
-// issued before ca, by the stamp in its subject.
+// outlived says whether a request CA from before ca is still in the bundle or on the record.
 func (t *tenant) outlived(s *corev1.Secret, ca *x509.Certificate) bool {
 	return predecessorIn(data(t.existing[t.secret(lodiav1alpha1.ClientCASecret)], lodiav1alpha1.CACertKey), ca) || predecessorIn(data(s, replacedKey), ca)
 }
 
-// predecessorIn says whether pem holds a request CA issued before ca, by the
-// stamp in its subject.
 func predecessorIn(pem []byte, ca *x509.Certificate) bool {
 	current, _ := requestCAStamp(ca)
 	list, _ := certs.ParseCerts(pem)
@@ -251,26 +203,13 @@ func predecessorIn(pem []byte, ca *x509.Certificate) bool {
 	})
 }
 
-// requestCA decides the request CA the pass writes at its end, t.requests,
-// and the request it carries: a new CA for the rotation an object starts,
-// with no rotation of it under way, the client CA able to sign and
-// <cp>-client-ca stored with a certificate in it, its time the start plus the
-// object's grace, the start being the new CA's NotBefore plus the backdate;
-// otherwise a new CA in place of stored where it is lost, unreadable or due
-// for its renewal, which carries no time, so that the CA it replaces stays its
-// day, and no request where stored is lost or unreadable; otherwise stored.
-// The driver's grace and a take-over write onto stored's request while a
-// rotation is under way, its time only falling. The end comes from the time
-// on s as the pass read it: s is written at the end of the pass, after the
-// bundle, so a time a take-over or a lowered grace brings is recorded first,
-// and the next pass, which that write starts, ends the rotation; where the
-// write is refused the time recorded before stands. Once that time has come
-// the pass keeps no request CA issued before stored, and the write that drops
-// the last of them sets the time to the pass's, the time they left.
+// requestCA decides which request CA the pass writes at its end, and the request beside it.
 func (r *Reconciler) requestCA(t *tenant, s *corev1.Secret, stored *certs.Certificate) error {
 	rot := &t.requestRotation
 	if stored != nil {
 		_, timed := s.Data[rotationDistrustTimeKey]
+		// By the time on the Secret as the pass found it.
+		// That is written after the bundle, so a new time, by a lowered grace or another driver, is stored first and the next pass acts on it.
 		rot.ends = timed && rot.held.come(t.now)
 	}
 	q := rot.held
@@ -296,8 +235,10 @@ func (r *Reconciler) requestCA(t *tenant, s *corev1.Secret, stored *certs.Certif
 			return err
 		}
 		t.requests = ca
+		// Without a time, so that the CA which it replaces stays its day.
 		q = request{uid: q.uid}
 	case rot.ends && t.outlived(s, stored.Cert):
+		// The time then says when they left.
 		q.distrust = t.now.UTC().Truncate(time.Second)
 	case !rot.ends && !q.distrust.IsZero():
 		t.wakeAt(q.distrust)
@@ -306,16 +247,13 @@ func (r *Reconciler) requestCA(t *tenant, s *corev1.Secret, stored *certs.Certif
 	return nil
 }
 
-// holdsStaged says whether key's certificate is the staged CA, whatever the
-// key beside it: the promotion's first write is done, and from it key alone
-// holds the request.
+// holdsStaged says whether the promotion's first write is done, from which on <cp>-cakey-client alone holds the request.
+// It goes by the certificate, whatever private key is beside it.
 func holdsStaged(key *corev1.Secret, staged *certs.Certificate) bool {
 	own, err := certs.ParseCerts(data(key, lodiav1alpha1.TLSCertKey))
 	return staged != nil && err == nil && len(own) == 1 && own[0].Equal(staged.Cert)
 }
 
-// readReplaced reads what <cp>-cakey-client records of the client CA it
-// replaced: CAs, or nothing.
 func readReplaced(key *corev1.Secret) []*x509.Certificate {
 	replaced, err := certs.ParseCerts(data(key, replacedKey))
 	if err != nil || slices.ContainsFunc(replaced, func(c *x509.Certificate) bool { return !c.IsCA }) {
@@ -324,22 +262,17 @@ func readReplaced(key *corev1.Secret) []*x509.Certificate {
 	return replaced
 }
 
-// replacedBy is what a promotion records of the client CA it replaces: its
-// certificate from <cp>-cakey-client, its key lost or not, while it is valid;
-// where that Secret holds no CA's certificate but the staged CA's, the valid
-// roots of the stored bundle other than the staged CA that are no request CAs,
-// whatever their subject, since a client CA of the owner's own is not named as
-// PKI's are; and nothing of a CA that expired. It never takes the staged CA: a
-// CA recorded as its own predecessor would push the old one and the signer in
-// use out of the bundle at once, and every node would be refused.
+// replacedBy is the old client CA that a promotion records, its key lost or not, and nothing where that has expired.
 func (t *tenant) replacedBy(key *corev1.Secret, staged *x509.Certificate) []*x509.Certificate {
 	valid := func(c *x509.Certificate) bool { return !t.now.Before(c.NotBefore) && t.now.Before(c.NotAfter) }
+	// Never the staged CA: recorded as its own predecessor, it would push the old one and the signer in use out of the bundle, and every node would be refused.
 	if own, err := certs.ParseCerts(data(key, lodiav1alpha1.TLSCertKey)); err == nil && len(own) == 1 && own[0].IsCA && bytes.Equal(own[0].RawIssuer, own[0].RawSubject) && !own[0].Equal(staged) {
 		if valid(own[0]) {
 			return own
 		}
 		return nil
 	}
+	// Where <cp>-cakey-client does not show it the bundle has to, whatever its name: an owner's own client CA is not named as PKI's are.
 	trusted, _ := certs.ParseCerts(data(t.existing[t.secret(lodiav1alpha1.ClientCASecret)], lodiav1alpha1.CACertKey))
 	return slices.DeleteFunc(trusted, func(c *x509.Certificate) bool {
 		_, isRequestCA := requestCAStamp(c)
@@ -347,21 +280,15 @@ func (t *tenant) replacedBy(key *corev1.Secret, staged *x509.Certificate) []*x50
 	})
 }
 
-// decide decides, among the objects of rot's credential, which drives the
-// rotation, the one a Secret of that credential names with no final
-// condition, and, with none, which starts one or takes the one under way
-// over: the oldest candidate, an object of no final condition and no mark
-// that no Secret names, created no earlier than the ControlPlane, that the
-// admission policy checked, and, for a take-over, that asks for the same
-// kubelet certificates. A start or a take-over is decided on a list read
-// live, so that an object whose final condition or mark the cache does not
-// show yet starts nothing.
+// decide finds the object that drives the rotation, or else the oldest that may start one or take it over
+// (docs/decisions/rotations-run-from-secrets.md).
 func (r *Reconciler) decide(ctx context.Context, t *tenant, rot *rotation, objects []lodiav1alpha1.CredentialRotation) error {
 	rot.objects = of(objects, rot.credential)
 	candidate := func(o lodiav1alpha1.CredentialRotation) bool { return t.candidate(rot, o) }
 	if t.findDriver(rot); rot.driver != nil || !slices.ContainsFunc(rot.objects, candidate) {
 		return nil
 	}
+	// Listed live, since the cache may not show yet that an object is decided.
 	live, err := rotationsIn(ctx, r.Reader, t.cp.Namespace, t.cp.Name)
 	if err != nil {
 		return err
@@ -420,8 +347,6 @@ func older(a, b *lodiav1alpha1.CredentialRotation) bool {
 	return cmp.Or(a.CreationTimestamp.Compare(b.CreationTimestamp.Time), cmp.Compare(a.Name, b.Name)) < 0
 }
 
-// readStaged reads the CA and the kubelet signer of <cp>-cakey-client-next: a
-// root valid now, and an intermediate it signed that signs no further CA.
 func (t *tenant) readStaged(s *corev1.Secret) (*certs.Certificate, *certs.Certificate) {
 	ca := readCA(s)
 	if ca == nil || !t.now.Before(ca.Cert.NotAfter) {
@@ -434,23 +359,9 @@ func (t *tenant) readStaged(s *corev1.Secret) (*certs.Certificate, *certs.Certif
 	return ca, signer
 }
 
-// clientCA writes <cp>-cakey-client, and returns the client CA the rest of the
-// pass issues under: c, nil where its Secret cannot be read, or the staged CA.
-// A staged CA the bundle has held unchanged for SignerPropagation takes c's
-// place, whether c can sign or not, with what replacedBy finds of c recorded
-// as the CA it replaced and the staged Secret's request: the first of the
-// promotion's writes, from which <cp>-cakey-client alone holds the request. A
-// pass that finds the staged CA's certificate there already, whatever the key
-// beside it, finishes the promotion before it issues anything under it,
-// writing the staged Secret's CA and key with the record and the request
-// <cp>-cakey-client holds. Either pass first deletes a Secret an apply cannot
-// overwrite, once read. The CA it replaced leaves the record once the
-// time on the Secret has come and every kubeconfig PKI writes verifies under
-// the client CA and has stood KubeconfigDrain since PKI last wrote it, while
-// the bundle is stored, and at the promotion where nothing of it is recorded;
-// the time then says when it left, and a promotion that recorded nothing
-// writes Revoke into the request, since no old kubelet signer was kept. A
-// client CA that cannot sign is not written.
+// clientCA writes <cp>-cakey-client, and returns the client CA that the rest of the pass issues under: c, or the staged one that takes its place
+// (docs/decisions/staged-credential-rotation.md).
+// A promotion that a pass before left half done is finished first.
 func (r *Reconciler) clientCA(ctx context.Context, t *tenant, name string, key *corev1.Secret, c *certs.Certificate) (*certs.Certificate, error) {
 	rot := &t.clientRotation
 	var content map[string][]byte
@@ -462,8 +373,7 @@ func (r *Reconciler) clientCA(ctx context.Context, t *tenant, name string, key *
 		bundle := t.existing[t.secret(lodiav1alpha1.ClientCASecret)]
 		trusted, _ := certs.ParseCerts(data(bundle, lodiav1alpha1.CACertKey))
 		if slices.ContainsFunc(trusted, staged.Cert.Equal) && slices.ContainsFunc(trusted, rot.stagedSigner.Cert.Equal) {
-			// The entry's time is kept to the second, so the change it records
-			// may have come up to a second later.
+			// One second more, since the API server keeps that time to the second.
 			rot.promotion = appliedAt(bundle).Add(time.Second + r.SignerPropagation)
 		}
 		var err error
@@ -483,6 +393,7 @@ func (r *Reconciler) clientCA(ctx context.Context, t *tenant, name string, key *
 		default:
 			t.wakeAt(t.now.Add(r.SignerPropagation))
 		}
+		// Only now, since what it holds of the old CA has been read.
 		if rot.promoting && key != nil && !overwritable(key) && r.remove(ctx, t, key) {
 			delete(t.existing, name)
 		}
@@ -502,10 +413,12 @@ func (r *Reconciler) clientCA(ctx context.Context, t *tenant, name string, key *
 		}
 	}
 	switch {
+	// Nothing of the old CA is kept, so no old kubelet signer is either.
 	case rot.promoting && len(rot.replaced) == 0:
 		held.distrust, held.revoke = t.now.UTC().Truncate(time.Second), true
 	case content != nil && rot.staged == nil && len(rot.replaced) > 0 && t.bundleStored() && t.departs(c.Cert, held):
 		rot.replaced = nil
+		// The time then says when it left.
 		held.distrust = t.now.UTC().Truncate(time.Second)
 	}
 	rot.held = held
@@ -525,11 +438,8 @@ func (r *Reconciler) clientCA(ctx context.Context, t *tenant, name string, key *
 	return c, nil
 }
 
-// trustStaged adds the staged client CA and its kubelet signer to
-// <cp>-client-ca as stored, where the client CA cannot sign and no other
-// write of the bundle comes: the stored bundle is the one record of what the
-// API servers trust, which a rotation adds to and never writes of its own
-// making.
+// trustStaged adds the staged client CA and its signer to the bundle as it is stored, where the client CA cannot sign and nothing else writes the bundle
+// (docs/decisions/lost-keys-are-put-back.md).
 func (r *Reconciler) trustStaged(ctx context.Context, t *tenant) error {
 	rot := &t.clientRotation
 	stored := t.existing[t.secret(lodiav1alpha1.ClientCASecret)]
@@ -545,19 +455,15 @@ func (r *Reconciler) trustStaged(ctx context.Context, t *tenant) error {
 	return r.writeClientBundle(ctx, t, stored, kept, nil)
 }
 
-// bundleStored says whether <cp>-client-ca is stored with a certificate in it,
-// as the pass read it or has written it since: the one record of what the
-// running API servers trust from their files, which a rotation adds to and
-// never writes of its own making.
+// bundleStored is asked before a rotation starts and before the old client CA leaves: the bundle is the one record of what the API servers trust
+// (docs/decisions/lost-keys-are-put-back.md).
+// The old request CAs leave at their time also where it is lost.
 func (t *tenant) bundleStored() bool {
 	trusted, _ := certs.ParseCerts(data(t.existing[t.secret(lodiav1alpha1.ClientCASecret)], lodiav1alpha1.CACertKey))
 	return len(trusted) > 0
 }
 
-// departs says whether the CA a promotion replaced leaves the bundle: q's
-// time has come, and every kubeconfig PKI writes verifies under ca and has
-// stood KubeconfigDrain since PKI last wrote it. It wakes the pass for the
-// later of the two.
+// departs says whether the old client CA may leave: its time has come, and no client of Lodia's is left on a kubeconfig of it (contract.KubeconfigDrain).
 func (t *tenant) departs(ca *x509.Certificate, q request) bool {
 	if !q.come(t.now) {
 		t.wakeAt(q.distrust)
@@ -571,9 +477,7 @@ func (t *tenant) departs(ca *x509.Certificate, q request) bool {
 	return !t.now.Before(end)
 }
 
-// drained is when KubeconfigDrain has passed since PKI last wrote any
-// kubeconfig it writes, by their managed fields; false while one does not
-// verify under ca.
+// drained is the time after which no such client is left, and false while a kubeconfig is still of the old CA.
 func (t *tenant) drained(ca *x509.Certificate) (time.Time, bool) {
 	var end time.Time
 	for _, k := range t.kubeconfigs() {
@@ -605,12 +509,8 @@ func earlier(a, b time.Time) time.Time {
 	return a
 }
 
-// certify issues, with the new client CA's key, a certificate for each kubelet
-// signer that the CA it replaced signed and that is still valid, found in
-// <cp>-kubelet-signer, its record and the bundle: it ends certifiedFor and
-// SignerPropagation after the pass, or at the signer's own end if that is
-// sooner, so that no certificate of an old key outlives the trust it is meant
-// to have, since nothing could end it sooner.
+// certify gives the old kubelet signers certificates of the new client CA, so that what they signed goes on.
+// These are short, since nothing could end them sooner (docs/decisions/staged-credential-rotation.md).
 func (r *Reconciler) certify(t *tenant, bundle *corev1.Secret) ([]*x509.Certificate, error) {
 	stored := t.existing[t.secret(lodiav1alpha1.KubeletSignerSecret)]
 	var signers []*x509.Certificate
@@ -634,10 +534,8 @@ func (r *Reconciler) certify(t *tenant, bundle *corev1.Secret) ([]*x509.Certific
 	return certified, nil
 }
 
-// promote ends a promotion once <cp>-cakey-client and <cp>-kubelet-signer hold
-// the new CA and its signer: it deletes the staged Secret, and a signer of the
-// old CA still pending with it. A failed write before leaves both for the
-// next pass, which finishes the promotion.
+// promote deletes the staged Secrets, a signer of the old CA that still waits among them.
+// After a failed write it deletes nothing (remove), and the next pass finishes the promotion.
 func (r *Reconciler) promote(ctx context.Context, t *tenant) {
 	for _, name := range []string{t.name(clientCANext), t.name(kubeletSignerNext)} {
 		if r.remove(ctx, t, t.existing[name]) {
@@ -646,12 +544,7 @@ func (r *Reconciler) promote(ctx context.Context, t *tenant) {
 	}
 }
 
-// stagedCA writes <cp>-cakey-client-next at the end of the pass, so that the
-// next pass trusts what it holds: a new CA and its kubelet signer for the
-// rotation the pass starts, each under a name of its own, with the request;
-// or the stored ones with the request as the pass leaves it. A promotion has
-// deleted it already, and one that holds no CA and signer PKI can use is
-// deleted while no rotation starts.
+// stagedCA writes <cp>-cakey-client-next, for the next pass to trust.
 func (r *Reconciler) stagedCA(ctx context.Context, t *tenant) error {
 	rot := &t.clientRotation
 	name := t.name(clientCANext)
@@ -697,9 +590,7 @@ func (r *Reconciler) stagedCA(ctx context.Context, t *tenant) error {
 	return nil
 }
 
-// rotated is the rotation as the pass leaves the Secrets: the staged CA and
-// its signer, the CA a promotion replaced and the request, read again from
-// what the pass wrote, and whether it is under way.
+// rotated is the rotation read again from the Secrets as the pass leaves them, so that a write that failed does not count.
 type rotated struct {
 	staged, stagedSigner *certs.Certificate
 	replaced             []*x509.Certificate
@@ -725,8 +616,7 @@ func (t *tenant) rotated(rot *rotation) rotated {
 	return left
 }
 
-// carriers names rot's credential, and the Secrets that carry the request of
-// its rotation.
+// carriers gives the credential's name for a message, and the Secrets that hold its request.
 func (t *tenant) carriers(rot *rotation) (string, []string) {
 	if rot.credential == lodiav1alpha1.RotationCredentialKubeconfigRequestCA {
 		return "the request CA", []string{t.name("cakey-" + requestCA)}
@@ -734,8 +624,6 @@ func (t *tenant) carriers(rot *rotation) (string, []string) {
 	return "the client CA", []string{t.name(clientCANext), t.name("cakey-" + clientCA)}
 }
 
-// unattended says whether a rotation of rot's credential is under way that no
-// object drives.
 func (t *tenant) unattended(rot *rotation) bool {
 	left := t.rotated(rot)
 	return left.underWay && !slices.ContainsFunc(rot.objects, func(o lodiav1alpha1.CredentialRotation) bool {
@@ -743,7 +631,6 @@ func (t *tenant) unattended(rot *rotation) bool {
 	})
 }
 
-// rotationStatus is what PKI writes of a CredentialRotation's status.
 type rotationStatus struct {
 	ready                       metav1.Condition
 	start, distrust, completion *metav1.Time
@@ -756,7 +643,6 @@ func waiting(reason, message string, o *lodiav1alpha1.CredentialRotation) rotati
 	}
 }
 
-// reportRotations writes the Ready of the objects of each credential.
 func (r *Reconciler) reportRotations(ctx context.Context, t *tenant) error {
 	var errs []error
 	for _, rot := range t.rotations() {
@@ -765,21 +651,12 @@ func (r *Reconciler) reportRotations(ctx context.Context, t *tenant) error {
 	return errors.Join(errs...)
 }
 
-// reportRotation writes the Ready of each object of rot's credential with no
-// final condition: the driver's from the Secrets as the pass leaves them;
-// RecordLost to one decided before that no Secret of the credential names;
-// and, to the others, the refusal that is theirs, or the wait of the one that
-// would start a rotation the pass could not stage, or take one over that the
-// pass could not record: on <cp>-cakey-client, whose key cannot be read, or on
-// <cp>-cakey-kubeconfig-requests, which the pass does not write; a take-over
-// whose write failed is the next pass's. Only an object that asks for other
-// kubelet certificates than the rotation under way is refused for it. PKI
-// marks an object before it writes it a final refusal, and the driver once a
-// Secret names it.
 func (r *Reconciler) reportRotation(ctx context.Context, t *tenant, rot *rotation) error {
 	left := t.rotated(rot)
 	what, carriers := t.carriers(rot)
 	requests := rot.credential == lodiav1alpha1.RotationCredentialKubeconfigRequestCA
+	// By the Secrets as the pass leaves them.
+	// An object that was marked before one names it would be lost if that write failed.
 	driver := slices.IndexFunc(rot.objects, func(o lodiav1alpha1.CredentialRotation) bool {
 		return o.UID == left.request.uid && !final(&o, t.cp)
 	})
@@ -803,6 +680,7 @@ func (r *Reconciler) reportRotation(ctx context.Context, t *tenant, rot *rotatio
 			status = t.stageOf(o, left)
 		case rot.unenforced[o.UID] != "":
 			status = waiting(lodiav1alpha1.ReasonPolicyNotEnforced, "PKI cannot tell whether the admission policy "+lodiav1alpha1.CredentialRotationPolicy+" checked this object: "+rot.unenforced[o.UID]+"; nothing is rotated for it, create another object once the policy is in place", o)
+		// Some Secret names it, so its record is not lost.
 		case slices.ContainsFunc(carriers, func(name string) bool { return readRequest(t.existing[name]).uid == o.UID }):
 			continue
 		case marked(o) && rot.underWay():
@@ -822,6 +700,7 @@ func (r *Reconciler) reportRotation(ctx context.Context, t *tenant, rot *rotatio
 		case o == rot.starter && !rot.stage:
 			mark = false
 			status = waiting(lodiav1alpha1.ReasonWaitingForCertificates, t.rotationWait(), o)
+		// A take-over whose write failed is made again by the next pass.
 		case o == rot.driver && rot.takeOver && requests:
 			if t.requests != nil {
 				continue
@@ -840,6 +719,8 @@ func (r *Reconciler) reportRotation(ctx context.Context, t *tenant, rot *rotatio
 		default:
 			continue
 		}
+		// First, since an object without the mark would ask again once its status is lost
+		// (docs/decisions/rotations-run-from-secrets.md).
 		if mark {
 			if err := r.mark(ctx, o); err != nil {
 				errs = append(errs, err)
@@ -851,9 +732,7 @@ func (r *Reconciler) reportRotation(ctx context.Context, t *tenant, rot *rotatio
 	return errors.Join(errs...)
 }
 
-// mark writes o's own UID into lodia.io/decided-uid under the resourceVersion
-// the pass read, unless o carries a mark already; o takes the
-// resourceVersion the write left, under which its status is written next.
+// mark leaves o with the resourceVersion of its write, under which the status is written next.
 func (r *Reconciler) mark(ctx context.Context, o *lodiav1alpha1.CredentialRotation) error {
 	if marked(o) {
 		return nil
@@ -869,9 +748,6 @@ func (r *Reconciler) mark(ctx context.Context, o *lodiav1alpha1.CredentialRotati
 	return nil
 }
 
-// rotationWait says why the rotation does not move: the bundle was gone when
-// the pass read it, whether the pass wrote it again or not, or the client CA
-// cannot sign, which CertificatesReady names.
 func (t *tenant) rotationWait() string {
 	bundle := t.secret(lodiav1alpha1.ClientCASecret)
 	if !t.bundleFound {
@@ -880,7 +756,6 @@ func (t *tenant) rotationWait() string {
 	return "the client CA cannot sign; CertificatesReady says why"
 }
 
-// stageOf is where the client CA's rotation left stands for its driver o.
 func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rotationStatus {
 	bundle := t.existing[t.secret(lodiav1alpha1.ClientCASecret)]
 	if !t.bundleStored() || t.cas[clientCA] == nil && left.staged == nil {
@@ -949,15 +824,8 @@ func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rota
 	return status
 }
 
-// requestStageOf is where the request CA's rotation left stands for its
-// driver o: it waits while the bundle is gone or the client CA cannot sign,
-// since PKI then writes no request CA and adds none to the bundle; it is
-// Preparing until the bundle holds the new request CA, Prepared while the
-// time on its Secret has not come, and Completing until neither the bundle
-// nor the Secret's record holds a request CA issued before it and the
-// tenant's ConfigMap holds the bundle. A renewal drops the time, after which
-// the times are the ones the status holds.
 func (t *tenant) requestStageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rotationStatus {
+	// PKI then writes no request CA, and adds none to the bundle.
 	if !t.bundleStored() || t.cas[clientCA] == nil {
 		return waiting(lodiav1alpha1.ReasonWaitingForCertificates, t.rotationWait(), o)
 	}
@@ -967,6 +835,7 @@ func (t *tenant) requestStageOf(o *lodiav1alpha1.CredentialRotation, left rotate
 	ca := readRequestCA(s).Cert
 	status := rotationStatus{ready: metav1.Condition{Status: metav1.ConditionFalse}, start: o.Status.StartTime, distrust: o.Status.DistrustTime}
 	_, timed := s.Data[rotationDistrustTimeKey]
+	// After a renewal the Secret has no time, and the times in status stay.
 	if timed {
 		status.start, status.distrust = &metav1.Time{Time: ca.NotBefore.Add(certs.Backdate).UTC()}, nil
 		if !left.request.distrust.IsZero() {
@@ -1002,9 +871,6 @@ func (t *tenant) requestStageOf(o *lodiav1alpha1.CredentialRotation, left rotate
 	return status
 }
 
-// copyLost is the RecordLost of o, a copy made under another UID of an
-// object PKI decided, which drives nothing whatever its credential's Secrets
-// name.
 func (t *tenant) copyLost(o *lodiav1alpha1.CredentialRotation, what string, carriers []string) string {
 	uid := o.Annotations[lodiav1alpha1.DecidedUIDAnnotation]
 	message := "PKI decided the object this one copies under UID " + uid + ", and this object, made under another UID, drives nothing: "
@@ -1016,9 +882,7 @@ func (t *tenant) copyLost(o *lodiav1alpha1.CredentialRotation, what string, carr
 	return message + "; a new object is a new rotation"
 }
 
-// keepsAnOldRoot says whether bundle holds a self-issued certificate but the
-// client CA and the request CAs: a CA a rotation replaced, which a failed write
-// of the pass that took it off the record left there.
+// keepsAnOldRoot finds a client CA that is off the record, and that a failed write has left in the bundle.
 func (t *tenant) keepsAnOldRoot(bundle *corev1.Secret) bool {
 	trusted, _ := certs.ParseCerts(data(bundle, lodiav1alpha1.CACertKey))
 	return slices.ContainsFunc(trusted, func(c *x509.Certificate) bool {
@@ -1027,25 +891,15 @@ func (t *tenant) keepsAnOldRoot(bundle *corev1.Secret) bool {
 	})
 }
 
-// rejoin is how a node whose certificate the API server refuses comes back:
-// its kubelet presents that certificate until it expires, running or
-// restarted, and then, restarted since its join, needs the bootstrap
-// kubeconfig kubeadm join deletes; one not restarted since asks with the join
-// token it started with, which brings the node back only while that token
-// is valid and if its new certificate is signed before the kubelet exits.
+// rejoin is how a refused node comes back.
+// Its kubelet shows the old certificate until that expires, and then needs the bootstrap kubeconfig, which kubeadm join has deleted.
+// Only one that has not restarted since its join, and whose token is still valid, may get a new one by itself.
 const rejoin = "a token from kubeadm token create, then kubeadm reset and kubeadm join on the node"
 
-// rejoining is what a rotation that ends the trust of nodes asks of the
-// ControlPlane's owner, where it revokes the old kubelet signers or keeps
-// nothing of the old client CA: Health holds the controller manager, which
-// signs the certificates of the nodes that join again, while most nodes are
-// silent, as those nodes are.
 func rejoining(which, when string) string {
 	return "every node whose certificate " + which + " is refused until it joins again, by " + rejoin + "; while those are most of the nodes Health holds the controller manager, which signs the certificates of the nodes that join, so set spec.health.holdControllerManager to false " + when + ", and back to true once they have joined"
 }
 
-// checkState says what the check of the tenant's ConfigMap waits for, from
-// the pass's trust.
 func (t *tenant) checkState() string {
 	if t.check != "" {
 		return t.check
@@ -1053,8 +907,6 @@ func (t *tenant) checkState() string {
 	return "the API server rolls for the bundle's stamp, and then PKI checks the tenant's " + metav1.NamespaceSystem + "/" + trustConfigMap + " once APIServerReady is True"
 }
 
-// applyRotation writes status to o under the resourceVersion the pass read
-// it at, and only on a change.
 func (r *Reconciler) applyRotation(ctx context.Context, o *lodiav1alpha1.CredentialRotation, status rotationStatus) error {
 	c := status.ready
 	c.Type, c.ObservedGeneration, c.LastTransitionTime = lodiav1alpha1.ConditionReady, o.Generation, metav1.NewTime(r.Clock.Now())
@@ -1084,9 +936,7 @@ func sameTime(a, b *metav1.Time) bool {
 	return a.UTC().Truncate(time.Second).Equal(b.UTC().Truncate(time.Second))
 }
 
-// waitRotations writes reason to every object of cp with no final
-// condition, where PKI's pass returns before it acts; cp is nil where no
-// ControlPlane of the name exists.
+// waitRotations is for a pass that returns before it acts on the rotations.
 func (r *Reconciler) waitRotations(ctx context.Context, cp *lodiav1alpha1.ControlPlane, objects []lodiav1alpha1.CredentialRotation, reason, message string) error {
 	var errs []error
 	for i := range objects {
@@ -1097,10 +947,6 @@ func (r *Reconciler) waitRotations(ctx context.Context, cp *lodiav1alpha1.Contro
 	return errors.Join(errs...)
 }
 
-// controlPlaneGone writes ControlPlaneNotFound to the objects that name a
-// ControlPlane the cache does not hold, but those that read it already, once
-// the API server confirms it is gone: the reason freezes an object's spec
-// until PKI writes another.
 func (r *Reconciler) controlPlaneGone(ctx context.Context, key types.NamespacedName) error {
 	objects, err := rotationsIn(ctx, r.Client, key.Namespace, key.Name)
 	objects = slices.DeleteFunc(objects, func(o lodiav1alpha1.CredentialRotation) bool {
@@ -1110,16 +956,13 @@ func (r *Reconciler) controlPlaneGone(ctx context.Context, key types.NamespacedN
 	if err != nil || len(objects) == 0 {
 		return err
 	}
+	// The cache may be behind, and the reason freezes an object's spec until PKI writes another.
 	if err := r.Reader.Get(ctx, key, &lodiav1alpha1.ControlPlane{}); !apierrors.IsNotFound(err) {
 		return err
 	}
 	return r.waitRotations(ctx, nil, objects, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane "+key.Name+" in this namespace")
 }
 
-// rotationNote is what CertificatesReady's True message adds for each
-// credential while a rotation of it is under way that no object drives: it
-// runs to its end from the Secrets, and one that revokes the old kubelet
-// signers says what that asks.
 func (t *tenant) rotationNote() string {
 	var note strings.Builder
 	for _, rot := range t.rotations() {

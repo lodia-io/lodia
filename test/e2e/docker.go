@@ -13,9 +13,7 @@ import (
 	"strings"
 )
 
-// containerLabel names the label every container the suite starts carries,
-// with the kind cluster it started it for as its value. The Makefile removes
-// the containers by the same label.
+// containerLabel holds the kind cluster that the suite started a container for. The Makefile removes the containers by it.
 const containerLabel = "io.lodia.e2e.cluster"
 
 var (
@@ -41,9 +39,7 @@ func dockerStdout(ctx context.Context, args ...string) (string, error) {
 	return stdout.String(), nil
 }
 
-// suiteContainers lists the containers the suite started for the kind
-// cluster, each as format prints it, and keeps the words that match
-// wellFormed: a warning docker prints is not a container.
+// suiteContainers keeps only the words that match wellFormed, since docker may print a warning among them.
 func suiteContainers(ctx context.Context, cluster, format string, wellFormed *regexp.Regexp) ([]string, error) {
 	out, err := dockerStdout(ctx, "ps", "--all", "--no-trunc", "--format", format, "--filter", "label="+containerLabel+"="+cluster)
 	if err != nil {

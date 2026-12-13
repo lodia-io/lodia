@@ -11,11 +11,9 @@ import (
 	"runtime"
 )
 
-// unsupportedKernel lets the module build on a developer's machine; addr only
-// ever runs on Linux.
+// unsupportedKernel lets the module build on a developer's machine.
 type unsupportedKernel struct{}
 
-// NewKernel returns the real Kernel, which only Linux has.
 func NewKernel() Kernel {
 	return unsupportedKernel{}
 }

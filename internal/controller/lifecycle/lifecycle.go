@@ -36,15 +36,7 @@ const (
 	FieldManager = "lodia/" + Name
 )
 
-// readiness is what Ready is made of, in the order its reason is taken from.
-// In gateway mode RoutesReady comes first, and so does LoadBalancerReady in
-// loadBalancer mode without endpoint.loadBalancer.host, and while the endpoint
-// is not published without endpoint.loadBalancer.konnectivity.host, when
-// konnectivity's load balancer holds up the build: what stops the routes or a
-// load balancer causes what the others report then, a wait for the endpoint
-// or a failed probe. Otherwise the load balancers hold up nothing but
-// reachability, so LoadBalancerReady comes just before Reachable and hides no
-// refusal that stops the build.
+// readiness is what Ready is made of, in the order its reason is taken from: a cause comes before what it brings about.
 func readiness(cp *lodiav1alpha1.ControlPlane) []string {
 	build := []string{
 		lodiav1alpha1.ConditionCertificatesReady,
@@ -57,8 +49,10 @@ func readiness(cp *lodiav1alpha1.ControlPlane) []string {
 	switch e := cp.Spec.Endpoint; {
 	case e.Gateway != (lodiav1alpha1.GatewayEndpoint{}):
 		return slices.Concat([]string{lodiav1alpha1.ConditionRoutesReady}, build, reach)
+	// Without a host in the spec the endpoint waits for the load balancer's address, and the build for the endpoint.
 	case e.LoadBalancer != nil && (e.LoadBalancer.Host == "" || cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) && e.LoadBalancer.KonnectivityHost() == ""):
 		return slices.Concat([]string{lodiav1alpha1.ConditionLoadBalancerReady}, build, reach)
+	// Otherwise it holds up nothing but Reachable, and comes just before that, to hide no refusal that stops the build.
 	case e.LoadBalancer != nil:
 		return slices.Concat(build, []string{lodiav1alpha1.ConditionLoadBalancerReady}, reach)
 	}
@@ -67,23 +61,16 @@ func readiness(cp *lodiav1alpha1.ControlPlane) []string {
 
 type Reconciler struct {
 	client.Client
-	// Reader reads the ControlPlane as the API server holds it, before a write,
-	// and the fleet before a slot is taken until a grant has shown in the cache.
+	// Reader must not be a cache.
 	Reader client.Reader
-	// Events records the transitions of the conditions it writes;
-	// SetupWithManager sets it.
 	Events events.EventRecorder
 	Clock  clock.PassiveClock
-	// Revision is the running operator revision, which Lifecycle grants by the
-	// rules of docs/decisions/release-by-grant.md.
-	Revision string
-	// MaxConcurrentRollouts is how many tenants hold a slot of the fleet.
+	// Revision is the running operator's, which Lifecycle grants (docs/decisions/release-by-grant.md).
+	Revision              string
 	MaxConcurrentRollouts int
-	// Settling is how long a change Lodia started keeps its slot once it has
-	// rolled out.
+	// Settling is how long a change keeps its slot once it has rolled out.
 	Settling time.Duration
-	// MaxConcurrentRehearsals is fleet.maxConcurrentRehearsals: 0 takes a
-	// minor step from its preflight to its Backup with no rehearsal.
+	// MaxConcurrentRehearsals at 0 means that no minor step is rehearsed.
 	MaxConcurrentRehearsals int
 
 	slots fence.Fence
@@ -105,9 +92,7 @@ func backupsOwner(_ context.Context, obj client.Object) []reconcile.Request {
 	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: backup.Namespace, Name: backup.Spec.ControlPlaneRef.Name}}}
 }
 
-// controlPlanesOn maps a DatastoreClass to the ControlPlanes whose Etcd runs
-// it, as status.datastore.classRef names it: an edit of it is pending for them
-// alone.
+// controlPlanesOn goes by the class that an Etcd runs, since an edit of it is pending for those tenants alone.
 func (r *Reconciler) controlPlanesOn(ctx context.Context, class client.Object) []reconcile.Request {
 	list := &lodiav1alpha1.ControlPlaneList{}
 	if err := r.List(ctx, list); err != nil {
@@ -129,17 +114,6 @@ func (r *Reconciler) controlPlanesOn(ctx context.Context, class client.Object) [
 // +kubebuilder:rbac:groups=lodia.io,resources=datastoreclasses,verbs=list;watch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
-// Reconcile decides from the cached object and, when that decision changes
-// something, from the object as the API server holds it, comparing the write
-// with that copy: a pass on a cache behind Lifecycle's own write would undo it
-// (docs/decisions/independent-controllers.md). A decision that takes a slot
-// of the fleet, counted from the cache, is made again under the fleet's fence
-// and written under it, so that two passes never take one slot: from the
-// fleet the API server holds until a write under the fence has shown in the
-// cache, and from the cache, which then holds every grant, after. A write that
-// moves a minor step's target carries the resourceVersion of the copy it was
-// decided from, so that an edit made since conflicts and the next pass decides
-// at the new generation.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	cached := &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, req.NamespacedName, cached); err != nil {
@@ -152,6 +126,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if d := decide(gathered); d.createBackup == "" && !d.differs(cached) {
 		return ctrl.Result{RequeueAfter: d.requeue}, nil
 	}
+	// Decided again from the API server's copy: the cache may be behind Lifecycle's own last write, which the pass would undo
+	// (docs/decisions/independent-controllers.md).
 	current, err := statusapply.Live(ctx, r.Reader, cached)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -162,6 +138,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	d := decide(gathered)
 	fenced := d.takesSlot
 	if fenced {
+		// Counted again under the fence, so that two passes never take one slot.
 		if err := r.slots.Acquire(ctx); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -177,6 +154,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	var lock string
 	if d.movesMinor {
+		// An edit made since makes the write conflict. The next pass decides at its generation, and has it rehearsed first.
 		lock = current.ResourceVersion
 	}
 	version, err := (statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events}).ApplyVersion(ctx, current, d.status, d.fieldsDiffer(current), lock)
@@ -199,9 +177,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return ctrl.Result{RequeueAfter: d.requeue}, nil
 }
 
-// gather reads what a pass decides from: the Backup of the minor step and the
-// DatastoreClass the Etcd runs from the cache, and, while a change is
-// pending, the fleet through fleet.
 func (r *Reconciler) gather(ctx context.Context, cp *lodiav1alpha1.ControlPlane, fleet client.Reader) (facts, error) {
 	f := facts{cp: cp, now: r.Clock.Now(), revision: r.Revision, limit: r.MaxConcurrentRollouts, settling: r.Settling, rehearsals: r.MaxConcurrentRehearsals}
 	if minor := backupMinor(cp); minor != "" {
@@ -232,8 +207,6 @@ func (r *Reconciler) gather(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	return f, nil
 }
 
-// oldestReported is the oldest version the three components and the addons
-// report, and empty until all four do.
 func oldestReported(cp *lodiav1alpha1.ControlPlane) string {
 	var reported []string
 	if c := cp.Status.Components; c != nil {
@@ -253,9 +226,6 @@ func oldestReported(cp *lodiav1alpha1.ControlPlane) string {
 	return oldest
 }
 
-// rollingOut names what status.components and status.datastore count
-// as not updated; a count of updated not reported yet is a spec its writer's
-// controller has not observed, or a Deployment that is gone.
 func rollingOut(cp *lodiav1alpha1.ControlPlane) []string {
 	type rollout struct {
 		name, unit string
@@ -278,6 +248,7 @@ func rollingOut(cp *lodiav1alpha1.ControlPlane) []string {
 	var rolling []string
 	for _, c := range counts {
 		switch {
+		// Its controller has not observed the spec yet, or the Deployment is gone.
 		case c.count.UpdatedReplicas == nil:
 			rolling = append(rolling, fmt.Sprintf("%s: its updated %s are not reported yet", c.name, c.unit))
 		case *c.count.UpdatedReplicas < ptr.Deref(c.count.DesiredReplicas, 0):
@@ -287,7 +258,6 @@ func rollingOut(cp *lodiav1alpha1.ControlPlane) []string {
 	return rolling
 }
 
-// issuerStep names a change of ServiceAccount issuer under way.
 func issuerStep(cp *lodiav1alpha1.ControlPlane) []string {
 	issuers := cp.Status.ServiceAccount.Issuers
 	stepping := contract.SteppingIssuers(issuers)
@@ -311,11 +281,6 @@ func ready(cp *lodiav1alpha1.ControlPlane) *metav1.Condition {
 	return readyOf(cp, readiness(cp))
 }
 
-// readyOf is the first of inputs that is not True, or else the first True
-// with a refusal's reason, since the tenant serves while it stands, one under
-// RefusedBeforeHold, which keeps no revision from its grant, after every
-// other; its message ends with every other input in trouble, by type and
-// reason.
 func readyOf(cp *lodiav1alpha1.ControlPlane, inputs []string) *metav1.Condition {
 	next := newCondition(cp, lodiav1alpha1.ConditionReady, metav1.ConditionTrue, lodiav1alpha1.ReasonReady,
 		strings.Join(inputs[:len(inputs)-1], ", ")+" and "+inputs[len(inputs)-1]+" are True")
@@ -323,6 +288,7 @@ func readyOf(cp *lodiav1alpha1.ControlPlane, inputs []string) *metav1.Condition 
 		c := meta.FindStatusCondition(cp.Status.Conditions, conditionType)
 		return c == nil || c.Status != metav1.ConditionTrue
 	})
+	// With every input True a refusal gives the reason, RefusedBeforeHold last, since it keeps no release from its grant.
 	if first < 0 {
 		first = slices.IndexFunc(inputs, func(conditionType string) bool {
 			c := meta.FindStatusCondition(cp.Status.Conditions, conditionType)
@@ -355,13 +321,10 @@ func readyOf(cp *lodiav1alpha1.ControlPlane, inputs []string) *metav1.Condition 
 	return next
 }
 
-// troubled says whether c reports something to fix: it is not True, or True
-// under a refusal.
 func troubled(c *metav1.Condition) bool {
 	return c != nil && (c.Status != metav1.ConditionTrue || slices.Contains(refusals, c.Reason))
 }
 
-// named is c's message after its type.
 func named(c *metav1.Condition) string {
 	if c.Message == "" {
 		return c.Type
@@ -369,8 +332,7 @@ func named(c *metav1.Condition) string {
 	return c.Type + ": " + c.Message
 }
 
-// oldest is what Ready describes, so that Ready True at the object's
-// generation means every change is taken up.
+// oldest is the generation that Ready describes, so that Ready True at the object's own means that every change is taken up.
 func oldest(cp *lodiav1alpha1.ControlPlane) int64 {
 	generation := cp.Generation
 	for _, conditionType := range readiness(cp) {

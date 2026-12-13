@@ -9,9 +9,7 @@ Here and in Lodia's messages, a cluster that Lodia runs is a tenant.
 
 ## ControlPlane
 
-ControlPlane is one tenant cluster's control plane: an API server with its
-konnectivity server, a controller manager, a scheduler and a datastore,
-running as pods in this namespace.
+ControlPlane is one tenant cluster's control plane: an API server with its konnectivity server, a controller manager, a scheduler and a datastore, running as pods in this namespace.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -54,9 +52,8 @@ FailureTolerance is the failure domain replicas are spread across.
 
 ### Endpoint
 
-Endpoint is exactly one of Gateway, LoadBalancer and NodePort. It cannot
-change but for the load balancer's annotations and source ranges and
-konnectivity's annotations.
+Endpoint is exactly one of Gateway, LoadBalancer and NodePort.
+It cannot change but for the load balancer's annotations and source ranges and konnectivity's annotations.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -95,13 +92,11 @@ GatewayHostnames are the SNI names of one control plane.
 
 ### Hostname
 
-Hostname is a lowercase DNS name: labels of at most 63 characters, and not
-digits and dots alone, which read as an IP address.
+Hostname is a lowercase DNS name: labels of at most 63 characters, and not digits and dots alone, which read as an IP address.
 
 ### LoadBalancerEndpoint
 
-LoadBalancerEndpoint configures the control plane's two LoadBalancer
-Services, the API server's and konnectivity's.
+LoadBalancerEndpoint configures the control plane's two LoadBalancer Services, the API server's and konnectivity's.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -113,13 +108,11 @@ Services, the API server's and konnectivity's.
 
 ### EndpointHost
 
-EndpointHost is an IP address, unicast, neither loopback nor link-local, in
-canonical form, or a lowercase DNS name.
+EndpointHost is an IP address, unicast, neither loopback nor link-local, in canonical form, or a lowercase DNS name.
 
 ### CIDR
 
-CIDR is an IPv4 or IPv6 network in CIDR notation, with no bits set beyond
-its prefix length.
+CIDR is an IPv4 or IPv6 network in CIDR notation, with no bits set beyond its prefix length.
 
 ### KonnectivityLoadBalancer
 
@@ -162,8 +155,7 @@ APIServer configures kube-apiserver.
 
 ### Authentication
 
-Authentication is the part of kube-apiserver's AuthenticationConfiguration
-a tenant sets; the anonymous section is Lodia's.
+Authentication is the part of kube-apiserver's AuthenticationConfiguration a tenant sets; the anonymous section is Lodia's.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -195,8 +187,7 @@ Issuer is where the tokens come from and whom they are for.
 
 ### ClaimValidationRule
 
-ClaimValidationRule is a claim a token must hold, or a CEL expression on its
-claims that must be true.
+ClaimValidationRule is a claim a token must hold, or a CEL expression on its claims that must be true.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -289,8 +280,7 @@ AuditPolicyRule gives the requests it matches a level.
 
 ### AuditLevel
 
-AuditLevel is what an event records: None, nothing; Metadata, the request's
-metadata; Request, its body too; RequestResponse, the response's body too.
+AuditLevel is what an event records: None, nothing; Metadata, the request's metadata; Request, its body too; RequestResponse, the response's body too.
 
 ### AuditGroupResources
 
@@ -333,11 +323,8 @@ FlagValue is a flag's value as a component reads it.
 
 ### Resources
 
-Resources are a container's requests and limits of cpu, memory and
-ephemeral-storage, as pod validation takes them. They merge over the
-operator's defaults.resources by name: a name set here, in requests or
-limits, takes this request and limit of that name together in place of the
-default's, and a name left out keeps the default's.
+Resources are a container's requests and limits of cpu, memory and ephemeral-storage, as pod validation takes them.
+They merge over the operator's defaults.resources by name: a name set here, in requests or limits, takes this request and limit of that name together in place of the default's, and a name left out keeps the default's.
 
 ### Component
 
@@ -362,8 +349,7 @@ Scheduler configures kube-scheduler.
 
 ### NodeResourcesFit
 
-NodeResourcesFit configures kube-scheduler's NodeResourcesFit plugin on its
-default profile.
+NodeResourcesFit configures kube-scheduler's NodeResourcesFit plugin on its default profile.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -371,11 +357,8 @@ default profile.
 
 ### ScoringStrategy
 
-ScoringStrategy is the field of kube-scheduler's NodeResourcesFitArgs of the
-same name, field for field but for RequestedToCapacityRatio and its shape,
-which it leaves out
-(https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/kube-scheduler/config/v1/types_pluginargs.go#L143-L148,
-https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/kube-scheduler/config/v1/types_pluginargs.go#L196-L219).
+ScoringStrategy is the field of kube-scheduler's NodeResourcesFitArgs of the same name, field for field but for RequestedToCapacityRatio and its shape, which it leaves out
+(https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/kube-scheduler/config/v1/types_pluginargs.go#L143-L148, https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/kube-scheduler/config/v1/types_pluginargs.go#L196-L219).
 
 | Field | Type | |
 | --- | --- | --- |
@@ -384,9 +367,7 @@ https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/kube-sc
 
 ### ScoringStrategyType
 
-ScoringStrategyType is how NodeResourcesFit scores a node: LeastAllocated, by
-the share of each resource it has left; MostAllocated, by the share it has
-taken.
+ScoringStrategyType is how NodeResourcesFit scores a node: LeastAllocated, by the share of each resource it has left; MostAllocated, by the share it has taken.
 
 ### ScoringResource
 
@@ -477,8 +458,7 @@ Placement says where pods run, as pod validation takes it.
 
 ### Toleration
 
-Toleration is a pod's toleration as pod validation takes it, without the
-operators Lt and Gt.
+Toleration is a pod's toleration as pod validation takes it, without the operators Lt and Gt.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -490,8 +470,7 @@ operators Lt and Gt.
 
 ### LabelValue
 
-LabelValue is a label's value: empty, or at most 63 alphanumerics, dashes,
-underscores and dots that begin and end with an alphanumeric.
+LabelValue is a label's value: empty, or at most 63 alphanumerics, dashes, underscores and dots that begin and end with an alphanumeric.
 
 ### Maintenance
 
@@ -504,8 +483,7 @@ Maintenance is when Lodia may roll the changes it initiates.
 
 ### MaintenanceWindow
 
-MaintenanceWindow is daily, from Begin up to End in its time zone; it
-crosses midnight when End is before Begin.
+MaintenanceWindow is daily, from Begin up to End in its time zone; it crosses midnight when End is before Begin.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -540,8 +518,7 @@ ServiceAccount configures ServiceAccount tokens.
 
 ### ServiceAccountDiscovery
 
-ServiceAccountDiscovery is who serves a ControlPlane's ServiceAccount
-issuer discovery to the world: Public, the operator.
+ServiceAccountDiscovery is who serves a ControlPlane's ServiceAccount issuer discovery to the world: Public, the operator.
 
 | Value | |
 | --- | --- |
@@ -549,10 +526,8 @@ issuer discovery to the world: Public, the operator.
 
 ### RestoreFrom
 
-RestoreFrom names the Backup a new control plane starts from. The
-ControlPlane serves the Backup's data from the start, but runs no
-controller manager until it is released and no ControlPlane with the
-Backup's source UID exists in the namespace.
+RestoreFrom names the Backup a new control plane starts from.
+The ControlPlane serves the Backup's data from the start, but runs no controller manager until it is released and no ControlPlane with the Backup's source UID exists in the namespace.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -569,8 +544,7 @@ LocalReference names an object in the same namespace.
 
 ### RestoreRelease
 
-RestoreRelease says whether a restored control plane may run its
-controller manager.
+RestoreRelease says whether a restored control plane may run its controller manager.
 
 | Value | |
 | --- | --- |
@@ -614,9 +588,7 @@ Target is the state Lifecycle rolls towards now.
 
 ### DatastoreClassGeneration
 
-DatastoreClassGeneration is a generation of one DatastoreClass: a class
-deleted and created again under its name has another UID, and starts again
-at generation 1.
+DatastoreClassGeneration is a generation of one DatastoreClass: a class deleted and created again under its name has another UID, and starts again at generation 1.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -643,9 +615,7 @@ UpgradeStatus is the version change in progress.
 
 ### UpgradeStep
 
-UpgradeStep is a step of a version change, in their order: the rehearsal
-and the pre-upgrade Backup of a minor step, then the API server, the
-controller manager and the scheduler, and the objects inside the tenant.
+UpgradeStep is a step of a version change, in their order: the rehearsal and the pre-upgrade Backup of a minor step, then the API server, the controller manager and the scheduler, and the objects inside the tenant.
 
 | Value | |
 | --- | --- |
@@ -666,8 +636,7 @@ RehearsalStatus names the minor step a rehearsal ran for.
 
 ### ComponentsStatus
 
-ComponentsStatus is the rollout of each control plane component, and the
-endpoint the API server is rendered for.
+ComponentsStatus is the rollout of each control plane component, and the endpoint the API server is rendered for.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -677,8 +646,7 @@ endpoint the API server is rendered for.
 
 ### APIServerStatus
 
-APIServerStatus is the API server's rollout and the endpoint the granted
-operator revision has rendered it for.
+APIServerStatus is the API server's rollout and the endpoint the granted operator revision has rendered it for.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -693,10 +661,8 @@ operator revision has rendered it for.
 
 ### EndpointStatus
 
-EndpointStatus is where the control plane is reachable from outside the
-management cluster and from the tenant's pods. Workloads writes it whole
-once the API server's and konnectivity's public addresses exist; until then
-it is absent.
+EndpointStatus is where the control plane is reachable from outside the management cluster and from the tenant's pods.
+Workloads writes it whole once the API server's and konnectivity's public addresses exist; until then it is absent.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -716,8 +682,7 @@ HostPort is a host and a port.
 
 ### ComponentStatus
 
-ComponentStatus counts one component's replicas, those its Deployment asks
-for, and says what all of them run.
+ComponentStatus counts one component's replicas, those its Deployment asks for, and says what all of them run.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -747,8 +712,7 @@ ServiceAccountIssuer is a ServiceAccount issuer the API server accepts.
 
 ### AddonsStatus
 
-AddonsStatus is what Tenant last applied in full inside the tenant, and the
-endpoint the granted operator revision has rendered the tenant for.
+AddonsStatus is what Tenant last applied in full inside the tenant, and the endpoint the granted operator revision has rendered the tenant for.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -768,8 +732,7 @@ CredentialsStatus names the Secrets clients need.
 
 ### DatastoreStatus
 
-DatastoreStatus is the store the API server uses. The Datastore
-controller writes it whole once the store exists.
+DatastoreStatus is the store the API server uses. The Datastore controller writes it whole once the store exists.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -782,8 +745,7 @@ controller writes it whole once the store exists.
 
 ### DatastoreClassStatus
 
-DatastoreClassStatus is a DatastoreClass at the generation an etcd was
-built from.
+DatastoreClassStatus is a DatastoreClass at the generation an etcd was built from.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -793,8 +755,7 @@ built from.
 
 ### SnapshotLocation
 
-SnapshotLocation is where snapshots are: a store, a bucket in it and a
-prefix in the bucket.
+SnapshotLocation is where snapshots are: a store, a bucket in it and a prefix in the bucket.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -810,9 +771,7 @@ StoreProvider is the kind of an object store: S3, GCS, ABS or Swift.
 
 ### RestoreStatus
 
-RestoreStatus is a completed restore from a Backup: the Datastore
-controller writes it once the restored data is cleaned up and a full
-snapshot of it is in the store.
+RestoreStatus is a completed restore from a Backup: the Datastore controller writes it once the restored data is cleaned up and a full snapshot of it is in the store.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -822,10 +781,8 @@ snapshot of it is in the store.
 
 ### UIDReference
 
-UIDReference names an object in the same namespace by its name and the one
-object that had that name, since a name can be taken again and a UID never;
-the object may be gone. A field that holds one is named fooRef, as the API
-conventions name a reference to another object.
+UIDReference names an object in the same namespace by its name and the one object that had that name, since a name can be taken again and a UID never; the object may be gone.
+A field that holds one is named fooRef, as the API conventions name a reference to another object.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -834,9 +791,7 @@ conventions name a reference to another object.
 
 ### MemberRestoreStatus
 
-MemberRestoreStatus is a member of the dedicated etcd that came back with a
-new data life: restored by etcd-backup-restore from the store's snapshots,
-at the revision of the last delta snapshot, or started empty.
+MemberRestoreStatus is a member of the dedicated etcd that came back with a new data life: restored by etcd-backup-restore from the store's snapshots, at the revision of the last delta snapshot, or started empty.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -896,11 +851,10 @@ MaintenanceStatus is the maintenance Lodia was asked for and did.
 
 ## DatastoreClass
 
-DatastoreClass is how a dedicated etcd is built. The class annotated
-lodia.io/is-default-class: "true" serves ControlPlanes that name none. An
-edit of etcd, backup or placement restarts the etcd of every ControlPlane
-on the class, each in its maintenance window. New credentials reach them at
-once and restart nothing.
+DatastoreClass is how a dedicated etcd is built.
+The class annotated lodia.io/is-default-class: "true" serves ControlPlanes that name none.
+An edit of etcd, backup or placement restarts the etcd of every ControlPlane on the class, each in its maintenance window.
+New credentials reach them at once and restart nothing.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -908,8 +862,7 @@ once and restart nothing.
 
 ### DatastoreClassSpec
 
-DatastoreClassSpec describes a dedicated etcd. Members follow the
-ControlPlane: one, or three with high availability.
+DatastoreClassSpec describes a dedicated etcd. Members follow the ControlPlane: one, or three with high availability.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -933,8 +886,7 @@ EtcdSettings configure etcd members.
 
 ### CronSchedule
 
-CronSchedule is a cron expression both etcd-druid and the backup sidecar
-accept.
+CronSchedule is a cron expression both etcd-druid and the backup sidecar accept.
 
 ### EtcdStorage
 
@@ -989,9 +941,8 @@ BackupRetention is how many snapshots are kept.
 
 ## KubeconfigRequest
 
-KubeconfigRequest asks for a short-lived kubeconfig in a user's name for the
-request's public key, whoever made it. Lodia answers in status and deletes
-the request at its deadline.
+KubeconfigRequest asks for a short-lived kubeconfig in a user's name for the request's public key, whoever made it.
+Lodia answers in status and deletes the request at its deadline.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -1000,8 +951,7 @@ the request at its deadline.
 
 ### KubeconfigRequestSpec
 
-KubeconfigRequestSpec is whose access to which ControlPlane is asked for,
-with which key, and for how long.
+KubeconfigRequestSpec is whose access to which ControlPlane is asked for, with which key, and for how long.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -1013,12 +963,7 @@ with which key, and for how long.
 
 ### KubeconfigAccess
 
-KubeconfigAccess is what a KubeconfigRequest's certificate carries beyond the
-user lodia:user:&lt;username&gt;: ClusterAdmin the group lodia:cluster-admins, for
-which the admission policy requires create on controlplanes/adminkubeconfig
-for the ControlPlane, and View the group lodia:viewers, with the user
-lodia:viewer:&lt;username&gt; instead, for which it requires create on
-controlplanes/viewerkubeconfig; neither permission admits the other level.
+KubeconfigAccess is what a KubeconfigRequest's certificate carries beyond the user lodia:user:&lt;username&gt;: ClusterAdmin the group lodia:cluster-admins, for which the admission policy requires create on controlplanes/adminkubeconfig for the ControlPlane, and View the group lodia:viewers, with the user lodia:viewer:&lt;username&gt; instead, for which it requires create on controlplanes/viewerkubeconfig; neither permission admits the other level.
 
 | Value | |
 | --- | --- |
@@ -1027,8 +972,7 @@ controlplanes/viewerkubeconfig; neither permission admits the other level.
 
 ### KubeconfigRequestStatus
 
-KubeconfigRequestStatus is the issued kubeconfig. The kubeconfig request
-reconciler of the PKI controller writes it.
+KubeconfigRequestStatus is the issued kubeconfig. The kubeconfig request reconciler of the PKI controller writes it.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -1038,10 +982,8 @@ reconciler of the PKI controller writes it.
 
 ## Backup
 
-Backup is a sealed copy of a ControlPlane's etcd in the DatastoreClass's
-store, from which a new ControlPlane can start, and replace its source. It
-outlives its source. The copy is restored only through this object, and
-goes with it from an S3-compatible store.
+Backup is a sealed copy of a ControlPlane's etcd in the DatastoreClass's store, from which a new ControlPlane can start, and replace its source.
+It outlives its source. The copy is restored only through this object, and goes with it from an S3-compatible store.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -1058,8 +1000,8 @@ BackupSpec names the ControlPlane to snapshot.
 
 ### BackupStatus
 
-BackupStatus is the copy's progress, what it was taken of, and where it
-is. The backup reconciler of the Datastore controller writes it.
+BackupStatus is the copy's progress, what it was taken of, and where it is.
+The backup reconciler of the Datastore controller writes it.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -1087,9 +1029,8 @@ BackupSnapshotLocation is where a Backup's copy is.
 
 ### StoreSecretFields
 
-StoreSecretFields are the keys of a store's credentials Secret that name
-the store rather than authenticate to it, as etcd-backup-restore reads
-them; an absent key stays unset. Each is one provider's.
+StoreSecretFields are the keys of a store's credentials Secret that name the store rather than authenticate to it, as etcd-backup-restore reads them; an absent key stays unset.
+Each is one provider's.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -1104,11 +1045,7 @@ them; an absent key stays unset. Each is one provider's.
 
 ### BackupSeal
 
-BackupSeal is the seal of a Backup: before the copy, the backup
-reconciler puts the key /lodia.io/backups/&lt;Backup UID&gt; into the source's
-etcd and copies only once a full snapshot reached its revision, and a
-restore proves it came from this Backup, and holds the source's data at
-least up to it, by finding the key.
+BackupSeal is the seal of a Backup: before the copy, the backup reconciler puts the key /lodia.io/backups/&lt;Backup UID&gt; into the source's etcd and copies only once a full snapshot reached its revision, and a restore proves it came from this Backup, and holds the source's data at least up to it, by finding the key.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -1117,10 +1054,8 @@ least up to it, by finding the key.
 
 ## CredentialRotation
 
-CredentialRotation asks for one credential of a ControlPlane to be replaced,
-and records how the replacement stands. The PKI controller replaces it from
-its own Secrets, which hold what was asked, so a replacement that has
-started runs to its end whatever becomes of the object.
+CredentialRotation asks for one credential of a ControlPlane to be replaced, and records how the replacement stands.
+The PKI controller replaces it from its own Secrets, which hold what was asked, so a replacement that has started runs to its end whatever becomes of the object.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -1129,11 +1064,8 @@ started runs to its end whatever becomes of the object.
 
 ### CredentialRotationSpec
 
-CredentialRotationSpec is which credential of which ControlPlane is
-replaced, who asked, and how long the old credential stays trusted. Only the
-grace changes after creation, and only downwards; the whole spec stays as it
-is once Ready is True or its reason is Completing, ControlPlaneNotFound,
-PolicyNotEnforced, RecordLost or RotationInProgress.
+CredentialRotationSpec is which credential of which ControlPlane is replaced, who asked, and how long the old credential stays trusted.
+Only the grace changes after creation, and only downwards; the whole spec stays as it is once Ready is True or its reason is Completing, ControlPlaneNotFound, PolicyNotEnforced, RecordLost or RotationInProgress.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -1145,10 +1077,7 @@ PolicyNotEnforced, RecordLost or RotationInProgress.
 
 ### RotationCredential
 
-RotationCredential is the credential a CredentialRotation replaces: ClientCA
-is the CA that signs the identities the tenant's API server trusts, the
-admin kubeconfig and Lodia's own clients among them; KubeconfigRequestCA is
-the CA that signs the certificates of KubeconfigRequests and nothing else.
+RotationCredential is the credential a CredentialRotation replaces: ClientCA is the CA that signs the identities the tenant's API server trusts, the admin kubeconfig and Lodia's own clients among them; KubeconfigRequestCA is the CA that signs the certificates of KubeconfigRequests and nothing else.
 
 | Value | |
 | --- | --- |
@@ -1157,8 +1086,7 @@ the CA that signs the certificates of KubeconfigRequests and nothing else.
 
 ### KubeletCertificates
 
-KubeletCertificates says whether the kubelet signers of the old client CA
-are kept past it, certified again by the new one, or leave with it.
+KubeletCertificates says whether the kubelet signers of the old client CA are kept past it, certified again by the new one, or leave with it.
 
 | Value | |
 | --- | --- |
@@ -1167,8 +1095,7 @@ are kept past it, certified again by the new one, or leave with it.
 
 ### CredentialRotationStatus
 
-CredentialRotationStatus is where the rotation stands. The PKI controller
-writes it.
+CredentialRotationStatus is where the rotation stands. The PKI controller writes it.
 
 | Field | Type | |
 | --- | --- | --- |

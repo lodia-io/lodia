@@ -1,5 +1,4 @@
-# kube-proxy as kubeadm v1.35.0 deploys it (cmd/kubeadm/app/phases/addons/proxy;
-# Apache-2.0), with metrics and health on loopback.
+# kube-proxy as kubeadm v1.35.0 deploys it (cmd/kubeadm/app/phases/addons/proxy; Apache-2.0), with metrics and health on loopback.
 apiVersion: v1
 kind: ServiceAccount
 metadata:

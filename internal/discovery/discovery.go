@@ -1,12 +1,9 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package discovery holds what the operator and lodia-tunnel's discovery
-// server share of a tenant's public OIDC discovery: the base URL its issuer is
-// published under, the two documents rendered from its key set and checked
-// before they are served, and the test of the admission policy that guards
-// their writes. It links neither controller-runtime nor client-go's typed
-// clients, which would grow lodia-tunnel.
+// Package discovery is what the operator and lodia-tunnel's discovery server share of a tenant's public OIDC discovery
+// (docs/decisions/public-discovery.md).
+// It links neither controller-runtime nor client-go's typed clients, which would grow lodia-tunnel.
 package discovery
 
 import (
@@ -26,34 +23,25 @@ import (
 )
 
 const (
-	// ConfigurationPath and JWKSPath are kube-apiserver's paths of the two
-	// documents under an issuer
+	// The paths are kube-apiserver's
 	// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/serviceaccount/openidmetadata.go#L37-L47).
 	ConfigurationPath = "/.well-known/openid-configuration"
 	JWKSPath          = "/openid/v1/jwks"
 
-	// ConfigurationKey and JWKSKey hold the two documents in a ConfigMap.
+	// The keys of the two documents in a ConfigMap.
 	ConfigurationKey = "openid-configuration"
 	JWKSKey          = "jwks"
 
-	// ControlPlaneLabel and ControlPlaneUIDLabel are api/v1alpha1's, which a
-	// test pins: lodia-tunnel does not import the API package.
-	ControlPlaneLabel    = "lodia.io/control-plane"
-	ControlPlaneUIDLabel = "lodia.io/control-plane-uid"
-	// ControlPlaneNamespaceLabel on a documents' ConfigMap names the namespace
-	// of its ControlPlane.
+	// The first two are api/v1alpha1's, which lodia-tunnel does not import. A test holds them equal.
+	ControlPlaneLabel          = "lodia.io/control-plane"
+	ControlPlaneUIDLabel       = "lodia.io/control-plane-uid"
 	ControlPlaneNamespaceLabel = "lodia.io/control-plane-namespace"
 
-	// maxURLLength leaves room for "/" and a UID of 36 characters within the
-	// 255 an AWS IAM OIDC provider's URL may hold.
+	// maxURLLength is the 255 characters that an AWS IAM OIDC provider's URL may have, less "/" and a UID.
 	maxURLLength = 218
 )
 
-// ValidateURL says why raw is no base URL of the public discovery, nil when it
-// is one: https, a lowercase DNS host without a port or userinfo, and a path,
-// if any, of segments of unreserved characters that are neither empty, "." nor
-// "..", so that path.Clean leaves it as it is and no query, fragment or
-// trailing "/" follows.
+// ValidateURL takes https, a DNS name without a port, and only a path that neither path.Clean nor percent-encoding would change.
 func ValidateURL(raw string) error {
 	if len(raw) > maxURLLength {
 		return fmt.Errorf("%d characters, more than %d", len(raw), maxURLLength)
@@ -85,7 +73,7 @@ func ValidateURL(raw string) error {
 	return nil
 }
 
-// reserved reports a rune outside RFC 3986's unreserved characters.
+// reserved is all but RFC 3986's unreserved characters.
 func reserved(r rune) bool {
 	switch {
 	case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
@@ -99,12 +87,11 @@ func Issuer(url, uid string) string {
 	return url + "/" + uid
 }
 
-// JWKSURI is the URL of an issuer's key set, without the issuer's trailing /.
 func JWKSURI(issuer string) string {
 	return strings.TrimSuffix(issuer, "/") + JWKSPath
 }
 
-// configuration holds what kube-apiserver's discovery document holds
+// configuration is kube-apiserver's discovery document
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/serviceaccount/openidmetadata.go#L198-L235).
 type configuration struct {
 	Issuer        string   `json:"issuer"`
@@ -114,8 +101,6 @@ type configuration struct {
 	SigningAlgs   []string `json:"id_token_signing_alg_values_supported"`
 }
 
-// Render returns the ConfigMap data of the two documents kube-apiserver serves
-// for the issuer and the set's keys.
 func Render(issuer string, set *sakeys.Set) (map[string]string, error) {
 	keys := jose.JSONWebKeySet{Keys: make([]jose.JSONWebKey, len(set.Keys))}
 	var algs []string
@@ -141,7 +126,7 @@ func Render(issuer string, set *sakeys.Set) (map[string]string, error) {
 	return map[string]string{ConfigurationKey: string(doc), JWKSKey: string(jwks)}, nil
 }
 
-// publicMembers are the members of a JWK of a public RSA or ECDSA key.
+// publicMembers are those of a public RSA or ECDSA key's JWK. A private key is refused for a member that is not here.
 type publicMembers struct {
 	Use string `json:"use"`
 	Kty string `json:"kty"`
@@ -154,10 +139,7 @@ type publicMembers struct {
 	E   string `json:"e"`
 }
 
-// Refusal says why cm is no ConfigMap of documents to serve under the base
-// URL url, empty when it may be one: one being deleted, one whose name, UID
-// label and issuer disagree, one without the namespace label, and one whose
-// documents fail the checks.
+// Refusal says why the discovery server does not serve cm, empty when it may.
 func Refusal(cm *corev1.ConfigMap, url string) string {
 	switch {
 	case cm.DeletionTimestamp != nil:
@@ -173,10 +155,6 @@ func Refusal(cm *corev1.ConfigMap, url string) string {
 	return ""
 }
 
-// Check says why the documents of data are not ones to serve for the issuer,
-// nil when they are: the discovery document names the issuer and its key
-// set's URL, and every key of the set is a public key the signer could sign
-// with, under its algorithm.
 func Check(data map[string]string, issuer string) error {
 	var doc configuration
 	if err := json.Unmarshal([]byte(data[ConfigurationKey]), &doc); err != nil {

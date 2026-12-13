@@ -1,8 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package restore holds what more than one controller reads to restore a
-// ControlPlane and to release it (docs/decisions/restore-replaces-the-source.md).
+// Package restore holds what more than one controller reads to restore a ControlPlane and to release it
+// (docs/decisions/restore-replaces-the-source.md).
 package restore
 
 import (
@@ -17,9 +17,8 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// Source returns the ControlPlane in cp's namespace, being deleted or not,
-// with the UID of the source cp's completed restore replaces; nil while the
-// restore is not complete or once no such ControlPlane exists.
+// Source is the ControlPlane that cp replaces, also while that one is being deleted.
+// It is nil until cp's restore is complete.
 func Source(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane) (*lodiav1alpha1.ControlPlane, error) {
 	if cp.Status.Restore == (lodiav1alpha1.RestoreStatus{}) {
 		return nil, nil
@@ -36,9 +35,7 @@ func Source(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.Control
 	return nil, nil
 }
 
-// Final says whether a Backup's Ready says the backup reconciler is done with
-// it: a ControlPlane gone once the Backup started counts, one that never
-// existed is awaited.
+// Final says whether the backup reconciler is done with a Backup that failed.
 func Final(backup *lodiav1alpha1.Backup, ready *metav1.Condition) bool {
 	if ready == nil || ready.Status != metav1.ConditionFalse {
 		return false
@@ -47,15 +44,14 @@ func Final(backup *lodiav1alpha1.Backup, ready *metav1.Condition) bool {
 	case lodiav1alpha1.ReasonNoBackupStore, lodiav1alpha1.ReasonFailed:
 		return true
 	case lodiav1alpha1.ReasonControlPlaneNotFound:
+		// A Backup that has not started waits for its ControlPlane.
 		return backup.Status.StartTime != nil
 	}
 	return false
 }
 
-// Failed says whether a Backup's Ready is one no restore waits for, so that
-// Datastore and PKI both tell a person to restore another Backup: Final, a
-// seal lost, or, until a person or the backup reconciler removes it, an
-// object the Backup writes that another controls.
+// Failed says whether Datastore and PKI stop waiting for a Backup and ask a person to restore another.
+// An object of another owner's is enough for that, although the Backup goes on once that object is gone.
 func Failed(backup *lodiav1alpha1.Backup, ready *metav1.Condition) bool {
 	if Final(backup, ready) {
 		return true
@@ -64,8 +60,6 @@ func Failed(backup *lodiav1alpha1.Backup, ready *metav1.Condition) bool {
 		(ready.Reason == lodiav1alpha1.ReasonSealLost || ready.Reason == lodiav1alpha1.ReasonObjectsControlledElsewhere)
 }
 
-// RestoresOf maps a Backup to the ControlPlanes of its namespace that name it
-// in restoreFrom.
 func RestoresOf(reader client.Reader) handler.MapFunc {
 	return func(ctx context.Context, backup client.Object) []reconcile.Request {
 		list := &lodiav1alpha1.ControlPlaneList{}

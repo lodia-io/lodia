@@ -1,14 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package auditcopy copies the audit events kube-apiserver writes to its log
-// file, and to the backups its rotation renames that file to, onto an output:
-// lodia-tunnel audit, the native sidecar audit of an audited API server pod.
-// It copies each line byte for byte and never parses one, since an event
-// holds a request's body as it came; reads the files in the order
-// kube-apiserver wrote them, each to its end through the descriptor it holds;
-// and writes a record of its own kind, an AuditGap, where events may be
-// missing.
+// Package auditcopy copies kube-apiserver's audit log and its backups to an output, in the order in which they were written
+// (docs/decisions/audit.md).
 package auditcopy
 
 import (
@@ -26,16 +20,11 @@ import (
 )
 
 const (
-	// interval is how often the copier lists the files kube-apiserver keeps
-	// and, at the end of the file it reads, looks for new lines; it sees a
-	// file unless kube-apiserver writes --audit-log-maxsize times
-	// --audit-log-maxbackup + 1 within one interval, from the file's creation
-	// to its removal.
+	// The copier misses a file only if kube-apiserver writes --audit-log-maxsize times --audit-log-maxbackup + 1 within one interval.
 	interval = 100 * time.Millisecond
 	readSize = 256 << 10
 )
 
-// The reasons of a gap record.
 const (
 	reasonNoPosition      = "NoPosition"
 	reasonFileRemoved     = "FileRemoved"
@@ -43,8 +32,7 @@ const (
 	reasonCutLine         = "CutLine"
 )
 
-// gapRecord is the line the copier writes where events may be missing;
-// a collector tells it from an event by the line's start.
+// gapRecord begins with its kind, by which a collector tells the line from an event.
 type gapRecord struct {
 	Kind       string `json:"kind"`
 	APIVersion string `json:"apiVersion"`
@@ -52,7 +40,6 @@ type gapRecord struct {
 	Message    string `json:"message"`
 }
 
-// Copier copies kube-apiserver's audit log file and its backups to an output.
 type Copier struct {
 	file     string
 	position string
@@ -60,7 +47,7 @@ type Copier struct {
 	interval time.Duration
 
 	mu   sync.Mutex
-	seen []file // the file read, then the log files seen after it, oldest first
+	seen []file // the file being read, then those seen after it, oldest first
 	wake chan struct{}
 
 	known map[string]file // the files the last listing named, by path
@@ -71,15 +58,11 @@ type Copier struct {
 	buf    []byte
 }
 
-// New returns a copier of file, kube-apiserver's audit log, and of the
-// backups beside it, to out, which saves its position in position.
 func New(file, position string, out io.Writer) *Copier {
 	return &Copier{file: file, position: position, out: out, interval: interval, wake: make(chan struct{}, 1), buf: make([]byte, 0, readSize)}
 }
 
-// Run copies until ctx is done, then copies every file to its end and
-// returns nil; it returns early only on an error reading a file or writing
-// the output.
+// Run copies until ctx is done, and then every file to its end.
 func (c *Copier) Run(ctx context.Context) error {
 	due, err := c.resume()
 	if err != nil {
@@ -88,13 +71,8 @@ func (c *Copier) Run(ctx context.Context) error {
 	return c.follow(ctx, due)
 }
 
-// resume decides where copying starts and the gap record due there, and
-// writes nothing, so that the files are recorded before the output can
-// block: after the line its saved position names, at the next file kept when
-// rotation has removed that file, or, without a position it can use, at the
-// oldest file kept, with a gap record when a file holds a line. A gap record
-// saved with the position, which the last copier was writing, comes before
-// the one it returns. Nothing it finds makes it fail.
+// resume finds where to start and the gap record due there.
+// It writes nothing, since the output can block before record has begun to see the files.
 func (c *Copier) resume() (gapRecord, error) {
 	kept, err := c.kept(false)
 	if err != nil {
@@ -189,9 +167,7 @@ func (c *Copier) follow(ctx context.Context, due gapRecord) error {
 	}
 }
 
-// record records the files kube-apiserver keeps as they appear, in a
-// goroutine of its own, so that a blocked output cannot keep it from seeing a
-// file before rotation removes it.
+// record has a goroutine of its own, so that a blocked output cannot keep it from seeing a file before rotation removes it.
 func (c *Copier) record(ctx context.Context, done chan<- struct{}) {
 	defer close(done)
 	tick := time.NewTicker(c.interval)
@@ -206,7 +182,6 @@ func (c *Copier) record(ctx context.Context, done chan<- struct{}) {
 	}
 }
 
-// poll records the kept files newer than every one seen.
 func (c *Copier) poll(final bool) {
 	kept, err := c.kept(final)
 	if err != nil {
@@ -225,16 +200,13 @@ func (c *Copier) poll(final bool) {
 	}
 }
 
-// followed tells whether a file was seen after the one held, so that no
-// later write will end the one held.
+// followed says that a later file was seen, so that nothing more is written to the one held.
 func (c *Copier) followed() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.seen) > 1
 }
 
-// open opens the oldest file seen that rotation has not removed, writing one
-// gap record that names the removed files before it.
 func (c *Copier) open() error {
 	due, err := c.next(false)
 	if err != nil {
@@ -243,10 +215,7 @@ func (c *Copier) open() error {
 	return c.begin(due)
 }
 
-// next holds the oldest file seen that rotation has not removed and returns
-// the gap record due for the removed files before it. Resuming, it knows only
-// the files its saved position names, and rotation may have removed files
-// written after them that it never saw.
+// next holds the oldest file seen that rotation has left, and returns the gap record due for those before it.
 func (c *Copier) next(resuming bool) (gapRecord, error) {
 	var removed []string
 	for {
@@ -275,20 +244,15 @@ func (c *Copier) next(resuming bool) (gapRecord, error) {
 	if len(removed) > 1 {
 		files, copied = fmt.Sprintf("%d files", len(removed)), "they were copied to their end"
 	}
+	// Rotation may also have removed files that no copier saw.
 	if resuming {
 		files = "at least " + files
 	}
 	return gapRecord{Reason: reasonFileRemoved, Message: fmt.Sprintf("kube-apiserver's rotation removed %s, last seen as %s, before %s; events may be missing here", files, strings.Join(removed, ", "), copied)}, nil
 }
 
-// begin writes the gap record due where copying starts, if any, and saves
-// the position at the file it reads next, at its start unless it holds that
-// file already. It saves the record with that position before it writes it,
-// and the position alone after, so that a restart writes that record again,
-// the same bytes, and never another in its place, unless no file is left to
-// save it with: when rotation or a node's crash took every file seen and not
-// read to its end, or a drain read the last one to its end, save keeps the
-// older position, from which a restart derives a record of its own or none.
+// begin saves the gap record before it writes it, and the position alone after, so that a restart writes the same record again and never another in its place.
+// Without a file left to save it with, save keeps the older position, and a restart writes a record of its own or none.
 func (c *Copier) begin(due gapRecord) error {
 	if due.Reason != "" {
 		due.Kind, due.APIVersion = "AuditGap", "lodia.io/v1alpha1"
@@ -306,7 +270,6 @@ func (c *Copier) begin(due gapRecord) error {
 	return nil
 }
 
-// writeDue writes the gap record due, which the saved position holds.
 func (c *Copier) writeDue() error {
 	if _, err := c.out.Write(append(c.due, '\n')); err != nil {
 		return err
@@ -321,9 +284,8 @@ func (c *Copier) pop() {
 	c.mu.Unlock()
 }
 
-// copy reads what the held file has past the bytes kept and writes every
-// whole line kept, then saves the position after them; it tells whether it
-// read anything.
+// copy reads as much of the held file as the buffer takes, writes the whole lines of it, and says whether it read anything.
+// So the file is at its end only once a call has read nothing.
 func (c *Copier) copy() (bool, error) {
 	if len(c.buf) == cap(c.buf) {
 		c.buf = slices.Grow(c.buf, cap(c.buf))
@@ -348,10 +310,7 @@ func (c *Copier) copy() (bool, error) {
 	return true, nil
 }
 
-// finish reads the held file, which no later write will end, to its end, and
-// begins the next file at its start, with a gap record in place of a line cut
-// before the end, so that a restart never names as removed a file it read to
-// its end.
+// finish reads the held file to its end and begins the next one, so that a restart never names as removed a file that was read to its end.
 func (c *Copier) finish() error {
 	for {
 		read, err := c.copy()

@@ -9,8 +9,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// redirectStderr points file descriptor 2 at the file at path, so that what
-// the process and Go's runtime write to stderr lands there.
+// redirectStderr takes file descriptor 2 and not os.Stderr, since Go's runtime writes a panic there.
 func redirectStderr(path string) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {

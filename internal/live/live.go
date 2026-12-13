@@ -1,20 +1,10 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package live reads a writer's own conditions, Datastore's status.datastore,
-// status.snapshots, status.restore and status.memberRestore with
-// status.components, which it
-// ends MemberRestored on, Workloads' status.components and status.endpoint
-// with status.memberRestore and status.serviceAccount, which it renders from,
-// the rehearsal's status.rehearsal with status.serviceAccount, Tenant's status.addons with status.components,
-// which it renders from, PKI's
-// status.credentials and Health's status.nodes and status.health,
-// and for Lifecycle's decisions the whole object, as the API server holds
-// them, for the waits and keeps docs/decisions/independent-controllers.md
-// names. A read fails when the API
-// server holds another object under the name, as when the cache still holds a
-// deleted predecessor, so that the pass is retried once the cache has caught
-// up.
+// Package live reads from the API server what a writer decides from in a ControlPlane's status, since the cache can be behind the writer's own last write
+// (docs/decisions/independent-controllers.md).
+// The reader must not be a cache.
+// A read fails while the cache still holds a deleted predecessor of the name, and the pass is tried again.
 package live
 
 import (
@@ -27,24 +17,17 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// Object returns the whole of cp as the API server holds it, read through
-// reader, which must not be a cache.
 func Object(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane) (*lodiav1alpha1.ControlPlane, error) {
 	return conditions(ctx, reader, cp, nil)
 }
 
-// Conditions replaces cp's conditions of the given types with the API
-// server's, read through reader, which must not be a cache.
 func Conditions(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane, conditionTypes ...string) error {
 	_, err := conditions(ctx, reader, cp, conditionTypes)
 	return err
 }
 
-// Datastore replaces cp's status.datastore, status.snapshots, status.restore,
-// status.memberRestore, status.components and its conditions of the given
-// types with the API server's, read through reader, which must not be a
-// cache, and returns the resourceVersion of that read, which it leaves out of
-// cp: cp's own stays the cached copy's.
+// Datastore also returns the resourceVersion of its read, for a write that is decided from it.
+// cp keeps its own, since the rest of it is still the cached copy.
 func Datastore(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane, conditionTypes ...string) (string, error) {
 	current, err := conditions(ctx, reader, cp, conditionTypes)
 	if err != nil {
@@ -54,10 +37,6 @@ func Datastore(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.Cont
 	return current.ResourceVersion, nil
 }
 
-// Components replaces cp's status.components, status.endpoint,
-// status.memberRestore, status.serviceAccount and its conditions of the given
-// types with the API server's, read through reader, which must not be a
-// cache.
 func Components(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane, conditionTypes ...string) error {
 	current, err := conditions(ctx, reader, cp, conditionTypes)
 	if err != nil {
@@ -67,9 +46,6 @@ func Components(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.Con
 	return nil
 }
 
-// Rehearsal replaces cp's status.rehearsal, status.serviceAccount, which the
-// copy renders from, and its conditions of the given types with the API
-// server's, read through reader, which must not be a cache.
 func Rehearsal(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane, conditionTypes ...string) error {
 	current, err := conditions(ctx, reader, cp, conditionTypes)
 	if err != nil {
@@ -79,9 +55,6 @@ func Rehearsal(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.Cont
 	return nil
 }
 
-// Addons replaces cp's status.addons, status.components and its conditions of
-// the given types with the API server's, read through reader, which must not
-// be a cache.
 func Addons(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane, conditionTypes ...string) error {
 	current, err := conditions(ctx, reader, cp, conditionTypes)
 	if err != nil {
@@ -91,8 +64,6 @@ func Addons(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.Control
 	return nil
 }
 
-// Credentials replaces cp's status.credentials and its conditions of the given
-// types with the API server's, read through reader, which must not be a cache.
 func Credentials(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane, conditionTypes ...string) error {
 	current, err := conditions(ctx, reader, cp, conditionTypes)
 	if err != nil {
@@ -102,9 +73,6 @@ func Credentials(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.Co
 	return nil
 }
 
-// Nodes replaces cp's status.nodes, status.health and its conditions of the
-// given types with the API server's, read through reader, which must not be a
-// cache.
 func Nodes(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane, conditionTypes ...string) error {
 	current, err := conditions(ctx, reader, cp, conditionTypes)
 	if err != nil {

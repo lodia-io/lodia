@@ -1,8 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package signer implements kube-apiserver's external ServiceAccount token
-// signer (KEP-740) on a Unix socket, serving the keys of a mounted Secret.
+// Package signer is kube-apiserver's external signer of ServiceAccount tokens
+// (docs/decisions/tokens-signed-by-a-sidecar.md).
 package signer
 
 import (
@@ -25,8 +25,6 @@ import (
 	externaljwtv1 "k8s.io/externaljwt/apis/v1"
 )
 
-// Signer signs with the key set it last loaded from its directory and keeps
-// that set when a later version of the directory does not load.
 type Signer struct {
 	externaljwtv1.UnimplementedExternalJWTSignerServer
 
@@ -37,20 +35,16 @@ type Signer struct {
 	current            atomic.Pointer[keySet]
 }
 
-// New returns a Signer for the keys in dir; it has no key set until Reload or
-// Watch loads one.
 func New(dir string, maxTokenExpiration, refreshHint time.Duration, log *slog.Logger) *Signer {
 	return &Signer{dir: dir, maxTokenExpiration: maxTokenExpiration, refreshHint: refreshHint, log: log}
 }
 
-// Ready reports whether a key set has loaded. It stays true when a later one
-// does not: every replica reads the same Secret, so to fail here would take
-// every API server out at once.
+// Ready stays true when a later key set does not load.
+// Every replica reads the same Secret, so to fail here would take every API server out at once.
 func (s *Signer) Ready() bool {
 	return s.current.Load() != nil
 }
 
-// Reload reads the directory and serves its key set if it loads.
 func (s *Signer) Reload() {
 	next, err := loadKeySet(s.dir)
 	if err != nil {
@@ -69,8 +63,6 @@ func (s *Signer) Reload() {
 	s.log.Info("key set loaded", "signing", next.signingKID, "keys", next.kids())
 }
 
-// Watch loads the directory, then reloads it whenever it changes, until ctx
-// is done.
 func (s *Signer) Watch(ctx context.Context) error {
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
@@ -93,8 +85,6 @@ func (s *Signer) Watch(ctx context.Context) error {
 	}
 }
 
-// Listen replaces whatever file is at path with a Unix socket only its owner
-// can connect to.
 func Listen(path string) (net.Listener, error) {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -110,7 +100,6 @@ func Listen(path string) (net.Listener, error) {
 	return lis, nil
 }
 
-// Serve serves gRPC on lis until ctx is done, then stops gracefully.
 func (s *Signer) Serve(ctx context.Context, lis net.Listener) error {
 	srv := grpc.NewServer()
 	externaljwtv1.RegisterExternalJWTSignerServer(srv, s)
@@ -132,8 +121,7 @@ func (s *Signer) Sign(_ context.Context, req *externaljwtv1.SignJWTRequest) (*ex
 	if set == nil {
 		return nil, status.Error(codes.Unavailable, "no key set loaded")
 	}
-	// Strict decoding accepts only the canonical encoding, which is the one
-	// go-jose re-encodes, so the signed claims are the received ones byte for byte.
+	// Strict takes only the canonical encoding, which go-jose writes again, so that the signed claims are the received ones byte for byte.
 	payload, err := base64.RawURLEncoding.Strict().DecodeString(req.GetClaims())
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "claims are not unpadded base64url: %v", err)

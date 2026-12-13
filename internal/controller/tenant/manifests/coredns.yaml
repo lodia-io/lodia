@@ -1,5 +1,4 @@
-# CoreDNS as kubeadm v1.35.0 deploys it (cmd/kubeadm/app/phases/addons/dns;
-# Apache-2.0).
+# CoreDNS as kubeadm v1.35.0 deploys it (cmd/kubeadm/app/phases/addons/dns; Apache-2.0).
 apiVersion: v1
 kind: ServiceAccount
 metadata:

@@ -1,6 +1,5 @@
-# What kubeadm join reads and the permissions it uses, named and shaped as
-# kubeadm v1.35.0 writes them (cmd/kubeadm/app/phases/bootstraptoken,
-# phases/uploadconfig, phases/kubelet; Apache-2.0).
+# What kubeadm join reads, and the permissions that it uses, as kubeadm v1.35.0 writes them
+# (cmd/kubeadm/app/phases/bootstraptoken, phases/uploadconfig, phases/kubelet; Apache-2.0).
 apiVersion: v1
 kind: ConfigMap
 metadata:

@@ -72,18 +72,14 @@ const (
 
 var components = []string{apiServer, controllerManager, scheduler}
 
-// tenantsLogged are the containers whose log carries a string a tenant
-// chooses raw, a newline and a forged klog line among them: kube-apiserver
-// writes the error of a tenant's webhook
+// tenantsLogged are the containers whose log holds a tenant's text raw, so that a klog line in it can be forged.
+// They run with the policy File, and since none writes that file, the kubelet never shows their log as a message.
+// The API server logs the error of a tenant's webhook
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/validating/dispatcher.go#L205-L217),
-// kube-controller-manager the events of its endpointslice controller, whose
-// messages hold the API server's errors
-// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/endpointslice/endpointslice_controller.go#L275,
-// https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/client-go/tools/record/event.go#L380-L385),
-// and konnectivity-server a Lease of the tenant's kube-public whole
+// the controller manager events with the API server's errors
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controller/endpointslice/endpointslice_controller.go#L275, https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/client-go/tools/record/event.go#L380-L385),
+// and konnectivity-server a whole Lease of the tenant's
 // (https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.37.2/pkg/util/leases.go#L33).
-// Each runs with the termination message policy File and writes no
-// termination file, so the kubelet never turns its log into a message.
 var tenantsLogged = []string{apiServer, controllerManager, "konnectivity-server"}
 
 func messagePolicy(container string) corev1.TerminationMessagePolicy {
@@ -93,15 +89,15 @@ func messagePolicy(container string) corev1.TerminationMessagePolicy {
 	return corev1.TerminationMessageFallbackToLogsOnError
 }
 
-// restartOnly are the PKI Secrets whose renewal rolls a component: what it
-// reads once at start. The component reloads the rest.
+// restartOnly are PKI's Secrets that a component reads only when it starts, so that a renewal has to restart it.
+// It reloads the others.
 var restartOnly = map[string][]lodiav1alpha1.Secret{
 	apiServer:         {lodiav1alpha1.EtcdCASecret, lodiav1alpha1.KonnectivityServerSecret},
 	controllerManager: {lodiav1alpha1.CABundleSecret},
 }
 
-// anonymousPaths are what kubeadm join reads before it has credentials, and
-// the health paths.
+// anonymousPaths are all that the API server answers without credentials.
+// `kubeadm join` reads cluster-info before it has any.
 var anonymousPaths = []string{"/healthz", "/livez", contract.APIServerReadyzPath, "/api/v1/namespaces/kube-public/configmaps/cluster-info"}
 
 func deploymentName(cp, component string) string { return cp + "-" + component }
@@ -156,13 +152,10 @@ func service(cp *lodiav1alpha1.ControlPlane) *corev1.Service {
 	return svc
 }
 
-// konnectivityService is konnectivity-server's Service over the API server's
-// pods, which publishes a pod before it is ready, so that the agents reach a
-// new pod's konnectivity-server while its kube-apiserver waits for them, and
-// the API server's Service follows readiness alone.
 func konnectivityService(cp *lodiav1alpha1.ControlPlane) *corev1.Service {
 	svc := podService(cp, lodiav1alpha1.KonnectivityServiceName(cp.Name),
 		corev1.ServicePort{Name: "konnectivity", Protocol: corev1.ProtocolTCP, Port: konnectivityPort, TargetPort: intstr.FromString("konnectivity")})
+	// The agents have to reach a new pod while its kube-apiserver waits for them.
 	svc.Spec.PublishNotReadyAddresses = true
 	if lb := cp.Spec.Endpoint.LoadBalancer; lb != nil && lb.Konnectivity != nil {
 		svc.Annotations = lb.Konnectivity.Annotations
@@ -170,10 +163,7 @@ func konnectivityService(cp *lodiav1alpha1.ControlPlane) *corev1.Service {
 	return svc
 }
 
-// routes are a gateway ControlPlane's TLSRoutes, one per hostname, to its
-// port of a Service: konnectivity's to konnectivity's own, the others to the
-// API server's. The render spells out what the API server defaults, so that a
-// route read back equals its render.
+// routes spells out what the API server would fill in, so that a route read back equals its render.
 func routes(cp *lodiav1alpha1.ControlPlane) []*gatewayv1.TLSRoute {
 	gateway := cp.Spec.Endpoint.Gateway
 	var out []*gatewayv1.TLSRoute
@@ -216,15 +206,9 @@ func routes(cp *lodiav1alpha1.ControlPlane) []*gatewayv1.TLSRoute {
 
 func konnectivityRoute(cp string) string { return cp + "-konnectivity" }
 
-// konnectivityPolicy has Envoy Gateway send the konnectivity route's
-// connections to its Service's cluster IP, where kube-proxy routes on the
-// EndpointSlices' ready, which the Service sets for every API server pod:
-// Envoy Gateway drains an endpoint that is not serving, the pod not ready,
-// whatever its ready says
-// (https://github.com/envoyproxy/gateway/blob/v1.9.3/internal/gatewayapi/route.go#L3374-L3383,
-// https://github.com/envoyproxy/gateway/blob/v1.9.3/api/v1alpha1/backendtrafficpolicy_types.go#L149-L155).
-// It is merged, so that a policy of the platform's on the Gateway stays in
-// force for the route.
+// konnectivityPolicy keeps the agents' way to a pod that is not ready yet.
+// The Service marks its endpoint ready, but Envoy Gateway drains one that is not serving
+// (https://github.com/envoyproxy/gateway/blob/v1.9.3/internal/gatewayapi/route.go#L3374-L3383).
 // @todo: remove, with its write and the kind's detection, once every Envoy Gateway release still supported upstream routes on ready (envoyproxy/gateway#10729) and the gateway gate pins one (todo.md).
 func konnectivityPolicy(cp *lodiav1alpha1.ControlPlane) *envoygateway.BackendTrafficPolicy {
 	name := konnectivityRoute(cp.Name)
@@ -232,9 +216,12 @@ func konnectivityPolicy(cp *lodiav1alpha1.ControlPlane) *envoygateway.BackendTra
 		TypeMeta:   metav1.TypeMeta{APIVersion: envoygateway.GroupVersion.String(), Kind: "BackendTrafficPolicy"},
 		ObjectMeta: objectMeta(cp, name),
 		Spec: envoygateway.BackendTrafficPolicySpec{
-			TargetRefs:  []gatewayv1.LocalPolicyTargetReference{{Group: gatewayv1.GroupName, Kind: "TLSRoute", Name: gatewayv1.ObjectName(name)}},
+			TargetRefs: []gatewayv1.LocalPolicyTargetReference{{Group: gatewayv1.GroupName, Kind: "TLSRoute", Name: gatewayv1.ObjectName(name)}},
+			// To the Service's cluster IP, where kube-proxy goes by ready
+			// (https://github.com/envoyproxy/gateway/blob/v1.9.3/api/v1alpha1/backendtrafficpolicy_types.go#L149-L155).
 			RoutingType: "Service",
-			MergeType:   "StrategicMerge",
+			// So that a policy of the platform's on the Gateway stays in force.
+			MergeType: "StrategicMerge",
 		},
 	}
 }
@@ -252,9 +239,7 @@ func egressSelector() ([]byte, error) {
 	})
 }
 
-// authentication is the authentication configuration's file, in JSON with the
-// escapes of yamlsafe, which kube-apiserver reads as it reads YAML: a JWT
-// authenticator's strings may hold runes an apply's reader refuses.
+// authentication is JSON with escapes, since the strings of an authenticator may hold runes that an apply refuses.
 func authentication(jwt []apiserverv1.JWTAuthenticator) ([]byte, error) {
 	anonymous := &apiserverv1.AnonymousAuthConfig{Enabled: true}
 	for _, path := range anonymousPaths {
@@ -267,11 +252,6 @@ func authentication(jwt []apiserverv1.JWTAuthenticator) ([]byte, error) {
 	})
 }
 
-// jwtAuthenticators are the spec's JWT authenticators, each keeping its
-// identities out of the names Kubernetes and Lodia own. One on controlplane is
-// rendered with no type, which kube-apiserver dials directly as controlplane's
-// Direct would, so that the egress file needs no controlplane selection and an
-// authenticator moves between the two on a reload of this file alone.
 func jwtAuthenticators(cp *lodiav1alpha1.ControlPlane) ([]apiserverv1.JWTAuthenticator, error) {
 	settings := ptr.Deref(cp.Spec.APIServer, lodiav1alpha1.APIServer{})
 	if settings.Authentication == nil {
@@ -283,10 +263,12 @@ func jwtAuthenticators(cp *lodiav1alpha1.ControlPlane) ([]apiserverv1.JWTAuthent
 	}
 	for i := range jwt {
 		if jwt[i].Issuer.EgressSelectorType == apiserverv1.EgressSelectorControlPlane {
+			// Without a type kube-apiserver dials directly, too, so the egress file, which it reads only when it starts, needs no entry for it.
 			jwt[i].Issuer.EgressSelectorType = ""
 		} else {
 			jwt[i].Issuer.EgressSelectorType = apiserverv1.EgressSelectorCluster
 		}
+		// kube-apiserver refuses an expression that stands twice.
 		if !slices.ContainsFunc(jwt[i].UserValidationRules, func(r apiserverv1.UserValidationRule) bool { return r.Expression == reservedNames.Expression }) {
 			jwt[i].UserValidationRules = append(jwt[i].UserValidationRules, reservedNames)
 		}
@@ -294,18 +276,12 @@ func jwtAuthenticators(cp *lodiav1alpha1.ControlPlane) ([]apiserverv1.JWTAuthent
 	return jwt, nil
 }
 
-// reservedNames keeps a token from being a node, a ServiceAccount, a member
-// of system:masters or the user of a KubeconfigRequest's certificate.
+// reservedNames keeps a token from being a node, a ServiceAccount, a member of system:masters or the user of a KubeconfigRequest's certificate.
 var reservedNames = apiserverv1.UserValidationRule{
 	Expression: "!user.username.startsWith('system:') && !user.username.startsWith('lodia:') && !user.groups.exists(g, g.startsWith('system:') || g.startsWith('lodia:'))",
 	Message:    "system: and lodia: names are reserved",
 }
 
-// configMaps are the ConfigMaps of the API server and then the scheduler as
-// Workloads writes them, and as their restart hashes read them: there the
-// authentication configuration has no JWT authenticator, since kube-apiserver
-// reloads them and never the anonymous section, and the audit policy and the
-// scheduler's file, which each loads once at start, are as written.
 func configMaps(cp *lodiav1alpha1.ControlPlane) (written, hashed []*corev1.ConfigMap, err error) {
 	egress, err := egressSelector()
 	if err != nil {
@@ -319,6 +295,7 @@ func configMaps(cp *lodiav1alpha1.ControlPlane) (written, hashed []*corev1.Confi
 	if err != nil {
 		return nil, nil, err
 	}
+	// The hash leaves the JWT authenticators out: kube-apiserver reloads those, but never the anonymous section.
 	anonymous, err := authentication(nil)
 	if err != nil {
 		return nil, nil, err
@@ -341,7 +318,6 @@ func configMaps(cp *lodiav1alpha1.ControlPlane) (written, hashed []*corev1.Confi
 	return append(written, c), append(hashed, c), nil
 }
 
-// mountedBy is the component whose pods mount c, one of cp's configMaps.
 func mountedBy(cp string, c *corev1.ConfigMap) string {
 	if c.Name == cp+"-scheduler-config" {
 		return scheduler
@@ -349,13 +325,10 @@ func mountedBy(cp string, c *corev1.ConfigMap) string {
 	return apiServer
 }
 
-// audited says whether cp's API server records its requests.
 func audited(cp *lodiav1alpha1.ControlPlane) bool {
 	return cp.Spec.APIServer != nil && len(cp.Spec.APIServer.Audit.Policy.Rules) > 0
 }
 
-// named is the ConfigMap of config named cp's name and suffix, nil while none
-// is.
 func named(config []*corev1.ConfigMap, cp *lodiav1alpha1.ControlPlane, suffix string) *corev1.ConfigMap {
 	if i := slices.IndexFunc(config, func(c *corev1.ConfigMap) bool { return c.Name == cp.Name+"-"+suffix }); i >= 0 {
 		return config[i]
@@ -381,16 +354,12 @@ type rendering struct {
 	etcd        []lodiav1alpha1.HostPort
 	hashes      map[string]string
 	network     egress.Network
-	// defaults are the operator configuration's defaults.resources.
-	defaults map[string]lodiav1alpha1.Resources
-	// issuers are the ServiceAccount issuers the API server accepts, the one
-	// it signs with first.
+	defaults    map[string]lodiav1alpha1.Resources
+	// issuers begin with the one that signs.
 	issuers []string
-	// held keeps a restored ControlPlane's controller manager at 0 replicas,
-	// with the pod template it runs once released.
+	// held keeps the controller manager at 0 replicas until a restore is released.
 	held bool
-	// reduction is the time of the last reduction of the client CA bundle's
-	// trust that the API server restarts for.
+	// reduction is the time of the last loss of client trust, for which the API server restarts.
 	reduction *metav1.Time
 }
 
@@ -570,9 +539,12 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		corev1.Volume{Name: "signer-socket", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 	)
 	if audited(cp) {
+		// The sidecar that is declared last stops first, once kube-apiserver has exited, so that it has what is left of the pod's grace to copy the rest
+		// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/kuberuntime/kuberuntime_termination_order.go#L69-L92).
 		sidecars = append(sidecars, r.audit())
 		volumes = append(volumes,
 			configMapVolume("audit-policy", cp.Name+"-audit-policy"),
+			// No sizeLimit: kube-apiserver bounds its files, and a limit that they pass would evict the pod.
 			corev1.Volume{Name: "audit-log", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		)
 	}
@@ -581,16 +553,13 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		Containers:                    []corev1.Container{container},
 		Volumes:                       volumes,
 		TerminationGracePeriodSeconds: new(int64((shutdownDelay + requestTimeout + konnectivityGrace + 5*time.Second) / time.Second)),
-		// Go's resolver waits 5 s for a lost DNS query, longer than the gate's
-		// konnectivitygate.Silence.
+		// Go's resolver waits 5 s for a lost DNS query
+		// (https://github.com/golang/go/blob/go1.27.4/src/net/dnsconfig_unix.go#L22),
+		// longer than the gate's konnectivitygate.Silence.
 		DNSConfig: &corev1.PodDNSConfig{Options: []corev1.PodDNSConfigOption{{Name: "timeout", Value: new("1")}, {Name: "attempts", Value: new("3")}}},
 	})
 }
 
-// gate is lodia-tunnel gate, a regular init container after
-// konnectivity-server, lodia-signer and, in gateway mode, the tunnel, which
-// holds kube-apiserver's start until konnectivity-server holds the tenant's
-// ready agents, or its bound has passed; it exits 0 on every path.
 func (r rendering) gate() corev1.Container {
 	return corev1.Container{
 		Name:  "konnectivity-gate",
@@ -606,30 +575,21 @@ func (r rendering) gate() corev1.Container {
 	}
 }
 
-// audit is lodia-tunnel audit, which copies kube-apiserver's audit log to its
-// stdout, a native sidecar declared last, so that the kubelet, which stops the
-// sidecars in reverse order once kube-apiserver has exited, stops it first
-// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/kubelet/kuberuntime/kuberuntime_termination_order.go#L69-L92).
-// Its termination file holds the error it exits on, its log the tenant's
-// events, and it has no probe: one that restarted it alone would cut the
-// event being copied. The emptyDir has no sizeLimit: kube-apiserver bounds
-// its files, and passing a limit would evict the API server.
+// audit has no probe: one that restarted this container alone would cut the event that it copies.
 func (r rendering) audit() corev1.Container {
 	return corev1.Container{
-		Name:                     lodiav1alpha1.AuditContainer,
-		Image:                    r.tunnelImage,
-		RestartPolicy:            new(corev1.ContainerRestartPolicyAlways),
-		Args:                     []string{"audit", "--file=" + auditLogDir + "/audit.log", "--position=" + auditLogDir + "/position.json"},
+		Name:          lodiav1alpha1.AuditContainer,
+		Image:         r.tunnelImage,
+		RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
+		Args:          []string{"audit", "--file=" + auditLogDir + "/audit.log", "--position=" + auditLogDir + "/position.json"},
+		// Its log is the tenant's events, so its error goes into the termination file.
 		TerminationMessagePolicy: corev1.TerminationMessageReadFile,
 		Resources:                r.resources(lodiav1alpha1.AuditContainer, nil),
 		VolumeMounts:             []corev1.VolumeMount{{Name: "audit-log", MountPath: auditLogDir}},
 	}
 }
 
-// tunnel is lodia-tunnel serve, the inner end of a gateway tenant's
-// in-cluster path, which splices each session to the API server on loopback.
-// It has no readiness probe: one pod-wide Ready would take the replica's API
-// out of the Service with it.
+// tunnel has no readiness probe: one that failed would take the replica's API out of the Service with it.
 func (r rendering) tunnel(gateway lodiav1alpha1.GatewayEndpoint) corev1.Container {
 	health := corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(tunnelHealthPort)}}
 	return corev1.Container{
@@ -745,15 +705,12 @@ func (r rendering) scheduler() *appsv1.Deployment {
 	})
 }
 
-// deployment mounts no ServiceAccount token: the components talk to the
-// tenant's API server, never to the management cluster. The operator revision
-// is stamped on the Deployment, never on its pod template, so that a revision
-// that renders nothing new rolls no pod.
 func (r rendering) deployment(component string, replicas int32, pod corev1.PodSpec) *appsv1.Deployment {
 	cp := r.cp
 	labels := podLabels(cp.Name, component)
 	restricted(&pod)
 	goRuntime(&pod, component)
+	// The components never talk to the management cluster.
 	pod.AutomountServiceAccountToken = new(false)
 	pod.EnableServiceLinks = new(false)
 	if p := cp.Spec.Placement; p != nil {
@@ -793,15 +750,12 @@ func (r rendering) deployment(component string, replicas int32, pod corev1.PodSp
 		},
 	}
 	maps.Copy(d.Labels, map[string]string{lodiav1alpha1.ComponentLabel: component})
+	// Never on the pod template, or a revision that renders nothing new would roll the pods.
 	d.Annotations = map[string]string{lodiav1alpha1.OperatorRevisionAnnotation: r.revision}
 	return d
 }
 
-// restricted runs every container of pod under the restricted Pod Security
-// profile as user and group 65532 on a read-only root. kube-apiserver keeps
-// NET_BIND_SERVICE in its bounding set: its binary carries that file
-// capability, and the kernel refuses to exec it without
-// (https://github.com/torvalds/linux/blob/v7.3/security/commoncap.c#L620-L657).
+// restricted is Pod Security's profile of that name (docs/decisions/control-plane-pods-locked-down.md).
 func restricted(pod *corev1.PodSpec) {
 	pod.SecurityContext = &corev1.PodSecurityContext{
 		RunAsUser:      new(int64(65532)),
@@ -817,6 +771,8 @@ func restricted(pod *corev1.PodSpec) {
 				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 			}
 			if containers[i].Name == apiServer {
+				// Its binary carries this file capability, and the kernel refuses to start it while the bounding set lacks it
+				// (https://github.com/torvalds/linux/blob/v7.3/security/commoncap.c#L620-L657).
 				// @todo: drop the added capability once every minor Lodia runs ships kube-apiserver without its file capability (kubernetes#143393, todo.md).
 				security.Capabilities.Add = []corev1.Capability{"NET_BIND_SERVICE"}
 			}
@@ -825,8 +781,6 @@ func restricted(pod *corev1.PodSpec) {
 	}
 }
 
-// goRuntime sets the Go runtime of every container of pod, each a Go
-// program, from its memory limit, with GOGC=50 on the component's own.
 func goRuntime(pod *corev1.PodSpec, component string) {
 	for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
 		for i := range containers {
@@ -835,13 +789,8 @@ func goRuntime(pod *corev1.PodSpec, component string) {
 	}
 }
 
-// rollsFor is the memberRestore.detectionTime the component's template carries:
-// the API server's is the record's, and the controller manager's and the
-// scheduler's the value every API server replica runs, as they run at its
-// version, so that they roll once it has rolled and never again for a later
-// rollout of the API server. Both come from the read at the top of the pass,
-// since a render from a cache behind the record would roll the API server
-// back and forth.
+// rollsFor is the time of the etcd member's restore that the component restarts for.
+// The controller manager and the scheduler take what every API server replica runs, so that they restart once, after the API server has.
 func rollsFor(cp *lodiav1alpha1.ControlPlane, component string) *metav1.Time {
 	if component == apiServer {
 		if record := cp.Status.MemberRestore; record != (lodiav1alpha1.MemberRestoreStatus{}) {
@@ -864,9 +813,6 @@ func defaultReplicas(cp *lodiav1alpha1.ControlPlane) int32 {
 	return 1
 }
 
-// spread requires as many nodes as a component has replicas, and as many
-// zones, at most three: minDomains keeps a replica Pending rather than beside
-// another while too few exist. A rollout's new pods spread among themselves.
 func spread(tolerance lodiav1alpha1.FailureTolerance, labels map[string]string, replicas int32) []corev1.TopologySpreadConstraint {
 	domains := map[string]int32{corev1.LabelHostname: replicas}
 	if tolerance == "Zone" {
@@ -879,9 +825,11 @@ func spread(tolerance lodiav1alpha1.FailureTolerance, labels map[string]string, 
 			TopologyKey:       key,
 			WhenUnsatisfiable: corev1.DoNotSchedule,
 			LabelSelector:     &metav1.LabelSelector{MatchLabels: labels},
-			MinDomains:        new(domains[key]),
-			NodeTaintsPolicy:  new(corev1.NodeInclusionPolicyHonor),
-			MatchLabelKeys:    []string{appsv1.DefaultDeploymentUniqueLabelKey},
+			// With too few nodes or zones a replica stays Pending, rather than beside another.
+			MinDomains:       new(domains[key]),
+			NodeTaintsPolicy: new(corev1.NodeInclusionPolicyHonor),
+			// The new pods of a rollout spread among themselves.
+			MatchLabelKeys: []string{appsv1.DefaultDeploymentUniqueLabelKey},
 		})
 	}
 	return out
@@ -906,21 +854,8 @@ func podDisruptionBudgets(cp *lodiav1alpha1.ControlPlane) []*policyv1.PodDisrupt
 	return out
 }
 
-// networkPolicies admit to each component's pods their ingress, the API
-// server's two ports, and the tunnel's in gateway mode, being the public
-// endpoint, and the controllers taking nothing; the kubelet's probes come
-// from the node, which a NetworkPolicy does not block
-// (https://kubernetes.io/docs/concepts/services-networking/network-policies/).
-// Each pod's whole egress is in its component's policy, since a second policy
-// with the Egress type would cut the pods to its own rules wherever this one
-// is not written yet: DNS and the API server's pods for every component, and
-// for the API server its etcd, public networks and the platform's rules.
-// konnectivity-server's and the tunnel's ports go by number: implementations
-// such as kube-network-policies, which kind's kindnetd runs, resolve a named
-// port in the main containers alone, not in a native sidecar
-// (https://github.com/kubernetes-sigs/kube-network-policies/blob/f67f0fb35e2b/pkg/api/helper.go#L17-L26).
-// The API server's ingress port goes by name, which also admits the node port
-// a pod of an older render listens on.
+// networkPolicies hold the whole egress of a pod in one policy.
+// A second one with the Egress type would cut the pod to its own rules while the first is not written yet.
 func networkPolicies(cp *lodiav1alpha1.ControlPlane, network egress.Network) []*networkingv1.NetworkPolicy {
 	var out []*networkingv1.NetworkPolicy
 	for _, component := range components {
@@ -933,8 +868,14 @@ func networkPolicies(cp *lodiav1alpha1.ControlPlane, network egress.Network) []*
 				Egress:      append(network.DNS(), apiServersEgress(cp)),
 			},
 		}
+		// The controllers admit nobody.
+		// The kubelet's probes come from the node, which no policy blocks
+		// (https://kubernetes.io/docs/concepts/services-networking/network-policies/).
 		if component == apiServer {
 			var ports []networkingv1.NetworkPolicyPort
+			// A sidecar's port goes by number.
+			// Some engines, kind's among them, resolve a name in the main containers alone
+			// (https://github.com/kubernetes-sigs/kube-network-policies/blob/f67f0fb35e2b/pkg/api/helper.go#L17-L26).
 			numbers := []intstr.IntOrString{intstr.FromString("https"), intstr.FromInt32(konnectivityPort)}
 			if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
 				numbers = append(numbers, intstr.FromInt32(tunnelPort))
@@ -954,10 +895,7 @@ func networkPolicies(cp *lodiav1alpha1.ControlPlane, network egress.Network) []*
 	return out
 }
 
-// apiServersEgress admits the API server's pods on its port by the API
-// Service's selector, so that an engine that checks a rule before the
-// Service's address is rewritten, as the AWS network policy controller does,
-// admits that address too.
+// apiServersEgress names the pods by their Service's selector, so that an engine that checks a rule before the address is rewritten, as AWS's does, admits the Service's address, too.
 func apiServersEgress(cp *lodiav1alpha1.ControlPlane) networkingv1.NetworkPolicyEgressRule {
 	return networkingv1.NetworkPolicyEgressRule{
 		To:    []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: service(cp).Spec.Selector}}},
@@ -965,15 +903,10 @@ func apiServersEgress(cp *lodiav1alpha1.ControlPlane) networkingv1.NetworkPolicy
 	}
 }
 
-// merged are the list flags whose tenant entries follow Lodia's rather than
-// replace them; the schema refuses the tenant every other flag Lodia sets.
+// merged are the list flags to which a tenant may add.
+// The schema refuses the others that Lodia sets, all but cluster-signing-duration, which controllerManager leaves to the tenant.
 var merged = []string{"enable-admission-plugins", "controllers", "api-audiences"}
 
-// command puts the flags Lodia sets, those it repeats, each value in its
-// order, and the tenant's extra ones in a fixed order, so an unchanged
-// ControlPlane renders the same pod template. An extra entry under the name
-// of a flag Lodia sets never replaces it: one the schema refused only after
-// it was stored stays valid until it changes.
 func command(binary string, flags map[string]string, repeated map[string][]string, extra []lodiav1alpha1.Arg, gates map[string]bool) []string {
 	all := maps.Clone(flags)
 	for _, arg := range extra {
@@ -989,6 +922,7 @@ func command(binary string, flags map[string]string, repeated map[string][]strin
 			}
 			value = strings.Join(entries, ",")
 		case set:
+			// The schema refuses it, but an object stored before that rule may hold it.
 			continue
 		}
 		all[name] = value
@@ -1015,10 +949,8 @@ func command(binary string, flags map[string]string, repeated map[string][]strin
 }
 
 // The probes are kubeadm's
-// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/cmd/kubeadm/app/util/staticpod/utils.go#L255-L296,
-// https://github.com/kubernetes/kubernetes/blob/v1.37.1/cmd/kubeadm/app/phases/controlplane/manifests.go#L67-L107):
-// the startup probe's 24 failures are its default four minutes for a
-// component to come up, ten seconds apart.
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/cmd/kubeadm/app/util/staticpod/utils.go#L255-L296, https://github.com/kubernetes/kubernetes/blob/v1.37.1/cmd/kubeadm/app/phases/controlplane/manifests.go#L67-L107).
+// The 24 failures of the startup probe, ten seconds apart, are its default four minutes for a component to come up.
 func livenessProbe(path string, port intstr.IntOrString) *corev1.Probe {
 	return httpsProbe(path, port, 10, 15, 8, 10)
 }
@@ -1041,8 +973,6 @@ func httpsProbe(path string, port intstr.IntOrString, initialDelay, timeout, fai
 	}
 }
 
-// resources are override merged over the operator's defaults for the
-// container named.
 func (r rendering) resources(container string, override *lodiav1alpha1.Resources) corev1.ResourceRequirements {
 	return override.Requirements(r.defaults[container])
 }

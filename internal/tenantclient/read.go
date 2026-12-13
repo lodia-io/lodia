@@ -18,31 +18,23 @@ import (
 	"go.lodia.io/lodia/internal/jsonscan"
 )
 
-// MaxCauses bounds a Status's causes.
 const MaxCauses = 64
 
 var ErrNotJSON = errors.New("the response is not JSON")
 
-// Do sends the request once, which asks for JSON, and returns the body of the
-// answer: client-go sends a request again up to ten times on a 429 or a 5xx
-// that carries Retry-After, and the next pass is the caller's retry. A body cut
-// at MaxResponseBytes is ErrResponseTooLong whatever the status. A Status of
-// Failure is the error of a failed request, as client-go's Result.Error reads
-// it, but into the fields of a Status that the callers read. Any other body of
-// a failed answer is the tenant's text, which client-go puts in its error, and
-// which no log or message of a caller may carry: see noStatus. A request that
-// fails before the head of its answer is read returns net/http's error, whose
-// URL carries the query, and with it the continue token of a later page, up to
-// 36,883 bytes: the error is the same with the path in the place of the URL.
 func (c *Client) Do(ctx context.Context, request *rest.Request) ([]byte, error) {
 	var cut bool
+	// client-go would send the request up to ten times more on a 429 or a 5xx that carries Retry-After.
+	// The caller's next pass is the retry.
 	body, err := request.MaxRetries(0).DoRaw(context.WithValue(ctx, cutKey{}, &cut))
 	if cut {
 		return nil, ErrResponseTooLong
 	}
+	// The query that net/http's error holds can carry the continue token of a later page, up to 36,883 bytes.
 	if failed := new(url.Error); errors.As(err, &failed) {
 		return nil, &url.Error{Op: failed.Op, URL: request.URL().Path, Err: failed.Err}
 	}
+	// A body that is no Status is the tenant's text. client-go puts it into its error, and no log or message may carry it.
 	if apierrors.IsUnexpectedServerError(err) {
 		if failure, ok := FailureOf(body); ok {
 			return nil, &apierrors.StatusError{ErrStatus: failure}
@@ -54,9 +46,7 @@ func (c *Client) Do(ctx context.Context, request *rest.Request) ([]byte, error) 
 
 const NoStatusMessage = "the answer is no Status Lodia can read"
 
-// Refused says who in the tenant refused a request, after the object it
-// names: its admission webhook, which denied it or could not be called, or
-// its API server.
+// Refused follows the name of an object in a message, and says who in the tenant refused it.
 func Refused(err error) string {
 	name, denied := apistatus.Webhook(err)
 	switch {
@@ -68,9 +58,7 @@ func Refused(err error) string {
 	return "is refused by the tenant's API server: its admission webhook " + name + " cannot be called"
 }
 
-// noStatus is the error client-go built of a failed answer that is no Status
-// within the bounds, without the tenant's text: its code, reason and
-// Retry-After, and a message of our own, in the place of the body.
+// noStatus is client-go's error without the tenant's text.
 func noStatus(err error) error {
 	var answered apierrors.APIStatus
 	errors.As(err, &answered)
@@ -125,8 +113,7 @@ func StatusFrom(data []byte) (s StatusBody, err error) {
 	return s, err
 }
 
-// CauseOf reads a cause's type, which a kube-apiserver writes under the key
-// reason (metav1.StatusCause).
+// CauseOf reads the type of a cause, whose key is reason (metav1.StatusCause).
 func CauseOf(data []byte) (c metav1.CauseType, err error) {
 	err = jsonscan.Walk("a cause", data, func(key, value []byte) (err error) {
 		if string(key) == "reason" {
@@ -157,9 +144,7 @@ func FailureOf(body []byte) (metav1.Status, bool) {
 	return failure, true
 }
 
-// Decode reads a body, which encoding/json validates and nothing decodes, with
-// the projection of its kind. A projection that fails returns what it read
-// before the failure, with the error.
+// Decode returns what project read before it failed along with the error.
 func Decode[T any](body []byte, err error, project func([]byte) (*T, error)) (*T, error) {
 	if err != nil {
 		return nil, err

@@ -26,9 +26,7 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 )
 
-// sightingsMu guards the sightings of every Engine, which sighted makes on
-// first use: an Engine is a struct literal, and a copy shares its map but
-// would not share a lock of its own.
+// sightingsMu is one for every Engine: a copy of an Engine shares its sightings, and would not share a lock in it.
 var sightingsMu sync.Mutex
 
 type sighting struct {
@@ -36,22 +34,10 @@ type sighting struct {
 	at  time.Time
 }
 
-// RequestReconcile asks etcd-druid, which reconciles a new Etcd's spec
-// unasked, past the wait below, and any other's only on request
-// (etcd-druid@v0.39.2 internal/controller/etcd/reconcile_spec.go#L200-L224),
-// to reconcile s until the request for its generation and stamp is served:
-// its annotation and Lodia's record of the request go together, under the
-// resourceVersion of the apply's response, so that a pass on an older
-// response conflicts and the next one asks again, and the record names the
-// run ID that lock makes current when the annotation lands. A request waits
-// while etcd-druid's annotation is there or a spec reconcile is in flight,
-// and the watch brings the pass after the annotation's removal or the
-// reconcile's last write of lastOperation. A request under a revision the
-// record does not name waits for etcd-druid's Deployment, read from live, to
-// run the version the operator was given in every replica: an older
-// etcd-druid would take it and roll the members to its own render, and the
-// second result notes that wait. A request the API server refuses comes back
-// with s and the error.
+// RequestReconcile asks etcd-druid to reconcile the spec of s.
+// With its automatic reconcile off it does so unasked only for a new Etcd
+// (etcd-druid@v0.39.2 internal/controller/etcd/reconcile_spec.go#L200-L224).
+// The string says what a request waits for. One that the API server refuses returns s beside the error.
 func (e *Engine) RequestReconcile(ctx context.Context, c client.Client, live client.Reader, clk clock.PassiveClock, manager string, s *Store) (*Store, string, error) {
 	etcd := s.etcd
 	// inFlight goes first: it records and drops the sightings.
@@ -61,6 +47,7 @@ func (e *Engine) RequestReconcile(ctx context.Context, c client.Client, live cli
 	recorded, ok := etcd.Annotations[lodiav1alpha1.EtcdReconcileRequestedAnnotation]
 	asked, _, _ := strings.CutLast(recorded, "/")
 	stamp := etcd.Annotations[lodiav1alpha1.OperatorRevisionAnnotation]
+	// A new operator revision can come with a new etcd-druid, and the old one would take the request and roll the members to its own render.
 	if _, revision, _ := strings.Cut(asked, "/"); !ok || revision != stamp {
 		pending, err := e.druidPending(ctx, live)
 		if err != nil {
@@ -73,9 +60,11 @@ func (e *Engine) RequestReconcile(ctx context.Context, c client.Client, live cli
 	requested := etcd.DeepCopy()
 	metav1.SetMetaDataAnnotation(&requested.ObjectMeta, druidv1alpha1.DruidOperationAnnotation, druidv1alpha1.DruidOperationReconcile)
 	metav1.SetMetaDataAnnotation(&requested.ObjectMeta, lodiav1alpha1.EtcdReconcileRequestedAnnotation, requestOf(etcd)+"/"+runID(etcd))
+	// The lock makes the recorded run ID the last one before the request.
 	err := c.Patch(ctx, requested, client.MergeFromWithOptions(etcd, client.MergeFromWithOptimisticLock{}), client.FieldOwner(manager))
 	switch {
 	case apierrors.IsConflict(err):
+		// The next pass asks again.
 		return s, "", nil
 	case apistatus.Refused(err):
 		return s, "", fmt.Errorf("ask etcd-druid to reconcile Etcd %s: %w", etcd.Name, err)
@@ -85,7 +74,6 @@ func (e *Engine) RequestReconcile(ctx context.Context, c client.Client, live cli
 	return &Store{etcd: requested}, "", nil
 }
 
-// requestOf is the generation and stamp a request to reconcile etcd asks for.
 func requestOf(etcd *druidv1alpha1.Etcd) string {
 	return fmt.Sprintf("%d/%s", etcd.Generation, etcd.Annotations[lodiav1alpha1.OperatorRevisionAnnotation])
 }
@@ -97,15 +85,10 @@ func runID(etcd *druidv1alpha1.Etcd) string {
 	return ""
 }
 
-// served says whether etcd-druid has reconciled the request for etcd's
-// generation and stamp: its annotation is gone, and a spec reconcile
-// succeeded under a run ID other than the recorded one. etcd-druid writes a
-// new run ID and the type Reconcile in a status patch at the start of every
-// spec reconcile, a new Etcd's first included, and syncs the Etcd that patch
-// returns (reconcile_spec.go#L33-L42, reconcile_spec.go#L112-L118,
-// internal/controller/utils/etcdstatus.go#L83-L93), so such a reconcile read
-// the request's spec; one under the recorded run ID started before the request
-// landed, and may have removed the annotation without syncing that spec.
+// served asks for another run ID than the recorded one.
+// The recorded reconcile started before the request, and can remove the annotation without syncing the spec that was asked for.
+// Each spec reconcile, a new Etcd's first one too, writes a new run ID and the type Reconcile, and syncs the Etcd that this write returns
+// (etcd-druid@v0.39.2 internal/controller/etcd/reconcile_spec.go#L33-L42, #L112-L118, internal/controller/utils/etcdstatus.go#L83-L93).
 func served(etcd *druidv1alpha1.Etcd) bool {
 	asked, run, ok := strings.CutLast(etcd.Annotations[lodiav1alpha1.EtcdReconcileRequestedAnnotation], "/")
 	last := etcd.Status.LastOperation
@@ -113,26 +96,20 @@ func served(etcd *druidv1alpha1.Etcd) bool {
 		last.Type == druidv1alpha1.LastOperationTypeReconcile && last.State == druidv1alpha1.LastOperationStateSucceeded && last.RunID != run
 }
 
-// specReconcileBound outlasts one spec reconcile of etcd-druid, which writes
-// status.lastOperation at its start and at its end only
-// (reconcile_spec.go#L33-L49).
+// specReconcileBound outlasts one spec reconcile, which writes lastOperation at its start and at its end only
+// (etcd-druid@v0.39.2 internal/controller/etcd/reconcile_spec.go#L33-L49).
 const specReconcileBound = 3 * time.Minute
 
-// inFlight says whether etcd-druid runs a spec reconcile under a run ID other
-// than the recorded one, which started after the last request landed: a
-// request made meanwhile would record that run ID, which then removes the
-// annotation, and etcd-druid's next pass from its cache would repeat that. A
-// reconcile seen in flight for specReconcileBound is one a stopped etcd-druid
-// left. The bound runs on the operator's clock from this operator's first
-// sight of that run: lastUpdateTime is etcd-druid's.
+// inFlight finds a spec reconcile that started after the last request.
+// A request made meanwhile would be lost: it records the run ID of that reconcile, which removes the annotation at its end.
+// A reconcile in flight for longer than the bound was left by an etcd-druid that stopped.
+// The bound counts from this operator's first sight, since lastUpdateTime is by etcd-druid's clock.
 func (e *Engine) inFlight(clk clock.PassiveClock, etcd *druidv1alpha1.Etcd) bool {
 	_, run, _ := strings.CutLast(etcd.Annotations[lodiav1alpha1.EtcdReconcileRequestedAnnotation], "/")
 	seen, processing := e.sighted(clk, etcd)
 	return processing && etcd.Status.LastOperation.RunID != run && clk.Since(seen) < specReconcileBound
 }
 
-// sighted is when this operator first saw etcd Processing under its run ID,
-// and false while etcd is not Processing, whose sighting it drops.
 func (e *Engine) sighted(clk clock.PassiveClock, etcd *druidv1alpha1.Etcd) (time.Time, bool) {
 	sightingsMu.Lock()
 	defer sightingsMu.Unlock()
@@ -151,20 +128,14 @@ func (e *Engine) sighted(clk clock.PassiveClock, etcd *druidv1alpha1.Etcd) (time
 	return e.sightings[key].at, true
 }
 
-// Forget drops what this operator saw of the reconciles of the etcd of the
-// ControlPlane cp names.
 func (e *Engine) Forget(cp types.NamespacedName) {
 	sightingsMu.Lock()
 	defer sightingsMu.Unlock()
 	delete(e.sightings, client.ObjectKey{Namespace: cp.Namespace, Name: contract.EtcdName(cp.Name)})
 }
 
-// druidPending says why etcd-druid's Deployment does not yet run the version
-// the operator was given in every replica, as kubectl rollout status counts
-// them (kubernetes/kubernetes@v1.37.1 staging/src/k8s.io/kubectl/pkg/polymorphichelpers/rollout_status.go#L75-L91),
-// with no terminating pod left, which kubectl does not count and which
-// reconciles until it stops; empty once it does. It is read from live: the
-// cache holds only what Lodia labels.
+// druidPending says what etcd-druid's Deployment lacks until every replica runs the version that the operator was given.
+// The cache holds only what Lodia labels, so live must not be it.
 func (e *Engine) druidPending(ctx context.Context, live client.Reader) (string, error) {
 	key := client.ObjectKey{Namespace: e.Namespace, Name: e.Deployment}
 	d := &appsv1.Deployment{}
@@ -178,9 +149,12 @@ func (e *Engine) druidPending(ctx context.Context, live client.Reader) (string, 
 		return fmt.Sprintf("Deployment %s runs etcd-druid %s", key, e.Version), nil
 	}
 	s := d.Status
+	// As kubectl rollout status counts them
+	// (kubernetes/kubernetes@v1.37.1 staging/src/k8s.io/kubectl/pkg/polymorphichelpers/rollout_status.go#L75-L91).
 	if s.ObservedGeneration < d.Generation || s.UpdatedReplicas < ptr.Deref(d.Spec.Replicas, 1) || s.Replicas > s.UpdatedReplicas || s.AvailableReplicas < s.UpdatedReplicas {
 		return fmt.Sprintf("Deployment %s has rolled out etcd-druid %s to every replica", key, e.Version), nil
 	}
+	// kubectl does not count these, and they reconcile until they stop.
 	if ptr.Deref(s.TerminatingReplicas, 0) > 0 {
 		return fmt.Sprintf("no pod of Deployment %s terminates", key), nil
 	}

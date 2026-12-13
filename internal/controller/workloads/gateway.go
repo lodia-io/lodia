@@ -30,13 +30,6 @@ import (
 	"go.lodia.io/lodia/internal/statusapply"
 )
 
-// gateway checks the listener the parentRef names, publishes the endpoint at
-// its port, and writes the routes once this ControlPlane owns its hostnames.
-// It returns the endpoint, the wait of APIServerReady while there is none,
-// and RoutesReady, nil on an error that stops the pass. A listener that
-// cannot take the routes leaves those that exist and a published endpoint as
-// they are: the endpoint never moves, since the serving certificate names it
-// and every kubelet dials it.
 func (r *Reconciler) gateway(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*lodiav1alpha1.EndpointStatus, *metav1.Condition, *metav1.Condition, error) {
 	known := published(cp)
 	gw, listener, problem, err := r.listener(ctx, cp, known)
@@ -53,6 +46,7 @@ func (r *Reconciler) gateway(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 			fmt.Sprintf("no endpoint until listener %s of Gateway %s/%s can take the routes, which RoutesReady says", ref.SectionName, ref.Namespace, ref.Name))
 		return nil, &waiting, routes, nil
 	}
+	// A published endpoint never moves: the serving certificate names it, and every kubelet dials it.
 	endpoint := known
 	if endpoint == nil {
 		endpoint = gatewayEndpoint(cp, listener.Port)
@@ -71,9 +65,7 @@ func gatewayEndpoint(cp *lodiav1alpha1.ControlPlane, port int32) *lodiav1alpha1.
 	}
 }
 
-// listener is the listener sectionName names on the cached Gateway, or the
-// problem that says why the routes cannot attach to it. Whether it admits the
-// namespace is the Gateway's to answer, in the routes' status.
+// listener does not check whether the listener admits the namespace: the Gateway answers that in the status of the routes.
 func (r *Reconciler) listener(ctx context.Context, cp *lodiav1alpha1.ControlPlane, published *lodiav1alpha1.EndpointStatus) (*gatewayv1.Gateway, gatewayv1.Listener, *routeProblem, error) {
 	ref := cp.Spec.Endpoint.Gateway.ParentRef
 	if !r.GatewayAPI {
@@ -138,22 +130,14 @@ func gatewayOf(cp *lodiav1alpha1.ControlPlane) types.NamespacedName {
 
 type routeProblem struct{ reason, message string }
 
-// The order of RoutesReady's reasons when several routes have problems.
+// routeReasons are by weight: of several problems the first here is the reason of RoutesReady.
 var routeReasons = []string{
 	lodiav1alpha1.ReasonHostnameConflict, lodiav1alpha1.ReasonObjectsControlledElsewhere,
 	lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonRouteNotAccepted,
 }
 
-// attach writes this ControlPlane's routes while it owns all three hostnames,
-// and, where Envoy Gateway's BackendTrafficPolicy is served, the konnectivity
-// route's policy after that route, and deletes those it controls otherwise.
-// Every route's write goes through write's re-check; a route the cache holds
-// as rendered gets none, so a pass that changes nothing writes nothing on the
-// Gateway, and a held pass writes only a route the cache lacks, and, while it
-// tries the grant, sends the render of one it leaves as it is by dry run; the
-// policy is written by writePolicy. The error of a refused route comes with
-// its condition, for the backoff, which stays True with the refusal, at the
-// generation it describes, while every route exists and is Accepted.
+// attach takes all three routes away while another ControlPlane owns one of the hostnames
+// (docs/decisions/api-exposure.md).
 func (r *Reconciler) attach(ctx context.Context, cp *lodiav1alpha1.ControlPlane, gw *gatewayv1.Gateway, port int32) (*metav1.Condition, error) {
 	owners, err := r.owners(ctx, cp)
 	if err != nil {
@@ -197,6 +181,7 @@ func (r *Reconciler) attach(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 				continue
 			}
 		}
+		// A route that is as rendered is not sent, so that a pass that changes nothing never takes the Gateway's fence.
 		if current == nil || !r.held(cp) && !unchanged(current, desired) {
 			problem, err := r.write(ctx, cp, gw, port, desired)
 			switch {
@@ -271,9 +256,7 @@ func heldElsewhere(obj client.Object, owner *metav1.OwnerReference, what string)
 		fmt.Sprintf("%s%s by %s %s (UID %s); Workloads writes no %s over it", keeps, kindAndName(obj), owner.Kind, owner.Name, owner.UID, what)}
 }
 
-// owners are, by hostname, the ControlPlanes that own one of cp's hostnames:
-// the first, by creationTimestamp, namespace and name, among those not being
-// deleted that name it on the same Gateway, as the cache holds them.
+// owners are, by hostname, the ControlPlanes that named one of cp's before it did.
 func (r *Reconciler) owners(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (map[string]*lodiav1alpha1.ControlPlane, error) {
 	list := &lodiav1alpha1.ControlPlaneList{}
 	if err := r.List(ctx, list); err != nil {
@@ -305,13 +288,8 @@ func first(a, b *lodiav1alpha1.ControlPlane) bool {
 	return a.Name < b.Name
 }
 
-// writePolicy applies the konnectivity route's policy as Workloads applies its
-// other objects, on a held pass only when it is missing, and sends its render
-// by dry run too while a held pass tries the grant; outside the Gateway's
-// fence, since the policy claims no hostname, and a write there would stand,
-// once cached, for every route written under the fence. It returns the
-// problem with the policy, whether a refused one stands as it was, and the
-// refusal's error.
+// writePolicy takes no fence: the policy claims no hostname, and once the cache held its write, the fence would take every route for cached.
+// The bool says that a refused policy stands as it was.
 func (r *Reconciler) writePolicy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, tried *trial) (*routeProblem, bool, error) {
 	desired := konnectivityPolicy(cp)
 	key := client.ObjectKeyFromObject(desired)
@@ -344,10 +322,8 @@ func (r *Reconciler) writePolicy(ctx context.Context, cp *lodiav1alpha1.ControlP
 	return nil, false, nil
 }
 
-// unchanged says whether the cached route is the render: its spec whole, since
-// an extra hostname is a second SNI and a weight of 0 stops the traffic,
-// Lodia's labels among its own, and Lodia's owner reference.
 func unchanged(current, desired *gatewayv1.TLSRoute) bool {
+	// The whole spec: one hostname more is a second SNI, and a weight of 0 stops the traffic.
 	if !equality.Semantic.DeepEqual(current.Spec, desired.Spec) {
 		return false
 	}
@@ -361,15 +337,8 @@ func unchanged(current, desired *gatewayv1.TLSRoute) bool {
 	return i >= 0 && equality.Semantic.DeepEqual(current.OwnerReferences[i], own)
 }
 
-// write applies route unless another route on its Gateway holds its hostname,
-// or another owner keeps a route under its name. It runs under the Gateway's
-// fence, so that two ControlPlanes never both create one hostname, whatever
-// the cache holds: the route under its name is read from the API server, and
-// the routes that may hold its hostname from the API server until a route
-// written under the fence has shown in the cache, and from the cache, which
-// then holds every route Workloads wrote, after. The order among ControlPlanes
-// comes from the cache, so a lagging one at worst lets a younger one create
-// first, which then deletes its routes.
+// write checks and writes under the Gateway's fence, so that two ControlPlanes never both have a route for one hostname at one port, whatever the cache of routes holds.
+// Their order still comes from the cache, so a younger one can be first, and then deletes its routes again.
 func (r *Reconciler) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, gw *gatewayv1.Gateway, port int32, route *gatewayv1.TLSRoute) (*routeProblem, error) {
 	writes := r.fence(client.ObjectKeyFromObject(gw))
 	if err := writes.Acquire(ctx); err != nil {
@@ -410,15 +379,13 @@ func (r *Reconciler) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, 
 	return nil, writes.Wrote(ctx, r.Client, route, err)
 }
 
-// mayHold are the routes that may hold hostname: from the cache, those that
-// name it, a wildcard that covers it, or no hostname, the only routes held
-// can find it in; from the API server, every route.
 func (r *Reconciler) mayHold(ctx context.Context, cached bool, hostname string) ([]gatewayv1.TLSRoute, error) {
 	if !cached {
 		list := &gatewayv1.TLSRouteList{}
 		err := r.Reader.List(ctx, list)
 		return list.Items, err
 	}
+	// held can find hostname in these routes alone.
 	keys := []string{hostname, noHostnames}
 	labels := strings.Split(hostname, ".")
 	for i := 1; i < len(labels); i++ {
@@ -435,8 +402,7 @@ func (r *Reconciler) mayHold(ctx context.Context, cached bool, hostname string) 
 	return out, nil
 }
 
-// hostnamesIndex indexes the cached routes by each of their hostnames, or by
-// noHostnames, which no route can name, when they have none.
+// noHostnames is the key of a route without hostnames, and no route can name it.
 const (
 	hostnamesIndex = "spec.hostnames"
 	noHostnames    = "*"
@@ -469,9 +435,6 @@ func (r *Reconciler) fence(gateway types.NamespacedName) *fence.Fence {
 	return r.gateways[gateway]
 }
 
-// notAccepted says why route is not Accepted, or its references not resolved,
-// at its generation on the parent entry of ref, or nothing when both hold;
-// noEndpoints says which ResolvedRefs False still counts as resolved.
 func notAccepted(route *gatewayv1.TLSRoute, ref lodiav1alpha1.ParentReference) string {
 	gateway := ref.Namespace + "/" + ref.Name
 	i := slices.IndexFunc(route.Status.Parents, func(p gatewayv1.RouteParentStatus) bool {
@@ -495,27 +458,20 @@ func notAccepted(route *gatewayv1.TLSRoute, ref lodiav1alpha1.ParentReference) s
 	return ""
 }
 
-// noEndpoints says whether c is a ResolvedRefs False with Envoy Gateway's
-// reason for a Service without endpoints
-// (https://github.com/envoyproxy/gateway/blob/v1.9.3/internal/gatewayapi/status/error.go#L34),
-// which counts as resolved: it sets that on a TLSRoute while the Service's
-// EndpointSlices list no endpoint for its port, so while no API server pod has
-// an address, which APIServerReady reports
-// (https://github.com/envoyproxy/gateway/blob/v1.9.3/internal/gatewayapi/route.go#L3119-L3125).
+// noEndpoints says that c counts as resolved.
+// Envoy Gateway gives this reason
+// (https://github.com/envoyproxy/gateway/blob/v1.9.3/internal/gatewayapi/status/error.go#L34)
+// while no API server pod has an address
+// (https://github.com/envoyproxy/gateway/blob/v1.9.3/internal/gatewayapi/route.go#L3119-L3125),
+// and APIServerReady reports that already.
 // @todo: remove once every Envoy Gateway release still supported upstream keeps a TLSRoute's ResolvedRefs True there, and the gateway gate pins one (todo.md).
 func noEndpoints(t gatewayv1.RouteConditionType, c *metav1.Condition) bool {
 	return t == gatewayv1.RouteConditionResolvedRefs && c.Status == metav1.ConditionFalse && c.Reason == "EndpointsNotFound"
 }
 
-// held are the names route holds on gw at port: for each parentRef naming gw,
-// its hostnames intersected with the hostname of each listener at that port
-// the parentRef selects, by sectionName and port, or every one if neither is
-// set, since the Gateway merges the listeners of a port into one. That is
-// every SNI Envoy Gateway renders for the route and, so that no holder is
-// missed, a name another listener at the port names exactly, which it drops
+// held are the names that route holds on gw at port, on any listener there, since the Gateway merges the listeners of a port into one.
+// So that no holder is missed, it also counts a route that is not accepted, and a name that Envoy Gateway leaves to a listener with that exact name
 // (https://github.com/envoyproxy/gateway/blob/v1.9.3/internal/gatewayapi/helpers.go#L361-L381).
-// A wildcard holds no name, and a route the Gateway has not accepted holds
-// its names too.
 func held(route *gatewayv1.TLSRoute, gw *gatewayv1.Gateway, port int32) []string {
 	var out []string
 	for _, p := range route.Spec.ParentRefs {
@@ -533,8 +489,7 @@ func held(route *gatewayv1.TLSRoute, gw *gatewayv1.Gateway, port int32) []string
 	return out
 }
 
-// names are the exact names in the intersection of a route's hostnames with a
-// listener's, as Envoy Gateway intersects them
+// names are the exact names in the intersection of a route's hostnames with a listener's, as Envoy Gateway intersects them
 // (https://github.com/envoyproxy/gateway/blob/v1.9.3/internal/gatewayapi/helpers.go#L296-L359).
 func names(route []gatewayv1.Hostname, listener string) []string {
 	exact := listener != "" && !strings.HasPrefix(listener, "*")
@@ -554,15 +509,13 @@ func names(route []gatewayv1.Hostname, listener string) []string {
 	return out
 }
 
-// matches says whether the wildcard *.suffix covers the name, by one label or
-// more, as the Gateway API's hostnames do.
+// matches covers one label or more, as a wildcard of the Gateway API does.
 func matches(wildcard, name string) bool {
 	suffix, ok := strings.CutPrefix(wildcard, "*")
 	return ok && strings.HasSuffix(name, suffix) && len(name) > len(suffix) && !strings.HasPrefix(name, "*")
 }
 
-// holders are the ControlPlanes whose hostname route holds, by the rule of
-// held, so that its every change, its deletion included, brings their pass.
+// holders are the ControlPlanes whose hostname route holds, so that its deletion brings their pass.
 func (r *Reconciler) holders(ctx context.Context, obj client.Object) []reconcile.Request {
 	route, ok := obj.(*gatewayv1.TLSRoute)
 	if !ok {
@@ -622,8 +575,7 @@ func (r *Reconciler) parented(ctx context.Context, gateway client.Object) []reco
 	return out
 }
 
-// sharers are the ControlPlanes that name one of obj's hostnames on its
-// Gateway, whose owner its creation or deletion may change.
+// sharers are the ControlPlanes that name one of obj's hostnames, too: its creation or deletion may change who owns it.
 func (r *Reconciler) sharers(ctx context.Context, obj client.Object) []reconcile.Request {
 	cp, ok := obj.(*lodiav1alpha1.ControlPlane)
 	if !ok || cp.Spec.Endpoint.Gateway == (lodiav1alpha1.GatewayEndpoint{}) {
@@ -653,9 +605,7 @@ var createdOrDeleted = predicate.Funcs{
 	GenericFunc: func(event.GenericEvent) bool { return false },
 }
 
-// listenersChanged passes a Gateway's new generation and a change of a
-// listener's conditions or supportedKinds, what the listener check reads, but
-// not attachedRoutes, which changes with every route of every tenant.
+// listenersChanged leaves out attachedRoutes, which changes with every route of every tenant.
 var listenersChanged = predicate.Funcs{
 	UpdateFunc: func(e event.UpdateEvent) bool {
 		before, okBefore := e.ObjectOld.(*gatewayv1.Gateway)

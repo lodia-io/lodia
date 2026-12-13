@@ -13,8 +13,7 @@ type kind struct {
 	namespaced        bool
 }
 
-// kinds holds every group and kind Tenant writes, and a kind that leaves the
-// render stays here so that the prune can delete what earlier revisions wrote.
+// A kind that leaves the render stays in kinds, or the prune could not delete what earlier revisions wrote.
 var kinds = map[schema.GroupKind]kind{
 	{Kind: "ConfigMap"}:      {"v1", "configmaps", true},
 	{Kind: "Endpoints"}:      {"v1", "endpoints", true},
@@ -33,9 +32,8 @@ var kinds = map[schema.GroupKind]kind{
 	{Group: "rbac.authorization.k8s.io", Kind: "RoleBinding"}:        {"v1", "rolebindings", true},
 }
 
-// addressed addresses e at the table's version, not the entry's. It reports
-// false for an entry of a kind outside the table, or whose scope or names the
-// kind does not take: one of a kind no longer served.
+// addressed takes the version of the table, not the entry's.
+// It is false for an entry that fits no kind of the table, as one of a kind no longer served.
 func addressed(request *rest.Request, e entry) (*rest.Request, bool) {
 	k, ok := kinds[schema.GroupKind{Group: e.Group, Kind: e.Kind}]
 	if !ok || k.namespaced != (e.Namespace != "") {

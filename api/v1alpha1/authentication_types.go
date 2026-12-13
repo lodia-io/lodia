@@ -3,13 +3,10 @@
 
 package v1alpha1
 
-// Authentication is the part of kube-apiserver's AuthenticationConfiguration
-// a tenant sets; the anonymous section is Lodia's.
+// Authentication is the part of kube-apiserver's AuthenticationConfiguration a tenant sets; the anonymous section is Lodia's.
 type Authentication struct {
-	// jwt are JWT authenticators, kube-apiserver's
-	// apiserver.config.k8s.io/v1 JWTAuthenticator field for field. Lodia
-	// adds a rule to each: a token whose user or group begins with
-	// system: or lodia: is refused.
+	// jwt are JWT authenticators, kube-apiserver's apiserver.config.k8s.io/v1 JWTAuthenticator field for field.
+	// Lodia adds a rule to each: a token whose user or group begins with system: or lodia: is refused.
 	// +optional
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=8
@@ -24,8 +21,7 @@ type JWTAuthenticator struct {
 	// +required
 	Issuer Issuer `json:"issuer"`
 
-	// claimValidationRules are claims a token must hold, or CEL expressions on
-	// its claims that must be true.
+	// claimValidationRules are claims a token must hold, or CEL expressions on its claims that must be true.
 	// +optional
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=8
@@ -55,15 +51,13 @@ type Issuer struct {
 	// +kubebuilder:validation:XValidation:rule="self.matches('^[hH][tT][tT][pP][sS]://[^/?#@]*([/?#].*)?$') && !self.matches('[?][^#]') && !self.matches('#.')",message="must be an https URL without a user, a query or a fragment"
 	URL string `json:"url"`
 
-	// discoveryURL is where the discovery document is fetched from, when not
-	// under url.
+	// discoveryURL is where the discovery document is fetched from, when not under url.
 	// +optional
 	// +kubebuilder:validation:MaxLength=512
 	// +kubebuilder:validation:XValidation:rule="size(self) == 0 || self.matches('^[hH][tT][tT][pP][sS]://[^/?#@]*([/?#].*)?$') && !self.matches('[?][^#]') && !self.matches('#.')",message="must be an https URL without a user, a query or a fragment"
 	DiscoveryURL *string `json:"discoveryURL,omitempty"`
 
-	// certificateAuthority is the PEM bundle the issuer's serving certificate
-	// is verified against; the API server image's roots when empty.
+	// certificateAuthority is the PEM bundle the issuer's serving certificate is verified against; the API server image's roots when empty.
 	// +optional
 	// +kubebuilder:validation:MaxLength=16384
 	CertificateAuthority string `json:"certificateAuthority,omitempty"`
@@ -82,19 +76,14 @@ type Issuer struct {
 	// +kubebuilder:validation:Enum="";MatchAny
 	AudienceMatchPolicy string `json:"audienceMatchPolicy,omitempty"`
 
-	// egressSelectorType is cluster, where the API server reaches the
-	// issuer from the tenant's nodes, so nobody signs in before the
-	// first node joins, or controlplane, where it dials the issuer from
-	// its own pod: a private address then needs a rule of the operator's
-	// network.apiServerEgress.
+	// egressSelectorType is cluster, where the API server reaches the issuer from the tenant's nodes, so nobody signs in before the first node joins, or controlplane, where it dials the issuer from its own pod: a private address then needs a rule of the operator's network.apiServerEgress.
 	// +optional
 	// +kubebuilder:default=cluster
 	// +kubebuilder:validation:Enum="";cluster;controlplane
 	EgressSelectorType string `json:"egressSelectorType,omitempty"`
 }
 
-// ClaimValidationRule is a claim a token must hold, or a CEL expression on its
-// claims that must be true.
+// ClaimValidationRule is a claim a token must hold, or a CEL expression on its claims that must be true.
 // +kubebuilder:validation:XValidation:rule="has(self.claim) != has(self.expression)",message="set exactly one of claim and expression"
 // +kubebuilder:validation:XValidation:rule="!has(self.claim) || !has(self.message) || size(self.message) == 0",message="message is set only with expression"
 // +kubebuilder:validation:XValidation:rule="!has(self.expression) || !has(self.requiredValue) || size(self.requiredValue) == 0",message="requiredValue is set only with claim"

@@ -1,11 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Command etcdbinary prints the path of etcd's release binary at
-// versions.EtcdVersion for this machine, for make test, which hands it to the
-// tests in LODIA_ETCD_BINARY, with etcdutl beside it. It fetches the release
-// into the directory it is given when either binary is not there, and checks
-// the archive against the SHA-256 versions.EtcdArchives pins first.
+// Command etcdbinary prints the path of etcd's release binary, which it fetches where it is missing, with etcdutl beside it.
+// The tests get the path from make test in LODIA_ETCD_BINARY.
 package main
 
 import (
@@ -38,8 +35,7 @@ const (
 	maxBinary  = 256 << 20
 )
 
-// binaries are what the cache holds of the archive, in the order they are
-// written: etcd last, so that a cache that holds etcd holds both.
+// binaries are written in this order, so that a cache that holds etcd holds both.
 var binaries = []string{"etcdutl", "etcd"}
 
 func main() {
@@ -174,8 +170,6 @@ func get(ctx context.Context, url string, limit int64) ([]byte, error) {
 	return body, nil
 }
 
-// fromZip and fromTar copy each binary the archive holds under the name of a
-// writer into that writer.
 func fromZip(writers map[string]io.Writer, archive []byte) error {
 	reader, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
 	if err != nil {

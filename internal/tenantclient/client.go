@@ -1,13 +1,9 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package tenantclient builds, keeps and uses every client of a tenant's API
-// server. The tenant's administrator is untrusted inside the tenant, and can put
-// a server of their own in place of a built-in group
-// (docs/decisions/who-is-trusted.md), so a request goes over HTTP/1.1 with no
-// compression and no redirect, is sent once, and has its answer cut at a size
-// and decoded by the caller into the fields it keeps
-// (docs/decisions/tenant-clients-speak-http1.md).
+// Package tenantclient has every client of a tenant's API server (docs/decisions/one-client-for-a-tenant.md).
+// The tenant's administrator is untrusted, and can put a server of their own in the place of a built-in API group
+// (docs/decisions/who-is-trusted.md).
 package tenantclient
 
 import (
@@ -28,15 +24,12 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 )
 
-// Options are what a controller sets for its clients.
 type Options struct {
-	// Connections is the most requests the controller has in flight against one
-	// tenant at once, the cap on the connections of the client.
+	// Connections caps the connections of a client, so it has to be as many as the requests that the controller sends one tenant at once.
 	Connections int
-	// Timeout bounds a dial and a TLS handshake, which net/http runs on a
-	// context detached from the request's.
+	// Timeout bounds a dial and a TLS handshake, which net/http runs on a context detached from the request's.
 	Timeout time.Duration
-	// Dial, when set, opens every connection; tests set it.
+	// Dial is for tests.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
@@ -50,31 +43,20 @@ func Config(kubeconfig []byte) (*rest.Config, error) {
 	return clientcmd.RESTConfigFromKubeConfig(kubeconfig)
 }
 
-// New returns a client for cfg, which it leaves as it is. Close it to close its
-// idle connections.
 func New(cfg *rest.Config, opts Options) (*Client, error) {
 	cfg = rest.CopyConfig(cfg)
-	// client-go wraps the transport of a CA or a client pair it reads from files,
-	// to read them again as they change, and capResponses bounds only a bare one
-	// (https://github.com/kubernetes/client-go/blob/v0.37.3/transport/transport.go#L216-L229,
-	// https://github.com/kubernetes/client-go/blob/v0.37.3/transport/cache.go#L128-L172):
-	// a client reads its files once, as it is built.
+	// Read once, here: client-go wraps the transport of a CA or a client pair that it reads from files, and capResponses bounds only a bare one
+	// (https://github.com/kubernetes/client-go/blob/v0.37.3/transport/transport.go#L216-L229, https://github.com/kubernetes/client-go/blob/v0.37.3/transport/cache.go#L128-L172).
 	if err := rest.LoadTLSFiles(cfg); err != nil {
 		return nil, err
 	}
-	// The in-namespace Service is never behind a proxy from the environment.
+	// The Service in the namespace is never behind a proxy from the environment.
+	// This also has client-go build a transport for this client alone, as capResponses needs it.
 	cfg.Proxy = http.ProxyURL(nil)
 	cfg.UserAgent = rest.DefaultKubernetesUserAgent()
-	// A QPS below zero turns client-go's limiter off. Its default, 5 requests a
-	// second with a burst of 10, stops a list of the Nodes at about 34 pages
-	// inside Timeout. Without it, since Do sends a request once, a pass of
-	// health-nodes sends at most maxPages requests for each of the two lists and
-	// the hold's: a read of the controller manager's Lease, then up to
-	// retry.DefaultRetry's five patches, each after the first preceded by a read
-	// of the Lease again (5 patches and 5 reads when every patch conflicts); a
-	// pass of health sends the reads of the two leader Leases, or one page of each
-	// of a held restore's seven lists. capResponses cuts the headers and the body
-	// of every answer; the tenant's API server limits what it serves itself
+	// Below zero client-go has no limiter.
+	// Its default, 5 requests a second with a burst of 10, stops a list of the Nodes at about 34 pages inside Timeout.
+	// A pass sends a bounded number of requests, and the tenant's API server limits what it serves
 	// (https://kubernetes.io/docs/concepts/cluster-administration/flow-control/).
 	cfg.QPS = -1
 	var below http.RoundTripper
@@ -82,18 +64,18 @@ func New(cfg *rest.Config, opts Options) (*Client, error) {
 		below = next
 		return capResponses(next, opts.Connections, opts.Timeout)
 	})
-	// Leaving h2 out of NextProtos keeps client-go from configuring HTTP/2
-	// (https://github.com/kubernetes/apimachinery/blob/v0.37.1/pkg/util/net/http.go#L196-L208):
-	// the transport counts and caps its connections, which an HTTP/2 pool does
-	// not.
+	// Without h2 here client-go configures no HTTP/2
+	// (https://github.com/kubernetes/apimachinery/blob/v0.37.1/pkg/util/net/http.go#L196-L208),
+	// whose pool does not cap its connections
+	// (docs/decisions/tenant-clients-speak-http1.md).
 	cfg.NextProtos = []string{"http/1.1"}
-	// net/http then asks for no gzip and decodes none (https://github.com/golang/go/blob/go1.27.4/src/net/http/transport.go#L3021-L3038),
-	// so no gzip reader is made, whose pool keeps one past the read.
+	// net/http then asks for no gzip and decodes none
+	// (https://github.com/golang/go/blob/go1.27.4/src/net/http/transport.go#L3021-L3038):
+	// its pool would keep a gzip reader past the read.
 	cfg.DisableCompression = true
 	cfg.Dial = opts.dialContext
 	cfg.AcceptContentTypes, cfg.ContentType = "application/json", "application/json"
-	// client-go asks for a serializer, and DoRaw never uses it: no response is
-	// decoded into the API's types.
+	// client-go asks for one, and DoRaw never uses it.
 	cfg.NegotiatedSerializer = serializer.NewCodecFactory(runtime.NewScheme()).WithoutConversion()
 	transport, err := rest.HTTPClientFor(cfg)
 	if err != nil {
@@ -114,9 +96,6 @@ func noRedirects(*http.Request, []*http.Request) error {
 	return http.ErrUseLastResponse
 }
 
-// dialContext ends a dial within Timeout, since net/http dials on a context
-// detached from the request's; the TLS handshake that follows has its own bound
-// in capResponses. Dial, when set, replaces the dialer in tests.
 func (o Options) dialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
@@ -141,9 +120,8 @@ func (c *Client) Patch(patch types.PatchType) *rest.Request { return c.api.Patch
 
 func (c *Client) Delete() *rest.Request { return c.api.Delete() }
 
-// Clients keep a client for each control plane, which they build again when the
-// bytes of its kubeconfig change. A controller keeps its own, with its own
-// options, so that one controller's slow tenant never waits on another's cap.
+// Clients keep a client for each control plane.
+// Each controller has Clients of its own, so that a tenant that hangs in one holds no connection that another waits for.
 type Clients struct {
 	opts Options
 	mu   sync.Mutex
@@ -159,8 +137,6 @@ func NewClients(opts Options) *Clients {
 	return &Clients{opts: opts, kept: map[types.NamespacedName]*kept{}}
 }
 
-// Of returns the client of key that reads inside the tenant as the kubeconfig's
-// user. The client of a previous kubeconfig closes its idle connections.
 func (c *Clients) Of(key types.NamespacedName, kubeconfig []byte) (*Client, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

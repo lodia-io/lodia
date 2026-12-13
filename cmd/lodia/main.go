@@ -1,8 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Command lodia runs the operator: one manager, leader-elected, whose cache
-// holds Lodia's own kinds and only the objects it labels.
+// Command lodia runs the operator.
 package main
 
 import (

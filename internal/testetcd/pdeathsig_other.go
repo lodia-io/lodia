@@ -7,6 +7,5 @@ package testetcd
 
 import "os/exec"
 
-// Only Linux ends etcd with the test binary; CONTRIBUTING.md says how to find
-// a leftover elsewhere.
+// Only Linux ends etcd with the test binary; CONTRIBUTING.md says how to find a leftover elsewhere.
 func endWithTheTestBinary(*exec.Cmd) {}

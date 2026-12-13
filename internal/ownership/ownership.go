@@ -1,9 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package ownership holds the rule that no controller uses the content of,
-// or writes over, an object another owner keeps
-// (docs/decisions/independent-controllers.md).
+// Package ownership says whose an object is (docs/decisions/independent-controllers.md).
 package ownership
 
 import (
@@ -14,9 +12,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// ControlledElsewhere returns the owner reference that makes obj another
-// owner's: a controller that is not cp, of any kind, or any reference to
-// another ControlPlane. A controller-less object is not another owner's.
+// ControlledElsewhere returns the reference by which obj is another owner's, nil where it is cp's or nobody's.
 func ControlledElsewhere(obj metav1.Object, cp *lodiav1alpha1.ControlPlane) *metav1.OwnerReference {
 	refs := obj.GetOwnerReferences()
 	for i := range refs {
@@ -27,7 +23,6 @@ func ControlledElsewhere(obj metav1.Object, cp *lodiav1alpha1.ControlPlane) *met
 	return nil
 }
 
-// IsControlPlane says whether ref refers to a ControlPlane.
 func IsControlPlane(ref metav1.OwnerReference) bool {
 	gv, err := schema.ParseGroupVersion(ref.APIVersion)
 	return err == nil && gv.Group == lodiav1alpha1.GroupVersion.Group && ref.Kind == "ControlPlane"

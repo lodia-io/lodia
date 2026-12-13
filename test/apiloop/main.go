@@ -1,18 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Command apiloop reads the kubernetes EndpointSlice from an API server at a
-// fixed rate on new connections and at the same rate on reused ones, or, with
-// --write, sends a merge patch of one ConfigMap instead, with the data the e2e
-// suite creates it with, so that no request changes it. It follows an
-// answer's Retry-After once, as client-go does, and retries nothing else. It
-// prints each request that fails, with its number among its connection kind's
-// failures and the failed answer's Retry-After and body, each that finds the
-// slice empty or follows a Retry-After, and every second the counts so far,
-// after "counts ", as JSON; the e2e suite reads them from its log. Given
-// neither --kubeconfig nor --server, it calls the API server of the cluster
-// its pod runs in with its ServiceAccount's token, as client-go's in-cluster
-// configuration does.
+// Command apiloop sends requests to an API server at a fixed rate, on new connections and on reused ones.
+// The e2e suite reads its log (test/e2e/loops.go).
 package main
 
 import (
@@ -39,16 +29,11 @@ import (
 
 const (
 	slicePath = "/apis/discovery.k8s.io/v1/namespaces/default/endpointslices/kubernetes"
-	// writePatch is the write mode's merge patch, the data test/e2e creates
-	// the ConfigMap with.
-	writePatch = `{"data":{"apiloop":"unchanged"}}`
-	// maxFailedBody bounds a failed answer's body in the pod's log.
+	// test/e2e creates the ConfigMap with this data, so that no patch changes it.
+	writePatch    = `{"data":{"apiloop":"unchanged"}}`
 	maxFailedBody = 4096
 )
 
-// tally counts a loop's requests: sent, answered with the slice, failed,
-// answered with an empty slice, and, of all of them, those that followed a
-// Retry-After.
 type tally struct {
 	Sent    int64 `json:"sent"`
 	OK      int64 `json:"ok"`
@@ -57,7 +42,6 @@ type tally struct {
 	Retried int64 `json:"retried"`
 }
 
-// summary is what the program prints every second.
 type summary struct {
 	Since  time.Time `json:"since"`
 	Time   time.Time `json:"time"`
@@ -86,8 +70,6 @@ func main() {
 	}
 }
 
-// request is what each request of a loop sends: a GET of the slice, or a
-// merge patch of the ConfigMap at url.
 type request struct {
 	url   string
 	patch []byte
@@ -133,16 +115,13 @@ func run(kubeconfig, server, write string, rate int, timeout time.Duration) erro
 	}
 }
 
-// clients are the HTTP clients of the loop on new connections and of the one
-// on reused ones, each sending cfg's token, which re-reads a token file as
-// client-go does. Each transport gets a TLS configuration of its own, since an
-// HTTP/2 transport adds its protocol to the one it is given.
 func clients(cfg *rest.Config) (*http.Client, *http.Client, error) {
 	tlsConfig, err := rest.TLSConfigFor(cfg)
 	if err != nil {
 		return nil, nil, err
 	}
 	var made []*http.Client
+	// Each has a TLS configuration of its own, since an HTTP/2 transport adds its protocol to the one that it is given.
 	for _, transport := range []*http.Transport{
 		{TLSClientConfig: tlsConfig.Clone(), DisableKeepAlives: true},
 		{TLSClientConfig: tlsConfig.Clone(), ForceAttemptHTTP2: true},
@@ -187,9 +166,10 @@ func send(ctx context.Context, c *http.Client, r request, name string, rate int,
 	}
 }
 
-// call follows a Retry-After on a 429 or a 5xx once, as client-go does
+// call follows a Retry-After on a 429 or a 5xx, as client-go does
 // (https://github.com/kubernetes/client-go/blob/v0.37.1/rest/with_retry.go#L308-L318),
-// and returns the answer that asked for it.
+// but only once.
+// It also returns the answer that asked for it.
 func call(ctx context.Context, c *http.Client, r request, timeout time.Duration) (bool, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -207,8 +187,7 @@ func call(ctx context.Context, c *http.Client, r request, timeout time.Duration)
 	return empty, followed, err
 }
 
-// callOnce returns whether a read found the slice empty, never a write, and
-// the wait an answer's Retry-After asks for, or -1.
+// callOnce says whether a read found the slice empty, and how long a Retry-After asks to wait, or -1.
 func callOnce(ctx context.Context, c *http.Client, r request) (bool, time.Duration, error) {
 	method, body := http.MethodGet, io.Reader(nil)
 	if r.patch != nil {

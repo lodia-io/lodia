@@ -23,25 +23,12 @@ var buffers = sync.Pool{New: func() any {
 
 var errSplicePanicked = errors.New("splice panicked")
 
-// conn is either side of a splice: a TCP connection or a TLS session.
 type conn interface {
 	net.Conn
 	CloseWrite() error
 }
 
-// splice copies both ways between the connection a hop accepted, downstream
-// (the pod's for proxy, the tunnel session for serve), and the one it dialed,
-// upstream (the tunnel or the API server for proxy, the API server for serve),
-// until both directions end, one fails or ctx is done, passing a half-close on,
-// and closes both sides. It returns the first failure. A reset, a broken pipe
-// or a half-close on a gone socket is none on the downstream leg, where the
-// peer chose to end its connection and a hop further down logs its own cause,
-// and none on the upstream leg once a direction has ended cleanly, which is how
-// a TLS session ends against a peer that closed first. A downstream's end
-// before the upstream's first byte closes both at once, with no failure: the
-// downstream carries a pod's TLS client, which does not half-close before its
-// handshake has an answer, so the pod has given up, and an upstream that never
-// answers would hold both.
+// splice copies between the connection that a hop accepted, downstream, and the one that it dialed, upstream, until both directions end, and returns the first failure.
 func splice(ctx context.Context, log *slog.Logger, downstream, upstream conn) error {
 	var once sync.Once
 	var failure error
@@ -62,6 +49,8 @@ func splice(ctx context.Context, log *slog.Logger, downstream, upstream conn) er
 			failed, copyErr := copyAll(dst, src, srcIsDownstream, &answered)
 			switch {
 			case copyErr != nil:
+			// The pod has given up: a TLS client does not half-close before its handshake has an answer.
+			// An upstream that never answers would hold both.
 			case srcIsDownstream && !answered.Load():
 				finish(nil)
 			default:
@@ -73,6 +62,8 @@ func splice(ctx context.Context, log *slog.Logger, downstream, upstream conn) er
 		downstreamFailed := srcFailed == srcIsDownstream
 		switch {
 		case err == nil:
+		// Downstream the peer chose to end its connection, and a hop further down logs its own cause.
+		// Upstream a TLS session ends so against a peer that closed first.
 		case peerGone(err) && (downstreamFailed || ended.Load()):
 			finish(nil)
 		default:
@@ -87,9 +78,6 @@ func splice(ctx context.Context, log *slog.Logger, downstream, upstream conn) er
 	return failure
 }
 
-// copyAll hides ReadFrom and WriteTo from io.CopyBuffer: through them a TCP
-// connection would copy with a 32 KiB buffer of its own. It reports whether a
-// failure came from src, and sets answered at the upstream's first byte.
 func copyAll(dst, src conn, srcIsDownstream bool, answered *atomic.Bool) (srcFailed bool, err error) {
 	buf := buffers.Get().(*[]byte)
 	defer buffers.Put(buf)
@@ -104,6 +92,7 @@ func copyAll(dst, src conn, srcIsDownstream bool, answered *atomic.Bool) (srcFai
 		}
 		return n, err
 	}
+	// Both are wrapped to hide ReadFrom and WriteTo, by which a TCP connection would copy with a 32 KiB buffer of its own.
 	_, err = io.CopyBuffer(struct{ io.Writer }{dst}, readerFunc(read), *buf)
 	return readErr != nil && errors.Is(err, readErr), err
 }

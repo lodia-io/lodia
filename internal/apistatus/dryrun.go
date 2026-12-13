@@ -12,20 +12,15 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
-// A dry run that reaches an admission webhook whose sideEffects are neither
-// None nor NoneOnDryRun is a 400 that names it, whatever its failurePolicy,
-// the same at the patches of 1.35, 1.36 and 1.37 Lodia runs
-// (k8s.io/apiserver@v0.37.3 pkg/admission/plugin/webhook/validating/dispatcher.go#L249-L255,
-// pkg/admission/plugin/webhook/mutating/dispatcher.go#L248-L254,
-// pkg/admission/plugin/webhook/errors/statuserror.go#L60-L63).
+// A dry run is answered with a 400 at a webhook whose sideEffects are neither None nor NoneOnDryRun, whatever its failurePolicy
+// (k8s.io/apiserver@v0.37.3 pkg/admission/plugin/webhook/validating/dispatcher.go#L249-L255, pkg/admission/plugin/webhook/mutating/dispatcher.go#L248-L254, pkg/admission/plugin/webhook/errors/statuserror.go#L60-L63).
+// It is the same at the patches of 1.35, 1.36 and 1.37 that Lodia runs.
 const (
 	unsupportedBy = `admission webhook "`
 	unsupported   = `" does not support dry run`
 )
 
-// DryRunUnsupported names the admission webhook that kept a dry run from the
-// API server's verdict, since it does not support dry run, and is empty for
-// any other answer: the request is neither admitted nor refused.
+// DryRunUnsupported names the webhook that takes no dry run, which leaves the request neither admitted nor refused.
 func DryRunUnsupported(err error) string {
 	var status apierrors.APIStatus
 	if !errors.As(err, &status) {
@@ -42,8 +37,6 @@ func DryRunUnsupported(err error) string {
 	return name
 }
 
-// Unsupported is the API server's answer to a dry run that webhook keeps
-// from any verdict.
 func Unsupported(webhook string) string {
 	return unsupportedBy + webhook + unsupported
 }

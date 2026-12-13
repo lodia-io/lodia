@@ -1,10 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package envoygateway is Envoy Gateway's BackendTrafficPolicy as far as
-// Workloads writes it, so that the manager's cache and its typed client serve
-// the kind: Envoy Gateway's API lives in its main module, which Lodia does not
-// take for three fields.
+// Package envoygateway is the part of Envoy Gateway's BackendTrafficPolicy that Workloads writes.
+// Upstream's types live in its main module, which Lodia does not take for three fields.
 // +kubebuilder:object:generate=true
 // +groupName=gateway.envoyproxy.io
 package envoygateway
@@ -17,12 +15,10 @@ import (
 )
 
 var (
-	// GroupVersion is gateway.envoyproxy.io/v1alpha1.
 	GroupVersion = schema.GroupVersion{Group: "gateway.envoyproxy.io", Version: "v1alpha1"}
 
 	schemeBuilder = runtime.NewSchemeBuilder(addKnownTypes)
 
-	// AddToScheme adds BackendTrafficPolicy and its list to a scheme.
 	AddToScheme = schemeBuilder.AddToScheme
 )
 
@@ -32,8 +28,6 @@ func addKnownTypes(s *runtime.Scheme) error {
 	return nil
 }
 
-// BackendTrafficPolicy configures how Envoy reaches the backends of the
-// routes it targets.
 // +kubebuilder:object:root=true
 type BackendTrafficPolicy struct {
 	metav1.TypeMeta   `json:",inline"`
@@ -42,14 +36,12 @@ type BackendTrafficPolicy struct {
 	Spec BackendTrafficPolicySpec `json:"spec"`
 }
 
-// BackendTrafficPolicySpec holds the fields Workloads writes.
 type BackendTrafficPolicySpec struct {
 	TargetRefs  []gatewayv1.LocalPolicyTargetReference `json:"targetRefs,omitempty"`
 	RoutingType string                                 `json:"routingType,omitempty"`
 	MergeType   string                                 `json:"mergeType,omitempty"`
 }
 
-// BackendTrafficPolicyList is a list of BackendTrafficPolicies.
 // +kubebuilder:object:root=true
 type BackendTrafficPolicyList struct {
 	metav1.TypeMeta `json:",inline"`

@@ -28,9 +28,7 @@ func (r *Reconciler) applyMembersPolicy(ctx context.Context, cp *lodiav1alpha1.C
 	return r.applyNetworkPolicy(ctx, cp, policy, tried)
 }
 
-// applyJobPolicies writes the NetworkPolicies of the etcd's Jobs, which a
-// restore's copy needs before the first Etcd exists, and keeps in p what
-// keeps either from being written.
+// applyJobPolicies comes before there is an Etcd, since a restore's copy needs its policy.
 func (r *Reconciler) applyJobPolicies(ctx context.Context, p *pass) error {
 	policies, err := r.Druid.JobPolicies(p.cp, r.Network)
 	if err != nil {
@@ -49,17 +47,14 @@ func (r *Reconciler) applyJobPolicies(ctx context.Context, p *pass) error {
 	return nil
 }
 
-// applyNetworkPolicy writes policy, one of the etcd's NetworkPolicies. It
-// finds the policy by name, labelled or not, as the Etcd is found, never
-// writes over one another owner keeps, and while the pass is held writes it
-// only when it is missing, sending it by dry run into tried when that is set.
-// The first result says why the policy is not written, the second carries a
-// refusal for the log.
+// applyNetworkPolicy writes in a held pass only a policy that is missing.
+// The condition says why it was not written, and a refusal returns an error for the log, too.
 func (r *Reconciler) applyNetworkPolicy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, policy *networkingv1ac.NetworkPolicyApplyConfiguration, tried *trial) (*metav1.Condition, error) {
 	key := client.ObjectKey{Namespace: cp.Namespace, Name: *policy.Name}
 	current := &networkingv1.NetworkPolicy{}
 	err := r.Get(ctx, key, current)
 	if apierrors.IsNotFound(err) {
+		// One that lost its label is outside the cache.
 		err = r.Reader.Get(ctx, key, current)
 	}
 	switch {

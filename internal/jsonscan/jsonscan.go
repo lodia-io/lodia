@@ -1,16 +1,11 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package jsonscan reads the few fields a program keeps of a JSON document
-// that encoding/json has validated, and decodes nothing else: a value is a
-// slice of the document, and a scalar is decoded only after its size is checked
-// against the bound its caller names. The documents are a hostile server's,
-// whose size encoding/json's decoding multiplies: an array of empty objects
-// becomes a struct each, an invalid byte in a string three, and a key that is
-// skipped is unquoted and folded all the same.
+// Package jsonscan reads single fields of a JSON document that a hostile server sent.
+// With encoding/json it can take many times its size in memory: each empty object of an array becomes a struct, and each invalid byte of a string three.
+// Here a value is a slice of the document, and a scalar is decoded only within the bound that the caller names.
 //
-// Every function takes a document for which json.Valid is true, and may panic
-// on any other.
+// A function may panic on a document for which json.Valid is false.
 package jsonscan
 
 import (
@@ -23,12 +18,11 @@ import (
 	"unicode/utf8"
 )
 
-// MaxKey is the longest key, in bytes between its quotes, that Walk unquotes
-// when it carries an escape: no field a caller reads is named by a longer one.
+// MaxKey bounds a key with an escape, which has to be decoded to be compared.
+// A longer one names no field that a caller reads.
 const MaxKey = 256
 
-// TooLong is the error of a token past its bound. It names the field and the
-// bound and nothing of the value.
+// TooLong says nothing of the value, which a hostile server chose.
 type TooLong struct {
 	Field string
 	Most  int
@@ -46,8 +40,6 @@ func Null(value []byte) bool {
 	return string(value) == "null"
 }
 
-// Within says whether the raw token value is at most most bytes, a string
-// without its quotes.
 func Within(value []byte, most int) bool {
 	if value[0] == '"' {
 		return len(value)-2 <= most
@@ -71,11 +63,7 @@ func Text(field string, value []byte, most int) (string, error) {
 	return s, nil
 }
 
-// Head is Text for a string kept to its first most bytes, cut before the rune
-// that would cross them. It decodes only the raw tokens that can make them,
-// each a byte or an escape that decodes to one at least, and utf8.UTFMax
-// more, so that a rune or an escaped pair the raw cut splits decodes past
-// them.
+// Head is Text for a string of which the caller keeps the first most bytes.
 func Head(field string, value []byte, most int) (string, error) {
 	switch {
 	case Null(value):
@@ -85,6 +73,8 @@ func Head(field string, value []byte, most int) (string, error) {
 	}
 	raw := value[1 : len(value)-1]
 	end := 0
+	// Each token, a byte or an escape, decodes to one byte at least.
+	// The few more keep a rune or an escaped pair that this cut splits past the end of what is returned.
 	for tokens := 0; end < len(raw) && tokens < most+utf8.UTFMax; tokens++ {
 		switch {
 		case raw[end] != '\\':
@@ -109,8 +99,7 @@ func Head(field string, value []byte, most int) (string, error) {
 	return strings.Clone(s[:cut]), nil
 }
 
-// Word is Text for a field a caller only compares with words: a string past
-// most bytes is none of them, and is neither decoded nor an error.
+// Word is Text for a field that the caller only compares with words: a longer string is none of them, and no error.
 func Word(field string, value []byte, most int) (string, error) {
 	if value[0] == '"' && !Within(value, most) {
 		return "", nil
@@ -144,12 +133,8 @@ func Boolean(field string, value []byte) (*bool, error) {
 	return nil, NotA(field, "a boolean")
 }
 
-// Walk calls visit with the key and the raw value of each member of the object
-// in data, in order, and stops at its first error. A json.Decoder would copy
-// each value into a buffer of its own, and a value may be most of the document.
-// A key is matched on its raw bytes; one with an escape is unquoted when it is
-// at most MaxKey bytes, and any other key is skipped without being copied.
-// null has no members.
+// Walk visits the members of an object.
+// A json.Decoder would copy each value into a buffer of its own, and a value may be most of the document.
 func Walk(field string, data []byte, visit func(key, value []byte) error) error {
 	switch {
 	case Null(data):

@@ -1,9 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package sakeystest makes the keys and files of a ServiceAccount key set for
-// tests, and each key's ID as kube-apiserver computes it, apart from the code
-// under test. It belongs to test files.
+// Package sakeystest makes ServiceAccount key sets for tests.
 package sakeystest
 
 import (
@@ -60,8 +58,7 @@ func PublicPEM(t testing.TB, key crypto.Signer) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: PKIX(t, key)})
 }
 
-// KID is kube-apiserver's key ID: the unpadded base64url SHA-256 of the
-// public key's DER.
+// KID is the key's ID as kube-apiserver gives it, computed apart from the code under test.
 func KID(t testing.TB, key crypto.Signer) string {
 	t.Helper()
 	sum := sha256.Sum256(PKIX(t, key))

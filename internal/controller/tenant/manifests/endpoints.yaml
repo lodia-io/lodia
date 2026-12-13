@@ -1,8 +1,6 @@
-# The kubernetes Service's endpoints, which the API server leaves to Lodia
-# (--endpoint-reconciler-type=none), so that a rollout never empties them. The
-# labels keep the EndpointSlice mirroring controller off the Endpoints and name
-# Lodia as the slice's manager (kubernetes v1.37.1,
-# pkg/controller/endpointslicemirroring).
+# The kubernetes Service's endpoints, which the API server leaves to Lodia (--endpoint-reconciler-type=none), so that a rollout never empties them.
+# The labels keep the EndpointSlice mirroring controller off the Endpoints, and name Lodia as the slice's manager
+# (kubernetes v1.37.1, pkg/controller/endpointslicemirroring).
 apiVersion: v1
 kind: Endpoints
 metadata:

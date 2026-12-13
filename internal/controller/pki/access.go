@@ -27,14 +27,11 @@ import (
 )
 
 const (
-	// bootstrapLifetime is how long the system:masters certificate that makes
-	// the bindings lives; it exists in memory only.
+	// bootstrapLifetime is for a certificate in system:masters, which exists in memory only
+	// (docs/decisions/no-system-masters.md).
 	bootstrapLifetime = 10 * time.Minute
-	// bindTimeout bounds each apply of the three bindings, and the dial and the
-	// handshake of every request.
-	bindTimeout = 10 * time.Second
-	// clusterAdmins is the group of the admin kubeconfig and of a
-	// ClusterAdmin request's certificate, bound to cluster-admin.
+	// bindTimeout bounds each exchange with the tenant, so that one which never answers leaves a pass the time to write its status.
+	bindTimeout   = 10 * time.Second
 	clusterAdmins = "lodia:cluster-admins"
 )
 
@@ -46,20 +43,13 @@ var bindings = []struct {
 	{"lodia:kubelet-api-admins", rbacv1.GroupKind, "system:kubelet-api-admin"},
 }
 
-// refusal is a binding the tenant refused, with its answer.
 type refusal struct {
 	name string
 	err  error
 }
 
-// bind applies the bindings as lodia:operator and, when that is forbidden
-// (the first time, or after someone deleted its binding), with a
-// system:masters certificate that is never stored. It returns the bindings
-// the tenant refused, past each of which it applies the rest, with every
-// failure joined; once lodia:operator is forbidden, a certificate that cannot
-// be made or whose apply gets no answer leaves its refusals. Each of the two
-// applies ends within bindTimeout, so that a tenant that answers nothing
-// leaves a pass its status write inside its minute.
+// bind applies the bindings as lodia:operator and, where that is forbidden, with a certificate that is never stored
+// (docs/decisions/no-system-masters.md).
 func (r *Reconciler) bind(ctx context.Context, t *tenant) ([]refusal, error) {
 	kubeconfig := t.existing[t.secret(lodiav1alpha1.LodiaKubeconfigSecret)].Data[lodiav1alpha1.KubeconfigKey]
 	operator, err := r.clientOf(client.ObjectKeyFromObject(t.cp), kubeconfig)
@@ -67,6 +57,7 @@ func (r *Reconciler) bind(ctx context.Context, t *tenant) ([]refusal, error) {
 		return nil, err
 	}
 	refused, err := applyBindings(ctx, operator, true)
+	// A Forbidden ended the apply, so it is the last one.
 	if len(refused) == 0 || !apierrors.IsForbidden(refused[len(refused)-1].err) {
 		return refused, err
 	}
@@ -95,17 +86,15 @@ func (r *Reconciler) bind(ctx context.Context, t *tenant) ([]refusal, error) {
 	}
 	defer once.Close()
 	again, err := applyBindings(ctx, once, false)
+	// Without an answer the refusals of lodia:operator stand.
 	if err != nil && len(again) == 0 {
 		return refused, err
 	}
 	return again, err
 }
 
-// held says whether lodia:operator reads the binding name in the tenant,
-// which a refused update leaves and a refused creation does not, and which
-// lodia:operator reads only while its own binding grants it: no admission
-// policy or webhook judges a read. The second result says whether the tenant
-// answered: a missing binding and a refused read are answers.
+// held says whether a binding that the tenant refused to write stands there all the same, and whether the tenant answered.
+// No admission policy or webhook judges a read, and lodia:operator can read only while its own binding stands.
 func (r *Reconciler) held(ctx context.Context, t *tenant, name string) (bool, bool, error) {
 	operator, err := r.clientOf(client.ObjectKeyFromObject(t.cp), t.existing[t.secret(lodiav1alpha1.LodiaKubeconfigSecret)].Data[lodiav1alpha1.KubeconfigKey])
 	if err != nil {
@@ -141,7 +130,7 @@ func (r *Reconciler) options() tenantclient.Options {
 	return tenantclient.Options{Connections: 1, Timeout: bindTimeout, Dial: r.dial}
 }
 
-// dial opens a connection through Dial when a test sets it, read at each dial.
+// dial reads Dial at each call, since tests change it under a client that exists already.
 func (r *Reconciler) dial(ctx context.Context, network, address string) (net.Conn, error) {
 	if r.Dial != nil {
 		return r.Dial(ctx, network, address)
@@ -149,10 +138,7 @@ func (r *Reconciler) dial(ctx context.Context, network, address string) (net.Con
 	return (&net.Dialer{}).DialContext(ctx, network, address)
 }
 
-// applyBindings applies every binding, past each one the tenant refuses, and
-// returns those it refused with every failure joined; it stops at a failure
-// that is no refusal and, while forbiddenStops, at a Forbidden, which
-// lodia:operator gets for every binding once its own is gone.
+// applyBindings goes on past a binding that the tenant refuses.
 func applyBindings(ctx context.Context, c *tenantclient.Client, forbiddenStops bool) ([]refusal, error) {
 	ctx, cancel := context.WithTimeout(ctx, bindTimeout)
 	defer cancel()
@@ -176,6 +162,7 @@ func applyBindings(ctx context.Context, c *tenantclient.Client, forbiddenStops b
 				return refused, failures
 			}
 			refused = append(refused, refusal{b.name, err})
+			// lodia:operator gets it for every binding once its own is gone.
 			if forbiddenStops && apierrors.IsForbidden(err) {
 				return refused, failures
 			}

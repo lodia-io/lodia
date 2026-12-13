@@ -33,27 +33,23 @@ import (
 	"go.lodia.io/lodia/internal/versions"
 )
 
-// apiserverProxyClientSecret is the Secret in the tenant's kube-system that
-// manifests/apiserver-proxy.yaml mounts.
+// apiserverProxyClientSecret is what manifests/apiserver-proxy.yaml mounts.
 const apiserverProxyClientSecret = "apiserver-proxy-client"
 
-// configHashAnnotation on kube-proxy's pod template is a hash of its
-// ConfigMap's data, so that the DaemonSet rolls when the ConfigMap changes:
-// kube-proxy exits only on a write or a rename of its config.conf
+// configHashAnnotation rolls kube-proxy when its ConfigMap changes, which it does not notice by itself.
+// It exits only on a write or a rename of its config.conf
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.3/cmd/kube-proxy/app/options.go#L294-L313),
-// which the kubelet's update of a ConfigMap volume, a symlink swapped to a new
-// directory, is not
+// and the kubelet swaps a symlink to a new directory
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/volume/util/atomic_writer.go#L97-L140).
 const configHashAnnotation = "lodia.io/config-hash"
 
-// namingInCluster are the objects of the render that name
-// status.endpoint.inCluster alone.
+// namingInCluster name status.endpoint.inCluster alone.
 var namingInCluster = []entry{
 	{Version: "v1", Kind: "Endpoints", Namespace: metav1.NamespaceDefault, Name: "kubernetes"},
 	{Group: "discovery.k8s.io", Version: "v1", Kind: "EndpointSlice", Namespace: metav1.NamespaceDefault, Name: "kubernetes"},
 }
 
-// namingEndpoint are the objects of the render that name status.endpoint.
+// namingEndpoint are all the objects that name status.endpoint.
 var namingEndpoint = append([]entry{
 	{Version: "v1", Kind: "ConfigMap", Namespace: metav1.NamespacePublic, Name: "cluster-info"},
 	{Version: "v1", Kind: "ConfigMap", Namespace: metav1.NamespaceSystem, Name: "kubeadm-config"},
@@ -65,10 +61,8 @@ var namingEndpoint = append([]entry{
 	{Group: "apps", Version: "v1", Kind: "DaemonSet", Namespace: metav1.NamespaceSystem, Name: "apiserver-proxy"},
 }, namingInCluster...)
 
-// rendersEndpoint says whether every object of the render that names
-// endpoint is among those applied. An object that names inCluster alone
-// counts only while inCluster is not the previous report's: the report moved
-// only once every such object was applied, so they hold it already.
+// rendersEndpoint says whether every object that names endpoint holds it.
+// Those that name inCluster alone hold it already where the previous report has the same, since a report moves only once all of them are applied.
 func rendersEndpoint(objects []*unstructured.Unstructured, applied []entry, previous, endpoint lodiav1alpha1.EndpointStatus) bool {
 	for _, obj := range objects {
 		if e := entryOf(obj); contains(namingEndpoint, e) && !contains(applied, e) && (previous.InCluster != endpoint.InCluster || !contains(namingInCluster, e)) {
@@ -120,8 +114,6 @@ type values struct {
 	kubeProxy, coreDNS       bool
 }
 
-// waitsFor is the reason and the message of what a render waits for, empty
-// when nothing.
 func waitsFor(cp *lodiav1alpha1.ControlPlane) (string, string) {
 	switch endpoint := cp.Status.Endpoint; {
 	case cp.Status.Target == nil || cp.Status.Target.Version == "":
@@ -136,9 +128,8 @@ func waitsFor(cp *lodiav1alpha1.ControlPlane) (string, string) {
 	return "", ""
 }
 
-// newValues needs what waitsFor waits for. Instead of values it can return
-// what says that the oldest version the components run is not in the running
-// operator's table.
+// newValues needs what waitsFor waits for.
+// In place of values it returns a message where the running operator does not know the oldest version that runs.
 func newValues(cp *lodiav1alpha1.ControlPlane, clusterCA []byte) (*values, string, error) {
 	endpoint := cp.Status.Endpoint
 	oldest, ok := versions.Oldest(runningVersions(cp)...)
@@ -245,8 +236,6 @@ func newValues(cp *lodiav1alpha1.ControlPlane, clusterCA []byte) (*values, strin
 	return v, "", nil
 }
 
-// reported are the versions the API server, the controller manager and the
-// scheduler report, empty for one that reports none.
 func reported(cp *lodiav1alpha1.ControlPlane) [3]string {
 	var out [3]string
 	if c := cp.Status.Components; c != nil {
@@ -257,8 +246,7 @@ func reported(cp *lodiav1alpha1.ControlPlane) [3]string {
 	return out
 }
 
-// runningVersions are the versions of the three components, an absent report
-// counting as the target: no earlier full rollout exists to stay behind.
+// runningVersions takes the target for a component without a report: it has had no full rollout, and so cannot have stayed behind.
 func runningVersions(cp *lodiav1alpha1.ControlPlane) []string {
 	out := reported(cp)
 	for i := range out {
@@ -269,8 +257,8 @@ func runningVersions(cp *lodiav1alpha1.ControlPlane) []string {
 	return out[:]
 }
 
-// tenthAddress is CoreDNS's ClusterIP, as kubeadm takes it (kubernetes@v1.35.0
-// cmd/kubeadm/app/constants/constants.go, GetDNSIP).
+// tenthAddress is CoreDNS's ClusterIP, as kubeadm takes it
+// (kubernetes@v1.35.0 cmd/kubeadm/app/constants/constants.go, GetDNSIP).
 func tenthAddress(cidr string) (netip.Addr, error) {
 	prefix, err := netip.ParsePrefix(cidr)
 	if err != nil {
@@ -358,10 +346,8 @@ func hashKubeProxyConfig(objects []*unstructured.Unstructured) error {
 	return unstructured.SetNestedField(daemonSet.Object, hex.EncodeToString(sum[:]), "spec", "template", "metadata", "annotations", configHashAnnotation)
 }
 
-// apiserverProxyClient is the whole Secret apiserver-proxy reads its client
-// certificate from: render and deliverTunnelClient share a field manager, so an
-// apply without type would be refused, and one without a field would undo the
-// other's write every pass.
+// apiserverProxyClient is the whole Secret for both of its writers, render and deliverTunnelClient.
+// They share a field manager, so that an apply without a field would remove it, and one without type would be refused.
 func apiserverProxyClient(cert, key []byte) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1",

@@ -1,8 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package docs holds the pages of docs/, the decisions included, to a length
-// that a person reads.
+// Package docs holds the pages of docs/, the decisions included, and the
+// comments of the code to a length that a person reads.
 package docs
 
 import (

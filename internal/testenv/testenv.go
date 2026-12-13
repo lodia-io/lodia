@@ -1,12 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package testenv starts the API server a controller's tests run against, and
-// runs the controller under its generated ClusterRole. It belongs to test
-// files: no other package imports it, so none of it reaches a binary.
-//
-// A package's TestMain calls these in order. What fails prints and exits 1,
-// after stopping what has started.
+// Package testenv starts an API server for a controller's tests, and runs the controller under its generated ClusterRole.
+// Only test files import it, so that none of it reaches a binary.
 package testenv
 
 import (
@@ -42,8 +38,6 @@ func Available() bool {
 	return os.Getenv("KUBEBUILDER_ASSETS") != ""
 }
 
-// SkipUnlessAvailable exits 0 without running any test when
-// KUBEBUILDER_ASSETS is not set.
 func SkipUnlessAvailable(what string) {
 	if !Available() {
 		fmt.Printf("skipping %s: KUBEBUILDER_ASSETS is not set; run make test\n", what)
@@ -61,9 +55,6 @@ func Scheme(extra ...func(*runtime.Scheme) error) *runtime.Scheme {
 	return scheme
 }
 
-// Options is what differs between suites: the kinds the clients know (Scheme()
-// when nil), the CRDs served beside Lodia's, and whether the API server
-// enforces owner references.
 type Options struct {
 	Scheme                 *runtime.Scheme
 	CRDDirs                []string
@@ -94,12 +85,10 @@ func Start(opts Options) *Env {
 		CRDs:                  opts.CRDs,
 		UseExistingCluster:    new(false),
 	}
-	// envtest's default range of 256 addresses is too few for a suite that
-	// creates a ControlPlane, and its Service, in most of its tests.
+	// envtest's default range of 256 addresses is too few for a suite that creates a ControlPlane, and its Service, in most of its tests.
 	env.ControlPlane.GetAPIServer().Configure().Set("service-cluster-ip-range", "10.0.0.0/16")
 	// @todo Drop once envtest runs 1.36 or later, where StrictIPCIDRValidation
-	// is on by default, and before its removal after GA makes the flag stop
-	// kube-apiserver; until then the policies meet the check 1.36 turns on.
+	// is on by default, and before its removal after GA makes the flag stop kube-apiserver; until then the policies meet the check 1.36 turns on.
 	env.ControlPlane.GetAPIServer().Configure().Set("feature-gates", "StrictIPCIDRValidation=true")
 	if opts.EnforceOwnerReferences {
 		env.ControlPlane.GetAPIServer().Configure().Append("enable-admission-plugins", "OwnerReferencesPermissionEnforcement")
@@ -119,8 +108,7 @@ func Start(opts Options) *Env {
 	return e
 }
 
-// StartSecond starts another API server beside this one, for a suite whose
-// tenant needs its own; Fatal and Finish stop it too.
+// StartSecond is for a suite whose tenant needs an API server of its own.
 func (e *Env) StartSecond() *rest.Config {
 	e.second = &envtest.Environment{UseExistingCluster: new(false)}
 	cfg, err := e.second.Start()
@@ -130,23 +118,17 @@ func (e *Env) StartSecond() *rest.Config {
 	return cfg
 }
 
-// Admin is the configuration of the API server's administrator.
 func (e *Env) Admin() *rest.Config { return rest.CopyConfig(e.cfg) }
 
-// ServingCertificate names the files of the API server's serving certificate
-// and its key.
 func (e *Env) ServingCertificate() (cert, key string) {
 	dir := e.env.ControlPlane.GetAPIServer().CertDir
 	return filepath.Join(dir, "apiserver.crt"), filepath.Join(dir, "apiserver.key")
 }
 
-// Etcd is the address of the API server's etcd, and SecondEtcd that of the
-// second's.
 func (e *Env) Etcd() string { return e.env.ControlPlane.Etcd.URL.String() }
 
 func (e *Env) SecondEtcd() string { return e.second.ControlPlane.Etcd.URL.String() }
 
-// Fatal stops the manager and the API servers, if started, and exits 1.
 func (e *Env) Fatal(what string, err error) {
 	if e.cancel != nil {
 		e.cancel()
@@ -163,9 +145,7 @@ func (e *Env) stopServers() error {
 	return errors.Join(second, e.env.Stop())
 }
 
-// AsController returns a configuration that acts as the user lodia-<name>,
-// bound to the ClusterRole in charts/lodia/files/rbac/<name>.yaml and
-// nothing else.
+// AsController acts as a user with the chart's ClusterRole of the controller, and with no other right.
 func (e *Env) AsController(name string) *rest.Config {
 	cfg, err := e.impersonate(name)
 	if err != nil {
@@ -186,9 +166,8 @@ func (e *Env) impersonate(name string) (*rest.Config, error) {
 	return Impersonate(context.Background(), e.cfg, "lodia-"+name, role)
 }
 
-// Impersonate creates each of roles on the API server of cfg, as an
-// administrator, with a binding of the role's name to user, waits until user
-// may watch ControlPlanes, and returns a configuration that acts as user.
+// Impersonate returns a configuration that acts as user, once user may watch ControlPlanes.
+// One of the roles has to allow that, or it fails after 30 s.
 func Impersonate(ctx context.Context, cfg *rest.Config, user string, roles ...*rbacv1.ClusterRole) (*rest.Config, error) {
 	admin, err := client.New(cfg, client.Options{})
 	if err != nil {
@@ -225,8 +204,6 @@ func Impersonate(ctx context.Context, cfg *rest.Config, user string, roles ...*r
 	return as, nil
 }
 
-// Manager returns a manager that acts as role, under the cache the operator
-// builds and with its reads failing on a kind that has no informer.
 func (e *Env) Manager(role *rest.Config, gatewayAPI bool, discovery operator.DiscoveryConfig) ctrl.Manager {
 	cache, err := operator.Cache(gatewayAPI, discovery)
 	if err != nil {
@@ -240,8 +217,6 @@ func (e *Env) Manager(role *rest.Config, gatewayAPI bool, discovery operator.Dis
 	return mgr
 }
 
-// StartManager runs mgr in the background, logging, until Finish, and returns
-// the context that ends it.
 func (e *Env) StartManager(mgr ctrl.Manager) context.Context {
 	ctrl.SetLogger(zap.New(zap.UseDevMode(true)))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -251,8 +226,6 @@ func (e *Env) StartManager(mgr ctrl.Manager) context.Context {
 	return ctx
 }
 
-// Finish stops the manager, if started, and the API servers, and returns code
-// as the exit code unless the manager failed.
 func (e *Env) Finish(code int) int {
 	if e.cancel != nil {
 		e.cancel()
@@ -267,7 +240,6 @@ func (e *Env) Finish(code int) int {
 	return code
 }
 
-// Eventually fails the test unless check returns nil within 30 seconds.
 func Eventually(t *testing.T, check func() error) {
 	t.Helper()
 	EventuallyWithin(t, 30*time.Second, check)

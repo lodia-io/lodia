@@ -28,8 +28,6 @@ import (
 )
 
 const (
-	// copyDeadline is how long after its creation a copy ends with a verdict,
-	// and when its containers end if the operator is gone.
 	copyDeadline = contract.KubeconfigDrain
 	copyGrace    = 5 * time.Second
 	copyDir      = "/var/rehearsal"
@@ -40,20 +38,12 @@ const (
 	generationAnnotation = "lodia.io/rehearsal-generation"
 )
 
-// webhookPlugins are the admission plugins the copy runs without: it reaches
-// no webhook, and each call would wait the webhook's whole timeout.
+// webhookPlugins are off in the copy, which reaches no webhook: each call would wait for the webhook's whole timeout.
 var webhookPlugins = []string{"MutatingAdmissionWebhook", "ValidatingAdmissionWebhook"}
 
 func copyName(cp string) string { return cp + "-rehearsal" }
 
-// rehearsalCopy is the copy of the API server that rehearses cp's minor step
-// at r.images, for generation: the API server's render with only the changes
-// docs/decisions/rehearse-a-minor-step.md lists, on an etcd of its own that an
-// init container restores from a fresh snapshot of the tenant's, with the
-// quota and the resources of the tenant's etcd, which its snapshot and restore
-// take too. No container has an ephemeral-storage limit: the kubelet weighs
-// the pod's whole ephemeral use, the database in its emptyDir included,
-// against their sum, and the emptyDir's sizeLimit bounds it.
+// rehearsalCopy is the API server's render with only the changes that docs/decisions/rehearse-a-minor-step.md lists.
 func (r rendering) rehearsalCopy(version string, generation int64, quota resource.Quantity, etcd corev1.ResourceRequirements) *corev1.Pod {
 	cp := r.cp
 	pod := r.apiServer().Spec.Template.Spec
@@ -76,11 +66,14 @@ func (r rendering) rehearsalCopy(version string, generation int64, quota resourc
 	pod.Volumes = append(pod.Volumes, corev1.Volume{Name: "rehearsal", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &size}}})
 	pod.TopologySpreadConstraints = nil
 	pod.RestartPolicy = corev1.RestartPolicyOnFailure
+	// So that the copy ends also when the operator is gone.
 	pod.ActiveDeadlineSeconds = new(int64(copyDeadline / time.Second))
 	pod.TerminationGracePeriodSeconds = new(int64(copyGrace / time.Second))
 	restricted(&pod)
 	for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
 		for i := range containers {
+			// The kubelet weighs all that the pod writes, the database in its volume too, against the sum of these limits.
+			// The volume's sizeLimit bounds it.
 			delete(containers[i].Resources.Limits, corev1.ResourceEphemeralStorage)
 		}
 	}
@@ -92,23 +85,22 @@ func (r rendering) rehearsalCopy(version string, generation int64, quota resourc
 	return &corev1.Pod{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"}, ObjectMeta: meta, Spec: pod}
 }
 
-// copyCommand is the API server's command, a repeated flag's values in their
-// order, on the copy's own etcd, with the webhook plugins disabled, no
-// compaction, so that a sweep's continue tokens hold across its passes, and no
-// audit log, so that no request of the copy is recorded as the tenant's; it
-// keeps the audit policy, which kube-apiserver loads before any backend
-// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/server/options/audit.go#L282-L287).
 func copyCommand(command []string) []string {
 	flags := map[string][]string{}
 	for _, arg := range command[1:] {
 		name, value, _ := strings.Cut(strings.TrimPrefix(arg, "--"), "=")
+		// No request of the copy is recorded as the tenant's.
+		// The audit policy stays, since kube-apiserver loads it also without a log
+		// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/server/options/audit.go#L282-L287).
 		if strings.HasPrefix(name, "audit-log-") || slices.Contains([]string{"etcd-cafile", "etcd-certfile", "etcd-keyfile"}, name) {
 			continue
 		}
 		flags[name] = append(flags[name], value)
 	}
 	flags["etcd-servers"] = []string{copyEtcd}
+	// A sweep's continue tokens have to hold across its passes.
 	flags["etcd-compaction-interval"] = []string{"0"}
+	// A list that does not parse stays, and fails the copy as it would the tenant.
 	if enabled, err := plugins(strings.Join(flags["enable-admission-plugins"], ",")); err == nil {
 		flags["enable-admission-plugins"] = []string{pluginList(slices.DeleteFunc(enabled, func(p string) bool { return slices.Contains(webhookPlugins, p) }))}
 	}
@@ -129,10 +121,8 @@ func copyCommand(command []string) []string {
 	return out
 }
 
-// plugins reads a list of admission plugins as kube-apiserver reads its flags,
-// with pflag's StringSlice: a CSV record, whose quotes are not part of a name
-// (https://github.com/kubernetes/apiserver/blob/v0.37.1/pkg/server/options/admission.go#L108-L116). A list
-// that does not parse fails the tenant's API server as it fails the copy's.
+// plugins reads the flag as kube-apiserver does, as a CSV record, whose quotes are no part of a name
+// (https://github.com/kubernetes/apiserver/blob/v0.37.1/pkg/server/options/admission.go#L108-L116).
 func plugins(value string) ([]string, error) {
 	var list []string
 	flags := pflag.NewFlagSet("admission", pflag.ContinueOnError)
@@ -215,17 +205,6 @@ func copyEtcdServer(quota resource.Quantity, resources corev1.ResourceRequiremen
 	}
 }
 
-// copyPolicy admits the operator to the copy's API server, and lets the copy
-// reach DNS over UDP and the tenant's etcd, which its snapshot reads, and no
-// address outside the control plane over TCP: kube-apiserver fetches a JWT
-// issuer over TCP
-// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/plugin/pkg/authenticator/token/oidc/oidc.go#L332-L338)
-// and logs its discovery answer raw
-// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/plugin/pkg/authenticator/token/oidc/oidc.go#L433),
-// and the copy's verdict quotes its log. Go's resolver, snapshot's among
-// them, asks over TCP only after a truncated answer or with use-vc in
-// resolv.conf
-// (https://github.com/golang/go/blob/go1.24.13/src/net/dnsclient_unix.go#L175-L215).
 func copyPolicy(cp *lodiav1alpha1.ControlPlane, operatorNamespace string, network egress.Network) *networkingv1.NetworkPolicy {
 	return &networkingv1.NetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
@@ -240,6 +219,14 @@ func copyPolicy(cp *lodiav1alpha1.ControlPlane, operatorNamespace string, networ
 				}},
 				Ports: []networkingv1.NetworkPolicyPort{{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(kubernetesPort))}},
 			}},
+			// Nothing outside the control plane over TCP.
+			// There kube-apiserver would fetch a JWT issuer
+			// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/plugin/pkg/authenticator/token/oidc/oidc.go#L332-L338)
+			// and log the answer raw
+			// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/plugin/pkg/authenticator/token/oidc/oidc.go#L433),
+			// and the verdict quotes that log.
+			// Go's resolver needs TCP only after a truncated answer or with use-vc
+			// (https://github.com/golang/go/blob/go1.24.13/src/net/dnsclient_unix.go#L175-L215).
 			Egress: append(network.DNSOverUDP(), etcddruid.ClientEgress(cp)),
 		},
 	}

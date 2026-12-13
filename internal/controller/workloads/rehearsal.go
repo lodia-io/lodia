@@ -47,61 +47,36 @@ const (
 	RehearsalName         = "rehearsal"
 	RehearsalFieldManager = "lodia/" + RehearsalName
 
-	// readyWithin is how long after the copy's creation its API server may
-	// run without being ready.
-	readyWithin = 5 * time.Minute
-	// rehearseAgain is how often a failed verdict runs again at the same
-	// generation.
+	readyWithin   = 5 * time.Minute
 	rehearseAgain = 10 * time.Minute
-	// placeAgain is how often a rehearsal looks for a free place.
-	placeAgain = 30 * time.Second
-	// maxQuoted bounds what a verdict quotes of a container or of an answer.
-	maxQuoted = 1024
-	// oomKilled is the reason of a container its node's memory limit ended
+	placeAgain    = 30 * time.Second
+	maxQuoted     = 1024
+	// oomKilled is the kubelet's reason for a container that hit its memory limit
 	// (https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/kubelet/kuberuntime/helpers.go#L175).
 	oomKilled = "OOMKilled"
 )
 
-// RehearsalReconciler rehearses a minor step on a copy of the API server
-// (docs/decisions/rehearse-a-minor-step.md). It is Workloads' second
-// reconciler, with a queue of its own, and writes Rehearsed and
-// status.rehearsal alone.
+// RehearsalReconciler is Workloads' second reconciler, with a queue of its own.
+// It rehearses a minor step (docs/decisions/rehearse-a-minor-step.md).
 type RehearsalReconciler struct {
 	client.Client
-	// Reader reads Rehearsed and status.rehearsal as the API server holds
-	// them, the copies while a create under the fence has not shown in the
-	// cache, and the objects under the copy's names the cache lacks.
+	// Reader reads past the cache.
 	Reader client.Reader
-	// Secrets reads <cp>-lodia-kubeconfig, whose data the cache does not hold.
-	Secrets client.Reader
-	// Events records the transitions of Rehearsed; SetupWithManager sets it.
-	Events events.EventRecorder
-	Clock  clock.PassiveClock
-	// SignerImage is lodia-signer's image, the copy's sidecar as the API
-	// server's.
-	SignerImage string
-	// OperatorNamespace is the namespace whose operator pods the copy's
-	// NetworkPolicy admits.
+	// Secrets gives the data of a Secret, which the cache leaves out.
+	Secrets           client.Reader
+	Events            events.EventRecorder
+	Clock             clock.PassiveClock
+	SignerImage       string
 	OperatorNamespace string
-	// Network is the operator configuration's network section, the egress of
-	// the copy's NetworkPolicy.
-	Network egress.Network
-	// Resources are the operator configuration's defaults.resources, which
-	// the copy's API server and signer take as the tenant's do.
-	Resources map[string]lodiav1alpha1.Resources
-	// DiscoveryURL is the operator configuration's discovery.url, which the
-	// issuer of a ControlPlane with discovery Public is under.
-	DiscoveryURL string
-	// Druid reads the tenant's Etcd, whose quota and etcd resources the
-	// copy's etcd takes.
-	Druid *etcddruid.Engine
-	// MaxConcurrent is fleet.maxConcurrentRehearsals: how many copies run at
-	// once, 0 for none.
+	Network           egress.Network
+	Resources         map[string]lodiav1alpha1.Resources
+	DiscoveryURL      string
+	Druid             *etcddruid.Engine
+	// MaxConcurrent is fleet.maxConcurrentRehearsals, and 0 turns rehearsals off.
 	MaxConcurrent int
 	// Timeout bounds a dial and a TLS handshake to a copy or a tenant.
 	Timeout time.Duration
-	// Dial, when set, opens every connection to a copy and a tenant; tests
-	// set it.
+	// Dial is for tests.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 
 	places fence.Fence
@@ -109,8 +84,7 @@ type RehearsalReconciler struct {
 	mu      sync.Mutex
 	tenants *tenantclient.Clients
 	sweeps  map[types.UID]*sweep
-	// verdicts is when this operator last concluded a verdict for a
-	// ControlPlane, or first saw its failed one, by its UID.
+	// verdicts are when this operator last gave a verdict on a ControlPlane, or first saw a failed one, by its UID.
 	verdicts map[types.UID]verdictAt
 }
 
@@ -137,12 +111,6 @@ func (r *RehearsalReconciler) SetupWithManager(mgr ctrl.Manager, workers int) er
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
-// Reconcile runs a copy while status.kubernetes.upgrade.step is Rehearsal and
-// Rehearsed has no verdict for the step's version at the object's
-// generation, or a False one due to run again, and removes any copy otherwise.
-// A paused ControlPlane starts no copy, and one a node started ends at its
-// deadline; one no node started holds its place until the pause ends, since
-// the kubelet enforces the deadline only from the Pod's start.
 func (r *RehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	cp := &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
@@ -155,6 +123,8 @@ func (r *RehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		r.forget(req.NamespacedName)
 		return ctrl.Result{}, nil
 	}
+	// A paused ControlPlane's copy ends at the Pod's deadline.
+	// One that no node has started has none yet, and keeps its place until the pause ends.
 	if ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
 	}
@@ -192,8 +162,6 @@ func (r *RehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	return r.start(ctx, cp, version, verdict)
 }
 
-// rehearsing is the version of the minor step Lifecycle rehearses, while it
-// does.
 func (r *RehearsalReconciler) rehearsing(cp *lodiav1alpha1.ControlPlane) (string, bool) {
 	k := cp.Status.Kubernetes
 	if r.MaxConcurrent == 0 || k == nil || k.Upgrade == (lodiav1alpha1.UpgradeStatus{}) || k.Upgrade.Step != lodiav1alpha1.UpgradeStepRehearsal || cp.Status.Target == nil {
@@ -203,8 +171,7 @@ func (r *RehearsalReconciler) rehearsing(cp *lodiav1alpha1.ControlPlane) (string
 	return version, inTable
 }
 
-// verdictOf is Rehearsed when it is True or False for version at cp's
-// generation, and nil otherwise.
+// verdictOf compares the version, too, since the steps over several minors share one generation.
 func verdictOf(cp *lodiav1alpha1.ControlPlane, version string) *metav1.Condition {
 	c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionRehearsed)
 	if c == nil || c.Status == metav1.ConditionUnknown || c.ObservedGeneration != cp.Generation || cp.Status.Rehearsal == (lodiav1alpha1.RehearsalStatus{}) || cp.Status.Rehearsal.Version != version {
@@ -213,9 +180,8 @@ func verdictOf(cp *lodiav1alpha1.ControlPlane, version string) *metav1.Condition
 	return c
 }
 
-// copyOf is cp's copy that is not being deleted, from the cache: one being
-// deleted, as on a node that is gone, stands in the way of nothing. A copy
-// the cache lacks is found by place under the fence.
+// copyOf leaves out a copy that is being deleted: on a node that is gone it would stand in the way for long.
+// One that the cache does not show yet is found by place.
 func (r *RehearsalReconciler) copyOf(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*corev1.Pod, error) {
 	list := &corev1.PodList{}
 	if err := r.List(ctx, list, client.InNamespace(cp.Namespace), client.MatchingLabels(podLabels(cp.Name, lodiav1alpha1.RehearsalComponent))); err != nil {
@@ -229,9 +195,6 @@ func (r *RehearsalReconciler) copyOf(ctx context.Context, cp *lodiav1alpha1.Cont
 	return nil, nil
 }
 
-// start creates the copy's NetworkPolicy and, while fewer than MaxConcurrent
-// copies run, its Pod, and says so unless a failed verdict stands for the
-// step, which stays while the rehearsal runs again.
 func (r *RehearsalReconciler) start(ctx context.Context, cp *lodiav1alpha1.ControlPlane, version string, verdict *metav1.Condition) (ctrl.Result, error) {
 	if cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) || len(cp.Status.Datastore.EtcdServers) == 0 {
 		return ctrl.Result{RequeueAfter: placeAgain}, nil
@@ -240,6 +203,7 @@ func (r *RehearsalReconciler) start(ctx context.Context, cp *lodiav1alpha1.Contr
 	if !ok {
 		return ctrl.Result{}, nil
 	}
+	// The copy takes the figures of the Etcd that runs: its class may be gone.
 	etcd, err := r.Druid.Get(ctx, r.Reader, cp)
 	switch {
 	case err != nil:
@@ -280,6 +244,7 @@ func (r *RehearsalReconciler) start(ctx context.Context, cp *lodiav1alpha1.Contr
 }
 
 func (r *RehearsalReconciler) rehearsingNow(ctx context.Context, cp *lodiav1alpha1.ControlPlane, version string, verdict *metav1.Condition) error {
+	// A failed verdict stands while the rehearsal runs again.
 	if verdict != nil {
 		return nil
 	}
@@ -287,13 +252,9 @@ func (r *RehearsalReconciler) rehearsingNow(ctx context.Context, cp *lodiav1alph
 		fmt.Sprintf("a copy of the API server at %s runs on a fresh snapshot of the etcd", version))
 }
 
-// errCopied is place's answer when cp has a copy the cache did not show.
 var errCopied = errors.New("the ControlPlane has a copy")
 
-// place creates pod unless cp has a copy or MaxConcurrent copies run, counted
-// under the fence among the labelled Pods a ControlPlane controls without
-// those being deleted or that their kubelet ended, as the copy of a paused
-// ControlPlane at its deadline, and returns how many ran before it.
+// place creates pod if it finds a free place, and returns how many copies ran before it.
 func (r *RehearsalReconciler) place(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pod *corev1.Pod) (int, error) {
 	if err := r.places.Acquire(ctx); err != nil {
 		return 0, err
@@ -313,6 +274,7 @@ func (r *RehearsalReconciler) place(ctx context.Context, cp *lodiav1alpha1.Contr
 		case !copied.DeletionTimestamp.IsZero(), owner == nil || !ownership.IsControlPlane(*owner):
 		case metav1.IsControlledBy(copied, cp):
 			return 0, errCopied
+		// Ended by its kubelet, as a paused ControlPlane's is at its deadline.
 		case copied.Status.Phase == corev1.PodFailed || copied.Status.Phase == corev1.PodSucceeded:
 		default:
 			running++
@@ -325,9 +287,6 @@ func (r *RehearsalReconciler) place(ctx context.Context, cp *lodiav1alpha1.Contr
 	return running, r.places.Wrote(ctx, r.Client, pod, err)
 }
 
-// judge reads the copy's verdict from its pod, or sweeps it once its API
-// server is ready, and on while it is not ready again: readyWithin holds only
-// until its sweep begins.
 func (r *RehearsalReconciler) judge(ctx context.Context, cp *lodiav1alpha1.ControlPlane, version string, verdict *metav1.Condition, pod *corev1.Pod) (ctrl.Result, error) {
 	age := r.Clock.Since(pod.CreationTimestamp.Time)
 	api := containerStatus(pod.Status.ContainerStatuses, apiServer)
@@ -345,11 +304,13 @@ func (r *RehearsalReconciler) judge(ctx context.Context, cp *lodiav1alpha1.Contr
 	case killed != nil:
 		return r.conclude(ctx, cp, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed,
 			fmt.Sprintf("its node ended the copy at %s at its memory limit: its %s exited %s", version, killed.Name, exited(killed)))
+	// An API server runs until it is stopped, so any exit fails the copy, also one with 0.
 	case exit != "":
 		return r.conclude(ctx, cp, version, pod, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed,
 			fmt.Sprintf("the copy's kube-apiserver at %s exited %s", version, exit))
 	case age >= copyDeadline:
 		return r.expired(ctx, cp, version, pod)
+	// A sweep that has begun goes on while the API server is not ready.
 	case api != nil && (api.Ready || r.sweeping(pod.UID)):
 		return r.sweep(ctx, cp, version, verdict, pod)
 	case started && age >= readyWithin:
@@ -374,12 +335,6 @@ func containerStatus(statuses []corev1.ContainerStatus, name string) *corev1.Con
 	return nil
 }
 
-// exited says how the container ended, its exit code, reason and the line of
-// its termination message that exitLine reads, kube-apiserver's fatal line, a
-// klog line at level F, when the message holds one, else the line Go's runtime
-// starts a panic or a fatal error with, else its last line, where a component
-// that runs with FallbackToLogsOnError prints the error it exits on, empty
-// while it has never ended: the copy's API server never exits on its own.
 func exited(c *corev1.ContainerStatus) string {
 	t := terminated(c)
 	if t == nil {
@@ -392,8 +347,6 @@ func exited(c *corev1.ContainerStatus) string {
 	return out
 }
 
-// outOfMemory is the first of the copy's containers its node ended at its
-// memory limit, nil while none.
 func outOfMemory(pod *corev1.Pod) *corev1.ContainerStatus {
 	for _, statuses := range [][]corev1.ContainerStatus{pod.Status.ContainerStatuses, pod.Status.InitContainerStatuses} {
 		for i := range statuses {
@@ -405,7 +358,6 @@ func outOfMemory(pod *corev1.Pod) *corev1.ContainerStatus {
 	return nil
 }
 
-// terminated is how the container last ended, nil while it has never ended.
 func terminated(c *corev1.ContainerStatus) *corev1.ContainerStateTerminated {
 	if c == nil {
 		return nil
@@ -416,8 +368,6 @@ func terminated(c *corev1.ContainerStatus) *corev1.ContainerStateTerminated {
 	return c.LastTerminationState.Terminated
 }
 
-// lastReason is why the copy did not run its API server: the last init
-// container that has not finished, with its state, or the pod's reason.
 func lastReason(pod *corev1.Pod) string {
 	for _, c := range pod.Status.InitContainerStatuses {
 		if c.State.Terminated != nil && c.State.Terminated.ExitCode == 0 || c.Started != nil && *c.Started && c.Ready {
@@ -452,7 +402,6 @@ func podIs(pod *corev1.Pod) string {
 	return "the pod is " + string(pod.Status.Phase)
 }
 
-// quoted is s cut to maxQuoted bytes before the rune that crosses it.
 func quoted(s string) string {
 	if len(s) <= maxQuoted {
 		return s
@@ -464,8 +413,8 @@ func quoted(s string) string {
 	return s[:cut] + "…"
 }
 
-// conclude writes the verdict, then deletes the copy: a copy whose deletion
-// fails is judged again and deleted on the next pass.
+// conclude writes the verdict before it deletes the copy.
+// One whose deletion fails is judged again and deleted on the next pass.
 func (r *RehearsalReconciler) conclude(ctx context.Context, cp *lodiav1alpha1.ControlPlane, version string, pod *corev1.Pod, status metav1.ConditionStatus, reason, message string) (ctrl.Result, error) {
 	if err := r.report(ctx, cp, version, status, reason, message); err != nil {
 		return ctrl.Result{}, err
@@ -485,16 +434,11 @@ func (r *RehearsalReconciler) conclude(ctx context.Context, cp *lodiav1alpha1.Co
 	return ctrl.Result{}, nil
 }
 
-// soonerAgain are the failed verdicts about the copy's objects on the
-// management cluster, which run again on their own requeue and not 10
-// minutes on.
+// soonerAgain are about the copy's own objects on the management cluster, and do not wait for the next ten minutes.
 var soonerAgain = []string{lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere}
 
-// againAt is when a failed verdict runs again: at the first of every 10
-// minutes from Rehearsed's last transition after this operator last
-// concluded a verdict for cp, or first saw this one. A failed verdict stays
-// through its runs again, so the transition does not move, and a restarted
-// operator waits for the next mark instead of running at once.
+// againAt counts in steps of rehearseAgain from Rehearsed's last transition, which does not move while the verdict stays failed.
+// So a restarted operator waits for the next step, and does not rehearse at once.
 func (r *RehearsalReconciler) againAt(cp *lodiav1alpha1.ControlPlane, failed *metav1.Condition) time.Time {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -513,8 +457,6 @@ func (r *RehearsalReconciler) againAt(cp *lodiav1alpha1.ControlPlane, failed *me
 	return from.Add(since.Sub(from).Truncate(rehearseAgain) + rehearseAgain)
 }
 
-// remove deletes the copy and its NetworkPolicy, those cp controls, and
-// forgets its sweep.
 func (r *RehearsalReconciler) remove(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pod *corev1.Pod) error {
 	if pod != nil {
 		r.endSweeps(cp.UID, "")
@@ -546,8 +488,6 @@ func (r *RehearsalReconciler) deleteCopy(ctx context.Context, pod *corev1.Pod) e
 	return nil
 }
 
-// policyHeld names the NetworkPolicy under the copy's name when another owner
-// keeps it.
 func (r *RehearsalReconciler) policyHeld(ctx context.Context, cp *lodiav1alpha1.ControlPlane, policy *networkingv1.NetworkPolicy) (string, error) {
 	current := &networkingv1.NetworkPolicy{}
 	err := r.Get(ctx, client.ObjectKeyFromObject(policy), current)
@@ -583,8 +523,6 @@ func (r *RehearsalReconciler) apply(ctx context.Context, policy *networkingv1.Ne
 	return nil
 }
 
-// refused reports a write the API server refused and returns its error for
-// the backoff; any other error is returned alone.
 func (r *RehearsalReconciler) refused(ctx context.Context, cp *lodiav1alpha1.ControlPlane, version, kind, name string, err error) error {
 	if !apistatus.Refused(err) {
 		return err
@@ -596,8 +534,6 @@ func (r *RehearsalReconciler) refused(ctx context.Context, cp *lodiav1alpha1.Con
 	return err
 }
 
-// report applies Rehearsed at cp's generation and status.rehearsal, compared
-// with cp's, which holds both as the API server does.
 func (r *RehearsalReconciler) report(ctx context.Context, cp *lodiav1alpha1.ControlPlane, version string, status metav1.ConditionStatus, reason, message string) error {
 	condition := metav1.Condition{Type: lodiav1alpha1.ConditionRehearsed, Status: status, Reason: reason, Message: message, ObservedGeneration: cp.Generation}
 	changed := cp.Status.Rehearsal == (lodiav1alpha1.RehearsalStatus{}) || cp.Status.Rehearsal.Version != version
@@ -605,9 +541,6 @@ func (r *RehearsalReconciler) report(ctx context.Context, cp *lodiav1alpha1.Cont
 	return statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: RehearsalFieldManager, Events: r.Events}.ApplyInto(ctx, cp, desired, changed)
 }
 
-// forget drops what the reconciler keeps for a ControlPlane that is gone or
-// being deleted: its tenant client, its sweeps with their copy clients, and
-// its verdict time.
 func (r *RehearsalReconciler) forget(key types.NamespacedName) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

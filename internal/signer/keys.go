@@ -33,9 +33,8 @@ func (s *keySet) kids() []string {
 }
 
 func loadKeySet(dir string) (*keySet, error) {
-	// The kubelet swaps a Secret volume by pointing ..data at a new directory;
-	// reading every file through one resolved ..data keeps a swap from mixing
-	// two versions of the Secret.
+	// The kubelet updates a Secret volume by pointing ..data at a new directory.
+	// Resolved once, it keeps an update from mixing two versions of the Secret.
 	if resolved, err := filepath.EvalSymlinks(filepath.Join(dir, kubeletDataLink)); err == nil {
 		dir = resolved
 	} else if !errors.Is(err, os.ErrNotExist) {

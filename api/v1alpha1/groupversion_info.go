@@ -1,8 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package v1alpha1 is the Lodia API: control planes, the stores they keep
-// their data in, short-lived access, snapshots and credential rotations.
+// Package v1alpha1 is the Lodia API: control planes, the stores they keep their data in, short-lived access, snapshots and credential rotations.
 // +kubebuilder:object:generate=true
 // +groupName=lodia.io
 package v1alpha1

@@ -1,8 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Command lodia-signer signs the ServiceAccount tokens of the kube-apiserver
-// in its pod, over a Unix socket, with the keys of the Secret <cp>-sa-keys.
+// Command lodia-signer signs the ServiceAccount tokens of the kube-apiserver in its pod
+// (docs/decisions/tokens-signed-by-a-sidecar.md).
 package main
 
 import (
@@ -29,8 +29,7 @@ func main() {
 	var maxTokenExpiration, refreshHint time.Duration
 	flag.StringVar(&socket, "socket", "", "Path of the Unix socket kube-apiserver dials through --service-account-signing-endpoint.")
 	flag.StringVar(&keysDir, "keys-dir", "", "Directory of the mounted Secret <cp>-sa-keys: signing.key and verify-*.pub.")
-	// A year, since kube-apiserver cuts its extension of a pod's default token
-	// to this, and a client that never reloads its token lives on the extension
+	// A year, since kube-apiserver cuts its extension of a pod's default token to this, and a client that never reloads its token lives on the extension
 	// (https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/controlplane/apiserver/options/options.go#L341-L342).
 	flag.DurationVar(&maxTokenExpiration, "max-token-expiration", 8760*time.Hour, "Longest token lifetime the signer accepts; kube-apiserver defaults --service-account-max-token-expiration to it.")
 	flag.DurationVar(&refreshHint, "refresh-hint", time.Minute, "How often kube-apiserver re-fetches the verification keys.")

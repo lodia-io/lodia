@@ -32,7 +32,7 @@ Only then is a rotation `Completed`.
   A request CA that was replaced more than a day ago does not count, since nothing that it signed is valid any more.
   So the routine renewal of a kubelet signer or of the request CA restarts nothing.
   The end of a request CA's rotation always counts, and so does a bundle that was lost, since nobody can tell what it held.
-- **Each certificate in the bundle is trusted by itself**, a root or not ([dynamic_cafile_content.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/server/dynamiccertificates/dynamic_cafile_content.go#L269-L281)).
+- **Each certificate in the bundle is trusted by itself**, a root or not ([dynamic_cafile_content.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/server/dynamiccertificates/dynamic_cafile_content.go#L269-L281), [verify.go](https://github.com/golang/go/blob/go1.27.4/src/crypto/x509/verify.go#L742-L791)).
   A kubelet signer that stays there is trusted without its CA.
 - An etcd member that comes back from a snapshot has lost PKI's write.
   So PKI looks again once the API server has restarted for the restore.

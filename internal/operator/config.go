@@ -31,22 +31,17 @@ import (
 )
 
 const (
-	// renewalSpread is how long after the first silent node's last renewal
-	// the last one's can come: a kubelet renews its Lease every quarter of
-	// its 40 s duration, with up to 4% jitter, so 10 s + 0.4 s
-	// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/kubelet/kubelet.go#L1155-L1165,
-	// https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/kubelet/apis/config/v1beta1/defaults.go#L150,
-	// https://github.com/kubernetes/kubernetes/blob/v1.37.1/staging/src/k8s.io/component-helpers/apimachinery/lease/controller.go#L153).
+	// renewalSpread is how long after the first silent node the last one can have renewed.
+	// A kubelet renews its Lease every quarter of its 40 s, with up to 4% jitter
+	// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/kubelet/kubelet.go#L1155-L1165, https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/kubelet/apis/config/v1beta1/defaults.go#L150, https://github.com/kubernetes/kubernetes/blob/v1.37.1/staging/src/k8s.io/component-helpers/apimachinery/lease/controller.go#L153).
 	renewalSpread = 10*time.Second + 400*time.Millisecond
 
-	// holdSlack is what the margin of docs/decisions/controller-manager-hold.md
-	// keeps for a delay in Health's queue, in the API or in a failover of the
-	// operator.
+	// holdSlack is for a delay in Health's queue, in the API or in a failover of the operator
+	// (docs/decisions/controller-manager-hold.md).
 	holdSlack = 10 * time.Second
 )
 
-// Config is the operator's configuration file, read with --config. It holds
-// only the sections some feature reads; a key outside them refuses to start.
+// Config is the file of --config.
 type Config struct {
 	Health      HealthConfig      `json:"health"`
 	Fleet       FleetConfig       `json:"fleet"`
@@ -56,28 +51,17 @@ type Config struct {
 	Discovery   DiscoveryConfig   `json:"discovery"`
 }
 
-// DiscoveryConfig holds where the public discovery of the ServiceAccount
-// issuers of the ControlPlanes under discovery: Public is published.
 type DiscoveryConfig struct {
-	// URL is the public base URL each such ControlPlane's issuer is
-	// <url>/<metadata.uid> under; empty, no ControlPlane publishes.
-	URL string `json:"url"`
-	// Namespace holds the discovery documents and their server.
+	// URL is the base of each issuer, <url>/<metadata.uid>. Without it nothing is published.
+	URL       string `json:"url"`
 	Namespace string `json:"namespace"`
 }
 
-// DefaultsConfig holds what every control plane runs with where its own
-// objects set nothing.
 type DefaultsConfig struct {
-	// Resources are the requests and limits of each container named in
-	// contract.ResourceContainers, which a ControlPlane's and a
-	// DatastoreClass's resources merge over by resource name. An entry a file
-	// names replaces the compiled one whole.
+	// An entry in the file replaces the compiled one whole, and the resources of a ControlPlane or a DatastoreClass merge over it by name.
 	Resources map[string]lodiav1alpha1.Resources `json:"resources"`
 }
 
-// ControllersConfig holds each controller's settings, under a key in
-// camelCase that names the controller.
 type ControllersConfig struct {
 	PKI               ControllerConfig `json:"pki"`
 	KubeconfigRequest ControllerConfig `json:"kubeconfigRequest"`
@@ -92,18 +76,15 @@ type ControllersConfig struct {
 	Rehearsal         ControllerConfig `json:"rehearsal"`
 }
 
-// ControllerConfig holds a controller's concurrent reconciles.
 type ControllerConfig struct {
 	ConcurrentSyncs int `json:"concurrentSyncs"`
 }
 
-// FleetConfig holds the fleet limit and the rehearsals' own.
 type FleetConfig struct {
 	MaxConcurrentRollouts   int `json:"maxConcurrentRollouts"`
 	MaxConcurrentRehearsals int `json:"maxConcurrentRehearsals"`
 }
 
-// HealthConfig holds Health's settings.
 type HealthConfig struct {
 	Period                   metav1.Duration `json:"period"`
 	FailureThreshold         int             `json:"failureThreshold"`
@@ -113,9 +94,7 @@ type HealthConfig struct {
 	MaxNodes                 int             `json:"maxNodes"`
 }
 
-// Thousandths is a fraction held as a whole number of thousandths, rounded
-// from the value in the file, so that the checks and the share they guard
-// compare the same integer.
+// Thousandths is a fraction in the file as a whole number, so that the check of it and the share of the nodes compare the same one.
 type Thousandths int
 
 func (t *Thousandths) UnmarshalJSON(data []byte) error {
@@ -127,8 +106,6 @@ func (t *Thousandths) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// DefaultConfig is what the operator runs with when it is given no file, and
-// for every key a file leaves out.
 func DefaultConfig() Config {
 	return Config{
 		Health: HealthConfig{
@@ -169,10 +146,6 @@ func figures(cpu, memory, memoryLimit string) lodiav1alpha1.Resources {
 	}
 }
 
-// LoadConfig reads the file at path over the defaults, strictly and with each
-// key matched in case, as Kubernetes decodes an object and sigs.k8s.io/yaml's
-// UnmarshalStrict does not, and checks the result. An empty path gives the
-// defaults.
 func LoadConfig(path string) (Config, error) {
 	cfg := DefaultConfig()
 	if path != "" {
@@ -180,6 +153,7 @@ func LoadConfig(path string) (Config, error) {
 		if err != nil {
 			return Config{}, fmt.Errorf("read the configuration: %w", err)
 		}
+		// In two steps, as Kubernetes decodes an object: UnmarshalStrict of sigs.k8s.io/yaml would take a key in any case.
 		data, err := yaml.YAMLToJSONStrict(raw)
 		if err != nil {
 			return Config{}, fmt.Errorf("decode %s: %w", path, err)
@@ -229,11 +203,6 @@ func (d DiscoveryConfig) validate() error {
 	return nil
 }
 
-// validateResources refuses what a ControlPlane's resources refuse, a CPU
-// limit, which a ControlPlane's CPU request would drop under the merge by
-// name, and a zero ephemeral-storage limit, at which the kubelet would evict
-// every pod of the container. A request needs no limit here: a platform may
-// leave a container without one.
 func validateResources(defaults map[string]lodiav1alpha1.Resources) error {
 	for _, container := range slices.Sorted(maps.Keys(defaults)) {
 		if !slices.Contains(contract.ResourceContainers(), container) {
@@ -261,6 +230,7 @@ func validateResources(defaults map[string]lodiav1alpha1.Resources) error {
 		}
 		for _, name := range slices.Sorted(maps.Keys(figures.Requests)) {
 			request := figures.Requests[name]
+			// A platform may leave a container without a limit.
 			if limit, ok := figures.Limits[name]; ok && request.Cmp(limit) > 0 {
 				return fmt.Errorf("defaults.resources.%s.requests.%s is %s, above its limit %s: a request cannot exceed its limit", container, name, request.String(), limit.String())
 			}
@@ -269,10 +239,8 @@ func validateResources(defaults map[string]lodiav1alpha1.Resources) error {
 	return nil
 }
 
-// validateNetwork checks what the start's dry run cannot: a rule the API
-// server admits that some engines would turn against the control plane, and
-// a section that would cut every pod from DNS or etcd's from the management
-// API.
+// validateNetwork refuses what the dry run of TryNetwork cannot.
+// That is a rule that the API server admits and some engines turn against the control plane, and a section that cuts pods off from DNS or the management API.
 func validateNetwork(n egress.Network) error {
 	if len(n.DNSPorts) == 0 {
 		return errors.New("network.dnsPorts is empty, want the target ports of the cluster's DNS: without one no control plane pod resolves a name")
@@ -318,13 +286,10 @@ func validateNetwork(n egress.Network) error {
 	return nil
 }
 
-// strictForm says why a management API server of 1.36 or later, where
-// StrictIPCIDRValidation is on, refuses prefix in a NetworkPolicy, and is
-// empty when it admits it; netip refuses the third form, a leading zero, as it
-// parses.
+// strictForm says why a management API server of 1.36 or later, where StrictIPCIDRValidation is on, refuses prefix in a NetworkPolicy.
+// The third such form, a leading zero, netip refuses as it parses.
 // @todo Drop once every minor Lodia supports for the management cluster has
-// StrictIPCIDRValidation locked on: the start's dry run then refuses these
-// forms itself.
+// StrictIPCIDRValidation locked on: the start's dry run then refuses these forms itself.
 func strictForm(prefix netip.Prefix) string {
 	switch {
 	case prefix.Addr().Is4In6():

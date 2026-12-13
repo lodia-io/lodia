@@ -32,38 +32,18 @@ import (
 	"go.lodia.io/lodia/internal/sakeys"
 )
 
-// publication is what a pass did of the discovery documents of its
-// ControlPlane's public issuer.
 type publication struct {
-	// waits says that the spec wants the public issuer and the discovery
-	// server does not serve its documents, so that a first step to it waits.
+	// waits says that the public issuer is wanted and its documents are not served, so that no change to it begins.
 	waits bool
-	// unserved says why the documents are not served, empty while they are,
-	// while the issuer is neither wanted nor listed and while PKI has not
-	// written the key set.
+	// unserved says why the documents are not served. It is empty, too, while PKI has not written the keys.
 	unserved string
-	// requeue is how soon the write policy's grace ends, 0 for none.
+	// requeue is how soon the write policy's grace ends.
 	requeue time.Duration
 }
 
-// publish writes the discovery documents of cp's public issuer,
-// <discovery URL>/<UID>, while it is the wanted issuer or list holds it, from the
-// key set lodia-signer loads, as the ConfigMap named by cp's UID in the
-// discovery namespace, and deletes every other document labelled with cp: a
-// namesake predecessor's, and its own once the issuer is neither wanted nor
-// listed. While the write policy of the documents is not in place for its
-// grace it writes none, and one the API server created before that grace
-// ended, which the discovery server does not serve, it deletes and writes
-// again; when the answer is still early, by an API server's clock behind the
-// operator's, it replaces none before the time that answer left to the grace
-// has passed. A document being deleted is not written: every finalizer of one it
-// deletes or finds being deleted is removed, so that no other writer's keeps
-// it unserved, and the watch brings the pass that writes it once it is gone.
-// A key set that does not load keeps the stored document, as the signer keeps
-// its last good set, served only while it holds the documents of issuer, which
-// another URL's do not. An answer of the API server to a write is in unserved,
-// with the error for the backoff; a write without an answer returns no
-// publication and stops the pass.
+// publish writes the documents while the public issuer is wanted or still accepted, on a held pass, too
+// (docs/decisions/public-discovery.md).
+// A nil publication stops the pass.
 func (r *Reconciler) publish(ctx context.Context, cp *lodiav1alpha1.ControlPlane, wanted string, list []lodiav1alpha1.ServiceAccountIssuer, now time.Time) (*publication, error) {
 	if r.DiscoveryURL == "" {
 		return &publication{}, nil
@@ -80,6 +60,7 @@ func (r *Reconciler) publish(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 	for i := range docs {
 		doc := &docs[i]
 		switch {
+		// A predecessor's of the same name, or one that nobody needs any more.
 		case doc.Name != string(cp.UID) || !listed:
 			err = r.discard(ctx, doc)
 		case doc.DeletionTimestamp != nil:
@@ -146,6 +127,7 @@ func (r *Reconciler) publish(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 		err = discardErr
 	} else if again {
 		written, err = r.writeDocuments(ctx, doc)
+		// By the API server's clock, which is behind, it still came too early.
 		if err == nil && written.CreationTimestamp.Before(&from) {
 			paced = from.Sub(written.CreationTimestamp.Time)
 			r.pace(key, time.Now().Add(paced))
@@ -169,10 +151,8 @@ func (r *Reconciler) publish(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 	return pub, nil
 }
 
-// kept is pub with the documents stored in doc's ConfigMap, which a key set
-// that does not load keeps, read live and counted served when the API server
-// created them after from, they are not being deleted, and the discovery
-// server's rule takes them.
+// kept is for a key set that does not load.
+// The stored documents stay, as the signer goes on with its last good set, and count as served by the discovery server's own rule.
 func (r *Reconciler) kept(ctx context.Context, pub *publication, doc *metav1.PartialObjectMetadata, unpublished string, from *metav1.Time) (*publication, error) {
 	if doc == nil {
 		return pub, nil
@@ -196,11 +176,8 @@ func (r *Reconciler) kept(ctx context.Context, pub *publication, doc *metav1.Par
 	return pub, nil
 }
 
-// replaced deletes doc's ConfigMap as a write left it, written, or as it
-// stands when the write met err, when the discovery server would not serve
-// it: one the API server created before from, the end of the write policy's
-// grace, unless paced, or one made immutable, which no apply changes, and
-// says whether it did, so that the write is sent again.
+// replaced deletes a ConfigMap that no apply can make right, and says whether it did.
+// That is one from before the end of the write policy's grace, or one that somebody made immutable.
 func (r *Reconciler) replaced(ctx context.Context, doc, written *corev1.ConfigMap, err error, from *metav1.Time, paced bool) (bool, error) {
 	stale := written
 	switch {
@@ -226,9 +203,6 @@ func (r *Reconciler) beingDeleted(unpublished, name string) string {
 	return fmt.Sprintf("%s while ConfigMap %s/%s is being deleted: Workloads writes it again once it is gone", unpublished, r.DiscoveryNamespace, name)
 }
 
-// failed is pub after a write to the documents' ConfigMap named name met err:
-// with err's answer after unpublished, or nil when err is no answer, which
-// stops the pass.
 func (r *Reconciler) failed(pub *publication, unpublished, name string, err error) (*publication, error) {
 	switch {
 	case apierrors.IsNotFound(err):
@@ -243,8 +217,6 @@ func (r *Reconciler) failed(pub *publication, unpublished, name string, err erro
 	return pub, err
 }
 
-// documents are the documents' ConfigMaps labelled with the ControlPlane of
-// key, as the cache holds them.
 func (r *Reconciler) documents(ctx context.Context, key types.NamespacedName) ([]metav1.PartialObjectMetadata, error) {
 	list := &metav1.PartialObjectMetadataList{}
 	list.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("ConfigMapList"))
@@ -255,7 +227,6 @@ func (r *Reconciler) documents(ctx context.Context, key types.NamespacedName) ([
 	return list.Items, nil
 }
 
-// unpublish deletes every document of the ControlPlane of key, which is gone.
 func (r *Reconciler) unpublish(ctx context.Context, key types.NamespacedName) error {
 	if r.DiscoveryURL == "" {
 		return nil
@@ -272,8 +243,7 @@ func (r *Reconciler) unpublish(ctx context.Context, key types.NamespacedName) er
 	return errors.Join(errs...)
 }
 
-// replacesAfter is the operator's time before which the early document of
-// the ControlPlane of key is left as it is, zero for none.
+// replacesAfter is until when a document that came too early stays, so that an API server's slow clock does not have it replaced on every pass.
 func (r *Reconciler) replacesAfter(key types.NamespacedName) time.Time {
 	r.replacing.Lock()
 	defer r.replacing.Unlock()
@@ -293,8 +263,6 @@ func (r *Reconciler) pace(key types.NamespacedName, after time.Time) {
 	r.replaceAfter[key] = after
 }
 
-// discard deletes obj, a documents' ConfigMap, by its UID once its
-// finalizers are removed; one already gone or replaced is no error.
 func (r *Reconciler) discard(ctx context.Context, obj client.Object) error {
 	if err := r.dropFinalizers(ctx, obj); err != nil {
 		return err
@@ -306,9 +274,8 @@ func (r *Reconciler) discard(ctx context.Context, obj client.Object) error {
 	return nil
 }
 
-// dropFinalizers removes every finalizer of obj, a documents' ConfigMap, at
-// the resourceVersion it was read at; one gone or changed since is no error,
-// since the watch brings the next pass.
+// dropFinalizers keeps a finalizer of somebody else's from holding an old document in the place of the new one.
+// One that changed meanwhile is no error: the watch brings the next pass.
 func (r *Reconciler) dropFinalizers(ctx context.Context, obj client.Object) error {
 	if len(obj.GetFinalizers()) == 0 {
 		return nil
@@ -327,8 +294,6 @@ func documentMetadata(obj client.Object) *metav1.PartialObjectMetadata {
 	return doc
 }
 
-// documentsPolicy are the write policy of the documents and its binding as the
-// cache holds them, nil for one that does not exist.
 func (r *Reconciler) documentsPolicy(ctx context.Context) (*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding, error) {
 	key := client.ObjectKey{Name: publicdiscovery.PolicyName(r.DiscoveryNamespace)}
 	policy, binding := &admissionregistrationv1.ValidatingAdmissionPolicy{}, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
@@ -345,9 +310,7 @@ func (r *Reconciler) documentsPolicy(ctx context.Context) (*admissionregistratio
 	return policy, binding, nil
 }
 
-// keySet is the key set of <cp>-sa-keys, or, with none, why there is none,
-// empty while PKI has not written it. A copy that does not load, or that
-// another owner keeps, is read again live, so that no copy decides it.
+// keySet gives the keys, or why there are none, and neither while PKI has not written them.
 func (r *Reconciler) keySet(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*sakeys.Set, string, error) {
 	key := client.ObjectKey{Namespace: cp.Namespace, Name: lodiav1alpha1.ServiceAccountKeysSecret.Name(cp.Name)}
 	secret := &corev1.Secret{}
@@ -357,6 +320,7 @@ func (r *Reconciler) keySet(ctx context.Context, cp *lodiav1alpha1.ControlPlane)
 	if set, err := sakeys.Load(secret.Data); err == nil && ownership.ControlledElsewhere(secret, cp) == nil {
 		return set, "", nil
 	}
+	// Read live, since the cache never decides that the keys are of no use.
 	secret = &corev1.Secret{}
 	if err := r.Reader.Get(ctx, key, secret); err != nil {
 		return nil, "", client.IgnoreNotFound(err)
@@ -371,8 +335,6 @@ func (r *Reconciler) keySet(ctx context.Context, cp *lodiav1alpha1.ControlPlane)
 	return set, "", nil
 }
 
-// writeDocuments applies doc, on a held pass too, and returns the ConfigMap
-// the API server stores.
 func (r *Reconciler) writeDocuments(ctx context.Context, doc *corev1.ConfigMap) (*corev1.ConfigMap, error) {
 	applied, err := r.applied(ctx, doc)
 	if err != nil {
@@ -390,8 +352,6 @@ func (r *Reconciler) documentsOf(_ context.Context, doc client.Object) []reconci
 	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: namespace, Name: name}}}
 }
 
-// publishing maps an event of the write policy or its binding to every
-// ControlPlane whose public issuer the spec wants or status lists.
 func (r *Reconciler) publishing(ctx context.Context, _ client.Object) []reconcile.Request {
 	list := &lodiav1alpha1.ControlPlaneList{}
 	if err := r.List(ctx, list, client.UnsafeDisableDeepCopy); err != nil {
@@ -409,8 +369,8 @@ func (r *Reconciler) publishing(ctx context.Context, _ client.Object) []reconcil
 	return out
 }
 
-// mappedOnce enqueues what fn maps an event's object to, an update's new
-// object alone.
+// mappedOnce maps an update once.
+// handler.EnqueueRequestsFromMapFunc maps the old object, too, and publishing lists every ControlPlane each time.
 func mappedOnce(fn handler.MapFunc) handler.EventHandler {
 	enqueue := func(ctx context.Context, obj client.Object, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 		for _, req := range fn(ctx, obj) {
