@@ -2062,12 +2062,12 @@ func TestACAOlderThanItsControlPlaneStartsNoEmptyEtcd(t *testing.T) {
 		}
 	}
 	t.Run("issued before", func(t *testing.T) {
-		ns, bundle := adopted(t, time.Second)
+		ns, bundle := adopted(t, 2*time.Minute)
 		cp := getControlPlane(t, ns, "old")
 		writeGeneration(t, ns, "old", 1)
 		waitCondition(t, ns, "old", metav1.ConditionFalse, lodiav1alpha1.ReasonCAPredatesControlPlane, fmt.Sprintf(
 			"the cluster CA CN=cluster-ca@%s in old-ca-bundle was issued at %s, before this ControlPlane was created at %s: its Secrets came back and its data did not, and nodes that trust it would join an empty cluster. Restore the management cluster from a backup that keeps UIDs, or, for a new identity, write a new CA into old-cakey-cluster, which PKI then writes into old-ca-bundle",
-			ns, cp.CreationTimestamp.Add(-time.Second).UTC().Format(time.RFC3339), cp.CreationTimestamp.UTC().Format(time.RFC3339)))
+			ns, cp.CreationTimestamp.Add(-2*time.Minute).UTC().Format(time.RFC3339), cp.CreationTimestamp.UTC().Format(time.RFC3339)))
 		noEtcd(t, ns)
 		if err := k8s.Delete(t.Context(), bundle); err != nil {
 			t.Fatal(err)
@@ -2078,7 +2078,7 @@ func TestACAOlderThanItsControlPlaneStartsNoEmptyEtcd(t *testing.T) {
 		waitEtcd(t, ns, "old", nil)
 	})
 	t.Run("issued before, a newer CA written in place", func(t *testing.T) {
-		ns, bundle := adopted(t, time.Second)
+		ns, bundle := adopted(t, 2*time.Minute)
 		writeGeneration(t, ns, "old", 1)
 		waitCondition(t, ns, "old", metav1.ConditionFalse, lodiav1alpha1.ReasonCAPredatesControlPlane, "Restore the management cluster from a backup that keeps UIDs")
 		newer(t, bundle)
@@ -2101,8 +2101,13 @@ func TestACAOlderThanItsControlPlaneStartsNoEmptyEtcd(t *testing.T) {
 		writeGeneration(t, ns, "old", 1)
 		waitEtcd(t, ns, "old", nil)
 	})
+	t.Run("issued by a clock that is behind the API server's", func(t *testing.T) {
+		ns, _ := adopted(t, 30*time.Second)
+		writeGeneration(t, ns, "old", 1)
+		waitEtcd(t, ns, "old", nil)
+	})
 	t.Run("over the ControlPlane's claims", func(t *testing.T) {
-		ns, _ := adopted(t, time.Second)
+		ns, _ := adopted(t, 2*time.Minute)
 		cp := getControlPlane(t, ns, "old")
 		create(t, claim(ns, "old-etcd-old-etcd-0", map[string]string{lodiav1alpha1.ControlPlaneUIDLabel: string(cp.UID)}))
 		writeGeneration(t, ns, "old", 1)

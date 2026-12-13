@@ -460,9 +460,6 @@ func passedAt(cp *lodiav1alpha1.ControlPlane, next string) bool {
 // maxKubeletSkew is what the version skew policy allows (https://kubernetes.io/releases/version-skew-policy/#kubelet).
 const maxKubeletSkew = 3
 
-// clockSkew is how far the operator's clock, which gives upgrade.startTime, may be from the API server's, which gives a Backup's creationTimestamp.
-const clockSkew = time.Minute
-
 func notInTable(minor string) string {
 	return fmt.Sprintf("the next minor, %s, is not one Lodia runs: %s", minor, strings.Join(versions.Minors(), ", "))
 }
@@ -699,10 +696,10 @@ func (c change) upgradingMessage(f facts, rolling []string) string {
 	if len(rolling) > 0 {
 		message += ": " + strings.Join(rolling, "; ")
 	}
-	if ready := backupReady(f.backup); noBackupStore(ready) && !f.backup.CreationTimestamp.Time.Before(c.upgrade.StartTime.Add(-clockSkew)) {
+	if ready := backupReady(f.backup); noBackupStore(ready) && !f.backup.CreationTimestamp.Time.Before(c.upgrade.StartTime.Add(-contract.ClockSkew)) {
 		message += "; no pre-upgrade Backup was taken: " + ready.Message
 	}
-	if f.rehearsals == 0 && f.backup != nil && !f.backup.CreationTimestamp.Time.Before(c.upgrade.StartTime.Add(-clockSkew)) && !passedAt(f.cp, c.target) {
+	if f.rehearsals == 0 && f.backup != nil && !f.backup.CreationTimestamp.Time.Before(c.upgrade.StartTime.Add(-contract.ClockSkew)) && !passedAt(f.cp, c.target) {
 		message += "; " + noRehearsal
 	}
 	return message
