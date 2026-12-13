@@ -39,7 +39,10 @@ type AuditPolicy struct {
 // AuditPolicyRule gives the requests it matches a level.
 // +kubebuilder:validation:XValidation:rule="!has(self.nonResourceURLs) || size(self.nonResourceURLs) == 0 || (!has(self.resources) || size(self.resources) == 0) && (!has(self.namespaces) || size(self.namespaces) == 0)",message="a rule matches non-resource URLs or resources and namespaces, not both"
 type AuditPolicyRule struct {
-	// level is what an event of a request the rule matches records.
+	// level is what an event of a request the rule matches records:
+	// None, nothing; Metadata, who asked for what; Request, the
+	// request's body too; RequestResponse, both bodies. The body of a
+	// Secret holds its values.
 	// +required
 	Level AuditLevel `json:"level"`
 

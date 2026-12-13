@@ -62,27 +62,23 @@ type KubeconfigRequestSpec struct {
 	// +kubebuilder:validation:XValidation:rule="!self.matches(r'[\\p{Cc}\\x{FFFE}\\x{FFFF}]')",message="must hold no control character"
 	Username string `json:"username,omitempty"`
 
-	// access ClusterAdmin puts the certificate in lodia:cluster-admins, bound to
-	// cluster-admin, for which the admission policy requires create on
-	// controlplanes/adminkubeconfig for the ControlPlane; View makes its user
-	// lodia:viewer:<username>, so that what the tenant binds to
-	// lodia:user:<username> does not add to it, and puts it in lodia:viewers,
-	// bound to a role that reads what upstream's view reads, and nodes,
-	// persistent volumes, storage classes and CRDs, but no Secrets, and changes
-	// nothing, for which the policy requires create on
-	// controlplanes/viewerkubeconfig for the ControlPlane; without access the
-	// certificate carries the user only.
+	// access is what the kubeconfig may do: ClusterAdmin everything,
+	// View read most objects but no Secrets, and without it what the
+	// tenant's own RBAC gives the user lodia:user:<username>.
 	// +optional
 	Access KubeconfigAccess `json:"access,omitempty"`
 
-	// request is a PEM PKCS#10 certificate request, of which Lodia uses the
-	// public key only.
+	// request is a PEM PKCS#10 certificate request, in base64 in a
+	// manifest, of which Lodia uses the public key only: RSA of 2048 to
+	// 8192 bits, ECDSA P-256, P-384 or P-521, or Ed25519.
 	// +required
 	// +kubebuilder:validation:MaxLength=5120
 	// +kubebuilder:validation:XValidation:rule="string(self).matches(r'^-----BEGIN CERTIFICATE REQUEST-----\\r?\\n[A-Za-z0-9+/=\\r\\n]+-----END CERTIFICATE REQUEST-----[\\r\\n]*$')",message="must be one PEM certificate request"
 	Request []byte `json:"request,omitempty"`
 
-	// expirationSeconds counts from the request's creation.
+	// expirationSeconds counts from the request's creation. Nothing ends
+	// one certificate sooner, deleting the request included: a
+	// CredentialRotation of KubeconfigRequestCA ends them all.
 	// +optional
 	// +kubebuilder:default=3600
 	// +kubebuilder:validation:Minimum=600
@@ -126,7 +122,8 @@ type KubeconfigRequestStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
 	// kubeconfig names the public endpoint and the cluster CA bundle and
-	// embeds the certificate; it has no key.
+	// embeds the certificate, in base64 in a manifest. It has no key:
+	// whoever holds the key of the request adds it.
 	// +optional
 	// +kubebuilder:validation:MaxLength=40960
 	Kubeconfig []byte `json:"kubeconfig,omitempty"`
@@ -136,10 +133,10 @@ type KubeconfigRequestStatus struct {
 	ExpirationTime *metav1.Time `json:"expirationTime,omitempty"`
 }
 
-// Backup is a sealed copy of a ControlPlane's etcd, kept in the
-// DatastoreClass's store under a prefix of its own that nothing writes again;
-// a new ControlPlane can start from it, and replaces its source. It outlives
-// its source.
+// Backup is a sealed copy of a ControlPlane's etcd in the DatastoreClass's
+// store, from which a new ControlPlane can start, and replace its source. It
+// outlives its source. The copy is restored only through this object, and
+// goes with it from an S3-compatible store.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 235",message="the name must be at most 235 characters, so that the Secret <name>.encryption-config fits"
@@ -342,14 +339,10 @@ type CredentialRotationSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="controlPlaneRef cannot change"
 	ControlPlaneRef LocalReference `json:"controlPlaneRef,omitzero"`
 
-	// credential is the credential to replace: ClientCA, the CA of the
-	// identities the tenant's API server trusts, whose rotation issues Lodia's
-	// kubeconfigs and the admin kubeconfig again under the new CA and touches
-	// the nodes as kubeletCertificates says; or KubeconfigRequestCA, the CA
-	// that signs the certificates of KubeconfigRequests and nothing else, whose
-	// rotation ends every such certificate signed before it, and the streams
-	// they opened with the API server's roll, and touches no node and no
-	// kubeconfig Lodia writes.
+	// credential is the credential to replace: ClientCA, which ends
+	// every copy of the admin kubeconfig and touches the nodes as
+	// kubeletCertificates says; or KubeconfigRequestCA, which ends every
+	// kubeconfig of a KubeconfigRequest and nothing else.
 	// +required
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="credential cannot change"
 	Credential RotationCredential `json:"credential,omitempty"`
@@ -375,26 +368,12 @@ type CredentialRotationSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self <= oldSelf",message="gracePeriodSeconds can only be lowered"
 	GracePeriodSeconds *int64 `json:"gracePeriodSeconds,omitempty"`
 
-	// kubeletCertificates is what becomes of the kubelet signers the old client
-	// CA signed, and of the certificates of the nodes they signed: Keep, also
-	// when absent, certifies each signer again under the new CA until thirty
-	// days, an hour and five minutes after the promotion, or until the
-	// signer's own end if that is sooner, so that the nodes keep working until
-	// their kubelets renew; Revoke lets the signers leave with the old CA, and
-	// every node whose certificate one of them signed is refused until it
-	// joins again, by a token from kubeadm token create, then kubeadm reset
-	// and kubeadm join on the node: its kubelet presents that certificate
-	// until it expires, and then, restarted since its join, needs the
-	// bootstrap kubeconfig kubeadm join deletes, while one not restarted since
-	// asks with the join token it started with, so its node comes back by
-	// itself while that token is valid, as one made with --ttl 0 stays, if
-	// its new certificate is signed before the kubelet exits, about five
-	// minutes after the expiry at the soonest. While those nodes are most of
-	// the nodes, Health holds the controller manager, which signs the
-	// certificates of the nodes that join: with Revoke, set the ControlPlane's
-	// spec.health.holdControllerManager to false before the old CA leaves,
-	// and back once the nodes have joined. It is set only with ClientCA, at
-	// creation or never, since what it decides cannot be taken back.
+	// kubeletCertificates is what becomes of the nodes: Keep, also when
+	// absent, and they go on working; or Revoke, and every node the old
+	// client CA let in is refused until it joins again. With Revoke set
+	// spec.health.holdControllerManager to false first, since the
+	// controller manager signs their new certificates. It is set only
+	// with ClientCA, at creation or never.
 	// +optional
 	KubeletCertificates KubeletCertificates `json:"kubeletCertificates,omitempty"`
 }

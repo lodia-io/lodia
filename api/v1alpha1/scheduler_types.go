@@ -26,13 +26,11 @@ type ScoringStrategy struct {
 	// +required
 	Type ScoringStrategyType `json:"type,omitempty"`
 
-	// resources are the resources whose use a node's score counts, each with a
-	// weight against the others, each name once. A resource other than cpu,
-	// memory and ephemeral-storage weighs nothing for a pod that does not
-	// request it. The API server writes cpu and memory, each at weight 1, when
-	// the field is left out. The list is atomic, so that a server-side apply
-	// that names resources replaces the ones the API server wrote after an
-	// apply that left them out, which belong to no field manager.
+	// resources are the resources whose use a node's score counts, each
+	// with a weight against the others; cpu and memory, each at weight
+	// 1, by default. A resource other than cpu, memory and
+	// ephemeral-storage weighs nothing for a pod that does not request
+	// it.
 	// +optional
 	// +listType=atomic
 	// +kubebuilder:default={{name: "cpu", weight: 1}, {name: "memory", weight: 1}}

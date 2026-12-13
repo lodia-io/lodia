@@ -6,8 +6,10 @@ package v1alpha1
 // Authentication is the part of kube-apiserver's AuthenticationConfiguration
 // a tenant sets; the anonymous section is Lodia's.
 type Authentication struct {
-	// jwt are JWT authenticators, kube-apiserver's apiserver.config.k8s.io/v1
-	// JWTAuthenticator field for field.
+	// jwt are JWT authenticators, kube-apiserver's
+	// apiserver.config.k8s.io/v1 JWTAuthenticator field for field. Lodia
+	// adds a rule to each: a token whose user or group begins with
+	// system: or lodia: is refused.
 	// +optional
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=8
@@ -80,9 +82,11 @@ type Issuer struct {
 	// +kubebuilder:validation:Enum="";MatchAny
 	AudienceMatchPolicy string `json:"audienceMatchPolicy,omitempty"`
 
-	// egressSelectorType is cluster, where the API server reaches the issuer
-	// through konnectivity, from the tenant's nodes, or controlplane, where it
-	// dials the issuer from its own pod, on the management cluster's network.
+	// egressSelectorType is cluster, where the API server reaches the
+	// issuer from the tenant's nodes, so nobody signs in before the
+	// first node joins, or controlplane, where it dials the issuer from
+	// its own pod: a private address then needs a rule of the operator's
+	// network.apiServerEgress.
 	// +optional
 	// +kubebuilder:default=cluster
 	// +kubebuilder:validation:Enum="";cluster;controlplane
