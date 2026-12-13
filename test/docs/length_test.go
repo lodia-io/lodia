@@ -117,7 +117,7 @@ func sentences(page string) []string {
 
 func count(s string) int {
 	n := 0
-	for _, field := range strings.Fields(s) {
+	for field := range strings.FieldsSeq(s) {
 		if word.MatchString(field) {
 			n++
 		}

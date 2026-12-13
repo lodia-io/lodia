@@ -43,7 +43,7 @@ Copy it first, from the Secret `<cluster>-encryption-config`.
 Volumes that stayed go on counting against the namespace's quota.
 A new cluster of the same name waits until you delete them.
 These list every claim with the UID of its cluster, and then the clusters that exist.
-A claim whose UID no cluster has is left over:
+A claim whose UID no cluster has is left over, unless the management cluster was restored with new UIDs: then it holds a cluster's data.
 
 ```sh
 kubectl -n team-a get pvc -L lodia.io/control-plane-uid

@@ -14,6 +14,7 @@ These commands take a Secret from a file and make it belong to this cluster agai
 The name of the file has to be the name of the Secret:
 
 ```sh
+umask 077
 uid=$(kubectl -n team-a get controlplane prod-eu -o jsonpath='{.metadata.uid}')
 put() {
   owner='{"metadata":{"name":"'"$(basename "$1" .yaml)"'","uid":null,"resourceVersion":null,
@@ -31,9 +32,9 @@ put() {
 With [the copies that you keep](../operate/ca-keys.md), that is all there is to do:
 
 ```sh
-put prod-eu-encryption-config.yaml
-put prod-eu-sa-keys.yaml
-put prod-eu-cakey-cluster.yaml
+put "$uid/prod-eu-encryption-config.yaml"
+put "$uid/prod-eu-sa-keys.yaml"
+put "$uid/prod-eu-cakey-cluster.yaml"
 ```
 
 Put back only what is missing: first `encryption-config`, then `sa-keys`, then the CA keys.
@@ -42,6 +43,9 @@ Put back only what is missing: first `encryption-config`, then `sa-keys`, then t
 `CertificatesReady` is true again within a minute.
 
 ## Without a copy
+
+Each of these makes files with the cluster's keys in the folder where you are.
+Delete them afterwards: whoever has them has the cluster.
 
 ### encryption-config
 
@@ -107,24 +111,25 @@ Then make a new CA.
 Every node has to [join again](../guides/join-nodes.md), and everybody has to fetch a new kubeconfig:
 
 ```sh
+ca=cakey-cluster
 openssl ecparam -name prime256v1 -genkey -noout -out tls.key
-openssl req -x509 -new -key tls.key -days 1825 -subj /CN=cluster-ca \
+openssl req -x509 -new -key tls.key -days 1825 -subj "/CN=$ca" \
   -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -out tls.crt
-kubectl -n team-a create secret tls prod-eu-cakey-cluster \
-  --cert tls.crt --key tls.key --dry-run=client -o yaml > prod-eu-cakey-cluster.yaml
-put prod-eu-cakey-cluster.yaml
+kubectl -n team-a create secret tls "prod-eu-$ca" \
+  --cert tls.crt --key tls.key --dry-run=client -o yaml > "prod-eu-$ca.yaml"
+put "prod-eu-$ca.yaml"
 ```
 
 Once the nodes have joined, set `holdControllerManager` back to `true`.
 
 ### cakey-front-proxy and cakey-tunnel
 
-Make a new CA in the same way, under the name of that Secret.
+Make a new CA in the same way, with `ca=cakey-front-proxy` or `ca=cakey-tunnel` in the first line.
 With a new `cakey-tunnel`, the cluster's pods lose the API for up to ten minutes.
 
 ### cakey-etcd
 
-Make a new CA in the same way.
+Make a new CA in the same way, with `ca=cakey-etcd` in the first line.
 The API is down for a minute or two, and no data is lost.
 
 Of three members only `prod-eu-etcd-2` restarts, and the others refuse its certificate.

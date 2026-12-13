@@ -30,15 +30,16 @@ Two working members of three are enough.
       lodia.io/maintain-requested-at="$(date -u +%FT%TZ)"
     ```
 
-    On a management cluster older than 1.37, also delete the members that still run with the old limit.
+    On a management cluster older than 1.37, also delete the pods that still run with the old limit.
 - **`Pending`:** their events say what they wait for.
-- **One disk is gone for good:** delete its claim and its pod.
-  The member starts on a new disk and fills up from the other two, or a single one from the bucket.
-  Never do this to a single member without a bucket: the cluster would start empty.
+- **One disk is gone for good:** delete the claim and the pod of its member `<n>`, and of no other.
+  The member starts on a new disk and fills up from the other two.
+  A single one comes back from the bucket, as it was at the last snapshot.
+  So [see first when that arrived](#3-if-two-of-three-disks-are-gone): without a snapshot or a bucket the cluster would start empty.
 
     ```sh
-    kubectl -n team-a delete pvc prod-eu-etcd-prod-eu-etcd-1 --wait=false
-    kubectl -n team-a delete pod prod-eu-etcd-1
+    kubectl -n team-a delete pvc prod-eu-etcd-prod-eu-etcd-<n> --wait=false
+    kubectl -n team-a delete pod prod-eu-etcd-<n>
     ```
 
 ## 3. If two of three disks are gone
@@ -64,6 +65,8 @@ for n in 0 1 2; do
   kubectl patch pv "$pv" --type merge -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
 done
 ```
+
+Go on only if the disk that is left says `patched`: the next commands delete its claim.
 
 Stop etcd, and make it forget its members:
 

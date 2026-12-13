@@ -99,12 +99,12 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 | `Provisioning` | etcd is being made, or the message names what it lacks, such as [a certificate](../operate/troubleshooting.md#a-certificate-of-etcd-is-gone). If this stays, read the events and logs of its pods and of etcd-druid. |
 | `QuorumLost` | [Too few members work](../runbooks/etcd-quorum.md), so the API is down. A single member that restarts comes back by itself. |
 | `MemberRestored` | A member lost its data, and the newest writes are gone, or all of them if the message says that it started empty. [See that the rest restarted](../runbooks/etcd-quorum.md#4-after-a-restore-see-that-the-rest-restarted), or [replace the cluster](../guides/backup.md#replace-a-cluster). |
-| `VolumesExist` | Disks of an earlier cluster with this name are in the way. [Delete them](../guides/delete.md#what-happens-to-the-data), if you do not need them. |
+| `VolumesExist` | Disks that belong to another UID are in the way. If the management cluster was restored, they hold this cluster's data: keep them, and restore [its etcd](../operate/ca-keys.md#the-management-cluster-itself) instead. If they are of an earlier cluster with this name, [delete them](../guides/delete.md#what-happens-to-the-data), if you do not need them. |
 | `DatastoreClassAmbiguous` | Several classes are marked as the default. Leave the mark on one. |
 | `Restoring` | The `Backup` is being copied in. |
 | `BackupNotFound` | There is no such `Backup` in this namespace. Create the cluster again with the right name. |
 | `BackupIncompatible` | The version, the address ranges or the quota differ from the `Backup`'s. Create the cluster again as the message says. |
-| `CAPredatesControlPlane` | The cluster's Secrets came back without its data. Restore the management cluster's etcd instead. |
+| `CAPredatesControlPlane` | The cluster's Secrets came back without its data. If all clusters are in this state, restore the management cluster's etcd instead. For this one alone do not, since that takes back every other one, too. Create it again from a [`Backup`](../guides/backup.md#replace-a-cluster), or put in [a new CA](../runbooks/ca-key.md#cakey-cluster) to start empty. |
 
 ## APIServerReady
 
@@ -153,7 +153,7 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 | `ControllerManagerNotLeading` | No controller manager works, so Deployments get no pods. Read its pod's events and log. |
 | `SchedulerNotLeading` | No scheduler works, so new pods stay `Pending`. Read its pod's events and log. |
 | `AwaitingRelease` | The cluster starts from a `Backup` and waits [until you release it](../guides/backup.md#before-you-release-it). The message counts what its controllers will act on. |
-| `SourceExists` | You released it, but the cluster that it replaces still exists. Delete that one. |
+| `SourceExists` | You released it, but the cluster that it replaces still exists. Its controllers start the moment that one is gone, so [make it safe](../guides/backup.md#before-you-release-it) first, and then delete the old one. If you only wanted to look, delete the new one. |
 | `Held`, `NodesSilent` | [Most nodes are silent](../runbooks/nodes-cut-off.md), and Lodia keeps their pods. |
 | `NotHeld` | The usual state. |
 | `HoldBlocked` | Most nodes are silent, but Lodia could not stop the controller manager. The message says what is in the way. |
@@ -202,7 +202,7 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 | `Snapshotting` | It waits for a fresh snapshot. If this stays, [etcd is full](../runbooks/etcd-full.md) or the bucket does not answer. |
 | `Copying` | The snapshot is being copied. |
 | `SealLost` | The object came back from somewhere without its status, so its copy cannot be found. Use another `Backup`. |
-| `StoreMoved` | The copy cannot be deleted, because the class names another bucket now. Annotate the `Backup` with `lodia.io/keep-snapshots=true`, and delete the copy yourself. To name the old bucket again would move every cluster on the class. |
+| `StoreMoved` | The copy cannot be deleted, because the class names another bucket now. Write down where the message says it is, since that goes with the `Backup`. Then annotate the `Backup` with `lodia.io/keep-snapshots=true`, and delete the copy yourself. To name the old bucket again would move every cluster on the class. |
 | `Kept` | `lodia.io/keep-snapshots` keeps the copy, and the message says where. |
 | `Deleted` | The copy is gone from the bucket. |
 
