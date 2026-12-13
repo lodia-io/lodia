@@ -29,8 +29,8 @@ const (
 	s3Bucket    = "lodia-e2e"
 	s3Secret    = "e2e-s3"
 	s3Region    = "us-east-1"
-	versitygw   = "docker.io/versity/versitygw:v1.10.0@sha256:89cad13cc981986ee284cbafea4613f9533ce6fd5f37a2c96c4c4fb8adb3a316"
-	awsCLI      = "docker.io/amazon/aws-cli:2.39.3@sha256:d557b3524475d70dd3104cf44d96568ee3188897b73a6ece2b37aa50e1af362f"
+	versitygw   = "mirror.gcr.io/versity/versitygw:v1.10.0@sha256:89cad13cc981986ee284cbafea4613f9533ce6fd5f37a2c96c4c4fb8adb3a316"
+	awsCLI      = "mirror.gcr.io/amazon/aws-cli:2.39.3@sha256:d557b3524475d70dd3104cf44d96568ee3188897b73a6ece2b37aa50e1af362f"
 )
 
 var s3Endpoint = "http://versitygw." + s3Namespace + ".svc:7070"

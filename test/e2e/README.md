@@ -110,10 +110,7 @@ Where to look first:
 
 These are known, and a second run mostly passes:
 
-- **An image did not come**, as in `versitygw is Available: context deadline exceeded`.
-  `objects/events.yaml` has the registry's answer, mostly Docker Hub's `429 Too Many Requests`.
-- **G2, `2 requests failed` in one loop**, on a new and on a reused connection at the same moment, with an error that it [allows once](#what-it-allows-and-why): the same defect.
-- **G2, `No agent available`:** the loops were counted before the new node's agent had reached both API servers.
+- **An image did not come:** `objects/events.yaml` has the registry's answer, mostly `429 Too Many Requests`.
 - **G6, the tunnel on new connections:** 4 to 6 ms on GitHub's runners, where 5 are allowed.
 - **`nightly-restore`, `mismatched event revision` in the log of `backup-restore`:** an open defect of etcd-backup-restore ([`todo.md`](../../todo.md#etcd-druid-and-etcd-backup-restore)), which has turned no nightly red yet.
 
@@ -122,10 +119,11 @@ A run may take its target's `E2E_TIMEOUT`, 30 to 110 minutes, and the job 5 to 1
 ## What it allows, and why
 
 A loop is a client that sends 20 requests a second through a step, from outside the tenant or from a pod in it.
+Half of them take a new connection each, and half share one.
 
 Until something upstream changes:
 
-- **G2: each loop may lose one request when etcd's leader goes**, answered 500, since etcd ends calls without a status when it stops ([`loops.go`](loops.go)).
+- **G2: each loop may lose one request on each kind of connection when etcd's leader goes**, answered 500, since etcd ends calls without a status when it stops ([`loops.go`](loops.go)).
   This ends once etcd-druid gives etcd's gRPC a listener of its own ([`todo.md`](../../todo.md#etcd-druid-and-etcd-backup-restore)).
 - **`nightly-ha`: `Ready` may drop while high availability is taken away.**
   etcd-druid then restarts the last member ([`todo.md`](../../todo.md#asks-of-other-projects)).
@@ -151,7 +149,7 @@ For good:
 - **`forward` makes a port-forward for each connection**, since client-go ends one, with all that goes through it, at [the first error](https://github.com/kubernetes/client-go/blob/v0.37.1/tools/portforward/portforward.go#L543-L551).
 - **A tenant behind the Gateway is dialed by address, with its hostname as the TLS server name.**
   Nothing on a runner resolves `lodia.test`, and `exec` and `port-forward` [ignore](https://github.com/kubernetes/client-go/blob/v0.37.1/transport/spdy/spdy.go#L39-L54) a configured `Dial`.
-- **Envoy comes from `mirror.gcr.io`:** Docker Hub [counts pulls by address](https://docs.docker.com/docker-hub/usage/pulls/), and runners share theirs.
+- **Envoy and the S3 store come from `mirror.gcr.io`:** Docker Hub [counts pulls by address](https://docs.docker.com/docker-hub/usage/pulls/), and runners share theirs.
 - **G4 gives Envoy's Service `externalTrafficPolicy: Cluster`.**
   The Gateway has the control plane node's address, and [with more nodes](https://github.com/kubernetes-sigs/kind/blob/v0.33.0/pkg/cluster/internal/create/actions/kubeadminit/init.go#L124-L126) a taint keeps Envoy off it.
   With Envoy Gateway's default, [`Local`](https://github.com/envoyproxy/gateway/blob/v1.9.3/api/v1alpha1/shared_types.go#L376-L381), nothing would answer there.
