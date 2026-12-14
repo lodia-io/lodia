@@ -1,6 +1,6 @@
 site_name: Lodia
 site_url: https://docs.lodia.io/
-site_description: Hosted Kubernetes control planes, as pods on one management cluster.
+site_description: "Hosted Kubernetes control planes, as pods on a management cluster: one ControlPlane object per tenant cluster."
 docs_dir: docs
 site_dir: site
 repo_url: https://github.com/lodia-io/lodia
