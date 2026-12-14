@@ -2,7 +2,7 @@ module go.lodia.io/lodia/test/schedulerconfig/1.36
 
 go 1.27.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 tool k8s.io/kubernetes/cmd/kube-scheduler
 
