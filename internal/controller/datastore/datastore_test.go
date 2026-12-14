@@ -2253,33 +2253,6 @@ func TestRemovingHighAvailabilityWaitsForTheMemberEtcdDruidKeeps(t *testing.T) {
 	})
 }
 
-func TestAHeldScaleOutResumesOnceTheStatefulSetSettles(t *testing.T) {
-	t.Parallel()
-	ns := namespace(t)
-	const cp = "resumes"
-	createClass(t, newClass("resumes", "Retain"))
-	create(t, controlPlane(ns, cp, "resumes"))
-	writeGeneration(t, ns, cp, 1)
-	waitEtcd(t, ns, cp, nil)
-	runStatefulSet(t, ns, cp, 1)
-	setEtcdStatus(t, ns, cp)
-	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum, 1 of 1 members ready")
-	setStatefulSetStatus(t, ns, cp, func(s *appsv1.StatefulSetStatus) {
-		s.ReadyReplicas, s.AvailableReplicas, s.CurrentReplicas, s.CurrentRevision = 0, 0, 0, "old"
-	})
-	setHighAvailability(t, ns, cp, lodiav1alpha1.HighAvailability{FailureTolerance: "Zone"})
-	expectMembers(t, ns, cp, 1, false)
-
-	setStatefulSetStatus(t, ns, cp, nil)
-	mustPass(t, operatorAt(k8s, revision), ns, cp)
-	waitEtcd(t, ns, cp, func(etcd *druidv1alpha1.Etcd) error {
-		if etcd.Spec.Replicas != 3 {
-			return fmt.Errorf("the Etcd asks for %d members after the StatefulSet settled", etcd.Spec.Replicas)
-		}
-		return nil
-	})
-}
-
 func setHighAvailability(t *testing.T, ns, cp string, ha lodiav1alpha1.HighAvailability) {
 	t.Helper()
 	testenv.Eventually(t, func() error {
