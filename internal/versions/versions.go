@@ -52,6 +52,12 @@ var EtcdArchives = map[string]string{
 // (https://github.com/etcd-io/etcd/releases/tag/v3.5.27).
 const EtcdImage = "gcr.io/etcd-development/etcd:" + EtcdVersion + "@sha256:8e402d61918b1d847c322c8eb11541884d76f3dbcc267afd98347493269bd007"
 
+// APIServerGates turn off the mixed-version proxy, which reaches no peer here and still keeps a key of each API server's under an etcd lease of 15 s
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controlplane/apiserver/server.go#L191-L206).
+// A lease that expires while a restore replays delta snapshots drops a write or aborts it
+// (https://github.com/gardener/etcd-backup-restore/issues/1045, https://github.com/gardener/etcd-backup-restore/issues/1046).
+var APIServerGates = map[string]bool{"UnknownVersionInteroperabilityProxy": false}
+
 func For(version string) (Images, bool) {
 	minor, ok := Minor(version)
 	m, supported := minors[minor]

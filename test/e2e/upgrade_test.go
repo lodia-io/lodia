@@ -153,7 +153,7 @@ func TestMinorUpgradeGate(t *testing.T) {
 					return err
 				}
 				c := d.Spec.Template.Spec.Containers[0]
-				if slices.ContainsFunc(c.Command, func(arg string) bool { return strings.HasPrefix(arg, "--feature-gates=") }) || !strings.HasSuffix(c.Image, ":"+upgradeFrom) {
+				if strings.Contains(strings.Join(c.Command, " "), removedGate) || !strings.HasSuffix(c.Image, ":"+upgradeFrom) {
 					return fmt.Errorf("the API server runs %s with %v", c.Image, c.Command)
 				}
 				return nil

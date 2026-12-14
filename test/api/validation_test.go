@@ -725,6 +725,12 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 		{"the external signer's gate on", []func(*testing.T, *unstructured.Unstructured){func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, map[string]any{"ExternalServiceAccountTokenSigner": true}, "spec", "apiServer", "featureGates")
 		}}, ""},
+		{"the mixed-version proxy's gate on", []func(*testing.T, *unstructured.Unstructured){func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, map[string]any{"UnknownVersionInteroperabilityProxy": true}, "spec", "apiServer", "featureGates")
+		}}, "Lodia turns UnknownVersionInteroperabilityProxy off"},
+		{"the mixed-version proxy's gate off", []func(*testing.T, *unstructured.Unstructured){func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, map[string]any{"UnknownVersionInteroperabilityProxy": false}, "spec", "apiServer", "featureGates")
+		}}, ""},
 		{"an API server value of 2048 characters", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"max-requests-inflight": strings.Repeat("8", 2048)})}, ""},
 		{"an API server value of 2049 characters", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"max-requests-inflight": strings.Repeat("8", 2049)})}, "spec.apiServer.extraArgs[0].value: Too long"},
 		{"a controller manager value of 2048 characters", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"terminated-pod-gc-threshold": strings.Repeat("8", 2048)})}, ""},

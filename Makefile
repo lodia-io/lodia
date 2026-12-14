@@ -112,7 +112,7 @@ fleet: etcd ## the operator against a synthetic fleet of FLEET_TENANTS ControlPl
 		go test -count=1 -v -timeout 4h -run '^TestFleet$$' ./test/fleet
 
 .PHONY: restore-keys
-restore-keys: ## the etcd keys a restore's cleanup deletes, against the API server of each minor Lodia runs
+restore-keys: ## against the API server of each minor Lodia runs: the etcd keys a restore's cleanup deletes, and that only an Event is under an etcd lease
 	@minors="$$(go run ./test/restorekeys/minors)" && [ -n "$$minors" ] || { echo "no minors to run"; exit 1; }; \
 	for minor in $$minors; do \
 		assets="$$(go tool setup-envtest use $$minor -p path)" && \

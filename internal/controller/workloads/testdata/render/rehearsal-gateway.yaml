@@ -38,6 +38,7 @@ spec:
     - --endpoint-reconciler-type=none
     - --etcd-compaction-interval=0
     - --etcd-servers=http://127.0.0.1:2379
+    - --feature-gates=UnknownVersionInteroperabilityProxy=false
     - --kubelet-client-certificate=/etc/lodia/kubelet-client/tls.crt
     - --kubelet-client-key=/etc/lodia/kubelet-client/tls.key
     - --kubelet-preferred-address-types=InternalIP,ExternalIP,Hostname
