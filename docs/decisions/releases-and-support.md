@@ -37,6 +37,7 @@ Decided 2026-10-25.
 ## Consequences
 
 - A breaking change is a pull request whose title has a `!`.
+  Without one the next release takes over the tenants of the last, which [a nightly test](../../test/e2e/README.md#what-each-run-proves) holds.
   The release notes are GitHub's list of those titles since the last release, which shows nothing else of a commit.
 - etcd-druid's chart, image and Go module move in one pull request, never apart.
   Its CRDs are in its own chart's `crds/`, so for now [people apply them](../install/upgrade.md) before the upgrade.

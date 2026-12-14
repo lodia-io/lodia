@@ -8,6 +8,8 @@ Decided 2026-10-25.
   It refuses a kubeconfig with several contexts, and one whose only context has a name that does not start with `kind-lodia-e2e`.
 - `make e2e` without that variable makes such a kind cluster and deletes it afterwards.
 - The suite also refuses a shell with a `HELM_KUBE*` variable, since Helm [takes those](https://github.com/helm/helm/blob/v4.3.1/pkg/cli/environment.go#L102-L109) over the kubeconfig it is given.
+- Once it has its cluster, the suite points `KUBECONFIG` at no file.
+  A command that is not given the cluster's kubeconfig then fails, where it would take the current context.
 - An envtest sets `UseExistingCluster` to false.
   Where it is unset, [`USE_EXISTING_CLUSTER=true`](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/envtest/server.go#L439-L444) in a shell sends the tests to the current context.
 - Controllers and the rules of the schema are tested with envtest.

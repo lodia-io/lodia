@@ -132,12 +132,8 @@ func TestConformance(t *testing.T) {
 			}
 			return ctx
 		}).
-		Assess("hydrophone runs the conformance suite in the tenant, and it passes", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			args := []string{"--conformance"}
-			if focus := os.Getenv("CONFORMANCE_FOCUS"); focus != "" {
-				args = []string{"--focus", focus, "--extra-ginkgo-args=--fail-on-empty=true"}
-			}
-			runHydrophone(ctx, t, access, artifacts, args...)
+		Assess("hydrophone runs the conformance suite in the tenant, and every test on its list passes", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			runConformance(ctx, t, access, artifacts, version)
 			return ctx
 		}).
 		Assess("each container's peak memory, read once after the suite, beside its idle figure", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {

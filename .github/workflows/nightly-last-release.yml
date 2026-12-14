@@ -1,0 +1,36 @@
+name: nightly-last-release
+
+on:
+  schedule:
+    - cron: "30 0 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/nightly-last-release.yml
+      - test/e2e/lastrelease_nightly_test.go
+
+permissions:
+  contents: read
+
+jobs:
+  last-release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.1
+      - run: make e2e-last-release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ${{ github.job }}
+          path: work/e2e/lodia-e2e-local/_artifacts/
+          if-no-files-found: ignore
