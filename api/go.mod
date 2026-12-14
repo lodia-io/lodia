@@ -2,7 +2,7 @@ module go.lodia.io/lodia/api
 
 go 1.26.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 // The oldest minor that Lodia runs, so that an importer keeps its client-go; it
 // moves by hand (docs/decisions/kubernetes-versions.md).
