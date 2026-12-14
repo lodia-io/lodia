@@ -1,0 +1,10 @@
+Lodia {{ .Chart.AppVersion }} is in the namespace {{ .Release.Namespace }}.
+{{- if .Release.IsInstall }}
+
+For a first cluster:
+
+1. Say how etcd is stored, in a default DatastoreClass:
+   https://docs.lodia.io/install/#say-how-etcd-is-stored
+2. Create a cluster, one ControlPlane:
+   https://docs.lodia.io/guides/create/
+{{- end }}
