@@ -69,6 +69,17 @@ func TestRequireNamedCluster(t *testing.T) {
 	}
 }
 
+func TestRequireNamedClusterHidesTheCurrentContextFromWhatTheSuiteStarts(t *testing.T) {
+	withoutHelmKubeVariables(t)
+	t.Setenv("KUBECONFIG", kubeconfig(t, "segla-wg", "segla-wg"))
+	if err := RequireNamedCluster(kubeconfig(t, "kind-lodia-e2e-local", "kind-lodia-e2e-local")); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := clientcmd.NewDefaultClientConfigLoadingRules().Load(); err != nil || len(cfg.Contexts) != 0 {
+		t.Errorf("a client with no kubeconfig of its own finds %+v, %v; want no context", cfg, err)
+	}
+}
+
 func TestRequireNamedClusterRefusesTheVariablesHelmLaysOverItsKubeconfig(t *testing.T) {
 	withoutHelmKubeVariables(t)
 	cases := []struct {

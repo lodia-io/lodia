@@ -22,6 +22,11 @@ const ContextPrefix = "kind-lodia-e2e"
 // (https://github.com/helm/helm/blob/v4.3.1/pkg/cli/environment.go#L102-L109).
 const helmKubePrefix = "HELM_KUBE"
 
+// noKubeconfig takes the current context away from a command that is not given the cluster's kubeconfig, and that would then use it, as hydrophone does
+// (https://github.com/kubernetes-sigs/hydrophone/blob/v0.8.0/pkg/types/flags.go#L161-L174).
+const noKubeconfig = "/nonexistent"
+
+// RequireNamedCluster refuses every cluster but the suite's own, and once it has that one it hides the current context from the process.
 func RequireNamedCluster(path string) error {
 	if path == "" {
 		return errors.New("E2E_KUBECONFIG is not set: the e2e suite runs only against a cluster named on the command line; make e2e creates one")
@@ -42,7 +47,7 @@ func RequireNamedCluster(path string) error {
 	if !strings.HasPrefix(cfg.CurrentContext, ContextPrefix) {
 		return fmt.Errorf("context %q does not start with %q: the e2e suite runs only against its own kind cluster", cfg.CurrentContext, ContextPrefix)
 	}
-	return nil
+	return os.Setenv(clientcmd.RecommendedConfigPathEnvVar, noKubeconfig)
 }
 
 func kindCluster(kubeconfig string) (string, error) {
