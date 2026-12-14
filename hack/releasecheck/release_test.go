@@ -352,7 +352,13 @@ func TestTheReleaseWorkflowAttestsExactlyTheReferencesTheEnvFilesName(t *testing
 func TestTheReleaseWorkflowPublishesAPreReleaseForATagWithADashAndNamesWhatItPushed(t *testing.T) {
 	script := stepNamed(t, publish).Run
 	bin := t.TempDir()
-	fakeGH := "#!/bin/sh\nfor arg in \"$@\"; do printf '%s\\0' \"$arg\"; done > \"$CALLS\"\n"
+	fakeGH := `#!/bin/sh
+if [ "$*" = "release list --exclude-drafts --limit 1 --json tagName --jq .[].tagName" ]; then
+	echo v0.0.9
+	exit
+fi
+for arg in "$@"; do printf '%s\0' "$arg"; done > "$CALLS"
+`
 	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(fakeGH), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -375,11 +381,11 @@ func TestTheReleaseWorkflowPublishesAPreReleaseForATagWithADashAndNamesWhatItPus
 			}
 			args := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
 
-			if len(args) < 7 {
+			if len(args) < 9 {
 				t.Fatalf("gh was called with %q", args)
 			}
-			notes := args[6]
-			want := []string{"release", "create", tt.tag, "--verify-tag", "--generate-notes", "--notes", notes}
+			notes := args[8]
+			want := []string{"release", "create", tt.tag, "--verify-tag", "--generate-notes", "--notes-start-tag", "v0.0.9", "--notes", notes}
 			if tt.prerelease {
 				want = append(want, "--prerelease")
 			}

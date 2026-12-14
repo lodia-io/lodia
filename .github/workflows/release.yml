@@ -108,6 +108,8 @@ jobs:
           . work/release/chart.env
           notes="$(printf 'Chart: `oci://ghcr.io/lodia-io/charts/lodia`, version `%s`.\n\nBy digest:\n\n' "${GITHUB_REF_NAME#v}"
           printf -- '- `%s`\n' "$CHART_IMAGE" "$LODIA_IMAGE" "$SIGNER_IMAGE" "$TUNNEL_IMAGE")"
+          # Without a start GitHub lists every pull request since the first.
+          previous="$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[].tagName')"
           flags=()
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --notes "$notes" "${flags[@]}"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --notes-start-tag "$previous" --notes "$notes" "${flags[@]}"
