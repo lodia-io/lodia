@@ -322,9 +322,13 @@ func TestTheStagedClientCAIsPromotedOnceTheBundleHasHeldItForThePropagation(t *t
 	s := staged(t, r, clock, cp, o)
 	pass(t, r, clock, cp)
 	backdateSecret(t, cp, "dev-client-ca", propagation-10*time.Second)
-	pass(t, r, clock, cp)
+	clock.SetTime(time.Now())
+	result := reconcileOnce(t, r, cp)
 	if got := readClientCAs(t, cp); !got.ca.Equal(s.ca) || got.next == nil {
 		t.Fatal("the staged CA was promoted before the bundle had held it for the propagation")
+	}
+	if result.RequeueAfter > 11*time.Second {
+		t.Errorf("a pass ten seconds before the staged CA's promotion asks for the next after %s, want one at the promotion", result.RequeueAfter)
 	}
 	promoted(t, r, clock, cp, s)
 }
@@ -1104,6 +1108,27 @@ func TestWhereThePassReturnsEarlyTheObjectsSayWhy(t *testing.T) {
 		holdSecret(t, cp, "dev-sa-keys", []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "other", UID: "other-uid", Controller: new(true)}})
 		pass(t, r, clock, cp)
 		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
+	})
+	t.Run("being deleted", func(t *testing.T) {
+		cp, r, clock := rotatingTenant(t, "rotation-deleting")
+		o := newRotation(t, cp, "rotate", 0)
+		fresh := freshControlPlane(t, cp)
+		fresh.Finalizers = append(fresh.Finalizers, "example.com/hold")
+		if err := k8s.Update(t.Context(), fresh); err != nil {
+			t.Fatal(err)
+		}
+		if err := k8s.Delete(t.Context(), fresh); err != nil {
+			t.Fatal(err)
+		}
+		deleteSecrets(t, cp, "dev-front-proxy-client")
+		before := namespaceSecrets(t, cp.Namespace)
+		pass(t, r, clock, cp)
+		for name, version := range namespaceSecrets(t, cp.Namespace) {
+			if before[name] != version {
+				t.Errorf("a pass on a ControlPlane that is being deleted wrote %s", name)
+			}
+		}
+		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound)
 	})
 	t.Run("gone", func(t *testing.T) {
 		cp, r, clock := rotatingTenant(t, "rotation-gone")

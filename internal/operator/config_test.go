@@ -488,6 +488,11 @@ func TestTheDefaultResourcesComeFromTheFileEntryByEntry(t *testing.T) {
 	if err != nil || !requested || !request.IsZero() || !limited || !limit.IsZero() {
 		t.Errorf("a zero request and a null limit give %+v, %v, want both accepted as zero", got.Defaults.Resources["etcd"], err)
 	}
+	got, err = load(t, "defaults:\n  resources:\n    etcd:\n      limits:\n        ephemeral-storage: 3Gi\n")
+	storage, limited := got.Defaults.Resources["etcd"].Limits[corev1.ResourceEphemeralStorage]
+	if err != nil || !limited || storage.Cmp(resource.MustParse("3Gi")) != 0 {
+		t.Errorf("a limit of 3Gi on ephemeral storage gives %+v, %v, want it accepted", got.Defaults.Resources["etcd"], err)
+	}
 }
 
 func TestDefaultResourcesThatPodsOrTheMergeWouldRefuseRefuseToStart(t *testing.T) {

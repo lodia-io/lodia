@@ -5,11 +5,14 @@ package certs_test
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -216,6 +219,65 @@ func TestACertifiedSignerVerifiesWhatItSignedUnderTheNewCAUntilItsEnd(t *testing
 	}
 	if !capped.NotAfter.Equal(ca.Cert.NotAfter) {
 		t.Errorf("the certificate ends at %s, want the CA's end %s", capped.NotAfter, ca.Cert.NotAfter)
+	}
+}
+
+func TestParseTakesOneCertificateWithItsOwnP256Key(t *testing.T) {
+	now := time.Now()
+	var cas []*certs.Certificate
+	for _, name := range []string{"client-ca@1", "client-ca@2"} {
+		ca, err := certs.NewCA(name, now, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cas = append(cas, ca)
+	}
+	p384Key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p384, err := cas[0].Sign(certs.Profile{CommonName: "kube-apiserver"}, &p384Key.PublicKey, now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name  string
+		certs []*x509.Certificate
+		key   *ecdsa.PrivateKey
+		taken bool
+	}{
+		{"a certificate and its key", []*x509.Certificate{cas[0].Cert}, cas[0].Key, true},
+		{"two certificates and the first one's key", []*x509.Certificate{cas[0].Cert, cas[1].Cert}, cas[0].Key, false},
+		{"another certificate's key", []*x509.Certificate{cas[0].Cert}, cas[1].Key, false},
+		{"a P-384 key", []*x509.Certificate{p384}, p384Key, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var certPEM []byte
+			for _, cert := range c.certs {
+				encoded, err := certs.CertPEM(cert)
+				if err != nil {
+					t.Fatal(err)
+				}
+				certPEM = append(certPEM, encoded...)
+			}
+			keyPEM, err := certs.KeyPEM(c.key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := certs.Parse(certPEM, keyPEM); (err == nil) != c.taken {
+				t.Errorf("Parse took %s: %t (%v), want %t", c.name, err == nil, err, c.taken)
+			}
+		})
+	}
+}
+
+func TestSANHoldsADNSNameOnce(t *testing.T) {
+	var p certs.Profile
+	for _, host := range []string{"api.example.test", "api.example.test", "API.Example.test"} {
+		p.SAN(host)
+	}
+	if want := []string{"api.example.test"}; !slices.Equal(p.DNSNames, want) {
+		t.Errorf("the DNS names are %v, want %v", p.DNSNames, want)
 	}
 }
 

@@ -885,3 +885,21 @@ func TestAHeldPassListsTheIssuersOfTheTemplateTheAPIServerHolds(t *testing.T) {
 		t.Errorf("status lists %q, want %q, the template the API server holds, not the cache's", got, want)
 	}
 }
+
+func TestAConditionAPassKeepsSaysTheTwoNotesOfTheIssuerOnce(t *testing.T) {
+	const url = "https://oidc.example.com"
+	cp := publicTenant(3, 3)
+	full := fullList(t, start.Add(-issuerKept+time.Hour))
+	moved := "https://old.example.com/" + string(cp.UID)
+	full.status[0].URL = moved
+	stored := apiServerAt(append([]string{moved}, templateIssuers(full.stored)[1:]...), running)
+	p := planIssuers(issuerInputs{status: full.status, stored: stored, wanted: url + "/" + string(cp.UID), url: url, unset: defaultURL, revision: running, now: start})
+	list := p.left(stored)
+	first := p.notes(cp, newCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, allReplicas), list, stored, nil, true)
+	if n := strings.Count(first.Message, "; "+issuerNote); n != 2 {
+		t.Fatalf("APIServerReady says %q, with %d notes of the issuer, want 2", first.Message, n)
+	}
+	if again := p.notes(cp, first, list, stored, nil, true); again.Message != first.Message {
+		t.Errorf("a pass that keeps %q says %q", first.Message, again.Message)
+	}
+}

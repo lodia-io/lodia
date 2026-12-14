@@ -1043,6 +1043,40 @@ func TestAHeldPassThatCannotReadWritesNothing(t *testing.T) {
 	expectNoWrites(t, cp, before, "a held pass that cannot read what the cache lacks")
 }
 
+func TestAHeldPassThatGetsNoAnswerToItsLiveReadOfADeploymentTheCacheLacksSendsNoDeployment(t *testing.T) {
+	cp := running(t)
+	pause(t, cp)
+	grant(t, cp, previous)
+	before := objectsOf(t, cp)
+	scheduler := client.ObjectKey{Namespace: cp.Namespace, Name: "dev-kube-scheduler"}
+	unanswered := apierrors.NewServiceUnavailable("injected")
+	var reads atomic.Int32
+	cache := interceptor.NewClient(unpaused(), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*appsv1.Deployment); ok && key == scheduler {
+				return apierrors.NewNotFound(appsv1.Resource("deployments"), key.Name)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	r := operatorAt(noControlPlaneWrite(t, cache), next)
+	r.Reader = interceptor.NewClient(k8s, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*appsv1.Deployment); ok && key == scheduler && reads.Add(1) > 1 {
+				return unanswered
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !errors.Is(err, unanswered) {
+		t.Errorf("the pass returned %v, want the error of the read that got no answer", err)
+	}
+	if n := reads.Load(); n < 2 {
+		t.Errorf("the pass read the scheduler's Deployment %d times from the API server, want a second read to fail", n)
+	}
+	expectNoWrites(t, cp, before, "a held pass whose live read of the scheduler's Deployment got no answer")
+}
+
 func TestAHeldPassWritesNothingOverAPredecessorsService(t *testing.T) {
 	ns := namespace(t)
 	predecessor := types.UID("6a0f3c2d-1e4b-4d7a-9c85-2f1e0d3b4a69")

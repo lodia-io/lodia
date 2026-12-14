@@ -545,6 +545,19 @@ func TestACheckIsMadeWhileABindingIsRefused(t *testing.T) {
 	}
 }
 
+func TestAForbiddenOperatorIsRefusedWhileTheClientCACannotSignABootstrap(t *testing.T) {
+	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	kept := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonBound, ObservedGeneration: 1, Message: allBound}
+	url, _ := stubTenant(t, answerStatus(http.StatusForbidden, metav1.StatusReasonForbidden), answerEmpty)
+	got, err := acceptingReconciler().access(t.Context(), tenantWith(t, url, kept, nil, stamp))
+	if err == nil || !strings.Contains(err.Error(), "lodia:operator is forbidden and the client CA is missing or expired") {
+		t.Errorf("the pass returned %v, want an error that names the client CA", err)
+	}
+	if got.Status != metav1.ConditionFalse || got.Reason != lodiav1alpha1.ReasonRefused || !strings.Contains(got.Message, "ClusterRoleBinding lodia:operator ") {
+		t.Errorf("AccessReady is %+v, want it False and Refused, naming lodia:operator", got)
+	}
+}
+
 func TestABindingRefusedAndACheckWithoutAnAnswerKeepATrueAccessReady(t *testing.T) {
 	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 	kept := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonBound, ObservedGeneration: 1, Message: allBound}

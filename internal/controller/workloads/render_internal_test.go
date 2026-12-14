@@ -594,6 +594,29 @@ func TestKubeAPIServerRunsWithoutProfilingWhateverItsReplicasAndSoDoesTheRehears
 	}
 }
 
+func TestOnlyAHighlyAvailableControlPlaneHasAPodDisruptionBudgetForEachComponent(t *testing.T) {
+	var all []string
+	for _, component := range components {
+		all = append(all, deploymentName("dev", component))
+	}
+	for name, c := range map[string]struct {
+		availability lodiav1alpha1.HighAvailability
+		want         []string
+	}{
+		"a single replica":  {lodiav1alpha1.HighAvailability{}, nil},
+		"high availability": {lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}, all},
+	} {
+		cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}, Spec: lodiav1alpha1.ControlPlaneSpec{HighAvailability: c.availability}}
+		var got []string
+		for _, budget := range podDisruptionBudgets(cp) {
+			got = append(got, budget.Name)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("a ControlPlane with %s has the PodDisruptionBudgets %v, want %v", name, got, c.want)
+		}
+	}
+}
+
 func TestAvailabilityIsAReadyReplicaOfEachComponent(t *testing.T) {
 	deployment := func(component string, replicas, ready int32, timedOut bool) *appsv1.Deployment {
 		d := &appsv1.Deployment{

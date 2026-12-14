@@ -4,10 +4,14 @@
 package pki_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,11 +22,16 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/operator"
 )
 
 func enforceRotations(t *testing.T) {
@@ -118,6 +127,126 @@ func TestACandidateBesideADriverIsRefusedThroughTheEnd(t *testing.T) {
 	expectRotation(t, end, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
 	if readClientCAs(t, cp).next != nil {
 		t.Error("an object started a rotation beside a driver at its end")
+	}
+}
+
+type cacheWithout struct {
+	client.Client
+	rotation string
+}
+
+func (c cacheWithout) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if err := c.Client.List(ctx, list, opts...); err != nil {
+		return err
+	}
+	if rotations, ok := list.(*lodiav1alpha1.CredentialRotationList); ok {
+		rotations.Items = slices.DeleteFunc(rotations.Items, func(o lodiav1alpha1.CredentialRotation) bool { return o.Name == c.rotation })
+	}
+	return nil
+}
+
+func TestADriverTheCacheDoesNotShowKeepsItsRotation(t *testing.T) {
+	for i, c := range []struct {
+		name, reason string
+		since        time.Duration
+	}{
+		{"while both client CAs are trusted", lodiav1alpha1.ReasonPrepared, 0},
+		{"at its end", lodiav1alpha1.ReasonCompleting, 15*time.Minute + 2*time.Second},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cp, r, clock := rotatingTenant(t, "driver-unseen-"+strconv.Itoa(i))
+			o := newRotation(t, cp, "rotate", 0)
+			p := promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
+			clock.SetTime(time.Now().Add(c.since))
+			reconcileOnce(t, r, cp)
+			expectRotation(t, o, metav1.ConditionFalse, c.reason)
+			second := newRotation(t, cp, "second", 0)
+			r.Client = cacheWithout{Client: controller, rotation: o.Name}
+			reconcileOnce(t, r, cp)
+			s := readClientCAs(t, cp)
+			if s.next != nil || !s.ca.Equal(p.ca) {
+				t.Error("an object started a second rotation beside a driver that the API server shows and the cache does not")
+			}
+			if got := uidOn(t, s.key); got != o.UID {
+				t.Errorf("dev-cakey-client names %s, want the driver %s, which the API server shows and the cache does not", got, o.UID)
+			}
+			expectRotation(t, second, metav1.ConditionFalse, lodiav1alpha1.ReasonRotationInProgress)
+		})
+	}
+}
+
+func TestARotationLeavesTheSecretsOfAnotherControlPlaneInItsNamespaceAlone(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "driver-neighbour")
+	neighbour := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "prod", Namespace: cp.Namespace}, Spec: cp.Spec}
+	if err := k8s.Create(t.Context(), neighbour); err != nil {
+		t.Fatal(err)
+	}
+	publishEndpoint(t, neighbour)
+	reconcile(t, r, neighbour)
+	before := secretsOf(t, neighbour)
+	o := newRotation(t, cp, "rotate", 0)
+	clock.SetTime(time.Now().Add(2 * propagation))
+	for range 3 {
+		reconcileOnce(t, r, neighbour)
+	}
+	after := secretsOf(t, neighbour)
+	for name, s := range after {
+		if before[name] == nil || !maps.EqualFunc(before[name].Data, s.Data, bytes.Equal) {
+			t.Errorf("a CredentialRotation of ControlPlane dev wrote %s, a Secret of ControlPlane prod", name)
+		}
+	}
+	if len(after) != len(before) {
+		t.Errorf("ControlPlane prod has %d Secrets beside a CredentialRotation of ControlPlane dev, want its %d", len(after), len(before))
+	}
+	staged(t, r, clock, cp, o)
+}
+
+func TestAnObjectCreatedBesideATenantAtRestStartsItsRotation(t *testing.T) {
+	cp := controlPlane(t, "driver-watch")
+	publishEndpoint(t, cp)
+	options, err := operator.Cache(false, operator.DiscoveryConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	options.DefaultNamespaces = map[string]cache.Config{cp.Namespace: {}}
+	options.ReaderFailOnMissingInformer = true
+	mgr, err := ctrl.NewManager(controllerCfg, ctrl.Options{
+		Scheme:                 scheme,
+		Metrics:                metricsserver.Options{BindAddress: "0"},
+		HealthProbeBindAddress: "0",
+		Cache:                  options,
+		Controller:             config.Controller{SkipNameValidation: new(true)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := longLived()
+	r.Client, r.Reader, r.SignerPropagation = mgr.GetClient(), mgr.GetAPIReader(), propagation
+	if err := r.SetupWithManager(mgr, 1); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- mgr.Start(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	waitFor(t, 30*time.Second, func() bool {
+		c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
+		return c != nil && c.Reason == lodiav1alpha1.ReasonIssued
+	})
+	settled(t, cp)
+	o := newRotation(t, cp, "rotate", 0)
+	for deadline := time.Now().Add(10 * time.Second); secretsOf(t, cp)["dev-cakey-client-next"] == nil; time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("a CredentialRotation created beside a tenant at rest started nothing within ten seconds")
+		}
+	}
+	if got := uidOn(t, secretOf(t, cp, "dev-cakey-client-next")); got != o.UID {
+		t.Errorf("the staged CA names %s, want the object %s", got, o.UID)
 	}
 }
 

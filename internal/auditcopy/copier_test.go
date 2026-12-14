@@ -6,6 +6,8 @@ package auditcopy
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1285,5 +1288,135 @@ func TestEachSaveReplacesThePositionWhole(t *testing.T) {
 	}
 	if err := r.stop(t); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTwoFilesAreOneOnlyWhenTheirInodeAndTheHashOfTheirFirstLineAreBothTheSame(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		a, b file
+		want bool
+	}{
+		{"the same inode and first line", file{Inode: 7, Fingerprint: "a"}, file{Inode: 7, Fingerprint: "a"}, true},
+		{"the same inode under another name", file{Inode: 7, Fingerprint: "a", Name: "audit.log"}, file{Inode: 7, Fingerprint: "a", Name: "audit-2026-12-14T10-00-00.000.log"}, true},
+		{"the same inode and another first line", file{Inode: 7, Fingerprint: "a"}, file{Inode: 7, Fingerprint: "b"}, false},
+		{"another inode and the same first line", file{Inode: 7, Fingerprint: "a"}, file{Inode: 8, Fingerprint: "a"}, false},
+	} {
+		if got := c.a.is(c.b); got != c.want {
+			t.Errorf("%s: is says %t, want %t", c.name, got, c.want)
+		}
+	}
+}
+
+func TestAFileThatAnotherFollowsIsReadToItsEndPastTheBufferBeforeTheNextBegins(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	var content strings.Builder
+	for i := range 3 {
+		fmt.Fprintf(&content, `{"auditID":"%d","pad":%q}`+"\n", i, strings.Repeat("x", readSize/2))
+	}
+	if err := os.WriteFile(path, []byte(content.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	held, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _, _, err := identifyPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := newOutput()
+	c := New(path, filepath.Join(dir, "position.json"), out)
+	c.held, c.seen = held, []file{id, {Inode: id.Inode + 1, Fingerprint: "next"}}
+	if err := c.finish(); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != content.String() {
+		t.Errorf("finish wrote %d bytes of a file of %d bytes, with %d gap records", len(got), content.Len(), len(gapLines(out)))
+	}
+}
+
+func TestAFileThatHasTwoNamesIsFoundUnderTheLogFilesNameBeforeAnyBackups(t *testing.T) {
+	a := newAPIServer(t)
+	a.event()
+	if err := os.Link(a.path(), filepath.Join(a.dir, "audit-2026-12-14T10-00-00.000.log")); err != nil {
+		t.Fatal(err)
+	}
+	id, _, _, err := identifyPath(a.path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := New(a.path(), a.position(), newOutput()).find(id)
+	if err != nil || f == nil {
+		t.Fatalf("find returned %v and %v, want the file", f, err)
+	}
+	defer func() { _ = f.Close() }()
+	if f.Name() != a.path() {
+		t.Errorf("find opened the file as %s, want %s: it looks at the backups first, and a rotation between the two looks hides the file", f.Name(), a.path())
+	}
+}
+
+func TestAListingThatBeginsAtTheLogFileOrABackupNeverLeavesItOutWhateverRotatesWhileItRuns(t *testing.T) {
+	const backups, rotations = 300, 300
+	dir := t.TempDir()
+	c := New(filepath.Join(dir, "audit.log"), filepath.Join(dir, "position.json"), newOutput())
+	first := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	backup := func(i int) string {
+		return filepath.Join(dir, "audit-"+first.Add(time.Duration(i)*time.Millisecond).Format(backupTime)+".log")
+	}
+	line := func(i int) []byte { return fmt.Appendf(nil, `{"generation":%d}`+"\n", i) }
+	fingerprints := make([]string, backups+rotations+1)
+	for i := range fingerprints {
+		sum := sha256.Sum256(line(i))
+		fingerprints[i] = hex.EncodeToString(sum[:])
+	}
+	for i := range backups {
+		if err := os.WriteFile(backup(i), line(i), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(c.file, line(backups), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var rotated, listings, leftOut, firstLeftOut atomic.Int64
+	var stop atomic.Bool
+	var listing sync.WaitGroup
+	listing.Go(func() {
+		for !stop.Load() {
+			current := int(rotated.Load()) + backups
+			got, err := c.kept(false)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			listings.Add(1)
+			for i := 0; i <= current; i++ {
+				if !slices.ContainsFunc(got, func(f file) bool { return f.Fingerprint == fingerprints[i] }) {
+					if leftOut.Add(1) == 1 {
+						firstLeftOut.Store(int64(i))
+					}
+					break
+				}
+			}
+		}
+	})
+	next := filepath.Join(dir, "next.tmp")
+	for i := backups; i < backups+rotations; i++ {
+		if err := os.WriteFile(next, line(i+1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(c.file, backup(i)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(next, c.file); err != nil {
+			t.Fatal(err)
+		}
+		rotated.Add(1)
+	}
+	stop.Store(true)
+	listing.Wait()
+	if n := leftOut.Load(); n > 0 {
+		t.Errorf("%d of %d listings left out a file that was the log file or a backup when they began, the first of them number %d: a rotation while kept ran hid it, since it lists the backups before it looks at the log file", n, listings.Load(), firstLeftOut.Load())
 	}
 }

@@ -35,6 +35,8 @@ type store struct {
 	onRead     func()
 	cacheReads int
 	afterCache func(n int)
+
+	informerErr, handlerErr error
 }
 
 func secret(uid types.UID, version, data string) *corev1.Secret {
@@ -83,6 +85,10 @@ func (s *store) Get(_ context.Context, k client.ObjectKey, obj client.Object, _ 
 }
 
 func (s *store) GetInformer(context.Context, client.Object, ...cache.InformerGetOption) (cache.Informer, error) {
+	if err := s.informerErr; err != nil {
+		s.informerErr = nil
+		return nil, err
+	}
 	return informer{s: s}, nil
 }
 
@@ -92,6 +98,10 @@ type informer struct {
 }
 
 func (i informer) AddEventHandler(h toolscache.ResourceEventHandler) (toolscache.ResourceEventHandlerRegistration, error) {
+	if err := i.s.handlerErr; err != nil {
+		i.s.handlerErr = nil
+		return nil, err
+	}
 	i.s.handler = h
 	i.s.handlers.Add(1)
 	return nil, nil
@@ -332,6 +342,35 @@ func TestTheReaderAddsOneDeleteHandlerForItsLife(t *testing.T) {
 	}
 	if n := s.handlers.Load(); n != 1 {
 		t.Errorf("the informer has %d handlers after 4 reads, want 1", n)
+	}
+}
+
+func TestARegistrationThatFailedIsTriedAgainByTheNextRead(t *testing.T) {
+	failure := errors.New("the cache has not started")
+	for _, c := range []struct {
+		name string
+		fail func(*store)
+	}{
+		{"the informer", func(s *store) { s.informerErr = failure }},
+		{"the handler", func(s *store) { s.handlerErr = failure }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, s := start(secret("a", "1", "first"))
+			c.fail(s)
+			if err := r.Get(t.Context(), key, &corev1.Secret{}); !errors.Is(err, failure) {
+				t.Fatalf("a read whose registration failed returned %v, want %v", err, failure)
+			}
+			read(t, r)
+			if n := s.handlers.Load(); n != 1 {
+				t.Fatalf("the informer has %d handlers after a failed registration and a read, want 1", n)
+			}
+			s.handler.OnDelete(metadata(secret("a", "1", "")))
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if len(r.copies) != 0 {
+				t.Errorf("a delete left %d copies after a registration that failed once", len(r.copies))
+			}
+		})
 	}
 }
 

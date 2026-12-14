@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -561,7 +562,7 @@ func TestTheSpecIsRendered(t *testing.T) {
 		}
 		spec.ControllerManager = &lodiav1alpha1.Component{ExtraArgs: []lodiav1alpha1.Arg{{Name: "terminated-pod-gc-threshold", Value: new(lodiav1alpha1.FlagValue("100"))}, {Name: "controllers", Value: new(lodiav1alpha1.FlagValue("-ttl-controller"))}}}
 		spec.ServiceAccount = &lodiav1alpha1.ServiceAccount{Issuer: "https://issuer.example.com"}
-		spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Version: "v0.37.2"}}
+		spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Version: "v0.99.99"}}
 		spec.Placement = &lodiav1alpha1.Placement{
 			NodeSelector:      map[string]lodiav1alpha1.LabelValue{"node-role.example.com/control-plane": ""},
 			Tolerations:       []lodiav1alpha1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpExists}},
@@ -574,8 +575,11 @@ func TestTheSpecIsRendered(t *testing.T) {
 	pod := api.Spec.Template.Spec
 	expectFlags(t, pod.Containers[0].Command, "--max-requests-inflight=700", "--feature-gates=A=true,B=false", "--service-account-issuer=https://issuer.example.com",
 		"--service-account-jwks-uri=https://issuer.example.com/openid/v1/jwks", "--enable-admission-plugins=NodeRestriction,PodSecurity")
-	if konnectivity := initContainer(t, pod, "konnectivity-server"); pod.Containers[0].Resources.Requests.Memory().String() != "1Gi" || pod.Containers[0].Resources.Limits.Memory().String() != "6Gi" || !strings.HasSuffix(konnectivity.Image, ":v0.37.2") {
-		t.Errorf("the API server requests %v under %v, konnectivity %s", pod.Containers[0].Resources.Requests, pod.Containers[0].Resources.Limits, konnectivity.Image)
+	if pod.Containers[0].Resources.Requests.Memory().String() != "1Gi" || pod.Containers[0].Resources.Limits.Memory().String() != "6Gi" {
+		t.Errorf("the API server requests %v under %v", pod.Containers[0].Resources.Requests, pod.Containers[0].Resources.Limits)
+	}
+	if image := initContainer(t, pod, "konnectivity-server").Image; !strings.HasSuffix(image, ":v0.99.99") {
+		t.Errorf("konnectivity-server runs %s, want the version spec.addons.konnectivity.version pins, v0.99.99", image)
 	}
 	if env := pod.Containers[0].Env; !slices.Equal(env, []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "5798205846"}, {Name: "GOGC", Value: "50"}}) {
 		t.Errorf("the API server under a limit of 6Gi runs with %v", env)
@@ -588,6 +592,61 @@ func TestTheSpecIsRendered(t *testing.T) {
 	}
 	expectFlags(t, deployment(t, cp, "kube-controller-manager").Spec.Template.Spec.Containers[0].Command, "--terminated-pod-gc-threshold=100",
 		"--controllers=*,bootstrap-signer-controller,token-cleaner-controller,-ttl-controller")
+}
+
+func dnsPortsOf(rules []networkingv1.NetworkPolicyEgressRule) []string {
+	var ports []string
+	for _, rule := range rules {
+		if len(rule.To) > 0 {
+			continue
+		}
+		for _, port := range rule.Ports {
+			ports = append(ports, fmt.Sprintf("%s/%s", *port.Protocol, port.Port.String()))
+		}
+	}
+	return ports
+}
+
+func TestWhatThePlatformSetsUnderNetworkReachesThePoliciesOfATenant(t *testing.T) {
+	cp := running(t)
+	pause(t, cp)
+	blocked := netip.MustParsePrefix("198.51.100.0/24")
+	platform := egress.Network{
+		DNSPorts:           []int32{5353},
+		BlockCIDRs:         []netip.Prefix{blocked},
+		ManagementAPIPorts: []int32{6443},
+		APIServerEgress: []networkingv1.NetworkPolicyEgressRule{{
+			To:    []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "203.0.113.0/24"}}},
+			Ports: []networkingv1.NetworkPolicyPort{{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(8443))}},
+		}},
+	}
+	r := operatorAt(unpaused(), revision)
+	r.Network = platform
+	passOf(t, r, cp)
+	for _, component := range []string{"kube-apiserver", "kube-controller-manager", "kube-scheduler"} {
+		policy := &networkingv1.NetworkPolicy{}
+		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: "dev-" + component}, policy); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := dnsPortsOf(policy.Spec.Egress), dnsPortsOf(platform.DNS()); !slices.Equal(got, want) {
+			t.Errorf("the NetworkPolicy of %s lets DNS through on %v, want the platform's %v", component, got, want)
+		}
+		if component != "kube-apiserver" {
+			continue
+		}
+		for _, rule := range policy.Spec.Egress {
+			for _, peer := range rule.To {
+				if peer.IPBlock != nil && netip.MustParsePrefix(peer.IPBlock.CIDR).Overlaps(blocked) {
+					t.Errorf("the NetworkPolicy of %s admits %s, which the platform blocks", component, peer.IPBlock.CIDR)
+				}
+			}
+		}
+		if !slices.ContainsFunc(policy.Spec.Egress, func(rule networkingv1.NetworkPolicyEgressRule) bool {
+			return equality.Semantic.DeepEqual(rule, platform.APIServerEgress[0])
+		}) {
+			t.Errorf("the NetworkPolicy of %s lacks the rule to 203.0.113.0/24 on 8443 that the platform adds for the API server", component)
+		}
+	}
 }
 
 func TestEveryFlagLodiaRendersIsRefusedMergedOrOverridden(t *testing.T) {

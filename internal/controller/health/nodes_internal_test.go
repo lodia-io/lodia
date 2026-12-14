@@ -126,6 +126,34 @@ func TestADeletedControlPlaneIsForgotten(t *testing.T) {
 	}
 }
 
+func TestAControlPlaneThatIsGoneIsForgottenByTheProbesToo(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := lodiav1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	key := types.NamespacedName{Namespace: "team-a", Name: "dev"}
+	r := &Reconciler{
+		Client:   fake.NewClientBuilder().WithScheme(scheme).Build(),
+		Timeout:  time.Minute,
+		renewals: map[types.NamespacedName]map[string]renewal{key: {"kube-controller-manager": {version: 1}}},
+	}
+	kept, err := r.tenant(key, kubeconfigFor(t, "http://127.0.0.1:1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+	if err != nil || result.RequeueAfter != 0 {
+		t.Errorf("Reconcile = %+v, %v, want no requeue and no error", result, err)
+	}
+	again, err := r.tenant(key, kubeconfigFor(t, "http://127.0.0.1:1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.renewals) != 0 || again.client == kept.client {
+		t.Errorf("a pass over a deleted ControlPlane left %d ControlPlanes with their Lease renewals, and kept its client of the tenant: %t", len(r.renewals), again.client == kept.client)
+	}
+}
+
 func TestOnlyTheLeasesListedAreRemembered(t *testing.T) {
 	lease := func(name, resourceVersion string) leaseVersion {
 		return leaseVersion{name, versionOf(resourceVersion)}

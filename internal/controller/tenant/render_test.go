@@ -495,6 +495,14 @@ func TestApiserverProxyRendersAsSpecified(t *testing.T) {
 	}
 }
 
+func TestApiserverProxyListensOnAnIPv6AddressInBrackets(t *testing.T) {
+	const want = "--listen=[fd12:3456:789a::1]:6443"
+	ds := apiserverProxyOf(t, rendered(t, gatewayControlPlane("fd12:3456:789a::1", "tunnel.dev.example.test")))
+	if args := ds.Spec.Template.Spec.Containers[0].Args; !slices.Contains(args, want) {
+		t.Errorf("the proxy's arguments are %v, want %s", args, want)
+	}
+}
+
 func TestOnlyTheProxysUIDReadsTheClientKey(t *testing.T) {
 	spec := apiserverProxyOf(t, rendered(t, gatewayControlPlane("240.0.0.1", "tunnel.dev.example.test"))).Spec.Template.Spec
 	if group := spec.SecurityContext.FSGroup; group == nil || *group != 65532 {

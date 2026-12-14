@@ -408,6 +408,39 @@ func TestControlPlaneValidation(t *testing.T) {
 		{"konnectivity v0.4.0", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "v0.4.0", "spec", "addons", "konnectivity", "version")
 		}, "konnectivity is at least v0.34.0"},
+		{"a konnectivity version that is a word", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "latest", "spec", "addons", "konnectivity", "version")
+		}, "spec.addons.konnectivity.version"},
+		{"a window that ends at 24:00", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, map[string]any{"begin": "02:00", "end": "24:00"}, "spec", "maintenance", "timeWindow")
+		}, "spec.maintenance.timeWindow.end"},
+		{"no API server", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, int64(0), "spec", "apiServer", "replicas")
+		}, "spec.apiServer.replicas in body should be greater than or equal to 1"},
+		{"six API servers", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, int64(6), "spec", "apiServer", "replicas")
+		}, "spec.apiServer.replicas in body should be less than or equal to 5"},
+		{"no CoreDNS replica", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, int64(0), "spec", "addons", "coreDNS", "replicas")
+		}, "spec.addons.coreDNS.replicas in body should be greater than or equal to 1"},
+		{"eleven CoreDNS replicas", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, int64(11), "spec", "addons", "coreDNS", "replicas")
+		}, "spec.addons.coreDNS.replicas in body should be less than or equal to 10"},
+		{"no konnectivity agent replica", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, int64(0), "spec", "addons", "konnectivity", "agent", "replicas")
+		}, "spec.addons.konnectivity.agent.replicas in body should be greater than or equal to 1"},
+		{"eleven konnectivity agent replicas", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, int64(11), "spec", "addons", "konnectivity", "agent", "replicas")
+		}, "spec.addons.konnectivity.agent.replicas in body should be less than or equal to 10"},
+		{"a kube-proxy mode of its own", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "ebpf", "spec", "addons", "kubeProxy", "mode")
+		}, `spec.addons.kubeProxy.mode: Unsupported value: "ebpf"`},
+		{"a konnectivity agent mode of its own", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "StatefulSet", "spec", "addons", "konnectivity", "agent", "mode")
+		}, `spec.addons.konnectivity.agent.mode: Unsupported value: "StatefulSet"`},
+		{"a failure tolerance of its own", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, map[string]any{"failureTolerance": "Region"}, "spec", "highAvailability")
+		}, `spec.highAvailability.failureTolerance: Unsupported value: "Region"`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -2770,6 +2803,10 @@ func TestDatastoreClassValidation(t *testing.T) {
 		{"periodic retention in words", map[string]any{"autoCompactionMode": "periodic", "autoCompactionRetention": "15 minutes"}, []string{"spec", "etcd"}, "autoCompactionRetention must be a number, or in periodic mode a duration"},
 		{"negative periodic retention", map[string]any{"autoCompactionMode": "periodic", "autoCompactionRetention": "-15m"}, []string{"spec", "etcd"}, "autoCompactionRetention must be a number, or in periodic mode a duration"},
 		{"a compaction mode of its own", "auto", []string{"spec", "etcd", "autoCompactionMode"}, `spec.etcd.autoCompactionMode: Unsupported value: "auto"`},
+		{"no full snapshot kept", int64(0), []string{"spec", "backup", "retention", "fullSnapshots"}, "spec.backup.retention.fullSnapshots in body should be greater than or equal to 1"},
+		{"3651 full snapshots kept", int64(3651), []string{"spec", "backup", "retention", "fullSnapshots"}, "spec.backup.retention.fullSnapshots in body should be less than or equal to 3650"},
+		{"a store provider of its own", "Azure", []string{"spec", "backup", "store", "provider"}, `spec.backup.store.provider: Unsupported value: "Azure"`},
+		{"a reclaim policy of its own", "Recycle", []string{"spec", "storage", "reclaimPolicy"}, `spec.storage.reclaimPolicy: Unsupported value: "Recycle"`},
 		{"a retention of 33 characters", strings.Repeat("1", 33), []string{"spec", "etcd", "autoCompactionRetention"}, "spec.etcd.autoCompactionRetention: Too long"},
 	}
 	for _, c := range cases {

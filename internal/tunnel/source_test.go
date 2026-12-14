@@ -246,6 +246,22 @@ func TestItReadsThroughDataNotTheLinksBesideIt(t *testing.T) {
 	}
 }
 
+func TestADataLinkThatDoesNotResolveFailsTheLoadWhateverTheFilesBesideIt(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, caCertFile), caFiles(t, newCA(t, "good"))[caCertFile], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	swapData(t, dir, dataLink)
+	log, logs := newLog(t)
+	s := caSource(dir, time.Hour, log)
+	if s.reload(context.Background()) || s.current.Load() != nil {
+		t.Error("a ..data that loops did not fail the load: the files beside it were read, whichever version of the volume each belongs to")
+	}
+	if logs.count("not loaded") != 1 {
+		t.Errorf("the log says %d times that the volume was not loaded, want 1", logs.count("not loaded"))
+	}
+}
+
 func TestAMissingWatchIsRetriedAfterItHasLoaded(t *testing.T) {
 	dir := t.TempDir()
 	writeVolume(t, dir, caFiles(t, newCA(t, "first")))

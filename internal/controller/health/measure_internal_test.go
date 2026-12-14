@@ -314,6 +314,7 @@ func amplifiers(size int) []amplifier {
 		{"a page of Leases with a key of letters", 200, padding(size, `{"metadata":{},"items":[],"`, `":0}`), readLeases, `kept 0, stopped "", error <nil>`},
 		{"a page of Leases with a key of escapes", 200, escaped(size, `{"metadata":{},"items":[],"`, `":0}`), readLeases, `kept 0, stopped "", error <nil>`},
 		{"a page of Leases with a key of escapes at the bound", 200, escapedKey(jsonscan.MaxKey), readLeases, `kept 0, stopped "", error <nil>`},
+		{"a page of Leases with a key of one escape and then invalid UTF-8", 200, invalid(size, `{"metadata":{},"items":[],"\n`, `":0}`), readLeases, `kept 0, stopped "", error <nil>`},
 		{"a page of Leases of one Lease padded with invalid UTF-8", 200, invalid(size, `{"metadata":{},"items":[{"metadata":{"name":"n","resourceVersion":"1","annotations":{"pad":"`, `"}}}]}`), readLeases, `kept 1, stopped "", error <nil>`},
 		{"a Node with a kubelet version of escapes", 200, escaped(size, `{"metadata":{},"items":[{"metadata":{"name":"n"},"status":{"nodeInfo":{"kubeletVersion":"`, `"}}}]}`), readNodes, nodeStop("status.nodeInfo.kubeletVersion", 384)},
 		{"a Node named with escapes", 200, escaped(size, `{"metadata":{},"items":[{"metadata":{"name":"`, `"}}]}`), readNodes, nodeStop("metadata.name", 2048)},
@@ -359,29 +360,6 @@ func TestAnAmplifyingResponseIsReadAsFarAsItsBoundsAllow(t *testing.T) {
 			r, tenant := servingEveryPath(t, c)
 			if got := c.read(t.Context(), tenant, r); got != c.want {
 				t.Errorf("the read says %q, want %q", got, c.want)
-			}
-		})
-	}
-}
-
-func TestMeasureTheLiveHeapOfEveryReadOverAnAmplifyingResponse(t *testing.T) {
-	sizedForTheBounds(t)
-	if os.Getenv(measureHeap) == "" {
-		t.Skipf("set %s to measure the heap of every read over an amplifying response", measureHeap)
-	}
-	for _, c := range amplifiers(tenantclient.MaxResponseBytes) {
-		t.Run(c.name, func(t *testing.T) {
-			r, tenant := tenantOverTLS(t, answering(c))
-			var outcome string
-			begun := time.Now()
-			peaks := measureLiveHeap(func() { outcome = c.read(t.Context(), tenant, r) })
-			t.Logf("a response of %d bytes took %v: live heap %.1f MiB, %.2f responses; heap in use %.1f MiB; %s",
-				len(c.body), time.Since(begun).Round(time.Millisecond), mib(peaks.live), float64(peaks.live)/tenantclient.MaxResponseBytes, mib(peaks.inUse), outcome)
-			if outcome != c.want {
-				t.Errorf("the read says %q, want %q", outcome, c.want)
-			}
-			if bound := readsBound(1); peaks.inUse > bound {
-				t.Errorf("the read held %.2f MiB of heap in use, more than the structural bound of %.2f MiB", mib(peaks.inUse), mib(bound))
 			}
 		})
 	}

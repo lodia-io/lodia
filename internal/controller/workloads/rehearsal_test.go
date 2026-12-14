@@ -6,6 +6,7 @@ package workloads_test
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -32,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -39,10 +41,12 @@ import (
 	apiregistrationv1 "k8s.io/kube-aggregator/pkg/apis/apiregistration/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/workloads"
+	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/testenv"
@@ -530,6 +534,36 @@ func TestAReadyCopyPassesWithItsReport(t *testing.T) {
 		if !slices.Contains(read, path) {
 			t.Errorf("the sweep did not read %s through the copy: %v", path, read)
 		}
+	}
+}
+
+func TestWhatThePlatformSetsUnderNetworkReachesTheCopysPolicy(t *testing.T) {
+	cp := controlPlaneForRehearsal(t)
+	pause(t, cp)
+	startRehearsal(t, cp)
+	platform := egress.Network{DNSPorts: []int32{5353}, ManagementAPIPorts: []int32{6443}}
+	stopped := errors.New("the pass stops at its first write")
+	var policy *networkingv1.NetworkPolicy
+	r := newRehearsal()
+	r.Network = platform
+	r.Client = interceptor.NewClient(unpaused(), interceptor.Funcs{
+		Apply: func(_ context.Context, _ client.WithWatch, obj runtime.ApplyConfiguration, _ ...client.ApplyOption) error {
+			raw, err := json.Marshal(obj)
+			if err != nil {
+				return err
+			}
+			policy = &networkingv1.NetworkPolicy{}
+			if err := json.Unmarshal(raw, policy); err != nil {
+				return err
+			}
+			return stopped
+		},
+	})
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !errors.Is(err, stopped) {
+		t.Fatalf("the pass returned %v, want it to stop at its first write", err)
+	}
+	if got, want := dnsPortsOf(policy.Spec.Egress), dnsPortsOf(platform.DNSOverUDP()); !slices.Equal(got, want) {
+		t.Errorf("the copy's NetworkPolicy lets DNS through on %v, want the platform's %v", got, want)
 	}
 }
 

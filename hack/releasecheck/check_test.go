@@ -575,7 +575,10 @@ func TestTheTagCheckRefuses(t *testing.T) {
 
 			_, got, err := w.check()
 
-			if err == nil || !strings.Contains(err.Error(), tt.want) {
+			if err == nil {
+				t.Fatalf("want a refusal containing %q, got none", tt.want)
+			}
+			if !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("want a refusal containing %q, got %v", tt.want, err)
 			}
 			if got != "" && !strings.Contains(err.Error(), got) {

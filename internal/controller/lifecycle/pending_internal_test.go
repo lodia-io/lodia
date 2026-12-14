@@ -111,6 +111,8 @@ func TestAPatchUpdateIsGrantedByItsOwnRules(t *testing.T) {
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonTimeZoneUnsupported}, stays},
 		{"not while the tenant is not Ready", held(running(revisionA), patches, unreachable),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonExternalProbeFailed, message: "Reachable: api: refused"}, stays},
+		{"not while Tenant applies the addons", held(running(revisionA), patches, condition(metav1.Condition{Type: lodiav1alpha1.ConditionAddonsApplied, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonApplying, Message: "not every object is applied"})),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonApplying, message: "AddonsApplied: not every object is applied"}, stays},
 		{"not with no slot free", held(running(revisionA), patches, fleet(holding("a", "a")), func(f *facts) { f.limit = 1 }),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFleetLimit, message: "Kubernetes " + latest137 + " waits for one of the fleet's 1 slots", scheduleTime: &nowSecond, requeue: fleetRequeue}, stays},
 		{"in a free slot with the revision, in one apply", held(inWindow("12:00", "13:00", ""), patches),

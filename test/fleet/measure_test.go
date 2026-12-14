@@ -160,14 +160,17 @@ func counts[V int64 | float64](m map[string]V, window time.Duration) string {
 	return strings.Join(parts, ", ")
 }
 
+func quantile(ds []time.Duration, q float64) time.Duration {
+	sorted := slices.Clone(ds)
+	slices.Sort(sorted)
+	return sorted[min(len(sorted)-1, int(q*float64(len(sorted))))]
+}
+
 func quantiles(ds []time.Duration) string {
 	if len(ds) == 0 {
 		return "none"
 	}
-	sorted := slices.Clone(ds)
-	slices.Sort(sorted)
-	at := func(q float64) time.Duration { return sorted[min(len(sorted)-1, int(q*float64(len(sorted))))] }
-	return fmt.Sprintf("p50 %s, p99 %s, max %s (%d)", at(0.5).Round(10*time.Millisecond), at(0.99).Round(10*time.Millisecond), sorted[len(sorted)-1].Round(10*time.Millisecond), len(sorted))
+	return fmt.Sprintf("p50 %s, p99 %s, max %s (%d)", quantile(ds, 0.5).Round(10*time.Millisecond), quantile(ds, 0.99).Round(10*time.Millisecond), slices.Max(ds).Round(10*time.Millisecond), len(ds))
 }
 
 // timed runs f n times and returns the median time and the bytes the process

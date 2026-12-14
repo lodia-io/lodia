@@ -72,3 +72,58 @@ func TestADriverOfTheRequestCAWhoseTenantRefusesTheCheckIsCompletingWithTheRefus
 		t.Errorf("the driver reads %s: %s", status.ready.Reason, status.ready.Message)
 	}
 }
+
+func TestAStagedClientCAIsUsedOnlyBeforeItsEndAndWithASignerOfItsOwn(t *testing.T) {
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	newCA := func(name string) *certs.Certificate {
+		ca, err := certs.NewCA(name, now, 24*time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ca
+	}
+	issue := func(ca *certs.Certificate, isCA bool) *certs.Certificate {
+		c, err := ca.Issue(certs.Profile{CommonName: "kubelet-signer@2", CA: isCA}, now, 48*time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	ca, other := newCA("client-ca@2"), newCA("client-ca@3")
+	signer := issue(ca, true)
+	unlimited, err := ca.Certify(other.Cert, ca.Cert.NotAfter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name   string
+		signer *certs.Certificate
+		at     time.Time
+		usable bool
+	}{
+		{"its own signer", signer, now, true},
+		{"its own signer, a second before the CA's end", signer, ca.Cert.NotAfter.Add(-time.Second), true},
+		{"its own signer, at the CA's end", signer, ca.Cert.NotAfter, false},
+		{"its own signer, a day past the CA's end", signer, ca.Cert.NotAfter.Add(24 * time.Hour), false},
+		{"a certificate that is no CA", issue(ca, false), now, false},
+		{"a CA that may sign further CAs", &certs.Certificate{Cert: unlimited, Key: other.Key}, now, false},
+		{"a signer of another CA", issue(other, true), now, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			content, err := tlsContent(ca)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if content[signerCertKey], err = certs.CertPEM(c.signer.Cert); err != nil {
+				t.Fatal(err)
+			}
+			if content[signerKeyKey], err = certs.KeyPEM(c.signer.Key); err != nil {
+				t.Fatal(err)
+			}
+			staged, stagedSigner := newTenant(&lodiav1alpha1.ControlPlane{}, c.at).readStaged(&corev1.Secret{Data: content})
+			if (staged != nil) != c.usable || (stagedSigner != nil) != c.usable {
+				t.Errorf("the staged client CA is taken for usable: %t, its signer: %t, want %t", staged != nil, stagedSigner != nil, c.usable)
+			}
+		})
+	}
+}

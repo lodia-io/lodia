@@ -144,7 +144,7 @@ func TestTheStepWithoutEnvtestRunsExactlyTheTestsThatSkipOutsideItAndTheMainRunL
 			"\tstatus=\"$$(cat \"$$st\")\"; [ -n \"$$status\" ] || status=1; \\\n" +
 			"\tfor t in $(APART); do grep -q \"^--- PASS: $$t (\" \"$$out\" || { echo \"$$t did not pass in the step without envtest\"; status=1; }; done; \\\n" +
 			"\trm -f \"$$out\" \"$$st\"; exit $$status\n" +
-			"\tKUBEBUILDER_ASSETS=\"$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)\" go test -count=1 -run '^TestATenantOfMaxNodesNodesIsCountedWholeAtTheOperatorsTimeout$$' ./internal/controller/health\n",
+			"\tKUBEBUILDER_ASSETS=\"$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)\" go test -count=1 -run '^(TestATenantOfMaxNodesNodesIsCountedWholeAtTheOperatorsTimeout|TestNoAnswerOfATenantHoldsMoreThan30MiBOfHeapForAWorker)$$' ./internal/controller/health\n",
 	} {
 		if strings.Count(string(makefile), want) != 1 {
 			t.Errorf("the Makefile does not hold exactly once, in a row, the lines %q", want)
