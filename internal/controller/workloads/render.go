@@ -709,7 +709,7 @@ func (r rendering) deployment(component string, replicas int32, pod corev1.PodSp
 	cp := r.cp
 	labels := podLabels(cp.Name, component)
 	restricted(&pod)
-	goRuntime(&pod, component)
+	goRuntime(&pod)
 	// The components never talk to the management cluster.
 	pod.AutomountServiceAccountToken = new(false)
 	pod.EnableServiceLinks = new(false)
@@ -781,10 +781,10 @@ func restricted(pod *corev1.PodSpec) {
 	}
 }
 
-func goRuntime(pod *corev1.PodSpec, component string) {
+func goRuntime(pod *corev1.PodSpec) {
 	for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
 		for i := range containers {
-			containers[i].Env = goruntime.Env(containers[i].Resources, containers[i].Name == component)
+			containers[i].Env = goruntime.Env(containers[i].Resources)
 		}
 	}
 }

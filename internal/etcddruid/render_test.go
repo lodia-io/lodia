@@ -54,7 +54,7 @@ func TestAWaitingClassKeepsTheEtcdsResourcesAndItsGoRuntime(t *testing.T) {
 	rendered, _ := e.Render(cp, class, "", 1, nil, nil, nil, 1, defaults)
 	current := &Store{etcd: rendered.etcd.DeepCopy()}
 	current.etcd.UID, current.etcd.ResourceVersion = "e7cd0000-0000-4000-8000-000000000001", "7"
-	if want := []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "1932735276"}, {Name: "GOGC", Value: "50"}}; !slices.Equal(current.etcd.Spec.Etcd.EnvVar, want) {
+	if want := []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "1932735276"}}; !slices.Equal(current.etcd.Spec.Etcd.EnvVar, want) {
 		t.Fatalf("the Etcd's etcd runs with %v, want %v", current.etcd.Spec.Etcd.EnvVar, want)
 	}
 	raised := map[string]lodiav1alpha1.Resources{"etcd": figures("256Mi", "8Gi"), "etcd-backup-restore": figures("256Mi", "4Gi")}
@@ -81,7 +81,6 @@ func TestTheEtcdsResourcesMergeOverTheDefaultsAndItsGoRuntimeFollowsItsLimit(t *
 		}
 		return r
 	}
-	gc := corev1.EnvVar{Name: "GOGC", Value: "50"}
 	for _, c := range []struct {
 		name         string
 		settings     *lodiav1alpha1.EtcdSettings
@@ -89,23 +88,23 @@ func TestTheEtcdsResourcesMergeOverTheDefaultsAndItsGoRuntimeFollowsItsLimit(t *
 		etcd, backup *corev1.ResourceRequirements
 		env          []corev1.EnvVar
 	}{
-		{"a class without spec.etcd takes the defaults", nil, defaults, requirements("50m", "128Mi", "2Gi"), requirements("50m", "96Mi", "1Gi"), []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "1932735276"}, gc}},
+		{"a class without spec.etcd takes the defaults", nil, defaults, requirements("50m", "128Mi", "2Gi"), requirements("50m", "96Mi", "1Gi"), []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "1932735276"}}},
 		{
 			"a class naming a memory limit alone drops the default's memory request",
 			&lodiav1alpha1.EtcdSettings{Resources: &lodiav1alpha1.Resources{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("4Gi")}}},
-			defaults, requirements("50m", "", "4Gi"), requirements("50m", "96Mi", "1Gi"), []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "3865470561"}, gc},
+			defaults, requirements("50m", "", "4Gi"), requirements("50m", "96Mi", "1Gi"), []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "3865470561"}},
 		},
 		{
 			"the sidecar's figures come from sidecarResources alone",
 			&lodiav1alpha1.EtcdSettings{SidecarResources: &lodiav1alpha1.Resources{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("200Mi")}, Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1536Mi")}}},
-			defaults, requirements("50m", "128Mi", "2Gi"), requirements("50m", "200Mi", "1536Mi"), []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "1932735276"}, gc},
+			defaults, requirements("50m", "128Mi", "2Gi"), requirements("50m", "200Mi", "1536Mi"), []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "1932735276"}},
 		},
 		{
 			"a zero memory limit sets no GOMEMLIMIT",
 			&lodiav1alpha1.EtcdSettings{Resources: &lodiav1alpha1.Resources{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("0")}, Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("0")}}},
-			defaults, requirements("50m", "0", "0"), requirements("50m", "96Mi", "1Gi"), []corev1.EnvVar{gc},
+			defaults, requirements("50m", "0", "0"), requirements("50m", "96Mi", "1Gi"), nil,
 		},
-		{"empty defaults set no resources and no GOMEMLIMIT", nil, map[string]lodiav1alpha1.Resources{"etcd": {}, "etcd-backup-restore": {}}, &corev1.ResourceRequirements{}, &corev1.ResourceRequirements{}, []corev1.EnvVar{gc}},
+		{"empty defaults set no resources and no GOMEMLIMIT", nil, map[string]lodiav1alpha1.Resources{"etcd": {}, "etcd-backup-restore": {}}, &corev1.ResourceRequirements{}, &corev1.ResourceRequirements{}, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			class := &lodiav1alpha1.DatastoreClass{

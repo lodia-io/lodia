@@ -6,7 +6,7 @@ Decided 2026-12-02.
 
 - **The operator's configuration holds requests and a memory limit for each container,** etcd and its sidecar included (`defaults.resources`).
 - **Each Go container but etcd's sidecar runs with `GOMEMLIMIT` at nine tenths of its limit.**
-  kube-apiserver, the controller manager, the scheduler and etcd run with `GOGC=50` as well.
+  `GOGC` stays at Go's default, 100.
 - **A `ControlPlane` and a `DatastoreClass` override by resource name, always a request with its limit.**
   A name that they set replaces both of the default's, and a name that they leave out keeps both.
 - **The defaults take no CPU limit.**
@@ -25,6 +25,10 @@ Decided 2026-12-02.
 ## Rejected
 
 - **`GOMEMLIMIT` for etcd-backup-restore:** etcd-druid copies its environment into the compaction Job, which has no limit and needs gigabytes (`todo.md`).
+- **`GOGC=50`:** an idle control plane takes 310 MiB in place of 360, but a node runs out of pods, volumes or CPU requests [before memory](../operate/sizing.md#what-runs-out-first).
+  The API server collects twice as often for it.
+  Under load it takes a tenth more CPU, and the slowest hundredth of its requests takes a tenth to a fifth longer.
+  OpenShift accepts no less than 63 ([targetconfigcontroller.go](https://github.com/openshift/cluster-kube-apiserver-operator/blob/b963b3d37b7563c066ecc223ad6345fb56e60ca4/pkg/operator/targetconfigcontroller/targetconfigcontroller.go#L642-L648)).
 - **Defaults merged key by key:** Helm leaves out a key that the values remove ([coalesce.go](https://github.com/helm/helm/blob/v4.3.2/pkg/chart/common/util/coalesce.go#L337-L347)), so the compiled limit would come back.
   An entry replaces the compiled one whole, and the chart renders every entry.
 

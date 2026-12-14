@@ -42,7 +42,7 @@ func (e *Engine) Render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.Dat
 	etcd, capped := render(cp, class, namespaceUID, generation, current.object(), claims, rollout.statefulSet(), members, defaults)
 	// The sidecar gets no GOMEMLIMIT: etcd-druid copies spec.backup.env into the compaction Job, which has no limit
 	// (etcd-druid@v0.39.2 internal/controller/compaction/reconciler.go#L550).
-	etcd.Spec.Etcd.EnvVar = goruntime.Env(ptr.Deref(etcd.Spec.Etcd.Resources, corev1.ResourceRequirements{}), true)
+	etcd.Spec.Etcd.EnvVar = goruntime.Env(ptr.Deref(etcd.Spec.Etcd.Resources, corev1.ResourceRequirements{}))
 	return &Store{etcd: etcd}, capped
 }
 

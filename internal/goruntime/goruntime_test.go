@@ -21,19 +21,17 @@ func TestEnv(t *testing.T) {
 	for _, c := range []struct {
 		name      string
 		resources corev1.ResourceRequirements
-		lowGC     bool
 		want      []corev1.EnvVar
 	}{
-		{"10Gi", limited("10Gi"), false, []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "9663676416"}}},
-		{"10Gi with GOGC", limited("10Gi"), true, []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "9663676416"}, {Name: "GOGC", Value: "50"}}},
-		{"1Ei", limited("1Ei"), false, []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "1037629354146162273"}}},
-		{"1e19, whose Value is 0", limited("1e19"), false, nil},
-		{"a zero limit", limited("0"), false, nil},
-		{"no limit", corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")}}, true, []corev1.EnvVar{{Name: "GOGC", Value: "50"}}},
-		{"a CPU limit alone", corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}}, false, nil},
+		{"10Gi", limited("10Gi"), []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "9663676416"}}},
+		{"1Ei", limited("1Ei"), []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "1037629354146162273"}}},
+		{"1e19, whose Value is 0", limited("1e19"), nil},
+		{"a zero limit", limited("0"), nil},
+		{"no limit", corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")}}, nil},
+		{"a CPU limit alone", corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}}, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := goruntime.Env(c.resources, c.lowGC)
+			got := goruntime.Env(c.resources)
 			if !slices.Equal(got, c.want) {
 				t.Fatalf("got %v, want %v", got, c.want)
 			}

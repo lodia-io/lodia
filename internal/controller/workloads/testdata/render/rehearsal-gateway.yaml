@@ -61,8 +61,6 @@ spec:
     env:
     - name: GOMEMLIMIT
       value: "7730941131"
-    - name: GOGC
-      value: "50"
     image: registry.k8s.io/kube-apiserver:v1.37.1
     name: kube-apiserver
     ports:
@@ -211,8 +209,6 @@ spec:
     env:
     - name: GOMEMLIMIT
       value: "7730941131"
-    - name: GOGC
-      value: "50"
     image: gcr.io/etcd-development/etcd:v3.5.27@sha256:8e402d61918b1d847c322c8eb11541884d76f3dbcc267afd98347493269bd007
     name: etcd
     readinessProbe:

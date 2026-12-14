@@ -200,7 +200,6 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 	r := copyRendering(t, cp, lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "api.dev.example.test", Port: 443}, InCluster: lodiav1alpha1.HostPort{Host: "240.0.0.1", Port: 6443}})
 	seen := map[string]bool{}
 	for _, d := range r.deployments() {
-		component := d.Labels[lodiav1alpha1.ComponentLabel]
 		pod := d.Spec.Template.Spec
 		for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
 			seen[c.Name] = true
@@ -209,9 +208,6 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 				t.Errorf("%s's %s has no memory limit", d.Name, c.Name)
 			}
 			want := []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: strconv.FormatInt(limit.Value()/10*9, 10)}}
-			if c.Name == component {
-				want = append(want, corev1.EnvVar{Name: "GOGC", Value: "50"})
-			}
 			if !slices.Equal(c.Env, want) {
 				t.Errorf("%s's %s runs with %v, want %v", d.Name, c.Name, c.Env, want)
 			}

@@ -174,16 +174,21 @@ func TestAGrantedClassEditThatEmptiesAnObjectOfTheEtcdRemovesIt(t *testing.T) {
 		{"autoCompactionMode and autoCompactionRetention removed with etcd", "emptied-compaction",
 			func(spec *lodiav1alpha1.DatastoreClassSpec) { spec.Etcd = nil },
 			func(etcd *druidv1alpha1.Etcd) bool { return etcd.Spec.Common == druidv1alpha1.SharedConfig{} }},
-		{"resources emptied", "emptied-resources",
+		{"resources emptied, and GOMEMLIMIT with them", "emptied-resources",
 			func(spec *lodiav1alpha1.DatastoreClassSpec) { spec.Etcd.Resources = &lodiav1alpha1.Resources{} },
-			func(etcd *druidv1alpha1.Etcd) bool { return etcd.Spec.Etcd.Resources == nil }},
+			func(etcd *druidv1alpha1.Etcd) bool {
+				return etcd.Spec.Etcd.Resources == nil && etcd.Spec.Etcd.EnvVar == nil
+			}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ns := namespace(t)
 			class := newClass(c.cp, "Retain")
 			class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{
 				AutoCompactionMode: "revision", AutoCompactionRetention: "1000",
-				Resources: &lodiav1alpha1.Resources{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("30m")}},
+				Resources: &lodiav1alpha1.Resources{
+					Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("30m")},
+					Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
+				},
 			}
 			createClass(t, class)
 			r := withoutEtcdDefaults(classTenant(t, ns, c.cp, c.cp))

@@ -486,7 +486,7 @@ func TestTheSpecIsRendered(t *testing.T) {
 	if image := initContainer(t, pod, "konnectivity-server").Image; !strings.HasSuffix(image, ":v0.99.99") {
 		t.Errorf("konnectivity-server runs %s, want the version spec.addons.konnectivity.version pins, v0.99.99", image)
 	}
-	if env := pod.Containers[0].Env; !slices.Equal(env, []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "5798205846"}, {Name: "GOGC", Value: "50"}}) {
+	if env := pod.Containers[0].Env; !slices.Equal(env, []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "5798205846"}}) {
 		t.Errorf("the API server under a limit of 6Gi runs with %v", env)
 	}
 	for _, component := range []string{"kube-apiserver", "kube-controller-manager", "kube-scheduler"} {
