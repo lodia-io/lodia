@@ -584,9 +584,6 @@ func TestTheCopyIsAdmittedInANamespaceThatEnforcesRestricted(t *testing.T) {
 			t.Errorf("the copy's %s has an ephemeral-storage limit", c.Name)
 		}
 		want := []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: strconv.FormatInt(limit.Value()/10*9, 10)}}
-		if c.Name == "kube-apiserver" || c.Name == "etcd" {
-			want = append(want, corev1.EnvVar{Name: "GOGC", Value: "50"})
-		}
 		if !slices.Equal(c.Env, want) {
 			t.Errorf("the copy's %s runs with %v, want %v", c.Name, c.Env, want)
 		}

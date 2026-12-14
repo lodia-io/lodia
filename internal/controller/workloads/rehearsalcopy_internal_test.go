@@ -190,7 +190,7 @@ func TestTheCopyChangesOnlyWhatTheDecisionLists(t *testing.T) {
 	if want := withoutEphemeralLimit(resources.Requirements(r.defaults[apiServer])); api.Image != "registry.k8s.io/kube-apiserver:v1.37.1" || !equality.Semantic.DeepEqual(api.Resources, want) {
 		t.Errorf("the copy's API server runs %s with %+v, want %+v", api.Image, api.Resources, want)
 	}
-	if want := []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "5798205846"}, {Name: "GOGC", Value: "50"}}; !slices.Equal(api.Env, want) {
+	if want := []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "5798205846"}}; !slices.Equal(api.Env, want) {
 		t.Errorf("the copy's API server runs with %v, want %v", api.Env, want)
 	}
 	if api.LivenessProbe != nil || api.StartupProbe != nil || api.Lifecycle != nil || api.ReadinessProbe.PeriodSeconds != 1 || api.ReadinessProbe.HTTPGet.Path != "/readyz" {
@@ -218,9 +218,6 @@ func TestTheCopyChangesOnlyWhatTheDecisionLists(t *testing.T) {
 	}
 	for _, c := range pod.Spec.InitContainers[:3] {
 		want := []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "2899102923"}}
-		if c.Name == "etcd" {
-			want = append(want, corev1.EnvVar{Name: "GOGC", Value: "50"})
-		}
 		if !equality.Semantic.DeepEqual(c.Resources, withoutEphemeralLimit(*etcd.DeepCopy())) || !slices.Equal(c.Env, want) {
 			t.Errorf("the copy's %s runs with %+v and %v, want the members' figures without their ephemeral-storage limit and %v", c.Name, c.Resources, c.Env, want)
 		}
