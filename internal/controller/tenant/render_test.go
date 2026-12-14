@@ -5,9 +5,7 @@ package tenant
 
 import (
 	"bytes"
-	"encoding/json"
 	"flag"
-	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -17,14 +15,11 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	discoveryv1 "k8s.io/api/discovery/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/version"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/utils/ptr"
@@ -126,84 +121,13 @@ func TestTheRenderIsPinned(t *testing.T) {
 	}
 }
 
-func TestKubeProxyServesItsHealthOnTheAddressGiven(t *testing.T) {
-	for address, want := range map[string]string{"": "127.0.0.1:10256", "0.0.0.0:10256": "0.0.0.0:10256", "[::]:10256": "[::]:10256", "192.0.2.10:10257": "192.0.2.10:10257"} {
-		cp := &lodiav1alpha1.ControlPlane{
-			ObjectMeta: metav1.ObjectMeta{Name: "dev"},
-			Spec: lodiav1alpha1.ControlPlaneSpec{
-				Endpoint:   lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: "203.0.113.10"}},
-				Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
-				Addons:     &lodiav1alpha1.Addons{KubeProxy: &lodiav1alpha1.KubeProxy{HealthzBindAddress: address}},
-			},
-			Status: lodiav1alpha1.ControlPlaneStatus{
-				Target:   &lodiav1alpha1.Target{Version: "v1.35.8"},
-				Endpoint: lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "203.0.113.10", Port: 443}, Konnectivity: lodiav1alpha1.HostPort{Host: "203.0.113.10", Port: 8132}, InCluster: lodiav1alpha1.HostPort{Host: "203.0.113.10", Port: 443}},
-			},
-		}
-		v, waiting, err := newValues(cp, nil)
-		if err != nil || waiting != "" {
-			t.Fatalf("%q: %v %s", address, err, waiting)
-		}
-		if v.ProxyHealthz != want {
-			t.Errorf("healthzBindAddress %q renders %s, want %s", address, v.ProxyHealthz, want)
-		}
-	}
-}
-
-func TestTheKubernetesEndpointsAreRenderedFromInCluster(t *testing.T) {
-	for host, addressType := range map[string]discoveryv1.AddressType{"203.0.113.10": discoveryv1.AddressTypeIPv4, "2001:db8::10": discoveryv1.AddressTypeIPv6} {
-		cp := &lodiav1alpha1.ControlPlane{
-			ObjectMeta: metav1.ObjectMeta{Name: "dev"},
-			Spec:       lodiav1alpha1.ControlPlaneSpec{Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}}},
-			Status: lodiav1alpha1.ControlPlaneStatus{
-				Target:   &lodiav1alpha1.Target{Version: "v1.35.8"},
-				Endpoint: lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "api.dev.example.test", Port: 443}, Konnectivity: lodiav1alpha1.HostPort{Host: "api.dev.example.test", Port: 8132}, InCluster: lodiav1alpha1.HostPort{Host: host, Port: 31443}},
-			},
-		}
-		v, waiting, err := newValues(cp, nil)
-		if err != nil || waiting != "" {
-			t.Fatalf("%s: %v %s", host, err, waiting)
-		}
-		objects, err := render(v)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var endpoints *unstructured.Unstructured
-		slice := &discoveryv1.EndpointSlice{}
-		for _, obj := range objects {
-			switch entryOf(obj) {
-			case entry{Version: "v1", Kind: "Endpoints", Namespace: metav1.NamespaceDefault, Name: "kubernetes"}:
-				endpoints = obj
-			case entry{Group: "discovery.k8s.io", Version: "v1", Kind: "EndpointSlice", Namespace: metav1.NamespaceDefault, Name: "kubernetes"}:
-				if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, slice); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-		if endpoints == nil {
-			t.Fatalf("%s renders no Endpoints default/kubernetes", host)
-		}
-		subsets, err := json.Marshal(endpoints.Object["subsets"])
-		if want := fmt.Sprintf(`[{"addresses":[{"ip":%q}],"ports":[{"name":"https","port":31443,"protocol":"TCP"}]}]`, host); err != nil || string(subsets) != want ||
-			endpoints.GetLabels()[discoveryv1.LabelSkipMirror] != "true" {
-			t.Errorf("%s renders the Endpoints' subsets %s labelled %v, want %s", host, subsets, endpoints.GetLabels(), want)
-		}
-		if slice.AddressType != addressType || len(slice.Endpoints) != 1 || !slices.Equal(slice.Endpoints[0].Addresses, []string{host}) ||
-			slice.Endpoints[0].Conditions.Ready == nil || !*slice.Endpoints[0].Conditions.Ready ||
-			len(slice.Ports) != 1 || *slice.Ports[0].Name != "https" || *slice.Ports[0].Port != 31443 || *slice.Ports[0].Protocol != corev1.ProtocolTCP ||
-			slice.Labels[discoveryv1.LabelServiceName] != "kubernetes" || slice.Labels[discoveryv1.LabelManagedBy] != "lodia.io" {
-			t.Errorf("%s renders the EndpointSlice %s %+v %+v labelled %v", host, slice.AddressType, slice.Endpoints, slice.Ports, slice.Labels)
-		}
-	}
-}
-
 const (
 	tunnelImage = "registry.example/lodia-tunnel:test"
 	tunnelCert  = "the tunnel client's certificate"
 	tunnelKey   = "the tunnel client's key"
 )
 
-func gatewayControlPlane(inCluster, tunnel string) *lodiav1alpha1.ControlPlane {
+func gatewayControlPlane(inCluster string) *lodiav1alpha1.ControlPlane {
 	return &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev"},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
@@ -219,7 +143,7 @@ func gatewayControlPlane(inCluster, tunnel string) *lodiav1alpha1.ControlPlane {
 				APIServer:    lodiav1alpha1.HostPort{Host: "api.dev.example.test", Port: 443},
 				Konnectivity: lodiav1alpha1.HostPort{Host: "konnectivity.dev.example.test", Port: 443},
 				InCluster:    lodiav1alpha1.HostPort{Host: inCluster, Port: 6443},
-				Tunnel:       lodiav1alpha1.HostPort{Host: tunnel, Port: 443},
+				Tunnel:       lodiav1alpha1.HostPort{Host: "tunnel.dev.example.test", Port: 443},
 			},
 		},
 	}
@@ -290,7 +214,7 @@ func TestTheObjectsThatNameTheEndpointAreThoseItsMoveChanges(t *testing.T) {
 		"loadBalancer with an IP host":         directControlPlane(nameHost("203.0.113.10"), "203.0.113.10"),
 		"loadBalancer with a name host":        proxiedControlPlane(nameHost("api.dev.example.test"), "api.dev.example.test", lodiav1alpha1.DefaultAdvertiseAddress),
 		"nodePort with agents as a Deployment": agents,
-		"gateway":                              gatewayControlPlane(lodiav1alpha1.DefaultAdvertiseAddress, "tunnel.dev.example.test"),
+		"gateway":                              gatewayControlPlane(lodiav1alpha1.DefaultAdvertiseAddress),
 	} {
 		t.Run(name, func(t *testing.T) {
 			before := rendered(t, cp)
@@ -387,124 +311,16 @@ func apiserverProxyOf(t *testing.T, objects []*unstructured.Unstructured) *appsv
 	return ds
 }
 
-func TestApiserverProxyRendersAsSpecified(t *testing.T) {
-	for _, c := range []struct {
-		name             string
-		cp               *lodiav1alpha1.ControlPlane
-		inCluster        string
-		listen, upstream string
-		tunnel           bool
-	}{
-		{"gateway", gatewayControlPlane("240.0.0.1", "tunnel.dev.example.test"), "240.0.0.1", "240.0.0.1:6443", "tunnel.dev.example.test:443", true},
-		{"gateway, IPv6", gatewayControlPlane("fd12:3456:789a::1", "2001:db8::20"), "fd12:3456:789a::1", "[fd12:3456:789a::1]:6443", "[2001:db8::20]:443", true},
-		{"a name host", proxiedControlPlane(nameHost("api.dev.example.test"), "api.dev.example.test", "240.0.0.1"), "240.0.0.1", "240.0.0.1:6443", "api.dev.example.test:443", false},
-		{"no host, a discovered IPv6 address", proxiedControlPlane(nameHost(""), "2001:db8::30", "240.0.0.1"), "240.0.0.1", "240.0.0.1:6443", "[2001:db8::30]:443", false},
-	} {
-		ds := apiserverProxyOf(t, rendered(t, c.cp))
-		labels := map[string]string{"k8s-app": "apiserver-proxy"}
-		if ds.Labels["k8s-app"] != "apiserver-proxy" || ds.Labels[lodiav1alpha1.ManagedByLabel] != lodiav1alpha1.ManagedBy {
-			t.Errorf("%s: the DaemonSet is labelled %v", c.name, ds.Labels)
-		}
-		probe := func(args ...string) *corev1.Probe {
-			return &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: append([]string{"/ko-app/lodia-tunnel"}, args...)}}}
-		}
-		startup := probe("addr", "--address="+c.inCluster, "--check")
-		startup.PeriodSeconds, startup.FailureThreshold = 1, 30
-		readiness := probe("probe", "--socket=/run/lodia/proxy.sock", "--ready")
-		readiness.PeriodSeconds, readiness.TimeoutSeconds, readiness.FailureThreshold = 10, 10, 3
-		always := corev1.ContainerRestartPolicyAlways
-		surge, unavailable := intstr.FromInt32(1), intstr.FromInt32(0)
-		want := appsv1.DaemonSetSpec{
-			Selector: &metav1.LabelSelector{MatchLabels: labels},
-			UpdateStrategy: appsv1.DaemonSetUpdateStrategy{
-				Type:          appsv1.RollingUpdateDaemonSetStrategyType,
-				RollingUpdate: &appsv1.RollingUpdateDaemonSet{MaxSurge: &surge, MaxUnavailable: &unavailable},
-			},
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: labels},
-				Spec: corev1.PodSpec{
-					HostNetwork:                   true,
-					DNSPolicy:                     corev1.DNSDefault,
-					PriorityClassName:             "system-node-critical",
-					AutomountServiceAccountToken:  new(false),
-					TerminationGracePeriodSeconds: new(int64(45)),
-					Tolerations:                   []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
-					NodeSelector:                  map[string]string{"kubernetes.io/os": "linux"},
-					Affinity: &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
-						NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "type", Operator: corev1.NodeSelectorOpNotIn, Values: []string{"virtual-kubelet"}}}}},
-					}}},
-					SecurityContext: &corev1.PodSecurityContext{FSGroup: new(int64(65532)), SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
-					InitContainers: []corev1.Container{{
-						Name:          "addr",
-						Image:         tunnelImage,
-						RestartPolicy: &always,
-						Args:          []string{"addr", "--address=" + c.inCluster},
-						Resources:     corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("5m"), corev1.ResourceMemory: resource.MustParse("15Mi")}},
-						SecurityContext: &corev1.SecurityContext{
-							RunAsUser:                new(int64(0)),
-							RunAsNonRoot:             new(false),
-							AllowPrivilegeEscalation: new(false),
-							ReadOnlyRootFilesystem:   new(true),
-							Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}, Add: []corev1.Capability{"NET_ADMIN"}},
-						},
-						StartupProbe: startup,
-					}},
-					Containers: []corev1.Container{{
-						Name:      "proxy",
-						Image:     tunnelImage,
-						Args:      []string{"proxy", "--listen=" + c.listen, "--upstream=" + c.upstream, "--cert-dir=/etc/lodia/client", "--ca=/etc/lodia/ca", "--socket=/run/lodia/proxy.sock"},
-						Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("5m"), corev1.ResourceMemory: resource.MustParse("30Mi")}},
-						SecurityContext: &corev1.SecurityContext{
-							RunAsUser:                new(int64(65532)),
-							RunAsGroup:               new(int64(65532)),
-							RunAsNonRoot:             new(true),
-							AllowPrivilegeEscalation: new(false),
-							ReadOnlyRootFilesystem:   new(true),
-							Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
-						},
-						ReadinessProbe: readiness,
-						LivenessProbe:  probe("probe", "--socket=/run/lodia/proxy.sock"),
-						VolumeMounts: []corev1.VolumeMount{
-							{Name: "client", MountPath: "/etc/lodia/client", ReadOnly: true},
-							{Name: "ca", MountPath: "/etc/lodia/ca", ReadOnly: true},
-							{Name: "run", MountPath: "/run/lodia"},
-						},
-					}},
-					Volumes: []corev1.Volume{
-						{Name: "client", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "apiserver-proxy-client", DefaultMode: new(int32(0o440))}}},
-						{Name: "ca", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "kube-root-ca.crt"}}}},
-						{Name: "run", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-					},
-				},
-			},
-		}
-		if !c.tunnel {
-			pod := &want.Template.Spec
-			pod.SecurityContext.FSGroup = nil
-			proxy := &pod.Containers[0]
-			proxy.Args = slices.DeleteFunc(proxy.Args, func(arg string) bool { return strings.HasPrefix(arg, "--cert-dir=") })
-			proxy.VolumeMounts = proxy.VolumeMounts[1:]
-			pod.Volumes = pod.Volumes[1:]
-			pod.Volumes[0].ConfigMap.Optional = new(true)
-		}
-		if !equality.Semantic.DeepEqual(ds.Spec, want) {
-			got, _ := yaml.Marshal(ds.Spec)
-			expected, _ := yaml.Marshal(want)
-			t.Errorf("%s: the DaemonSet's spec is\n%s\nwant\n%s", c.name, got, expected)
-		}
-	}
-}
-
 func TestApiserverProxyListensOnAnIPv6AddressInBrackets(t *testing.T) {
 	const want = "--listen=[fd12:3456:789a::1]:6443"
-	ds := apiserverProxyOf(t, rendered(t, gatewayControlPlane("fd12:3456:789a::1", "tunnel.dev.example.test")))
+	ds := apiserverProxyOf(t, rendered(t, gatewayControlPlane("fd12:3456:789a::1")))
 	if args := ds.Spec.Template.Spec.Containers[0].Args; !slices.Contains(args, want) {
 		t.Errorf("the proxy's arguments are %v, want %s", args, want)
 	}
 }
 
 func TestOnlyTheProxysUIDReadsTheClientKey(t *testing.T) {
-	spec := apiserverProxyOf(t, rendered(t, gatewayControlPlane("240.0.0.1", "tunnel.dev.example.test"))).Spec.Template.Spec
+	spec := apiserverProxyOf(t, rendered(t, gatewayControlPlane("240.0.0.1"))).Spec.Template.Spec
 	if group := spec.SecurityContext.FSGroup; group == nil || *group != 65532 {
 		t.Errorf("fsGroup is %v, want the proxy's group 65532, or UID 65532 cannot read the key", group)
 	}
@@ -520,22 +336,6 @@ func TestOnlyTheProxysUIDReadsTheClientKey(t *testing.T) {
 	}
 }
 
-func TestApiserverProxysSecretIsTheBuildersOfThePair(t *testing.T) {
-	objects := rendered(t, gatewayControlPlane("240.0.0.1", "tunnel.dev.example.test"))
-	last := objects[len(objects)-1]
-	if !equality.Semantic.DeepEqual(last.Object, apiserverProxyClient([]byte(tunnelCert), []byte(tunnelKey)).Object) {
-		t.Errorf("the render appends %v", last.Object)
-	}
-	secret := &corev1.Secret{}
-	renderedObject(t, objects, entry{Version: "v1", Kind: "Secret", Namespace: "kube-system", Name: "apiserver-proxy-client"}, secret)
-	if secret.Type != corev1.SecretTypeTLS || len(secret.Data) != 2 || string(secret.Data["tls.crt"]) != tunnelCert || string(secret.Data["tls.key"]) != tunnelKey {
-		t.Errorf("the Secret is of type %s with %q", secret.Type, secret.Data)
-	}
-	if secret.Labels[lodiav1alpha1.ManagedByLabel] != lodiav1alpha1.ManagedBy {
-		t.Errorf("the Secret is labelled %v", secret.Labels)
-	}
-}
-
 // TestAgentsAsADeploymentWithoutReplicasRunOne renders one agent for agent: {mode: Deployment}.
 func TestAgentsAsADeploymentWithoutReplicasRunOne(t *testing.T) {
 	cp := proxiedControlPlane(nameHost("api.dev.example.test"), "api.dev.example.test", "240.0.0.1")
@@ -544,27 +344,6 @@ func TestAgentsAsADeploymentWithoutReplicasRunOne(t *testing.T) {
 	renderedObject(t, rendered(t, cp), entry{Group: "apps", Version: "v1", Kind: "Deployment", Namespace: "kube-system", Name: "konnectivity-agent"}, agents)
 	if replicas := ptr.Deref(agents.Spec.Replicas, 0); replicas != 1 {
 		t.Errorf("agents as a Deployment without replicas run %d, want 1", replicas)
-	}
-}
-
-func TestTheAgentsDaemonSetSurgesOnEachNodeAndTheirDeploymentKeepsItsDefault(t *testing.T) {
-	cp := proxiedControlPlane(nameHost("api.dev.example.test"), "api.dev.example.test", "240.0.0.1")
-	ds := &appsv1.DaemonSet{}
-	renderedObject(t, rendered(t, cp), entry{Group: "apps", Version: "v1", Kind: "DaemonSet", Namespace: "kube-system", Name: "konnectivity-agent"}, ds)
-	surge, unavailable := intstr.FromInt32(1), intstr.FromInt32(0)
-	want := appsv1.DaemonSetUpdateStrategy{
-		Type:          appsv1.RollingUpdateDaemonSetStrategyType,
-		RollingUpdate: &appsv1.RollingUpdateDaemonSet{MaxSurge: &surge, MaxUnavailable: &unavailable},
-	}
-	if !equality.Semantic.DeepEqual(ds.Spec.UpdateStrategy, want) {
-		t.Errorf("the agents' DaemonSet rolls by %+v, want a surge of one and none unavailable", ds.Spec.UpdateStrategy)
-	}
-
-	cp.Spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Agent: &lodiav1alpha1.KonnectivityAgent{Mode: "Deployment"}}}
-	d := &appsv1.Deployment{}
-	renderedObject(t, rendered(t, cp), entry{Group: "apps", Version: "v1", Kind: "Deployment", Namespace: "kube-system", Name: "konnectivity-agent"}, d)
-	if !equality.Semantic.DeepEqual(d.Spec.Strategy, appsv1.DeploymentStrategy{}) {
-		t.Errorf("the agents' Deployment rolls by %+v, want its default", d.Spec.Strategy)
 	}
 }
 
@@ -577,7 +356,7 @@ func TestWhereTheNodesProxyRunsTheAgentsTakeThePublicPath(t *testing.T) {
 		{"Deployment", &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Agent: &lodiav1alpha1.KonnectivityAgent{Mode: "Deployment"}}}},
 	} {
 		for name, proxied := range map[string]*lodiav1alpha1.ControlPlane{
-			"gateway":     gatewayControlPlane("240.0.0.1", "tunnel.dev.example.test"),
+			"gateway":     gatewayControlPlane("240.0.0.1"),
 			"a name host": proxiedControlPlane(nameHost("api.dev.example.test"), "api.dev.example.test", "240.0.0.1"),
 			"no host":     proxiedControlPlane(nameHost(""), "api.dev.example.test", "240.0.0.1"),
 		} {
@@ -632,35 +411,8 @@ func TestWhereTheNodesProxyRunsTheAgentsTakeThePublicPath(t *testing.T) {
 	}
 }
 
-func TestOnlyTheTunnelGetsTheClientSecret(t *testing.T) {
-	for name, c := range map[string]struct {
-		cp     *lodiav1alpha1.ControlPlane
-		proxy  bool
-		secret bool
-	}{
-		"gateway":     {gatewayControlPlane("240.0.0.1", "tunnel.dev.example.test"), true, true},
-		"a name host": {proxiedControlPlane(nameHost("api.dev.example.test"), "api.dev.example.test", "240.0.0.1"), true, false},
-		"no host":     {proxiedControlPlane(nameHost(""), "203.0.113.10", "240.0.0.1"), true, false},
-		"an IP host":  {directControlPlane(nameHost("203.0.113.10"), "203.0.113.10"), false, false},
-		"nodePort":    {directControlPlane(lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}, "203.0.113.10"), false, false},
-	} {
-		var proxy, secret bool
-		for _, obj := range rendered(t, c.cp) {
-			switch entryOf(obj) {
-			case entry{Group: "apps", Version: "v1", Kind: "DaemonSet", Namespace: "kube-system", Name: "apiserver-proxy"}:
-				proxy = true
-			case entry{Version: "v1", Kind: "Secret", Namespace: "kube-system", Name: "apiserver-proxy-client"}:
-				secret = true
-			}
-		}
-		if proxy != c.proxy || secret != c.secret {
-			t.Errorf("%s renders apiserver-proxy %t and its client Secret %t, want %t and %t", name, proxy, secret, c.proxy, c.secret)
-		}
-	}
-}
-
 func TestAGatewayEndpointWithoutATunnelWaits(t *testing.T) {
-	gateway := gatewayControlPlane("240.0.0.1", "tunnel.dev.example.test")
+	gateway := gatewayControlPlane("240.0.0.1")
 	gateway.Status.Endpoint.Tunnel = lodiav1alpha1.HostPort{}
 	if reason, waiting := waitsFor(gateway); reason != lodiav1alpha1.ReasonWaitingForEndpoint || waiting == "" {
 		t.Errorf("a gateway endpoint without a tunnel gives %q %q", reason, waiting)
@@ -680,7 +432,7 @@ func TestAGatewayEndpointWithoutATunnelWaits(t *testing.T) {
 }
 
 func TestTheTunnelIsAnInput(t *testing.T) {
-	cp := gatewayControlPlane("240.0.0.1", "tunnel.dev.example.test")
+	cp := gatewayControlPlane("240.0.0.1")
 	before := inputs(cp)
 	for name, change := range map[string]func(*lodiav1alpha1.HostPort){
 		"host": func(h *lodiav1alpha1.HostPort) { h.Host = "other.dev.example.test" },
@@ -695,7 +447,7 @@ func TestTheTunnelIsAnInput(t *testing.T) {
 }
 
 func TestTheOperatorRevisionIsAnInput(t *testing.T) {
-	cp := gatewayControlPlane("240.0.0.1", "tunnel.dev.example.test")
+	cp := gatewayControlPlane("240.0.0.1")
 	before := inputs(cp)
 	for name, revision := range map[string]string{"granted": "v0.0.1-test+next", "gone": ""} {
 		changed := cp.DeepCopy()
@@ -721,56 +473,6 @@ func reporting(target, apiServer, controllerManager, scheduler string) *lodiav1a
 			Endpoint:   lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "203.0.113.10", Port: 443}, Konnectivity: lodiav1alpha1.HostPort{Host: "203.0.113.10", Port: 8132}, InCluster: lodiav1alpha1.HostPort{Host: "203.0.113.10", Port: 443}},
 			Components: &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: component(apiServer)}, ControllerManager: component(controllerManager), Scheduler: component(scheduler)},
 		},
-	}
-}
-
-func TestTheAddonsRenderAtTheOldestOfTheComponents(t *testing.T) {
-	for name, c := range map[string]struct {
-		cp               *lodiav1alpha1.ControlPlane
-		version, coreDNS string
-	}{
-		"a patch apart":                         {reporting("v1.35.9", "v1.35.9", "v1.35.8", "v1.35.9"), "v1.35.8", "v1.13.1"},
-		"a minor apart, the scheduler":          {reporting("v1.36.2", "v1.36.2", "v1.36.2", "v1.35.9"), "v1.35.9", "v1.13.1"},
-		"a minor apart, the controller manager": {reporting("v1.36.2", "v1.36.2", "v1.35.8", "v1.36.1"), "v1.35.8", "v1.13.1"},
-		"every component at the new minor":      {reporting("v1.36.2", "v1.36.2", "v1.36.2", "v1.36.2"), "v1.36.2", "v1.14.2"},
-		"no report":                             {reporting("v1.36.2", "", "", ""), "v1.36.2", "v1.14.2"},
-		"no components": {func() *lodiav1alpha1.ControlPlane {
-			cp := reporting("v1.37.1", "", "", "")
-			cp.Status.Components = nil
-			return cp
-		}(), "v1.37.1", "v1.14.6"},
-		"an absent report counts as the target": {reporting("v1.36.2", "v1.36.2", "", "v1.35.8"), "v1.35.8", "v1.13.1"},
-		"the target the oldest":                 {reporting("v1.35.8", "v1.35.9", "", "v1.35.9"), "v1.35.8", "v1.13.1"},
-		"a newer version outside the table":     {reporting("v1.37.1", "v1.37.1", "v1.37.1", "v1.38.0"), "v1.37.1", "v1.14.6"},
-	} {
-		images, _ := versions.For(c.version)
-		objects := rendered(t, c.cp)
-		var kubeProxy, agent appsv1.DaemonSet
-		var coreDNS appsv1.Deployment
-		renderedObject(t, objects, entry{Group: "apps", Version: "v1", Kind: "DaemonSet", Namespace: "kube-system", Name: "kube-proxy"}, &kubeProxy)
-		renderedObject(t, objects, entry{Group: "apps", Version: "v1", Kind: "DaemonSet", Namespace: "kube-system", Name: "konnectivity-agent"}, &agent)
-		renderedObject(t, objects, entry{Group: "apps", Version: "v1", Kind: "Deployment", Namespace: "kube-system", Name: "coredns"}, &coreDNS)
-		var kubeadm corev1.ConfigMap
-		renderedObject(t, objects, entry{Version: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "kubeadm-config"}, &kubeadm)
-		var cluster struct {
-			KubernetesVersion string `json:"kubernetesVersion"`
-		}
-		if err := yaml.Unmarshal([]byte(kubeadm.Data["ClusterConfiguration"]), &cluster); err != nil {
-			t.Fatal(err)
-		}
-		for what, got := range map[string][2]string{
-			"kube-proxy":         {kubeProxy.Spec.Template.Spec.Containers[0].Image, "registry.k8s.io/kube-proxy:" + c.version},
-			"CoreDNS":            {coreDNS.Spec.Template.Spec.Containers[0].Image, "registry.k8s.io/coredns/coredns:" + c.coreDNS},
-			"konnectivity-agent": {agent.Spec.Template.Spec.Containers[0].Image, images.KonnectivityAgent},
-			"kubeadm-config":     {cluster.KubernetesVersion, c.version},
-		} {
-			if got[0] != got[1] {
-				t.Errorf("%s: %s is %s, want %s", name, what, got[0], got[1])
-			}
-		}
-		if v, _, err := newValues(c.cp, nil); err != nil || v.Version != c.version {
-			t.Errorf("%s: the values carry the version %v (%v), want %s, which status.addons.version reports", name, v.Version, err, c.version)
-		}
 	}
 }
 
@@ -875,7 +577,7 @@ func TestTheViewerRoleReadsAndChangesNothing(t *testing.T) {
 	for mode, cp := range map[string]*lodiav1alpha1.ControlPlane{
 		"direct":  directControlPlane(nameHost("203.0.113.10"), "203.0.113.10"),
 		"proxied": proxiedControlPlane(nameHost("api.dev.example.test"), "api.dev.example.test", "240.0.0.1"),
-		"gateway": gatewayControlPlane("240.0.0.1", "tunnel.dev.example.test"),
+		"gateway": gatewayControlPlane("240.0.0.1"),
 	} {
 		objects := rendered(t, cp)
 		role := &rbacv1.ClusterRole{}

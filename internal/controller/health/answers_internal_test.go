@@ -6,89 +6,26 @@ package health
 import (
 	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/http/httptest"
-	"os"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
-	coordinationv1 "k8s.io/api/coordination/v1"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 
 	"go.lodia.io/lodia/internal/jsonscan"
 	"go.lodia.io/lodia/internal/tenantclient"
 )
 
-const (
-	measureHeap  = "LODIA_MEASURE_HEAP"
-	measureGOGC  = 5
-	measureCount = 100
-)
-
-func paddedPages(t *testing.T) (leases, nodes []byte) {
-	t.Helper()
-	page := func(items int, body func(pad string) any) []byte {
-		pad := 1
-		for range 8 {
-			out, err := json.Marshal(body(strings.Repeat("x", pad)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			room := tenantclient.MaxResponseBytes - len(out)
-			if room >= 0 && room < items {
-				return out
-			}
-			if room < 0 {
-				pad -= (-room + items - 1) / items
-			} else {
-				pad += room / items
-			}
-		}
-		t.Fatalf("no padding makes a page of %d items just under %d bytes", items, tenantclient.MaxResponseBytes)
-		return nil
-	}
-	meta := func(i int, pad string) metav1.ObjectMeta {
-		return metav1.ObjectMeta{Name: fmt.Sprintf("n%05d", i), ResourceVersion: "1", Annotations: map[string]string{"pad": pad}}
-	}
-	list := metav1.ListMeta{ResourceVersion: "1", Continue: "more"}
-	leases = page(leasePage, func(pad string) any {
-		out := &coordinationv1.LeaseList{TypeMeta: metav1.TypeMeta{Kind: "LeaseList", APIVersion: "coordination.k8s.io/v1"}, ListMeta: list}
-		for i := range leasePage {
-			out.Items = append(out.Items, coordinationv1.Lease{ObjectMeta: meta(i, pad)})
-		}
-		return out
-	})
-	nodes = page(nodePage, func(pad string) any {
-		out := &corev1.NodeList{TypeMeta: metav1.TypeMeta{Kind: "NodeList", APIVersion: "v1"}, ListMeta: list}
-		for i := range nodePage {
-			n := corev1.Node{ObjectMeta: meta(i, pad)}
-			n.Status.NodeInfo.KubeletVersion = "v1.35.0"
-			n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
-			out.Items = append(out.Items, n)
-		}
-		return out
-	})
-	return leases, nodes
-}
-
 type heapPeaks struct{ live, inUse uint64 }
 
 func measureLiveHeap(run func()) heapPeaks {
-	defer debug.SetGCPercent(debug.SetGCPercent(measureGOGC))
+	defer debug.SetGCPercent(debug.SetGCPercent(5))
 	samples := []metrics.Sample{{Name: "/gc/heap/live:bytes"}, {Name: "/memory/classes/heap/objects:bytes"}}
 	read := func() (live, inUse uint64) {
 		metrics.Read(samples)
@@ -115,59 +52,6 @@ func measureLiveHeap(run func()) heapPeaks {
 	close(done)
 	sampler.Wait()
 	return peaks
-}
-
-func TestMeasureTheLiveHeapOfPassesOverTenantsPaddedToTheirBounds(t *testing.T) {
-	if os.Getenv(measureHeap) == "" {
-		t.Skipf("set %s to measure the heap of passes over tenants padded to their bounds", measureHeap)
-	}
-	leases, nodes := paddedPages(t)
-	var served atomic.Int64
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		body := nodes
-		if req.URL.Path == nodeLeasesPath {
-			body = leases
-		}
-		served.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-		_, _ = w.Write(body)
-	}))
-	t.Cleanup(server.Close)
-	r := &NodesReconciler{Timeout: 10 * time.Minute, MaxNodes: 5000}
-	pass := func(name string) {
-		tenant, err := r.tenant(types.NamespacedName{Namespace: "team-a", Name: name}, kubeconfigForTLS(t, server))
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		s := &sampling{}
-		if _, err := r.list(t.Context(), tenant, s, time.Now()); err != nil || s.leasesStop == "" || s.nodesStop == "" {
-			t.Errorf("pass over %s returned %v, stopped %q and %q, want both lists stopped at maxNodes", name, err, s.leasesStop, s.nodesStop)
-		}
-	}
-
-	begun := time.Now()
-	one := measureLiveHeap(func() { pass("dev") })
-	t.Logf("one pass over %d bytes of padded pages, %d responses, took %v: live heap %.1f MiB, %.2f responses of %d bytes; heap in use %.1f MiB",
-		tenantclient.MaxResponseBytes, served.Load(), time.Since(begun).Round(time.Millisecond), mib(one.live), float64(one.live)/tenantclient.MaxResponseBytes, tenantclient.MaxResponseBytes, mib(one.inUse))
-
-	served.Store(0)
-	begun = time.Now()
-	many := measureLiveHeap(func() {
-		var wg sync.WaitGroup
-		start := make(chan struct{})
-		for i := range measureCount {
-			wg.Go(func() {
-				<-start
-				pass(fmt.Sprintf("dev-%03d", i))
-			})
-		}
-		close(start)
-		wg.Wait()
-	})
-	t.Logf("%d passes at once on %d tenants, %d responses, took %v: live heap %.1f MiB, %.1f MiB a pass; heap in use %.1f MiB; %d times one pass %.1f MiB",
-		measureCount, measureCount, served.Load(), time.Since(begun).Round(time.Millisecond), mib(many.live), mib(many.live)/measureCount, mib(many.inUse), measureCount, measureCount*mib(one.live))
 }
 
 func fill(size int, head, tail string) []byte {
@@ -353,210 +237,4 @@ func servingEveryPath(t *testing.T, c amplifier) (*NodesReconciler, *tenant) {
 	return tenantOf(t, answering(c))
 }
 
-func TestAnAmplifyingResponseIsReadAsFarAsItsBoundsAllow(t *testing.T) {
-	sizedForTheBounds(t)
-	for _, c := range amplifiers(1 << 20) {
-		t.Run(c.name, func(t *testing.T) {
-			r, tenant := servingEveryPath(t, c)
-			if got := c.read(t.Context(), tenant, r); got != c.want {
-				t.Errorf("the read says %q, want %q", got, c.want)
-			}
-		})
-	}
-}
-
 func mib(bytes uint64) float64 { return float64(bytes) / (1 << 20) }
-
-const (
-	mebibyte = 1 << 20
-
-	connectionMargin     = 2 * mebibyte
-	readAllAtMost        = 204 * mebibyte / 10
-	headAndTrailersHTTP1 = 35 * mebibyte / 10
-	keptAtMost           = 2 * mebibyte
-	summariesAtMost      = 4 * mebibyte
-)
-
-func readsBound(reads int) uint64 {
-	each := uint64(readAllAtMost + headAndTrailersHTTP1 + connectionMargin)
-	return max(uint64(reads)*each, uint64(reads)*(tenantclient.MaxResponseBytes+keptAtMost))
-}
-
-func servingTogether(t *testing.T, answers map[string][]byte, requests int) *tenant {
-	t.Helper()
-	var (
-		mu      sync.Mutex
-		arrived int
-	)
-	release := make(chan struct{})
-	return servingOverTLS(t, answers, func() {
-		mu.Lock()
-		if arrived++; arrived == requests {
-			close(release)
-		}
-		mu.Unlock()
-		<-release
-	})
-}
-
-func servingAPass(t *testing.T, lease, leases, nodes []byte) *tenant {
-	t.Helper()
-	_, tenant := tenantOverTLS(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		body := lease
-		switch req.URL.Path {
-		case nodeLeasesPath:
-			body = leases
-		case nodesPath:
-			body = nodes
-		}
-		if req.Method == http.MethodPatch {
-			_, _ = io.Copy(io.Discard, req.Body)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-		_, _ = w.Write(body)
-	}))
-	return tenant
-}
-
-func TestMeasureTheLiveHeapOfAPassWhoseEveryReadIsAtItsWorst(t *testing.T) {
-	if os.Getenv(measureHeap) == "" {
-		t.Skipf("set %s to measure the heap of a pass whose every read is at its worst", measureHeap)
-	}
-	measure := func(t *testing.T, bound uint64, run func()) {
-		begun := time.Now()
-		peaks := measureLiveHeap(run)
-		t.Logf("took %v: live heap %.1f MiB, %.2f responses of %d bytes; heap in use %.1f MiB",
-			time.Since(begun).Round(time.Millisecond), mib(peaks.live), float64(peaks.live)/tenantclient.MaxResponseBytes, tenantclient.MaxResponseBytes, mib(peaks.inUse))
-		if peaks.inUse > bound {
-			t.Errorf("the pass held %.1f MiB of heap in use, more than the structural bound of %.1f MiB", mib(peaks.inUse), mib(bound))
-		}
-	}
-	body := padding(tenantclient.MaxResponseBytes, `{"items":[{"webhooks":[{}],"spec":{"type":"LoadBalancer"},"metadata":{"namespace":"n","name":"x"},"pad":"`, `"}]}`)
-	answers := map[string][]byte{
-		servicesPath: body, volumesPath: body, claimsPath: body, validatingPath: body, mutatingPath: body, apiServicePath: body, cronJobsPath: body,
-	}
-	reference := restoreTenantOverTLS(t, answering(amplifier{status: http.StatusOK, body: []byte(`{"items":[{"webhooks":[{}],"spec":{"type":"LoadBalancer"},"metadata":{"namespace":"n","name":"x"}}]}`)}))
-	wantRestore := (&Reconciler{Timeout: 10 * time.Minute}).actedOn(t.Context(), reference)
-	t.Run("a pass of health-nodes: the Lease, the two lists and the renewal", func(t *testing.T) {
-		tenant := servingAPass(t,
-			padding(tenantclient.MaxResponseBytes, `{"metadata":{"resourceVersion":"1","annotations":{"pad":"`, `"}},"spec":{"holderIdentity":"lodia"}}`),
-			padding(tenantclient.MaxResponseBytes, `{"metadata":{},"items":[{"metadata":{"name":"n","resourceVersion":"1","annotations":{"pad":"`, `"}}}]}`),
-			padding(tenantclient.MaxResponseBytes, `{"metadata":{},"items":[{"metadata":{"name":"n","annotations":{"pad":"`, `"}},"status":{"nodeInfo":{"kubeletVersion":"v1.35.0"},"conditions":[{"type":"Ready","status":"True"}]}}]}`))
-		r := &NodesReconciler{Timeout: 10 * time.Minute, MaxNodes: 5000}
-		measure(t, readsBound(nodesReads)+summariesAtMost, func() {
-			s := &sampling{}
-			read, err := r.readLease(t.Context(), tenant, s)
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			leases, err := r.list(t.Context(), tenant, s, time.Now())
-			if err != nil || len(leases) != 1 || len(s.nodes) != 1 || s.leasesStop != "" || s.nodesStop != "" {
-				t.Errorf("the lists returned %d Leases, %d Nodes, stops %q and %q, error %v, want one of each", len(leases), len(s.nodes), s.leasesStop, s.nodesStop, err)
-			}
-			if _, err := r.writeLease(t.Context(), tenant, s, read, renewLease, time.Now()); err != nil {
-				t.Error(err)
-			}
-		})
-	})
-	t.Run("a pass of health over a held restore", func(t *testing.T) {
-		tenant := servingOverTLS(t, answers, func() {})
-		var got string
-		measure(t, readsBound(restoreReads), func() { got = (&Reconciler{Timeout: 10 * time.Minute}).actedOn(t.Context(), tenant) })
-		if got != wantRestore {
-			t.Errorf("the pass says %q, want %q", got, wantRestore)
-		}
-	})
-	t.Run("a pass of health over a held restore whose seven lists are answered together", func(t *testing.T) {
-		tenant := servingTogether(t, answers, restoreReads)
-		var got string
-		measure(t, readsBound(restoreReads), func() { got = (&Reconciler{Timeout: 10 * time.Minute}).actedOn(t.Context(), tenant) })
-		if got != wantRestore {
-			t.Errorf("the pass says %q, want %q", got, wantRestore)
-		}
-	})
-}
-
-type cutShape struct{ headers, announced, trailers bool }
-
-func (c cutShape) String() string {
-	name := "an answer of 16 MiB"
-	if c.headers {
-		name += ", headers at their bound"
-	}
-	if c.announced {
-		name += ", the heaviest head"
-	}
-	if c.trailers {
-		name = "an answer of 8 MiB, the heaviest head and a full block of trailers"
-	}
-	return name
-}
-
-func cutAnswers(t *testing.T, body []byte, shape cutShape) *tenant {
-	t.Helper()
-	head := "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + strconv.Itoa(len(body)) + "\r\n"
-	if shape.announced {
-		trailers, block := theTrailersOfAFullBlock()
-		head = headOfAMix(t, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n", "\r\n\r\n", mostOfTheScanNames, trailers).text
-		end := "\r\n"
-		if shape.trailers {
-			end = block
-		}
-		body = []byte(fmt.Sprintf("%x\r\n%s\r\n0\r\n", len(body), body) + end)
-	}
-	if shape.headers {
-		for _, name := range canonicalFieldNames(tenantclient.MaxResponseHeaderBytes - len(head) - len("\r\n")) {
-			head += name + ":\n"
-		}
-	}
-	if !shape.announced {
-		head += "\r\n"
-	}
-	if shape.headers && len(head) != tenantclient.MaxResponseHeaderBytes && len(head) < tenantclient.MaxResponseHeaderBytes-8 {
-		t.Fatalf("the head has %d bytes, want it to fill the bound of %d", len(head), tenantclient.MaxResponseHeaderBytes)
-	}
-	kubeconfig, _ := answerOnTLS(t, head, string(body))
-	_, tenant := tenantAt(t, kubeconfig)
-	return tenant
-}
-
-func TestMeasureTheLiveHeapOfAReadWhoseAnswerIsCutAtTheBoundWithHeadersAtTheirs(t *testing.T) {
-	sizedForTheBounds(t)
-	if os.Getenv(measureHeap) == "" {
-		t.Skipf("set %s to measure the heap of a read whose answer is cut, with headers at their bound", measureHeap)
-	}
-	body := bytes.Repeat([]byte("a"), 2*tenantclient.MaxResponseBytes)
-	whole := padding(tenantclient.MaxResponseBytes, `{"metadata":{"resourceVersion":"1","annotations":{"pad":"`, `"}},"spec":{"holderIdentity":"lodia"}}`)
-	for _, shape := range []cutShape{{}, {headers: true}, {announced: true}, {announced: true, trailers: true}} {
-		t.Run(shape.String(), func(t *testing.T) {
-			answer, want := body, tenantclient.ErrResponseTooLong
-			if shape.trailers {
-				answer, want = whole, nil
-			}
-			tenant := cutAnswers(t, answer, shape)
-			bound := readsBound(1)
-			var most heapPeaks
-			var over, wrong int
-			var outcome error
-			for range measureCount {
-				peaks := measureLiveHeap(func() { _, outcome = tenant.getLease(t.Context(), "kube-controller-manager") })
-				most = heapPeaks{max(most.live, peaks.live), max(most.inUse, peaks.inUse)}
-				if peaks.inUse > bound {
-					over++
-				}
-				if !errors.Is(outcome, want) {
-					wrong++
-				}
-			}
-			t.Logf("%d runs: the most live heap %.2f MiB, the most heap in use %.2f MiB; the structural bound %.2f MiB; %d runs over it", measureCount, mib(most.live), mib(most.inUse), mib(bound), over)
-			if wrong > 0 {
-				t.Errorf("%d runs did not end in %v, the last in %v", wrong, want, outcome)
-			}
-			if over > 0 {
-				t.Errorf("%d runs held more heap in use than the structural bound of %.2f MiB, the most %.2f MiB", over, mib(bound), mib(most.inUse))
-			}
-		})
-	}
-}

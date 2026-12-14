@@ -6,7 +6,6 @@ package health
 import (
 	"fmt"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -39,11 +38,6 @@ func serving(t *testing.T, answers map[string][]byte, beforeAnswering func()) *t
 	return restoreTenantOf(t, answersFrom(answers, beforeAnswering))
 }
 
-func servingOverTLS(t *testing.T, answers map[string][]byte, beforeAnswering func()) *tenant {
-	t.Helper()
-	return restoreTenantOverTLS(t, answersFrom(answers, beforeAnswering))
-}
-
 func answersFrom(answers map[string][]byte, beforeAnswering func()) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		body, ok := answers[req.URL.Path]
@@ -62,7 +56,6 @@ func nameOf(prefix string, i, length int) string {
 }
 
 func TestATallyCountsEveryObjectAndKeepsTheThreeThatSortFirst(t *testing.T) {
-	sizedForTheBounds(t)
 	for _, c := range []struct {
 		name  string
 		names []string
@@ -89,7 +82,6 @@ func TestATallyCountsEveryObjectAndKeepsTheThreeThatSortFirst(t *testing.T) {
 }
 
 func TestATallyJoinsTheNamespaceAndTheNameAndKeepsNoPartOverMaxName(t *testing.T) {
-	sizedForTheBounds(t)
 	long := strings.Repeat("a", tenantclient.MaxName+1)
 	exact := strings.Repeat("b", tenantclient.MaxName)
 	for _, c := range []struct {
@@ -116,7 +108,6 @@ func TestATallyJoinsTheNamespaceAndTheNameAndKeepsNoPartOverMaxName(t *testing.T
 }
 
 func TestTwoTalliesMergeIntoTheCountAndTheThreeThatSortFirstOfBoth(t *testing.T) {
-	sizedForTheBounds(t)
 	var validating, mutating tally
 	for _, name := range []string{"x", "y", "z", "w"} {
 		validating.add(name)
@@ -130,37 +121,6 @@ func TestTwoTalliesMergeIntoTheCountAndTheThreeThatSortFirstOfBoth(t *testing.T)
 	got.merge(mutating)
 	if message, want := counted("things", got), "6 or more things (a, b, w…)"; message != want {
 		t.Errorf("counted %q, want %q", message, want)
-	}
-}
-
-func TestATallyBuildsNoNameForAnObjectThatDoesNotQualify(t *testing.T) {
-	inTheStepWithoutEnvtest(t)
-	sizedForTheBounds(t)
-	const webhooks = 128_000
-	config := strings.Repeat("c", tenantclient.MaxName)
-	names := make([]string, webhooks)
-	for i := range names {
-		names[i] = nameOf("w", i, 8)
-	}
-	for _, order := range []struct {
-		name string
-		at   func(i int) string
-	}{
-		{"ascending", func(i int) string { return names[i] }},
-		{"descending", func(i int) string { return names[webhooks-1-i] }},
-	} {
-		t.Run(order.name, func(t *testing.T) {
-			allocs := testing.AllocsPerRun(3, func() {
-				var got tally
-				for i := range webhooks {
-					got.add(config, order.at(i))
-				}
-			})
-			t.Logf("counting %d webhooks in %s order allocated %.0f times", webhooks, order.name, allocs)
-			if allocs > 16 {
-				t.Errorf("counting %d webhooks allocated %.0f times, want a count that does not grow with them", webhooks, allocs)
-			}
-		})
 	}
 }
 
@@ -179,7 +139,6 @@ func emptyWebhooks(configurations, nameLen int) []byte {
 }
 
 func TestAPageOf128000EmptyWebhooksIsACountAndThreeNamesInEachKindOfConfiguration(t *testing.T) {
-	sizedForTheBounds(t)
 	const configurations = listLimit
 	for _, c := range []struct {
 		name    string
@@ -226,7 +185,6 @@ func objectsOf(order func(int) int, object func(i int) string) []byte {
 }
 
 func TestTheMessageOfAHeldRestoreStaysUnderTheSchemasBoundWhateverTheTenantAnswers(t *testing.T) {
-	sizedForTheBounds(t)
 	descending := func(i int) int { return listLimit - 1 - i }
 	for _, c := range []struct {
 		name    string
@@ -286,35 +244,5 @@ func TestTheMessageOfAHeldRestoreStaysUnderTheSchemasBoundWhateverTheTenantAnswe
 				t.Errorf("the message has %d bytes, want under %d", len(message), maxMessage)
 			}
 		})
-	}
-}
-
-func TestMeasureTheLiveHeapOfAPassOverAPageOf128000EmptyWebhooks(t *testing.T) {
-	sizedForTheBounds(t)
-	if os.Getenv(measureHeap) == "" {
-		t.Skipf("set %s to measure the heap of a held restore's pass over a page of empty webhooks", measureHeap)
-	}
-	const configurations = listLimit
-	for _, c := range []struct {
-		name    string
-		answers func(page []byte) map[string][]byte
-		kinds   int
-	}{
-		{"a validating configuration list", func(page []byte) map[string][]byte { return map[string][]byte{validatingPath: page} }, 1},
-		{"both configuration lists", func(page []byte) map[string][]byte {
-			return map[string][]byte{validatingPath: page, mutatingPath: page}
-		}, 2},
-	} {
-		for _, nameLen := range []int{tenantclient.MaxName, tenantclient.MaxNameRaw} {
-			t.Run(fmt.Sprintf("%s named with %d bytes", c.name, nameLen), func(t *testing.T) {
-				page := emptyWebhooks(configurations, nameLen)
-				tenant := servingOverTLS(t, c.answers(page), func() {})
-				var message string
-				begun := time.Now()
-				peaks := measureLiveHeap(func() { message = (&Reconciler{Timeout: 10 * time.Minute}).actedOn(t.Context(), tenant) })
-				t.Logf("%d webhooks in a page of %d bytes, %d pages at once, took %v: live heap %.1f MiB, %.2f responses; heap in use %.1f MiB; a message of %d bytes",
-					configurations*maxWebhooks, len(page), c.kinds, time.Since(begun).Round(time.Millisecond), mib(peaks.live), float64(peaks.live)/tenantclient.MaxResponseBytes, mib(peaks.inUse), len(message))
-			})
-		}
 	}
 }

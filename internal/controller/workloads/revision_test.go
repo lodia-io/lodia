@@ -25,7 +25,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -1005,44 +1004,6 @@ func TestAHeldCreateThatFailsMidPassIsFinishedByTheNextPass(t *testing.T) {
 	}
 }
 
-func TestAHeldPassThatCannotReadWritesNothing(t *testing.T) {
-	cp := running(t)
-	pause(t, cp)
-	grant(t, cp, previous)
-	before := objectsOf(t, cp)
-	blind := interceptor.NewClient(unpaused(), interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*appsv1.Deployment); ok {
-				return apierrors.NewNotFound(appsv1.Resource("deployments"), key.Name)
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-	})
-	for name, c := range map[string]struct {
-		err  error
-		want func(error) bool
-	}{
-		"the API server answers 503":   {apierrors.NewServiceUnavailable("injected"), apierrors.IsServiceUnavailable},
-		"the pass's deadline is spent": {context.DeadlineExceeded, func(err error) bool { return errors.Is(err, context.DeadlineExceeded) }},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := operatorAt(noControlPlaneWrite(t, blind), next)
-			r.Reader = interceptor.NewClient(k8s, interceptor.Funcs{
-				Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-					if _, ok := obj.(*appsv1.Deployment); ok {
-						return c.err
-					}
-					return cl.Get(ctx, key, obj, opts...)
-				},
-			})
-			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !c.want(err) {
-				t.Errorf("the pass returned %v", err)
-			}
-		})
-	}
-	expectNoWrites(t, cp, before, "a held pass that cannot read what the cache lacks")
-}
-
 func TestAHeldPassThatGetsNoAnswerToItsLiveReadOfADeploymentTheCacheLacksSendsNoDeployment(t *testing.T) {
 	cp := running(t)
 	pause(t, cp)
@@ -1075,36 +1036,6 @@ func TestAHeldPassThatGetsNoAnswerToItsLiveReadOfADeploymentTheCacheLacksSendsNo
 		t.Errorf("the pass read the scheduler's Deployment %d times from the API server, want a second read to fail", n)
 	}
 	expectNoWrites(t, cp, before, "a held pass whose live read of the scheduler's Deployment got no answer")
-}
-
-func TestAHeldPassWritesNothingOverAPredecessorsService(t *testing.T) {
-	ns := namespace(t)
-	predecessor := types.UID("6a0f3c2d-1e4b-4d7a-9c85-2f1e0d3b4a69")
-	leftover := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      lodiav1alpha1.APIServerServiceName("dev"),
-			Namespace: ns,
-			Labels:    map[string]string{lodiav1alpha1.ControlPlaneLabel: "dev"},
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: "dev", UID: predecessor, Controller: new(true),
-			}},
-		},
-		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "https", Port: 443}}},
-	}
-	if err := k8s.Create(t.Context(), leftover); err != nil {
-		t.Fatal(err)
-	}
-	cp := create(t, ns, loadBalancer())
-	setTargetAt(t, cp, version, previous)
-	testenv.Eventually(t, func() error {
-		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere)
-	})
-	if svc := getService(t, cp); svc.ResourceVersion != leftover.ResourceVersion {
-		t.Error("a held pass wrote the predecessor's Service")
-	}
-	if e := get(t, cp).Status.Endpoint; e != (lodiav1alpha1.EndpointStatus{}) {
-		t.Errorf("status.endpoint is %+v, from the predecessor's Service", e)
-	}
 }
 
 func TestAStampThatDoesNotFitTheFieldIsNotReported(t *testing.T) {

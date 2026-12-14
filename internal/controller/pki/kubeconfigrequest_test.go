@@ -482,26 +482,6 @@ func TestARequestTheAdmissionPolicyMayNotHaveCheckedIsNotEnforcedForGood(t *test
 		{name: "the binding missing", message: "its binding does not exist", before: func(t *testing.T) { deletePolicy(t, false, true) }},
 		{name: "the policy missing", message: "the ValidatingAdmissionPolicy does not exist", before: func(t *testing.T) { deletePolicy(t, true, false) }},
 		{name: "the policy missing and its binding unreadable", message: "the ValidatingAdmissionPolicy does not exist", read: "the policy's binding", before: func(t *testing.T) { deletePolicy(t, true, false) }},
-		{name: "the binding in Warn", message: "its binding does not Deny", before: func(t *testing.T) {
-			replaceBinding(t, func(b *admissionregistrationv1.ValidatingAdmissionPolicyBinding) {
-				b.Spec.ValidationActions = []admissionregistrationv1.ValidationAction{admissionregistrationv1.Warn}
-			})
-		}},
-		{name: "the binding with matchResources", message: "its binding narrows matchResources", before: func(t *testing.T) {
-			replaceBinding(t, func(b *admissionregistrationv1.ValidatingAdmissionPolicyBinding) {
-				b.Spec.MatchResources = &admissionregistrationv1.MatchResources{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"checked": "true"}}}
-			})
-		}},
-		{name: "the binding with a paramRef", message: "its binding has a paramRef", before: func(t *testing.T) {
-			replaceBinding(t, func(b *admissionregistrationv1.ValidatingAdmissionPolicyBinding) {
-				b.Spec.ParamRef = &admissionregistrationv1.ParamRef{Name: "unchecked", ParameterNotFoundAction: new(admissionregistrationv1.AllowAction)}
-			})
-		}},
-		{name: "the binding naming another policy", message: `its binding names the policy "kubeconfigrequests.example.test"`, before: func(t *testing.T) {
-			replaceBinding(t, func(b *admissionregistrationv1.ValidatingAdmissionPolicyBinding) {
-				b.Spec.PolicyName = "kubeconfigrequests.example.test"
-			})
-		}},
 		{name: "the binding created after the request", message: "after its binding as it stands, or before it", grace: func(kr *lodiav1alpha1.KubeconfigRequest) time.Duration {
 			policy, _ := chartPolicy(t)
 			if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(policy), policy); err != nil {

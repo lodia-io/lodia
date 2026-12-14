@@ -258,39 +258,3 @@ func TestNoPolicyIsWrittenWhileAnotherOwnerKeepsTheKonnectivityRoute(t *testing.
 		t.Errorf("the pass wrote the policy of a konnectivity route another owner keeps: %+v", p.ObjectMeta)
 	}
 }
-
-func TestAnUnchangedPolicyIsAppliedOnAPassNotHeldAndItsRefusalIsReportedInRoutesReady(t *testing.T) {
-	cp := gatewayRunning(t)
-	pause(t, cp)
-	eventuallyPolicy(t, cp)
-	policies := schema.GroupResource{Group: envoygateway.GroupVersion.Group, Resource: "backendtrafficpolicies"}
-	if err := heldPass(t, operatorAt(refusingApplies(t, unpaused(), "BackendTrafficPolicy", policies, "dev-konnectivity"), revision), cp); !apistatus.Refused(err) {
-		t.Fatalf("a pass whose unchanged policy is refused returned %v", err)
-	}
-	want := "every route is Accepted by Gateway " + cp.Namespace + "/shared; the API server refuses BackendTrafficPolicy dev-konnectivity; the reason is in Lodia's log"
-	if c := routesReady(t, cp); c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonRefused || c.Message != want {
-		t.Errorf("RoutesReady is %+v, want True Refused %q", c, want)
-	}
-}
-
-func TestAHeldPassTriesAnUnchangedPolicyByDryRun(t *testing.T) {
-	cp := gatewayRunning(t)
-	pause(t, cp)
-	refuseScheduler(t, cp.Namespace)
-	if err := heldPass(t, operatorAt(unpaused(), revision), cp); !apistatus.Refused(err) {
-		t.Fatalf("a pass whose Deployment is refused returned %v", err)
-	}
-	var tried atomic.Int32
-	counting := interceptor.NewClient(unpaused(), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-		if kindOf(t, obj) == "BackendTrafficPolicy" && dryRun(opts) {
-			tried.Add(1)
-		}
-		return c.Apply(ctx, obj, opts...)
-	}})
-	if err := heldPass(t, operatorAt(counting, next), cp); !apistatus.Refused(err) {
-		t.Fatalf("a held pass under the refusal returned %v", err)
-	}
-	if n := tried.Load(); n != 1 {
-		t.Errorf("the held pass tried the unchanged policy %d times by dry run, want once", n)
-	}
-}

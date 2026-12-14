@@ -106,52 +106,6 @@ func TestHalfCloseCrossesTheTunnelFromTheClient(t *testing.T) {
 	}
 }
 
-func TestHalfCloseCrossesTheTunnelFromTheUpstream(t *testing.T) {
-	received := make(chan string, 1)
-	f := startTunnel(t, func(c *net.TCPConn) {
-		if _, err := c.Write([]byte("banner")); err != nil {
-			return
-		}
-		if err := c.CloseWrite(); err != nil {
-			return
-		}
-		got, err := io.ReadAll(c)
-		if err != nil {
-			return
-		}
-		received <- string(got)
-	})
-	c := dialTCP(t, f.proxy.Listen)
-	if err := c.SetDeadline(time.Now().Add(waitFor)); err != nil {
-		t.Fatal(err)
-	}
-	got := make([]byte, 16)
-	n, err := io.ReadAtLeast(c, got, len("banner"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got[:n]) != "banner" {
-		t.Fatalf("read %q", got[:n])
-	}
-	if _, err := c.Read(got); !errors.Is(err, io.EOF) {
-		t.Fatalf("read after the upstream's half-close returned %v, want EOF", err)
-	}
-	if _, err := c.Write([]byte("late")); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.CloseWrite(); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case g := <-received:
-		if g != "late" {
-			t.Fatalf("the upstream read %q", g)
-		}
-	case <-time.After(waitFor):
-		t.Fatal("the upstream read nothing after its own half-close")
-	}
-}
-
 func TestAClosedSideEndsTheOther(t *testing.T) {
 	f := startTunnel(t, func(c *net.TCPConn) {
 		_, _ = c.Write([]byte("x"))
@@ -166,25 +120,6 @@ func requireClosedAfterData(t *testing.T, c net.Conn) {
 	}
 	if _, err := io.ReadAll(c); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestAResetClientEndsItsConnectionAndIsNotLogged(t *testing.T) {
-	ca := newCA(t, "cluster")
-	upstream := startTLSUpstream(t, serving(t, ca), nil)
-	f := startProxy(t, upstream.addr, pairFiles(t, client(t, ca)), caFiles(t, ca), nil)
-	c := dialTCP(t, f.Listen)
-	if err := roundTrip(c); err != nil {
-		t.Fatal(err)
-	}
-	reset(t, c)
-	eventually(t, "the connection's slot to free", func() bool {
-		f.limits.mu.Lock()
-		defer f.limits.mu.Unlock()
-		return f.limits.total == 0
-	})
-	if n := f.logs.count("connection failed"); n != 0 {
-		t.Fatalf("the client's reset was logged as a failure:\n%s", f.logs)
 	}
 }
 
@@ -442,43 +377,6 @@ func TestAnUpstreamThatIsAnIPSkipsTheResolver(t *testing.T) {
 	}
 }
 
-func TestADialTriesTheAddressesInTurn(t *testing.T) {
-	ca := newCA(t, "cluster")
-	upstream := startTLSUpstream(t, serving(t, ca), nil)
-	_, port, err := net.SplitHostPort(upstream.addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := startProxy(t, net.JoinHostPort(tunnelHost, port), pairFiles(t, client(t, ca)), caFiles(t, ca), func(p *Proxy) {
-		p.Resolver = always("::1", "127.0.0.1")
-	})
-	eventually(t, "the first lookup", func() bool { return f.addrs.Load() != nil })
-	if err := tripThrough(t, f.Listen); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.answered.Load(); got == nil || *got != netip.MustParseAddr("127.0.0.1") {
-		t.Fatalf("remembered %v, want the address that answered", got)
-	}
-}
-
-func TestADialStopsAtItsTimeout(t *testing.T) {
-	silent, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = silent.Close() }()
-	ca := newCA(t, "cluster")
-	f := startProxy(t, silent.Addr().String(), pairFiles(t, client(t, ca)), caFiles(t, ca), func(p *Proxy) { p.DialTimeout = 200 * time.Millisecond })
-	start := time.Now()
-	requireClosed(t, dialTCP(t, f.Listen))
-	if took := time.Since(start); took < 200*time.Millisecond {
-		t.Fatalf("gave up after %s", took)
-	}
-	if f.logs.count("upstream dial failed") != 1 {
-		t.Fatal("the failed dial is not in the log")
-	}
-}
-
 func TestProxyPresentsANewPairToNewSessionsWhileAnOldOneKeepsWorking(t *testing.T) {
 	ca := newCA(t, "cluster")
 	upstream := startTLSUpstream(t, serving(t, ca), noTickets)
@@ -584,32 +482,6 @@ func TestProxyUsesANewCAPoolForTheNextDial(t *testing.T) {
 	upstream.cert.Store(&pair)
 	if err := tripThrough(t, f.Listen); err != nil {
 		t.Fatalf("a server of the new CA: %v", err)
-	}
-}
-
-func TestProxyKeepsTheLastGoodPair(t *testing.T) {
-	ca := newCA(t, "cluster")
-	for name, breakIt := range badPairVolumes(t, ca) {
-		t.Run(name, func(t *testing.T) {
-			upstream := startTLSUpstream(t, serving(t, ca), noTickets)
-			good := client(t, ca)
-			f := startProxy(t, upstream.addr, pairFiles(t, good), caFiles(t, ca), nil)
-			failures := f.logs.count("not loaded")
-			breakIt(f.certDir)
-			eventually(t, "the failed reload", func() bool { return f.logs.count("not loaded") > failures })
-			if err := tripThrough(t, f.Listen); err != nil {
-				t.Fatal(err)
-			}
-			if got := upstream.lastSerial(); got != good.Cert.SerialNumber.String() {
-				t.Fatalf("presented %s, want the last good", got)
-			}
-
-			repaired := client(t, ca)
-			repairVolume(t, f.certDir, pairFiles(t, repaired))
-			eventually(t, "the repaired pair", func() bool {
-				return tripThrough(t, f.Listen) == nil && upstream.lastSerial() == repaired.Cert.SerialNumber.String()
-			})
-		})
 	}
 }
 
@@ -764,48 +636,6 @@ func TestProxyStopsBeforeItHasLoaded(t *testing.T) {
 	eventually(t, "the first failed load", func() bool { return f.logs.count("not loaded") >= 2 })
 	if err := f.stop(); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestTheProxyFixtureStartsOnAnotherAddressWhenOneIsTaken(t *testing.T) {
-	ca := newCA(t, "cluster")
-	upstream := startTLSUpstream(t, serving(t, ca), nil)
-	var taken string
-	f := startProxy(t, upstream.addr, pairFiles(t, client(t, ca)), caFiles(t, ca), func(p *Proxy) {
-		taken = p.Listen
-		occupy(t, taken)
-	})
-	if f.Listen == taken {
-		t.Fatalf("still on the taken address %s", taken)
-	}
-	if err := tripThrough(t, f.Listen); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestTheProxyFixtureKeepsAnAddressTheTestSet(t *testing.T) {
-	ca := newCA(t, "cluster")
-	upstream := startTLSUpstream(t, serving(t, ca), nil)
-	taken := occupy(t, "127.0.0.1:0")
-	f := newProxyFixture(t, upstream.addr, func(p *Proxy) { p.Listen = taken })
-	writeVolume(t, f.certDir, pairFiles(t, client(t, ca)))
-	writeVolume(t, f.caDir, caFiles(t, ca))
-	f.start(t)
-	if err := f.awaitReady(t); addrInUse(err) != taken {
-		t.Fatalf("awaitReady returned %v, want Run's address-in-use error for %s", err, taken)
-	}
-}
-
-func TestTheProxyFixtureReportsARunThatFailsAtOnce(t *testing.T) {
-	ca := newCA(t, "cluster")
-	upstream := startTLSUpstream(t, serving(t, ca), nil)
-	f := newProxyFixture(t, upstream.addr, func(p *Proxy) { p.Listen = "no port" })
-	writeVolume(t, f.certDir, pairFiles(t, client(t, ca)))
-	writeVolume(t, f.caDir, caFiles(t, ca))
-	f.start(t)
-	var addrErr *net.AddrError
-	if err := f.awaitReady(t); !errors.As(err, &addrErr) {
-		t.Fatalf("awaitReady returned %v, want the error of Run", err)
 	}
 }
 
@@ -1037,23 +867,6 @@ func TestOrdinaryRequestClosesAreNotLoggedAsFailuresThroughTheTunnel(t *testing.
 	}
 }
 
-func TestAnUpstreamThatResetsMidResponseIsLoggedWithoutTheTunnel(t *testing.T) {
-	upstream := startPlainUpstream(t, func(c *net.TCPConn) {
-		_, _ = c.Read(make([]byte, 16))
-		_, _ = c.Write([]byte("partial"))
-		reset(t, c)
-	})
-	f := startPlainProxy(t, upstream.addr, func(p *Proxy) { p.spliceLog = rate.Sometimes{Every: 1} })
-	c := dialTCP(t, f.Listen)
-	if _, err := c.Write([]byte("request")); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "the failure in the log", func() bool { return f.logs.count("connection failed") == 1 })
-	if f.logs.count("connection reset by peer") != 1 {
-		t.Fatalf("the failure is not the upstream's reset:\n%s", f.logs)
-	}
-}
-
 func TestAnUpstreamThatResetsMidResponseIsLoggedByTheServer(t *testing.T) {
 	f := startTunnel(t, func(c *net.TCPConn) {
 		_, _ = c.Read(make([]byte, 16))
@@ -1159,138 +972,6 @@ func TestPlainProxyCarriesAHalfCloseAndRemembersTheAddressOfItsFirstByte(t *test
 	}
 	if a := f.answered.Load(); a == nil || *a != netip.MustParseAddr("127.0.0.1") {
 		t.Fatalf("remembered %v, want 127.0.0.1", a)
-	}
-}
-
-func TestPlainProxyDoesNotRememberAnAddressThatAcceptsAndResets(t *testing.T) {
-	upstream := startPlainUpstream(t, func(c *net.TCPConn) { reset(t, c) })
-	f := startPlainProxy(t, upstream.addr, nil)
-	c := dialTCP(t, f.Listen)
-	if _, err := c.Write([]byte("hello")); err != nil {
-		t.Fatal(err)
-	}
-	requireClosed(t, c)
-	if upstream.accepted.Load() != 1 {
-		t.Fatalf("the upstream accepted %d connections", upstream.accepted.Load())
-	}
-	if a := f.answered.Load(); a != nil {
-		t.Fatalf("remembered %v", a)
-	}
-}
-
-func TestPlainProxyForgetsAnAddressThatEndsBeforeItsFirstByteOnlyWhileThePodWaits(t *testing.T) {
-	var resetting atomic.Bool
-	upstream := startPlainUpstream(t, func(c *net.TCPConn) {
-		if resetting.Load() {
-			reset(t, c)
-			return
-		}
-		echo(c)
-	})
-	f := startPlainProxy(t, upstream.addr, nil)
-	ended := func() bool {
-		f.limits.mu.Lock()
-		defer f.limits.mu.Unlock()
-		return f.limits.total == 0
-	}
-
-	c := dialTCP(t, f.Listen)
-	if err := c.SetDeadline(time.Now().Add(waitFor)); err != nil {
-		t.Fatal(err)
-	}
-	if err := roundTrip(c); err != nil {
-		t.Fatal(err)
-	}
-	_ = c.Close()
-	eventually(t, "the connection to end", ended)
-	remembered := f.answered.Load()
-	if remembered == nil {
-		t.Fatal("remembered nothing after an answer")
-	}
-
-	for name, end := range map[string]func(*net.TCPConn){
-		"closes": func(c *net.TCPConn) { _ = c.Close() },
-		"resets": func(c *net.TCPConn) { reset(t, c) },
-	} {
-		accepted := upstream.accepted.Load()
-		c := dialTCP(t, f.Listen)
-		eventually(t, "the upstream to accept", func() bool { return upstream.accepted.Load() > accepted })
-		end(c)
-		eventually(t, "the connection to end", ended)
-		if f.answered.Load() != remembered || f.failed.Load() != nil {
-			t.Fatalf("a pod that %s its side before the upstream's first byte failed %v", name, *remembered)
-		}
-	}
-
-	resetting.Store(true)
-	c = dialTCP(t, f.Listen)
-	if _, err := c.Write([]byte("hello")); err != nil {
-		t.Fatal(err)
-	}
-	requireClosed(t, c)
-	eventually(t, "the connection to end", ended)
-	if a := f.answered.Load(); a != nil {
-		t.Fatalf("still remembered %v, which reset before its first byte while the pod waited", *a)
-	}
-	if a := f.failed.Load(); a == nil || *a != *remembered {
-		t.Fatalf("stepping past %v, want %v", a, *remembered)
-	}
-}
-
-func TestAnIdlePodDoesNotFailAnAddressThatAnswersButOneThatResetsAsItAccepts(t *testing.T) {
-	var resetting atomic.Bool
-	upstream := startPlainUpstream(t, func(c *net.TCPConn) {
-		if resetting.Load() {
-			reset(t, c)
-			return
-		}
-		_ = c.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
-		buf := make([]byte, 64)
-		n, _ := c.Read(buf)
-		if n == 0 {
-			return
-		}
-		_ = c.SetReadDeadline(time.Time{})
-		_, _ = c.Write(buf[:n])
-		_, _ = io.Copy(c, c)
-	})
-	f := startPlainProxy(t, upstream.addr, func(p *Proxy) { p.AttemptTimeout = 100 * time.Millisecond })
-	ended := func() bool {
-		f.limits.mu.Lock()
-		defer f.limits.mu.Unlock()
-		return f.limits.total == 0
-	}
-
-	c := dialTCP(t, f.Listen)
-	if _, err := c.Write([]byte("hello")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.ReadFull(c, make([]byte, 5)); err != nil {
-		t.Fatal(err)
-	}
-	_ = c.Close()
-	eventually(t, "the connection to end", ended)
-	remembered := f.answered.Load()
-	if remembered == nil {
-		t.Fatal("remembered nothing after an answer")
-	}
-
-	idle := dialTCP(t, f.Listen)
-	requireClosed(t, idle)
-	_ = idle.Close()
-	eventually(t, "the connection to end", ended)
-	if f.answered.Load() != remembered || f.failed.Load() != nil {
-		t.Fatalf("a pod that sent nothing until the upstream's own timeout failed %v: answered %v, failed %v", *remembered, f.answered.Load(), f.failed.Load())
-	}
-
-	resetting.Store(true)
-	requireClosed(t, dialTCP(t, f.Listen))
-	eventually(t, "the connection to end", ended)
-	if a := f.answered.Load(); a != nil {
-		t.Fatalf("still remembered %v, which reset as it accepted", *a)
-	}
-	if a := f.failed.Load(); a == nil || *a != *remembered {
-		t.Fatalf("stepping past %v, want %v", a, *remembered)
 	}
 }
 

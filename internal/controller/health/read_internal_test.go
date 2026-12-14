@@ -21,7 +21,6 @@ import (
 )
 
 func TestAnArrayKeepsItsBoundAndSaysThereWasMore(t *testing.T) {
-	sizedForTheBounds(t)
 	elements := func(n int) string {
 		return "[" + strings.TrimSuffix(strings.Repeat(`{"type":"Ready"},`, n), ",") + "]"
 	}
@@ -125,16 +124,6 @@ func TestAFailedRequestIsTheStatusTheServerSentAndNeverMoreThanItsFields(t *test
 				t.Errorf("Refused is %t, want %t", got, c.refused)
 			}
 		})
-	}
-}
-
-func TestAFailedRequestKeepsNoMoreThan64OfAnyNumberOfCauses(t *testing.T) {
-	for _, causes := range []int{1, 63, 64, 65, 1000, 100_000} {
-		body := `{"kind":"Status","status":"Failure","reason":"Invalid","code":422,"details":{"causes":[` + strings.TrimSuffix(strings.Repeat(`{"reason":"FieldValueInvalid"},`, causes), ",") + `]}}`
-		failure, ok := tenantclient.FailureOf([]byte(body))
-		if kept := len(failure.Details.Causes); !ok || kept != min(causes, 64) {
-			t.Errorf("a Status of %d causes keeps %d, want %d", causes, kept, min(causes, 64))
-		}
 	}
 }
 

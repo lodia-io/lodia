@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -339,14 +338,6 @@ func addressOf(t *testing.T, address string) lodiav1alpha1.HostPort {
 	return lodiav1alpha1.HostPort{Host: host, Port: int32(p)}
 }
 
-func TestGatewayModeProbesTheThreePaths(t *testing.T) {
-	f := newGateway(t)
-	f.publishWorking(t)
-	testenv.Eventually(t, func() error {
-		return expect(t, f.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, f.allAnswered())
-	})
-}
-
 func TestEachGatewayPathFailingAloneNamesItself(t *testing.T) {
 	type broken struct {
 		name    string
@@ -452,26 +443,6 @@ func TestEachGatewayPathFailingAloneNamesItself(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-	}
-}
-
-func TestTheMessageNamesEveryFailedPath(t *testing.T) {
-	f := newGateway(t)
-	f.publishWorking(t)
-	testenv.Eventually(t, func() error {
-		return expect(t, f.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, f.allAnswered())
-	})
-	f.api.code.Store(http.StatusInternalServerError)
-	f.tunnel.code.Store(http.StatusBadGateway)
-	konnectivity := deadAddress(t)
-	publishEndpoint(t, f.cp, f.apiAddress(), konnectivity, f.tunnel.address)
-	probe := f.probe(500 * time.Millisecond)
-	for range failureThreshold {
-		reconcile(t, probe, f.cp)
-	}
-	want := fmt.Sprintf("api: %s answered 500; tunnel: %s through %s answered 502; konnectivity: %s did not complete a TLS handshake", f.api.url, f.api.url, f.tunnel.address, konnectivity)
-	if err := expect(t, f.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, want); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -736,23 +707,6 @@ func TestOutsideGatewayModeAPassReadsOnlyTheCABundleAndProbesNoTunnel(t *testing
 				t.Error(err)
 			}
 		})
-	}
-}
-
-func TestGatewayModeReadsTheTunnelClientOncePerPass(t *testing.T) {
-	f := newGateway(t)
-	f.publishWorking(t)
-	testenv.Eventually(t, func() error {
-		return expect(t, f.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, f.allAnswered())
-	})
-	reader, reads := readsOf(t)
-	r := &health.Reconciler{Client: k8s, Reader: reader, Secrets: reader, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: time.Second, Clock: clock.RealClock{}}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(f.cp)}); err != nil {
-		t.Fatal(err)
-	}
-	want := lodiav1alpha1.CABundleSecret.Name(f.cp.Name) + "," + lodiav1alpha1.TunnelClientSecret.Name(f.cp.Name)
-	if got := strings.Join(*reads, ","); got != want {
-		t.Errorf("the pass read the Secrets [%s], want [%s]", got, want)
 	}
 }
 

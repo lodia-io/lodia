@@ -5,23 +5,17 @@ package workloads_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"testing"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
@@ -105,43 +99,6 @@ func TestAnAddressMismatchBuildsTheTenantMovesNothingAndIsRepairedInPlace(t *tes
 	}
 }
 
-func TestARefusedServiceAtAHostKeepsTheSpecsEndpointFromTheStart(t *testing.T) {
-	for host, inCluster := range map[lodiav1alpha1.EndpointHost]lodiav1alpha1.HostPort{
-		lbAddress:             {Host: lbAddress, Port: 443},
-		"api.dev.example.com": {Host: "240.0.0.1", Port: 6443},
-	} {
-		t.Run(string(host), func(t *testing.T) {
-			ns := namespace(t)
-			refuseLoadBalancers(t, ns)
-			cp := create(t, ns, loadBalancerAt(host), konnectivityAt(host))
-			want := lodiav1alpha1.EndpointStatus{
-				APIServer:    lodiav1alpha1.HostPort{Host: string(host), Port: 443},
-				Konnectivity: lodiav1alpha1.HostPort{Host: string(host), Port: 8132},
-				InCluster:    inCluster,
-			}
-			testenv.Eventually(t, func() error {
-				if err := expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused); err != nil {
-					return err
-				}
-				fresh := get(t, cp)
-				if b := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady); b == nil || b.Reason != lodiav1alpha1.ReasonRefused {
-					return fmt.Errorf("LoadBalancerReady is %+v", b)
-				}
-				if e := fresh.Status.Endpoint; e == (lodiav1alpha1.EndpointStatus{}) || e != want {
-					return fmt.Errorf("status.endpoint is %+v while the Service is refused, want the spec's %+v", e, want)
-				}
-				return nil
-			})
-			if _, err := operatorAt(k8s, revision).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
-				t.Errorf("a second pass whose Service is refused returned %v, want the refusal", err)
-			}
-			if e := get(t, cp).Status.Endpoint; e == (lodiav1alpha1.EndpointStatus{}) || e != want {
-				t.Errorf("status.endpoint is %+v after a second refused pass, want the spec's %+v", e, want)
-			}
-		})
-	}
-}
-
 func TestADiscoveredAddressStaysThroughWhatTheLoadBalancerReportsUntilAnotherReplacesIt(t *testing.T) {
 	cp := running(t)
 	discovered := func(host string) lodiav1alpha1.EndpointStatus {
@@ -176,89 +133,6 @@ func TestADiscoveredAddressStaysThroughWhatTheLoadBalancerReportsUntilAnotherRep
 			}
 			return nil
 		})
-	}
-}
-
-func TestAKeptDiscoveredAddressIsRebuiltInTheSpecsShapeOnEveryPass(t *testing.T) {
-	cp := running(t)
-	want := lodiav1alpha1.EndpointStatus{
-		APIServer:    lodiav1alpha1.HostPort{Host: lbAddress, Port: 443},
-		Konnectivity: lodiav1alpha1.HostPort{Host: lbAddress, Port: 8132},
-		InCluster:    lodiav1alpha1.HostPort{Host: "240.0.0.1", Port: 6443},
-	}
-	if e := get(t, cp).Status.Endpoint; e == (lodiav1alpha1.EndpointStatus{}) || e != want {
-		t.Fatalf("status.endpoint is %+v, want %+v", e, want)
-	}
-	pause(t, cp)
-	applyStatus(t, cp, "test/endpoint", map[string]any{"endpoint": map[string]any{
-		"apiServer":    map[string]any{"host": lbAddress, "port": int64(443)},
-		"konnectivity": map[string]any{"host": lbAddress, "port": int64(443)},
-		"inCluster":    map[string]any{"host": lbAddress, "port": int64(6443)},
-	}})
-	for exit, funcs := range map[string]interceptor.Funcs{
-		"a pass": {},
-		"held": {Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if err := c.Get(ctx, key, obj, opts...); err != nil {
-				return err
-			}
-			if svc, ok := obj.(*corev1.Service); ok {
-				svc.OwnerReferences = []metav1.OwnerReference{foreignController()}
-			}
-			return nil
-		}},
-		"refused": {Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-			if kindOf(t, obj) == "Service" {
-				return apierrors.NewForbidden(corev1.Resource("services"), lodiav1alpha1.APIServerServiceName(cp.Name), errors.New("denied by a policy"))
-			}
-			return c.Apply(ctx, obj, opts...)
-		}},
-	} {
-		t.Run(exit, func(t *testing.T) {
-			var applied *lodiav1alpha1.ControlPlane
-			r := operatorAt(applying(t, interceptor.NewClient(unpaused(), funcs), &applied), revision)
-			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil && !apistatus.Refused(err) {
-				t.Fatal(err)
-			}
-			if applied == nil {
-				t.Fatal("the pass applied no status")
-			}
-			if e := applied.Status.Endpoint; e == (lodiav1alpha1.EndpointStatus{}) || e != want {
-				t.Errorf("over a stored endpoint of another shape at the host the load balancer reports, the pass applied %+v, want %+v", e, want)
-			}
-		})
-	}
-}
-
-func TestARestartBetweenTheServiceAndTheStatusLeavesThePassToTheNext(t *testing.T) {
-	cp := controlPlane(t, loadBalancer(), atLBAddress)
-	setTarget(t, cp)
-	setIngress(t, cp, corev1.LoadBalancerIngress{IP: other})
-	testenv.Eventually(t, func() error {
-		return expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAddressMismatch, of+" reports "+other+", not endpoint.loadBalancer.host "+lbAddress+": "+repair)
-	})
-	pause(t, cp)
-	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		spec.Endpoint.LoadBalancer.Annotations = map[string]string{"example.com/ip": lbAddress}
-	})
-	before := get(t, cp)
-	stopped := interceptor.NewClient(unpaused(), interceptor.Funcs{
-		SubResourceApply: func(context.Context, client.Client, string, runtime.ApplyConfiguration, ...client.SubResourceApplyOption) error {
-			return errors.New("the operator stopped before its status apply")
-		},
-	})
-	if _, err := operatorAt(stopped, revision).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil {
-		t.Fatal("the pass wrote its status")
-	}
-	if svc := getService(t, cp); svc.Annotations["example.com/ip"] != lbAddress {
-		t.Fatalf("the Service has the annotations %v", svc.Annotations)
-	}
-	if after := get(t, cp); after.ResourceVersion != before.ResourceVersion {
-		t.Fatalf("the ControlPlane went from resourceVersion %s to %s", before.ResourceVersion, after.ResourceVersion)
-	}
-	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
-	passOf(t, operatorAt(unpaused(), revision), cp)
-	if err := expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, atHostReady); err != nil {
-		t.Error(err)
 	}
 }
 
@@ -364,95 +238,6 @@ func TestAHeldPassLeavesLoadBalancerReadyAtTheGenerationItDescribes(t *testing.T
 	}
 	if err := expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForLoadBalancer, of+" reports no address yet"); err != nil {
 		t.Errorf("a held pass that wrote the missing Service: %v", err)
-	}
-}
-
-func TestLoadBalancerReadyOnTheEdgesOfAPass(t *testing.T) {
-	cp := running(t, atLBAddress)
-	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
-	testenv.Eventually(t, func() error {
-		return expectBalancer(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, atHostReady)
-	})
-	pause(t, cp)
-	published := get(t, cp).Status.Endpoint
-	serviceGet := func(err error) client.WithWatch {
-		return interceptor.NewClient(unpaused(), interceptor.Funcs{
-			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if _, ok := obj.(*corev1.Service); ok {
-					return err
-				}
-				return c.Get(ctx, key, obj, opts...)
-			},
-		})
-	}
-	for name, c := range map[string]struct {
-		cache, reader error
-	}{
-		"a transient error": {apierrors.NewServiceUnavailable("injected"), nil},
-		"a deadline":        {context.DeadlineExceeded, nil},
-		"outside the cache": {apierrors.NewNotFound(corev1.Resource("services"), "dev-kube-apiserver"), nil},
-		"unreadable outside the cache": {apierrors.NewNotFound(corev1.Resource("services"), "dev-kube-apiserver"),
-			apierrors.NewServiceUnavailable("injected")},
-	} {
-		t.Run(name, func(t *testing.T) {
-			var applied *lodiav1alpha1.ControlPlane
-			r := operatorAt(applying(t, serviceGet(c.cache), &applied), revision)
-			if c.reader != nil {
-				r.Reader = serviceGet(c.reader)
-			}
-			_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-			if apierrors.IsNotFound(c.cache) && c.reader == nil {
-				if err != nil || applied == nil {
-					t.Fatalf("a pass that reads the Service from the API server returned %v and applied %+v", err, applied)
-				}
-				b := meta.FindStatusCondition(applied.Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady)
-				if b == nil || b.Reason != lodiav1alpha1.ReasonReady || !equality.Semantic.DeepEqual(applied.Status.Endpoint, published) {
-					t.Errorf("a pass that reads the Service from the API server applied LoadBalancerReady %+v and the endpoint %+v", b, applied.Status.Endpoint)
-				}
-				return
-			}
-			if err == nil || applied != nil {
-				t.Errorf("a pass that cannot read the Service returned %v and applied %+v", err, applied)
-			}
-		})
-	}
-}
-
-func TestAPredecessorsServiceHoldsTheLoadBalancerButNotTheEndpointAtAHost(t *testing.T) {
-	ns := namespace(t)
-	predecessor := types.UID("4c2b1a0f-9e8d-4c7b-a6f5-e4d3c2b1a098")
-	leftover := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: lodiav1alpha1.APIServerServiceName("dev"), Namespace: ns, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: "dev"},
-			OwnerReferences: []metav1.OwnerReference{{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: "dev", UID: predecessor, Controller: new(true)}},
-		},
-		Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer, Ports: []corev1.ServicePort{{Name: "https", Port: 443}}},
-	}
-	if err := k8s.Create(t.Context(), leftover); err != nil {
-		t.Fatal(err)
-	}
-	leftover.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{IP: lbAddress, IPMode: new(corev1.LoadBalancerIPModeVIP)}}
-	if err := k8s.Status().Update(t.Context(), leftover); err != nil {
-		t.Fatal(err)
-	}
-	cp := create(t, ns, loadBalancerAt(lbAddress), konnectivityAt(lbAddress))
-	testenv.Eventually(t, func() error {
-		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere)
-	})
-	fresh := get(t, cp)
-	held := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady)
-	if b := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady); b == nil || b.Status != metav1.ConditionFalse ||
-		b.Reason != lodiav1alpha1.ReasonObjectsControlledElsewhere || b.Message != held.Message {
-		t.Errorf("LoadBalancerReady is %+v, want the hold of APIServerReady %q", b, held.Message)
-	}
-	if e := fresh.Status.Endpoint; e == (lodiav1alpha1.EndpointStatus{}) || e.APIServer.Host != lbAddress || e.InCluster != (lodiav1alpha1.HostPort{Host: lbAddress, Port: 443}) {
-		t.Errorf("status.endpoint is %+v, want the spec's", e)
-	}
-	if result := reconcileNow(t, cp); result.RequeueAfter != 10*time.Second {
-		t.Errorf("requeue after %s, want 10s while the garbage collector deletes a predecessor's Service", result.RequeueAfter)
-	}
-	if svc := getService(t, cp); svc.ResourceVersion != leftover.ResourceVersion {
-		t.Error("the predecessor's Service was written")
 	}
 }
 

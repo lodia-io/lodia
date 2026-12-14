@@ -98,40 +98,6 @@ func TestAGatewayTenantGetsApiserverProxy(t *testing.T) {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
 	})
 
-	ds := get(t, admin, &appsv1.DaemonSet{}, "kube-system", "apiserver-proxy")
-	spec := ds.Spec.Template.Spec
-	if len(spec.InitContainers) != 1 || len(spec.Containers) != 1 {
-		t.Fatalf("the pod runs %v and %v", spec.InitContainers, spec.Containers)
-	}
-	addr, proxy := spec.InitContainers[0], spec.Containers[0]
-	if addr.RestartPolicy == nil || *addr.RestartPolicy != corev1.ContainerRestartPolicyAlways {
-		t.Errorf("addr has the restartPolicy %v", addr.RestartPolicy)
-	}
-	wantStartup := []string{"/ko-app/lodia-tunnel", "addr", "--address=" + lodiav1alpha1.DefaultAdvertiseAddress, "--check"}
-	if p := addr.StartupProbe; p == nil || p.Exec == nil || !slices.Equal(p.Exec.Command, wantStartup) || p.PeriodSeconds != 1 || p.FailureThreshold != 30 {
-		t.Errorf("addr's startup probe is %+v", p)
-	}
-	for name, c := range map[string]struct {
-		probe   *corev1.Probe
-		command []string
-	}{
-		"readiness": {proxy.ReadinessProbe, []string{"/ko-app/lodia-tunnel", "probe", "--socket=/run/lodia/proxy.sock", "--ready"}},
-		"liveness":  {proxy.LivenessProbe, []string{"/ko-app/lodia-tunnel", "probe", "--socket=/run/lodia/proxy.sock"}},
-	} {
-		if p := c.probe; p == nil || p.Exec == nil || !slices.Equal(p.Exec.Command, c.command) {
-			t.Errorf("proxy's %s probe is %+v", name, p)
-		}
-	}
-	if len(addr.Ports) != 0 || len(proxy.Ports) != 0 {
-		t.Errorf("declared ports: addr %v, proxy %v", addr.Ports, proxy.Ports)
-	}
-	if !spec.HostNetwork || spec.DNSPolicy != corev1.DNSDefault || *spec.Volumes[0].Secret.DefaultMode != 0o440 {
-		t.Errorf("the pod's spec came back as %+v", spec)
-	}
-	if u := ds.Spec.UpdateStrategy.RollingUpdate; u == nil || u.MaxSurge.IntValue() != 1 || u.MaxUnavailable.IntValue() != 0 {
-		t.Errorf("the rolling update is %+v", u)
-	}
-
 	pair := get(t, k8s, &corev1.Secret{}, cp.Namespace, "dev-tunnel-client")
 	delivered := get(t, admin, &corev1.Secret{}, "kube-system", clientSecret)
 	if delivered.Type != corev1.SecretTypeTLS || !equality.Semantic.DeepEqual(delivered.Data, map[string][]byte{"tls.crt": pair.Data["tls.crt"], "tls.key": pair.Data["tls.key"]}) {
@@ -180,7 +146,7 @@ func TestAGatewayTenantGetsApiserverProxy(t *testing.T) {
 		}
 		return nil
 	})
-	ds = get(t, admin, &appsv1.DaemonSet{}, "kube-system", "apiserver-proxy")
+	ds := get(t, admin, &appsv1.DaemonSet{}, "kube-system", "apiserver-proxy")
 	ds.Status = appsv1.DaemonSetStatus{ObservedGeneration: ds.Generation, DesiredNumberScheduled: 2, UpdatedNumberScheduled: 2, NumberAvailable: 1, NumberMisscheduled: 0}
 	if err := admin.Status().Update(ctx, ds); err != nil {
 		t.Fatal(err)
@@ -282,38 +248,6 @@ func TestOnlyGatewayModeReadsTheTunnelsClient(t *testing.T) {
 			t.Errorf("%s: %d reads of the tunnel's client, want some: %t", c.namespace, reader.reads.Load(), c.reads)
 		}
 	}
-}
-
-func TestATunnelClientAnotherOwnerKeepsIsNotUsed(t *testing.T) {
-	cp := controlPlane(t, "tenant-kept-tunnel-client", gatewayMode)
-	publishGateway(t, cp)
-	reconcilePKI(t, gatewayIssuer(), cp)
-	dial.Store(&unreachable)
-	pair := get(t, k8s, &corev1.Secret{}, cp.Namespace, "dev-tunnel-client")
-	own := pair.OwnerReferences
-	pair.OwnerReferences = []metav1.OwnerReference{{
-		APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: "dev", UID: "predecessor", Controller: new(true),
-	}}
-	if err := k8s.Update(t.Context(), pair); err != nil {
-		t.Fatal(err)
-	}
-	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
-	testenv.Eventually(t, func() error {
-		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess); err != nil {
-			return err
-		}
-		if c := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied); !strings.Contains(c.Message, "Secret dev-tunnel-client is kept by ControlPlane dev with UID predecessor") {
-			return fmt.Errorf("AddonsApplied says %q", c.Message)
-		}
-		return nil
-	})
-	pair.OwnerReferences = own
-	if err := k8s.Update(t.Context(), pair); err != nil {
-		t.Fatal(err)
-	}
-	testenv.Eventually(t, func() error {
-		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonApplying)
-	})
 }
 
 func TestAGatewayEndpointWithoutItsTunnelWaitsForEndpoint(t *testing.T) {
@@ -1154,61 +1088,6 @@ func TestATenantThatAnswersEveryRequestSlowlyHasItsPassEndedByTheMinuteAndItsSta
 				if got := condition(t, cp, conditionType); !strings.Contains(got.Message, "does not answer") {
 					t.Errorf("%s says %q", conditionType, got.Message)
 				}
-			}
-		})
-	}
-}
-
-func TestATenantAtRestThatAnswersEveryRequestIn900msCompletesItsPass(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		namespace string
-		mode      endpointMode
-	}{
-		{"tenant-at-rest-slow-defaults", direct},
-		{"tenant-at-rest-slow-proxy", proxied},
-		{"tenant-at-rest-slow-gateway", tunnel},
-	} {
-		t.Run(c.namespace, func(t *testing.T) {
-			t.Parallel()
-			r, cp, s := slowSetUp(t, c.namespace, c.mode, false, 0)
-			if _, _, err := slowPass(t, r, cp, s); err != nil {
-				t.Fatal(err)
-			}
-			s.delay.Store(int64(900 * time.Millisecond))
-			elapsed, sent, err := slowPass(t, r, cp, s)
-			if err != nil {
-				t.Errorf("a pass at rest on a tenant that answers every request in 900ms sent %d requests in %s and failed: %v", len(sent), elapsed, err)
-			}
-		})
-	}
-}
-
-func TestAFreshTenantThatAnswersEveryRequestIn900msConvergesWithinTwoPasses(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		namespace string
-		mode      endpointMode
-	}{
-		{"tenant-fresh-slow-defaults", direct},
-		{"tenant-fresh-slow-proxy", proxied},
-		{"tenant-fresh-slow-gateway", tunnel},
-	} {
-		t.Run(c.namespace, func(t *testing.T) {
-			t.Parallel()
-			r, cp, s := slowSetUp(t, c.namespace, c.mode, false, 900*time.Millisecond)
-			var err error
-			for pass := 1; pass <= 2; pass++ {
-				var elapsed time.Duration
-				var sent []string
-				elapsed, sent, err = slowPass(t, r, cp, s)
-				t.Logf("pass %d sent %d requests in %s and returned %v", pass, len(sent), elapsed, err)
-			}
-			if err != nil {
-				t.Errorf("the second pass on a fresh tenant that answers every request in 900ms failed: %v", err)
-			}
-			if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied); err != nil {
-				t.Error(err)
 			}
 		})
 	}

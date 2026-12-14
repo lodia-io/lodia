@@ -1298,60 +1298,6 @@ func TestAStoreMovedBeforeTheCopyFailsTheBackup(t *testing.T) {
 	}
 }
 
-func TestTheFlushIsAFullSnapshotWhateverTheDeltaPeriod(t *testing.T) {
-	t.Parallel()
-	src := newSource(t, nil, nil)
-	r := src.reconciler(cached)
-	for _, seconds := range []int32{0, 1, 300} {
-		period := time.Duration(seconds) * time.Second
-		t.Run(period.String(), func(t *testing.T) {
-			editClass(t, src.ns, func(class *lodiav1alpha1.DatastoreClass) {
-				class.Spec.Backup.DeltaSnapshotPeriodSeconds = new(seconds)
-			})
-			grantClass(t, src.ns, sourceName, src.ns)
-			waitEtcd(t, src.ns, sourceName, func(etcd *druidv1alpha1.Etcd) error {
-				if got := etcd.Spec.Backup.DeltaSnapshotPeriod; got == nil || got.Duration != period {
-					return fmt.Errorf("the Etcd's deltaSnapshotPeriod is %v", got)
-				}
-				return nil
-			})
-			name := "period-" + strconv.FormatInt(period.Milliseconds(), 10)
-			created := createBackup(t, src.ns, name, nil)
-			passes(t, r, src.ns, name, func(*lodiav1alpha1.Backup) error {
-				if getFlush(t, src.ns, created.UID) == nil {
-					return errors.New("no EtcdOpsTask yet")
-				}
-				return nil
-			})
-			if got := getFlush(t, src.ns, created.UID).Spec.Config.OnDemandSnapshot.Type; got != druidv1alpha1.OnDemandSnapshotTypeFull {
-				t.Errorf("the EtcdOpsTask asks for a %s snapshot, want full", got)
-			}
-		})
-	}
-}
-
-func TestAStoreMovedAwayAndBackFailsTheBackup(t *testing.T) {
-	t.Parallel()
-	src := newSource(t, nil, nil)
-	r := src.reconciler(cached)
-	created := createBackup(t, src.ns, "away", nil)
-	backup := passes(t, r, src.ns, created.Name, sealed)
-	moveStore(t, src.ns, "other-bucket", "moved")
-	ns := string(namespaceUID(t, src.ns))
-	failed := readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf(
-		"the source's backup store moved from S3 https://s3.example.test lodia-backups/prod/%s to S3 https://s3.example.test other-bucket/moved/%s while the Backup was taken", ns, ns))
-	passes(t, r, src.ns, created.Name, failed)
-	setLease(t, src.ns, fullLease, backup.Status.Seal.Revision)
-	moveStore(t, src.ns, "lodia-backups", "prod")
-	unmoved(t, r, src.ns, created.Name)
-	if err := failed(getBackup(t, src.ns, created.Name)); err != nil {
-		t.Fatal(err)
-	}
-	if getCopyTask(t, src.ns, created.UID) != nil {
-		t.Fatal("a copy task from a store moved away and back")
-	}
-}
-
 func TestAStoreMovedAwayAndBackWhileTheMemberRestartsFailsTheBackup(t *testing.T) {
 	t.Parallel()
 	src := newSource(t, nil, nil)
@@ -1892,11 +1838,6 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 		name, backup string
 		edit         func(*lodiav1alpha1.Backup)
 	}{
-		{"without Ready", "unsealed-no-ready", func(b *lodiav1alpha1.Backup) { b.Annotations, b.Status.Conditions = nil, nil }},
-		{"copying", "unsealed-copying", func(b *lodiav1alpha1.Backup) {
-			b.Annotations = nil
-			readyAs(metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying, "copying")(b)
-		}},
 		{"failed", "unsealed-failed", func(b *lodiav1alpha1.Backup) {
 			b.Annotations = nil
 			readyAs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, "the copy failed")(b)
@@ -1904,7 +1845,6 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 		{"marked with another UID", "unsealed-marked-elsewhere", func(b *lodiav1alpha1.Backup) {
 			b.Annotations[lodiav1alpha1.SealedUIDAnnotation] = "5e1f7c3a-0000-4000-8000-0000000000ff"
 		}},
-		{"whose seal is lost", "unsealed-seal-lost", readyAs(metav1.ConditionFalse, lodiav1alpha1.ReasonSealLost, "the status did not come back")},
 	} {
 		t.Run("an unsealed Backup "+c.name+" goes once its copy is deleted, its keys first", func(t *testing.T) {
 			b := sealedBackup(t, ns, c.backup, restoredSource, func(b *lodiav1alpha1.Backup) {

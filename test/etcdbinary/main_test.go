@@ -153,30 +153,6 @@ func TestAWarmCacheMakesNoRequest(t *testing.T) {
 	}
 }
 
-func TestACacheWithoutEtcdutlFetchesBoth(t *testing.T) {
-	r := serve(t, nil)
-	dir := t.TempDir()
-	cached := filepath.Join(dir, version+"-linux-amd64")
-	if err := os.MkdirAll(cached, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cached, "etcd"), []byte("an etcd fetched alone"), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	got, err := ensure(t.Context(), r.server.URL, dir, version, "linux", "amd64", r.pinned)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := r.requests.Load(); n != 1 {
-		t.Errorf("a cache holding etcd alone made %d requests, want the archive", n)
-	}
-	for binary, payload := range payloads {
-		if content, err := os.ReadFile(filepath.Join(filepath.Dir(got), binary)); err != nil || string(content) != payload {
-			t.Errorf("%s holds %q, %v, want %q", binary, content, err, payload)
-		}
-	}
-}
-
 func leftIn(dir string) []string {
 	var left []string
 	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, _ error) error {

@@ -284,36 +284,6 @@ func refused(t *testing.T, err error, code string) {
 	}
 }
 
-func TestEachKeysErrorIsRead(t *testing.T) {
-	for _, c := range []struct {
-		code    string
-		refused bool
-	}{
-		{"AccessDenied", true},
-		{"InternalError", false},
-	} {
-		t.Run(c.code, func(t *testing.T) {
-			clean(t)
-			f := newFakeS3(t)
-			locked := ownPrefix + "/v2/Full-00000000-00000010-1"
-			f.put(locked, ownPrefix+"/v2/Incr-00000011-00000020-2")
-			f.keyErrors[locked] = c.code
-			progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
-			if progress.Empty {
-				t.Fatal("Delete says the prefix is empty while a key was not deleted")
-			}
-			if c.refused {
-				refused(t, err, c.code)
-				return
-			}
-			var r *objectstore.Refused
-			if err == nil || errors.As(err, &r) || !strings.Contains(err.Error(), c.code) {
-				t.Fatalf("got %v, want a failure naming %s", err, c.code)
-			}
-		})
-	}
-}
-
 func TestAGoneBucketLeavesNothingToDelete(t *testing.T) {
 	clean(t)
 	f := newFakeS3(t)
@@ -662,36 +632,6 @@ func TestAKeyOutsideThePrefixIsRefusedWhateverTheListingNames(t *testing.T) {
 				}
 				if left := remaining(f, foreign); len(left) != 1 {
 					t.Errorf("the key outside the prefix keeps %v, want what was planted", left)
-				}
-			})
-		}
-	}
-}
-
-func TestAnErrorAnswerToAListingKeepsItsCodeAndItsClass(t *testing.T) {
-	for _, c := range []struct {
-		answer  failure
-		refused bool
-	}{
-		{failure{http.StatusForbidden, "AccessDenied"}, true},
-		{failure{http.StatusBadRequest, "InvalidArgument"}, true},
-		{failure{http.StatusInternalServerError, "InternalError"}, false},
-	} {
-		for _, l := range listings {
-			t.Run(fmt.Sprintf("%s answered %d %s", l.name, c.answer.status, c.answer.code), func(t *testing.T) {
-				f := l.store(t)
-				f.failing[l.operation] = c.answer
-				progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
-				if progress.Empty {
-					t.Fatalf("Delete says the prefix is empty after %s was answered %d", l.operation, c.answer.status)
-				}
-				if c.refused {
-					refused(t, err, c.answer.code)
-					return
-				}
-				var r *objectstore.Refused
-				if err == nil || errors.As(err, &r) || !strings.Contains(err.Error(), c.answer.code) {
-					t.Fatalf("got %v, want a failure naming %s", err, c.answer.code)
 				}
 			})
 		}

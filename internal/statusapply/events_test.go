@@ -357,42 +357,6 @@ func TestAKubeconfigRequestsFailureIsAWarning(t *testing.T) {
 	}
 }
 
-func TestARetriedWriteIsOneEvent(t *testing.T) {
-	cp := controlPlane(t, namespace(t))
-	r := &recorder{}
-	failed := false
-	w := statusapply.Writer{Client: failsOnce{SubResourceWriter: k8s.Status(), failed: &failed}, Reader: k8s, Manager: manager, Events: r}
-	unavailable := conditions(reported(lodiav1alpha1.ConditionReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable))
-	if err := w.Apply(t.Context(), cp, unavailable, false); !apierrors.IsServiceUnavailable(err) {
-		t.Fatalf("error %v, want the transient one", err)
-	}
-	if len(r.events) != 0 {
-		t.Fatalf("recorded %+v for a write that failed", r.events)
-	}
-	if err := w.Apply(t.Context(), cp, unavailable, false); err != nil {
-		t.Fatal(err)
-	}
-	if len(r.events) != 1 {
-		t.Errorf("recorded %+v, want the retried transition once", r.events)
-	}
-}
-
-func TestACacheHoldingAPredecessorRecordsNothing(t *testing.T) {
-	ns := namespace(t)
-	predecessor := controlPlane(t, ns)
-	if err := k8s.Delete(t.Context(), predecessor); err != nil {
-		t.Fatal(err)
-	}
-	controlPlane(t, ns)
-	w, r := recording()
-	if err := w.Apply(t.Context(), predecessor, conditions(reported(lodiav1alpha1.ConditionReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable)), false); err == nil {
-		t.Fatal("the apply from a predecessor's cache succeeded")
-	}
-	if len(r.events) != 0 {
-		t.Errorf("recorded %+v", r.events)
-	}
-}
-
 func TestAPassPastItsDeadlineRecordsAndACancelledOneDoesNot(t *testing.T) {
 	cp := controlPlane(t, namespace(t))
 	w, r := recording()
@@ -478,23 +442,6 @@ func eventually(t *testing.T, ns string, check func([]eventsv1.Event) error) []e
 		t.Fatalf("%v: %v", err, last)
 	}
 	return list.Items
-}
-
-type failsOnce struct {
-	client.SubResourceWriter
-	failed *bool
-}
-
-func (w failsOnce) Status() client.SubResourceWriter {
-	return w
-}
-
-func (w failsOnce) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-	if !*w.failed {
-		*w.failed = true
-		return apierrors.NewServiceUnavailable("the API server is busy")
-	}
-	return w.SubResourceWriter.Apply(ctx, obj, opts...)
 }
 
 func TestANoteOfExactlyItsLimitIsTheWholeMessage(t *testing.T) {

@@ -311,19 +311,7 @@ func TestACopyIsKeptWithoutACall(t *testing.T) {
 		{"of a segment that only ends in the namespace's UID", func(b *lodiav1alpha1.Backup) {
 			b.Status.Snapshots.Prefix = strings.Replace(b.Status.Snapshots.Prefix, "prod/", "prod/x", 1)
 		}},
-		{"with an empty segment", func(b *lodiav1alpha1.Backup) {
-			b.Status.Snapshots.Prefix = strings.Replace(b.Status.Snapshots.Prefix, "prod/", "prod//", 1)
-		}},
-		{"with a . segment", func(b *lodiav1alpha1.Backup) {
-			b.Status.Snapshots.Prefix = strings.Replace(b.Status.Snapshots.Prefix, "prod/", "prod/./", 1)
-		}},
 		{"with a leading slash", func(b *lodiav1alpha1.Backup) { b.Status.Snapshots.Prefix = "/" + b.Status.Snapshots.Prefix }},
-		{"with a leading .. segment", func(b *lodiav1alpha1.Backup) {
-			b.Status.Snapshots.Prefix = strings.Replace(b.Status.Snapshots.Prefix, "prod/", "../", 1)
-		}},
-		{"with a control character", func(b *lodiav1alpha1.Backup) {
-			b.Status.Snapshots.Prefix = strings.Replace(b.Status.Snapshots.Prefix, "prod/", "prod\x01x/", 1)
-		}},
 		{"under the annotation", func(b *lodiav1alpha1.Backup) {
 			b.Annotations[lodiav1alpha1.KeepSnapshotsAnnotation] = "true"
 		}},

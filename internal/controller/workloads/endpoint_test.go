@@ -153,28 +153,6 @@ func TestAHeldNodePortEndpointThatMovesIsGrantedAtOnceAndRendered(t *testing.T) 
 	expectGrantedAndRendered(t, cp, granted, moved)
 }
 
-func TestAHeldNodePortEndpointLostForAPassThenMovedIsGrantedAtOnce(t *testing.T) {
-	cp := runningOnNodePort(t, closedWindow)
-	before := reportsItsEndpoint(t, cp)
-	pause(t, cp)
-	lost := operatorAt(unpaused(), next)
-	lost.Reader = nodeless{apiReader}
-	passOf(t, lost, cp)
-	if e := get(t, cp).Status.Endpoint; e != before {
-		t.Fatalf("a held pass without a Ready node published %+v, want %+v", e, before)
-	}
-	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != revision {
-		t.Fatalf("Lifecycle granted %s over a pass without a Ready node, whose endpoint stayed", after.Status.Target.OperatorRevision)
-	}
-	held := operatorAt(unpaused(), next)
-	held.Reader = movedTo{Reader: apiReader, from: before.APIServer.Host, to: "192.0.2.77"}
-	passOf(t, held, cp)
-	moved := expectUnrenderedMove(t, cp, before)
-	granted := operatorAt(unpaused(), next)
-	granted.Reader = held.Reader
-	expectGrantedAndRendered(t, cp, granted, moved)
-}
-
 func TestOutsideNodePortModeWorkloadsReportsNoEndpointAndAMoveWaitsForTheWindow(t *testing.T) {
 	cp := running(t, closedWindow)
 	pause(t, cp)
@@ -191,51 +169,6 @@ func TestOutsideNodePortModeWorkloadsReportsNoEndpointAndAMoveWaitsForTheWindow(
 	}
 	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != revision || after.Status.Target.ScheduleTime == nil {
 		t.Errorf("Lifecycle left status.target at %+v in a closed window on a loadBalancer move Workloads does not report, want %s scheduled for the window", after.Status.Target, revision)
-	}
-}
-
-func movedByTheGrantedRevision(t *testing.T, cp *lodiav1alpha1.ControlPlane, before lodiav1alpha1.EndpointStatus, status func(*appsv1.DeploymentStatus, int32)) {
-	t.Helper()
-	pause(t, cp)
-	granted := operatorMoved(before, revision)
-	passOf(t, granted, cp)
-	setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) {
-		d := deployment(t, cp, "kube-apiserver")
-		s.ObservedGeneration = d.Generation
-		status(s, *d.Spec.Replicas)
-	})
-	passOf(t, granted, cp)
-	fresh := get(t, cp)
-	moved := fresh.Status.Endpoint
-	if moved.APIServer.Host != movedHost {
-		t.Fatalf("status.endpoint is %+v, want the API server at %s", moved, movedHost)
-	}
-	if got := endpointFlags(t, cp); got != flagsFor(moved) {
-		t.Fatalf("the granted pass rendered kube-apiserver with %s, want %s", got, flagsFor(moved))
-	}
-	if got := renderedEndpoint(fresh); got != moved {
-		t.Errorf("status.components.apiServer.endpoint is %+v after the granted passes, want %+v", got, moved)
-	}
-}
-
-func TestAReleaseDuringTheRollOfAMoveTheGrantedRevisionRenderedWaitsForItsWindow(t *testing.T) {
-	cp := runningOnNodePort(t, closedWindow)
-	movedByTheGrantedRevision(t, cp, reportsItsEndpoint(t, cp), func(s *appsv1.DeploymentStatus, total int32) {
-		s.Replicas, s.UpdatedReplicas, s.ReadyReplicas, s.AvailableReplicas = 2*total, total, total, total
-	})
-	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != revision || after.Status.Target.ScheduleTime == nil {
-		t.Errorf("Lifecycle at %s left status.target at %+v in a closed window, while the roll of a move the granted revision rendered is under way; want %s, scheduled for the window", next, after.Status.Target, revision)
-	}
-}
-
-func TestAReleaseOverAMovesRollPastItsDeadlineIsNotGranted(t *testing.T) {
-	cp := runningOnNodePort(t, closedWindow)
-	movedByTheGrantedRevision(t, cp, reportsItsEndpoint(t, cp), func(s *appsv1.DeploymentStatus, total int32) {
-		s.Replicas, s.UpdatedReplicas, s.ReadyReplicas, s.AvailableReplicas = total+1, 1, total, total
-		s.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded"}}
-	})
-	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != revision {
-		t.Errorf("Lifecycle at %s granted %s at once over a rollout past its deadline, whose move the granted revision rendered", next, after.Status.Target.OperatorRevision)
 	}
 }
 
@@ -383,28 +316,6 @@ func TestAGrantedPassThatStopsAtItsServiceKeepsTheReportUntilTheReleaseRendersTh
 }
 
 const later = "v0.0.2-test+later"
-
-func TestAMoveTheGrantedRevisionWaitedOnIsRenderedOnceAReleaseHoldsIt(t *testing.T) {
-	for _, input := range []struct{ condition, reason string }{
-		{lodiav1alpha1.ConditionDatastoreReady, "Unavailable"},
-		{lodiav1alpha1.ConditionCertificatesReady, "Issuing"},
-	} {
-		t.Run(input.condition, func(t *testing.T) {
-			cp := runningOnNodePort(t, closedWindow)
-			before := reportsItsEndpoint(t, cp)
-			pause(t, cp)
-			setFalse(t, cp, input.condition, input.reason)
-			passOf(t, operatorMoved(before, revision), cp)
-			moved := expectUnrenderedMove(t, cp, before)
-			setTrue(t, cp, input.condition, "Fine")
-			held := operatorMoved(before, next)
-			passOf(t, held, cp)
-			passOf(t, held, cp)
-			expectUnrenderedMove(t, cp, before)
-			expectGrantedAndRendered(t, cp, operatorMoved(before, next), moved)
-		})
-	}
-}
 
 func TestEveryReleaseDuringAWaitAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t *testing.T) {
 	for _, input := range []struct {

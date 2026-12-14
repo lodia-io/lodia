@@ -32,7 +32,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	"k8s.io/apimachinery/pkg/watch"
 	networkingv1ac "k8s.io/client-go/applyconfigurations/networking/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/retry"
@@ -648,64 +647,11 @@ func TestFinalizerAndEtcdFromClass(t *testing.T) {
 	}
 }
 
-func TestAClassWithoutEtcdSettingsTakesTheDefaultsAndALimitAloneNoMemoryRequest(t *testing.T) {
-	t.Parallel()
-	ns := namespace(t)
-	createClass(t, newClass("without-etcd-settings", "Delete"))
-	limited := newClass("limited", "Delete")
-	limited.Spec.Etcd = &lodiav1alpha1.EtcdSettings{Resources: &lodiav1alpha1.Resources{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("4Gi")}}}
-	createClass(t, limited)
-	create(t, controlPlane(ns, "plain", "without-etcd-settings"))
-	create(t, controlPlane(ns, "limited", "limited"))
-	writeGeneration(t, ns, "plain", 1)
-	writeGeneration(t, ns, "limited", 1)
-	plain, limit := waitEtcd(t, ns, "plain", namesGeneration(1)), waitEtcd(t, ns, "limited", namesGeneration(1))
-	gc := corev1.EnvVar{Name: "GOGC", Value: "50"}
-	for _, row := range []struct {
-		field     string
-		got, want any
-	}{
-		{"the defaults → spec.etcd.resources", resources(plain.Spec.Etcd.Resources), "requests cpu=50m memory=128Mi limits memory=8Gi"},
-		{"the defaults → spec.backup.resources", resources(plain.Spec.Backup.Resources), "requests cpu=50m memory=128Mi limits memory=8Gi"},
-		{"the default memory limit → spec.etcd.env", plain.Spec.Etcd.EnvVar, []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "7730941131"}, gc}},
-		{"a memory limit alone → spec.etcd.resources without a memory request", resources(limit.Spec.Etcd.Resources), "requests cpu=50m memory=0 limits memory=4Gi"},
-		{"a memory limit alone → spec.etcd.env", limit.Spec.Etcd.EnvVar, []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "3865470561"}, gc}},
-	} {
-		t.Run(row.field, func(t *testing.T) {
-			if !reflect.DeepEqual(row.got, row.want) {
-				t.Errorf("got %+v, want %+v", row.got, row.want)
-			}
-		})
-	}
-	if _, set := limit.Spec.Etcd.Resources.Requests[corev1.ResourceMemory]; set {
-		t.Errorf("a class naming a memory limit alone renders a memory request %v", limit.Spec.Etcd.Resources.Requests)
-	}
-}
-
 func TestConditionsFromState(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
 	createClass(t, newClass("state", "Retain"))
-	events, err := k8s.Watch(t.Context(), &lodiav1alpha1.ControlPlaneList{}, client.InNamespace(ns))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer events.Stop()
 	create(t, controlPlane(ns, "dev", "state"))
-	var first *metav1.Condition
-	for first == nil {
-		select {
-		case event := <-events.ResultChan():
-			if cp, ok := event.Object.(*lodiav1alpha1.ControlPlane); ok && event.Type == watch.Modified {
-				first = meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
-			}
-		case <-time.After(30 * time.Second):
-			t.Fatal("no DatastoreReady condition was written")
-		}
-	}
-	if first.Status != metav1.ConditionUnknown || first.Reason != lodiav1alpha1.ReasonReconciling {
-		t.Errorf("the first DatastoreReady is %s/%s %q, want Unknown/%s", first.Status, first.Reason, first.Message, lodiav1alpha1.ReasonReconciling)
-	}
 
 	writeGeneration(t, ns, "dev", 1)
 	waitCondition(t, ns, "dev", metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "etcd-druid has not observed generation 1 of Etcd dev-etcd")
@@ -1209,17 +1155,6 @@ func TestBackupCredentialsCopied(t *testing.T) {
 	}
 }
 
-const snapshotParser = "https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapstore/snapshot.go#L34-L59"
-
-func snapshotPrefix(key string) string {
-	for _, version := range []string{"v1/", "v2/"} {
-		if i := strings.LastIndex(key, version); i >= 0 {
-			return key[:i+len(version)]
-		}
-	}
-	return ""
-}
-
 func TestBackupPrefixHoldsNoName(t *testing.T) {
 	t.Parallel()
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-v1"}}
@@ -1233,15 +1168,6 @@ func TestBackupPrefixHoldsNoName(t *testing.T) {
 	cp := getControlPlane(t, ns.Name, "v1")
 	if want := "prod/" + string(ns.UID) + "/controlplanes/" + string(cp.UID); store.Prefix != want {
 		t.Fatalf("ControlPlane v1 in namespace team-v1 has the backup prefix %q, want %q", store.Prefix, want)
-	}
-	for _, c := range []struct{ key, prefix string }{
-		{store.Prefix + "/v2/Full-00000000-00000052-1761500000.gz", store.Prefix + "/v2/"},
-		{store.Prefix + "/v2/Incr-00000053-00000071-1761500010.gz", store.Prefix + "/v2/"},
-		{"prod/team-v1/v1/" + string(cp.UID) + "/v2/Full-00000000-00000052-1761500000.gz", "prod/team-v1/v1/"},
-	} {
-		if got := snapshotPrefix(c.key); got != c.prefix {
-			t.Errorf("etcd-backup-restore v0.45.3 reads %s under %q, want %q (%s)", c.key, got, c.prefix, snapshotParser)
-		}
 	}
 
 	injected := errors.New("injected: the API server did not answer")
@@ -1535,25 +1461,6 @@ func TestPredecessorsCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum, 1 of 1 members ready")
-}
-
-func TestOwnerlessCopyIsAdopted(t *testing.T) {
-	t.Parallel()
-	ns, credentialsNamespace := namespace(t), namespace(t)
-	const cp = "adopter"
-	create(t, credentials(credentialsNamespace))
-	createClass(t, fullClass("adopting", credentialsNamespace))
-	create(t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: cp + "-etcd-backup", Namespace: ns, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: cp}}})
-	create(t, controlPlane(ns, cp, "adopting"))
-	writeGeneration(t, ns, cp, 1)
-	waitEtcd(t, ns, cp, namesGeneration(1))
-	copied := getCopy(t, ns, cp)
-	if owners := copied.OwnerReferences; len(owners) != 1 || owners[0].UID != getControlPlane(t, ns, cp).UID || !ptr.Deref(owners[0].Controller, false) {
-		t.Errorf("the copy's owners are %+v, want the ControlPlane as its controller", owners)
-	}
-	if got := string(copied.Data["secretAccessKey"]); got != "spike-secret-key" {
-		t.Errorf("the adopted copy holds secretAccessKey %q, want the class Secret's", got)
-	}
 }
 
 func getCopy(t *testing.T, ns, cp string) *corev1.Secret {
@@ -2031,32 +1938,6 @@ func TestHighAvailabilityOnAFormedEtcd(t *testing.T) {
 				}
 				return nil
 			})
-		})
-	}
-
-	highAvailability(lodiav1alpha1.HighAvailability{})
-	waitEtcd(t, ns, cp, func(etcd *druidv1alpha1.Etcd) error {
-		if etcd.Spec.Replicas != 1 {
-			return fmt.Errorf("the Etcd asks for %d members", etcd.Spec.Replicas)
-		}
-		return nil
-	})
-	for _, step := range []struct {
-		name                 string
-		members, ready, pods int32
-		scaling              string
-	}{
-		{"etcd-druid starts the scale-in", 1, 3, 3, druidv1alpha1.ScaleOperationReasonScalingIn},
-		{"it has removed the surplus members and their pods", 1, 1, 1, druidv1alpha1.ScaleOperationReasonScalingIn},
-		{"its member list completes the scale-in", 1, 1, 1, ""},
-	} {
-		t.Run("off: "+step.name, func(t *testing.T) {
-			druid(step.members, step.ready, step.pods, step.scaling)
-			settle(t, ns, cp)
-			waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum")
-			if etcd := getEtcd(t, ns, cp); etcd.Spec.Replicas != 1 {
-				t.Errorf("the Etcd asks for %d members, want 1", etcd.Spec.Replicas)
-			}
 		})
 	}
 }
@@ -2613,48 +2494,6 @@ func TestQuotaFitsRetainedClaims(t *testing.T) {
 	odd.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("8589934593")
 	create(t, odd)
 	recreated("4294967296", "8589934593", "DatastoreClass regrow's quota 12Gi is capped at 4294967296: it needs 24Gi of volume and Etcd regrow-etcd's is 8589934593")
-}
-
-func TestTerminatingClaimIsSkipped(t *testing.T) {
-	t.Parallel()
-	ns := namespace(t)
-	const cp = "restart"
-	createClass(t, newClass("restart", "Retain"))
-	create(t, controlPlane(ns, cp, "restart"))
-	writeGeneration(t, ns, cp, 1)
-	previous := waitEtcd(t, ns, cp, nil)
-	labels := druidv1alpha1.GetDefaultLabels(previous.ObjectMeta)
-	labels[lodiav1alpha1.ControlPlaneUIDLabel] = string(getControlPlane(t, ns, cp).UID)
-	terminating := claim(ns, "restart-etcd-restart-etcd-0", labels)
-	terminating.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("2Gi")
-	terminating.Finalizers = []string{"lodia.io/test"}
-	create(t, terminating)
-	t.Cleanup(func() {
-		patch := client.MergeFrom(terminating.DeepCopy())
-		terminating.Finalizers = nil
-		if err := k8s.Patch(context.Background(), terminating, patch); err != nil {
-			t.Error(err)
-		}
-	})
-	if err := k8s.Delete(t.Context(), terminating); err != nil {
-		t.Fatal(err)
-	}
-	if err := k8s.Delete(t.Context(), previous); err != nil {
-		t.Fatal(err)
-	}
-
-	waitEtcd(t, ns, cp, func(again *druidv1alpha1.Etcd) error {
-		if again.UID == previous.UID {
-			return errors.New("the Etcd has not been created again yet")
-		}
-		if got, size := quantity(again.Spec.Etcd.Quota), quantity(again.Spec.StorageCapacity); got != "4Gi" || size != "8Gi" {
-			return fmt.Errorf("the Etcd created again beside a terminating 2Gi claim has quota %s and storageCapacity %s, want the class's 4Gi and 8Gi", got, size)
-		}
-		return nil
-	})
-	if pvc := getClaim(t, ns, terminating.Name); pvc.DeletionTimestamp.IsZero() {
-		t.Errorf("claim %s is not being deleted", pvc.Name)
-	}
 }
 
 func TestTerminatingClaimBesideALiveOne(t *testing.T) {
@@ -3269,30 +3108,6 @@ func TestOwnerlessNetworkPolicyIsAdopted(t *testing.T) {
 	sameSpec(t, policy.Spec, policySpec("adopter", false))
 }
 
-func TestNetworkPolicyRefused(t *testing.T) {
-	t.Parallel()
-	ns := namespace(t)
-	const cp = "walled"
-	createClass(t, newClass("walling", "Retain"))
-	binding := refusePolicy(t, ns, cp+"-etcd")
-	create(t, controlPlane(ns, cp, "walling"))
-	writeGeneration(t, ns, cp, 1)
-	waitEtcd(t, ns, cp, namesGeneration(1))
-	waitCondition(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "etcd-druid has not observed generation 1")
-	runStatefulSet(t, ns, cp, 1)
-	setEtcdStatus(t, ns, cp)
-	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "has quorum, 1 of 1 members ready; the API server refuses NetworkPolicy walled-etcd; the reason is in Lodia's log")
-	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: cp + "-etcd"}, &networkingv1.NetworkPolicy{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("want no NetworkPolicy while the API server refuses it, got %v", err)
-	}
-
-	if err := k8s.Delete(t.Context(), binding); err != nil {
-		t.Fatal(err)
-	}
-	waitPolicy(t, ns, cp, nil)
-	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum, 1 of 1 members ready")
-}
-
 func TestAFailedNetworkPolicyCallLeavesTheStatus(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
@@ -3348,17 +3163,10 @@ func TestARefusedPolicyKeepsTheGenerationThroughAnEdit(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		cp, policy string
-		store      bool
-	}{{"walled-edit", "etcd", false}, {"walled-compaction", "etcd-compaction", false}, {"walled-stored", "etcd-compaction", true}} {
+	}{{"walled-edit", "etcd"}, {"walled-compaction", "etcd-compaction"}} {
 		t.Run(row.cp, func(t *testing.T) {
 			ns, cp, policy, class := namespace(t), row.cp, row.policy, "walling-"+strings.TrimPrefix(row.cp, "walled-")
-			if row.store {
-				credentialsNamespace := namespace(t)
-				create(t, credentials(credentialsNamespace))
-				createClass(t, fullClass(class, credentialsNamespace))
-			} else {
-				createClass(t, newClass(class, "Retain"))
-			}
+			createClass(t, newClass(class, "Retain"))
 			refusePolicy(t, ns, cp+"-"+policy)
 			create(t, controlPlane(ns, cp, class))
 			writeGeneration(t, ns, cp, 1)

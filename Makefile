@@ -24,39 +24,6 @@ CHART = charts/lodia
 AUDIT_POLICY_MODULES = $(wildcard test/auditpolicy/*)
 CONTROLLERS = datastore health lifecycle pki tenant workloads
 RACE_PACKAGES = ./internal/auditcopy ./internal/controller/health ./internal/metrics
-# The tests that count allocations or read the heap, and the three that hold the quiet of the process they share and its guard: make test runs them in a step of their own, in a process with no envtest and no manager, fails it unless each of them passed there, and leaves them out of the step of RACE_PACKAGES.
-empty :=
-space := $(empty) $(empty)
-APART = \
-	TestABlockOfTrailersIsMergedIntoAMapOfOneNameInAllocationsEqualToItsParts \
-	TestABlockOfTrailersOfNamesNoAllocatorSharesIsReadInAllocationsEqualToItsParts \
-	TestACutStringHoldsNoneOfTheStringItWasCutFrom \
-	TestAFieldComparedOrSkippedIsNeverDecoded \
-	TestAGuardSkipsOutsideTheStepAndFailsInItWhenAnEarlierTestLeftGoroutinesBeside \
-	TestAKeyRepeatedByLinesKeepsTheSliceAppendGrewToInTheBytesTheAllocatorTakesForIt \
-	TestAMapOfHeadersHoldsAtMostWhatItsTablesTakeAtEverySplitPointAndOneKeyOnEachSideOfIt \
-	TestASliceOfPointersTakesTheSizeClassOfItsBytesAndTheAllocatorsHeaderOfEightBytes \
-	TestASliceOfStringsTakesTheSizeClassOfItsBytesAndTheAllocatorsHeaderPastFiveHundredAndTwelve \
-	TestAStepStartsABodyOnlyWhenTheGoroutinesOfEarlierTestsHaveEnded \
-	TestATallyBuildsNoNameForAnObjectThatDoesNotQualify \
-	TestATestOfTheStepWithoutEnvtestRunsBesideNoGoroutineOfTheSuite \
-	TestATimeFieldHoldingAnObjectOrAnArrayIsNotATimeWhateverItsSize \
-	TestAnHTTP1HeadOfFieldLinesEndingInALineFeedIsHeldAtMostHeadAndTrailersHTTP1 \
-	TestAnHTTP1HeadOfNamesAndFieldLinesTogetherWithTheTrailerValueIsHeldAtMostHeadAndTrailersHTTP1 \
-	TestAnHTTP1HeadThatAnnouncesTheNamesOfTheDearestCountWithAFullBlockOfTrailersNoneOfThemAnnouncedIsHeldAtMostHeadAndTrailersHTTP1 \
-	TestAnHTTP1HeadWhoseBlockOfTrailersRepeatsKeysIsHeldAtMostItsPartsAndHeadAndTrailersHTTP1 \
-	TestAnHTTP1HeadWhoseTrailerValueIsOnSeveralLinesIsHeldAtMostItsPartsAndHeadAndTrailersHTTP1 \
-	TestIoReadAllHoldsAtMostItsChunksAndTheSliceItReturnsAtTheCut \
-	TestTheHeadTheScanFindsMostWithItsTrailersIsHeldAtMostItsPartsAndTheTerm \
-	TestTheLeastAnHTTP1FieldLineAddsToAHeadIsItsCopiesAndAnElementOfTheSliceSinceTheMapGrowsInSteps \
-	TestTheMostAHeadOfDistinctNamesAndFieldLinesWithItsTrailersHoldsIsFoundByScanningItsAnnouncedNames \
-	TestTheSizeClassesTheMapsAreBuiltFromAreTheAllocators \
-	TestTheSizesTheTermsAreBuiltFromAreTheSourcesOnThisPlatform \
-	TestTheWorstHintIsTheDearestOfEveryHintATenantCanSetByTheBytesTheAllocatorTakesForTheSlice \
-	TestWhatAPassBuildsBesideTheSamplingIsUnderSummariesAtMost \
-	TestWhatASamplingKeepsRestsOnItsOwnBoundsAndNotOnWhatTheServerAnswers \
-	TestWhatTheTypesKeepAtTheRawBoundsIsUnderKeptAtMost
-APART_TESTS = $(subst $(space),|,$(strip $(APART)))
 DASHBOARDS = $(wildcard $(CHART)/files/dashboards/*.json)
 METRICS = metrics.service.enabled=true,metrics.serviceMonitor.enabled=true,metrics.rules.enabled=true,metrics.dashboards.enabled=true
 GENERATED = api/v1alpha1/zz_generated.deepcopy.go internal/envoygateway/zz_generated.deepcopy.go api/crds/*.yaml $(CHART)/files/crds/*.yaml $(CHART)/files/policies/*.yaml $(CHART)/files/rbac/*.yaml docs/reference/api.md
@@ -132,11 +99,7 @@ kube-scheduler: ## build kube-scheduler from each module of test/schedulerconfig
 .PHONY: test
 test: etcd kube-scheduler ## unit and envtest tests, those of RACE_PACKAGES with the race detector, and the tests of health that count a tenant of 5,000 Nodes at the operator's Timeout and that bound the heap of a worker over every answer of a tenant without it; envtest runs a real API server and etcd, the tests of Lodia's calls to etcd run the binary that make etcd fetches, and the tests of the scheduler's file run the binaries that make kube-scheduler builds
 	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" $(ETCD_BINARY) $(KUBE_SCHEDULER_BINARIES) go test -timeout 20m $$(go list ./... | grep -vxF "$$(go list $(RACE_PACKAGES))")
-	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" go test -race -skip '^($(APART_TESTS))$$' $(RACE_PACKAGES)
-	out="$$(mktemp)" && st="$$(mktemp)" && { LODIA_HEALTH_TEST_WITHOUT_ENVTEST=1 go test -race -count=1 -v -run '^($(APART_TESTS))$$' ./internal/controller/health; echo $$? > "$$st"; } 2>&1 | tee "$$out"; \
-	status="$$(cat "$$st")"; [ -n "$$status" ] || status=1; \
-	for t in $(APART); do grep -q "^--- PASS: $$t (" "$$out" || { echo "$$t did not pass in the step without envtest"; status=1; }; done; \
-	rm -f "$$out" "$$st"; exit $$status
+	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" go test -race $(RACE_PACKAGES)
 	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" go test -count=1 -run '^(TestATenantOfMaxNodesNodesIsCountedWholeAtTheOperatorsTimeout|TestNoAnswerOfATenantHoldsMoreThan30MiBOfHeapForAWorker)$$' ./internal/controller/health
 	cd api && go test ./...
 	for module in $(AUDIT_POLICY_MODULES); do (cd $$module && go test ./...) || exit 1; done

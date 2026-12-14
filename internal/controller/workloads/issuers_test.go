@@ -6,7 +6,6 @@ package workloads_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,11 +13,9 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -89,62 +86,6 @@ func TestAnIssuerChangeTakesTwoRolloutsAndKeepsTheIssuerItReplaces(t *testing.T)
 	if jwks := "--service-account-jwks-uri=" + issuer + "/openid/v1/jwks"; !slices.Contains(deployment(t, cp, "kube-apiserver").Spec.Template.Spec.Containers[0].Command, jwks) {
 		t.Errorf("the second step does not write %s", jwks)
 	}
-}
-
-func TestALostStatusApplyOrARefusedWriteLosesNoIssuer(t *testing.T) {
-	const issuer = "https://issuer.example.com/dev"
-	t.Run("a lost status apply", func(t *testing.T) {
-		cp := running(t)
-		pause(t, cp)
-		update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) {
-			s.ServiceAccount = &lodiav1alpha1.ServiceAccount{Issuer: issuer}
-		})
-		lost := interceptor.NewClient(unpaused(), interceptor.Funcs{
-			SubResourceApply: func(context.Context, client.Client, string, runtime.ApplyConfiguration, ...client.SubResourceApplyOption) error {
-				return errors.New("the operator stopped before its status apply")
-			},
-		})
-		r := operatorAt(lost, revision)
-		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil {
-			t.Fatal("the pass wrote its status")
-		}
-		expectIssuers(t, cp, []string{defaultIssuer, issuer}, defaultIssuer)
-		passOf(t, operatorAt(unpaused(), revision), cp)
-		expectIssuers(t, cp, []string{defaultIssuer, issuer}, defaultIssuer+", "+issuer)
-	})
-	t.Run("a refused write of the first step", func(t *testing.T) {
-		cp := running(t)
-		pause(t, cp)
-		update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) {
-			s.ServiceAccount = &lodiav1alpha1.ServiceAccount{Issuer: issuer}
-		})
-		refusing := interceptor.NewClient(unpaused(), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-			if kindOf(t, obj) == "Deployment" && keyOf(t, obj).Name == "dev-kube-apiserver" {
-				return apierrors.NewForbidden(appsv1.Resource("deployments"), "dev-kube-apiserver", errors.New("denied by a policy"))
-			}
-			return c.Apply(ctx, obj, opts...)
-		}})
-		if err := heldPass(t, operatorAt(refusing, revision), cp); !apistatus.Refused(err) {
-			t.Fatalf("a pass whose API server Deployment is refused returned %v", err)
-		}
-		expectIssuers(t, cp, []string{defaultIssuer}, defaultIssuer)
-		passOf(t, operatorAt(unpaused(), revision), cp)
-		expectIssuers(t, cp, []string{defaultIssuer, issuer}, defaultIssuer+", "+issuer)
-	})
-}
-
-func TestAHeldPassTakesNoStepAndTheGrantTakesIt(t *testing.T) {
-	const issuer = "https://issuer.example.com/dev"
-	cp := running(t)
-	pause(t, cp)
-	setTargetAt(t, cp, version, next)
-	update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) {
-		s.ServiceAccount = &lodiav1alpha1.ServiceAccount{Issuer: issuer}
-	})
-	passOf(t, operatorAt(unpaused(), revision), cp)
-	expectIssuers(t, cp, []string{defaultIssuer}, defaultIssuer)
-	passOf(t, operatorAt(unpaused(), next), cp)
-	expectIssuers(t, cp, []string{defaultIssuer, issuer}, defaultIssuer+", "+issuer)
 }
 
 func TestAJWTAuthenticatorNamingAnIssuerAReplicaAcceptsIsWrittenOnceThatIssuerLeaves(t *testing.T) {

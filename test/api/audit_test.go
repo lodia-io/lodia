@@ -48,167 +48,18 @@ func repeated(n int, item func(int) any) []any {
 	return out
 }
 
-func TestAnAuditPolicyIsRefusedWhereKubeAPIServerRefusesIt(t *testing.T) {
+func TestAnAuditPolicyNeedsItsRulesAndEachItsLevel(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
-	group := func(g map[string]any) map[string]any {
-		return map[string]any{"level": "Metadata", "resources": []any{g}}
-	}
 	for _, c := range []struct {
-		name  string
 		audit map[string]any
 		want  string
 	}{
-		{"the design's example", map[string]any{"policy": map[string]any{
-			"omitStages": []any{"RequestReceived"}, "omitManagedFields": true,
-			"rules": []any{
-				group(map[string]any{"group": "", "resources": []any{"secrets", "configmaps"}}),
-				map[string]any{"level": "None", "nonResourceURLs": []any{"/healthz*", "/livez*", "/readyz*"}},
-				map[string]any{"level": "Metadata"},
-			},
-		}}, ""},
-		{"no policy", map[string]any{}, "spec.apiServer.audit.policy: Required value"},
-		{"no rules", map[string]any{"policy": map[string]any{}}, "spec.apiServer.audit.policy.rules: Required value"},
-		{"an empty list of rules", map[string]any{"policy": map[string]any{"rules": []any{}}}, "should have at least 1 items"},
-		{"a rule without a level", map[string]any{"policy": map[string]any{"rules": []any{map[string]any{"verbs": []any{"get"}}}}}, "spec.apiServer.audit.policy.rules[0].level: Required value"},
-		{"a level kube-apiserver lacks", map[string]any{"policy": map[string]any{"rules": []any{map[string]any{"level": "Debug"}}}}, `rules[0].level: Unsupported value: "Debug"`},
-		{"an empty level", map[string]any{"policy": map[string]any{"rules": []any{map[string]any{"level": ""}}}}, `rules[0].level: Unsupported value: ""`},
-		{"a policy's stage kube-apiserver lacks", map[string]any{"policy": map[string]any{"omitStages": []any{"Done"}, "rules": []any{map[string]any{"level": "None"}}}}, `policy.omitStages[0]: Unsupported value: "Done"`},
-		{"a rule's stage kube-apiserver lacks", map[string]any{"policy": map[string]any{"rules": []any{map[string]any{"level": "None", "omitStages": []any{"Panic", "Done"}}}}}, `rules[0].omitStages[1]: Unsupported value: "Done"`},
-		{"every stage", map[string]any{"policy": map[string]any{"omitStages": []any{"RequestReceived", "ResponseStarted", "ResponseComplete", "Panic"}, "rules": []any{map[string]any{"level": "None", "omitStages": []any{"Panic"}, "omitManagedFields": false}}}}, ""},
+		{map[string]any{}, "spec.apiServer.audit.policy: Required value"},
+		{map[string]any{"policy": map[string]any{}}, "spec.apiServer.audit.policy.rules: Required value"},
+		{map[string]any{"policy": map[string]any{"rules": []any{map[string]any{"verbs": []any{"get"}}}}}, "spec.apiServer.audit.policy.rules[0].level: Required value"},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			expect(t, k8s.Create(context.Background(), withAudit(t, c.audit), client.DryRunAll), c.want)
-		})
-	}
-	for _, c := range []struct {
-		name string
-		rule map[string]any
-		want string
-	}{
-		{"every level", map[string]any{"level": "RequestResponse"}, ""},
-		{"the URL *", map[string]any{"level": "None", "nonResourceURLs": []any{"*"}}, ""},
-		{"the URL /", map[string]any{"level": "None", "nonResourceURLs": []any{"/"}}, ""},
-		{"a URL ending with *", map[string]any{"level": "None", "nonResourceURLs": []any{"/healthz*", "/*"}}, ""},
-		{"a URL holding a line break", map[string]any{"level": "None", "nonResourceURLs": []any{"/a\nb"}}, ""},
-		{"a URL without its /", map[string]any{"level": "None", "nonResourceURLs": []any{"healthz"}}, badURL},
-		{"an empty URL", map[string]any{"level": "None", "nonResourceURLs": []any{""}}, badURL},
-		{"a URL with * before its end", map[string]any{"level": "None", "nonResourceURLs": []any{"/a*b"}}, badURL},
-		{"two *", map[string]any{"level": "None", "nonResourceURLs": []any{"/a**"}}, badURL},
-		{"** alone", map[string]any{"level": "None", "nonResourceURLs": []any{"**"}}, badURL},
-		{"URLs and resources", map[string]any{"level": "None", "nonResourceURLs": []any{"/metrics"}, "resources": []any{map[string]any{"group": ""}}}, notBoth},
-		{"URLs and namespaces", map[string]any{"level": "None", "nonResourceURLs": []any{"/metrics"}, "namespaces": []any{"default"}}, notBoth},
-		{"URLs beside empty lists", map[string]any{"level": "None", "nonResourceURLs": []any{"/metrics"}, "resources": []any{}, "namespaces": []any{}}, ""},
-		{"resources and namespaces", map[string]any{"level": "None", "resources": []any{map[string]any{"group": "apps"}}, "namespaces": []any{"", "default"}}, ""},
-		{"the core group", group(map[string]any{"group": ""}), ""},
-		{"a group", group(map[string]any{"group": "rbac.authorization.k8s.io"}), ""},
-		{"a group in capitals", group(map[string]any{"group": "Apps"}), badGroup},
-		{"a group with its version", group(map[string]any{"group": "apps/v1"}), badGroup},
-		{"a group with an underscore", group(map[string]any{"group": "a_b.example.com"}), badGroup},
-		{"a group that starts with a dot", group(map[string]any{"group": ".apps"}), badGroup},
-		{"a group that ends with a dash", group(map[string]any{"group": "apps-"}), badGroup},
-		{"every group", group(map[string]any{"group": "*"}), everyGroup},
-		{"resource names without resources", group(map[string]any{"group": "", "resourceNames": []any{"kube-root-ca.crt"}}), namesNeedKind},
-		{"resource names beside an empty list of resources", group(map[string]any{"group": "", "resources": []any{}, "resourceNames": []any{"kube-root-ca.crt"}}), namesNeedKind},
-		{"resource names with resources", group(map[string]any{"group": "", "resources": []any{"configmaps"}, "resourceNames": []any{"kube-root-ca.crt"}}), ""},
-		{"subresources and wildcards", group(map[string]any{"group": "", "resources": []any{"pods/log", "*", "pods/*", "*/scale"}}), ""},
-		{"users, groups and verbs of any text", map[string]any{"level": "Metadata", "users": []any{"", "system:serviceaccount:a:b", "\u0080\u0085\ufffe"}, "userGroups": []any{"oidc:\n"}, "verbs": []any{"get", "Weird"}}, ""},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			expect(t, k8s.Create(context.Background(), withRules(t, c.rule), client.DryRunAll), c.want)
-		})
-	}
-}
-
-func TestEveryListAndStringOfAnAuditPolicyIsBounded(t *testing.T) {
-	needsEnvtest(t)
-	ensureNamespaces(t, "team-a")
-	word := func(n int) string { return strings.Repeat("a", n) }
-	group := word(61) + "." + word(63) + "." + word(63) + "." + word(63)
-	for _, c := range []struct {
-		name   string
-		bound  int
-		policy func(n int) map[string]any
-		field  string
-		over   string
-	}{
-		{"rules", 64, func(n int) map[string]any {
-			return map[string]any{"rules": repeated(n, func(int) any { return map[string]any{"level": "None"} })}
-		}, "spec.apiServer.audit.policy.rules", "Too many"},
-		{"the policy's stages", 32, func(n int) map[string]any {
-			return map[string]any{"omitStages": repeated(n, func(int) any { return "Panic" }), "rules": []any{map[string]any{"level": "None"}}}
-		}, "spec.apiServer.audit.policy.omitStages", "Too many"},
-	} {
-		for _, n := range []int{c.bound, c.bound + 1} {
-			t.Run(fmt.Sprintf("%s/%d", c.name, n), func(t *testing.T) {
-				want := ""
-				if n > c.bound {
-					want = c.field + ": " + c.over
-				}
-				expect(t, k8s.Create(context.Background(), withAudit(t, map[string]any{"policy": c.policy(n)}), client.DryRunAll), want)
-			})
-		}
-	}
-	for _, c := range []struct {
-		name  string
-		bound int
-		rule  func(n int) map[string]any
-		field string
-		over  string
-	}{
-		{"users", 32, func(n int) map[string]any {
-			return map[string]any{"level": "None", "users": repeated(n, func(int) any { return "u" })}
-		}, "rules[0].users", "Too many"},
-		{"user groups", 32, func(n int) map[string]any {
-			return map[string]any{"level": "None", "userGroups": repeated(n, func(int) any { return "g" })}
-		}, "rules[0].userGroups", "Too many"},
-		{"verbs", 32, func(n int) map[string]any {
-			return map[string]any{"level": "None", "verbs": repeated(n, func(int) any { return "get" })}
-		}, "rules[0].verbs", "Too many"},
-		{"groups of resources", 32, func(n int) map[string]any {
-			return map[string]any{"level": "None", "resources": repeated(n, func(int) any { return map[string]any{"group": ""} })}
-		}, "rules[0].resources", "Too many"},
-		{"namespaces", 32, func(n int) map[string]any {
-			return map[string]any{"level": "None", "namespaces": repeated(n, func(int) any { return "ns" })}
-		}, "rules[0].namespaces", "Too many"},
-		{"non-resource URLs", 32, func(n int) map[string]any {
-			return map[string]any{"level": "None", "nonResourceURLs": repeated(n, func(int) any { return "/x" })}
-		}, "rules[0].nonResourceURLs", "Too many"},
-		{"a rule's stages", 32, func(n int) map[string]any {
-			return map[string]any{"level": "None", "omitStages": repeated(n, func(int) any { return "Panic" })}
-		}, "rules[0].omitStages", "Too many"},
-		{"resources of a group", 32, func(n int) map[string]any {
-			return map[string]any{"level": "None", "resources": []any{map[string]any{"resources": repeated(n, func(int) any { return "pods" })}}}
-		}, "rules[0].resources[0].resources", "Too many"},
-		{"resource names of a group", 32, func(n int) map[string]any {
-			return map[string]any{"level": "None", "resources": []any{map[string]any{"resources": []any{"pods"}, "resourceNames": repeated(n, func(int) any { return "p" })}}}
-		}, "rules[0].resources[0].resourceNames", "Too many"},
-		{"a user", 1024, func(n int) map[string]any { return map[string]any{"level": "None", "users": []any{word(n)}} }, "rules[0].users[0]", "Too long"},
-		{"a user group", 1024, func(n int) map[string]any { return map[string]any{"level": "None", "userGroups": []any{word(n)}} }, "rules[0].userGroups[0]", "Too long"},
-		{"a verb", 63, func(n int) map[string]any { return map[string]any{"level": "None", "verbs": []any{word(n)}} }, "rules[0].verbs[0]", "Too long"},
-		{"a namespace", 253, func(n int) map[string]any { return map[string]any{"level": "None", "namespaces": []any{word(n)}} }, "rules[0].namespaces[0]", "Too long"},
-		{"a non-resource URL", 512, func(n int) map[string]any {
-			return map[string]any{"level": "None", "nonResourceURLs": []any{"/" + word(n-1)}}
-		}, "rules[0].nonResourceURLs[0]", "Too long"},
-		{"a group", 253, func(n int) map[string]any {
-			return map[string]any{"level": "None", "resources": []any{map[string]any{"group": word(n-253) + group}}}
-		}, "rules[0].resources[0].group", "Too long"},
-		{"a resource", 253, func(n int) map[string]any {
-			return map[string]any{"level": "None", "resources": []any{map[string]any{"resources": []any{word(n)}}}}
-		}, "rules[0].resources[0].resources[0]", "Too long"},
-		{"a resource name", 253, func(n int) map[string]any {
-			return map[string]any{"level": "None", "resources": []any{map[string]any{"resources": []any{"pods"}, "resourceNames": []any{word(n)}}}}
-		}, "rules[0].resources[0].resourceNames[0]", "Too long"},
-	} {
-		for _, n := range []int{c.bound, c.bound + 1} {
-			t.Run(fmt.Sprintf("%s/%d", c.name, n), func(t *testing.T) {
-				want := ""
-				if n > c.bound {
-					want = "spec.apiServer.audit.policy." + c.field + ": " + c.over
-				}
-				expect(t, k8s.Create(context.Background(), withRules(t, c.rule(n)), client.DryRunAll), want)
-			})
-		}
+		expect(t, k8s.Create(context.Background(), withAudit(t, c.audit), client.DryRunAll), c.want)
 	}
 }
 

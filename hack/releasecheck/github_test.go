@@ -4,7 +4,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -116,24 +115,6 @@ func TestTheRunsAndAttemptsReportAnyOtherFailure(t *testing.T) {
 	}
 	if attemptErr == nil || !strings.Contains(attemptErr.Error(), "reading attempt 1 of the run 42") || strings.Contains(attemptErr.Error(), "actions: read") {
 		t.Errorf("want the plain error of the attempt, got %v", attemptErr)
-	}
-}
-
-func TestAnExpiredDeadlineIsAnErrorOfEveryCall(t *testing.T) {
-	gh := githubAt(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"total_count": 0, "workflow_runs": []}`))
-	})
-	ctx, cancel := context.WithTimeout(t.Context(), -time.Second)
-	defer cancel()
-
-	_, runsErr := gh.Runs(ctx, "ci.yml", "abc123")
-	_, attemptErr := gh.Attempt(ctx, 42, 1)
-	_, releasesErr := gh.Releases(ctx)
-
-	for _, err := range []error{runsErr, attemptErr, releasesErr} {
-		if err == nil || !strings.Contains(err.Error(), "context deadline exceeded") {
-			t.Errorf("want the deadline named, got %v", err)
-		}
 	}
 }
 

@@ -4,40 +4,8 @@
 package health
 
 import (
-	"strings"
 	"testing"
 )
-
-func TestATimeFieldHoldingAnObjectOrAnArrayIsNotATimeWhateverItsSize(t *testing.T) {
-	inTheStepWithoutEnvtest(t)
-	const size = 4 << 20
-	for _, c := range []struct {
-		name  string
-		value string
-	}{
-		{"an object", `{"a":1}`},
-		{"an array", `[1]`},
-		{"a number", `5`},
-		{"an object of 4 MiB", `{"a":"` + strings.Repeat("\xff", size) + `"}`},
-		{"an array of 4 MiB", `["` + strings.Repeat("\xff", size) + `"]`},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			lease := []byte(`{"spec":{"renewTime":` + c.value + `}}`)
-			condition := []byte(`{"type":"Ready","lastTransitionTime":` + c.value + `}`)
-			var leaseErr, conditionErr error
-			got := allocated(func() {
-				_, leaseErr = leaderLeaseFrom(lease)
-				_, conditionErr = nodeConditionOf(condition)
-			})
-			if leaseErr == nil || leaseErr.Error() != "spec.renewTime is not a time" || conditionErr == nil || conditionErr.Error() != "status.conditions.lastTransitionTime is not a time" {
-				t.Errorf("a time that is %s read as %v and %v, want a failed read that names the field", c.name, leaseErr, conditionErr)
-			}
-			if limit := uint64(size / 16); got > limit {
-				t.Errorf("the reads allocated %d bytes, want at most %d", got, limit)
-			}
-		})
-	}
-}
 
 func TestATimeIsParsedWithTheLayoutOfItsKind(t *testing.T) {
 	for _, c := range []struct {

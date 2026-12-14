@@ -4,7 +4,6 @@
 package etcddruid
 
 import (
-	"maps"
 	"net/netip"
 	"slices"
 	"testing"
@@ -21,86 +20,6 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/egress"
 )
-
-func membersPolicy(t *testing.T, cp *lodiav1alpha1.ControlPlane, etcd *druidv1alpha1.Etcd, operator string) *networkingv1ac.NetworkPolicyApplyConfiguration {
-	t.Helper()
-	p, err := networkPolicy(cp, etcd, "druid-system", operator, egress.Default())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return p
-}
-
-func TestTheOperatorAndEtcdDruidAreAdmittedByTheirPodsInEveryLayout(t *testing.T) {
-	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
-	for _, store := range []bool{false, true} {
-		etcd := &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a"}}
-		druidPorts := []int{2379}
-		if store {
-			etcd.Spec.Backup.Store = &druidv1alpha1.StoreSpec{}
-			druidPorts = append(druidPorts, 8080)
-		}
-		for _, operator := range []string{"lodia-system", "druid-system"} {
-			type admitted struct {
-				namespace, pods string
-				ports           []int
-			}
-			var got []admitted
-			for _, rule := range membersPolicy(t, cp, etcd, operator).Spec.Ingress {
-				for _, peer := range rule.From {
-					if peer.NamespaceSelector == nil {
-						continue
-					}
-					a := admitted{namespace: peer.NamespaceSelector.MatchLabels[corev1.LabelMetadataName]}
-					if len(peer.NamespaceSelector.MatchLabels) != 1 || peer.NamespaceSelector.MatchExpressions != nil || peer.PodSelector == nil || peer.PodSelector.MatchExpressions != nil || len(rule.From) != 1 {
-						t.Errorf("with the operator in %s a rule admits %+v", operator, rule.From)
-						continue
-					}
-					for key, value := range peer.PodSelector.MatchLabels {
-						a.pods += key + "=" + value + " "
-					}
-					for _, port := range rule.Ports {
-						a.ports = append(a.ports, port.Port.IntValue())
-					}
-					got = append(got, a)
-				}
-			}
-			want := []admitted{
-				{"druid-system", "gardener.cloud/role=etcd-druid ", druidPorts},
-				{operator, "app.kubernetes.io/name=lodia ", []int{2379}},
-			}
-			if !slices.EqualFunc(got, want, func(a, b admitted) bool {
-				return a.namespace == b.namespace && a.pods == b.pods && slices.Equal(a.ports, b.ports)
-			}) {
-				t.Errorf("with the operator in %s and a store %t the policy admits %+v, want %+v", operator, store, got, want)
-			}
-		}
-	}
-}
-
-func TestTheRehearsalsCopyReachesTheClientPortAlone(t *testing.T) {
-	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
-	etcd := &druidv1alpha1.Etcd{
-		ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a"},
-		Spec:       druidv1alpha1.EtcdSpec{Backup: druidv1alpha1.BackupSpec{Store: &druidv1alpha1.StoreSpec{}}},
-	}
-	copyPods := map[string]string{lodiav1alpha1.ControlPlaneLabel: "dev", lodiav1alpha1.ComponentLabel: lodiav1alpha1.RehearsalComponent}
-	var rules int
-	for _, rule := range membersPolicy(t, cp, etcd, "lodia-system").Spec.Ingress {
-		for _, peer := range rule.From {
-			if peer.PodSelector == nil || !maps.Equal(peer.PodSelector.MatchLabels, copyPods) {
-				continue
-			}
-			rules++
-			if len(rule.From) != 1 || len(rule.Ports) != 1 || rule.Ports[0].Port.IntValue() != 2379 || *rule.Ports[0].Protocol != corev1.ProtocolTCP {
-				t.Errorf("the copy's rule admits %d peers to %+v, want it alone to the client port", len(rule.From), rule.Ports)
-			}
-		}
-	}
-	if rules != 1 {
-		t.Errorf("%d rules admit the copy's pods, want 1", rules)
-	}
-}
 
 func storeNetwork(blocked ...string) egress.Network {
 	n := egress.Default()

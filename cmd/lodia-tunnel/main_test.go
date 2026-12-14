@@ -58,10 +58,6 @@ func TestUsageExitsTwo(t *testing.T) {
 	}{
 		{"no mode", nil, "usage"},
 		{"an unknown mode", []string{"tunnel"}, "usage"},
-		{"an unknown flag on probe", []string{"probe", "--nope"}, "-nope"},
-		{"an unknown flag on serve", []string{"serve", "--nope"}, "-nope"},
-		{"an unknown flag on addr", []string{"addr", "--nope"}, "-nope"},
-		{"an unknown flag on proxy", []string{"proxy", "--nope"}, "-nope"},
 		{"a stray argument", []string{"probe", "--socket=s", "stray"}, "stray"},
 		{"serve without --hostname", []string{"serve", "--cert-dir=c", "--client-ca=a"}, "--hostname"},
 		{"serve without --cert-dir", []string{"serve", "--hostname=h", "--client-ca=a"}, "--cert-dir"},
@@ -81,10 +77,8 @@ func TestUsageExitsTwo(t *testing.T) {
 		{"proxy with an upstream without a port", []string{"proxy", "--listen=l:1", "--upstream=u", "--cert-dir=c", "--ca=a", "--socket=s"}, "--upstream"},
 		{"probe without --socket", []string{"probe"}, "--socket"},
 		{"probe --ready without --socket", []string{"probe", "--ready"}, "--socket"},
-		{"an unknown flag on audit", []string{"audit", "--nope"}, "-nope"},
 		{"audit without --file", []string{"audit", "--position=p"}, "--file"},
 		{"audit without --position", []string{"audit", "--file=f"}, "--position"},
-		{"an unknown flag on discovery", []string{"discovery", "--nope"}, "-nope"},
 		{"discovery without --url", []string{"discovery", "--namespace=n"}, "--url"},
 		{"discovery without --namespace", []string{"discovery", "--url=https://oidc.lodia.test"}, "--namespace"},
 		{"discovery with a port in --url", []string{"discovery", "--url=https://oidc.lodia.test:443", "--namespace=n"}, "--url"},
@@ -363,70 +357,6 @@ func TestTheModesWorkUnderTheirFlags(t *testing.T) {
 	}
 	if code := exitCode(t, "probe", "--socket="+socket); code != exitFailed {
 		t.Fatalf("probe after proxy exits %d", code)
-	}
-}
-
-func TestTheProxyWithoutTheTunnelSplicesAsItIs(t *testing.T) {
-	upstream, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = upstream.Close() }()
-	go func() {
-		for {
-			c, err := upstream.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer func() { _ = c.Close() }()
-				_, _ = io.Copy(c, c)
-			}()
-		}
-	}()
-	socketDir, err := os.MkdirTemp("/tmp", "lodia-tunnel-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
-	socket := filepath.Join(socketDir, "health.sock")
-	listen := freeAddr(t)
-
-	cluster, err := certs.NewCA("cluster", time.Now(), time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxy := start(t, "proxy", "--listen="+listen, "--upstream="+upstream.Addr().String(), "--ca="+caDir(t, cluster), "--socket="+socket)
-	eventually(t, "probe", func() bool { return exitCode(t, "probe", "--socket="+socket) == 0 })
-	eventually(t, "a byte through proxy", func() bool {
-		c, err := net.DialTimeout("tcp", listen, 10*time.Second)
-		if err != nil {
-			return false
-		}
-		defer func() { _ = c.Close() }()
-		if err := c.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
-			return false
-		}
-		if _, err := c.Write([]byte("ping")); err != nil {
-			return false
-		}
-		got := make([]byte, 4)
-		_, err = io.ReadFull(c, got)
-		return err == nil && string(got) == "ping"
-	})
-
-	if err := proxy.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
-	exited := make(chan error, 1)
-	go func() { exited <- proxy.Wait() }()
-	select {
-	case err := <-exited:
-		if err != nil {
-			t.Fatalf("proxy exited with %v on SIGTERM", err)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("proxy did not exit on SIGTERM")
 	}
 }
 

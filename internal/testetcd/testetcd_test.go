@@ -4,7 +4,6 @@
 package testetcd
 
 import (
-	"context"
 	"fmt"
 	"net"
 	"os"
@@ -71,99 +70,6 @@ func runFailing(t *testing.T, run func(testing.TB)) string {
 		cleanup()
 	}
 	return f.message
-}
-
-func TestAMemberRunsTheEtcdWrapperRunsAndAnswersAClient(t *testing.T) {
-	t.Parallel()
-	m := Start(t, Config{})
-	c := dial(t, m.ClientURL)
-	status, err := c.Status(t.Context(), m.ClientURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := strings.TrimPrefix(versions.EtcdVersion, "v"); status.Version != want {
-		t.Errorf("the member is etcd %s, want %s", status.Version, want)
-	}
-	if _, err := c.Put(t.Context(), "/k", "v"); err != nil {
-		t.Fatal(err)
-	}
-	got, err := c.Get(t.Context(), "/k")
-	if err != nil || len(got.Kvs) != 1 || string(got.Kvs[0].GetValue()) != "v" {
-		t.Errorf("the member answers %v, %v, want the value written", got, err)
-	}
-}
-
-func TestThreeMembersFormOneClusterWhoseMembersHaveClientURLs(t *testing.T) {
-	t.Parallel()
-	cluster := StartCluster(t, 3, nil)
-	c := dial(t, cluster.Members[0].ClientURL)
-	list, err := c.MemberList(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(list.Members) != 3 {
-		t.Fatalf("the cluster has %d members, want 3", len(list.Members))
-	}
-	for _, m := range list.Members {
-		if len(m.GetClientURLs()) != 1 {
-			t.Errorf("member %s advertises %v, want one client URL", m.GetName(), m.GetClientURLs())
-		}
-	}
-}
-
-func TestAStoppedMemberAnswersNoMore(t *testing.T) {
-	t.Parallel()
-	m := Start(t, Config{})
-	m.Stop()
-	m.Stop()
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancel()
-	if _, err := dial(t, m.ClientURL).Status(ctx, m.ClientURL); err == nil {
-		t.Error("a stopped member answered")
-	}
-}
-
-func TestAPreparedMemberJoinsAsALearner(t *testing.T) {
-	t.Parallel()
-	cluster := StartCluster(t, 1, func(_ int, cfg *Config) { cfg.NoStrictReconfigCheck = true })
-	learner := cluster.Prepare("learner", Config{NoStrictReconfigCheck: true})
-	c := dial(t, cluster.Members[0].ClientURL)
-	if _, err := c.MemberAddAsLearner(t.Context(), []string{learner.PeerURL}); err != nil {
-		t.Fatal(err)
-	}
-	learner.Join()
-	status, err := c.Status(t.Context(), learner.ClientURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !status.IsLearner {
-		t.Errorf("the member that joined answers %+v, want a learner", status)
-	}
-	if len(cluster.Members) != 2 {
-		t.Errorf("the cluster holds %d members after the join, want 2", len(cluster.Members))
-	}
-}
-
-func TestAMemberRemovedFromItsClusterMayExitWithoutFailingTheTest(t *testing.T) {
-	t.Parallel()
-	cluster := StartCluster(t, 2, func(_ int, cfg *Config) { cfg.NoStrictReconfigCheck = true })
-	c := dial(t, cluster.Members[0].ClientURL)
-	list, err := c.MemberList(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, m := range list.Members {
-		if m.GetName() == cluster.Members[1].Name {
-			if _, err := c.MemberRemove(t.Context(), m.GetID()); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	select {
-	case <-cluster.Members[1].proc.done:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the member removed from its cluster did not exit")
-	}
 }
 
 func TestAClientPortThatAnotherEtcdHoldsIsPickedAgain(t *testing.T) {

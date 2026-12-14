@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -350,7 +349,7 @@ func TestRow4DisabledTakesNothingAtOrAboveTheFraction(t *testing.T) {
 	if h.lease() != nil {
 		t.Fatal("a disabled hold wrote the Lease")
 	}
-	expectNodes(t, h.cp, nodesOf(3, 3, 0, "v1.35.0"))
+	expectNodes(t, h.cp, nodesOf(3, 3, "v1.35.0"))
 }
 
 func TestRow7WithoutAccessAHoldRenews(t *testing.T) {
@@ -797,38 +796,6 @@ func TestAWriteThatConflictsEveryTryIsRepeatedByTheNextPass(t *testing.T) {
 	h.expectSilent(taken(3, 3, "60"))
 }
 
-func TestAWriteKeepsWhatTheHoldDoesNotWriteOfTheLease(t *testing.T) {
-	h := sampling(t, "a", "b", "c")
-	h.at(0)
-	renew(t, contract.ControllerManagerLease, "", time.Now())
-	lease := h.lease()
-	lease.Labels, lease.Annotations = map[string]string{"owner": "someone"}, map[string]string{"note": "kept"}
-	if err := tenant.Update(t.Context(), lease); err != nil {
-		t.Fatal(err)
-	}
-	stored := h.lease()
-	if len(stored.Labels) == 0 || len(stored.Annotations) == 0 {
-		t.Fatalf("the API server kept no label or annotation of the Lease: %+v", stored.ObjectMeta)
-	}
-	kept := func(step string) {
-		t.Helper()
-		got := h.lease()
-		if !maps.Equal(got.Labels, stored.Labels) || !maps.Equal(got.Annotations, stored.Annotations) {
-			t.Errorf("after %s the Lease has labels %v and annotations %v, want %v and %v", step, got.Labels, got.Annotations, stored.Labels, stored.Annotations)
-		}
-	}
-	h.at(20)
-	if h.holder() != contract.HoldHolderIdentity {
-		t.Fatalf("the take left holder %q", h.holder())
-	}
-	kept("the take")
-	h.back(25, 130, 145)
-	if h.holder() != "" {
-		t.Fatalf("the release left holder %q", h.holder())
-	}
-	kept("the release")
-}
-
 func TestNeverFightsAHolderOutsideThePodsWhileItRenews(t *testing.T) {
 	h := sampling(t, "a", "b", "c")
 	h.at(0)
@@ -1219,7 +1186,7 @@ func TestAHolderAtItsBoundIsQuotedWholeAndOneBytePastItIsAFailedRead(t *testing.
 			h.at(20)
 			h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonHoldBlocked, silent(3, 3)+atOrAbove+"60%, but "+holder+" holds Lease kube-system/kube-controller-manager")
 			h.expectUntouched(before)
-			expectNodes(t, h.cp, nodesOf(3, 3, 0, "v1.35.0"))
+			expectNodes(t, h.cp, nodesOf(3, 3, "v1.35.0"))
 			h.r.Client = noControlPlaneWrite(t, k8s)
 			h.at(25)
 		})

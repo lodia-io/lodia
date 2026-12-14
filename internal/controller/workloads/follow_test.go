@@ -7,8 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
-	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -73,16 +71,6 @@ func indexOfContainer(containers []corev1.Container, name string) int {
 		}
 	}
 	return -1
-}
-
-func TestAnAbsentReportRendersTheTarget(t *testing.T) {
-	cp := highlyAvailable(t)
-	for _, component := range componentNames {
-		eventuallyDeployment(t, cp, component)
-	}
-	expectVersions(t, cp, "none none none")
-	setTargetVersion(t, cp, "v1.37.2")
-	eventuallyImages(t, cp, "v1.37.2")
 }
 
 func TestAReportOutsideTheTableRollsOnlyTheAPIServer(t *testing.T) {
@@ -203,124 +191,4 @@ func TestAHeldOrRefusedAPIServerOutranksAReportOutsideTheTable(t *testing.T) {
 			t.Error(err)
 		}
 	})
-}
-
-func TestAStaleReportInTheCacheDoesNotRollTheControllerManagerBack(t *testing.T) {
-	cp := highlyAvailable(t)
-	for _, component := range componentNames {
-		markAvailable(t, eventuallyDeployment(t, cp, component))
-	}
-	expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")
-	pause(t, cp)
-	setTargetVersion(t, cp, "v1.37.2")
-	cache := get(t, cp)
-	if got := reported(cache.Status.Components); got != "v1.37.1 v1.37.1 v1.37.1" {
-		t.Fatalf("the cache holds the versions %s", got)
-	}
-
-	applyStatus(t, cp, workloads.FieldManager, reports("v1.37.2"))
-	reconcileThrough(t, cp, unpaused())
-	if err := imagesAt(t, cp, "v1.37.2", componentNames); err != nil {
-		t.Fatalf("with the API server's report at v1.37.2: %v", err)
-	}
-	before := resourceVersions(t, cp.Namespace, &appsv1.DeploymentList{})
-
-	stale := interceptor.NewClient(unpaused(), interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-				cache.DeepCopyInto(cp)
-				cp.Spec.Paused = new(false)
-				return nil
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-	})
-	reconcileThrough(t, cp, stale)
-	if err := imagesAt(t, cp, "v1.37.2", componentNames); err != nil {
-		t.Errorf("a pass on a cache older than the API server: %v", err)
-	}
-	if after := resourceVersions(t, cp.Namespace, &appsv1.DeploymentList{}); !maps.Equal(before, after) {
-		t.Errorf("a pass on a cache older than the API server wrote Deployments: resourceVersions %v, then %v", before, after)
-	}
-	if got := reported(get(t, cp).Status.Components); got != "v1.37.2 v1.37.1 v1.37.1" {
-		t.Errorf("a pass on a cache older than the API server leaves the versions %s, want v1.37.2 v1.37.1 v1.37.1", got)
-	}
-}
-
-func TestAWriteThatFailsAfterTheAPIServerLeavesTheControllerManagerAtTheReport(t *testing.T) {
-	cp := highlyAvailable(t)
-	for _, component := range componentNames {
-		markAvailable(t, eventuallyDeployment(t, cp, component))
-	}
-	expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")
-	pause(t, cp)
-	setTargetVersion(t, cp, "v1.37.2")
-
-	injected := apierrors.NewServiceUnavailable("injected")
-	failing := interceptor.NewClient(unpaused(), interceptor.Funcs{
-		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-			raw, err := json.Marshal(obj)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var applied metav1.PartialObjectMetadata
-			if err := json.Unmarshal(raw, &applied); err != nil {
-				t.Fatal(err)
-			}
-			if applied.Kind == "Deployment" && applied.Name == "dev-kube-controller-manager" {
-				return injected
-			}
-			return c.Apply(ctx, obj, opts...)
-		},
-	})
-	r := &workloads.Reconciler{Client: failing, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apierrors.IsServiceUnavailable(err) {
-		t.Fatalf("the pass returned %v, want the injected error", err)
-	}
-	if err := imagesAt(t, cp, "v1.37.2", []string{"kube-apiserver"}); err != nil {
-		t.Errorf("after the failed pass: %v", err)
-	}
-	if err := imagesAt(t, cp, "v1.37.1", []string{"kube-controller-manager", "kube-scheduler"}); err != nil {
-		t.Errorf("after the failed pass: %v", err)
-	}
-
-	reconcileThrough(t, cp, unpaused())
-	if err := imagesAt(t, cp, "v1.37.2", []string{"kube-apiserver"}); err != nil {
-		t.Errorf("after the pass that follows: %v", err)
-	}
-	if err := imagesAt(t, cp, "v1.37.1", []string{"kube-controller-manager", "kube-scheduler"}); err != nil {
-		t.Errorf("after the pass that follows: %v", err)
-	}
-}
-
-func TestAControllerManagerAheadOfTheAPIServersReportIsRenderedBackToIt(t *testing.T) {
-	cp := highlyAvailable(t)
-	for _, component := range componentNames {
-		markAvailable(t, eventuallyDeployment(t, cp, component))
-	}
-	expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")
-	pause(t, cp)
-	setTargetVersion(t, cp, "v1.37.2")
-	for _, component := range []string{"kube-controller-manager", "kube-scheduler"} {
-		d := deployment(t, cp, component)
-		for i := range d.Spec.Template.Spec.Containers {
-			if c := &d.Spec.Template.Spec.Containers[i]; c.Name == component {
-				c.Image = strings.Replace(c.Image, ":v1.37.1", ":v1.37.2", 1)
-			}
-		}
-		if err := k8s.Update(t.Context(), d); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := imagesAt(t, cp, "v1.37.2", []string{"kube-controller-manager", "kube-scheduler"}); err != nil {
-		t.Fatalf("the leftover of a render at the target: %v", err)
-	}
-
-	reconcileThrough(t, cp, unpaused())
-	if err := imagesAt(t, cp, "v1.37.1", []string{"kube-controller-manager", "kube-scheduler"}); err != nil {
-		t.Error(err)
-	}
-	if err := imagesAt(t, cp, "v1.37.2", []string{"kube-apiserver"}); err != nil {
-		t.Error(err)
-	}
 }

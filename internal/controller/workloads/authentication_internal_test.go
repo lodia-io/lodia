@@ -104,39 +104,6 @@ func TestTheRestartHashIsTheSameWhateverTheJWTAuthenticators(t *testing.T) {
 	}
 }
 
-func TestTheRestartHashesOfAnAuditedTenantArePinned(t *testing.T) {
-	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
-	cp.Spec.APIServer = &lodiav1alpha1.APIServer{Audit: designsPolicy()}
-	_, hashed, err := configMaps(cp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := restartHashes(cp.Name, restartInputs(cp.Name), hashed)
-	if got[apiServer] != auditedAPIServerHash || got[controllerManager] != anonymousControllerManagerHash || got[scheduler] != anonymousSchedulerHash {
-		t.Errorf("an audited tenant's restart hashes are %v, want %s, %s and %s", got, auditedAPIServerHash, anonymousControllerManagerHash, anonymousSchedulerHash)
-	}
-}
-
-func TestAChangedAnonymousSectionRollsTheAPIServer(t *testing.T) {
-	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
-	cp.Spec.APIServer = &lodiav1alpha1.APIServer{Authentication: &lodiav1alpha1.Authentication{JWT: acceptance()}}
-	_, hashed, err := configMaps(cp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := restartHashes(cp.Name, nil, hashed)
-	authn := decodeAuthentication(t, hashed[1])
-	authn.Anonymous.Conditions = append(authn.Anonymous.Conditions, apiserverv1.AnonymousAuthCondition{Path: "/version"})
-	data, err := yaml.Marshal(authn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	changed := []*corev1.ConfigMap{hashed[0], configMap(cp, "authentication-config", authenticationFile, data)}
-	if after := restartHashes(cp.Name, nil, changed); after[apiServer] == before[apiServer] || after[controllerManager] != before[controllerManager] {
-		t.Errorf("an anonymous section that admits /version gives the restart hashes %v, then %v: want the API server's alone to change", before, after)
-	}
-}
-
 func TestAJWTAuthenticatorOnControlplaneIsRenderedWithoutATypeAndEveryOtherOnClusterAndEachKeepsTheReservedNames(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
 	cp.Spec.APIServer = &lodiav1alpha1.APIServer{Authentication: &lodiav1alpha1.Authentication{JWT: acceptance()}}

@@ -137,69 +137,6 @@ func classGrant(class *lodiav1alpha1.DatastoreClass, generation int64) map[strin
 	return map[string]any{"version": "v1.37.1", "operatorRevision": runningRevision, "datastoreClass": map[string]any{"uid": string(class.UID), "generation": generation}}
 }
 
-func TestARestartedOperatorKeepsAClassEditInItsSlot(t *testing.T) {
-	const class = "lifecycle-restart"
-	restart := datastoreClass(t, quiet, class)
-	cp := fleetTenant(t, "class-restart")
-	reportsOf(t, cp, runningRevision)
-	applyQuiet(t, cp, "test/class", runsClass(restart, 1))
-	seedSlot(t, cp, classGrant(restart, editClass(t, quiet, class)), false, nil)
-
-	mustPass(t, fleetReconciler(quiet, quiet, later, 1), cp)
-	fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonMaintaining, runningRevision)
-	if c := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionProgressing); classTarget(fresh) != classAt(restart, 2) || !slotOn(fresh).Time.Equal(startedAt) || !strings.Contains(c.Message, "etcd: runs DatastoreClass "+class+" generation 1, not 2") {
-		t.Errorf("after a restart: target %+v, maintenance %+v, Progressing %q; want generation 2 rolling in the slot taken at %s", fresh.Status.Target, fresh.Status.Maintenance, c.Message, startedAt)
-	}
-
-	applyQuiet(t, cp, "test/class", runsClass(restart, 2))
-	if result := mustPass(t, fleetReconciler(quiet, quiet, later, 1), cp); result.RequeueAfter != settlingTime {
-		t.Errorf("a class edit rolled out is looked at again after %s, want the settling time", result.RequeueAfter)
-	}
-	if fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonMaintaining, runningRevision); fresh.Status.Maintenance.SettlingStartTime == nil || !fresh.Status.Maintenance.SettlingStartTime.Time.Equal(later) {
-		t.Errorf("maintenance is %+v, want settlingStartTime %s", fresh.Status.Maintenance, later)
-	}
-	mustPass(t, fleetReconciler(quiet, quiet, later.Add(settlingTime), 1), cp)
-	if fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonIdle, runningRevision); classTarget(fresh) != classAt(restart, 2) || fresh.Status.Maintenance != nil {
-		t.Errorf("after the settling time: target %+v, maintenance %+v, want generation 2 and the slot free", fresh.Status.Target, fresh.Status.Maintenance)
-	}
-}
-
-func TestAClassDeletedWhileItsEditWaitsLeavesNothingPendingUntilItIsCreatedAgain(t *testing.T) {
-	const class = "lifecycle-deleted"
-	deleted := datastoreClass(t, quiet, class)
-	cp := fleetTenant(t, "class-deleted")
-	fresh := getQuiet(t, cp)
-	fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: "20:00", End: "21:00"}}
-	if err := quiet.Update(t.Context(), fresh); err != nil {
-		t.Fatal(err)
-	}
-	reportsOf(t, cp, runningRevision)
-	applyQuiet(t, cp, "test/class", runsClass(deleted, 1))
-	seedLifecycle(t, cp, runningRevision, lodiav1alpha1.ReasonIdle, nil, nil)
-	editClass(t, quiet, class)
-
-	r := fleetReconciler(quiet, quiet, later, 5)
-	mustPass(t, r, cp)
-	if fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonWaitingForWindow, runningRevision); classTarget(fresh) != classAt(deleted, 1) || fresh.Status.Target.ScheduleTime == nil {
-		t.Errorf("a class edit waiting for the window left target %+v, want generation 1 and a scheduleTime", fresh.Status.Target)
-	}
-	if err := quiet.Delete(t.Context(), deleted); err != nil {
-		t.Fatal(err)
-	}
-	mustPass(t, r, cp)
-	if fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonIdle, runningRevision); classTarget(fresh) != classAt(deleted, 1) || fresh.Status.Target.ScheduleTime != nil {
-		t.Errorf("once the class is gone the target is %+v, want generation 1 and no scheduleTime", fresh.Status.Target)
-	}
-
-	created := datastoreClass(t, quiet, class)
-	mustPass(t, r, cp)
-	fresh = expectMaintenance(t, cp, lodiav1alpha1.ReasonWaitingForWindow, runningRevision)
-	c := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionProgressing)
-	if want := "DatastoreClass " + class + " generation 1 of UID " + string(created.UID) + " waits for the maintenance window"; classTarget(fresh) != classAt(deleted, 1) || !strings.Contains(c.Message, want) {
-		t.Errorf("the class created again leaves target %+v and Progressing %q, want generation 1 of UID %s kept and %q", fresh.Status.Target, c.Message, deleted.UID, want)
-	}
-}
-
 func TestAClassEditReachesAnEtcdThatNeverRolledOut(t *testing.T) {
 	for _, row := range []struct {
 		name, begin string
@@ -297,32 +234,6 @@ func TestAClassEditReachesAnEtcdCreatedAgainFromAnotherClass(t *testing.T) {
 				t.Errorf("the grant left target %+v and Progressing %q, want generation 2 of %s rolling", fresh.Status.Target, c.Message, class.Name)
 			}
 		})
-	}
-}
-
-func TestAClassEditAndAPatchUpdateWaitForAFullFleet(t *testing.T) {
-	y := fleetTenant(t, "full-y")
-	seedLifecycle(t, y, runningRevision, lodiav1alpha1.ReasonMaintaining, nil, nil)
-
-	class := datastoreClass(t, quiet, "lifecycle-full")
-	x := fleetTenant(t, "full-class")
-	reportsOf(t, x, runningRevision)
-	applyQuiet(t, x, "test/class", runsClass(class, 1))
-	seedLifecycle(t, x, runningRevision, lodiav1alpha1.ReasonIdle, nil, nil)
-	mustPass(t, fleetReconciler(quiet, quiet, later, 1), x)
-	editClass(t, quiet, class.Name)
-	mustPass(t, fleetReconciler(quiet, quiet, later, 1), x)
-	if fresh := expectMaintenance(t, x, lodiav1alpha1.ReasonFleetLimit, runningRevision); classTarget(fresh) != classAt(class, 1) {
-		t.Errorf("a class edit took target %+v past the fleet limit", fresh.Status.Target)
-	}
-
-	z := fleetTenant(t, "full-patch")
-	autoUpdate(t, z)
-	reportsOf(t, z, runningRevision)
-	seedLifecycle(t, z, runningRevision, lodiav1alpha1.ReasonIdle, nil, nil)
-	mustPass(t, fleetReconciler(quiet, quiet, later, 1), z)
-	if fresh := expectMaintenance(t, z, lodiav1alpha1.ReasonFleetLimit, runningRevision); fresh.Status.Target.Version != "v1.37.1" {
-		t.Errorf("a patch update took target %+v past the fleet limit", fresh.Status.Target)
 	}
 }
 

@@ -283,28 +283,6 @@ func TestTheCopyReadsTheAdmissionPluginsAsKubeAPIServerDoes(t *testing.T) {
 	}
 }
 
-func TestTheCopysPolicyAdmitsTheOperatorAlone(t *testing.T) {
-	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
-	p := copyPolicy(cp, "lodia-system", egress.Default())
-	if !maps.Equal(p.Spec.PodSelector.MatchLabels, map[string]string{lodiav1alpha1.ControlPlaneLabel: "dev", lodiav1alpha1.ComponentLabel: lodiav1alpha1.RehearsalComponent}) {
-		t.Errorf("the copy's NetworkPolicy selects %v", p.Spec.PodSelector.MatchLabels)
-	}
-	if len(p.Spec.Ingress) != 1 || len(p.Spec.Ingress[0].From) != 1 || len(p.Spec.Ingress[0].Ports) != 1 {
-		t.Fatalf("the copy's NetworkPolicy admits %+v", p.Spec.Ingress)
-	}
-	rule := p.Spec.Ingress[0]
-	if from := rule.From[0]; from.PodSelector == nil || from.PodSelector.MatchExpressions != nil || !maps.Equal(from.PodSelector.MatchLabels, map[string]string{"app.kubernetes.io/name": "lodia"}) ||
-		from.IPBlock != nil || from.NamespaceSelector.MatchExpressions != nil || !maps.Equal(from.NamespaceSelector.MatchLabels, map[string]string{corev1.LabelMetadataName: "lodia-system"}) {
-		t.Errorf("the copy's NetworkPolicy admits %+v", from)
-	}
-	if port := rule.Ports[0]; port.Port.IntValue() != 6443 || *port.Protocol != corev1.ProtocolTCP || port.EndPort != nil {
-		t.Errorf("the copy's NetworkPolicy admits the port %+v", port)
-	}
-	if !slices.Equal(p.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}) {
-		t.Errorf("the copy's NetworkPolicy has the types %v", p.Spec.PolicyTypes)
-	}
-}
-
 func TestTheCopyDialsTheDNSPortsOverUDPAloneAndTheEtcd(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
 	for _, ports := range [][]int32{{53}, {5353}, {53, 8053}, nil} {

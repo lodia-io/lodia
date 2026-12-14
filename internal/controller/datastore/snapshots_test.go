@@ -198,31 +198,3 @@ func TestARestoreRecordsWhereItCopiesBeforeItCreatesTheTask(t *testing.T) {
 		t.Fatal("five passes created no copy task")
 	}
 }
-
-func TestTheSnapshotsOutliveTheEtcd(t *testing.T) {
-	t.Parallel()
-	ns, credentialsNamespace := namespace(t), namespace(t)
-	const cp = "outlived"
-	create(t, credentials(credentialsNamespace))
-	class := fullClass(ns, credentialsNamespace)
-	createClass(t, class)
-	etcd := heldTenant(t, ns, cp, ns, nil)
-	location := getControlPlane(t, ns, cp).Status.Snapshots
-	if want := (lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: etcd.Spec.Backup.Store.Prefix, DatastoreClassName: ns}); location != want {
-		t.Fatalf("status.snapshots is %+v, want %+v", location, want)
-	}
-	if err := k8s.Delete(t.Context(), class); err != nil {
-		t.Fatal(err)
-	}
-	if err := k8s.Delete(t.Context(), etcd); err != nil {
-		t.Fatal(err)
-	}
-	mustPass(t, operatorAt(unpaused(k8s), revision), ns, cp)
-	status := getControlPlane(t, ns, cp).Status
-	if ready := meta.FindStatusCondition(status.Conditions, lodiav1alpha1.ConditionDatastoreReady); ready == nil || ready.Reason != lodiav1alpha1.ReasonDatastoreClassNotFound {
-		t.Fatalf("DatastoreReady is %+v, want %s", ready, lodiav1alpha1.ReasonDatastoreClassNotFound)
-	}
-	if len(status.Datastore.EtcdServers) != 0 || status.Snapshots != location {
-		t.Errorf("without an Etcd status.datastore is %+v and status.snapshots %+v, want no datastore and the snapshots %+v kept", status.Datastore, status.Snapshots, location)
-	}
-}

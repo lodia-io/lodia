@@ -41,5 +41,5 @@ So they would not notice that a quota, a policy or a webhook no longer refuses a
 - `trial.go` in `internal/controller/workloads` and `internal/controller/datastore`, and `hold` in `internal/controller/tenant/tenant.go`.
 - `internal/apistatus/dryrun.go` — a webhook's "no verdict".
 - `TestAHeldPassTriesTheGrantOnlyUnderARefusal` holds when a pass tries.
-  Over a condition that is not true, `TestAHeldPassTriesTheGrantOverAConditionNotTrue` (Tenant), `TestAHeldPassOverAnOutageTriesTheGrantAgain` (Workloads) and `TestAHeldPassOverALostQuorumTriesTheGrantAgain` (Datastore) do.
+  Over a condition that is not true, `TestAHeldPassTriesTheGrantOverAConditionNotTrue` (Tenant), `TestAHeldWaitTriesTheGrantThroughADipOfItsCount` (Workloads) and `TestAHeldPassOverALostQuorumTriesTheGrantAgain` (Datastore) do.
   `TestARefusalNoDryRunCanTryIsGrantedInTheWindowAndASlot` holds what is granted.

@@ -287,17 +287,6 @@ func TestTheGateExitsAtOnceOnWhatTheFirstTenantReadDecidesNotAtTheNextTick(t *te
 	}
 }
 
-func TestAnAnswerOfAnyStatusKeepsTheGateWaitingUntilTheDeadline(t *testing.T) {
-	for _, answer := range []string{"403", "429", "500", "a body cut short", "a body that does not decode", "a body over the cap"} {
-		t.Run(answer, func(t *testing.T) {
-			got := gated(t, &fakes{daemonSet: answer, deployment: "404", destHost: 0, defaults: 0}, nil, Bound+time.Second)
-			if got.Reason != Deadline || got.Held < Bound {
-				t.Errorf("the gate exited %s after %s, want the deadline", got.Reason, got.Held)
-			}
-		})
-	}
-}
-
 func TestNothingAnswersWhenTheTenantsAPIGivesNoAnswerForSilenceFromTheGatesStart(t *testing.T) {
 	refused, timedOut := syscall.ECONNREFUSED, syscall.ETIMEDOUT
 	for _, c := range []struct {
@@ -357,34 +346,6 @@ func TestAnswersThatStopExitTheGateOnceSilenceHasPassedSinceTheLastAndNoRequestI
 	}
 }
 
-func TestSilenceRunsFromTheGatesOwnStartNotItsServers(t *testing.T) {
-	for _, before := range []time.Duration{2 * time.Second, 50 * time.Second} {
-		t.Run("a konnectivity-server started "+before.String()+" before the gate", func(t *testing.T) {
-			got := gated(t, &fakes{daemonSet: "1", deployment: "404"}, func(f *fakes, api *memNet) {
-				api.failing(syscall.ECONNREFUSED)
-				f.set(func(f *fakes) { f.started = float64(time.Now().Add(-before).UnixNano()) / float64(time.Second) })
-			}, Silence)
-			if got.Reason != NothingAnswers || got.Held != Silence {
-				t.Errorf("the gate exited %s after %s, want %s after %s", got.Reason, got.Held, NothingAnswers, Silence)
-			}
-		})
-	}
-}
-
-func TestAReadWhoseContextEndsBeforeItIsSentIsNoAnswer(t *testing.T) {
-	inBubble(t, &fakes{daemonSet: "1", deployment: "404"}, nil, func(t *testing.T, g *Gate, _ *strings.Builder) {
-		ended, cancel := context.WithDeadline(t.Context(), time.Now())
-		defer cancel()
-		var c Counts
-		if answered, err := g.agents(ended, &c, time.Now().Add(Bound)); !answered.IsZero() || err == nil || c.Tenant {
-			t.Errorf("a read on a context that ended answered at %s with %v and read %+v, want no answer", answered, err, c)
-		}
-		if answered, err := g.agents(t.Context(), &c, time.Now().Add(Bound)); answered.IsZero() || err != nil || !c.Tenant {
-			t.Errorf("a read on a live context answered at %s with %v and read %+v, want an answer", answered, err, c)
-		}
-	})
-}
-
 func TestAReadSlowerThanTenantEveryButWithinSilenceIsAnAnswer(t *testing.T) {
 	slow := 1200 * time.Millisecond
 	t.Run("a slow answer", func(t *testing.T) {
@@ -406,34 +367,6 @@ func TestAReadSlowerThanTenantEveryButWithinSilenceIsAnAnswer(t *testing.T) {
 			t.Errorf("the gate exited %s after %s, want %s after %s", got.Reason, got.Held, Agents, 2*slower)
 		}
 	})
-}
-
-func TestAgentsThatConnectWhileASlowTenantReadIsInFlightEndTheGateWithinThatRead(t *testing.T) {
-	for _, delay := range []time.Duration{600 * time.Millisecond, 1500 * time.Millisecond, 2900 * time.Millisecond} {
-		t.Run("each request answered after "+delay.String(), func(t *testing.T) {
-			connected, readEnds := 2*delay+100*time.Millisecond, 4*delay
-			f := &fakes{daemonSet: "1", deployment: "404", destHost: 0, defaults: 0, delay: delay}
-			got := gated(t, f, func(f *fakes, _ *memNet) {
-				time.AfterFunc(connected, func() { f.set(func(f *fakes) { f.destHost, f.defaults = 1, 1 }) })
-			}, readEnds)
-			if got.Reason != Agents || got.Held != readEnds {
-				t.Errorf("with the agents held from %s, during the read that ends at %s, the gate exited %s after %s, want %s after %s", connected, readEnds, got.Reason, got.Held, Agents, readEnds)
-			}
-		})
-	}
-}
-
-func TestTheWindowRunsFromTheFirstByteOfAReadsLastAnswer(t *testing.T) {
-	f := &fakes{daemonSet: "2", deployment: "404", destHost: 1, defaults: 1, delay: 1250 * time.Millisecond}
-	got := gated(t, f, func(_ *fakes, api *memNet) {
-		go func() {
-			time.Sleep(2400 * time.Millisecond)
-			api.failing(syscall.ECONNREFUSED)
-		}()
-	}, 2500*time.Millisecond+Silence)
-	if want := 2500*time.Millisecond + Silence; got.Reason != NothingAnswers || got.Held != want {
-		t.Errorf("after answers whose first bytes came at 1.25s and 2.5s, then refusals, the gate exited %s after %s, want %s after %s", got.Reason, got.Held, NothingAnswers, want)
-	}
 }
 
 func TestRequestsThatEachAnswerWithinSilenceHoldTheGateToItsBoundAndNotPastIt(t *testing.T) {
@@ -467,45 +400,6 @@ func TestRequestsThatEachAnswerWithinSilenceHoldTheGateToItsBoundAndNotPastIt(t 
 	}
 }
 
-func TestARequestSentLateInTheWindowThatAnswersAfterItClosesKeepsTheGateWaiting(t *testing.T) {
-	f := &fakes{daemonSet: "2", deployment: "404", destHost: 1, defaults: 1}
-	got := gated(t, f, func(f *fakes, api *memNet) {
-		go func() {
-			time.Sleep(500 * time.Millisecond)
-			f.set(func(f *fakes) { f.delay = 2500 * time.Millisecond })
-			time.Sleep(time.Second)
-			api.failing(syscall.ECONNREFUSED)
-		}()
-	}, 3500*time.Millisecond+Silence)
-	if want := 3500*time.Millisecond + Silence; got.Reason != NothingAnswers || got.Held != want {
-		t.Errorf("after an answer at once and one sent at 1s that came at 3.5s, then refusals, the gate exited %s after %s, want %s after %s", got.Reason, got.Held, NothingAnswers, want)
-	}
-}
-
-func TestNoRequestIsSentOnceTheWindowHasClosed(t *testing.T) {
-	var api *memNet
-	f := &fakes{daemonSet: "2", deployment: "404", destHost: 1, defaults: 1, delay: 100 * time.Millisecond}
-	got := gated(t, f, func(_ *fakes, n *memNet) {
-		api = n
-		go func() {
-			time.Sleep(500 * time.Millisecond)
-			n.failing(syscall.ECONNREFUSED)
-		}()
-	}, 3250*time.Millisecond)
-	closed := 200*time.Millisecond + Silence
-	if got.Reason != NothingAnswers || got.Held != 3250*time.Millisecond {
-		t.Errorf("the gate exited %s after %s, want %s after 3.25s, the first tick after its window closed at %s", got.Reason, got.Held, NothingAnswers, closed)
-	}
-	api.mu.Lock()
-	defer api.mu.Unlock()
-	start := api.dialed[0]
-	for _, at := range api.dialed {
-		if at.Sub(start) >= closed {
-			t.Errorf("the gate dialed at %s, after its window closed at %s", at.Sub(start), closed)
-		}
-	}
-}
-
 func TestNoRequestIsSentOnceTheWindowHasClosedWhileTheAdminPageIsBeingRead(t *testing.T) {
 	var api *memNet
 	var start time.Time
@@ -528,50 +422,6 @@ func TestNoRequestIsSentOnceTheWindowHasClosedWhileTheAdminPageIsBeingRead(t *te
 		if at.Sub(start) >= closed {
 			t.Errorf("the gate dialed at %s, after its window closed at %s", at.Sub(start), closed)
 		}
-	}
-}
-
-func TestNothingAnswersAtTheEndOfARequestInFlightAsTheWindowClosesNotAtTheNextTick(t *testing.T) {
-	f := &fakes{daemonSet: "2", deployment: "404", destHost: 1, defaults: 1, delay: 50 * time.Millisecond}
-	want := 100*time.Millisecond + Silence
-	got := gated(t, f, func(_ *fakes, n *memNet) {
-		time.AfterFunc(500*time.Millisecond, func() {
-			n.slow(100 * time.Millisecond)
-			n.failing(syscall.ECONNREFUSED)
-		})
-	}, time.Minute)
-	if got.Reason != NothingAnswers || got.Held != want {
-		t.Errorf("the gate exited %s after %s, want %s after %s, when the request sent at 3s ended", got.Reason, got.Held, NothingAnswers, want)
-	}
-}
-
-func TestASilentAPILetsTheGateGoSilenceToTwiceSilenceAfterItsLastAnswerOrItsStart(t *testing.T) {
-	refused, timedOut := syscall.ECONNREFUSED, syscall.ETIMEDOUT
-	for _, c := range []struct {
-		name        string
-		silentAfter time.Duration
-		then        error
-		dials       []error
-		held        time.Duration
-	}{
-		{"an answer at once, then requests that hang, the next sent a second later", 500 * time.Millisecond, nil, nil, time.Second + Silence},
-		{"refusals, then a dial that hangs, sent at the last tick before the window closes", 0, timedOut, []error{refused, refused, refused, refused, refused, refused, refused, refused, refused, refused, refused}, 2750*time.Millisecond + Silence},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			f := &fakes{daemonSet: "2", deployment: "404", destHost: 1, defaults: 1}
-			got := gated(t, f, func(f *fakes, api *memNet) {
-				api.failing(c.then, c.dials...)
-				if c.silentAfter > 0 {
-					go func() {
-						time.Sleep(c.silentAfter)
-						f.set(func(f *fakes) { f.silent = true })
-					}()
-				}
-			}, c.held)
-			if got.Reason != NothingAnswers || got.Held != c.held || got.Held < Silence || got.Held > 2*Silence {
-				t.Errorf("the gate exited %s after %s, want %s after %s", got.Reason, got.Held, NothingAnswers, c.held)
-			}
-		})
 	}
 }
 

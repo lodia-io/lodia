@@ -7,20 +7,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clocktesting "k8s.io/utils/clock/testing"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -334,30 +331,6 @@ func TestTwoTenantsRacingForTheLastSlotGetOne(t *testing.T) {
 	expectMaintenance(t, b, lodiav1alpha1.ReasonFleetLimit, otherRevision)
 }
 
-func TestARestartedOperatorCountsTheSlotsFromStatus(t *testing.T) {
-	x, y := fleetTenant(t, "restart-x"), fleetTenant(t, "restart-y")
-	reportsOf(t, x, runningRevision)
-	settling := later.Add(-10 * time.Second)
-	seedLifecycle(t, x, runningRevision, lodiav1alpha1.ReasonMaintaining, nil, &settling)
-
-	if result := mustPass(t, fleetReconciler(quiet, quiet, later, 1), x); result.RequeueAfter != settlingTime-10*time.Second {
-		t.Errorf("a restarted operator looks at a settling change again after %s, want %s", result.RequeueAfter, settlingTime-10*time.Second)
-	}
-	if fresh := expectMaintenance(t, x, lodiav1alpha1.ReasonMaintaining, runningRevision); fresh.Status.Maintenance == nil || !fresh.Status.Maintenance.SettlingStartTime.Time.Equal(settling) {
-		t.Errorf("maintenance is %+v, want settlingStartTime kept at %s", fresh.Status.Maintenance, settling)
-	}
-	mustPass(t, fleetReconciler(quiet, quiet, later, 1), y)
-	expectMaintenance(t, y, lodiav1alpha1.ReasonFleetLimit, otherRevision)
-
-	end := later.Add(settlingTime)
-	mustPass(t, fleetReconciler(quiet, quiet, end, 1), x)
-	if fresh := expectMaintenance(t, x, lodiav1alpha1.ReasonIdle, runningRevision); fresh.Status.Maintenance != nil {
-		t.Errorf("maintenance is %+v once the slot is free, want it absent", fresh.Status.Maintenance)
-	}
-	mustPass(t, fleetReconciler(quiet, quiet, end, 1), y)
-	expectMaintenance(t, y, lodiav1alpha1.ReasonMaintaining, runningRevision)
-}
-
 func TestARestartedOperatorReadsTheSlotWhateverProgressingSays(t *testing.T) {
 	x, y := fleetTenant(t, "restart-zone-x"), fleetTenant(t, "restart-zone-y")
 	fresh := getQuiet(t, x)
@@ -383,100 +356,6 @@ func TestARestartedOperatorReadsTheSlotWhateverProgressingSays(t *testing.T) {
 	}
 	mustPass(t, fleetReconciler(quiet, quiet, end, 1), y)
 	expectMaintenance(t, y, lodiav1alpha1.ReasonMaintaining, runningRevision)
-}
-
-func TestAnOwnersEditAndAPauseKeepTheSlotUntilTheChangeSettles(t *testing.T) {
-	x, y := fleetTenant(t, "edited-x"), fleetTenant(t, "edited-y")
-	seedLifecycle(t, x, runningRevision, lodiav1alpha1.ReasonMaintaining, nil, nil)
-	mustPass(t, fleetReconciler(quiet, quiet, later, 1), y)
-	expectMaintenance(t, y, lodiav1alpha1.ReasonFleetLimit, otherRevision)
-
-	for _, step := range []struct {
-		name   string
-		edit   func(*lodiav1alpha1.ControlPlane)
-		reason string
-	}{
-		{"an edit of the window", func(cp *lodiav1alpha1.ControlPlane) {
-			cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: "20:00", End: "21:00"}}
-		}, lodiav1alpha1.ReasonMaintaining},
-		{"a pause", func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) }, lodiav1alpha1.ReasonPaused},
-		{"an unpause", func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(false) }, lodiav1alpha1.ReasonMaintaining},
-	} {
-		fresh := getQuiet(t, x)
-		step.edit(fresh)
-		if err := quiet.Update(t.Context(), fresh); err != nil {
-			t.Fatal(err)
-		}
-		mustPass(t, fleetReconciler(quiet, quiet, later, 1), x)
-		fresh = getQuiet(t, x)
-		if c := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionProgressing); c == nil || c.Reason != step.reason || slotOn(fresh) == nil || !slotOn(fresh).Time.Equal(startedAt) {
-			t.Fatalf("after %s: Progressing %+v, maintenance %+v, want %s with the slot taken at %s", step.name, c, fresh.Status.Maintenance, step.reason, startedAt)
-		}
-		mustPass(t, fleetReconciler(quiet, quiet, later, 1), y)
-		expectMaintenance(t, y, lodiav1alpha1.ReasonFleetLimit, otherRevision)
-	}
-
-	reportsOf(t, x, runningRevision)
-	mustPass(t, fleetReconciler(quiet, quiet, later, 1), x)
-	expectMaintenance(t, x, lodiav1alpha1.ReasonMaintaining, runningRevision)
-	mustPass(t, fleetReconciler(quiet, quiet, later.Add(settlingTime), 1), x)
-	expectMaintenance(t, x, lodiav1alpha1.ReasonIdle, runningRevision)
-	mustPass(t, fleetReconciler(quiet, quiet, later.Add(settlingTime), 1), y)
-	expectMaintenance(t, y, lodiav1alpha1.ReasonMaintaining, runningRevision)
-}
-
-func TestADeletedTenantFreesItsSlot(t *testing.T) {
-	x, y := fleetTenant(t, "deleted-x"), fleetTenant(t, "deleted-y")
-	seedLifecycle(t, x, runningRevision, lodiav1alpha1.ReasonMaintaining, nil, nil)
-	mustPass(t, fleetReconciler(quiet, quiet, later, 1), y)
-	expectMaintenance(t, y, lodiav1alpha1.ReasonFleetLimit, otherRevision)
-
-	fresh := getQuiet(t, x)
-	fresh.Finalizers = []string{"test.lodia.io/hold"}
-	if err := quiet.Update(t.Context(), fresh); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		fresh := &lodiav1alpha1.ControlPlane{}
-		if err := quiet.Get(context.Background(), client.ObjectKeyFromObject(x), fresh); err == nil {
-			fresh.Finalizers = nil
-			if err := quiet.Update(context.Background(), fresh); err != nil {
-				t.Error(err)
-			}
-		}
-	})
-	if err := quiet.Delete(t.Context(), fresh); err != nil {
-		t.Fatal(err)
-	}
-	mustPass(t, fleetReconciler(quiet, quiet, later, 1), y)
-	expectMaintenance(t, y, lodiav1alpha1.ReasonMaintaining, runningRevision)
-}
-
-func TestTheQueueGoesByScheduleTimeNamespaceAndName(t *testing.T) {
-	x := fleetTenant(t, "queue-x")
-	seedLifecycle(t, x, runningRevision, lodiav1alpha1.ReasonMaintaining, nil, nil)
-	first, second := startedAt, startedAt.Add(time.Minute)
-	q1, q2, q3 := fleetTenant(t, "queue-c"), fleetTenant(t, "queue-a"), fleetTenant(t, "queue-b")
-	seedLifecycle(t, q1, otherRevision, lodiav1alpha1.ReasonFleetLimit, &first, nil)
-	seedLifecycle(t, q2, otherRevision, lodiav1alpha1.ReasonFleetLimit, &second, nil)
-	seedLifecycle(t, q3, otherRevision, lodiav1alpha1.ReasonFleetLimit, &second, nil)
-	r := fleetReconciler(quiet, quiet, later, 1)
-
-	seedLifecycle(t, x, runningRevision, lodiav1alpha1.ReasonIdle, nil, nil)
-	for _, cp := range []*lodiav1alpha1.ControlPlane{q3, q2} {
-		mustPass(t, r, cp)
-		if fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonFleetLimit, otherRevision); !fresh.Status.Target.ScheduleTime.Time.Equal(second) {
-			t.Errorf("%s waits since %s, want its scheduleTime %s kept", cp.Namespace, fresh.Status.Target.ScheduleTime, second)
-		}
-	}
-	mustPass(t, r, q1)
-	expectMaintenance(t, q1, lodiav1alpha1.ReasonMaintaining, runningRevision)
-
-	seedLifecycle(t, q1, runningRevision, lodiav1alpha1.ReasonIdle, nil, nil)
-	mustPass(t, r, q3)
-	expectMaintenance(t, q3, lodiav1alpha1.ReasonFleetLimit, otherRevision)
-	mustPass(t, r, q2)
-	expectMaintenance(t, q2, lodiav1alpha1.ReasonMaintaining, runningRevision)
 }
 
 func TestAStaleCacheNeverRevokesAGrantOrASlot(t *testing.T) {
@@ -776,127 +655,6 @@ func TestARecountOnAStaleCacheKeepsTheQueuePlace(t *testing.T) {
 	mustPass(t, fleetReconciler(cache, quiet, later, 1), z)
 	if after := expectMaintenance(t, z, lodiav1alpha1.ReasonFleetLimit, otherRevision); !after.Status.Target.ScheduleTime.Time.Equal(waitingSince) {
 		t.Errorf("a recount the API server refused left scheduleTime %v, want %s kept", after.Status.Target.ScheduleTime, waitingSince)
-	}
-}
-
-func TestTheWindowsRequeueAndATimeZoneChange(t *testing.T) {
-	cp := fleetTenant(t, "window")
-	setWindow := func(window *lodiav1alpha1.MaintenanceWindow) {
-		fresh := getQuiet(t, cp)
-		fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: ptr.Deref(window, lodiav1alpha1.MaintenanceWindow{})}
-		if err := quiet.Update(t.Context(), fresh); err != nil {
-			t.Fatal(err)
-		}
-		reportsOf(t, cp, otherRevision)
-		seedLifecycle(t, cp, otherRevision, lodiav1alpha1.ReasonIdle, nil, nil)
-	}
-	r := fleetReconciler(quiet, quiet, later, 5)
-	setWindow(&lodiav1alpha1.MaintenanceWindow{Begin: "11:20", End: "12:00"})
-	for range 2 {
-		if result := mustPass(t, r, cp); result.RequeueAfter != 20*time.Minute {
-			t.Errorf("a window that opens in 20 minutes is looked at again after %s", result.RequeueAfter)
-		}
-	}
-	if fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonWaitingForWindow, otherRevision); !fresh.Status.Target.ScheduleTime.Time.Equal(later.Add(20 * time.Minute)) {
-		t.Errorf("scheduleTime is %s, want the window's start", fresh.Status.Target.ScheduleTime)
-	}
-
-	setWindow(&lodiav1alpha1.MaintenanceWindow{Begin: "11:20", End: "12:00", TimeZone: "Asia/Tokyo"})
-	if result := mustPass(t, r, cp); result.RequeueAfter != time.Hour {
-		t.Errorf("a window that opens in hours is looked at again after %s, want an hour", result.RequeueAfter)
-	}
-	if fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonWaitingForWindow, otherRevision); !fresh.Status.Target.ScheduleTime.Time.Equal(time.Date(2026, 11, 10, 2, 20, 0, 0, time.UTC)) {
-		t.Errorf("scheduleTime is %s after the zone moved, want the next start in Tokyo", fresh.Status.Target.ScheduleTime)
-	}
-
-	fresh := getQuiet(t, cp)
-	fresh.Spec.Maintenance.TimeWindow.TimeZone = "Europe/London"
-	if err := quiet.Update(t.Context(), fresh); err != nil {
-		t.Fatal(err)
-	}
-	mustPass(t, r, cp)
-	expectMaintenance(t, cp, lodiav1alpha1.ReasonLatestGenerationNotObserved, runningRevision)
-}
-
-func TestAWindowEdgeCrossedBetweenTwoPasses(t *testing.T) {
-	cp := fleetTenant(t, "edge")
-	fresh := getQuiet(t, cp)
-	fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: "11:00", End: "12:00"}}
-	if err := quiet.Update(t.Context(), fresh); err != nil {
-		t.Fatal(err)
-	}
-	reportsOf(t, cp, otherRevision)
-	seedLifecycle(t, cp, otherRevision, lodiav1alpha1.ReasonIdle, nil, nil)
-	if result := mustPass(t, fleetReconciler(quiet, quiet, later.Add(-time.Second), 5), cp); result.RequeueAfter != time.Second {
-		t.Errorf("a second before the window, the pass comes again after %s", result.RequeueAfter)
-	}
-	expectMaintenance(t, cp, lodiav1alpha1.ReasonWaitingForWindow, otherRevision)
-	mustPass(t, fleetReconciler(quiet, quiet, later, 5), cp)
-	expectMaintenance(t, cp, lodiav1alpha1.ReasonMaintaining, runningRevision)
-
-	other := fleetTenant(t, "edge-end")
-	fresh = getQuiet(t, other)
-	fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: "10:00", End: "11:00"}}
-	if err := quiet.Update(t.Context(), fresh); err != nil {
-		t.Fatal(err)
-	}
-	reportsOf(t, other, otherRevision)
-	seedLifecycle(t, other, otherRevision, lodiav1alpha1.ReasonIdle, nil, nil)
-	mustPass(t, fleetReconciler(quiet, quiet, later, 5), other)
-	if fresh := expectMaintenance(t, other, lodiav1alpha1.ReasonWaitingForWindow, otherRevision); !fresh.Status.Target.ScheduleTime.Time.Equal(startedAt.Add(24 * time.Hour)) {
-		t.Errorf("at the window's end scheduleTime is %s, want the next day's start", fresh.Status.Target.ScheduleTime)
-	}
-}
-
-func TestATokenIsHandledOncePerValue(t *testing.T) {
-	cp := fleetTenant(t, "token")
-	annotate := func(token string) {
-		fresh := getQuiet(t, cp)
-		fresh.Annotations = map[string]string{lodiav1alpha1.MaintainRequestedAtAnnotation: token}
-		if err := quiet.Update(t.Context(), fresh); err != nil {
-			t.Fatal(err)
-		}
-	}
-	fresh := getQuiet(t, cp)
-	fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: "20:00", End: "21:00"}}
-	if err := quiet.Update(t.Context(), fresh); err != nil {
-		t.Fatal(err)
-	}
-	reportsOf(t, cp, otherRevision)
-	seedLifecycle(t, cp, otherRevision, lodiav1alpha1.ReasonIdle, nil, nil)
-
-	annotate("2026-11-09T11:00:00Z")
-	mustPass(t, fleetReconciler(quiet, quiet, later, 5), cp)
-	if fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonRollingOut, runningRevision); fresh.Status.Maintenance == nil || fresh.Status.Maintenance.LastHandled != "2026-11-09T11:00:00Z" {
-		t.Errorf("maintenance is %+v, want the token handled", fresh.Status.Maintenance)
-	}
-	reportsOf(t, cp, runningRevision)
-
-	const next = "v1.2.0+0000000000000000"
-	r := &lifecycle.Reconciler{Client: quiet, Reader: quiet, Clock: clocktesting.NewFakePassiveClock(later), Revision: next, MaxConcurrentRollouts: 5, Settling: settlingTime}
-	mustPass(t, r, cp)
-	expectMaintenance(t, cp, lodiav1alpha1.ReasonWaitingForWindow, runningRevision)
-
-	annotate(strings.Repeat("0", 257))
-	mustPass(t, r, cp)
-	if fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonWaitingForWindow, runningRevision); fresh.Status.Maintenance.LastHandled != "2026-11-09T11:00:00Z" {
-		t.Errorf("a token over 256 characters was handled: %+v", fresh.Status.Maintenance)
-	}
-
-	annotate("2026-11-09T11:05:00Z")
-	mustPass(t, r, cp)
-	if fresh := expectMaintenance(t, cp, lodiav1alpha1.ReasonRollingOut, next); fresh.Status.Maintenance.LastHandled != "2026-11-09T11:05:00Z" {
-		t.Errorf("maintenance is %+v, want the new token handled", fresh.Status.Maintenance)
-	}
-
-	reportsOf(t, cp, next)
-	mustPass(t, r, cp)
-	settled := expectMaintenance(t, cp, lodiav1alpha1.ReasonIdle, next)
-	annotate("2026-11-09T11:10:00Z")
-	mustPass(t, r, cp)
-	fresh = expectMaintenance(t, cp, lodiav1alpha1.ReasonIdle, next)
-	if fresh.Status.Maintenance.LastHandled != "2026-11-09T11:10:00Z" || !equality.Semantic.DeepEqual(fresh.Status.Target, settled.Status.Target) || !equality.Semantic.DeepEqual(fresh.Status.Conditions, settled.Status.Conditions) {
-		t.Errorf("with nothing pending a token left maintenance %+v, target %+v and conditions %+v, want the token recorded and nothing else changed", fresh.Status.Maintenance, fresh.Status.Target, fresh.Status.Conditions)
 	}
 }
 

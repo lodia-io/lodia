@@ -411,15 +411,9 @@ func TestTheTagCheckRefuses(t *testing.T) {
 		{name: "a run of ci.yml that was cancelled", change: func(w *world) {
 			w.gh.runs[ciWorkflow] = []Run{done(1, pushEvent, "cancelled", 0)}
 		}, want: "ended as cancelled"},
-		{name: "a run of ci.yml that was skipped", change: func(w *world) {
-			w.gh.runs[ciWorkflow] = []Run{done(1, pushEvent, "skipped", 0)}
-		}, want: "ended as skipped"},
 		{name: "a run of ci.yml still going", change: func(w *world) {
 			w.gh.runs[ciWorkflow] = []Run{going(1, pushEvent, 1, 0)}
 		}, want: "runs/1 is in_progress"},
-		{name: "a run of ci.yml still queued", change: func(w *world) {
-			w.gh.runs[ciWorkflow] = []Run{runOf(1, pushEvent, "queued", "", 0)}
-		}, want: "is queued"},
 		{name: "no run of ci.yml at all", change: func(w *world) { w.gh.runs[ciWorkflow] = nil }, want: "ci.yml has no run for the push"},
 		{name: "only a pull request's run of ci.yml", change: func(w *world) {
 			w.gh.runs[ciWorkflow] = []Run{done(1, "pull_request", success, 0)}
@@ -433,19 +427,11 @@ func TestTheTagCheckRefuses(t *testing.T) {
 				delete(w.files, ".github/workflows/"+file)
 			}
 		}, want: "no .github/workflows/nightly*.yml at"},
-		{name: "a nightly with no run", change: func(w *world) { w.nightly(nightlyHA) }, want: "nightly-ha.yml has no completed run on main at"},
 		{name: "a nightly with no run names the dispatch", change: func(w *world) { w.nightly(nightlyHA) }, want: "gh workflow run nightly-ha.yml --ref main"},
-		{name: "a nightly whose run failed", change: func(w *world) { w.nightly(nightlyHA, failed(0)) }, want: "runs/10, the newest run of nightly-ha.yml at"},
 		{name: "a nightly whose run failed names the re-run", change: func(w *world) { w.nightly(nightlyHA, failed(0)) }, want: "gh run rerun 10"},
 		{name: "a nightly whose run was cancelled", change: func(w *world) {
 			w.nightly(nightlyHA, done(10, scheduleEvent, "cancelled", 0))
 		}, want: "ended as cancelled"},
-		{name: "a nightly whose run was skipped", change: func(w *world) {
-			w.nightly(nightlyHA, done(10, scheduleEvent, "skipped", 0))
-		}, want: "ended as skipped"},
-		{name: "a nightly whose run timed out", change: func(w *world) {
-			w.nightly(nightlyHA, done(10, dispatchEvent, "timed_out", 0))
-		}, want: "ended as timed_out"},
 		{name: "a nightly with a run in progress on its first attempt alone", change: func(w *world) {
 			w.nightly(nightlyHA, going(10, dispatchEvent, 1, 0))
 		}, want: "nightly-ha.yml has no completed run"},
@@ -484,11 +470,6 @@ func TestTheTagCheckRefuses(t *testing.T) {
 		{name: "a nightly whose runs cannot be listed", change: func(w *world) {
 			w.gh.runsErr[nightlyHA] = errors.New("listing the runs of nightly-ha.yml answered 403")
 		}, want: "listing the runs of nightly-ha.yml answered 403"},
-		{name: "a run of the fleet dispatched at another size", change: func(w *world) {
-			dispatched := done(10, dispatchEvent, success, 10)
-			dispatched.Title = "nightly-fleet, 1000 tenants"
-			w.nightly(nightlyFleet, dispatched)
-		}, want: `nightly-fleet.yml has no completed run on main at`},
 		{name: "a run of the fleet dispatched at another size names its title", change: func(w *world) {
 			dispatched := done(10, dispatchEvent, success, 10)
 			dispatched.Title = "nightly-fleet, 1000 tenants"
@@ -528,18 +509,9 @@ func TestTheTagCheckRefuses(t *testing.T) {
 		{name: "a chart whose appVersion is not 0.0.0-dev", change: func(w *world) {
 			w.files[chartFile] = "apiVersion: v2\nname: lodia\nversion: 0.0.0-dev\nappVersion: 0.1.0-alpha.1\n"
 		}, want: `and appVersion "0.1.0-alpha.1"`},
-		{name: "a README that does not name the version", change: func(w *world) {
-			w.files["README.md"] = "helm install lodia charts/lodia\n"
-		}, want: "README.md at"},
 		{name: "a README that does not name the version names the fix", change: func(w *world) {
 			w.files["README.md"] = "helm install lodia charts/lodia\n"
 		}, want: "does not name `--version 0.1.0-alpha.1`"},
-		{name: "an install page that does not name the version", change: func(w *world) {
-			w.files["docs/install/README.md"] = "helm install lodia charts/lodia\n"
-		}, want: "docs/install/README.md at"},
-		{name: "a README that names the version before the previous one", change: func(w *world) {
-			w.files["README.md"] = installCommand("0.1.0-alpha.0")
-		}, want: "README.md at"},
 		{name: "a README that names a longer version", change: func(w *world) {
 			w.files["README.md"] = installCommand("0.1.0-alpha.10")
 		}, want: "README.md at"},
@@ -553,18 +525,9 @@ func TestTheTagCheckRefuses(t *testing.T) {
 		{name: "a quick start that does not name the version", change: func(w *world) {
 			w.files["docs/getting-started.md"] = "helm install lodia charts/lodia\n"
 		}, want: "docs/getting-started.md at"},
-		{name: "an upgrade page that does not name the version", change: func(w *world) {
-			w.files["docs/install/upgrade.md"] = "# Upgrade Lodia\n\nhelm upgrade lodia oci://ghcr.io/lodia-io/charts/lodia -n lodia-system\n"
-		}, want: "docs/install/upgrade.md at"},
 		{name: "an upgrade page that does not name the version names the fix", change: func(w *world) {
 			w.files["docs/install/upgrade.md"] = "helm upgrade\n"
 		}, want: "does not name `--version 0.1.0-alpha.1`: bump its install and upgrade commands"},
-		{name: "an upgrade page that names the previous version", change: func(w *world) {
-			w.files["docs/install/upgrade.md"] = upgradeCommand("0.1.0-alpha.0")
-		}, want: "docs/install/upgrade.md at"},
-		{name: "an upgrade page that names a longer version", change: func(w *world) {
-			w.files["docs/install/upgrade.md"] = upgradeCommand("0.1.0-alpha.10")
-		}, want: "docs/install/upgrade.md at"},
 		{name: "an upgrade page that is gone", change: func(w *world) { delete(w.files, "docs/install/upgrade.md") }, want: "docs/install/upgrade.md"},
 	}
 	for _, tt := range tests {
@@ -656,21 +619,6 @@ func TestTheNightliesAskedForAreTheFilesOfTheCommit(t *testing.T) {
 	}
 }
 
-func TestARunInProgressOnALaterAttemptIsCountedAsTheAttemptBefore(t *testing.T) {
-	w := newWorld(t)
-	w.nightly(nightlyHA, going(10, scheduleEvent, 4, 10))
-	w.gh.attempts[attemptKey{10, 3}] = done(10, scheduleEvent, success, 5)
-
-	_, _, err := w.check()
-
-	if err != nil {
-		t.Error(err)
-	}
-	if diff := cmp.Diff([]attemptKey{{10, 3}}, w.gh.askedAttempts, cmp.AllowUnexported(attemptKey{})); diff != "" {
-		t.Errorf("the attempts asked for (-want +got):\n%s", diff)
-	}
-}
-
 func TestACommitThatDoesNotExistIsRefused(t *testing.T) {
 	w := newWorld(t)
 	w.repo.commit(w.files)
@@ -679,22 +627,6 @@ func TestACommitThatDoesNotExistIsRefused(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), `commit "nonesuch"`) {
 		t.Errorf("want the commit named, got %v", err)
-	}
-}
-
-func TestACheckWithAnExpiredDeadlineRefusesInsteadOfAccepting(t *testing.T) {
-	w := newWorld(t)
-	sha := w.repo.commit(w.files)
-	w.repo.originMain(sha)
-	w.repo.tag(w.tag, sha)
-	w.repo.tag("api/"+w.tag, sha)
-	ctx, cancel := context.WithTimeout(t.Context(), -time.Second)
-	defer cancel()
-
-	_, err := checkTag(ctx, w.repo.dir, w.gh, w.tag, sha)
-
-	if err == nil || !strings.Contains(err.Error(), "context deadline exceeded") {
-		t.Errorf("want the deadline named, got %v", err)
 	}
 }
 

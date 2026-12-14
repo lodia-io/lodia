@@ -83,11 +83,6 @@ func restoreTenantOf(t *testing.T, handler http.Handler) *tenant {
 	return restoreTenantAt(t, serveTenant(t, handler))
 }
 
-func restoreTenantOverTLS(t *testing.T, handler http.Handler) *tenant {
-	t.Helper()
-	return restoreTenantAt(t, serveTenantTLS(t, handler))
-}
-
 func restoreTenantAt(t *testing.T, kubeconfig []byte) *tenant {
 	t.Helper()
 	r := &Reconciler{Timeout: 10 * time.Minute}

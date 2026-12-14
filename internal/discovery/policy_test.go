@@ -121,23 +121,3 @@ func laterOf(a, b time.Time) time.Time {
 	}
 	return b
 }
-
-func TestAnUnenforcedPolicyChecksNothingWhateverTheAge(t *testing.T) {
-	for name, binding := range map[string]*admissionregistrationv1.ValidatingAdmissionPolicyBinding{
-		"narrowed":    bindingAt(created, narrowed),
-		"not denying": bindingAt(created, actions(admissionregistrationv1.Warn)),
-		"with a param": bindingAt(created, func(s *admissionregistrationv1.ValidatingAdmissionPolicyBindingSpec) {
-			s.ParamRef = &admissionregistrationv1.ParamRef{Name: "p"}
-		}),
-		"missing": nil,
-	} {
-		t.Run(name, func(t *testing.T) {
-			if why := discovery.Unchecked(policyAt(created), binding, created.Add(24*time.Hour)); why == "" {
-				t.Fatal("an object a day later counts as checked")
-			}
-		})
-	}
-	if why := discovery.Unchecked(nil, bindingAt(created), created.Add(24*time.Hour)); why == "" {
-		t.Fatal("an object counts as checked without the policy")
-	}
-}

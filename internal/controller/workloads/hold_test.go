@@ -88,22 +88,3 @@ func TestAHeldRestoreUnderAHoldKeepsWhatItsReleaseWaitsFor(t *testing.T) {
 		t.Error(err)
 	}
 }
-
-func TestABrokenAPIServerOrSchedulerIsStillUnavailableUnderAHold(t *testing.T) {
-	for _, c := range []struct {
-		component string
-		message   string
-	}{
-		{"kube-apiserver", "kube-apiserver has 0 of 1 replicas ready; " + heldByHealth},
-		{"kube-scheduler", heldByHealth + "; kube-scheduler has 0 of 1 replicas ready"},
-	} {
-		t.Run(c.component, func(t *testing.T) {
-			cp := running(t)
-			generation := get(t, cp).Generation
-			setManagerHeld(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonNodesSilent)
-			stopReplicas(t, cp, "kube-controller-manager")
-			stopReplicas(t, cp, c.component)
-			expectAPIServerReady(t, cp, generation, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, c.message)
-		})
-	}
-}

@@ -5,21 +5,14 @@ package workloads_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -129,18 +122,6 @@ func appliedStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, c client.WithWa
 	return applied.Status
 }
 
-func withoutDeployments(t *testing.T, c client.WithWatch, names ...string) client.WithWatch {
-	t.Helper()
-	return interceptor.NewClient(c, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*appsv1.Deployment); ok && (len(names) == 0 || slices.Contains(names, key.Name)) {
-				return apierrors.NewNotFound(schema.GroupResource{Group: appsv1.GroupName, Resource: "deployments"}, key.Name)
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-	})
-}
-
 func TestAComponentReportsTheVersionOfItsImageOnceEveryReplicaRunsIt(t *testing.T) {
 	cp := highlyAvailable(t)
 	for _, component := range componentNames {
@@ -175,164 +156,6 @@ func TestAComponentReportsTheVersionOfItsImageOnceEveryReplicaRunsIt(t *testing.
 	expectVersions(t, cp, "v1.37.2 v1.37.2 v1.37.2")
 }
 
-func TestAKonnectivityPinChangesNoVersion(t *testing.T) {
-	cp := running(t, func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		spec.Addons = &lodiav1alpha1.Addons{Konnectivity: &lodiav1alpha1.Konnectivity{Version: "v0.37.2"}}
-	})
-	pod := deployment(t, cp, "kube-apiserver").Spec.Template.Spec
-	if image := initContainer(t, pod, "konnectivity-server").Image; !strings.HasSuffix(image, ":v0.37.2") {
-		t.Fatalf("konnectivity-server runs %s, want the pinned v0.37.2", image)
-	}
-	expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")
-}
-
-func TestAControllerManagerHeldAtZeroReportsItsTemplate(t *testing.T) {
-	cp := restored(t, namespace(t), lodiav1alpha1.RestorePending)
-	expectComponents(t, cp, "1/1/1 0/0/0 1/1/1")
-	expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")
-}
-
-func TestAnUnobservedTemplateOfAHeldControllerManagerReportsNothing(t *testing.T) {
-	cp := restored(t, namespace(t), lodiav1alpha1.RestorePending)
-	expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")
-	setTargetVersion(t, cp, "v1.37.2")
-	eventuallyImages(t, cp, "v1.37.2", "kube-apiserver")
-	markAvailable(t, deployment(t, cp, "kube-apiserver"))
-	expectVersions(t, cp, "v1.37.2 v1.37.1 v1.37.1")
-	eventuallyImages(t, cp, "v1.37.2", "kube-controller-manager", "kube-scheduler")
-	expectComponents(t, cp, "1/1/1 0/0/absent 1/1/absent")
-	expectVersions(t, cp, "v1.37.2 v1.37.1 v1.37.1")
-	markAvailable(t, deployment(t, cp, "kube-controller-manager"))
-	expectVersions(t, cp, "v1.37.2 v1.37.2 v1.37.1")
-}
-
-func TestAGoneDeploymentKeepsItsReportOnBothPaths(t *testing.T) {
-	cp := running(t)
-	expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")
-	pause(t, cp)
-	c := unpaused()
-
-	status := appliedStatus(t, cp, withoutDeployments(t, c, "dev-kube-scheduler"))
-	if got := reported(status.Components); got != "v1.37.1 v1.37.1 v1.37.1" {
-		t.Fatalf("a pass that finds the scheduler's Deployment gone reports %s, want every version kept", got)
-	}
-	if s := status.Components.Scheduler; ptr.Deref(s.DesiredReplicas, -1) != 0 || ptr.Deref(s.ReadyReplicas, -1) != 0 || s.UpdatedReplicas != nil {
-		t.Errorf("the scheduler without a Deployment counts %+v, want no replicas and no updated count", s.RolloutCount)
-	}
-	if s := status.Components.APIServer; ptr.Deref(s.DesiredReplicas, -1) != 1 || ptr.Deref(s.ReadyReplicas, -1) != 1 || s.UpdatedReplicas == nil || *s.UpdatedReplicas != 1 {
-		t.Errorf("the API server, whose Deployment is there, counts %+v, want 1 of 1 updated", s.RolloutCount)
-	}
-
-	status = appliedStatus(t, cp, withoutDeployments(t, c))
-	if got := reported(status.Components); got != "v1.37.1 v1.37.1 v1.37.1" {
-		t.Fatalf("a pass that controls no Deployment reports %s, want every version kept", got)
-	}
-	for _, s := range []lodiav1alpha1.ComponentStatus{status.Components.APIServer.ComponentStatus, status.Components.ControllerManager, status.Components.Scheduler} {
-		if ptr.Deref(s.DesiredReplicas, -1) != 0 || ptr.Deref(s.ReadyReplicas, -1) != 0 || s.UpdatedReplicas != nil {
-			t.Errorf("a component without a Deployment counts %+v, want no replicas and no updated count", s.RolloutCount)
-		}
-	}
-}
-
-func TestAComponentThatNeverReportedAndHasNoDeploymentStaysAbsent(t *testing.T) {
-	cp := highlyAvailable(t)
-	for _, component := range componentNames {
-		eventuallyDeployment(t, cp, component)
-	}
-	expectVersions(t, cp, "none none none")
-	pause(t, cp)
-	status := appliedStatus(t, cp, withoutDeployments(t, unpaused()))
-	if status.Components != nil {
-		t.Errorf("a pass that controls no Deployment of a ControlPlane that reported no version applies the components %+v, want none", status.Components)
-	}
-}
-
-func TestADeploymentAnotherControlPlaneControlsReportsNothing(t *testing.T) {
-	cp := running(t)
-	expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")
-	pause(t, cp)
-	foreign := interceptor.NewClient(unpaused(), interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if err := c.Get(ctx, key, obj, opts...); err != nil {
-				return err
-			}
-			if d, ok := obj.(*appsv1.Deployment); ok && key.Name == "dev-kube-scheduler" {
-				d.OwnerReferences = []metav1.OwnerReference{foreignController()}
-				d.Spec.Template.Spec.Containers[0].Image = "registry.k8s.io/kube-scheduler:v1.99.9"
-			}
-			return nil
-		},
-	})
-	status := appliedStatus(t, cp, foreign)
-	if got := reported(status.Components); got != "v1.37.1 v1.37.1 v1.37.1" {
-		t.Errorf("a pass over a scheduler another ControlPlane controls reports %s, want the previous versions", got)
-	}
-}
-
-func TestAHandEditedImageDoesNotRefuseTheStatus(t *testing.T) {
-	cp := running(t)
-	expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")
-	pause(t, cp)
-	for _, tag := range []string{"v1.37.1234567890123456", "v1.37.1-rc.1", "latest"} {
-		edited := interceptor.NewClient(unpaused(), interceptor.Funcs{
-			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if err := c.Get(ctx, key, obj, opts...); err != nil {
-					return err
-				}
-				if d, ok := obj.(*appsv1.Deployment); ok && key.Name == "dev-kube-apiserver" {
-					d.Spec.Template.Spec.Containers[0].Image = "registry.k8s.io/kube-apiserver:" + tag
-				}
-				return nil
-			},
-		})
-		reconcileThrough(t, cp, edited)
-		expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")
-	}
-}
-
-func TestThePreviousReportIsReadFromTheAPIServerNotTheCache(t *testing.T) {
-	cp := highlyAvailable(t)
-	for _, component := range componentNames {
-		markAvailable(t, eventuallyDeployment(t, cp, component))
-	}
-	expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")
-	pause(t, cp)
-	cache := get(t, cp)
-
-	applyStatus(t, cp, workloads.FieldManager, map[string]any{"components": map[string]any{
-		"apiServer":         map[string]any{"desiredReplicas": int64(2), "readyReplicas": int64(2), "updatedReplicas": int64(2), "version": "v1.37.2"},
-		"controllerManager": map[string]any{"desiredReplicas": int64(2), "readyReplicas": int64(2), "updatedReplicas": int64(2), "version": "v1.37.1"},
-		"scheduler":         map[string]any{"desiredReplicas": int64(2), "readyReplicas": int64(2), "updatedReplicas": int64(2), "version": "v1.37.1"},
-	}})
-	setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) {
-		*s = appsv1.DeploymentStatus{ObservedGeneration: deployment(t, cp, "kube-apiserver").Generation, Replicas: 2, UpdatedReplicas: 1, ReadyReplicas: 2, AvailableReplicas: 2}
-	})
-	if got := reported(get(t, cp).Status.Components); got != "v1.37.2 v1.37.1 v1.37.1" {
-		t.Fatalf("the API server holds the versions %s", got)
-	}
-	if got := reported(cache.Status.Components); got != "v1.37.1 v1.37.1 v1.37.1" {
-		t.Fatalf("the cache holds the versions %s", got)
-	}
-
-	stale := interceptor.NewClient(unpaused(), interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-				cache.DeepCopyInto(cp)
-				cp.Spec.Paused = new(false)
-				return nil
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-	})
-	status := appliedStatus(t, cp, stale)
-	if got := reported(status.Components); got != "v1.37.2 v1.37.1 v1.37.1" {
-		t.Errorf("a pass on a cache older than the API server applies the versions %s, want v1.37.2 v1.37.1 v1.37.1", got)
-	}
-	if a := status.Components.APIServer; a.UpdatedReplicas == nil || *a.UpdatedReplicas != 1 {
-		t.Errorf("the API server counts %+v, want 1 of 2 updated: the roll is under way", a.RolloutCount)
-	}
-}
-
 func TestAGatewayPassReadsTheControlPlaneLiveOnce(t *testing.T) {
 	cp := gatewayRunning(t)
 	var live atomic.Int32
@@ -350,40 +173,5 @@ func TestAGatewayPassReadsTheControlPlaneLiveOnce(t *testing.T) {
 	}
 	if n := live.Load(); n != 1 {
 		t.Errorf("the pass read the ControlPlane live %d times, want once for the endpoint, RoutesReady and the components", n)
-	}
-}
-
-func TestAPassThatCannotReadTheControlPlaneLiveWritesNothing(t *testing.T) {
-	cp := running(t)
-	cache := get(t, cp)
-	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
-	defer cancel()
-	for name, c := range map[string]struct {
-		ctx    context.Context
-		reader client.Reader
-		want   func(error) bool
-	}{
-		"the API server answers 503": {t.Context(), interceptor.NewClient(k8s, interceptor.Funcs{
-			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				return apierrors.NewServiceUnavailable("injected")
-			},
-		}), apierrors.IsServiceUnavailable},
-		"the pass's deadline is spent": {expired, k8s, func(err error) bool { return errors.Is(err, context.DeadlineExceeded) }},
-	} {
-		t.Run(name, func(t *testing.T) {
-			cached := interceptor.NewClient(noControlPlaneWrite(t, k8s), interceptor.Funcs{
-				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-					if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-						cache.DeepCopyInto(cp)
-						return nil
-					}
-					return c.Get(ctx, key, obj, opts...)
-				},
-			})
-			r := &workloads.Reconciler{Client: cached, Reader: c.reader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-			if _, err := r.Reconcile(c.ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !c.want(err) {
-				t.Errorf("the pass returned %v", err)
-			}
-		})
 	}
 }

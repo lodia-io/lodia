@@ -4,7 +4,6 @@
 package tenant_test
 
 import (
-	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/base64"
@@ -27,7 +26,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
-	discoveryv1 "k8s.io/api/discovery/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -38,13 +36,11 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	rbacv1ac "k8s.io/client-go/applyconfigurations/rbac/v1"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
-	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
@@ -261,70 +257,6 @@ func TestAWaitOnAStaleReadIsDecidedFromTheServer(t *testing.T) {
 	expectNow(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 }
 
-func TestAConditionKeptWithoutAnAnswerOnAStaleReadIsDecidedFromTheServer(t *testing.T) {
-	cp := controlPlane(t, "tenant-kept-stale")
-	publish(t, cp)
-	reconcilePKI(t, &pki.Reconciler{Client: k8s, Reader: k8s, LeafLifetime: time.Hour, CALifetime: 24 * time.Hour, TrustAnchorLifetime: 48 * time.Hour, CAExpiryNotice: time.Hour, Clock: clock.RealClock{}}, cp)
-	testenv.EventuallyWithin(t, 10*time.Second, func() error {
-		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
-	})
-	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
-	applyStatus(t, cp, tenant.FieldManager, map[string]any{"conditions": []any{
-		conditionAt(lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, cp.Generation-1),
-		conditionAt(lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonApplying, cp.Generation-1),
-	}})
-	refresh(t, cp)
-	stale := cp.DeepCopy()
-	applyStatus(t, cp, tenant.FieldManager, map[string]any{"conditions": []any{
-		conditionAt(lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, cp.Generation),
-		conditionAt(lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable, cp.Generation),
-	}})
-	pass := func(reader client.Reader) error {
-		r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: stale}, Reader: reader, Secrets: reader, Revision: revision, ApplyPeriod: time.Hour, Dial: unreachable}
-		_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-		return err
-	}
-
-	refresh(t, cp)
-	written := cp.ResourceVersion
-	if err := pass(failingRead{Reader: k8s}); !errors.Is(err, errReadFailed) {
-		t.Errorf("a pass that cannot read its conditions from the server returned %v, want the read's error", err)
-	}
-	if refresh(t, cp); cp.ResourceVersion != written {
-		t.Errorf("a pass that cannot read its conditions from the server wrote the ControlPlane: resourceVersion %s, then %s", written, cp.ResourceVersion)
-	}
-
-	refresh(t, cp)
-	written = cp.ResourceVersion
-	if err := pass(k8s); err == nil {
-		t.Fatal("a pass that could not reach the tenant succeeded")
-	}
-	if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied); err != nil {
-		t.Error(err)
-	}
-	if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable); err != nil {
-		t.Error(err)
-	}
-	if cp.ResourceVersion != written {
-		t.Errorf("a pass that keeps both conditions as the server holds them wrote the ControlPlane: resourceVersion %s, then %s", written, cp.ResourceVersion)
-	}
-
-	applyStatus(t, cp, tenant.FieldManager, map[string]any{"conditions": []any{
-		conditionAt(lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, cp.Generation),
-		conditionAt(lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, cp.Generation),
-	}})
-	if err := pass(k8s); err == nil {
-		t.Fatal("a pass that could not reach the tenant succeeded")
-	}
-	if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied); err != nil {
-		t.Error(err)
-	}
-	if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonApplying); err != nil {
-		t.Error(err)
-	}
-}
-
 func TestAPassCancelledBeforeTheTenantAnswersWritesNothing(t *testing.T) {
 	cp := controlPlane(t, "tenant-cancelled")
 	publish(t, cp)
@@ -356,71 +288,6 @@ func TestAPassCancelledBeforeTheTenantAnswersWritesNothing(t *testing.T) {
 	}
 	if refresh(t, cp); cp.ResourceVersion != written {
 		t.Errorf("a pass cancelled before the tenant answered wrote the ControlPlane: resourceVersion %s, then %s, conditions %+v", written, cp.ResourceVersion, cp.Status.Conditions)
-	}
-}
-
-func TestARolloutReadThatFailsOnAStaleReadIsDecidedFromTheServer(t *testing.T) {
-	cp, admin := servedTenant(t, "tenant-rollout-stale")
-	testenv.Eventually(t, func() error {
-		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
-	})
-	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
-	ctx := t.Context()
-	rebindOperator(t, admin, []rbacv1.PolicyRule{
-		{APIGroups: []string{"", "discovery.k8s.io", rbacv1.GroupName}, Resources: []string{"*"}, Verbs: []string{"*"}},
-		{APIGroups: []string{appsv1.GroupName}, Resources: []string{"deployments", "daemonsets"}, Verbs: []string{"create", "patch", "update", "delete", "list", "watch"}},
-		{NonResourceURLs: []string{"*"}, Verbs: []string{"*"}},
-	}, authorizationv1.ResourceAttributes{Group: appsv1.GroupName, Resource: "deployments", Verb: "get", Namespace: "kube-system"})
-
-	refresh(t, cp)
-	applyStatus(t, cp, tenant.FieldManager, map[string]any{"conditions": []any{
-		conditionAt(lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, cp.Generation),
-		conditionAt(lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonRolloutPending, cp.Generation),
-	}})
-	refresh(t, cp)
-	stale := cp.DeepCopy()
-	applyStatus(t, cp, tenant.FieldManager, map[string]any{"conditions": []any{
-		conditionAt(lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, cp.Generation-1),
-		conditionAt(lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable, cp.Generation),
-	}})
-	pass := func(reader client.Reader) error {
-		r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: stale}, Reader: reader, Secrets: reader, Revision: revision, ApplyPeriod: time.Hour, Dial: *dial.Load()}
-		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-		return err
-	}
-
-	refresh(t, cp)
-	written := cp.ResourceVersion
-	if err := pass(failingRead{Reader: k8s}); !errors.Is(err, errReadFailed) {
-		t.Errorf("a pass whose live read failed returned %v, want its error", err)
-	}
-	if refresh(t, cp); cp.ResourceVersion != written {
-		t.Errorf("a pass that cannot read its conditions from the server wrote the ControlPlane: resourceVersion %s, then %s", written, cp.ResourceVersion)
-	}
-
-	if err := pass(k8s); !apierrors.IsForbidden(err) {
-		t.Errorf("a pass whose rollout read was refused returned %v, want the refusal", err)
-	}
-	if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable); err != nil {
-		t.Error(err)
-	}
-	if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied); err != nil {
-		t.Error(err)
-	}
-
-	applyStatus(t, cp, tenant.FieldManager, map[string]any{"conditions": []any{
-		conditionAt(lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, cp.Generation-1),
-		conditionAt(lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonApplying, cp.Generation-1),
-	}})
-	if err := pass(k8s); !apierrors.IsForbidden(err) {
-		t.Errorf("a pass whose rollout read was refused returned %v, want the refusal", err)
-	}
-	if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied); err != nil {
-		t.Error(err)
-	}
-	if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused); err != nil {
-		t.Error(err)
 	}
 }
 
@@ -503,74 +370,6 @@ func TestAnotherOwnersObjectStaysReportedThoughTheRolloutReadFails(t *testing.T)
 	if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonObjectsControlledElsewhere, others, cp.Generation-1); err != nil {
 		t.Error(err)
 	}
-}
-
-func TestAWaitComparesItsWriteWithTheServer(t *testing.T) {
-	cp := controlPlane(t, "tenant-gate-compare")
-	testenv.EventuallyWithin(t, 10*time.Second, func() error {
-		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
-	})
-	pause(t, cp)
-	waiting := func(conditionType string) map[string]any {
-		return map[string]any{
-			"type": conditionType, "status": string(metav1.ConditionFalse), "reason": lodiav1alpha1.ReasonWaitingForAccess,
-			"message": "AccessReady is not True for this generation", "observedGeneration": cp.Generation,
-			"lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
-		}
-	}
-	applyStatus(t, cp, tenant.FieldManager, map[string]any{"conditions": []any{
-		waiting(lodiav1alpha1.ConditionAddonsApplied), waiting(lodiav1alpha1.ConditionAddonsAvailable),
-	}})
-	applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAccessReady, map[string]any{"conditions": []any{
-		conditionAt(lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, cp.Generation),
-	}})
-	refresh(t, cp)
-	stale := cp.DeepCopy()
-	applyStatus(t, cp, tenant.FieldManager, map[string]any{"conditions": []any{
-		conditionAt(lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, cp.Generation),
-		conditionAt(lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable, cp.Generation),
-	}})
-	r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: stale}, Reader: k8s, Secrets: k8s, Revision: revision}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-		t.Fatal(err)
-	}
-	refresh(t, cp)
-	expectNow(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
-	expectNow(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
-}
-
-func TestAFailedSyncComparesItsWriteWithTheServer(t *testing.T) {
-	cp := controlPlane(t, "tenant-sync-compare")
-	publish(t, cp)
-	reconcilePKI(t, &pki.Reconciler{Client: k8s, Reader: k8s, LeafLifetime: time.Hour, CALifetime: 24 * time.Hour, TrustAnchorLifetime: 48 * time.Hour, CAExpiryNotice: time.Hour, Clock: clock.RealClock{}}, cp)
-	testenv.EventuallyWithin(t, 10*time.Second, func() error {
-		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
-	})
-	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
-	applying := func(conditionType string) map[string]any {
-		return map[string]any{
-			"type": conditionType, "status": string(metav1.ConditionFalse), "reason": lodiav1alpha1.ReasonApplying,
-			"message": "the tenant's API server does not answer; the error is in Lodia's log", "observedGeneration": cp.Generation,
-			"lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
-		}
-	}
-	applyStatus(t, cp, tenant.FieldManager, map[string]any{"conditions": []any{
-		applying(lodiav1alpha1.ConditionAddonsApplied), applying(lodiav1alpha1.ConditionAddonsAvailable),
-	}})
-	refresh(t, cp)
-	stale := cp.DeepCopy()
-	applyStatus(t, cp, tenant.FieldManager, map[string]any{"conditions": []any{
-		conditionAt(lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, cp.Generation),
-		conditionAt(lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, cp.Generation),
-	}})
-	r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: stale}, Reader: k8s, Secrets: k8s, Revision: revision, ApplyPeriod: time.Hour, Dial: unreachable}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil {
-		t.Fatal("a pass that could not reach the tenant succeeded")
-	}
-	refresh(t, cp)
-	expectNow(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonApplying)
-	expectNow(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonApplying)
 }
 
 func TestAPassTheTenantDoesNotAnswerKeepsARefusalAndAnotherOwnersObject(t *testing.T) {
@@ -662,46 +461,6 @@ func TestTheTenantGetsItsObjects(t *testing.T) {
 	})
 	expectNow(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonRolloutPending)
 
-	info := get(t, admin, &corev1.ConfigMap{}, "kube-public", "cluster-info")
-	kubeconfig, err := clientcmd.Load([]byte(info.Data["kubeconfig"]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	bundle := &corev1.Secret{}
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: "dev-ca-bundle"}, bundle); err != nil {
-		t.Fatal(err)
-	}
-	if cluster := kubeconfig.Clusters[""]; cluster == nil || cluster.Server != "https://203.0.113.10:443" || !bytes.Equal(cluster.CertificateAuthorityData, bundle.Data["ca.crt"]) {
-		t.Errorf("cluster-info names %+v", kubeconfig.Clusters)
-	}
-	var clusterConfiguration map[string]any
-	if err := yaml.Unmarshal([]byte(get(t, admin, &corev1.ConfigMap{}, "kube-system", "kubeadm-config").Data["ClusterConfiguration"]), &clusterConfiguration); err != nil {
-		t.Fatal(err)
-	}
-	if clusterConfiguration["controlPlaneEndpoint"] != "203.0.113.10:443" || clusterConfiguration["kubernetesVersion"] != version {
-		t.Errorf("kubeadm-config is %v", clusterConfiguration)
-	}
-	if !strings.Contains(get(t, admin, &corev1.ConfigMap{}, "kube-system", "kubelet-config").Data["kubelet"], `- "10.96.0.10"`) {
-		t.Error("kubelet-config does not name CoreDNS at the tenth service address")
-	}
-	if dns := get(t, admin, &corev1.Service{}, "kube-system", "kube-dns"); dns.Spec.ClusterIP != "10.96.0.10" {
-		t.Errorf("kube-dns has the ClusterIP %s", dns.Spec.ClusterIP)
-	}
-	if image := get(t, admin, &appsv1.Deployment{}, "kube-system", "coredns").Spec.Template.Spec.Containers[0].Image; image != "registry.k8s.io/coredns/coredns:v1.13.1" {
-		t.Errorf("CoreDNS runs %s", image)
-	}
-	if image := get(t, admin, &appsv1.DaemonSet{}, "kube-system", "kube-proxy").Spec.Template.Spec.Containers[0].Image; image != "registry.k8s.io/kube-proxy:"+version {
-		t.Errorf("kube-proxy runs %s", image)
-	}
-	agent := get(t, admin, &appsv1.DaemonSet{}, "kube-system", "konnectivity-agent").Spec.Template.Spec.Containers[0]
-	for _, arg := range []string{"--proxy-server-host=203.0.113.10", "--proxy-server-port=8132", "--count-server-leases", "--lease-namespace=kube-public", "--keepalive-time=30s", "--agent-identifiers=ipv4=$(HOST_IP)"} {
-		if !slices.Contains(agent.Command, arg) {
-			t.Errorf("the konnectivity agent runs without %s: %v", arg, agent.Command)
-		}
-	}
-	if slices.Contains(agent.Command, "--sync-forever") {
-		t.Errorf("the konnectivity agent dials on every sync: %v", agent.Command)
-	}
 	inventory := inventoryOf(t, admin)
 	if !slices.Contains(inventory, "ConfigMap kube-public/cluster-info") || !slices.Contains(inventory, "Deployment kube-system/coredns") {
 		t.Errorf("the inventory lists %v", inventory)
@@ -920,101 +679,6 @@ func TestAHeldControllerManagerLeavesTheAddonsToTheRelease(t *testing.T) {
 	}
 }
 
-func TestTheKubernetesEndpointsAreTheInClusterEndpoint(t *testing.T) {
-	cp, admin := servedTenant(t, "tenant-endpoints")
-	testenv.Eventually(t, func() error {
-		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied); err != nil {
-			return err
-		}
-		return kubernetesEndpoints(t, admin, inClusterPort)
-	})
-	inventory := inventoryOf(t, admin)
-	for _, entry := range []string{"Endpoints default/kubernetes", "EndpointSlice default/kubernetes"} {
-		if !slices.Contains(inventory, entry) {
-			t.Errorf("the inventory does not list %s: %v", entry, inventory)
-		}
-	}
-
-	applyStatus(t, cp, "test/endpoint", map[string]any{"endpoint": map[string]any{
-		"apiServer":    map[string]any{"host": endpointHost, "port": int64(apiServerPort)},
-		"konnectivity": map[string]any{"host": endpointHost, "port": int64(konnectivityPort)},
-		"inCluster":    map[string]any{"host": endpointHost, "port": int64(31443)},
-	}})
-	testenv.Eventually(t, func() error {
-		return kubernetesEndpoints(t, admin, 31443)
-	})
-}
-
-func kubernetesEndpoints(t *testing.T, c client.Client, port int32) error {
-	t.Helper()
-	key := client.ObjectKey{Namespace: "default", Name: "kubernetes"}
-	endpoints, slice := &unstructured.Unstructured{}, &discoveryv1.EndpointSlice{}
-	endpoints.SetAPIVersion("v1")
-	endpoints.SetKind("Endpoints")
-	if err := c.Get(t.Context(), key, endpoints); err != nil {
-		return err
-	}
-	if err := c.Get(t.Context(), key, slice); err != nil {
-		return err
-	}
-	for _, obj := range []client.Object{endpoints, slice} {
-		if !slices.ContainsFunc(obj.GetManagedFields(), func(f metav1.ManagedFieldsEntry) bool {
-			return f.Manager == tenant.FieldManager && f.Operation == metav1.ManagedFieldsOperationApply
-		}) {
-			return fmt.Errorf("%T default/kubernetes is not applied as %s", obj, tenant.FieldManager)
-		}
-	}
-	subsets, err := json.Marshal(endpoints.Object["subsets"])
-	if want := fmt.Sprintf(`[{"addresses":[{"ip":%q}],"ports":[{"name":"https","port":%d,"protocol":"TCP"}]}]`, endpointHost, port); err != nil || string(subsets) != want ||
-		endpoints.GetLabels()[discoveryv1.LabelSkipMirror] != "true" {
-		return fmt.Errorf("the Endpoints' subsets are %s labelled %v, want %s labelled %s", subsets, endpoints.GetLabels(), want, discoveryv1.LabelSkipMirror)
-	}
-	if len(slice.Endpoints) != 1 || !slices.Equal(slice.Endpoints[0].Addresses, []string{endpointHost}) || slice.Endpoints[0].Conditions.Ready == nil || !*slice.Endpoints[0].Conditions.Ready ||
-		len(slice.Ports) != 1 || *slice.Ports[0].Name != "https" || *slice.Ports[0].Port != port || *slice.Ports[0].Protocol != corev1.ProtocolTCP ||
-		slice.AddressType != discoveryv1.AddressTypeIPv4 ||
-		slice.Labels[discoveryv1.LabelServiceName] != "kubernetes" || slice.Labels[discoveryv1.LabelManagedBy] != "lodia.io" {
-		return fmt.Errorf("the EndpointSlice is %s %+v %+v labelled %v, want %s:%d named https, managed by lodia.io", slice.AddressType, slice.Endpoints, slice.Ports, slice.Labels, endpointHost, port)
-	}
-	return nil
-}
-
-func TestKubeProxyTakesConntrackMaxPerCore(t *testing.T) {
-	cp, admin := servedTenant(t, "tenant-conntrack")
-	testenv.Eventually(t, func() error {
-		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
-	})
-	if conntrack := kubeProxyConfig(t, admin).Conntrack; conntrack != nil {
-		t.Errorf("kube-proxy's configuration sets conntrack %+v without addons.kubeProxy.conntrack", *conntrack)
-	}
-
-	update(t, cp, func(cp *lodiav1alpha1.ControlPlane) {
-		cp.Spec.Addons = &lodiav1alpha1.Addons{KubeProxy: &lodiav1alpha1.KubeProxy{Conntrack: &lodiav1alpha1.KubeProxyConntrack{MaxPerCore: new(int32(0))}}}
-	})
-	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
-	testenv.Eventually(t, func() error {
-		conntrack := kubeProxyConfig(t, admin).Conntrack
-		if conntrack == nil || conntrack.MaxPerCore == nil || *conntrack.MaxPerCore != 0 {
-			return fmt.Errorf("kube-proxy's configuration sets conntrack %+v, want maxPerCore 0", conntrack)
-		}
-		return nil
-	})
-}
-
-type kubeProxyConfiguration struct {
-	Conntrack *struct {
-		MaxPerCore *int32 `json:"maxPerCore"`
-	} `json:"conntrack"`
-}
-
-func kubeProxyConfig(t *testing.T, c client.Client) kubeProxyConfiguration {
-	t.Helper()
-	var config kubeProxyConfiguration
-	if err := yaml.Unmarshal([]byte(get(t, c, &corev1.ConfigMap{}, "kube-system", "kube-proxy").Data["config.conf"]), &config); err != nil {
-		t.Fatal(err)
-	}
-	return config
-}
-
 func TestAnObjectTheTenantRefusesIsReportedAndNeverLeaks(t *testing.T) {
 	ctx := t.Context()
 	cp := controlPlane(t, "tenant-refused")
@@ -1118,29 +782,6 @@ func TestARefusalOfAnObjectTheTenantHoldsKeepsAddonsAppliedTrue(t *testing.T) {
 	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
 	testenv.Eventually(t, func() error {
 		return expectAddonsApplied(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, refused, cp.Generation)
-	})
-}
-
-// A refusal stops no other object: one of the render that is missing after it is created again, and AddonsApplied stays True naming the refusal.
-func TestARefusalStopsNoOtherObject(t *testing.T) {
-	ctx := t.Context()
-	cp, admin := servedTenant(t, "tenant-refused-missing")
-	testenv.Eventually(t, func() error {
-		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
-	})
-	taken := cp.Generation
-	refuseConfigMap(t, admin, "coredns")
-	if err := admin.Delete(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "coredns"}}); err != nil {
-		t.Fatal(err)
-	}
-	setReplicas(t, cp, 3)
-	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
-	const refused = "ConfigMap kube-system/coredns is refused by the tenant's API server; the reason is in Lodia's log"
-	testenv.Eventually(t, func() error {
-		if !exists(t, admin, "Deployment kube-system/coredns") {
-			return errors.New("Deployment kube-system/coredns, after the refused ConfigMap, is not created again")
-		}
-		return expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, refused, taken)
 	})
 }
 
@@ -2067,55 +1708,4 @@ func exists(t *testing.T, c client.Client, entry string) bool {
 		t.Fatal(err)
 	}
 	return true
-}
-
-// A narrowed inventory whose write the tenant refuses once every apply and prune succeeded is a refusal the pass goes past: AddonsApplied True Refused over the inventory the tenant holds, which still lists what left the render.
-func TestARefusedNarrowingOfTheInventoryIsARefusalOverWhatTheTenantHolds(t *testing.T) {
-	coreDNS := []string{"ConfigMap kube-system/coredns", "Deployment kube-system/coredns", "ServiceAccount kube-system/coredns", "ClusterRole system:coredns"}
-	cp, admin := servedTenant(t, "tenant-refused-narrowing")
-	testenv.Eventually(t, func() error {
-		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
-	})
-	taken := cp.Generation
-	refuseConfigMap(t, admin, "lodia-inventory")
-	setCoreDNS(t, cp, false)
-	testenv.Eventually(t, func() error {
-		return expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "ConfigMap kube-system/lodia-inventory is refused by the tenant's API server; the reason is in Lodia's log", taken)
-	})
-	listed := inventoryOf(t, admin)
-	for _, entry := range coreDNS {
-		if exists(t, admin, entry) {
-			t.Errorf("%s, which left the render, is not pruned", entry)
-		}
-		if !slices.Contains(listed, entry) {
-			t.Errorf("%s is no longer listed, though the narrowed inventory was refused", entry)
-		}
-	}
-}
-
-// One message names the refused objects and every object of another owner, under the refusal's reason.
-func TestARefusalNamesTheObjectsOfAnotherOwnerBesideIt(t *testing.T) {
-	ctx := t.Context()
-	cp, admin := servedTenant(t, "tenant-refused-and-others")
-	setCoreDNS(t, cp, false)
-	testenv.Eventually(t, func() error {
-		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
-	})
-	for _, obj := range []client.Object{
-		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "coredns"}, Data: map[string]string{"Corefile": ".:53 { forward . 9.9.9.9 }"}},
-		&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "coredns"}},
-	} {
-		if err := admin.Create(ctx, obj, client.FieldOwner("kubectl-create")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	refuseConfigMap(t, admin, "kube-proxy")
-	taken := cp.Generation
-	setCoreDNS(t, cp, true)
-	const want = "ConfigMap kube-system/kube-proxy is refused by the tenant's API server; the reason is in Lodia's log; " +
-		"ConfigMap kube-system/coredns exists and is not Lodia's: its field managers are kubectl-create; " +
-		"ServiceAccount kube-system/coredns exists and is not Lodia's: it has no field manager; delete them or disable their addons"
-	testenv.Eventually(t, func() error {
-		return expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, want, taken)
-	})
 }

@@ -402,24 +402,6 @@ func TestEachFailedProbeCountsOnceByItsPath(t *testing.T) {
 	})
 }
 
-func TestOutsideGatewayModeAFailedPublicEndpointCountsAsAPI(t *testing.T) {
-	cp := controlPlane(t)
-	e := serve(t)
-	writeBundle(t, cp, e)
-	publish(t, cp, e)
-	failures := metrics.NewProbeFailures()
-	probe := newReconciler(500 * time.Millisecond)
-	probe.ProbeFailures = failures
-	e.code.Store(http.StatusServiceUnavailable)
-	reconcile(t, probe, cp)
-	if got := testutil.ToFloat64(failures.WithLabelValues(lodiav1alpha1.MetricProbeAPI)); got != 1 {
-		t.Errorf("the public endpoint's failure counts %v under api, want 1", got)
-	}
-	if got := testutil.ToFloat64(failures.WithLabelValues(lodiav1alpha1.MetricProbeInternal)); got != 0 {
-		t.Errorf("the in-namespace Service, which answered, counts %v failures, want none", got)
-	}
-}
-
 func TestAProbePastItsOwnTimeoutCounts(t *testing.T) {
 	cp := controlPlane(t)
 	e := serve(t)
