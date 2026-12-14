@@ -185,6 +185,69 @@ func TestTheCleanupDeletesWhatBindsTheDataToItsSource(t *testing.T) {
 	})
 }
 
+func TestOnlyEventsAreUnderAnEtcdLease(t *testing.T) {
+	want := os.Getenv("RESTORE_KEYS_MINOR")
+	if want == "" {
+		t.Skip("RESTORE_KEYS_MINOR is not set; run make restore-keys")
+	}
+	env := &envtest.Environment{UseExistingCluster: new(false)}
+	flags := env.ControlPlane.GetAPIServer().Configure().Set("endpoint-reconciler-type", "none")
+	for gate, on := range versions.APIServerGates {
+		flags.Append("feature-gates", fmt.Sprintf("%s=%t", gate, on))
+	}
+	cfg, err := env.Start()
+	t.Cleanup(func() {
+		if err := env.Stop(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := client.New(cfg, client.Options{Scheme: clientgoscheme.Scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	etcd, err := clientv3.New(clientv3.Config{Endpoints: []string{env.ControlPlane.Etcd.URL.String()}, DialTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = etcd.Close() })
+	leased := func() (keys []string) {
+		t.Helper()
+		response, err := etcd.Get(t.Context(), "/registry/", clientv3.WithPrefix())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, kv := range response.Kvs {
+			if kv.Lease != 0 {
+				keys = append(keys, string(kv.Key))
+			}
+		}
+		return keys
+	}
+
+	const event = "/registry/events/default/e"
+	if err := c.Create(t.Context(), &corev1.Event{ObjectMeta: metav1.ObjectMeta{Name: "e", Namespace: metav1.NamespaceDefault}, InvolvedObject: corev1.ObjectReference{Namespace: metav1.NamespaceDefault}}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() error {
+		identities := &coordinationv1.LeaseList{}
+		if err := c.List(t.Context(), identities, client.InNamespace(metav1.NamespaceSystem), client.MatchingLabels{"apiserver.kubernetes.io/identity": "kube-apiserver"}); err != nil {
+			return err
+		}
+		if len(identities.Items) == 0 || !slices.Contains(leased(), event) {
+			return fmt.Errorf("%d identities of API servers, and under an etcd lease %v", len(identities.Items), leased())
+		}
+		return nil
+	})
+	for start := time.Now(); time.Since(start) < 12*time.Second; time.Sleep(500 * time.Millisecond) {
+		if keys := leased(); !slices.Equal(keys, []string{event}) {
+			t.Fatalf("Kubernetes %s keeps %v under an etcd lease, want the Event alone: a restore through deltas can drop a write once another expires", want, keys)
+		}
+	}
+}
+
 func eventually(t *testing.T, check func() error) {
 	t.Helper()
 	var last error

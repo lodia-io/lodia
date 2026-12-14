@@ -425,10 +425,13 @@ func (r rendering) apiServer() *appsv1.Deployment {
 			"audit-log-truncate-enabled": "true",
 		})
 	}
+	gates := map[string]bool{}
+	maps.Copy(gates, settings.FeatureGates)
+	maps.Copy(gates, versions.APIServerGates)
 	container := corev1.Container{
 		Name:                     apiServer,
 		Image:                    r.images.APIServer,
-		Command:                  command(apiServer, flags, map[string][]string{issuerFlag: r.issuers}, settings.ExtraArgs, settings.FeatureGates),
+		Command:                  command(apiServer, flags, map[string][]string{issuerFlag: r.issuers}, settings.ExtraArgs, gates),
 		Ports:                    []corev1.ContainerPort{{Name: "https", ContainerPort: kubernetesPort, Protocol: corev1.ProtocolTCP}},
 		ReadinessProbe:           readinessProbe(contract.APIServerReadyzPath, intstr.FromString("https")),
 		LivenessProbe:            livenessProbe("/livez", intstr.FromString("https")),

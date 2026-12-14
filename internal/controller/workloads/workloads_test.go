@@ -478,7 +478,7 @@ func TestTheSpecIsRendered(t *testing.T) {
 	inputsReady(t, cp)
 	api := eventuallyDeployment(t, cp, "kube-apiserver")
 	pod := api.Spec.Template.Spec
-	expectFlags(t, pod.Containers[0].Command, "--max-requests-inflight=700", "--feature-gates=A=true,B=false", "--service-account-issuer=https://issuer.example.com",
+	expectFlags(t, pod.Containers[0].Command, "--max-requests-inflight=700", "--feature-gates=A=true,B=false,UnknownVersionInteroperabilityProxy=false", "--service-account-issuer=https://issuer.example.com",
 		"--service-account-jwks-uri=https://issuer.example.com/openid/v1/jwks", "--enable-admission-plugins=NodeRestriction,PodSecurity")
 	if pod.Containers[0].Resources.Requests.Memory().String() != "1Gi" || pod.Containers[0].Resources.Limits.Memory().String() != "6Gi" {
 		t.Errorf("the API server requests %v under %v", pod.Containers[0].Resources.Requests, pod.Containers[0].Resources.Limits)

@@ -1095,7 +1095,7 @@ func TestANewGenerationReplacesARunningCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	replaced := eventuallyCopy(t, cp, fresh.Generation)
-	if replaced.UID == old.UID || !slices.Contains(replaced.Spec.Containers[0].Command, "--feature-gates=APIServerTracing=true") {
+	if replaced.UID == old.UID || !slices.Contains(replaced.Spec.Containers[0].Command, "--feature-gates=APIServerTracing=true,UnknownVersionInteroperabilityProxy=false") {
 		t.Errorf("the copy of generation %d is %s with %v", fresh.Generation, replaced.UID, replaced.Spec.Containers[0].Command)
 	}
 	expectRehearsed(t, cp, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing)
