@@ -4,7 +4,6 @@
 package discoveryserver
 
 import (
-	"bufio"
 	"context"
 	"crypto/elliptic"
 	"errors"
@@ -978,67 +977,19 @@ func TestAFailedLiveReadDecidesNothing(t *testing.T) {
 	testenv.Eventually(t, func() error { return r.serves(t, arrived) })
 }
 
-func shortened(t *testing.T) {
-	t.Helper()
-	kept := []time.Duration{readHeaderTimeout, readTimeout, writeTimeout, idleTimeout}
-	readHeaderTimeout, readTimeout, writeTimeout, idleTimeout = 200*time.Millisecond, 3*time.Second, 3*time.Second, 300*time.Millisecond
-	t.Cleanup(func() { readHeaderTimeout, readTimeout, writeTimeout, idleTimeout = kept[0], kept[1], kept[2], kept[3] })
-}
-
-func listening(t *testing.T) net.Conn {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestTheServerThatFacesTheInternetBoundsAHeaderARequestAnAnswerAndAnIdleConnection(t *testing.T) {
 	server := newHTTPServer(http.NotFoundHandler())
-	go func() { _ = server.Serve(l) }()
-	t.Cleanup(func() { _ = server.Close() })
-	conn, err := net.Dial("tcp", l.Addr().String())
-	if err != nil {
-		t.Fatal(err)
+	for name, c := range map[string]struct{ got, floor, ceiling time.Duration }{
+		"the read of a header":   {server.ReadHeaderTimeout, time.Second, 10 * time.Second},
+		"the read of a request":  {server.ReadTimeout, time.Second, 30 * time.Second},
+		"the write of an answer": {server.WriteTimeout, time.Second, 30 * time.Second},
+		"an idle connection":     {server.IdleTimeout, 10*time.Minute + time.Second, time.Hour},
+	} {
+		if c.got < c.floor || c.got > c.ceiling {
+			t.Errorf("%s is allowed %s, want between %s and %s", name, c.got, c.floor, c.ceiling)
+		}
 	}
-	t.Cleanup(func() { _ = conn.Close() })
-	return conn
-}
-
-func closedWithin(t *testing.T, conn net.Conn, r io.Reader, bound time.Duration) {
-	t.Helper()
-	started := time.Now()
-	if err := conn.SetReadDeadline(started.Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
+	if limit := server.MaxHeaderBytes; limit <= 0 || limit > 64<<10 {
+		t.Errorf("a request header may hold %d bytes, want between 1 and %d, since 0 leaves net/http's 1 MiB", limit, 64<<10)
 	}
-	if n, err := r.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
-		t.Fatalf("read %d bytes and %v, want the connection closed", n, err)
-	}
-	if took := time.Since(started); took >= bound {
-		t.Fatalf("the connection closed after %s, want it within %s", took, bound)
-	}
-}
-
-func TestAPartialRequestsConnectionIsClosedAtTheHeaderTimeout(t *testing.T) {
-	shortened(t)
-	conn := listening(t)
-	if _, err := io.WriteString(conn, "GET /tenants HTTP/1.1\r\nHost: oidc.lodia.test\r\n"); err != nil {
-		t.Fatal(err)
-	}
-	closedWithin(t, conn, conn, readTimeout/2)
-}
-
-func TestAnIdleConnectionIsClosedAtTheIdleTimeout(t *testing.T) {
-	shortened(t)
-	conn := listening(t)
-	if _, err := io.WriteString(conn, "GET /tenants HTTP/1.1\r\nHost: oidc.lodia.test\r\n\r\n"); err != nil {
-		t.Fatal(err)
-	}
-	in := bufio.NewReader(conn)
-	resp, err := http.ReadResponse(in, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
-		t.Fatal(err)
-	}
-	_ = resp.Body.Close()
-	closedWithin(t, conn, in, readTimeout/2)
 }
