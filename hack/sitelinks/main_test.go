@@ -97,6 +97,30 @@ func TestTheCopyHoldsWhatTheSiteShows(t *testing.T) {
 	}
 }
 
+func TestAnAddressOfTheSiteNamesAPageOrAHeadingOfIt(t *testing.T) {
+	root := fstest.MapFS{
+		"README.md":               {Data: []byte("[a](https://docs.lodia.io/getting-started/), [b](https://docs.lodia.io/) and https://docs.lodia.io/install/#say-how-etcd-is-stored.")},
+		"backup.go":               {Data: []byte("a := \"see https://docs.lodia.io/guides/audit/\"\nb := \"https://docs.lodia.io/install/\\n\"\n")},
+		"docs/README.md":          {Data: []byte("# Lodia\n")},
+		"docs/getting-started.md": {Data: []byte("# Run a first cluster\n")},
+		"docs/install/README.md":  {Data: []byte("# Install\n\n## Say how etcd is stored\n")},
+		"docs/guides/audit.md":    {Data: []byte("# Audit\n")},
+		"docs/decisions/audit.md": {Data: []byte("# A decision\n")},
+	}
+	if err := addresses(root, []string{"README.md", "backup.go"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"gone/", "guides/", "install/#gone", "decisions/audit/"} {
+		root["NOTES.txt"] = &fstest.MapFile{Data: []byte("   https://docs.lodia.io/" + target + "\n")}
+		if err := addresses(root, []string{"README.md", "NOTES.txt"}); err == nil || !strings.Contains(err.Error(), "NOTES.txt links https://docs.lodia.io/"+target) {
+			t.Errorf("%s: got %v", target, err)
+		}
+	}
+	if err := addresses(root, []string{"gone.md"}); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a file that is not there: got %v", err)
+	}
+}
+
 func TestALinkOfADecisionIsCheckedToo(t *testing.T) {
 	root := fstest.MapFS{"docs/decisions/audit.md": {Data: []byte("[a](gone.md)")}}
 	err := run(root, "c0", filepath.Join(t.TempDir(), "docs"))

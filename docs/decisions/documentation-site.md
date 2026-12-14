@@ -11,6 +11,7 @@ Decided 2026-12-12.
 - The field reference, `docs/reference/api.md`, is generated from the comments in `api/v1alpha1` by [crd-ref-docs](https://github.com/elastic/crd-ref-docs), with templates in `hack/apidocs`.
 - The decisions and the review checklist are for contributors: they stay on GitHub, and links to them lead there.
 - `make site` builds the site, and the job `docs` runs that on every pull request: a relative link, an anchor or a picture that leads nowhere fails it.
+  So does an address of the site, in any file of the repository, that names no page or heading of `docs/`.
 - Get started is run as its reader runs it: every night the page of the newest release, and on every pull request the form of the tree's page ([`test/gettingstarted`](../../test/gettingstarted)).
 - `site.yml` publishes it once a release's run has succeeded, at the release's commit, or by hand.
 - Links inside the repository stay relative; `hack/sitelinks` points those that leave the site at GitHub, in the copy that is built.
@@ -40,4 +41,5 @@ Decided 2026-12-12.
 - A field that a person has to understand is explained in its Go comment, which `kubectl explain` prints as well.
 - The front page, lodia.io, is a repository of its own, [`lodia-io/lodia.io`](https://github.com/lodia-io/lodia.io): plain HTML with no build.
 - Mermaid's version in the `Makefile` is moved by hand, to the major that Zensical's theme asks for.
+- An address of the site is checked against the tree: one of a page added since the last release passes before the site shows it.
 - The nightly run takes the release's page, which `main` cannot change: a Get started that stops working stays red until the next release.

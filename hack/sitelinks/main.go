@@ -3,6 +3,7 @@
 
 // Command sitelinks runs in the repository's root, and copies out of docs/ what docs.lodia.io shows.
 // A relative link that leaves it leads to GitHub then, at the commit, and one that leads nowhere fails the command.
+// So does an address of the site that names no page or heading of docs/, in the files that the command is given.
 package main
 
 import (
@@ -26,15 +27,56 @@ var unpublished = []string{"docs/decisions", "docs/review-checklist.md"}
 
 var link = regexp.MustCompile(`\]\(([^)\s]+)\)`)
 
+var address = regexp.MustCompile(`https://docs\.lodia\.io/[\w./#-]*`)
+
 func main() {
-	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: sitelinks <commit> <copy>")
+	if len(os.Args) < 3 {
+		fmt.Fprintln(os.Stderr, "usage: sitelinks <commit> <copy> [file with addresses of the site]...")
 		os.Exit(2)
 	}
-	if err := run(os.DirFS("."), os.Args[1], os.Args[2]); err != nil {
+	root := os.DirFS(".")
+	if err := errors.Join(run(root, os.Args[1], os.Args[2]), addresses(root, os.Args[3:])); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+func addresses(root fs.FS, files []string) error {
+	var problems []error
+	for _, name := range files {
+		text, err := fs.ReadFile(root, name)
+		if err != nil {
+			problems = append(problems, err)
+			continue
+		}
+		for _, found := range address.FindAllString(string(text), -1) {
+			if err := onSite(root, strings.TrimRight(found, ".")); err != nil {
+				problems = append(problems, fmt.Errorf("%s links %s: %w", name, found, err))
+			}
+		}
+	}
+	return errors.Join(problems...)
+}
+
+func onSite(root fs.FS, found string) error {
+	target, err := url.Parse(found)
+	if err != nil {
+		return err
+	}
+	file := path.Join("docs", target.Path)
+	if info, err := fs.Stat(root, file); err == nil && info.IsDir() {
+		file = path.Join(file, "README.md")
+	} else {
+		file += ".md"
+	}
+	if !published(file) {
+		return fmt.Errorf("the site does not show %s", file)
+	}
+	if target.Fragment == "" {
+		_, err = fs.Stat(root, file)
+		return err
+	}
+	return hasHeading(root, file, target.Fragment)
 }
 
 func run(root fs.FS, commit, dst string) error {

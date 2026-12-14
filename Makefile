@@ -291,9 +291,9 @@ verify-release: ## the release's images built with no push, its chart packaged w
 	$(MAKE) --no-print-directory release-render-check CHART=$(RELEASE_DIR)/lodia-$(CHART_VERSION).tgz RELEASE_DIR=$(RELEASE_DIR)
 
 .PHONY: site
-site: ## build docs.lodia.io into $(SITE_DIR)/site from docs/ as it is in the tree, with the links that leave it at SITE_COMMIT; a link, an anchor or a picture that leads nowhere fails it
+site: ## build docs.lodia.io into $(SITE_DIR)/site from docs/ as it is in the tree, with the links that leave it at SITE_COMMIT; a link, an anchor or a picture that leads nowhere fails it, and so does an address of the site, in any file of the tree, that names no page or heading of docs/
 	rm -rf $(SITE_DIR) && mkdir -p $(SITE_DIR)/hack
-	go run ./hack/sitelinks $(SITE_COMMIT) $(SITE_DIR)/docs
+	go run ./hack/sitelinks $(SITE_COMMIT) $(SITE_DIR)/docs $$(git grep --untracked -lIF 'https://docs.lodia.io/' -- . ':!hack/sitelinks' ':!docs/robots.txt')
 	cp mkdocs.yml $(SITE_DIR) && cp -R hack/site $(SITE_DIR)/hack
 	curl -fsSL -o $(SITE_DIR)/docs/assets/mermaid.min.js https://unpkg.com/mermaid@$(MERMAID_VERSION)/dist/mermaid.min.js
 	echo "$(MERMAID_SHA256)  $(SITE_DIR)/docs/assets/mermaid.min.js" | $(SHA256) --check --strict
