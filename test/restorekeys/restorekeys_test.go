@@ -220,8 +220,8 @@ func TestOnlyEventsAreUnderAnEtcdLease(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, kv := range response.Kvs {
-			if kv.Lease != 0 {
-				keys = append(keys, string(kv.Key))
+			if kv.GetLease() != 0 {
+				keys = append(keys, string(kv.GetKey()))
 			}
 		}
 		return keys
