@@ -15,7 +15,7 @@ export KUBECONFIG=$PWD/lodia.kubeconfig
 ## 2. Lodia
 
 ```sh
-helm install lodia oci://ghcr.io/lodia-io/charts/lodia --version 0.1.0-alpha.3 \
+helm install lodia oci://ghcr.io/lodia-io/charts/lodia --version 0.1.0-alpha.4 \
   -n lodia-system --create-namespace --wait
 ```
 
