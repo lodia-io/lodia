@@ -35,6 +35,7 @@ type fakeS3 struct {
 	keyErrors    map[string]string
 	sticky       map[string]bool
 	ignorePrefix bool
+	finishing    bool
 	replace      map[string]func(string) string
 	declared     map[string]int
 	block        chan struct{}
@@ -346,6 +347,9 @@ func (f *fakeS3) listUploads(w http.ResponseWriter, asked, prefix string) {
 	fmt.Fprintf(&b, `<ListMultipartUploadsResult xmlns="%s"><Bucket>%s</Bucket><Prefix>%s</Prefix><MaxUploads>1000</MaxUploads><IsTruncated>%t</IsTruncated>`, s3Namespace, f.bucket, escaped(asked), truncated)
 	for _, u := range under {
 		fmt.Fprintf(&b, `<Upload><Key>%s</Key><UploadId>%s</UploadId></Upload>`, escaped(u.key), u.id)
+	}
+	if f.finishing {
+		f.uploads = slices.DeleteFunc(f.uploads, func(u upload) bool { return slices.Contains(under, u) })
 	}
 	b.WriteString(`</ListMultipartUploadsResult>`)
 	f.replyList(w, "ListMultipartUploads", b.String())

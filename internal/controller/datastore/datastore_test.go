@@ -138,7 +138,7 @@ var (
 )
 
 func newDruid() *etcddruid.Engine {
-	return &etcddruid.Engine{Namespace: druidNamespace, Deployment: druidDeployment, Version: druidVersion, StatusSync: 12 * time.Second}
+	return &etcddruid.Engine{Namespace: druidNamespace, Deployment: druidDeployment, Version: druidVersion, StatusSync: time.Hour}
 }
 
 func TestMain(m *testing.M) {
@@ -2271,6 +2271,7 @@ func TestAHeldScaleOutResumesOnceTheStatefulSetSettles(t *testing.T) {
 	expectMembers(t, ns, cp, 1, false)
 
 	setStatefulSetStatus(t, ns, cp, nil)
+	mustPass(t, operatorAt(k8s, revision), ns, cp)
 	waitEtcd(t, ns, cp, func(etcd *druidv1alpha1.Etcd) error {
 		if etcd.Spec.Replicas != 3 {
 			return fmt.Errorf("the Etcd asks for %d members after the StatefulSet settled", etcd.Spec.Replicas)
@@ -2772,6 +2773,17 @@ func TestRecordedClass(t *testing.T) {
 	if pvc := getClaim(t, ns, "dev-etcd-dev-etcd-0"); pvc.Annotations[lodiav1alpha1.DatastoreClassAnnotation] != "default-first" {
 		t.Errorf("the claim records class %s, want default-first", pvc.Annotations[lodiav1alpha1.DatastoreClassAnnotation])
 	}
+
+	editClass(t, "default-first", func(class *lodiav1alpha1.DatastoreClass) {
+		class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: new(resource.MustParse("3Gi"))}
+	})
+	grantClass(t, ns, "dev", "default-first")
+	waitEtcd(t, ns, "dev", func(etcd *druidv1alpha1.Etcd) error {
+		if got := quantity(etcd.Spec.Etcd.Quota); got != "3Gi" {
+			return fmt.Errorf("the Etcd's quota is %s after its recorded class was edited and granted, want 3Gi", got)
+		}
+		return nil
+	})
 
 	if err := k8s.Delete(t.Context(), getControlPlane(t, ns, "dev")); err != nil {
 		t.Fatal(err)

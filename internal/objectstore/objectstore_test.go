@@ -245,6 +245,34 @@ func TestAnUploadKeepsThePrefixFromEmpty(t *testing.T) {
 	}
 }
 
+func TestUploadsBeyondOnePageAreAllAbortedBeforeThePrefixIsEmpty(t *testing.T) {
+	clean(t)
+	f := newFakeS3(t)
+	f.page = 2
+	f.startUpload(ownPrefix+"/v2/Full-00000000-00000010-1", ownPrefix+"/v2/Full-00000000-00000020-2", ownPrefix+"/v2/Full-00000000-00000030-3")
+	progress := deleteAll(t, f, location(f, ownPrefix), secret(""))
+	if progress.Deleted != 3 {
+		t.Errorf("Delete says it deleted %d, want the 3 uploads", progress.Deleted)
+	}
+	if left := remaining(f, ownPrefix+"/"); len(left) > 0 {
+		t.Errorf("Delete says the prefix is empty while it holds %v", left)
+	}
+}
+
+func TestAnUploadGoneBeforeItIsAbortedDoesNotFailTheCall(t *testing.T) {
+	clean(t)
+	f := newFakeS3(t)
+	f.finishing = true
+	f.startUpload(ownPrefix + "/v2/Full-00000000-00000010-1")
+	progress, err := objectstore.Delete(t.Context(), location(f, ownPrefix), secret(""))
+	if err != nil || !progress.Empty {
+		t.Fatalf("got %+v, %v; want the prefix empty, since the upload that was gone needs no abort", progress, err)
+	}
+	if !slices.ContainsFunc(f.calls(), func(call string) bool { return strings.HasPrefix(call, "DELETE uploadId=") }) {
+		t.Error("no upload was aborted, so the test holds nothing")
+	}
+}
+
 func refused(t *testing.T, err error, code string) {
 	t.Helper()
 	var r *objectstore.Refused
@@ -306,6 +334,9 @@ func TestTheStoresRefusalsHold(t *testing.T) {
 		{"a delete not permitted", http.StatusForbidden, "AccessDenied"},
 		{"a bucket in another region", http.StatusMovedPermanently, "PermanentRedirect"},
 		{"a region the bucket is not in", http.StatusBadRequest, "AuthorizationHeaderMalformed"},
+		{"an expired token", http.StatusBadRequest, "ExpiredToken"},
+		{"a token that is no token", http.StatusBadRequest, "InvalidToken"},
+		{"a bucket the region's constraint refuses", http.StatusBadRequest, "IllegalLocationConstraintException"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			clean(t)
@@ -1244,6 +1275,24 @@ func tlsStore(t *testing.T, template *x509.Certificate) (objectstore.Location, o
 	credentials := secret("")
 	credentials["trustedCaCert"] = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	return objectstore.Location{Provider: "S3", Endpoint: server.URL, Bucket: bucket, Prefix: ownPrefix}, credentials
+}
+
+func TestAStoreWhoseCertificateNobodySignedIsRefusedWhenNoCAIsNamed(t *testing.T) {
+	clean(t)
+	f := newFakeS3(t)
+	server := httptest.NewTLSServer(http.HandlerFunc(f.serve))
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	t.Cleanup(server.Close)
+	progress, err := objectstore.Delete(t.Context(), objectstore.Location{Provider: "S3", Endpoint: server.URL, Bucket: bucket, Prefix: ownPrefix}, secret(""))
+	if _, ok := errors.AsType[x509.UnknownAuthorityError](err); !ok {
+		t.Errorf("got %v, want a failure of the store's certificate, which no CA signed", err)
+	}
+	if progress.Empty {
+		t.Error("Delete says the prefix is empty on the word of a store whose certificate nobody signed")
+	}
+	if calls := f.calls(); len(calls) > 0 {
+		t.Errorf("the store was called over a connection whose certificate nobody signed: %v", calls)
+	}
 }
 
 func TestAnExpiredCertificateIsQuotedWithoutTheCurrentTime(t *testing.T) {

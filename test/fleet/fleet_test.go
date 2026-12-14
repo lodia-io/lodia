@@ -61,6 +61,16 @@ const (
 	nextVersion  = "v0.0.1-fleet"
 	thirdVersion = "v0.0.2-fleet"
 	defaultWave  = 10 * time.Minute
+
+	restRequestsPerTenant      = 3
+	healthPassP99              = 10 * time.Second
+	liveHeap                   = 32 << 20
+	liveHeapPerTenant          = 1 << 20
+	updateAllRequestsPerTenant = 48
+	updateAllTime              = 2 * time.Minute
+	waveRequestsPerTenant      = 300
+	waveStatusWritesPerTenant  = 20
+	boundedRSS                 = 1536 << 20
 )
 
 // periodic are the controllers that pass every tenant on a period of their
@@ -403,9 +413,29 @@ func (f *fleet) rest() {
 	if n := d.requests["get secrets"]; n > 0 {
 		f.t.Errorf("at rest the operator sent %d reads of Secrets in %s, want none: Tenant, health, health-nodes and the etcd sampler read them from memory", n, restWindow)
 	}
+	if n := d.requests[statusWrites]; n > 0 {
+		f.t.Errorf("at rest the operator wrote a status %d times in %s, want never", n, restWindow)
+	}
+	if n, most := total(d.requests), int64(restRequestsPerTenant*f.size); n > most {
+		f.t.Errorf("at rest the operator sent %d requests in %s, want at most %d, %d a tenant: %s", n, restWindow, most, restRequestsPerTenant, counts(d.requests, restWindow))
+	}
+	f.healthWithin("at rest", intervals[kindProbe+"/"+classHonest])
+	if most := uint64(liveHeap + f.size*liveHeapPerTenant); last.HeapLive > most {
+		f.t.Errorf("at rest the operator holds %s of live heap, want at most %s: %s, and %s a tenant", mib(last.HeapLive), mib(most), mib(liveHeap), mib(liveHeapPerTenant))
+	}
 	f.report("at rest: passes %s; errors %s; the Datastore's status applies that conflicted %d", counts(d.reconciles, restWindow), counts(d.errors, 0), d.conflicts)
 	f.report("at rest: health passes a tenant every %s; health-nodes every %s", quantiles(intervals[kindProbe+"/"+classHonest]), quantiles(intervals[kindNodeLeases+"/"+classHonest]))
 	f.report("at rest: memory at the end %s; peak %s; %s a tenant by RSS, %s by heap in use", last, peak, kib(last.RSS, f.size), kib(last.HeapInuse, f.size))
+}
+
+func (f *fleet) healthWithin(step string, intervals []time.Duration) {
+	f.t.Helper()
+	switch {
+	case len(intervals) == 0:
+		f.t.Errorf("%s no pass of Health over an honest tenant was seen", step)
+	case quantile(intervals, 0.99) > healthPassP99:
+		f.t.Errorf("%s Health passes an honest tenant every %s at the p99, want at most %s", step, quantile(intervals, 0.99).Round(10*time.Millisecond), healthPassP99)
+	}
 }
 
 func (f *fleet) idleConnections() {
@@ -536,6 +566,12 @@ func (f *fleet) updateAll() {
 	caused := f.net(d.requests, after.at.Sub(before.at))
 	f.report("every ControlPlane updated at once: settled in %s; passes %s; requests %d, of which besides those of %d tenants at rest over %s %d: %s; the Datastore's status applies that conflicted %d; peak %s",
 		took.Round(time.Second), counts(only(d.reconciles), 0), total(d.requests), f.size, after.at.Sub(before.at).Round(time.Second), total(caused), counts(caused, 0), d.conflicts, peak)
+	if most := int64(updateAllRequestsPerTenant * f.size); total(d.requests) > most {
+		f.t.Errorf("an update of every ControlPlane took %d requests, want at most %d, %d a tenant: %s", total(d.requests), most, updateAllRequestsPerTenant, counts(d.requests, 0))
+	}
+	if took > updateAllTime {
+		f.t.Errorf("an update of every ControlPlane settled in %s, want at most %s", took.Round(time.Second), updateAllTime)
+	}
 }
 
 func (f *fleet) each(from, to int, do func(int)) {
@@ -645,6 +681,12 @@ func (f *fleet) wave() {
 	f.report("a wave over %d tenants with %d slots: every tenant on the new revision and Ready in %s, settled in %s; status writes %d, %.1f/s, at most %d in a second",
 		f.size, f.size, rolledIn.Round(time.Second), took.Round(time.Second), after.Requests[statusWrites], float64(after.Requests[statusWrites])/took.Seconds(), busiest)
 	f.report("a wave: passes %s; requests %d: %s; the Datastore's status applies that conflicted %d; peak %s", counts(after.Reconciles, 0), total(after.Requests), counts(after.Requests, 0), after.Conflicts, peak)
+	if most := int64(waveRequestsPerTenant * f.size); total(after.Requests) > most {
+		f.t.Errorf("a wave sent %d requests, want at most %d, %d a tenant: %s", total(after.Requests), most, waveRequestsPerTenant, counts(after.Requests, 0))
+	}
+	if most := int64(waveStatusWritesPerTenant * f.size); after.Requests[statusWrites] > most {
+		f.t.Errorf("a wave wrote a status %d times, want at most %d, %d a tenant", after.Requests[statusWrites], most, waveStatusWritesPerTenant)
+	}
 }
 
 func rolled(cp *lodiav1alpha1.ControlPlane, revision string) bool {
@@ -699,6 +741,7 @@ func (f *fleet) hang(share float64) {
 	d := diff(before, after)
 	f.report("%d of %d tenants hanging, over %s: health passes an honest tenant every %s; health-nodes every %s; passes %s; peak %s",
 		n, f.size, hangWindow, quantiles(intervals[kindProbe+"/"+classHonest]), quantiles(intervals[kindNodeLeases+"/"+classHonest]), counts(d.reconciles, hangWindow), peak)
+	f.healthWithin("beside hanging tenants", intervals[kindProbe+"/"+classHonest])
 	f.waitReady(time.Now(), 10*time.Minute)
 }
 
@@ -721,6 +764,9 @@ func (f *fleet) bound() {
 	}
 	f.report("%d of %d tenants answering at Health's bounds, over %s: peak %s; at the end %s; health-nodes passes an honest tenant every %s, a bounded one every %s",
 		n, f.size, boundsWindow, peak, last, quantiles(intervals[kindNodeLeases+"/"+classHonest]), quantiles(intervals[kindNodeLeases+"/"+classBounded]))
+	if peak.RSS > boundedRSS {
+		f.t.Errorf("at Health's bounds the operator's RSS peaked at %s, want at most %s", mib(peak.RSS), mib(boundedRSS))
+	}
 }
 
 func (f *fleet) defaultWave() {

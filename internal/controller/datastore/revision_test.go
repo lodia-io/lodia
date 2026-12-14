@@ -1249,6 +1249,31 @@ func TestARequestIsNotAskedAgainWhileAReconcileThatStartedAfterItRuns(t *testing
 	}
 }
 
+func TestAPassWaitsForEtcdDruidsNextSyncWhileMembersAreNotUpdated(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, cp    string
+		statefulSet func(*appsv1.StatefulSetStatus)
+	}{
+		{"a member that is not updated", "members-not-updated", func(s *appsv1.StatefulSetStatus) { s.UpdatedReplicas = 0 }},
+		{"a StatefulSet whose latest generation its controller has not observed", "sts-not-observed", func(s *appsv1.StatefulSetStatus) { s.ObservedGeneration = 0 }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ns := namespace(t)
+			createClass(t, newClass(c.cp, "Retain"))
+			heldTenant(t, ns, c.cp, c.cp, nil)
+			r := operatorAt(unpaused(k8s), previousRevision)
+			if result := mustPass(t, r, ns, c.cp); result.RequeueAfter != 0 {
+				t.Fatalf("a pass over a settled etcd requeues after %s, want none", result.RequeueAfter)
+			}
+			setStatefulSetStatus(t, ns, c.cp, c.statefulSet)
+			if result := mustPass(t, r, ns, c.cp); result.RequeueAfter != r.Druid.StatusSync {
+				t.Errorf("a pass over a served request while %s requeues after %s, want %s", c.name, result.RequeueAfter, r.Druid.StatusSync)
+			}
+		})
+	}
+}
+
 func TestTheWaitRunsOnTheOperatorsClock(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
