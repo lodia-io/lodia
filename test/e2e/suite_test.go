@@ -55,7 +55,10 @@ var (
 	examples = filepath.Join(root, "docs", "examples")
 )
 
-var beforeLodia []env.Func
+var (
+	beforeLodia []env.Func
+	install     env.Func = installLodia
+)
 
 func TestMain(m *testing.M) {
 	path := os.Getenv("E2E_KUBECONFIG")
@@ -66,7 +69,7 @@ func TestMain(m *testing.M) {
 	flag.Parse()
 	testenv = dumping{env.NewWithConfig(envconf.NewWithKubeConfig(path))}
 	testenv.Setup(armTimeoutDump)
-	testenv.Setup(append(beforeLodia, installLodia)...)
+	testenv.Setup(append(beforeLodia, install)...)
 	testenv.Finish(removeContainers)
 	os.Exit(testenv.Run(m))
 }
@@ -77,35 +80,45 @@ func armTimeoutDump(ctx context.Context, cfg *envconf.Config) (context.Context, 
 }
 
 func installLodia(ctx context.Context, cfg *envconf.Config) (context.Context, error) {
+	images, err := buildLodia(ctx, cfg)
+	if err != nil {
+		return ctx, err
+	}
+	return ctx, images.install(ctx, cfg)
+}
+
+// lodiaImages are the images of the checkout's build, by the value of the chart that names each.
+type lodiaImages map[string]reference.NamedTagged
+
+func buildLodia(ctx context.Context, cfg *envconf.Config) (lodiaImages, error) {
+	images := lodiaImages{}
+	for value, command := range map[string]string{"image": "./cmd/lodia", "signerImage": "./cmd/lodia-signer", "tunnelImage": "./cmd/lodia-tunnel"} {
+		image, err := build(ctx, cfg.KubeconfigFile(), command)
+		if err != nil {
+			return nil, err
+		}
+		images[value] = image
+	}
+	return images, nil
+}
+
+func (images lodiaImages) install(ctx context.Context, cfg *envconf.Config) error {
 	start := time.Now()
-	operator, err := build(ctx, cfg.KubeconfigFile(), "./cmd/lodia")
-	if err != nil {
-		return ctx, err
-	}
-	signer, err := build(ctx, cfg.KubeconfigFile(), "./cmd/lodia-signer")
-	if err != nil {
-		return ctx, err
-	}
-	tunnel, err := build(ctx, cfg.KubeconfigFile(), "./cmd/lodia-tunnel")
-	if err != nil {
-		return ctx, err
-	}
 	if out, err := exec.CommandContext(ctx, "helm", "dependency", "build", chart).CombinedOutput(); err != nil {
-		return ctx, fmt.Errorf("build the chart's dependencies: %w\n%s", err, out)
+		return fmt.Errorf("build the chart's dependencies: %w\n%s", err, out)
 	}
-	err = helm.New(cfg.KubeconfigFile()).RunUpgrade(
+	args := []string{"--install", "--create-namespace", "--values", filepath.Join(root, "test", "e2e", "testdata", "values.yaml"), "--set", "metrics.service.enabled=true"}
+	for value, image := range images {
+		args = append(args, "--set", value+".repository="+image.Name(), "--set", value+".tag="+image.Tag())
+	}
+	err := helm.New(cfg.KubeconfigFile()).RunUpgrade(
 		helm.WithName(release), helm.WithChart(chart), helm.WithNamespace(operatorNamespace), helm.WithContext(ctx),
-		helm.WithArgs("--install", "--create-namespace", "--values", filepath.Join(root, "test", "e2e", "testdata", "values.yaml"),
-			"--set", "image.repository="+operator.Name(), "--set", "image.tag="+operator.Tag(),
-			"--set", "signerImage.repository="+signer.Name(), "--set", "signerImage.tag="+signer.Tag(),
-			"--set", "tunnelImage.repository="+tunnel.Name(), "--set", "tunnelImage.tag="+tunnel.Tag(),
-			"--set", "metrics.service.enabled=true"),
-		helm.WithWait(), helm.WithTimeout("5m"))
+		helm.WithArgs(args...), helm.WithWait(), helm.WithTimeout("5m"))
 	if err != nil {
-		return ctx, fmt.Errorf("install the chart: %w", err)
+		return fmt.Errorf("install the chart: %w", err)
 	}
-	fmt.Printf("the chart installed %s into %s with %s, %s, %s and etcd-druid, after %s\n", release, operatorNamespace, operator, signer, tunnel, time.Since(start).Round(time.Second))
-	return ctx, nil
+	fmt.Printf("the chart installed %s into %s with %v and etcd-druid, after %s\n", release, operatorNamespace, images, time.Since(start).Round(time.Second))
+	return nil
 }
 
 var buildVersion = sync.OnceValues(func() (string, error) {

@@ -37,11 +37,12 @@ The minutes are the whole job's.
 | `e2e-maintenance` | `nightly-upgrade`, 9 | `TestFleetLimitInQueueOrder` | With a fleet limit of one, a release reaches four tenants one by one, in their order. |
 | `e2e-maintenance` | `nightly-etcd-druid`, 8 | `TestEtcdDruidPatchUpgradeUnderAHeldTenant` | A new etcd-druid changes a tenant's etcd only in its window, once, and after the old one is gone. |
 | `e2e-restore` | `nightly-restore`, 5 | `TestOneMemberRestoredThroughDeltas` | A lone etcd member that loses its volume comes back from its snapshots, and the tenant shows nothing that was lost. |
+| `e2e-last-release` | `nightly-last-release`, 15 | `TestUpgradeFromTheLastRelease` | A highly available tenant of the last release moves to the one that is tested, stays `Ready` and loses no request. |
 | `e2e-rotation` | `nightly-rotation`, 37 | `TestClientCARotation` | The client CA is replaced while two nodes stay `Ready` and a pod loses no request, and then the CA of `KubeconfigRequest`s. Old kubeconfigs end with each. |
 
 Each step of a test is named by what it proves: `grep 'Assess(' test/e2e/gate_test.go` lists those of the first.
 
-No run proves the network policies on another engine than kind's kindnet, or an upgrade from the last release ([`todo.md`](../../todo.md#releases-and-tooling)).
+No run proves the network policies on another engine than kind's kindnet.
 `make chart` checks the ServiceMonitor, and `TestTheQueueForASlot` that a fleet's longest wait ends first.
 
 ## Run one yourself
@@ -123,15 +124,19 @@ Half of them take a new connection each, and half share one.
 
 Until something upstream changes:
 
-- **G2: each loop may lose one request on each kind of connection when etcd's leader goes**, answered 500, since etcd ends calls without a status when it stops ([`loops.go`](loops.go)).
+- **G2 and `nightly-last-release`: each loop may lose one request on each kind of connection when etcd's leader goes.**
+  It is answered 500, since etcd ends calls without a status when it stops ([`loops.go`](loops.go)).
   This ends once etcd-druid gives etcd's gRPC a listener of its own ([`todo.md`](../../todo.md#etcd-druid-and-etcd-backup-restore)).
 - **`nightly-ha`: `Ready` may drop while high availability is taken away.**
   etcd-druid then restarts the last member ([`todo.md`](../../todo.md#asks-of-other-projects)).
 
+- **`nightly-last-release`: it skips itself once a change since the last release has a `!` in its title.**
+  Until the API is frozen such a change [may break](../../docs/reference/versions.md#the-api) the tenants there are.
+
 For good:
 
 - **Every loop: an answer may come on the second try**, after a `Retry-After`: Lodia promises no more [than that](../../docs/decisions/konnectivity.md#consequences).
-- **G2: `Ready` may be away for five seconds**, the time between two of Lodia's probes.
+- **G2 and `nightly-last-release`: `Ready` may be away for five seconds**, the time between two of Lodia's probes.
 - **The gateway gate: requests may fail while `apiserver-proxy` is replaced**, since the old proxy takes its open connections along.
 - **`TestPublicDiscoveryOnKind`: a call may get no answer.**
   Only a refused token fails the test.
