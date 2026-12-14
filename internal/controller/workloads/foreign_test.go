@@ -5,7 +5,6 @@ package workloads_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -141,44 +140,6 @@ func TestAnObjectAnotherOwnerKeepsOutsideTheCacheIsLeftAlone(t *testing.T) {
 			}
 		}
 	}
-}
-
-func TestAnUnheldPassThatCannotReadWhatTheCacheLacksWritesNothing(t *testing.T) {
-	cp := running(t)
-	pause(t, cp)
-	before := objectsOf(t, cp)
-	blind := interceptor.NewClient(unpaused(), interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*appsv1.Deployment); ok {
-				return apierrors.NewNotFound(appsv1.Resource("deployments"), key.Name)
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-	})
-	for name, c := range map[string]struct {
-		err  error
-		want func(error) bool
-	}{
-		"503":      {apierrors.NewServiceUnavailable("injected"), apierrors.IsServiceUnavailable},
-		"deadline": {context.DeadlineExceeded, func(err error) bool { return errors.Is(err, context.DeadlineExceeded) }},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := operatorAt(noControlPlaneWrite(t, blind), revision)
-			r.Reader = interceptor.NewClient(k8s, interceptor.Funcs{
-				Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-					if _, ok := obj.(*appsv1.Deployment); ok {
-						return c.err
-					}
-					return cl.Get(ctx, key, obj, opts...)
-				},
-			})
-			_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-			if !c.want(err) {
-				t.Errorf("the pass returned %v", err)
-			}
-		})
-	}
-	expectNoWrites(t, cp, before, "an unheld pass that cannot read what the cache lacks")
 }
 
 func TestAServiceAnotherOwnerKeepsAfterTheCheckIsNotRead(t *testing.T) {

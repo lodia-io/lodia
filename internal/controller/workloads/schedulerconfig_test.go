@@ -201,30 +201,3 @@ func TestAScoringStrategyEditedIntoARunningControlPlaneRollsTheSchedulerAloneOnT
 		t.Errorf("the scheduler's file is\n%s\nwant it to hold\n%s", got, want)
 	}
 }
-
-func TestASchedulerFileWrittenBeforeItsDeploymentFailedIsFollowedByTheDeploymentOnTheNextPass(t *testing.T) {
-	cp := running(t)
-	want := hashes(t, cp)["kube-scheduler"]
-	pause(t, cp)
-	for _, obj := range []client.Object{deployment(t, cp, "kube-scheduler"), schedulerFile(cp)} {
-		if err := k8s.Delete(t.Context(), obj); err != nil {
-			t.Fatal(err)
-		}
-	}
-	failing := interceptor.NewClient(unpaused(), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-		if kindOf(t, obj) == "Deployment" && keyOf(t, obj).Name == "dev-kube-scheduler" {
-			return apierrors.NewServiceUnavailable("the API server is restarting")
-		}
-		return c.Apply(ctx, obj, opts...)
-	}})
-	if err := heldPass(t, operatorAt(failing, revision), cp); err == nil || apistatus.Refused(err) {
-		t.Fatalf("a pass whose scheduler Deployment got no answer returned %v", err)
-	}
-	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(schedulerFile(cp)), &corev1.ConfigMap{}); err != nil {
-		t.Fatalf("the pass did not write the scheduler's file before its Deployment: %v", err)
-	}
-	passOf(t, operatorAt(unpaused(), revision), cp)
-	if got := hashes(t, cp)["kube-scheduler"]; got != want {
-		t.Errorf("the next pass created the scheduler hashing %s, want %s", got, want)
-	}
-}

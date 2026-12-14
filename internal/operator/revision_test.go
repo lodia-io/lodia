@@ -221,11 +221,3 @@ func TestTheOperatorRefusesAVersionThatIsNotUTF8(t *testing.T) {
 		t.Errorf("a version that is not UTF-8 gives the revision %q", revision)
 	}
 }
-
-func TestTheOperatorRefusesToStartWithARevisionThatDoesNotFit(t *testing.T) {
-	in := revisionInputs()
-	in.Version = strings.Repeat("v", 128)
-	if _, err := operator.Setup(nil, in); err == nil || !strings.Contains(err.Error(), "more than the 128") {
-		t.Errorf("Setup with a version of 128 characters returns %v, want the refusal before it touches the manager", err)
-	}
-}

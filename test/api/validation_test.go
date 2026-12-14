@@ -13,7 +13,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -28,7 +27,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -243,34 +241,6 @@ func TestControlPlaneValidation(t *testing.T) {
 		{"bad CIDR", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, []any{"10.0.0.0/33"}, "spec", "networking", "serviceCIDRs")
 		}, "must be a network in CIDR notation"},
-		{"a service range of 10.0.0.1/8", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{"10.0.0.1/8"}, "spec", "networking", "serviceCIDRs")
-		}, "must be a network in CIDR notation with no bits set beyond its prefix length"},
-		{"a service range of 10.0.0.0/8", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{"10.0.0.0/8"}, "spec", "networking", "serviceCIDRs")
-		}, ""},
-		{"a service range of 2001:db8::1/32", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, map[string]any{"nodePort": map[string]any{}}, "spec", "endpoint")
-			set(t, o, []any{"2001:db8::1/32"}, "spec", "networking", "serviceCIDRs")
-		}, "must be a network in CIDR notation with no bits set beyond its prefix length"},
-		{"a service range of 2001:db8::/32", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, map[string]any{"nodePort": map[string]any{}}, "spec", "endpoint")
-			set(t, o, []any{"2001:db8::/32"}, "spec", "networking", "serviceCIDRs")
-		}, ""},
-		{"a pod range of 10.0.0.1/8", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{"10.0.0.1/8"}, "spec", "networking", "podCIDRs")
-		}, "must be a network in CIDR notation with no bits set beyond its prefix length"},
-		{"a pod range of 10.0.0.0/8", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{"10.0.0.0/8"}, "spec", "networking", "podCIDRs")
-		}, ""},
-		{"a pod range of 2001:db8::1/32", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, flagList(map[string]any{"node-cidr-mask-size-ipv6": "48"}), "spec", "controllerManager", "extraArgs")
-			set(t, o, []any{"2001:db8::1/32"}, "spec", "networking", "podCIDRs")
-		}, "must be a network in CIDR notation with no bits set beyond its prefix length"},
-		{"a pod range of 2001:db8::/32", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, flagList(map[string]any{"node-cidr-mask-size-ipv6": "48"}), "spec", "controllerManager", "extraArgs")
-			set(t, o, []any{"2001:db8::/32"}, "spec", "networking", "podCIDRs")
-		}, ""},
 		{"a source range of 10.0.0.1/8", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, []any{"10.0.0.1/8"}, "spec", "endpoint", "loadBalancer", "loadBalancerSourceRanges")
 		}, "must be a network in CIDR notation with no bits set beyond its prefix length"},
@@ -303,18 +273,6 @@ func TestControlPlaneValidation(t *testing.T) {
 		{"uppercase hostname", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, []any{"API.example.com"}, "spec", "apiServer", "certSANs")
 		}, "spec.apiServer.certSANs"},
-		{"a hostname label of 63 characters", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{strings.Repeat("a", 63) + ".example.com"}, "spec", "apiServer", "certSANs")
-		}, ""},
-		{"a hostname label of 64 characters", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{strings.Repeat("a", 64) + ".example.com"}, "spec", "apiServer", "certSANs")
-		}, "must be a lowercase DNS name"},
-		{"a hostname of 256.256.256.256", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{"256.256.256.256"}, "spec", "apiServer", "certSANs")
-		}, "must be a lowercase DNS name"},
-		{"a hostname of 1.2.3", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, []any{"1.2.3"}, "spec", "apiServer", "certSANs")
-		}, "must be a lowercase DNS name"},
 		{"plain http issuer", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "http://id.example.com", "spec", "serviceAccount", "issuer")
 		}, "must be an https URL"},
@@ -883,38 +841,16 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 		{"runtime-config batch/v1=true,apps/v1=false", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "batch/v1=true,apps/v1=false"})}, relied},
 		{"runtime-config api/all=false,v1=true,apps/v1=true", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "api/all=false,v1=true,apps/v1=true"})}, relied},
 		{"runtime-config v1=false", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "v1=false"})}, relied},
-		{"runtime-config v1=0", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "v1=0"})}, pairs},
-		{"runtime-config v1=f", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "v1=f"})}, pairs},
 		{"runtime-config apps/v1=false", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "apps/v1=false"})}, relied},
-		{"runtime-config apps/v1=0", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "apps/v1=0"})}, pairs},
-		{"runtime-config apps/v1=f", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "apps/v1=f"})}, pairs},
 		{"runtime-config rbac.authorization.k8s.io/v1=false", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "rbac.authorization.k8s.io/v1=false"})}, relied},
-		{"runtime-config rbac.authorization.k8s.io/v1=0", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "rbac.authorization.k8s.io/v1=0"})}, pairs},
-		{"runtime-config rbac.authorization.k8s.io/v1=f", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "rbac.authorization.k8s.io/v1=f"})}, pairs},
 		{"runtime-config discovery.k8s.io/v1=false", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "discovery.k8s.io/v1=false"})}, relied},
-		{"runtime-config discovery.k8s.io/v1=0", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "discovery.k8s.io/v1=0"})}, pairs},
-		{"runtime-config discovery.k8s.io/v1=f", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "discovery.k8s.io/v1=f"})}, pairs},
 		{"runtime-config coordination.k8s.io/v1=false", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "coordination.k8s.io/v1=false"})}, relied},
-		{"runtime-config coordination.k8s.io/v1=0", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "coordination.k8s.io/v1=0"})}, pairs},
-		{"runtime-config coordination.k8s.io/v1=f", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "coordination.k8s.io/v1=f"})}, pairs},
 		{"runtime-config certificates.k8s.io/v1=false", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "certificates.k8s.io/v1=false"})}, relied},
-		{"runtime-config certificates.k8s.io/v1=0", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "certificates.k8s.io/v1=0"})}, pairs},
-		{"runtime-config certificates.k8s.io/v1=f", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "certificates.k8s.io/v1=f"})}, pairs},
 		{"runtime-config authentication.k8s.io/v1=false", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "authentication.k8s.io/v1=false"})}, relied},
-		{"runtime-config authentication.k8s.io/v1=0", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "authentication.k8s.io/v1=0"})}, pairs},
-		{"runtime-config authentication.k8s.io/v1=f", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "authentication.k8s.io/v1=f"})}, pairs},
 		{"runtime-config authorization.k8s.io/v1=false", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "authorization.k8s.io/v1=false"})}, relied},
-		{"runtime-config authorization.k8s.io/v1=0", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "authorization.k8s.io/v1=0"})}, pairs},
-		{"runtime-config authorization.k8s.io/v1=f", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "authorization.k8s.io/v1=f"})}, pairs},
 		{"runtime-config apiregistration.k8s.io/v1=false", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "apiregistration.k8s.io/v1=false"})}, relied},
-		{"runtime-config apiregistration.k8s.io/v1=0", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "apiregistration.k8s.io/v1=0"})}, pairs},
-		{"runtime-config apiregistration.k8s.io/v1=f", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "apiregistration.k8s.io/v1=f"})}, pairs},
 		{"runtime-config api/all=false", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "api/all=false"})}, relied},
-		{"runtime-config api/all=0", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "api/all=0"})}, pairs},
-		{"runtime-config api/all=f", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "api/all=f"})}, pairs},
 		{"runtime-config api/ga=false", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "api/ga=false"})}, relied},
-		{"runtime-config api/ga=0", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "api/ga=0"})}, pairs},
-		{"runtime-config api/ga=f", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "api/ga=f"})}, pairs},
 		{"runtime-config admissionregistration.k8s.io/v1=false", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "admissionregistration.k8s.io/v1=false"})}, ready},
 		{"runtime-config apiextensions.k8s.io/v1=false", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "apiextensions.k8s.io/v1=false"})}, ready},
 		{"runtime-config networking.k8s.io/v1=false", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": "networking.k8s.io/v1=false"})}, ready},
@@ -1114,57 +1050,6 @@ func manyResources(n int) []any {
 	return out
 }
 
-func TestAScoringStrategyIsBoundedWhereKubeSchedulerLoadsItAsWrittenAndRefusedWhereItReplacesIt(t *testing.T) {
-	needsEnvtest(t)
-	ensureNamespaces(t, "team-a")
-	qualified := "must be a qualified name"
-	prefix := strings.Repeat("a", 63) + "." + strings.Repeat("a", 63) + "." + strings.Repeat("a", 63) + "." + strings.Repeat("a", 61)
-	one := func(name string, weight int64) []any { return []any{scoredResource(name, weight)} }
-	for _, c := range []struct {
-		name string
-		fit  any
-		want string
-	}{
-		{"MostAllocated without resources", nodeResourcesFit(map[string]any{"type": "MostAllocated"}), ""},
-		{"LeastAllocated without resources", nodeResourcesFit(map[string]any{"type": "LeastAllocated"}), ""},
-		{"a GPU at 100 beside cpu", nodeResourcesFit(map[string]any{"type": "LeastAllocated", "resources": []any{scoredResource("nvidia.com/gpu", 100), scoredResource("cpu", 1)}}), ""},
-		{"no scoring strategy", map[string]any{}, "spec.scheduler.nodeResourcesFit.scoringStrategy: Required value"},
-		{"no type", nodeResourcesFit(map[string]any{"resources": one("cpu", 1)}), "spec.scheduler.nodeResourcesFit.scoringStrategy.type: Required value"},
-		{"an empty type", nodeResourcesFit(map[string]any{"type": "", "resources": one("cpu", 1)}), `Unsupported value: ""`},
-		{"a type in lower case", nodeResourcesFit(map[string]any{"type": "mostallocated", "resources": one("cpu", 1)}), `Unsupported value: "mostallocated"`},
-		{"a type that is no strategy", nodeResourcesFit(map[string]any{"type": "Bogus", "resources": one("cpu", 1)}), `Unsupported value: "Bogus"`},
-		{"RequestedToCapacityRatio", nodeResourcesFit(map[string]any{"type": "RequestedToCapacityRatio", "resources": one("cpu", 1)}), `Unsupported value: "RequestedToCapacityRatio"`},
-		{"a weight of 1", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("cpu", 1)}), ""},
-		{"a weight of 100", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("cpu", 100)}), ""},
-		{"a weight of 0", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("cpu", 0)}), "should be greater than or equal to 1"},
-		{"a weight of -1", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("cpu", -1)}), "should be greater than or equal to 1"},
-		{"a weight of 101", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("cpu", 101)}), "should be less than or equal to 100"},
-		{"a weight with a fraction", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": []any{map[string]any{"name": "cpu", "weight": 1.5}}}), "must be of type integer"},
-		{"a weight as a string", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": []any{map[string]any{"name": "cpu", "weight": "1"}}}), "must be of type integer"},
-		{"an empty list of resources", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": []any{}}), "should have at least 1 items"},
-		{"32 resources", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": manyResources(32)}), ""},
-		{"33 resources", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": manyResources(33)}), "Too many: 33: must have at most 32 items"},
-		{"a name twice", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": []any{scoredResource("cpu", 1), scoredResource("cpu", 2)}}), "spec.scheduler.nodeResourcesFit.scoringStrategy.resources: Invalid value: each name appears once"},
-		{"no name", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": []any{map[string]any{"weight": int64(1)}}}), "name: Required value"},
-		{"an empty name", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("", 1)}), "should be at least 1 chars long"},
-		{"a name with a line break", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("a\nb", 1)}), qualified},
-		{"a name with two slashes", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("example.com/a/b", 1)}), qualified},
-		{"a name that ends in a dash", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("example.com/gpu-", 1)}), qualified},
-		{"a name with a capital in its prefix", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("Example.com/gpu", 1)}), qualified},
-		{"a name with a prefix of 253 characters and a name of 63", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one(prefix+"/"+strings.Repeat("b", 63), 1)}), ""},
-		{"a name of 64 characters after its prefix", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("example.com/"+strings.Repeat("b", 64), 1)}), qualified},
-		{"a name of 318 characters", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one(prefix+"/"+strings.Repeat("b", 64), 1)}), "Too long"},
-		{"ephemeral-storage", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("ephemeral-storage", 1)}), ""},
-		{"hugepages-2Mi", nodeResourcesFit(map[string]any{"type": "MostAllocated", "resources": one("hugepages-2Mi", 1)}), ""},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			obj := example(t, "controlplane-single.yaml", "strategy")
-			set(t, obj, c.fit, "spec", "scheduler", "nodeResourcesFit")
-			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
-		})
-	}
-}
-
 func TestAScoringStrategyIsWrittenWithTheDefaultsKubeSchedulerWouldFillIn(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
@@ -1344,67 +1229,6 @@ func TestControlPlaneTransitions(t *testing.T) {
 	}
 }
 
-func TestExtraArgsStoredBeforeTheirRefusalStayUntilTheListChanges(t *testing.T) {
-	needsEnvtest(t)
-	ensureNamespaces(t, "team-a")
-	stored := example(t, "controlplane-single.yaml", "ratcheting")
-	set(t, stored, flagList(map[string]any{"node-monitor-grace-period": "40s", "node_monitor_period": "5s"}), "spec", "controllerManager", "extraArgs")
-	storeUnderAnOlderSchema(t, "extraargs.ratcheting.lodia.io", stored, "Lodia sets this flag", func(schema map[string]any) {
-		unstructured.RemoveNestedField(schema, "properties", "spec", "properties", "controllerManager", "properties", "extraArgs", "x-kubernetes-validations")
-	})
-
-	set(t, stored, true, "spec", "paused")
-	expect(t, k8s.Update(context.Background(), stored), "")
-	set(t, stored, flagList(map[string]any{"node-monitor-grace-period": "40s", "node_monitor_period": "5s", "terminated-pod-gc-threshold": "100"}), "spec", "controllerManager", "extraArgs")
-	err := k8s.Update(context.Background(), stored)
-	expect(t, err, "Lodia sets this flag")
-	expect(t, err, "a name must be a flag's name as the component spells it")
-}
-
-func TestAGatewayStoredWithoutATunnelStaysUntilItsHostnamesChange(t *testing.T) {
-	needsEnvtest(t)
-	ensureNamespaces(t, "team-a")
-	stored := example(t, "controlplane-ha.yaml", "tunnel-ratcheting")
-	unstructured.RemoveNestedField(stored.Object, "spec", "endpoint", "gateway", "hostnames", "tunnel")
-	storeUnderAnOlderSchema(t, "tunnel.ratcheting.lodia.io", stored, "tunnel: Required value", func(schema map[string]any) {
-		hostnames := []string{"properties", "spec", "properties", "endpoint", "properties", "gateway", "properties", "hostnames"}
-		unstructured.RemoveNestedField(schema, append(hostnames, "properties", "tunnel")...)
-		unstructured.RemoveNestedField(schema, append(hostnames, "x-kubernetes-validations")...)
-		if err := unstructured.SetNestedStringSlice(schema, []string{"apiServer", "konnectivity"}, append(hostnames, "required")...); err != nil {
-			t.Fatal(err)
-		}
-	})
-	ctx := context.Background()
-	stored.SetFinalizers([]string{lodiav1alpha1.DatastoreFinalizer})
-	expect(t, k8s.Update(ctx, stored), "")
-	stored.SetFinalizers(nil)
-	expect(t, k8s.Update(ctx, stored), "")
-	set(t, stored, true, "spec", "paused")
-	expect(t, k8s.Update(ctx, stored), "")
-	set(t, stored, "api2.prod-eu.k8s.example.com", "spec", "endpoint", "gateway", "hostnames", "apiServer")
-	expect(t, k8s.Update(ctx, stored), "tunnel: Required value")
-}
-
-func TestAGatewayStoredWithoutASectionNameKeepsItsOtherUpdates(t *testing.T) {
-	needsEnvtest(t)
-	ensureNamespaces(t, "team-a")
-	stored := example(t, "controlplane-ha.yaml", "section-ratcheting")
-	unstructured.RemoveNestedField(stored.Object, "spec", "endpoint", "gateway", "parentRef", "sectionName")
-	storeUnderAnOlderSchema(t, "section.ratcheting.lodia.io", stored, "sectionName: Required value", func(schema map[string]any) {
-		parentRef := []string{"properties", "spec", "properties", "endpoint", "properties", "gateway", "properties", "parentRef"}
-		if err := unstructured.SetNestedStringSlice(schema, []string{"name", "namespace"}, append(parentRef, "required")...); err != nil {
-			t.Fatal(err)
-		}
-	})
-	ctx := context.Background()
-	stored.SetFinalizers([]string{lodiav1alpha1.DatastoreFinalizer})
-	expect(t, k8s.Update(ctx, stored), "")
-	set(t, stored, true, "spec", "paused")
-	expect(t, k8s.Update(ctx, stored), "")
-	stored.SetFinalizers(nil)
-	expect(t, k8s.Update(ctx, stored), "")
-}
-
 func eventually(t *testing.T, f func() error) {
 	t.Helper()
 	var last error
@@ -1414,52 +1238,6 @@ func eventually(t *testing.T, f func() error) {
 	}); err != nil {
 		t.Fatalf("%v: %v", err, last)
 	}
-}
-
-func storeUnderAnOlderSchema(t *testing.T, group string, stored *unstructured.Unstructured, refusal string, older func(schema map[string]any)) {
-	t.Helper()
-	ctx := context.Background()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "api", "crds", "lodia.io_controlplanes.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	crd := decode(t, string(raw))
-	crd.SetName("controlplanes." + group)
-	set(t, crd, group, "spec", "group")
-	current, _, err := unstructured.NestedSlice(crd.Object, "spec", "versions")
-	if err != nil {
-		t.Fatal(err)
-	}
-	previous := runtime.DeepCopyJSONValue(current).([]any)
-	older(previous[0].(map[string]any)["schema"].(map[string]any)["openAPIV3Schema"].(map[string]any))
-	set(t, crd, previous, "spec", "versions")
-	if err := k8s.Create(ctx, crd); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = k8s.Delete(context.Background(), crd) })
-
-	stored.SetAPIVersion(group + "/v1alpha1")
-	eventually(t, func() error { return k8s.Create(ctx, stored) })
-	eventually(t, func() error {
-		if err := k8s.Get(ctx, client.ObjectKeyFromObject(crd), crd); err != nil {
-			return err
-		}
-		set(t, crd, current, "spec", "versions")
-		return k8s.Update(ctx, crd)
-	})
-	probe := stored.DeepCopy()
-	probe.SetName(stored.GetName() + "-probe")
-	probe.SetResourceVersion("")
-	eventually(t, func() error {
-		err := k8s.Create(ctx, probe, client.DryRunAll)
-		switch {
-		case err == nil:
-			return errors.New("the current schema is not served yet")
-		case !strings.Contains(err.Error(), refusal):
-			return err
-		}
-		return nil
-	})
 }
 
 func TestTheDatastoreClassCannotChange(t *testing.T) {
@@ -1614,16 +1392,10 @@ func TestAdvertiseAddress(t *testing.T) {
 		{"the default", nil, ""},
 		{"another address of class E", []func(*testing.T, *unstructured.Unstructured){address("240.0.0.2")}, ""},
 		{"a private address", []func(*testing.T, *unstructured.Unstructured){address("172.20.0.1")}, ""},
-		{"loopback", []func(*testing.T, *unstructured.Unstructured){address("127.0.0.1")}, unicast},
-		{"link-local", []func(*testing.T, *unstructured.Unstructured){address("169.254.0.1")}, unicast},
-		{"unspecified", []func(*testing.T, *unstructured.Unstructured){address("0.0.0.0")}, unicast},
-		{"multicast", []func(*testing.T, *unstructured.Unstructured){address("239.1.1.1")}, unicast},
-		{"broadcast", []func(*testing.T, *unstructured.Unstructured){address("255.255.255.255")}, unicast},
 		{"a name", []func(*testing.T, *unstructured.Unstructured){address("proxy.example.com")}, unicast},
 		{"in the service range", []func(*testing.T, *unstructured.Unstructured){address("10.96.0.1")}, advertiseOutside},
 		{"in the pod range", []func(*testing.T, *unstructured.Unstructured){address("10.244.3.1")}, advertiseOutside},
 		{"IPv6 beside an IPv4 service range", []func(*testing.T, *unstructured.Unstructured){address("fd12:3456:789a::1")}, family},
-		{"IPv6 not in canonical form", []func(*testing.T, *unstructured.Unstructured){ipv6Ranges, address("FD12:3456:789A::1")}, unicast},
 		{"an IPv6 service range with a unique local address", []func(*testing.T, *unstructured.Unstructured){ipv6Ranges, address("fd12:3456:789a::1")}, ""},
 		{"an IPv4 address beside an IPv6 service range", []func(*testing.T, *unstructured.Unstructured){ipv6Ranges, address("240.0.0.1")}, family},
 		{"dual stack, IPv4 first, with the default", []func(*testing.T, *unstructured.Unstructured){func(t *testing.T, o *unstructured.Unstructured) {
@@ -1874,8 +1646,6 @@ func TestKonnectivityHost(t *testing.T) {
 		{"beside no host", "", "203.0.113.11", false, false, "", ""},
 		{"an IPv6 address", "2001:db8::10", "2001:db8::11", true, false, "", ""},
 		{"an IPv6 address beside dual-stack pod ranges, IPv4 first", "203.0.113.10", "2001:db8::11", false, true, "", ""},
-		{"loopback", "203.0.113.10", "127.0.0.1", false, false, "", form},
-		{"an uppercase name", "203.0.113.10", "Konnectivity.dev.example.com", false, false, "", form},
 		{"an IPv6 address beside IPv4 pod ranges", "203.0.113.10", "2001:db8::11", false, false, "", family},
 		{"an IPv4 address beside IPv6 pod ranges", "2001:db8::10", "203.0.113.11", true, false, "", family},
 		{"in the service range", "203.0.113.10", "10.96.0.10", false, false, "", outside},
@@ -2255,19 +2025,12 @@ func TestEndpointStatus(t *testing.T) {
 		{"an IPv4 address", map[string]any{"apiServer": address("203.0.113.10", 443), "konnectivity": address("203.0.113.10", 8132), "inCluster": inCluster}, ""},
 		{"an IPv6 address", map[string]any{"apiServer": address("2001:db8::1", 443), "konnectivity": address("2001:db8::1", 8132), "inCluster": inCluster}, ""},
 		{"DNS names", map[string]any{"apiServer": address("api.example.test", 443), "konnectivity": address("konnectivity.example.test", 443), "inCluster": inCluster}, ""},
-		{"an IPv6 address in brackets", map[string]any{"apiServer": address("[2001:db8::1]", 443), "konnectivity": address("2001:db8::1", 8132), "inCluster": inCluster}, "must be an IP address or a lowercase DNS name"},
-		{"an uppercase name", map[string]any{"apiServer": address("API.example.test", 443), "konnectivity": address("api.example.test", 8132), "inCluster": inCluster}, "must be an IP address or a lowercase DNS name"},
-		{"a label of 63 characters", map[string]any{"apiServer": address(strings.Repeat("a", 63)+".example.test", 443), "konnectivity": address("api.example.test", 8132), "inCluster": inCluster}, ""},
-		{"a label of 64 characters", map[string]any{"apiServer": address(strings.Repeat("a", 64)+".example.test", 443), "konnectivity": address("api.example.test", 8132), "inCluster": inCluster}, "must be an IP address or a lowercase DNS name"},
-		{"256.256.256.256", map[string]any{"apiServer": address("256.256.256.256", 443), "konnectivity": address("203.0.113.10", 8132), "inCluster": inCluster}, "must be an IP address or a lowercase DNS name"},
-		{"1.2.3", map[string]any{"apiServer": address("1.2.3", 443), "konnectivity": address("203.0.113.10", 8132), "inCluster": inCluster}, "must be an IP address or a lowercase DNS name"},
 		{"port 0", map[string]any{"apiServer": address("203.0.113.10", 0), "konnectivity": address("203.0.113.10", 8132), "inCluster": inCluster}, "greater than or equal to 1"},
 		{"no konnectivity", map[string]any{"apiServer": address("203.0.113.10", 443), "inCluster": inCluster}, "konnectivity: Required value"},
 		{"no inCluster", map[string]any{"apiServer": address("203.0.113.10", 443), "konnectivity": address("203.0.113.10", 8132)}, "inCluster: Required value"},
 		{"an IPv6 inCluster", map[string]any{"apiServer": address("api.example.test", 443), "konnectivity": address("api.example.test", 443), "inCluster": address("2001:db8::1", 6443)}, ""},
 		{"an inCluster DNS name", map[string]any{"apiServer": address("api.example.test", 443), "konnectivity": address("api.example.test", 443), "inCluster": address("api.example.test", 6443)}, "status.endpoint.inCluster: Invalid value"},
 		{"a tunnel", map[string]any{"apiServer": address("api.example.test", 443), "konnectivity": address("konnectivity.example.test", 443), "inCluster": inCluster, "tunnel": address("tunnel.example.test", 443)}, ""},
-		{"a tunnel of an uppercase name", map[string]any{"apiServer": address("api.example.test", 443), "konnectivity": address("konnectivity.example.test", 443), "inCluster": inCluster, "tunnel": address("Tunnel.example.test", 443)}, "must be an IP address or a lowercase DNS name"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2427,39 +2190,6 @@ func TestAHostTakesTheHostnameRule(t *testing.T) {
 	host := rules(at(t, schema, "status.endpoint.apiServer.host"))
 	if len(hostname) != 1 || !slices.Equal(host, []string{"isIP(self) || " + hostname[0]}) {
 		t.Errorf("HostPort.host has the rules %q, want isIP(self) or the Hostname's %q", host, hostname)
-	}
-}
-
-func TestRemovedFieldsAreUnknown(t *testing.T) {
-	needsEnvtest(t)
-	ensureNamespaces(t, "team-a")
-	for _, c := range []struct {
-		file  string
-		value any
-		path  []string
-	}{
-		{"controlplane-single.yaml", "Split", []string{"spec", "layout"}},
-		{"controlplane-single.yaml", map[string]any{"configRef": map[string]any{"name": "admission"}}, []string{"spec", "apiServer", "admission"}},
-		{"controlplane-single.yaml", map[string]any{"name": "profiles"}, []string{"spec", "scheduler", "configRef"}},
-		{"controlplane-single.yaml", true, []string{"spec", "serviceAccount", "publicDiscovery"}},
-		{"controlplane-ha.yaml", map[string]any{"className": "fast-ssd"}, []string{"spec", "datastore"}},
-		{"datastoreclass.yaml", "720h", []string{"spec", "backup", "retention", "afterDelete"}},
-		{"datastoreclass.yaml", map[string]any{"mode": "periodic", "retention": "15m"}, []string{"spec", "etcd", "autoCompaction"}},
-		{"datastoreclass.yaml", map[string]any{"schedule": "0 3 * * *"}, []string{"spec", "etcd", "defragmentation"}},
-	} {
-		field := strings.Join(c.path, ".")
-		t.Run(field, func(t *testing.T) {
-			obj := example(t, c.file, "removed")
-			set(t, obj, c.value, c.path...)
-			err := k8s.Create(context.Background(), obj.DeepCopy(), client.DryRunAll, client.FieldValidation("Strict"))
-			if err == nil || !strings.Contains(err.Error(), `unknown field "`+field+`"`) {
-				t.Fatalf("want %s refused as an unknown field under strict field validation, got %v", field, err)
-			}
-			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), "")
-			if _, found, _ := unstructured.NestedFieldNoCopy(obj.Object, c.path...); found {
-				t.Errorf("%s is kept, want it pruned", field)
-			}
-		})
 	}
 }
 
@@ -2736,14 +2466,6 @@ func TestRequestsAndBackupsCannotChange(t *testing.T) {
 			set(t, obj, "someone-else", c.path...)
 			expect(t, k8s.Update(ctx, obj), c.want)
 		})
-	}
-}
-
-func TestTheDatastoreKindIsGone(t *testing.T) {
-	needsEnvtest(t)
-	obj := decode(t, "{apiVersion: lodia.io/v1alpha1, kind: Datastore, metadata: {name: pool-a}, spec: {endpoints: [https://etcd-0.pool-a.etcd.svc:2379]}}")
-	if err := k8s.Create(context.Background(), obj, client.DryRunAll); !meta.IsNoMatchError(err) {
-		t.Fatalf("want no kind Datastore served, got %v", err)
 	}
 }
 

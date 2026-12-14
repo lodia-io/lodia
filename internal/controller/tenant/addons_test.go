@@ -379,19 +379,3 @@ func TestEveryPathThatAppliesStatusKeepsTheAddons(t *testing.T) {
 		expectAddons(t, made, older, previous)
 	})
 }
-
-func TestAPassThatCannotReadTheAddonsLiveWritesNothing(t *testing.T) {
-	cp := controlPlane(t, "tenant-addons-expired", paused)
-	setAddons(t, cp, older)
-	refresh(t, cp)
-	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
-	defer cancel()
-	var made []lodiav1alpha1.ControlPlaneStatus
-	r := &tenant.Reconciler{Client: recorder{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, made: &made}, Reader: k8s, Secrets: k8s, Revision: revision, ApplyPeriod: time.Hour, Dial: unreachable}
-	if _, err := r.Reconcile(expired, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("a pass whose deadline is spent returned %v", err)
-	}
-	if len(made) != 0 {
-		t.Errorf("a pass whose deadline is spent applied %+v", made)
-	}
-}

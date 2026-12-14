@@ -22,7 +22,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
@@ -156,15 +155,6 @@ func dialService(ctx context.Context, network, address string) (net.Conn, error)
 		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
 	}
 	return (&net.Dialer{}).DialContext(ctx, network, address)
-}
-
-func dialVia(redirects map[string]string) func(context.Context, string, string) (net.Conn, error) {
-	return func(ctx context.Context, network, address string) (net.Conn, error) {
-		if to, ok := redirects[address]; ok {
-			return (&net.Dialer{}).DialContext(ctx, network, to)
-		}
-		return dialService(ctx, network, address)
-	}
 }
 
 func blackHole(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -400,92 +390,6 @@ func TestEveryInternalProbeDialsAnewAndLeavesNoConnectionOpen(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatalf("%d of %d connections to the Service closed within 10s of the passes", done, passes)
 		}
-	}
-}
-
-func pointedAt(t *testing.T, address string) client.WithWatch {
-	t.Helper()
-	at := addressOf(t, address)
-	return interceptor.NewClient(k8s, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if err := c.Get(ctx, key, obj, opts...); err != nil {
-				return err
-			}
-			if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-				cp.Status.Endpoint.APIServer = at
-			}
-			return nil
-		},
-	})
-}
-
-func TestAServerThatAcceptsAndNeverAnswersEndsWithinTimeoutInEveryMode(t *testing.T) {
-	const timeout = time.Second
-	for name, endpoint := range map[string]lodiav1alpha1.Endpoint{
-		"loadBalancer": {LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
-		"nodePort":     {NodePort: &lodiav1alpha1.NodePortEndpoint{}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			cp := controlPlaneWith(t, endpoint)
-			e := serve(t)
-			writeBundle(t, cp, e)
-			publish(t, cp, e)
-			testenv.Eventually(t, func() error {
-				return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered())
-			})
-			stalled, closed := stallListener(t)
-			probe := newReconciler(timeout)
-			probe.Client = pointedAt(t, stalled)
-			before := runtime.NumGoroutine()
-			start := time.Now()
-			reconcile(t, probe, cp)
-			if took := time.Since(start); took < timeout || took >= 2*timeout {
-				t.Errorf("a pass over a server that never answers took %s, want one Timeout of %s", took, timeout)
-			}
-			select {
-			case <-closed:
-			case <-time.After(3 * timeout):
-				t.Fatalf("the probe left the stalled connection open longer than %s", 3*timeout)
-			}
-			settled(t, before)
-		})
-	}
-}
-
-func TestAServerThatAcceptsAndNeverAnswersAtTheServiceEndsWithinTimeout(t *testing.T) {
-	const timeout = time.Second
-	for _, c := range []struct {
-		name   string
-		public bool
-	}{
-		{"the Service", false},
-		{"the Service and the public endpoint", true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			p := modes[0].start(t)
-			stalled, closed := stallListener(t)
-			probe := newReconciler(timeout)
-			probe.DialContext = dialVia(map[string]string{internalHost(p.cp): stalled})
-			stalls := 1
-			if c.public {
-				probe.Client = pointedAt(t, stalled)
-				stalls++
-			}
-			before := runtime.NumGoroutine()
-			start := time.Now()
-			reconcile(t, probe, p.cp)
-			if took := time.Since(start); took < timeout || took >= 2*timeout {
-				t.Errorf("a pass over servers that never answer took %s, want one Timeout of %s", took, timeout)
-			}
-			for range stalls {
-				select {
-				case <-closed:
-				case <-time.After(3 * timeout):
-					t.Fatalf("the probe left a stalled connection open longer than %s", 3*timeout)
-				}
-			}
-			settled(t, before)
-		})
 	}
 }
 

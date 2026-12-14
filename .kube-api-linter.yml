@@ -11,6 +11,7 @@ linters:
         settings:
           linters:
             enable:
+              - maxlength
               - nodurations
               - nomaps
               - notimestamp

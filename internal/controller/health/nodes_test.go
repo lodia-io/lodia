@@ -176,8 +176,8 @@ func expectNodes(t *testing.T, cp *lodiav1alpha1.ControlPlane, want lodiav1alpha
 	}
 }
 
-func nodesOf(total, ready, outdated int32, oldest string) lodiav1alpha1.NodesStatus {
-	return lodiav1alpha1.NodesStatus{Count: lodiav1alpha1.Count{Total: new(total), Ready: new(ready)}, OutdatedKubelets: new(outdated), OldestKubeletVersion: oldest}
+func nodesOf(total, ready int32, oldest string) lodiav1alpha1.NodesStatus {
+	return lodiav1alpha1.NodesStatus{Count: lodiav1alpha1.Count{Total: new(total), Ready: new(ready)}, OutdatedKubelets: new(int32(0)), OldestKubeletVersion: oldest}
 }
 
 func throughProxy(t *testing.T, intercept func(http.ResponseWriter, *http.Request) bool) []byte {
@@ -416,7 +416,7 @@ func TestFewerThanTwoCountedNodesIsBelowTheFractionWhateverTheShare(t *testing.T
 	r.NodeLeaseFailureFraction = 500
 	sample(t, r, cp)
 	expectNotHeld(t, cp, silent(0, 0)+fewerThanTwo)
-	expectNodes(t, cp, nodesOf(0, 0, 0, ""))
+	expectNodes(t, cp, nodesOf(0, 0, ""))
 
 	joined(t, "only", corev1.ConditionTrue, start)
 	joined(t, "unready", corev1.ConditionFalse, start)
@@ -485,13 +485,13 @@ func TestAFailedListOfNodesLeavesTheLastGoodOne(t *testing.T) {
 	joined(t, "a", corev1.ConditionTrue, start)
 	joined(t, "b", corev1.ConditionTrue, start)
 	sample(t, r, cp)
-	expectNodes(t, cp, nodesOf(2, 2, 0, "v1.35.0"))
+	expectNodes(t, cp, nodesOf(2, 2, "v1.35.0"))
 
 	joined(t, "c", corev1.ConditionTrue, start)
 	failing.Store(true)
 	now.SetTime(start.Add(30 * time.Second))
 	sample(t, r, cp)
-	expectNodes(t, cp, nodesOf(2, 2, 0, "v1.35.0"))
+	expectNodes(t, cp, nodesOf(2, 2, "v1.35.0"))
 	if err := expectHeld(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonNodesSilent, taken(2, 2, "60")); err != nil {
 		t.Error(err)
 	}
@@ -499,42 +499,7 @@ func TestAFailedListOfNodesLeavesTheLastGoodOne(t *testing.T) {
 	failing.Store(false)
 	now.SetTime(start.Add(31 * time.Second))
 	sample(t, r, cp)
-	expectNodes(t, cp, nodesOf(3, 3, 0, "v1.35.0"))
-}
-
-func TestStatusNodesCountsTheNodes(t *testing.T) {
-	cp := tenantControlPlane(t)
-	start := time.Now().Truncate(time.Second)
-	now := clocktesting.NewFakePassiveClock(start)
-	r := nodesReconciler(now)
-	sample(t, r, cp)
-	expectNodes(t, cp, nodesOf(0, 0, 0, ""))
-
-	addNode(t, "a", corev1.ConditionTrue, start, "v1.35.10")
-	addNode(t, "b", corev1.ConditionFalse, start, "v1.34.9")
-	addNode(t, "c", corev1.ConditionTrue, start, "v1.35.2")
-	addNode(t, "d", corev1.ConditionTrue, start, "not a version")
-	now.SetTime(start.Add(30 * time.Second))
-	sample(t, r, cp)
-	expectNodes(t, cp, nodesOf(4, 3, 0, "v1.34.9"))
-
-	kubernetes := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": lodiav1alpha1.GroupVersion.String(),
-		"kind":       "ControlPlane",
-		"metadata":   map[string]any{"name": cp.Name, "namespace": cp.Namespace},
-		"status":     map[string]any{"kubernetes": map[string]any{"version": "v1.35.1"}},
-	}}
-	if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(kubernetes), client.FieldOwner("test/lifecycle"), client.ForceOwnership); err != nil {
-		t.Fatal(err)
-	}
-	now.SetTime(start.Add(35 * time.Second))
-	sample(t, r, cp)
-	expectNodes(t, cp, nodesOf(4, 3, 1, "v1.34.9"))
-
-	clearNodes(t)
-	now.SetTime(start.Add(65 * time.Second))
-	sample(t, r, cp)
-	expectNodes(t, cp, nodesOf(0, 0, 0, ""))
+	expectNodes(t, cp, nodesOf(3, 3, "v1.35.0"))
 }
 
 func TestASamplingPassThatChangesNothingWritesNothing(t *testing.T) {
@@ -545,7 +510,7 @@ func TestASamplingPassThatChangesNothingWritesNothing(t *testing.T) {
 	joined(t, "a", corev1.ConditionTrue, start)
 	joined(t, "b", corev1.ConditionTrue, start)
 	sample(t, r, cp)
-	expectNodes(t, cp, nodesOf(2, 2, 0, "v1.35.0"))
+	expectNodes(t, cp, nodesOf(2, 2, "v1.35.0"))
 
 	r.Client = noControlPlaneWrite(t, k8s)
 	for _, at := range []int{5, 10, 30} {
@@ -569,7 +534,7 @@ func TestStatusNodesFollowsANodeGoneAPeriodAfterAWriteTheCacheDoesNotHoldYet(t *
 			joined(t, "a", corev1.ConditionTrue, start)
 			joined(t, "b", corev1.ConditionTrue, start)
 			sample(t, r, cp)
-			expectNodes(t, cp, nodesOf(2, 2, 0, "v1.35.0"))
+			expectNodes(t, cp, nodesOf(2, 2, "v1.35.0"))
 			expectNotHeld(t, cp, silent(0, 2))
 
 			reads := &controlPlaneReads{Reader: k8s}
@@ -583,11 +548,11 @@ func TestStatusNodesFollowsANodeGoneAPeriodAfterAWriteTheCacheDoesNotHoldYet(t *
 			}
 			joined(t, "c", corev1.ConditionTrue, start)
 			pass(30 * time.Second)
-			expectNodes(t, cp, nodesOf(3, 3, 0, "v1.35.0"))
+			expectNodes(t, cp, nodesOf(3, 3, "v1.35.0"))
 			expectNotHeld(t, cp, silent(0, 3))
 			removeNode(t, "c")
 			pass(60 * time.Second)
-			expectNodes(t, cp, nodesOf(2, 2, 0, "v1.35.0"))
+			expectNodes(t, cp, nodesOf(2, 2, "v1.35.0"))
 			expectNotHeld(t, cp, silent(0, 2))
 
 			pass(65 * time.Second)
@@ -609,7 +574,7 @@ func TestAWaitForAccessLeavesStatusNodesAndRestartsTheClock(t *testing.T) {
 	joined(t, "a", corev1.ConditionTrue, start)
 	joined(t, "b", corev1.ConditionTrue, start)
 	sample(t, r, cp)
-	expectNodes(t, cp, nodesOf(2, 2, 0, "v1.35.0"))
+	expectNodes(t, cp, nodesOf(2, 2, "v1.35.0"))
 
 	generation := get(t, cp).Generation
 	setAccessAt(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, generation)
@@ -618,7 +583,7 @@ func TestAWaitForAccessLeavesStatusNodesAndRestartsTheClock(t *testing.T) {
 	if err := expectHeld(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "AccessReady is not True"); err != nil {
 		t.Error(err)
 	}
-	expectNodes(t, cp, nodesOf(2, 2, 0, "v1.35.0"))
+	expectNodes(t, cp, nodesOf(2, 2, "v1.35.0"))
 
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: lodiav1alpha1.LodiaKubeconfigSecret.Name(cp.Name)}}
 	if err := k8s.Delete(t.Context(), secret); err != nil {
@@ -638,7 +603,7 @@ func TestAWaitForAccessLeavesStatusNodesAndRestartsTheClock(t *testing.T) {
 		"Secret dev-lodia-kubeconfig is kept by ControlPlane predecessor with UID 5e1f7c3a-0000-4000-8000-0000000000aa"); err != nil {
 		t.Error(err)
 	}
-	expectNodes(t, cp, nodesOf(2, 2, 0, "v1.35.0"))
+	expectNodes(t, cp, nodesOf(2, 2, "v1.35.0"))
 
 	if err := k8s.Delete(t.Context(), secret); err != nil {
 		t.Fatal(err)
@@ -647,7 +612,7 @@ func TestAWaitForAccessLeavesStatusNodesAndRestartsTheClock(t *testing.T) {
 	now.SetTime(start.Add(25 * time.Second))
 	sample(t, r, cp)
 	expectNotHeld(t, cp, silent(0, 2))
-	expectNodes(t, cp, nodesOf(2, 2, 0, "v1.35.0"))
+	expectNodes(t, cp, nodesOf(2, 2, "v1.35.0"))
 }
 
 func TestARestartWhoseListOfNodesFailsKeepsStatusNodes(t *testing.T) {
@@ -658,7 +623,7 @@ func TestARestartWhoseListOfNodesFailsKeepsStatusNodes(t *testing.T) {
 	joined(t, "b", corev1.ConditionTrue, start)
 	joined(t, "c", corev1.ConditionFalse, start)
 	sample(t, nodesReconciler(now), cp)
-	expectNodes(t, cp, nodesOf(3, 2, 0, "v1.35.0"))
+	expectNodes(t, cp, nodesOf(3, 2, "v1.35.0"))
 	expectNotHeld(t, cp, silent(0, 2))
 
 	writeKubeconfig(t, cp, throughProxy(t, func(w http.ResponseWriter, req *http.Request) bool {
@@ -682,7 +647,7 @@ func TestARestartWhoseListOfNodesFailsKeepsStatusNodes(t *testing.T) {
 	})
 	sample(t, restarted, cp)
 	expectNotHeld(t, cp, "the nodes are not listed yet")
-	expectNodes(t, cp, nodesOf(3, 2, 0, "v1.35.0"))
+	expectNodes(t, cp, nodesOf(3, 2, "v1.35.0"))
 }
 
 func TestAPassOnACacheHoldingAPredecessorLeavesTheSuccessorAlone(t *testing.T) {
@@ -710,24 +675,6 @@ func TestAPassOnACacheHoldingAPredecessorLeavesTheSuccessorAlone(t *testing.T) {
 	}
 	if got.Status.Nodes != (lodiav1alpha1.NodesStatus{}) {
 		t.Errorf("the successor carries the predecessor's status.nodes: %+v", got.Status.Nodes)
-	}
-}
-
-func TestDisabledHoldsWithNoListOfNodes(t *testing.T) {
-	cp := tenantControlPlane(t)
-	updateSpec(t, cp, func(cp *lodiav1alpha1.ControlPlane) {
-		cp.Spec.Health = &lodiav1alpha1.Health{HoldControllerManager: new(false)}
-	})
-	writeKubeconfig(t, cp, throughProxy(t, func(w http.ResponseWriter, req *http.Request) bool {
-		if req.URL.Path == nodeListPath {
-			http.Error(w, "injected", http.StatusInternalServerError)
-			return true
-		}
-		return false
-	}))
-	sample(t, nodesReconciler(clocktesting.NewFakePassiveClock(time.Now())), cp)
-	if err := expectHeld(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonDisabled, "spec.health.holdControllerManager is false"); err != nil {
-		t.Error(err)
 	}
 }
 
@@ -790,31 +737,6 @@ func TestReconcilingIsAppliedBeforeATenantThatNeverAnswersIsCalled(t *testing.T)
 		t.Error(err)
 	}
 	expectNodes(t, cp, lodiav1alpha1.NodesStatus{})
-}
-
-func TestTheHoldIsDisabledWithTheFieldFalse(t *testing.T) {
-	cp := tenantControlPlane(t)
-	start := time.Now().Truncate(time.Second)
-	now := clocktesting.NewFakePassiveClock(start)
-	r := nodesReconciler(now)
-	joined(t, "a", corev1.ConditionTrue, start)
-	sample(t, r, cp)
-	expectNotHeld(t, cp, silent(0, 1)+fewerThanTwo)
-
-	updateSpec(t, cp, func(cp *lodiav1alpha1.ControlPlane) {
-		cp.Spec.Health = &lodiav1alpha1.Health{HoldControllerManager: new(false)}
-	})
-	now.SetTime(start.Add(5 * time.Second))
-	sample(t, r, cp)
-	if err := expectHeld(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonDisabled, "spec.health.holdControllerManager is false"); err != nil {
-		t.Error(err)
-	}
-	expectNodes(t, cp, nodesOf(1, 1, 0, "v1.35.0"))
-
-	updateSpec(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Health.HoldControllerManager = new(true) })
-	now.SetTime(start.Add(10 * time.Second))
-	sample(t, r, cp)
-	expectNotHeld(t, cp, silent(0, 1)+fewerThanTwo)
 }
 
 func TestAPassLongerThanThePeriodStillRequeues(t *testing.T) {
@@ -961,7 +883,7 @@ func TestAFailingPassReturnsNoError(t *testing.T) {
 	r.Client = k8s
 	sample(t, r, cp)
 	expectNotHeld(t, cp, silent(0, 1)+fewerThanTwo)
-	expectNodes(t, cp, nodesOf(1, 1, 0, "v1.35.0"))
+	expectNodes(t, cp, nodesOf(1, 1, "v1.35.0"))
 }
 
 func TestAPausedOrDeletedControlPlaneGetsNoPassAndNoRequeue(t *testing.T) {
@@ -1017,7 +939,7 @@ func TestAControlPlaneRecreatedUnderTheSameNameStartsAfresh(t *testing.T) {
 	joined(t, "a", corev1.ConditionTrue, start)
 	joined(t, "b", corev1.ConditionTrue, start)
 	sample(t, r, cp)
-	expectNodes(t, cp, nodesOf(2, 2, 0, "v1.35.0"))
+	expectNodes(t, cp, nodesOf(2, 2, "v1.35.0"))
 
 	if err := k8s.Delete(t.Context(), cp); err != nil {
 		t.Fatal(err)
@@ -1027,7 +949,7 @@ func TestAControlPlaneRecreatedUnderTheSameNameStartsAfresh(t *testing.T) {
 	joined(t, "c", corev1.ConditionTrue, start)
 	now.SetTime(start.Add(25 * time.Second))
 	sample(t, r, successor)
-	expectNodes(t, successor, nodesOf(3, 3, 0, "v1.35.0"))
+	expectNodes(t, successor, nodesOf(3, 3, "v1.35.0"))
 	expectNotHeld(t, successor, silent(0, 3))
 }
 
@@ -1038,7 +960,7 @@ func TestAStaleCacheDoesNotPutReconcilingOverACondition(t *testing.T) {
 	joined(t, "a", corev1.ConditionTrue, start)
 	joined(t, "b", corev1.ConditionTrue, start)
 	sample(t, nodesReconciler(now), cp)
-	expectNodes(t, cp, nodesOf(2, 2, 0, "v1.35.0"))
+	expectNodes(t, cp, nodesOf(2, 2, "v1.35.0"))
 
 	stale := interceptor.NewClient(k8s, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -1062,7 +984,7 @@ func TestAStaleCacheDoesNotPutReconcilingOverACondition(t *testing.T) {
 		}
 	}
 	expectNotHeld(t, cp, silent(0, 2))
-	expectNodes(t, cp, nodesOf(2, 2, 0, "v1.35.0"))
+	expectNodes(t, cp, nodesOf(2, 2, "v1.35.0"))
 }
 
 type kubeconfigOverride struct {

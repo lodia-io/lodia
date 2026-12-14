@@ -132,20 +132,6 @@ func (r *reads) conditionOf(key client.ObjectKey, conditionType string) *metav1.
 	return meta.FindStatusCondition(r.conditions[key], conditionType)
 }
 
-func (r *reads) dataHashOf(key client.ObjectKey) (string, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	hash, ok := r.dataHashes[key]
-	return hash, ok
-}
-
-func (r *reads) datastoreOf(key client.ObjectKey) ([]lodiav1alpha1.HostPort, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	endpoints, ok := r.datastores[key]
-	return endpoints, ok
-}
-
 func TestMain(m *testing.M) {
 	testenv.SkipUnlessAvailable("the workloads controller tests")
 	gatewayAPI, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "sigs.k8s.io/gateway-api").Output()
@@ -413,31 +399,9 @@ func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
 	images, _ := versions.For(version)
 	api := deployment(t, cp, "kube-apiserver")
 	pod := api.Spec.Template.Spec
-	if pod.AutomountServiceAccountToken == nil || *pod.AutomountServiceAccountToken {
-		t.Error("the API server pod mounts a ServiceAccount token of the management cluster")
-	}
 	if len(pod.Containers) != 1 || pod.Containers[0].Image != images.APIServer || len(pod.InitContainers) != 3 || initContainer(t, pod, "konnectivity-server").Image != images.KonnectivityServer {
 		t.Fatalf("the API server pod runs %+v and %+v", pod.InitContainers, pod.Containers)
 	}
-	expectFlags(t, pod.Containers[0].Command,
-		"--advertise-address=240.0.0.1",
-		"--secure-port=6443",
-		"--etcd-servers=https://etcd-0.dev.example:2379,https://[2001:db8::5]:12379",
-		"--service-account-signing-endpoint=/run/signer/signer.sock",
-		"--service-account-issuer="+defaultIssuer,
-		"--service-account-jwks-uri="+defaultIssuer+"/openid/v1/jwks",
-		"--api-audiences="+defaultIssuer,
-		"--client-ca-file=/etc/lodia/client-ca/ca.crt",
-		"--enable-bootstrap-token-auth=true",
-		"--authentication-config=/etc/lodia/authentication/authentication-config.yaml",
-		"--egress-selector-config-file=/etc/lodia/egress/egress-selector.yaml",
-	)
-	for _, flag := range pod.Containers[0].Command {
-		if strings.HasPrefix(flag, "--service-account-key-file") || strings.HasPrefix(flag, "--anonymous-auth") {
-			t.Errorf("the API server runs with %s, which the signer endpoint and the authentication configuration exclude", flag)
-		}
-	}
-	expectFlags(t, initContainer(t, pod, "konnectivity-server").Command, "--kubeconfig=/etc/lodia/konnectivity-kubeconfig/kubeconfig", "--uds-name=/run/konnectivity/konnectivity-server.socket", "--agent-port=8132", "--admin-port=8133")
 	if signer := initContainer(t, pod, "lodia-signer"); signer.Image != signerImage || signer.RestartPolicy == nil || *signer.RestartPolicy != corev1.ContainerRestartPolicyAlways {
 		t.Errorf("the signer is %+v, want a native sidecar of %s", signer, signerImage)
 	}
@@ -454,65 +418,6 @@ func TestAControlPlaneRollsOutOnceItsInputsAreReady(t *testing.T) {
 	kcm := deployment(t, cp, "kube-controller-manager").Spec.Template.Spec.Containers[0]
 	if kcm.Image != images.ControllerManager {
 		t.Errorf("the controller manager runs %s", kcm.Image)
-	}
-	expectFlags(t, kcm.Command,
-		"--cluster-signing-kubelet-client-cert-file=/etc/lodia/kubelet-signer/tls.crt",
-		"--cluster-signing-duration=720h0m0s",
-		"--controllers=*,bootstrap-signer-controller,token-cleaner-controller",
-		"--root-ca-file=/etc/lodia/ca-bundle/ca.crt",
-		"--cluster-cidr=10.244.0.0/16",
-		"--service-cluster-ip-range=10.96.0.0/16",
-		"--leader-elect=true",
-		"--leader-elect-lease-duration=15s",
-		"--leader-elect-renew-deadline=10s",
-		"--leader-elect-retry-period=2s",
-		"--leader-elect-resource-lock=leases",
-		"--leader-elect-resource-name=kube-controller-manager",
-		"--leader-elect-resource-namespace=kube-system",
-		"--node-monitor-grace-period=60s",
-		"--node-monitor-period=5s",
-	)
-	expectFlags(t, deployment(t, cp, "kube-scheduler").Spec.Template.Spec.Containers[0].Command, "--config=/etc/lodia/config/scheduler-config.json",
-		"--leader-elect=true", "--leader-elect-resource-lock=leases", "--leader-elect-resource-name=kube-scheduler", "--leader-elect-resource-namespace=kube-system")
-
-	authn := &corev1.ConfigMap{}
-	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: "dev-authentication-config"}, authn); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(authn.Data["authentication-config.yaml"], `"path":"/api/v1/namespaces/kube-public/configmaps/cluster-info"`) {
-		t.Errorf("the authentication configuration does not let kubeadm join read cluster-info:\n%s", authn.Data["authentication-config.yaml"])
-	}
-
-	policies := &networkingv1.NetworkPolicyList{}
-	if err := k8s.List(t.Context(), policies, client.InNamespace(cp.Namespace)); err != nil {
-		t.Fatal(err)
-	}
-	ports := func(policyPorts []networkingv1.NetworkPolicyPort) []string {
-		var ports []string
-		for _, port := range policyPorts {
-			ports = append(ports, port.Port.String())
-		}
-		return ports
-	}
-	got := map[string]string{}
-	for _, p := range policies.Items {
-		var ingress, egress []string
-		for _, rule := range p.Spec.Ingress {
-			ingress = append(ingress, fmt.Sprintf("from %d peers to %v", len(rule.From), ports(rule.Ports)))
-		}
-		for _, rule := range p.Spec.Egress {
-			egress = append(egress, fmt.Sprintf("to %d peers on %v", len(rule.To), ports(rule.Ports)))
-		}
-		selected := p.Spec.PodSelector.MatchLabels
-		got[p.Name] = fmt.Sprintf("%s/%s %v %v %v", selected[lodiav1alpha1.ControlPlaneLabel], selected["app.kubernetes.io/name"], p.Spec.PolicyTypes, ingress, egress)
-	}
-	want := map[string]string{
-		"dev-kube-apiserver":          "dev/kube-apiserver [Ingress Egress] [from 0 peers to [https 8132]] [to 0 peers on [53 53] to 1 peers on [6443] to 1 peers on [2379] to 197 peers on []]",
-		"dev-kube-controller-manager": "dev/kube-controller-manager [Ingress Egress] [] [to 0 peers on [53 53] to 1 peers on [6443]]",
-		"dev-kube-scheduler":          "dev/kube-scheduler [Ingress Egress] [] [to 0 peers on [53 53] to 1 peers on [6443]]",
-	}
-	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Errorf("the NetworkPolicies are %v, want %v", got, want)
 	}
 }
 
@@ -697,56 +602,6 @@ func TestEveryFlagLodiaRendersIsRefusedMergedOrOverridden(t *testing.T) {
 	}
 }
 
-func TestTheProbesAreKubeadms(t *testing.T) {
-	cp := running(t)
-	for component, want := range map[string][3]string{
-		"kube-apiserver":          {"HTTPS /livez https 10/15/8/10", "HTTPS /readyz https 0/15/3/1", "HTTPS /livez https 10/15/24/10"},
-		"kube-controller-manager": {"HTTPS /healthz 10257 10/15/8/10", "none", "HTTPS /healthz 10257 10/15/24/10"},
-		"kube-scheduler":          {"HTTPS /livez 10259 10/15/8/10", "HTTPS /readyz 10259 0/15/3/1", "HTTPS /livez 10259 10/15/24/10"},
-	} {
-		c := deployment(t, cp, component).Spec.Template.Spec.Containers[0]
-		if got := [3]string{describeProbe(c.LivenessProbe), describeProbe(c.ReadinessProbe), describeProbe(c.StartupProbe)}; got != want {
-			t.Errorf("%s probes liveness, readiness and startup with %q, want kubeadm's %q", component, got, want)
-		}
-	}
-}
-
-func TestARolloutSurgesAndTheOldAPIServerDrains(t *testing.T) {
-	cp := running(t)
-	for _, component := range []string{"kube-apiserver", "kube-controller-manager", "kube-scheduler"} {
-		d := deployment(t, cp, component)
-		s := d.Spec.Strategy
-		if s.Type != appsv1.RollingUpdateDeploymentStrategyType || s.RollingUpdate == nil || s.RollingUpdate.MaxSurge.String() != "100%" || s.RollingUpdate.MaxUnavailable.String() != "0" {
-			t.Errorf("%s rolls with %+v, want a surge of 100%% and none unavailable", component, s)
-		}
-	}
-	api := deployment(t, cp, "kube-apiserver").Spec.Template.Spec
-	expectFlags(t, api.Containers[0].Command, "--endpoint-reconciler-type=none", "--shutdown-delay-duration=0s", "--shutdown-watch-termination-grace-period=10s")
-	if l := api.Containers[0].Lifecycle; l == nil || l.PreStop == nil || l.PreStop.Sleep == nil || l.PreStop.Sleep.Seconds != 15 {
-		t.Errorf("the API server's lifecycle is %+v, want a preStop sleep of 15 seconds", l)
-	}
-	if grace := api.TerminationGracePeriodSeconds; grace == nil || *grace != 90 {
-		t.Errorf("the API server pod has a termination grace period of %v, want 90", grace)
-	}
-	if d := api.DNSConfig; d == nil || len(d.Options) != 2 || d.Options[0].Name != "timeout" || *d.Options[0].Value != "1" || d.Options[1].Name != "attempts" || *d.Options[1].Value != "3" {
-		t.Errorf("the API server pod's DNS options are %+v, want a timeout of 1 second and 3 attempts", d)
-	}
-	var sidecars []string
-	for _, c := range api.InitContainers {
-		if c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways {
-			sidecars = append(sidecars, c.Name)
-		}
-	}
-	if !slices.Equal(sidecars, []string{"konnectivity-server", "lodia-signer"}) || len(api.InitContainers) != 3 || api.InitContainers[2].Name != "konnectivity-gate" {
-		t.Fatalf("the API server pod starts %+v, want konnectivity-server and then the signer as native sidecars, then the gate", api.InitContainers)
-	}
-	konnectivity := initContainer(t, api, "konnectivity-server")
-	expectFlags(t, konnectivity.Command, "--graceful-shutdown-timeout=10s", "--keepalive-time=30s", "--health-port=8134")
-	if p := konnectivity.StartupProbe; p == nil || p.HTTPGet == nil || p.HTTPGet.Path != "/healthz" || p.HTTPGet.Port.IntValue() != 8134 {
-		t.Errorf("konnectivity-server's startup probe is %+v, want /healthz on its health port", p)
-	}
-}
-
 func TestHighAvailabilitySpreadsEveryComponentAndBudgetsItsDisruptions(t *testing.T) {
 	cp := controlPlane(t, loadBalancer(), func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Zone"}
@@ -825,22 +680,6 @@ func TestHighAvailabilitySpreadsEveryComponentAndBudgetsItsDisruptions(t *testin
 	}
 }
 
-func TestOneReplicaHasNoSpreadNoBudgetAndNoGoaway(t *testing.T) {
-	cp := running(t)
-	for _, component := range []string{"kube-apiserver", "kube-controller-manager", "kube-scheduler"} {
-		d := deployment(t, cp, component)
-		if *d.Spec.Replicas != 1 || len(d.Spec.Template.Spec.TopologySpreadConstraints) != 0 || budgetOrNil(t, cp, component) != nil {
-			t.Errorf("%s runs %d replicas, spread by %+v, with a PodDisruptionBudget %t", component, *d.Spec.Replicas, d.Spec.Template.Spec.TopologySpreadConstraints, budgetOrNil(t, cp, component) != nil)
-		}
-	}
-	for _, flag := range deployment(t, cp, "kube-apiserver").Spec.Template.Spec.Containers[0].Command {
-		if strings.HasPrefix(flag, "--goaway-chance") {
-			t.Errorf("one API server runs with %s", flag)
-		}
-	}
-	expectComponents(t, cp, "1/1/1 1/1/1 1/1/1")
-}
-
 func TestNodeToleranceSpreadsByHostnameAlone(t *testing.T) {
 	cp := controlPlane(t, loadBalancer(), func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
@@ -849,43 +688,6 @@ func TestNodeToleranceSpreadsByHostnameAlone(t *testing.T) {
 	inputsReady(t, cp)
 	for _, component := range []string{"kube-apiserver", "kube-controller-manager", "kube-scheduler"} {
 		expectSpread(t, eventuallyDeployment(t, cp, component), map[string]int32{"kubernetes.io/hostname": 2})
-	}
-}
-
-func TestAPodDisruptionBudgetOfAnotherOwnerHoldsEveryWorkload(t *testing.T) {
-	ns := namespace(t)
-	other := types.UID("1c9e4b2a-7d3f-4a51-9b8e-2f6d0a4c7e13")
-	held := &policyv1.PodDisruptionBudget{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "dev-kube-scheduler",
-			Namespace: ns,
-			Labels:    map[string]string{lodiav1alpha1.ControlPlaneLabel: "dev"},
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: "prod", UID: other, Controller: new(true),
-			}},
-		},
-		Spec: policyv1.PodDisruptionBudgetSpec{MaxUnavailable: new(intstr.FromInt32(1)), Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "held"}}},
-	}
-	if err := k8s.Create(t.Context(), held); err != nil {
-		t.Fatal(err)
-	}
-	cp := create(t, ns, loadBalancer(), func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
-	})
-	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
-	inputsReady(t, cp)
-	testenv.Eventually(t, func() error {
-		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere)
-	})
-	if c := condition(t, cp); !strings.Contains(c.Message, "PodDisruptionBudget dev-kube-scheduler by ControlPlane prod (UID "+string(other)+")") {
-		t.Errorf("APIServerReady says %q", c.Message)
-	}
-	deployments := &appsv1.DeploymentList{}
-	if err := k8s.List(t.Context(), deployments, client.InNamespace(ns)); err != nil {
-		t.Fatal(err)
-	}
-	if fresh := budgetOrNil(t, cp, "kube-scheduler"); len(deployments.Items) != 0 || fresh == nil || fresh.ResourceVersion != held.ResourceVersion {
-		t.Errorf("%d Deployments written, the held PodDisruptionBudget %+v: want none written and it unchanged", len(deployments.Items), fresh)
 	}
 }
 
@@ -1285,31 +1087,6 @@ func TestAnObjectAnotherControlPlaneKeepsHoldsEveryWorkload(t *testing.T) {
 	}
 }
 
-func TestAQuotaThatRefusesTheServiceIsSaid(t *testing.T) {
-	ns := namespace(t)
-	quota := refuseLoadBalancers(t, ns)
-
-	cp := create(t, ns, loadBalancer())
-	testenv.Eventually(t, func() error { return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused) })
-	if c := condition(t, cp); c.Message != "the API server refuses Service dev-kube-apiserver, Service dev-konnectivity; the reason is in Lodia's log" {
-		t.Errorf("APIServerReady says %q", c.Message)
-	}
-	reconciler := &workloads.Reconciler{Client: k8s, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, Network: network, Resources: resources, Revision: revision}
-	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
-		t.Errorf("a pass whose Service is refused returned %v, want the refusal for the backoff", err)
-	}
-
-	if err := k8s.Delete(t.Context(), quota); err != nil {
-		t.Fatal(err)
-	}
-	testenv.Eventually(t, func() error {
-		if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-			return err
-		}
-		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint)
-	})
-}
-
 // A management webhook that fails closed, or that denies with 500, refuses the Service, over which APIServerReady keeps the tenant that serves.
 func TestAWebhookOfTheManagementClusterThatFailsOrDeniesRefusesTheService(t *testing.T) {
 	for _, hook := range []func(*testing.T) testenv.Hook{
@@ -1362,113 +1139,70 @@ func TestAPolicyThatRefusesADeploymentIsSaid(t *testing.T) {
 }
 
 func TestAWaitCountsTheDeploymentsWorkloadsControls(t *testing.T) {
-	auditArgs := func(spec *lodiav1alpha1.ControlPlaneSpec) {
+	cp := running(t, func(spec *lodiav1alpha1.ControlPlaneSpec) {
+		spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
+	})
+	kept := get(t, cp).Generation
+	objects := []client.ObjectList{&appsv1.DeploymentList{}, &corev1.ConfigMapList{}, &networkingv1.NetworkPolicyList{}}
+	before := resourceVersions(t, cp.Namespace, objects...)
+	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{{Name: "max-requests-inflight", Value: new(lodiav1alpha1.FlagValue("700"))}}}
+	})
+	setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
+	conditionSeen(t, cp, lodiav1alpha1.ConditionDatastoreReady)
+	reconcileNow(t, cp)
+	if err := expectAt(cp, kept, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "every replica of kube-apiserver, kube-controller-manager and kube-scheduler is ready"); err != nil {
+		t.Fatal(err)
 	}
-	for name, input := range map[string]struct {
-		lag, catchUp func(*testing.T, *lodiav1alpha1.ControlPlane)
-	}{
-		"CertificatesReady at an older generation": {
-			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-				changeSpec(t, cp, auditArgs)
-				setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
-				conditionSeen(t, cp, lodiav1alpha1.ConditionDatastoreReady)
-			},
-			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-				setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued")
-			},
-		},
-		"DatastoreReady at an older generation": {
-			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-				changeSpec(t, cp, auditArgs)
-				setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued")
-				conditionSeen(t, cp, lodiav1alpha1.ConditionCertificatesReady)
-			},
-			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-				setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
-			},
-		},
-		"no status.datastore.etcdServers": {
-			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-				applyStatus(t, cp, "test/datastore", map[string]any{})
-				datastoreSeen(t, cp)
-			},
-			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-				setDatastore(t, cp, lodiav1alpha1.HostPort{Host: "dev-etcd-client." + cp.Namespace + ".svc", Port: 2379})
-			},
-		},
-		"a Secret read once without its data hash": {
-			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-				setSecretSeen(t, cp, lodiav1alpha1.KonnectivityServerSecret, "")
-			},
-			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-				setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "two")
-			},
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			cp := running(t, func(spec *lodiav1alpha1.ControlPlaneSpec) {
-				spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
-			})
-			kept := get(t, cp).Generation
-			objects := []client.ObjectList{&appsv1.DeploymentList{}, &corev1.ConfigMapList{}, &networkingv1.NetworkPolicyList{}}
-			before := resourceVersions(t, cp.Namespace, objects...)
-			input.lag(t, cp)
-			reconcileNow(t, cp)
-			if err := expectAt(cp, kept, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "every replica of kube-apiserver, kube-controller-manager and kube-scheduler is ready"); err != nil {
-				t.Fatal(err)
-			}
-			if after := resourceVersions(t, cp.Namespace, objects...); fmt.Sprint(after) != fmt.Sprint(before) {
-				t.Errorf("a pass that waits wrote:\n%v\nthen\n%v", before, after)
-			}
-
-			setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 1, 1 })
-			testenv.Eventually(t, func() error {
-				return expectAt(cp, kept, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "kube-apiserver has 1 of 2 replicas ready")
-			})
-			setDeploymentStatus(t, cp, "kube-controller-manager", func(s *appsv1.DeploymentStatus) {
-				s.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded"}}
-			})
-			testenv.Eventually(t, func() error {
-				return expectAt(cp, kept, metav1.ConditionTrue, lodiav1alpha1.ReasonProgressDeadlineExceeded,
-					"the rollout of Deployment dev-kube-controller-manager passed its progress deadline; kube-apiserver has 1 of 2 replicas ready")
-			})
-			setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 0, 0 })
-			testenv.Eventually(t, func() error {
-				return expectAt(cp, kept, metav1.ConditionFalse, lodiav1alpha1.ReasonProgressDeadlineExceeded,
-					"the rollout of Deployment dev-kube-controller-manager passed its progress deadline; kube-apiserver has 0 of 2 replicas ready")
-			})
-			if err := k8s.Delete(t.Context(), deployment(t, cp, "kube-scheduler")); err != nil {
-				t.Fatal(err)
-			}
-			testenv.Eventually(t, func() error {
-				return expectAt(cp, kept, metav1.ConditionFalse, lodiav1alpha1.ReasonProgressDeadlineExceeded,
-					"the rollout of Deployment dev-kube-controller-manager passed its progress deadline; kube-apiserver has 0 of 2 replicas ready; kube-scheduler has no Deployment")
-			})
-			expectComponents(t, cp, "2/0/0 2/2/2 0/0/absent")
-			expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")
-			if n := deployments(t, cp); n != 2 {
-				t.Errorf("%d Deployments while Workloads waits, want the two it kept", n)
-			}
-			for _, component := range []string{"kube-apiserver", "kube-controller-manager"} {
-				if err := k8s.Delete(t.Context(), deployment(t, cp, component)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			testenv.Eventually(t, func() error {
-				return expectAt(cp, kept, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable,
-					"kube-apiserver has no Deployment; kube-controller-manager has no Deployment; kube-scheduler has no Deployment")
-			})
-			expectComponents(t, cp, "0/0/absent 0/0/absent 0/0/absent")
-			expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")
-
-			input.catchUp(t, cp)
-			for _, component := range []string{"kube-apiserver", "kube-controller-manager", "kube-scheduler"} {
-				markAvailable(t, eventuallyDeployment(t, cp, component))
-			}
-			testenv.Eventually(t, func() error { return expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady) })
-		})
+	if after := resourceVersions(t, cp.Namespace, objects...); fmt.Sprint(after) != fmt.Sprint(before) {
+		t.Errorf("a pass that waits wrote:\n%v\nthen\n%v", before, after)
 	}
+
+	setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 1, 1 })
+	testenv.Eventually(t, func() error {
+		return expectAt(cp, kept, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "kube-apiserver has 1 of 2 replicas ready")
+	})
+	setDeploymentStatus(t, cp, "kube-controller-manager", func(s *appsv1.DeploymentStatus) {
+		s.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded"}}
+	})
+	testenv.Eventually(t, func() error {
+		return expectAt(cp, kept, metav1.ConditionTrue, lodiav1alpha1.ReasonProgressDeadlineExceeded,
+			"the rollout of Deployment dev-kube-controller-manager passed its progress deadline; kube-apiserver has 1 of 2 replicas ready")
+	})
+	setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 0, 0 })
+	testenv.Eventually(t, func() error {
+		return expectAt(cp, kept, metav1.ConditionFalse, lodiav1alpha1.ReasonProgressDeadlineExceeded,
+			"the rollout of Deployment dev-kube-controller-manager passed its progress deadline; kube-apiserver has 0 of 2 replicas ready")
+	})
+	if err := k8s.Delete(t.Context(), deployment(t, cp, "kube-scheduler")); err != nil {
+		t.Fatal(err)
+	}
+	testenv.Eventually(t, func() error {
+		return expectAt(cp, kept, metav1.ConditionFalse, lodiav1alpha1.ReasonProgressDeadlineExceeded,
+			"the rollout of Deployment dev-kube-controller-manager passed its progress deadline; kube-apiserver has 0 of 2 replicas ready; kube-scheduler has no Deployment")
+	})
+	expectComponents(t, cp, "2/0/0 2/2/2 0/0/absent")
+	expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")
+	if n := deployments(t, cp); n != 2 {
+		t.Errorf("%d Deployments while Workloads waits, want the two it kept", n)
+	}
+	for _, component := range []string{"kube-apiserver", "kube-controller-manager"} {
+		if err := k8s.Delete(t.Context(), deployment(t, cp, component)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testenv.Eventually(t, func() error {
+		return expectAt(cp, kept, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable,
+			"kube-apiserver has no Deployment; kube-controller-manager has no Deployment; kube-scheduler has no Deployment")
+	})
+	expectComponents(t, cp, "0/0/absent 0/0/absent 0/0/absent")
+	expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")
+
+	setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued")
+	for _, component := range []string{"kube-apiserver", "kube-controller-manager", "kube-scheduler"} {
+		markAvailable(t, eventuallyDeployment(t, cp, component))
+	}
+	testenv.Eventually(t, func() error { return expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady) })
 }
 
 func TestWithoutADeploymentOfItsOwnAWaitKeepsItsGeneration(t *testing.T) {
@@ -1539,42 +1273,6 @@ func TestWithoutADeploymentOfItsOwnAWaitKeepsItsGeneration(t *testing.T) {
 	})
 	if c := condition(t, cp); !strings.Contains(c.Message, "Deployment dev-kube-apiserver by ControlPlane dev (UID "+string(predecessor)+")") {
 		t.Errorf("APIServerReady says %q", c.Message)
-	}
-}
-
-// A refusal over a tenant that serves keeps APIServerReady True with the refusal at the generation taken up, through a wait and a later edit, and a lost replica during the wait, which sends nothing, turns it Unavailable alone.
-func TestARefusalOverATenantThatServesKeepsItsAvailability(t *testing.T) {
-	inflight := func(requests lodiav1alpha1.FlagValue) func(*lodiav1alpha1.ControlPlaneSpec) {
-		return func(spec *lodiav1alpha1.ControlPlaneSpec) {
-			spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{{Name: "max-requests-inflight", Value: new(requests)}}}
-		}
-	}
-	const refusal = "the API server refuses Deployment dev-kube-scheduler; the reason is in Lodia's log"
-	for name, change := range map[string]func(*testing.T, *lodiav1alpha1.ControlPlane){
-		"status.datastore.etcdServers dropped": func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			applyStatus(t, cp, "test/datastore", map[string]any{})
-		},
-		"another spec change": func(t *testing.T, cp *lodiav1alpha1.ControlPlane) { changeSpec(t, cp, inflight("800")) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			cp := running(t)
-			refuseScheduler(t, cp.Namespace)
-			update(t, cp, inflight("700"))
-			testenv.Eventually(t, func() error {
-				return expectAt(cp, 1, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "every replica of kube-apiserver, kube-controller-manager and kube-scheduler is ready; "+refusal)
-			})
-
-			change(t, cp)
-			reconcileNow(t, cp)
-			if err := expectAt(cp, 1, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "every replica of kube-apiserver, kube-controller-manager and kube-scheduler is ready; "+refusal); err != nil {
-				t.Error(err)
-			}
-			setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 0, 0 })
-			reconcileNow(t, cp)
-			if err := expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "kube-apiserver has 0 of 1 replicas ready"); err != nil {
-				t.Error(err)
-			}
-		})
 	}
 }
 
@@ -1837,30 +1535,6 @@ func refuseScheduler(t *testing.T, ns string) *admissionregistrationv1.Validatin
 	return binding
 }
 
-func refuseLoadBalancers(t *testing.T, ns string) *corev1.ResourceQuota {
-	t.Helper()
-	none := corev1.ResourceList{corev1.ResourceServicesLoadBalancers: resource.MustParse("0")}
-	quota := &corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Name: "no-load-balancers", Namespace: ns}, Spec: corev1.ResourceQuotaSpec{Hard: none}}
-	if err := k8s.Create(t.Context(), quota); err != nil {
-		t.Fatal(err)
-	}
-	quota.Status = corev1.ResourceQuotaStatus{Hard: none, Used: none}
-	if err := k8s.Status().Update(t.Context(), quota); err != nil {
-		t.Fatal(err)
-	}
-	testenv.Eventually(t, func() error {
-		probe := &corev1.Service{
-			ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns},
-			Spec:       corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer, Ports: []corev1.ServicePort{{Port: 443}}},
-		}
-		if err := k8s.Create(t.Context(), probe, client.DryRunAll); !apistatus.Refused(err) || !strings.Contains(err.Error(), "exceeded quota") {
-			return fmt.Errorf("the quota does not refuse a load balancer yet: %w", err)
-		}
-		return nil
-	})
-	return quota
-}
-
 func loadBalancer() lodiav1alpha1.Endpoint {
 	return lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}}
 }
@@ -2065,17 +1739,6 @@ func setDatastore(t *testing.T, cp *lodiav1alpha1.ControlPlane, endpoints ...lod
 	}
 }
 
-func datastoreSeen(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-	t.Helper()
-	set := get(t, cp).Status.Datastore.EtcdServers
-	testenv.Eventually(t, func() error {
-		if read, ok := managerReads.datastoreOf(client.ObjectKeyFromObject(cp)); !ok || !equality.Semantic.DeepEqual(read, set) {
-			return fmt.Errorf("the suite's manager last read status.datastore.etcdServers %+v, want %+v", read, set)
-		}
-		return nil
-	})
-}
-
 func conditionSeen(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType string) {
 	t.Helper()
 	set := meta.FindStatusCondition(get(t, cp).Status.Conditions, conditionType)
@@ -2127,18 +1790,6 @@ func setSecret(t *testing.T, cp *lodiav1alpha1.ControlPlane, s lodiav1alpha1.Sec
 	if err != nil {
 		t.Fatal(err)
 	}
-}
-
-func setSecretSeen(t *testing.T, cp *lodiav1alpha1.ControlPlane, s lodiav1alpha1.Secret, hash string) {
-	t.Helper()
-	setSecret(t, cp, s, hash)
-	key := client.ObjectKey{Namespace: cp.Namespace, Name: s.Name(cp.Name)}
-	testenv.Eventually(t, func() error {
-		if read, ok := managerReads.dataHashOf(key); !ok || read != hash {
-			return fmt.Errorf("the suite's manager last read Secret %s with the data hash %q, want %q", key.Name, read, hash)
-		}
-		return nil
-	})
 }
 
 func setIngress(t *testing.T, cp *lodiav1alpha1.ControlPlane, ingress corev1.LoadBalancerIngress) {

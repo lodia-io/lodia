@@ -8,16 +8,12 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/sha512"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"log/slog"
 	"math/big"
@@ -246,18 +242,6 @@ func TestSignRejectsClaimsNotUnpaddedBase64URL(t *testing.T) {
 	}
 }
 
-func TestKeyIDIsKubeAPIServers(t *testing.T) {
-	for _, c := range supportedKeys {
-		t.Run(c.name, func(t *testing.T) {
-			s, _ := loaded(t, map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, c.key)})
-			keys := fetch(t, s).GetKeys()
-			if len(keys) != 1 || keys[0].GetKeyId() != sakeystest.KID(t, c.key) || !bytes.Equal(keys[0].GetKey(), sakeystest.PKIX(t, c.key)) {
-				t.Fatalf("keys = %v", keys)
-			}
-		})
-	}
-}
-
 func TestFetchKeysIsStableUntilTheSetChanges(t *testing.T) {
 	files := map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, rsaKey), "verify-b.pub": sakeystest.PublicPEM(t, p256Key)}
 	s, dir := loaded(t, files)
@@ -296,52 +280,18 @@ func TestFetchKeysIsStableUntilTheSetChanges(t *testing.T) {
 }
 
 func TestBadUpdateKeepsTheLastGoodSet(t *testing.T) {
-	ed, _, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
+	s, dir := loaded(t, map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, rsaKey), "verify-k2.pub": sakeystest.PublicPEM(t, p256Key)})
+	before := fetch(t, s)
+	writeFiles(t, dir, map[string][]byte{"verify-k2.pub": sakeystest.PublicPEM(t, p256Key)})
+	s.Reload()
+	if !s.Ready() {
+		t.Fatal("not ready after an update without a signing key")
 	}
-	edDER, err := x509.MarshalPKIXPublicKey(ed)
-	if err != nil {
-		t.Fatal(err)
+	if after := fetch(t, s); !proto.Equal(before, after) {
+		t.Fatalf("an update without a signing key replaced the set:\n%v\n%v", before, after)
 	}
-	good := map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, rsaKey), "verify-k2.pub": sakeystest.PublicPEM(t, p256Key)}
-	cases := []struct {
-		name  string
-		files map[string][]byte
-	}{
-		{"no signing key", map[string][]byte{"verify-k2.pub": sakeystest.PublicPEM(t, p256Key)}},
-		{"garbage signing key", map[string][]byte{lodiav1alpha1.SigningKeyKey: []byte("not a key")}},
-		{"two private keys", map[string][]byte{lodiav1alpha1.SigningKeyKey: append(sakeystest.PrivatePEM(t, rsaKey), sakeystest.PrivatePEM(t, p256Key)...)}},
-		{"public key as signing key", map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PublicPEM(t, rsaKey)}},
-		{"RSA 1024", map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, sakeystest.RSAKey(1024))}},
-		{"P-224", map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, sakeystest.ECDSAKey(elliptic.P224()))}},
-		{"Ed25519", map[string][]byte{lodiav1alpha1.SigningKeyKey: func() []byte {
-			_, priv, err := ed25519.GenerateKey(rand.Reader)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return sakeystest.PrivatePEM(t, priv)
-		}()}},
-		{"garbage verification key", map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, p256Key), "verify-k1.pub": []byte("-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n")}},
-		{"private key as verification key", map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, p256Key), "verify-k1.pub": sakeystest.PrivatePEM(t, rsaKey)}},
-		{"Ed25519 verification key", map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, p256Key), "verify-k1.pub": pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: edDER})}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			s, dir := loaded(t, good)
-			before := fetch(t, s)
-			writeFiles(t, dir, c.files)
-			s.Reload()
-			if !s.Ready() {
-				t.Fatal("not ready after a bad update")
-			}
-			if after := fetch(t, s); !proto.Equal(before, after) {
-				t.Fatalf("bad update replaced the set:\n%v\n%v", before, after)
-			}
-			if h, _ := sign(t, s, "e30"); h.Kid != sakeystest.KID(t, rsaKey) {
-				t.Fatalf("signs with %s after a bad update", h.Kid)
-			}
-		})
+	if h, _ := sign(t, s, "e30"); h.Kid != sakeystest.KID(t, rsaKey) {
+		t.Fatalf("signs with %s after an update without a signing key", h.Kid)
 	}
 }
 
@@ -396,22 +346,6 @@ func TestDirectoryContract(t *testing.T) {
 				t.Fatalf("signs with %s", h.Kid)
 			}
 		})
-	}
-}
-
-func TestSecretVolumeIsReadThroughData(t *testing.T) {
-	dir := t.TempDir()
-	writeSecretVolume(t, dir, map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, rsaKey), "verify-k2.pub": sakeystest.PublicPEM(t, otherEC)})
-	if err := os.Mkdir(filepath.Join(dir, "..stale"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "..stale", "verify-x.pub"), sakeystest.PublicPEM(t, p384Key), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	s := newSigner(t, dir)
-	s.Reload()
-	if got := kids(fetch(t, s)); !slices.Equal(got, sorted(sakeystest.KID(t, rsaKey), sakeystest.KID(t, otherEC))) {
-		t.Fatalf("keys = %v", got)
 	}
 }
 

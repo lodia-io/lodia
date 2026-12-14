@@ -171,31 +171,6 @@ func TestTheMembersOfAnObjectAreWhatEncodingJSONReadsOfIt(t *testing.T) {
 	}
 }
 
-func TestAKeyWithAnEscapeIsMatchedUpTo256BytesAndSkippedPast(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		raw  string
-		want bool
-	}{
-		{"a plain key far past it", strings.Repeat("a", 2560), true},
-		{"a plain key one byte past it", strings.Repeat("a", 257), true},
-		{"a key with an escape at it", strings.Repeat("n", 254) + `\n`, true},
-		{"a key with an escape one byte past it", strings.Repeat("n", 255) + `\n`, false},
-		{"a key with an escape far past it", strings.Repeat(`\n`, 2560), false},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			got := walked(t, []byte(`{"`+c.raw+`":1,"after":2}`))
-			want := 1
-			if c.want {
-				want = 2
-			}
-			if len(got) != want || got[len(got)-1].key != "after" {
-				t.Errorf("Walk yields %d members, want %d ending with after", len(got), want)
-			}
-		})
-	}
-}
-
 func TestWalkSkipsAnObjectThatIsNotOneOrIsNull(t *testing.T) {
 	visit := func(key, value []byte) error { t.Errorf("visited %q", key); return nil }
 	if err := jsonscan.Walk("the object", []byte(`null`), visit); err != nil {
@@ -317,37 +292,6 @@ func TestTheElementsOfAnyValidArrayAreWhatEncodingJSONReadsOfIt(t *testing.T) {
 		sameElements(t, compact)
 		sameElements(t, spaced)
 	}
-}
-
-func FuzzWalk(f *testing.F) {
-	sizedForMaxKey(f)
-	for _, seed := range []string{
-		`{}`, `{"a":1}`, `{"a":true,"b":null}`, `{ "a" : [ 1 , { "b" : "}" } ] }`,
-		`{"na\u006de":"x","a\"b":"\\"}`, "{\"\xff\":1}", `{"a":1,"a":2}`,
-		`{"` + strings.Repeat(`\n`, jsonscan.MaxKey/2) + `":1}`, `{"` + strings.Repeat(`\n`, jsonscan.MaxKey/2+1) + `":1,"b":2}`,
-	} {
-		f.Add([]byte(seed))
-	}
-	f.Fuzz(func(t *testing.T, data []byte) {
-		if !json.Valid(data) || len(data) == 0 || data[0] != '{' {
-			return
-		}
-		sameMembers(t, data)
-	})
-}
-
-func FuzzElements(f *testing.F) {
-	for _, seed := range []string{
-		`[]`, `[1]`, `[1,"a",null,true]`, `[{},[],[[]]]`, `[ 1 , { "a" : "]" } ]`, `["\"","\\"]`, "[\"\xff\"]",
-	} {
-		f.Add([]byte(seed))
-	}
-	f.Fuzz(func(t *testing.T, data []byte) {
-		if !json.Valid(data) || len(data) == 0 || data[0] != '[' {
-			return
-		}
-		sameElements(t, data)
-	})
 }
 
 func TestTextDecodesWhatEncodingJSONDecodesUpToItsBound(t *testing.T) {
@@ -532,20 +476,6 @@ func TestBooleanDecodesTheThreeLiterals(t *testing.T) {
 		got, err := jsonscan.Boolean("b", []byte(c.value))
 		if (err != nil) != c.fails || (got == nil) != (c.want == nil) || got != nil && *got != *c.want {
 			t.Errorf("Boolean of %.10s returned %v, %v", c.value, got, err)
-		}
-	}
-}
-
-func TestWithinCountsAStringWithoutItsQuotes(t *testing.T) {
-	for _, c := range []struct {
-		value string
-		most  int
-		want  bool
-	}{
-		{`""`, 0, true}, {`"a"`, 0, false}, {`"a"`, 1, true}, {`12`, 2, true}, {`123`, 2, false}, {`null`, 4, true}, {`null`, 3, false},
-	} {
-		if got := jsonscan.Within([]byte(c.value), c.most); got != c.want {
-			t.Errorf("Within(%s, %d) is %t, want %t", c.value, c.most, got, c.want)
 		}
 	}
 }

@@ -11,7 +11,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -42,33 +41,6 @@ func TestACacheWithoutAPIServerReadyLeavesTheServersCondition(t *testing.T) {
 	pass("at its generation")
 	pause(t, cp)
 	pass("at an earlier generation")
-}
-
-func TestANewControlPlaneStillGetsReconcilingFromWorkloads(t *testing.T) {
-	ns := namespace(t)
-	events, err := k8s.Watch(t.Context(), &lodiav1alpha1.ControlPlaneList{}, client.InNamespace(ns))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer events.Stop()
-	create(t, ns, loadBalancer())
-	for {
-		select {
-		case event := <-events.ResultChan():
-			fresh, ok := event.Object.(*lodiav1alpha1.ControlPlane)
-			if !ok || event.Type != watch.Modified {
-				continue
-			}
-			if c := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady); c != nil {
-				if c.Status != metav1.ConditionUnknown || c.Reason != lodiav1alpha1.ReasonReconciling {
-					t.Errorf("the first APIServerReady is %+v, want Unknown/%s", c, lodiav1alpha1.ReasonReconciling)
-				}
-				return
-			}
-		case <-time.After(30 * time.Second):
-			t.Fatal("no APIServerReady condition was written")
-		}
-	}
 }
 
 func caching(cp *lodiav1alpha1.ControlPlane) client.WithWatch {

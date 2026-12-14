@@ -42,7 +42,7 @@ The minutes are the whole job's.
 Each step of a test is named by what it proves: `grep 'Assess(' test/e2e/gate_test.go` lists those of the first.
 
 No run proves the network policies on another engine than kind's kindnet, or an upgrade from the last release ([`todo.md`](../../todo.md#releases-and-tooling)).
-`make chart` checks the ServiceMonitor, and `TestTheQueueGoesByScheduleTimeNamespaceAndName` that a fleet's longest wait ends first.
+`make chart` checks the ServiceMonitor, and `TestTheQueueForASlot` that a fleet's longest wait ends first.
 
 ## Run one yourself
 

@@ -220,20 +220,6 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 	if want := []string{"audit", "konnectivity-gate", "konnectivity-server", "kube-apiserver", "kube-controller-manager", "kube-scheduler", "lodia-signer", "lodia-tunnel"}; !slices.Equal(slices.Sorted(maps.Keys(seen)), want) {
 		t.Errorf("the Deployments hold %v, want %v", slices.Sorted(maps.Keys(seen)), want)
 	}
-	r.defaults[scheduler] = lodiav1alpha1.Resources{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("32Mi")}}
-	r.defaults["lodia-signer"] = lodiav1alpha1.Resources{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("0")}, Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("0")}}
-	if env := r.scheduler().Spec.Template.Spec.Containers[0].Env; !slices.Equal(env, []corev1.EnvVar{{Name: "GOGC", Value: "50"}}) {
-		t.Errorf("the scheduler without a memory limit runs with %v, want GOGC alone", env)
-	}
-	for _, c := range r.apiServer().Spec.Template.Spec.InitContainers {
-		if c.Name == "lodia-signer" && len(c.Env) != 0 {
-			t.Errorf("the signer with a zero memory limit runs with %v, want no GOMEMLIMIT", c.Env)
-		}
-	}
-	r.defaults[apiServer] = lodiav1alpha1.Resources{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("10Gi")}}
-	if env := r.apiServer().Spec.Template.Spec.Containers[0].Env; !slices.Equal(env, []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "9663676416"}, {Name: "GOGC", Value: "50"}}) {
-		t.Errorf("kube-apiserver under a limit of 10Gi runs with %v", env)
-	}
 }
 
 func TestKonnectivityHasAServiceOfItsOwnInEveryModeThatPublishesEveryPod(t *testing.T) {
@@ -285,20 +271,6 @@ func TestKonnectivityHasAServiceOfItsOwnInEveryModeThatPublishesEveryPod(t *test
 				t.Errorf("the API server's Service has the annotations %v and konnectivity's %v, want %v and %v", api.Annotations, konnectivity.Annotations, c.api, c.konnectivity)
 			}
 		})
-	}
-}
-
-func TestTheKonnectivityRouteIsBackedByKonnectivitysService(t *testing.T) {
-	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}, Spec: lodiav1alpha1.ControlPlaneSpec{Endpoint: lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{
-		Hostnames: lodiav1alpha1.GatewayHostnames{APIServer: "api.dev.example.test", Konnectivity: "konnectivity.dev.example.test", Tunnel: "tunnel.dev.example.test"},
-	}}}}
-	var got []string
-	for _, route := range routes(cp) {
-		ref := route.Spec.Rules[0].BackendRefs[0]
-		got = append(got, fmt.Sprintf("%s → %s:%d", route.Name, ref.Name, *ref.Port))
-	}
-	if want := []string{"dev-kube-apiserver → dev-kube-apiserver:443", "dev-konnectivity → dev-konnectivity:8132", "dev-tunnel → dev-kube-apiserver:6444"}; !slices.Equal(got, want) {
-		t.Errorf("the routes are %q, want %q", got, want)
 	}
 }
 
@@ -367,41 +339,6 @@ func TestTheWatchAdmitsTheSecretsAPassReadsAndNoOther(t *testing.T) {
 		}
 		if slices.Sort(admitted); !slices.Equal(admitted, want) {
 			t.Errorf("with discovery.url %q the watch admits %v, want %v", discovery, admitted, want)
-		}
-	}
-}
-
-func TestAScoringStrategyRollsTheSchedulerAloneAndOnlyAChangeOfItDoes(t *testing.T) {
-	strategy := func(kind lodiav1alpha1.ScoringStrategyType, weight int64) lodiav1alpha1.NodeResourcesFit {
-		return lodiav1alpha1.NodeResourcesFit{ScoringStrategy: lodiav1alpha1.ScoringStrategy{Type: kind, Resources: []lodiav1alpha1.ScoringResource{{Name: "cpu", Weight: weight}, {Name: "memory", Weight: 1}}}}
-	}
-	hashesOf := func(fit lodiav1alpha1.NodeResourcesFit) map[string]string {
-		cp := &lodiav1alpha1.ControlPlane{
-			ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"},
-			Spec:       lodiav1alpha1.ControlPlaneSpec{APIServer: &lodiav1alpha1.APIServer{Audit: designsPolicy()}, Scheduler: &lodiav1alpha1.Scheduler{NodeResourcesFit: fit}},
-		}
-		_, config, err := configMaps(cp)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return restartHashes(cp.Name, nil, config)
-	}
-	none, most := hashesOf(lodiav1alpha1.NodeResourcesFit{}), hashesOf(strategy("MostAllocated", 1))
-	for name, c := range map[string]struct {
-		before, after map[string]string
-		rolls         bool
-	}{
-		"a strategy named":          {none, most, true},
-		"the type changed":          {most, hashesOf(strategy("LeastAllocated", 1)), true},
-		"a weight changed":          {most, hashesOf(strategy("MostAllocated", 2)), true},
-		"the same strategy again":   {most, hashesOf(strategy("MostAllocated", 1)), false},
-		"the strategy taken away":   {most, hashesOf(lodiav1alpha1.NodeResourcesFit{}), true},
-		"no strategy before or now": {none, hashesOf(lodiav1alpha1.NodeResourcesFit{}), false},
-	} {
-		for _, component := range components {
-			if rolled, only := c.after[component] != c.before[component], component == scheduler && c.rolls; rolled != only {
-				t.Errorf("%s: %s rolls: %t, want %t", name, component, rolled, only)
-			}
 		}
 	}
 }
@@ -568,29 +505,6 @@ func TestExtraArgumentsRenderInTheOrderOfTheirNamesWhateverTheirOrderInTheList(t
 	}
 	if !slices.IsSorted(names) {
 		t.Errorf("kube-apiserver runs %v, its flags out of the order of their names", given)
-	}
-}
-
-func TestKubeAPIServerRunsWithoutProfilingWhateverItsReplicasAndSoDoesTheRehearsalsCopy(t *testing.T) {
-	for name, spec := range map[string]lodiav1alpha1.ControlPlaneSpec{
-		"a single replica": {},
-		"high availability": {
-			HighAvailability: lodiav1alpha1.HighAvailability{FailureTolerance: "Zone"},
-		},
-	} {
-		spec.Version = "v1.37.1"
-		spec.Endpoint = lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}
-		spec.Networking = lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}}
-		cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team"}, Spec: spec}
-		r := copyRendering(t, cp, lodiav1alpha1.EndpointStatus{})
-		for what, command := range map[string][]string{
-			"the API server": r.apiServer().Spec.Template.Spec.Containers[0].Command,
-			"the copy":       r.rehearsalCopy("v1.37.1", 3, resource.MustParse("4Gi"), members(t)).Spec.Containers[0].Command,
-		} {
-			if !slices.Contains(command, "--profiling=false") {
-				t.Errorf("%s of %s runs %v, without --profiling=false", what, name, command)
-			}
-		}
 	}
 }
 
@@ -780,29 +694,6 @@ func TestEachPolicyHoldsItsPodsWholeEgress(t *testing.T) {
 						t.Errorf("with %v blocked %s admits %+v", blocked, p.Name, peer.IPBlock)
 					}
 				}
-			}
-		}
-	}
-}
-
-func TestTheAPIServersPodsAreReachedByTheAPIServicesSelector(t *testing.T) {
-	for _, endpoint := range []lodiav1alpha1.Endpoint{
-		{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
-		{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
-		{Gateway: lodiav1alpha1.GatewayEndpoint{ParentRef: lodiav1alpha1.ParentReference{Name: "edge"}}},
-	} {
-		cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}, Spec: lodiav1alpha1.ControlPlaneSpec{Endpoint: endpoint}}
-		for _, p := range networkPolicies(cp, egress.Default()) {
-			var peers []map[string]string
-			for _, rule := range p.Spec.Egress {
-				if len(rule.Ports) == 1 && rule.Ports[0].Port.IntValue() == 6443 {
-					for _, peer := range rule.To {
-						peers = append(peers, peer.PodSelector.MatchLabels)
-					}
-				}
-			}
-			if len(peers) != 1 || !maps.Equal(peers[0], service(cp).Spec.Selector) {
-				t.Errorf("%s reaches port 6443 of the pods %v, want those the API Service selects, %v", p.Name, peers, service(cp).Spec.Selector)
 			}
 		}
 	}

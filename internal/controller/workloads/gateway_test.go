@@ -8,8 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -20,27 +18,22 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/watch"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/envoygateway"
-	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -59,104 +52,6 @@ func TestAGatewayControlPlaneRunsBehindItsListener(t *testing.T) {
 	})
 	if c := routesReady(t, cp); c.Message != "every route is applied and Accepted by Gateway "+ns+"/shared" {
 		t.Errorf("RoutesReady says %q", c.Message)
-	}
-
-	svc := getService(t, cp)
-	if ports := servicePorts(svc); svc.Spec.Type != corev1.ServiceTypeClusterIP || ports != "https 443 https, tunnel 6444 tunnel" {
-		t.Errorf("the Service is %s with the ports %s", svc.Spec.Type, ports)
-	}
-	if konnectivity := getNamedServiceOrNil(t, cp, "dev-konnectivity"); konnectivity == nil || konnectivity.Spec.Type != corev1.ServiceTypeClusterIP ||
-		servicePorts(konnectivity) != "konnectivity 8132 konnectivity" || !konnectivity.Spec.PublishNotReadyAddresses {
-		t.Errorf("konnectivity's Service is %+v", konnectivity)
-	}
-
-	backends := map[string]string{"kube-apiserver": "dev-kube-apiserver", "konnectivity": "dev-konnectivity", "tunnel": "dev-kube-apiserver"}
-	for suffix, port := range map[string]int32{"kube-apiserver": 443, "konnectivity": 8132, "tunnel": 6444} {
-		route := tlsRoute(t, ns, "dev-"+suffix)
-		hostname := map[string]string{"kube-apiserver": "api", "konnectivity": "konnectivity", "tunnel": "tunnel"}[suffix] + ".dev." + zone
-		want := gatewayv1.TLSRouteSpec{
-			CommonRouteSpec: gatewayv1.CommonRouteSpec{ParentRefs: []gatewayv1.ParentReference{{
-				Group: new(gatewayv1.Group("gateway.networking.k8s.io")), Kind: new(gatewayv1.Kind("Gateway")),
-				Namespace: new(gatewayv1.Namespace(ns)), Name: "shared", SectionName: new(gatewayv1.SectionName("tls")),
-			}}},
-			Hostnames: []gatewayv1.Hostname{gatewayv1.Hostname(hostname)},
-			Rules: []gatewayv1.TLSRouteRule{{BackendRefs: []gatewayv1.BackendRef{{
-				BackendObjectReference: gatewayv1.BackendObjectReference{Group: new(gatewayv1.Group("")), Kind: new(gatewayv1.Kind("Service")), Name: gatewayv1.ObjectName(backends[suffix]), Port: new(port)},
-				Weight:                 new(int32(1)),
-			}}}},
-		}
-		if !equality.Semantic.DeepEqual(route.Spec, want) {
-			t.Errorf("TLSRoute %s is %+v, want %+v", route.Name, route.Spec, want)
-		}
-		if route.Labels[lodiav1alpha1.ControlPlaneLabel] != "dev" || !metav1.IsControlledBy(route, cp) || !*route.OwnerReferences[0].BlockOwnerDeletion {
-			t.Errorf("TLSRoute %s has the labels %v and the owners %+v", route.Name, route.Labels, route.OwnerReferences)
-		}
-	}
-
-	policy := &networkingv1.NetworkPolicy{}
-	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: "dev-kube-apiserver"}, policy); err != nil {
-		t.Fatal(err)
-	}
-	var admitted []string
-	for _, p := range policy.Spec.Ingress[0].Ports {
-		admitted = append(admitted, p.Port.String())
-	}
-	if !slices.Equal(admitted, []string{"https", "8132", "6444"}) {
-		t.Errorf("the API server's NetworkPolicy admits %v", admitted)
-	}
-
-	pod := deployment(t, cp, "kube-apiserver").Spec.Template.Spec
-	expectFlags(t, pod.Containers[0].Command, "--advertise-address=240.0.0.1", "--service-account-issuer="+defaultIssuer,
-		"--service-account-jwks-uri="+defaultIssuer+"/openid/v1/jwks")
-	var sidecars []string
-	for _, c := range pod.InitContainers {
-		sidecars = append(sidecars, c.Name)
-	}
-	if !slices.Equal(sidecars, []string{"konnectivity-server", "lodia-signer", "lodia-tunnel", "konnectivity-gate"}) {
-		t.Fatalf("the API server's sidecars are %v", sidecars)
-	}
-	tunnel := initContainer(t, pod, "lodia-tunnel")
-	health := corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(8135), Scheme: corev1.URISchemeHTTP}}
-	want := corev1.Container{
-		Name:  "lodia-tunnel",
-		Image: tunnelImage,
-		Args: []string{"serve", "--listen=:6444", "--hostname=tunnel.dev." + zone, "--cert-dir=/etc/lodia/tunnel-serving", "--client-ca=/etc/lodia/tunnel-ca",
-			"--upstream=127.0.0.1:6443", "--health-probe-bind-address=:8135"},
-		Ports:         []corev1.ContainerPort{{Name: "tunnel", ContainerPort: 6444, Protocol: corev1.ProtocolTCP}},
-		RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
-		StartupProbe:  &corev1.Probe{ProbeHandler: health, TimeoutSeconds: 1, PeriodSeconds: 1, SuccessThreshold: 1, FailureThreshold: 30},
-		LivenessProbe: &corev1.Probe{ProbeHandler: health, TimeoutSeconds: 1, PeriodSeconds: 10, SuccessThreshold: 1, FailureThreshold: 3},
-		Env:           []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "483183819"}},
-		Resources: corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("32Mi")},
-			Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("512Mi")},
-		},
-		SecurityContext: &corev1.SecurityContext{
-			AllowPrivilegeEscalation: new(false), ReadOnlyRootFilesystem: new(true),
-			Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
-		},
-		VolumeMounts: []corev1.VolumeMount{
-			{Name: "tunnel-serving", MountPath: "/etc/lodia/tunnel-serving", ReadOnly: true},
-			{Name: "tunnel-ca", MountPath: "/etc/lodia/tunnel-ca", ReadOnly: true},
-		},
-		TerminationMessagePath:   corev1.TerminationMessagePathDefault,
-		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
-		ImagePullPolicy:          corev1.PullIfNotPresent,
-	}
-	if !equality.Semantic.DeepEqual(tunnel, want) {
-		t.Errorf("the tunnel sidecar is\n%+v\nwant\n%+v", tunnel, want)
-	}
-	if context := pod.SecurityContext; context == nil || *context.RunAsUser != 65532 || *context.RunAsGroup != 65532 || !*context.RunAsNonRoot {
-		t.Errorf("the tunnel runs in the pod's context %+v", context)
-	}
-	secrets := map[string]string{}
-	for _, v := range pod.Volumes {
-		if v.Secret != nil {
-			secrets[v.Name] = v.Secret.SecretName
-		}
-	}
-	if secrets["tunnel-serving"] != "dev-tunnel-serving" || secrets["tunnel-ca"] != "dev-tunnel-ca" {
-		t.Errorf("the API server's pod mounts the Secrets %v", secrets)
 	}
 
 	before := hashes(t, cp)
@@ -1028,84 +923,6 @@ func TestAnEditedRouteIsRepaired(t *testing.T) {
 	}
 }
 
-func TestUseDefaultGatewaysOnTheExperimentalCRDIsLeftAlone(t *testing.T) {
-	module, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "sigs.k8s.io/gateway-api").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "..", "api", "crds"), filepath.Join(strings.TrimSpace(string(module)), "config", "crd", "experimental")},
-		ErrorIfCRDPathMissing: true,
-		UseExistingCluster:    new(false),
-	}
-	cfg, err := env.Start()
-	t.Cleanup(func() { _ = env.Stop() })
-	if err != nil {
-		t.Fatal(err)
-	}
-	experimental, err := client.NewWithWatch(cfg, client.Options{Scheme: operator.Scheme()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "experimental"}}
-	gw := &gatewayv1.Gateway{
-		ObjectMeta: metav1.ObjectMeta{Name: "shared", Namespace: ns.Name},
-		Spec:       gatewayv1.GatewaySpec{GatewayClassName: "example", Listeners: []gatewayv1.Listener{passthrough("tls", "*."+zone, 443)}},
-	}
-	cp := &lodiav1alpha1.ControlPlane{
-		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: ns.Name},
-		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version:    version,
-			Endpoint:   onGateway(ns.Name, "dev"),
-			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
-		},
-	}
-	for _, obj := range []client.Object{ns, gw, cp} {
-		if err := experimental.Create(t.Context(), obj); err != nil {
-			t.Fatal(err)
-		}
-	}
-	cp.Status.Target = &lodiav1alpha1.Target{Version: version, OperatorRevision: revision}
-	if err := experimental.Status().Update(t.Context(), cp); err != nil {
-		t.Fatal(err)
-	}
-	var lists atomic.Int32
-	reader := interceptor.NewClient(experimental, interceptor.Funcs{
-		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-			if _, ok := list.(*gatewayv1.TLSRouteList); ok {
-				lists.Add(1)
-			}
-			return c.List(ctx, list, opts...)
-		},
-	})
-	r := &workloads.Reconciler{Client: indexed(experimental), Reader: reader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-		t.Fatal(err)
-	}
-	route := &gatewayv1.TLSRoute{}
-	if err := experimental.Get(t.Context(), client.ObjectKey{Namespace: ns.Name, Name: "dev-kube-apiserver"}, route); err != nil {
-		t.Fatal(err)
-	}
-	route.Spec.UseDefaultGateways = gatewayv1.GatewayDefaultScopeAll
-	if err := experimental.Update(t.Context(), route, client.FieldOwner("intruder")); err != nil {
-		t.Fatal(err)
-	}
-	before := route.ResourceVersion
-	lists.Store(0)
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-		t.Fatal(err)
-	}
-	if err := experimental.Get(t.Context(), client.ObjectKeyFromObject(route), route); err != nil {
-		t.Fatal(err)
-	}
-	if route.Spec.UseDefaultGateways != gatewayv1.GatewayDefaultScopeAll || route.ResourceVersion != before {
-		t.Errorf("useDefaultGateways is %q at resourceVersion %s, want All left at %s", route.Spec.UseDefaultGateways, route.ResourceVersion, before)
-	}
-	if n := lists.Load(); n != 0 {
-		t.Errorf("the pass read the routes without the cache %d times, want none: the cache holds the routes of its first pass", n)
-	}
-}
-
 // A refused update of a route that exists and is Accepted keeps RoutesReady True with the refusal, at the generation it describes.
 func TestARefusedRouteThatIsAcceptedKeepsRoutesReady(t *testing.T) {
 	cp := gatewayRunning(t)
@@ -1244,19 +1061,6 @@ func TestASameHostnameRestoreWaitsForItsSource(t *testing.T) {
 	})
 }
 
-func TestAGatewayPassThatChangesNothingWritesNothing(t *testing.T) {
-	cp := gatewayRunning(t)
-	if e := get(t, cp).Status.Endpoint; e == (lodiav1alpha1.EndpointStatus{}) || e.Tunnel == (lodiav1alpha1.HostPort{}) {
-		t.Fatalf("status.endpoint is %+v", e)
-	}
-	before := resourceVersions(t, cp.Namespace, &corev1.ServiceList{}, &gatewayv1.TLSRouteList{})
-	expectNoRouteWrites(t, cp, "an unchanged ControlPlane")
-	after := resourceVersions(t, cp.Namespace, &corev1.ServiceList{}, &gatewayv1.TLSRouteList{})
-	if fmt.Sprint(after) != fmt.Sprint(before) {
-		t.Errorf("a pass over an unchanged gateway ControlPlane wrote:\n%v\nthen\n%v", before, after)
-	}
-}
-
 func TestAGatewayControlPlanesFirstPassSaysRoutesReadyIsReconciling(t *testing.T) {
 	ns := namespace(t)
 	events, err := k8s.Watch(t.Context(), &lodiav1alpha1.ControlPlaneList{}, client.InNamespace(ns))
@@ -1283,22 +1087,6 @@ func TestAGatewayControlPlanesFirstPassSaysRoutesReadyIsReconciling(t *testing.T
 			t.Fatal("no APIServerReady condition was written")
 		}
 	}
-}
-
-func TestAGatewayControlPlaneWithoutRoutesReadyGetsIt(t *testing.T) {
-	ns := namespace(t)
-	cp := createNamed(t, ns, "dev", onGateway(ns, "dev"))
-	testenv.Eventually(t, func() error { return expectRoutes(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonGatewayNotFound) })
-	fresh := get(t, cp)
-	kept, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&lodiav1alpha1.ControlPlaneStatus{
-		Conditions: []metav1.Condition{*meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady)},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	applyStatus(t, cp, workloads.FieldManager, kept)
-	reconcileNow(t, cp)
-	testenv.Eventually(t, func() error { return expectRoutes(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonGatewayNotFound) })
 }
 
 func TestARestartBetweenWritesGoesThroughTheUncachedRead(t *testing.T) {

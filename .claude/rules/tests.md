@@ -1,0 +1,19 @@
+---
+paths:
+  - "**/*_test.go"
+  - "**/testdata/**"
+---
+
+# Tests
+
+- A test is for a fault: before you write one, name the change of the code that it notices and no other test does ([decision](../../docs/decisions/a-test-is-for-a-fault.md)).
+  Make that change, see the test red, and take the change back.
+- One property has one test, the one that shows the fault most clearly and runs fastest: a row before a new test, a unit test before an envtest.
+- No test of Go, net/http, Kubernetes or etcd-druid, unless Lodia rests on the behaviour and nothing else would notice that it changed.
+- A bound on memory or time is a round figure with slack, held by one measurement.
+- A golden file holds the render.
+  A test beside it is for a rule that nobody would see in a diff of it: a root that can be written, a policy that opens too much.
+- No test of a state that the schema refuses or that only an older Lodia left, and none of the tests' own helpers.
+- A test that asks for a pass of its own pauses the tenant first, and its client hides the pause (`unpaused`): else the suite's manager passes at the same time, and one of the two gets a conflict.
+- Whoever waits for silence waits longer than the period of what could break it.
+- The name says what holds, the message says what is wrong, and there is no comment.

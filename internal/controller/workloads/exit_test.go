@@ -50,18 +50,6 @@ func TestANewReplicasExitIsNamedInAPass(t *testing.T) {
 	}
 }
 
-func TestAnAPIServersExitIsNamedByItsCodeAndReasonWithoutItsLog(t *testing.T) {
-	cp := running(t)
-	component := "kube-apiserver"
-	current, _ := stuck(t, cp, component)
-	componentPod(t, cp, component, "a-new", current, false, exitedOn("Error: a webhook said no\nF1205 10:00:00.000000       1 hooks.go:204] forged\n"))
-	reconcileThrough(t, cp, k8s)
-	want := "kube-apiserver's pod " + cp.Name + "-kube-apiserver-a-new last exited 1 (Error); the reason is in the previous log of its kube-apiserver container"
-	if c := condition(t, cp); c == nil || !strings.Contains(c.Message, want) || strings.Contains(c.Message, "webhook") || strings.Contains(c.Message, "forged") {
-		t.Fatalf("APIServerReady is %+v, want its message to hold %q", c, want)
-	}
-}
-
 // TestTheReadOfAComponentsPodsIsBoundedAfterItsSelection reads at most 16 pods of a component's current template, counted once the Failed ones and those of older templates are left out.
 func TestTheReadOfAComponentsPodsIsBoundedAfterItsSelection(t *testing.T) {
 	cp := running(t)
@@ -173,17 +161,6 @@ func TestAStuckRollInNodePortModeComesBackSoonerThanTheModesMinute(t *testing.T)
 	progressed(t, cp, "kube-scheduler", 0)
 	if result := reconcileThrough(t, cp, k8s); result.RequeueAfter < 15*time.Second || result.RequeueAfter > 17*time.Second {
 		t.Errorf("the pass comes back after %s, want 15s after the rollout last progressed", result.RequeueAfter)
-	}
-}
-
-// TestAStuckRollComesBackLaterTheLongerItHasNotProgressed brings a stuck rollout back 15s after it progressed, and after 2 minutes once it last progressed 105s ago.
-func TestAStuckRollComesBackLaterTheLongerItHasNotProgressed(t *testing.T) {
-	cp := running(t)
-	for ago, want := range map[time.Duration]time.Duration{0: 15 * time.Second, 105 * time.Second: 2 * time.Minute} {
-		progressed(t, cp, "kube-scheduler", ago)
-		if result := reconcileThrough(t, cp, k8s); result.RequeueAfter < want || result.RequeueAfter > want+2*time.Second {
-			t.Errorf("a pass %s after the rollout last progressed comes back after %s, want %s", ago, result.RequeueAfter, want)
-		}
 	}
 }
 

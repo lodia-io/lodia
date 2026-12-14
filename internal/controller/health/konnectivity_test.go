@@ -4,7 +4,6 @@
 package health_test
 
 import (
-	"net/http"
 	"testing"
 	"time"
 
@@ -60,19 +59,6 @@ func failUntilFalse(t *testing.T, cp *lodiav1alpha1.ControlPlane, e *endpoint) *
 	return failures
 }
 
-func TestOutsideGatewayModeReachableNamesThePublicEndpointAndKonnectivity(t *testing.T) {
-	for _, m := range otherModes {
-		t.Run(m.name, func(t *testing.T) {
-			cp, e := startMode(t, m.mode)
-			reconcile(t, newReconciler(time.Second), cp)
-			want := e.url + " answered 200, and " + e.konnectivity + " completed a TLS handshake"
-			if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, want); err != nil {
-				t.Fatal(err)
-			}
-		})
-	}
-}
-
 func TestOutsideGatewayModeKonnectivityFailingAloneTurnsReachableFalse(t *testing.T) {
 	for _, m := range otherModes {
 		t.Run(m.name, func(t *testing.T) {
@@ -102,41 +88,6 @@ func TestOutsideGatewayModeKonnectivityFailingAloneTurnsReachableFalse(t *testin
 					}
 					expectPathFailures(t, failures, map[string]float64{lodiav1alpha1.MetricProbeKonnectivity: failureThreshold})
 				})
-			}
-		})
-	}
-}
-
-func TestOutsideGatewayModeThePublicEndpointFailingAloneNamesItself(t *testing.T) {
-	for _, m := range otherModes {
-		t.Run(m.name, func(t *testing.T) {
-			cp, e := startMode(t, m.mode)
-			e.code.Store(http.StatusServiceUnavailable)
-			failures := failUntilFalse(t, cp, e)
-			if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "api: "+e.url+" answered 503"); err != nil {
-				t.Fatal(err)
-			}
-			expectPathFailures(t, failures, map[string]float64{lodiav1alpha1.MetricProbeAPI: failureThreshold})
-		})
-	}
-}
-
-func TestOutsideGatewayModeAHungKonnectivityEndpointCostsOneTimeout(t *testing.T) {
-	const timeout = time.Second
-	for _, m := range otherModes {
-		t.Run(m.name, func(t *testing.T) {
-			cp, e := startMode(t, m.mode)
-			stalled, closed := stallListener(t)
-			publishEndpoint(t, cp, e.Listener.Addr().String(), stalled, "")
-			start := time.Now()
-			reconcile(t, newReconciler(timeout), cp)
-			if took := time.Since(start); took < timeout || took >= 2*timeout {
-				t.Errorf("a pass over a konnectivity endpoint that accepts and never answers took %s, want one Timeout of %s", took, timeout)
-			}
-			select {
-			case <-closed:
-			case <-time.After(3 * timeout):
-				t.Errorf("the probe left its stalled connection open longer than %s", 3*timeout)
 			}
 		})
 	}

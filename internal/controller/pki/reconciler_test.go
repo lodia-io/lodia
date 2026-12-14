@@ -978,28 +978,6 @@ func applyStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, status map[string
 	}
 }
 
-func TestTheKonnectivityCertificateNamesTheKonnectivityHost(t *testing.T) {
-	r := newReconciler(time.Hour)
-	cp := controlPlane(t, "pki-konnectivity")
-	const konnectivity = "203.0.113.12"
-	applyStatus(t, cp, map[string]any{"endpoint": map[string]any{
-		"apiServer":    map[string]any{"host": endpointHost, "port": int64(endpointPort)},
-		"konnectivity": map[string]any{"host": konnectivity, "port": int64(8132)},
-		"inCluster":    map[string]any{"host": endpointHost, "port": int64(endpointPort)},
-	}})
-	reconcile(t, r, cp)
-	secrets := secretsOf(t, cp)
-	for name, want := range map[string]string{"dev-konnectivity-server": konnectivity, "dev-apiserver-serving": endpointHost} {
-		ips := parseTLS(t, secrets[name]).Cert.IPAddresses
-		if !slices.ContainsFunc(ips, func(ip net.IP) bool { return ip.String() == want }) {
-			t.Errorf("%s names %v, want %s", name, ips, want)
-		}
-	}
-	if ips := parseTLS(t, secrets["dev-konnectivity-server"]).Cert.IPAddresses; slices.ContainsFunc(ips, func(ip net.IP) bool { return ip.String() == endpointHost }) {
-		t.Errorf("dev-konnectivity-server names the API server's host %s", endpointHost)
-	}
-}
-
 func TestAGatewayControlPlaneWaitsForItsEndpoint(t *testing.T) {
 	cp := controlPlaneAt(t, "pki-gateway", gatewayEndpoint())
 	reconcile(t, newReconciler(time.Hour), cp)

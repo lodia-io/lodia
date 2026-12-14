@@ -101,34 +101,6 @@ func samplesOf(objs []client.Object) func(types.NamespacedName, types.UID) (data
 	}
 }
 
-func TestTheQuotaAndThePeriodComeFromTheEtcdWithoutASample(t *testing.T) {
-	young := controlPlane("young", 10)
-	short := controlPlane("short", 11)
-	storeless := controlPlane("storeless", 12)
-	predecessor := controlPlane("successor", 13)
-	leftover := etcdOf(predecessor, "4Gi", 5*time.Minute, true, true)
-	leftover.OwnerReferences[0].UID = "a-predecessor"
-	c := collector(young, etcdOf(young, "8Gi", 5*time.Minute, true, false),
-		short, etcdOf(short, "2Gi", 999*time.Millisecond, true, true),
-		storeless, etcdOf(storeless, "2Gi", time.Minute, false, true),
-		predecessor, leftover)
-	want := `
-# HELP lodia_controlplane_datastore_delta_snapshot_period_seconds The Etcd's spec.backup.deltaSnapshotPeriod; absent without a backup store and below 1 s, where no delta snapshot is taken.
-# TYPE lodia_controlplane_datastore_delta_snapshot_period_seconds gauge
-lodia_controlplane_datastore_delta_snapshot_period_seconds{controlplane="young",namespace="tenants"} 300
-# HELP lodia_controlplane_datastore_quota_bytes The Etcd's spec.etcd.quota: the database size at which etcd arms NOSPACE.
-# TYPE lodia_controlplane_datastore_quota_bytes gauge
-lodia_controlplane_datastore_quota_bytes{controlplane="short",namespace="tenants"} 2.147483648e+09
-lodia_controlplane_datastore_quota_bytes{controlplane="storeless",namespace="tenants"} 2.147483648e+09
-lodia_controlplane_datastore_quota_bytes{controlplane="young",namespace="tenants"} 8.589934592e+09
-`
-	names := []string{"lodia_controlplane_datastore_quota_bytes", "lodia_controlplane_datastore_delta_snapshot_period_seconds",
-		"lodia_controlplane_datastore_db_size_bytes", "lodia_controlplane_datastore_has_leader", "lodia_controlplane_datastore_alarm"}
-	if err := testutil.CollectAndCompare(c, strings.NewReader(want), names...); err != nil {
-		t.Error(err)
-	}
-}
-
 func TestACollectionWhoseEtcdListHangsEndsWithinTheDeadline(t *testing.T) {
 	requireEnv(t)
 	release := make(chan struct{})

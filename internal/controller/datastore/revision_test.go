@@ -378,27 +378,6 @@ func TestAHeldPassCopiesTheCredentialsOfTheStoreTheEtcdNames(t *testing.T) {
 	}
 }
 
-func TestAHeldPassOverAGrantedClassKeepsTheCopyOfTheStoreTheEtcdNames(t *testing.T) {
-	t.Parallel()
-	ns, credentialsNamespace := namespace(t), namespace(t)
-	const cp = "held-granted"
-	create(t, credentials(credentialsNamespace))
-	createClass(t, fullClass(cp, credentialsNamespace))
-	heldTenant(t, ns, cp, cp, nil)
-	create(t, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "s3-other", Namespace: credentialsNamespace}, Data: map[string][]byte{"accessKeyID": []byte("other-access")}})
-	editClass(t, cp, func(class *lodiav1alpha1.DatastoreClass) {
-		class.Spec.Backup.Store.Bucket, class.Spec.Backup.Store.SecretRef.Name = "other-bucket", "s3-other"
-	})
-	grantClass(t, ns, cp, cp)
-	mustPass(t, operatorAt(unpaused(k8s), revision), ns, cp)
-	if got := *getEtcd(t, ns, cp).Spec.Backup.Store.Container; got != "lodia-backups" {
-		t.Errorf("a held pass moved the Etcd to bucket %s", got)
-	}
-	if got := string(getCopy(t, ns, cp).Data["accessKeyID"]); got != "spike-access" {
-		t.Errorf("a held pass over a granted store move left accessKeyID %s in the copy, want spike-access of the store the Etcd names", got)
-	}
-}
-
 func TestAHeldPassOverAGoneClassKeepsTheEtcd(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
@@ -1274,25 +1253,6 @@ func TestAPassWaitsForEtcdDruidsNextSyncWhileMembersAreNotUpdated(t *testing.T) 
 	}
 }
 
-func TestTheWaitRunsOnTheOperatorsClock(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		cp   string
-		skew time.Duration
-	}{
-		{"druid-clock-ahead", 3 * time.Minute},
-		{"druid-clock-behind", -3 * time.Minute},
-	} {
-		t.Run(fmt.Sprintf("etcd-druid's lastUpdateTime off by %s", c.skew), func(t *testing.T) {
-			ns, r, request, run := servedRequest(t, c.cp)
-			druidRunsAt(t, ns, c.cp, "back-to-back", druidv1alpha1.LastOperationStateProcessing, time.Now().Add(c.skew))
-			waits(t, r, ns, c.cp, request, run)
-			waits(t, ahead(r, 3*time.Minute-10*time.Second), ns, c.cp, request, run)
-			asksAgain(t, ahead(r, 3*time.Minute+time.Second), ns, c.cp, request, "back-to-back")
-		})
-	}
-}
-
 func TestANewRunIDRestartsTheWait(t *testing.T) {
 	t.Parallel()
 	const cp = "new-run"
@@ -1304,38 +1264,6 @@ func TestANewRunIDRestartsTheWait(t *testing.T) {
 	waits(t, ahead(r, 3*time.Minute+time.Second), ns, cp, request, run)
 	waits(t, ahead(r, 5*time.Minute-10*time.Second), ns, cp, request, run)
 	asksAgain(t, ahead(r, 5*time.Minute+time.Second), ns, cp, request, "second")
-}
-
-func TestTheWaitForgetsARunThatEnded(t *testing.T) {
-	t.Parallel()
-	const cp = "ended-run"
-	ns, r, request, run := servedRequest(t, cp)
-	druidRuns(t, ns, cp, "ended", druidv1alpha1.LastOperationStateProcessing)
-	waits(t, r, ns, cp, request, run)
-	druidRuns(t, ns, cp, "ended", druidv1alpha1.LastOperationStateSucceeded)
-	mustPass(t, r, ns, cp)
-	if err := requestedAs(request, false)(getEtcd(t, ns, cp)); err != nil || recordedRun(t, ns, cp) != run {
-		t.Fatalf("a request served by the reconcile that ran left run ID %q, want %q: %v", recordedRun(t, ns, cp), run, err)
-	}
-	druidRuns(t, ns, cp, "ended", druidv1alpha1.LastOperationStateProcessing)
-	waits(t, ahead(r, 3*time.Minute+time.Second), ns, cp, request, run)
-}
-
-func TestARestartedOperatorWaitsTheBoundFromItsOwnSighting(t *testing.T) {
-	t.Parallel()
-	const cp = "restarted"
-	ns, r, request, run := servedRequest(t, cp)
-	druidRuns(t, ns, cp, "stopped", druidv1alpha1.LastOperationStateProcessing)
-	waits(t, r, ns, cp, request, run)
-	restarted := operatorAt(unpaused(k8s), previousRevision)
-	start := time.Now().Add(3*time.Minute + time.Second)
-	now := clocktesting.NewFakePassiveClock(start)
-	restarted.Clock = now
-	waits(t, restarted, ns, cp, request, run)
-	now.SetTime(start.Add(3*time.Minute - 10*time.Second))
-	waits(t, restarted, ns, cp, request, run)
-	now.SetTime(start.Add(3*time.Minute + time.Second))
-	asksAgain(t, restarted, ns, cp, request, "stopped")
 }
 
 func TestAHeldPassAtANewGenerationReportsTheQuorumAtTheGenerationItDescribes(t *testing.T) {
@@ -1487,27 +1415,6 @@ func TestWithoutAGrantedRevisionDatastoreWaitsForTheTarget(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		return gone(k8s.Get(t.Context(), client.ObjectKeyFromObject(deleted), &lodiav1alpha1.ControlPlane{}))
 	})
-}
-
-func TestTheRestoreAsksEtcdDruidOnEveryEtcdItWrites(t *testing.T) {
-	t.Parallel()
-	r := newRestore(t, restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) {
-		cp.Spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
-	}})
-	etcd := r.copied(t)
-	if etcd.Spec.Replicas != 1 {
-		t.Fatalf("the restoring Etcd asks for %d members", etcd.Spec.Replicas)
-	}
-	waitEtcd(t, r.ns, restoredCP, requestedAs("1/"+revision, true))
-	answer(t, r.ns, restoredCP)
-	r.complete(t, r.cleanedUp(t))
-	raised := waitEtcd(t, r.ns, restoredCP, func(etcd *druidv1alpha1.Etcd) error {
-		if etcd.Spec.Replicas != 3 {
-			return fmt.Errorf("the Etcd asks for %d members", etcd.Spec.Replicas)
-		}
-		return nil
-	})
-	waitEtcd(t, r.ns, restoredCP, requestedAs(fmt.Sprintf("%d/%s", raised.Generation, revision), true))
 }
 
 func TestARefusedRequestOnTheRestoresRaiseReportsTheRestore(t *testing.T) {

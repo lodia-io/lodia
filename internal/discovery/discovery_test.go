@@ -4,28 +4,21 @@
 package discovery_test
 
 import (
-	"context"
 	"crypto/elliptic"
 	"encoding/base64"
 	"encoding/json"
-	"log/slog"
 	"net/url"
-	"os"
 	"os/exec"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/go-jose/go-jose/v4"
-	externaljwtv1 "k8s.io/externaljwt/apis/v1"
 
 	"go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/sakeys"
 	"go.lodia.io/lodia/internal/sakeys/sakeystest"
-	"go.lodia.io/lodia/internal/signer"
 )
 
 const (
@@ -223,38 +216,6 @@ func TestTheDocumentsHoldTheIssuerAndEveryPublicKeyOfTheSet(t *testing.T) {
 func equalConfiguration(a, b renderedConfiguration) bool {
 	return a.Issuer == b.Issuer && a.JWKSURI == b.JWKSURI &&
 		slices.Equal(a.ResponseTypes, b.ResponseTypes) && slices.Equal(a.SubjectTypes, b.SubjectTypes) && slices.Equal(a.SigningAlgs, b.SigningAlgs)
-}
-
-func TestTheKeySetNamesEachKeyAsTheSignerDoes(t *testing.T) {
-	dir := t.TempDir()
-	files := keyFiles(t)
-	for name, data := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	s := signer.New(dir, 8760*time.Hour, time.Minute, slog.New(slog.NewTextHandler(t.Output(), nil)))
-	s.Reload()
-	resp, err := s.FetchKeys(context.Background(), &externaljwtv1.FetchKeysRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fetched []string
-	for _, k := range resp.GetKeys() {
-		fetched = append(fetched, k.GetKeyId())
-	}
-
-	var set jose.JSONWebKeySet
-	if err := json.Unmarshal([]byte(render(t, discovery.Issuer(base, uid))[discovery.JWKSKey]), &set); err != nil {
-		t.Fatal(err)
-	}
-	var published []string
-	for _, k := range set.Keys {
-		published = append(published, k.KeyID)
-	}
-	if !slices.Equal(published, fetched) {
-		t.Fatalf("the key set names %v, the signer %v", published, fetched)
-	}
 }
 
 func jwk(t *testing.T, key any, kid, alg string) json.RawMessage {

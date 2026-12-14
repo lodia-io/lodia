@@ -91,7 +91,7 @@ func TestHealthNodesDecidesAWaitOnTheKubeconfigTheAPIServerHolds(t *testing.T) {
 		s.OwnerReferences = []metav1.OwnerReference{{APIVersion: "external-secrets.io/v1", Kind: "ExternalSecret", Name: "stranger", UID: "abc", Controller: new(true)}}
 	}}
 	sample(t, r, cp)
-	expectNodes(t, cp, nodesOf(1, 1, 0, "v1.35.0"))
+	expectNodes(t, cp, nodesOf(1, 1, "v1.35.0"))
 	if got := *liveReads; !slices.Equal(got, []string{name}) {
 		t.Errorf("a pass whose copy of %s lags read the Secrets %v from the API server, want only it", name, got)
 	}

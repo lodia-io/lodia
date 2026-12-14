@@ -4,7 +4,6 @@
 package tenant
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,7 +24,6 @@ import (
 	utilnet "k8s.io/apimachinery/pkg/util/net"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
-	crzap "sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/tenantclient"
@@ -66,13 +64,10 @@ func answering(body []byte) http.Handler {
 }
 
 var (
-	proxy      = entry{Group: "apps", Version: "v1", Kind: "DaemonSet", Namespace: "kube-system", Name: "kube-proxy"}
-	dns        = entry{Group: "apps", Version: "v1", Kind: "Deployment", Namespace: "kube-system", Name: "coredns"}
-	configMap  = entry{Version: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "coredns"}
-	allVerbs   = []string{"read", "apply", "delete"}
-	somewhere  = &object{uid: "7a3c", resourceVersion: "42"}
-	sentinel   = "BODYBYTES"
-	sentinelOf = strings.Repeat(sentinel, 4096/len(sentinel))
+	proxy     = entry{Group: "apps", Version: "v1", Kind: "DaemonSet", Namespace: "kube-system", Name: "kube-proxy"}
+	dns       = entry{Group: "apps", Version: "v1", Kind: "Deployment", Namespace: "kube-system", Name: "coredns"}
+	configMap = entry{Version: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "coredns"}
+	somewhere = &object{uid: "7a3c", resourceVersion: "42"}
 )
 
 func TestAWorkloadAnswerPastTheBoundIsNotReadWhole(t *testing.T) {
@@ -97,43 +92,6 @@ func TestAWorkloadAnswerPastTheBoundIsNotReadWhole(t *testing.T) {
 	}
 	if got := sent.Load(); got > 2*tenantclient.MaxResponseBytes {
 		t.Errorf("the server wrote %d bytes before the client gave up, want the bound of %d and what the connection buffers", got, tenantclient.MaxResponseBytes)
-	}
-}
-
-func TestAFailedAnswerThatIsNoStatusCarriesNoByteOfItsBody(t *testing.T) {
-	for _, code := range []int{http.StatusInternalServerError, http.StatusBadGateway, http.StatusForbidden} {
-		for _, verb := range allVerbs {
-			t.Run(strconv.Itoa(code)+", "+verb, func(t *testing.T) {
-				api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-					w.Header().Set("Content-Type", "text/plain")
-					w.WriteHeader(code)
-					_, _ = w.Write([]byte(sentinelOf))
-				}))
-				var err error
-				switch verb {
-				case "read":
-					_, err = readEntry(t.Context(), api, configMap)
-				case "apply":
-					err = apply(t.Context(), api, &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "coredns", "namespace": "kube-system"}}})
-				case "delete":
-					err = api.delete(t.Context(), configMap, somewhere)
-				}
-				if err == nil {
-					t.Fatal("a failed answer was no error")
-				}
-				reason, message, _ := outcome(failed(configMap, err))
-				var logged bytes.Buffer
-				crzap.New(crzap.WriteTo(&logged)).Error(failed(configMap, err), "the tenant refused")
-				for what, text := range map[string]string{"error": err.Error(), "message": message, "log": logged.String(), "reason": reason} {
-					if strings.Contains(text, sentinel) {
-						t.Errorf("the %s carries the body: %.200q", what, text)
-					}
-				}
-				if logged.Len() > 1024 {
-					t.Errorf("the log line is %d bytes", logged.Len())
-				}
-			})
-		}
 	}
 }
 

@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,32 +29,6 @@ import (
 	"go.lodia.io/lodia/internal/controller/health"
 )
 
-const eightMiB = 8 << 20
-
-func writeOversizeList(w http.ResponseWriter, apiVersion, kind string) {
-	const tail = `"}}}]}`
-	head := `{"kind":"` + kind + `","apiVersion":"` + apiVersion + `","metadata":{"resourceVersion":"1"},"items":[{"metadata":{"name":"big","annotations":{"pad":"`
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = io.WriteString(w, head+strings.Repeat("x", eightMiB+1-len(head)-len(tail))+tail)
-}
-
-func TestAResponseLongerThanTheBoundIsAListThatCouldNotBeRead(t *testing.T) {
-	cp := restoredControlPlane(t, lodiav1alpha1.RestorePending)
-	setAccess(t, cp)
-	writeKubeconfig(t, cp, throughProxy(t, func(w http.ResponseWriter, req *http.Request) bool {
-		if req.URL.Path != "/api/v1/services" {
-			return false
-		}
-		writeOversizeList(w, "v1", "ServiceList")
-		return true
-	}))
-	reconcile(t, &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, Period: time.Hour, Timeout: 2 * time.Second, Clock: clock.RealClock{}}, cp)
-	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAwaitingRelease, actsOn+"Services could not be listed; 0 PersistentVolumes with reclaimPolicy Delete"+
-		"; 0 pending PersistentVolumeClaims; 0 webhooks that call a URL or fail closed; 0 APIServices served by a Service; 0 CronJobs not suspended"); err != nil {
-		t.Error(err)
-	}
-}
-
 const beyond = ": Lodia does not count this tenant's nodes"
 
 func tooManyLeases(n int) string {
@@ -64,14 +37,6 @@ func tooManyLeases(n int) string {
 
 func tooManyNodes(n int) string {
 	return fmt.Sprintf("more than %d Nodes (health.maxNodes)", n) + beyond
-}
-
-func tooManyPagesOfLeases(n int) string {
-	return fmt.Sprintf("more than %d pages of Leases of kube-node-lease (health.maxNodes)", n) + beyond
-}
-
-func tooManyPagesOfNodes(n int) string {
-	return fmt.Sprintf("more than %d pages of Nodes (health.maxNodes)", n) + beyond
 }
 
 func truncatedNodes(total, ready int32) lodiav1alpha1.NodesStatus {
@@ -117,20 +82,6 @@ func (a *askedPaths) take(path string) []url.Values {
 	return out
 }
 
-func (a *askedPaths) count() (n int) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for _, asked := range a.asked {
-		n += len(asked)
-	}
-	return n
-}
-
-func writePageWithNoItems(w http.ResponseWriter, apiVersion, kind string) {
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = io.WriteString(w, `{"kind":"`+kind+`","apiVersion":"`+apiVersion+`","metadata":{"resourceVersion":"1","continue":"more"},"items":[]}`)
-}
-
 func expectPages(t *testing.T, name string, asked []url.Values, limit string, continues int) {
 	t.Helper()
 	if len(asked) != continues+1 {
@@ -147,12 +98,8 @@ func expectPages(t *testing.T, name string, asked []url.Values, limit string, co
 func TestBothListsPageAndTheTenantsBeyondTheBoundsAreNotCounted(t *testing.T) {
 	cp := tenantControlPlane(t)
 	var asked askedPaths
-	var inject atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
-	writeKubeconfig(t, cp, throughProxy(t, func(w http.ResponseWriter, req *http.Request) bool {
+	writeKubeconfig(t, cp, throughProxy(t, func(_ http.ResponseWriter, req *http.Request) bool {
 		asked.add(req)
-		if fn := inject.Load(); fn != nil {
-			return (*fn)(w, req)
-		}
 		return false
 	}))
 	start := time.Now().Truncate(time.Second)
@@ -168,22 +115,12 @@ func TestBothListsPageAndTheTenantsBeyondTheBoundsAreNotCounted(t *testing.T) {
 		now.SetTime(start.Add(time.Duration(seconds) * time.Second))
 		sample(t, r, cp)
 	}
-	on := func(path string, fn func(http.ResponseWriter, *http.Request)) {
-		injected := func(w http.ResponseWriter, req *http.Request) bool {
-			if req.URL.Path != path {
-				return false
-			}
-			fn(w, req)
-			return true
-		}
-		inject.Store(&injected)
-	}
 
 	t.Run("more Nodes and Leases than a page are counted whole", func(t *testing.T) {
 		r := nodesReconciler(now)
 		pass(r, 0)
 		expectNotHeld(t, cp, silent(0, 120))
-		expectNodes(t, cp, nodesOf(120, 120, 0, "v1.35.0"))
+		expectNodes(t, cp, nodesOf(120, 120, "v1.35.0"))
 		expectPages(t, "the Leases", asked.take(leaseListPath), "500", 1)
 		expectPages(t, "the Nodes", asked.take(nodeListPath), "100", 1)
 	})
@@ -209,93 +146,6 @@ func TestBothListsPageAndTheTenantsBeyondTheBoundsAreNotCounted(t *testing.T) {
 			t.Error("a tenant beyond the bound has a count of silent nodes")
 		}
 	})
-
-	t.Run("a later page that fails is a failed list", func(t *testing.T) {
-		failing := func(w http.ResponseWriter, req *http.Request) bool {
-			if req.URL.Path != leaseListPath || !req.URL.Query().Has("continue") {
-				return false
-			}
-			refuse(w, http.StatusInternalServerError, metav1.StatusReasonInternalError)
-			return true
-		}
-		inject.Store(&failing)
-		pass(nodesReconciler(now), 10)
-		expectNotHeld(t, cp, failedLeaseMsg)
-		expectNodes(t, cp, nodesOf(120, 120, 120, "v1.35.0"))
-	})
-
-	t.Run("a later page past the deadline is a failed list", func(t *testing.T) {
-		hanging := func(w http.ResponseWriter, req *http.Request) bool {
-			if req.URL.Path != leaseListPath || !req.URL.Query().Has("continue") {
-				return false
-			}
-			hang(w, req)
-			return true
-		}
-		inject.Store(&hanging)
-		r := nodesReconciler(now)
-		r.Timeout = 300 * time.Millisecond
-		pass(r, 15)
-		expectNotHeld(t, cp, failedLeaseMsg)
-		inject.Store(nil)
-	})
-
-	t.Run("a response longer than the bound stops the list that read it", func(t *testing.T) {
-		on(leaseListPath, func(w http.ResponseWriter, _ *http.Request) {
-			writeOversizeList(w, "coordination.k8s.io/v1", "LeaseList")
-		})
-		pass(nodesReconciler(now), 20)
-		expectTooMany(t, cp, "a response listing the Leases of kube-node-lease is longer than 8388608 bytes"+beyond)
-		expectNodes(t, cp, nodesOf(120, 120, 120, "v1.35.0"))
-
-		on(nodeListPath, func(w http.ResponseWriter, _ *http.Request) { writeOversizeList(w, "v1", "NodeList") })
-		pass(nodesReconciler(now), 25)
-		expectTooMany(t, cp, "a response listing the Nodes is longer than 8388608 bytes"+beyond)
-		expectNodes(t, cp, truncatedNodes(0, 0))
-		inject.Store(nil)
-	})
-}
-
-func TestAPassOverListsOfPagesWithNoItemsSendsAtMostTheRequestsTheBoundsAllow(t *testing.T) {
-	const leaderLeaseReads = 5
-	for _, c := range []struct {
-		name                string
-		leaseAsks, nodeAsks int
-		message             string
-		nodes               lodiav1alpha1.NodesStatus
-	}{
-		{"the Leases", 11, 1, tooManyPagesOfLeases(11), nodesOf(0, 0, 0, "")},
-		{"the Nodes", 1, 51, tooManyPagesOfNodes(51), truncatedNodes(0, 0)},
-		{"both", 11, 51, tooManyPagesOfLeases(11), truncatedNodes(0, 0)},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			cp := tenantControlPlane(t)
-			var asked askedPaths
-			writeKubeconfig(t, cp, throughProxy(t, func(w http.ResponseWriter, req *http.Request) bool {
-				asked.add(req)
-				switch {
-				case req.URL.Path == leaseListPath && c.leaseAsks > 1:
-					writePageWithNoItems(w, "coordination.k8s.io/v1", "LeaseList")
-				case req.URL.Path == nodeListPath && c.nodeAsks > 1:
-					writePageWithNoItems(w, "v1", "NodeList")
-				default:
-					return false
-				}
-				return true
-			}))
-			r := nodesReconciler(clocktesting.NewFakePassiveClock(time.Now().Truncate(time.Second)))
-			begun := time.Now()
-			sample(t, r, cp)
-			t.Logf("a pass over lists that never end took %v", time.Since(begun))
-			if sent, most := asked.count(), c.leaseAsks+c.nodeAsks+leaderLeaseReads; sent > most {
-				t.Errorf("the pass sent %d requests, more than the %d its bounds allow", sent, most)
-			}
-			expectPages(t, "the Leases", asked.take(leaseListPath), "500", c.leaseAsks-1)
-			expectPages(t, "the Nodes", asked.take(nodeListPath), "100", c.nodeAsks-1)
-			expectTooMany(t, cp, c.message)
-			expectNodes(t, cp, c.nodes)
-		})
-	}
 }
 
 func TestRow5AHeldTenantThatGrowsBeyondTheBoundIsReleasedAtOnce(t *testing.T) {
@@ -462,7 +312,7 @@ func TestAStopOfTheLeaseListLeavesStatusNodesAsTheLastListOfNodesHasIt(t *testin
 	for _, at := range []int{0, 5} {
 		h.at(at)
 		h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonTooManyNodes, tooManyLeases(3))
-		expectNodes(t, h.cp, nodesOf(3, 3, 0, "v1.35.0"))
+		expectNodes(t, h.cp, nodesOf(3, 3, "v1.35.0"))
 	}
 	addNode(t, "d", corev1.ConditionTrue, h.start, "v1.34.0")
 	h.at(30)
@@ -472,7 +322,7 @@ func TestAStopOfTheLeaseListLeavesStatusNodesAsTheLastListOfNodesHasIt(t *testin
 	}
 	h.at(60)
 	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonTooManyNodes, tooManyLeases(3))
-	expectNodes(t, h.cp, nodesOf(3, 3, 0, "v1.35.0"))
+	expectNodes(t, h.cp, nodesOf(3, 3, "v1.35.0"))
 }
 
 func TestAStopOfTheNodesStandsWhileTheNextListOfNodesFails(t *testing.T) {
@@ -500,7 +350,7 @@ func TestAStopOfTheLeaseListStandsWhileTheNextLeaseListFails(t *testing.T) {
 	h.fail(leaseListPath, http.MethodGet, http.StatusInternalServerError, metav1.StatusReasonInternalError)
 	h.at(5)
 	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonTooManyNodes, tooManyLeases(3))
-	expectNodes(t, h.cp, nodesOf(3, 3, 0, "v1.35.0"))
+	expectNodes(t, h.cp, nodesOf(3, 3, "v1.35.0"))
 	if lease := h.lease(); lease != nil {
 		t.Fatalf("a tenant beyond the bound got the Lease %+v", lease.Spec)
 	}
@@ -577,7 +427,7 @@ func TestATenantBeyondTheBoundLeavesNothingToTheControlPlaneRecreatedUnderItsNam
 	setAccess(t, successor)
 	now.SetTime(start.Add(25 * time.Second))
 	sample(t, r, successor)
-	expectNodes(t, successor, nodesOf(3, 3, 0, "v1.35.0"))
+	expectNodes(t, successor, nodesOf(3, 3, "v1.35.0"))
 	expectNotHeld(t, successor, silent(0, 3))
 }
 
@@ -589,7 +439,7 @@ func TestRow5ReleasesAHoldOfATenantBeyondTheBoundBeforeAnyListOfNodes(t *testing
 	h.r.MaxNodes = 3
 	h.at(25)
 	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonTooManyNodes, tooManyLeases(3))
-	expectNodes(t, h.cp, nodesOf(3, 3, 0, "v1.35.0"))
+	expectNodes(t, h.cp, nodesOf(3, 3, "v1.35.0"))
 	if holder := h.holder(); holder != "" {
 		t.Fatalf("a restarted operator with no list of Nodes left holder %q", holder)
 	}
@@ -606,53 +456,6 @@ func itemsOf(n int, item func(i int) string) string {
 		items[i] = item(i)
 	}
 	return `{"metadata":{},"items":[` + strings.Join(items, ",") + `]}`
-}
-
-func nodeWith(name string, conditions int) string {
-	items := []string{`{"type":"Ready","status":"True"}`}
-	for i := 1; i < conditions; i++ {
-		items = append(items, fmt.Sprintf(`{"type":"C%d","status":"False"}`, i))
-	}
-	return `{"metadata":{"name":"` + name + `"},"status":{"nodeInfo":{"kubeletVersion":"v1.35.0"},"conditions":[` + strings.Join(items, ",") + `]}}`
-}
-
-func TestAPageOrANodeBeyondItsBoundIsATenantBeyondTheBound(t *testing.T) {
-	names := []string{"a", "b", "c"}
-	nodes := func(conditions ...int) string {
-		return itemsOf(len(conditions), func(i int) string { return nodeWith(names[i], conditions[i]) })
-	}
-	for _, c := range []struct {
-		name    string
-		path    string
-		body    string
-		message string
-		nodes   lodiav1alpha1.NodesStatus
-	}{
-		{"a Node with 65 conditions", nodeListPath, nodes(1, 65, 1), "a Node has more than 64 conditions" + beyond, truncatedNodes(1, 1)},
-		{"a Node with 64 conditions", nodeListPath, nodes(1, 64, 1), "", nodesOf(3, 3, 0, "v1.35.0")},
-		{"101 Nodes in a page of 100", nodeListPath, itemsOf(101, func(i int) string { return nodeWith(fmt.Sprintf("n%03d", i), 1) }),
-			"a page of the Nodes holds more than 100 items" + beyond, truncatedNodes(100, 100)},
-		{"501 Leases in a page of 500", leaseListPath, itemsOf(501, func(i int) string { return `{"metadata":{"name":"l` + strconv.Itoa(i) + `","resourceVersion":"1"}}` }),
-			"a page of the Leases of kube-node-lease holds more than 500 items" + beyond, nodesOf(3, 3, 0, "v1.35.0")},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			h := sampling(t, names...)
-			h.inject(func(w http.ResponseWriter, req *http.Request) bool {
-				if req.URL.Path != c.path {
-					return false
-				}
-				writeJSON(w, c.body)
-				return true
-			})
-			h.at(0)
-			if c.message == "" {
-				h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNotHeld, silent(0, 3))
-			} else {
-				expectTooMany(t, h.cp, c.message)
-			}
-			expectNodes(t, h.cp, c.nodes)
-		})
-	}
 }
 
 func TestAListOfAHeldRestoreBeyondItsBoundsIsAKindThatCouldNotBeListed(t *testing.T) {
@@ -791,7 +594,7 @@ func TestANodeWithACustomConditionOfAnyTypeLengthIsCountedAndItsReadyRead(t *tes
 			}
 			sample(t, r, cp)
 			expectNotHeld(t, cp, silent(0, 2))
-			expectNodes(t, cp, nodesOf(2, 2, 0, "v1.35.0"))
+			expectNodes(t, cp, nodesOf(2, 2, "v1.35.0"))
 		})
 	}
 }

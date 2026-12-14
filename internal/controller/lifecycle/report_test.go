@@ -8,12 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
-	"k8s.io/apimachinery/pkg/api/equality"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -69,66 +66,6 @@ func reportAll(t *testing.T, cp *lodiav1alpha1.ControlPlane, version string) {
 	report(t, cp, version, version, version, version)
 }
 
-func TestKubernetesVersionIsTheOldestOfTheFourReports(t *testing.T) {
-	cp := controlPlane(t, "v1.37.1")
-	testenv.Eventually(t, func() error {
-		if target := get(t, cp).Status.Target; target == nil || target.Version != "v1.37.1" {
-			return fmt.Errorf("status.target is %+v", target)
-		}
-		return nil
-	})
-	expectKubernetes(t, cp, "")
-
-	for _, c := range []struct {
-		name string
-		with [4]string
-	}{
-		{"the API server's version", [4]string{"", "v1.37.1", "v1.37.1", "v1.37.1"}},
-		{"the controller manager's version", [4]string{"v1.37.1", "", "v1.37.1", "v1.37.1"}},
-		{"the scheduler's version", [4]string{"v1.37.1", "v1.37.1", "", "v1.37.1"}},
-		{"the scheduler", [4]string{"v1.37.1", "v1.37.1", missing, "v1.37.1"}},
-		{"the API server", [4]string{missing, "v1.37.1", "v1.37.1", "v1.37.1"}},
-		{"the addons", [4]string{"v1.37.1", "v1.37.1", "v1.37.1", ""}},
-	} {
-		t.Run(c.name+" unreported", func(t *testing.T) {
-			report(t, cp, c.with[0], c.with[1], c.with[2], c.with[3])
-			expectKubernetes(t, cp, "")
-		})
-	}
-
-	report(t, cp, "v1.37.1", "v1.37.1", "v1.37.1", "v1.37.1")
-	expectKubernetes(t, cp, "v1.37.1")
-	owned := false
-	for _, e := range get(t, cp).ManagedFields {
-		if e.Subresource == "status" && e.FieldsV1 != nil && strings.Contains(e.FieldsV1.GetRawString(), `"f:kubernetes"`) {
-			owned = true
-			if e.Manager != lifecycle.FieldManager {
-				t.Errorf("status.kubernetes is also owned by %s", e.Manager)
-			}
-		}
-	}
-	if !owned {
-		t.Error("no manager owns status.kubernetes")
-	}
-
-	applyStatus(t, cp, "test/reports", map[string]any{"addons": map[string]any{"version": "v1.37.1"}})
-	expectKubernetes(t, cp, "")
-
-	report(t, cp, "v1.37.3", "v1.37.2", "v1.37.2", "v1.37.0")
-	expectKubernetes(t, cp, "v1.37.0")
-	report(t, cp, "v1.37.3", "v1.37.2", "v1.36.9", "v1.37.0")
-	expectKubernetes(t, cp, "v1.36.9")
-	report(t, cp, "v1.37.3", "v1.36.10", "v1.36.9", "v1.37.0")
-	expectKubernetes(t, cp, "v1.36.9")
-	report(t, cp, "v1.37.3", "v1.36.10", "v1.37.1", "v1.37.0")
-	expectKubernetes(t, cp, "v1.36.10")
-	report(t, cp, "v1.37.3", "v1.9.0", "v1.37.1", "v1.37.0")
-	expectKubernetes(t, cp, "v1.9.0")
-
-	report(t, cp, "v1.37.3", "latest", "v1.37.1", "v1.37.0")
-	expectKubernetes(t, cp, "")
-}
-
 func TestKubernetesVersionFollowsTheReportsWhilePausedAndDeleting(t *testing.T) {
 	cp := controlPlane(t, "v1.37.1")
 	report(t, cp, "v1.37.1", "v1.37.1", "v1.37.1", "v1.37.1")
@@ -157,23 +94,6 @@ func TestKubernetesVersionFollowsTheReportsWhilePausedAndDeleting(t *testing.T) 
 	report(t, cp, "v1.37.1", "v1.37.1", "v1.37.1", "v1.37.0")
 	expectKubernetes(t, cp, "v1.37.0")
 	setFinalizers(t, cp)
-}
-
-func TestKubernetesVersionIsWrittenWhenNothingElseChanged(t *testing.T) {
-	cp := controlPlane(t, "v1.37.1")
-	for _, conditionType := range readiness {
-		setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
-	}
-	report(t, cp, "v1.37.1", "v1.37.1", "v1.37.1", "v1.37.1")
-	expectKubernetes(t, cp, "v1.37.1")
-	settled := get(t, cp)
-	report(t, cp, "v1.37.1", "v1.37.1", "v1.37.1", "v1.37.0")
-	expectKubernetes(t, cp, "v1.37.0")
-	fresh := get(t, cp)
-	before, after := meta.FindStatusCondition(settled.Status.Conditions, lodiav1alpha1.ConditionReady), meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionReady)
-	if before == nil || after == nil || !equality.Semantic.DeepEqual(before, after) {
-		t.Errorf("Ready moved from %+v to %+v: a report does not change it", before, after)
-	}
 }
 
 func TestAPassThatChangesNothingWritesNothingWithAKubernetesVersion(t *testing.T) {

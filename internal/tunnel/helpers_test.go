@@ -195,25 +195,6 @@ func freeAddr(t *testing.T) string {
 	return ln.Addr().String()
 }
 
-func occupy(t *testing.T, addr string) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			_ = c.Close()
-		}
-	}()
-	return ln.Addr().String()
-}
-
 func addrInUse(err error) string {
 	var opErr *net.OpError
 	if !errors.Is(err, syscall.EADDRINUSE) || !errors.As(err, &opErr) {
@@ -388,25 +369,6 @@ func isTimeout(err error) bool {
 
 func discardLog() *slog.Logger {
 	return slog.New(slog.DiscardHandler)
-}
-
-func badPairVolumes(t *testing.T, ca *certs.Certificate) map[string]func(dir string) {
-	t.Helper()
-	good := pairFiles(t, serving(t, ca))
-	other := pairFiles(t, serving(t, ca))
-	return map[string]func(dir string){
-		"a bad write": func(dir string) {
-			writeVolume(t, dir, map[string][]byte{tlsCertFile: []byte("garbage"), tlsKeyFile: good[tlsKeyFile]})
-		},
-		"a half-written swap without its key": func(dir string) {
-			writeVolume(t, dir, map[string][]byte{tlsCertFile: good[tlsCertFile]})
-		},
-		"a swap that mixes two versions": func(dir string) {
-			writeVolume(t, dir, map[string][]byte{tlsCertFile: good[tlsCertFile], tlsKeyFile: other[tlsKeyFile]})
-		},
-		"a dangling ..data":   func(dir string) { danglingData(t, dir) },
-		"a ..data that loops": func(dir string) { loopingData(t, dir) },
-	}
 }
 
 func loopingData(t *testing.T, dir string) {

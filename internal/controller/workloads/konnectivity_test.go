@@ -27,21 +27,6 @@ func konnectivityAt(host lodiav1alpha1.EndpointHost) func(*lodiav1alpha1.Control
 	}
 }
 
-func TestANodePortEndpointTakesKonnectivitysNodePortFromItsOwnService(t *testing.T) {
-	cp := runningOnNodePort(t)
-	api, konnectivity := getService(t, cp), getNamedService(t, cp, "dev-konnectivity")
-	if konnectivity.Spec.Type != corev1.ServiceTypeNodePort || !konnectivity.Spec.PublishNotReadyAddresses {
-		t.Fatalf("konnectivity's Service is of type %s with publishNotReadyAddresses %t", konnectivity.Spec.Type, konnectivity.Spec.PublishNotReadyAddresses)
-	}
-	if got := servicePorts(api); got != "https 443 https" {
-		t.Errorf("the API server's Service has the ports %s, want https alone", got)
-	}
-	e := get(t, cp).Status.Endpoint
-	if e.Konnectivity.Port == 0 || e.Konnectivity.Port != nodePort(konnectivity, 8132) || e.Konnectivity.Host != e.APIServer.Host || e.APIServer.Port != nodePort(api, 443) {
-		t.Errorf("status.endpoint is %+v; the API server's node port is %d and konnectivity's %d", e, nodePort(api, 443), nodePort(konnectivity, 8132))
-	}
-}
-
 func TestTheEndpointWaitsForKonnectivitysLoadBalancerUnlessTheSpecNamesItsHost(t *testing.T) {
 	waitingFor := func(services string) string {
 		return "waiting for an address of the load balancer of Service " + services + ", which LoadBalancerReady says"

@@ -5,7 +5,6 @@ package health
 
 import (
 	"bufio"
-	"crypto/tls"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -69,16 +68,6 @@ func answerOnTCP(t *testing.T, head, body string) (url string, requests *atomic.
 	return "http://" + listener.Addr().String(), answerOn(t, listener, head, body)
 }
 
-func answerOnTLS(t *testing.T, head, body string) (kubeconfig []byte, requests *atomic.Int32) {
-	t.Helper()
-	config, certificate := localTLS(t)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return kubeconfigWithCA(t, "https://"+listener.Addr().String(), certificate), answerOn(t, tls.NewListener(listener, config), head, body)
-}
-
 func answerOn(t *testing.T, listener net.Listener, head, body string) *atomic.Int32 {
 	t.Helper()
 	t.Cleanup(func() { _ = listener.Close() })
@@ -119,7 +108,6 @@ func headOf(size int, body string) string {
 }
 
 func TestTheHeadersOfAResponseFailTheReadOnceTheyAreOneBytePastTheBound(t *testing.T) {
-	sizedForTheBounds(t)
 	const body = `{"metadata":{},"items":[]}`
 	for _, c := range []struct {
 		name string

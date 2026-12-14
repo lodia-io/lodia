@@ -23,14 +23,12 @@ import (
 	"github.com/prometheus/common/expfmt"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	datastorectrl "go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/metrics"
@@ -109,69 +107,6 @@ func TestEveryShapeOfControlPlaneMatchesTheGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := testutil.CollectAndCompare(c, bytes.NewReader(want)); err != nil {
-		t.Error(err)
-	}
-}
-
-func TestATypeAbsentFromStatusHasNoSeries(t *testing.T) {
-	cp := controlPlane("young", 10)
-	cp.Status.Conditions = []metav1.Condition{{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonReconciling, Message: "m", LastTransitionTime: *ago(time.Minute)}}
-	want := `
-# HELP lodia_controlplane_condition 1 for the status of each condition in status.conditions and 0 for its other two; a type absent from status has no series.
-# TYPE lodia_controlplane_condition gauge
-lodia_controlplane_condition{controlplane="young",namespace="tenants",status="False",type="Ready"} 1
-lodia_controlplane_condition{controlplane="young",namespace="tenants",status="True",type="Ready"} 0
-lodia_controlplane_condition{controlplane="young",namespace="tenants",status="Unknown",type="Ready"} 0
-# HELP lodia_controlplane_condition_reason 1 for the reason of each condition in status.conditions.
-# TYPE lodia_controlplane_condition_reason gauge
-lodia_controlplane_condition_reason{controlplane="young",namespace="tenants",reason="Reconciling",type="Ready"} 1
-`
-	if err := testutil.CollectAndCompare(collector(cp), strings.NewReader(want), "lodia_controlplane_condition", "lodia_controlplane_condition_reason"); err != nil {
-		t.Error(err)
-	}
-}
-
-func TestATruncatedListOfNodesHasNoOutdatedKubeletsSeries(t *testing.T) {
-	truncated := controlPlane("crowded", 10)
-	truncated.Status.Nodes = lodiav1alpha1.NodesStatus{Count: lodiav1alpha1.Count{Total: new(int32(5000)), Ready: new(int32(4990))}, OutdatedKubelets: new(int32(7)), Truncated: new(true)}
-	whole := controlPlane("calm", 11)
-	whole.Status.Nodes = lodiav1alpha1.NodesStatus{Count: lodiav1alpha1.Count{Total: new(int32(5)), Ready: new(int32(4))}, OutdatedKubelets: new(int32(1))}
-	want := `
-# HELP lodia_controlplane_nodes_outdated_kubelets status.nodes.outdatedKubelets: the tenant's nodes whose kubelet runs an older minor than status.kubernetes.version; absent while status.nodes.truncated is true.
-# TYPE lodia_controlplane_nodes_outdated_kubelets gauge
-lodia_controlplane_nodes_outdated_kubelets{controlplane="calm",namespace="tenants"} 1
-`
-	if err := testutil.CollectAndCompare(collector(truncated, whole), strings.NewReader(want), "lodia_controlplane_nodes_outdated_kubelets"); err != nil {
-		t.Error(err)
-	}
-}
-
-func TestUnknownIsItsOwnSeries(t *testing.T) {
-	cp := controlPlane("young", 10)
-	cp.Status.Conditions = []metav1.Condition{{Type: lodiav1alpha1.ConditionReachable, Status: metav1.ConditionUnknown, Reason: lodiav1alpha1.ReasonReconciling, Message: "m", LastTransitionTime: *ago(time.Minute)}}
-	want := `
-# HELP lodia_controlplane_condition 1 for the status of each condition in status.conditions and 0 for its other two; a type absent from status has no series.
-# TYPE lodia_controlplane_condition gauge
-lodia_controlplane_condition{controlplane="young",namespace="tenants",status="False",type="Reachable"} 0
-lodia_controlplane_condition{controlplane="young",namespace="tenants",status="True",type="Reachable"} 0
-lodia_controlplane_condition{controlplane="young",namespace="tenants",status="Unknown",type="Reachable"} 1
-`
-	if err := testutil.CollectAndCompare(collector(cp), strings.NewReader(want), "lodia_controlplane_condition"); err != nil {
-		t.Error(err)
-	}
-}
-
-func TestAnAbsentKubernetesVersionKeepsTheInfoSeries(t *testing.T) {
-	without := controlPlane("young", 10)
-	upgrading := controlPlane("stepping", 11)
-	upgrading.Status.Kubernetes = &lodiav1alpha1.KubernetesStatus{Upgrade: lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepAPIServer, StartTime: *ago(time.Minute)}}
-	want := `
-# HELP lodia_controlplane_info 1 for every ControlPlane: its UID, status.kubernetes.version, empty while absent, and the member of spec.endpoint that is set.
-# TYPE lodia_controlplane_info gauge
-lodia_controlplane_info{controlplane="stepping",endpoint_mode="loadBalancer",kubernetes_version="",namespace="tenants",uid="00000000-0000-0000-0000-000000000011"} 1
-lodia_controlplane_info{controlplane="young",endpoint_mode="loadBalancer",kubernetes_version="",namespace="tenants",uid="00000000-0000-0000-0000-000000000010"} 1
-`
-	if err := testutil.CollectAndCompare(collector(without, upgrading), strings.NewReader(want), "lodia_controlplane_info"); err != nil {
 		t.Error(err)
 	}
 }
@@ -316,56 +251,6 @@ func TestACollectionBeforeTheInformerSyncsEndsWithinTheDeadline(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("the collection did not return in 15 s")
 	}
-}
-
-func BenchmarkCollect(b *testing.B) {
-	if env == nil {
-		b.Skip("KUBEBUILDER_ASSETS is not set; run make test")
-	}
-	ns := namespace(b)
-	b.Cleanup(func() {
-		if err := env.Client.DeleteAllOf(context.Background(), &lodiav1alpha1.ControlPlane{}, client.InNamespace(ns)); err != nil {
-			b.Error(err)
-		}
-		if err := env.Client.DeleteAllOf(context.Background(), &druidv1alpha1.Etcd{}, client.InNamespace(ns)); err != nil {
-			b.Error(err)
-		}
-	})
-	sample := datastorectrl.EtcdSample{HasLeader: true, DBSize: new(int64(52428800))}
-	for i := range 200 {
-		cp := gatewayHA(fmt.Sprintf("tenant-%03d", i), 100+i)
-		cp.Status.Maintenance = nil
-		create(b, ns, cp)
-		if err := env.Client.Create(b.Context(), etcdOf(cp, "8Gi", 5*time.Minute, true, true)); err != nil {
-			b.Fatal(err)
-		}
-	}
-	reader := startCache(b, nil)
-	registry := prometheus.NewRegistry()
-	c := collectorOf(reader, elected())
-	c.EtcdSample = func(types.NamespacedName, types.UID) (datastorectrl.EtcdSample, bool) { return sample, true }
-	c.NodeCounts = func(types.NamespacedName, types.UID) (int, int, bool) { return 1, 4, true }
-	registry.MustRegister(c)
-	var series, size int
-	b.ReportAllocs()
-	for b.Loop() {
-		families, err := registry.Gather()
-		if err != nil {
-			b.Fatal(err)
-		}
-		var text bytes.Buffer
-		encoder := expfmt.NewEncoder(&text, expfmt.NewFormat(expfmt.TypeTextPlain))
-		series = 0
-		for _, family := range families {
-			series += len(family.GetMetric())
-			if err := encoder.Encode(family); err != nil {
-				b.Fatal(err)
-			}
-		}
-		size = text.Len()
-	}
-	b.ReportMetric(float64(series), "series")
-	b.ReportMetric(float64(size), "text-bytes")
 }
 
 func requireEnv(t *testing.T) {

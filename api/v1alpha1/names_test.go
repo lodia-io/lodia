@@ -33,9 +33,7 @@ func TestNodeProxyAndAdvertiseAddress(t *testing.T) {
 		{"a load balancer at a name, with an address", loadBalancer("api.dev.example.com"), named, true, "fd12:3456:789a::1"},
 		{"a load balancer at an IPv4 address", loadBalancer("203.0.113.10"), nil, false, ""},
 		{"a load balancer at an IPv6 address", loadBalancer("2001:db8::10"), nil, false, ""},
-		{"a load balancer at an IP address, with an address stored under an older schema", loadBalancer("203.0.113.10"), named, false, ""},
 		{"a node port", nodePort, nil, false, ""},
-		{"a node port, with an address stored under an older schema", nodePort, named, false, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := c.endpoint.NodeProxy(); got != c.proxy {

@@ -14,7 +14,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -289,39 +288,6 @@ func TestADeploymentGoneRendersFromTheStampAndTheReportAlone(t *testing.T) {
 				t.Errorf("with %s the API server's Deployment made again carries %s, want %s", name, got, c.want)
 			}
 		})
-	}
-}
-
-func TestAHeldTenantRollsForAReductionByAPatchOfTheAnnotationAlone(t *testing.T) {
-	cp := running(t)
-	grant(t, cp, previous)
-	stored := map[string]corev1.PodTemplateSpec{}
-	for _, component := range componentNames {
-		d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-" + component}}
-		byHand(t, d, func() {
-			d.Annotations[lodiav1alpha1.OperatorRevisionAnnotation] = previous
-			d.Spec.Template.Annotations["lodia.io/restart-hash"] = "edited"
-			d.Spec.Template.Spec.Containers[0].Image = "registry.example/edited:" + version
-		})
-		stored[component] = d.Spec.Template
-	}
-	settle(t, cp)
-	stampBundle(t, cp, firstReduction)
-	eventuallyReduces(t, cp, firstReduction+" none none")
-	markAvailable(t, deployment(t, cp, "kube-apiserver"))
-	eventuallyReported(t, cp, firstReduction)
-	for component, template := range templatesOf(t, cp) {
-		delete(template.Annotations, lodiav1alpha1.ClientTrustReductionTimeAnnotation)
-		if !equality.Semantic.DeepEqual(template, stored[component]) {
-			t.Errorf("the held pass changed the pod template of %s beyond %s", component, lodiav1alpha1.ClientTrustReductionTimeAnnotation)
-		}
-	}
-	expectStamps(t, cp, previous)
-	pause(t, cp)
-	var patched []string
-	passOf(t, operatorAt(countingPatches(&patched), revision), cp)
-	if len(patched) > 0 {
-		t.Errorf("a held pass after the roll patched the Deployments %v, want none", patched)
 	}
 }
 

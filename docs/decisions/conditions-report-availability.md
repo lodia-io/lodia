@@ -47,4 +47,4 @@ Decided 2026-10-30.
   Tenant does it with `standing`, in its own `tenant.go`.
 - `internal/contract/names.go` — `Refusals`, the reasons that stand for one.
 - `internal/controller/lifecycle/lifecycle.go` — what `Ready` is made of, and in which order.
-  `TestReadyStaysTrueWhileTheWritersTakeAChangeUp` and `TestReadyTrueTakesTheFirstRefusalAmongItsInputs` hold it.
+  `TestReadyFollowsTheReadinessConditions` and `TestReadyTrueTakesTheFirstRefusalAmongItsInputs` hold it.

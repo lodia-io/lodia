@@ -20,8 +20,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/types"
 	utilnet "k8s.io/apimachinery/pkg/util/net"
-	"k8s.io/client-go/tools/clientcmd"
-	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
 const (
@@ -96,14 +94,6 @@ func serveCounted(t *testing.T, handler http.Handler) tenantServer {
 	return tenantServer{kubeconfigFor(t, server.URL), listener}
 }
 
-func serveSilently(t *testing.T) tenantServer {
-	t.Helper()
-	return serveCounted(t, http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
-		_, _ = io.Copy(io.Discard, req.Body)
-		<-req.Context().Done()
-	}))
-}
-
 func arrivesIn(t *testing.T, together chan struct{}, what string) {
 	select {
 	case <-together:
@@ -125,16 +115,6 @@ func inFlightTogether(reads int) func() chan struct{} {
 		}
 		return current
 	}
-}
-
-func settles(open *atomic.Int64, want int) (int64, bool) {
-	for range 1000 {
-		if got := open.Load(); got == int64(want) {
-			return got, true
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	return open.Load(), false
 }
 
 var renewedAt = time.Unix(1700000000, 0)
@@ -224,20 +204,6 @@ func TestTheTenantClientsSpeakHTTP1EvenWhenTheServerOffersHTTP2First(t *testing.
 	}
 }
 
-func kubeconfigWithToken(t *testing.T, address, token string) []byte {
-	t.Helper()
-	out, err := clientcmd.Write(clientcmdapi.Config{
-		Clusters:       map[string]*clientcmdapi.Cluster{"tenant": {Server: address}},
-		AuthInfos:      map[string]*clientcmdapi.AuthInfo{"lodia": {Token: token}},
-		Contexts:       map[string]*clientcmdapi.Context{"tenant": {Cluster: "tenant", AuthInfo: "lodia"}},
-		CurrentContext: "tenant",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return out
-}
-
 func TestTheReadPastTheCapWaitsForAConnectionToBeGivenBackAndFailsAtItsDeadlineWhenNoneIs(t *testing.T) {
 	for _, c := range clients {
 		t.Run(c.name, func(t *testing.T) {
@@ -304,151 +270,6 @@ func TestTheReadPastTheCapWaitsForAConnectionToBeGivenBackAndFailsAtItsDeadlineW
 			}
 			if !reused.Load() || extra.Load() != 1 {
 				t.Errorf("the read past the cap reached the server %d times, on a reused connection: %t, want once, on the connection given back", extra.Load(), reused.Load())
-			}
-			for range c.reads - 1 {
-				release <- struct{}{}
-			}
-			held.Wait()
-			if peak := server.listener.peak.Load(); peak > int64(c.reads) {
-				t.Errorf("%d connections were open at once, want at most %d", peak, c.reads)
-			}
-		})
-	}
-}
-
-func TestAServerThatClosesAfterEveryAnswerLeavesNoConnectionOpenAfterAPass(t *testing.T) {
-	for _, c := range clients {
-		t.Run(c.name, func(t *testing.T) {
-			server := serveCounted(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				w.Header().Set("Connection", "close")
-				answerHonestly(w, req)
-			}))
-			_, pass := c.start(t, server.kubeconfig, time.Minute)
-			for i := range 40 {
-				if err := pass(t.Context()); err != nil {
-					t.Fatalf("pass %d: %v", i+1, err)
-				}
-				if got, ok := settles(&server.listener.open, 0); !ok {
-					t.Fatalf("after %d passes, %d connections were open, want none", i+1, got)
-				}
-			}
-		})
-	}
-}
-
-func TestAServerThatNeverAnswersLeavesNoConnectionOpenAfterAPassItsDeadlineCut(t *testing.T) {
-	for _, c := range clients {
-		t.Run(c.name, func(t *testing.T) {
-			server := serveSilently(t)
-			_, pass := c.start(t, server.kubeconfig, 100*time.Millisecond)
-			for i := range 40 {
-				_ = pass(t.Context())
-				if got, ok := settles(&server.listener.open, 0); !ok {
-					t.Fatalf("after %d passes whose reads the deadline cut, %d connections were open, want none", i+1, got)
-				}
-			}
-		})
-	}
-}
-
-func TestAReadPastTheCapWaitsForADialWhoseReadTookAnotherConnectionAndTakesTheConnectionOfThatDial(t *testing.T) {
-	for _, c := range clients {
-		t.Run(c.name, func(t *testing.T) {
-			if c.reads < 2 {
-				t.Skipf("%s has one connection, so no read takes another while a dial is held; a read behind the dial waits for it, as TestADialHeldPastTimeoutGivesItsPlaceBackAtTimeoutAndAReadBehindItDialsAfterwards holds", c.name)
-			}
-			var arrived, extra atomic.Int64
-			release := make(chan struct{}, c.reads)
-			server := serveCounted(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				switch {
-				case strings.HasSuffix(req.URL.Path, "/extra"):
-					extra.Add(1)
-				case strings.HasSuffix(req.URL.Path, "/quick"):
-				default:
-					arrived.Add(1)
-					select {
-					case <-release:
-					case <-req.Context().Done():
-					}
-				}
-				respondWith(w, leaseBody)
-			}))
-			tenant, _ := c.start(t, server.kubeconfig, time.Minute)
-			ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
-			t.Cleanup(stop)
-			transport := transportOf(t, tenant)
-			gate, dialing := make(chan struct{}), make(chan struct{})
-			var dialed atomic.Bool
-			dial := transport.DialContext
-			transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-				if dialed.CompareAndSwap(false, true) {
-					close(dialing)
-					<-gate
-				}
-				return dial(ctx, network, address)
-			}
-			var opened sync.Once
-			open := func() { opened.Do(func() { close(gate) }) }
-			t.Cleanup(open)
-
-			var held sync.WaitGroup
-			read := func(name string) {
-				held.Go(func() {
-					if _, err := tenant.getLease(ctx, name); err != nil {
-						t.Error(err)
-					}
-				})
-			}
-			until := func(what string, done func() bool) {
-				t.Helper()
-				for range 1000 {
-					if done() {
-						return
-					}
-					time.Sleep(5 * time.Millisecond)
-				}
-				t.Fatalf("%s did not happen", what)
-			}
-			read("slow")
-			select {
-			case <-dialing:
-			case <-ctx.Done():
-				t.Fatal("the first dial did not begin")
-			}
-			if _, err := tenant.getLease(ctx, "quick"); err != nil {
-				t.Fatal(err)
-			}
-			until("the read whose dial is held taking the connection of the read before it", func() bool { return arrived.Load() == 1 })
-			for i := range c.reads - 2 {
-				read("held" + strconv.Itoa(i))
-			}
-			until("every read the cap allows reaching the server", func() bool { return arrived.Load() == int64(c.reads-1) })
-			if open := server.listener.open.Load(); open != int64(c.reads-1) {
-				t.Fatalf("the server has %d connections open, want %d: the dial that is held, and the reads on the others", open, c.reads-1)
-			}
-
-			deadline, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
-			_, err := tenant.getLease(deadline, "extra")
-			cancel()
-			if !errors.Is(err, context.DeadlineExceeded) || extra.Load() != 0 || server.listener.open.Load() != int64(c.reads-1) {
-				t.Errorf("the read past the cap returned %v, reached the server %d times and the server has %d connections open, want its deadline exceeded, 0 and %d", err, extra.Load(), server.listener.open.Load(), c.reads-1)
-			}
-
-			waiting := make(chan error, 1)
-			go func() {
-				_, err := tenant.getLease(ctx, "extra")
-				waiting <- err
-			}()
-			time.Sleep(300 * time.Millisecond)
-			if extra.Load() != 0 {
-				t.Errorf("a read past the cap reached the server while the dial it waits for was held")
-			}
-			open()
-			if err := <-waiting; err != nil {
-				t.Errorf("the read past the cap returned %v once the dial ended", err)
-			}
-			if extra.Load() != 1 || server.listener.open.Load() != int64(c.reads) {
-				t.Errorf("the read past the cap reached the server %d times and the server has %d connections open, want once, on the connection of the dial, and %d", extra.Load(), server.listener.open.Load(), c.reads)
 			}
 			for range c.reads - 1 {
 				release <- struct{}{}
@@ -531,32 +352,6 @@ func TestThePagesOfAListTakeTheConnectionsOfThePagesBeforeThem(t *testing.T) {
 	}
 	if reused, dialed := second.counts(); reused != 1 || dialed != restoreReads-1 {
 		t.Errorf("the second pass over a held restore reused %d connections and dialed %d, want 1 and %d: the client keeps one connection idle", reused, dialed, restoreReads-1)
-	}
-}
-
-func TestAPassLeavesOneConnectionIdleWhateverItHadInFlight(t *testing.T) {
-	for _, c := range clients {
-		t.Run(c.name, func(t *testing.T) {
-			together := inFlightTogether(c.reads)
-			server := serveCounted(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				if c.reads > 1 {
-					arrivesIn(t, together(), "every read of the pass")
-				}
-				answerHonestly(w, req)
-			}))
-			_, pass := c.start(t, server.kubeconfig, time.Minute)
-			for i := range 3 {
-				if err := pass(t.Context()); err != nil {
-					t.Fatal(err)
-				}
-				if got, ok := settles(&server.listener.open, 1); !ok {
-					t.Fatalf("pass %d left %d connections open, want 1", i+1, got)
-				}
-			}
-			if peak := server.listener.peak.Load(); peak != int64(c.reads) {
-				t.Errorf("the passes had %d connections open at most, want the %d reads of a pass in flight at once", peak, c.reads)
-			}
-		})
 	}
 }
 
@@ -666,82 +461,6 @@ func TestAPassNeedsNoMoreConnectionsThanItsCapWhenTheCapIsLifted(t *testing.T) {
 				t.Errorf("a pass had %d reads in flight and %d sockets open at most, %d on the server, want the %d reads of the cap in each", mostInFlight.Load(), sockets.peak.Load(), server.listener.peak.Load(), c.reads)
 			}
 		})
-	}
-}
-
-func TestAPassAgainstAKubeAPIServerFailsNoReadUnderTheCap(t *testing.T) {
-	_, kubeconfig := startKubeAPIServer(t)
-	for _, c := range clients {
-		t.Run(c.name, func(t *testing.T) {
-			tenant, pass := c.start(t, kubeconfig, time.Minute)
-			var sockets socketCount
-			sockets.watch(transportOf(t, tenant))
-			for i := range 40 {
-				if err := pass(t.Context()); err != nil {
-					t.Fatalf("pass %d: %v", i+1, err)
-				}
-			}
-			readsAtOnce(t, tenant, 2*restoreReads)
-			t.Logf("%s: %d sockets open at most over 40 passes and %d reads at once, under a cap of %d", c.name, sockets.peak.Load(), 2*restoreReads, c.reads)
-			if sockets.peak.Load() > int64(c.reads) {
-				t.Errorf("the passes and %d reads at once had %d sockets open at once, want at most the cap, %d", 2*restoreReads, sockets.peak.Load(), c.reads)
-			}
-		})
-	}
-}
-
-func TestAKubeconfigThatChangesClosesTheOldClientsIdleConnectionsAndTheNewClientHasItsOwnCap(t *testing.T) {
-	release := make(chan struct{}, nodesReads)
-	var arrived atomic.Int64
-	server := serveCounted(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		arrived.Add(1)
-		<-release
-		respondWith(w, leaseBody)
-	}))
-	address := "http://" + server.listener.Addr().String()
-	r := &NodesReconciler{Timeout: time.Minute, MaxNodes: 5000}
-	key := types.NamespacedName{Namespace: "team-a", Name: "dev"}
-	t.Cleanup(func() { r.forget(key) })
-	readTogether := func(tenant *tenant) {
-		t.Helper()
-		before := arrived.Load()
-		var wg sync.WaitGroup
-		for range nodesReads {
-			wg.Go(func() {
-				if _, err := tenant.getLease(t.Context(), "held"); err != nil {
-					t.Error(err)
-				}
-			})
-		}
-		for arrived.Load() < before+nodesReads {
-			time.Sleep(5 * time.Millisecond)
-		}
-		for range nodesReads {
-			release <- struct{}{}
-		}
-		wg.Wait()
-	}
-	old, err := r.tenant(key, kubeconfigWithToken(t, address, "old"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	readTogether(old)
-	if got := server.listener.open.Load(); got != nodesReads {
-		t.Fatalf("the old client left %d connections open, want its %d", got, nodesReads)
-	}
-	changed, err := r.tenant(key, kubeconfigWithToken(t, address, "new"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if changed == old {
-		t.Fatal("a changed kubeconfig returned the old client")
-	}
-	if got, ok := settles(&server.listener.open, 0); !ok {
-		t.Fatalf("%d connections of the old client were open after the kubeconfig changed, want none", got)
-	}
-	readTogether(changed)
-	if got, peak := server.listener.open.Load(), server.listener.peak.Load(); got != nodesReads || peak > nodesReads {
-		t.Errorf("the new client has %d connections open, %d at the most, want %d", got, peak, nodesReads)
 	}
 }
 

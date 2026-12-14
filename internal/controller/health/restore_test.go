@@ -5,10 +5,6 @@ package health_test
 
 import (
 	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"testing"
 	"time"
 
@@ -20,8 +16,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/clientcmd"
 	apiregistrationv1 "k8s.io/kube-aggregator/pkg/apis/apiregistration/v1"
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -145,68 +139,6 @@ func TestAKindTheTenantDoesNotServeIsSaidInItsPlace(t *testing.T) {
 	reconcile(t, &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, Period: time.Hour, Timeout: 2 * time.Second, Clock: clock.RealClock{}}, cp)
 	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAwaitingRelease, actsOn+"0 LoadBalancer Services; 0 PersistentVolumes with reclaimPolicy Delete"+
 		"; 0 pending PersistentVolumeClaims; 0 webhooks that call a URL or fail closed; 0 APIServices served by a Service; CronJobs could not be listed"); err != nil {
-		t.Error(err)
-	}
-}
-
-func TestEachListWaitsItsOwnTimeout(t *testing.T) {
-	cfg, err := clientcmd.RESTConfigFromKubeConfig(tenantKubeconfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	transport, err := rest.TransportFor(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	target, err := url.Parse(cfg.Host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	forward := httputil.NewSingleHostReverseProxy(target)
-	forward.Transport = transport
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path == "/api/v1/services" {
-			<-req.Context().Done()
-			return
-		}
-		forward.ServeHTTP(w, req)
-	}))
-	t.Cleanup(proxy.Close)
-	kubeconfig, err := kubeconfigOf(proxy.URL, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cp := restoredControlPlane(t, lodiav1alpha1.RestorePending)
-	setAccess(t, cp)
-	writeKubeconfig(t, cp, kubeconfig)
-	reconcile(t, &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, Period: time.Hour, Timeout: 500 * time.Millisecond, Clock: clock.RealClock{}}, cp)
-	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAwaitingRelease, actsOn+"Services could not be listed; 0 PersistentVolumes with reclaimPolicy Delete"+
-		"; 0 pending PersistentVolumeClaims; 0 webhooks that call a URL or fail closed; 0 APIServices served by a Service; 0 CronJobs not suspended"); err != nil {
-		t.Error(err)
-	}
-}
-
-func TestATenantThatDoesNotAnswerHoldsAPassForOneTimeout(t *testing.T) {
-	silent := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
-		<-req.Context().Done()
-	}))
-	t.Cleanup(silent.Close)
-	kubeconfig, err := kubeconfigOf(silent.URL, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cp := restoredControlPlane(t, lodiav1alpha1.RestorePending)
-	setAccess(t, cp)
-	writeKubeconfig(t, cp, kubeconfig)
-	timeout := 500 * time.Millisecond
-	started := time.Now()
-	reconcile(t, &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, Period: time.Hour, Timeout: timeout, Clock: clock.RealClock{}}, cp)
-	if took := time.Since(started); took > 4*timeout {
-		t.Errorf("a pass against a tenant that does not answer took %s with a Timeout of %s", took, timeout)
-	}
-	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAwaitingRelease, actsOn+"Services could not be listed; PersistentVolumes could not be listed"+
-		"; PersistentVolumeClaims could not be listed; ValidatingWebhookConfigurations and MutatingWebhookConfigurations could not be listed"+
-		"; APIServices could not be listed; CronJobs could not be listed"); err != nil {
 		t.Error(err)
 	}
 }

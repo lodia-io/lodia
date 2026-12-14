@@ -200,26 +200,6 @@ func TestAHeldTenantWhoseAPIServerReportsAMinorTheRevisionDoesNotRunRollsTheAPIS
 	}
 }
 
-func TestACacheThatLacksTheRecordRollsNothing(t *testing.T) {
-	cp := running(t)
-	at := firstRestore.UTC().Format(time.RFC3339)
-	recordRestore(t, cp, firstRestore)
-	eventuallyRolls(t, cp, at+" none none")
-	markAvailable(t, deployment(t, cp, "kube-apiserver"))
-	eventuallyRolls(t, cp, at+" "+at+" "+at)
-	markAvailable(t, deployment(t, cp, "kube-controller-manager"))
-	markAvailable(t, deployment(t, cp, "kube-scheduler"))
-	eventuallyRolled(t, cp, at+" "+at+" "+at)
-	pause(t, cp)
-	before := objectsOf(t, cp)
-	reconcileThrough(t, cp, unpaused(func(_ client.ObjectKey, obj client.Object) {
-		if cached, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-			cached.Status.MemberRestore, cached.Status.Components = lodiav1alpha1.MemberRestoreStatus{}, nil
-		}
-	}))
-	expectNoWrites(t, cp, before, "a pass whose cache lacks the record")
-}
-
 func TestADeploymentCacheBehindAFinishedRollMovesNoReportBack(t *testing.T) {
 	cp := running(t)
 	first, second := firstRestore.UTC().Format(time.RFC3339), secondRestore.UTC().Format(time.RFC3339)

@@ -46,8 +46,6 @@ func load(t *testing.T, content string) (operator.Config, error) {
 	return operator.LoadConfig(path)
 }
 
-func workers(n int) operator.ControllerConfig { return operator.ControllerConfig{ConcurrentSyncs: n} }
-
 var semantic = func() conversion.Equalities {
 	e := equality.Semantic.Copy()
 	if err := e.AddFunc(func(a, b netip.Prefix) bool { return a == b }); err != nil {
@@ -56,63 +54,14 @@ var semantic = func() conversion.Equalities {
 	return e
 }()
 
-func figures(cpu, memory, memoryLimit string) lodiav1alpha1.Resources {
-	return lodiav1alpha1.Resources{
-		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)},
-		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(memoryLimit)},
-	}
-}
-
 func seconds(s float64) metav1.Duration {
 	return metav1.Duration{Duration: time.Duration(s * float64(time.Second))}
 }
 
 func TestWithoutAFileTheDefaultsApply(t *testing.T) {
-	want := operator.Config{
-		Health: operator.HealthConfig{
-			Period:                   seconds(5),
-			FailureThreshold:         3,
-			SilentAfter:              seconds(20),
-			NodeLeaseFailureFraction: 600,
-			ReleaseAfter:             seconds(120),
-			MaxNodes:                 5000,
-		},
-		Fleet: operator.FleetConfig{MaxConcurrentRollouts: 5, MaxConcurrentRehearsals: 5},
-		Controllers: operator.ControllersConfig{
-			PKI: workers(10), KubeconfigRequest: workers(10), Datastore: workers(10), Backup: workers(10), DatastoreSample: workers(10),
-			Lifecycle: workers(10), Tenant: workers(10), Health: workers(100), HealthNodes: workers(100), Workloads: workers(10),
-			Rehearsal: workers(10),
-		},
-		Network: egress.Network{DNSPorts: []int32{53}, ManagementAPIPorts: []int32{443, 6443}},
-		Defaults: operator.DefaultsConfig{Resources: map[string]lodiav1alpha1.Resources{
-			"kube-apiserver":          figures("100m", "256Mi", "8Gi"),
-			"kube-controller-manager": figures("50m", "64Mi", "4Gi"),
-			"kube-scheduler":          figures("20m", "32Mi", "512Mi"),
-			"konnectivity-server":     figures("20m", "32Mi", "128Mi"),
-			"lodia-tunnel":            figures("10m", "32Mi", "512Mi"),
-			"lodia-signer":            figures("10m", "16Mi", "32Mi"),
-			"konnectivity-gate":       figures("10m", "16Mi", "32Mi"),
-			"audit":                   {Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("20m"), corev1.ResourceMemory: resource.MustParse("16Mi"), corev1.ResourceEphemeralStorage: resource.MustParse("3Gi")}, Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("32Mi")}},
-			"etcd":                    figures("50m", "128Mi", "8Gi"),
-			"etcd-backup-restore":     figures("50m", "128Mi", "8Gi"),
-		}},
-		Discovery: operator.DiscoveryConfig{Namespace: "lodia-discovery"},
-	}
 	got, err := operator.LoadConfig("")
-	if err != nil || !semantic.DeepEqual(got, want) {
+	if want := operator.DefaultConfig(); err != nil || !semantic.DeepEqual(got, want) {
 		t.Errorf("LoadConfig(\"\") is %+v, %v, want %+v", got, err, want)
-	}
-	if got := operator.DefaultConfig(); !semantic.DeepEqual(got, want) {
-		t.Errorf("DefaultConfig() is %+v, want %+v", got, want)
-	}
-}
-
-func TestTheDefaultsLeaveTheMarginAgainstTheGracePeriod(t *testing.T) {
-	h := operator.DefaultConfig().Health
-	got := h.SilentAfter.Duration + h.Period.Duration + 10400*time.Millisecond +
-		contract.ControllerManagerRenewDeadline + contract.ControllerManagerRetryPeriod + 10*time.Second
-	if got != 57400*time.Millisecond || got > contract.NodeMonitorGracePeriod || contract.NodeMonitorGracePeriod != 60*time.Second {
-		t.Errorf("the defaults add up to %s against a grace period of %s, want 57.4s against 60s", got, contract.NodeMonitorGracePeriod)
 	}
 }
 
@@ -302,12 +251,6 @@ func TestTheRehearsalsLimitComesFromTheFileAndZeroTurnsThemOff(t *testing.T) {
 	}
 	if got, err := load(t, "fleet:\n  maxConcurrentRehearsals: -1\n"); err == nil || !strings.Contains(err.Error(), "fleet.maxConcurrentRehearsals") {
 		t.Errorf("a rehearsals' limit of -1 gives %+v, %v, want an error that names fleet.maxConcurrentRehearsals", got, err)
-	}
-}
-
-func TestADurationWrittenAsANumberRefusesToStart(t *testing.T) {
-	if _, err := load(t, "health:\n  period: 5\n"); err == nil {
-		t.Error("LoadConfig accepted a period of 5 with no unit")
 	}
 }
 

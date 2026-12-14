@@ -42,7 +42,7 @@ func TestHealthNodesReadsLodiasKubeconfigThroughItsCopyAndSendsNothingElse(t *te
 	r := nodesReconciler(clocktesting.NewFakePassiveClock(time.Now().Truncate(time.Second)))
 	r.Reader, r.Secrets = live, copies
 	sample(t, r, cp)
-	expectNodes(t, cp, nodesOf(1, 1, 0, "v1.35.0"))
+	expectNodes(t, cp, nodesOf(1, 1, "v1.35.0"))
 	if got, want := *copied, []string{lodiav1alpha1.LodiaKubeconfigSecret.Name(cp.Name)}; !slices.Equal(got, want) {
 		t.Errorf("the pass read the Secrets %v through the copies, want %v", got, want)
 	}

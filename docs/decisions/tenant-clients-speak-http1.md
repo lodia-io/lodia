@@ -36,5 +36,5 @@ Decided 2026-11-14.
 ## Code
 
 - `internal/tenantclient/client.go`, `bounded.go` — the transport, with the reason at each setting.
-- `internal/controller/health/cap_internal_test.go` — the cap against a server that offers HTTP/2 first.
-- `internal/controller/health/settings_internal_test.go` — the redirect, the gzip answer and the slow dial.
+- `internal/controller/health/cap_internal_test.go` — HTTP/1 against a server that offers HTTP/2 first, and the cap.
+- `internal/controller/health/settings_internal_test.go` — the compression, the redirect and the handshake.

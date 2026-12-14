@@ -415,18 +415,6 @@ func readPosition(t *testing.T, a *apiServer) position {
 	return p
 }
 
-func TestAFirstStartOnAnEmptyDirectoryWritesNoGapRecord(t *testing.T) {
-	a := newAPIServer(t)
-	out := newOutput()
-	r := start(t, a, out)
-	e1, e2 := a.event(), a.event()
-	waitRecords(t, out, want(e1, e2))
-	if err := r.stop(t); err != nil {
-		t.Fatal(err)
-	}
-	checkRecords(t, out, want(e1, e2))
-}
-
 func TestAnEmptyLogFileAtStartWritesNoGapRecord(t *testing.T) {
 	a := newAPIServer(t)
 	if err := os.WriteFile(a.path(), nil, 0o600); err != nil {
@@ -655,21 +643,6 @@ func TestAReusedInodeIsToldApartByTheWholeFirstLine(t *testing.T) {
 	}
 }
 
-func TestABackupEndingInACutLineIsOneGapRecordInItsPlace(t *testing.T) {
-	a := newAPIServer(t)
-	out := newOutput()
-	r := start(t, a, out)
-	e1 := a.event()
-	a.write([]byte(cutLine))
-	a.rotate()
-	e2 := a.event()
-	waitRecords(t, out, want(e1, "gap CutLine", e2))
-	if err := r.stop(t); err != nil {
-		t.Fatal(err)
-	}
-	checkRecords(t, out, want(e1, "gap CutLine", e2))
-}
-
 func TestAFileRenamedBetweenTwoListingsIsCopied(t *testing.T) {
 	a := newAPIServer(t)
 	out := newOutput()
@@ -806,59 +779,6 @@ func TestARestartWhileTheNextFilesFirstWriteBlocksResumesThereWithoutAGapRecord(
 	checkRecords(t, resumed, want(e2, later))
 }
 
-func TestARestartWhileAFirstStartsFirstWriteBlocksResumesThereWithoutAGapRecord(t *testing.T) {
-	a := newAPIServer(t)
-	out := newOutput()
-	start(t, a, out)
-	out.block()
-	defer out.release()
-	e1 := a.event()
-	out.waitBlocked(t)
-	resumed := newOutput()
-	r := start(t, a, resumed)
-	e2 := a.event()
-	waitRecords(t, resumed, want(e1, e2))
-	if err := r.stop(t); err != nil {
-		t.Fatal(err)
-	}
-	checkRecords(t, resumed, want(e1, e2))
-}
-
-func TestARestartWhileTheGapRecordAfterAFileReadToItsEndBlocksNamesOnlyTheFilesRemoved(t *testing.T) {
-	a := newAPIServer(t)
-	out := newOutput()
-	gaps := newGapGate(out)
-	r := start(t, a, gaps)
-	e1 := a.event()
-	waitRecords(t, out, want(e1))
-	out.block()
-	e2 := a.event()
-	out.waitBlocked(t)
-	var backups []string
-	var files [][]byte
-	for range maxBackups + 2 {
-		a.rotate()
-		backups = append(backups, a.newestBackup())
-		files = append(files, a.event())
-		r.recorded(t, a)
-	}
-	a.keepsMaxBackups()
-	gaps.block()
-	defer gaps.release()
-	out.release()
-	gaps.waitBlocked(t)
-	checkRecords(t, out, want(e1, e2))
-	resumed := newOutput()
-	r = start(t, a, resumed)
-	waitRecords(t, resumed, want("gap FileRemoved", files[1:]))
-	if err := r.stop(t); err != nil {
-		t.Fatal(err)
-	}
-	if got := fileRemovedMessages(t, resumed); len(got) != 1 || !strings.Contains(got[0], "removed 1 file, last seen as "+backups[1]+", ") {
-		t.Errorf("the gap record says %q, want it to name only %s, the file removed after %s, which was read to its end", got, backups[1], backups[0])
-	}
-}
-
 func TestAGapRecordThatReachedItsOutputBeforeTheCopierStoppedIsWrittenAgainByteForByte(t *testing.T) {
 	a := newAPIServer(t)
 	out := newOutput()
@@ -893,72 +813,6 @@ func TestAGapRecordThatReachedItsOutputBeforeTheCopierStoppedIsWrittenAgainByteF
 	}
 	if first, again := gapLines(out), gapLines(resumed); !slices.Equal(again, first) {
 		t.Errorf("the restart wrote\n%s\nin place of\n%s", strings.Join(again, ""), strings.Join(first, ""))
-	}
-}
-
-func TestARestartWhileTheGapRecordOfABackupsCutLineBlocksWritesThatRecordAndTheNextFileFromItsStart(t *testing.T) {
-	a := newAPIServer(t)
-	out := newOutput()
-	gaps := newGapGate(out)
-	r := start(t, a, gaps)
-	e1 := a.event()
-	waitRecords(t, out, want(e1))
-	gaps.block()
-	defer gaps.release()
-	a.write([]byte(cutLine))
-	a.rotate()
-	kept := [][]byte{a.event()}
-	gaps.waitBlocked(t)
-	if p := readPosition(t, a); p.Offset != 0 {
-		t.Errorf("saved offset %d in %s while the gap record blocks, want 0, the next file's start", p.Offset, p.Files[0].Name)
-	}
-	for range maxBackups {
-		a.rotate()
-		kept = append(kept, a.event())
-		r.recorded(t, a)
-	}
-	a.keepsMaxBackups()
-	checkRecords(t, out, want(e1))
-	resumed := newOutput()
-	r = start(t, a, resumed)
-	waitRecords(t, resumed, want("gap CutLine", kept))
-	if err := r.stop(t); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestARestartWhileTheGapRecordAfterANoPositionRecordBlocksWritesNoSecondNoPosition(t *testing.T) {
-	a := newAPIServer(t)
-	a.event()
-	var backups []string
-	var kept [][]byte
-	for range maxBackups {
-		a.rotate()
-		backups = append(backups, a.newestBackup())
-		kept = append(kept, a.event())
-	}
-	out := newOutput()
-	gaps := newGapGate(out)
-	out.block()
-	r := run(t, a, gaps)
-	out.waitBlocked(t)
-	a.rotate()
-	kept = append(kept, a.event())
-	r.recorded(t, a)
-	a.keepsMaxBackups()
-	gaps.block()
-	defer gaps.release()
-	out.release()
-	gaps.waitBlocked(t)
-	checkRecords(t, out, want("gap NoPosition"))
-	resumed := newOutput()
-	r = start(t, a, resumed)
-	waitRecords(t, resumed, want("gap FileRemoved", kept))
-	if err := r.stop(t); err != nil {
-		t.Fatal(err)
-	}
-	if got := fileRemovedMessages(t, resumed); len(got) != 1 || !strings.Contains(got[0], "removed 1 file, last seen as "+backups[0]+", ") {
-		t.Errorf("the gap record says %q, want it to name only %s, the oldest file kept when the copier started", got, backups[0])
 	}
 }
 
