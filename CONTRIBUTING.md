@@ -32,6 +32,8 @@ CI runs `make verify`, `make e2e`, `make e2e-ha`, `make e2e-restore`, `make e2e-
 To add or change a case, edit the alert's function in `test/rules/cases_test.go`, run `go test ./test/rules/ -update` and commit the file it rewrites.
 `go test ./test/rules/` fails when the committed file differs from what the cases generate.
 
+A test is for a fault that no other test notices: make the fault, see the test red, and take the fault back ([decision](docs/decisions/a-test-is-for-a-fault.md)).
+
 To run a commit that is no release, build its images and install the chart from the tree:
 
 ```sh
