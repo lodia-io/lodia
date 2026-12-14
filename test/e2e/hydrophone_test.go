@@ -7,6 +7,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/xml"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,4 +35,32 @@ func runHydrophone(ctx context.Context, t *testing.T, access *tenantAccess, outp
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func passedSpecs(t *testing.T, file string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report struct {
+		Suites []struct {
+			Cases []struct {
+				Name   string `xml:"name,attr"`
+				Status string `xml:"status,attr"`
+			} `xml:"testcase"`
+		} `xml:"testsuite"`
+	}
+	if err := xml.Unmarshal(raw, &report); err != nil {
+		t.Fatalf("%s: %v", file, err)
+	}
+	var passed []string
+	for _, suite := range report.Suites {
+		for _, c := range suite.Cases {
+			if spec, ok := strings.CutPrefix(c.Name, "[It] "); ok && c.Status == "passed" {
+				passed = append(passed, spec)
+			}
+		}
+	}
+	return passed
 }

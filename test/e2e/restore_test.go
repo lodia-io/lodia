@@ -15,11 +15,9 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
-	"encoding/xml"
 	"fmt"
 	"maps"
 	"net/http"
-	"os"
 	"path"
 	"path/filepath"
 	"reflect"
@@ -875,34 +873,6 @@ func etcdValue(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s clien
 		t.Fatalf("Etcd %s holds %d values under %s", etcd.Name, len(got.Kvs), etcdKey)
 	}
 	return got.Kvs[0].GetValue()
-}
-
-func passedSpecs(t *testing.T, file string) []string {
-	t.Helper()
-	raw, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var report struct {
-		Suites []struct {
-			Cases []struct {
-				Name   string `xml:"name,attr"`
-				Status string `xml:"status,attr"`
-			} `xml:"testcase"`
-		} `xml:"testsuite"`
-	}
-	if err := xml.Unmarshal(raw, &report); err != nil {
-		t.Fatalf("%s: %v", file, err)
-	}
-	var passed []string
-	for _, suite := range report.Suites {
-		for _, c := range suite.Cases {
-			if spec, ok := strings.CutPrefix(c.Name, "[It] "); ok && c.Status == "passed" {
-				passed = append(passed, spec)
-			}
-		}
-	}
-	return passed
 }
 
 func writeSourceData(ctx context.Context, t *testing.T, c client.Client) map[string]client.Object {
