@@ -1343,11 +1343,13 @@ spec:
                     properties:
                       begin:
                         description: begin is HH:MM.
+                        maxLength: 5
                         minLength: 1
                         pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
                         type: string
                       end:
                         description: end is HH:MM.
+                        maxLength: 5
                         minLength: 1
                         pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
                         type: string

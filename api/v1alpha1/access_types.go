@@ -208,34 +208,42 @@ type BackupSnapshotLocation struct {
 type StoreSecretFields struct {
 	// endpoint is S3's deprecated endpoint key.
 	// +optional
+	// +kubebuilder:validation:MaxLength=2048
 	Endpoint *string `json:"endpoint,omitempty"`
 
 	// region is S3's, which picks the partition, and with it the bucket of that name.
 	// +optional
+	// +kubebuilder:validation:MaxLength=2048
 	Region *string `json:"region,omitempty"`
 
 	// storageAPIEndpoint is GCS's deprecated endpoint key.
 	// +optional
+	// +kubebuilder:validation:MaxLength=2048
 	StorageAPIEndpoint *string `json:"storageAPIEndpoint,omitempty"`
 
 	// storageAccount is the ABS account.
 	// +optional
+	// +kubebuilder:validation:MaxLength=2048
 	StorageAccount *string `json:"storageAccount,omitempty"`
 
 	// domain is ABS's deprecated domain key.
 	// +optional
+	// +kubebuilder:validation:MaxLength=2048
 	Domain *string `json:"domain,omitempty"`
 
 	// authURL is Swift's Keystone, whose catalog names the store.
 	// +optional
+	// +kubebuilder:validation:MaxLength=2048
 	AuthURL *string `json:"authURL,omitempty"`
 
 	// tenantName is the Swift project, whose account holds the containers.
 	// +optional
+	// +kubebuilder:validation:MaxLength=2048
 	TenantName *string `json:"tenantName,omitempty"`
 
 	// domainName is the Keystone domain of the Swift project.
 	// +optional
+	// +kubebuilder:validation:MaxLength=2048
 	DomainName *string `json:"domainName,omitempty"`
 }
 

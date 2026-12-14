@@ -250,31 +250,39 @@ spec:
                       authURL:
                         description: authURL is Swift's Keystone, whose catalog names
                           the store.
+                        maxLength: 2048
                         type: string
                       domain:
                         description: domain is ABS's deprecated domain key.
+                        maxLength: 2048
                         type: string
                       domainName:
                         description: domainName is the Keystone domain of the Swift
                           project.
+                        maxLength: 2048
                         type: string
                       endpoint:
                         description: endpoint is S3's deprecated endpoint key.
+                        maxLength: 2048
                         type: string
                       region:
                         description: region is S3's, which picks the partition, and
                           with it the bucket of that name.
+                        maxLength: 2048
                         type: string
                       storageAPIEndpoint:
                         description: storageAPIEndpoint is GCS's deprecated endpoint
                           key.
+                        maxLength: 2048
                         type: string
                       storageAccount:
                         description: storageAccount is the ABS account.
+                        maxLength: 2048
                         type: string
                       tenantName:
                         description: tenantName is the Swift project, whose account
                           holds the containers.
+                        maxLength: 2048
                         type: string
                     type: object
                   prefix:
