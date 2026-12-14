@@ -38,6 +38,8 @@ func held(t *testing.T) (client.Reader, *lodiav1alpha1.ControlPlane) {
 				EtcdServers:  []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team-a.svc", Port: 2379}},
 				RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(1)), ReadyReplicas: new(int32(1))},
 			},
+			Snapshots: lodiav1alpha1.SnapshotLocation{Provider: "S3", Bucket: "snapshots", Prefix: "team-a/controlplanes/dev"},
+			Rehearsal: lodiav1alpha1.RehearsalStatus{Version: "v1.38.0"},
 			Restore: lodiav1alpha1.RestoreStatus{
 				BackupRef:      lodiav1alpha1.UIDReference{Name: "a-1", UID: "5e1f7c3a-0000-4000-8000-000000000003"},
 				SourceRef:      lodiav1alpha1.UIDReference{Name: "a", UID: "5e1f7c3a-0000-4000-8000-000000000004"},
@@ -97,6 +99,9 @@ func TestDatastoreTakesTheAPIServersStatusAndReturnsItsResourceVersionApart(t *t
 	}
 	if !equality.Semantic.DeepEqual(cp.Status.Datastore, server.Status.Datastore) || !equality.Semantic.DeepEqual(cp.Status.Restore, server.Status.Restore) || !equality.Semantic.DeepEqual(cp.Status.MemberRestore, server.Status.MemberRestore) || !equality.Semantic.DeepEqual(cp.Status.Components, server.Status.Components) {
 		t.Errorf("status.datastore %+v, status.restore %+v, status.memberRestore %+v and status.components %+v, want the API server's %+v, %+v, %+v and %+v", cp.Status.Datastore, cp.Status.Restore, cp.Status.MemberRestore, cp.Status.Components, server.Status.Datastore, server.Status.Restore, server.Status.MemberRestore, server.Status.Components)
+	}
+	if cp.Status.Snapshots != server.Status.Snapshots {
+		t.Errorf("status.snapshots %+v, want the API server's %+v", cp.Status.Snapshots, server.Status.Snapshots)
 	}
 	for _, c := range []struct {
 		conditionType string
@@ -209,6 +214,9 @@ func TestRehearsalTakesTheAPIServersStatus(t *testing.T) {
 	cp := cachedAs(server.UID)
 	if err := live.Rehearsal(t.Context(), reader, cp); err != nil {
 		t.Fatal(err)
+	}
+	if cp.Status.Rehearsal != server.Status.Rehearsal {
+		t.Errorf("status.rehearsal %+v, want the API server's %+v", cp.Status.Rehearsal, server.Status.Rehearsal)
 	}
 	if !equality.Semantic.DeepEqual(cp.Status.ServiceAccount, server.Status.ServiceAccount) || cp.Status.Endpoint != (lodiav1alpha1.EndpointStatus{}) {
 		t.Errorf("status.serviceAccount %+v and status.endpoint %+v, want the API server's %+v and the cache's, none", cp.Status.ServiceAccount, cp.Status.Endpoint, server.Status.ServiceAccount)

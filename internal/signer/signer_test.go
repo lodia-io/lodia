@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -411,6 +412,45 @@ func TestSecretVolumeIsReadThroughData(t *testing.T) {
 	s.Reload()
 	if got := kids(fetch(t, s)); !slices.Equal(got, sorted(sakeystest.KID(t, rsaKey), sakeystest.KID(t, otherEC))) {
 		t.Fatalf("keys = %v", got)
+	}
+}
+
+func TestAnUpdateBetweenTwoFilesMixesNoVersionsOfTheSecret(t *testing.T) {
+	dir := t.TempDir()
+	writeSecretVolume(t, dir, map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, rsaKey), "verify-k2.pub": sakeystest.PublicPEM(t, p256Key)})
+	first := filepath.Join(dir, "..data", lodiav1alpha1.SigningKeyKey)
+	if err := os.Remove(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(first, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newSigner(t, dir)
+	reloaded := make(chan struct{})
+	go func() {
+		defer close(reloaded)
+		s.Reload()
+	}()
+	var pipe *os.File
+	waitFor(t, 5*time.Second, func() bool {
+		var err error
+		pipe, err = os.OpenFile(first, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		return err == nil
+	})
+	writeSecretVolume(t, dir, map[string][]byte{lodiav1alpha1.SigningKeyKey: sakeystest.PrivatePEM(t, otherEC), "verify-k2.pub": sakeystest.PublicPEM(t, p384Key)})
+	if _, err := pipe.Write(sakeystest.PrivatePEM(t, rsaKey)); err != nil {
+		t.Fatal(err)
+	}
+	if err := pipe.Close(); err != nil {
+		t.Fatal(err)
+	}
+	<-reloaded
+	if s.Ready() {
+		t.Errorf("the Secret was updated between the reads of two files, and a set of both versions was loaded: %v", kids(fetch(t, s)))
+	}
+	s.Reload()
+	if got, want := kids(fetch(t, s)), sorted(sakeystest.KID(t, otherEC), sakeystest.KID(t, p384Key)); !slices.Equal(got, want) {
+		t.Errorf("after the update the keys are %v, want its own, %v", got, want)
 	}
 }
 

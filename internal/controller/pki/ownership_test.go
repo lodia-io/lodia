@@ -52,6 +52,11 @@ func TestAPredecessorsSecretsAreNeitherReadNorWritten(t *testing.T) {
 	publishEndpoint(t, successor)
 
 	before := namespaceSecrets(t, cp.Namespace)
+	r.Reader = failingRead{Reader: apiReader, read: "a Secret by name"}
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(successor)}); err != nil {
+		t.Fatalf("the pass read the data of a predecessor's Secret, dev-cakey-cluster, whose metadata says whose it is: %v", err)
+	}
+	r.Reader = apiReader
 	result := reconcile(t, r, successor)
 	c := condition(t, successor, lodiav1alpha1.ConditionCertificatesReady)
 	if c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere || !strings.Contains(c.Message, "by ControlPlane dev (UID "+string(cp.UID)+")") {
@@ -300,6 +305,73 @@ func TestANewTenantBesideAnOrphanedEtcdGenerationGetsItsCAs(t *testing.T) {
 		t.Fatal("the new tenant took the predecessor's etcd CA")
 	}
 	expectGenerations(t, cp, 2)
+}
+
+type changedBeforeRead struct {
+	client.Reader
+	change func(s *corev1.Secret)
+}
+
+func (r changedBeforeRead) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if s, ok := obj.(*corev1.Secret); ok {
+		if err := k8s.Get(ctx, key, s); err != nil {
+			return err
+		}
+		r.change(s.DeepCopy())
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+func TestASecretThatChangesBetweenTheListAndItsReadIsTakenAsItIsRead(t *testing.T) {
+	const name = "dev-front-proxy-client"
+	unlabelled := func(t *testing.T, namespace string) *lodiav1alpha1.ControlPlane {
+		t.Helper()
+		cp := controlPlane(t, namespace)
+		publishEndpoint(t, cp)
+		reconcile(t, newReconciler(time.Hour), cp)
+		s := secretOf(t, cp, name)
+		s.Labels = nil
+		if err := k8s.Update(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+		return cp
+	}
+	t.Run("gone", func(t *testing.T) {
+		cp := unlabelled(t, "pki-read-gone")
+		r := newReconciler(time.Hour)
+		var gone types.UID
+		r.Reader = changedBeforeRead{Reader: apiReader, change: func(s *corev1.Secret) {
+			if err := k8s.Delete(t.Context(), s); err != nil {
+				t.Error(err)
+			}
+			gone = s.UID
+		}}
+		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+			t.Fatalf("a pass failed because %s went after it was listed: %v", name, err)
+		}
+		if s := secretsOf(t, cp)[name]; s == nil || gone == "" || s.UID == gone {
+			t.Errorf("a pass that found %s gone after it was listed did not write it again", name)
+		}
+	})
+	t.Run("another owner's", func(t *testing.T) {
+		cp := unlabelled(t, "pki-read-taken")
+		r := newReconciler(time.Hour)
+		var taken map[string]string
+		r.Reader = changedBeforeRead{Reader: apiReader, change: func(s *corev1.Secret) {
+			s.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "restore", UID: "8f0c6f2e-0d6e-4f4e-9e44-0d6a7c1b5a21", Controller: new(true)}}
+			if err := k8s.Update(t.Context(), s); err != nil {
+				t.Error(err)
+			}
+			taken = namespaceSecrets(t, cp.Namespace)
+		}}
+		_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+		if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere || !strings.Contains(c.Message, name+" by ConfigMap restore") {
+			t.Errorf("%s got another owner after it was listed, and CertificatesReady is %s: %s (the pass returned %v)", name, c.Reason, c.Message, err)
+		}
+		if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(after, taken) {
+			t.Errorf("a pass wrote Secrets although %s got another owner after it was listed", name)
+		}
+	})
 }
 
 func TestAnOldGenerationChangedSinceItWasReadIsKept(t *testing.T) {

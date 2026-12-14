@@ -160,6 +160,14 @@ func TestMerge(t *testing.T) {
 	}
 }
 
+func TestMergeTellsOfAChangeBeforeAConditionThatDidNotChange(t *testing.T) {
+	first, second := condition(metav1.ConditionTrue, "as it was", earlier), condition(metav1.ConditionTrue, "as it was", earlier)
+	second.Type = lodiav1alpha1.ConditionProgressing
+	if _, _, changed, err := statusapply.Merge([]metav1.Condition{first, second}, condition(metav1.ConditionFalse, "new", later), second); err != nil || !changed {
+		t.Errorf("of two conditions the first changed and the second did not, and changed is %t (%v)", changed, err)
+	}
+}
+
 func TestMergeLeavesCurrentAlone(t *testing.T) {
 	current := []metav1.Condition{condition(metav1.ConditionTrue, "as it was", earlier)}
 	if _, _, _, err := statusapply.Merge(current, condition(metav1.ConditionFalse, "new", later)); err != nil {
