@@ -20,7 +20,7 @@ Decided 2026-12-15.
 - **A Job runs only in a free place.**
   It is created suspended, and resumed while fewer than `fleet.maxConcurrentRestoreRehearsals` run without an answer, under one fence.
   `0` turns rehearsals off.
-  It is apart from `fleet.maxConcurrentRehearsals`, which a person sets to 0 to get one upgrade past its rehearsal.
+  It is apart from `fleet.maxConcurrentRehearsals`, which holds the minor step's.
 - **A `Backup` ends a day after its start.**
   Without a copy it is `Failed`.
   With one it is `Ready`, and says why it was not rehearsed: rehearsals off, its source gone or moved, or no answer.
@@ -34,7 +34,7 @@ Decided 2026-12-15.
   `fetch` tells them apart by the line it writes once the store has listed the set ([restorer.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapshot/restorer/restorer.go#L144)).
 - A kill for memory and a node's own shortage read the same, so neither says that a copy is broken.
 - A `Backup` could be `Ready` and empty: the old leader of three members still saved to the old place after a move, and the copy read the new one.
-- The holder of the full snapshot Lease can be of an earlier life of the etcd, while a task that succeeded took a snapshot after it was asked for ([httpAPI.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/server/httpAPI.go#L303-L315)).
+- The copy waits for the task and not for the full snapshot Lease, as [backups-are-sealed](backups-are-sealed.md) says.
 - A copy whose source moved on to the next minor may hold that minor's data, which the recorded version cannot read.
 - The Job's pods carry the rehearsal's component label, which etcd's NetworkPolicy admits, and `lodia.io/rehearsal: restore`, which a policy of their own selects.
 
@@ -51,7 +51,8 @@ Decided 2026-12-15.
 - A rehearsal holds the store's credentials, and on the node's disk a copy of the tenant's data, for an hour at most.
 - A `Backup` costs a pod that asks the node's disk for as much as the sampled database, and uses twice that.
 - "Not rehearsed" is `Ready`: a person who needs more starts a `ControlPlane` from it.
-- A compaction beside a `Backup` now fails it, where it left it `Ready` without its seal (`todo.md`).
+- A compaction beside a `Backup` fails it, where it left it `Ready` without its seal (`todo.md`).
+  Without a rehearsal's answer it is `Ready` and not rehearsed, and a restore refuses the copy at its seal check.
 
 ## Code
 

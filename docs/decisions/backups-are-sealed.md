@@ -28,6 +28,7 @@ Decided 2026-10-27.
 
 - A compaction that runs across a `Backup`'s snapshot saves an older set later, and the copier takes the set saved last (`todo.md`).
   The copy then lacks the seal, and its rehearsal fails the `Backup`.
+  With rehearsals off, or no answer within a day, the `Backup` is `Ready` and not rehearsed, and a restore from it refuses the copy at its seal check.
 - A `Backup` that came back with another UID, or without its status, is `SealLost` for good.
   Lodia never seals it again, since its source may be empty by then.
 - Every `Backup` costs its source a full snapshot, which counts toward the class's `retention.fullSnapshots`.
