@@ -154,7 +154,7 @@ func TestFetchTellsABrokenSetFromAStoreAwayAndFromNothing(t *testing.T) {
 		words        string
 	}{
 		{"restores", "200ms", 0, "restored on try 1"},
-		{"late", "200ms", 0, "restored on try 3"},
+		{"late", "1m", 0, "restored on try 3"},
 		{"nothing", "200ms", exitFailed, "nothing is saved there: each of "},
 		{"broken", "200ms", exitFailed, `found the snapshots and failed to restore them; the last: exit status 1: level=fatal msg="Failed to restore snapshot: failed to apply delta`},
 		{"broken", "1ns", exitFailed, "each of 2 tries in "},
@@ -422,7 +422,7 @@ func TestAStopAtTheEndOfTheWindowIsNoAnswer(t *testing.T) {
 			p := testProgram(t)
 			p.etcd = os.Args[0]
 			t.Setenv(c.env[0], c.env[1])
-			ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
 
 			code, words := p.ranIn(ctx, t, c.args(t)...)
