@@ -18,12 +18,16 @@ import (
 
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/operator"
+	"go.lodia.io/lodia/internal/rehearsal"
 )
 
 // version is set by ko from .ko.yaml.
 var version string
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "rehearse" {
+		os.Exit(rehearsal.Command(os.Args[2:]))
+	}
 	var metricsAddr, probeAddr, configPath, signerImage, tunnelImage, etcdDruidVersion, etcdDruidNamespace, etcdDruidDeployment, operatorNamespace string
 	var etcdDruidStatusSync time.Duration
 	var leaderElect bool
