@@ -56,6 +56,7 @@ const sourceName = "src"
 
 type source struct {
 	ns, credentials string
+	uid             types.UID
 	etcd            *kubernetes.Client
 	keys            []byte
 }
@@ -69,6 +70,7 @@ func newSource(t *testing.T, etcd *testetcd.Config, before func(*source)) *sourc
 		before(s)
 	}
 	create(t, controlPlane(s.ns, sourceName, s.ns))
+	s.uid = getControlPlane(t, s.ns, sourceName).UID
 	writeGeneration(t, s.ns, sourceName, 1)
 	waitEtcd(t, s.ns, sourceName, namesGeneration(1))
 	target := []byte(`{"status":{"target":{"version":"v1.37.1"}}}`)
@@ -116,7 +118,7 @@ const operatorImage = "ghcr.io/lodia-io/lodia:test"
 func (s *source) reconciler(c client.Client) *datastore.BackupReconciler {
 	return &datastore.BackupReconciler{
 		Druid: newDruid(), Client: jobsIn{Client: c, ns: s.ns}, Reader: readsJobsIn{Reader: apiReader, ns: s.ns}, EtcdClient: s.dial, Clock: clock.RealClock{}, Store: managerStore,
-		Places: &rehearsal.Places{Max: 5}, OperatorImage: operatorImage, Sample: sampled,
+		Places: &rehearsal.Places{Max: 5}, OperatorImage: operatorImage, Sample: s.sampled,
 	}
 }
 
@@ -144,7 +146,10 @@ func (r readsJobsIn) List(ctx context.Context, list client.ObjectList, opts ...c
 	return r.Reader.List(ctx, list, opts...)
 }
 
-func sampled(types.NamespacedName, types.UID) (datastore.EtcdSample, bool) {
+func (s *source) sampled(key types.NamespacedName, uid types.UID) (datastore.EtcdSample, bool) {
+	if key != (types.NamespacedName{Namespace: s.ns, Name: sourceName}) || uid != s.uid {
+		return datastore.EtcdSample{}, false
+	}
 	return datastore.EtcdSample{DBSize: new(int64(50 << 20))}, true
 }
 
@@ -683,8 +688,12 @@ func seal(t *testing.T, src *source, name string, nth int) int {
 		src.runTasks(t)
 		previous := writes
 		_, err := reconcileBackup(r, src.ns, name)
-		if err != nil && (nth <= previous || nth > writes) {
+		refused := previous < nth && nth <= writes
+		if err != nil && !refused {
 			t.Fatalf("pass %d failed though it refused no write: %v", pass, err)
+		}
+		if err == nil && refused {
+			t.Fatalf("pass %d refused write %d and returned no error", pass, nth)
 		}
 		if _, err := src.etcd.Put(t.Context(), "/registry/written-meanwhile", strconv.Itoa(pass)); err != nil {
 			t.Fatal(err)
@@ -830,6 +839,7 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 			}
 			return nil
 		})
+		later(r, 0).SetTime(started.Status.StartTime.Add(24 * time.Hour))
 		passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound,
 			fmt.Sprintf("ControlPlane src has UID %s, not %s, which this Backup started from", replacement.UID, started.Status.SourceRef.UID)))
 		unmoved(t, r, src.ns, "b")
@@ -844,6 +854,17 @@ func TestABackupThatCannotBeTaken(t *testing.T) {
 		passes(t, r, ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady of src is False (WaitingForCertificates)"))
 		if getBackup(t, ns, "b").Status.StartTime != nil {
 			t.Fatal("a Backup of a ControlPlane without a ready etcd started")
+		}
+	})
+	t.Run("WaitingForDatastore, after the start", func(t *testing.T) {
+		src := newSource(t, nil, nil)
+		r := src.reconciler(cached)
+		created := createBackup(t, src.ns, "b", nil)
+		passes(t, r, src.ns, "b", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "sealing"))
+		pause(t, src.ns, sourceName)
+		passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady of src is True (Ready) for generation "))
+		if src.sealKey(t, created.UID) != nil || getFlush(t, src.ns, created.UID) != nil {
+			t.Fatal("a Backup was sealed while DatastoreReady describes an older generation")
 		}
 	})
 	t.Run("WaitingForDatastore, an older generation", func(t *testing.T) {
@@ -1246,7 +1267,19 @@ func TestTheWatchesBringTheNextPass(t *testing.T) {
 	awaitBackup(t, src.ns, "early", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying, ""))
 	finishCopy(t, src.ns, task(early.UID), druidv1alpha1.EtcdCopyBackupsTaskSucceeded, "")
 	awaitBackup(t, src.ns, "early", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, ""))
-	endJob(t, getJob(t, src.ns, early.UID), batchv1.JobComplete, podEnd{"check", 0, "the mark came back"})
+	job := getJob(t, src.ns, early.UID)
+	running := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: job.Name + "-running", Namespace: src.ns, Labels: map[string]string{batchv1.ControllerUidLabel: string(job.UID)}},
+		Spec:       corev1.PodSpec{RestartPolicy: corev1.RestartPolicyNever, NodeName: "node-1", Containers: []corev1.Container{{Name: "check", Image: "etcd"}}},
+	}
+	create(t, running)
+	running.Status.Phase = corev1.PodRunning
+	if err := k8s.Status().Update(t.Context(), running); err != nil {
+		t.Fatal(err)
+	}
+	startJob(t, job, time.Now())
+	awaitBackup(t, src.ns, "early", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for the answer of pod "+running.Name))
+	endJob(t, job, batchv1.JobComplete, podEnd{"check", 0, "the mark came back"})
 	awaitBackup(t, src.ns, "early", readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, "restored by Job"))
 
 	ready := meta.FindStatusCondition(getControlPlane(t, src.ns, sourceName).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
@@ -1506,7 +1539,18 @@ func TestABackupWaitsForTheCredentialsCopy(t *testing.T) {
 	src := newSource(t, nil, nil)
 	r := src.reconciler(cached)
 	hidden := &datastore.BackupReconciler{Druid: newDruid(), Client: cached, Reader: hiding{apiReader, "src-etcd-backup"}, EtcdClient: src.dial, Clock: clock.RealClock{}, Store: managerStore}
+	unreadable := src.reconciler(cached)
+	unreadable.Reader = unreadableSecret{Reader: unreadable.Reader, name: "src-etcd-backup"}
 	created := createBackup(t, src.ns, "early", nil)
+	testenv.Eventually(t, func() error {
+		if _, err := reconcileBackup(unreadable, src.ns, created.Name); !errors.Is(err, errUnreadable) {
+			return fmt.Errorf("a pass that cannot read the credentials copy returned %s, want its error", fmt.Sprint(err))
+		}
+		return nil
+	})
+	if b := getBackup(t, src.ns, created.Name); b.Status.StartTime != nil || len(b.Status.Conditions) != 0 {
+		t.Fatalf("a pass that could not read the credentials copy wrote %+v", b.Status)
+	}
 	waiting := readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "no Secret src-etcd-backup, whose keys name part of the store")
 	for _, sealedYet := range []bool{false, true} {
 		passes(t, hidden, src.ns, created.Name, waiting)
@@ -1518,6 +1562,16 @@ func TestABackupWaitsForTheCredentialsCopy(t *testing.T) {
 			t.Fatalf("a pass without the copy left startTime %v and the snapshot task %v", backup.Status.StartTime, getFlush(t, src.ns, created.UID))
 		}
 		passes(t, r, src.ns, created.Name, sealed)
+	}
+	finishFlush(t, src.ns, task(created.UID), druidv1alpha1.TaskStateSucceeded, time.Now())
+	passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying, ""))
+	finishCopy(t, src.ns, task(created.UID), druidv1alpha1.EtcdCopyBackupsTaskSucceeded, "")
+	passes(t, hidden, src.ns, created.Name, waiting)
+	if result, err := reconcileBackup(hidden, src.ns, created.Name); err != nil || result.RequeueAfter != 10*time.Second {
+		t.Fatalf("a pass with the copy and without the credentials copy returned %+v, %v; want a requeue in 10s", result, err)
+	}
+	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: src.ns, Name: lodiav1alpha1.BackupEncryptionConfigSecretName(created.Name)}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("the keys were written without the credentials copy: %v", err)
 	}
 }
 

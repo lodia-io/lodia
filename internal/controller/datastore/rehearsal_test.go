@@ -128,6 +128,16 @@ func TestEachAnswerOfTheRehearsal(t *testing.T) {
 			return nil
 		})
 	})
+	t.Run("none, two hours after its start", func(t *testing.T) {
+		r := src.reconciler(cached)
+		backup, _ := src.rehearsing(t, r, "late-none")
+		later(r, 0).SetTime(backup.Status.StartTime.Add(2 * time.Hour))
+		for _, what := range []string{"the pass that answered none", "a pass in the wait after it"} {
+			if result, err := reconcileBackup(r, src.ns, backup.Name); err != nil || result.RequeueAfter != time.Hour {
+				t.Errorf("%s two hours after the start returned %+v, %v; want the next rehearsal in an hour", what, result, err)
+			}
+		}
+	})
 	t.Run("a pod that finds no node", func(t *testing.T) {
 		r := src.reconciler(cached)
 		now := later(r, 0)
@@ -137,6 +147,13 @@ func TestEachAnswerOfTheRehearsal(t *testing.T) {
 			Spec:       corev1.PodSpec{RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{Name: "check", Image: "etcd"}}},
 		})
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for a node for pod "+job.Name+"-0"))
+		pod := &corev1.Pod{}
+		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: src.ns, Name: job.Name + "-0"}, pod); err != nil {
+			t.Fatal(err)
+		}
+		if result, err := reconcileBackup(r, src.ns, backup.Name); err != nil || result.RequeueAfter != pod.CreationTimestamp.Add(rehearsal.NoNodeWithin).Sub(now.Now()) {
+			t.Errorf("a pass beside a pod without a node returned %+v, %v; want a requeue when it has waited %s", result, err, rehearsal.NoNodeWithin)
+		}
 		now.SetTime(time.Now().Add(rehearsal.NoNodeWithin))
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing,
 			fmt.Sprintf("Job %s ended without an answer: pod %s-0 found no node within 5m0s", job.Name, job.Name)))
@@ -203,9 +220,9 @@ func TestWithRehearsalsOffACopyIsReadyAndSaysSo(t *testing.T) {
 	r := src.reconciler(cached)
 	r.Places = &rehearsal.Places{Max: 0}
 	backup := src.copied(t, r, "off")
-	passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, "and not rehearsed: fleet.maxConcurrentRestoreRehearsals is 0; start a ControlPlane from it"))
-	if getJob(t, src.ns, backup.UID) != nil {
-		t.Fatal("a Job with rehearsals off")
+	done := passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, "and not rehearsed: fleet.maxConcurrentRestoreRehearsals is 0; start a ControlPlane from it"))
+	if getJob(t, src.ns, backup.UID) != nil || done.Status.CompletionTime == nil {
+		t.Fatalf("with rehearsals off the Backup has a Job %v and completionTime %v; want none, and the time", getJob(t, src.ns, backup.UID), done.Status.CompletionTime)
 	}
 }
 
@@ -217,7 +234,12 @@ func TestADayAfterItsStartABackupEnds(t *testing.T) {
 		created := createBackup(t, src.ns, "no-copy", nil)
 		passes(t, r, src.ns, created.Name, sealed)
 		backup := passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "is not admitted yet"))
-		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
+		now := later(r, 0)
+		now.SetTime(backup.Status.StartTime.Add(23 * time.Hour))
+		if result, err := reconcileBackup(r, src.ns, created.Name); err != nil || result.RequeueAfter != time.Hour+time.Second {
+			t.Errorf("a pass an hour before the day returned %+v, %v; want a requeue at the day", result, err)
+		}
+		now.SetTime(backup.Status.StartTime.Add(24 * time.Hour))
 		passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, "not copied within 24h0m0s of its start: the seal is in src's etcd; EtcdOpsTask "))
 		unmoved(t, r, src.ns, created.Name)
 	})
@@ -255,6 +277,25 @@ func TestADayAfterItsStartABackupEnds(t *testing.T) {
 			}
 			return nil
 		})
+	})
+	t.Run("with its copy, a minute before its day", func(t *testing.T) {
+		r := src.reconciler(cached)
+		backup := src.copied(t, r, "last-minute")
+		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for the Job controller to start it"))
+		job := getJob(t, src.ns, backup.UID)
+		now := later(r, 0)
+		now.SetTime(getBackup(t, src.ns, backup.Name).Status.StartTime.Add(24*time.Hour - time.Minute))
+		startJob(t, job, now.Now().Add(-time.Minute))
+		requeuedAtTheDay := func(what string) {
+			t.Helper()
+			if result, err := reconcileBackup(r, src.ns, backup.Name); err != nil || result.RequeueAfter != time.Minute {
+				t.Errorf("%s a minute before the day returned %+v, %v; want a requeue at the day", what, result, err)
+			}
+		}
+		requeuedAtTheDay("a pass beside a running Job")
+		endJob(t, job, batchv1.JobFailed, podEnd{"fetch", 1, "20 tries in 9m30s restored nothing"})
+		requeuedAtTheDay("the pass that answered none")
+		requeuedAtTheDay("a pass in the wait after none")
 	})
 	t.Run("with its copy, and a Job that cannot be judged", func(t *testing.T) {
 		r := src.reconciler(cached)
@@ -491,6 +532,14 @@ func TestABackupStartsOnceItsMembersSaveWhereTheEtcdNamesAndItsAPIServersRunTheT
 		t.Fatal(err)
 	}
 	createBackup(t, src.ns, "b", nil)
+	blind := src.reconciler(cached)
+	blind.Reader = unlistedPods{blind.Reader}
+	testenv.Eventually(t, func() error {
+		if _, err := reconcileBackup(blind, src.ns, "b"); !errors.Is(err, errUnlisted) {
+			return fmt.Errorf("a pass that cannot list the members returned %s, want its error", fmt.Sprint(err))
+		}
+		return nil
+	})
 	passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore,
 		"the members save elsewhere than the store that the Backup records: member src-etcd-0 saves to S3 https://s3.example.test lodia-backups/prod/elsewhere"))
 	runMembers(t, src.ns, sourceName, true)
@@ -503,6 +552,11 @@ func TestABackupStartsOnceItsMembersSaveWhereTheEtcdNamesAndItsAPIServersRunTheT
 	started := passes(t, r, src.ns, "b", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "sealing"))
 	if started.Status.KubernetesVersion != "v1.37.0" {
 		t.Errorf("status.kubernetesVersion is %q, want the API servers' v1.37.0", started.Status.KubernetesVersion)
+	}
+	setAPIServers(t, src.ns, sourceName, "")
+	createBackup(t, src.ns, "c", nil)
+	if started := passes(t, r, src.ns, "c", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "sealing")); started.Status.KubernetesVersion != "v1.37.1" {
+		t.Errorf("with no version from the API servers status.kubernetesVersion is %q, want the target's v1.37.1", started.Status.KubernetesVersion)
 	}
 }
 
@@ -518,6 +572,8 @@ func TestTheSourceAfterTheCopy(t *testing.T) {
 	}{
 		{name: "deleted before its keys", change: deleteSource, status: metav1.ConditionFalse, reason: lodiav1alpha1.ReasonFailed,
 			words: "ControlPlane src is being deleted, and the copy may hold none of its data; create another Backup of a ControlPlane that is not"},
+		{name: "its store dropped before its keys", change: dropStore, status: metav1.ConditionFalse, reason: lodiav1alpha1.ReasonNoBackupStore,
+			words: "has no backup store"},
 		{name: "upgraded before its keys", change: upgradeSource, status: metav1.ConditionFalse, reason: lodiav1alpha1.ReasonFailed,
 			words: "the target of ControlPlane src moved to v1.38.0 after the Backup started at v1.37.1, and the copy may hold that minor's data; create another Backup"},
 		{name: "deleted after its keys", keys: true, change: deleteSource, status: metav1.ConditionTrue, reason: lodiav1alpha1.ReasonCompleted,
@@ -545,6 +601,38 @@ func TestTheSourceAfterTheCopy(t *testing.T) {
 			}
 			c.change(t, src.ns)
 			passes(t, r, src.ns, backup.Name, readyIs(c.status, c.reason, c.words))
+		})
+	}
+}
+
+func TestAReadErrorAfterTheKeysEndsThePassAndNothingElse(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, secret string
+		deleting     bool
+	}{
+		{"the keys, beside a source being deleted", "b.encryption-config", true},
+		{"the store's Secret", lodiav1alpha1.EtcdBackupSecret.Name(sourceName), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			src := newSource(t, nil, nil)
+			backup := src.copied(t, src.reconciler(cached), "b")
+			withoutJob := src.reconciler(cached)
+			withoutJob.Reader = withoutStatefulSets{withoutJob.Reader}
+			passes(t, withoutJob, src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for the StatefulSet of Etcd src-etcd"))
+			if c.deleting {
+				deleteSource(t, src.ns)
+			}
+			blind := src.reconciler(cached)
+			blind.Reader = unreadableSecret{Reader: blind.Reader, name: c.secret}
+
+			if _, err := reconcileBackup(blind, src.ns, backup.Name); !errors.Is(err, errUnreadable) {
+				t.Errorf("a pass that cannot read %s returned %v, want its error", c.secret, err)
+			}
+			if err := readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for the StatefulSet of Etcd src-etcd")(getBackup(t, src.ns, backup.Name)); err != nil {
+				t.Error(err)
+			}
 		})
 	}
 }
@@ -667,7 +755,11 @@ func TestARehearsalWaitsForWhatItsJobIsMadeFrom(t *testing.T) {
 			}
 			testenv.Eventually(t, func() error { return gone(cached.Get(t.Context(), client.ObjectKeyFromObject(job), &batchv1.Job{})) })
 
-			passes(t, c.blind(r, src), src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, c.words))
+			blind := c.blind(r, src)
+			passes(t, blind, src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, c.words))
+			if result, err := reconcileBackup(blind, src.ns, backup.Name); err != nil || result.RequeueAfter != 10*time.Second {
+				t.Errorf("a pass that waits for what its Job is made from returned %+v, %v; want a requeue in 10s", result, err)
+			}
 		})
 	}
 }
@@ -683,11 +775,15 @@ func cachedAnswer(t *testing.T, job *batchv1.Job, want rehearsal.Answer) {
 	})
 }
 
-func foreignJob(t *testing.T, backup *lodiav1alpha1.Backup, annotations map[string]string) *batchv1.Job {
+var provenElsewhere = map[string]string{
+	rehearsal.AnswerAnnotation: string(rehearsal.Proven), rehearsal.AnsweredAnnotation: "2026-12-15T00:00:00Z", rehearsal.WordsAnnotation: "the mark came back",
+}
+
+func foreignJob(t *testing.T, backup *lodiav1alpha1.Backup, suspended bool, annotations map[string]string) *batchv1.Job {
 	t.Helper()
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: task(backup.UID), Namespace: backup.Namespace, Labels: rehearsal.Labels(sourceName), Annotations: annotations},
-		Spec: batchv1.JobSpec{Suspend: new(true), Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+		Spec: batchv1.JobSpec{Suspend: new(suspended), Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
 			RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{Name: "other", Image: "other"}},
 		}}},
 	}
@@ -701,20 +797,46 @@ func TestARehearsalLeavesAJobOfItsNameThatItDoesNotControl(t *testing.T) {
 	t.Run("unanswered", func(t *testing.T) {
 		r := src.reconciler(cached)
 		backup := src.copied(t, r, "unanswered")
-		foreignJob(t, backup, nil)
+		foreignJob(t, backup, true, nil)
 
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere,
 			fmt.Sprintf("Job %s exists and it has no controller; the backup reconciler writes it only where none exists: delete it", task(backup.UID))))
+		if result, err := reconcileBackup(r, src.ns, backup.Name); err != nil || result.RequeueAfter != time.Minute {
+			t.Errorf("a pass beside a Job it does not control returned %+v, %v; want a requeue in a minute", result, err)
+		}
 		if job := getJob(t, src.ns, backup.UID); !ptr.Deref(job.Spec.Suspend, false) || len(job.Annotations) != 0 {
 			t.Errorf("a Job the Backup does not control was resumed %t or answered %v", !ptr.Deref(job.Spec.Suspend, false), job.Annotations)
+		}
+	})
+	t.Run("running, and answered proven", func(t *testing.T) {
+		r := src.reconciler(cached)
+		backup := src.copied(t, r, "running-proven")
+		foreignJob(t, backup, false, provenElsewhere)
+
+		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere,
+			fmt.Sprintf("Job %s exists and it has no controller", task(backup.UID))))
+	})
+	t.Run("left by the tidy of a Backup with rehearsals off", func(t *testing.T) {
+		r := src.reconciler(cached)
+		r.Places = &rehearsal.Places{Max: 0}
+		backup := src.copied(t, r, "off-beside")
+		job := foreignJob(t, backup, true, nil)
+		cachedAnswer(t, job, "")
+
+		passes(t, r, src.ns, backup.Name, func(b *lodiav1alpha1.Backup) error {
+			if b.Annotations[lodiav1alpha1.SealedUIDAnnotation] != string(b.UID) {
+				return fmt.Errorf("the Backup is not tidied yet: %v", b.Status.Conditions)
+			}
+			return nil
+		})
+		if again := getJob(t, src.ns, backup.UID); again == nil || again.UID != job.UID || !again.DeletionTimestamp.IsZero() {
+			t.Errorf("the tidy of a Backup took Job %s, which it does not control", job.Name)
 		}
 	})
 	t.Run("answered proven, and read from the cache alone", func(t *testing.T) {
 		r := src.reconciler(cached)
 		backup := src.copied(t, r, "proven-elsewhere")
-		job := foreignJob(t, backup, map[string]string{
-			rehearsal.AnswerAnnotation: string(rehearsal.Proven), rehearsal.AnsweredAnnotation: time.Now().UTC().Format(time.RFC3339), rehearsal.WordsAnnotation: "the mark came back",
-		})
+		job := foreignJob(t, backup, true, provenElsewhere)
 		cachedAnswer(t, job, rehearsal.Proven)
 		r.Reader = unreadableJobs{r.Reader}
 
@@ -761,6 +883,12 @@ func TestAPassLooksAtTheStepsFromTheLastBack(t *testing.T) {
 		if err := k8s.Delete(t.Context(), obj); err != nil {
 			t.Fatal(err)
 		}
+		testenv.Eventually(t, func() error {
+			return gone(cached.Get(t.Context(), client.ObjectKeyFromObject(obj), &druidv1alpha1.EtcdOpsTask{}))
+		})
+	}
+	if _, err := reconcileBackup(src.reconciler(unreadCopies{cached}), src.ns, "b"); !errors.Is(err, errCopyUnread) || getFlush(t, src.ns, backup.UID) != nil {
+		t.Fatalf("a pass that cannot read the copy task returned %v and asked for another snapshot %t; want its error and none", err, getFlush(t, src.ns, backup.UID) != nil)
 	}
 	finishCopy(t, src.ns, task(backup.UID), druidv1alpha1.EtcdCopyBackupsTaskSucceeded, "")
 	passes(t, r, src.ns, "b", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for the Job controller to start it"))
@@ -775,6 +903,19 @@ func TestAPassLooksAtTheStepsFromTheLastBack(t *testing.T) {
 	if getFlush(t, src.ns, backup.UID) != nil || getCopyTask(t, src.ns, backup.UID) != nil || src.sealKey(t, backup.UID).GetModRevision() != seal {
 		t.Fatal("a pass past the copy asked for a step before it again")
 	}
+}
+
+type unreadCopies struct {
+	client.Client
+}
+
+var errCopyUnread = errors.New("injected: the copy task cannot be read")
+
+func (c unreadCopies) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*druidv1alpha1.EtcdCopyBackupsTask); ok {
+		return errCopyUnread
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
 }
 
 type withoutEtcd struct {
