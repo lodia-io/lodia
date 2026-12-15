@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -32,6 +33,7 @@ const (
 	restoreAs = "REHEARSAL_TEST_RESTORE"
 	triesFile = "REHEARSAL_TEST_TRIES"
 	etcdAs    = "REHEARSAL_TEST_ETCD"
+	liveAt    = "REHEARSAL_TEST_LIVE"
 )
 
 func TestMain(m *testing.M) {
@@ -41,11 +43,41 @@ func TestMain(m *testing.M) {
 		time.Sleep(time.Hour)
 	case "silent":
 		time.Sleep(time.Hour)
+	case "ends-on-the-live-dial":
+		os.Exit(etcdThatEndsOnTheLiveDial())
 	}
 	if mode := os.Getenv(restoreAs); mode != "" {
 		os.Exit(fakeRestore(mode, os.Args[1]))
 	}
 	os.Exit(m.Run())
+}
+
+func etcdThatEndsOnTheLiveDial() int {
+	live, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", os.Getenv(liveAt))
+	if err != nil {
+		return 5
+	}
+	etcd := exec.CommandContext(context.Background(), os.Getenv(testetcd.BinaryEnv), os.Args[1:]...)
+	etcd.Stdout, etcd.Stderr = os.Stdout, os.Stderr
+	if err := etcd.Start(); err != nil {
+		return 5
+	}
+	stopped := make(chan os.Signal, 1)
+	signal.Notify(stopped, syscall.SIGTERM)
+	dialed := make(chan struct{})
+	go func() {
+		if c, err := live.Accept(); err == nil {
+			_ = c.Close()
+		}
+		close(dialed)
+	}()
+	select {
+	case <-dialed:
+	case <-stopped:
+	}
+	_ = etcd.Process.Kill()
+	_ = etcd.Wait()
+	return 2
 }
 
 func fakeRestore(mode, data string) int {
@@ -86,8 +118,12 @@ func fakeRestore(mode, data string) int {
 		fmt.Println(restoring)
 		_ = os.MkdirAll(filepath.Join(data, "member"), 0o700)
 		fmt.Println(`level=fatal msg="Failed to restore snapshot: write /rehearsal/data/member/snap/db: no space left on device"`)
+		fmt.Println("goroutine 1 [running]")
 		return 1
-	case mode == "away", mode == "mixed":
+	case mode == "sparse" && tries%2 == 1:
+		fmt.Println(`level=info msg="No base snapshot found. Will do nothing."`)
+		return 0
+	case mode == "away", mode == "mixed", mode == "sparse":
 		fmt.Println(`level=info msg="Finding latest set of snapshot to recover from..."`)
 		fmt.Println(`level=fatal msg="failed to get latest snapshot: dial tcp 10.0.0.9:443: connect: connection refused"`)
 		return 1
@@ -160,6 +196,7 @@ func TestFetchTellsABrokenSetFromAStoreAwayAndFromNothing(t *testing.T) {
 		{"broken", "1ns", exitFailed, "each of 2 tries in "},
 		{"away", "200ms", exitNoAnswer, `restored nothing; the last: exit status 1: level=fatal msg="failed to get latest snapshot: dial tcp 10.0.0.9:443: connect: connection refused"`},
 		{"mixed", "200ms", exitNoAnswer, "restored nothing; the last: "},
+		{"sparse", "200ms", exitNoAnswer, "restored nothing; the last: "},
 		{"killed", "200ms", exitNoAnswer, "try 1 ended with signal: killed, which says nothing of the copy: " + `level=info msg="Restoring from base snapshot`},
 		{"full", "200ms", exitNoAnswer, "restored nothing; the last: exit status 1: " + `level=fatal msg="Failed to restore snapshot: write /rehearsal/data/member/snap/db: no space left on device"`},
 	} {
@@ -275,6 +312,11 @@ func TestCheckHoldsTheLiveEtcdAgainstTheCopyByTheMarksRevision(t *testing.T) {
 			words: `1 keys of the live etcd did not come back as they were at revision 6: "/registry/e" is missing`},
 		{name: "a write missing past a page of keys created since", live: append(base(), put("/registry/z", "1"), mark()), copied: append(base(), put("/pad", "1"), mark()), after: createdSince(150), want: exitFailed,
 			words: `1 keys of the live etcd did not come back as they were at revision 6: "/registry/z" is missing`},
+		{name: "a good copy past a page of keys created since", live: append(base(), put("/registry/z", "1"), mark()), after: createdSince(150), want: 0,
+			words: "5 keys equal, 0 changed and 150 created since, 0 only in the copy"},
+		{name: "a write lost and written over before the mark", live: []step{put("/registry/a", "1"), put("/registry/a", "1"), put("/registry/a", "1"), mark()},
+			copied: []step{put("/registry/a", "1"), put("/pad", "1"), put("/registry/a", "1"), mark()}, want: exitFailed,
+			words: `"/registry/a" is at revision 4, in the copy at 4`},
 		{name: "an older write", live: append(base(), put("/registry/a", "2"), mark()), copied: append(base(), put("/pad", "1"), mark()), want: exitFailed,
 			words: `"/registry/a" is at revision 5, in the copy at 2`},
 		{name: "another value", live: append(base(), put("/registry/e", "live"), mark()), copied: append(base(), put("/registry/e", "copy"), mark()), want: exitFailed,
@@ -356,6 +398,21 @@ func TestCheckRunsTheRestoresCleanupWithinItsBound(t *testing.T) {
 	}
 }
 
+func TestAnEtcdThatEndsDuringAStepDoesNotStart(t *testing.T) {
+	p := testProgram(t)
+	data := p.restored(t, etcdOf(t, mark()))
+	live := freeURL(t)
+	p.etcd = os.Args[0]
+	t.Setenv(etcdAs, "ends-on-the-live-dial")
+	t.Setenv(liveAt, strings.TrimPrefix(live, "http://"))
+
+	code, words := p.checked(t, data, "--live", live)
+
+	if want := "the restored etcd ended: exit status 2"; code != exitNoStart || !strings.HasPrefix(words, want) {
+		t.Errorf("check ended with %d and %q, want %d and %q", code, words, exitNoStart, want)
+	}
+}
+
 func TestCheckSaysThatADatabaseThatDoesNotOpenDoesNotStart(t *testing.T) {
 	p := testProgram(t)
 	source := etcdOf(t, mark())
@@ -380,21 +437,23 @@ func filledDir(t *testing.T) string {
 	return data
 }
 
-func TestCheckTellsAnEtcdThatNeverAnswersFromOneASignalEnded(t *testing.T) {
+func TestCheckTellsWhyItsEtcdDoesNotAnswer(t *testing.T) {
 	for _, c := range []struct {
-		etcd  string
-		want  int
-		words string
+		name, etcd string
+		data       func(t *testing.T) string
+		want       int
+		words      string
 	}{
-		{"killed", exitNoAnswer, "the restored etcd ended: signal: killed"},
-		{"silent", exitNoStart, "the restored etcd did not answer within 1s"},
+		{"killed", "killed", filledDir, exitNoAnswer, "the restored etcd ended: signal: killed"},
+		{"silent", "silent", filledDir, exitNoStart, "the restored etcd did not answer within 1s"},
+		{"nothing restored", "silent", func(t *testing.T) string { return t.TempDir() }, exitNoAnswer, "nothing is restored in "},
 	} {
-		t.Run(c.etcd, func(t *testing.T) {
+		t.Run(c.name, func(t *testing.T) {
 			p := testProgram(t)
 			p.etcd, p.startWithin = os.Args[0], time.Second
 			t.Setenv(etcdAs, c.etcd)
 
-			code, words := p.checked(t, filledDir(t))
+			code, words := p.checked(t, c.data(t))
 
 			if code != c.want || !strings.HasPrefix(words, c.words) {
 				t.Errorf("check ended with %d and %q, want %d and %q", code, words, c.want, c.words)

@@ -30,6 +30,11 @@ func answered(j *batchv1.Job) *batchv1.Job {
 	return j
 }
 
+func unlabelled(j *batchv1.Job) *batchv1.Job {
+	j.Labels = nil
+	return j
+}
+
 func deleting(j *batchv1.Job) *batchv1.Job {
 	j.DeletionTimestamp, j.Finalizers = new(metav1.Now()), []string{"test"}
 	return j
@@ -47,6 +52,7 @@ func TestAJobIsResumedOnlyWhileFewerThanTheMostRunUnanswered(t *testing.T) {
 		{name: "every place taken", max: 2, others: []*batchv1.Job{job("a", now), job("b", now)}, running: 2},
 		{name: "places held by Jobs suspended, answered or going", max: 1, others: []*batchv1.Job{suspended(job("a", now)), answered(job("b", now)), deleting(job("c", now))}, resumed: true},
 		{name: "rehearsals off", max: 0},
+		{name: "a running Job that rehearses nothing", max: 1, others: []*batchv1.Job{unlabelled(job("a", now))}, resumed: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			waiting := suspended(job("waiting", now))

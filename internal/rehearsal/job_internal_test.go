@@ -37,9 +37,11 @@ func TestTheJobIsPinned(t *testing.T) {
 	for name, c := range map[string]struct {
 		provider, endpoint string
 		database           *int64
+		limitsOnly         bool
 	}{
-		"s3":  {provider: "S3", endpoint: "https://s3.example.test", database: new(int64(734003200))},
-		"gcs": {provider: "GCS"},
+		"s3":     {provider: "S3", endpoint: "https://s3.example.test", database: new(int64(734003200))},
+		"gcs":    {provider: "GCS"},
+		"limits": {provider: "GCS", database: new(int64(734003200)), limitsOnly: true},
 	} {
 		etcd := &druidv1alpha1.Etcd{
 			ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a"},
@@ -68,6 +70,9 @@ func TestTheJobIsPinned(t *testing.T) {
 		}
 		if c.endpoint != "" {
 			etcd.Spec.Backup.Store.EndpointOverride = new(c.endpoint)
+		}
+		if c.limitsOnly {
+			etcd.Spec.Etcd.Resources.Requests = nil
 		}
 		reader := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&corev1.Pod{}).Build()
 		if err := druidtest.RunMembers(t.Context(), reader, etcd, true); err != nil {
