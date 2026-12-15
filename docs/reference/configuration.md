@@ -51,7 +51,7 @@ Its pods need the label `gardener.cloud/role: etcd-druid`.
 |---|---|---|
 | `network.dnsPorts` | `[53]` | the ports of the management cluster's DNS pods |
 | `network.managementAPIPorts` | `[443, 6443]` | the ports of the management cluster's API |
-| `network.storeEgress` | `[]` | where etcd's pods may go besides public addresses |
+| `network.storeEgress` | `[]` | where etcd's pods, and the Jobs that copy and restore their snapshots, may go besides public addresses |
 | `network.apiServerEgress` | `[]` | where API servers may go besides public addresses |
 | `network.blockCIDRs` | `[]` | addresses that are taken out of the public ones, such as your nodes' own |
 

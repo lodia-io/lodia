@@ -164,8 +164,8 @@ func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	if _, err := passOf(t, held, ns, name); !apistatus.Refused(err) {
 		t.Fatalf("a held pass under the refusal returned %v", err)
 	}
-	if n := dryRuns.Load(); n != 4 {
-		t.Errorf("a held pass under a refusal sent %d dry runs, want 4", n)
+	if n := dryRuns.Load(); n != 5 {
+		t.Errorf("a held pass under a refusal sent %d dry runs, want 5", n)
 	}
 	if c := meta.FindStatusCondition(getControlPlane(t, ns, name).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c.Reason != lodiav1alpha1.ReasonRefused || !strings.Contains(c.Message, "the grant's write of NetworkPolicy counted-held-etcd would be refused") {
 		t.Errorf("DatastoreReady is %+v, want the refusal of the dry run", c)
@@ -270,8 +270,8 @@ func TestAHeldPassTriesTheGrantWithItsForce(t *testing.T) {
 	mustPass(t, operatorAt(unpaused(k8s), revision), ns, cp)
 	var dryRuns atomic.Int32
 	mustPass(t, operatorAt(counting(unpaused(k8s), &dryRuns), revision), ns, cp)
-	if n := dryRuns.Load(); n != 5 {
-		t.Errorf("a held pass over the lost quorum sent %d dry runs, want 5: the NetworkPolicies of the etcd's Jobs, the Etcd, its NetworkPolicy and the credentials copy", n)
+	if n := dryRuns.Load(); n != 6 {
+		t.Errorf("a held pass over the lost quorum sent %d dry runs, want 6: the NetworkPolicies of the etcd's Jobs, the Etcd, its NetworkPolicy and the credentials copy", n)
 	}
 	expectDatastoreReady(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "Etcd forced-held-etcd has 0 of 1 members ready", getControlPlane(t, ns, cp).Generation)
 }

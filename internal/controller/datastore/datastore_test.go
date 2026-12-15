@@ -2917,6 +2917,16 @@ func jobPolicySpecs(cp string) map[string]networkingv1.NetworkPolicySpec {
 			Egress:      slices.Concat(network.DNS(), network.Public(), network.StoreEgress),
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
 		},
+		cp + "-etcd-rehearsal": {
+			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"lodia.io/control-plane": cp, "lodia.io/rehearsal": "restore"}},
+			Egress: slices.Concat(network.DNS(), network.Public(), network.StoreEgress, []networkingv1.NetworkPolicyEgressRule{{
+				To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
+					"app.kubernetes.io/managed-by": "etcd-druid", "app.kubernetes.io/part-of": cp + "-etcd", "app.kubernetes.io/component": "etcd-statefulset",
+				}}}},
+				Ports: []networkingv1.NetworkPolicyPort{{Protocol: new(corev1.ProtocolTCP), Port: new(intstr.FromInt32(2379))}},
+			}}),
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
+		},
 	}
 }
 

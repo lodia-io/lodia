@@ -40,7 +40,7 @@ const (
 
 func PolicyNames(cp string) []string {
 	etcd := contract.EtcdName(cp)
-	return []string{etcd, etcd + "-compaction", etcd + "-copy"}
+	return []string{etcd, etcd + "-compaction", etcd + "-copy", etcd + "-rehearsal"}
 }
 
 // ClientEgress names the members by the selector of their client Service.
@@ -66,6 +66,7 @@ func (e *Engine) NetworkPolicy(cp *lodiav1alpha1.ControlPlane, s *Store, operato
 }
 
 // JobPolicies leave the ingress open, since nothing dials the pods of these Jobs.
+// A rehearsal of a restore reads the store as a copy Job does, and may compare what it restored with the tenant's etcd.
 func (e *Engine) JobPolicies(cp *lodiav1alpha1.ControlPlane, network egress.Network) ([]*networkingv1ac.NetworkPolicyApplyConfiguration, error) {
 	etcd := metav1.ObjectMeta{Name: contract.EtcdName(cp.Name)}
 	compaction := druidv1alpha1.GetDefaultLabels(etcd)
@@ -79,6 +80,7 @@ func (e *Engine) JobPolicies(cp *lodiav1alpha1.ControlPlane, network egress.Netw
 	}{
 		{names[1], compaction, [][]networkingv1.NetworkPolicyEgressRule{network.DNS(), network.ManagementAPI(), network.Public(), network.StoreEgress}},
 		{names[2], copyPodLabels(cp.Name), [][]networkingv1.NetworkPolicyEgressRule{network.DNS(), network.Public(), network.StoreEgress}},
+		{names[3], map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name, contract.RehearsalLabel: contract.RestoreRehearsal}, [][]networkingv1.NetworkPolicyEgressRule{network.DNS(), network.Public(), network.StoreEgress, {ClientEgress(cp)}}},
 	} {
 		rules, err := egressRules(job.egress...)
 		if err != nil {

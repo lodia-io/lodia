@@ -79,6 +79,7 @@ func TestEachEtcdPolicyHoldsItsPodsWholeEgress(t *testing.T) {
 				"dev-etcd":            {[]networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}, [][]networkingv1.NetworkPolicyEgressRule{{peers}, network.DNS(), network.ManagementAPI(), network.Public(), network.StoreEgress}},
 				"dev-etcd-compaction": {[]networkingv1.PolicyType{networkingv1.PolicyTypeEgress}, [][]networkingv1.NetworkPolicyEgressRule{network.DNS(), network.ManagementAPI(), network.Public(), network.StoreEgress}},
 				"dev-etcd-copy":       {[]networkingv1.PolicyType{networkingv1.PolicyTypeEgress}, [][]networkingv1.NetworkPolicyEgressRule{network.DNS(), network.Public(), network.StoreEgress}},
+				"dev-etcd-rehearsal":  {[]networkingv1.PolicyType{networkingv1.PolicyTypeEgress}, [][]networkingv1.NetworkPolicyEgressRule{network.DNS(), network.Public(), network.StoreEgress, {ClientEgress(cp)}}},
 			}
 			var names []string
 			for _, applied := range append([]*networkingv1ac.NetworkPolicyApplyConfiguration{members}, jobs...) {
