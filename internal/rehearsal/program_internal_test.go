@@ -80,6 +80,11 @@ func fakeRestore(mode, data string) int {
 		fmt.Println(`level=fatal msg="Failed to restore snapshot: failed to apply delta Incr-00000043-00000051-1765000300.gz: unexpected EOF"`)
 		fmt.Print("goroutine 1 [running]")
 		return 1
+	case mode == "full":
+		fmt.Println(restoring)
+		_ = os.MkdirAll(filepath.Join(data, "member"), 0o700)
+		fmt.Println(`level=fatal msg="Failed to restore snapshot: write /rehearsal/data/member/snap/db: no space left on device"`)
+		return 1
 	case mode == "away", mode == "mixed":
 		fmt.Println(`level=info msg="Finding latest set of snapshot to recover from..."`)
 		fmt.Println(`level=fatal msg="failed to get latest snapshot: dial tcp 10.0.0.9:443: connect: connection refused"`)
@@ -143,6 +148,7 @@ func TestFetchTellsABrokenSetFromAStoreAwayAndFromNothing(t *testing.T) {
 		{"away", "200ms", exitNoAnswer, `restored nothing; the last: exit status 1: level=fatal msg="failed to get latest snapshot: dial tcp 10.0.0.9:443: connect: connection refused"`},
 		{"mixed", "200ms", exitNoAnswer, "restored nothing; the last: "},
 		{"killed", "200ms", exitNoAnswer, "try 1 ended with signal: killed, which says nothing of the copy: " + `level=info msg="Restoring from base snapshot`},
+		{"full", "200ms", exitNoAnswer, "restored nothing; the last: exit status 1: " + `level=fatal msg="Failed to restore snapshot: write /rehearsal/data/member/snap/db: no space left on device"`},
 	} {
 		t.Run(c.mode+" for "+c.within, func(t *testing.T) {
 			p := testProgram(t)

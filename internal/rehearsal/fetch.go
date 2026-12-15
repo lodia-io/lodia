@@ -60,7 +60,8 @@ func (p program) fetch(ctx context.Context, args []string) (int, string) {
 			return exitNoAnswer, fmt.Sprintf("try %d ended with %v, which says nothing of the copy: %s", runs, err, out.fatal())
 		default:
 			last = fmt.Sprintf("%v: %s", err, out.fatal())
-			if out.restoring {
+			// A disk that filled up says nothing of the set: the kubelet evicts the pod only after a write has failed.
+			if out.restoring && !out.noSpace {
 				broken++
 			}
 		}
@@ -121,11 +122,12 @@ func filled(dir string) (bool, error) {
 // maxLine bounds what lines keeps of one line, since a command can write any amount without a newline.
 const maxLine = 64 << 10
 
-// lines keeps what fetch needs of a command's output: whether a line said that it restores, the last fatal line, and the last line.
+// lines keeps what fetch needs of a command's output: whether a line said that it restores or that the disk is full, the last fatal line, and the last line.
 type lines struct {
 	mu        sync.Mutex
 	partial   []byte
 	restoring bool
+	noSpace   bool
 	last      string
 	lastFatal string
 }
@@ -153,6 +155,7 @@ func (l *lines) line(line string) {
 	}
 	l.last = line
 	l.restoring = l.restoring || strings.Contains(line, restoringLine)
+	l.noSpace = l.noSpace || strings.Contains(line, syscall.ENOSPC.Error())
 	// logrus writes the level so, and a Go panic starts so.
 	if strings.Contains(line, "level=fatal") || strings.HasPrefix(line, "panic:") {
 		l.lastFatal = line
