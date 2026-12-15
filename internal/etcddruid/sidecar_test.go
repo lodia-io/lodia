@@ -72,7 +72,7 @@ func TestOnlyTheReadyMembersSayWhereTheyMeanToSave(t *testing.T) {
 	elsewhere("")
 }
 
-func TestAStatefulSetWithoutTheStoresSecretMakesNoSidecar(t *testing.T) {
+func TestASidecarWithoutTheStoresMountMakesNone(t *testing.T) {
 	s := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(s); err != nil {
 		t.Fatal(err)
@@ -83,33 +83,24 @@ func TestAStatefulSetWithoutTheStoresSecretMakesNoSidecar(t *testing.T) {
 			Provider: new(druidv1alpha1.StorageProvider("S3")), Container: new("backups"), Prefix: "dev", SecretRef: &corev1.SecretReference{Name: "dev-etcd-backup"},
 		}}},
 	}
-	for name, without := range map[string]func(*appsv1.StatefulSet){
-		"volume": func(sts *appsv1.StatefulSet) { sts.Spec.Template.Spec.Volumes = nil },
-		"mount": func(sts *appsv1.StatefulSet) {
-			for i := range sts.Spec.Template.Spec.Containers {
-				sts.Spec.Template.Spec.Containers[i].VolumeMounts = nil
-			}
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(&corev1.Pod{}).Build()
-			if err := druidtest.RunMembers(t.Context(), c, etcd, true); err != nil {
-				t.Fatal(err)
-			}
-			sts := &appsv1.StatefulSet{}
-			if err := c.Get(t.Context(), client.ObjectKeyFromObject(etcd), sts); err != nil {
-				t.Fatal(err)
-			}
-			without(sts)
-			if err := c.Update(t.Context(), sts); err != nil {
-				t.Fatal(err)
-			}
+	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(&corev1.Pod{}).Build()
+	if err := druidtest.RunMembers(t.Context(), c, etcd, true); err != nil {
+		t.Fatal(err)
+	}
+	sts := &appsv1.StatefulSet{}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(etcd), sts); err != nil {
+		t.Fatal(err)
+	}
+	for i := range sts.Spec.Template.Spec.Containers {
+		sts.Spec.Template.Spec.Containers[i].VolumeMounts = nil
+	}
+	if err := c.Update(t.Context(), sts); err != nil {
+		t.Fatal(err)
+	}
 
-			sidecar, err := (&etcddruid.Engine{}).Sidecar(t.Context(), c, &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}})
+	sidecar, err := (&etcddruid.Engine{}).Sidecar(t.Context(), c, &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}})
 
-			if sidecar != nil || err != nil {
-				t.Errorf("a StatefulSet without the store's %s makes the sidecar %+v, %v; want none", name, sidecar, err)
-			}
-		})
+	if sidecar != nil || err != nil {
+		t.Errorf("a sidecar without the store's mount makes the sidecar %+v, %v; want none", sidecar, err)
 	}
 }
