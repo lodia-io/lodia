@@ -503,6 +503,12 @@ func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.B
 	job := &batchv1.Job{}
 	if err := r.Reader.Get(ctx, key, job); err != nil {
 		if !apierrors.IsNotFound(err) {
+			// An answer is never taken off a Job, so one that the cache shows is there.
+			if r.Get(ctx, key, job) == nil && metav1.IsControlledBy(job, backup) {
+				if seen := rehearsal.Of(job); seen.Answer == rehearsal.Proven || seen.Answer == rehearsal.Failed {
+					return answered(seen)
+				}
+			}
 			return fail(err)
 		}
 		job = nil
@@ -580,6 +586,8 @@ func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.B
 	}
 	state, waiting, wake, err := rehearsal.Judge(ctx, r.Client, r.Reader, now, BackupFieldManager, job)
 	switch {
+	case apierrors.IsConflict(err):
+		return ctrl.Result{RequeueAfter: time.Second}, nil
 	case err != nil:
 		return fail(err)
 	case state.Answer == rehearsal.Proven || state.Answer == rehearsal.Failed:

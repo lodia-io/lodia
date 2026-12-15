@@ -282,6 +282,45 @@ func (r unreadableJobs) Get(ctx context.Context, key client.ObjectKey, obj clien
 	return r.Reader.Get(ctx, key, obj, opts...)
 }
 
+func TestPastTheDayAnAnswerThatIsThereWins(t *testing.T) {
+	t.Parallel()
+	src := newSource(t, nil, nil)
+	t.Run("failed, on a Job that cannot be read live", func(t *testing.T) {
+		r := src.reconciler(cached)
+		backup, job := src.rehearsing(t, r, "failed-unread")
+		endJob(t, job, batchv1.JobFailed, podEnd{"check", 3, "the mark did not come back"})
+		answered(t, src.ns, backup.UID, rehearsal.Failed)
+		testenv.Eventually(t, func() error {
+			seen := &batchv1.Job{}
+			if err := cached.Get(t.Context(), client.ObjectKeyFromObject(job), seen); err != nil || rehearsal.Of(seen).Answer != rehearsal.Failed {
+				return fmt.Errorf("the cache shows the Job without its answer: %w", err)
+			}
+			return nil
+		})
+		r.Reader = unreadableJobs{r.Reader}
+		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
+		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, "the mark did not come back; create another Backup"))
+	})
+	t.Run("failed, whose answer's write conflicts", func(t *testing.T) {
+		r := src.reconciler(cached)
+		backup, job := src.rehearsing(t, r, "failed-conflict")
+		endJob(t, job, batchv1.JobFailed, podEnd{"check", 3, "the mark did not come back"})
+		conflicting := src.reconciler(conflictingJobs{cached})
+		later(conflicting, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
+
+		result, err := reconcileBackup(conflicting, src.ns, backup.Name)
+
+		if err != nil || result != (reconcile.Result{RequeueAfter: time.Second}) {
+			t.Fatalf("a pass whose answer conflicted returned %+v, %v; want a requeue in a second", result, err)
+		}
+		if ready := meta.FindStatusCondition(getBackup(t, src.ns, backup.Name).Status.Conditions, lodiav1alpha1.ConditionReady); ready == nil || ready.Reason != lodiav1alpha1.ReasonRehearsing {
+			t.Fatalf("Ready after an answer that conflicted is %+v, want it Rehearsing still", ready)
+		}
+		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
+		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, "the mark did not come back; create another Backup"))
+	})
+}
+
 type unlistedPods struct {
 	client.Reader
 }

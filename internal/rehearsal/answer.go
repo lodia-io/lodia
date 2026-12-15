@@ -13,7 +13,6 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -60,6 +59,7 @@ func Of(job *batchv1.Job) State {
 
 // Judge writes the answer of a resumed Job on it, read live from the Job and its pods.
 // Without one it returns what the Job waits for, and when to look again; a Job over without Kubernetes saying so is answered None and suspended.
+// A conflict on the answer's write comes back as the error, for the next pass to judge again.
 func Judge(ctx context.Context, c client.Client, live client.Reader, now time.Time, manager string, job *batchv1.Job) (State, string, time.Duration, error) {
 	read := &batchv1.Job{}
 	if err := live.Get(ctx, client.ObjectKeyFromObject(job), read); err != nil {
@@ -91,9 +91,6 @@ func Judge(ctx context.Context, c client.Client, live client.Reader, now time.Ti
 		read.Spec.Suspend = new(true)
 	}
 	if err := c.Patch(ctx, read, patch, client.FieldOwner(manager)); err != nil {
-		if apierrors.IsConflict(err) {
-			return State{}, "the answer, which a conflict kept from being written", time.Second, nil
-		}
 		return State{}, "", 0, fmt.Errorf("write the answer on Job %s: %w", read.Name, err)
 	}
 	return state, "", 0, nil
