@@ -215,7 +215,8 @@ func TestADayAfterItsStartABackupEnds(t *testing.T) {
 	t.Run("without its copy", func(t *testing.T) {
 		r := src.reconciler(cached)
 		created := createBackup(t, src.ns, "no-copy", nil)
-		backup := passes(t, r, src.ns, created.Name, sealed)
+		passes(t, r, src.ns, created.Name, sealed)
+		backup := passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "is not admitted yet"))
 		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
 		passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, "not copied within 24h0m0s of its start: the seal is in src's etcd; EtcdOpsTask "))
 		unmoved(t, r, src.ns, created.Name)

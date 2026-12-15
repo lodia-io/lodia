@@ -1296,16 +1296,7 @@ func TestAStoreMovedBeforeTheCopyFailsTheBackup(t *testing.T) {
 	created := createBackup(t, src.ns, "moved", nil)
 	backup := passes(t, r, src.ns, created.Name, sealed)
 	finishFlush(t, src.ns, task(backup.UID), druidv1alpha1.TaskStateSucceeded, time.Now())
-	editClass(t, src.ns, func(class *lodiav1alpha1.DatastoreClass) {
-		class.Spec.Backup.Store.Prefix, class.Spec.Backup.Store.Bucket = "moved", "other-bucket"
-	})
-	grantClass(t, src.ns, sourceName, src.ns)
-	waitEtcd(t, src.ns, sourceName, func(etcd *druidv1alpha1.Etcd) error {
-		if store := etcd.Spec.Backup.Store; *store.Container != "other-bucket" || !strings.HasPrefix(store.Prefix, "moved/") {
-			return fmt.Errorf("the Etcd's store is %s/%s", *store.Container, store.Prefix)
-		}
-		return nil
-	})
+	moveStore(t, src.ns, "other-bucket", "moved")
 	ns := string(namespaceUID(t, src.ns))
 	passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf(
 		"the source's backup store moved from S3 https://s3.example.test lodia-backups/prod/%s to S3 https://s3.example.test other-bucket/moved/%s while the Backup was taken, and the snapshots that hold the seal are in the first; create another Backup", ns, ns)))
