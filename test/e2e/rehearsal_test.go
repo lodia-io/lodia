@@ -105,8 +105,15 @@ func expectNoCopy(ctx context.Context, t *testing.T, k8s client.Client, key clie
 }
 
 func copyPods(ctx context.Context, k8s client.Client, key client.ObjectKey) ([]corev1.Pod, error) {
+	selector, err := metav1.LabelSelectorAsSelector(&metav1.LabelSelector{
+		MatchLabels:      map[string]string{lodiav1alpha1.ControlPlaneLabel: key.Name, lodiav1alpha1.ComponentLabel: lodiav1alpha1.RehearsalComponent},
+		MatchExpressions: []metav1.LabelSelectorRequirement{{Key: contract.RehearsalLabel, Operator: metav1.LabelSelectorOpDoesNotExist}},
+	})
+	if err != nil {
+		return nil, err
+	}
 	list := &corev1.PodList{}
-	err := k8s.List(ctx, list, client.InNamespace(key.Namespace), client.MatchingLabels{lodiav1alpha1.ControlPlaneLabel: key.Name, lodiav1alpha1.ComponentLabel: lodiav1alpha1.RehearsalComponent})
+	err = k8s.List(ctx, list, client.InNamespace(key.Namespace), client.MatchingLabelsSelector{Selector: selector})
 	return list.Items, err
 }
 
