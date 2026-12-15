@@ -11,6 +11,7 @@ import (
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -138,7 +139,7 @@ func TestAResumeFromAStaleJobResumesNothing(t *testing.T) {
 
 	_, resumed, err := (&rehearsal.Places{Max: 1}).Resume(t.Context(), cl, cl, "lodia/backup", stale)
 
-	if err != nil || resumed {
-		t.Errorf("a stale Job was resumed %t, %v; want neither", resumed, err)
+	if !apierrors.IsConflict(err) || resumed {
+		t.Errorf("a stale Job was resumed %t, %v; want a conflict and nothing resumed", resumed, err)
 	}
 }

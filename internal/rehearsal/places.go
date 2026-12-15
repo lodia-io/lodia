@@ -7,7 +7,6 @@ import (
 	"context"
 
 	batchv1 "k8s.io/api/batch/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -23,7 +22,7 @@ type Places struct {
 }
 
 // Resume resumes job once fewer than Max others run, and returns how many do: those resumed and not answered yet.
-// A conflict resumes nothing, and the next pass tries again.
+// A conflict resumes nothing, and comes back as the error, for the next pass to try again.
 func (p *Places) Resume(ctx context.Context, c client.Client, live client.Reader, manager string, job *batchv1.Job) (int, bool, error) {
 	if err := p.fence.Acquire(ctx); err != nil {
 		return 0, false, err
@@ -50,8 +49,5 @@ func (p *Places) Resume(ctx context.Context, c client.Client, live client.Reader
 	patch := client.MergeFromWithOptions(job.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	job.Spec.Suspend = new(false)
 	err := p.fence.Wrote(ctx, c, job, c.Patch(ctx, job, patch, client.FieldOwner(manager)))
-	if apierrors.IsConflict(err) {
-		return running, false, nil
-	}
 	return running, err == nil, err
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,12 +17,14 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/controller/datastore"
@@ -293,6 +296,34 @@ func TestTheJobIsReadLiveAndBeforeTheSource(t *testing.T) {
 		later(lagging, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
 		passes(t, lagging, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, "the mark did not come back; create another Backup"))
 	})
+}
+
+func TestAResumeThatConflictsIsTriedAgainInASecond(t *testing.T) {
+	t.Parallel()
+	src := newSource(t, nil, nil)
+	r := src.reconciler(conflictingJobs{cached})
+	backup := src.copied(t, r, "b")
+	testenv.Eventually(t, func() error {
+		result, err := reconcileBackup(r, src.ns, backup.Name)
+		if job := getJob(t, src.ns, backup.UID); job == nil || err != nil || result != (reconcile.Result{RequeueAfter: time.Second}) {
+			return fmt.Errorf("a pass over a Job %v returned %+v, %v; want a requeue in a second", job != nil, result, err)
+		}
+		return nil
+	})
+	if ready := meta.FindStatusCondition(getBackup(t, src.ns, backup.Name).Status.Conditions, lodiav1alpha1.ConditionReady); ready == nil || strings.Contains(ready.Message, "waits for a place") {
+		t.Errorf("Ready after a resume that conflicted is %+v, want no wait for a place", ready)
+	}
+}
+
+type conflictingJobs struct {
+	client.Client
+}
+
+func (c conflictingJobs) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	if _, ok := obj.(*batchv1.Job); ok {
+		return apierrors.NewConflict(batchv1.Resource("jobs"), obj.GetName(), errors.New("injected: the Job changed"))
+	}
+	return c.Client.Patch(ctx, obj, patch, opts...)
 }
 
 func setAPIServers(t *testing.T, ns, cp, version string) {

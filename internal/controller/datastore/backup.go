@@ -568,6 +568,8 @@ func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.B
 		if ptr.Deref(job.Spec.Suspend, false) {
 			running, resumed, err := r.Places.Resume(ctx, r.Client, r.Reader, BackupFieldManager, job)
 			switch {
+			case apierrors.IsConflict(err):
+				return ctrl.Result{RequeueAfter: time.Second}, nil
 			case err != nil:
 				return ctrl.Result{}, err
 			case !resumed:
