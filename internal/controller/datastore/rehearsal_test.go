@@ -242,9 +242,18 @@ func TestADayAfterItsStartABackupEnds(t *testing.T) {
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted,
 			fmt.Sprintf("and not rehearsed: no rehearsal answered within 24h0m0s of its start: list the pods of Job %s: %v", job.Name, errUnlisted)))
 	})
-	t.Run("with its copy, and a Job that cannot be read", func(t *testing.T) {
+	t.Run("with its copy, and a running Job that cannot be read", func(t *testing.T) {
 		r := src.reconciler(cached)
 		backup, job := src.rehearsing(t, r, "unread")
+		cachedAnswer(t, job, "")
+		r.Reader = unreadableJobs{r.Reader}
+		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
+		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted,
+			fmt.Sprintf("and not rehearsed: no rehearsal answered within 24h0m0s of its start: %v", errJobUnread)))
+	})
+	t.Run("with its copy, and a Job answered none that cannot be read", func(t *testing.T) {
+		r := src.reconciler(cached)
+		backup, job := src.rehearsing(t, r, "unread-none")
 		endJob(t, job, batchv1.JobFailed, podEnd{"fetch", 1, "20 tries in 9m30s restored nothing"})
 		answered(t, src.ns, backup.UID, rehearsal.None)
 		cachedAnswer(t, job, rehearsal.None)
@@ -290,6 +299,16 @@ func TestPastTheDayAnAnswerThatIsThereWins(t *testing.T) {
 		r.Reader = unreadableJobs{r.Reader}
 		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, "the mark did not come back; create another Backup"))
+	})
+	t.Run("proven, on a Job that cannot be read live", func(t *testing.T) {
+		r := src.reconciler(cached)
+		backup, job := src.rehearsing(t, r, "proven-unread")
+		endJob(t, job, batchv1.JobComplete, podEnd{"check", 0, "the mark came back"})
+		answered(t, src.ns, backup.UID, rehearsal.Proven)
+		cachedAnswer(t, job, rehearsal.Proven)
+		r.Reader = unreadableJobs{r.Reader}
+		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
+		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, "restored by Job "+job.Name+": the mark came back"))
 	})
 	t.Run("failed, whose answer's write conflicts", func(t *testing.T) {
 		r := src.reconciler(cached)
