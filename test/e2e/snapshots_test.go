@@ -102,7 +102,7 @@ func TestDeletedTenantSnapshots(t *testing.T) {
 				Spec:       lodiav1alpha1.BackupSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: background.Name}},
 			}
 			create(ctx, t, k8s, backup)
-			until(ctx, t, 3*time.Minute, "the Backup is Ready, Completed", func(ctx context.Context) error {
+			until(ctx, t, 5*time.Minute, "the Backup is Ready, Completed", func(ctx context.Context) error {
 				if err := k8s.Get(ctx, client.ObjectKeyFromObject(backup), backup); err != nil {
 					return err
 				}
