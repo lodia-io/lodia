@@ -146,8 +146,8 @@ func TestTheAnswerOfAJob(t *testing.T) {
 		{name: "a pod that waits for a node", job: job("waits", started), pods: func(j *batchv1.Job) []*corev1.Pod {
 			return []*corev1.Pod{unscheduled(pod(j, 0, now.Add(-time.Minute), corev1.PodPending, ""))}
 		}, waiting: "a node for pod waits-0", wake: 4 * time.Minute},
-		{name: "a Job that made no pod", job: job("refused", now.Add(-rehearsal.NoNodeWithin)), pods: func(*batchv1.Job) []*corev1.Pod { return nil },
-			answer: rehearsal.None, words: "the Job made no pod within 5m0s", suspended: true},
+		{name: "a Job whose dropped pod waits for its replacement", job: job("dropped-pod", started), pods: func(*batchv1.Job) []*corev1.Pod { return nil },
+			waiting: "a pod", wake: 50 * time.Minute},
 		{name: "a Job resumed after it waited for a place, not started yet", job: notStarted(job("waited", now.Add(-rehearsal.Deadline-time.Minute))), pods: func(*batchv1.Job) []*corev1.Pod { return nil },
 			waiting: "the Job controller to start it", wake: 5 * time.Second},
 		{name: "a pod that runs", job: job("runs", started), pods: func(j *batchv1.Job) []*corev1.Pod {

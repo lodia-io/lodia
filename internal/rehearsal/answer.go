@@ -36,7 +36,7 @@ const (
 	None Answer = "none"
 )
 
-// NoNodeWithin ends a Job whose pod finds no node, or that has none: its place would be held for an hour.
+// NoNodeWithin ends a Job whose pod finds no node: its place would be held for an hour.
 const NoNodeWithin = 5 * time.Minute
 
 const startWithin = 5 * time.Second
@@ -167,11 +167,10 @@ func overdue(job *batchv1.Job, pods []corev1.Pod, now time.Time) (string, string
 		}
 	}
 	switch {
+	// A pod that a node drops is replaced only after the Job controller's backoff, so a Job without pods waits for its deadline
+	// (https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controller/job/job_controller.go#L1822-L1834).
 	case active == nil && len(pods) == 0:
-		if waited := now.Sub(started); waited >= NoNodeWithin {
-			return fmt.Sprintf("the Job made no pod within %s", NoNodeWithin), "", 0
-		}
-		return "", "a pod", min(wake, started.Add(NoNodeWithin).Sub(now))
+		return "", "a pod", wake
 	case active == nil:
 		return "", "the answer", wake
 	case active.Spec.NodeName == "":
