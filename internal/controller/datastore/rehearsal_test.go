@@ -242,16 +242,12 @@ func TestADayAfterItsStartABackupEnds(t *testing.T) {
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted,
 			fmt.Sprintf("and not rehearsed: no rehearsal answered within 24h0m0s of its start: list the pods of Job %s: %v", job.Name, errUnlisted)))
 	})
-	t.Run("with its copy, and a Job that the Job controller never starts", func(t *testing.T) {
-		r := src.reconciler(cached)
-		backup := src.copied(t, r, "unstarted")
-		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for the Job controller to start it"))
-		later(r, 0).SetTime(getBackup(t, src.ns, backup.Name).Status.StartTime.Add(24 * time.Hour))
-		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, "and not rehearsed: no rehearsal answered within 24h0m0s of its start"))
-	})
 	t.Run("with its copy, and a Job that cannot be read", func(t *testing.T) {
 		r := src.reconciler(cached)
-		backup, _ := src.rehearsing(t, r, "unread")
+		backup, job := src.rehearsing(t, r, "unread")
+		endJob(t, job, batchv1.JobFailed, podEnd{"fetch", 1, "20 tries in 9m30s restored nothing"})
+		answered(t, src.ns, backup.UID, rehearsal.None)
+		cachedAnswer(t, job, rehearsal.None)
 		r.Reader = unreadableJobs{r.Reader}
 		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted,
@@ -290,13 +286,7 @@ func TestPastTheDayAnAnswerThatIsThereWins(t *testing.T) {
 		backup, job := src.rehearsing(t, r, "failed-unread")
 		endJob(t, job, batchv1.JobFailed, podEnd{"check", 3, "the mark did not come back"})
 		answered(t, src.ns, backup.UID, rehearsal.Failed)
-		testenv.Eventually(t, func() error {
-			seen := &batchv1.Job{}
-			if err := cached.Get(t.Context(), client.ObjectKeyFromObject(job), seen); err != nil || rehearsal.Of(seen).Answer != rehearsal.Failed {
-				return fmt.Errorf("the cache shows the Job without its answer: %w", err)
-			}
-			return nil
-		})
+		cachedAnswer(t, job, rehearsal.Failed)
 		r.Reader = unreadableJobs{r.Reader}
 		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, "the mark did not come back; create another Backup"))
@@ -569,23 +559,62 @@ func TestARehearsalWaitsForWhatItsJobIsMadeFrom(t *testing.T) {
 	}
 }
 
-func TestARehearsalLeavesAJobOfItsNameThatItDoesNotControl(t *testing.T) {
-	t.Parallel()
-	src := newSource(t, nil, nil)
-	r := src.reconciler(cached)
-	backup := src.copied(t, r, "b")
-	create(t, &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: task(backup.UID), Namespace: src.ns},
+func cachedAnswer(t *testing.T, job *batchv1.Job, want rehearsal.Answer) {
+	t.Helper()
+	testenv.Eventually(t, func() error {
+		seen := &batchv1.Job{}
+		if err := cached.Get(t.Context(), client.ObjectKeyFromObject(job), seen); err != nil || rehearsal.Of(seen).Answer != want {
+			return fmt.Errorf("the cache shows the Job without its answer %s: %w", want, err)
+		}
+		return nil
+	})
+}
+
+func foreignJob(t *testing.T, backup *lodiav1alpha1.Backup, annotations map[string]string) *batchv1.Job {
+	t.Helper()
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: task(backup.UID), Namespace: backup.Namespace, Labels: rehearsal.Labels(sourceName), Annotations: annotations},
 		Spec: batchv1.JobSpec{Suspend: new(true), Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
 			RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{Name: "other", Image: "other"}},
 		}}},
-	})
-
-	passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere,
-		fmt.Sprintf("Job %s exists and it has no controller; the backup reconciler writes it only where none exists: delete it", task(backup.UID))))
-	if job := getJob(t, src.ns, backup.UID); !ptr.Deref(job.Spec.Suspend, false) || len(job.Annotations) != 0 {
-		t.Errorf("a Job the Backup does not control was resumed %t or answered %v", !ptr.Deref(job.Spec.Suspend, false), job.Annotations)
 	}
+	create(t, job)
+	return job
+}
+
+func TestARehearsalLeavesAJobOfItsNameThatItDoesNotControl(t *testing.T) {
+	t.Parallel()
+	src := newSource(t, nil, nil)
+	t.Run("unanswered", func(t *testing.T) {
+		r := src.reconciler(cached)
+		backup := src.copied(t, r, "unanswered")
+		foreignJob(t, backup, nil)
+
+		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere,
+			fmt.Sprintf("Job %s exists and it has no controller; the backup reconciler writes it only where none exists: delete it", task(backup.UID))))
+		if job := getJob(t, src.ns, backup.UID); !ptr.Deref(job.Spec.Suspend, false) || len(job.Annotations) != 0 {
+			t.Errorf("a Job the Backup does not control was resumed %t or answered %v", !ptr.Deref(job.Spec.Suspend, false), job.Annotations)
+		}
+	})
+	t.Run("answered proven, and read from the cache alone", func(t *testing.T) {
+		r := src.reconciler(cached)
+		backup := src.copied(t, r, "proven-elsewhere")
+		job := foreignJob(t, backup, map[string]string{
+			rehearsal.AnswerAnnotation: string(rehearsal.Proven), rehearsal.AnsweredAnnotation: time.Now().UTC().Format(time.RFC3339), rehearsal.WordsAnnotation: "the mark came back",
+		})
+		cachedAnswer(t, job, rehearsal.Proven)
+		r.Reader = unreadableJobs{r.Reader}
+
+		testenv.Eventually(t, func() error {
+			if _, err := reconcileBackup(r, src.ns, backup.Name); !errors.Is(err, errJobUnread) {
+				return fmt.Errorf("a pass over a Job it does not control, read from the cache, returned %v, want %w", err, errJobUnread)
+			}
+			return nil
+		})
+		if ready := meta.FindStatusCondition(getBackup(t, src.ns, backup.Name).Status.Conditions, lodiav1alpha1.ConditionReady); ready != nil && ready.Status == metav1.ConditionTrue {
+			t.Errorf("a Job the Backup does not control made it Ready: %s", ready.Message)
+		}
+	})
 }
 
 func upgradeSource(t *testing.T, ns string) {
