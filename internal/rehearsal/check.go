@@ -154,12 +154,24 @@ func (p program) judge(ctx context.Context, child *etcdProcess, f checkFlags) (i
 		return exitFailed, fmt.Sprintf("the mark %s came back with %q, not %q", f.markKey, mark.Kvs[0].GetValue(), f.markValue)
 	}
 	words := []string{fmt.Sprintf("the mark came back at revision %d", mark.Kvs[0].GetModRevision())}
+	// A request to an etcd that has ended waits for a ready connection until its timeout, so the steps end with the copy's etcd
+	// (https://github.com/etcd-io/etcd/blob/client/v3.7.4/client/v3/options.go#L26-L29).
+	// A step cut so returns an error, which the copy's end then outranks below, and never a lost key or a refused cleanup.
+	alive, cut := context.WithCancel(ctx)
+	defer cut()
+	go func() {
+		select {
+		case <-child.done:
+			cut()
+		case <-alive.Done():
+		}
+	}()
 	steps := []func() (int, string){}
 	if f.live != "" {
-		steps = append(steps, func() (int, string) { return compareWithLive(ctx, copied, f, mark.Kvs[0]) })
+		steps = append(steps, func() (int, string) { return compareWithLive(alive, copied, f, mark.Kvs[0]) })
 	}
 	if f.cleanup {
-		steps = append(steps, func() (int, string) { return cleanUp(ctx, copied, f.markValue) })
+		steps = append(steps, func() (int, string) { return cleanUp(alive, copied, f.markValue) })
 	}
 	for _, step := range steps {
 		code, said := step()
