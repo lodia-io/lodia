@@ -48,19 +48,19 @@ func (s *source) rehearsing(t *testing.T, r *datastore.BackupReconciler, name st
 	t.Helper()
 	backup := s.copied(t, r, name)
 	passes(t, r, s.ns, name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for the Job controller to start it"))
-	startJob(t, getJob(t, s.ns, backup.UID))
+	startJob(t, getJob(t, s.ns, backup.UID), time.Now())
 	passes(t, r, s.ns, name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for a pod"))
 	return getBackup(t, s.ns, name), getJob(t, s.ns, backup.UID)
 }
 
-func startJob(t *testing.T, job *batchv1.Job) {
+func startJob(t *testing.T, job *batchv1.Job, at time.Time) {
 	t.Helper()
 	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		current := &batchv1.Job{}
 		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(job), current); err != nil {
 			return err
 		}
-		current.Status.StartTime = new(metav1.NewTime(time.Now().Truncate(time.Second)))
+		current.Status.StartTime = new(metav1.NewTime(at.Truncate(time.Second)))
 		return k8s.Status().Update(t.Context(), current)
 	}); err != nil {
 		t.Fatal(err)
@@ -211,10 +211,21 @@ func TestADayAfterItsStartABackupEnds(t *testing.T) {
 			"not copied within 24h0m0s of its start: connect to the etcd of Etcd src-etcd: dial tcp 10.0.0.9:2379: connect: connection refused; create another Backup"))
 		unmoved(t, r, src.ns, created.Name)
 	})
+	t.Run("without its copy, and a source that cannot be read", func(t *testing.T) {
+		r := src.reconciler(cached)
+		backup := src.toCopy(t, r)
+		r.Reader = unreadableSecret{Reader: r.Reader, name: lodiav1alpha1.EtcdBackupSecret.Name(sourceName)}
+		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
+		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf("not copied within 24h0m0s of its start: %v; create another Backup", errUnreadable)))
+	})
 	t.Run("with its copy", func(t *testing.T) {
 		r := src.reconciler(cached)
-		backup, job := src.rehearsing(t, r, "unanswered")
-		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
+		backup := src.copied(t, r, "unanswered")
+		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for the Job controller to start it"))
+		job := getJob(t, src.ns, backup.UID)
+		now := later(r, 0)
+		now.SetTime(getBackup(t, src.ns, backup.Name).Status.StartTime.Add(24 * time.Hour))
+		startJob(t, job, now.Now().Add(-time.Minute))
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, "and not rehearsed: no rehearsal answered within 24h0m0s of its start"))
 		passes(t, r, src.ns, backup.Name, func(*lodiav1alpha1.Backup) error {
 			if again := getJob(t, src.ns, backup.UID); again != nil && again.UID == job.UID && again.DeletionTimestamp.IsZero() {
@@ -231,6 +242,44 @@ func TestADayAfterItsStartABackupEnds(t *testing.T) {
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted,
 			fmt.Sprintf("and not rehearsed: no rehearsal answered within 24h0m0s of its start: list the pods of Job %s: %v", job.Name, errUnlisted)))
 	})
+	t.Run("with its copy, and a Job that the Job controller never starts", func(t *testing.T) {
+		r := src.reconciler(cached)
+		backup := src.copied(t, r, "unstarted")
+		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for the Job controller to start it"))
+		later(r, 0).SetTime(getBackup(t, src.ns, backup.Name).Status.StartTime.Add(24 * time.Hour))
+		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, "and not rehearsed: no rehearsal answered within 24h0m0s of its start"))
+	})
+	t.Run("with its copy, and a Job that cannot be read", func(t *testing.T) {
+		r := src.reconciler(cached)
+		backup, _ := src.rehearsing(t, r, "unread")
+		r.Reader = unreadableJobs{r.Reader}
+		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
+		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted,
+			fmt.Sprintf("and not rehearsed: no rehearsal answered within 24h0m0s of its start: %v", errJobUnread)))
+	})
+	t.Run("with its copy, and a Job that waits for a place", func(t *testing.T) {
+		src := newSource(t, nil, nil)
+		r := src.reconciler(cached)
+		r.Places = &rehearsal.Places{Max: 1}
+		src.rehearsing(t, r, "holder")
+		waiting := src.copied(t, r, "waiter")
+		passes(t, r, src.ns, waiting.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for a place"))
+		later(r, 0).SetTime(getBackup(t, src.ns, waiting.Name).Status.StartTime.Add(24 * time.Hour))
+		passes(t, r, src.ns, waiting.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, "and not rehearsed: no rehearsal answered within 24h0m0s of its start"))
+	})
+}
+
+type unreadableJobs struct {
+	client.Reader
+}
+
+var errJobUnread = errors.New("injected: the Job cannot be read")
+
+func (r unreadableJobs) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*batchv1.Job); ok {
+		return errJobUnread
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
 }
 
 type unlistedPods struct {
