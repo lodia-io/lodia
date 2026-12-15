@@ -108,6 +108,8 @@ func TestTheAnswerOfAJob(t *testing.T) {
 		{name: "fetch ended with 3", job: job("nothing", started, ended(batchv1.JobFailed, "PodFailurePolicy", "Container fetch for pod team-a/nothing-0 failed with exit code 3 matching FailJob rule at index 0")), pods: func(j *batchv1.Job) []*corev1.Pod {
 			return []*corev1.Pod{pod(j, 0, started, corev1.PodFailed, "node-1", installed, exit{"fetch", 3, "Error", "nothing is saved there: each of 20 tries in 9m30s ended with 0 and restored nothing"})}
 		}, answer: rehearsal.Failed, words: "fetch ended with 3 (Error): nothing is saved there: each of 20 tries in 9m30s ended with 0 and restored nothing"},
+		{name: "a Job failed by its pod failure policy whose pod is gone", job: job("gone", started, ended(batchv1.JobFailed, "PodFailurePolicy", "Container check for pod team-a/gone-0 failed with exit code 3 matching FailJob rule at index 0")), pods: func(*batchv1.Job) []*corev1.Pod { return nil },
+			answer: rehearsal.Failed, words: "Container check for pod team-a/gone-0 failed with exit code 3 matching FailJob rule at index 0"},
 		{name: "check ended with 3 before the Job controller saw it", job: job("lost", started), pods: func(j *batchv1.Job) []*corev1.Pod {
 			return []*corev1.Pod{pod(j, 0, started, corev1.PodFailed, "node-1", installed, fetched, exit{"check", 3, "Error", "the mark did not come back"})}
 		}, answer: rehearsal.Failed, words: "check ended with 3 (Error): the mark did not come back", suspended: true},

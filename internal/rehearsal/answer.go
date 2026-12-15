@@ -107,6 +107,9 @@ func judged(job *batchv1.Job, pods []corev1.Pod) (Answer, string, bool) {
 			return Failed, ended(c), !finished(job)
 		}
 	}
+	if failed := conditionOf(job, batchv1.JobFailed); failed != nil && failed.Reason == batchv1.JobReasonPodFailurePolicy {
+		return Failed, failed.Message, false
+	}
 	switch {
 	case condition(job, batchv1.JobComplete):
 		for _, pod := range slices.Backward(pods) {
