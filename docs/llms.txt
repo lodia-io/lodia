@@ -1,6 +1,6 @@
 # Lodia
 
-> Lodia runs hosted Kubernetes control planes: each cluster's API server, controller manager, scheduler and etcd as pods on one management cluster, described by one `ControlPlane` object. Worker nodes join from anywhere with `kubeadm join`.
+> Lodia is an open-source operator for hosted Kubernetes control planes. It runs each cluster's API server, controller manager, scheduler and etcd as pods on one management cluster, from one `ControlPlane` object, and worker nodes anywhere join with `kubeadm`.
 
 Lodia is alpha: its API changes without migrations until its freeze is announced.
 Every feature is open source under the Apache License 2.0; there is no paid edition.
@@ -24,7 +24,7 @@ Every feature is open source under the Apache License 2.0; there is no paid edit
 - [An etcd per cluster](https://docs.lodia.io/concepts/etcd/): why none is shared, and what happens when a member is lost
 - [Networking](https://docs.lodia.io/concepts/networking/): nodes open every connection, so they may sit behind a firewall
 - [Rehearsed upgrades](https://docs.lodia.io/concepts/rehearsed-upgrades/): a copy of the cluster tries the next Kubernetes minor first
-- [When nodes go silent](https://docs.lodia.io/concepts/silent-nodes/): a broken link evicts no pods
+- [When nodes go silent](https://docs.lodia.io/concepts/silent-nodes/): how Lodia tells a broken link from a dead machine
 
 ## Source
 

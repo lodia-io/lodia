@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -43,6 +44,8 @@ var (
 	k8s client.Client
 	env *envtest.Environment
 )
+
+var manifestOfAPage = regexp.MustCompile("(?ms)^```yaml\n(.*?\n)```$")
 
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "auditpolicy-")
@@ -99,6 +102,25 @@ func examples(t *testing.T) []*unstructured.Unstructured {
 			t.Fatal(err)
 		}
 		out = append(out, decode(t, string(raw)))
+	}
+	return out
+}
+
+func manifestsOfGetStarted(t *testing.T) []*unstructured.Unstructured {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "getting-started.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifests := manifestOfAPage.FindAllSubmatch(raw, -1)
+	if len(manifests) == 0 {
+		t.Fatal("docs/getting-started.md shows no manifest in a block of yaml that starts a line")
+	}
+	var out []*unstructured.Unstructured
+	for _, manifest := range manifests {
+		for document := range strings.SplitSeq(string(manifest[1]), "\n---\n") {
+			out = append(out, decode(t, document))
+		}
 	}
 	return out
 }
@@ -199,6 +221,14 @@ func TestExamplesAreAccepted(t *testing.T) {
 	ensureNamespaces(t, "team-a", "team-b")
 	for _, obj := range examples(t) {
 		t.Run(obj.GetKind()+"/"+obj.GetName(), func(t *testing.T) {
+			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll, client.FieldValidation("Strict")), "")
+		})
+	}
+	for _, obj := range manifestsOfGetStarted(t) {
+		t.Run("docs/getting-started.md/"+obj.GetKind()+"/"+obj.GetName(), func(t *testing.T) {
+			if namespace := obj.GetNamespace(); namespace != "" {
+				ensureNamespaces(t, namespace)
+			}
 			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll, client.FieldValidation("Strict")), "")
 		})
 	}

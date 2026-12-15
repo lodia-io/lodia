@@ -69,7 +69,7 @@ A change of mind changes the file, and git keeps the old text.
 - [rehearse-a-minor-step](rehearse-a-minor-step.md) — a minor upgrade is tried on a copy first.
 - [release-by-grant](release-by-grant.md) — a new release of Lodia reaches the tenants a few at a time.
 - [held-writes-by-dry-run](held-writes-by-dry-run.md) — how a tenant that waits finds out that a refusal has ended.
-- [controller-manager-hold](controller-manager-hold.md) — a broken link to the nodes evicts nothing.
+- [controller-manager-hold](controller-manager-hold.md) — a broken link to the nodes of a cluster of two or more evicts nothing.
 
 ## The project
 

@@ -505,7 +505,7 @@ Health configures the protection of the tenant's workloads.
 
 | Field | Type | |
 | --- | --- | --- |
-| `holdControllerManager` | boolean | Holds the controller manager's leader lease while most nodes cannot reach the API, so nothing evicts their pods. Default: `true`. |
+| `holdControllerManager` | boolean | Holds the controller manager's leader lease while most nodes of a tenant with two or more cannot reach the API, so nothing evicts their pods. Default: `true`. |
 
 ### ServiceAccount
 

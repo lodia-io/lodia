@@ -1,10 +1,9 @@
 # Lodia
 
-Lodia runs Kubernetes control planes as pods on one management cluster.
-Worker nodes stand anywhere and join with `kubeadm`.
+Lodia is an open-source operator for hosted Kubernetes control planes.
+It runs each cluster's API server, controller manager, scheduler and etcd as pods on one management cluster, from one `ControlPlane` object, and worker nodes anywhere join with `kubeadm`.
 
-You describe a cluster in one object, a `ControlPlane`.
-Lodia gives it an API server, a controller manager, a scheduler and an etcd of its own, and keeps them running, certified and up to date.
+Lodia keeps each control plane running, certified and up to date.
 In its fields and messages Lodia calls such a cluster a tenant.
 
 ```mermaid

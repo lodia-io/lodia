@@ -1,5 +1,6 @@
 # Every tool runs through `go tool` (see the tool block in go.mod), except
 # golangci-lint, helm, promtool, dashboard-linter, cosign and gh, which are installed on their own,
+# the kind and kubectl of the PATH, which make getting-started runs as the page's reader does,
 # and ko, hydrophone, yq, crane, kube-api-linter and crd-ref-docs, which run as `go run <module>@<version>`:
 # their dependency graphs would move the operator's own dependencies.
 
@@ -16,6 +17,7 @@ E2E_MAINTENANCE_TEST ?= TestOperatorUpgradeInWindows
 FLEET_TENANTS ?= 1000
 FLEET_HANGING ?= 0.1
 FLEET_DIR ?= $(CURDIR)/work/fleet
+GETTING_STARTED_PAGE ?= released
 ETCD_DIR ?= $(CURDIR)/work/etcd
 ETCD_BINARY = LODIA_ETCD_BINARY="$$(go run ./test/etcdbinary $(ETCD_DIR))"
 KUBE_SCHEDULER_DIR ?= $(CURDIR)/work/kube-scheduler
@@ -110,6 +112,10 @@ fleet: etcd ## the operator against a synthetic fleet of FLEET_TENANTS ControlPl
 	mkdir -p $(FLEET_DIR)
 	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" $(ETCD_BINARY) LODIA_FLEET_TENANTS=$(FLEET_TENANTS) LODIA_FLEET_HANGING=$(FLEET_HANGING) LODIA_FLEET_REPORT=$(FLEET_DIR)/report.txt \
 		go test -count=1 -v -timeout 4h -run '^TestFleet$$' ./test/fleet
+
+.PHONY: getting-started
+getting-started: ## run docs/getting-started.md as its reader does, the page of the newest release, or the tree's with GETTING_STARTED_PAGE=tree: its manifests saved under their names, then its commands in order, with the kind, helm, kubectl and docker of the PATH, on a kind cluster that the page makes and removes; it skips itself while the tree's page installs a release that is not out yet
+	LODIA_GETTING_STARTED_PAGE=$(GETTING_STARTED_PAGE) go test -count=1 -v -timeout 20m -run '^TestGetStartedRunsAsWritten$$' ./test/gettingstarted
 
 .PHONY: restore-keys
 restore-keys: ## against the API server of each minor Lodia runs: the etcd keys a restore's cleanup deletes, and that only an Event is under an etcd lease
@@ -285,9 +291,9 @@ verify-release: ## the release's images built with no push, its chart packaged w
 	$(MAKE) --no-print-directory release-render-check CHART=$(RELEASE_DIR)/lodia-$(CHART_VERSION).tgz RELEASE_DIR=$(RELEASE_DIR)
 
 .PHONY: site
-site: ## build docs.lodia.io into $(SITE_DIR)/site from docs/ as it is in the tree, with the links that leave it at SITE_COMMIT; a link, an anchor or a picture that leads nowhere fails it
+site: ## build docs.lodia.io into $(SITE_DIR)/site from docs/ as it is in the tree, with the links that leave it at SITE_COMMIT; a link, an anchor or a picture that leads nowhere fails it, and so does an address of the site, in any file of the tree, that names no page or heading of docs/
 	rm -rf $(SITE_DIR) && mkdir -p $(SITE_DIR)/hack
-	go run ./hack/sitelinks $(SITE_COMMIT) $(SITE_DIR)/docs
+	go run ./hack/sitelinks $(SITE_COMMIT) $(SITE_DIR)/docs $$(git grep --untracked -lIF 'https://docs.lodia.io/' -- . ':!hack/sitelinks' ':!docs/robots.txt')
 	cp mkdocs.yml $(SITE_DIR) && cp -R hack/site $(SITE_DIR)/hack
 	curl -fsSL -o $(SITE_DIR)/docs/assets/mermaid.min.js https://unpkg.com/mermaid@$(MERMAID_VERSION)/dist/mermaid.min.js
 	echo "$(MERMAID_SHA256)  $(SITE_DIR)/docs/assets/mermaid.min.js" | $(SHA256) --check --strict

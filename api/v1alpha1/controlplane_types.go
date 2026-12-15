@@ -673,7 +673,7 @@ type AutoUpdate struct {
 
 // Health configures the protection of the tenant's workloads.
 type Health struct {
-	// holdControllerManager holds the controller manager's leader lease while most nodes cannot reach the API, so nothing evicts their pods.
+	// holdControllerManager holds the controller manager's leader lease while most nodes of a tenant with two or more cannot reach the API, so nothing evicts their pods.
 	// +optional
 	// +kubebuilder:default=true
 	HoldControllerManager *bool `json:"holdControllerManager,omitempty"`

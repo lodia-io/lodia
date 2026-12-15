@@ -10,6 +10,8 @@ Taking part means following the [code of conduct](CODE_OF_CONDUCT.md).
 
 You need Go (the version in `go.mod`), Docker for the end-to-end suite, [golangci-lint](https://golangci-lint.run/) v2.15.0, [Helm](https://helm.sh/) v4.3.1, promtool from [Prometheus v3.15.1](https://github.com/prometheus/prometheus/releases/tag/v3.15.1) and dashboard-linter [v0.4.0](https://github.com/grafana/dashboard-linter/releases/tag/v0.4.0).
 Every other tool runs through `go tool`, except ko, hydrophone, yq, crane, kube-api-linter and crd-ref-docs, which run through `go run` at a version of their own (`Makefile`).
+`make getting-started` runs the `kind` and `kubectl` of your `PATH`, as the reader of [Get started](docs/getting-started.md) does.
+It runs the page of the newest release, and with `GETTING_STARTED_PAGE=tree` the one you have changed.
 
 | command | does |
 |---|---|
@@ -26,7 +28,7 @@ On macOS the etcd stays on its port and its `etcd-*` directory stays in `$TMPDIR
 The tests of the scheduler's configuration file run kube-scheduler of each minor Lodia runs, built from source by the repository's Go toolchain from the modules in `test/schedulerconfig`.
 `make test` builds them into `work/kube-scheduler` first (`make kube-scheduler`), and builds one again only when it names a module at another version than its module's `go.mod` gives it; a test run by hand needs `LODIA_KUBE_SCHEDULER_DIR="$(go run ./test/schedulerbinary work/kube-scheduler)"`.
 
-CI runs `make verify`, `make e2e`, `make e2e-ha`, `make e2e-restore`, `make e2e-gateway`, `make e2e-loadbalancer`, `make e2e-upgrade` and `make e2e-maintenance` on every pull request, and every night `make conformance`, `make e2e-gateway-g6`, `make conformance-gateway`, `make e2e-hold`, `make e2e-upgrade-ha`, `make e2e-last-release`, `make e2e-rotation`, and `make e2e-ha`, `make e2e-restore`, `make e2e-upgrade` and `make e2e-maintenance` with their nightly tests.
+CI runs `make verify`, `make e2e`, `make e2e-ha`, `make e2e-restore`, `make e2e-gateway`, `make e2e-loadbalancer`, `make e2e-upgrade` and `make e2e-maintenance` on every pull request, and every night `make conformance`, `make e2e-gateway-g6`, `make conformance-gateway`, `make e2e-hold`, `make e2e-upgrade-ha`, `make e2e-last-release`, `make e2e-rotation`, `make getting-started`, and `make e2e-ha`, `make e2e-restore`, `make e2e-upgrade` and `make e2e-maintenance` with their nightly tests.
 
 `test/rules/lodia_test.yaml`, promtool's cases of the alert rules, is generated and never edited by hand.
 To add or change a case, edit the alert's function in `test/rules/cases_test.go`, run `go test ./test/rules/ -update` and commit the file it rewrites.
@@ -52,6 +54,7 @@ helm install lodia charts/lodia -n lodia-system --create-namespace \
   `go test ./test/docs` fails on a sentence of more than 30 words and on a page of more than 700, the decisions included.
 - Each fact once, in its home, and a link to it elsewhere.
   A field's home is its comment in `api/v1alpha1`, and a reason's is [`docs/decisions/`](docs/decisions/README.md).
+  The README shows the `ControlPlane` of Get started, and `test/gettingstarted` holds the two equal.
 - A decision says what was decided, why, what was rejected and what follows, as it stands now, and every claim in it about Kubernetes or a neighbour carries a source.
 - Markdown uses one sentence per line.
 - A comment in the code says what the code cannot, at the line that it is about ([decision](docs/decisions/comments-say-what-code-cannot.md)).
@@ -71,7 +74,7 @@ A release is two signed annotated tags at one commit, `v<version>` and `api/v<ve
 
 1. Merge the pull request that names `--version <version>` in the install commands of `README.md`, `docs/getting-started.md` and `docs/install/README.md` and in the upgrade command of `docs/install/upgrade.md`.
    It is the last merge before the tag: every nightly must have passed at the commit that gets the tag, and a later merge moves `main` past it.
-   Until the release is out, `main`'s docs name a version that does not exist yet.
+   Until the release is out, `main`'s docs name a version that does not exist yet, and `nightly-getting-started` passes without running the page.
 2. Run `make release-check TAG=v<version> COMMIT=<commit>`, `<commit>` being that merge.
    It names every rule that is not met, each missing nightly among them with the command that dispatches it, `gh workflow run <file> --ref main`.
    Dispatch them and wait for them, about two hours.
