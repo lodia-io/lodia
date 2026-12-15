@@ -1305,8 +1305,8 @@ spec:
                   holdControllerManager:
                     default: true
                     description: holdControllerManager holds the controller manager's
-                      leader lease while most nodes cannot reach the API, so nothing
-                      evicts their pods.
+                      leader lease while most nodes of a tenant with two or more cannot
+                      reach the API, so nothing evicts their pods.
                     type: boolean
                 type: object
               highAvailability:

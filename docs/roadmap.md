@@ -8,7 +8,7 @@ Lodia is alpha: it works and is tested on every change, but its API may still ch
 - Endpoints behind a shared Gateway, a load balancer or node ports.
 - Nodes that join with `kubeadm` from anywhere.
 - [Rehearsed upgrades](concepts/rehearsed-upgrades.md), maintenance windows and automatic patches.
-- [Pods that keep running](concepts/silent-nodes.md) while their nodes are cut off.
+- [Pods that keep running](concepts/silent-nodes.md) while a cluster of two or more nodes is cut off.
 - Snapshots to a bucket, sealed `Backup`s, and a new cluster from one.
 - Kubeconfigs that expire, sign-in through OIDC, and the rotation of the client CA.
 - Audit logs, workload identity for clouds, metrics, alerts and dashboards.

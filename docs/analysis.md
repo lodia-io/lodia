@@ -33,7 +33,7 @@ As of November 2026:
 | A renewed certificate restarts the whole control plane | restarts only the component that cannot reload it |
 | A shared store makes tenants depend on each other | gives each cluster [its own etcd](concepts/etcd.md) |
 | A load balancer per cluster costs the most | puts many clusters behind [one Gateway](install/endpoints.md) |
-| A broken link makes Kubernetes evict healthy pods | [stops the controller manager](concepts/silent-nodes.md) until the nodes are back |
+| A broken link makes Kubernetes evict healthy pods | [stops the controller manager](concepts/silent-nodes.md) of a cluster of two or more nodes until they are back |
 | A new release of the operator restarts every cluster at once | updates a few at a time, [each in its window](install/upgrade.md) |
 | An upgrade fails half-way | [rehearses it](concepts/rehearsed-upgrades.md) on a copy first |
 | An admission webhook that is down blocks every change | has none: the API server checks objects by itself |
