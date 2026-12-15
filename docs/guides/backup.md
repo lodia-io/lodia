@@ -15,7 +15,7 @@ spec:
 ```
 
 ```sh
-kubectl -n team-a wait backup/prod-eu-before-migration --for=condition=Ready --timeout=15m
+kubectl -n team-a wait backup/prod-eu-before-migration --for=condition=Ready --timeout=30m
 ```
 
 Before it is `Ready`, Lodia restores its copy in a pod and checks that it came back whole.

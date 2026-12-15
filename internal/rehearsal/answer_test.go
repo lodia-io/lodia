@@ -19,7 +19,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/rehearsal"
 )
 
@@ -182,9 +181,9 @@ func TestTheAnswerOfAJob(t *testing.T) {
 func TestAnAnswerIsReadOnce(t *testing.T) {
 	answered := job("answered", now.Add(-time.Hour), ended(batchv1.JobFailed, "BackoffLimitExceeded", ""))
 	answered.Annotations = map[string]string{
-		contract.RehearsalAnswerAnnotation:   string(rehearsal.None),
-		contract.RehearsalAnsweredAnnotation: now.Add(-time.Minute).Format(time.RFC3339),
-		contract.RehearsalWordsAnnotation:    "the Job failed",
+		rehearsal.AnswerAnnotation:   string(rehearsal.None),
+		rehearsal.AnsweredAnnotation: now.Add(-time.Minute).Format(time.RFC3339),
+		rehearsal.WordsAnnotation:    "the Job failed",
 	}
 	cl := fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(answered, pod(answered, 0, now.Add(-time.Hour), corev1.PodFailed, "node-1", exit{"check", 3, "Error", "lost"})).Build()
 

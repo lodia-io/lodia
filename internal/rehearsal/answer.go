@@ -17,8 +17,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+)
 
-	"go.lodia.io/lodia/internal/contract"
+// A rehearsal's answer, written once on its Job: proven, failed or none, when, and its words.
+const (
+	AnswerAnnotation   = "lodia.io/rehearsal-answer"
+	AnsweredAnnotation = "lodia.io/rehearsal-answered"
+	WordsAnnotation    = "lodia.io/rehearsal-words"
 )
 
 type Answer string
@@ -44,12 +49,12 @@ type State struct {
 
 // Of is the answer written on job, empty without one.
 func Of(job *batchv1.Job) State {
-	answer := Answer(job.Annotations[contract.RehearsalAnswerAnnotation])
-	at, err := time.Parse(time.RFC3339, job.Annotations[contract.RehearsalAnsweredAnnotation])
+	answer := Answer(job.Annotations[AnswerAnnotation])
+	at, err := time.Parse(time.RFC3339, job.Annotations[AnsweredAnnotation])
 	if answer == "" || err != nil {
 		return State{}
 	}
-	return State{Answer: answer, At: at, Words: job.Annotations[contract.RehearsalWordsAnnotation]}
+	return State{Answer: answer, At: at, Words: job.Annotations[WordsAnnotation]}
 }
 
 // Judge writes the answer of a resumed Job on it, read live from the Job and its pods.
@@ -78,9 +83,9 @@ func Judge(ctx context.Context, c client.Client, live client.Reader, now time.Ti
 	}
 	state := State{Answer: answer, At: now.UTC().Truncate(time.Second), Words: words}
 	patch := client.MergeFromWithOptions(read.DeepCopy(), client.MergeFromWithOptimisticLock{})
-	metav1.SetMetaDataAnnotation(&read.ObjectMeta, contract.RehearsalAnswerAnnotation, string(state.Answer))
-	metav1.SetMetaDataAnnotation(&read.ObjectMeta, contract.RehearsalAnsweredAnnotation, state.At.Format(time.RFC3339))
-	metav1.SetMetaDataAnnotation(&read.ObjectMeta, contract.RehearsalWordsAnnotation, state.Words)
+	metav1.SetMetaDataAnnotation(&read.ObjectMeta, AnswerAnnotation, string(state.Answer))
+	metav1.SetMetaDataAnnotation(&read.ObjectMeta, AnsweredAnnotation, state.At.Format(time.RFC3339))
+	metav1.SetMetaDataAnnotation(&read.ObjectMeta, WordsAnnotation, state.Words)
 	if over {
 		read.Spec.Suspend = new(true)
 	}

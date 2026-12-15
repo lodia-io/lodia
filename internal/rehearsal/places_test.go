@@ -13,7 +13,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/rehearsal"
 )
 
@@ -23,7 +22,7 @@ func suspended(j *batchv1.Job) *batchv1.Job {
 }
 
 func answered(j *batchv1.Job) *batchv1.Job {
-	j.Annotations = map[string]string{contract.RehearsalAnswerAnnotation: string(rehearsal.Proven), contract.RehearsalAnsweredAnnotation: now.Format(time.RFC3339)}
+	j.Annotations = map[string]string{rehearsal.AnswerAnnotation: string(rehearsal.Proven), rehearsal.AnsweredAnnotation: now.Format(time.RFC3339)}
 	return j
 }
 

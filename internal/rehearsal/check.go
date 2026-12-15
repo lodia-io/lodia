@@ -12,7 +12,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"os/exec"
 	"strconv"
@@ -325,7 +324,7 @@ func request(ctx context.Context, call func(context.Context) error) error {
 
 // dial takes an answer of any size. Its Gets are linearizable, which the comparison needs of the live etcd.
 func dial(endpoint, cacert, cert, key string) (*clientv3.Client, error) {
-	cfg := clientv3.Config{Endpoints: []string{endpoint}, DialTimeout: 10 * time.Second, MaxCallRecvMsgSize: math.MaxInt32, Logger: zap.NewNop()}
+	cfg := clientv3.Config{Endpoints: []string{endpoint}, DialTimeout: 10 * time.Second, Logger: zap.NewNop()}
 	if cert != "" {
 		pair, err := tls.LoadX509KeyPair(cert, key)
 		if err != nil {

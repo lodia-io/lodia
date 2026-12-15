@@ -65,13 +65,6 @@ const (
 	RestoreRehearsal = "restore"
 )
 
-// A rehearsal's answer, written once on its Job: proven, failed or none, when, and its words.
-const (
-	RehearsalAnswerAnnotation   = "lodia.io/rehearsal-answer"
-	RehearsalAnsweredAnnotation = "lodia.io/rehearsal-answered"
-	RehearsalWordsAnnotation    = "lodia.io/rehearsal-words"
-)
-
 // Refusals are the reasons by which a condition, whatever its status, says that something is refused.
 // On one of them Lifecycle stops a change
 // (docs/decisions/conditions-report-availability.md),
