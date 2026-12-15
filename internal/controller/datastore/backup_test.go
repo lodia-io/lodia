@@ -1538,7 +1538,8 @@ func TestABackupWaitsForTheCredentialsCopy(t *testing.T) {
 	t.Parallel()
 	src := newSource(t, nil, nil)
 	r := src.reconciler(cached)
-	hidden := &datastore.BackupReconciler{Druid: newDruid(), Client: cached, Reader: hiding{apiReader, "src-etcd-backup"}, EtcdClient: src.dial, Clock: clock.RealClock{}, Store: managerStore}
+	hidden := src.reconciler(cached)
+	hidden.Reader = hiding{hidden.Reader, "src-etcd-backup"}
 	unreadable := src.reconciler(cached)
 	unreadable.Reader = unreadableSecret{Reader: unreadable.Reader, name: "src-etcd-backup"}
 	created := createBackup(t, src.ns, "early", nil)
