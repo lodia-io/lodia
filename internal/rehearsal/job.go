@@ -4,6 +4,7 @@
 package rehearsal
 
 import (
+	"slices"
 	"strconv"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/goruntime"
 	"go.lodia.io/lodia/internal/podsecurity"
 	"go.lodia.io/lodia/internal/versions"
 )
@@ -58,6 +60,7 @@ func (r Restore) Job() *batchv1.Job {
 		Name:         "install",
 		Image:        r.OperatorImage,
 		Args:         []string{"rehearse", "install", binary},
+		Env:          goruntime.Env(r.Sidecar.Resources),
 		Resources:    withoutDisk(r.Sidecar.Resources),
 		VolumeMounts: []corev1.VolumeMount{volume},
 	}
@@ -66,7 +69,8 @@ func (r Restore) Job() *batchv1.Job {
 		Image: r.Sidecar.Image,
 		Command: append([]string{binary, "rehearse", "fetch", "--data=" + data, "--for=" + fetchFor.String(), "--"},
 			r.Sidecar.Restore(r.Place, data, dir+"/temp", "rehearsal", "http://127.0.0.1:2380")...),
-		Env:          r.Sidecar.Env,
+		// The sidecar runs without GOMEMLIMIT for the compaction Job that copies its environment; this container keeps its limit, and nothing copies it.
+		Env:          append(slices.Clone(r.Sidecar.Env), goruntime.Env(r.Sidecar.Resources)...),
 		Resources:    withoutDisk(r.Sidecar.Resources),
 		VolumeMounts: []corev1.VolumeMount{volume, r.Sidecar.Mount},
 	}
@@ -81,6 +85,7 @@ func (r Restore) Job() *batchv1.Job {
 			"--mark-value=" + r.MarkValue,
 			"--restore-cleanup",
 		},
+		Env:          goruntime.Env(r.Sidecar.EtcdResources),
 		Resources:    withoutDisk(r.Sidecar.EtcdResources),
 		VolumeMounts: []corev1.VolumeMount{volume},
 	}

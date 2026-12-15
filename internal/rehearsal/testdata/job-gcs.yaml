@@ -56,6 +56,9 @@ spec:
         - --mark-key=/lodia.io/backups/5e1f7c3a-0000-4000-8000-0000000000b1
         - --mark-value=5e1f7c3a-0000-4000-8000-0000000000b1
         - --restore-cleanup
+        env:
+        - name: GOMEMLIMIT
+          value: "7730941131"
         image: gcr.io/etcd-development/etcd:v3.5.27@sha256:8e402d61918b1d847c322c8eb11541884d76f3dbcc267afd98347493269bd007
         name: check
         resources:
@@ -79,6 +82,9 @@ spec:
         - rehearse
         - install
         - /rehearsal/lodia
+        env:
+        - name: GOMEMLIMIT
+          value: "7730941131"
         image: ghcr.io/lodia-io/lodia:test
         name: install
         resources:
@@ -120,6 +126,8 @@ spec:
           value: backups
         - name: GOOGLE_APPLICATION_CREDENTIALS
           value: /var/.gcp/serviceaccount.json
+        - name: GOMEMLIMIT
+          value: "7730941131"
         image: europe-docker.pkg.dev/gardener-project/releases/gardener/etcdbrctl:v0.45.3
         name: fetch
         resources:

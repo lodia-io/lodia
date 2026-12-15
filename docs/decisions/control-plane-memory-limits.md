@@ -39,6 +39,7 @@ Decided 2026-12-02.
 - etcd-druid's compaction and copy Jobs have no limit, and the `Etcd` cannot give them one (`todo.md`).
 - The copy that rehearses a minor step takes the figures of the running `Etcd`.
   Its class may be gone, or hold an edit that still waits.
+- A Job that rehearses a restore takes those of etcd and its sidecar, with `GOMEMLIMIT` in each container: nothing copies the environment of the one that runs the sidecar's restore.
 
 ## Code
 
