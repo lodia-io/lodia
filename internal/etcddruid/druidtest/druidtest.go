@@ -17,6 +17,7 @@ import (
 	druidapicommon "github.com/gardener/etcd-druid/api/common"
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	"github.com/gardener/etcd-druid/api/core/v1alpha1/crds"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -368,4 +369,114 @@ func runningPod(ctx context.Context, c client.Client, namespace, name string, la
 	}
 	pod.Status.Phase = corev1.PodRunning
 	return pod, c.Status().Update(ctx, pod)
+}
+
+// BackupRestore is the sidecar's container, with the store's flags, variables and Secret, and that Secret's volume, as etcd-druid renders them of etcd
+// (internal/component/statefulset/builder.go#L397-L428, #L505-L509, #L537-L547, #L336-L359, #L853-L893, internal/store/store.go#L109-L150).
+func BackupRestore(etcd *druidv1alpha1.Etcd) (corev1.Container, corev1.Volume) {
+	store := etcd.Spec.Backup.Store
+	provider := string(ptr.Deref(store.Provider, ""))
+	args := []string{"server", "--server-port=8080", "--enable-snapshot-lease-renewal=true", "--storage-provider=" + provider, "--store-prefix=" + store.Prefix}
+	if store.EndpointOverride != nil {
+		args = append(args, "--store-endpoint-override="+*store.EndpointOverride)
+	}
+	quota := int64(8 << 30)
+	if etcd.Spec.Etcd.Quota != nil {
+		quota = etcd.Spec.Etcd.Quota.Value()
+	}
+	args = append(args, "--data-dir=/var/etcd/data/new.etcd", "--embedded-etcd-quota-bytes="+strconv.FormatInt(quota, 10))
+	credentials, mountPath := "AWS_APPLICATION_CREDENTIALS", "/var/etcd-backup"
+	switch provider {
+	case "GCS":
+		credentials, mountPath = "GOOGLE_APPLICATION_CREDENTIALS", "/var/.gcp/"
+	case "ABS":
+		credentials = "AZURE_APPLICATION_CREDENTIALS"
+	case "Swift":
+		credentials = "OPENSTACK_APPLICATION_CREDENTIALS"
+	}
+	credentialsPath := mountPath
+	if provider == "GCS" {
+		credentialsPath += "serviceaccount.json"
+	}
+	return corev1.Container{
+		Name:  "backup-restore",
+		Image: "europe-docker.pkg.dev/gardener-project/releases/gardener/etcdbrctl:v0.45.3",
+		Args:  args,
+		Env: []corev1.EnvVar{
+			{Name: "POD_NAME", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}}},
+			{Name: "POD_NAMESPACE", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.namespace"}}},
+			{Name: "STORAGE_CONTAINER", Value: ptr.Deref(store.Container, "")},
+			{Name: credentials, Value: credentialsPath},
+		},
+		Resources: ptr.Deref(etcd.Spec.Backup.Resources, corev1.ResourceRequirements{}),
+		VolumeMounts: []corev1.VolumeMount{
+			{Name: etcd.Name, MountPath: "/var/etcd/data"},
+			{Name: "etcd-backup-secret", MountPath: mountPath},
+		},
+	}, corev1.Volume{
+		Name:         "etcd-backup-secret",
+		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: store.SecretRef.Name, DefaultMode: new(int32(0o640))}},
+	}
+}
+
+// RunMembers writes the containers of etcd and of its sidecar into the template of etcd's StatefulSet, and the members, each ready or not, as pods of that template.
+// The scheduling constraints are the Etcd's (internal/component/statefulset/builder.go#L180-L182).
+func RunMembers(ctx context.Context, c client.Client, etcd *druidv1alpha1.Etcd, ready ...bool) error {
+	sidecar, volume := BackupRestore(etcd)
+	labels := druidv1alpha1.GetDefaultLabels(etcd.ObjectMeta)
+	labels[druidv1alpha1.LabelComponentKey], labels[druidv1alpha1.LabelAppNameKey] = "etcd-statefulset", etcd.Name
+	spec := corev1.PodSpec{
+		Containers: []corev1.Container{
+			{Name: "etcd", Image: "europe-docker.pkg.dev/gardener-project/releases/gardener/etcd-wrapper:v0.8.4", Resources: ptr.Deref(etcd.Spec.Etcd.Resources, corev1.ResourceRequirements{})},
+			sidecar,
+		},
+		Volumes:     []corev1.Volume{volume},
+		Tolerations: etcd.Spec.SchedulingConstraints.Tolerations,
+		Affinity:    etcd.Spec.SchedulingConstraints.Affinity,
+	}
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		sts := &appsv1.StatefulSet{}
+		err := c.Get(ctx, client.ObjectKeyFromObject(etcd), sts)
+		if client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		if err != nil {
+			sts = &appsv1.StatefulSet{
+				ObjectMeta: metav1.ObjectMeta{Name: etcd.Name, Namespace: etcd.Namespace, Labels: labels},
+				Spec: appsv1.StatefulSetSpec{
+					Replicas: new(int32(len(ready))), Selector: &metav1.LabelSelector{MatchLabels: labels}, ServiceName: etcd.Name + "-peer",
+					Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}},
+				},
+			}
+		}
+		template := &sts.Spec.Template.Spec
+		template.Containers, template.Tolerations, template.Affinity = spec.Containers, spec.Tolerations, spec.Affinity
+		template.Volumes = append(slices.DeleteFunc(template.Volumes, func(v corev1.Volume) bool { return v.Name == volume.Name }), volume)
+		if err != nil {
+			return c.Create(ctx, sts)
+		}
+		return c.Update(ctx, sts)
+	}); err != nil {
+		return err
+	}
+	for i, isReady := range ready {
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: etcd.Name + "-" + strconv.Itoa(i), Namespace: etcd.Namespace}}
+		if err := client.IgnoreNotFound(c.Delete(ctx, pod, client.GracePeriodSeconds(0))); err != nil {
+			return err
+		}
+		pod.Labels, pod.Spec = labels, *spec.DeepCopy()
+		pod.Spec.NodeName = "node-1"
+		if err := c.Create(ctx, pod); err != nil {
+			return err
+		}
+		pod.Status.Phase = corev1.PodRunning
+		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}}
+		if isReady {
+			pod.Status.Conditions[0].Status = corev1.ConditionTrue
+		}
+		if err := c.Status().Update(ctx, pod); err != nil {
+			return err
+		}
+	}
+	return nil
 }

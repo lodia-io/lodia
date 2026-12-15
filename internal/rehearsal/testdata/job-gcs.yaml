@@ -1,0 +1,161 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  labels:
+    app.kubernetes.io/name: rehearsal
+    lodia.io/control-plane: dev
+    lodia.io/rehearsal: restore
+  name: backup-5e1f7c3a-0000-4000-8000-0000000000b1
+  namespace: team-a
+  ownerReferences:
+  - apiVersion: lodia.io/v1alpha1
+    blockOwnerDeletion: true
+    controller: true
+    kind: Backup
+    name: dev-1
+    uid: 5e1f7c3a-0000-4000-8000-0000000000b1
+spec:
+  activeDeadlineSeconds: 3600
+  backoffLimit: 2
+  podFailurePolicy:
+    rules:
+    - action: FailJob
+      onExitCodes:
+        operator: In
+        values:
+        - 3
+    - action: Ignore
+      onPodConditions:
+      - status: "True"
+        type: DisruptionTarget
+  suspend: true
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rehearsal
+        lodia.io/control-plane: dev
+        lodia.io/rehearsal: restore
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: pool
+                operator: In
+                values:
+                - control-planes
+      automountServiceAccountToken: false
+      containers:
+      - command:
+        - /rehearsal/lodia
+        - rehearse
+        - check
+        - --data=/rehearsal/data
+        - --quota=4294967296
+        - --mark-key=/lodia.io/backups/5e1f7c3a-0000-4000-8000-0000000000b1
+        - --mark-value=5e1f7c3a-0000-4000-8000-0000000000b1
+        - --restore-cleanup
+        image: gcr.io/etcd-development/etcd:v3.5.27@sha256:8e402d61918b1d847c322c8eb11541884d76f3dbcc267afd98347493269bd007
+        name: check
+        resources:
+          limits:
+            memory: 8Gi
+          requests:
+            cpu: 50m
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        volumeMounts:
+        - mountPath: /rehearsal
+          name: rehearsal
+      enableServiceLinks: false
+      initContainers:
+      - args:
+        - rehearse
+        - install
+        - /rehearsal/lodia
+        image: ghcr.io/lodia-io/lodia:test
+        name: install
+        resources:
+          limits:
+            memory: 8Gi
+          requests:
+            cpu: 50m
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        volumeMounts:
+        - mountPath: /rehearsal
+          name: rehearsal
+      - command:
+        - /rehearsal/lodia
+        - rehearse
+        - fetch
+        - --data=/rehearsal/data
+        - --for=10m0s
+        - --
+        - /etcdbrctl
+        - restore
+        - --storage-provider=GCS
+        - --store-container=backups
+        - --store-prefix=lodia/ns-uid/backups/5e1f7c3a-0000-4000-8000-0000000000b1
+        - --embedded-etcd-quota-bytes=4294967296
+        - --data-dir=/rehearsal/data
+        - --restoration-temp-snapshots-dir=/rehearsal/temp/restoration
+        - --snapstore-temp-directory=/rehearsal/temp/snapstore
+        - --name=rehearsal
+        - --initial-cluster=rehearsal=http://127.0.0.1:2380
+        - --initial-advertise-peer-urls=http://127.0.0.1:2380
+        env:
+        - name: STORAGE_CONTAINER
+          value: backups
+        - name: GOOGLE_APPLICATION_CREDENTIALS
+          value: /var/.gcp/serviceaccount.json
+        image: europe-docker.pkg.dev/gardener-project/releases/gardener/etcdbrctl:v0.45.3
+        name: fetch
+        resources:
+          limits:
+            memory: 8Gi
+          requests:
+            cpu: 50m
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        volumeMounts:
+        - mountPath: /rehearsal
+          name: rehearsal
+        - mountPath: /var/.gcp/
+          name: etcd-backup-secret
+      restartPolicy: Never
+      securityContext:
+        fsGroup: 65532
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+      - effect: NoSchedule
+        key: lodia.io/control-planes
+        operator: Exists
+      volumes:
+      - emptyDir: {}
+        name: rehearsal
+      - name: etcd-backup-secret
+        secret:
+          defaultMode: 416
+          secretName: dev-etcd-backup
+status: {}
