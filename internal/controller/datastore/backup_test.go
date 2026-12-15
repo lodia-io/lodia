@@ -4,6 +4,7 @@
 package datastore_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -361,12 +362,13 @@ func endJob(t *testing.T, job *batchv1.Job, end batchv1.JobConditionType, pods .
 		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(job), current); err != nil {
 			return err
 		}
-		current.Status = batchv1.JobStatus{StartTime: &at, Conditions: []batchv1.JobCondition{
+		started := cmp.Or(current.Status.StartTime, &at)
+		current.Status = batchv1.JobStatus{StartTime: started, Conditions: []batchv1.JobCondition{
 			{Type: batchv1.JobSuccessCriteriaMet, Status: corev1.ConditionTrue, LastTransitionTime: at},
 			{Type: batchv1.JobComplete, Status: corev1.ConditionTrue, LastTransitionTime: at},
 		}, CompletionTime: &at, Succeeded: 1}
 		if end == batchv1.JobFailed {
-			current.Status = batchv1.JobStatus{StartTime: &at, Failed: int32(len(pods)), Conditions: []batchv1.JobCondition{
+			current.Status = batchv1.JobStatus{StartTime: started, Failed: int32(len(pods)), Conditions: []batchv1.JobCondition{
 				{Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded", LastTransitionTime: at},
 				{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded", Message: "Job has reached the specified backoff limit", LastTransitionTime: at},
 			}}
