@@ -468,8 +468,7 @@ func TestARestoreCopiesChecksCleansUpAndSnapshots(t *testing.T) {
 			Provider: new(druidv1alpha1.StorageProvider("S3")), Container: new("lodia-backups"), EndpointOverride: new("https://s3.example.test"),
 			Prefix: target, SecretRef: &corev1.SecretReference{Name: "b-etcd-backup"},
 		},
-		MaxBackups: new(uint32(1)),
-		PodLabels:  map[string]string{"lodia.io/control-plane": restoredCP, "app.kubernetes.io/name": "etcd-copy"},
+		PodLabels: map[string]string{"lodia.io/control-plane": restoredCP, "app.kubernetes.io/name": "etcd-copy"},
 	}
 	if !reflect.DeepEqual(task.Spec, want) {
 		t.Errorf("the copy task's spec is\n%+v\nwant\n%+v", task.Spec, want)

@@ -188,6 +188,8 @@ func (e *Engine) CopyTo(ctx context.Context, c client.Client, manager string, me
 	})
 }
 
+// CopyFrom copies every set at from, without maxBackups: a restore takes the set of the highest revision, and a copy of one set the set saved last
+// (etcd-backup-restore@v0.45.3 pkg/miscellaneous/miscellaneous.go#L129-L150, #L175-L177).
 func (e *Engine) CopyFrom(ctx context.Context, c client.Client, manager string, meta metav1.ObjectMeta, from lodiav1alpha1.SnapshotLocation, secret string, to *Store) error {
 	source := druidv1alpha1.StoreSpec{
 		Provider:  new(druidv1alpha1.StorageProvider(from.Provider)),
@@ -200,7 +202,7 @@ func (e *Engine) CopyFrom(ctx context.Context, c client.Client, manager string, 
 	}
 	return createCopy(ctx, c, manager, &druidv1alpha1.EtcdCopyBackupsTask{
 		ObjectMeta: meta,
-		Spec:       druidv1alpha1.EtcdCopyBackupsTaskSpec{SourceStore: source, TargetStore: *to.etcd.Spec.Backup.Store.DeepCopy(), MaxBackups: new(uint32(1)), PodLabels: copyPodLabels(meta.Labels[lodiav1alpha1.ControlPlaneLabel])},
+		Spec:       druidv1alpha1.EtcdCopyBackupsTaskSpec{SourceStore: source, TargetStore: *to.etcd.Spec.Backup.Store.DeepCopy(), PodLabels: copyPodLabels(meta.Labels[lodiav1alpha1.ControlPlaneLabel])},
 	})
 }
 
