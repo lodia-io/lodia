@@ -220,6 +220,25 @@ func TestADayAfterItsStartABackupEnds(t *testing.T) {
 			return nil
 		})
 	})
+	t.Run("with its copy, and a Job that cannot be judged", func(t *testing.T) {
+		r := src.reconciler(cached)
+		backup, job := src.rehearsing(t, r, "unjudged")
+		r.Reader = unlistedPods{r.Reader}
+		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
+		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted,
+			fmt.Sprintf("and not rehearsed: no rehearsal answered within 24h0m0s of its start: list the pods of Job %s: %v", job.Name, errUnlisted)))
+	})
+}
+
+type unlistedPods struct {
+	client.Reader
+}
+
+func (r unlistedPods) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*corev1.PodList); ok {
+		return errUnlisted
+	}
+	return r.Reader.List(ctx, list, opts...)
 }
 
 type laggingJob struct {
