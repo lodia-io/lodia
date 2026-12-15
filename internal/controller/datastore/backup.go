@@ -499,7 +499,7 @@ func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.B
 		status.CompletionTime = new(metav1.Now())
 		return report(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, fmt.Sprintf("copied to %s, and restored by Job %s: %s", destination, key.Name, state.Words), 0)
 	}
-	// Live and before the source: a Job's answer outranks what a pass reads of the source, and a resumed Job is waited for regardless.
+	// Live and before the source: a Job's yes or no outranks what a pass reads of the source, and a resumed Job is waited for regardless.
 	job := &batchv1.Job{}
 	if err := r.Reader.Get(ctx, key, job); err != nil {
 		if !apierrors.IsNotFound(err) {
