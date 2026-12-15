@@ -607,7 +607,7 @@ func TestARehearsalLeavesAJobOfItsNameThatItDoesNotControl(t *testing.T) {
 
 		testenv.Eventually(t, func() error {
 			if _, err := reconcileBackup(r, src.ns, backup.Name); !errors.Is(err, errJobUnread) {
-				return fmt.Errorf("a pass over a Job it does not control, read from the cache, returned %v, want %w", err, errJobUnread)
+				return fmt.Errorf("a pass over a Job it does not control, read from the cache, returned %s, want the live read's error", fmt.Sprint(err))
 			}
 			return nil
 		})
