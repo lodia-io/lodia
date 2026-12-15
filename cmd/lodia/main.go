@@ -28,13 +28,14 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "rehearse" {
 		os.Exit(rehearsal.Command(os.Args[2:]))
 	}
-	var metricsAddr, probeAddr, configPath, signerImage, tunnelImage, etcdDruidVersion, etcdDruidNamespace, etcdDruidDeployment, operatorNamespace string
+	var metricsAddr, probeAddr, configPath, operatorImage, signerImage, tunnelImage, etcdDruidVersion, etcdDruidNamespace, etcdDruidDeployment, operatorNamespace string
 	var etcdDruidStatusSync time.Duration
 	var leaderElect bool
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8443", "Address of the metrics endpoint, served over HTTPS behind authentication and authorization.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "Address of the health and readiness probes.")
 	flag.BoolVar(&leaderElect, "leader-elect", true, "Run controllers only in the replica that holds the leader lease.")
 	flag.StringVar(&configPath, "config", "", "Path to the operator's configuration file, YAML; without it the defaults apply.")
+	flag.StringVar(&operatorImage, "operator-image", "", "Image of the operator itself, which a rehearsal of a restore runs; required.")
 	flag.StringVar(&signerImage, "signer-image", "", "Image of lodia-signer, the API server's ServiceAccount token signer; required.")
 	flag.StringVar(&tunnelImage, "tunnel-image", "", "Image of lodia-tunnel, the gate before every API server, its sidecar in gateway mode and apiserver-proxy on the nodes of a gateway tenant and of a loadBalancer tenant without an IP host; required.")
 	flag.StringVar(&etcdDruidVersion, "etcd-druid-version", "", "Version of etcd-druid, what follows the repository and its colon in its image, a digest included, which the operator revision covers; required.")
@@ -47,6 +48,10 @@ func main() {
 	flag.Parse()
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 	log := ctrl.Log.WithName("setup")
+	if operatorImage == "" {
+		log.Error(nil, "--operator-image is required")
+		os.Exit(1)
+	}
 	if signerImage == "" {
 		log.Error(nil, "--signer-image is required")
 		os.Exit(1)
@@ -127,7 +132,7 @@ func main() {
 		log.Error(err, "create the manager")
 		os.Exit(1)
 	}
-	in := operator.Inputs{Config: config, Version: version, SignerImage: signerImage, TunnelImage: tunnelImage, EtcdDruidVersion: etcdDruidVersion, EtcdDruidNamespace: etcdDruidNamespace, EtcdDruidDeployment: etcdDruidDeployment, EtcdDruidStatusSync: etcdDruidStatusSync, OperatorNamespace: operatorNamespace, Served: served}
+	in := operator.Inputs{Config: config, Version: version, OperatorImage: operatorImage, SignerImage: signerImage, TunnelImage: tunnelImage, EtcdDruidVersion: etcdDruidVersion, EtcdDruidNamespace: etcdDruidNamespace, EtcdDruidDeployment: etcdDruidDeployment, EtcdDruidStatusSync: etcdDruidStatusSync, OperatorNamespace: operatorNamespace, Served: served}
 	sources, err := operator.Setup(mgr, in)
 	if err != nil {
 		log.Error(err, "set up the controllers")

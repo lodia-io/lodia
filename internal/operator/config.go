@@ -81,8 +81,9 @@ type ControllerConfig struct {
 }
 
 type FleetConfig struct {
-	MaxConcurrentRollouts   int `json:"maxConcurrentRollouts"`
-	MaxConcurrentRehearsals int `json:"maxConcurrentRehearsals"`
+	MaxConcurrentRollouts          int `json:"maxConcurrentRollouts"`
+	MaxConcurrentRehearsals        int `json:"maxConcurrentRehearsals"`
+	MaxConcurrentRestoreRehearsals int `json:"maxConcurrentRestoreRehearsals"`
 }
 
 type HealthConfig struct {
@@ -116,7 +117,7 @@ func DefaultConfig() Config {
 			ReleaseAfter:             metav1.Duration{Duration: 2 * time.Minute},
 			MaxNodes:                 5000,
 		},
-		Fleet: FleetConfig{MaxConcurrentRollouts: 5, MaxConcurrentRehearsals: 5},
+		Fleet: FleetConfig{MaxConcurrentRollouts: 5, MaxConcurrentRehearsals: 5, MaxConcurrentRestoreRehearsals: 5},
 		Controllers: ControllersConfig{
 			PKI: ControllerConfig{10}, KubeconfigRequest: ControllerConfig{10}, Datastore: ControllerConfig{10}, Backup: ControllerConfig{10},
 			DatastoreSample: ControllerConfig{10}, Lifecycle: ControllerConfig{10}, Tenant: ControllerConfig{10}, Health: ControllerConfig{100},
@@ -174,6 +175,9 @@ func LoadConfig(path string) (Config, error) {
 	}
 	if n := cfg.Fleet.MaxConcurrentRehearsals; n < 0 {
 		return Config{}, fmt.Errorf("fleet.maxConcurrentRehearsals is %d, want 0, which turns rehearsals off, or more", n)
+	}
+	if n := cfg.Fleet.MaxConcurrentRestoreRehearsals; n < 0 {
+		return Config{}, fmt.Errorf("fleet.maxConcurrentRestoreRehearsals is %d, want 0, which turns the rehearsals of restores off, or more", n)
 	}
 	if err := cfg.Controllers.validate(); err != nil {
 		return Config{}, err

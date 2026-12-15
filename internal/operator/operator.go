@@ -158,6 +158,7 @@ func transform(obj any) (any, error) {
 type Inputs struct {
 	Config              Config
 	Version             string
+	OperatorImage       string
 	SignerImage         string
 	TunnelImage         string
 	EtcdDruidVersion    string
