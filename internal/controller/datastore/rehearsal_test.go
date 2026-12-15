@@ -305,8 +305,11 @@ func TestAResumeThatConflictsIsTriedAgainInASecond(t *testing.T) {
 	backup := src.copied(t, r, "b")
 	testenv.Eventually(t, func() error {
 		result, err := reconcileBackup(r, src.ns, backup.Name)
-		if job := getJob(t, src.ns, backup.UID); job == nil || err != nil || result != (reconcile.Result{RequeueAfter: time.Second}) {
-			return fmt.Errorf("a pass over a Job %v returned %+v, %v; want a requeue in a second", job != nil, result, err)
+		if err != nil {
+			return err
+		}
+		if job := getJob(t, src.ns, backup.UID); job == nil || result != (reconcile.Result{RequeueAfter: time.Second}) {
+			return fmt.Errorf("a pass over a Job %v returned %+v; want a requeue in a second", job != nil, result)
 		}
 		return nil
 	})
