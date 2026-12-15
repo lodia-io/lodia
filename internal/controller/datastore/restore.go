@@ -17,7 +17,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	certutil "k8s.io/client-go/util/cert"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -33,73 +32,6 @@ import (
 
 // restoreTaskPrefix stands before a UID, as backupTaskPrefix does.
 const restoreTaskPrefix = "restore-"
-
-// cleanupBound is the most operations that the sidecar replays of one revision, in one transaction
-// (etcd-backup-restore@v0.45.3 pkg/types/restorer.go#L27).
-// The cleanup and its marker have to fit, or no delta that holds them can be restored.
-const cleanupBound = 10240
-
-// What the cleanup deletes
-// (docs/decisions/restore-replaces-the-source.md),
-// under the API server's default prefix, which Workloads keeps.
-// VolumeAttachments stay: by them the restored cluster detaches the source's disks, which the cloud would keep attached otherwise.
-var cleanupRanges = []string{
-	"/registry/minions/",
-	"/registry/leases/kube-system/",
-	"/registry/leases/kube-node-lease/",
-	"/registry/certificatesigningrequests/",
-	"/registry/podcertificaterequests/",
-	"/registry/secrets/kube-system/bootstrap-token-",
-}
-
-const cleanupKey = "/registry/configmaps/kube-system/extension-apiserver-authentication"
-
-// RestoreMarkerKey says that the cleanup was done.
-// It holds the UID because a Backup of this ControlPlane carries the key, and a restore from that Backup has to clean up again.
-func RestoreMarkerKey(controlPlane types.UID) string {
-	return "/lodia.io/restores/" + string(controlPlane)
-}
-
-// Cleanup returns how many keys it found to delete, and the revision of the marker.
-// Once the marker exists it deletes nothing. With cleanupBound keys or more it sends nothing, and the revision is 0.
-func Cleanup(ctx context.Context, kv clientv3.KV, controlPlane types.UID, value []byte) (int64, int64, error) {
-	counts := make([]clientv3.Op, 0, len(cleanupRanges)+1)
-	deletes := make([]clientv3.Op, 0, len(cleanupRanges)+2)
-	for _, prefix := range cleanupRanges {
-		counts = append(counts, clientv3.OpGet(prefix, clientv3.WithPrefix(), clientv3.WithCountOnly()))
-		deletes = append(deletes, clientv3.OpDelete(prefix, clientv3.WithPrefix()))
-	}
-	counts = append(counts, clientv3.OpGet(cleanupKey, clientv3.WithCountOnly()))
-	counted, err := kv.Txn(ctx).Then(counts...).Commit()
-	if err != nil {
-		return 0, 0, err
-	}
-	var keys int64
-	for _, response := range counted.Responses {
-		keys += response.GetResponseRange().GetCount()
-	}
-	if keys >= cleanupBound {
-		return keys, 0, nil
-	}
-	marker := RestoreMarkerKey(controlPlane)
-	deletes = append(deletes, clientv3.OpDelete(cleanupKey), clientv3.OpPut(marker, string(value)))
-	response, err := kv.Txn(ctx).
-		If(clientv3.Compare(clientv3.CreateRevision(marker), "=", 0)).
-		Then(deletes...).
-		Else(clientv3.OpGet(marker)).
-		Commit()
-	switch {
-	case err != nil:
-		return 0, 0, err
-	case response.Succeeded:
-		return keys, response.Header.GetRevision(), nil
-	}
-	kvs := response.Responses[0].GetResponseRange().GetKvs()
-	if len(kvs) == 0 {
-		return 0, 0, fmt.Errorf("the marker %s is neither absent nor present", marker)
-	}
-	return keys, kvs[0].GetCreateRevision(), nil
-}
 
 // restoreMarker is the marker's value, from which a lost status.restore comes back.
 type restoreMarker struct {
@@ -343,7 +275,7 @@ func (r *Reconciler) checkRestore(ctx context.Context, cp *lodiav1alpha1.Control
 	// (etcd@v3.5.27 server/etcdserver/quota.go#L160-L173).
 	var marker *clientv3.GetResponse
 	if err := request(ctx, func(ctx context.Context) (err error) {
-		marker, err = c.Get(ctx, RestoreMarkerKey(cp.UID))
+		marker, err = c.Get(ctx, restore.MarkerKey(cp.UID))
 		return err
 	}); err != nil {
 		return unanswered(ctx, cp, etcd, err), nil
@@ -352,7 +284,7 @@ func (r *Reconciler) checkRestore(ctx context.Context, cp *lodiav1alpha1.Control
 	var revision int64
 	if len(marker.Kvs) > 0 {
 		if err := json.Unmarshal(marker.Kvs[0].GetValue(), &value); err != nil {
-			return restoreCheck{}, fmt.Errorf("read the marker %s in the etcd of Etcd %s: %w", RestoreMarkerKey(cp.UID), etcd.Name(), err)
+			return restoreCheck{}, fmt.Errorf("read the marker %s in the etcd of Etcd %s: %w", restore.MarkerKey(cp.UID), etcd.Name(), err)
 		}
 		revision = marker.Kvs[0].GetCreateRevision()
 	} else {
@@ -434,7 +366,7 @@ func (r *Reconciler) cleanUp(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 	}
 	var keys, revision int64
 	err = request(ctx, func(ctx context.Context) (err error) {
-		keys, revision, err = Cleanup(ctx, c, cp.UID, content)
+		keys, revision, err = restore.Cleanup(ctx, c, cp.UID, content)
 		return err
 	})
 	switch {
@@ -444,7 +376,7 @@ func (r *Reconciler) cleanUp(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 		return restoreMarker{}, 0, new(unanswered(ctx, cp, etcd, err)), nil
 	case revision == 0:
 		condition := notReady(lodiav1alpha1.ReasonRestoreFailed, fmt.Sprintf(
-			"the cleanup would delete %d keys; etcd-backup-restore replays a revision as one transaction of at most %d operations (pkg/types/restorer.go:27)", keys, cleanupBound))
+			"the cleanup would delete %d keys; etcd-backup-restore replays a revision as one transaction of at most %d operations (pkg/types/restorer.go:27)", keys, restore.CleanupBound))
 		return restoreMarker{}, 0, &restoreCheck{condition: &condition}, nil
 	}
 	return value, revision, nil, nil

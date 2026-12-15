@@ -46,7 +46,7 @@ Decided 2026-10-27.
 
 ## Code
 
-- `internal/controller/datastore/restore.go` — the checks, the clean-up and the snapshot.
-  `make restore-keys` runs the clean-up on the API server of every minor.
+- `internal/controller/datastore/restore.go` — the checks and the snapshot.
+- `internal/restore/cleanup.go` — the clean-up, which `make restore-keys` runs on the API server of every minor.
 - `internal/controller/workloads/workloads.go` — `release` and `ran`, held by `TestTheReleaseWaitsForAddonsAppliedAtItsGenerationAndHoldsForGood`.
 - `test/e2e/restore_test.go` — `TestRestoreGate`.

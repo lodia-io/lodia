@@ -50,6 +50,7 @@ import (
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
+	restoring "go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/testenv"
 	"go.lodia.io/lodia/internal/testetcd"
 )
@@ -405,7 +406,7 @@ func (r *restore) setReady(t *testing.T, condition druidv1alpha1.Condition) {
 
 func (r *restore) marker(t *testing.T) int64 {
 	t.Helper()
-	response := r.etcd.get(t, datastore.RestoreMarkerKey(r.controlPlane(t).UID))
+	response := r.etcd.get(t, restoring.MarkerKey(r.controlPlane(t).UID))
 	if len(response.Kvs) == 0 {
 		return 0
 	}
@@ -657,7 +658,7 @@ type restoreMarkerJSON struct {
 
 func restoreMarkerValue(t *testing.T, r *restore) restoreMarkerJSON {
 	t.Helper()
-	response := r.etcd.get(t, datastore.RestoreMarkerKey(r.controlPlane(t).UID))
+	response := r.etcd.get(t, restoring.MarkerKey(r.controlPlane(t).UID))
 	if len(response.Kvs) == 0 {
 		t.Fatal("no marker")
 	}
@@ -906,7 +907,7 @@ func TestTheCleanupFunction(t *testing.T) {
 	e := &restoredEtcd{Client: runEtcd(t, nil).Client}
 	e.put(t, append(slices.Clone(cleanedKeys), keptKeys...)...)
 	uid := types.UID("5e1f7c3a-0000-4000-8000-0000000000aa")
-	deleted, revision, err := datastore.Cleanup(t.Context(), e, uid, []byte("first"))
+	deleted, revision, err := restoring.Cleanup(t.Context(), e, uid, []byte("first"))
 	if err != nil || deleted != int64(len(cleanedKeys)) || revision == 0 {
 		t.Fatalf("the cleanup returned %d keys at revision %d, %v; want %d keys", deleted, revision, err, len(cleanedKeys))
 	}
@@ -922,14 +923,14 @@ func TestTheCleanupFunction(t *testing.T) {
 		t.Errorf("the cleanup left\n%v\nwant\n%v", left, want)
 	}
 	e.put(t, cleanedKeys[0])
-	again, at, err := datastore.Cleanup(t.Context(), e, uid, []byte("second"))
+	again, at, err := restoring.Cleanup(t.Context(), e, uid, []byte("second"))
 	if err != nil || at != revision {
 		t.Fatalf("a second cleanup returned revision %d, %v; want the marker's %d", at, err, revision)
 	}
 	if again != 1 || len(e.get(t, cleanedKeys[0]).Kvs) == 0 {
 		t.Errorf("a second cleanup deleted what was written after the first")
 	}
-	marker := e.get(t, datastore.RestoreMarkerKey(uid))
+	marker := e.get(t, restoring.MarkerKey(uid))
 	if string(marker.Kvs[0].GetValue()) != "first" || marker.Kvs[0].GetModRevision() != revision {
 		t.Errorf("the marker holds %q at revision %d, want the first cleanup's at %d", marker.Kvs[0].GetValue(), marker.Kvs[0].GetModRevision(), revision)
 	}
@@ -1410,7 +1411,7 @@ func TestDataFromBeforeTheCleanupIsCleanedUpAgain(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err := r.etcd.Delete(t.Context(), datastore.RestoreMarkerKey(r.controlPlane(t).UID)); err != nil {
+			if _, err := r.etcd.Delete(t.Context(), restoring.MarkerKey(r.controlPlane(t).UID)); err != nil {
 				t.Fatal(err)
 			}
 			r.etcd.put(t, cleanedKeys[0])
@@ -1986,7 +1987,7 @@ func TestARestoreReadThatFailsIsNoAnswer(t *testing.T) {
 		name string
 		key  func(*testing.T, *restore) string
 	}{
-		{"the marker", func(t *testing.T, r *restore) string { return datastore.RestoreMarkerKey(r.controlPlane(t).UID) }},
+		{"the marker", func(t *testing.T, r *restore) string { return restoring.MarkerKey(r.controlPlane(t).UID) }},
 		{"the seal", func(_ *testing.T, r *restore) string { return contract.BackupSealKey(r.backup.UID) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
