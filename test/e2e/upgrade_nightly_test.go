@@ -224,6 +224,18 @@ func TestHighAvailabilityUpgrade(t *testing.T) {
 			return ctx
 		}).
 		Assess("a Backup created as its class moves to another prefix is Ready, with files in its place", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			earlier := &lodiav1alpha1.BackupList{}
+			if err := k8s.List(ctx, earlier, client.InNamespace(key.Namespace)); err != nil {
+				t.Fatal(err)
+			}
+			for i := range earlier.Items {
+				kept := &earlier.Items[i]
+				patch := client.MergeFrom(kept.DeepCopy())
+				metav1.SetMetaDataAnnotation(&kept.ObjectMeta, lodiav1alpha1.KeepSnapshotsAnnotation, "true")
+				if err := k8s.Patch(ctx, kept, patch); err != nil {
+					t.Fatal(err)
+				}
+			}
 			class := &lodiav1alpha1.DatastoreClass{}
 			if err := k8s.Get(ctx, client.ObjectKey{Name: highAvailabilityClass}, class); err != nil {
 				t.Fatal(err)
