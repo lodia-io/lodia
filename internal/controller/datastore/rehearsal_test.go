@@ -12,6 +12,7 @@ import (
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -279,6 +280,8 @@ func TestTheSourceAfterTheCopy(t *testing.T) {
 			words: "and not rehearsed: the source's store moved from S3 https://s3.example.test lodia-backups/prod/"},
 		{name: "upgraded after its keys", keys: true, change: upgradeSource, status: metav1.ConditionUnknown, reason: lodiav1alpha1.ReasonRehearsing,
 			words: "waits for the Job controller to start it"},
+		{name: "its store dropped after its keys", keys: true, change: dropStore, status: metav1.ConditionTrue, reason: lodiav1alpha1.ReasonCompleted,
+			words: "to none, and its credentials may not read the copy"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -307,6 +310,84 @@ func deleteSource(t *testing.T, ns string) {
 		}
 		return nil
 	})
+}
+
+func dropStore(t *testing.T, ns string) {
+	t.Helper()
+	editClass(t, ns, func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Backup = lodiav1alpha1.EtcdBackup{} })
+	grantClass(t, ns, sourceName, ns)
+	waitEtcd(t, ns, sourceName, func(etcd *druidv1alpha1.Etcd) error {
+		if etcd.Spec.Backup.Store != nil {
+			return errors.New("the Etcd keeps its store")
+		}
+		return nil
+	})
+}
+
+type withoutStatefulSets struct {
+	client.Reader
+}
+
+func (w withoutStatefulSets) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, sts := obj.(*appsv1.StatefulSet); sts {
+		return apierrors.NewNotFound(appsv1.Resource("statefulsets"), key.Name)
+	}
+	return w.Reader.Get(ctx, key, obj, opts...)
+}
+
+func TestARehearsalWaitsForWhatItsJobIsMadeFrom(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		blind func(r *datastore.BackupReconciler, src *source) *datastore.BackupReconciler
+		words string
+	}{
+		{name: "no Etcd", blind: func(_ *datastore.BackupReconciler, src *source) *datastore.BackupReconciler {
+			return src.reconciler(withoutEtcd{Client: cached})
+		}, words: "a rehearsal of the restore waits for Etcd src-etcd, whose store the copy has to be in"},
+		{name: "no Secret of the store", blind: func(r *datastore.BackupReconciler, _ *source) *datastore.BackupReconciler {
+			r.Reader = hiding{r.Reader, lodiav1alpha1.EtcdBackupSecret.Name(sourceName)}
+			return r
+		}, words: "a rehearsal of the restore waits for Secret src-etcd-backup, whose keys name part of the store and read the copy"},
+		{name: "no StatefulSet", blind: func(r *datastore.BackupReconciler, _ *source) *datastore.BackupReconciler {
+			r.Reader = withoutStatefulSets{r.Reader}
+			return r
+		}, words: "a rehearsal of the restore waits for the StatefulSet of Etcd src-etcd, whose sidecar it is made from"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			src := newSource(t, nil, nil)
+			r := src.reconciler(cached)
+			backup := src.copied(t, r, "b")
+			passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for the Job controller to start it"))
+			job := getJob(t, src.ns, backup.UID)
+			if err := k8s.Delete(t.Context(), job, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil {
+				t.Fatal(err)
+			}
+			testenv.Eventually(t, func() error { return gone(cached.Get(t.Context(), client.ObjectKeyFromObject(job), &batchv1.Job{})) })
+
+			passes(t, c.blind(r, src), src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, c.words))
+		})
+	}
+}
+
+func TestARehearsalLeavesAJobOfItsNameThatItDoesNotControl(t *testing.T) {
+	t.Parallel()
+	src := newSource(t, nil, nil)
+	r := src.reconciler(cached)
+	backup := src.copied(t, r, "b")
+	create(t, &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: task(backup.UID), Namespace: src.ns},
+		Spec: batchv1.JobSpec{Suspend: new(true), Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+			RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{Name: "other", Image: "other"}},
+		}}},
+	})
+
+	passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere,
+		fmt.Sprintf("Job %s exists and it has no controller; the backup reconciler writes it only where none exists: delete it", task(backup.UID))))
+	if job := getJob(t, src.ns, backup.UID); !ptr.Deref(job.Spec.Suspend, false) || len(job.Annotations) != 0 {
+		t.Errorf("a Job the Backup does not control was resumed %t or answered %v", !ptr.Deref(job.Spec.Suspend, false), job.Annotations)
+	}
 }
 
 func upgradeSource(t *testing.T, ns string) {
