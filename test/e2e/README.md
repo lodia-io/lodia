@@ -33,7 +33,7 @@ The minutes are the whole job's.
 | `conformance-gateway` | `nightly-gateway`, 48 | `TestGatewayConformance` | A tenant behind the Gateway passes the suite, too. |
 | `e2e-ha` | `nightly-ha`, 9 | `TestHighAvailabilityRemovedAndRestored` | A tenant goes from three etcd members to one and back, and stays `Ready` on the way back. |
 | `e2e-upgrade` | `nightly-upgrade`, 10 | `TestMinorUpgradeChain` | An upgrade over two minors takes them in turn, each after a `Backup`, and the older nodes stay. |
-| `e2e-upgrade-ha` | `nightly-upgrade`, 10 | `TestHighAvailabilityUpgrade` | A `Backup` of a highly available tenant, taken as its class moves to another prefix, is `Ready`, restored by its Job, with a full snapshot in its new place. A minor upgrade of the tenant then loses no request. |
+| `e2e-upgrade-ha` | `nightly-upgrade`, 10 | `TestHighAvailabilityUpgrade` | A minor upgrade of a highly available tenant loses no request. Then a `Backup` of it, taken as its class moves to another prefix, is `Ready`, restored by its Job, with a full snapshot in its new place. |
 | `e2e-maintenance` | `nightly-upgrade`, 9 | `TestFleetLimitInQueueOrder` | With a fleet limit of one, a release reaches four tenants one by one, in their order. |
 | `e2e-maintenance` | `nightly-etcd-druid`, 8 | `TestEtcdDruidPatchUpgradeUnderAHeldTenant` | A new etcd-druid changes a tenant's etcd only in its window, once, and after the old one is gone. |
 | `e2e-restore` | `nightly-restore`, 5 | `TestOneMemberRestoredThroughDeltas` | A lone etcd member that loses its volume comes back from its snapshots, and the tenant shows nothing that was lost. |

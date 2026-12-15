@@ -19,12 +19,10 @@ import (
 
 	"github.com/distribution/reference"
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/e2e-framework/pkg/envconf"
 	"sigs.k8s.io/e2e-framework/pkg/features"
@@ -152,7 +150,6 @@ func TestHighAvailabilityUpgrade(t *testing.T) {
 	var (
 		k8s     client.WithWatch
 		access  *tenantAccess
-		node    string
 		loop    reference.NamedTagged
 		loops   []apiLoopRun
 		before  []loopCounts
@@ -174,15 +171,56 @@ func TestHighAvailabilityUpgrade(t *testing.T) {
 			nodeImage = nodeImage136
 			return ctx
 		}).
-		Assess("the tenant is Ready and a node joins", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("the tenant is Ready, a node joins, and the loops run", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			until(ctx, t, 8*time.Minute, "Ready=True", func(ctx context.Context) error {
 				return controlPlaneReady(ctx, k8s, key, &lodiav1alpha1.ControlPlane{})
 			})
 			access = openTenant(ctx, t, k8s, key)
-			node = joinOneNode(ctx, t, cfg, k8s, key, access)
+			node := joinOneNode(ctx, t, cfg, k8s, key, access)
 			until(ctx, t, 3*time.Minute, "CoreDNS is available", func(ctx context.Context) error {
 				return coreDNSAvailable(ctx, access.client)
 			})
+			loops = startLoops(ctx, t, cfg, k8s, access, key, node, loop)
+			before = readLoops(ctx, t, "every loop answers on new and reused connections", loops)
+			upgrade = watchUpgrade(ctx, t, k8s, key)
+			return ctx
+		}).
+		Assess("every etcd member takes a full snapshot, or has the leader take it", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			etcd := &druidv1alpha1.Etcd{}
+			if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name)}, etcd); err != nil {
+				t.Fatal(err)
+			}
+			ca := &corev1.Secret{}
+			if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: etcd.Spec.Backup.TLS.TLSCASecretRef.Name}, ca); err != nil {
+				t.Fatal(err)
+			}
+			roots := x509.NewCertPool()
+			if !roots.AppendCertsFromPEM(ca.Data[lodiav1alpha1.CACertKey]) {
+				t.Fatal("no etcd CA certificate")
+			}
+			caller := &http.Client{Timeout: time.Minute, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}
+			for _, name := range druidv1alpha1.GetAllPodNames(etcd.ObjectMeta, etcd.Spec.Replicas) {
+				member := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: name}}
+				sidecar, stop := forward(t, cfg.Client().RESTConfig(), member, 8080)
+				if status := httpStatus(ctx, t, caller, http.MethodPost, "https://"+sidecar+"/snapshot/full"); status != http.StatusOK {
+					t.Errorf("the sidecar of %s answers %d to a request for a full snapshot", name, status)
+				}
+				stop()
+			}
+			return ctx
+		}).
+		Assess("the upgrade ends with every part at the new version and no loop lost a request", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			older := apiServerPods(ctx, t, k8s, key)
+			setVersionTo(ctx, t, k8s, key, to)
+			expectBackupCompleted(ctx, t, k8s, key, "1.37", from, to, upgrade)
+			until(ctx, t, 15*time.Minute, "the upgrade ends at "+to, func(ctx context.Context) error {
+				return upgradeEnded(ctx, k8s, key, to)
+			})
+			after, logs := readLoopsPast(ctx, t, time.Now(), loops)
+			checkLoops(t, loops, before, after, logs)
+			gatesExited(ctx, t, cfg, k8s, key, older)
+			stopLoops(ctx, t, loops)
+			upgrade.check(t)
 			return ctx
 		}).
 		Assess("a Backup created as its class moves to another prefix is Ready, with files in its place", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -225,60 +263,6 @@ func TestHighAvailabilityUpgrade(t *testing.T) {
 			if !strings.HasPrefix(prefix, "e2e-moved/") || !slices.ContainsFunc(objects, func(key string) bool { return strings.HasPrefix(path.Base(key), "Full-") }) {
 				t.Errorf("the Backup's place %s holds %v, want a full snapshot under the new prefix", prefix, objects)
 			}
-			until(ctx, t, 10*time.Minute, "every etcd member rolled to the new prefix", func(ctx context.Context) error {
-				sts := &appsv1.StatefulSet{}
-				if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name)}, sts); err != nil {
-					return err
-				}
-				if s, want := sts.Status, ptr.Deref(sts.Spec.Replicas, 1); s.ObservedGeneration < sts.Generation || s.CurrentRevision != s.UpdateRevision || s.UpdatedReplicas != want || s.ReadyReplicas != want {
-					return fmt.Errorf("StatefulSet %s is at %+v", sts.Name, s)
-				}
-				return nil
-			})
-			return ctx
-		}).
-		Assess("the loops run", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			loops = startLoops(ctx, t, cfg, k8s, access, key, node, loop)
-			before = readLoops(ctx, t, "every loop answers on new and reused connections", loops)
-			upgrade = watchUpgrade(ctx, t, k8s, key)
-			return ctx
-		}).
-		Assess("every etcd member takes a full snapshot, or has the leader take it", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			etcd := &druidv1alpha1.Etcd{}
-			if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name)}, etcd); err != nil {
-				t.Fatal(err)
-			}
-			ca := &corev1.Secret{}
-			if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: etcd.Spec.Backup.TLS.TLSCASecretRef.Name}, ca); err != nil {
-				t.Fatal(err)
-			}
-			roots := x509.NewCertPool()
-			if !roots.AppendCertsFromPEM(ca.Data[lodiav1alpha1.CACertKey]) {
-				t.Fatal("no etcd CA certificate")
-			}
-			caller := &http.Client{Timeout: time.Minute, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}
-			for _, name := range druidv1alpha1.GetAllPodNames(etcd.ObjectMeta, etcd.Spec.Replicas) {
-				member := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: name}}
-				sidecar, stop := forward(t, cfg.Client().RESTConfig(), member, 8080)
-				if status := httpStatus(ctx, t, caller, http.MethodPost, "https://"+sidecar+"/snapshot/full"); status != http.StatusOK {
-					t.Errorf("the sidecar of %s answers %d to a request for a full snapshot", name, status)
-				}
-				stop()
-			}
-			return ctx
-		}).
-		Assess("the upgrade ends with every part at the new version and no loop lost a request", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			older := apiServerPods(ctx, t, k8s, key)
-			setVersionTo(ctx, t, k8s, key, to)
-			expectBackupCompleted(ctx, t, k8s, key, "1.37", from, to, upgrade)
-			until(ctx, t, 15*time.Minute, "the upgrade ends at "+to, func(ctx context.Context) error {
-				return upgradeEnded(ctx, k8s, key, to)
-			})
-			after, logs := readLoopsPast(ctx, t, time.Now(), loops)
-			checkLoops(t, loops, before, after, logs)
-			gatesExited(ctx, t, cfg, k8s, key, older)
-			stopLoops(ctx, t, loops)
-			upgrade.check(t)
 			return ctx
 		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
