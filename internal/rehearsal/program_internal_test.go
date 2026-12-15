@@ -131,25 +131,26 @@ func (p program) ranIn(ctx context.Context, t *testing.T, args ...string) (int, 
 
 func TestFetchTellsABrokenSetFromAStoreAwayAndFromNothing(t *testing.T) {
 	for _, c := range []struct {
-		mode  string
-		want  int
-		words string
+		mode, within string
+		want         int
+		words        string
 	}{
-		{"restores", 0, "restored on try 1"},
-		{"late", 0, "restored on try 3"},
-		{"nothing", exitFailed, "nothing is saved there: each of "},
-		{"broken", exitFailed, `found the snapshots and failed to restore them; the last: exit status 1: level=fatal msg="Failed to restore snapshot: failed to apply delta`},
-		{"away", exitNoAnswer, `restored nothing; the last: exit status 1: level=fatal msg="failed to get latest snapshot: dial tcp 10.0.0.9:443: connect: connection refused"`},
-		{"mixed", exitNoAnswer, "restored nothing; the last: "},
-		{"killed", exitNoAnswer, "try 1 ended with signal: killed, which says nothing of the copy: " + `level=info msg="Restoring from base snapshot`},
+		{"restores", "200ms", 0, "restored on try 1"},
+		{"late", "200ms", 0, "restored on try 3"},
+		{"nothing", "200ms", exitFailed, "nothing is saved there: each of "},
+		{"broken", "200ms", exitFailed, `found the snapshots and failed to restore them; the last: exit status 1: level=fatal msg="Failed to restore snapshot: failed to apply delta`},
+		{"broken", "1ns", exitFailed, "each of 2 tries in "},
+		{"away", "200ms", exitNoAnswer, `restored nothing; the last: exit status 1: level=fatal msg="failed to get latest snapshot: dial tcp 10.0.0.9:443: connect: connection refused"`},
+		{"mixed", "200ms", exitNoAnswer, "restored nothing; the last: "},
+		{"killed", "200ms", exitNoAnswer, "try 1 ended with signal: killed, which says nothing of the copy: " + `level=info msg="Restoring from base snapshot`},
 	} {
-		t.Run(c.mode, func(t *testing.T) {
+		t.Run(c.mode+" for "+c.within, func(t *testing.T) {
 			p := testProgram(t)
 			t.Setenv(restoreAs, c.mode)
 			t.Setenv(triesFile, filepath.Join(t.TempDir(), "tries"))
 			data := filepath.Join(t.TempDir(), "data")
 
-			code, words := p.ran(t, "fetch", "--data", data, "--for", "200ms", "--", os.Args[0], data)
+			code, words := p.ran(t, "fetch", "--data", data, "--for", c.within, "--", os.Args[0], data)
 
 			if code != c.want || !strings.Contains(words, c.words) {
 				t.Errorf("fetch ended with %d and %q, want %d and words with %q", code, words, c.want, c.words)

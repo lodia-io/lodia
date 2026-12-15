@@ -67,7 +67,8 @@ func (p program) fetch(ctx context.Context, args []string) (int, string) {
 		if ctx.Err() != nil {
 			return exitNoAnswer, fmt.Sprintf("stopped after %d tries; the last: %s", runs, last)
 		}
-		if time.Since(start)+p.every > *window {
+		// Two tries at least, so that one slow restore that meets one dropped connection fails nothing.
+		if runs >= 2 && time.Since(start)+p.every > *window {
 			break
 		}
 		select {
