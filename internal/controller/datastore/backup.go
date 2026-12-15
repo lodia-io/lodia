@@ -864,22 +864,23 @@ func (r *BackupReconciler) tidy(ctx context.Context, backup *lodiav1alpha1.Backu
 			return ctrl.Result{RequeueAfter: requeueOnConflict(conflict)}, client.IgnoreNotFound(err)
 		}
 	}
-	key := client.ObjectKey{Namespace: backup.Namespace, Name: backupTaskPrefix + string(backup.UID)}
 	for _, obj := range []client.Object{r.Druid.SnapshotTaskObject(), r.Druid.CopyTaskObject(), &batchv1.Job{}} {
-		if err := r.Get(ctx, key, obj); err != nil {
-			if apierrors.IsNotFound(err) {
-				continue
-			}
-			return ctrl.Result{}, err
-		}
-		if !metav1.IsControlledBy(obj, backup) {
-			continue
-		}
-		if err := client.IgnoreNotFound(r.Delete(ctx, obj, client.Preconditions{UID: new(obj.GetUID())}, client.PropagationPolicy(metav1.DeletePropagationBackground))); err != nil {
+		if err := r.deleteControlled(ctx, backup, obj); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
 	return ctrl.Result{}, nil
+}
+
+// deleteControlled deletes the task or the Job of the Backup that obj's kind names, if the Backup controls it.
+func (r *BackupReconciler) deleteControlled(ctx context.Context, backup *lodiav1alpha1.Backup, obj client.Object) error {
+	if err := r.Get(ctx, client.ObjectKey{Namespace: backup.Namespace, Name: backupTaskPrefix + string(backup.UID)}, obj); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !metav1.IsControlledBy(obj, backup) {
+		return nil
+	}
+	return client.IgnoreNotFound(r.Delete(ctx, obj, client.Preconditions{UID: new(obj.GetUID())}, client.PropagationPolicy(metav1.DeletePropagationBackground)))
 }
 
 func (r *BackupReconciler) mark(ctx context.Context, backup *lodiav1alpha1.Backup) (bool, error) {
@@ -896,6 +897,10 @@ func (r *BackupReconciler) mark(ctx context.Context, backup *lodiav1alpha1.Backu
 func (r *BackupReconciler) release(ctx context.Context, backup *lodiav1alpha1.Backup) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(backup, lodiav1alpha1.RestoreSourceFinalizer) {
 		return ctrl.Result{}, nil
+	}
+	// First, since restores may hold the deletion, and the Job its place, for long.
+	if err := r.deleteControlled(ctx, backup, &batchv1.Job{}); err != nil {
+		return ctrl.Result{}, err
 	}
 	ready := meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady)
 	completed := ready != nil && ready.Status == metav1.ConditionTrue && ready.Reason == lodiav1alpha1.ReasonCompleted

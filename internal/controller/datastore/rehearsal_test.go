@@ -153,6 +153,24 @@ func TestARehearsalWaitsForAPlace(t *testing.T) {
 	passes(t, r, src.ns, waiting.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for the Job controller to start it"))
 }
 
+func TestTheFirstPassOfADeletedBackupDeletesItsJob(t *testing.T) {
+	t.Parallel()
+	src := newSource(t, nil, nil)
+	r := src.reconciler(cached)
+	backup, job := src.rehearsing(t, r, "deleted")
+	if err := k8s.Delete(t.Context(), backup); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := reconcileBackup(r, src.ns, backup.Name); err != nil {
+		t.Fatal(err)
+	}
+
+	if again := getJob(t, src.ns, backup.UID); again != nil && again.UID == job.UID && again.DeletionTimestamp.IsZero() {
+		t.Errorf("Job %s of a deleted Backup is left, holding its place", job.Name)
+	}
+}
+
 func TestWithRehearsalsOffACopyIsReadyAndSaysSo(t *testing.T) {
 	t.Parallel()
 	src := newSource(t, nil, nil)
