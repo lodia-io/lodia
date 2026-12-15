@@ -1,5 +1,6 @@
 # Every tool runs through `go tool` (see the tool block in go.mod), except
 # golangci-lint, helm, promtool, dashboard-linter, cosign and gh, which are installed on their own,
+# the kind and kubectl of the PATH, which make getting-started runs as the page's reader does,
 # and ko, hydrophone, yq, crane, kube-api-linter and crd-ref-docs, which run as `go run <module>@<version>`:
 # their dependency graphs would move the operator's own dependencies.
 
@@ -16,6 +17,7 @@ E2E_MAINTENANCE_TEST ?= TestOperatorUpgradeInWindows
 FLEET_TENANTS ?= 1000
 FLEET_HANGING ?= 0.1
 FLEET_DIR ?= $(CURDIR)/work/fleet
+GETTING_STARTED_PAGE ?= released
 ETCD_DIR ?= $(CURDIR)/work/etcd
 ETCD_BINARY = LODIA_ETCD_BINARY="$$(go run ./test/etcdbinary $(ETCD_DIR))"
 KUBE_SCHEDULER_DIR ?= $(CURDIR)/work/kube-scheduler
@@ -110,6 +112,10 @@ fleet: etcd ## the operator against a synthetic fleet of FLEET_TENANTS ControlPl
 	mkdir -p $(FLEET_DIR)
 	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" $(ETCD_BINARY) LODIA_FLEET_TENANTS=$(FLEET_TENANTS) LODIA_FLEET_HANGING=$(FLEET_HANGING) LODIA_FLEET_REPORT=$(FLEET_DIR)/report.txt \
 		go test -count=1 -v -timeout 4h -run '^TestFleet$$' ./test/fleet
+
+.PHONY: getting-started
+getting-started: ## run docs/getting-started.md as its reader does, the page of the newest release, or the tree's with GETTING_STARTED_PAGE=tree: its manifests saved under their names, then its commands in order, with the kind, helm, kubectl and docker of the PATH, on a kind cluster that the page makes and removes; it skips itself while the tree's page installs a release that is not out yet
+	LODIA_GETTING_STARTED_PAGE=$(GETTING_STARTED_PAGE) go test -count=1 -v -timeout 20m -run '^TestGetStartedRunsAsWritten$$' ./test/gettingstarted
 
 .PHONY: restore-keys
 restore-keys: ## against the API server of each minor Lodia runs: the etcd keys a restore's cleanup deletes, and that only an Event is under an etcd lease
