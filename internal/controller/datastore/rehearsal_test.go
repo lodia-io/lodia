@@ -138,6 +138,19 @@ func TestEachAnswerOfTheRehearsal(t *testing.T) {
 	})
 }
 
+func TestTheWaitAfterNoAnswerEndsOnceTheSourceIsGone(t *testing.T) {
+	t.Parallel()
+	src := newSource(t, nil, nil)
+	r := src.reconciler(cached)
+	later(r, time.Minute)
+	backup, job := src.rehearsing(t, r, "gone-none")
+	endJob(t, job, batchv1.JobFailed, podEnd{"fetch", 1, "20 tries in 9m30s restored nothing"})
+	passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "; the next rehearsal starts at "))
+	deleteSource(t, src.ns)
+
+	passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, "and not rehearsed: ControlPlane src is being deleted"))
+}
+
 func TestARehearsalWaitsForAPlace(t *testing.T) {
 	t.Parallel()
 	src := newSource(t, nil, nil)

@@ -527,15 +527,6 @@ func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.B
 			return unrehearsed("fleet.maxConcurrentRestoreRehearsals is 0")
 		case !now.Before(day):
 			return unanswered(last)
-		case last.Answer == rehearsal.None:
-			next := last.At.Add(min(time.Hour, last.At.Sub(status.StartTime.Time)))
-			if wait := next.Sub(now); wait > 0 {
-				return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, fmt.Sprintf("Job %s ended without an answer: %s; the next rehearsal starts at %s", key.Name, last.Words, next.UTC().Format(time.RFC3339)), min(wait, untilDay))
-			}
-			if err := client.IgnoreNotFound(r.Delete(ctx, job, client.Preconditions{UID: new(job.UID)}, client.PropagationPolicy(metav1.DeletePropagationBackground))); err != nil {
-				return ctrl.Result{}, fmt.Errorf("delete Job %s: %w", key.Name, err)
-			}
-			return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, fmt.Sprintf("Job %s ended without an answer: %s; the next rehearsal starts now", key.Name, last.Words), time.Second)
 		}
 		if src == nil {
 			read, err := r.source(ctx, backup)
@@ -558,6 +549,15 @@ func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.B
 			return unrehearsed(gone)
 		case from != "":
 			return unrehearsed(fmt.Sprintf("the source's store moved from %s to %s, and its credentials may not read the copy", from, to))
+		case last.Answer == rehearsal.None:
+			next := last.At.Add(min(time.Hour, last.At.Sub(status.StartTime.Time)))
+			if wait := next.Sub(now); wait > 0 {
+				return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, fmt.Sprintf("Job %s ended without an answer: %s; the next rehearsal starts at %s", key.Name, last.Words, next.UTC().Format(time.RFC3339)), min(wait, untilDay))
+			}
+			if err := client.IgnoreNotFound(r.Delete(ctx, job, client.Preconditions{UID: new(job.UID)}, client.PropagationPolicy(metav1.DeletePropagationBackground))); err != nil {
+				return ctrl.Result{}, fmt.Errorf("delete Job %s: %w", key.Name, err)
+			}
+			return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, fmt.Sprintf("Job %s ended without an answer: %s; the next rehearsal starts now", key.Name, last.Words), time.Second)
 		case job == nil:
 			created, waiting, err := r.createJob(ctx, backup, status, *src, key)
 			if err != nil || created == nil {
