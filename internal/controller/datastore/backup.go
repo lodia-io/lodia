@@ -180,53 +180,49 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, nil
 	}
 
-	src, err := r.source(ctx, backup)
 	if status.StartTime == nil {
+		src, err := r.source(ctx, backup)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
 		return r.start(ctx, src, status, report)
 	}
-	// The source's error waits for the keys, which say how a Backup past its day ends.
-	held, heldErr := r.keysHeld(ctx, backup)
-	if heldErr != nil {
-		return ctrl.Result{}, heldErr
+	held, err := r.keysHeld(ctx, backup)
+	switch {
+	case err != nil:
+		return ctrl.Result{}, err
+	case held:
+		return r.rehearse(ctx, backup, status, nil, report)
 	}
+	// A day after its start a Backup without its keys fails, whatever it waits for or meets.
 	day := status.StartTime.Add(backupWithin)
-	// A day after its start a Backup ends, whatever it waits for: without its keys it failed, and with them it was not rehearsed.
-	end := func(why string) (ctrl.Result, error) {
-		if held {
-			return notRehearsed(status, report, fmt.Sprintf("no rehearsal answered within %s of its start: %s", backupWithin, why))
-		}
+	failed := func(why string) (ctrl.Result, error) {
 		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf("not copied within %s of its start: %s; create another Backup", backupWithin, why), 0)
 	}
 	fail := func(err error) (ctrl.Result, error) {
 		if r.Clock.Now().Before(day) {
 			return ctrl.Result{}, err
 		}
-		return end(err.Error())
+		return failed(err.Error())
 	}
+	src, err := r.source(ctx, backup)
 	if err != nil {
 		return fail(err)
 	}
-	if !held {
-		conditionStatus, reason, message, requeueAfter, err := r.copy(ctx, backup, status, src)
-		switch {
-		case err != nil:
-			return fail(err)
-		case reason == "":
-			held = true
-		case !restore.Final(backup, &metav1.Condition{Status: conditionStatus, Reason: reason}) && !r.Clock.Now().Before(day):
-			return end(message)
-		default:
-			untilDay := max(0, day.Sub(r.Clock.Now())) + time.Second
-			if requeueAfter > 0 {
-				untilDay = min(untilDay, requeueAfter)
-			}
-			return report(conditionStatus, reason, message, untilDay)
-		}
+	conditionStatus, reason, message, requeueAfter, err := r.copy(ctx, backup, status, src)
+	switch {
+	case err != nil:
+		return fail(err)
+	case reason == "":
+		return r.rehearse(ctx, backup, status, &src, report)
+	case !restore.Final(backup, &metav1.Condition{Status: conditionStatus, Reason: reason}) && !r.Clock.Now().Before(day):
+		return failed(message)
 	}
-	return r.rehearse(ctx, backup, status, src, report, fail)
+	untilDay := max(0, day.Sub(r.Clock.Now())) + time.Second
+	if requeueAfter > 0 {
+		untilDay = min(untilDay, requeueAfter)
+	}
+	return report(conditionStatus, reason, message, untilDay)
 }
 
 func notRehearsed(status *lodiav1alpha1.BackupStatus, report report, why string) (ctrl.Result, error) {
@@ -475,101 +471,120 @@ func (r *BackupReconciler) lastLook(ctx context.Context, backup *lodiav1alpha1.B
 
 // rehearse restores the copy in a Job, which says whether the seal came back (docs/decisions/rehearse-a-restore.md).
 // Without an answer within a day it is Ready, and says why it was not rehearsed.
-func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.Backup, status *lodiav1alpha1.BackupStatus, src sourceState, report report, fail func(error) (ctrl.Result, error)) (ctrl.Result, error) {
+func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.Backup, status *lodiav1alpha1.BackupStatus, src *sourceState, report report) (ctrl.Result, error) {
 	now := r.Clock.Now()
+	day := status.StartTime.Add(backupWithin)
+	untilDay := day.Sub(now)
 	key := client.ObjectKey{Namespace: backup.Namespace, Name: backupTaskPrefix + string(backup.UID)}
 	destination := status.Snapshots.Bucket + "/" + status.Snapshots.Prefix
-	complete := func(message string) (ctrl.Result, error) {
-		status.CompletionTime = new(metav1.Now())
-		return report(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, message, 0)
-	}
 	unrehearsed := func(why string) (ctrl.Result, error) {
 		return notRehearsed(status, report, why)
 	}
-	job := &batchv1.Job{}
-	if err := r.Get(ctx, key, job); err != nil {
-		if !apierrors.IsNotFound(err) {
-			return fail(err)
-		}
-		job = nil
-	}
-	var last rehearsal.State
-	if job != nil && metav1.IsControlledBy(job, backup) {
-		last = rehearsal.Of(job)
-	}
-	if last.Answer == rehearsal.Proven {
-		return complete(fmt.Sprintf("copied to %s, and restored by Job %s: %s", destination, key.Name, last.Words))
-	}
-	if last.Answer == rehearsal.Failed {
-		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf("Job %s restored the copy at %s, and %s; create another Backup", key.Name, destination, last.Words), 0)
-	}
-	day := status.StartTime.Add(backupWithin)
-	// The Job is made from the source's sidecar and reads the store with the source's credentials.
-	gone := src.gone(status)
-	if gone == "" && !src.cp.DeletionTimestamp.IsZero() {
-		gone = "ControlPlane " + src.name + " is being deleted"
-	}
-	from, to := src.moved(status)
-	if src.etcd != nil && src.etcd.Snapshots() == nil {
-		from, to = storeOf(status.Snapshots.SnapshotLocation), "none"
-	}
-	switch {
-	case r.Places.Max == 0:
-		return unrehearsed("fleet.maxConcurrentRestoreRehearsals is 0")
-	case gone != "":
-		return unrehearsed(gone)
-	case from != "":
-		return unrehearsed(fmt.Sprintf("the source's store moved from %s to %s, and its credentials may not read the copy", from, to))
-	case !now.Before(day):
+	unanswered := func(last rehearsal.State) (ctrl.Result, error) {
 		if last.Answer == rehearsal.None {
 			return unrehearsed(fmt.Sprintf("no rehearsal answered within %s of its start; the last: %s", backupWithin, last.Words))
 		}
 		return unrehearsed(fmt.Sprintf("no rehearsal answered within %s of its start", backupWithin))
 	}
-	untilDay := day.Sub(now)
-	if job != nil && last.Answer == rehearsal.None {
-		next := last.At.Add(min(time.Hour, last.At.Sub(status.StartTime.Time)))
-		if wait := next.Sub(now); wait > 0 {
-			return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, fmt.Sprintf("Job %s ended without an answer: %s; the next rehearsal starts at %s", key.Name, last.Words, next.UTC().Format(time.RFC3339)), min(wait, untilDay))
+	fail := func(err error) (ctrl.Result, error) {
+		if now.Before(day) {
+			return ctrl.Result{}, err
 		}
-		if err := client.IgnoreNotFound(r.Delete(ctx, job, client.Preconditions{UID: new(job.UID)}, client.PropagationPolicy(metav1.DeletePropagationBackground))); err != nil {
-			return fail(fmt.Errorf("delete Job %s: %w", key.Name, err))
+		return unrehearsed(fmt.Sprintf("no rehearsal answered within %s of its start: %v", backupWithin, err))
+	}
+	answered := func(state rehearsal.State) (ctrl.Result, error) {
+		if state.Answer == rehearsal.Failed {
+			return report(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf("Job %s restored the copy at %s, and %s; create another Backup", key.Name, destination, state.Words), 0)
 		}
-		return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, fmt.Sprintf("Job %s ended without an answer: %s; the next rehearsal starts now", key.Name, last.Words), time.Second)
+		status.CompletionTime = new(metav1.Now())
+		return report(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, fmt.Sprintf("copied to %s, and restored by Job %s: %s", destination, key.Name, state.Words), 0)
 	}
-	if job == nil {
-		created, waiting, err := r.createJob(ctx, backup, status, src, key)
-		if err != nil || created == nil {
-			if err != nil {
-				return fail(err)
-			}
-			return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "a rehearsal of the restore waits for "+waiting, min(10*time.Second, untilDay))
-		}
-		job = created
-	}
-	if !metav1.IsControlledBy(job, backup) {
-		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, elsewhere("Job", job), time.Minute)
-	}
-	if ptr.Deref(job.Spec.Suspend, false) {
-		running, resumed, err := r.Places.Resume(ctx, r.Client, r.Reader, BackupFieldManager, job)
-		if err != nil {
+	// Live and before the source: a Job's answer outranks what a pass reads of the source, and a resumed Job is waited for regardless.
+	job := &batchv1.Job{}
+	if err := r.Reader.Get(ctx, key, job); err != nil {
+		if !apierrors.IsNotFound(err) {
 			return fail(err)
 		}
-		if !resumed {
-			return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing,
-				fmt.Sprintf("Job %s waits for a place: %d rehearsals of restores run, and fleet.maxConcurrentRestoreRehearsals is %d", key.Name, running, r.Places.Max), min(time.Minute, untilDay))
+		job = nil
+	}
+	ours := job != nil && metav1.IsControlledBy(job, backup)
+	var last rehearsal.State
+	if ours {
+		last = rehearsal.Of(job)
+	}
+	if last.Answer == rehearsal.Proven || last.Answer == rehearsal.Failed {
+		return answered(last)
+	}
+	if running := ours && last.Answer == "" && !ptr.Deref(job.Spec.Suspend, false); !running {
+		switch {
+		case r.Places.Max == 0:
+			return unrehearsed("fleet.maxConcurrentRestoreRehearsals is 0")
+		case !now.Before(day):
+			return unanswered(last)
+		case last.Answer == rehearsal.None:
+			next := last.At.Add(min(time.Hour, last.At.Sub(status.StartTime.Time)))
+			if wait := next.Sub(now); wait > 0 {
+				return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, fmt.Sprintf("Job %s ended without an answer: %s; the next rehearsal starts at %s", key.Name, last.Words, next.UTC().Format(time.RFC3339)), min(wait, untilDay))
+			}
+			if err := client.IgnoreNotFound(r.Delete(ctx, job, client.Preconditions{UID: new(job.UID)}, client.PropagationPolicy(metav1.DeletePropagationBackground))); err != nil {
+				return ctrl.Result{}, fmt.Errorf("delete Job %s: %w", key.Name, err)
+			}
+			return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, fmt.Sprintf("Job %s ended without an answer: %s; the next rehearsal starts now", key.Name, last.Words), time.Second)
+		}
+		if src == nil {
+			read, err := r.source(ctx, backup)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			src = &read
+		}
+		// The Job is made from the source's sidecar and reads the store with the source's credentials.
+		gone := src.gone(status)
+		if gone == "" && !src.cp.DeletionTimestamp.IsZero() {
+			gone = "ControlPlane " + src.name + " is being deleted"
+		}
+		from, to := src.moved(status)
+		if src.etcd != nil && src.etcd.Snapshots() == nil {
+			from, to = storeOf(status.Snapshots.SnapshotLocation), "none"
+		}
+		switch {
+		case gone != "":
+			return unrehearsed(gone)
+		case from != "":
+			return unrehearsed(fmt.Sprintf("the source's store moved from %s to %s, and its credentials may not read the copy", from, to))
+		case job == nil:
+			created, waiting, err := r.createJob(ctx, backup, status, *src, key)
+			if err != nil || created == nil {
+				if err != nil {
+					return ctrl.Result{}, err
+				}
+				return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "a rehearsal of the restore waits for "+waiting, min(10*time.Second, untilDay))
+			}
+			job = created
+		}
+		if !metav1.IsControlledBy(job, backup) {
+			return report(metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, elsewhere("Job", job), time.Minute)
+		}
+		if ptr.Deref(job.Spec.Suspend, false) {
+			running, resumed, err := r.Places.Resume(ctx, r.Client, r.Reader, BackupFieldManager, job)
+			switch {
+			case err != nil:
+				return ctrl.Result{}, err
+			case !resumed:
+				return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing,
+					fmt.Sprintf("Job %s waits for a place: %d rehearsals of restores run, and fleet.maxConcurrentRestoreRehearsals is %d", key.Name, running, r.Places.Max), min(time.Minute, untilDay))
+			}
 		}
 	}
 	state, waiting, wake, err := rehearsal.Judge(ctx, r.Client, r.Reader, now, BackupFieldManager, job)
-	if err != nil {
+	switch {
+	case err != nil:
 		return fail(err)
-	}
-	switch state.Answer {
-	case rehearsal.Proven:
-		return complete(fmt.Sprintf("copied to %s, and restored by Job %s: %s", destination, key.Name, state.Words))
-	case rehearsal.Failed:
-		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf("Job %s restored the copy at %s, and %s; create another Backup", key.Name, destination, state.Words), 0)
-	case rehearsal.None:
+	case state.Answer == rehearsal.Proven || state.Answer == rehearsal.Failed:
+		return answered(state)
+	case !now.Before(day):
+		return unanswered(state)
+	case state.Answer == rehearsal.None:
 		next := state.At.Add(min(time.Hour, state.At.Sub(status.StartTime.Time)))
 		return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, fmt.Sprintf("Job %s ended without an answer: %s; the next rehearsal starts at %s", key.Name, state.Words, next.UTC().Format(time.RFC3339)), min(max(time.Second, next.Sub(now)), untilDay))
 	}

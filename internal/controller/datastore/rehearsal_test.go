@@ -17,6 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
@@ -221,6 +222,60 @@ func TestADayAfterItsStartABackupEnds(t *testing.T) {
 	})
 }
 
+type laggingJob struct {
+	client.Client
+	job *batchv1.Job
+}
+
+func (c laggingJob) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if job, ok := obj.(*batchv1.Job); ok && key == client.ObjectKeyFromObject(c.job) {
+		c.job.DeepCopyInto(job)
+		return nil
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func answered(t *testing.T, ns string, uid types.UID, want rehearsal.Answer) {
+	t.Helper()
+	if state, _, _, err := rehearsal.Judge(t.Context(), k8s, k8s, time.Now(), datastore.BackupFieldManager, getJob(t, ns, uid)); err != nil || state.Answer != want {
+		t.Fatalf("the answer is %+v, %v; want %s", state, err, want)
+	}
+}
+
+func TestTheJobIsReadLiveAndBeforeTheSource(t *testing.T) {
+	t.Parallel()
+	src := newSource(t, nil, nil)
+	unreadable := func(r *datastore.BackupReconciler) *datastore.BackupReconciler {
+		r.Reader = unreadableSecret{Reader: r.Reader, name: lodiav1alpha1.EtcdBackupSecret.Name(sourceName)}
+		return r
+	}
+	t.Run("failed, past the day, with the source unreadable", func(t *testing.T) {
+		r := src.reconciler(cached)
+		backup, job := src.rehearsing(t, r, "failed-unreadable")
+		endJob(t, job, batchv1.JobFailed, podEnd{"check", 3, "the mark did not come back"})
+		answered(t, src.ns, backup.UID, rehearsal.Failed)
+		later(unreadable(r), 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
+		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, "the mark did not come back; create another Backup"))
+	})
+	t.Run("completed, before the day, with the source unreadable", func(t *testing.T) {
+		r := src.reconciler(cached)
+		backup, job := src.rehearsing(t, r, "completed-unreadable")
+		endJob(t, job, batchv1.JobComplete, podEnd{"check", 0, "the mark came back"})
+		passes(t, unreadable(r), src.ns, backup.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, "restored by Job "+job.Name+": the mark came back"))
+	})
+	t.Run("failed, past the day, behind a cache that has not seen the resume", func(t *testing.T) {
+		r := src.reconciler(cached)
+		backup, job := src.rehearsing(t, r, "failed-lagging")
+		endJob(t, job, batchv1.JobFailed, podEnd{"check", 3, "the mark did not come back"})
+		answered(t, src.ns, backup.UID, rehearsal.Failed)
+		stale := job.DeepCopy()
+		stale.Annotations, stale.Spec.Suspend = nil, new(true)
+		lagging := src.reconciler(laggingJob{Client: cached, job: stale})
+		later(lagging, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
+		passes(t, lagging, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, "the mark did not come back; create another Backup"))
+	})
+}
+
 func setAPIServers(t *testing.T, ns, cp, version string) {
 	t.Helper()
 	current := getControlPlane(t, ns, cp)
@@ -289,7 +344,9 @@ func TestTheSourceAfterTheCopy(t *testing.T) {
 			r := src.reconciler(cached)
 			backup := src.copied(t, r, "b")
 			if c.keys {
-				passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for the Job controller to start it"))
+				withoutJob := src.reconciler(cached)
+				withoutJob.Reader = withoutStatefulSets{withoutJob.Reader}
+				passes(t, withoutJob, src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for the StatefulSet of Etcd src-etcd"))
 			}
 			c.change(t, src.ns)
 			passes(t, r, src.ns, backup.Name, readyIs(c.status, c.reason, c.words))
