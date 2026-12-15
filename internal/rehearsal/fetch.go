@@ -60,7 +60,8 @@ func (p program) fetch(ctx context.Context, args []string) (int, string) {
 			return exitNoAnswer, fmt.Sprintf("try %d ended with %v, which says nothing of the copy: %s", runs, err, out.fatal())
 		default:
 			last = fmt.Sprintf("%v: %s", err, out.fatal())
-			// A disk that filled up says nothing of the set: the kubelet evicts the pod only after a write has failed.
+			// A disk that filled up says nothing of the set: a write can fail before the kubelet, which looks every 10 s, evicts the pod
+			// (https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/kubelet/kubelet.go#L197).
 			if out.restoring && !out.noSpace {
 				broken++
 			}
