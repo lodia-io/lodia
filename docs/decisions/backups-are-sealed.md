@@ -4,8 +4,8 @@ Decided 2026-10-27.
 
 ## Decision
 
-- **Lodia writes a key with the `Backup`'s UID into the source's etcd, and copies once a full snapshot has reached it.**
-  A restore requires that key in the etcd that comes back.
+- **Lodia writes a key with the `Backup`'s UID into the source's etcd, asks for a full snapshot in the same pass, and copies once that has succeeded.**
+  A [rehearsal](rehearse-a-restore.md) and a restore require that key in the etcd that comes back.
 - **The copy is the newest full snapshot with the deltas after it,** under a prefix of the `Backup`'s own, where nothing else ever writes.
 - **The encryption key never goes into the bucket.**
   It stays beside the `Backup` as the Secret `<backup>.encryption-config`, with every key that encrypted anything in the copy.
@@ -19,14 +19,15 @@ Decided 2026-10-27.
 - A revision shows only that some etcd has no gap up to it.
   The key shows that this is the `Backup`'s own source, and that the copy reached it.
 - A finished snapshot task names no revision ([etcdopstask.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/api/core/v1alpha1/etcdopstask.go#L137-L161)).
-  So Lodia asks again until the snapshot Lease shows the seal.
+  One asked for after the seal and that succeeded took a snapshot after it ([httpAPI.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/server/httpAPI.go#L303-L315)).
+  The snapshot Lease's holder can be of an earlier life of the etcd.
 - Deltas alone do not count: etcd-backup-restore copies nothing then, and reports success ([copier.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapshot/copier/copier.go#L121-L125)).
 - The bucket's credentials lie in the namespace of every tenant on the class, so a key beside the copy would open it to all of them.
 
 ## Consequences
 
-- A `Completed` `Backup` can lack its seal, and a restore then refuses it.
-  A compaction that runs across its snapshot saves an older set later, and the copier takes the set saved last (`todo.md`).
+- A compaction that runs across a `Backup`'s snapshot saves an older set later, and the copier takes the set saved last (`todo.md`).
+  The copy then lacks the seal, and its rehearsal fails the `Backup`.
 - A `Backup` that came back with another UID, or without its status, is `SealLost` for good.
   Lodia never seals it again, since its source may be empty by then.
 - Every `Backup` costs its source a full snapshot, which counts toward the class's `retention.fullSnapshots`.
@@ -35,6 +36,6 @@ Decided 2026-10-27.
 
 ## Code
 
-- `internal/controller/datastore/backup.go` — the seal, the copy and the keys, held by `TestABackupIsSealedAndCopied`.
+- `internal/controller/datastore/backup.go` — the seal, the copy and the keys, held by `TestABackupIsSealedCopiedAndRestoredByAJob`.
 - `internal/controller/datastore/copydeletion.go` — the registrations and the copy's end, held by `TestADeletedBackupRegistersItsRestoresBeforeItsMark`.
 - `internal/controller/pki/secrets.go` — `backupKeys`, held by `TestARestoreCopiesTheBackupsKeysBehindANewOne`.

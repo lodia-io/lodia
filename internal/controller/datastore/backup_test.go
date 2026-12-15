@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -19,8 +18,10 @@ import (
 	"go.etcd.io/etcd/api/v3/mvccpb"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.etcd.io/etcd/client/v3/kubernetes"
+	batchv1 "k8s.io/api/batch/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -45,6 +46,7 @@ import (
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/operator"
+	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/testenv"
 	"go.lodia.io/lodia/internal/testetcd"
 )
@@ -68,11 +70,6 @@ func newSource(t *testing.T, etcd *testetcd.Config, before func(*source)) *sourc
 	create(t, controlPlane(s.ns, sourceName, s.ns))
 	writeGeneration(t, s.ns, sourceName, 1)
 	waitEtcd(t, s.ns, sourceName, namesGeneration(1))
-	for _, lease := range []string{fullLease, deltaLease} {
-		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: s.ns, Name: lease}, &coordinationv1.Lease{}); apierrors.IsNotFound(err) {
-			createLease(t, s.ns, lease, "0")
-		}
-	}
 	target := []byte(`{"status":{"target":{"version":"v1.37.1"}}}`)
 	if err := k8s.Status().Patch(t.Context(), getControlPlane(t, s.ns, sourceName), client.RawPatch(types.MergePatchType, target)); err != nil {
 		t.Fatal(err)
@@ -83,13 +80,16 @@ func newSource(t *testing.T, etcd *testetcd.Config, before func(*source)) *sourc
 		Data:       map[string][]byte{lodiav1alpha1.EncryptionConfigKey: s.keys},
 	})
 	readyOn(t, s.ns, sourceName, 1)
+	runMembers(t, s.ns, sourceName, true)
 	return s
 }
 
-const (
-	fullLease  = sourceName + "-etcd-full-snap"
-	deltaLease = sourceName + "-etcd-delta-snap"
-)
+func runMembers(t *testing.T, ns, cp string, ready ...bool) {
+	t.Helper()
+	if err := druidtest.RunMembers(t.Context(), k8s, getEtcd(t, ns, cp), ready...); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func createLease(t *testing.T, ns, name, holder string) {
 	t.Helper()
@@ -110,21 +110,45 @@ func setLease(t *testing.T, ns, name string, holder int64) {
 	}
 }
 
+const operatorImage = "ghcr.io/lodia-io/lodia:test"
+
 func (s *source) reconciler(c client.Client) *datastore.BackupReconciler {
-	return &datastore.BackupReconciler{Druid: newDruid(), Client: c, Reader: apiReader, EtcdClient: s.dial, Clock: clock.RealClock{}, Store: managerStore}
+	return &datastore.BackupReconciler{
+		Druid: newDruid(), Client: jobsIn{Client: c, ns: s.ns}, Reader: readsJobsIn{Reader: apiReader, ns: s.ns}, EtcdClient: s.dial, Clock: clock.RealClock{}, Store: managerStore,
+		Places: &rehearsal.Places{Max: 5}, OperatorImage: operatorImage, Sample: sampled,
+	}
+}
+
+type jobsIn struct {
+	client.Client
+	ns string
+}
+
+func (c jobsIn) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, jobs := list.(*batchv1.JobList); jobs {
+		opts = append(opts, client.InNamespace(c.ns))
+	}
+	return c.Client.List(ctx, list, opts...)
+}
+
+type readsJobsIn struct {
+	client.Reader
+	ns string
+}
+
+func (r readsJobsIn) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, jobs := list.(*batchv1.JobList); jobs {
+		opts = append(opts, client.InNamespace(r.ns))
+	}
+	return r.Reader.List(ctx, list, opts...)
+}
+
+func sampled(types.NamespacedName, types.UID) (datastore.EtcdSample, bool) {
+	return datastore.EtcdSample{DBSize: new(int64(50 << 20))}, true
 }
 
 func (s *source) dial(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
 	return clientv3.New(clientv3.Config{Endpoints: s.etcd.Endpoints(), DialTimeout: 5 * time.Second})
-}
-
-func (s *source) revision(t *testing.T) int64 {
-	t.Helper()
-	response, err := s.etcd.Client.Get(t.Context(), "/lodia.io/probe")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return response.Header.GetRevision()
 }
 
 func (s *source) sealKey(t *testing.T, uid types.UID) *mvccpb.KeyValue {
@@ -148,7 +172,7 @@ func (s *source) sealKeys(t *testing.T) int64 {
 	return response.Count
 }
 
-func (s *source) actAsDruid(t *testing.T) {
+func (s *source) runTasks(t *testing.T) {
 	t.Helper()
 	tasks := &druidv1alpha1.EtcdOpsTaskList{}
 	if err := k8s.List(t.Context(), tasks, client.InNamespace(s.ns)); err != nil {
@@ -156,8 +180,16 @@ func (s *source) actAsDruid(t *testing.T) {
 	}
 	for i := range tasks.Items {
 		if tasks.Items[i].Status.State == nil {
-			setLease(t, s.ns, fullLease, s.revision(t))
 			finishFlush(t, s.ns, tasks.Items[i].Name, druidv1alpha1.TaskStateSucceeded, time.Now())
+		}
+	}
+	jobs := &batchv1.JobList{}
+	if err := k8s.List(t.Context(), jobs, client.InNamespace(s.ns), client.MatchingLabels{"lodia.io/rehearsal": "restore"}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range jobs.Items {
+		if job := &jobs.Items[i]; !ptr.Deref(job.Spec.Suspend, false) && len(job.Status.Conditions) == 0 && job.DeletionTimestamp.IsZero() {
+			endJob(t, job, batchv1.JobComplete, podEnd{"check", 0, "the mark came back at revision 9; the restore's cleanup deletes 0 keys"})
 		}
 	}
 	copies := &druidv1alpha1.EtcdCopyBackupsTaskList{}
@@ -283,21 +315,81 @@ func namespaceUID(t *testing.T, name string) types.UID {
 }
 
 func sealed(backup *lodiav1alpha1.Backup) error {
-	if backup.Status.Seal == (lodiav1alpha1.BackupSeal{}) {
-		return errors.New("no seal yet")
+	err := k8s.Get(context.Background(), client.ObjectKey{Namespace: backup.Namespace, Name: task(backup.UID)}, &druidv1alpha1.EtcdOpsTask{})
+	if apierrors.IsNotFound(err) {
+		return errors.New("no EtcdOpsTask yet")
 	}
-	return nil
+	return err
 }
 
 func (s *source) toCopy(t *testing.T, r *datastore.BackupReconciler) *lodiav1alpha1.Backup {
 	t.Helper()
 	createBackup(t, s.ns, "b", nil)
 	backup := passes(t, r, s.ns, "b", sealed)
-	setLease(t, s.ns, fullLease, backup.Status.Seal.Revision)
+	finishFlush(t, s.ns, task(backup.UID), druidv1alpha1.TaskStateSucceeded, time.Now())
 	return passes(t, r, s.ns, "b", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying, ""))
 }
 
-func TestABackupIsSealedAndCopied(t *testing.T) {
+type podEnd struct {
+	container string
+	exit      int32
+	message   string
+}
+
+func endJob(t *testing.T, job *batchv1.Job, end batchv1.JobConditionType, pods ...podEnd) {
+	t.Helper()
+	at := metav1.NewTime(time.Now().Truncate(time.Second))
+	for i, p := range pods {
+		phase := corev1.PodFailed
+		if p.exit == 0 {
+			phase = corev1.PodSucceeded
+		}
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-%d", job.Name, i), Namespace: job.Namespace, Labels: map[string]string{batchv1.ControllerUidLabel: string(job.UID)}},
+			Spec:       corev1.PodSpec{RestartPolicy: corev1.RestartPolicyNever, NodeName: "node-1", Containers: []corev1.Container{{Name: p.container, Image: "etcd"}}},
+		}
+		create(t, pod)
+		pod.Status = corev1.PodStatus{Phase: phase, ContainerStatuses: []corev1.ContainerStatus{{
+			Name: p.container, Image: "etcd", ImageID: "etcd", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: p.exit, Reason: "Completed", Message: p.message}},
+		}}}
+		if err := k8s.Status().Update(t.Context(), pod); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current := &batchv1.Job{}
+		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(job), current); err != nil {
+			return err
+		}
+		current.Status = batchv1.JobStatus{StartTime: &at, Conditions: []batchv1.JobCondition{
+			{Type: batchv1.JobSuccessCriteriaMet, Status: corev1.ConditionTrue, LastTransitionTime: at},
+			{Type: batchv1.JobComplete, Status: corev1.ConditionTrue, LastTransitionTime: at},
+		}, CompletionTime: &at, Succeeded: 1}
+		if end == batchv1.JobFailed {
+			current.Status = batchv1.JobStatus{StartTime: &at, Failed: int32(len(pods)), Conditions: []batchv1.JobCondition{
+				{Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded", LastTransitionTime: at},
+				{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "BackoffLimitExceeded", Message: "Job has reached the specified backoff limit", LastTransitionTime: at},
+			}}
+		}
+		return k8s.Status().Update(t.Context(), current)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func getJob(t *testing.T, ns string, uid types.UID) *batchv1.Job {
+	t.Helper()
+	job := &batchv1.Job{}
+	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: task(uid)}, job); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		t.Fatal(err)
+	}
+	return job
+}
+
+func TestABackupIsSealedCopiedAndRestoredByAJob(t *testing.T) {
 	t.Parallel()
 	src := newSource(t, nil, nil)
 	r := src.reconciler(cached)
@@ -316,33 +408,24 @@ func TestABackupIsSealedAndCopied(t *testing.T) {
 			SnapshotLocation: lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: prefix, DatastoreClassName: etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation]},
 			FromSecret:       &lodiav1alpha1.StoreSecretFields{Region: new("eu-central-1")},
 		},
-		StartTime: started.Status.StartTime,
-	}); started.Status.StartTime == nil || !reflect.DeepEqual(started.Status, want) {
+		QuotaBackendBytes: etcd.Spec.Etcd.Quota,
+		StartTime:         started.Status.StartTime,
+	}); started.Status.StartTime == nil || !equality.Semantic.DeepEqual(started.Status, want) {
 		t.Fatalf("the started status is\n%+v\nwant\n%+v", started.Status, want)
 	}
 	if key := src.sealKey(t, created.UID); key != nil || getFlush(t, src.ns, created.UID) != nil {
 		t.Fatalf("the first pass sealed or flushed: key %v", key)
 	}
 
-	backup := passes(t, r, src.ns, created.Name, sealed)
+	passes(t, r, src.ns, created.Name, sealed)
 	key := src.sealKey(t, created.UID)
-	switch {
-	case key == nil:
-		t.Fatal("no seal key in the source's etcd")
-	case string(key.GetValue()) != string(created.UID) || key.GetCreateRevision() != backup.Status.Seal.Revision:
-		t.Fatalf("the seal key holds %q at revision %d, status.seal.revision %d", key.GetValue(), key.GetCreateRevision(), backup.Status.Seal.Revision)
-	case backup.Status.Seal.QuotaBackendBytes == nil || backup.Status.Seal.QuotaBackendBytes.Cmp(*etcd.Spec.Etcd.Quota) != 0:
-		t.Fatalf("status.seal.quotaBackendBytes %v, want the Etcd's %v", backup.Status.Seal.QuotaBackendBytes, etcd.Spec.Etcd.Quota)
+	if key == nil || string(key.GetValue()) != string(created.UID) {
+		t.Fatalf("the seal key is %v, want the Backup's UID", key)
 	}
-	revision := backup.Status.Seal.Revision
-
-	setLease(t, src.ns, fullLease, revision-1)
+	revision := key.GetCreateRevision()
 	passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting,
-		fmt.Sprintf("the seal is at revision %d in src's etcd; the store holds a full snapshot up to %d (Lease src-etcd-full-snap); EtcdOpsTask %s is ", revision, revision-1, task(created.UID))))
+		fmt.Sprintf("the seal is in src's etcd; EtcdOpsTask %s, which asks for a full snapshot, is not admitted yet", task(created.UID))))
 	flush := getFlush(t, src.ns, created.UID)
-	if flush == nil {
-		t.Fatal("no EtcdOpsTask")
-	}
 	if want := (druidv1alpha1.EtcdOpsTaskSpec{
 		Config:                  druidv1alpha1.EtcdOpsTaskConfig{OnDemandSnapshot: &druidv1alpha1.OnDemandSnapshotConfig{Type: druidv1alpha1.OnDemandSnapshotTypeFull, TimeoutSecondsDelta: new(int32(60)), TimeoutSecondsFull: new(int32(900))}},
 		TTLSecondsAfterFinished: new(int32(3600)),
@@ -351,26 +434,19 @@ func TestABackupIsSealedAndCopied(t *testing.T) {
 		t.Errorf("the EtcdOpsTask's spec is %+v, want %+v", flush.Spec, want)
 	}
 	ownedByBackup(t, flush, created)
-	for range 3 {
-		if _, err := reconcileBackup(r, src.ns, created.Name); err != nil {
-			t.Fatal(err)
-		}
-		if err := readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "the store holds a full snapshot up to "+strconv.FormatInt(revision-1, 10))(getBackup(t, src.ns, created.Name)); err != nil {
-			t.Fatal(err)
-		}
+	if err := druidtest.StartSnapshot(t.Context(), k8s, src.ns, flush.Name, time.Now()); err != nil {
+		t.Fatal(err)
 	}
+	passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "is InProgress"))
 	if getCopyTask(t, src.ns, created.UID) != nil {
-		t.Fatal("a Lease below the seal let the copy start")
+		t.Fatal("a snapshot task in progress let the copy start")
 	}
 
-	setLease(t, src.ns, fullLease, revision)
+	finishFlush(t, src.ns, flush.Name, druidv1alpha1.TaskStateSucceeded, time.Now())
 	passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying,
 		fmt.Sprintf("EtcdCopyBackupsTask %s copies the newest snapshots of src to lodia-backups/%s", task(created.UID), prefix)))
 	copyTask := getCopyTask(t, src.ns, created.UID)
 	store := etcd.Spec.Backup.Store
-	if want := "prod/" + string(namespaceUID(t, src.ns)) + "/controlplanes/" + string(cp.UID); store.Prefix != want || store.SecretRef.Name != "src-etcd-backup" {
-		t.Fatalf("the source's store is %+v, want the prefix %s and the Secret src-etcd-backup", store, want)
-	}
 	target := store.DeepCopy()
 	target.Prefix = prefix
 	if want := (druidv1alpha1.EtcdCopyBackupsTaskSpec{
@@ -380,19 +456,13 @@ func TestABackupIsSealedAndCopied(t *testing.T) {
 		t.Errorf("the EtcdCopyBackupsTask's spec is %+v, want %+v", copyTask.Spec, want)
 	}
 	ownedByBackup(t, copyTask, created)
-	if _, err := reconcileBackup(r, src.ns, created.Name); err != nil {
-		t.Fatal(err)
-	}
-	if err := readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying, "")(getBackup(t, src.ns, created.Name)); err != nil {
-		t.Fatal(err)
+	if src.sealKey(t, created.UID).GetModRevision() != revision {
+		t.Fatal("the seal was written again")
 	}
 
 	finishCopy(t, src.ns, task(created.UID), druidv1alpha1.EtcdCopyBackupsTaskSucceeded, "")
-	completed := passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted,
-		fmt.Sprintf("sealed at revision %d and copied to lodia-backups/%s", revision, prefix)))
-	if completed.Status.CompletionTime == nil || completed.Status.Seal.Revision != revision || completed.Status.StartTime.Time != started.Status.StartTime.Time {
-		t.Errorf("the completed status lost a recorded field: %+v", completed.Status)
-	}
+	passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing,
+		fmt.Sprintf("Job %s restores the copy at lodia-backups/%s, and waits for a pod", task(created.UID), prefix)))
 	keys := &corev1.Secret{}
 	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: src.ns, Name: "before-upgrade.encryption-config"}, keys); err != nil {
 		t.Fatal(err)
@@ -404,13 +474,41 @@ func TestABackupIsSealedAndCopied(t *testing.T) {
 		t.Errorf("the Backup's keys have finalizers %v, want %s", keys.Finalizers, lodiav1alpha1.RestoreSourceFinalizer)
 	}
 	ownedByBackup(t, keys, created)
+	job := getJob(t, src.ns, created.UID)
+	if job == nil || ptr.Deref(job.Spec.Suspend, true) || !metav1.IsControlledBy(job, created) {
+		t.Fatalf("the Job is %+v, want one resumed and controlled by the Backup", job)
+	}
+	pod := job.Spec.Template.Spec
+	if want := []string{"/rehearsal/lodia", "rehearse", "check", "--data=/rehearsal/data", "--quota=" + strconv.FormatInt(etcd.Spec.Etcd.Quota.Value(), 10),
+		"--mark-key=/lodia.io/backups/" + string(created.UID), "--mark-value=" + string(created.UID), "--restore-cleanup"}; !reflect.DeepEqual(pod.Containers[0].Command, want) {
+		t.Errorf("the Job checks with %v, want %v", pod.Containers[0].Command, want)
+	}
+	if fetch := pod.InitContainers[1].Command; !slices.Contains(fetch, "--store-prefix="+prefix) || !slices.Contains(fetch, "--store-container=lodia-backups") {
+		t.Errorf("the Job fetches with %v, want the copy's place %s", fetch, prefix)
+	}
+	if image := pod.InitContainers[0].Image; image != operatorImage {
+		t.Errorf("the Job installs from %s, want the operator's %s", image, operatorImage)
+	}
+	if disk := pod.Containers[0].Resources.Requests[corev1.ResourceEphemeralStorage]; disk.Value() != 50<<20 {
+		t.Errorf("the Job asks for %s of disk, want the sampled 50Mi", disk.String())
+	}
+
+	endJob(t, job, batchv1.JobComplete, podEnd{"check", 0, "the mark came back at revision 412; the restore's cleanup deletes 7 keys"})
+	completed := passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted,
+		fmt.Sprintf("copied to lodia-backups/%s, and restored by Job %s: the mark came back at revision 412; the restore's cleanup deletes 7 keys", prefix, task(created.UID))))
+	if completed.Status.CompletionTime == nil || completed.Status.StartTime.Time != started.Status.StartTime.Time || !equality.Semantic.DeepEqual(completed.Status.QuotaBackendBytes, etcd.Spec.Etcd.Quota) {
+		t.Errorf("the completed status lost a recorded field: %+v", completed.Status)
+	}
+	if answered := getJob(t, src.ns, created.UID); answered == nil || answered.Annotations["lodia.io/rehearsal-answer"] != "proven" {
+		t.Errorf("the Job's answer is %v, want proven", answered)
+	}
 
 	done := passes(t, r, src.ns, created.Name, func(b *lodiav1alpha1.Backup) error {
 		if b.Annotations[lodiav1alpha1.SealedUIDAnnotation] != string(b.UID) {
 			return fmt.Errorf("annotations %v", b.Annotations)
 		}
-		if getFlush(t, src.ns, b.UID) != nil || getCopyTask(t, src.ns, b.UID) != nil {
-			return errors.New("a task of the Backup is left")
+		if getFlush(t, src.ns, b.UID) != nil || getCopyTask(t, src.ns, b.UID) != nil || getJob(t, src.ns, b.UID) != nil {
+			return errors.New("a task or the Job of the Backup is left")
 		}
 		return nil
 	})
@@ -425,36 +523,13 @@ func TestABackupIsSealedAndCopied(t *testing.T) {
 	})
 }
 
-func TestOnlyTheFullSnapshotLeaseShowsTheSeal(t *testing.T) {
-	t.Parallel()
-	src := newSource(t, nil, nil)
-	r := src.reconciler(cached)
-	created := createBackup(t, src.ns, "full", nil)
-	backup := passes(t, r, src.ns, created.Name, sealed)
-	revision := backup.Status.Seal.Revision
-	setLease(t, src.ns, fullLease, revision-1)
-	for _, delta := range []int64{revision, revision + 1000} {
-		setLease(t, src.ns, deltaLease, delta)
-		passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting,
-			fmt.Sprintf("the seal is at revision %d in src's etcd; the store holds a full snapshot up to %d (Lease src-etcd-full-snap); EtcdOpsTask %s is ", revision, revision-1, task(created.UID))))
-		if getCopyTask(t, src.ns, created.UID) != nil {
-			t.Fatalf("a delta Lease at %d let the copy start", delta)
-		}
-	}
-	setLease(t, src.ns, fullLease, revision)
-	passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying, ""))
-	if getCopyTask(t, src.ns, created.UID) == nil {
-		t.Fatal("no EtcdCopyBackupsTask")
-	}
-}
-
-func TestAFlushThatEndsShortOfTheSealIsSentAgain(t *testing.T) {
+func TestASnapshotTaskThatFailsIsSentAgainLaterEachTime(t *testing.T) {
 	t.Parallel()
 	src := newSource(t, nil, nil)
 	now := clocktesting.NewFakePassiveClock(time.Now())
 	r := src.reconciler(cached)
 	r.Clock = now
-	for _, state := range []druidv1alpha1.TaskState{druidv1alpha1.TaskStateSucceeded, druidv1alpha1.TaskStateFailed, druidv1alpha1.TaskStateRejected} {
+	for _, state := range []druidv1alpha1.TaskState{druidv1alpha1.TaskStateFailed, druidv1alpha1.TaskStateRejected} {
 		t.Run(string(state), func(t *testing.T) {
 			name := strings.ToLower(string(state))
 			created := createBackup(t, src.ns, name, nil)
@@ -471,7 +546,7 @@ func TestAFlushThatEndsShortOfTheSealIsSentAgain(t *testing.T) {
 				next := finished.Add(round.interval)
 				finishFlush(t, src.ns, flush.Name, state, finished)
 				now.SetTime(next.Add(-time.Second))
-				passes(t, r, src.ns, name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, fmt.Sprintf("EtcdOpsTask %s is %s at %s; the next goes at %s",
+				passes(t, r, src.ns, name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, fmt.Sprintf("EtcdOpsTask %s, which asks for a full snapshot, is %s at %s; the next goes at %s",
 					flush.Name, state, finished.UTC().Format(time.RFC3339), next.UTC().Format(time.RFC3339))))
 				for range 3 {
 					result, err := reconcileBackup(r, src.ns, name)
@@ -492,7 +567,7 @@ func TestAFlushThatEndsShortOfTheSealIsSentAgain(t *testing.T) {
 				flush = getFlush(t, src.ns, created.UID)
 			}
 			if getCopyTask(t, src.ns, created.UID) != nil {
-				t.Fatal("a flush short of the seal let the copy start")
+				t.Fatalf("a snapshot task that ended %s let the copy start", state)
 			}
 		})
 	}
@@ -512,7 +587,7 @@ func TestAFinishedFlushReplacedBeforeItsDeleteStays(t *testing.T) {
 		return nil
 	})
 	finished := backup.Status.StartTime.Add(10 * time.Minute)
-	finishFlush(t, src.ns, task(created.UID), druidv1alpha1.TaskStateSucceeded, finished)
+	finishFlush(t, src.ns, task(created.UID), druidv1alpha1.TaskStateFailed, finished)
 	now.SetTime(finished.Add(10 * time.Minute))
 	racing := &replacing{WithWatch: k8s, t: t, kind: &druidv1alpha1.EtcdOpsTask{}}
 	racer := *r
@@ -525,55 +600,6 @@ func TestAFinishedFlushReplacedBeforeItsDeleteStays(t *testing.T) {
 	}
 	if again := getFlush(t, src.ns, created.UID); again == nil || again.UID != racing.replaced || !again.DeletionTimestamp.IsZero() {
 		t.Fatalf("the EtcdOpsTask that replaced the finished one is %+v, want %s kept", again, racing.replaced)
-	}
-}
-
-func TestALeaseThatReachesTheSealWhileTheNextFlushWaitsStartsTheCopy(t *testing.T) {
-	t.Parallel()
-	src := newSource(t, nil, nil)
-	now := clocktesting.NewFakePassiveClock(time.Now())
-	r := src.reconciler(cached)
-	r.Clock = now
-	created := createBackup(t, src.ns, "catches-up", nil)
-	backup := passes(t, r, src.ns, created.Name, func(*lodiav1alpha1.Backup) error {
-		if getFlush(t, src.ns, created.UID) == nil {
-			return errors.New("no EtcdOpsTask yet")
-		}
-		return nil
-	})
-	revision := backup.Status.Seal.Revision
-	finished := backup.Status.StartTime.Add(10 * time.Minute)
-	finishFlush(t, src.ns, task(created.UID), druidv1alpha1.TaskStateSucceeded, finished)
-	now.SetTime(finished.Add(time.Minute))
-	passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "; the next goes at "))
-	result, err := reconcileBackup(r, src.ns, created.Name)
-	if err != nil || result.RequeueAfter != 10*time.Second {
-		t.Fatalf("a pass nine minutes before the next flush returned %+v, %v; want a requeue in 10s", result, err)
-	}
-	setLease(t, src.ns, fullLease, revision)
-	passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying, ""))
-	if getCopyTask(t, src.ns, created.UID) == nil {
-		t.Fatal("no EtcdCopyBackupsTask")
-	}
-}
-
-func TestALeaseOlderThanTheEtcdIsIgnored(t *testing.T) {
-	t.Parallel()
-	src := newSource(t, nil, func(s *source) {
-		createLease(t, s.ns, fullLease, "1000000000")
-		time.Sleep(1100 * time.Millisecond)
-	})
-	r := src.reconciler(cached)
-	created := createBackup(t, src.ns, "leftover", nil)
-	backup := passes(t, r, src.ns, created.Name, sealed)
-	passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting,
-		"the store holds a full snapshot up to 0 (Lease src-etcd-full-snap); EtcdOpsTask "+task(created.UID)))
-	ready := meta.FindStatusCondition(getBackup(t, src.ns, created.Name).Status.Conditions, lodiav1alpha1.ConditionReady)
-	if want := "ignored Lease src-etcd-full-snap, created before Etcd src-etcd"; !strings.Contains(ready.Message, want) {
-		t.Errorf("Ready says %q, want %q", ready.Message, want)
-	}
-	if backup.Status.Seal.Revision >= 1000000000 || getCopyTask(t, src.ns, created.UID) != nil {
-		t.Fatal("a predecessor's Lease let the copy start")
 	}
 }
 
@@ -652,7 +678,7 @@ func seal(t *testing.T, src *source, name string, nth int) int {
 		if pass > 100 {
 			t.Fatal("the Backup was not sealed in 100 passes")
 		}
-		src.actAsDruid(t)
+		src.runTasks(t)
 		previous := writes
 		_, err := reconcileBackup(r, src.ns, name)
 		if err != nil && (nth <= previous || nth > writes) {
@@ -670,17 +696,14 @@ func seal(t *testing.T, src *source, name string, nth int) int {
 				t.Fatalf("after pass %d the seal key was created at %d and written at %d, first created at %d", pass, key.GetCreateRevision(), key.GetModRevision(), revision)
 			}
 		}
-		if backup.Status.Seal != (lodiav1alpha1.BackupSeal{}) && backup.Status.Seal.Revision != revision {
-			t.Fatalf("after pass %d status.seal.revision is %d, the key's %d", pass, backup.Status.Seal.Revision, revision)
-		}
 		if copyTask := getCopyTask(t, src.ns, created.UID); copyTask != nil {
 			copies[copyTask.UID] = true
 		}
 		if len(copies) > 1 {
 			t.Fatalf("after pass %d the Backup had %d copy tasks", pass, len(copies))
 		}
-		if readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, "")(backup) == nil && backup.Annotations[lodiav1alpha1.SealedUIDAnnotation] == string(created.UID) &&
-			getFlush(t, src.ns, created.UID) == nil && getCopyTask(t, src.ns, created.UID) == nil {
+		if readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, "restored by Job")(backup) == nil && backup.Annotations[lodiav1alpha1.SealedUIDAnnotation] == string(created.UID) &&
+			getFlush(t, src.ns, created.UID) == nil && getCopyTask(t, src.ns, created.UID) == nil && getJob(t, src.ns, created.UID) == nil {
 			if len(copies) != 1 || backup.Status.CompletionTime == nil {
 				t.Fatalf("sealed with %d copy tasks: %+v", len(copies), backup.Status)
 			}
@@ -698,7 +721,7 @@ func TestTheMarkIsWrittenAfterTheSourceIsGone(t *testing.T) {
 	r := src.reconciler(cached)
 	created := createBackup(t, src.ns, "marked-late", nil)
 	passes(t, r, src.ns, created.Name, func(b *lodiav1alpha1.Backup) error {
-		src.actAsDruid(t)
+		src.runTasks(t)
 		return readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, "")(b)
 	})
 	writes := 0
@@ -921,7 +944,7 @@ func TestASealThatDidNotComeBack(t *testing.T) {
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonSealLost,
 			"the Backup was sealed as "+backup.Annotations[lodiav1alpha1.SealedUIDAnnotation]+"; its status, which says where the copy is, did not come back with it, so it is never sealed again"))
 		unmoved(t, r, src.ns, backup.Name)
-		if got := getBackup(t, src.ns, backup.Name).Status; got.StartTime != nil || got.Seal != (lodiav1alpha1.BackupSeal{}) {
+		if got := getBackup(t, src.ns, backup.Name).Status; got.StartTime != nil || got.QuotaBackendBytes != nil {
 			t.Errorf("%s started: %+v", backup.Name, got)
 		}
 		if getFlush(t, src.ns, backup.UID) != nil || getCopyTask(t, src.ns, backup.UID) != nil {
@@ -939,7 +962,7 @@ func TestACompletedBackupMarkedWithAnotherUIDIsSealLost(t *testing.T) {
 	r := src.reconciler(cached)
 	created := createBackup(t, src.ns, "restored", nil)
 	backup := passes(t, r, src.ns, created.Name, func(b *lodiav1alpha1.Backup) error {
-		src.actAsDruid(t)
+		src.runTasks(t)
 		if err := readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, "")(b); err != nil {
 			return err
 		}
@@ -988,7 +1011,7 @@ func TestAnOwnerlessKeySecretIsNotAdopted(t *testing.T) {
 	if err := k8s.Delete(t.Context(), ownerless); err != nil {
 		t.Fatal(err)
 	}
-	passes(t, r, src.ns, "b", readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, ""))
+	passes(t, r, src.ns, "b", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, ""))
 }
 
 func TestKeysHeldForAPredecessorBackupAreLetGo(t *testing.T) {
@@ -1005,7 +1028,7 @@ func TestKeysHeldForAPredecessorBackupAreLetGo(t *testing.T) {
 	passes(t, r, src.ns, "b", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere,
 		"Secret b.encryption-config exists and its controller is Backup b with UID "+predecessor))
 	testenv.Eventually(t, func() error { return gone(k8s.Get(t.Context(), client.ObjectKeyFromObject(left), &corev1.Secret{})) })
-	passes(t, r, src.ns, "b", readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, ""))
+	passes(t, r, src.ns, "b", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, ""))
 }
 
 func TestABackupDeletedBeforeItIsSealedGoesWithItsPartialCopy(t *testing.T) {
@@ -1061,8 +1084,8 @@ func TestASealTheEtcdRefuses(t *testing.T) {
 	if result, err := reconcileBackup(r, src.ns, created.Name); err != nil || result.RequeueAfter != time.Minute {
 		t.Fatalf("a refused seal returned %+v, %v; want a requeue after a minute", result, err)
 	}
-	if getBackup(t, src.ns, created.Name).Status.Seal != (lodiav1alpha1.BackupSeal{}) {
-		t.Fatal("a refused seal was recorded")
+	if getFlush(t, src.ns, created.UID) != nil {
+		t.Fatal("a refused seal asked for a snapshot")
 	}
 }
 
@@ -1181,7 +1204,9 @@ func runBackupReconciler(t *testing.T, s *source) client.Reader {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := (&datastore.BackupReconciler{Druid: newDruid(), Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), EtcdClient: s.dial, Clock: clock.RealClock{}, Store: managerStore}).SetupWithManager(mgr, 1); err != nil {
+	r := s.reconciler(mgr.GetClient())
+	r.Reader = readsJobsIn{Reader: mgr.GetAPIReader(), ns: s.ns}
+	if err := r.SetupWithManager(mgr, 1); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1214,23 +1239,13 @@ func TestTheWatchesBringTheNextPass(t *testing.T) {
 		createBackup(t, s.ns, "early", nil)
 		awaitBackup(t, s.ns, "early", readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane src"))
 	})
-	early := awaitBackup(t, src.ns, "early", func(b *lodiav1alpha1.Backup) error {
-		if getFlush(t, src.ns, b.UID) == nil {
-			return errors.New("no EtcdOpsTask yet")
-		}
-		return nil
-	})
-	setLease(t, src.ns, fullLease, early.Status.Seal.Revision)
+	early := awaitBackup(t, src.ns, "early", sealed)
 	finishFlush(t, src.ns, task(early.UID), druidv1alpha1.TaskStateSucceeded, time.Now())
 	awaitBackup(t, src.ns, "early", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying, ""))
 	finishCopy(t, src.ns, task(early.UID), druidv1alpha1.EtcdCopyBackupsTaskSucceeded, "")
-	awaitBackup(t, src.ns, "early", readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, ""))
-
-	setLease(t, src.ns, fullLease, math.MaxInt64)
-	late := createBackup(t, src.ns, "late", nil)
-	awaitBackup(t, src.ns, "late", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying, ""))
-	finishCopy(t, src.ns, task(late.UID), druidv1alpha1.EtcdCopyBackupsTaskSucceeded, "")
-	awaitBackup(t, src.ns, "late", readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, ""))
+	awaitBackup(t, src.ns, "early", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, ""))
+	endJob(t, getJob(t, src.ns, early.UID), batchv1.JobComplete, podEnd{"check", 0, "the mark came back"})
+	awaitBackup(t, src.ns, "early", readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, "restored by Job"))
 
 	ready := meta.FindStatusCondition(getControlPlane(t, src.ns, sourceName).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
 	setPaused(t, src.ns, sourceName, true)
@@ -1278,7 +1293,7 @@ func TestAStoreMovedBeforeTheCopyFailsTheBackup(t *testing.T) {
 	r := src.reconciler(cached)
 	created := createBackup(t, src.ns, "moved", nil)
 	backup := passes(t, r, src.ns, created.Name, sealed)
-	setLease(t, src.ns, fullLease, backup.Status.Seal.Revision)
+	finishFlush(t, src.ns, task(backup.UID), druidv1alpha1.TaskStateSucceeded, time.Now())
 	editClass(t, src.ns, func(class *lodiav1alpha1.DatastoreClass) {
 		class.Spec.Backup.Store.Prefix, class.Spec.Backup.Store.Bucket = "moved", "other-bucket"
 	})
@@ -1303,14 +1318,14 @@ func TestAStoreMovedAwayAndBackWhileTheMemberRestartsFailsTheBackup(t *testing.T
 	src := newSource(t, nil, nil)
 	r := src.reconciler(k8s)
 	created := createBackup(t, src.ns, "restart", nil)
-	backup := passes(t, r, src.ns, created.Name, sealed)
+	passes(t, r, src.ns, created.Name, sealed)
 	setEtcdStatus(t, src.ns, sourceName, druidtest.Members(1, 0))
 	waitCondition(t, src.ns, sourceName, metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "has 0 of 1 members ready")
 	moveStore(t, src.ns, "other-bucket", "moved")
 	if _, err := reconcileBackup(r, src.ns, created.Name); err != nil {
 		t.Fatal(err)
 	}
-	setLease(t, src.ns, fullLease, backup.Status.Seal.Revision)
+	finishFlush(t, src.ns, task(created.UID), druidv1alpha1.TaskStateSucceeded, time.Now())
 	moveStore(t, src.ns, "lodia-backups", "prod")
 	setEtcdStatus(t, src.ns, sourceName)
 	waitCondition(t, src.ns, sourceName, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum, 1 of 1 members ready")
@@ -1430,11 +1445,11 @@ func TestAStoreMovedThroughTheCredentialsFailsTheBackup(t *testing.T) {
 			t.Run("keys rotated", func(t *testing.T) {
 				created := start("rotated")
 				useCredentials(t, src, "rotated", c.rotated)
-				backup := passes(t, r, src.ns, created.Name, sealed)
-				setLease(t, src.ns, fullLease, backup.Status.Seal.Revision)
+				passes(t, r, src.ns, created.Name, sealed)
+				finishFlush(t, src.ns, task(created.UID), druidv1alpha1.TaskStateSucceeded, time.Now())
 				passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying, ""))
 				finishCopy(t, src.ns, task(created.UID), druidv1alpha1.EtcdCopyBackupsTaskSucceeded, "")
-				passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, ""))
+				passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, ""))
 			})
 		})
 	}
@@ -1495,8 +1510,8 @@ func TestABackupWaitsForTheCredentialsCopy(t *testing.T) {
 		if err != nil || result.RequeueAfter != 10*time.Second {
 			t.Fatalf("a pass without the copy returned %+v, %v; want a requeue in 10s", result, err)
 		}
-		if backup := getBackup(t, src.ns, created.Name); (backup.Status.StartTime != nil) != sealedYet || (backup.Status.Seal != (lodiav1alpha1.BackupSeal{})) != sealedYet {
-			t.Fatalf("a pass without the copy left startTime %v and seal %+v", backup.Status.StartTime, backup.Status.Seal)
+		if backup := getBackup(t, src.ns, created.Name); (backup.Status.StartTime != nil) != sealedYet || (getFlush(t, src.ns, created.UID) != nil) != sealedYet {
+			t.Fatalf("a pass without the copy left startTime %v and the snapshot task %v", backup.Status.StartTime, getFlush(t, src.ns, created.UID))
 		}
 		passes(t, r, src.ns, created.Name, sealed)
 	}

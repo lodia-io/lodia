@@ -29,6 +29,7 @@ It limits what it reads from a cluster, and gives a cluster no way into the mana
   Every cluster's keys are Secrets there.
 - **Guard the bucket.**
   In a snapshot only Secrets are encrypted, and everything else can be read.
+  The pod that rehearses a `Backup` holds its credentials, and a copy of the cluster's data on its node's disk, for an hour at most.
 
 ## What Lodia does
 

@@ -13,7 +13,7 @@ Take the pods with the label `lodia.io/control-plane: <cluster>`, and of them th
 Lodia keeps these names.
 The names of other containers may change.
 
-Leave out the pods with the name `rehearsal`: they only [test an upgrade](../concepts/rehearsed-upgrades.md).
+Leave out the pods with the name `rehearsal`: they only [test an upgrade](../concepts/rehearsed-upgrades.md) or [a `Backup`](backup.md).
 
 Tell clusters apart by the pod's namespace and that label, and never by the text of a line.
 Anyone who uses a cluster can make its API server log a line of their choice.

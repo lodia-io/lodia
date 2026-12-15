@@ -153,7 +153,7 @@ func incompatible(cp *lodiav1alpha1.ControlPlane, backup *lodiav1alpha1.Backup, 
 	differs := func(field string, spec, recorded any) string {
 		return fmt.Sprintf("spec.networking.%s is %v, and Backup %s was taken of a network with %v: use that", field, spec, backup.Name, recorded)
 	}
-	seal := backup.Status.Seal
+	quota := backup.Status.QuotaBackendBytes
 	switch {
 	case minor != recorded:
 		return fmt.Sprintf("Backup %s was taken at Kubernetes %q, and spec.version %s is of another minor: use the Backup's", backup.Name, backup.Status.KubernetesVersion, cp.Spec.Version)
@@ -163,9 +163,9 @@ func incompatible(cp *lodiav1alpha1.ControlPlane, backup *lodiav1alpha1.Backup, 
 		return differs("podCIDRs", cp.Spec.Networking.PodCIDRs, network.PodCIDRs)
 	case cp.Spec.Networking.ClusterDomain != network.ClusterDomain:
 		return differs("clusterDomain", cp.Spec.Networking.ClusterDomain, network.ClusterDomain)
-	case seal.QuotaBackendBytes != nil && rendered.Quota().Cmp(*seal.QuotaBackendBytes) < 0:
+	case quota != nil && rendered.Quota().Cmp(*quota) < 0:
 		return fmt.Sprintf("Backup %s comes from an etcd with quota %s; this ControlPlane's class gives %s: use a class with at least %s",
-			backup.Name, seal.QuotaBackendBytes.String(), rendered.Quota().String(), seal.QuotaBackendBytes.String())
+			backup.Name, quota.String(), rendered.Quota().String(), quota.String())
 	}
 	return ""
 }

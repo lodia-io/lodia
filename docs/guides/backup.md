@@ -18,9 +18,12 @@ spec:
 kubectl -n team-a wait backup/prod-eu-before-migration --for=condition=Ready --timeout=15m
 ```
 
+Before it is `Ready`, Lodia restores its copy in a pod and checks that it came back whole.
 If it fails, it stays failed: read its message and create another.
-Rarely, one that is `Ready` does not restore either, when etcd's compaction ran beside it.
-So before you delete a cluster, [start another from its `Backup`](replace.md) and look at it.
+
+Its message says `not rehearsed` where that check could not run within a day: rehearsals are off, the cluster moved or is gone, or the pod never answered.
+Such a `Backup` is `Ready` all the same.
+Before you delete a cluster with only such a `Backup`, [start another from it](replace.md) and look at it.
 
 ## What it holds
 

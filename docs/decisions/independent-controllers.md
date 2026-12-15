@@ -42,7 +42,7 @@ Decided 2026-10-25.
 - **The cache holds Lodia's own kinds, Gateways and their routes, and of the rest only what carries Lodia's label**, without the data of Secrets.
   With a `discovery.url` it also holds the policy on the public documents, by its name.
   Of anything else it says that there is none, so a controller reads that uncached.
-  Of Pods it holds only the copies that rehearse a minor step, so a cached list of a component's Pods is empty, without an error.
+  Of Pods it holds only those of rehearsals, so a cached list of a component's Pods is empty, without an error.
   A cached read of one more kind starts an informer, which the suites refuse (`ReaderFailOnMissingInformer`).
 - No event tells of a change outside the cache.
   So a wait on a Node, a volume claim or somebody else's object looks again by itself, within a minute, and inside a tenant within ten.

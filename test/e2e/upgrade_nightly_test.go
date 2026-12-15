@@ -11,13 +11,18 @@ import (
 	"crypto/x509"
 	"fmt"
 	"net/http"
+	"path"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/distribution/reference"
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/e2e-framework/pkg/envconf"
 	"sigs.k8s.io/e2e-framework/pkg/features"
@@ -27,6 +32,8 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/versions"
 )
+
+const highAvailabilityClass = "e2e-upgrade-ha"
 
 const nodeImage135 = "kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0"
 
@@ -138,7 +145,7 @@ func TestHighAvailabilityUpgrade(t *testing.T) {
 	const (
 		from  = upgradeFrom
 		to    = upgradeTo
-		class = "e2e-upgrade-ha"
+		class = highAvailabilityClass
 	)
 	var (
 		k8s     client.WithWatch
@@ -199,6 +206,48 @@ func TestHighAvailabilityUpgrade(t *testing.T) {
 					t.Errorf("the sidecar of %s answers %d to a request for a full snapshot", name, status)
 				}
 				stop()
+			}
+			return ctx
+		}).
+		Assess("a Backup created as its class moves to another prefix is Ready, with files in its place", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			class := &lodiav1alpha1.DatastoreClass{}
+			if err := k8s.Get(ctx, client.ObjectKey{Name: highAvailabilityClass}, class); err != nil {
+				t.Fatal(err)
+			}
+			patch := client.MergeFrom(class.DeepCopy())
+			class.Spec.Backup.Store.Prefix = "e2e-moved"
+			if err := k8s.Patch(ctx, class, patch); err != nil {
+				t.Fatal(err)
+			}
+			until(ctx, t, 3*time.Minute, "the Etcd names the new prefix", func(ctx context.Context) error {
+				etcd := &druidv1alpha1.Etcd{}
+				if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name)}, etcd); err != nil {
+					return err
+				}
+				if store := etcd.Spec.Backup.Store; store == nil || !strings.HasPrefix(store.Prefix, "e2e-moved/") {
+					return fmt.Errorf("the Etcd's store is %+v", store)
+				}
+				return nil
+			})
+			backup := &lodiav1alpha1.Backup{
+				ObjectMeta: metav1.ObjectMeta{Name: "moving", Namespace: key.Namespace},
+				Spec:       lodiav1alpha1.BackupSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: key.Name}},
+			}
+			create(ctx, t, k8s, backup)
+			until(ctx, t, 15*time.Minute, "the Backup is Ready, restored by its Job", func(ctx context.Context) error {
+				if err := k8s.Get(ctx, client.ObjectKeyFromObject(backup), backup); err != nil {
+					return err
+				}
+				if c := meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonCompleted || !strings.Contains(c.Message, "restored by Job") {
+					return fmt.Errorf("Ready is %+v", c)
+				}
+				return nil
+			})
+			logs := kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig())
+			prefix := backup.Status.Snapshots.Prefix
+			objects := strings.Fields(string(awsOutput(ctx, t, k8s, logs, "list-moving", "s3api", "list-objects-v2", "--bucket", s3Bucket, "--prefix", prefix+"/", "--query", "Contents[].Key", "--output", "text")))
+			if !strings.HasPrefix(prefix, "e2e-moved/") || !slices.ContainsFunc(objects, func(key string) bool { return strings.HasPrefix(path.Base(key), "Full-") }) {
+				t.Errorf("the Backup's place %s holds %v, want a full snapshot under the new prefix", prefix, objects)
 			}
 			return ctx
 		}).

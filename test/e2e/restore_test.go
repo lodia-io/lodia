@@ -17,6 +17,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"path"
 	"path/filepath"
@@ -172,43 +173,22 @@ func TestRestoreGate(t *testing.T) {
 			serviceAccountToken = request.Status.Token
 			return ctx
 		}).
-		Assess("3. a Backup of the source is sealed and copied by a Job whose pod its NetworkPolicy selects", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			policy := &networkingv1.NetworkPolicy{}
-			if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: key.Name + "-etcd-copy"}, policy); err != nil {
-				t.Fatal(err)
-			}
-			selector, err := metav1.LabelSelectorAsSelector(&policy.Spec.PodSelector)
-			if err != nil {
-				t.Fatal(err)
-			}
+		Assess("3. a Backup of the source is sealed, copied and restored by Jobs whose pods their NetworkPolicies select", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			backup = &lodiav1alpha1.Backup{
 				ObjectMeta: metav1.ObjectMeta{Name: restoreSource + "-1", Namespace: key.Namespace},
 				Spec:       lodiav1alpha1.BackupSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: key.Name}},
 			}
 			create(ctx, t, k8s, backup)
 			task := &druidv1alpha1.EtcdCopyBackupsTask{ObjectMeta: metav1.ObjectMeta{Name: "backup-" + string(backup.UID)}}
-			pods, err := k8s.Watch(ctx, &corev1.PodList{}, client.InNamespace(key.Namespace), client.MatchingLabels{batchv1.JobNameLabel: task.GetJobName()})
-			if err != nil {
-				t.Fatal(err)
-			}
-			select {
-			case event := <-pods.ResultChan():
-				pod, ok := event.Object.(*corev1.Pod)
-				switch {
-				case !ok:
-					t.Fatalf("the watch of the copy Job's pods answered %+v", event.Object)
-				case !selector.Matches(labels.Set(pod.Labels)):
-					t.Errorf("NetworkPolicy %s selects %s, which does not match pod %s of the copy Job: %v", policy.Name, selector, pod.Name, pod.Labels)
-				}
-			case <-time.After(3 * time.Minute):
-				t.Fatalf("no pod of the copy Job %s within 3m", task.GetJobName())
-			}
-			pods.Stop()
-			until(ctx, t, 3*time.Minute, "the Backup is Ready, Completed", func(ctx context.Context) error {
+			copied := podsSelected(ctx, t, k8s, key.Namespace, key.Name+"-etcd-copy", task.GetJobName())
+			rehearsed := podsSelected(ctx, t, k8s, key.Namespace, key.Name+"-etcd-rehearsal", task.Name)
+			copied()
+			rehearsed()
+			until(ctx, t, 5*time.Minute, "the Backup is Ready, Completed, restored by its Job", func(ctx context.Context) error {
 				if err := k8s.Get(ctx, client.ObjectKeyFromObject(backup), backup); err != nil {
 					return err
 				}
-				if c := meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonCompleted {
+				if c := meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonCompleted || !strings.Contains(c.Message, "restored by Job "+task.Name) {
 					return fmt.Errorf("Ready is %+v", c)
 				}
 				return nil
@@ -231,8 +211,8 @@ func TestRestoreGate(t *testing.T) {
 			if want := path.Join("e2e", string(ns.UID), "backups", string(backup.UID)); status.Snapshots == (lodiav1alpha1.BackupSnapshotLocation{}) || status.Snapshots.Prefix != want {
 				t.Errorf("status.snapshots is %+v, want the prefix %s", status.Snapshots, want)
 			}
-			if status.Seal == (lodiav1alpha1.BackupSeal{}) || status.Seal.Revision <= 0 {
-				t.Errorf("status.seal is %+v, want a revision", status.Seal)
+			if status.QuotaBackendBytes == nil {
+				t.Errorf("status.quotaBackendBytes is unset, want the source etcd's quota")
 			}
 			until(ctx, t, time.Minute, "the Backup carries its UID in "+lodiav1alpha1.SealedUIDAnnotation+" and the finalizer "+lodiav1alpha1.RestoreSourceFinalizer, func(ctx context.Context) error {
 				if err := k8s.Get(ctx, client.ObjectKeyFromObject(backup), backup); err != nil {
@@ -250,32 +230,71 @@ func TestRestoreGate(t *testing.T) {
 			if keys.Immutable == nil || !*keys.Immutable || !metav1.IsControlledBy(keys, backup) {
 				t.Errorf("%s is immutable %v with owners %+v, want immutable and controlled by the Backup", keys.Name, keys.Immutable, keys.OwnerReferences)
 			}
-			until(ctx, t, time.Minute, "the Backup's tasks are deleted", func(ctx context.Context) error {
+			until(ctx, t, time.Minute, "the Backup's tasks and Job are deleted", func(ctx context.Context) error {
 				name := client.ObjectKey{Namespace: key.Namespace, Name: "backup-" + string(backup.UID)}
-				for _, task := range []client.Object{&druidv1alpha1.EtcdOpsTask{}, &druidv1alpha1.EtcdCopyBackupsTask{}} {
+				for _, task := range []client.Object{&druidv1alpha1.EtcdOpsTask{}, &druidv1alpha1.EtcdCopyBackupsTask{}, &batchv1.Job{}} {
 					if err := gone(k8s.Get(ctx, name, task)); err != nil {
 						return err
 					}
 				}
 				return nil
 			})
-			if status.Snapshots != (lodiav1alpha1.BackupSnapshotLocation{}) && status.Seal != (lodiav1alpha1.BackupSeal{}) {
-				logs := kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig())
-				keys := strings.Fields(string(awsOutput(ctx, t, k8s, logs, "list-"+backup.Name, "s3api", "list-objects-v2", "--bucket", s3Bucket, "--prefix", status.Snapshots.Prefix+"/", "--query", "Contents[].Key", "--output", "text")))
-				var last int64
-				for _, key := range keys {
-					name := strings.Split(path.Base(key), "-")
-					if len(name) != 4 || name[0] != "Full" {
-						continue
-					}
-					if revision, err := strconv.ParseInt(name[2], 10, 64); err == nil {
-						last = max(last, revision)
-					}
+			return ctx
+		}).
+		Assess("3b. a Backup whose copy lacks its seal fails", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			places := holdPlaces(ctx, t, k8s, key.Namespace)
+			unsealed := &lodiav1alpha1.Backup{
+				ObjectMeta: metav1.ObjectMeta{Name: restoreSource + "-unsealed", Namespace: key.Namespace},
+				Spec:       lodiav1alpha1.BackupSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: key.Name}},
+			}
+			create(ctx, t, k8s, unsealed)
+			until(ctx, t, 5*time.Minute, "the Backup waits for a place to rehearse", func(ctx context.Context) error {
+				if err := k8s.Get(ctx, client.ObjectKeyFromObject(unsealed), unsealed); err != nil {
+					return err
 				}
-				if last < status.Seal.Revision {
-					t.Errorf("the copy under %s holds full snapshots up to revision %d, below the seal's %d: %v", status.Snapshots.Prefix, last, status.Seal.Revision, keys)
+				if c := meta.FindStatusCondition(unsealed.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Reason != lodiav1alpha1.ReasonRehearsing || !strings.Contains(c.Message, "waits for a place") {
+					return fmt.Errorf("Ready is %+v", c)
+				}
+				return nil
+			})
+			logs := kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig())
+			source := &lodiav1alpha1.ControlPlane{}
+			if err := k8s.Get(ctx, key, source); err != nil {
+				t.Fatal(err)
+			}
+			ns := &corev1.Namespace{}
+			if err := k8s.Get(ctx, client.ObjectKey{Name: key.Namespace}, ns); err != nil {
+				t.Fatal(err)
+			}
+			sourcePrefix := path.Join("e2e", string(ns.UID), "controlplanes", string(source.UID))
+			oldest, last := "", int64(math.MaxInt64)
+			for object := range strings.FieldsSeq(string(awsOutput(ctx, t, k8s, logs, "list-"+unsealed.Name, "s3api", "list-objects-v2", "--bucket", s3Bucket, "--prefix", sourcePrefix+"/", "--query", "Contents[].Key", "--output", "text"))) {
+				name := strings.Split(path.Base(object), "-")
+				if len(name) != 4 || name[0] != "Full" {
+					continue
+				}
+				if revision, err := strconv.ParseInt(name[2], 10, 64); err == nil && revision < last {
+					oldest, last = object, revision
 				}
 			}
+			if oldest == "" {
+				t.Fatalf("no full snapshot under %s", sourcePrefix)
+			}
+			copyPrefix := unsealed.Status.Snapshots.Prefix
+			runAWS(ctx, t, k8s, "empty-"+unsealed.Name, "s3", "rm", "--recursive", "s3://"+s3Bucket+"/"+copyPrefix+"/")
+			runAWS(ctx, t, k8s, "older-"+unsealed.Name, "s3", "cp", "s3://"+s3Bucket+"/"+oldest, "s3://"+s3Bucket+"/"+copyPrefix+"/"+strings.TrimPrefix(oldest, sourcePrefix+"/"))
+			places()
+			until(ctx, t, 5*time.Minute, "the Backup whose copy lacks its seal is Failed", func(ctx context.Context) error {
+				if err := k8s.Get(ctx, client.ObjectKeyFromObject(unsealed), unsealed); err != nil {
+					return err
+				}
+				if c := meta.FindStatusCondition(unsealed.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonFailed ||
+					!strings.Contains(c.Message, contract.BackupSealKey(unsealed.UID)+" did not come back") {
+					return fmt.Errorf("Ready is %+v", c)
+				}
+				return nil
+			})
+			deleteBackup(ctx, t, k8s, client.ObjectKeyFromObject(unsealed))
 			return ctx
 		}).
 		Assess("4. the source changes after the Backup", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -700,6 +719,62 @@ func TestRestoreGate(t *testing.T) {
 	testenv.Test(t, f)
 }
 
+func holdPlaces(ctx context.Context, t *testing.T, k8s client.Client, namespace string) func() {
+	t.Helper()
+	var held []*batchv1.Job
+	for i := range 5 {
+		job := &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("place-%d", i), Namespace: namespace, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: "places", contract.RehearsalLabel: contract.RestoreRehearsal}},
+			Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+				RestartPolicy: corev1.RestartPolicyNever,
+				NodeSelector:  map[string]string{"lodia.io/e2e": "nowhere"},
+				Containers:    []corev1.Container{{Name: "wait", Image: busyboxImage, Command: []string{"true"}}},
+			}}},
+		}
+		create(ctx, t, k8s, job)
+		held = append(held, job)
+	}
+	return func() {
+		for _, job := range held {
+			if err := client.IgnoreNotFound(k8s.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func podsSelected(ctx context.Context, t *testing.T, k8s client.WithWatch, namespace, policyName, job string) func() {
+	t.Helper()
+	policy := &networkingv1.NetworkPolicy{}
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: namespace, Name: policyName}, policy); err != nil {
+		t.Fatal(err)
+	}
+	selector, err := metav1.LabelSelectorAsSelector(&policy.Spec.PodSelector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pods, err := k8s.Watch(ctx, &corev1.PodList{}, client.InNamespace(namespace), client.MatchingLabels{batchv1.JobNameLabel: job})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		defer pods.Stop()
+		select {
+		case event := <-pods.ResultChan():
+			pod, ok := event.Object.(*corev1.Pod)
+			switch {
+			case !ok:
+				t.Fatalf("the watch of Job %s's pods answered %+v", job, event.Object)
+			case !selector.Matches(labels.Set(pod.Labels)):
+				t.Errorf("NetworkPolicy %s selects %s, which does not match pod %s of Job %s: %v", policy.Name, selector, pod.Name, job, pod.Labels)
+			}
+		case <-time.After(3 * time.Minute):
+			t.Fatalf("no pod of Job %s within 3m", job)
+		}
+	}
+}
+
 func deleteBackup(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) {
 	t.Helper()
 	backup := &lodiav1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}}
@@ -967,26 +1042,6 @@ func writeSourceData(ctx context.Context, t *testing.T, c client.Client) map[str
 		},
 	})
 	return written
-}
-
-func awsOutput(ctx context.Context, t *testing.T, k8s client.Client, logs kubernetes.Interface, name string, args ...string) []byte {
-	t.Helper()
-	runAWS(ctx, t, k8s, name, args...)
-	pods := &corev1.PodList{}
-	if err := k8s.List(ctx, pods, client.InNamespace(s3Namespace), client.MatchingLabels{batchv1.JobNameLabel: name}); err != nil {
-		t.Fatal(err)
-	}
-	for _, pod := range pods.Items {
-		if pod.Status.Phase == corev1.PodSucceeded {
-			raw, err := logs.CoreV1().Pods(pod.Namespace).GetLogs(pod.Name, &corev1.PodLogOptions{}).DoRaw(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return raw
-		}
-	}
-	t.Fatalf("no pod of Job %s succeeded: %d pods", name, len(pods.Items))
-	return nil
 }
 
 func csrFor(t *testing.T, commonName string) []byte {

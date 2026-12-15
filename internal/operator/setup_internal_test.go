@@ -131,6 +131,17 @@ func TestTheRehearsalRunsOnTheFilesLimit(t *testing.T) {
 	}
 }
 
+func TestTheBackupReconcilerRehearsesOnTheFilesLimitWithTheOperatorsImage(t *testing.T) {
+	for _, limit := range []int{0, 2} {
+		in := Inputs{Config: DefaultConfig(), OperatorImage: "ghcr.io/lodia-io/lodia:test"}
+		in.Config.Fleet.MaxConcurrentRestoreRehearsals = limit
+		c := newControllers(managerOf{cache: cacheOf{secrets: secretsOf{}}, reader: &liveSecrets{secrets: secretsOf{}}}, in, "v1.0.0+0")
+		if got := c.backup; got.Places.Max != limit || got.OperatorImage != in.OperatorImage || got.Sample == nil {
+			t.Errorf("with fleet.maxConcurrentRestoreRehearsals %d the backup reconciler has %d places, the image %q and a sample %t", limit, got.Places.Max, got.OperatorImage, got.Sample != nil)
+		}
+	}
+}
+
 func TestTheNetworkSectionAndTheDefaultResourcesReachEveryRender(t *testing.T) {
 	in := Inputs{Config: DefaultConfig(), SignerImage: "signer", OperatorNamespace: "lodia"}
 	in.Config.Network.DNSPorts = []int32{5353}

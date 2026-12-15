@@ -20,7 +20,7 @@ The minutes are the whole job's.
 | | | `TestExamplesOnAKindCluster` | The installed CRDs accept all of [the examples](../../docs/examples/). |
 | `e2e-upgrade` | PR, 8 | `TestMinorUpgradeGate` | **G1.** A minor upgrade loses no request, keeps the tenant `Ready` and runs no part newer than the API server, or stops at its rehearsal with the API server untouched. |
 | `e2e-ha` | PR, 8 | `TestHighAvailabilityGate` | **G2.** A highly available tenant spreads over the zones, and stays `Ready` when an API server pod or etcd's leader goes. |
-| `e2e-restore` | PR, 23 | `TestRestoreGate` | **G3.** A tenant restored from a `Backup` has its source's data and none of its credentials, runs no controllers until the source is gone, and passes 16 conformance tests. |
+| `e2e-restore` | PR, 23 | `TestRestoreGate` | **G3.** A `Backup` is `Ready` once a Job restored its copy, and `Failed` when its copy lacks the seal. A tenant restored from it has its source's data and none of its credentials, runs no controllers until the source is gone, and passes 16 conformance tests. |
 | | | `TestDeletedTenantSnapshots` | A deleted tenant or `Backup` leaves nothing in the bucket, old versions and unfinished uploads included. |
 | | | `TestSnapshotCompaction` | etcd-druid's compaction reaches the bucket through its network policy. |
 | `e2e-maintenance` | PR, 7 | `TestOperatorUpgradeInWindows` | **G5.** A release of Lodia changes a tenant only in its maintenance window, or at once with an edit by its owner. |

@@ -44,6 +44,7 @@ import (
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/metrics"
 	"go.lodia.io/lodia/internal/objectstore"
+	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/secretcache"
 )
 
@@ -115,7 +116,7 @@ func Cache(gatewayAPI bool, published DiscoveryConfig) (cache.Options, error) {
 	}
 	everything := cache.ByObject{Label: labels.Everything()}
 	byObject := map[client.Object]cache.ByObject{
-		// The copies that rehearse an upgrade alone. A cached list of a control plane's other Pods is empty, without an error.
+		// The pods of rehearsals alone. A cached list of a control plane's other Pods is empty, without an error.
 		&corev1.Pod{}:                       {Label: labels.NewSelector().Add(*labelled, *rehearsals)},
 		&lodiav1alpha1.ControlPlane{}:       everything,
 		&lodiav1alpha1.DatastoreClass{}:     everything,
@@ -232,7 +233,6 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 			Latches:           latches,
 			Store:             store,
 		},
-		backup:    &datastore.BackupReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Store: store},
 		sampler:   &datastore.SampleReconciler{Cache: mgr.GetCache(), Reader: mgr.GetAPIReader(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
 		lifecycle: newLifecycle(mgr.GetClient(), mgr.GetAPIReader(), in.Config, in.EtcdDruidStatusSync, revision),
 		tenant:    &tenant.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: secrets, ApplyPeriod: 10 * time.Minute, TunnelImage: in.TunnelImage, Revision: revision, Dial: in.Dial},
@@ -244,6 +244,10 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 			DiscoveryURL: in.Config.Discovery.URL, DiscoveryNamespace: in.Config.Discovery.Namespace, Secrets: secrets,
 		},
 		rehearsal: newRehearsal(mgr.GetClient(), mgr.GetAPIReader(), secrets, druid, in),
+	}
+	c.backup = &datastore.BackupReconciler{
+		Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Store: store,
+		Places: &rehearsal.Places{Max: in.Config.Fleet.MaxConcurrentRestoreRehearsals}, OperatorImage: in.OperatorImage, Sample: c.sampler.Sample,
 	}
 	c.health.DialContext, c.nodes.DialContext = in.Dial, in.Dial
 	return c

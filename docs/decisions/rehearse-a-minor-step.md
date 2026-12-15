@@ -49,7 +49,7 @@ At most `fleet.maxConcurrentRehearsals` copies run at a time, five by default, a
 
 ## Code
 
-- `internal/controller/workloads/rehearsalcopy.go` — the copy.
+- `internal/controller/workloads/rehearsalcopy.go` — the copy, locked down by `internal/podsecurity`, as the [rehearsal of a restore](rehearse-a-restore.md) is.
   `TestTheCopyChangesOnlyWhatTheDecisionLists` holds the list above.
 - `internal/controller/workloads/rehearsal.go` — when a copy runs and what its pod says; `rehearsalsweep.go`, what it can read.
 - `rehearse` in `internal/controller/lifecycle/decide.go` — the step.

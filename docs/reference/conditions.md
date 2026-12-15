@@ -201,10 +201,12 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 |---|---|
 | `Snapshotting` | It waits for a fresh snapshot. If this stays, [etcd is full](../runbooks/etcd-full.md) or the bucket does not answer. |
 | `Copying` | The snapshot is being copied. |
-| `SealLost` | The object came back from somewhere without its status, so its copy cannot be found. Use another `Backup`. |
-| `StoreMoved` | The copy cannot be deleted, because the class names another bucket now. Write down where the message says it is, since that goes with the `Backup`. Then annotate the `Backup` with `lodia.io/keep-snapshots=true`, and delete the copy yourself. To name the old bucket again would move every cluster on the class. |
-| `Kept` | `lodia.io/keep-snapshots` keeps the copy, and the message says where. |
-| `Deleted` | The copy is gone from the bucket. |
+| `Rehearsing` | A pod restores the copy to check it. |
+| `Completed` | If the message says `not rehearsed`, [start a cluster from it](../guides/replace.md) to see it restore. |
+| `SealLost` | The object came back without its status, so its copy cannot be found. Use another `Backup`. |
+| `StoreMoved` | The class names another bucket now. Write down where the message says the copy is, annotate the `Backup` with `lodia.io/keep-snapshots=true`, and delete the copy yourself. Naming the old bucket again would move every cluster on the class. |
+| `Kept` | `lodia.io/keep-snapshots` keeps the copy, where the message says. |
+| `Deleted` | The copy is gone. |
 
 ## KubeconfigRequest and CredentialRotation
 

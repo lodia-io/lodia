@@ -176,7 +176,6 @@ func (p program) judge(ctx context.Context, child *etcdProcess, f checkFlags) (i
 	return 0, strings.Join(words, "; ")
 }
 
-// awaitMark reads the mark once the etcd answers.
 func (p program) awaitMark(ctx context.Context, child *etcdProcess, copied *clientv3.Client, key string) (*clientv3.GetResponse, error) {
 	deadline := time.Now().Add(p.startWithin)
 	for {

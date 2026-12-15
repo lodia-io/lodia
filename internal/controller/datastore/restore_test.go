@@ -293,9 +293,9 @@ func sealedBackup(t *testing.T, ns, name string, source lodiav1alpha1.UIDReferen
 			SnapshotLocation: lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: prefix, DatastoreClassName: ns},
 			FromSecret:       &lodiav1alpha1.StoreSecretFields{Region: new("eu-central-1")},
 		},
-		Seal:           lodiav1alpha1.BackupSeal{Revision: 5, QuotaBackendBytes: new(resource.MustParse("2Gi"))},
-		StartTime:      &now,
-		CompletionTime: &now,
+		QuotaBackendBytes: new(resource.MustParse("2Gi")),
+		StartTime:         &now,
+		CompletionTime:    &now,
 	}
 	backup.Annotations = map[string]string{lodiav1alpha1.SealedUIDAnnotation: string(backup.UID)}
 	backup.Status = status
@@ -724,7 +724,7 @@ func TestARestoreStartsOnlyFromASealedCompatibleBackupInTheClasssStore(t *testin
 			lodiav1alpha1.ReasonBackupIncompatible, "spec.networking.podCIDRs is [10.245.0.0/16], and Backup a-1 was taken of a network with [10.244.0.0/16]: use that"},
 		{"cluster domain", restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Networking.ClusterDomain = "tenant.local" }},
 			lodiav1alpha1.ReasonBackupIncompatible, "spec.networking.clusterDomain is tenant.local, and Backup a-1 was taken of a network with cluster.local: use that"},
-		{"a smaller quota", restoreSetup{backup: func(b *lodiav1alpha1.Backup) { b.Status.Seal.QuotaBackendBytes = new(resource.MustParse("4Gi")) }},
+		{"a smaller quota", restoreSetup{backup: func(b *lodiav1alpha1.Backup) { b.Status.QuotaBackendBytes = new(resource.MustParse("4Gi")) }},
 			lodiav1alpha1.ReasonBackupIncompatible, "Backup a-1 comes from an etcd with quota 4Gi; this ControlPlane's class gives 2Gi: use a class with at least 4Gi"},
 		{"another provider", restoreSetup{class: func(c *lodiav1alpha1.DatastoreClass) { c.Spec.Backup.Store.Provider = "GCS" }},
 			lodiav1alpha1.ReasonRestoreFailed, "names GCS https://s3.example.test lodia-backups/prod/"},
@@ -747,7 +747,7 @@ func TestARestoreStartsOnlyFromASealedCompatibleBackupInTheClasssStore(t *testin
 	}
 
 	t.Run("a Backup without a quota", func(t *testing.T) {
-		r := newRestore(t, restoreSetup{backup: func(b *lodiav1alpha1.Backup) { b.Status.Seal.QuotaBackendBytes = nil }})
+		r := newRestore(t, restoreSetup{backup: func(b *lodiav1alpha1.Backup) { b.Status.QuotaBackendBytes = nil }})
 		r.waitCopyTask(t)
 	})
 	t.Run("another patch of the minor", func(t *testing.T) {

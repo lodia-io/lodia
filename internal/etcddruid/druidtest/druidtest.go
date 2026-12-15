@@ -371,7 +371,8 @@ func runningPod(ctx context.Context, c client.Client, namespace, name string, la
 	return pod, c.Status().Update(ctx, pod)
 }
 
-// BackupRestore is the sidecar's container, with the store's flags, variables and Secret, and that Secret's volume, as etcd-druid renders them of etcd
+// BackupRestore is the sidecar's container and its store's Secret volume, as etcd-druid renders them of etcd, without the data volume.
+// The flags, variables and mount are the store's
 // (internal/component/statefulset/builder.go#L397-L428, #L505-L509, #L537-L547, #L336-L359, #L853-L893, internal/store/store.go#L109-L150).
 func BackupRestore(etcd *druidv1alpha1.Etcd) (corev1.Container, corev1.Volume) {
 	store := etcd.Spec.Backup.Store
@@ -408,11 +409,8 @@ func BackupRestore(etcd *druidv1alpha1.Etcd) (corev1.Container, corev1.Volume) {
 			{Name: "STORAGE_CONTAINER", Value: ptr.Deref(store.Container, "")},
 			{Name: credentials, Value: credentialsPath},
 		},
-		Resources: ptr.Deref(etcd.Spec.Backup.Resources, corev1.ResourceRequirements{}),
-		VolumeMounts: []corev1.VolumeMount{
-			{Name: etcd.Name, MountPath: "/var/etcd/data"},
-			{Name: "etcd-backup-secret", MountPath: mountPath},
-		},
+		Resources:    ptr.Deref(etcd.Spec.Backup.Resources, corev1.ResourceRequirements{}),
+		VolumeMounts: []corev1.VolumeMount{{Name: "etcd-backup-secret", MountPath: mountPath}},
 	}, corev1.Volume{
 		Name:         "etcd-backup-secret",
 		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: store.SecretRef.Name, DefaultMode: new(int32(0o640))}},

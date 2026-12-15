@@ -18,10 +18,7 @@
       }
     ],
     "kubernetesVersion": "v1.35.0",
-    "seal": {
-      "quotaBackendBytes": "8Gi",
-      "revision": 184739
-    },
+    "quotaBackendBytes": "8Gi",
     "sourceRef": {
       "name": "dev",
       "uid": "5e1f7c3a-0000-4000-8000-000000000001"

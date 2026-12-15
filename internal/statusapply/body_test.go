@@ -149,7 +149,7 @@ func TestTheRequestOfALockedApplyIsTheOneInTestdata(t *testing.T) {
 	status, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&lodiav1alpha1.BackupStatus{
 		SourceRef:         lodiav1alpha1.UIDReference{Name: "dev", UID: "5e1f7c3a-0000-4000-8000-000000000001"},
 		KubernetesVersion: "v1.35.0",
-		Seal:              lodiav1alpha1.BackupSeal{Revision: 184739, QuotaBackendBytes: new(resource.MustParse("8Gi"))},
+		QuotaBackendBytes: new(resource.MustParse("8Gi")),
 		StartTime:         &earlier,
 	})
 	if err != nil {
