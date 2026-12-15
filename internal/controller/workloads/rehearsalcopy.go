@@ -210,7 +210,11 @@ func copyPolicy(cp *lodiav1alpha1.ControlPlane, operatorNamespace string, networ
 		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
 		ObjectMeta: objectMeta(cp, copyName(cp.Name)),
 		Spec: networkingv1.NetworkPolicySpec{
-			PodSelector: metav1.LabelSelector{MatchLabels: podLabels(cp.Name, lodiav1alpha1.RehearsalComponent)},
+			// The pods of a Job that rehearses a restore carry the component too, under a policy of their own.
+			PodSelector: metav1.LabelSelector{
+				MatchLabels:      podLabels(cp.Name, lodiav1alpha1.RehearsalComponent),
+				MatchExpressions: []metav1.LabelSelectorRequirement{{Key: contract.RehearsalLabel, Operator: metav1.LabelSelectorOpDoesNotExist}},
+			},
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
 			Ingress: []networkingv1.NetworkPolicyIngressRule{{
 				From: []networkingv1.NetworkPolicyPeer{{
