@@ -35,6 +35,7 @@ import (
 	"go.lodia.io/lodia/internal/envoygateway"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/goruntime"
+	"go.lodia.io/lodia/internal/podsecurity"
 	"go.lodia.io/lodia/internal/schedulerconfig"
 	"go.lodia.io/lodia/internal/versions"
 	"go.lodia.io/lodia/internal/yamlsafe"
@@ -758,28 +759,14 @@ func (r rendering) deployment(component string, replicas int32, pod corev1.PodSp
 	return d
 }
 
-// restricted is Pod Security's profile of that name (docs/decisions/control-plane-pods-locked-down.md).
 func restricted(pod *corev1.PodSpec) {
-	pod.SecurityContext = &corev1.PodSecurityContext{
-		RunAsUser:      new(int64(65532)),
-		RunAsGroup:     new(int64(65532)),
-		RunAsNonRoot:   new(true),
-		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
-	}
-	for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
-		for i := range containers {
-			security := &corev1.SecurityContext{
-				AllowPrivilegeEscalation: new(false),
-				ReadOnlyRootFilesystem:   new(true),
-				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
-			}
-			if containers[i].Name == apiServer {
-				// Its binary carries this file capability, and the kernel refuses to start it while the bounding set lacks it
-				// (https://github.com/torvalds/linux/blob/v7.3/security/commoncap.c#L620-L657).
-				// @todo: drop the added capability once every minor Lodia runs ships kube-apiserver without its file capability (kubernetes#143393, todo.md).
-				security.Capabilities.Add = []corev1.Capability{"NET_BIND_SERVICE"}
-			}
-			containers[i].SecurityContext = security
+	podsecurity.Restricted(pod)
+	for i := range pod.Containers {
+		if pod.Containers[i].Name == apiServer {
+			// Its binary carries this file capability, and the kernel refuses to start it while the bounding set lacks it
+			// (https://github.com/torvalds/linux/blob/v7.3/security/commoncap.c#L620-L657).
+			// @todo: drop the added capability once every minor Lodia runs ships kube-apiserver without its file capability (kubernetes#143393, todo.md).
+			pod.Containers[i].SecurityContext.Capabilities.Add = []corev1.Capability{"NET_BIND_SERVICE"}
 		}
 	}
 }
