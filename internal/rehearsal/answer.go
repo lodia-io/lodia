@@ -15,7 +15,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -39,6 +38,8 @@ const (
 
 // NoNodeWithin ends a Job whose pod finds no node, or that has none: its place would be held for an hour.
 const NoNodeWithin = 5 * time.Minute
+
+const startWithin = 5 * time.Second
 
 // State is what a Job says, once it has an answer.
 type State struct {
@@ -144,7 +145,12 @@ func judged(job *batchv1.Job, pods []corev1.Pod) (Answer, string, bool) {
 
 // overdue says why a Job that Kubernetes has not ended is over, or else what it waits for and when it would be over.
 func overdue(job *batchv1.Job, pods []corev1.Pod, now time.Time) (string, string, time.Duration) {
-	started := ptr.Deref(job.Status.StartTime, job.CreationTimestamp).Time
+	// The Job controller sets startTime when a Job is resumed, and its deadline counts from then; a Job created long ago may have waited for a place
+	// (https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controller/job/job_controller.go#L1053-L1056, #L1184-L1191).
+	if job.Status.StartTime == nil {
+		return "", "the Job controller to start it", startWithin
+	}
+	started := job.Status.StartTime.Time
 	if age := now.Sub(started); age >= Deadline {
 		return fmt.Sprintf("the Job ran for %s, past its deadline of %s", age.Round(time.Second), Deadline), "", 0
 	}

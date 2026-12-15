@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -38,8 +39,24 @@ func (s *source) copied(t *testing.T, r *datastore.BackupReconciler, name string
 func (s *source) rehearsing(t *testing.T, r *datastore.BackupReconciler, name string) (*lodiav1alpha1.Backup, *batchv1.Job) {
 	t.Helper()
 	backup := s.copied(t, r, name)
+	passes(t, r, s.ns, name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for the Job controller to start it"))
+	startJob(t, getJob(t, s.ns, backup.UID))
 	passes(t, r, s.ns, name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for a pod"))
 	return getBackup(t, s.ns, name), getJob(t, s.ns, backup.UID)
+}
+
+func startJob(t *testing.T, job *batchv1.Job) {
+	t.Helper()
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current := &batchv1.Job{}
+		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(job), current); err != nil {
+			return err
+		}
+		current.Status.StartTime = new(metav1.NewTime(time.Now().Truncate(time.Second)))
+		return k8s.Status().Update(t.Context(), current)
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func later(r *datastore.BackupReconciler, by time.Duration) *clocktesting.FakePassiveClock {
@@ -130,7 +147,7 @@ func TestARehearsalWaitsForAPlace(t *testing.T) {
 	}
 	endJob(t, running, batchv1.JobComplete, podEnd{"check", 0, "the mark came back"})
 	passes(t, r, src.ns, "first", readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, "restored by Job"))
-	passes(t, r, src.ns, waiting.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for a pod"))
+	passes(t, r, src.ns, waiting.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for the Job controller to start it"))
 }
 
 func TestWithRehearsalsOffACopyIsReadyAndSaysSo(t *testing.T) {
@@ -228,7 +245,7 @@ func TestTheSourceAfterTheCopy(t *testing.T) {
 		{name: "moved after its keys", keys: true, change: func(t *testing.T, ns string) { moveStore(t, ns, "other-bucket", "moved") }, status: metav1.ConditionTrue, reason: lodiav1alpha1.ReasonCompleted,
 			words: "and not rehearsed: the source's store moved from S3 https://s3.example.test lodia-backups/prod/"},
 		{name: "upgraded after its keys", keys: true, change: upgradeSource, status: metav1.ConditionUnknown, reason: lodiav1alpha1.ReasonRehearsing,
-			words: "waits for a pod"},
+			words: "waits for the Job controller to start it"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -236,7 +253,7 @@ func TestTheSourceAfterTheCopy(t *testing.T) {
 			r := src.reconciler(cached)
 			backup := src.copied(t, r, "b")
 			if c.keys {
-				passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for a pod"))
+				passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for the Job controller to start it"))
 			}
 			c.change(t, src.ns)
 			passes(t, r, src.ns, backup.Name, readyIs(c.status, c.reason, c.words))
@@ -292,7 +309,7 @@ func TestAPassLooksAtTheStepsFromTheLastBack(t *testing.T) {
 		}
 	}
 	finishCopy(t, src.ns, task(backup.UID), druidv1alpha1.EtcdCopyBackupsTaskSucceeded, "")
-	passes(t, r, src.ns, "b", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for a pod"))
+	passes(t, r, src.ns, "b", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for the Job controller to start it"))
 	copyTask := getCopyTask(t, src.ns, backup.UID)
 	if err := k8s.Delete(t.Context(), copyTask); err != nil {
 		t.Fatal(err)
@@ -300,7 +317,7 @@ func TestAPassLooksAtTheStepsFromTheLastBack(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		return gone(cached.Get(t.Context(), client.ObjectKeyFromObject(copyTask), &druidv1alpha1.EtcdCopyBackupsTask{}))
 	})
-	passes(t, r, src.ns, "b", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for a pod"))
+	passes(t, r, src.ns, "b", readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for the Job controller to start it"))
 	if getFlush(t, src.ns, backup.UID) != nil || getCopyTask(t, src.ns, backup.UID) != nil || src.sealKey(t, backup.UID).GetModRevision() != seal {
 		t.Fatal("a pass past the copy asked for a step before it again")
 	}
@@ -324,5 +341,5 @@ func TestACopyWhoseSourceHasNoEtcdWaitsForIt(t *testing.T) {
 	backup := src.copied(t, r, "b")
 	blind := src.reconciler(withoutEtcd{Client: cached})
 	passes(t, blind, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "ControlPlane src controls no Etcd src-etcd, whose store the copy has to be in"))
-	passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for a pod"))
+	passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for the Job controller to start it"))
 }

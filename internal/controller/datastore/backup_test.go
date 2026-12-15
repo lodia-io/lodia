@@ -462,7 +462,7 @@ func TestABackupIsSealedCopiedAndRestoredByAJob(t *testing.T) {
 
 	finishCopy(t, src.ns, task(created.UID), druidv1alpha1.EtcdCopyBackupsTaskSucceeded, "")
 	passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing,
-		fmt.Sprintf("Job %s restores the copy at lodia-backups/%s, and waits for a pod", task(created.UID), prefix)))
+		fmt.Sprintf("Job %s restores the copy at lodia-backups/%s, and waits for the Job controller to start it", task(created.UID), prefix)))
 	keys := &corev1.Secret{}
 	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: src.ns, Name: "before-upgrade.encryption-config"}, keys); err != nil {
 		t.Fatal(err)

@@ -41,6 +41,11 @@ func job(name string, started time.Time, conditions ...batchv1.JobCondition) *ba
 	}
 }
 
+func notStarted(j *batchv1.Job) *batchv1.Job {
+	j.Status.StartTime = nil
+	return j
+}
+
 func ended(c batchv1.JobConditionType, reason, message string) batchv1.JobCondition {
 	return batchv1.JobCondition{Type: c, Status: corev1.ConditionTrue, Reason: reason, Message: message}
 }
@@ -141,6 +146,8 @@ func TestTheAnswerOfAJob(t *testing.T) {
 		}, waiting: "a node for pod waits-0", wake: 4 * time.Minute},
 		{name: "a Job that made no pod", job: job("refused", now.Add(-rehearsal.NoNodeWithin)), pods: func(*batchv1.Job) []*corev1.Pod { return nil },
 			answer: rehearsal.None, words: "the Job made no pod within 5m0s", suspended: true},
+		{name: "a Job resumed after it waited for a place, not started yet", job: notStarted(job("waited", now.Add(-rehearsal.Deadline-time.Minute))), pods: func(*batchv1.Job) []*corev1.Pod { return nil },
+			waiting: "the Job controller to start it", wake: 5 * time.Second},
 		{name: "a pod that runs", job: job("runs", started), pods: func(j *batchv1.Job) []*corev1.Pod {
 			return []*corev1.Pod{pod(j, 0, started, corev1.PodRunning, "node-1", installed)}
 		}, waiting: "the answer of pod runs-0", wake: 50 * time.Minute},
