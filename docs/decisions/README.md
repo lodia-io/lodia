@@ -36,7 +36,7 @@ A change of mind changes the file, and git keeps the old text.
 - [etcd-druid-behind-a-seam](etcd-druid-behind-a-seam.md) — only `internal/etcddruid` knows etcd-druid.
 - [etcd-druid-assumptions](etcd-druid-assumptions.md) — what to read again when etcd-druid's version is raised.
 - [backups-are-sealed](backups-are-sealed.md) — a key in etcd proves whose a copy is, and the encryption key stays out of the bucket.
-- [rehearse-a-restore](rehearse-a-restore.md) — a `Backup` is `Ready` once a Job has restored its copy and found the seal.
+- [rehearse-a-restore](rehearse-a-restore.md) — a Job restores a `Backup`'s copy and looks for its seal.
 - [restore-replaces-the-source](restore-replaces-the-source.md) — a restored `ControlPlane` replaces the `Backup`'s source.
 - [one-client-for-a-store](one-client-for-a-store.md) — only `internal/objectstore` deletes in a bucket, and only under an object's own prefix.
 

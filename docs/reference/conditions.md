@@ -1,6 +1,6 @@
 # Conditions
 
-Every part of a cluster reports in `status.conditions`, with a reason and a message that names what is wrong:
+Every part of a cluster reports in `status.conditions`, with a reason and a message:
 
 ```sh
 kubectl -n team-a get controlplane prod-eu -o jsonpath=\
@@ -52,7 +52,7 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 | `LatestGenerationNotObserved` | Lodia is still taking up your last edit. If this stays, look at the condition that the message names. |
 | `Paused` | `spec.paused` is true, so nothing is changed. |
 | `Deleting` | It is being deleted, and the message says [what that waits for](../guides/delete.md#when-the-deletion-hangs). |
-| `Refused` | A quota, a policy or a webhook refuses an object, which the message names. Lodia's log has the answer it got. Lodia tries again by itself. On `CopyDeleted` the bucket refuses: mend its credentials or its policy. |
+| `Refused` | A quota, a policy or a webhook refuses an object, which the message names. Lodia tries again by itself, and its log has the answer. On `CopyDeleted` the bucket refuses: mend its credentials or its policy. |
 | `RefusedBeforeHold` | A webhook allows no dry run, so Lodia cannot try a new release of its own. Give the webhook `sideEffects: None` or `NoneOnDryRun`. |
 | `ObjectsControlledElsewhere` | Something else owns an object whose name Lodia needs. Delete it, unless a deleted cluster is just taking it along. |
 | `WaitingForEndpoint` | The cluster has no address yet: see `LoadBalancerReady` or `RoutesReady`. |
@@ -61,7 +61,7 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 | `WaitingForAPIServer` | See `APIServerReady`. |
 | `WaitingForAccess` | See `AccessReady`. |
 | `WaitingForTarget` | Lodia has not allowed the first start yet. If this stays, `Progressing` names a version that this release does not run. |
-| `WaitingForBackup` | The restore waits until its `Backup` is complete. If the message says that there is no such `Backup`, or to restore another, create the cluster again with the right one. |
+| `WaitingForBackup` | The restore waits for its `Backup`. If the message says that there is no such `Backup`, or to restore another, create the cluster again with the right one. |
 | `DatastoreClassNotFound` | The class does not exist, or none is marked as the default. An etcd that runs already goes on as it is. |
 | `SecretNotFound` | The Secret with the bucket's credentials is gone. Put it back. |
 | `NoBackupStore` | The class has [no bucket](../install/backups.md), so nothing is saved. |
@@ -153,7 +153,7 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 | `ControllerManagerNotLeading` | No controller manager works, so Deployments get no pods. Read its pod's events and log. |
 | `SchedulerNotLeading` | No scheduler works, so new pods stay `Pending`. Read its pod's events and log. |
 | `AwaitingRelease` | The cluster starts from a `Backup` and waits [until you release it](../guides/replace.md#before-you-release-it). The message counts what its controllers will act on. |
-| `SourceExists` | You released it, but the cluster that it replaces still exists. Its controllers start the moment that one is gone, so [make it safe](../guides/replace.md#before-you-release-it) first, and then delete the old one. If you only wanted to look, delete the new one. |
+| `SourceExists` | You released it, but the cluster that it replaces still exists. Its controllers start once that one is gone, so [make it safe](../guides/replace.md#before-you-release-it) first, then delete the old one. If you only wanted to look, delete the new one. |
 | `Held`, `NodesSilent` | [Most nodes are silent](../runbooks/nodes-cut-off.md), and Lodia keeps their pods. |
 | `NotHeld` | The usual state. |
 | `HoldBlocked` | Most nodes are silent, but Lodia could not stop the controller manager. The message says what is in the way. |
@@ -191,7 +191,7 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 | Reason | What it means, and what to do |
 |---|---|
 | `Rehearsing` | The copy is running. |
-| `RehearsalLimit` | It waits, because enough other copies are running. |
+| `RehearsalLimit` | Enough other copies are running. |
 | `Passed` | It went well, and the upgrade goes on. |
 | `APIServerFailed`, `ListFailed`, `CopyFailed` | [The copy failed](../concepts/rehearsed-upgrades.md#when-the-copy-fails). |
 
@@ -199,12 +199,13 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 
 | Reason | What it means, and what to do |
 |---|---|
+| `WaitingForAPIServer` | The API servers do not all run one version yet, as in an upgrade. |
 | `Snapshotting` | It waits for a fresh snapshot. If this stays, [etcd is full](../runbooks/etcd-full.md) or the bucket does not answer. |
 | `Copying` | The snapshot is being copied. |
 | `Rehearsing` | A pod restores the copy to check it. |
 | `Completed` | If the message says `not rehearsed`, [start a cluster from it](../guides/replace.md) to see it restore. |
 | `SealLost` | The object came back without its status, so its copy cannot be found. Use another `Backup`. |
-| `StoreMoved` | The class names another bucket now. Write down where the message says the copy is, annotate the `Backup` with `lodia.io/keep-snapshots=true`, and delete the copy yourself. Naming the old bucket again would move every cluster on the class. |
+| `StoreMoved` | The class names another bucket now. Note where the message says the copy is, annotate the `Backup` with `lodia.io/keep-snapshots=true`, and delete the copy yourself. Naming the old bucket again would move every cluster on the class. |
 | `Kept` | `lodia.io/keep-snapshots` keeps the copy, where the message says. |
 | `Deleted` | The copy is gone. |
 
