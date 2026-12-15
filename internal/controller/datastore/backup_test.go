@@ -1346,11 +1346,22 @@ func moveStore(t *testing.T, ns, bucket, prefix string) {
 		class.Spec.Backup.Store.Bucket, class.Spec.Backup.Store.Prefix = bucket, prefix
 	})
 	grantClass(t, ns, sourceName, ns)
-	waitEtcd(t, ns, sourceName, func(etcd *druidv1alpha1.Etcd) error {
+	cachedEtcd(t, ns, func(etcd *druidv1alpha1.Etcd) error {
 		if store := etcd.Spec.Backup.Store; *store.Container != bucket || !strings.HasPrefix(store.Prefix, prefix+"/") {
 			return fmt.Errorf("the Etcd's store is %s/%s", *store.Container, store.Prefix)
 		}
 		return nil
+	})
+}
+
+func cachedEtcd(t *testing.T, ns string, check func(*druidv1alpha1.Etcd) error) {
+	t.Helper()
+	testenv.Eventually(t, func() error {
+		etcd := &druidv1alpha1.Etcd{}
+		if err := cached.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: contract.EtcdName(sourceName)}, etcd); err != nil {
+			return err
+		}
+		return check(etcd)
 	})
 }
 

@@ -24,6 +24,7 @@ import (
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -451,6 +452,16 @@ func setAPIServers(t *testing.T, ns, cp, version string) {
 	if err := k8s.Status().Patch(t.Context(), current, patch); err != nil {
 		t.Fatal(err)
 	}
+	testenv.Eventually(t, func() error {
+		seen := &lodiav1alpha1.ControlPlane{}
+		if err := cached.Get(t.Context(), client.ObjectKeyFromObject(current), seen); err != nil {
+			return err
+		}
+		if seen.Status.Components == nil || seen.Status.Components.APIServer.Version != version {
+			return fmt.Errorf("the cache shows the API servers at %+v, want %s", seen.Status.Components, version)
+		}
+		return nil
+	})
 }
 
 func TestABackupStartsOnceItsMembersSaveWhereTheEtcdNamesAndItsAPIServersRunTheTarget(t *testing.T) {
@@ -520,12 +531,36 @@ func TestTheSourceAfterTheCopy(t *testing.T) {
 func deleteSource(t *testing.T, ns string) {
 	t.Helper()
 	cp := getControlPlane(t, ns, sourceName)
+	const hold = "test.lodia.io/hold"
+	holding := func(ctx context.Context, held bool) error {
+		return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			current := &lodiav1alpha1.ControlPlane{}
+			if err := k8s.Get(ctx, client.ObjectKeyFromObject(cp), current); err != nil {
+				return err
+			}
+			patch := client.MergeFromWithOptions(current.DeepCopy(), client.MergeFromWithOptimisticLock{})
+			if held {
+				controllerutil.AddFinalizer(current, hold)
+			} else {
+				controllerutil.RemoveFinalizer(current, hold)
+			}
+			return k8s.Patch(ctx, current, patch)
+		})
+	}
+	if err := holding(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := holding(context.Background(), false); client.IgnoreNotFound(err) != nil {
+			t.Error(err)
+		}
+	})
 	if err := k8s.Delete(t.Context(), cp); err != nil {
 		t.Fatal(err)
 	}
 	testenv.Eventually(t, func() error {
 		deleting := &lodiav1alpha1.ControlPlane{}
-		if err := cached.Get(t.Context(), client.ObjectKeyFromObject(cp), deleting); client.IgnoreNotFound(err) != nil || err == nil && deleting.DeletionTimestamp.IsZero() {
+		if err := cached.Get(t.Context(), client.ObjectKeyFromObject(cp), deleting); err != nil || deleting.DeletionTimestamp.IsZero() {
 			return fmt.Errorf("the cache shows the ControlPlane without its deletion: %w", err)
 		}
 		return nil
@@ -536,7 +571,7 @@ func dropStore(t *testing.T, ns string) {
 	t.Helper()
 	editClass(t, ns, func(class *lodiav1alpha1.DatastoreClass) { class.Spec.Backup = lodiav1alpha1.EtcdBackup{} })
 	grantClass(t, ns, sourceName, ns)
-	waitEtcd(t, ns, sourceName, func(etcd *druidv1alpha1.Etcd) error {
+	cachedEtcd(t, ns, func(etcd *druidv1alpha1.Etcd) error {
 		if etcd.Spec.Backup.Store != nil {
 			return errors.New("the Etcd keeps its store")
 		}
