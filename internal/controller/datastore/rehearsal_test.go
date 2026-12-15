@@ -102,13 +102,20 @@ func TestEachAnswerOfTheRehearsal(t *testing.T) {
 		now := later(r, time.Minute)
 		backup, job := src.rehearsing(t, r, "none")
 		endJob(t, job, batchv1.JobFailed, podEnd{"fetch", 1, "20 tries in 9m30s restored nothing; the last: dial tcp: connection refused"})
-		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "ended without an answer: the Job failed: BackoffLimitExceeded"))
+		judged, err := reconcileBackup(r, src.ns, backup.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
 		answered := rehearsal.Of(getJob(t, src.ns, backup.UID))
 		next := answered.At.Add(min(time.Hour, answered.At.Sub(backup.Status.StartTime.Time)))
-		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "; the next rehearsal starts at "+next.UTC().Format(time.RFC3339)))
+		if want := max(time.Second, next.Sub(now.Now())); answered.Answer != rehearsal.None || judged.RequeueAfter != want {
+			t.Errorf("the pass that answered %q returned %+v, want a requeue in %s, at the next rehearsal", answered.Answer, judged, want)
+		}
+		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing,
+			"ended without an answer: the Job failed: BackoffLimitExceeded: Job has reached the specified backoff limit; the last pod: "+job.Name+"-0: fetch ended with 1 (Completed): 20 tries in 9m30s restored nothing; the last: dial tcp: connection refused; the next rehearsal starts at "+next.UTC().Format(time.RFC3339)))
 		now.SetTime(next.Add(-time.Second))
-		if _, err := reconcileBackup(r, src.ns, backup.Name); err != nil {
-			t.Fatal(err)
+		if waiting, err := reconcileBackup(r, src.ns, backup.Name); err != nil || waiting.RequeueAfter != time.Second {
+			t.Fatalf("a pass a second before the next rehearsal returned %+v, %v; want a requeue in 1s", waiting, err)
 		}
 		if again := getJob(t, src.ns, backup.UID); again == nil || again.UID != job.UID {
 			t.Fatal("the Job without an answer was replaced before its wait ended")
@@ -255,6 +262,15 @@ func TestADayAfterItsStartABackupEnds(t *testing.T) {
 		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted,
 			fmt.Sprintf("and not rehearsed: no rehearsal answered within 24h0m0s of its start: list the pods of Job %s: %v", job.Name, errUnlisted)))
+	})
+	t.Run("with its copy, and a Job answered none", func(t *testing.T) {
+		r := src.reconciler(cached)
+		backup, job := src.rehearsing(t, r, "answered-none")
+		endJob(t, job, batchv1.JobFailed, podEnd{"fetch", 1, "20 tries in 9m30s restored nothing"})
+		answered(t, src.ns, backup.UID, rehearsal.None)
+		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
+		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted,
+			"and not rehearsed: no rehearsal answered within 24h0m0s of its start; the last: the Job failed: BackoffLimitExceeded"))
 	})
 	t.Run("with its copy, and a running Job that cannot be read", func(t *testing.T) {
 		r := src.reconciler(cached)
