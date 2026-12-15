@@ -37,6 +37,7 @@ kubectl -n team-a get backups
 The upgrade waits for the one named `prod-eu-pre-upgrade-v<minor>-…`.
 If it has failed, its message says why.
 Mend that and delete the `Backup`: Lodia takes a new one.
+While it is `Rehearsing`, a pod restores its copy to check it, and the message says what that waits for.
 
 If the `Backup` is `Completed` and the upgrade still waits, the message of `Progressing` names something else that holds it.
 If that took long, [delete the `Backup`](../guides/backup.md#delete-a-backup) before you mend it, and Lodia takes a fresh one: once it is mended, the upgrade goes on at once.

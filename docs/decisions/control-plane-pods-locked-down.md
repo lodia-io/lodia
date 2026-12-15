@@ -4,7 +4,7 @@ Decided 2026-12-02.
 
 ## Decision
 
-- **Every container that Workloads renders meets Pod Security's `restricted`,** as user 65532 and on a read-only root.
+- **Every container that Lodia renders meets Pod Security's `restricted`,** as user 65532 and on a read-only root.
   A pod writes only into volumes of its own, so the schema refuses the flags that write elsewhere.
 - **Every pod has one NetworkPolicy that names all it may dial.**
   The controller that writes its ingress writes its egress too, in the same policy.
@@ -47,7 +47,7 @@ Decided 2026-12-02.
 
 ## Code
 
-- `internal/controller/workloads/render.go` — `restricted` and `networkPolicies`.
+- `internal/podsecurity` — the profile, and `internal/controller/workloads/render.go` — `restricted`, kube-apiserver's exception, and `networkPolicies`.
   `TestEveryContainerOfEveryPodRunsRestrictedOnAReadOnlyRoot` and `TestEachPolicyHoldsItsPodsWholeEgress` hold them.
 - `internal/egress` — public networks, and the rules by port.
 - `internal/etcddruid/networkpolicy.go` — the policies of etcd's pods, held by `TestEachEtcdPolicyHoldsItsPodsWholeEgress`.

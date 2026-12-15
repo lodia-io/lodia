@@ -48,56 +48,78 @@ func (e *Engine) FullSnapshotRevision(ctx context.Context, reader client.Reader,
 	return 0, false, nil
 }
 
-// FullSnapshot returns the state of its task, and how long a finished one waits until it is sent again (resend).
-func (e *Engine) FullSnapshot(ctx context.Context, c client.Client, clk clock.PassiveClock, manager string, meta metav1.ObjectMeta, s *Store, start time.Time) (string, time.Duration, error) {
-	return fullSnapshot(ctx, c, clk, manager, meta, s.etcd, func(*druidv1alpha1.EtcdOpsTask) time.Time { return start })
+// Snapshot is the task of a full snapshot.
+type Snapshot struct {
+	task *druidv1alpha1.EtcdOpsTask
 }
 
-// RestoredSnapshot counts the wait of FullSnapshot from when the Etcd became Ready: before that etcd-druid rejects the task
+// SnapshotOf is nil where there is no such task.
+func (e *Engine) SnapshotOf(ctx context.Context, reader client.Reader, key client.ObjectKey) (*Snapshot, error) {
+	task := &druidv1alpha1.EtcdOpsTask{}
+	if err := reader.Get(ctx, key, task); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read EtcdOpsTask %s: %w", key.Name, err)
+	}
+	return &Snapshot{task: task}, nil
+}
+
+// FullSnapshot asks for a full snapshot of s, which takes everything written before it.
+func (e *Engine) FullSnapshot(ctx context.Context, c client.Client, manager string, meta metav1.ObjectMeta, s *Store) error {
+	task := &druidv1alpha1.EtcdOpsTask{
+		ObjectMeta: meta,
+		Spec: druidv1alpha1.EtcdOpsTaskSpec{
+			Config:   druidv1alpha1.EtcdOpsTaskConfig{OnDemandSnapshot: &druidv1alpha1.OnDemandSnapshotConfig{Type: druidv1alpha1.OnDemandSnapshotTypeFull}},
+			EtcdName: new(s.etcd.Name),
+		},
+	}
+	if err := c.Create(ctx, task, client.FieldOwner(manager)); err != nil && !apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("create EtcdOpsTask %s: %w", meta.Name, err)
+	}
+	return nil
+}
+
+// Succeeded is a full snapshot that the leader's sidecar took after the task was created, and saved
+// (etcd-druid@v0.39.2 internal/controller/etcdopstask/handler/ondemandsnapshot/ondemandsnapshot.go#L102-L160, etcd-backup-restore@v0.45.3 pkg/server/httpAPI.go#L303-L315).
+func (t *Snapshot) Succeeded() bool {
+	return ptr.Deref(t.task.Status.State, "") == druidv1alpha1.TaskStateSucceeded
+}
+
+func (t *Snapshot) Ended() bool { return t.task.IsCompleted() }
+
+func (t *Snapshot) State() string { return string(ptr.Deref(t.task.Status.State, "not admitted yet")) }
+
+// RestoredSnapshot asks for full snapshots until the caller finds one that holds what it needs, since a task does not say which revision it reached.
+// It counts the wait of Resend from when the Etcd became Ready: before that etcd-druid rejects the task
 // (etcd-druid@v0.39.2 internal/controller/etcdopstask/handler/ondemandsnapshot/ondemandsnapshot.go#L181-L188, internal/controller/etcdopstask/reconcile_task.go#L83-L121).
 func (e *Engine) RestoredSnapshot(ctx context.Context, c client.Client, clk clock.PassiveClock, manager string, meta metav1.ObjectMeta, s *Store) (string, time.Duration, error) {
-	etcd := s.etcd
-	return fullSnapshot(ctx, c, clk, manager, meta, etcd, func(task *druidv1alpha1.EtcdOpsTask) time.Time {
-		// An outage after the task's startedAt
-		// (etcd-druid@v0.39.2 internal/controller/etcdopstask/utils.go#L91-L94)
-		// must not shorten the wait: a task that was not rejected can have taken a snapshot.
-		start := etcd.CreationTimestamp.Time
-		if ready := druidv1alpha1.GetCondition(etcd, druidv1alpha1.ConditionTypeReady); ready != nil && ready.Status == druidv1alpha1.ConditionTrue &&
-			(*task.Status.State == druidv1alpha1.TaskStateRejected || !ready.LastTransitionTime.After(ptr.Deref(task.Status.StartedAt, task.CreationTimestamp).Time)) {
-			start = ready.LastTransitionTime.Time
-		}
-		return start
-	})
-}
-
-func fullSnapshot(ctx context.Context, c client.Client, clk clock.PassiveClock, manager string, meta metav1.ObjectMeta, etcd *druidv1alpha1.Etcd, start func(*druidv1alpha1.EtcdOpsTask) time.Time) (string, time.Duration, error) {
-	task := &druidv1alpha1.EtcdOpsTask{}
-	err := c.Get(ctx, client.ObjectKey{Namespace: meta.Namespace, Name: meta.Name}, task)
+	t, err := e.SnapshotOf(ctx, c, client.ObjectKey{Namespace: meta.Namespace, Name: meta.Name})
 	switch {
-	case apierrors.IsNotFound(err):
-		task = &druidv1alpha1.EtcdOpsTask{
-			ObjectMeta: meta,
-			Spec: druidv1alpha1.EtcdOpsTaskSpec{
-				Config:   druidv1alpha1.EtcdOpsTaskConfig{OnDemandSnapshot: &druidv1alpha1.OnDemandSnapshotConfig{Type: druidv1alpha1.OnDemandSnapshotTypeFull}},
-				EtcdName: new(etcd.Name),
-			},
-		}
-		if err := c.Create(ctx, task, client.FieldOwner(manager)); err != nil && !apierrors.IsAlreadyExists(err) {
-			return "", 0, fmt.Errorf("create EtcdOpsTask %s: %w", meta.Name, err)
-		}
-		return "created", 0, nil
 	case err != nil:
 		return "", 0, err
-	case task.IsCompleted():
-		return resend(ctx, c, clk.Now(), task, start(task))
+	case t == nil:
+		return "created", 0, e.FullSnapshot(ctx, c, manager, meta, s)
+	case !t.Ended():
+		return t.State(), 0, nil
 	}
-	return string(ptr.Deref(task.Status.State, "not admitted yet")), 0, nil
+	etcd, task := s.etcd, t.task
+	// An outage after the task's startedAt
+	// (etcd-druid@v0.39.2 internal/controller/etcdopstask/utils.go#L91-L94)
+	// must not shorten the wait: a task that was not rejected can have taken a snapshot.
+	start := etcd.CreationTimestamp.Time
+	if ready := druidv1alpha1.GetCondition(etcd, druidv1alpha1.ConditionTypeReady); ready != nil && ready.Status == druidv1alpha1.ConditionTrue &&
+		(*task.Status.State == druidv1alpha1.TaskStateRejected || !ready.LastTransitionTime.After(ptr.Deref(task.Status.StartedAt, task.CreationTimestamp).Time)) {
+		start = ready.LastTransitionTime.Time
+	}
+	return e.Resend(ctx, c, clk.Now(), t, start)
 }
 
-// resend deletes a finished task, so that the next pass sends another: a task does not say which revision it reached
+// Resend deletes a task that has ended, so that the next pass sends another
 // (etcd-druid@v0.39.2 api/core/v1alpha1/etcdopstask.go#L137-L161).
-// It waits longer each time, an hour at most, since a Lease that never reaches the revision costs a full snapshot for each task.
-func resend(ctx context.Context, c client.Client, now time.Time, task *druidv1alpha1.EtcdOpsTask, start time.Time) (string, time.Duration, error) {
+// It waits as long after the end as the asking had taken from start, an hour at most: each task costs a full snapshot.
+func (e *Engine) Resend(ctx context.Context, c client.Client, now time.Time, t *Snapshot, start time.Time) (string, time.Duration, error) {
+	task := t.task
 	// The end of the task (etcd-druid@v0.39.2 internal/controller/etcdopstask/utils.go#L95-L96).
 	finished := ptr.Deref(task.Status.LastTransitionTime, metav1.Time{}).Time
 	next := finished.Add(min(time.Hour, finished.Sub(start)))
@@ -166,6 +188,8 @@ func (e *Engine) CopyTo(ctx context.Context, c client.Client, manager string, me
 	})
 }
 
+// CopyFrom copies every set at from, without maxBackups: a restore takes the set of the highest revision, and a copy of one set the set saved last
+// (etcd-backup-restore@v0.45.3 pkg/miscellaneous/miscellaneous.go#L129-L150, #L175-L177).
 func (e *Engine) CopyFrom(ctx context.Context, c client.Client, manager string, meta metav1.ObjectMeta, from lodiav1alpha1.SnapshotLocation, secret string, to *Store) error {
 	source := druidv1alpha1.StoreSpec{
 		Provider:  new(druidv1alpha1.StorageProvider(from.Provider)),
@@ -178,7 +202,7 @@ func (e *Engine) CopyFrom(ctx context.Context, c client.Client, manager string, 
 	}
 	return createCopy(ctx, c, manager, &druidv1alpha1.EtcdCopyBackupsTask{
 		ObjectMeta: meta,
-		Spec:       druidv1alpha1.EtcdCopyBackupsTaskSpec{SourceStore: source, TargetStore: *to.etcd.Spec.Backup.Store.DeepCopy(), MaxBackups: new(uint32(1)), PodLabels: copyPodLabels(meta.Labels[lodiav1alpha1.ControlPlaneLabel])},
+		Spec:       druidv1alpha1.EtcdCopyBackupsTaskSpec{SourceStore: source, TargetStore: *to.etcd.Spec.Backup.Store.DeepCopy(), PodLabels: copyPodLabels(meta.Labels[lodiav1alpha1.ControlPlaneLabel])},
 	})
 }
 

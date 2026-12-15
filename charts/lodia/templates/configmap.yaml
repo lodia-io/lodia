@@ -17,6 +17,7 @@ data:
     fleet:
       maxConcurrentRollouts: {{ int .Values.fleet.maxConcurrentRollouts }}
       maxConcurrentRehearsals: {{ int .Values.fleet.maxConcurrentRehearsals }}
+      maxConcurrentRestoreRehearsals: {{ int .Values.fleet.maxConcurrentRestoreRehearsals }}
     controllers:
       {{- range $name, $controller := .Values.controllers }}
       {{ $name }}:

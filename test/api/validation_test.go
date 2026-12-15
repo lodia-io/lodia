@@ -1978,38 +1978,24 @@ func TestBackupStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = k8s.Delete(context.Background(), obj) })
-	status := func(revision int64) map[string]any {
-		return map[string]any{
-			"conditions": []any{map[string]any{
-				"type": "Ready", "status": "True", "reason": "Completed", "message": "sealed at revision 184739",
-				"lastTransitionTime": "2026-10-27T02:00:07Z",
-			}},
-			"sourceRef":         map[string]any{"name": "prod-eu", "uid": "6f1c1b6e-58a4-4b8a-9f5e-2b0a5d3c7e91"},
-			"kubernetesVersion": "v1.37.1",
-			"networking":        map[string]any{"serviceCIDRs": []any{"10.96.0.0/16"}, "podCIDRs": []any{"10.244.0.0/16"}},
-			"snapshots": map[string]any{
-				"provider": "S3", "bucket": "lodia-backups",
-				"prefix": "prod/8d2f2f7e-0c1a-4b7e-9d43-6a1f0b9e2c55/backups/3b9e0c2a-7d41-4f6e-8a5c-1e2d3f4a5b6c",
-			},
-			"seal":           map[string]any{"revision": revision, "quotaBackendBytes": "4Gi"},
-			"startTime":      "2026-10-27T02:00:00Z",
-			"completionTime": "2026-10-27T02:00:07Z",
-		}
-	}
-	for _, c := range []struct {
-		name     string
-		revision int64
-		want     string
-	}{
-		{"sealed", 184739, ""},
-		{"a seal at revision 0", 0, "status.seal.revision"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			written := obj.DeepCopy()
-			set(t, written, status(c.revision), "status")
-			expect(t, k8s.Status().Update(context.Background(), written, client.DryRunAll), c.want)
-		})
-	}
+	written := obj.DeepCopy()
+	set(t, written, map[string]any{
+		"conditions": []any{map[string]any{
+			"type": "Ready", "status": "True", "reason": "Completed", "message": "copied to lodia-backups/prod, and restored by Job backup-3b9e0c2a",
+			"lastTransitionTime": "2026-10-27T02:00:07Z",
+		}},
+		"sourceRef":         map[string]any{"name": "prod-eu", "uid": "6f1c1b6e-58a4-4b8a-9f5e-2b0a5d3c7e91"},
+		"kubernetesVersion": "v1.37.1",
+		"networking":        map[string]any{"serviceCIDRs": []any{"10.96.0.0/16"}, "podCIDRs": []any{"10.244.0.0/16"}},
+		"snapshots": map[string]any{
+			"provider": "S3", "bucket": "lodia-backups",
+			"prefix": "prod/8d2f2f7e-0c1a-4b7e-9d43-6a1f0b9e2c55/backups/3b9e0c2a-7d41-4f6e-8a5c-1e2d3f4a5b6c",
+		},
+		"quotaBackendBytes": "4Gi",
+		"startTime":         "2026-10-27T02:00:00Z",
+		"completionTime":    "2026-10-27T02:00:07Z",
+	}, "status")
+	expect(t, k8s.Status().Update(context.Background(), written, client.DryRunAll), "")
 }
 
 func TestDatastoreStatus(t *testing.T) {

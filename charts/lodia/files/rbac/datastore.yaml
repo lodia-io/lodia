@@ -46,7 +46,12 @@ rules:
   resources:
   - jobs
   verbs:
+  - create
+  - delete
+  - get
   - list
+  - patch
+  - watch
 - apiGroups:
   - coordination.k8s.io
   resources:

@@ -19,6 +19,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -158,6 +159,26 @@ func runAWS(ctx context.Context, t *testing.T, k8s client.Client, name string, a
 		}
 		return fmt.Errorf("conditions %+v", job.Status.Conditions)
 	})
+}
+
+func awsOutput(ctx context.Context, t *testing.T, k8s client.Client, logs kubernetes.Interface, name string, args ...string) []byte {
+	t.Helper()
+	runAWS(ctx, t, k8s, name, args...)
+	pods := &corev1.PodList{}
+	if err := k8s.List(ctx, pods, client.InNamespace(s3Namespace), client.MatchingLabels{batchv1.JobNameLabel: name}); err != nil {
+		t.Fatal(err)
+	}
+	for _, pod := range pods.Items {
+		if pod.Status.Phase == corev1.PodSucceeded {
+			raw, err := logs.CoreV1().Pods(pod.Namespace).GetLogs(pod.Name, &corev1.PodLogOptions{}).DoRaw(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return raw
+		}
+	}
+	t.Fatalf("no pod of Job %s succeeded: %d pods", name, len(pods.Items))
+	return nil
 }
 
 func random(t *testing.T, n int) string {

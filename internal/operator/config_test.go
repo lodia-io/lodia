@@ -254,6 +254,20 @@ func TestTheRehearsalsLimitComesFromTheFileAndZeroTurnsThemOff(t *testing.T) {
 	}
 }
 
+func TestTheRestoreRehearsalsLimitComesFromTheFileAndZeroTurnsThemOff(t *testing.T) {
+	for _, n := range []int{0, 2} {
+		got, err := load(t, fmt.Sprintf("fleet:\n  maxConcurrentRestoreRehearsals: %d\n", n))
+		want := operator.DefaultConfig()
+		want.Fleet.MaxConcurrentRestoreRehearsals = n
+		if err != nil || !semantic.DeepEqual(got, want) {
+			t.Errorf("a file that sets the restore rehearsals' limit to %d gives %+v, %v, want %+v", n, got, err, want)
+		}
+	}
+	if got, err := load(t, "fleet:\n  maxConcurrentRestoreRehearsals: -1\n"); err == nil || !strings.Contains(err.Error(), "fleet.maxConcurrentRestoreRehearsals") {
+		t.Errorf("a restore rehearsals' limit of -1 gives %+v, %v, want an error that names fleet.maxConcurrentRestoreRehearsals", got, err)
+	}
+}
+
 func TestTheHealthSettingsAreCheckedBeforeTheManagerStarts(t *testing.T) {
 	const (
 		grace       = contract.NodeMonitorGracePeriod

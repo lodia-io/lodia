@@ -50,6 +50,7 @@ import (
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
+	restoring "go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/testenv"
 	"go.lodia.io/lodia/internal/testetcd"
 )
@@ -292,9 +293,9 @@ func sealedBackup(t *testing.T, ns, name string, source lodiav1alpha1.UIDReferen
 			SnapshotLocation: lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: prefix, DatastoreClassName: ns},
 			FromSecret:       &lodiav1alpha1.StoreSecretFields{Region: new("eu-central-1")},
 		},
-		Seal:           lodiav1alpha1.BackupSeal{Revision: 5, QuotaBackendBytes: new(resource.MustParse("2Gi"))},
-		StartTime:      &now,
-		CompletionTime: &now,
+		QuotaBackendBytes: new(resource.MustParse("2Gi")),
+		StartTime:         &now,
+		CompletionTime:    &now,
 	}
 	backup.Annotations = map[string]string{lodiav1alpha1.SealedUIDAnnotation: string(backup.UID)}
 	backup.Status = status
@@ -405,7 +406,7 @@ func (r *restore) setReady(t *testing.T, condition druidv1alpha1.Condition) {
 
 func (r *restore) marker(t *testing.T) int64 {
 	t.Helper()
-	response := r.etcd.get(t, datastore.RestoreMarkerKey(r.controlPlane(t).UID))
+	response := r.etcd.get(t, restoring.MarkerKey(r.controlPlane(t).UID))
 	if len(response.Kvs) == 0 {
 		return 0
 	}
@@ -467,8 +468,7 @@ func TestARestoreCopiesChecksCleansUpAndSnapshots(t *testing.T) {
 			Provider: new(druidv1alpha1.StorageProvider("S3")), Container: new("lodia-backups"), EndpointOverride: new("https://s3.example.test"),
 			Prefix: target, SecretRef: &corev1.SecretReference{Name: "b-etcd-backup"},
 		},
-		MaxBackups: new(uint32(1)),
-		PodLabels:  map[string]string{"lodia.io/control-plane": restoredCP, "app.kubernetes.io/name": "etcd-copy"},
+		PodLabels: map[string]string{"lodia.io/control-plane": restoredCP, "app.kubernetes.io/name": "etcd-copy"},
 	}
 	if !reflect.DeepEqual(task.Spec, want) {
 		t.Errorf("the copy task's spec is\n%+v\nwant\n%+v", task.Spec, want)
@@ -657,7 +657,7 @@ type restoreMarkerJSON struct {
 
 func restoreMarkerValue(t *testing.T, r *restore) restoreMarkerJSON {
 	t.Helper()
-	response := r.etcd.get(t, datastore.RestoreMarkerKey(r.controlPlane(t).UID))
+	response := r.etcd.get(t, restoring.MarkerKey(r.controlPlane(t).UID))
 	if len(response.Kvs) == 0 {
 		t.Fatal("no marker")
 	}
@@ -723,7 +723,7 @@ func TestARestoreStartsOnlyFromASealedCompatibleBackupInTheClasssStore(t *testin
 			lodiav1alpha1.ReasonBackupIncompatible, "spec.networking.podCIDRs is [10.245.0.0/16], and Backup a-1 was taken of a network with [10.244.0.0/16]: use that"},
 		{"cluster domain", restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Networking.ClusterDomain = "tenant.local" }},
 			lodiav1alpha1.ReasonBackupIncompatible, "spec.networking.clusterDomain is tenant.local, and Backup a-1 was taken of a network with cluster.local: use that"},
-		{"a smaller quota", restoreSetup{backup: func(b *lodiav1alpha1.Backup) { b.Status.Seal.QuotaBackendBytes = new(resource.MustParse("4Gi")) }},
+		{"a smaller quota", restoreSetup{backup: func(b *lodiav1alpha1.Backup) { b.Status.QuotaBackendBytes = new(resource.MustParse("4Gi")) }},
 			lodiav1alpha1.ReasonBackupIncompatible, "Backup a-1 comes from an etcd with quota 4Gi; this ControlPlane's class gives 2Gi: use a class with at least 4Gi"},
 		{"another provider", restoreSetup{class: func(c *lodiav1alpha1.DatastoreClass) { c.Spec.Backup.Store.Provider = "GCS" }},
 			lodiav1alpha1.ReasonRestoreFailed, "names GCS https://s3.example.test lodia-backups/prod/"},
@@ -746,7 +746,7 @@ func TestARestoreStartsOnlyFromASealedCompatibleBackupInTheClasssStore(t *testin
 	}
 
 	t.Run("a Backup without a quota", func(t *testing.T) {
-		r := newRestore(t, restoreSetup{backup: func(b *lodiav1alpha1.Backup) { b.Status.Seal.QuotaBackendBytes = nil }})
+		r := newRestore(t, restoreSetup{backup: func(b *lodiav1alpha1.Backup) { b.Status.QuotaBackendBytes = nil }})
 		r.waitCopyTask(t)
 	})
 	t.Run("another patch of the minor", func(t *testing.T) {
@@ -906,7 +906,7 @@ func TestTheCleanupFunction(t *testing.T) {
 	e := &restoredEtcd{Client: runEtcd(t, nil).Client}
 	e.put(t, append(slices.Clone(cleanedKeys), keptKeys...)...)
 	uid := types.UID("5e1f7c3a-0000-4000-8000-0000000000aa")
-	deleted, revision, err := datastore.Cleanup(t.Context(), e, uid, []byte("first"))
+	deleted, revision, err := restoring.Cleanup(t.Context(), e, uid, []byte("first"))
 	if err != nil || deleted != int64(len(cleanedKeys)) || revision == 0 {
 		t.Fatalf("the cleanup returned %d keys at revision %d, %v; want %d keys", deleted, revision, err, len(cleanedKeys))
 	}
@@ -922,14 +922,14 @@ func TestTheCleanupFunction(t *testing.T) {
 		t.Errorf("the cleanup left\n%v\nwant\n%v", left, want)
 	}
 	e.put(t, cleanedKeys[0])
-	again, at, err := datastore.Cleanup(t.Context(), e, uid, []byte("second"))
+	again, at, err := restoring.Cleanup(t.Context(), e, uid, []byte("second"))
 	if err != nil || at != revision {
 		t.Fatalf("a second cleanup returned revision %d, %v; want the marker's %d", at, err, revision)
 	}
 	if again != 1 || len(e.get(t, cleanedKeys[0]).Kvs) == 0 {
 		t.Errorf("a second cleanup deleted what was written after the first")
 	}
-	marker := e.get(t, datastore.RestoreMarkerKey(uid))
+	marker := e.get(t, restoring.MarkerKey(uid))
 	if string(marker.Kvs[0].GetValue()) != "first" || marker.Kvs[0].GetModRevision() != revision {
 		t.Errorf("the marker holds %q at revision %d, want the first cleanup's at %d", marker.Kvs[0].GetValue(), marker.Kvs[0].GetModRevision(), revision)
 	}
@@ -1410,7 +1410,7 @@ func TestDataFromBeforeTheCleanupIsCleanedUpAgain(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err := r.etcd.Delete(t.Context(), datastore.RestoreMarkerKey(r.controlPlane(t).UID)); err != nil {
+			if _, err := r.etcd.Delete(t.Context(), restoring.MarkerKey(r.controlPlane(t).UID)); err != nil {
 				t.Fatal(err)
 			}
 			r.etcd.put(t, cleanedKeys[0])
@@ -1986,7 +1986,7 @@ func TestARestoreReadThatFailsIsNoAnswer(t *testing.T) {
 		name string
 		key  func(*testing.T, *restore) string
 	}{
-		{"the marker", func(t *testing.T, r *restore) string { return datastore.RestoreMarkerKey(r.controlPlane(t).UID) }},
+		{"the marker", func(t *testing.T, r *restore) string { return restoring.MarkerKey(r.controlPlane(t).UID) }},
 		{"the seal", func(_ *testing.T, r *restore) string { return contract.BackupSealKey(r.backup.UID) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {

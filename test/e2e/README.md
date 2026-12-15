@@ -20,7 +20,7 @@ The minutes are the whole job's.
 | | | `TestExamplesOnAKindCluster` | The installed CRDs accept all of [the examples](../../docs/examples/). |
 | `e2e-upgrade` | PR, 8 | `TestMinorUpgradeGate` | **G1.** A minor upgrade loses no request, keeps the tenant `Ready` and runs no part newer than the API server, or stops at its rehearsal with the API server untouched. |
 | `e2e-ha` | PR, 8 | `TestHighAvailabilityGate` | **G2.** A highly available tenant spreads over the zones, and stays `Ready` when an API server pod or etcd's leader goes. |
-| `e2e-restore` | PR, 23 | `TestRestoreGate` | **G3.** A tenant restored from a `Backup` has its source's data and none of its credentials, runs no controllers until the source is gone, and passes 16 conformance tests. |
+| `e2e-restore` | PR, 23 | `TestRestoreGate` | **G3.** A `Backup` is `Ready` once a Job restored its copy, and `Failed` when its copy lacks the seal. A tenant restored from it has its source's data and none of its credentials, runs no controllers until the source is gone, and passes 16 conformance tests. |
 | | | `TestDeletedTenantSnapshots` | A deleted tenant or `Backup` leaves nothing in the bucket, old versions and unfinished uploads included. |
 | | | `TestSnapshotCompaction` | etcd-druid's compaction reaches the bucket through its network policy. |
 | `e2e-maintenance` | PR, 7 | `TestOperatorUpgradeInWindows` | **G5.** A release of Lodia changes a tenant only in its maintenance window, or at once with an edit by its owner. |
@@ -33,7 +33,7 @@ The minutes are the whole job's.
 | `conformance-gateway` | `nightly-gateway`, 48 | `TestGatewayConformance` | A tenant behind the Gateway passes the suite, too. |
 | `e2e-ha` | `nightly-ha`, 9 | `TestHighAvailabilityRemovedAndRestored` | A tenant goes from three etcd members to one and back, and stays `Ready` on the way back. |
 | `e2e-upgrade` | `nightly-upgrade`, 10 | `TestMinorUpgradeChain` | An upgrade over two minors takes them in turn, each after a `Backup`, and the older nodes stay. |
-| `e2e-upgrade-ha` | `nightly-upgrade`, 10 | `TestHighAvailabilityUpgrade` | A minor upgrade of a highly available tenant loses no request. |
+| `e2e-upgrade-ha` | `nightly-upgrade`, 10 | `TestHighAvailabilityUpgrade` | A minor upgrade of a highly available tenant loses no request. Then a `Backup` of it, taken as its class moves to another prefix, is `Ready`, restored by its Job, with a full snapshot in its new place. |
 | `e2e-maintenance` | `nightly-upgrade`, 9 | `TestFleetLimitInQueueOrder` | With a fleet limit of one, a release reaches four tenants one by one, in their order. |
 | `e2e-maintenance` | `nightly-etcd-druid`, 8 | `TestEtcdDruidPatchUpgradeUnderAHeldTenant` | A new etcd-druid changes a tenant's etcd only in its window, once, and after the old one is gone. |
 | `e2e-restore` | `nightly-restore`, 5 | `TestOneMemberRestoredThroughDeltas` | A lone etcd member that loses its volume comes back from its snapshots, and the tenant shows nothing that was lost. |

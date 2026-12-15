@@ -56,6 +56,7 @@ With the admission plugins `PodNodeSelector` or `PodTolerationRestriction`, the 
 
 By default a control plane's pods reach each other, every public address, and any address at the DNS ports.
 etcd's pods also reach any address, a private one too, at the ports of the management cluster's API.
+The pods that copy a `Backup` and rehearse its restore reach the bucket as etcd's do, and only the latter reach the cluster's etcd.
 Nothing else that is private is open.
 To allow more, set it in the chart's values.
 It holds for all clusters, whoever edits them, so keep it narrow:

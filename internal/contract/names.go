@@ -58,6 +58,13 @@ func OperatorPods() map[string]string { return map[string]string{"app.kubernetes
 // BackupSealKey shows in a restored etcd whose data it holds (docs/decisions/backups-are-sealed.md).
 func BackupSealKey(backup types.UID) string { return "/lodia.io/backups/" + string(backup) }
 
+// A rehearsal of a restore labels its Jobs and their pods so: their NetworkPolicy selects them by it, and the places count the Jobs
+// (docs/decisions/rehearse-a-restore.md).
+const (
+	RehearsalLabel   = "lodia.io/rehearsal"
+	RestoreRehearsal = "restore"
+)
+
 // Refusals are the reasons by which a condition, whatever its status, says that something is refused.
 // On one of them Lifecycle stops a change
 // (docs/decisions/conditions-report-availability.md),

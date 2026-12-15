@@ -376,6 +376,9 @@ spec:
     - port: 6443
       protocol: TCP
   podSelector:
+    matchExpressions:
+    - key: lodia.io/rehearsal
+      operator: DoesNotExist
     matchLabels:
       app.kubernetes.io/name: rehearsal
       lodia.io/control-plane: dev

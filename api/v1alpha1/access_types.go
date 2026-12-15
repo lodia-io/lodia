@@ -112,7 +112,9 @@ type KubeconfigRequestStatus struct {
 }
 
 // Backup is a sealed copy of a ControlPlane's etcd in the DatastoreClass's store, from which a new ControlPlane can start, and replace its source.
-// It outlives its source. The copy is restored only through this object, and goes with it from an S3-compatible store.
+// A Job restores the copy, finds the seal in it, and runs the restore's cleanup on it within its bound.
+// A Backup without that answer may be Ready all the same, and then says why it was not rehearsed. It outlives its source.
+// The copy is restored only through this object, and goes with it from an S3-compatible store.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 235",message="the name must be at most 235 characters, so that the Secret <name>.encryption-config fits"
@@ -167,7 +169,7 @@ type BackupStatus struct {
 	// +optional
 	SourceRef UIDReference `json:"sourceRef,omitzero"`
 
-	// kubernetesVersion is the version the source ran when the Backup was sealed: its status.kubernetes.version, or its status.target.version until Lifecycle writes the former.
+	// kubernetesVersion is the version of the source's API servers, which alone write its etcd, when the Backup started: its status.components.apiServer.version, or its status.target.version while there is none.
 	// A ControlPlane restored from the Backup runs the same minor.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
@@ -182,9 +184,9 @@ type BackupStatus struct {
 	// +optional
 	Snapshots BackupSnapshotLocation `json:"snapshots,omitzero"`
 
-	// seal is the key the copy is checked by.
+	// quotaBackendBytes is the source etcd's quota when the Backup started, the one bound Lodia has on the size of the copy: a ControlPlane restored from the Backup needs at least this quota.
 	// +optional
-	Seal BackupSeal `json:"seal,omitzero"`
+	QuotaBackendBytes *resource.Quantity `json:"quotaBackendBytes,omitempty"`
 
 	// startTime is when the Backup started.
 	// +optional
@@ -245,18 +247,6 @@ type StoreSecretFields struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=2048
 	DomainName *string `json:"domainName,omitempty"`
-}
-
-// BackupSeal is the seal of a Backup: before the copy, the backup reconciler puts the key /lodia.io/backups/<Backup UID> into the source's etcd and copies only once a full snapshot reached its revision, and a restore proves it came from this Backup, and holds the source's data at least up to it, by finding the key.
-type BackupSeal struct {
-	// revision of the seal key in the source's etcd.
-	// +required
-	// +kubebuilder:validation:Minimum=1
-	Revision int64 `json:"revision,omitempty"`
-
-	// quotaBackendBytes is the source etcd's quota when it was sealed, the one bound Lodia has on the size of the copy: a ControlPlane restored from the Backup needs at least this quota.
-	// +optional
-	QuotaBackendBytes *resource.Quantity `json:"quotaBackendBytes,omitempty"`
 }
 
 // CredentialRotation asks for one credential of a ControlPlane to be replaced, and records how the replacement stands.

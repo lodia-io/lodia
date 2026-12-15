@@ -81,9 +81,7 @@ Never change the account while the deletion of a cluster waits for the bucket: t
 
 [Try the new bucket](#give-a-class-a-bucket) first, then change `bucket`, `prefix` or `endpoint` in the class.
 Each cluster moves in its [maintenance window](../guides/upgrade-kubernetes.md#maintenance-windows): its `status.snapshots` then names the new place, and its etcd restarts.
-
-Until the `backup-restore` log of a pod that started after that says `Successfully saved full snapshot`, take no `Backup` of that cluster and start no minor upgrade.
-A `Backup` from that time may not restore.
+A `Backup` meanwhile waits until every member saves to the new place.
 
 Lodia forgets the old bucket.
 Keep it and its keys until both are true of every cluster: one that has not moved saves to it alone, and a single etcd does not start without it.

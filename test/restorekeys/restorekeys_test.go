@@ -31,7 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"go.lodia.io/lodia/internal/controller/datastore"
+	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -142,7 +142,7 @@ func TestTheCleanupDeletesWhatBindsTheDataToItsSource(t *testing.T) {
 		}
 	}
 
-	keys, revision, err := datastore.Cleanup(ctx, etcd, "5e1f7c3a-0000-4000-8000-0000000000aa", []byte(`{}`))
+	keys, revision, err := restore.Cleanup(ctx, etcd, "5e1f7c3a-0000-4000-8000-0000000000aa", []byte(`{}`))
 	if err != nil || revision == 0 || keys < int64(len(deleted)) {
 		t.Fatalf("the cleanup deleted %d keys at revision %d, %v; want at least %d", keys, revision, err, len(deleted))
 	}

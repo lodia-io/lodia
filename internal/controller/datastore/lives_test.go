@@ -22,6 +22,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/testenv"
 	"go.lodia.io/lodia/internal/testetcd"
 )
 
@@ -146,10 +147,13 @@ func TestTheReleaseBinaryTellsARestoreThroughDeltasAndAnEmptyStartAndNothingElse
 	if emptied := status(t, member); emptied.Header.GetClusterId() != bootstrapped.Header.GetClusterId() {
 		t.Fatalf("a member started empty under etcd-druid's names answers cluster %x, want the bootstrapped life's %x", emptied.Header.GetClusterId(), bootstrapped.Header.GetClusterId())
 	}
-	pass()
-	if got := datastore.Latched(r.Latches, key); got == nil || got.From != lodiav1alpha1.MemberRestoreFromEmpty {
-		t.Fatalf("an empty start after the bootstrapped life told %+v, want it told as Empty", got)
-	}
+	testenv.Eventually(t, func() error {
+		pass()
+		if got := datastore.Latched(r.Latches, key); got == nil || got.From != lodiav1alpha1.MemberRestoreFromEmpty {
+			return fmt.Errorf("an empty start after the bootstrapped life told %+v, want it told as Empty", got)
+		}
+		return nil
+	})
 
 	full := saveSnapshot(t, member)
 	underLoad(t, member, time.Second, pass)
@@ -180,10 +184,13 @@ func TestTheReleaseBinaryTellsARestoreThroughDeltasAndAnEmptyStartAndNothingElse
 	}
 
 	member.StartEmpty(asEtcdDruid)
-	pass()
-	if got := datastore.Latched(r.Latches, key); got == nil || got.From != lodiav1alpha1.MemberRestoreFromEmpty {
-		t.Errorf("an empty start after the restore told %+v, want it told as Empty", got)
-	}
+	testenv.Eventually(t, func() error {
+		pass()
+		if got := datastore.Latched(r.Latches, key); got == nil || got.From != lodiav1alpha1.MemberRestoreFromEmpty {
+			return fmt.Errorf("an empty start after the restore told %+v, want it told as Empty", got)
+		}
+		return nil
+	})
 }
 
 func TestASendNobodyTakesEndsWithThePassAndTheNextPassSendsAgain(t *testing.T) {

@@ -21,6 +21,7 @@ import (
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
+	"go.lodia.io/lodia/internal/rehearsal"
 )
 
 func TestAFailedCopySaysWhyByItsMessageThenItsLastErrorThenItsReason(t *testing.T) {
@@ -113,6 +114,8 @@ func TestTheJobPoliciesSelectTheirJobsPodsAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 		pods[name+" member"] = member.Labels
+		pods[name+" rehearsal of a restore"] = rehearsal.Labels(name)
+		pods[name+" rehearsal of a minor step"] = map[string]string{lodiav1alpha1.ControlPlaneLabel: name, lodiav1alpha1.ComponentLabel: lodiav1alpha1.RehearsalComponent}
 	}
 	policies, err := e.JobPolicies(&lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}, egress.Default())
 	if err != nil {
@@ -126,6 +129,7 @@ func TestTheJobPoliciesSelectTheirJobsPodsAlone(t *testing.T) {
 		"the etcd client rule": {"dev member"},
 		"dev-etcd-compaction":  {"dev compaction"},
 		"dev-etcd-copy":        {"dev copy of dev-backup", "dev copy of dev-restore"},
+		"dev-etcd-rehearsal":   {"dev rehearsal of a restore"},
 	}
 	if len(selectors) != len(want) {
 		t.Fatalf("the selectors are %v, want those of %d", selectors, len(want))

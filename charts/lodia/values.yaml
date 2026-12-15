@@ -44,6 +44,7 @@ health:
 fleet:
   maxConcurrentRollouts: 5
   maxConcurrentRehearsals: 5
+  maxConcurrentRestoreRehearsals: 5
 
 network:
   dnsPorts: [53]

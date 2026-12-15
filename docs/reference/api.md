@@ -983,7 +983,9 @@ KubeconfigRequestStatus is the issued kubeconfig. The kubeconfig request reconci
 ## Backup
 
 Backup is a sealed copy of a ControlPlane's etcd in the DatastoreClass's store, from which a new ControlPlane can start, and replace its source.
-It outlives its source. The copy is restored only through this object, and goes with it from an S3-compatible store.
+A Job restores the copy, finds the seal in it, and runs the restore's cleanup on it within its bound.
+A Backup without that answer may be Ready all the same, and then says why it was not rehearsed. It outlives its source.
+The copy is restored only through this object, and goes with it from an S3-compatible store.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -1007,10 +1009,10 @@ The backup reconciler of the Datastore controller writes it.
 | --- | --- | --- |
 | `conditions` | list of [Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) | conditions include Ready. |
 | `sourceRef` | [UIDReference](#uidreference) | The ControlPlane the Backup was taken of. |
-| `kubernetesVersion` | string | The version the source ran when the Backup was sealed: its status.kubernetes.version, or its status.target.version until Lifecycle writes the former. A ControlPlane restored from the Backup runs the same minor. |
+| `kubernetesVersion` | string | The version of the source's API servers, which alone write its etcd, when the Backup started: its status.components.apiServer.version, or its status.target.version while there is none. A ControlPlane restored from the Backup runs the same minor. |
 | `networking` | [Networking](#networking) | The source's networking, which a ControlPlane restored from the Backup must have too. |
 | `snapshots` | [BackupSnapshotLocation](#backupsnapshotlocation) | Where the copy is: the store it was sealed in and the Backup's own prefix there. |
-| `seal` | [BackupSeal](#backupseal) | The key the copy is checked by. |
+| `quotaBackendBytes` | [Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#quantity-resource-api) | The source etcd's quota when the Backup started, the one bound Lodia has on the size of the copy: a ControlPlane restored from the Backup needs at least this quota. |
 | `startTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When the Backup started. |
 | `completionTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When the Backup was complete. |
 
@@ -1042,15 +1044,6 @@ Each is one provider's.
 | `authURL` | string | Swift's Keystone, whose catalog names the store. |
 | `tenantName` | string | The Swift project, whose account holds the containers. |
 | `domainName` | string | The Keystone domain of the Swift project. |
-
-### BackupSeal
-
-BackupSeal is the seal of a Backup: before the copy, the backup reconciler puts the key /lodia.io/backups/&lt;Backup UID&gt; into the source's etcd and copies only once a full snapshot reached its revision, and a restore proves it came from this Backup, and holds the source's data at least up to it, by finding the key.
-
-| Field | Type | |
-| --- | --- | --- |
-| `revision` **required** | integer | revision of the seal key in the source's etcd. At least 1. |
-| `quotaBackendBytes` | [Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#quantity-resource-api) | The source etcd's quota when it was sealed, the one bound Lodia has on the size of the copy: a ControlPlane restored from the Backup needs at least this quota. |
 
 ## CredentialRotation
 
