@@ -18,7 +18,7 @@ spec:
 kubectl -n team-a wait backup/prod-eu-before-migration --for=condition=Ready --timeout=30m
 ```
 
-Before it is `Ready`, Lodia restores its copy in a pod and checks that it came back whole.
+Before it is `Ready`, Lodia restores its copy in a pod, and checks that its seal came back and that a restore's cleanup of it succeeds.
 If it fails, it stays failed: read its message and create another.
 
 Its message says `not rehearsed` where that check could not run within a day: rehearsals are off, the cluster moved or is gone, or the pod never answered.

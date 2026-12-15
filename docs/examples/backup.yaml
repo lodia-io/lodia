@@ -1,6 +1,7 @@
 # A sealed copy of a tenant's etcd, kept in the DatastoreClass's backup store
-# under a prefix of its own that nothing writes again, and Ready once a Job has
-# restored it and found the seal. A new ControlPlane with
+# under a prefix of its own that nothing writes again. It is Ready once a Job has
+# restored it, found the seal and run the restore's cleanup on it, or when no
+# rehearsal could answer, and then says so. A new ControlPlane with
 # spec.restoreFrom.backupRef pointing at it replaces prod-eu: it serves the
 # copy's data from the start, and runs its controller manager once released
 # and prod-eu is gone.

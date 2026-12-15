@@ -112,7 +112,8 @@ type KubeconfigRequestStatus struct {
 }
 
 // Backup is a sealed copy of a ControlPlane's etcd in the DatastoreClass's store, from which a new ControlPlane can start, and replace its source.
-// Before it is Ready, a Job restores the copy and finds the seal in it. It outlives its source.
+// A Job restores the copy, finds the seal in it, and runs the restore's cleanup on it within its bound.
+// A Backup without that answer may be Ready all the same, and then says why it was not rehearsed. It outlives its source.
 // The copy is restored only through this object, and goes with it from an S3-compatible store.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status

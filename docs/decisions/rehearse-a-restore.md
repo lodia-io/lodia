@@ -4,8 +4,8 @@ Decided 2026-12-15.
 
 ## Decision
 
-- **A Job restores a `Backup`'s copy in a pod, looks for the seal in it, and runs the restore's own cleanup on it.**
-  Only then is the `Backup` `Ready`.
+- **A Job restores a `Backup`'s copy in a pod, looks for the seal in it, and runs the restore's own cleanup on it within its bound.**
+  Then the `Backup` is `Ready` and rehearsed.
 - **The Job is the whole memory of a rehearsal.**
   Its answer is written on it as annotations, once, read from the Job and its pods: *proven*, *failed* or *none*.
   Nothing goes into the `Backup`'s status but `Ready`.
