@@ -137,21 +137,14 @@ func (p program) ran(t *testing.T, args ...string) (int, string) {
 	return p.ranIn(t.Context(), t, args...)
 }
 
-const bindAttempts = 5
-
 func (p program) ranIn(ctx context.Context, t *testing.T, args ...string) (int, string) {
 	t.Helper()
-	for attempt := 1; ; attempt++ {
-		code := p.run(ctx, args)
-		words, err := os.ReadFile(p.terminationLog)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if attempt == bindAttempts || !strings.Contains(string(words), "address already in use") {
-			return code, string(words)
-		}
-		p.client, p.peer, p.metrics = freeURL(t), freeURL(t), freeURL(t)
+	code := p.run(ctx, args)
+	words, err := os.ReadFile(p.terminationLog)
+	if err != nil {
+		t.Fatal(err)
 	}
+	return code, string(words)
 }
 
 func TestFetchTellsABrokenSetFromAStoreAwayAndFromNothing(t *testing.T) {
@@ -360,23 +353,6 @@ func TestCheckRunsTheRestoresCleanupWithinItsBound(t *testing.T) {
 	p = testProgram(t)
 	if code, words := p.checked(t, over, "--restore-cleanup"); code != exitFailed || !strings.Contains(words, "the restore's cleanup would delete 10240 keys") {
 		t.Errorf("with 10,240 Nodes check ended with %d and %q, want %d and the bound", code, words, exitFailed)
-	}
-}
-
-func TestACheckWhoseClientPortIsTakenRunsAgainOnAnother(t *testing.T) {
-	p := testProgram(t)
-	data := p.restored(t, etcdOf(t, mark()))
-	holder, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Close() }()
-	p.client = "http://" + holder.Addr().String()
-
-	code, words := p.checked(t, data)
-
-	if code != 0 || !strings.HasPrefix(words, "the mark came back") {
-		t.Errorf("a check whose client port was taken ended with %d and %q, want 0 on another port", code, words)
 	}
 }
 
