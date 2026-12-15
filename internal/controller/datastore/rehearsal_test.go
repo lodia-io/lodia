@@ -567,7 +567,7 @@ func deleteSource(t *testing.T, ns string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := holding(context.Background(), false); client.IgnoreNotFound(err) != nil {
+		if err := client.IgnoreNotFound(holding(context.Background(), false)); err != nil {
 			t.Error(err)
 		}
 	})
