@@ -521,6 +521,10 @@ func TestTheSourceAfterTheCopy(t *testing.T) {
 			words: "the target of ControlPlane src moved to v1.38.0 after the Backup started at v1.37.1, and the copy may hold that minor's data; create another Backup"},
 		{name: "deleted after its keys", keys: true, change: deleteSource, status: metav1.ConditionTrue, reason: lodiav1alpha1.ReasonCompleted,
 			words: "and not rehearsed: ControlPlane src is being deleted"},
+		{name: "gone after its keys", keys: true, change: func(t *testing.T, ns string) { removeSource(t, ns) }, status: metav1.ConditionTrue, reason: lodiav1alpha1.ReasonCompleted,
+			words: "and not rehearsed: no ControlPlane src;"},
+		{name: "created again after its keys", keys: true, change: replaceSource, status: metav1.ConditionTrue, reason: lodiav1alpha1.ReasonCompleted,
+			words: "and not rehearsed: ControlPlane src has UID "},
 		{name: "moved after its keys", keys: true, change: func(t *testing.T, ns string) { moveStore(t, ns, "other-bucket", "moved") }, status: metav1.ConditionTrue, reason: lodiav1alpha1.ReasonCompleted,
 			words: "and not rehearsed: the source's store moved from S3 https://s3.example.test lodia-backups/prod/"},
 		{name: "upgraded after its keys", keys: true, change: upgradeSource, status: metav1.ConditionUnknown, reason: lodiav1alpha1.ReasonRehearsing,
@@ -542,6 +546,31 @@ func TestTheSourceAfterTheCopy(t *testing.T) {
 			passes(t, r, src.ns, backup.Name, readyIs(c.status, c.reason, c.words))
 		})
 	}
+}
+
+func removeSource(t *testing.T, ns string) *lodiav1alpha1.ControlPlane {
+	t.Helper()
+	cp := getControlPlane(t, ns, sourceName)
+	if err := k8s.Delete(t.Context(), cp); err != nil {
+		t.Fatal(err)
+	}
+	testenv.Eventually(t, func() error {
+		return gone(cached.Get(t.Context(), client.ObjectKeyFromObject(cp), &lodiav1alpha1.ControlPlane{}))
+	})
+	return cp
+}
+
+func replaceSource(t *testing.T, ns string) {
+	t.Helper()
+	old := removeSource(t, ns)
+	create(t, controlPlane(ns, sourceName, ns))
+	testenv.Eventually(t, func() error {
+		seen := &lodiav1alpha1.ControlPlane{}
+		if err := cached.Get(t.Context(), client.ObjectKeyFromObject(old), seen); err != nil || seen.UID == old.UID {
+			return fmt.Errorf("the cache shows no ControlPlane %s after %s: %w", sourceName, old.UID, err)
+		}
+		return nil
+	})
 }
 
 func deleteSource(t *testing.T, ns string) {
