@@ -5,11 +5,13 @@ package datastore_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
+	clientv3 "go.etcd.io/etcd/client/v3"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -21,6 +23,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/controller/datastore"
+	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/testenv"
@@ -171,6 +174,18 @@ func TestADayAfterItsStartABackupEnds(t *testing.T) {
 		backup := passes(t, r, src.ns, created.Name, sealed)
 		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
 		passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, "not copied within 24h0m0s of its start: the seal is in src's etcd; EtcdOpsTask "))
+		unmoved(t, r, src.ns, created.Name)
+	})
+	t.Run("whose seal's etcd does not answer", func(t *testing.T) {
+		r := src.reconciler(cached)
+		r.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
+			return nil, errors.New("dial tcp 10.0.0.9:2379: connect: connection refused")
+		}
+		created := createBackup(t, src.ns, "unanswered-seal", nil)
+		backup := passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, "sealing"))
+		later(r, 0).SetTime(backup.Status.StartTime.Add(24 * time.Hour))
+		passes(t, r, src.ns, created.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed,
+			"not copied within 24h0m0s of its start: connect to the etcd of Etcd src-etcd: dial tcp 10.0.0.9:2379: connect: connection refused; create another Backup"))
 		unmoved(t, r, src.ns, created.Name)
 	})
 	t.Run("with its copy", func(t *testing.T) {

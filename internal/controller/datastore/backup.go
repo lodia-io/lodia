@@ -182,27 +182,44 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 
 	src, err := r.source(ctx, backup)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
 	if status.StartTime == nil {
-		return r.start(ctx, src, status, report)
-	}
-	held, err := r.keysHeld(ctx, backup)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if !held {
-		// A day after its start a Backup without its copy fails, whatever it waits for.
-		conditionStatus, reason, message, requeueAfter, err := r.copy(ctx, backup, status, src)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		day := status.StartTime.Add(backupWithin)
-		if reason != "" && conditionStatus != metav1.ConditionTrue && !restore.Final(backup, &metav1.Condition{Status: conditionStatus, Reason: reason}) && !r.Clock.Now().Before(day) {
-			return report(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf("not copied within %s of its start: %s; create another Backup", backupWithin, message), 0)
+		return r.start(ctx, src, status, report)
+	}
+	// The source's error waits for the keys, which say how a Backup past its day ends.
+	held, heldErr := r.keysHeld(ctx, backup)
+	if heldErr != nil {
+		return ctrl.Result{}, heldErr
+	}
+	day := status.StartTime.Add(backupWithin)
+	// A day after its start a Backup ends, whatever it waits for: without its keys it failed, and with them it was not rehearsed.
+	end := func(why string) (ctrl.Result, error) {
+		if held {
+			return notRehearsed(status, report, fmt.Sprintf("no rehearsal answered within %s of its start: %s", backupWithin, why))
 		}
-		if reason != "" {
+		return report(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf("not copied within %s of its start: %s; create another Backup", backupWithin, why), 0)
+	}
+	fail := func(err error) (ctrl.Result, error) {
+		if r.Clock.Now().Before(day) {
+			return ctrl.Result{}, err
+		}
+		return end(err.Error())
+	}
+	if err != nil {
+		return fail(err)
+	}
+	if !held {
+		conditionStatus, reason, message, requeueAfter, err := r.copy(ctx, backup, status, src)
+		switch {
+		case err != nil:
+			return fail(err)
+		case reason == "":
+			held = true
+		case !restore.Final(backup, &metav1.Condition{Status: conditionStatus, Reason: reason}) && !r.Clock.Now().Before(day):
+			return end(message)
+		default:
 			untilDay := max(0, day.Sub(r.Clock.Now())) + time.Second
 			if requeueAfter > 0 {
 				untilDay = min(untilDay, requeueAfter)
@@ -210,7 +227,14 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			return report(conditionStatus, reason, message, untilDay)
 		}
 	}
-	return r.rehearse(ctx, backup, status, src, report)
+	return r.rehearse(ctx, backup, status, src, report, fail)
+}
+
+// notRehearsed completes a Backup whose copy and keys are there, and says why no rehearsal proved it.
+func notRehearsed(status *lodiav1alpha1.BackupStatus, report report, why string) (ctrl.Result, error) {
+	status.CompletionTime = new(metav1.Now())
+	return report(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted,
+		fmt.Sprintf("copied to %s/%s, and not rehearsed: %s; start a ControlPlane from it to see that it restores", status.Snapshots.Bucket, status.Snapshots.Prefix, why), 0)
 }
 
 // keysHeld says that the copy is there, and its keys beside it: writeKeys writes them last.
@@ -456,7 +480,7 @@ func (r *BackupReconciler) lastLook(ctx context.Context, backup *lodiav1alpha1.B
 
 // rehearse restores the copy in a Job, which says whether the seal came back (docs/decisions/rehearse-a-restore.md).
 // Without an answer within a day it is Ready, and says why it was not rehearsed.
-func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.Backup, status *lodiav1alpha1.BackupStatus, src sourceState, report report) (ctrl.Result, error) {
+func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.Backup, status *lodiav1alpha1.BackupStatus, src sourceState, report report, fail func(error) (ctrl.Result, error)) (ctrl.Result, error) {
 	now := r.Clock.Now()
 	key := client.ObjectKey{Namespace: backup.Namespace, Name: backupTaskPrefix + string(backup.UID)}
 	destination := status.Snapshots.Bucket + "/" + status.Snapshots.Prefix
@@ -465,12 +489,12 @@ func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.B
 		return report(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, message, 0)
 	}
 	unrehearsed := func(why string) (ctrl.Result, error) {
-		return complete(fmt.Sprintf("copied to %s, and not rehearsed: %s; start a ControlPlane from it to see that it restores", destination, why))
+		return notRehearsed(status, report, why)
 	}
 	job := &batchv1.Job{}
 	if err := r.Get(ctx, key, job); err != nil {
 		if !apierrors.IsNotFound(err) {
-			return ctrl.Result{}, err
+			return fail(err)
 		}
 		job = nil
 	}
@@ -514,7 +538,7 @@ func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.B
 			return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, fmt.Sprintf("Job %s ended without an answer: %s; the next rehearsal starts at %s", key.Name, last.Words, next.UTC().Format(time.RFC3339)), min(wait, untilDay))
 		}
 		if err := client.IgnoreNotFound(r.Delete(ctx, job, client.Preconditions{UID: new(job.UID)}, client.PropagationPolicy(metav1.DeletePropagationBackground))); err != nil {
-			return ctrl.Result{}, fmt.Errorf("delete Job %s: %w", key.Name, err)
+			return fail(fmt.Errorf("delete Job %s: %w", key.Name, err))
 		}
 		return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, fmt.Sprintf("Job %s ended without an answer: %s; the next rehearsal starts now", key.Name, last.Words), time.Second)
 	}
@@ -522,7 +546,7 @@ func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.B
 		created, waiting, err := r.createJob(ctx, backup, status, src, key)
 		if err != nil || created == nil {
 			if err != nil {
-				return ctrl.Result{}, err
+				return fail(err)
 			}
 			return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "a rehearsal of the restore waits for "+waiting, min(10*time.Second, untilDay))
 		}
@@ -534,7 +558,7 @@ func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.B
 	if ptr.Deref(job.Spec.Suspend, false) {
 		running, resumed, err := r.Places.Resume(ctx, r.Client, r.Reader, BackupFieldManager, job)
 		if err != nil {
-			return ctrl.Result{}, err
+			return fail(err)
 		}
 		if !resumed {
 			return report(metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing,
@@ -543,7 +567,7 @@ func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.B
 	}
 	state, waiting, wake, err := rehearsal.Judge(ctx, r.Client, r.Reader, now, BackupFieldManager, job)
 	if err != nil {
-		return ctrl.Result{}, err
+		return fail(err)
 	}
 	switch state.Answer {
 	case rehearsal.Proven:
