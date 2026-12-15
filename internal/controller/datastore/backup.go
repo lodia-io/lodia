@@ -229,7 +229,6 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	return r.rehearse(ctx, backup, status, src, report, fail)
 }
 
-// notRehearsed completes a Backup whose copy and keys are there, and says why no rehearsal proved it.
 func notRehearsed(status *lodiav1alpha1.BackupStatus, report report, why string) (ctrl.Result, error) {
 	status.CompletionTime = new(metav1.Now())
 	return report(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted,
@@ -872,7 +871,6 @@ func (r *BackupReconciler) tidy(ctx context.Context, backup *lodiav1alpha1.Backu
 	return ctrl.Result{}, nil
 }
 
-// deleteControlled deletes the task or the Job of the Backup that obj's kind names, if the Backup controls it.
 func (r *BackupReconciler) deleteControlled(ctx context.Context, backup *lodiav1alpha1.Backup, obj client.Object) error {
 	if err := r.Get(ctx, client.ObjectKey{Namespace: backup.Namespace, Name: backupTaskPrefix + string(backup.UID)}, obj); err != nil {
 		return client.IgnoreNotFound(err)

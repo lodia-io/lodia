@@ -148,8 +148,9 @@ func judged(job *batchv1.Job, pods []corev1.Pod) (Answer, string, bool) {
 
 // overdue says why a Job that Kubernetes has not ended is over, or else what it waits for and when it would be over.
 func overdue(job *batchv1.Job, pods []corev1.Pod, now time.Time) (string, string, time.Duration) {
-	// The Job controller sets startTime when a Job is resumed, and its deadline counts from then; a Job created long ago may have waited for a place
-	// (https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controller/job/job_controller.go#L1053-L1056, #L1184-L1191).
+	// The Job controller sets startTime when it resumes a Job, and the deadline counts from then
+	// (https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controller/job/job_controller.go#L1184-L1191).
+	// A Job created long ago may have waited for a place.
 	if job.Status.StartTime == nil {
 		return "", "the Job controller to start it", startWithin
 	}
