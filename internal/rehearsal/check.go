@@ -114,8 +114,12 @@ func (e *etcdProcess) gone() bool {
 	}
 }
 
-func (e *etcdProcess) ended() string {
-	return fmt.Sprintf("the restored etcd ended: %v: %s", e.err, e.log.fatal())
+func (e *etcdProcess) ended() (int, string) {
+	words := fmt.Sprintf("the restored etcd ended: %v: %s", e.err, e.log.fatal())
+	if killed(e.err) {
+		return exitNoAnswer, words + "; a signal that Lodia did not send says nothing of the copy"
+	}
+	return exitNoStart, words
 }
 
 func (e *etcdProcess) stop() {
@@ -141,7 +145,7 @@ func (p program) judge(ctx context.Context, child *etcdProcess, f checkFlags) (i
 	case ctx.Err() != nil:
 		return exitNoAnswer, "stopped while the restored etcd started"
 	case child.gone():
-		return exitNoStart, child.ended()
+		return child.ended()
 	case err != nil:
 		return exitNoStart, err.Error()
 	case len(mark.Kvs) == 0:
@@ -168,7 +172,7 @@ func (p program) judge(ctx context.Context, child *etcdProcess, f checkFlags) (i
 		case ctx.Err() != nil:
 			return exitNoAnswer, "stopped: " + said
 		case child.gone():
-			return exitNoStart, child.ended()
+			return child.ended()
 		}
 		return code, said
 	}

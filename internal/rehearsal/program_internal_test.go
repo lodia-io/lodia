@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -27,9 +28,15 @@ const (
 	markValue = "5e1f7c3a-0000-4000-8000-0000000000b1"
 	restoreAs = "REHEARSAL_TEST_RESTORE"
 	triesFile = "REHEARSAL_TEST_TRIES"
+	etcdAs    = "REHEARSAL_TEST_ETCD"
 )
 
 func TestMain(m *testing.M) {
+	switch os.Getenv(etcdAs) {
+	case "killed":
+		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+		time.Sleep(time.Hour)
+	}
 	if mode := os.Getenv(restoreAs); mode != "" {
 		os.Exit(fakeRestore(mode, os.Args[1]))
 	}
@@ -50,6 +57,10 @@ func fakeRestore(mode, data string) int {
 	}
 	restoring := `level=info msg="Restoring from base snapshot: Backup-1765000000/Full-00000000-00000042-1765000000.gz"`
 	switch {
+	case mode == "killed":
+		fmt.Println(restoring)
+		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+		time.Sleep(time.Hour)
 	case mode == "restores", mode == "late" && tries >= 3:
 		fmt.Println(restoring)
 		_ = os.MkdirAll(filepath.Join(data, "member"), 0o700)
@@ -119,6 +130,7 @@ func TestFetchTellsABrokenSetFromAStoreAwayAndFromNothing(t *testing.T) {
 		{"broken", exitFailed, `found the snapshots and failed to restore them; the last: exit status 1: level=fatal msg="Failed to restore snapshot: failed to apply delta`},
 		{"away", exitNoAnswer, `restored nothing; the last: exit status 1: level=fatal msg="failed to get latest snapshot: dial tcp 10.0.0.9:443: connect: connection refused"`},
 		{"mixed", exitNoAnswer, "restored nothing; the last: "},
+		{"killed", exitNoAnswer, "try 1 ended with signal: killed, which says nothing of the copy: " + `level=info msg="Restoring from base snapshot`},
 	} {
 		t.Run(c.mode, func(t *testing.T) {
 			p := testProgram(t)
@@ -313,6 +325,27 @@ func TestCheckSaysThatADatabaseThatDoesNotOpenDoesNotStart(t *testing.T) {
 
 	if code != exitNoStart || !strings.HasPrefix(words, "the restored etcd ended: ") {
 		t.Errorf("check ended with %d and %q, want %d and the end of the restored etcd", code, words, exitNoStart)
+	}
+}
+
+func filledDir(t *testing.T) string {
+	t.Helper()
+	data := t.TempDir()
+	if err := os.Mkdir(filepath.Join(data, "member"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestCheckSaysNothingOfACopyWhoseEtcdASignalEnded(t *testing.T) {
+	p := testProgram(t)
+	p.etcd = os.Args[0]
+	t.Setenv(etcdAs, "killed")
+
+	code, words := p.checked(t, filledDir(t))
+
+	if want := "the restored etcd ended: signal: killed"; code != exitNoAnswer || !strings.HasPrefix(words, want) {
+		t.Errorf("check ended with %d and %q, want %d and %q", code, words, exitNoAnswer, want)
 	}
 }
 

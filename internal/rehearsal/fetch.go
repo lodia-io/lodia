@@ -56,6 +56,8 @@ func (p program) fetch(ctx context.Context, args []string) (int, string) {
 		case err == nil:
 			empty++
 			last = "it ended with 0 and restored nothing"
+		case ctx.Err() == nil && killed(err):
+			return exitNoAnswer, fmt.Sprintf("try %d ended with %v, which says nothing of the copy: %s", runs, err, out.fatal())
 		default:
 			last = fmt.Sprintf("%v: %s", err, out.fatal())
 			if out.restoring {
@@ -90,6 +92,18 @@ func (p program) restore(ctx context.Context, command []string, out *lines) erro
 	cmd.WaitDelay = stopWithin
 	cmd.Stdout, cmd.Stderr = io.MultiWriter(p.stdout, out), io.MultiWriter(p.stderr, out)
 	return cmd.Run()
+}
+
+// killed says that a signal ended a command, which Lodia sends only once its context is done.
+// Any other may be a kill for memory of that one process, with the kubelet's singleProcessOOMKill or on cgroup v1
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/kubelet/config/v1beta1/types.go#L422-L430).
+func killed(err error) bool {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return false
+	}
+	status, ok := exit.Sys().(syscall.WaitStatus)
+	return ok && status.Signaled()
 }
 
 func filled(dir string) (bool, error) {
