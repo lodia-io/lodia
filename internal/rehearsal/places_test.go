@@ -4,6 +4,9 @@
 package rehearsal_test
 
 import (
+	"context"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -69,6 +72,54 @@ func TestAJobIsResumedOnlyWhileFewerThanTheMostRunUnanswered(t *testing.T) {
 				t.Errorf("the Job is suspended %t after Resume said %t", *read.Spec.Suspend, resumed)
 			}
 		})
+	}
+}
+
+type slowLists struct{ client.Client }
+
+func (s slowLists) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	time.Sleep(100 * time.Millisecond)
+	return s.Client.List(ctx, list, opts...)
+}
+
+func TestTwoResumesAtOnceUnderALimitOfOneResumeOne(t *testing.T) {
+	cl := slowLists{fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(suspended(job("a", now)), suspended(job("b", now))).Build()}
+	places := &rehearsal.Places{Max: 1}
+	var wg sync.WaitGroup
+	for _, name := range []string{"a", "b"} {
+		wg.Go(func() {
+			read := &batchv1.Job{}
+			if err := cl.Get(t.Context(), client.ObjectKey{Namespace: "team-a", Name: name}, read); err != nil {
+				t.Error(err)
+				return
+			}
+			if _, _, err := places.Resume(t.Context(), cl, cl, "lodia/backup", read); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	jobs := &batchv1.JobList{}
+	if err := cl.List(t.Context(), jobs); err != nil {
+		t.Fatal(err)
+	}
+	if running := slices.DeleteFunc(jobs.Items, func(j batchv1.Job) bool { return ptr.Deref(j.Spec.Suspend, false) }); len(running) != 1 {
+		t.Errorf("two resumes at once under a limit of 1 resumed %d Jobs", len(running))
+	}
+}
+
+func TestTheFirstResumeFindsTheJobTheCacheMissed(t *testing.T) {
+	cache := fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(suspended(job("waiting", now))).Build()
+	api := fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(suspended(job("waiting", now)), job("running", now)).Build()
+	read := &batchv1.Job{}
+	if err := cache.Get(t.Context(), client.ObjectKey{Namespace: "team-a", Name: "waiting"}, read); err != nil {
+		t.Fatal(err)
+	}
+
+	running, resumed, err := (&rehearsal.Places{Max: 1}).Resume(t.Context(), cache, api, "lodia/backup", read)
+
+	if err != nil || running != 1 || resumed {
+		t.Errorf("a resume beside a Job the cache lacks found %d running and resumed %t, %v; want 1 and nothing resumed", running, resumed, err)
 	}
 }
 

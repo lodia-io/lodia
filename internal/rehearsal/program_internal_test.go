@@ -173,6 +173,14 @@ func base() []step {
 
 func mark() step { return put(markKey, markValue) }
 
+func createdSince(n int) []step {
+	steps := make([]step, n)
+	for i := range steps {
+		steps[i] = put(fmt.Sprintf("/registry/k/%03d", i), "1")
+	}
+	return steps
+}
+
 func etcdOf(t *testing.T, steps ...step) *clientv3.Client {
 	t.Helper()
 	member := testetcd.Start(t, testetcd.Config{})
@@ -245,6 +253,8 @@ func TestCheckHoldsTheLiveEtcdAgainstTheCopyByTheMarksRevision(t *testing.T) {
 			words: "3 keys equal, 1 changed and 1 created since, 0 only in the copy"},
 		{name: "a write missing", live: append(base(), put("/registry/e", "1"), mark()), copied: append(base(), put("/pad", "1"), mark()), want: exitFailed,
 			words: `1 keys of the live etcd did not come back as they were at revision 6: "/registry/e" is missing`},
+		{name: "a write missing past a page of keys created since", live: append(base(), put("/registry/z", "1"), mark()), copied: append(base(), put("/pad", "1"), mark()), after: createdSince(150), want: exitFailed,
+			words: `1 keys of the live etcd did not come back as they were at revision 6: "/registry/z" is missing`},
 		{name: "an older write", live: append(base(), put("/registry/a", "2"), mark()), copied: append(base(), put("/pad", "1"), mark()), want: exitFailed,
 			words: `"/registry/a" is at revision 5, in the copy at 2`},
 		{name: "another value", live: append(base(), put("/registry/e", "live"), mark()), copied: append(base(), put("/registry/e", "copy"), mark()), want: exitFailed,
