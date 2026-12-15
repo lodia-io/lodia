@@ -1,0 +1,224 @@
+// Copyright 2026 The Lodia Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package rehearsal
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"go.lodia.io/lodia/internal/contract"
+)
+
+type Answer string
+
+const (
+	// Proven is a Job that completed: the copy came back.
+	Proven Answer = "proven"
+	// Failed is a copy that is wrong: a container ended with 3, or every attempt with 4.
+	Failed Answer = "failed"
+	// None is everything else: a store that is away, a kill for memory, no node, a node that went.
+	None Answer = "none"
+)
+
+// NoNodeWithin ends a Job whose pod finds no node, or that has none: its place would be held for an hour.
+const NoNodeWithin = 5 * time.Minute
+
+// State is what a Job says, once it has an answer.
+type State struct {
+	Answer Answer
+	At     time.Time
+	Words  string
+}
+
+// Of is the answer written on job, empty without one.
+func Of(job *batchv1.Job) State {
+	answer := Answer(job.Annotations[contract.RehearsalAnswerAnnotation])
+	at, err := time.Parse(time.RFC3339, job.Annotations[contract.RehearsalAnsweredAnnotation])
+	if answer == "" || err != nil {
+		return State{}
+	}
+	return State{Answer: answer, At: at, Words: job.Annotations[contract.RehearsalWordsAnnotation]}
+}
+
+// Judge writes the answer of a resumed Job on it, read live from the Job and its pods.
+// Without one it returns what the Job waits for, and when to look again; a Job over without Kubernetes saying so is answered None and suspended.
+func Judge(ctx context.Context, c client.Client, live client.Reader, now time.Time, manager string, job *batchv1.Job) (State, string, time.Duration, error) {
+	read := &batchv1.Job{}
+	if err := live.Get(ctx, client.ObjectKeyFromObject(job), read); err != nil {
+		return State{}, "", 0, fmt.Errorf("read Job %s: %w", job.Name, err)
+	}
+	if state := Of(read); state.Answer != "" || read.UID != job.UID {
+		return state, "", 0, nil
+	}
+	pods := &corev1.PodList{}
+	if err := live.List(ctx, pods, client.InNamespace(read.Namespace), client.MatchingLabels{batchv1.ControllerUidLabel: string(read.UID)}); err != nil {
+		return State{}, "", 0, fmt.Errorf("list the pods of Job %s: %w", read.Name, err)
+	}
+	slices.SortFunc(pods.Items, func(a, b corev1.Pod) int { return a.CreationTimestamp.Compare(b.CreationTimestamp.Time) })
+	answer, words, over := judged(read, pods.Items)
+	if answer == "" {
+		var waiting string
+		var wake time.Duration
+		if words, waiting, wake = overdue(read, pods.Items, now); words == "" {
+			return State{}, waiting, wake, nil
+		}
+		answer, over = None, true
+	}
+	state := State{Answer: answer, At: now.UTC().Truncate(time.Second), Words: words}
+	patch := client.MergeFromWithOptions(read.DeepCopy(), client.MergeFromWithOptimisticLock{})
+	metav1.SetMetaDataAnnotation(&read.ObjectMeta, contract.RehearsalAnswerAnnotation, string(state.Answer))
+	metav1.SetMetaDataAnnotation(&read.ObjectMeta, contract.RehearsalAnsweredAnnotation, state.At.Format(time.RFC3339))
+	metav1.SetMetaDataAnnotation(&read.ObjectMeta, contract.RehearsalWordsAnnotation, state.Words)
+	if over {
+		read.Spec.Suspend = new(true)
+	}
+	if err := c.Patch(ctx, read, patch, client.FieldOwner(manager)); err != nil {
+		if apierrors.IsConflict(err) {
+			return State{}, "the answer, which a conflict kept from being written", time.Second, nil
+		}
+		return State{}, "", 0, fmt.Errorf("write the answer on Job %s: %w", read.Name, err)
+	}
+	return state, "", 0, nil
+}
+
+// judged is the answer of a Job that Kubernetes ended, or one of whose containers ended with 3.
+// over says that it still runs, and has to be suspended.
+func judged(job *batchv1.Job, pods []corev1.Pod) (Answer, string, bool) {
+	for _, pod := range slices.Backward(pods) {
+		if c := exited(pod, func(t *corev1.ContainerStateTerminated) bool { return t.ExitCode == exitFailed }); c != nil {
+			return Failed, ended(c), !finished(job)
+		}
+	}
+	switch {
+	case condition(job, batchv1.JobComplete):
+		for _, pod := range slices.Backward(pods) {
+			if i := slices.IndexFunc(pod.Status.ContainerStatuses, func(c corev1.ContainerStatus) bool { return c.Name == "check" }); i >= 0 && pod.Status.Phase == corev1.PodSucceeded {
+				if t := pod.Status.ContainerStatuses[i].State.Terminated; t != nil {
+					return Proven, strings.TrimSpace(t.Message), false
+				}
+			}
+		}
+		return Proven, "the Job completed", false
+	case !condition(job, batchv1.JobFailed):
+		return "", "", false
+	}
+	var counted []corev1.Pod
+	for _, pod := range pods {
+		disrupted := slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+			return c.Type == corev1.DisruptionTarget && c.Status == corev1.ConditionTrue
+		})
+		if pod.Status.Phase == corev1.PodFailed && !disrupted {
+			counted = append(counted, pod)
+		}
+	}
+	noStart := len(counted) >= attempts && !slices.ContainsFunc(counted, func(pod corev1.Pod) bool {
+		return exited(pod, func(t *corev1.ContainerStateTerminated) bool { return t.ExitCode == exitNoStart }) == nil
+	})
+	last := "no pod ended"
+	if len(counted) > 0 {
+		last = lastEnd(counted[len(counted)-1])
+	}
+	if noStart {
+		return Failed, fmt.Sprintf("the restored etcd does not start, in each of %d attempts; the last: %s", len(counted), last), false
+	}
+	failed := conditionOf(job, batchv1.JobFailed)
+	return None, fmt.Sprintf("the Job failed: %s: %s; the last pod: %s", failed.Reason, failed.Message, last), false
+}
+
+// overdue says why a Job that Kubernetes has not ended is over, or else what it waits for and when it would be over.
+func overdue(job *batchv1.Job, pods []corev1.Pod, now time.Time) (string, string, time.Duration) {
+	started := ptr.Deref(job.Status.StartTime, job.CreationTimestamp).Time
+	if age := now.Sub(started); age >= Deadline {
+		return fmt.Sprintf("the Job ran for %s, past its deadline of %s", age.Round(time.Second), Deadline), "", 0
+	}
+	wake := started.Add(Deadline).Sub(now)
+	var active *corev1.Pod
+	for i, pod := range slices.Backward(pods) {
+		if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed && pod.DeletionTimestamp.IsZero() {
+			active = &pods[i]
+			break
+		}
+	}
+	switch {
+	case active == nil && len(pods) == 0:
+		if waited := now.Sub(started); waited >= NoNodeWithin {
+			return fmt.Sprintf("the Job made no pod within %s", NoNodeWithin), "", 0
+		}
+		return "", "a pod", min(wake, started.Add(NoNodeWithin).Sub(now))
+	case active == nil:
+		return "", "the answer", wake
+	case active.Spec.NodeName == "":
+		if waited := now.Sub(active.CreationTimestamp.Time); waited >= NoNodeWithin {
+			return fmt.Sprintf("pod %s found no node within %s: %s", active.Name, NoNodeWithin, unscheduled(active)), "", 0
+		}
+		return "", "a node for pod " + active.Name, min(wake, active.CreationTimestamp.Add(NoNodeWithin).Sub(now))
+	}
+	return "", "the answer of pod " + active.Name, wake
+}
+
+func unscheduled(pod *corev1.Pod) string {
+	if c := slices.IndexFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool { return c.Type == corev1.PodScheduled }); c >= 0 {
+		return cmp.Or(strings.TrimSpace(pod.Status.Conditions[c].Reason+": "+pod.Status.Conditions[c].Message), "not scheduled")
+	}
+	return "not scheduled"
+}
+
+func finished(job *batchv1.Job) bool {
+	return condition(job, batchv1.JobComplete) || condition(job, batchv1.JobFailed)
+}
+
+func condition(job *batchv1.Job, conditionType batchv1.JobConditionType) bool {
+	return conditionOf(job, conditionType) != nil
+}
+
+func conditionOf(job *batchv1.Job, conditionType batchv1.JobConditionType) *batchv1.JobCondition {
+	for i := range job.Status.Conditions {
+		if c := &job.Status.Conditions[i]; c.Type == conditionType && c.Status == corev1.ConditionTrue {
+			return c
+		}
+	}
+	return nil
+}
+
+func exited(pod corev1.Pod, matches func(*corev1.ContainerStateTerminated) bool) *corev1.ContainerStatus {
+	for _, statuses := range [][]corev1.ContainerStatus{pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses} {
+		for i := range statuses {
+			if t := statuses[i].State.Terminated; t != nil && matches(t) {
+				return &statuses[i]
+			}
+		}
+	}
+	return nil
+}
+
+func ended(c *corev1.ContainerStatus) string {
+	t := c.State.Terminated
+	out := fmt.Sprintf("%s ended with %d", c.Name, t.ExitCode)
+	if t.Reason != "" {
+		out += " (" + t.Reason + ")"
+	}
+	if message := strings.TrimSpace(t.Message); message != "" {
+		out += ": " + message
+	}
+	return out
+}
+
+// lastEnd is the container of a failed pod that ended it: the one that ended with an error, or the pod's own reason.
+func lastEnd(pod corev1.Pod) string {
+	if c := exited(pod, func(t *corev1.ContainerStateTerminated) bool { return t.ExitCode != 0 }); c != nil {
+		return pod.Name + ": " + ended(c)
+	}
+	return fmt.Sprintf("%s: %s: %s", pod.Name, cmp.Or(pod.Status.Reason, string(pod.Status.Phase)), pod.Status.Message)
+}
