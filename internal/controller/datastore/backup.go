@@ -129,7 +129,6 @@ func (r *BackupReconciler) restoredKeys(ctx context.Context, secret client.Objec
 // +kubebuilder:rbac:groups=lodia.io,resources=backups,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=lodia.io,resources=backups/status,verbs=patch
 // +kubebuilder:rbac:groups=lodia.io,resources=backups/finalizers,verbs=update
-// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get
 // +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcdopstasks;etcdcopybackupstasks,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
@@ -445,9 +444,6 @@ func (r *BackupReconciler) copy(ctx context.Context, backup *lodiav1alpha1.Backu
 		}
 	}
 	message := fmt.Sprintf("the seal is in %s's etcd; EtcdOpsTask %s, which asks for a full snapshot, is %s", name, task, state)
-	if backupReady := meta.FindStatusCondition(src.cp.Status.Conditions, lodiav1alpha1.ConditionBackupReady); backupReady != nil && backupReady.Status == metav1.ConditionFalse {
-		message += fmt.Sprintf("; BackupReady of %s is False: %s", name, backupReady.Message)
-	}
 	return metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting, message, requeueAfter, nil
 }
 

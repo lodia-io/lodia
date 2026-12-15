@@ -260,6 +260,8 @@ func (r *Reconciler) gateFirstEtcd(ctx context.Context, p *pass) (*outcome, erro
 	return &outcome{condition: *first, requeueAfter: requeueAfter, snapshots: snapshots}, err
 }
 
+// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get
+
 // checkRestore goes by the marker in the etcd and by a full snapshot that holds it, and never by a status.
 // A check that cannot run changes nothing.
 func (r *Reconciler) checkRestore(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store) (restoreCheck, error) {
