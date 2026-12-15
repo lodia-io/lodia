@@ -360,15 +360,26 @@ func filledDir(t *testing.T) string {
 	return data
 }
 
-func TestCheckSaysNothingOfACopyWhoseEtcdASignalEnded(t *testing.T) {
-	p := testProgram(t)
-	p.etcd = os.Args[0]
-	t.Setenv(etcdAs, "killed")
+func TestCheckTellsAnEtcdThatNeverAnswersFromOneASignalEnded(t *testing.T) {
+	for _, c := range []struct {
+		etcd  string
+		want  int
+		words string
+	}{
+		{"killed", exitNoAnswer, "the restored etcd ended: signal: killed"},
+		{"silent", exitNoStart, "the restored etcd did not answer within 1s"},
+	} {
+		t.Run(c.etcd, func(t *testing.T) {
+			p := testProgram(t)
+			p.etcd, p.startWithin = os.Args[0], time.Second
+			t.Setenv(etcdAs, c.etcd)
 
-	code, words := p.checked(t, filledDir(t))
+			code, words := p.checked(t, filledDir(t))
 
-	if want := "the restored etcd ended: signal: killed"; code != exitNoAnswer || !strings.HasPrefix(words, want) {
-		t.Errorf("check ended with %d and %q, want %d and %q", code, words, exitNoAnswer, want)
+			if code != c.want || !strings.HasPrefix(words, c.words) {
+				t.Errorf("check ended with %d and %q, want %d and %q", code, words, c.want, c.words)
+			}
+		})
 	}
 }
 
