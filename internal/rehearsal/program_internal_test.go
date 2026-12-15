@@ -5,6 +5,7 @@ package rehearsal
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -36,6 +37,8 @@ func TestMain(m *testing.M) {
 	case "killed":
 		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
 		time.Sleep(time.Hour)
+	case "silent":
+		time.Sleep(time.Hour)
 	}
 	if mode := os.Getenv(restoreAs); mode != "" {
 		os.Exit(fakeRestore(mode, os.Args[1]))
@@ -60,6 +63,9 @@ func fakeRestore(mode, data string) int {
 	case mode == "killed":
 		fmt.Println(restoring)
 		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+		time.Sleep(time.Hour)
+	case mode == "slow":
+		fmt.Println(restoring)
 		time.Sleep(time.Hour)
 	case mode == "restores", mode == "late" && tries >= 3:
 		fmt.Println(restoring)
@@ -110,7 +116,12 @@ func testProgram(t *testing.T) program {
 
 func (p program) ran(t *testing.T, args ...string) (int, string) {
 	t.Helper()
-	code := p.run(t.Context(), args)
+	return p.ranIn(t.Context(), t, args...)
+}
+
+func (p program) ranIn(ctx context.Context, t *testing.T, args ...string) (int, string) {
+	t.Helper()
+	code := p.run(ctx, args)
 	words, err := os.ReadFile(p.terminationLog)
 	if err != nil {
 		t.Fatal(err)
@@ -246,6 +257,8 @@ func TestCheckHoldsTheLiveEtcdAgainstTheCopyByTheMarksRevision(t *testing.T) {
 			words: `came back with "other", not "` + markValue + `"`},
 		{name: "a live etcd without the mark", live: append(base(), put("/pad", "1")), copied: append(base(), mark()), want: exitNoAnswer,
 			words: "the live etcd does not hold the mark " + markKey + " as the copy does, at revision 5"},
+		{name: "a live etcd with another value of the mark at its revision", live: append(base(), put(markKey, "other")), copied: append(base(), mark()), want: exitNoAnswer,
+			words: "the live etcd does not hold the mark " + markKey + " as the copy does, at revision 5"},
 		{name: "a live etcd with the mark at another revision", live: append(base(), put("/pad", "1"), mark()), copied: append(base(), mark(), put("/pad", "1")), want: exitNoAnswer,
 			words: "the live etcd does not hold the mark " + markKey + " as the copy does, at revision 5"},
 	} {
@@ -346,6 +359,37 @@ func TestCheckSaysNothingOfACopyWhoseEtcdASignalEnded(t *testing.T) {
 
 	if want := "the restored etcd ended: signal: killed"; code != exitNoAnswer || !strings.HasPrefix(words, want) {
 		t.Errorf("check ended with %d and %q, want %d and %q", code, words, exitNoAnswer, want)
+	}
+}
+
+func TestAStopAtTheEndOfTheWindowIsNoAnswer(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		env   [2]string
+		args  func(t *testing.T) []string
+		words string
+	}{
+		{name: "fetch", env: [2]string{restoreAs, "slow"}, words: "stopped after 1 tries", args: func(t *testing.T) []string {
+			data := filepath.Join(t.TempDir(), "data")
+			return []string{"fetch", "--data", data, "--for", "100ms", "--", os.Args[0], data}
+		}},
+		{name: "check", env: [2]string{etcdAs, "silent"}, words: "stopped while the restored etcd started", args: func(t *testing.T) []string {
+			return []string{"check", "--data", filledDir(t), "--quota", "1", "--mark-key", markKey, "--mark-value", markValue}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := testProgram(t)
+			p.etcd = os.Args[0]
+			t.Setenv(c.env[0], c.env[1])
+			ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+			defer cancel()
+
+			code, words := p.ranIn(ctx, t, c.args(t)...)
+
+			if code != exitNoAnswer || !strings.Contains(words, c.words) {
+				t.Errorf("%s stopped ended with %d and %q, want %d and %q", c.name, code, words, exitNoAnswer, c.words)
+			}
+		})
 	}
 }
 
