@@ -28,11 +28,14 @@ kubectl config set-credentials "$name" --client-key=prod-eu.key --embed-certs --
 kubectl get nodes --kubeconfig=prod-eu.kubeconfig
 ```
 
+This asks for `ClusterAdmin`, which is not the default.
+Set `access` to the level you need:
+
 | `access` | What it allows |
 |---|---|
 | `ClusterAdmin` | everything |
 | `View` | reading, but no Secrets and no custom resources |
-| left out | what the cluster's own RBAC gives the user `lodia:user:<username>` |
+| left out, the default | only what the cluster's own RBAC gives the user `lodia:user:<username>` |
 
 `expirationSeconds` sets another lifetime, from 10 minutes to 24 hours.
 Deleting the request does not end the access sooner: only a [rotation](rotate-credentials.md#a-leaked-kubeconfig) does, for every such kubeconfig of the cluster.
