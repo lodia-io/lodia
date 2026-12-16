@@ -34,7 +34,7 @@ It says nothing about the nodes, and nothing about these, so watch them too:
 | Condition | True while |
 |---|---|
 | `AddonsAvailable` | the pods of kube-proxy, CoreDNS and Lodia's agents run; they need a node |
-| `BackupReady` | the snapshots in the bucket are fresh |
+| `BackupReady` | snapshots arrive in the bucket, and [restore](../concepts/rehearsed-restores.md) |
 | `CAValidityAcceptable` | no CA ends within a year |
 | `ControllerManagerHeld` | Lodia has stopped the controller manager, because [most nodes are silent](../concepts/silent-nodes.md) |
 | `Progressing` | something is being replaced; while it is false, its reason says what waits or what failed |
@@ -164,9 +164,9 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 
 | Reason | What it means, and what to do |
 |---|---|
-| `BackupSucceeded` | The snapshots are fresh. |
-| `SnapshotsPending` | There was none to judge yet. |
-| `BackupFailed` | They do not reach the bucket. The log of the etcd pod's `backup-restore` container says why. |
+| `BackupSucceeded` | Snapshots arrive, and the last [trial restore](../concepts/rehearsed-restores.md) worked. |
+| `SnapshotsPending`, `Rehearsing` | Nothing is saved, or tried, yet. |
+| `BackupFailed`, `RehearsalFailed` | Snapshots stopped arriving, or do not restore: [what to do](../operate/alerts.md#lodiabackupnotready). |
 | `StoreUnsupported` | Someone changed the bucket in the `Etcd` by hand. Undo that. |
 
 ## Progressing

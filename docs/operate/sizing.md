@@ -42,8 +42,10 @@ For highly available clusters, divide the pods of all nodes by 9 and their volum
 - **A rolling change** runs the new pods beside the old ones, so a cluster takes up to twice its pods for a few minutes, etcd aside.
   Lodia rolls at most five clusters at a time on its own; an owner's edit rolls at once.
 - **A minor upgrade** runs one more pod for about a minute: 160m of CPU, 400 MiB, and up to twice etcd's quota on the node's disk.
-- **A `Backup`** runs one more pod for a few minutes, with the requests of etcd and its `backup-restore`, and twice the database on the node's disk.
-  At most `fleet.maxConcurrentRestoreRehearsals` of them run at a time, five by default.
+- **A [trial restore](../concepts/rehearsed-restores.md)** runs one more pod for a few minutes, once a day for each cluster and once for each `Backup`.
+  It has the requests of etcd and its `backup-restore`, and needs twice the database on the node's disk.
+  `fleet.maxConcurrentRestoreRehearsals` of them run at a time, five by default, and one place stays free for a `Backup`.
+  At five minutes each, the other four serve about 1,100 clusters a day.
 - **etcd's compaction** is a job that requests 600m and 3 GiB for up to three hours.
   It starts after a million changes since the last full snapshot.
 

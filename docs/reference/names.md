@@ -30,7 +30,7 @@ Labels and annotations of your own stay.
 | `kube-apiserver` | `APIServerComponent` | the API server |
 | `kube-controller-manager` | `ControllerManagerComponent` | the controller manager |
 | `kube-scheduler` | `SchedulerComponent` | the scheduler |
-| `rehearsal` | `RehearsalComponent` | the copy that [rehearses an upgrade](../concepts/rehearsed-upgrades.md), and the pods of a Job that [rehearses a restore](../guides/backup.md) |
+| `rehearsal` | `RehearsalComponent` | the copy that [rehearses an upgrade](../concepts/rehearsed-upgrades.md), and the pods of a Job that [rehearses a restore](../concepts/rehearsed-restores.md) |
 
 ## Containers
 
@@ -77,7 +77,7 @@ Leave these alone, and do not copy them to another object:
 | a `ControlPlane` | the finalizer `lodia.io/datastore` |
 | a `Backup` | the finalizer `lodia.io/restore-source`; `lodia.io/restores`, `lodia.io/sealed-uid` |
 | a `CredentialRotation` | `lodia.io/decided-uid` |
-| the Job `backup-<UID>` that rehearses a `Backup`'s restore | `lodia.io/rehearsal-answer`, `lodia.io/rehearsal-answered`, `lodia.io/rehearsal-words` |
+| the Job that rehearses a restore, `backup-<UID>` of a `Backup` and `<cluster>-rehearsal-<minute>` of a cluster | `lodia.io/rehearsal-answer`, `lodia.io/rehearsal-answered`, `lodia.io/rehearsal-words`, `lodia.io/rehearsal-resumed`, and of a cluster's also `lodia.io/rehearsal-place`, `lodia.io/rehearsal-marked`, `lodia.io/rehearsal-credentials` |
 | an `Etcd` and its volumes | `lodia.io/datastore-class`, `lodia.io/datastore-class-generation`, `lodia.io/datastore-class-uid`, `lodia.io/etcd-formed`, `lodia.io/etcd-reconcile-requested` |
 | Deployments and their pods | `lodia.io/operator-revision`, `lodia.io/member-restore-detection-time`, `lodia.io/client-trust-reduction-time` |
 | Secrets | `lodia.io/data-hash`, `lodia.io/client-trust-published-time` |

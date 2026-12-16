@@ -1,6 +1,6 @@
 # Back up a cluster
 
-With a [bucket](../install/backups.md), Lodia saves every cluster by itself, and an etcd that loses its disk comes back from there.
+With a [bucket](../install/backups.md), Lodia saves every cluster by itself, [proves once a day that it restores](../concepts/rehearsed-restores.md), and an etcd that loses its disk comes back from there.
 A `Backup` is something else: a sealed copy of a moment you choose, from which [a new cluster can start](replace.md).
 Lodia takes one before every minor upgrade.
 
