@@ -19,6 +19,7 @@ import (
 	"github.com/gardener/etcd-druid/api/core/v1alpha1/crds"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -275,6 +276,31 @@ func FinishCopy(ctx context.Context, c client.Client, namespace, name string, co
 		LastTransitionTime: metav1.NewTime(at), LastUpdateTime: metav1.NewTime(at),
 	}}
 	return c.Status().Update(ctx, task)
+}
+
+// SnapshotLeases are the two that etcd-druid creates with a store, without a time (internal/component/snapshotlease/snapshotlease.go#L85-L108).
+// The sidecar then writes the time of the last full snapshot into one, and of the last period into the other.
+func SnapshotLeases(ctx context.Context, c client.Client, namespace, cp string, full, delta *time.Time) error {
+	etcd := metav1.ObjectMeta{Name: contract.EtcdName(cp)}
+	for name, at := range map[string]*time.Time{druidv1alpha1.GetFullSnapshotLeaseName(etcd): full, druidv1alpha1.GetDeltaSnapshotLeaseName(etcd): delta} {
+		lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
+		if err := c.Create(ctx, lease); client.IgnoreAlreadyExists(err) != nil {
+			return err
+		}
+		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			if err := c.Get(ctx, client.ObjectKeyFromObject(lease), lease); err != nil {
+				return err
+			}
+			lease.Spec.RenewTime = nil
+			if at != nil {
+				lease.Spec.RenewTime = new(metav1.NewMicroTime(*at))
+			}
+			return c.Update(ctx, lease)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Etcd stands in for the Datastore controller and not for etcd-druid.

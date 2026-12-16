@@ -42,6 +42,7 @@ import (
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
+	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -60,7 +61,7 @@ func unpaused(c client.WithWatch) client.WithWatch {
 }
 
 func operatorAt(c client.WithWatch, operatorRevision string) *datastore.Reconciler {
-	return &datastore.Reconciler{Client: c, Reader: k8s, Druid: newDruid(), Revision: operatorRevision, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Clock: clock.RealClock{}, Latches: datastore.NewLatches(), Store: managerStore}
+	return &datastore.Reconciler{Client: c, Reader: k8s, Druid: newDruid(), Places: &rehearsal.Places{}, Revision: operatorRevision, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Clock: clock.RealClock{}, Latches: datastore.NewLatches(), Store: managerStore}
 }
 
 func ahead(r *datastore.Reconciler, by time.Duration) *datastore.Reconciler {
@@ -1273,7 +1274,13 @@ func TestAHeldPassAtANewGenerationReportsTheQuorumAtTheGenerationItDescribes(t *
 	create(t, credentials(credentialsNamespace))
 	createClass(t, fullClass("held-generation", credentialsNamespace))
 	heldTenant(t, ns, cp, "held-generation", nil)
-	setEtcdStatus(t, ns, cp, druidtest.BackupReady(druidv1alpha1.ConditionTrue, "BackupSucceeded", "Snapshot backup succeeded"))
+	saved := func(at time.Time) {
+		t.Helper()
+		if err := druidtest.SnapshotLeases(t.Context(), k8s, ns, cp, new(at), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved(time.Now())
 	r := operatorAt(unpaused(k8s), revision)
 	mustPass(t, r, ns, cp)
 	setHighAvailability(t, ns, cp, lodiav1alpha1.HighAvailability{FailureTolerance: "Node"})
@@ -1282,22 +1289,24 @@ func TestAHeldPassAtANewGenerationReportsTheQuorumAtTheGenerationItDescribes(t *
 	check := func(conditionType string, status metav1.ConditionStatus, reason, message string) {
 		t.Helper()
 		c := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, conditionType)
-		if c == nil || c.Status != status || c.Reason != reason || c.Message != message || c.ObservedGeneration != 1 {
-			t.Errorf("%s is %+v, want %s %s %q at generation 1 while the ControlPlane is at %d", conditionType, c, status, reason, message, generation)
+		if c == nil || c.Status != status || c.Reason != reason || !strings.Contains(c.Message, message) || c.ObservedGeneration != 1 {
+			t.Errorf("%s is %+v, want %s %s with %q at generation 1 while the ControlPlane is at %d", conditionType, c, status, reason, message, generation)
 		}
 	}
-	setEtcdStatus(t, ns, cp, druidtest.Members(1, 0), druidtest.BackupReady(druidv1alpha1.ConditionFalse, "BackupFailed", "Stale snapshot leases"))
+	setEtcdStatus(t, ns, cp, druidtest.Members(1, 0))
+	saved(time.Now().Add(-time.Hour))
 	mustPass(t, r, ns, cp)
 	check(lodiav1alpha1.ConditionDatastoreReady, metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "Etcd "+cp+"-etcd has 0 of 1 members ready")
-	check(lodiav1alpha1.ConditionBackupReady, metav1.ConditionFalse, lodiav1alpha1.ReasonBackupFailed, "etcd-druid reports of Etcd "+cp+"-etcd: Stale snapshot leases")
+	check(lodiav1alpha1.ConditionBackupReady, metav1.ConditionFalse, lodiav1alpha1.ReasonBackupFailed, "nothing was saved at ")
 	if etcd := getEtcd(t, ns, cp); etcd.Spec.Replicas != 1 {
 		t.Errorf("a held pass gave the Etcd %d members", etcd.Spec.Replicas)
 	}
 
-	setEtcdStatus(t, ns, cp, druidtest.BackupReady(druidv1alpha1.ConditionTrue, "BackupSucceeded", "Snapshot backup succeeded"))
+	setEtcdStatus(t, ns, cp)
+	saved(time.Now())
 	mustPass(t, r, ns, cp)
 	check(lodiav1alpha1.ConditionDatastoreReady, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "Etcd "+cp+"-etcd has quorum, 1 of 1 members ready")
-	check(lodiav1alpha1.ConditionBackupReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, "etcd-druid reports of Etcd "+cp+"-etcd: Snapshot backup succeeded")
+	check(lodiav1alpha1.ConditionBackupReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, "snapshots are saved at ")
 
 	grant(t, getControlPlane(t, ns, cp), revision)
 	mustPass(t, r, ns, cp)

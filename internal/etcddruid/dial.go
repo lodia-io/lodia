@@ -27,11 +27,10 @@ type Client struct {
 	Certificate string
 }
 
-// Client is nil without client TLS.
-func (s *Store) Client() *Client {
+func (s *Store) Client() (*Client, error) {
 	refs := s.etcd.Spec.Etcd.ClientUrlTLS
 	if refs == nil {
-		return nil
+		return nil, fmt.Errorf("no client TLS in Etcd %s", s.etcd.Name)
 	}
 	host, port := clientEndpoint(s.etcd)
 	return &Client{
@@ -39,13 +38,13 @@ func (s *Store) Client() *Client {
 		CASecret:    refs.TLSCASecretRef.Name,
 		CAKey:       ptr.Deref(refs.TLSCASecretRef.DataKey, lodiav1alpha1.CACertKey),
 		Certificate: refs.ClientTLSSecretRef.Name,
-	}
+	}, nil
 }
 
 func (e *Engine) Dial(ctx context.Context, reader client.Reader, s *Store) (*clientv3.Client, error) {
-	names := s.Client()
-	if names == nil {
-		return nil, fmt.Errorf("no client TLS in Etcd %s", s.etcd.Name)
+	names, err := s.Client()
+	if err != nil {
+		return nil, err
 	}
 	read := func(name string) (*corev1.Secret, error) {
 		secret := &corev1.Secret{}

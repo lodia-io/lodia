@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	clientv3 "go.etcd.io/etcd/client/v3"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -49,6 +50,7 @@ import (
 	"go.lodia.io/lodia/internal/live"
 	"go.lodia.io/lodia/internal/objectstore"
 	"go.lodia.io/lodia/internal/ownership"
+	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/statusapply"
 )
@@ -77,6 +79,11 @@ type Reconciler struct {
 	Clock      clock.PassiveClock
 	Latches    *Latches
 	Store      Store
+	// Places are the backup reconciler's, too.
+	Places        *rehearsal.Places
+	OperatorImage string
+	// Sample gives the size of the database that a rehearsal restores, if the etcd was sampled.
+	Sample func(key types.NamespacedName, uid types.UID) (EtcdSample, bool)
 }
 
 type Store interface {
@@ -111,6 +118,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 		Owns(&networkingv1.NetworkPolicy{}, builder.WithPredicates(etcdPolicy)).
 		Owns(r.Druid.CopyTaskObject()).
 		Owns(r.Druid.SnapshotTaskObject()).
+		Owns(&batchv1.Job{}).
 		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(controlPlaneOf), builder.WithPredicates(predicate.Or(certificates, backupCopy, caBundle))).
 		Watches(&lodiav1alpha1.DatastoreClass{}, handler.EnqueueRequestsFromMapFunc(r.controlPlanesUsing)).
 		Watches(&lodiav1alpha1.Backup{}, handler.EnqueueRequestsFromMapFunc(restore.RestoresOf(r.Client))).
@@ -154,7 +162,7 @@ func (r *Reconciler) controlPlanesUsing(ctx context.Context, class client.Object
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=list;patch;delete
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
-// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=list
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
@@ -235,10 +243,12 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		}
 		err = errors.Join(err, policyErr)
 	}
-	ready, backup := out.tried.on(out.condition), r.backupReady(out.etcd)
+	ready := out.tried.on(out.condition)
 	if out.tried != nil {
 		err = errors.Join(err, out.tried.refusals)
 	}
+	backup, wake, backupErr := r.backupReady(ctx, cp, out.etcd, ready.Status == metav1.ConditionTrue)
+	err = errors.Join(err, backupErr)
 	if r.held(cp) {
 		ready.ObservedGeneration, backup.ObservedGeneration = statusapply.Described(cp, ready.Type), statusapply.Described(cp, backup.Type)
 	}
@@ -254,7 +264,7 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		}
 		return ctrl.Result{}, errors.Join(err, statusErr)
 	}
-	return ctrl.Result{RequeueAfter: out.requeueAfter}, nil
+	return ctrl.Result{RequeueAfter: sooner(out.requeueAfter, wake)}, nil
 }
 
 // lock is what every status apply of a pass carries.
@@ -1136,13 +1146,6 @@ func unrecordable(location lodiav1alpha1.SnapshotLocation) string {
 		why = append(why, "its endpoint is longer than 512 characters")
 	}
 	return strings.Join(why, ", ")
-}
-
-func (r *Reconciler) backupReady(etcd *etcddruid.Store) metav1.Condition {
-	if _, why := snapshots(etcd); why != "" {
-		return metav1.Condition{Type: lodiav1alpha1.ConditionBackupReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonStoreUnsupported, Message: why}
-	}
-	return r.Druid.BackupReady(etcd)
 }
 
 // applyStatus writes both conditions and every field each time, since an apply that leaves one out removes it.

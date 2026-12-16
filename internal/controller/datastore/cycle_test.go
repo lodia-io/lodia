@@ -1,0 +1,768 @@
+// Copyright 2026 The Lodia Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package datastore_test
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	clientv3 "go.etcd.io/etcd/client/v3"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
+	clocktesting "k8s.io/utils/clock/testing"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/controller/datastore"
+	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/etcddruid/druidtest"
+	"go.lodia.io/lodia/internal/rehearsal"
+	"go.lodia.io/lodia/internal/testenv"
+	"go.lodia.io/lodia/internal/testetcd"
+)
+
+const (
+	expected = 15 * time.Minute
+	day      = 24 * time.Hour
+)
+
+type daily struct {
+	*source
+	r        *datastore.Reconciler
+	now      *clocktesting.FakePassiveClock
+	rendered *batchv1.Job
+}
+
+func newDaily(t *testing.T, etcd *testetcd.Config) *daily {
+	t.Helper()
+	d := &daily{source: newSource(t, etcd, nil), now: clocktesting.NewFakePassiveClock(time.Now().Truncate(time.Second))}
+	pause(t, d.ns, sourceName)
+	d.r = operatorAt(d.client(interceptor.Funcs{}), revision)
+	d.r.Reader, d.r.EtcdClient, d.r.Sample, d.r.OperatorImage = readsJobsIn{Reader: k8s, ns: d.ns}, d.dial, d.sampled, operatorImage
+	d.r.Clock, d.r.Places = d.now, &rehearsal.Places{Max: 4}
+	return d
+}
+
+func (d *daily) client(funcs interceptor.Funcs) client.WithWatch {
+	return interceptor.NewClient(interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			return jobsIn{Client: c, ns: d.ns}.List(ctx, list, opts...)
+		},
+	}), funcs)
+}
+
+func (d *daily) with(funcs interceptor.Funcs) *datastore.Reconciler {
+	r := *d.r
+	r.Client = d.client(funcs)
+	return &r
+}
+
+func (d *daily) pass(t *testing.T) ctrl.Result {
+	t.Helper()
+	return mustPass(t, d.r, d.ns, sourceName)
+}
+
+func (d *daily) save(t *testing.T) {
+	t.Helper()
+	if err := druidtest.SnapshotLeases(t.Context(), k8s, d.ns, sourceName, nil, new(d.now.Now())); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (d *daily) after(t *testing.T, by time.Duration) ctrl.Result {
+	t.Helper()
+	d.now.SetTime(d.now.Now().Add(by))
+	d.save(t)
+	return d.pass(t)
+}
+
+func (d *daily) jobs(t *testing.T) []batchv1.Job {
+	t.Helper()
+	jobs := &batchv1.JobList{}
+	if err := k8s.List(t.Context(), jobs, client.InNamespace(d.ns)); err != nil {
+		t.Fatal(err)
+	}
+	jobs.Items = slices.DeleteFunc(jobs.Items, func(j batchv1.Job) bool { return !j.DeletionTimestamp.IsZero() })
+	slices.SortFunc(jobs.Items, func(a, b batchv1.Job) int { return strings.Compare(b.Name, a.Name) })
+	return jobs.Items
+}
+
+func (d *daily) only(t *testing.T) *batchv1.Job {
+	t.Helper()
+	jobs := d.jobs(t)
+	if len(jobs) != 1 {
+		t.Fatalf("%d Jobs, want one: %v", len(jobs), names(jobs))
+	}
+	return &jobs[0]
+}
+
+func names(jobs []batchv1.Job) []string {
+	var out []string
+	for _, job := range jobs {
+		out = append(out, job.Name)
+	}
+	return out
+}
+
+func (d *daily) backupReady(t *testing.T) metav1.Condition {
+	t.Helper()
+	c := meta.FindStatusCondition(getControlPlane(t, d.ns, sourceName).Status.Conditions, lodiav1alpha1.ConditionBackupReady)
+	if c == nil {
+		t.Fatal("no BackupReady")
+	}
+	return *c
+}
+
+func (d *daily) says(t *testing.T, status metav1.ConditionStatus, reason string, parts ...string) {
+	t.Helper()
+	c := d.backupReady(t)
+	missing := slices.DeleteFunc(slices.Clone(parts), func(part string) bool { return strings.Contains(c.Message, part) })
+	if c.Status != status || c.Reason != reason || len(missing) > 0 {
+		t.Fatalf("BackupReady is %s/%s %q, want %s/%s with %q", c.Status, c.Reason, c.Message, status, reason, missing)
+	}
+}
+
+func (d *daily) place() string {
+	return "S3 https://s3.example.test lodia-backups/prod/"
+}
+
+func (d *daily) marks(t *testing.T) (string, int64) {
+	t.Helper()
+	response, err := d.etcd.Client.Get(t.Context(), "/lodia.io/", clientv3.WithPrefix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Kvs) != 1 || string(response.Kvs[0].Key) != "/lodia.io/rehearsal" {
+		t.Fatalf("the etcd holds %v under /lodia.io/, want the mark alone", response.Kvs)
+	}
+	return string(response.Kvs[0].Value), response.Kvs[0].ModRevision
+}
+
+func (d *daily) complete(t *testing.T, job *batchv1.Job) {
+	t.Helper()
+	endJob(t, job, batchv1.JobComplete, podEnd{"check", 0, "everything came back"})
+	d.pass(t)
+}
+
+type past struct {
+	minutes     int
+	answer      rehearsal.Answer
+	marked, at  time.Duration
+	place       string
+	credentials string
+	certificate string
+	running     bool
+}
+
+func (d *daily) had(t *testing.T, p past) *batchv1.Job {
+	t.Helper()
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("src-rehearsal-%d", d.now.Now().Unix()/60-int64(p.minutes)), Namespace: d.ns, Labels: d.rendered.Labels, OwnerReferences: d.rendered.OwnerReferences, Annotations: maps.Clone(d.rendered.Annotations)},
+		Spec:       *d.rendered.Spec.DeepCopy(),
+	}
+	job.Spec.Selector, job.Spec.Template.Labels, job.Spec.Suspend = nil, d.rendered.Labels, new(!p.running)
+	job.Annotations["lodia.io/rehearsal-marked"] = d.now.Now().Add(-p.marked).UTC().Format(time.RFC3339)
+	for key, value := range map[string]string{
+		"lodia.io/rehearsal-place": p.place, "lodia.io/rehearsal-credentials": p.credentials, rehearsal.AnswerAnnotation: string(p.answer),
+	} {
+		if value != "" {
+			job.Annotations[key] = value
+		}
+	}
+	if p.running {
+		job.Annotations[rehearsal.ResumedAnnotation] = d.now.Now().UTC().Format(time.RFC3339)
+	}
+	if p.answer != "" {
+		job.Annotations[rehearsal.AnsweredAnnotation] = d.now.Now().Add(-p.at).UTC().Format(time.RFC3339)
+		job.Annotations[rehearsal.WordsAnnotation] = "the words of " + string(p.answer)
+	}
+	for i := range job.Spec.Template.Spec.Volumes {
+		if v := &job.Spec.Template.Spec.Volumes[i]; v.Secret != nil && v.Secret.SecretName == rehearsal.Certificate(d.rendered) {
+			v.Secret.SecretName = cmp.Or(p.certificate, v.Secret.SecretName)
+		}
+	}
+	create(t, job)
+	return job
+}
+
+func (d *daily) fresh(t *testing.T) {
+	t.Helper()
+	if d.rendered == nil {
+		d.save(t)
+		d.pass(t)
+		d.rendered = d.only(t)
+	}
+	for _, job := range d.jobs(t) {
+		if err := k8s.Delete(t.Context(), &job, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func (d *daily) setBackupReady(t *testing.T, status metav1.ConditionStatus, reason string, since time.Duration) {
+	t.Helper()
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		cp := getControlPlane(t, d.ns, sourceName)
+		c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionBackupReady)
+		c.Status, c.Reason, c.LastTransitionTime = status, reason, metav1.NewTime(d.now.Now().Add(-since))
+		return k8s.Status().Update(t.Context(), cp)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTheSnapshotsAreRestoredEveryDay(t *testing.T) {
+	t.Parallel()
+	d := newDaily(t, nil)
+	paused := *d.r
+	paused.Client = k8s
+	mustPass(t, &paused, d.ns, sourceName)
+	if jobs := d.jobs(t); len(jobs) != 0 {
+		t.Fatalf("a paused ControlPlane got %v", names(jobs))
+	}
+
+	if result := d.pass(t); result.RequeueAfter != time.Minute {
+		t.Errorf("a pass without a snapshot Lease asks for the next in %s, want a minute", result.RequeueAfter)
+	}
+	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotsPending, "Etcd src-etcd has no snapshot Lease yet")
+	marked := d.now.Now()
+	job := d.only(t)
+	ownedBy := metav1.OwnerReference{APIVersion: "lodia.io/v1alpha1", Kind: "ControlPlane", Name: sourceName, UID: d.uid, Controller: new(true), BlockOwnerDeletion: new(true)}
+	if want := fmt.Sprintf("src-rehearsal-%d", marked.Unix()/60); job.Name != want || !ptr.Deref(job.Spec.Suspend, false) || len(job.OwnerReferences) != 1 || job.OwnerReferences[0].String() != ownedBy.String() {
+		t.Errorf("Job %s is suspended %v and owned by %v, want %s suspended and owned by %v", job.Name, job.Spec.Suspend, job.OwnerReferences, want, ownedBy)
+	}
+	pod := job.Spec.Template.Spec
+	if disk := pod.Containers[0].Resources.Requests[corev1.ResourceEphemeralStorage]; disk.Value() != 50<<20 || !slices.ContainsFunc(pod.InitContainers, func(c corev1.Container) bool { return c.Image == operatorImage }) {
+		t.Errorf("the pod asks for a disk of %s and its init containers are %v, want the sample's 50Mi and one of %s", disk.String(), pod.InitContainers, operatorImage)
+	}
+	if value, _ := d.marks(t); value != string(job.UID) {
+		t.Errorf("the mark is %q, want the Job's UID %s", value, job.UID)
+	}
+
+	if err := druidtest.SnapshotLeases(t.Context(), k8s, d.ns, sourceName, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if result := d.pass(t); result.RequeueAfter != time.Minute {
+		t.Errorf("a pass before the first snapshot asks for the next in %s, want a minute", result.RequeueAfter)
+	}
+	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotsPending, "nothing is saved at "+d.place(), "yet, and the first snapshot is due by ")
+
+	if result := d.after(t, 0); result.RequeueAfter != expected {
+		t.Errorf("a pass after the mark asks for the next in %s, want %s", result.RequeueAfter, expected)
+	}
+	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "no restore of the snapshots at "+d.place(),
+		fmt.Sprintf("Job %s put its mark at %s, and restores them once a snapshot has to hold it, at %s", job.Name, marked.UTC().Format(time.RFC3339), marked.Add(expected).UTC().Format(time.RFC3339)))
+	if result := d.after(t, expected-time.Second); result.RequeueAfter != time.Second || !ptr.Deref(d.only(t).Spec.Suspend, false) {
+		t.Errorf("a second before a snapshot has to hold the mark a pass asks for the next in %s and leaves the Job suspended %v, want 1s and true", result.RequeueAfter, d.only(t).Spec.Suspend)
+	}
+	d.after(t, time.Second)
+	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "Job "+job.Name+" restores them, and waits for the Job controller to start it")
+	if resumed := d.only(t); ptr.Deref(resumed.Spec.Suspend, true) {
+		t.Fatal("the Job is still suspended once a snapshot has to hold its mark")
+	}
+	d.complete(t, job)
+	d.says(t, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, fmt.Sprintf("Job %s restored the snapshots at %s", job.Name, d.place()), ": everything came back")
+
+	version := getControlPlane(t, d.ns, sourceName).ResourceVersion
+	d.now.SetTime(marked.Add(day - time.Second))
+	if result := d.after(t, 0); result.RequeueAfter != time.Second || d.only(t).UID != job.UID {
+		t.Errorf("a second before its day ends a pass asks for the next in %s and leaves %v, want 1s and the Job %s", result.RequeueAfter, names(d.jobs(t)), job.Name)
+	}
+	if value, _ := d.marks(t); value != string(job.UID) {
+		t.Errorf("the mark changed to %q before the next rehearsal", value)
+	}
+	d.after(t, time.Second)
+	d.after(t, expected)
+	jobs := d.jobs(t)
+	if len(jobs) != 2 || jobs[1].UID != job.UID || ptr.Deref(jobs[0].Spec.Suspend, true) {
+		t.Fatalf("a day after its mark there are %v, want %s and another that runs", names(jobs), job.Name)
+	}
+	if now := getControlPlane(t, d.ns, sourceName).ResourceVersion; now != version {
+		t.Errorf("a ControlPlane whose snapshots came back was written again at %s, before the next answer: %s", now, d.backupReady(t).Message)
+	}
+	d.complete(t, &jobs[0])
+	d.says(t, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, "Job "+jobs[0].Name+" restored")
+	if last := d.only(t); last.UID != jobs[0].UID {
+		t.Errorf("the Job %s stays, want the one that answered last, %s", last.Name, jobs[0].Name)
+	}
+}
+
+func TestWhatIsKnownOfTheSnapshots(t *testing.T) {
+	t.Parallel()
+	d := newDaily(t, nil)
+	const late = 2*expected + 48*time.Hour
+	for _, row := range []struct {
+		name   string
+		jobs   []past
+		was    metav1.ConditionStatus
+		why    string
+		since  time.Duration
+		saved  time.Duration
+		status metav1.ConditionStatus
+		reason string
+		parts  []string
+		wake   time.Duration
+	}{
+		{"nothing saved for too long, beside a restore that succeeded", []past{{answer: rehearsal.Proven, marked: time.Hour}}, "", "", 0, expected, metav1.ConditionFalse, lodiav1alpha1.ReasonBackupFailed,
+			[]string{"nothing was saved at " + d.place(), "the log of container backup-restore in the pods of StatefulSet src-etcd says why"}, 0},
+		{"nothing saved, a second before that", []past{{answer: rehearsal.Proven, marked: time.Hour}}, "", "", 0, expected - time.Second, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, nil, time.Second},
+		{"a restore that failed", []past{{answer: rehearsal.Failed, marked: time.Hour}}, "", "", 0, 0, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed,
+			[]string{"the words of failed; a new Backup takes a full snapshot, and deleting Job src-rehearsal-", " then starts the next rehearsal at once"}, 0},
+		{"a failure, and then no answer", []past{{answer: rehearsal.None, marked: time.Hour}, {minutes: 9, answer: rehearsal.Failed, marked: 3 * time.Hour}}, "", "", 0, 0, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed,
+			[]string{"the words of failed; Job src-rehearsal-", "ended without an answer: the words of none"}, 0},
+		{"a success, and then no answer", []past{{answer: rehearsal.None, marked: time.Hour}, {minutes: 9, answer: rehearsal.Proven, marked: 26 * time.Hour}}, "", "", 0, 0, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded,
+			[]string{"the words of proven; Job src-rehearsal-", "ended without an answer: the words of none; the next one starts after "}, 0},
+		{"a success two days too old", []past{{answer: rehearsal.None, marked: time.Hour}, {minutes: 9, answer: rehearsal.Proven, marked: late}}, "", "", 0, 0, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed,
+			[]string{"has succeeded since Job src-rehearsal-", "ended without an answer: the words of none", "a new Backup takes a full snapshot"}, 0},
+		{"a success a second younger", []past{{answer: rehearsal.None, marked: time.Hour}, {minutes: 9, answer: rehearsal.Proven, marked: late - time.Second}}, "", "", 0, 0, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, nil, time.Second},
+		{"a success from another place", []past{{minutes: 9, answer: rehearsal.Proven, marked: time.Hour, place: "S3 elsewhere"}}, "", "", 0, 0, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, nil, 0},
+		{"a failure whose Job is gone", nil, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed, time.Hour, 0, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed,
+			[]string{"no restore of the snapshots at " + d.place(), "has succeeded yet: Job src-rehearsal-"}, 0},
+		{"snapshots that were late", nil, metav1.ConditionFalse, lodiav1alpha1.ReasonBackupFailed, time.Hour, 0, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, nil, 0},
+		{"no answer for two days", nil, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, late, 0, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed, []string{"has succeeded yet: Job src-rehearsal-"}, 0},
+		{"no answer for a second less", nil, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, late - time.Second, 0, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, nil, time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d.fresh(t)
+			for _, job := range row.jobs {
+				d.had(t, job)
+			}
+			d.setBackupReady(t, cmp.Or(row.was, metav1.ConditionTrue), cmp.Or(row.why, lodiav1alpha1.ReasonBackupSucceeded), row.since)
+			if err := druidtest.SnapshotLeases(t.Context(), k8s, d.ns, sourceName, nil, new(d.now.Now().Add(-row.saved))); err != nil {
+				t.Fatal(err)
+			}
+			result := d.pass(t)
+			d.says(t, row.status, row.reason, row.parts...)
+			if row.wake != 0 && result.RequeueAfter != row.wake {
+				t.Errorf("a second before its bound a pass asks for the next in %s", result.RequeueAfter)
+			}
+		})
+	}
+}
+
+func TestWhenTheNextRehearsalStarts(t *testing.T) {
+	t.Parallel()
+	d := newDaily(t, nil)
+	for _, row := range []struct {
+		name string
+		last past
+		next bool
+	}{
+		{"proven, a day after its mark", past{answer: rehearsal.Proven, marked: day, at: time.Hour}, true},
+		{"proven, a second earlier", past{answer: rehearsal.Proven, marked: day - time.Second, at: time.Hour}, false},
+		{"failed, an hour after its answer", past{answer: rehearsal.Failed, marked: 2 * time.Hour, at: time.Hour}, true},
+		{"failed, a second earlier", past{answer: rehearsal.Failed, marked: 2 * time.Hour, at: time.Hour - time.Second}, false},
+		{"none, an hour after its answer", past{answer: rehearsal.None, marked: 2 * time.Hour, at: time.Hour}, true},
+		{"none, a second earlier", past{answer: rehearsal.None, marked: 2 * time.Hour, at: time.Hour - time.Second}, false},
+		{"another place, suspended", past{place: "S3 elsewhere"}, true},
+		{"another place, running", past{place: "S3 elsewhere", running: true}, true},
+		{"another place, proven", past{place: "S3 elsewhere", answer: rehearsal.Proven, marked: time.Hour}, true},
+		{"other credentials, suspended", past{credentials: "1"}, false},
+		{"other credentials, running", past{credentials: "1", running: true}, false},
+		{"other credentials, proven", past{credentials: "1", answer: rehearsal.Proven, marked: time.Hour}, true},
+		{"other credentials, failed", past{credentials: "1", answer: rehearsal.Failed, marked: time.Hour}, true},
+		{"another certificate, suspended", past{certificate: "other"}, true},
+		{"another certificate, running", past{certificate: "other", running: true}, false},
+		{"another certificate, proven", past{certificate: "other", answer: rehearsal.Proven, marked: time.Hour}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d.fresh(t)
+			row.last.minutes = 1
+			last := d.had(t, row.last)
+			d.save(t)
+			d.pass(t)
+			newest := d.jobs(t)[0]
+			if started := newest.UID != last.UID; started != row.next {
+				t.Fatalf("after a pass there are %v, started another is %t, want %t", names(d.jobs(t)), started, row.next)
+			}
+			if !row.next {
+				return
+			}
+			if value, _ := d.marks(t); value != string(newest.UID) {
+				t.Errorf("the mark is %q, want that of the next Job %s", value, newest.UID)
+			}
+			credentials := &corev1.Secret{}
+			if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: d.ns, Name: "src-etcd-backup"}, credentials); err != nil {
+				t.Fatal(err)
+			}
+			if got := newest.Annotations["lodia.io/rehearsal-credentials"]; got != credentials.ResourceVersion || rehearsal.Certificate(&newest) != rehearsal.Certificate(d.rendered) {
+				t.Errorf("the next Job has the credentials of resourceVersion %q and the certificate %s, want today's %s and %s", got, rehearsal.Certificate(&newest), credentials.ResourceVersion, rehearsal.Certificate(d.rendered))
+			}
+		})
+	}
+}
+
+func TestWhichJobsStay(t *testing.T) {
+	t.Parallel()
+	d := newDaily(t, nil)
+	d.fresh(t)
+	proven := d.had(t, past{minutes: 300, answer: rehearsal.Proven, marked: 30 * time.Hour})
+	d.had(t, past{minutes: 400, answer: rehearsal.Failed, marked: 40 * time.Hour})
+	d.had(t, past{minutes: 200, answer: rehearsal.Failed, place: "S3 elsewhere"})
+	d.had(t, past{minutes: 100, running: true})
+	newest := d.had(t, past{minutes: 10, answer: rehearsal.None, marked: time.Hour})
+	backup := createBackup(t, d.ns, "beside", nil)
+	theirs := d.rendered.DeepCopy()
+	theirs = &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: task(backup.UID), Namespace: d.ns, Labels: theirs.Labels, Annotations: provenElsewhere,
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(backup, lodiav1alpha1.GroupVersion.WithKind("Backup"))},
+		},
+		Spec: theirs.Spec,
+	}
+	theirs.Spec.Selector, theirs.Spec.Template.Labels = nil, theirs.Labels
+	create(t, theirs)
+	stay := func(what string, want ...string) {
+		t.Helper()
+		slices.Sort(want)
+		if got := slices.Sorted(slices.Values(names(d.jobs(t)))); !slices.Equal(got, want) {
+			t.Errorf("%s: %v stay, want %v", what, got, want)
+		}
+	}
+
+	d.save(t)
+	d.pass(t)
+	stay("beside an answer none", proven.Name, newest.Name, theirs.Name)
+
+	d.r.Places = &rehearsal.Places{}
+	d.pass(t)
+	stay("with rehearsals off", theirs.Name)
+	d.says(t, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, "snapshots are saved at "+d.place(), "no restore of them is rehearsed: fleet.maxConcurrentRestoreRehearsals is 0")
+
+	d.r.Places = &rehearsal.Places{Max: 4}
+	d.pass(t)
+	stay("with rehearsals on again", fmt.Sprintf("src-rehearsal-%d", d.now.Now().Unix()/60), theirs.Name)
+	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "put its mark at")
+}
+
+func TestAJobWaitsWhileNothingIsSaved(t *testing.T) {
+	t.Parallel()
+	d := newDaily(t, nil)
+	d.fresh(t)
+	job := d.had(t, past{minutes: 60, marked: time.Hour})
+	suspended := func(why string) {
+		t.Helper()
+		if !ptr.Deref(d.only(t).Spec.Suspend, false) {
+			t.Fatalf("the Job was resumed while %s", why)
+		}
+	}
+	if err := druidtest.SnapshotLeases(t.Context(), k8s, d.ns, sourceName, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	d.pass(t)
+	suspended("nothing is saved")
+	if err := druidtest.SnapshotLeases(t.Context(), k8s, d.ns, sourceName, new(d.now.Now().Add(-expected)), nil); err != nil {
+		t.Fatal(err)
+	}
+	if result := d.pass(t); result.RequeueAfter != time.Minute {
+		t.Errorf("a pass while the snapshots are late asks for the next in %s, want a minute", result.RequeueAfter)
+	}
+	suspended("the snapshots are late")
+	d.says(t, metav1.ConditionFalse, lodiav1alpha1.ReasonBackupFailed, "since "+d.now.Now().Add(-expected).UTC().Format(time.RFC3339))
+	d.after(t, 0)
+	if got := d.only(t); got.UID != job.UID || ptr.Deref(got.Spec.Suspend, true) {
+		t.Errorf("once a snapshot is saved there is Job %s, suspended %v, want %s resumed", got.Name, got.Spec.Suspend, job.Name)
+	}
+}
+
+func TestARehearsalWaitsForItsPlace(t *testing.T) {
+	t.Parallel()
+	d := newDaily(t, nil)
+	d.fresh(t)
+	d.r.Places = &rehearsal.Places{Max: 1}
+	elsewhere := func(name string, suspended bool) {
+		t.Helper()
+		create(t, &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: d.ns, Labels: rehearsal.Labels("other")},
+			Spec: batchv1.JobSpec{Suspend: new(suspended), Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+				RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{Name: "other", Image: "other"}},
+			}}},
+		})
+	}
+	elsewhere("running", false)
+	for i := range 13 {
+		elsewhere(fmt.Sprintf("waiting-%d", i), true)
+	}
+	job := d.had(t, past{marked: time.Hour})
+	if result := d.after(t, 0); result.RequeueAfter != 70*time.Second {
+		t.Errorf("one of 14 that wait for a place asks for the next pass in %s, want 70s", result.RequeueAfter)
+	}
+	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "Job "+job.Name+" waits for a place: fleet.maxConcurrentRestoreRehearsals is 1")
+	if err := k8s.DeleteAllOf(t.Context(), &batchv1.Job{}, client.InNamespace(d.ns), client.MatchingLabels(rehearsal.Labels("other")), client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil {
+		t.Fatal(err)
+	}
+	d.pass(t)
+	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "waits for the Job controller to start it")
+}
+
+var errInjected = errors.New("injected: the API server went away")
+
+func TestACrashBetweenAnyTwoStepsLosesNone(t *testing.T) {
+	t.Parallel()
+	d := newDaily(t, nil)
+	d.save(t)
+	d.setBackupReady(t, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, 0)
+	was := d.backupReady(t)
+	crash := func(what string, r *datastore.Reconciler, want error) {
+		t.Helper()
+		if _, err := passOf(t, r, d.ns, sourceName); !errors.Is(err, want) {
+			t.Fatalf("%s: the pass returned %v, want %v", what, err, want)
+		}
+		if is := d.backupReady(t); is != was {
+			t.Errorf("%s: BackupReady is %+v, want it as it was, %+v", what, is, was)
+		}
+	}
+	lost := func(times int) interceptor.Funcs {
+		return interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if _, ok := obj.(*batchv1.Job); ok {
+				if times--; times < 0 {
+					return errInjected
+				}
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		}}
+	}
+
+	away := *d.r
+	away.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) { return nil, errUnanswered }
+	crash("after the Job", &away, errUnanswered)
+	job := d.only(t)
+	if job.Annotations["lodia.io/rehearsal-marked"] != "" {
+		t.Fatalf("a Job whose mark was never put says %v", job.Annotations)
+	}
+
+	crash("after the mark", d.with(lost(0)), errInjected)
+	value, revision := d.marks(t)
+	d.now.SetTime(d.now.Now().Add(time.Minute))
+	marked := d.now.Now()
+	d.after(t, 0)
+	if again, at := d.marks(t); value != string(job.UID) || again != value || at != revision {
+		t.Errorf("the mark is %q of revision %d after the next pass, want %s of %d still", again, at, job.UID, revision)
+	}
+	if got := d.only(t).Annotations["lodia.io/rehearsal-marked"]; got != marked.UTC().Format(time.RFC3339Nano) {
+		t.Errorf("the Job says that its mark was there at %s, want the pass that read it, %s", got, marked.UTC())
+	}
+	was = d.backupReady(t)
+
+	d.now.SetTime(marked.Add(expected))
+	d.save(t)
+	unread := *d.r
+	unread.Reader = unreadableJobs{d.r.Reader}
+	crash("after the resumption", &unread, errJobUnread)
+	resumed := d.only(t)
+	if ptr.Deref(resumed.Spec.Suspend, true) {
+		t.Fatal("the Job is suspended after the pass that resumed it")
+	}
+	endJob(t, resumed, batchv1.JobComplete, podEnd{"check", 0, "everything came back"})
+	crash("after the Job's end", d.with(lost(0)), errInjected)
+	d.pass(t)
+	d.says(t, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, "Job "+job.Name+" restored")
+	if last := d.only(t); last.UID != job.UID {
+		t.Errorf("Job %s answered, want the first, %s", last.Name, job.Name)
+	}
+}
+
+func TestAPassOnAStaleCacheEndsInALaterOne(t *testing.T) {
+	t.Parallel()
+	d := newDaily(t, nil)
+	d.save(t)
+	d.pass(t)
+	was, job, marked := d.backupReady(t), d.only(t), d.now.Now()
+	ends := func(what string, r *datastore.Reconciler, want time.Duration) {
+		t.Helper()
+		if result := mustPass(t, r, d.ns, sourceName); result.RequeueAfter != want {
+			t.Errorf("%s: the pass asks for the next in %s, want %s", what, result.RequeueAfter, want)
+		}
+		if is := d.backupReady(t); is != was {
+			t.Errorf("%s: BackupReady is %+v, want it as it was, %+v", what, is, was)
+		}
+		if got := d.only(t); got.UID != job.UID || got.ResourceVersion != job.ResourceVersion {
+			t.Errorf("%s: Job %s changed to %s of resourceVersion %s", what, job.Name, got.Name, got.ResourceVersion)
+		}
+	}
+	d.now.SetTime(time.Unix(d.now.Now().Unix()/60*60+20, 0))
+	ends("a cache without the Job", d.with(interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		if _, ok := list.(*batchv1.JobList); ok {
+			return nil
+		}
+		return c.List(ctx, list, opts...)
+	}}), 40*time.Second)
+
+	d.now.SetTime(marked.Add(expected))
+	d.save(t)
+	stale := func(edit func(*batchv1.Job)) *datastore.Reconciler {
+		return d.with(interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			err := c.List(ctx, list, opts...)
+			if jobs, ok := list.(*batchv1.JobList); ok {
+				for i := range jobs.Items {
+					edit(&jobs.Items[i])
+				}
+			}
+			return err
+		}})
+	}
+	ends("a cache with an earlier version of the Job", stale(func(j *batchv1.Job) { j.ResourceVersion = "1" }), time.Second)
+	ends("a cache with a Job that is gone", stale(func(j *batchv1.Job) { j.Name += "0" }), time.Second)
+}
+
+func TestAnEtcdWithoutSpaceRefusesTheMark(t *testing.T) {
+	t.Parallel()
+	d := newDaily(t, &testetcd.Config{QuotaBackendBytes: 1 << 20})
+	for i := 0; ; i++ {
+		if _, err := d.etcd.Put(t.Context(), fmt.Sprintf("/filler/%d", i), strings.Repeat("x", 256<<10)); err != nil {
+			break
+		}
+	}
+	if result := d.after(t, 0); result.RequeueAfter != time.Minute {
+		t.Errorf("a pass whose mark was refused asks for the next in %s, want a minute", result.RequeueAfter)
+	}
+	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing,
+		"the etcd refuses the mark of Job "+d.only(t).Name, "etcdserver: mvcc: database space exceeded; see https://docs.lodia.io/runbooks/etcd-full/")
+}
+
+func TestARefusedJobIsSaidBesideTheLastAnswer(t *testing.T) {
+	t.Parallel()
+	d := newDaily(t, nil)
+	d.fresh(t)
+	proven := d.had(t, past{minutes: 1, answer: rehearsal.Proven, marked: day})
+	quota := &corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Name: "jobs", Namespace: d.ns}, Spec: corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{"count/jobs.batch": resource.MustParse("1")}}}
+	create(t, quota)
+	quota.Status = corev1.ResourceQuotaStatus{Hard: quota.Spec.Hard, Used: quota.Spec.Hard}
+	if err := k8s.Status().Update(t.Context(), quota); err != nil {
+		t.Fatal(err)
+	}
+	testenv.Eventually(t, func() error {
+		d.after(t, 0)
+		if c := d.backupReady(t); !strings.Contains(c.Message, "exceeded quota: jobs") {
+			return fmt.Errorf("BackupReady says %q of a Job that a quota refuses", c.Message)
+		}
+		return nil
+	})
+	d.says(t, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, "Job "+proven.Name+" restored", `the words of proven; the API server refuses the Job of the next rehearsal: jobs.batch "src-rehearsal" is forbidden`)
+	version := getControlPlane(t, d.ns, sourceName).ResourceVersion
+	if result := d.after(t, time.Minute); result.RequeueAfter != time.Minute || getControlPlane(t, d.ns, sourceName).ResourceVersion != version {
+		t.Errorf("a minute later the pass asks for the next in %s and says %q, want a minute and no write", result.RequeueAfter, d.backupReady(t).Message)
+	}
+}
+
+func TestAnEtcdThatIsNotReadyStartsNothingAndItsJobIsJudged(t *testing.T) {
+	t.Parallel()
+	d := newDaily(t, nil)
+	d.fresh(t)
+	setEtcdStatus(t, d.ns, sourceName, druidtest.Members(1, 0))
+	d.after(t, 0)
+	if jobs := d.jobs(t); len(jobs) != 0 {
+		t.Fatalf("an etcd without a quorum got %v", names(jobs))
+	}
+	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "the next step waits for DatastoreReady")
+	job := d.had(t, past{marked: time.Hour, running: true})
+	startJob(t, job, d.now.Now())
+	endJob(t, job, batchv1.JobFailed, podEnd{"check", 3, "2 keys are missing"})
+	d.after(t, 0)
+	d.says(t, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed, "2 keys are missing")
+}
+
+func TestANewRehearsalWaitsForWhatItIsMadeFrom(t *testing.T) {
+	t.Parallel()
+	d := newDaily(t, nil)
+	waits := func(r *datastore.Reconciler, message string) {
+		t.Helper()
+		d.save(t)
+		if result := mustPass(t, r, d.ns, sourceName); result.RequeueAfter != time.Minute {
+			t.Errorf("%s: the pass asks for the next in %s, want a minute", message, result.RequeueAfter)
+		}
+		d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, message)
+		if jobs := d.jobs(t); len(jobs) != 0 {
+			t.Fatalf("%s, and yet there are %v", message, names(jobs))
+		}
+	}
+	moved := getEtcd(t, d.ns, sourceName)
+	moved.Spec.Backup.Store.Prefix = "prod/elsewhere"
+	if err := druidtest.RunMembers(t.Context(), k8s, moved, true); err != nil {
+		t.Fatal(err)
+	}
+	waits(d.r, "the next rehearsal waits until every member saves there: member src-etcd-0 saves to S3 https://s3.example.test lodia-backups/prod/elsewhere")
+	runMembers(t, d.ns, sourceName, true)
+	bare := *d.r
+	bare.Reader = withoutStatefulSets{d.r.Reader}
+	waits(&bare, "the next rehearsal waits for the StatefulSet of Etcd src-etcd, whose sidecar it is made from")
+}
+
+func TestAHeldTenantIsRehearsedToo(t *testing.T) {
+	t.Parallel()
+	d := newDaily(t, nil)
+	d.r.Revision = previousRevision
+	d.after(t, 0)
+	if value, _ := d.marks(t); value != string(d.only(t).UID) {
+		t.Errorf("the mark is %q, want the UID of Job %s", value, d.only(t).Name)
+	}
+	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "put its mark at")
+}
+
+func TestARestoreThatGoesOnIsNotRehearsed(t *testing.T) {
+	t.Parallel()
+	r := newRestore(t, restoreSetup{})
+	r.copied(t)
+	marker := r.cleanedUp(t)
+	runMembers(t, r.ns, restoredCP, true)
+	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "")
+	pause(t, r.ns, restoredCP)
+	rehearsing := operatorAt(unpaused(k8s), revision)
+	rehearsing.EtcdClient, rehearsing.Places, rehearsing.OperatorImage = dialRestored, &rehearsal.Places{Max: 4}, operatorImage
+	rehearsing.Sample = func(types.NamespacedName, types.UID) (datastore.EtcdSample, bool) {
+		return datastore.EtcdSample{}, false
+	}
+	jobs := func() []batchv1.Job {
+		t.Helper()
+		return (&daily{source: &source{ns: r.ns}}).jobs(t)
+	}
+	mustPass(t, rehearsing, r.ns, restoredCP)
+	if got := jobs(); len(got) != 0 {
+		t.Fatalf("an etcd that is still restored got %v", names(got))
+	}
+	setPaused(t, r.ns, restoredCP, false)
+	r.complete(t, marker)
+	pause(t, r.ns, restoredCP)
+	mustPass(t, rehearsing, r.ns, restoredCP)
+	if got := jobs(); len(got) != 1 {
+		t.Fatalf("an etcd that was restored got %v, want one Job", names(got))
+	}
+}
+
+func TestADeletedControlPlaneLeavesItsRehearsalAlone(t *testing.T) {
+	t.Parallel()
+	d := newDaily(t, nil)
+	d.fresh(t)
+	job := d.had(t, past{marked: time.Hour, running: true})
+	d.after(t, 0)
+	was := d.backupReady(t)
+	startJob(t, job, d.now.Now())
+	endJob(t, job, batchv1.JobFailed, podEnd{"check", 3, "2 keys are missing"})
+	if err := k8s.Delete(t.Context(), getControlPlane(t, d.ns, sourceName)); err != nil {
+		t.Fatal(err)
+	}
+	d.pass(t)
+	waitCondition(t, d.ns, sourceName, metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, "")
+	if is := d.backupReady(t); is.Reason != was.Reason || is.Message != was.Message {
+		t.Errorf("BackupReady of a ControlPlane that is being deleted is %s %q, want it as it was, %s %q", is.Reason, is.Message, was.Reason, was.Message)
+	}
+	if left := d.only(t); left.UID != job.UID || rehearsal.Of(left).Answer != "" {
+		t.Errorf("Job %s is answered %q, want %s without an answer", left.Name, rehearsal.Of(left).Answer, job.Name)
+	}
+}

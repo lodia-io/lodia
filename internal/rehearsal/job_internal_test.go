@@ -102,9 +102,12 @@ func TestTheJobIsPinned(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if restore.Live, err = store.Client(); err != nil {
+				t.Fatal(err)
+			}
 			restore.Name, restore.Owner = "dev-rehearsal-29706480", *metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))
 			restore.Place.Prefix = etcd.Spec.Backup.Store.Prefix
-			restore.MarkKey, restore.MarkValue, restore.Live = contract.RehearsalMarkKey, "", store.Client()
+			restore.MarkKey, restore.MarkValue = contract.RehearsalMarkKey, ""
 		}
 		job := restore.Job()
 		rendered, err := yaml.Marshal(job)

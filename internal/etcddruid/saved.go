@@ -25,8 +25,8 @@ type Saved struct {
 }
 
 // Saved reads the times of the two snapshot Leases.
-// The full one's is the time of the last full snapshot, and the delta's is renewed after each period, with nothing to save, too
-// (etcd-backup-restore@v0.45.3 pkg/health/heartbeat/heartbeat.go#L203-L216, pkg/snapshot/snapshotter/snapshotter.go#L688-L699).
+// The full one's is the time of the last full snapshot (etcd-backup-restore@v0.45.3 pkg/health/heartbeat/heartbeat.go#L203-L216).
+// The delta's is renewed after each period, with nothing to save, too (pkg/snapshot/snapshotter/snapshotter.go#L688-L699).
 // The cache does not hold them, so reader must not be it.
 func (e *Engine) Saved(ctx context.Context, reader client.Reader, s *Store) (Saved, error) {
 	full, err := e.lease(ctx, reader, s, druidv1alpha1.GetFullSnapshotLeaseName(s.etcd.ObjectMeta))
@@ -61,8 +61,8 @@ func (e *Engine) lease(ctx context.Context, reader client.Reader, s *Store, name
 }
 
 // Expected is when a change made at from has to be in the store.
-// The sidecar takes deltas for a period of a second and more (etcd-backup-restore@v0.45.3 pkg/snapshot/snapshotter/snapshotter.go#L196-L197),
-// and full snapshots by the schedule in its pod's time, which is UTC.
+// The sidecar takes deltas for a period of a second and more (etcd-backup-restore@v0.45.3 pkg/snapshot/snapshotter/snapshotter.go#L196-L197).
+// Its full snapshots follow the schedule in its pod's time, which is UTC.
 func (s *Store) Expected(from time.Time) time.Time {
 	const toSave = time.Hour
 	backup := s.etcd.Spec.Backup
