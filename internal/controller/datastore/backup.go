@@ -572,7 +572,7 @@ func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.B
 			return report(metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, elsewhere("Job", job), time.Minute)
 		}
 		if ptr.Deref(job.Spec.Suspend, false) {
-			running, resumed, err := r.Places.Resume(ctx, r.Client, r.Reader, BackupFieldManager, job)
+			running, _, resumed, err := r.Places.Resume(ctx, r.Client, r.Reader, now, BackupFieldManager, job)
 			switch {
 			case apierrors.IsConflict(err):
 				return ctrl.Result{RequeueAfter: time.Second}, nil
