@@ -148,10 +148,10 @@ func (d *daily) marks(t *testing.T) (string, int64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(response.Kvs) != 1 || string(response.Kvs[0].Key) != "/lodia.io/rehearsal" {
+	if len(response.Kvs) != 1 || string(response.Kvs[0].GetKey()) != "/lodia.io/rehearsal" {
 		t.Fatalf("the etcd holds %v under /lodia.io/, want the mark alone", response.Kvs)
 	}
-	return string(response.Kvs[0].Value), response.Kvs[0].ModRevision
+	return string(response.Kvs[0].GetValue()), response.Kvs[0].GetModRevision()
 }
 
 func (d *daily) complete(t *testing.T, job *batchv1.Job) {

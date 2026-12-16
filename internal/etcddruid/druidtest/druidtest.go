@@ -275,7 +275,7 @@ func SnapshotLeases(ctx context.Context, c client.Client, namespace, cp string, 
 	etcd := metav1.ObjectMeta{Name: contract.EtcdName(cp)}
 	for name, at := range map[string]*time.Time{druidv1alpha1.GetFullSnapshotLeaseName(etcd): full, druidv1alpha1.GetDeltaSnapshotLeaseName(etcd): delta} {
 		lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
-		if err := c.Create(ctx, lease); client.IgnoreAlreadyExists(err) != nil {
+		if err := client.IgnoreAlreadyExists(c.Create(ctx, lease)); err != nil {
 			return err
 		}
 		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
