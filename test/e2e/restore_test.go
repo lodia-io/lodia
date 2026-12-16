@@ -61,6 +61,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/rehearsal"
 )
 
 const (
@@ -136,19 +137,9 @@ func TestRestoreGate(t *testing.T) {
 			})
 			return ctx
 		}).
-		Assess("1. the source is Ready and etcd-druid reports its snapshots", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("1. the source is Ready", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			until(ctx, t, 5*time.Minute, "Ready=True", func(ctx context.Context) error {
 				return controlPlaneReady(ctx, k8s, key, &lodiav1alpha1.ControlPlane{})
-			})
-			until(ctx, t, 3*time.Minute, "BackupReady=True, BackupSucceeded", func(ctx context.Context) error {
-				cp := &lodiav1alpha1.ControlPlane{}
-				if err := k8s.Get(ctx, key, cp); err != nil {
-					return err
-				}
-				if c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionBackupReady); c == nil || c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonBackupSucceeded {
-					return fmt.Errorf("BackupReady is %+v", c)
-				}
-				return nil
 			})
 			return ctx
 		}).
@@ -171,6 +162,8 @@ func TestRestoreGate(t *testing.T) {
 				t.Fatal(err)
 			}
 			serviceAccountToken = request.Status.Token
+			rehearseAgain(ctx, t, k8s, key)
+			rehearsalSays(ctx, t, k8s, key, time.Minute, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "")
 			return ctx
 		}).
 		Assess("3. a Backup of the source is sealed, copied and restored by Jobs whose pods their NetworkPolicies select", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -239,6 +232,10 @@ func TestRestoreGate(t *testing.T) {
 				}
 				return nil
 			})
+			return ctx
+		}).
+		Assess("3a. the source's own snapshots are restored by a Job that finds in them what the source holds", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			rehearsalFinds(ctx, t, k8s, key, len(written))
 			return ctx
 		}).
 		Assess("3b. a Backup whose copy lacks its seal fails", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -785,6 +782,38 @@ func deleteBackup(ctx context.Context, t *testing.T, k8s client.Client, key clie
 	if err := k8s.Delete(ctx, backup); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func rehearseAgain(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) {
+	t.Helper()
+	if err := k8s.DeleteAllOf(ctx, &batchv1.Job{}, client.InNamespace(key.Namespace), client.MatchingLabels(rehearsal.Labels(key.Name)), client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func rehearsalFinds(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, least int) {
+	t.Helper()
+	message := rehearsalSays(ctx, t, k8s, key, 5*time.Minute, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, " keys equal")
+	if equal, err := strconv.Atoi(regexp.MustCompile(`(\d*) keys equal`).FindStringSubmatch(message)[1]); err != nil || equal < least {
+		t.Fatalf("the rehearsal found %d keys equal, %v; want at least the %d that the steps wrote", equal, err, least)
+	}
+}
+
+func rehearsalSays(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, timeout time.Duration, status metav1.ConditionStatus, reason, words string) string {
+	t.Helper()
+	var message string
+	until(ctx, t, timeout, fmt.Sprintf("BackupReady of %s is %s, %s, with %q", key, status, reason, words), func(ctx context.Context) error {
+		_, c, err := conditionOf(ctx, k8s, key, lodiav1alpha1.ConditionBackupReady, status, reason)
+		if err != nil {
+			return err
+		}
+		if message = c.Message; !strings.Contains(message, words) {
+			return fmt.Errorf("BackupReady's message: %s", message)
+		}
+		return nil
+	})
+	t.Logf("BackupReady: %s", message)
+	return message
 }
 
 func restoreSpec(t *testing.T, from lodiav1alpha1.RestoreFrom) lodiav1alpha1.ControlPlaneSpec {

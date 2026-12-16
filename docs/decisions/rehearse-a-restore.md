@@ -1,62 +1,63 @@
-# A `Backup` is Ready once a Job has restored it
+# A restore is rehearsed in a Job: of a `Backup` once, of a `ControlPlane` every day
 
 Decided 2026-12-15.
 
 ## Decision
 
-- **A Job restores a `Backup`'s copy in a pod, looks for the seal in it, and runs the restore's own cleanup on it within its bound.**
-  Then the `Backup` is `Ready` and rehearsed.
-- **The Job is the whole memory of a rehearsal.**
-  Its answer is written on it as annotations, once, read from the Job and its pods: *proven*, *failed* or *none*.
-  Nothing goes into the `Backup`'s status but `Ready`.
-- **Three containers, and one program of Lodia's in two of them.**
-  `install` copies the operator's binary into the pod.
-  `fetch` runs it in the sidecar's image around `etcdbrctl restore`, with the sidecar's flags, variables and credentials, and tries for ten minutes.
-  `check` runs it in etcd's image, with the copy's etcd as its child.
+- **A Job restores the copy of a `Backup`, or the snapshots of a `ControlPlane`.**
+  In its pod `fetch` runs `etcdbrctl restore` with the sidecar's image, flags and credentials, and `check` starts an etcd on what came back.
+- **In a `Backup` it looks for the seal,** and runs the restore's cleanup.
+- **In a `ControlPlane` it looks for a mark,** one key that Lodia put into its etcd before, with the Job's UID.
+  What the live etcd still holds from then has to be in the copy, as it was.
+- **The Job is the memory of a rehearsal.**
+  Its answer, *proven*, *failed* or *none*, and what it was made for are annotations on it.
 - **An exit code says what the copy is.**
-  3 ends the Job as *failed*: nothing is saved there, every try found the set and failed, the seal did not come back, or the cleanup would be refused.
+  3 is *failed*: nothing is saved there, every try found the set and failed, what had to come back did not, or a `Backup`'s cleanup would be refused.
   4 is an etcd that does not start; three of them are *failed* too.
-  Everything else is *none*: a store that is away, a kill for memory, no node.
+  Everything else is *none*: a store that is away, a kill for memory, no node, a live etcd without the mark.
+- **`BackupReady` takes two signals:** the Leases say whether snapshots arrive, and the Jobs whether they restore.
+- **What failed stays `False` until a restore succeeds,** also once the store moved or its Job is gone, unless snapshots stopped arriving in between.
+  Without any answer it turns `False` two days after one was due.
 - **A Job runs only in a free place.**
-  It is created suspended, and resumed while fewer than `fleet.maxConcurrentRestoreRehearsals` run without an answer, under one fence.
-  `0` turns rehearsals off.
-  It is apart from `fleet.maxConcurrentRehearsals`, which holds the minor step's.
-- **A `Backup` ends a day after its start.**
-  Without a copy it is `Failed`.
-  With one it is `Ready`, and says why it was not rehearsed: rehearsals off, its source gone or moved, or no answer.
-- **A `Backup` starts once every ready member saves where its `Etcd` names, and its API servers run its target's minor.**
-  The seal and the task of a full snapshot are written in one pass, and the copy waits for that task to succeed.
+  It is created suspended, and resumed while fewer than `fleet.maxConcurrentRestoreRehearsals` run, under one fence.
+  Those of `ControlPlane`s leave the last place to `Backup`s.
 
 ## Why
 
-- `etcdbrctl restore` ends with 0 and restores nothing where no full snapshot is ([restore.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/cmd/restore.go#L33-L45)).
-  It also ends alike for a broken set and a store that is away.
+- The exit code of `etcdbrctl restore` proves nothing.
+  It is 0 where no full snapshot is ([restore.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/cmd/restore.go#L33-L45)), and 1 both for a broken set and for an unreachable store.
   `fetch` tells them apart by the line it writes once the store has listed the set ([restorer.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapshot/restorer/restorer.go#L144)).
-- A kill for memory and a node's own shortage read the same, so neither says that a copy is broken.
-- A `Backup` could be `Ready` and empty: the old leader of three members still saved to the old place after a move, and the copy read the new one.
-- The copy waits for the task and not for the full snapshot Lease, as [backups-are-sealed](backups-are-sealed.md) says.
-- A copy whose source moved on to the next minor may hold that minor's data, which the recorded version cannot read.
-- The Job's pods carry the rehearsal's component label, which etcd's NetworkPolicy admits, and `lodia.io/rehearsal: restore`, which a policy of their own selects.
+- A `False` without a cause makes people ignore the next one.
+  So whatever else explains what `check` saw makes it *none*: an etcd that lost its volume after the mark has no mark either.
+- **Time says when the store has to hold the mark:** three periods of the deltas, a minute at least.
+  Without deltas: an hour after the next scheduled full snapshot.
+  The operator's clock and the node's differ, so no Lease's time tells it.
+- **The Leases' holders only put it off, an hour at most:** while both are below the mark's revision, no snapshot holds the mark.
+  A long full snapshot does that: the sidecar watches nothing meanwhile ([snapshotter.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapshot/snapshotter/snapshotter.go#L307-L400)), and then renews the delta Lease with nothing saved ([snapshotter.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapshot/snapshotter/snapshotter.go#L689-L699)).
+- **No Job is resumed while snapshots are late:** a sidecar that was away for a moment would fail a good backup.
+- The wait for an answer counts from the condition, since a quota may refuse every Job.
 
 ## Rejected
 
-- **The answer in a status:** a crash between the Job and the status would lose it, and the pods go with their node.
-- **A bare `etcdbrctl` as the Job's command:** its exit code proves nothing by itself.
-- **The compaction Job as the rehearsal:** it starts only after a million changes, and it writes to the bucket.
-- **A `Backup` that tries for good:** one that cannot be rehearsed would hold an upgrade without end.
-- **A snapshot after each failure:** each pushes an older one out of the bucket, and what failed is worth a look.
+- **etcd-druid's `BackupReady`:** it says that the Leases are renewed ([check_backup_ready.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/health/condition/check_backup_ready.go#L34-L125)), never that a snapshot restores, and is `Unknown` without deltas.
+- **The Leases' holders as the only sign of a saved mark:** an etcd that lost its volume can be at a lower revision ([heartbeat.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/health/heartbeat/heartbeat.go#L203-L216)).
+- **The answer in a status:** a crash before that is written would lose it.
+- **The compaction Job as the rehearsal:** it starts only after a million changes, and writes to the bucket.
+- **A snapshot after each failure:** each pushes an older one out of the bucket.
 
 ## Consequences
 
-- A rehearsal holds the store's credentials, and on the node's disk a copy of the tenant's data, for an hour at most.
-- A `Backup` costs a pod that asks the node's disk for as much as the sampled database, and uses twice that.
-- "Not rehearsed" is `Ready`: a person who needs more starts a `ControlPlane` from it.
-- A compaction beside a `Backup` fails it, where it left it `Ready` without its seal (`todo.md`).
-  Without a rehearsal's answer it is `Ready` and not rehearsed, and a restore refuses the copy at its seal check.
+- For an hour at most a pod holds the store's credentials, and a copy of the data on the node's disk.
+  It asks for the database's size there, and uses twice that.
+  A `ControlPlane`'s also holds a client certificate of its etcd, never the CA's key.
+- The mark stays in the etcd, under `/lodia.io/`, where Kubernetes keeps nothing.
+- A new delta period or schedule can turn `BackupReady` to `BackupFailed` until the members have rolled.
+- A compaction beside a `Backup` fails it (`todo.md`).
+- [What it cannot find](../concepts/rehearsed-restores.md#what-it-cannot-find) is on its page.
 
 ## Code
 
-- `internal/rehearsal` — the program, the Job, the places and the answers.
-  `TestCheckHoldsTheLiveEtcdAgainstTheCopyByTheMarksRevision` and `TestTheJobIsPinned` hold them.
-- `internal/controller/datastore/backup.go` — the steps of a `Backup`, held by `TestABackupIsSealedCopiedAndRestoredByAJob`.
-- `internal/etcddruid/sidecar.go` — what the sidecar runs with, and where the members save.
+- `internal/rehearsal` — the Job and its answers: `TestCheckHoldsTheLiveEtcdAgainstTheCopyByTheMarksRevision`, `TestTheJobIsPinned`.
+- `internal/controller/datastore/cycle.go` — a `ControlPlane`'s: `TestWhatIsKnownOfTheSnapshots`, `TestWhenTheNextRehearsalStarts`.
+- `internal/controller/datastore/backup.go` — a `Backup`'s: `TestABackupIsSealedCopiedAndRestoredByAJob`.
+- `internal/etcddruid/sidecar.go`, `saved.go` — the sidecar's flags, and what it last saved.

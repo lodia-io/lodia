@@ -494,7 +494,7 @@ func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.B
 	}
 	answered := func(state rehearsal.State) (ctrl.Result, error) {
 		if state.Answer == rehearsal.Failed {
-			return report(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf("Job %s restored the copy at %s, and %s; create another Backup", key.Name, destination, state.Words), 0)
+			return report(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf("Job %s failed on the copy at %s: %s; create another Backup", key.Name, destination, state.Words), 0)
 		}
 		status.CompletionTime = new(metav1.Now())
 		return report(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, fmt.Sprintf("copied to %s, and restored by Job %s: %s", destination, key.Name, state.Words), 0)
@@ -572,7 +572,7 @@ func (r *BackupReconciler) rehearse(ctx context.Context, backup *lodiav1alpha1.B
 			return report(metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, elsewhere("Job", job), time.Minute)
 		}
 		if ptr.Deref(job.Spec.Suspend, false) {
-			running, resumed, err := r.Places.Resume(ctx, r.Client, r.Reader, BackupFieldManager, job)
+			running, _, resumed, err := r.Places.Resume(ctx, r.Client, r.Reader, now, BackupFieldManager, job)
 			switch {
 			case apierrors.IsConflict(err):
 				return ctrl.Result{RequeueAfter: time.Second}, nil

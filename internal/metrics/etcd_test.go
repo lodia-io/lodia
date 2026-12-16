@@ -22,7 +22,7 @@ import (
 	datastorectrl "go.lodia.io/lodia/internal/controller/datastore"
 )
 
-func etcdOf(cp *lodiav1alpha1.ControlPlane, quota string, period time.Duration, store, formed bool) *druidv1alpha1.Etcd {
+func etcdOf(cp *lodiav1alpha1.ControlPlane, quota string, formed bool) *druidv1alpha1.Etcd {
 	etcd := &druidv1alpha1.Etcd{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: contract.EtcdName(cp.Name), Namespace: cp.Namespace, UID: types.UID("etcd-of-" + string(cp.UID)),
@@ -33,11 +33,7 @@ func etcdOf(cp *lodiav1alpha1.ControlPlane, quota string, period time.Duration, 
 			Replicas: 1,
 			Labels:   map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name},
 			Etcd:     druidv1alpha1.EtcdConfig{Quota: new(resource.MustParse(quota))},
-			Backup:   druidv1alpha1.BackupSpec{DeltaSnapshotPeriod: &metav1.Duration{Duration: period}},
 		},
-	}
-	if store {
-		etcd.Spec.Backup.Store = &druidv1alpha1.StoreSpec{Provider: new(druidv1alpha1.StorageProvider("S3")), Container: new("lodia-backups"), Prefix: "prod/" + string(cp.UID)}
 	}
 	if formed {
 		etcd.Annotations = map[string]string{lodiav1alpha1.EtcdFormedAnnotation: string(etcd.UID)}
@@ -52,23 +48,15 @@ func goldenEtcds(tenants []client.Object) []client.Object {
 		var etcd *druidv1alpha1.Etcd
 		switch cp.Name {
 		case "edge":
-			etcd = etcdOf(cp, "8Gi", 5*time.Minute, true, true)
-		case "restored":
-			etcd = etcdOf(cp, "4Gi", time.Hour, true, true)
+			etcd = etcdOf(cp, "8Gi", true)
 		case "failed":
-			etcd = etcdOf(cp, "2Gi", 5*time.Minute, false, true)
-		case "queued":
-			etcd = etcdOf(cp, "4Gi", 500*time.Millisecond, true, true)
-		case "upgrading":
-			etcd = etcdOf(cp, "4Gi", 0, true, true)
-		case "paused", "deleting", "waiting":
-			etcd = etcdOf(cp, "4Gi", 5*time.Minute, true, true)
-		case "rolling":
-			etcd = etcdOf(cp, "4Gi", 30*time.Second, true, true)
+			etcd = etcdOf(cp, "2Gi", true)
+		case "restored", "queued", "upgrading", "rolling", "paused", "deleting", "waiting":
+			etcd = etcdOf(cp, "4Gi", true)
 		case "starting":
-			etcd = etcdOf(cp, "4Gi", 5*time.Minute, true, false)
+			etcd = etcdOf(cp, "4Gi", false)
 		case "overdue":
-			etcd = etcdOf(cp, "4Gi", 5*time.Minute, true, true)
+			etcd = etcdOf(cp, "4Gi", true)
 			etcd.OwnerReferences[0].UID = "a-predecessor"
 		default:
 			continue

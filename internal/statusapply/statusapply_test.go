@@ -364,7 +364,7 @@ func TestAFirstPassReplacesNoConditionTheServerHoldsWithAnotherReason(t *testing
 	held := metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, Message: "held", ObservedGeneration: 1, LastTransitionTime: earlier}
 	unavailable := metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonUnavailable, Message: "computed", ObservedGeneration: 1, LastTransitionTime: later}
 	copied := metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionUnknown, Reason: lodiav1alpha1.ReasonReconciling, Message: "DatastoreReady: the first pass has not finished", ObservedGeneration: 1, LastTransitionTime: later}
-	pending := metav1.Condition{Type: lodiav1alpha1.ConditionBackupReady, Status: metav1.ConditionUnknown, Reason: lodiav1alpha1.ReasonSnapshotsPending, Message: "etcd-druid reports no BackupReady of Etcd dev yet", ObservedGeneration: 1, LastTransitionTime: earlier}
+	pending := metav1.Condition{Type: lodiav1alpha1.ConditionBackupReady, Status: metav1.ConditionUnknown, Reason: lodiav1alpha1.ReasonSnapshotsPending, Message: "Etcd dev-etcd has no snapshot Lease yet", ObservedGeneration: 1, LastTransitionTime: earlier}
 	firstPass := func(generation int64) metav1.Condition {
 		return statusapply.FirstPass(&lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Generation: generation}}, lodiav1alpha1.ConditionReady)
 	}

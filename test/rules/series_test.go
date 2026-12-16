@@ -199,7 +199,7 @@ var (
 		"APIServerReady": {"Ready", "ProgressDeadlineExceeded"}, "ControllerManagerHeld": {"NodesSilent"},
 		"CAValidityAcceptable": {"Valid"},
 	}
-	unknownReasons = []string{"Reconciling", "LatestGenerationNotObserved", "SnapshotsPending"}
+	unknownReasons = []string{"Reconciling", "LatestGenerationNotObserved", "SnapshotsPending", "Rehearsing"}
 	reasonOf       = map[[2]string]string{
 		{"ControllerManagerHeld", "True"}: "NodesSilent", {"ControllerManagerHeld", "False"}: "NotHeld",
 		{"CAValidityAcceptable", "False"}: "CAExpiring", {"CAValidityAcceptable", "True"}: "Valid",

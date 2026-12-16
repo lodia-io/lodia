@@ -11,7 +11,7 @@ import (
 func cases() []testCase {
 	return slices.Concat(
 		operatorDown(), controlPlaneNotReady(), controlPlaneDeletionStuck(), redundancyLost(), rolloutStuck(),
-		certificateExpiring(), caExpiring(), backupStale(), etcdSpaceNearQuota(), etcdNoLeader(), etcdAlarm(),
+		certificateExpiring(), caExpiring(), backupNotReady(), etcdSpaceNearQuota(), etcdNoLeader(), etcdAlarm(),
 		memberRestore("LodiaEtcdMemberRestored", "Snapshots", "LodiaEtcdMemberStartedEmpty", "Empty"),
 		memberRestore("LodiaEtcdMemberStartedEmpty", "Empty", "LodiaEtcdMemberRestored", "Snapshots"),
 		controllerManagerHeld(), controllerManagerHoldBlocked(), upgradeFailed(), upgradeStalled(),
@@ -344,57 +344,31 @@ func caExpiring() []testCase {
 	}
 }
 
-func backupStale() []testCase {
-	const alert = "LodiaBackupStale"
-	const period = "lodia_controlplane_datastore_delta_snapshot_period_seconds"
-	backup := func(cp, status, cause string, seconds ...int) batch {
-		b := join(
-			cond(cp, "BackupReady", "True", fmt.Sprintf("%dx380", bit(status == "True"))),
-			cond(cp, "BackupReady", "False", fmt.Sprintf("%dx380", bit(status == "False"))),
-			cond(cp, "BackupReady", "Unknown", fmt.Sprintf("%dx380", bit(status == "Unknown"))),
-			reason(cp, "BackupReady", cause, "1x380"),
-			tenant(transitionMetric, cp, "0x380", "type", "BackupReady"),
-		)
-		for _, s := range seconds {
-			b = join(b, tenant(period, cp, fmt.Sprintf("%dx380", s)))
-		}
-		return b
-	}
+func backupNotReady() []testCase {
+	const alert = "LodiaBackupNotReady"
+	backup := func(cp, cause string) batch { return reason(cp, "BackupReady", cause, "1x130") }
 	return []testCase{
 		{
-			name: alert + " on each side of three periods, and its exclusions",
+			name: alert + " for a late snapshot and for a failed restore, and its exclusions",
 			series: join(
-				backup("failed", "False", "BackupFailed", 300),
-				backup("pending", "Unknown", "SnapshotsPending", 300),
-				backup("hourly", "Unknown", "SnapshotsPending", 3600),
-				backup("ok", "True", "BackupSucceeded", 300),
-				backup("no-store", "False", "NoBackupStore"),
-				backup("odd-store", "False", "StoreUnsupported", 300),
-				backup("no-period", "Unknown", "SnapshotsPending"),
-				backup("no-deltas-failed", "False", "BackupFailed"),
-				backup("paused", "False", "BackupFailed", 300), reason("paused", "Progressing", "Paused", "1x380"),
-				backup("deleting", "False", "BackupFailed", 300), reason("deleting", "Ready", "Deleting", "1x380"),
-				backup("other-unknown", "True", "BackupSucceeded", 300),
-				reason("other-unknown", "AddonsAvailable", "Reconciling", "1x380"),
+				backup("late", "BackupFailed"), backup("broken", "RehearsalFailed"),
+				backup("pending", "SnapshotsPending"), backup("rehearsing", "Rehearsing"),
+				backup("no-store", "NoBackupStore"), backup("odd-store", "StoreUnsupported"),
+				backup("paused", "BackupFailed"), reason("paused", "Progressing", "Paused", "1x130"),
+				backup("deleting", "RehearsalFailed"), reason("deleting", "Ready", "Deleting", "1x130"),
 				join(
-					backup("failed", "False", "BackupFailed", 300),
-					reason("failed", "Progressing", "Paused", "1x380"), reason("failed", "Ready", "Deleting", "1x380"),
-					backup("no-deltas-failed", "True", "BackupSucceeded", 300),
-					backup("ok", "Unknown", "SnapshotsPending"),
+					reason("late", "Progressing", "Paused", "1x130"), reason("broken", "Ready", "Deleting", "1x130"),
 				).in("tenants-b"),
 			),
-			checks: []check{
-				{270, alert, nil}, {300, alert, []alertLabels{tenantAlert("failed")}},
-				{1200, alert, []alertLabels{tenantAlert("failed")}},
-				{1230, alert, []alertLabels{tenantAlert("failed"), tenantAlert("pending")}},
-				{11100, alert, []alertLabels{tenantAlert("failed"), tenantAlert("pending")}},
-				{11130, alert, []alertLabels{tenantAlert("failed"), tenantAlert("pending"), tenantAlert("hourly")}},
-			},
+			checks: []check{{1770, alert, nil}, {1800, alert, []alertLabels{tenantAlert("late"), tenantAlert("broken")}}},
 		},
-		failover(alert, tenantAlert("a"), 300,
-			reason("a", "BackupReady", "BackupFailed", "1"),
-			tenant(period, "a", "300"),
-		),
+		{
+			name:   alert + " counts its time over a change of the reason",
+			series: join(reason("a", "BackupReady", "BackupFailed", "1x30 stale"), reason("a", "BackupReady", "RehearsalFailed", "_x30 1x40")),
+			checks: []check{{1770, alert, nil}, {1800, alert, []alertLabels{tenantAlert("a")}}},
+			asIs:   true,
+		},
+		failover(alert, tenantAlert("a"), 1800, reason("a", "BackupReady", "RehearsalFailed", "1")),
 	}
 }
 

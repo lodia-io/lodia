@@ -19,20 +19,41 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-func (e *Engine) Dial(ctx context.Context, reader client.Reader, s *Store) (*clientv3.Client, error) {
-	etcd := s.etcd
-	refs := etcd.Spec.Etcd.ClientUrlTLS
+// Client names the etcd's endpoint and what signs a client in to it.
+type Client struct {
+	Endpoint        string
+	CASecret, CAKey string
+	// Certificate is a Secret of type kubernetes.io/tls.
+	Certificate string
+}
+
+func (s *Store) Client() (*Client, error) {
+	refs := s.etcd.Spec.Etcd.ClientUrlTLS
 	if refs == nil {
-		return nil, fmt.Errorf("no client TLS in Etcd %s", etcd.Name)
+		return nil, fmt.Errorf("no client TLS in Etcd %s", s.etcd.Name)
+	}
+	host, port := clientEndpoint(s.etcd)
+	return &Client{
+		Endpoint:    "https://" + host + ":" + strconv.Itoa(int(port)),
+		CASecret:    refs.TLSCASecretRef.Name,
+		CAKey:       ptr.Deref(refs.TLSCASecretRef.DataKey, lodiav1alpha1.CACertKey),
+		Certificate: refs.ClientTLSSecretRef.Name,
+	}, nil
+}
+
+func (e *Engine) Dial(ctx context.Context, reader client.Reader, s *Store) (*clientv3.Client, error) {
+	names, err := s.Client()
+	if err != nil {
+		return nil, err
 	}
 	read := func(name string) (*corev1.Secret, error) {
 		secret := &corev1.Secret{}
-		if err := reader.Get(ctx, client.ObjectKey{Namespace: etcd.Namespace, Name: name}, secret); err != nil {
+		if err := reader.Get(ctx, client.ObjectKey{Namespace: s.etcd.Namespace, Name: name}, secret); err != nil {
 			return nil, fmt.Errorf("read Secret %s: %w", name, err)
 		}
 		return secret, nil
 	}
-	leaf, err := read(refs.ClientTLSSecretRef.Name)
+	leaf, err := read(names.Certificate)
 	if err != nil {
 		return nil, err
 	}
@@ -40,18 +61,17 @@ func (e *Engine) Dial(ctx context.Context, reader client.Reader, s *Store) (*cli
 	if err != nil {
 		return nil, fmt.Errorf("read the key pair in Secret %s: %w", leaf.Name, err)
 	}
-	bundle, err := read(refs.TLSCASecretRef.Name)
+	bundle, err := read(names.CASecret)
 	if err != nil {
 		return nil, err
 	}
 	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(bundle.Data[ptr.Deref(refs.TLSCASecretRef.DataKey, lodiav1alpha1.CACertKey)]) {
+	if !roots.AppendCertsFromPEM(bundle.Data[names.CAKey]) {
 		return nil, fmt.Errorf("no CA certificate in Secret %s", bundle.Name)
 	}
-	host, port := clientEndpoint(etcd)
 	return clientv3.New(clientv3.Config{
 		Context:     ctx,
-		Endpoints:   []string{"https://" + host + ":" + strconv.Itoa(int(port))},
+		Endpoints:   []string{names.Endpoint},
 		DialTimeout: 5 * time.Second,
 		TLS:         &tls.Config{Certificates: []tls.Certificate{certificate}, RootCAs: roots, MinVersion: tls.VersionTLS12},
 	})

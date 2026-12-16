@@ -24,6 +24,7 @@ Every feature is open source under the Apache License 2.0; there is no paid edit
 - [An etcd per cluster](https://docs.lodia.io/concepts/etcd/): why none is shared, and what happens when a member is lost
 - [Networking](https://docs.lodia.io/concepts/networking/): nodes open every connection, so they may sit behind a firewall
 - [Rehearsed upgrades](https://docs.lodia.io/concepts/rehearsed-upgrades/): a copy of the cluster tries the next Kubernetes minor first
+- [Rehearsed restores](https://docs.lodia.io/concepts/rehearsed-restores/): the snapshots of every cluster are restored once a day and compared with its etcd
 - [When nodes go silent](https://docs.lodia.io/concepts/silent-nodes/): how Lodia tells a broken link from a dead machine
 
 ## Source
