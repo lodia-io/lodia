@@ -88,6 +88,11 @@ func (e *Engine) Sidecar(ctx context.Context, reader client.Reader, cp *lodiav1a
 	}, nil
 }
 
+// SidecarLog is where a person reads why no snapshot is saved.
+func (s *Store) SidecarLog() string {
+	return fmt.Sprintf("the log of container %s in the pods of StatefulSet %s", backupRestoreContainer, s.etcd.Name)
+}
+
 // Restore is the command that restores the snapshots at place into data, as a member called name at peer.
 // The bucket is a flag: etcdbrctl reads the sidecar's variable only where no flag names one
 // (etcd-backup-restore@v0.45.3 pkg/snapstore/utils.go#L37-L45).

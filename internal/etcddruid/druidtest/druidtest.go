@@ -19,6 +19,7 @@ import (
 	"github.com/gardener/etcd-druid/api/core/v1alpha1/crds"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -195,15 +196,6 @@ func Scale(reason string) Option {
 	}
 }
 
-// BackupReady is etcd-druid's condition (internal/health/condition/check_backup_ready.go#L34-L125).
-func BackupReady(status druidv1alpha1.ConditionStatus, reason, message string) Option {
-	return func(_ string, _ int64, s *druidv1alpha1.EtcdStatus) {
-		put(s, druidv1alpha1.Condition{
-			Type: druidv1alpha1.ConditionTypeBackupReady, Status: status, Reason: reason, Message: message, LastTransitionTime: metav1.Now(), LastUpdateTime: metav1.Now(),
-		})
-	}
-}
-
 // Ready is etcd-druid's condition (internal/health/condition/check_ready.go#L42-L56).
 func Ready(quorate bool, transition, update time.Time) druidv1alpha1.Condition {
 	ready := druidv1alpha1.Condition{
@@ -275,6 +267,38 @@ func FinishCopy(ctx context.Context, c client.Client, namespace, name string, co
 		LastTransitionTime: metav1.NewTime(at), LastUpdateTime: metav1.NewTime(at),
 	}}
 	return c.Status().Update(ctx, task)
+}
+
+// Saved is what the sidecar writes into a snapshot Lease.
+type Saved struct {
+	At time.Time
+	// Revision is the last one of the newest snapshot of the Lease's kind.
+	Revision int64
+}
+
+// SnapshotLeases are the two that etcd-druid creates with a store, without a time or a holder (internal/component/snapshotlease/snapshotlease.go#L85-L108).
+// The sidecar then writes the time of the last full snapshot into one, and of the last period into the other.
+func SnapshotLeases(ctx context.Context, c client.Client, namespace, cp string, full, delta *Saved) error {
+	etcd := metav1.ObjectMeta{Name: contract.EtcdName(cp)}
+	for name, saved := range map[string]*Saved{druidv1alpha1.GetFullSnapshotLeaseName(etcd): full, druidv1alpha1.GetDeltaSnapshotLeaseName(etcd): delta} {
+		lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
+		if err := client.IgnoreAlreadyExists(c.Create(ctx, lease)); err != nil {
+			return err
+		}
+		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			if err := c.Get(ctx, client.ObjectKeyFromObject(lease), lease); err != nil {
+				return err
+			}
+			lease.Spec = coordinationv1.LeaseSpec{}
+			if saved != nil {
+				lease.Spec = coordinationv1.LeaseSpec{RenewTime: new(metav1.NewMicroTime(saved.At)), HolderIdentity: new(strconv.FormatInt(saved.Revision, 10))}
+			}
+			return c.Update(ctx, lease)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Etcd stands in for the Datastore controller and not for etcd-druid.

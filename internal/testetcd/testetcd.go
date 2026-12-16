@@ -8,6 +8,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -26,6 +28,7 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.uber.org/zap"
 
+	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -50,6 +53,13 @@ type Config struct {
 	// The member listens on its socket whatever PeerURL says.
 	// That is enough for a member alone, since none dials its own peer URL.
 	Name, PeerURL, Token string
+	// With TLS the member refuses a client without a certificate of its CA.
+	TLS *TLS
+}
+
+// TLS names the files of a CA and of one certificate of it, which the member serves with and a client signs in with.
+type TLS struct {
+	CACert, Cert, Key string
 }
 
 type Cluster struct {
@@ -93,6 +103,51 @@ type process struct {
 func Start(t testing.TB, cfg Config) *Member {
 	t.Helper()
 	return StartCluster(t, 1, func(_ int, c *Config) { *c = cfg }).Members[0]
+}
+
+func NewTLS(t testing.TB) *TLS {
+	t.Helper()
+	dir := t.TempDir()
+	files := &TLS{CACert: filepath.Join(dir, "ca.crt"), Cert: filepath.Join(dir, "tls.crt"), Key: filepath.Join(dir, "tls.key")}
+	if err := files.issue(); err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func (c *TLS) issue() error {
+	ca, err := certs.NewCA("etcd-ca", time.Now(), time.Hour)
+	if err != nil {
+		return err
+	}
+	leaf, err := ca.Issue(certs.Profile{
+		CommonName:  "etcd",
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
+		Usages:      []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+	}, time.Now(), time.Hour)
+	if err != nil {
+		return err
+	}
+	caPEM, caErr := certs.CertPEM(ca.Cert)
+	certPEM, certErr := certs.CertPEM(leaf.Cert)
+	keyPEM, keyErr := certs.KeyPEM(leaf.Key)
+	return errors.Join(caErr, certErr, keyErr,
+		os.WriteFile(c.CACert, caPEM, 0o600), os.WriteFile(c.Cert, certPEM, 0o600), os.WriteFile(c.Key, keyPEM, 0o600))
+}
+
+// Client is for a client of the member.
+func (c *TLS) Client() (*tls.Config, error) {
+	pair, err := tls.LoadX509KeyPair(c.Cert, c.Key)
+	if err != nil {
+		return nil, err
+	}
+	pem, err := os.ReadFile(c.CACert)
+	if err != nil {
+		return nil, err
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(pem)
+	return &tls.Config{Certificates: []tls.Certificate{pair}, RootCAs: roots, MinVersion: tls.VersionTLS12}, nil
 }
 
 func StartCluster(t testing.TB, n int, configure func(i int, cfg *Config)) *Cluster {
@@ -283,6 +338,9 @@ func (m *Member) launch(binary, state, initial string) {
 		c.t.Fatal(err)
 	}
 	m.ClientURL = "http://127.0.0.1:" + port
+	if m.cfg.TLS != nil {
+		m.ClientURL = "https://127.0.0.1:" + port
+	}
 	if !m.keep {
 		if err := os.RemoveAll(m.data); err != nil {
 			c.t.Fatal(err)
@@ -309,6 +367,9 @@ func (m *Member) launch(binary, state, initial string) {
 	}
 	if m.cfg.NoStrictReconfigCheck {
 		args = append(args, "--strict-reconfig-check=false")
+	}
+	if m.cfg.TLS != nil {
+		args = append(args, "--client-cert-auth", "--trusted-ca-file", m.cfg.TLS.CACert, "--cert-file", m.cfg.TLS.Cert, "--key-file", m.cfg.TLS.Key)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, binary, args...) //nolint:gosec // G204: the binary is the one BinaryEnv names
@@ -363,7 +424,14 @@ func (m *Member) check() error {
 func (m *Member) version() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := clientv3.New(clientv3.Config{Endpoints: []string{m.ClientURL}, DialTimeout: 5 * time.Second, Logger: zap.NewNop()})
+	cfg := clientv3.Config{Endpoints: []string{m.ClientURL}, DialTimeout: 5 * time.Second, Logger: zap.NewNop()}
+	if m.cfg.TLS != nil {
+		var err error
+		if cfg.TLS, err = m.cfg.TLS.Client(); err != nil {
+			return err
+		}
+	}
+	c, err := clientv3.New(cfg)
 	if err != nil {
 		return errNotReady
 	}

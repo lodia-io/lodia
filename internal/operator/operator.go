@@ -245,9 +245,12 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 		},
 		rehearsal: newRehearsal(mgr.GetClient(), mgr.GetAPIReader(), secrets, druid, in),
 	}
+	// One for both, since the limit is the fleet's.
+	places := &rehearsal.Places{Max: in.Config.Fleet.MaxConcurrentRestoreRehearsals}
+	c.datastore.Places, c.datastore.OperatorImage, c.datastore.Sample = places, in.OperatorImage, c.sampler.Sample
 	c.backup = &datastore.BackupReconciler{
 		Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Store: store,
-		Places: &rehearsal.Places{Max: in.Config.Fleet.MaxConcurrentRestoreRehearsals}, OperatorImage: in.OperatorImage, Sample: c.sampler.Sample,
+		Places: places, OperatorImage: in.OperatorImage, Sample: c.sampler.Sample,
 	}
 	c.health.DialContext, c.nodes.DialContext = in.Dial, in.Dial
 	return c

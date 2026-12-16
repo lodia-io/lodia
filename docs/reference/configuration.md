@@ -36,7 +36,7 @@ Its pods need the label `gardener.cloud/role: etcd-druid`.
 |---|---|---|
 | `fleet.maxConcurrentRollouts` | `5` | how many clusters Lodia updates at once |
 | `fleet.maxConcurrentRehearsals` | `5` | how many [rehearsals](../concepts/rehearsed-upgrades.md) run at once; `0` turns them off |
-| `fleet.maxConcurrentRestoreRehearsals` | `5` | how many [`Backup`s are restored](../guides/backup.md) to prove them at once; `0` turns that off |
+| `fleet.maxConcurrentRestoreRehearsals` | `5` | how many [trial restores](../concepts/rehearsed-restores.md) of clusters and `Backup`s run at once; `0` turns them off |
 | `health.period` | `5s` | how often Lodia checks each cluster |
 | `health.failureThreshold` | `3` | how many checks have to fail before a cluster is not `Reachable` |
 | `health.silentAfter` | `20s` | when a node counts as [silent](../concepts/silent-nodes.md) |

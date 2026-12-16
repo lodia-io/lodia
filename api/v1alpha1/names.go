@@ -124,7 +124,7 @@ const (
 	// AuditContainer is the name of the API server pod's sidecar that copies the audit log to its own stdout, which runs with apiServer.audit and carries the audit events and the copier's gap records; Workloads writes it and a platform's log collector selects the tenant's audit events by it.
 	AuditContainer = "audit"
 
-	// RehearsalComponent is the ComponentLabel of the copy of the API server that rehearses a minor step, which Workloads writes, and of the pods of a Job that rehearses a restore, which the backup reconciler writes; the Datastore controller's etcd NetworkPolicy admits both, and the copy's own NetworkPolicy selects the copy alone.
+	// RehearsalComponent is the ComponentLabel of the copy of the API server that rehearses a minor step, which Workloads writes, and of the pods of a Job that rehearses a restore, which the backup reconciler and the Datastore controller write; the latter's etcd NetworkPolicy admits both, and the copy's own NetworkPolicy selects the copy alone.
 	RehearsalComponent = "rehearsal"
 
 	// DefaultAdvertiseAddress is the API server's advertise address where apiserver-proxy runs, when apiServer.advertiseAddress names none and the first service range is IPv4, which Workloads renders and publishes as status.endpoint.inCluster; the schema names it too.

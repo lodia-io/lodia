@@ -1129,46 +1129,17 @@ func waitBackupReady(t *testing.T, ns, name string, status metav1.ConditionStatu
 	})
 }
 
-func TestBackupReadyFollowsEtcdDruid(t *testing.T) {
+func TestBackupReadyWithoutAStoreToAnswerFor(t *testing.T) {
 	t.Parallel()
-	ns, credentialsNamespace := namespace(t), namespace(t)
-	create(t, credentials(credentialsNamespace))
-	createClass(t, fullClass(ns, credentialsNamespace))
-	createClass(t, newClass(ns+"-plain", "Retain"))
-	create(t, controlPlane(ns, "backed", ns))
-	create(t, controlPlane(ns, "plain", ns+"-plain"))
-
-	waitBackupReady(t, ns, "backed", metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "this ControlPlane has no Etcd yet")
+	ns := namespace(t)
+	createClass(t, newClass(ns, "Retain"))
+	create(t, controlPlane(ns, "plain", ns))
+	waitBackupReady(t, ns, "plain", metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "this ControlPlane has no Etcd yet")
 	writeGeneration(t, ns, "plain", 1)
 	waitBackupReady(t, ns, "plain", metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, "Etcd plain-etcd has no backup store: its class has none")
 
-	writeGeneration(t, ns, "backed", 1)
-	waitEtcd(t, ns, "backed", namesGeneration(1))
-	waitBackupReady(t, ns, "backed", metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotsPending, "etcd-druid reports no BackupReady of Etcd backed-etcd yet")
-	readyOn(t, ns, "backed", 1)
-	for _, row := range []struct {
-		druid       druidv1alpha1.ConditionStatus
-		druidReason string
-		status      metav1.ConditionStatus
-		reason      string
-		message     string
-	}{
-		{druidv1alpha1.ConditionUnknown, "Unknown", metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotsPending, "etcd-druid reports BackupReady Unknown (Unknown) of Etcd backed-etcd: "},
-		{druidv1alpha1.ConditionTrue, "BackupSucceeded", metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, "etcd-druid reports of Etcd backed-etcd: "},
-		{druidv1alpha1.ConditionFalse, "BackupFailed", metav1.ConditionFalse, lodiav1alpha1.ReasonBackupFailed, "etcd-druid reports of Etcd backed-etcd: "},
-	} {
-		message := "snapshots are " + string(row.druid)
-		setEtcdStatus(t, ns, "backed", druidtest.BackupReady(row.druid, row.druidReason, message))
-		waitBackupReady(t, ns, "backed", row.status, row.reason, row.message+message)
-	}
-
-	setEtcdStatus(t, ns, "backed", druidtest.BackupReady(druidv1alpha1.ConditionTrue, "BackupSucceeded", "Snapshot backup succeeded"))
-	waitBackupReady(t, ns, "backed", metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, "Snapshot backup succeeded")
-	setEtcdStatus(t, ns, "backed", druidtest.BackupReady(druidv1alpha1.ConditionTrue, "BackupSucceeded", "Snapshot backup succeeded"), druidtest.Members(1, 0), druidtest.Member(0, druidv1alpha1.EtcdMemberStatusNotReady, "LeaseSucceeded"))
-	waitCondition(t, ns, "backed", metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "has 0 of 1 members ready")
-	waitBackupReady(t, ns, "backed", metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, "Snapshot backup succeeded")
 	var managers []string
-	for _, entry := range getControlPlane(t, ns, "backed").ManagedFields {
+	for _, entry := range getControlPlane(t, ns, "plain").ManagedFields {
 		if entry.Subresource == "status" && strings.Contains(string(entry.FieldsV1.GetRawBytes()), `"k:{\"type\":\"BackupReady\"}"`) {
 			managers = append(managers, entry.Manager)
 		}

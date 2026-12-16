@@ -131,13 +131,16 @@ func TestTheRehearsalRunsOnTheFilesLimit(t *testing.T) {
 	}
 }
 
-func TestTheBackupReconcilerRehearsesOnTheFilesLimitWithTheOperatorsImage(t *testing.T) {
+func TestBothReconcilersRehearseRestoresOnTheFilesLimitWithTheOperatorsImage(t *testing.T) {
 	for _, limit := range []int{0, 2} {
 		in := Inputs{Config: DefaultConfig(), OperatorImage: "ghcr.io/lodia-io/lodia:test"}
 		in.Config.Fleet.MaxConcurrentRestoreRehearsals = limit
 		c := newControllers(managerOf{cache: cacheOf{secrets: secretsOf{}}, reader: &liveSecrets{secrets: secretsOf{}}}, in, "v1.0.0+0")
 		if got := c.backup; got.Places.Max != limit || got.OperatorImage != in.OperatorImage || got.Sample == nil {
 			t.Errorf("with fleet.maxConcurrentRestoreRehearsals %d the backup reconciler has %d places, the image %q and a sample %t", limit, got.Places.Max, got.OperatorImage, got.Sample != nil)
+		}
+		if got := c.datastore; got.Places != c.backup.Places || got.OperatorImage != in.OperatorImage || got.Sample == nil {
+			t.Errorf("the Datastore controller has the places %p, the image %q and a sample %t, want the backup reconciler's places %p and image", got.Places, got.OperatorImage, got.Sample != nil, c.backup.Places)
 		}
 	}
 }

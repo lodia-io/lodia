@@ -45,7 +45,6 @@ Lodia asks every etcd once a minute.
 | `lodia_controlplane_datastore_replicas` | how many members it should have |
 | `lodia_controlplane_datastore_replicas_ready` | how many are ready |
 | `lodia_controlplane_datastore_replicas_updated` | how many run the newest settings |
-| `lodia_controlplane_datastore_delta_snapshot_period_seconds` | how often it saves a delta snapshot |
 | `lodia_controlplane_datastore_member_restore_timestamp_seconds` | when a member came back from snapshots or empty; label `from` |
 
 ### Upgrades and maintenance

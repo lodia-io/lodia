@@ -5,6 +5,7 @@ package rehearsal
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"os"
 	"path/filepath"
@@ -29,7 +30,7 @@ var updateGolden = flag.Bool("update", false, "rewrite the golden files in testd
 
 func TestTheJobIsPinned(t *testing.T) {
 	scheme := runtime.NewScheme()
-	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+	if err := errors.Join(clientgoscheme.AddToScheme(scheme), druidv1alpha1.AddToScheme(scheme)); err != nil {
 		t.Fatal(err)
 	}
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001"}}
@@ -37,16 +38,21 @@ func TestTheJobIsPinned(t *testing.T) {
 	for name, c := range map[string]struct {
 		provider, endpoint string
 		database           *int64
-		limitsOnly         bool
+		limitsOnly, live   bool
 	}{
 		"s3":     {provider: "S3", endpoint: "https://s3.example.test", database: new(int64(734003200))},
 		"gcs":    {provider: "GCS"},
 		"limits": {provider: "GCS", database: new(int64(734003200)), limitsOnly: true},
+		"live":   {provider: "GCS", database: new(int64(734003200)), live: true},
 	} {
 		etcd := &druidv1alpha1.Etcd{
 			ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a"},
 			Spec: druidv1alpha1.EtcdSpec{
-				Etcd: druidv1alpha1.EtcdConfig{Quota: new(resource.MustParse("4Gi")), Resources: &corev1.ResourceRequirements{
+				Etcd: druidv1alpha1.EtcdConfig{ClientUrlTLS: &druidv1alpha1.TLSConfig{
+					TLSCASecretRef:     druidv1alpha1.SecretReference{SecretReference: corev1.SecretReference{Name: "dev-etcd-ca-2"}, DataKey: new("bundle.crt")},
+					ServerTLSSecretRef: corev1.SecretReference{Name: "dev-etcd-server-2"},
+					ClientTLSSecretRef: corev1.SecretReference{Name: "dev-etcd-client-2"},
+				}, Quota: new(resource.MustParse("4Gi")), Resources: &corev1.ResourceRequirements{
 					Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m"), corev1.ResourceMemory: resource.MustParse("128Mi")},
 					Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("8Gi"), corev1.ResourceEphemeralStorage: resource.MustParse("20Gi")},
 				}},
@@ -74,7 +80,7 @@ func TestTheJobIsPinned(t *testing.T) {
 		if c.limitsOnly {
 			etcd.Spec.Etcd.Resources.Requests = nil
 		}
-		reader := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&corev1.Pod{}).Build()
+		reader := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&corev1.Pod{}).WithObjects(etcd).Build()
 		if err := druidtest.RunMembers(t.Context(), reader, etcd, true); err != nil {
 			t.Fatal(err)
 		}
@@ -82,7 +88,7 @@ func TestTheJobIsPinned(t *testing.T) {
 		if err != nil || sidecar == nil {
 			t.Fatalf("%s: the sidecar is %+v, %v", name, sidecar, err)
 		}
-		job := Restore{
+		restore := Restore{
 			Name: "backup-" + string(backup.UID), Namespace: "team-a", ControlPlane: cp.Name,
 			Owner:         *metav1.NewControllerRef(backup, lodiav1alpha1.GroupVersion.WithKind("Backup")),
 			OperatorImage: "ghcr.io/lodia-io/lodia:test",
@@ -90,7 +96,20 @@ func TestTheJobIsPinned(t *testing.T) {
 			Place:         lodiav1alpha1.SnapshotLocation{Provider: lodiav1alpha1.StoreProvider(c.provider), Endpoint: c.endpoint, Bucket: "backups", Prefix: "lodia/ns-uid/backups/" + string(backup.UID)},
 			MarkKey:       contract.BackupSealKey(backup.UID), MarkValue: string(backup.UID),
 			Database: c.database,
-		}.Job()
+		}
+		if c.live {
+			store, err := (&etcddruid.Engine{}).Get(t.Context(), reader, cp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if restore.Live, err = store.Client(); err != nil {
+				t.Fatal(err)
+			}
+			restore.Name, restore.Owner = "dev-rehearsal-29706480", *metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))
+			restore.Place.Prefix = etcd.Spec.Backup.Store.Prefix
+			restore.MarkKey, restore.MarkValue = contract.RehearsalMarkKey, ""
+		}
+		job := restore.Job()
 		rendered, err := yaml.Marshal(job)
 		if err != nil {
 			t.Fatal(err)

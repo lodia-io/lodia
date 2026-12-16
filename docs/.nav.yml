@@ -43,6 +43,7 @@ nav:
       - An etcd per cluster: concepts/etcd.md
       - When nodes go silent: concepts/silent-nodes.md
       - Rehearsed upgrades: concepts/rehearsed-upgrades.md
+      - Rehearsed restores: concepts/rehearsed-restores.md
       - Security: concepts/security.md
   - Reference:
       - API: reference/api.md

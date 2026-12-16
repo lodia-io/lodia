@@ -24,6 +24,9 @@ const (
 	WordsAnnotation    = "lodia.io/rehearsal-words"
 )
 
+// ResumedAnnotation is when Places resumed the Job.
+const ResumedAnnotation = "lodia.io/rehearsal-resumed"
+
 type Answer string
 
 const (
@@ -35,10 +38,13 @@ const (
 	None Answer = "none"
 )
 
-// NoNodeWithin ends a Job whose pod finds no node: its place would be held for an hour.
-const NoNodeWithin = 5 * time.Minute
+// These end a Job that would hold its place for an hour and do nothing: one whose pod finds no node, and one that the Job controller does not start.
+const (
+	NoNodeWithin  = 5 * time.Minute
+	NoStartWithin = 5 * time.Minute
+)
 
-const startWithin = 5 * time.Second
+const lookAgain = 5 * time.Second
 
 // State is what a Job says, once it has an answer.
 type State struct {
@@ -149,7 +155,10 @@ func overdue(job *batchv1.Job, pods []corev1.Pod, now time.Time) (string, string
 	// (https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controller/job/job_controller.go#L1184-L1191).
 	// A Job created long ago may have waited for a place.
 	if job.Status.StartTime == nil {
-		return "", "the Job controller to start it", startWithin
+		if resumed, err := time.Parse(time.RFC3339, job.Annotations[ResumedAnnotation]); err == nil && now.Sub(resumed) >= NoStartWithin {
+			return fmt.Sprintf("the Job controller did not start the Job within %s", NoStartWithin), "", 0
+		}
+		return "", "the Job controller to start it", lookAgain
 	}
 	started := job.Status.StartTime.Time
 	if age := now.Sub(started); age >= Deadline {

@@ -6,10 +6,13 @@
 package e2e
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -95,16 +98,9 @@ func TestOneMemberRestoredThroughDeltas(t *testing.T) {
 			create(ctx, t, k8s, &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}, Spec: spec})
 			return ctx
 		}).
-		Assess("1. the tenant is Ready with one etcd member and BackupReady", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			until(ctx, t, 8*time.Minute, "Ready=True and BackupReady=True, BackupSucceeded", func(ctx context.Context) error {
-				cp := &lodiav1alpha1.ControlPlane{}
-				if err := controlPlaneReady(ctx, k8s, key, cp); err != nil {
-					return err
-				}
-				if c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionBackupReady); c == nil || c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonBackupSucceeded {
-					return fmt.Errorf("BackupReady is %+v", c)
-				}
-				return nil
+		Assess("1. the tenant is Ready with one etcd member", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			until(ctx, t, 8*time.Minute, "Ready=True", func(ctx context.Context) error {
+				return controlPlaneReady(ctx, k8s, key, &lodiav1alpha1.ControlPlane{})
 			})
 			etcd := &druidv1alpha1.Etcd{}
 			if err := k8s.Get(ctx, etcdKey, etcd); err != nil {
@@ -414,6 +410,47 @@ func TestOneMemberRestoredThroughDeltas(t *testing.T) {
 			})
 			return ctx
 		}).
+		Assess("6. the rehearsal of snapshots without one of their deltas fails, and after a Backup the next one succeeds", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			logs := kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig())
+			written := []client.Object{event, marker, busy, probe}
+			rehearseAgain(ctx, t, k8s, key)
+			rehearsalSays(ctx, t, k8s, key, time.Minute, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "")
+			rehearsalFinds(ctx, t, k8s, key, len(written))
+			cp := &lodiav1alpha1.ControlPlane{}
+			if err := k8s.Get(ctx, key, cp); err != nil {
+				t.Fatal(err)
+			}
+			var missing string
+			until(ctx, t, 3*time.Minute, "three deltas after the last full snapshot", func(ctx context.Context) error {
+				deltas := deltasAfterTheLastFull(listed(ctx, t, k8s, logs, s3Namespace, s3Endpoint, "list-objects-v2", cp.Status.Snapshots.Prefix, "Contents[].Key"))
+				if len(deltas) < 3 {
+					return fmt.Errorf("the deltas %v", deltas)
+				}
+				missing = deltas[1]
+				return nil
+			})
+			runAWS(ctx, t, k8s, "lose-a-delta", "s3", "rm", "s3://"+s3Bucket+"/"+missing)
+			t.Logf("%s is deleted", missing)
+			rehearseAgain(ctx, t, k8s, key)
+			rehearsalSays(ctx, t, k8s, key, 16*time.Minute, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed, "found the snapshots and failed to restore them")
+			backup := &lodiav1alpha1.Backup{
+				ObjectMeta: metav1.ObjectMeta{Name: key.Name + "-1", Namespace: key.Namespace},
+				Spec:       lodiav1alpha1.BackupSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: key.Name}},
+			}
+			create(ctx, t, k8s, backup)
+			until(ctx, t, 5*time.Minute, "the Backup is Ready, Completed", func(ctx context.Context) error {
+				if err := k8s.Get(ctx, client.ObjectKeyFromObject(backup), backup); err != nil {
+					return err
+				}
+				if c := meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonCompleted {
+					return fmt.Errorf("Ready is %+v", c)
+				}
+				return nil
+			})
+			rehearseAgain(ctx, t, k8s, key)
+			rehearsalFinds(ctx, t, k8s, key, len(written))
+			return ctx
+		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			if guard != nil {
 				guard.stop()
@@ -423,6 +460,38 @@ func TestOneMemberRestoredThroughDeltas(t *testing.T) {
 		}).
 		Feature()
 	testenv.Test(t, f)
+}
+
+func deltasAfterTheLastFull(objects []string) []string {
+	type delta struct {
+		object string
+		start  int64
+	}
+	var full int64
+	var deltas []delta
+	for _, object := range objects {
+		name := strings.Split(path.Base(object), "-")
+		if len(name) != 4 {
+			continue
+		}
+		start, startErr := strconv.ParseInt(name[1], 10, 64)
+		last, lastErr := strconv.ParseInt(name[2], 10, 64)
+		switch {
+		case startErr != nil || lastErr != nil:
+		case name[0] == "Full":
+			full = max(full, last)
+		case name[0] == "Incr":
+			deltas = append(deltas, delta{object, start})
+		}
+	}
+	slices.SortFunc(deltas, func(a, b delta) int { return cmp.Compare(a.start, b.start) })
+	var after []string
+	for _, d := range deltas {
+		if d.start > full {
+			after = append(after, d.object)
+		}
+	}
+	return after
 }
 
 func currentRevision(ctx context.Context, t *testing.T, tenant client.Client) int64 {

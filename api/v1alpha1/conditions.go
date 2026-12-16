@@ -143,12 +143,13 @@ const (
 	ReasonSourceExists                = "SourceExists"
 )
 
-// BackupReady.
+// BackupReady: SnapshotsPending and Rehearsing, Unknown, before the first snapshot and before the first restore of them has ended; BackupFailed, False, while none arrives; RehearsalFailed, False, until a restore succeeds.
 const (
 	ReasonBackupSucceeded  = "BackupSucceeded"
 	ReasonBackupFailed     = "BackupFailed"
 	ReasonSnapshotsPending = "SnapshotsPending"
 	ReasonStoreUnsupported = "StoreUnsupported"
+	ReasonRehearsalFailed  = "RehearsalFailed"
 )
 
 // A Backup's Ready: Snapshotting, Copying and Rehearsing, Unknown, while it is taken, copied and restored by a Job; Completed, True, once the Job found the seal in the copy, or the message says why the copy was not rehearsed; Failed, False, for good.
@@ -266,6 +267,7 @@ var WarningReasons = map[string]WarningGroup{
 	ReasonMaintenanceFailed:        WarningFailure,
 	ReasonRestoreFailed:            WarningFailure,
 	ReasonBackupFailed:             WarningFailure,
+	ReasonRehearsalFailed:          WarningFailure,
 	ReasonProgressDeadlineExceeded: WarningFailure,
 	ReasonSealLost:                 WarningFailure,
 	ReasonHoldBlocked:              WarningFailure,

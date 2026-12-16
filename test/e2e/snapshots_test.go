@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -26,6 +27,7 @@ import (
 	"sigs.k8s.io/e2e-framework/pkg/features"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 )
 
 const (
@@ -205,18 +207,16 @@ func TestDeletedTenantSnapshots(t *testing.T) {
 func snapshotsOf(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) string {
 	t.Helper()
 	var prefix string
-	until(ctx, t, 6*time.Minute, "ControlPlane "+key.String()+" has BackupReady=True and status.snapshots", func(ctx context.Context) error {
+	until(ctx, t, 6*time.Minute, "ControlPlane "+key.String()+" has status.snapshots and a full snapshot", func(ctx context.Context) error {
 		cp := &lodiav1alpha1.ControlPlane{}
 		if err := k8s.Get(ctx, key, cp); err != nil {
 			return err
 		}
-		if c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionBackupReady); c == nil || c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonBackupSucceeded {
-			return fmt.Errorf("BackupReady is %+v", c)
-		}
 		if prefix = cp.Status.Snapshots.Prefix; prefix == "" {
 			return fmt.Errorf("no status.snapshots")
 		}
-		return nil
+		_, err := snapshotLease(ctx, k8s, key.Namespace, druidv1alpha1.GetFullSnapshotLeaseName(metav1.ObjectMeta{Name: contract.EtcdName(key.Name)}))
+		return err
 	})
 	return prefix
 }
