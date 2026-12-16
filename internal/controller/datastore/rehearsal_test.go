@@ -86,7 +86,7 @@ func TestEachAnswerOfTheRehearsal(t *testing.T) {
 		backup, job := src.rehearsing(t, r, "failed")
 		endJob(t, job, batchv1.JobFailed, podEnd{"check", 3, "the mark /lodia.io/backups/x did not come back: the copy ends at revision 412"})
 		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, fmt.Sprintf(
-			"Job %s restored the copy at %s, and check ended with 3 (Completed): the mark /lodia.io/backups/x did not come back: the copy ends at revision 412; create another Backup", job.Name, destination(backup))))
+			"Job %s failed on the copy at %s: check ended with 3 (Completed): the mark /lodia.io/backups/x did not come back: the copy ends at revision 412; create another Backup", job.Name, destination(backup))))
 		unmoved(t, r, src.ns, backup.Name)
 	})
 	t.Run("failed, and a crash after its answer", func(t *testing.T) {
@@ -95,7 +95,7 @@ func TestEachAnswerOfTheRehearsal(t *testing.T) {
 		if state, _, _, err := rehearsal.Judge(t.Context(), k8s, k8s, time.Now(), datastore.BackupFieldManager, getJob(t, src.ns, backup.UID)); err != nil || state.Answer != rehearsal.Failed {
 			t.Fatalf("the answer is %+v, %v; want failed", state, err)
 		}
-		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, "and fetch ended with 3 (Completed): nothing is saved there; create another Backup"))
+		passes(t, r, src.ns, backup.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonFailed, ": fetch ended with 3 (Completed): nothing is saved there; create another Backup"))
 	})
 	t.Run("none, and another later", func(t *testing.T) {
 		r := src.reconciler(cached)
