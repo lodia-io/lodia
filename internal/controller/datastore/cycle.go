@@ -33,7 +33,7 @@ import (
 	"go.lodia.io/lodia/internal/statusapply"
 )
 
-// What a rehearsal's Job was made for, beside the annotations of internal/rehearsal: together they are the whole memory of the cycle.
+// What a rehearsal's Job was made for, beside the annotations of internal/rehearsal: together they are the memory of the cycle.
 const (
 	placeAnnotation = "lodia.io/rehearsal-place"
 	// templateAnnotation is the hash of the pod's template as Lodia rendered it: the API server and webhooks change what is stored.

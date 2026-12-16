@@ -24,7 +24,8 @@ The `BackupReady` condition has the result, and its message names the Job and wh
 | `False`, `RehearsalFailed` | the last trial failed, or none has worked for two days |
 
 After a failed trial it stays `False` until one works.
-Lodia tries again every hour, and the alert [`LodiaBackupNotReady`](../operate/alerts.md#lodiabackupnotready) says what you can do meanwhile.
+Lodia starts another an hour later, and again after each that fails.
+The alert [`LodiaBackupNotReady`](../operate/alerts.md#lodiabackupnotready) says what you can do meanwhile.
 
 A trial that could not finish, because a node or the bucket was away, says nothing about the snapshots.
 The last result stands, and the next trial starts an hour later.
@@ -35,6 +36,8 @@ A [`Backup`](../guides/backup.md) gets a trial of its own before it is `Ready`.
 
 - **What was written after the mark.**
   A restore loses the last few minutes, as it would in earnest.
+- **A lost deletion, or a lost change of something that has changed again since.**
+  The copy is compared with what the cluster holds now, and neither can be seen there.
 - **An older snapshot that is broken.**
   Only the newest full one is restored, with the changes after it.
 - **A lost encryption key.**
