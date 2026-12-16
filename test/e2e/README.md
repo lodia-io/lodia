@@ -20,7 +20,7 @@ The minutes are the whole job's.
 | | | `TestExamplesOnAKindCluster` | The installed CRDs accept all of [the examples](../../docs/examples/). |
 | `e2e-upgrade` | PR, 8 | `TestMinorUpgradeGate` | **G1.** A minor upgrade loses no request, keeps the tenant `Ready` and runs no part newer than the API server, or stops at its rehearsal with the API server untouched. |
 | `e2e-ha` | PR, 8 | `TestHighAvailabilityGate` | **G2.** A highly available tenant spreads over the zones, and stays `Ready` when an API server pod or etcd's leader goes. |
-| `e2e-restore` | PR, 23 | `TestRestoreGate` | **G3.** A `Backup` is `Ready` once a Job restored its copy, and `Failed` when its copy lacks the seal. A tenant restored from it has its source's data and none of its credentials, runs no controllers until the source is gone, and passes 16 conformance tests. |
+| `e2e-restore` | PR, 24 | `TestRestoreGate` | **G3.** A `Backup` is `Ready` once a Job restored its copy, and `Failed` when its copy lacks the seal. Another Job finds in the source's own snapshots what the source holds. A tenant restored from it has its source's data and none of its credentials, runs no controllers until the source is gone, and passes 16 conformance tests. |
 | | | `TestDeletedTenantSnapshots` | A deleted tenant or `Backup` leaves nothing in the bucket, old versions and unfinished uploads included. |
 | | | `TestSnapshotCompaction` | etcd-druid's compaction reaches the bucket through its network policy. |
 | `e2e-maintenance` | PR, 7 | `TestOperatorUpgradeInWindows` | **G5.** A release of Lodia changes a tenant only in its maintenance window, or at once with an edit by its owner. |
@@ -36,7 +36,7 @@ The minutes are the whole job's.
 | `e2e-upgrade-ha` | `nightly-upgrade`, 10 | `TestHighAvailabilityUpgrade` | A minor upgrade of a highly available tenant loses no request. Then a `Backup` of it, taken as its class moves to another prefix, is `Ready`, restored by its Job, with a full snapshot in its new place. |
 | `e2e-maintenance` | `nightly-upgrade`, 9 | `TestFleetLimitInQueueOrder` | With a fleet limit of one, a release reaches four tenants one by one, in their order. |
 | `e2e-maintenance` | `nightly-etcd-druid`, 8 | `TestEtcdDruidPatchUpgradeUnderAHeldTenant` | A new etcd-druid changes a tenant's etcd only in its window, once, and after the old one is gone. |
-| `e2e-restore` | `nightly-restore`, 5 | `TestOneMemberRestoredThroughDeltas` | A lone etcd member that loses its volume comes back from its snapshots, and the tenant shows nothing that was lost. |
+| `e2e-restore` | `nightly-restore`, 20 | `TestOneMemberRestoredThroughDeltas` | A lone etcd member that loses its volume comes back from its snapshots, and the tenant shows nothing that was lost. When a delta is missing from the bucket, `BackupReady` turns `False`, and `True` again after a `Backup`. |
 | `e2e-last-release` | `nightly-last-release`, 15 | `TestUpgradeFromTheLastRelease` | A highly available tenant of the last release moves to the one that is tested, stays `Ready` and loses no request. |
 | `e2e-rotation` | `nightly-rotation`, 37 | `TestClientCARotation` | The client CA is replaced while two nodes stay `Ready` and a pod loses no request, and then the CA of `KubeconfigRequest`s. Old kubeconfigs end with each. |
 
@@ -164,6 +164,7 @@ For good:
 - **`nightly-restore` updates a Deployment a hundred times before it deletes the volume.**
   So the API server has seen revisions that the restored etcd gives out again, and misses what comes at them until it restarts.
   That has to be Lodia's doing: when it restarts by itself, the test gives up.
+- **The missing delta is the nightly's:** a rehearsal tries a broken set for ten minutes before it gives up.
 - **`TestSnapshotCompaction` takes no `Backup`, and the daily snapshot comes 12 hours later:** either would race with the compaction.
 - **`TestPublicDiscoveryOnKind` makes a connection for each call**, so that every replica meets tokens that another one signed.
 - **hydrophone runs with `--disable-progress-status`:** its report [ends the run](https://github.com/kubernetes-sigs/hydrophone/blob/v0.8.0/pkg/conformance/client/logs.go#L218-L221) when the log has no number of tests yet.

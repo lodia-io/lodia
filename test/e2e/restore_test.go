@@ -136,19 +136,9 @@ func TestRestoreGate(t *testing.T) {
 			})
 			return ctx
 		}).
-		Assess("1. the source is Ready and etcd-druid reports its snapshots", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("1. the source is Ready", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			until(ctx, t, 5*time.Minute, "Ready=True", func(ctx context.Context) error {
 				return controlPlaneReady(ctx, k8s, key, &lodiav1alpha1.ControlPlane{})
-			})
-			until(ctx, t, 3*time.Minute, "BackupReady=True, BackupSucceeded", func(ctx context.Context) error {
-				cp := &lodiav1alpha1.ControlPlane{}
-				if err := k8s.Get(ctx, key, cp); err != nil {
-					return err
-				}
-				if c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionBackupReady); c == nil || c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonBackupSucceeded {
-					return fmt.Errorf("BackupReady is %+v", c)
-				}
-				return nil
 			})
 			return ctx
 		}).
@@ -239,6 +229,10 @@ func TestRestoreGate(t *testing.T) {
 				}
 				return nil
 			})
+			return ctx
+		}).
+		Assess("3a. the source's own snapshots are restored by a Job that finds in them what the source holds", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			rehearsalSays(ctx, t, k8s, key, 5*time.Minute, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, "keys equal")
 			return ctx
 		}).
 		Assess("3b. a Backup whose copy lacks its seal fails", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -785,6 +779,22 @@ func deleteBackup(ctx context.Context, t *testing.T, k8s client.Client, key clie
 	if err := k8s.Delete(ctx, backup); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func rehearsalSays(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, timeout time.Duration, status metav1.ConditionStatus, reason, words string) {
+	t.Helper()
+	var message string
+	until(ctx, t, timeout, fmt.Sprintf("BackupReady of %s is %s, %s, with %q", key, status, reason, words), func(ctx context.Context) error {
+		_, c, err := conditionOf(ctx, k8s, key, lodiav1alpha1.ConditionBackupReady, status, reason)
+		if err != nil {
+			return err
+		}
+		if message = c.Message; !strings.Contains(message, words) {
+			return fmt.Errorf("BackupReady's message: %s", message)
+		}
+		return nil
+	})
+	t.Logf("BackupReady: %s", message)
 }
 
 func restoreSpec(t *testing.T, from lodiav1alpha1.RestoreFrom) lodiav1alpha1.ControlPlaneSpec {
