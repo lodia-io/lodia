@@ -36,7 +36,7 @@ The minutes are the whole job's.
 | `e2e-upgrade-ha` | `nightly-upgrade`, 10 | `TestHighAvailabilityUpgrade` | A minor upgrade of a highly available tenant loses no request. Then a `Backup` of it, taken as its class moves to another prefix, is `Ready`, restored by its Job, with a full snapshot in its new place. |
 | `e2e-maintenance` | `nightly-upgrade`, 9 | `TestFleetLimitInQueueOrder` | With a fleet limit of one, a release reaches four tenants one by one, in their order. |
 | `e2e-maintenance` | `nightly-etcd-druid`, 8 | `TestEtcdDruidPatchUpgradeUnderAHeldTenant` | A new etcd-druid changes a tenant's etcd only in its window, once, and after the old one is gone. |
-| `e2e-restore` | `nightly-restore`, 20 | `TestOneMemberRestoredThroughDeltas` | A lone etcd member that loses its volume comes back from its snapshots, and the tenant shows nothing that was lost. When a delta is missing from the bucket, `BackupReady` turns `False`, and `True` again after a `Backup`. |
+| `e2e-restore` | `nightly-restore`, 25 | `TestOneMemberRestoredThroughDeltas` | A lone etcd member that loses its volume comes back from its snapshots, and the tenant shows nothing that was lost. When a delta is missing from the bucket, `BackupReady` turns `False`, and `True` again after a `Backup`. |
 | `e2e-last-release` | `nightly-last-release`, 15 | `TestUpgradeFromTheLastRelease` | A highly available tenant of the last release moves to the one that is tested, stays `Ready` and loses no request. |
 | `e2e-rotation` | `nightly-rotation`, 37 | `TestClientCARotation` | The client CA is replaced while two nodes stay `Ready` and a pod loses no request, and then the CA of `KubeconfigRequest`s. Old kubeconfigs end with each. |
 

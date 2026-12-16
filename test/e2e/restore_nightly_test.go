@@ -420,6 +420,9 @@ func TestOneMemberRestoredThroughDeltas(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			again()
+			rehearsalSays(ctx, t, k8s, key, time.Minute, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "")
+			rehearsalSays(ctx, t, k8s, key, 5*time.Minute, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, "keys equal")
 			cp := &lodiav1alpha1.ControlPlane{}
 			if err := k8s.Get(ctx, key, cp); err != nil {
 				t.Fatal(err)
