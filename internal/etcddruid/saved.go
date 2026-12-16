@@ -6,6 +6,7 @@ package etcddruid
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
@@ -22,11 +23,14 @@ type Saved struct {
 	At time.Time
 	// None is set where At is the creation of the Lease, which comes with the store, since nothing is saved yet.
 	None bool
+	// Revision is the highest that a snapshot ever held, 0 without one. An etcd that lost its volume since can be at a lower one.
+	Revision int64
 }
 
-// Saved reads the times of the two snapshot Leases.
+// Saved reads the times and the holders of the two snapshot Leases.
 // The full one's is the time of the last full snapshot (etcd-backup-restore@v0.45.3 pkg/health/heartbeat/heartbeat.go#L203-L216).
 // The delta's is renewed after each period, with nothing to save, too (pkg/snapshot/snapshotter/snapshotter.go#L688-L699).
+// Their holders are the last revisions of the newest full snapshot and of the newest delta (pkg/health/heartbeat/heartbeat.go#L218-L222, #L266-L283).
 // The cache does not hold them, so reader must not be it.
 func (e *Engine) Saved(ctx context.Context, reader client.Reader, s *Store) (Saved, error) {
 	full, err := e.lease(ctx, reader, s, druidv1alpha1.GetFullSnapshotLeaseName(s.etcd.ObjectMeta))
@@ -39,12 +43,18 @@ func (e *Engine) Saved(ctx context.Context, reader client.Reader, s *Store) (Sav
 	}
 	saved := Saved{}
 	for _, lease := range []*coordinationv1.Lease{full, delta} {
-		if lease != nil && lease.Spec.RenewTime != nil && lease.Spec.RenewTime.After(saved.At) {
+		if lease == nil {
+			continue
+		}
+		if lease.Spec.RenewTime != nil && lease.Spec.RenewTime.After(saved.At) {
 			saved.At = lease.Spec.RenewTime.Time
+		}
+		if revision, err := strconv.ParseInt(ptr.Deref(lease.Spec.HolderIdentity, ""), 10, 64); err == nil {
+			saved.Revision = max(saved.Revision, revision)
 		}
 	}
 	if saved.At.IsZero() && full != nil {
-		return Saved{At: full.CreationTimestamp.Time, None: true}, nil
+		saved.At, saved.None = full.CreationTimestamp.Time, true
 	}
 	return saved, nil
 }

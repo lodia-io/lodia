@@ -75,8 +75,8 @@ func TestAChangeIsExpectedInTheStore(t *testing.T) {
 func TestTheNewestSnapshotIsTheLaterOfTheTwoLeases(t *testing.T) {
 	created := metav1.NewTime(time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC))
 	early, late := new(metav1.NewMicroTime(created.Add(time.Hour))), new(metav1.NewMicroTime(created.Add(2*time.Hour)))
-	lease := func(name string, renewed *metav1.MicroTime) client.Object {
-		return &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd-" + name, Namespace: "team-a", CreationTimestamp: created}, Spec: coordinationv1.LeaseSpec{RenewTime: renewed}}
+	lease := func(name string, renewed *metav1.MicroTime, holder *string) client.Object {
+		return &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd-" + name, Namespace: "team-a", CreationTimestamp: created}, Spec: coordinationv1.LeaseSpec{RenewTime: renewed, HolderIdentity: holder}}
 	}
 	for _, c := range []struct {
 		name   string
@@ -84,17 +84,19 @@ func TestTheNewestSnapshotIsTheLaterOfTheTwoLeases(t *testing.T) {
 		want   etcddruid.Saved
 	}{
 		{"no Lease", nil, etcddruid.Saved{}},
-		{"the store's Leases, and nothing saved", []client.Object{lease("full-snap", nil), lease("delta-snap", nil)}, etcddruid.Saved{At: created.Time, None: true}},
-		{"a full snapshot alone", []client.Object{lease("full-snap", early), lease("delta-snap", nil)}, etcddruid.Saved{At: early.Time}},
-		{"a delta since", []client.Object{lease("full-snap", early), lease("delta-snap", late)}, etcddruid.Saved{At: late.Time}},
-		{"a full snapshot since", []client.Object{lease("full-snap", late), lease("delta-snap", early)}, etcddruid.Saved{At: late.Time}},
+		{"the store's Leases, and nothing saved", []client.Object{lease("full-snap", nil, nil), lease("delta-snap", nil, nil)}, etcddruid.Saved{At: created.Time, None: true}},
+		{"a full snapshot alone", []client.Object{lease("full-snap", early, new("7")), lease("delta-snap", nil, nil)}, etcddruid.Saved{At: early.Time, Revision: 7}},
+		{"a delta since", []client.Object{lease("full-snap", early, new("7")), lease("delta-snap", late, new("12"))}, etcddruid.Saved{At: late.Time, Revision: 12}},
+		{"a full snapshot since", []client.Object{lease("full-snap", late, new("20")), lease("delta-snap", early, new("12"))}, etcddruid.Saved{At: late.Time, Revision: 20}},
+		{"a full snapshot, and a period without a delta since", []client.Object{lease("full-snap", early, new("20")), lease("delta-snap", late, new("12"))}, etcddruid.Saved{At: late.Time, Revision: 20}},
+		{"holders that are no revisions", []client.Object{lease("full-snap", early, new("dev-etcd-0")), lease("delta-snap", late, new(""))}, etcddruid.Saved{At: late.Time}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			store, cl := storeWith(t, druidv1alpha1.BackupSpec{}, c.leases...)
 
 			got, err := (&etcddruid.Engine{}).Saved(t.Context(), cl, store)
 
-			if err != nil || !got.At.Equal(c.want.At) || got.None != c.want.None {
+			if err != nil || !got.At.Equal(c.want.At) || got.None != c.want.None || got.Revision != c.want.Revision {
 				t.Errorf("the newest snapshot is %+v, %v; want %+v", got, err, c.want)
 			}
 		})

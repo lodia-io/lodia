@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,6 +36,8 @@ const (
 	placeAnnotation = "lodia.io/rehearsal-place"
 	// markedAnnotation is when the mark was surely in the etcd.
 	markedAnnotation = "lodia.io/rehearsal-marked"
+	// revisionAnnotation is the etcd's revision that holds the mark.
+	revisionAnnotation = "lodia.io/rehearsal-revision"
 	// credentialsAnnotation is the resourceVersion of the store's Secret when the mark was put.
 	credentialsAnnotation = "lodia.io/rehearsal-credentials"
 )
@@ -45,7 +48,9 @@ const (
 	rehearseAgain = time.Hour
 	// unprovenFor is how long after the time of an answer a BackupReady without one turns False.
 	unprovenFor = 48 * time.Hour
-	lookAgain   = time.Minute
+	// unsavedFor is how long a rehearsal waits for a snapshot of the mark's revision, past the time that has to bring one.
+	unsavedFor = time.Hour
+	lookAgain  = time.Minute
 )
 
 // cycle is a pass over the rehearsals of a ControlPlane's snapshots (docs/decisions/rehearse-a-restore.md).
@@ -249,6 +254,12 @@ func (r *Reconciler) takeStep(ctx context.Context, c *cycle) error {
 	// What it would find is known already.
 	case c.unsaved() || c.late():
 		return nil
+	// The delta Lease is renewed right after a full snapshot too, however long that took (etcd-backup-restore@v0.45.3 pkg/snapshot/snapshotter/snapshotter.go#L307-L400, #L689-L699).
+	// What was written meanwhile comes with the next delta.
+	case c.saved.Revision < newest.revision() && c.now.Before(expected.Add(unsavedFor)):
+		c.step = fmt.Sprintf("Job %s put its mark at %s, and restores them once a snapshot of revision %d or a later one is saved, at %s at the latest", newest.Name, formatted(newest.marked()), newest.revision(), formatted(expected.Add(unsavedFor)))
+		c.wakeIn(lookAgain)
+		return nil
 	}
 	_, waiting, resumed, err := r.Places.Resume(ctx, r.Client, r.Reader, c.now, FieldManager, newest.Job)
 	switch {
@@ -351,7 +362,7 @@ func (r *Reconciler) create(ctx context.Context, c *cycle, signsIn *etcddruid.Cl
 // mark puts the Job's UID into the live etcd, and then writes on the Job when it was there.
 // A crash between the two makes that time later, and never earlier.
 func (r *Reconciler) mark(ctx context.Context, c *cycle, job *rehearsed) (bool, error) {
-	err := r.putMark(ctx, c.etcd, job.UID)
+	revision, err := r.putMark(ctx, c.etcd, job.UID)
 	if errors.Is(err, rpctypes.ErrNoSpace) {
 		c.step, c.stuck = fmt.Sprintf("the etcd refuses the mark of Job %s: %v; see https://docs.lodia.io/runbooks/etcd-full/", job.Name, err), true
 		c.wakeIn(lookAgain)
@@ -367,6 +378,7 @@ func (r *Reconciler) mark(ctx context.Context, c *cycle, job *rehearsed) (bool, 
 	}
 	patch := client.MergeFromWithOptions(job.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	metav1.SetMetaDataAnnotation(&job.ObjectMeta, markedAnnotation, at.UTC().Format(time.RFC3339Nano))
+	metav1.SetMetaDataAnnotation(&job.ObjectMeta, revisionAnnotation, strconv.FormatInt(revision, 10))
 	metav1.SetMetaDataAnnotation(&job.ObjectMeta, credentialsAnnotation, credentials)
 	if err := r.Patch(ctx, job.Job, patch, client.FieldOwner(FieldManager)); err != nil {
 		return false, onJob(fmt.Errorf("write the mark's time on Job %s: %w", job.Name, err))
@@ -374,22 +386,27 @@ func (r *Reconciler) mark(ctx context.Context, c *cycle, job *rehearsed) (bool, 
 	return false, nil
 }
 
-func (r *Reconciler) putMark(ctx context.Context, etcd *etcddruid.Store, job types.UID) error {
+// putMark returns the revision of the mark, which an earlier pass may have put.
+func (r *Reconciler) putMark(ctx context.Context, etcd *etcddruid.Store, job types.UID) (int64, error) {
 	c, err := r.EtcdClient(ctx, etcd)
 	if err != nil {
-		return fmt.Errorf("connect to the etcd of Etcd %s: %w", etcd.Name(), err)
+		return 0, fmt.Errorf("connect to the etcd of Etcd %s: %w", etcd.Name(), err)
 	}
 	defer func() { _ = c.Close() }()
 	ctx, cancel := context.WithTimeout(ctx, etcdRequestTimeout)
 	defer cancel()
-	_, err = c.Txn(ctx).
+	response, err := c.Txn(ctx).
 		If(clientv3.Compare(clientv3.Value(contract.RehearsalMarkKey), "=", string(job))).
+		Then(clientv3.OpGet(contract.RehearsalMarkKey)).
 		Else(clientv3.OpPut(contract.RehearsalMarkKey, string(job))).
 		Commit()
 	if err != nil {
-		return fmt.Errorf("put the mark into the etcd of Etcd %s: %w", etcd.Name(), err)
+		return 0, fmt.Errorf("put the mark into the etcd of Etcd %s: %w", etcd.Name(), err)
 	}
-	return nil
+	if response.Succeeded {
+		return response.Responses[0].GetResponseRange().GetKvs()[0].GetModRevision(), nil
+	}
+	return response.Header.GetRevision(), nil
 }
 
 func (j rehearsed) suspended() bool { return ptr.Deref(j.Spec.Suspend, false) }
@@ -398,6 +415,11 @@ func (j rehearsed) suspended() bool { return ptr.Deref(j.Spec.Suspend, false) }
 func (j rehearsed) marked() time.Time {
 	at, _ := time.Parse(time.RFC3339, j.Annotations[markedAnnotation])
 	return at
+}
+
+func (j rehearsed) revision() int64 {
+	revision, _ := strconv.ParseInt(j.Annotations[revisionAnnotation], 10, 64)
+	return revision
 }
 
 // lastAnswer is the last yes or no of a restore from where the Etcd saves now.

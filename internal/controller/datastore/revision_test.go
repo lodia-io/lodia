@@ -1276,7 +1276,7 @@ func TestAHeldPassAtANewGenerationReportsTheQuorumAtTheGenerationItDescribes(t *
 	heldTenant(t, ns, cp, "held-generation", nil)
 	saved := func(at time.Time) {
 		t.Helper()
-		if err := druidtest.SnapshotLeases(t.Context(), k8s, ns, cp, new(at), nil); err != nil {
+		if err := druidtest.SnapshotLeases(t.Context(), k8s, ns, cp, &druidtest.Saved{At: at}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

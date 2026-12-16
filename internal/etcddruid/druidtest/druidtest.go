@@ -269,11 +269,18 @@ func FinishCopy(ctx context.Context, c client.Client, namespace, name string, co
 	return c.Status().Update(ctx, task)
 }
 
-// SnapshotLeases are the two that etcd-druid creates with a store, without a time (internal/component/snapshotlease/snapshotlease.go#L85-L108).
+// Saved is what the sidecar writes into a snapshot Lease.
+type Saved struct {
+	At time.Time
+	// Revision is the last one of the newest snapshot of the Lease's kind.
+	Revision int64
+}
+
+// SnapshotLeases are the two that etcd-druid creates with a store, without a time or a holder (internal/component/snapshotlease/snapshotlease.go#L85-L108).
 // The sidecar then writes the time of the last full snapshot into one, and of the last period into the other.
-func SnapshotLeases(ctx context.Context, c client.Client, namespace, cp string, full, delta *time.Time) error {
+func SnapshotLeases(ctx context.Context, c client.Client, namespace, cp string, full, delta *Saved) error {
 	etcd := metav1.ObjectMeta{Name: contract.EtcdName(cp)}
-	for name, at := range map[string]*time.Time{druidv1alpha1.GetFullSnapshotLeaseName(etcd): full, druidv1alpha1.GetDeltaSnapshotLeaseName(etcd): delta} {
+	for name, saved := range map[string]*Saved{druidv1alpha1.GetFullSnapshotLeaseName(etcd): full, druidv1alpha1.GetDeltaSnapshotLeaseName(etcd): delta} {
 		lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
 		if err := client.IgnoreAlreadyExists(c.Create(ctx, lease)); err != nil {
 			return err
@@ -282,9 +289,9 @@ func SnapshotLeases(ctx context.Context, c client.Client, namespace, cp string, 
 			if err := c.Get(ctx, client.ObjectKeyFromObject(lease), lease); err != nil {
 				return err
 			}
-			lease.Spec.RenewTime = nil
-			if at != nil {
-				lease.Spec.RenewTime = new(metav1.NewMicroTime(*at))
+			lease.Spec = coordinationv1.LeaseSpec{}
+			if saved != nil {
+				lease.Spec = coordinationv1.LeaseSpec{RenewTime: new(metav1.NewMicroTime(saved.At)), HolderIdentity: new(strconv.FormatInt(saved.Revision, 10))}
 			}
 			return c.Update(ctx, lease)
 		}); err != nil {

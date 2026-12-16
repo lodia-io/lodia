@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -80,7 +81,16 @@ func (d *daily) pass(t *testing.T) ctrl.Result {
 
 func (d *daily) save(t *testing.T) {
 	t.Helper()
-	if err := druidtest.SnapshotLeases(t.Context(), k8s, d.ns, sourceName, nil, new(d.now.Now())); err != nil {
+	response, err := d.etcd.Client.Get(t.Context(), "/", clientv3.WithCountOnly())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.lease(t, &druidtest.Saved{At: d.now.Now(), Revision: response.Header.GetRevision()})
+}
+
+func (d *daily) lease(t *testing.T, delta *druidtest.Saved) {
+	t.Helper()
+	if err := druidtest.SnapshotLeases(t.Context(), k8s, d.ns, sourceName, nil, delta); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -167,6 +177,7 @@ type past struct {
 	place       string
 	credentials string
 	certificate string
+	revision    string
 	running     bool
 }
 
@@ -179,7 +190,7 @@ func (d *daily) had(t *testing.T, p past) *batchv1.Job {
 	job.Spec.Selector, job.Spec.Template.Labels, job.Spec.Suspend = nil, d.rendered.Labels, new(!p.running)
 	job.Annotations["lodia.io/rehearsal-marked"] = d.now.Now().Add(-p.marked).UTC().Format(time.RFC3339)
 	for key, value := range map[string]string{
-		"lodia.io/rehearsal-place": p.place, "lodia.io/rehearsal-credentials": p.credentials, rehearsal.AnswerAnnotation: string(p.answer),
+		"lodia.io/rehearsal-place": p.place, "lodia.io/rehearsal-credentials": p.credentials, "lodia.io/rehearsal-revision": p.revision, rehearsal.AnswerAnnotation: string(p.answer),
 	} {
 		if value != "" {
 			job.Annotations[key] = value
@@ -251,13 +262,11 @@ func TestTheSnapshotsAreRestoredEveryDay(t *testing.T) {
 	if disk := pod.Containers[0].Resources.Requests[corev1.ResourceEphemeralStorage]; disk.Value() != 50<<20 || !slices.ContainsFunc(pod.InitContainers, func(c corev1.Container) bool { return c.Image == operatorImage }) {
 		t.Errorf("the pod asks for a disk of %s and its init containers are %v, want the sample's 50Mi and one of %s", disk.String(), pod.InitContainers, operatorImage)
 	}
-	if value, _ := d.marks(t); value != string(job.UID) {
-		t.Errorf("the mark is %q, want the Job's UID %s", value, job.UID)
+	if value, revision := d.marks(t); value != string(job.UID) || job.Annotations["lodia.io/rehearsal-revision"] != strconv.FormatInt(revision, 10) {
+		t.Errorf("the mark is %q of revision %d, and the Job says %q; want the Job's UID %s and that revision", value, revision, job.Annotations["lodia.io/rehearsal-revision"], job.UID)
 	}
 
-	if err := druidtest.SnapshotLeases(t.Context(), k8s, d.ns, sourceName, nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	d.lease(t, nil)
 	if result := d.pass(t); result.RequeueAfter != time.Minute {
 		t.Errorf("a pass before the first snapshot asks for the next in %s, want a minute", result.RequeueAfter)
 	}
@@ -344,9 +353,7 @@ func TestWhatIsKnownOfTheSnapshots(t *testing.T) {
 				d.had(t, job)
 			}
 			d.setBackupReady(t, cmp.Or(row.was, metav1.ConditionTrue), cmp.Or(row.why, lodiav1alpha1.ReasonBackupSucceeded), row.since)
-			if err := druidtest.SnapshotLeases(t.Context(), k8s, d.ns, sourceName, nil, new(d.now.Now().Add(-row.saved))); err != nil {
-				t.Fatal(err)
-			}
+			d.lease(t, &druidtest.Saved{At: d.now.Now().Add(-row.saved)})
 			result := d.pass(t)
 			d.says(t, row.status, row.reason, row.parts...)
 			if row.wake != 0 && result.RequeueAfter != row.wake {
@@ -462,14 +469,10 @@ func TestAJobWaitsWhileNothingIsSaved(t *testing.T) {
 			t.Fatalf("the Job was resumed while %s", why)
 		}
 	}
-	if err := druidtest.SnapshotLeases(t.Context(), k8s, d.ns, sourceName, nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	d.lease(t, nil)
 	d.pass(t)
 	suspended("nothing is saved")
-	if err := druidtest.SnapshotLeases(t.Context(), k8s, d.ns, sourceName, new(d.now.Now().Add(-expected)), nil); err != nil {
-		t.Fatal(err)
-	}
+	d.lease(t, &druidtest.Saved{At: d.now.Now().Add(-expected)})
 	if result := d.pass(t); result.RequeueAfter != time.Minute {
 		t.Errorf("a pass while the snapshots are late asks for the next in %s, want a minute", result.RequeueAfter)
 	}
@@ -478,6 +481,42 @@ func TestAJobWaitsWhileNothingIsSaved(t *testing.T) {
 	d.after(t, 0)
 	if got := d.only(t); got.UID != job.UID || ptr.Deref(got.Spec.Suspend, true) {
 		t.Errorf("once a snapshot is saved there is Job %s, suspended %v, want %s resumed", got.Name, got.Spec.Suspend, job.Name)
+	}
+}
+
+func TestARehearsalWaitsForASnapshotOfItsMarksRevision(t *testing.T) {
+	t.Parallel()
+	d := newDaily(t, nil)
+	for _, row := range []struct {
+		name    string
+		since   time.Duration
+		saved   int64
+		resumed bool
+	}{
+		{"an earlier one is saved", expected, 99, false},
+		{"an earlier one is saved, a second before the hour ends", expected + time.Hour - time.Second, 99, false},
+		{"an earlier one is saved, and the hour is over", expected + time.Hour, 99, true},
+		{"that of the mark is saved", expected, 100, true},
+		{"a later one is saved, of an etcd that lost its volume since", expected, 100_000, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d.fresh(t)
+			job := d.had(t, past{minutes: 100, marked: row.since, revision: "100"})
+			d.setBackupReady(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, 0)
+			d.lease(t, &druidtest.Saved{At: d.now.Now(), Revision: row.saved})
+			result := d.pass(t)
+			if got := d.only(t); got.UID != job.UID || ptr.Deref(got.Spec.Suspend, false) == row.resumed {
+				t.Fatalf("there is Job %s, suspended %v, want %s resumed %t", got.Name, got.Spec.Suspend, job.Name, row.resumed)
+			}
+			if row.resumed {
+				return
+			}
+			if result.RequeueAfter != time.Minute {
+				t.Errorf("the pass asks for the next in %s, want a minute", result.RequeueAfter)
+			}
+			d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing,
+				"Job "+job.Name+" put its mark at ", "restores them once a snapshot of revision 100 or a later one is saved, at "+d.now.Now().Add(expected+time.Hour-row.since).UTC().Format(time.RFC3339)+" at the latest")
+		})
 	}
 }
 
@@ -549,14 +588,17 @@ func TestACrashBetweenAnyTwoStepsLosesNone(t *testing.T) {
 
 	crash("after the mark", d.with(lost(0)), errInjected)
 	value, revision := d.marks(t)
+	if _, err := d.etcd.Put(t.Context(), "/later", "x"); err != nil {
+		t.Fatal(err)
+	}
 	d.now.SetTime(d.now.Now().Add(time.Minute))
 	marked := d.now.Now()
 	d.after(t, 0)
 	if again, at := d.marks(t); value != string(job.UID) || again != value || at != revision {
 		t.Errorf("the mark is %q of revision %d after the next pass, want %s of %d still", again, at, job.UID, revision)
 	}
-	if got := d.only(t).Annotations["lodia.io/rehearsal-marked"]; got != marked.UTC().Format(time.RFC3339Nano) {
-		t.Errorf("the Job says that its mark was there at %s, want the pass that read it, %s", got, marked.UTC())
+	if got := d.only(t).Annotations; got["lodia.io/rehearsal-marked"] != marked.UTC().Format(time.RFC3339Nano) || got["lodia.io/rehearsal-revision"] != strconv.FormatInt(revision, 10) {
+		t.Errorf("the Job says that its mark was there at %s, of revision %s; want the pass that read it, %s, and %d", got["lodia.io/rehearsal-marked"], got["lodia.io/rehearsal-revision"], marked.UTC(), revision)
 	}
 	was = d.backupReady(t)
 
