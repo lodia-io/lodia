@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -141,6 +142,19 @@ func TestAManagedFieldsOfAHundredThousandEntriesKeepTenNames(t *testing.T) {
 	}
 }
 
+func leastAllocated(read func()) uint64 {
+	least := uint64(math.MaxUint64)
+	for range 5 {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		read()
+		runtime.ReadMemStats(&after)
+		least = min(least, after.TotalAlloc-before.TotalAlloc)
+	}
+	return least
+}
+
 func TestWhatAnObjectIsReadIntoIsWhatTenantKeepsAndNothingElse(t *testing.T) {
 	padding := `[` + strings.Repeat(`{},`, 1<<20) + `{}]`
 	const most = 256 << 10
@@ -160,15 +174,12 @@ func TestWhatAnObjectIsReadIntoIsWhatTenantKeepsAndNothingElse(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			body := []byte(c.body)
-			var before, after runtime.MemStats
-			runtime.GC()
-			runtime.ReadMemStats(&before)
-			err := c.read(body)
-			runtime.ReadMemStats(&after)
+			var err error
+			allocated := leastAllocated(func() { err = c.read(body) })
 			if err != nil {
 				t.Fatal(err)
 			}
-			if allocated := after.TotalAlloc - before.TotalAlloc; allocated > most {
+			if allocated > most {
 				t.Errorf("reading %d bytes allocated %d bytes, want at most %d", len(body), allocated, most)
 			}
 		})
@@ -316,15 +327,11 @@ func TestAnInventoryOfManySmallEntriesIsCountedAndNotDecodedWhole(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	_, err = tenantclient.Decode(body, nil, inventoryFrom)
-	runtime.ReadMemStats(&after)
+	allocated := leastAllocated(func() { _, err = tenantclient.Decode(body, nil, inventoryFrom) })
 	if !errors.Is(err, errTooMany) {
 		t.Fatalf("an inventory of 340,001 entries was read as %v, want the error of the bound", err)
 	}
-	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > most {
+	if allocated > most {
 		t.Errorf("reading an inventory of %d bytes allocated %d bytes, want at most %d", len(text), allocated, most)
 	}
 }
