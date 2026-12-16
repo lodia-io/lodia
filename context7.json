@@ -1,0 +1,18 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "Lodia",
+  "description": "Lodia is an open-source operator for hosted Kubernetes control planes. It runs each cluster's API server, controller manager, scheduler and etcd as pods on one management cluster, from one ControlPlane object, and worker nodes anywhere join with kubeadm.",
+  "folders": ["docs"],
+  "excludeFolders": ["docs/decisions"],
+  "excludeFiles": ["review-checklist.md", "robots.txt"],
+  "includeExtensions": [".yaml"],
+  "rules": [
+    "These pages describe the main branch, which can be ahead of the newest release: https://docs.lodia.io describes that release.",
+    "Give helm install an exact --version from the releases page: every release so far is a pre-release, and Helm skips those otherwise.",
+    "One ControlPlane (lodia.io/v1alpha1) describes one cluster. The kind of its endpoint, everything in networking and datastoreClassName cannot change later: settle them with the user first.",
+    "Lodia makes no machines and installs no network plugin. Nodes join with kubeadm; to have Cluster API make them, use cluster-api-provider-lodia.",
+    "When a ControlPlane does not work, read the message of its Ready condition first, and look the reason up in docs/reference/conditions.md.",
+    "Deleting a ControlPlane takes no last snapshot. Take a Backup first, and set the annotation lodia.io/deletion-confirmed=true only once the user has agreed to lose the cluster.",
+    "Deleting a namespace deletes the clusters and the Backups in it without any confirmation: never do it to clean up."
+  ]
+}
