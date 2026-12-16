@@ -91,18 +91,18 @@ The writes of the last few minutes are lost: tell the cluster's owner.
 ### LodiaEtcdMemberStartedEmpty
 
 Critical, for a day.
-etcd lost its data, and there was no snapshot to come back from.
-If it has a `Backup`, [replace it](../guides/replace.md).
+etcd lost its data and, without a snapshot, started again empty.
+If the cluster has a `Backup`, [replace it](../guides/replace.md).
 
 ### LodiaBackupNotReady
 
 Warning, after 30 minutes.
-`BackupReady` says why no snapshots are known to [restore](../concepts/rehearsed-restores.md):
+`BackupReady` says whether snapshots stopped arriving or do not [restore](../concepts/rehearsed-restores.md):
 
-- `BackupFailed`: none arrive, and the message names the log with the reason.
+- `BackupFailed`: no new ones arrive, and the message names the log with the reason.
 - `RehearsalFailed`, and a Job failed: create a [`Backup`](../guides/backup.md), which takes a full snapshot.
-  If the message then names a Job to delete, delete it: the next trial starts at once.
-- `RehearsalFailed`, and none worked for two days: mend what the message says is awaited.
+  If `BackupReady` then names a Job to delete, delete it: the next trial starts at once.
+- `RehearsalFailed`, and none worked for days: mend what the message names.
 
 `BackupReady` is true again some 20 minutes after the next trial starts, or after the next daily snapshot with `deltaSnapshotPeriodSeconds: 0`.
 After a pause of over two days the alert can fire until then.

@@ -21,7 +21,7 @@ The `BackupReady` condition has the result, and its message names the Job and wh
 | `True` | the last trial worked, and snapshots go on arriving |
 | `Unknown` | no trial has ended yet, which is normal for half an hour, or for a day with `deltaSnapshotPeriodSeconds: 0` |
 | `False`, `BackupFailed` | no fresh snapshot arrives |
-| `False`, `RehearsalFailed` | the last trial failed, or none has worked for two days |
+| `False`, `RehearsalFailed` | the last trial failed, or none has worked for two days after one was due |
 
 After a failed trial it stays `False` until one works.
 Lodia starts another an hour later, and again after each that fails.

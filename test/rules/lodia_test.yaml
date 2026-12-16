@@ -12137,7 +12137,7 @@ tests:
               severity: warning
             exp_annotations: &a34
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiabackupnotready'
-              summary: 'ControlPlane tenants/broken has no snapshots that are known to restore.'
+              summary: 'The snapshots of ControlPlane tenants/broken stopped arriving, or do not restore.'
           - exp_labels:
               container: lodia
               controlplane: late
@@ -12148,7 +12148,7 @@ tests:
               severity: warning
             exp_annotations: &a35
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiabackupnotready'
-              summary: 'ControlPlane tenants/late has no snapshots that are known to restore.'
+              summary: 'The snapshots of ControlPlane tenants/late stopped arriving, or do not restore.'
 
   - name: 'LodiaBackupNotReady counts its time over a change of the reason'
     interval: 30s
@@ -12173,7 +12173,7 @@ tests:
               severity: warning
             exp_annotations: &a36
               runbook_url: 'https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiabackupnotready'
-              summary: 'ControlPlane tenants/a has no snapshots that are known to restore.'
+              summary: 'The snapshots of ControlPlane tenants/a stopped arriving, or do not restore.'
 
   - name: 'LodiaBackupNotReady fires throughout a failover'
     interval: 30s

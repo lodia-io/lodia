@@ -132,7 +132,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} has no snapshots that are known to restore."
+          summary: "The snapshots of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} stopped arriving, or do not restore."
           runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiabackupnotready
 
       - alert: LodiaEtcdSpaceNearQuota
