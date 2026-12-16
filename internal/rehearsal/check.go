@@ -256,8 +256,12 @@ func against(ctx context.Context, copied, live clientv3.KV, f checkFlags, mark *
 		return exitNoAnswer, err.Error()
 	}
 	if c.lost > 0 {
-		if at, err := f.held(ctx, live); err != nil || at != revision {
-			return exitNoAnswer, fmt.Sprintf("the live etcd lost the mark %s while it was compared: %v", f.markKey, err)
+		at, err := f.held(ctx, live)
+		switch {
+		case err != nil:
+			return exitNoAnswer, err.Error()
+		case at != revision:
+			return exitNoAnswer, fmt.Sprintf("the live etcd lost the mark %s while it was compared", f.markKey)
 		}
 		return exitFailed, fmt.Sprintf("%d keys of the live etcd did not come back as they were at revision %d: %s", c.lost, revision, strings.Join(c.examples, "; "))
 	}

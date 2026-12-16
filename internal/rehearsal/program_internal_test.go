@@ -379,7 +379,7 @@ func TestALiveEtcdThatLosesItsVolumeUnderTheComparisonSaysNothing(t *testing.T) 
 
 	code, words := against(t.Context(), copied, live, f, came, "")
 
-	if want := "the live etcd lost the mark " + markKey; code != exitNoAnswer || !strings.HasPrefix(words, want) {
+	if want := "the live etcd lost the mark " + markKey + " while it was compared"; code != exitNoAnswer || words != want {
 		t.Errorf("the comparison ended with %d and %q, want %d and %q", code, words, exitNoAnswer, want)
 	}
 }

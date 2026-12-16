@@ -457,14 +457,14 @@ func (c *cycle) answered(last *rehearsed) metav1.Condition {
 	if last.state.Answer == rehearsal.Proven && c.unproven(last.marked()) {
 		return backupCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed, fmt.Sprintf("no restore of the snapshots at %s has succeeded since Job %s, whose mark is of %s: %s%s", c.place, last.Name, formatted(last.marked()), c.step, c.advice()))
 	}
-	said := fmt.Sprintf("Job %s restored the snapshots at %s: %s", last.Name, c.place, last.state.Words)
+	said := fmt.Sprintf("the snapshots at %s: %s", c.place, last.state.Words)
 	if c.stuck {
 		said += "; " + c.step
 	}
 	if last.state.Answer == rehearsal.Failed {
-		return backupCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed, said+c.advice())
+		return backupCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed, fmt.Sprintf("Job %s failed on %s%s", last.Name, said, c.advice()))
 	}
-	return backupCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, said)
+	return backupCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, fmt.Sprintf("Job %s restored %s", last.Name, said))
 }
 
 // unproven says whether an answer that was awaited from a time on is two days late, and asks for a pass when it will be.

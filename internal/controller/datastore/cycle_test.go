@@ -323,7 +323,7 @@ func TestWhatIsKnownOfTheSnapshots(t *testing.T) {
 			[]string{"nothing was saved at " + d.place(), "the log of container backup-restore in the pods of StatefulSet src-etcd says why"}, 0},
 		{"nothing saved, a second before that", []past{{answer: rehearsal.Proven, marked: time.Hour}}, "", "", 0, expected - time.Second, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, nil, time.Second},
 		{"a restore that failed", []past{{answer: rehearsal.Failed, marked: time.Hour}}, "", "", 0, 0, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed,
-			[]string{"the words of failed; a new Backup takes a full snapshot, and deleting Job src-rehearsal-", " then starts the next rehearsal at once"}, 0},
+			[]string{"failed on the snapshots at " + d.place(), ": the words of failed; a new Backup takes a full snapshot, and deleting Job src-rehearsal-", " then starts the next rehearsal at once"}, 0},
 		{"a failure, and then no answer", []past{{answer: rehearsal.None, marked: time.Hour}, {minutes: 9, answer: rehearsal.Failed, marked: 3 * time.Hour}}, "", "", 0, 0, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed,
 			[]string{"the words of failed; Job src-rehearsal-", "ended without an answer: the words of none"}, 0},
 		{"a success, and then no answer", []past{{answer: rehearsal.None, marked: time.Hour}, {minutes: 9, answer: rehearsal.Proven, marked: 26 * time.Hour}}, "", "", 0, 0, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded,
