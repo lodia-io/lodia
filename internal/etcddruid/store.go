@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
@@ -143,31 +142,6 @@ func (e *Engine) NamedGeneration(cp string, s *Store) (int, bool) {
 	}
 	role, generation, ok := contract.ParseEtcdCertificateSecretName(cp, etcd.Spec.Etcd.ClientUrlTLS.ServerTLSSecretRef.Name)
 	return generation, ok && role == contract.EtcdServerRole
-}
-
-// BackupReady passes on etcd-druid's condition, which goes by the renewals of the snapshot Leases
-// (etcd-druid@v0.39.2 internal/health/condition/check_backup_ready.go#L34-L125).
-func (e *Engine) BackupReady(s *Store) metav1.Condition {
-	etcd := s.object()
-	condition := func(status metav1.ConditionStatus, reason, message string) metav1.Condition {
-		return metav1.Condition{Type: lodiav1alpha1.ConditionBackupReady, Status: status, Reason: reason, Message: message}
-	}
-	if etcd == nil {
-		return condition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "this ControlPlane has no Etcd yet")
-	}
-	if etcd.Spec.Backup.Store == nil {
-		return condition(metav1.ConditionFalse, lodiav1alpha1.ReasonNoBackupStore, fmt.Sprintf("Etcd %s has no backup store: its class has none", etcd.Name))
-	}
-	druid := druidv1alpha1.GetCondition(etcd, druidv1alpha1.ConditionTypeBackupReady)
-	switch {
-	case druid == nil:
-		return condition(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotsPending, fmt.Sprintf("etcd-druid reports no BackupReady of Etcd %s yet", etcd.Name))
-	case druid.Status == druidv1alpha1.ConditionTrue:
-		return condition(metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, fmt.Sprintf("etcd-druid reports of Etcd %s: %s", etcd.Name, druid.Message))
-	case druid.Status == druidv1alpha1.ConditionFalse:
-		return condition(metav1.ConditionFalse, lodiav1alpha1.ReasonBackupFailed, fmt.Sprintf("etcd-druid reports of Etcd %s: %s", etcd.Name, druid.Message))
-	}
-	return condition(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotsPending, fmt.Sprintf("etcd-druid reports BackupReady %s (%s) of Etcd %s: %s", druid.Status, druid.Reason, etcd.Name, druid.Message))
 }
 
 func (s *Store) Name() string { return s.etcd.Name }
@@ -403,14 +377,6 @@ func (s *Store) Resources() corev1.ResourceRequirements {
 	return *s.etcd.Spec.Etcd.Resources.DeepCopy()
 }
 
-func (s *Store) DeltaSnapshotPeriod() (time.Duration, bool) {
-	period := s.etcd.Spec.Backup.DeltaSnapshotPeriod
-	if s.etcd.Spec.Backup.Store == nil || period == nil {
-		return 0, false
-	}
-	return period.Duration, true
-}
-
 // etcdChanged keeps out the new timestamps that etcd-druid writes into every Etcd's status every StatusSync, 15 seconds by default
 // (etcd-druid@v0.39.2 api/config/v1alpha1/defaults.go#L104, charts/values.yaml#L63).
 func etcdChanged() predicate.Funcs {
@@ -432,7 +398,9 @@ func readinessInput(etcd *druidv1alpha1.Etcd) string {
 		fmt.Fprintf(&b, "%s %s/%s;", last.RunID, last.Type, last.State)
 	}
 	for _, c := range etcd.Status.Conditions {
-		fmt.Fprintf(&b, "%s=%s/%s;", c.Type, c.Status, c.Reason)
+		if c.Type != druidv1alpha1.ConditionTypeBackupReady {
+			fmt.Fprintf(&b, "%s=%s/%s;", c.Type, c.Status, c.Reason)
+		}
 	}
 	return b.String()
 }

@@ -196,15 +196,6 @@ func Scale(reason string) Option {
 	}
 }
 
-// BackupReady is etcd-druid's condition (internal/health/condition/check_backup_ready.go#L34-L125).
-func BackupReady(status druidv1alpha1.ConditionStatus, reason, message string) Option {
-	return func(_ string, _ int64, s *druidv1alpha1.EtcdStatus) {
-		put(s, druidv1alpha1.Condition{
-			Type: druidv1alpha1.ConditionTypeBackupReady, Status: status, Reason: reason, Message: message, LastTransitionTime: metav1.Now(), LastUpdateTime: metav1.Now(),
-		})
-	}
-}
-
 // Ready is etcd-druid's condition (internal/health/condition/check_ready.go#L42-L56).
 func Ready(quorate bool, transition, update time.Time) druidv1alpha1.Condition {
 	ready := druidv1alpha1.Condition{

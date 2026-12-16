@@ -63,8 +63,6 @@ var (
 		"status.datastore.updatedReplicas: those of them that run the Etcd's current spec and are available; absent while it is.")
 	datastoreQuota = perControlPlane("lodia_controlplane_datastore_quota_bytes",
 		"The Etcd's spec.etcd.quota: the database size at which etcd arms NOSPACE.")
-	datastoreDeltaSnapshotPeriod = perControlPlane("lodia_controlplane_datastore_delta_snapshot_period_seconds",
-		"The Etcd's spec.backup.deltaSnapshotPeriod; absent without a backup store and below 1 s, where no delta snapshot is taken.")
 	datastoreDBSize = perControlPlane("lodia_controlplane_datastore_db_size_bytes",
 		"The largest dbSize among the etcd's members that answered the last sample; absent when none did and wherever lodia_controlplane_datastore_has_leader is.")
 	datastoreHasLeader = perControlPlane("lodia_controlplane_datastore_has_leader",
@@ -101,7 +99,7 @@ var (
 		info, condition, conditionReason, conditionLastTransition, generation, observedGeneration,
 		nodes, nodesReady, nodesOutdatedKubelets, componentReplicas, componentReplicasReady,
 		datastoreReplicas, datastoreReplicasReady, datastoreReplicasUpdated,
-		datastoreQuota, datastoreDeltaSnapshotPeriod, datastoreDBSize, datastoreHasLeader, datastoreAlarm, datastoreMemberRestore, operatorRevisionGranted,
+		datastoreQuota, datastoreDBSize, datastoreHasLeader, datastoreAlarm, datastoreMemberRestore, operatorRevisionGranted,
 		slotAcquireTime, scheduleTime, upgradeStart, maxConcurrentRollouts, holdThresholdRatio,
 		certificatesExpiration, endOfSupport, nodesSilent, nodesCounted,
 	}
@@ -260,9 +258,6 @@ func (c *Collector) collect(ch chan<- prometheus.Metric, cp *lodiav1alpha1.Contr
 	if etcd != nil && etcd.ControlledBy(cp) {
 		if quota := etcd.Quota(); quota != nil {
 			emit(datastoreQuota, float64(quota.Value()))
-		}
-		if period, ok := etcd.DeltaSnapshotPeriod(); ok && period >= time.Second {
-			emit(datastoreDeltaSnapshotPeriod, period.Seconds())
 		}
 	}
 	if sample, ok := c.EtcdSample(client.ObjectKeyFromObject(cp), cp.UID); ok {
