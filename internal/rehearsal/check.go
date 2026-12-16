@@ -29,7 +29,8 @@ import (
 )
 
 const (
-	comparePage    = 100
+	// Two pages are in memory at once, and a value can have 1.5 MiB.
+	comparePage    = 16
 	requestTimeout = time.Minute
 	examples       = 3
 )
@@ -148,12 +149,15 @@ func (p program) judge(ctx context.Context, child *etcdProcess, f checkFlags) (i
 		return child.ended()
 	case err != nil:
 		return exitNoStart, err.Error()
-	case len(mark.Kvs) == 0:
-		return exitFailed, fmt.Sprintf("the mark %s did not come back: the copy ends at revision %d", f.markKey, mark.Header.GetRevision())
-	case string(mark.Kvs[0].GetValue()) != f.markValue:
-		return exitFailed, fmt.Sprintf("the mark %s came back with %q, not %q", f.markKey, mark.Kvs[0].GetValue(), f.markValue)
 	}
-	words := []string{fmt.Sprintf("the mark came back at revision %d", mark.Kvs[0].GetModRevision())}
+	lost := f.lost(mark)
+	if lost != "" && f.live == "" {
+		return exitFailed, lost
+	}
+	var words []string
+	if lost == "" {
+		words = append(words, fmt.Sprintf("the mark came back at revision %d", mark.Kvs[0].GetModRevision()))
+	}
 	// A request to an etcd that has ended waits for a ready connection until its timeout, so the steps end with the copy's etcd
 	// (https://github.com/etcd-io/etcd/blob/client/v3.7.4/client/v3/options.go#L26-L29).
 	// A step cut so returns an error, which the copy's end then outranks below, and never a lost key or a refused cleanup.
@@ -168,7 +172,7 @@ func (p program) judge(ctx context.Context, child *etcdProcess, f checkFlags) (i
 	}()
 	steps := []func() (int, string){}
 	if f.live != "" {
-		steps = append(steps, func() (int, string) { return compareWithLive(alive, copied, f, mark.Kvs[0]) })
+		steps = append(steps, func() (int, string) { return compareWithLive(alive, copied, f, mark, lost) })
 	}
 	if f.cleanup {
 		steps = append(steps, func() (int, string) { return cleanUp(alive, copied, f.markValue) })
@@ -189,6 +193,16 @@ func (p program) judge(ctx context.Context, child *etcdProcess, f checkFlags) (i
 		return code, said
 	}
 	return 0, strings.Join(words, "; ")
+}
+
+func (f checkFlags) lost(mark *clientv3.GetResponse) string {
+	switch {
+	case len(mark.Kvs) == 0:
+		return fmt.Sprintf("the mark %s did not come back: the copy ends at revision %d", f.markKey, mark.Header.GetRevision())
+	case string(mark.Kvs[0].GetValue()) != f.markValue:
+		return fmt.Sprintf("the mark %s came back with %q, not %q", f.markKey, mark.Kvs[0].GetValue(), f.markValue)
+	}
+	return ""
 }
 
 func (p program) awaitMark(ctx context.Context, child *etcdProcess, copied *clientv3.Client, key string) (*clientv3.GetResponse, error) {
@@ -213,31 +227,56 @@ func (p program) awaitMark(ctx context.Context, child *etcdProcess, copied *clie
 	}
 }
 
-func compareWithLive(ctx context.Context, copied *clientv3.Client, f checkFlags, mark *mvccpb.KeyValue) (int, string) {
+func compareWithLive(ctx context.Context, copied *clientv3.Client, f checkFlags, mark *clientv3.GetResponse, lost string) (int, string) {
 	live, err := dial(f.live, f.cacert, f.cert, f.key)
 	if err != nil {
 		return exitNoAnswer, "the live etcd: " + err.Error()
 	}
 	defer func() { _ = live.Close() }()
-	var held *clientv3.GetResponse
-	if err := request(ctx, func(ctx context.Context) (err error) {
-		held, err = live.Get(ctx, f.markKey)
-		return err
-	}); err != nil {
-		return exitNoAnswer, "the live etcd: " + err.Error()
-	}
-	// Without its mark the live etcd is of another history than the copy, so it says nothing of the copy.
-	if len(held.Kvs) == 0 || !bytes.Equal(held.Kvs[0].GetValue(), mark.GetValue()) || held.Kvs[0].GetModRevision() != mark.GetModRevision() {
-		return exitNoAnswer, fmt.Sprintf("the live etcd does not hold the mark %s as the copy does, at revision %d", f.markKey, mark.GetModRevision())
-	}
-	c, err := compare(ctx, copied, live, mark.GetModRevision())
+	return against(ctx, copied, live, f, mark, lost)
+}
+
+func against(ctx context.Context, copied, live clientv3.KV, f checkFlags, mark *clientv3.GetResponse, lost string) (int, string) {
+	at, err := f.held(ctx, live)
 	switch {
 	case err != nil:
 		return exitNoAnswer, err.Error()
-	case c.lost > 0:
-		return exitFailed, fmt.Sprintf("%d keys of the live etcd did not come back as they were at revision %d: %s", c.lost, mark.GetModRevision(), strings.Join(c.examples, "; "))
+	// An etcd whose volume was lost after the mark came back without it, and its snapshots are not to blame.
+	case at == 0:
+		return exitNoAnswer, fmt.Sprintf("the live etcd does not hold the mark %s with %q, so it says nothing of the copy", f.markKey, f.markValue)
+	case lost != "":
+		return exitFailed, lost
+	}
+	revision := mark.Kvs[0].GetModRevision()
+	if at != revision {
+		return exitNoAnswer, fmt.Sprintf("the live etcd holds the mark %s at revision %d and the copy at %d, so it says nothing of the copy", f.markKey, at, revision)
+	}
+	c, err := compare(ctx, copied, live, revision)
+	if err != nil {
+		return exitNoAnswer, err.Error()
+	}
+	if c.lost > 0 {
+		if at, err := f.held(ctx, live); err != nil || at != revision {
+			return exitNoAnswer, fmt.Sprintf("the live etcd lost the mark %s while it was compared: %v", f.markKey, err)
+		}
+		return exitFailed, fmt.Sprintf("%d keys of the live etcd did not come back as they were at revision %d: %s", c.lost, revision, strings.Join(c.examples, "; "))
 	}
 	return 0, fmt.Sprintf("%d keys equal, %d changed and %d created since, %d only in the copy", c.equal, c.changed, c.created, c.onlyCopy)
+}
+
+// held is the revision of the live etcd's mark, and 0 where it holds none of this value.
+func (f checkFlags) held(ctx context.Context, live clientv3.KV) (int64, error) {
+	var mark *clientv3.GetResponse
+	if err := request(ctx, func(ctx context.Context) (err error) {
+		mark, err = live.Get(ctx, f.markKey)
+		return err
+	}); err != nil {
+		return 0, fmt.Errorf("the live etcd: %w", err)
+	}
+	if f.lost(mark) != "" {
+		return 0, nil
+	}
+	return mark.Kvs[0].GetModRevision(), nil
 }
 
 // cleanUp runs the restore's cleanup on the copy, as a new ControlPlane does before its first API server starts.

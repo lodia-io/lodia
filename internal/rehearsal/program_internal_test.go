@@ -327,12 +327,14 @@ func TestCheckHoldsTheLiveEtcdAgainstTheCopyByTheMarksRevision(t *testing.T) {
 			words: "the mark " + markKey + " did not come back: the copy ends at revision 5"},
 		{name: "another value of the mark", live: append(base(), mark()), copied: append(base(), put(markKey, "other")), want: exitFailed,
 			words: `came back with "other", not "` + markValue + `"`},
+		{name: "no mark, nor in the live etcd", live: base(), copied: append(base(), put("/pad", "1")), want: exitNoAnswer,
+			words: "the live etcd does not hold the mark " + markKey},
 		{name: "a live etcd without the mark", live: append(base(), put("/pad", "1")), copied: append(base(), mark()), want: exitNoAnswer,
-			words: "the live etcd does not hold the mark " + markKey + " as the copy does, at revision 5"},
+			words: "the live etcd does not hold the mark " + markKey},
 		{name: "a live etcd with another value of the mark at its revision", live: append(base(), put(markKey, "other")), copied: append(base(), mark()), want: exitNoAnswer,
-			words: "the live etcd does not hold the mark " + markKey + " as the copy does, at revision 5"},
+			words: "the live etcd does not hold the mark " + markKey},
 		{name: "a live etcd with the mark at another revision", live: append(base(), put("/pad", "1"), mark()), copied: append(base(), mark(), put("/pad", "1")), want: exitNoAnswer,
-			words: "the live etcd does not hold the mark " + markKey + " as the copy does, at revision 5"},
+			words: "the live etcd holds the mark " + markKey + " at revision 6 and the copy at 5"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := testProgram(t)
@@ -350,6 +352,58 @@ func TestCheckHoldsTheLiveEtcdAgainstTheCopyByTheMarksRevision(t *testing.T) {
 				t.Errorf("check ended with %d and %q, want %d and words with %q", code, words, c.want, c.words)
 			}
 		})
+	}
+}
+
+type etcdThatLosesItsVolume struct {
+	clientv3.KV
+	after clientv3.KV
+	asked int
+}
+
+func (e *etcdThatLosesItsVolume) Get(ctx context.Context, key string, opts ...clientv3.OpOption) (*clientv3.GetResponse, error) {
+	if e.asked++; e.asked > 1 {
+		return e.after.Get(ctx, key, opts...)
+	}
+	return e.KV.Get(ctx, key, opts...)
+}
+
+func TestALiveEtcdThatLosesItsVolumeUnderTheComparisonSaysNothing(t *testing.T) {
+	copied := etcdOf(t, append(base(), put("/registry/a", "2"), mark())...)
+	live := &etcdThatLosesItsVolume{KV: copied, after: etcdOf(t, base()...)}
+	f := checkFlags{markKey: markKey, markValue: markValue}
+	came, err := copied.Get(t.Context(), markKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	code, words := against(t.Context(), copied, live, f, came, "")
+
+	if want := "the live etcd lost the mark " + markKey; code != exitNoAnswer || !strings.HasPrefix(words, want) {
+		t.Errorf("the comparison ended with %d and %q, want %d and %q", code, words, exitNoAnswer, want)
+	}
+}
+
+func TestCheckSignsInToALiveEtcdThatDemandsACertificate(t *testing.T) {
+	p := testProgram(t)
+	files := testetcd.NewTLS(t)
+	member := testetcd.Start(t, testetcd.Config{TLS: files})
+	client, err := files.Client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := clientv3.New(clientv3.Config{Endpoints: []string{member.ClientURL}, DialTimeout: 5 * time.Second, Logger: zap.NewNop(), TLS: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = live.Close() })
+	write(t, live, append(base(), mark())...)
+	data := p.restored(t, live)
+
+	code, words := p.checked(t, data, "--live", member.ClientURL, "--cacert", files.CACert, "--cert", files.Cert, "--key", files.Key)
+
+	if code != 0 || !strings.Contains(words, "4 keys equal") {
+		t.Errorf("check against a live etcd that demands a certificate ended with %d and %q, want 0 and 4 keys equal", code, words)
 	}
 }
 
