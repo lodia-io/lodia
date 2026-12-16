@@ -475,7 +475,7 @@ func TestAJobWaitsWhileNothingIsSaved(t *testing.T) {
 	t.Parallel()
 	d := newDaily(t, nil)
 	d.fresh(t)
-	job := d.had(t, past{minutes: 60, marked: time.Hour})
+	job := d.had(t, past{minutes: 120, marked: 2 * time.Hour})
 	suspended := func(why string) {
 		t.Helper()
 		if !ptr.Deref(d.only(t).Spec.Suspend, false) {
