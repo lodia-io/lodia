@@ -20,6 +20,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -322,7 +323,7 @@ func TestWhatIsKnownOfTheSnapshots(t *testing.T) {
 	deleting := fmt.Sprintf("%s, and deleting Job src-rehearsal-%d then starts the next rehearsal at once", backup, d.now.Now().Unix()/60)
 	for _, row := range []struct {
 		name   string
-		jobs   []past
+		newest []past
 		was    metav1.ConditionStatus
 		why    string
 		since  time.Duration
@@ -359,7 +360,7 @@ func TestWhatIsKnownOfTheSnapshots(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			d.fresh(t)
-			for _, job := range row.jobs {
+			for _, job := range slices.Backward(row.newest) {
 				d.had(t, job)
 			}
 			d.setBackupReady(t, cmp.Or(row.was, metav1.ConditionTrue), cmp.Or(row.why, lodiav1alpha1.ReasonBackupSucceeded), row.since)
@@ -431,8 +432,8 @@ func TestWhichJobsStay(t *testing.T) {
 	t.Parallel()
 	d := newDaily(t, nil)
 	d.fresh(t)
-	proven := d.had(t, past{minutes: 300, answer: rehearsal.Proven, marked: 30 * time.Hour})
 	d.had(t, past{minutes: 400, answer: rehearsal.Failed, marked: 40 * time.Hour})
+	proven := d.had(t, past{minutes: 300, answer: rehearsal.Proven, marked: 30 * time.Hour})
 	d.had(t, past{minutes: 200, answer: rehearsal.Failed, place: "S3 elsewhere"})
 	d.had(t, past{minutes: 100, running: true})
 	newest := d.had(t, past{minutes: 10, answer: rehearsal.None, marked: time.Hour})
@@ -923,4 +924,38 @@ func TestADeletedControlPlaneLeavesItsRehearsalAlone(t *testing.T) {
 	if left := d.only(t); left.UID != job.UID || rehearsal.Of(left).Answer != "" {
 		t.Errorf("Job %s is answered %q, want %s without an answer", left.Name, rehearsal.Of(left).Answer, job.Name)
 	}
+}
+
+func TestAChangeOfARehearsalsStatusBringsAPass(t *testing.T) {
+	t.Parallel()
+	src := newSource(t, nil, nil)
+	if err := druidtest.SnapshotLeases(t.Context(), k8s, src.ns, sourceName, nil, &druidtest.Saved{At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "src-rehearsal-1", Namespace: src.ns, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: sourceName},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(getControlPlane(t, src.ns, sourceName), lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))},
+		},
+		Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+			RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{Name: "check", Image: "etcd"}},
+		}}},
+	}
+	create(t, job)
+	consistently(t, func() error {
+		return k8s.Get(t.Context(), client.ObjectKeyFromObject(job), &batchv1.Job{})
+	})
+
+	job.Labels, job.Status.StartTime = rehearsal.Labels(sourceName), new(metav1.Now())
+	if err := k8s.Status().Update(t.Context(), job); err != nil {
+		t.Fatal(err)
+	}
+
+	testenv.Eventually(t, func() error {
+		err := k8s.Get(t.Context(), client.ObjectKeyFromObject(job), &batchv1.Job{})
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return errors.Join(errors.New("the suite's manager, whose rehearsals are off, left the Job that has started"), err)
+	})
 }
