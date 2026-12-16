@@ -97,11 +97,15 @@ etcd lost its data, and there was no snapshot to come back from.
 The cluster has started again from nothing.
 If it has a `Backup`, [replace it](../guides/replace.md).
 
-### LodiaBackupStale
+### LodiaBackupNotReady
 
-Warning, after 5 minutes.
-No fresh snapshot reaches the bucket.
-Check the bucket and its credentials; the reason is in the log of the etcd pod's `backup-restore` container.
+Warning, after 30 minutes.
+The cluster has no snapshots that are known to [restore](../concepts/rehearsed-restores.md).
+Its condition `BackupReady` says why:
+
+- `BackupFailed`: none arrive, for the reason in the log that the message names.
+- `RehearsalFailed`: the last trial restore failed, or none worked for two days.
+  Create a [`Backup`](../guides/backup.md), which takes a full snapshot, then delete the Job that the message names: a new trial starts.
 
 ## Upgrades and maintenance
 

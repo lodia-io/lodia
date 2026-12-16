@@ -122,25 +122,18 @@ groups:
           summary: "A CA of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} is in its last year."
           runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiacaexpiring
 
-      - alert: LodiaBackupStale
+      - alert: LodiaBackupNotReady
         expr: |
-          (
-            max without (pod, instance, type, reason) (lodia_controlplane_condition_reason{type="BackupReady",reason="BackupFailed"})
-              and on (namespace, controlplane) lodia_controlplane_datastore_delta_snapshot_period_seconds
-            or
-            time() - max without (pod, instance, type) (lodia_controlplane_condition_last_transition_timestamp_seconds{type="BackupReady"})
-              > 3 * max without (pod, instance) (lodia_controlplane_datastore_delta_snapshot_period_seconds)
-              and on (namespace, controlplane) lodia_controlplane_condition{type="BackupReady",status="Unknown"} == 1
-          )
+          max without (pod, instance, type, reason) (lodia_controlplane_condition_reason{type="BackupReady",reason=~"BackupFailed|RehearsalFailed"})
           unless on (namespace, controlplane) lodia_controlplane_condition_reason{type="Progressing",reason="Paused"}
           unless on (namespace, controlplane) lodia_controlplane_condition_reason{type="Ready",reason="Deleting"}
-        for: 5m
+        for: 30m
         keep_firing_for: 4m
         labels:
           severity: warning
         annotations:
-          summary: "The etcd of ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} takes no snapshots."
-          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiabackupstale
+          summary: "ControlPlane {{ $labels.namespace }}/{{ $labels.controlplane }} has no snapshots that are known to restore."
+          runbook_url: https://github.com/lodia-io/lodia/blob/main/docs/operate/alerts.md#lodiabackupnotready
 
       - alert: LodiaEtcdSpaceNearQuota
         expr: |
