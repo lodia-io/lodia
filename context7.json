@@ -2,7 +2,7 @@
   "$schema": "https://context7.com/schema/context7.json",
   "url": "https://context7.com/lodia-io/lodia",
   "public_key": "pk_Q0GrtYnpjw5fJ5MNGP21M",
-  "projectTitle": "Lodia",
+  "projectTitle": "Lodia: Hosted Kubernetes Control Planes",
   "description": "Lodia is an open-source operator for hosted Kubernetes control planes. It runs each cluster's API server, controller manager, scheduler and etcd as pods on one management cluster, from one ControlPlane object, and worker nodes anywhere join with kubeadm.",
   "folders": ["docs"],
   "excludeFolders": ["docs/decisions"],
