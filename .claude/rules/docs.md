@@ -1,6 +1,7 @@
 ---
 paths:
   - "docs/**"
+  - "context7.json"
   - "mkdocs.yml"
   - "hack/apidocs/**"
   - "hack/site/**"
@@ -23,5 +24,7 @@ paths:
   A new page gets a line in `docs/.nav.yml`.
 - A block or a list inside a list item is indented by four spaces: with fewer the site ends the list there, which GitHub does not show.
 - Links inside the repository are relative, as GitHub reads them; run `make site` after a change to a page, a heading or a link.
+- `context7.json` says which pages [Context7](https://context7.com/docs/library-owners) gives to coding agents, and the rules that they get with them.
+  A rule there repeats what a page says, so change both.
 - `docs/getting-started.md` is run every night as it is written, at the newest release: its commands are `sh` blocks and its manifests `yaml` blocks that start a line, which `test/gettingstarted` holds.
   After a change to it, run `make getting-started GETTING_STARTED_PAGE=tree`.
