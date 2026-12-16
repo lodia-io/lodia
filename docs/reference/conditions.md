@@ -164,10 +164,10 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 
 | Reason | What it means, and what to do |
 |---|---|
-| `BackupSucceeded` | Snapshots arrive, and the last [trial restore](../concepts/rehearsed-restores.md) worked. |
+| `BackupSucceeded` | Snapshots arrive, and with [trial restores](../concepts/rehearsed-restores.md) on, the last worked. |
 | `SnapshotsPending`, `Rehearsing` | Nothing is saved, or tried, yet. |
 | `BackupFailed`, `RehearsalFailed` | Snapshots stopped arriving, or do not restore: [what to do](../operate/alerts.md#lodiabackupnotready). |
-| `StoreUnsupported` | Someone changed the bucket in the `Etcd` by hand. Undo that. |
+| `StoreUnsupported` | Someone changed the `Etcd`'s bucket by hand: undo that. |
 
 ## Progressing
 

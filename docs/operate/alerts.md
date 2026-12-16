@@ -1,12 +1,11 @@
 # Alerts
 
-The chart ships 22 alerts for prometheus-operator.
-They are off by default: turn them on with `metrics.rules.enabled`.
+The chart ships 22 alerts for prometheus-operator, and `metrics.rules.enabled` turns them on.
 
 **Critical** means that a cluster's API, its etcd or the link to its nodes is down, or that Lodia itself is.
 **Warning** can wait until the morning.
-An alert goes on for four minutes after its cause is gone.
-A paused cluster raises almost none of them.
+An alert outlives its cause by four minutes.
+A paused cluster raises almost none.
 
 ## Lodia
 
@@ -34,8 +33,7 @@ Look at the CPU of its pods.
 ### LodiaControlPlaneNotReady
 
 Critical, after 10 minutes.
-The cluster is not `Ready`.
-The message of its `Ready` condition names the part that fails.
+The message of the cluster's `Ready` condition names the part that fails.
 
 ### LodiaControllerManagerHeld
 
@@ -47,13 +45,13 @@ See [Nodes are cut off](../runbooks/nodes-cut-off.md).
 ### LodiaControllerManagerHoldBlocked
 
 Critical, after a minute.
-Most nodes are silent, and Lodia cannot stop the controller manager, so Kubernetes will start to evict their pods.
+Most nodes are silent, and Lodia cannot stop the controller manager, so Kubernetes will evict their pods.
 Mend the link to the nodes first; the message of `ControllerManagerHeld` says what blocks the hold.
 
 ### LodiaRedundancyLost
 
 Warning, after 15 minutes.
-A cluster runs with fewer copies of a component than it should.
+A component of a cluster has fewer copies than it should.
 It still works, but one more loss is an outage.
 Look at its pods and their nodes.
 
@@ -61,7 +59,7 @@ Look at its pods and their nodes.
 
 Warning, after 30 minutes.
 A deletion does not finish.
-The message of `Ready` names the step it waits for, such as a bucket that refuses to delete the snapshots.
+The message of `Ready` names the step it waits for, such as a bucket that refuses deletions.
 
 ## etcd and backups
 
@@ -94,18 +92,20 @@ The writes of the last few minutes are lost: tell the cluster's owner.
 
 Critical, for a day.
 etcd lost its data, and there was no snapshot to come back from.
-The cluster has started again from nothing.
 If it has a `Backup`, [replace it](../guides/replace.md).
 
 ### LodiaBackupNotReady
 
 Warning, after 30 minutes.
-The cluster has no snapshots that are known to [restore](../concepts/rehearsed-restores.md).
-Its condition `BackupReady` says why:
+`BackupReady` says why no snapshots are known to [restore](../concepts/rehearsed-restores.md):
 
-- `BackupFailed`: none arrive, for the reason in the log that the message names.
-- `RehearsalFailed`: the last trial restore failed, or none worked for two days.
-  Create a [`Backup`](../guides/backup.md), which takes a full snapshot, then delete the Job that the message names: a new trial starts.
+- `BackupFailed`: none arrive, and the message names the log with the reason.
+- `RehearsalFailed`, and a Job failed: create a [`Backup`](../guides/backup.md), which takes a full snapshot.
+  If the message then names a Job to delete, delete it: the next trial starts at once.
+- `RehearsalFailed`, and none worked for two days: mend what the message says is awaited.
+
+`BackupReady` is true again some 20 minutes after the next trial starts, or after the next daily snapshot with `deltaSnapshotPeriodSeconds: 0`.
+After a pause of over two days the alert can fire until then.
 
 ## Upgrades and maintenance
 
@@ -125,8 +125,8 @@ See [An upgrade is stuck](../runbooks/stuck-upgrade.md).
 ### LodiaRolloutStuck
 
 Warning, after an hour.
-A change does not finish rolling out, most likely because a new pod does not become ready.
-Look at its events.
+A change does not finish rolling out.
+Look at the events of its new pods.
 
 ### LodiaMaintenanceSlotHeldLong
 
@@ -137,8 +137,8 @@ The message of `Progressing` says what it waits for.
 ### LodiaMaintenanceHalted
 
 Warning, after 15 minutes.
-Failed or paused clusters hold every maintenance slot, so Lodia updates no other cluster.
-Find them and mend them one by one, as in [An upgrade is stuck](../runbooks/stuck-upgrade.md):
+Failed or paused clusters hold every maintenance slot, so Lodia updates no other.
+Find and mend them, as in [An upgrade is stuck](../runbooks/stuck-upgrade.md):
 
 ```sh
 kubectl get controlplanes -A -o jsonpath=\

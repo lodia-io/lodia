@@ -86,6 +86,7 @@ A `Backup` meanwhile waits until every member saves to the new place.
 
 Lodia forgets the old bucket.
 Keep it and its keys until `BackupReady` of every cluster is true and its message names the new place.
-With trial restores turned off, wait until its etcd has restarted, too.
+With trial restores turned off, `BackupReady` says nothing about the new bucket.
+Look there for a file `Full-…` under the `prefix` of each cluster's `status.snapshots`.
 A cluster that has not moved saves to the old one alone, and a single etcd does not start without it.
 Then delete the old snapshots yourself, but never what is under `<prefix>/<namespace UID>/backups/` while its `Backup` exists.

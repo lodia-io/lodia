@@ -71,7 +71,9 @@ type cycle struct {
 	// step is what the newest rehearsal does or waits for, and stuck says that a person should know of it beside an older answer.
 	step  string
 	stuck bool
-	wake  time.Duration
+	// resting says that the next rehearsal waits for nothing but the time since the newest one.
+	resting bool
+	wake    time.Duration
 }
 
 type rehearsed struct {
@@ -301,7 +303,8 @@ func (r *Reconciler) due(ctx context.Context, c *cycle) (bool, error) {
 		at = newest.marked().Add(rehearseEvery)
 	}
 	c.wakeAt(at)
-	return !c.now.Before(at), nil
+	c.resting = c.now.Before(at)
+	return !c.resting, nil
 }
 
 // credentialsVersion is empty without the Secret.
@@ -484,13 +487,13 @@ func (c *cycle) condition() metav1.Condition {
 	case c.saved.None:
 		return backupCondition(metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotsPending, fmt.Sprintf("nothing is saved at %s yet, and the first snapshot is due by %s", c.place, formatted(c.etcd.Expected(c.saved.At))))
 	case c.off:
-		return backupCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, fmt.Sprintf("snapshots are saved at %s, and no restore of them is rehearsed: fleet.maxConcurrentRestoreRehearsals is 0", c.place))
+		return backupCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, "snapshots are saved, and no restore of them is rehearsed: fleet.maxConcurrentRestoreRehearsals is 0")
 	}
 	if last := c.lastAnswer(); last != nil {
 		return c.answered(last)
 	}
 	unanswered := fmt.Sprintf("no restore of the snapshots at %s has succeeded yet: %s", c.place, c.step)
-	failed := backupCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed, unanswered+c.advice())
+	failed := backupCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed, unanswered)
 	live := meta.FindStatusCondition(c.cp.Status.Conditions, lodiav1alpha1.ConditionBackupReady)
 	switch {
 	case live == nil:
@@ -504,14 +507,18 @@ func (c *cycle) condition() metav1.Condition {
 
 func (c *cycle) answered(last *rehearsed) metav1.Condition {
 	if last.state.Answer == rehearsal.Proven && c.unproven(last.marked()) {
-		return backupCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed, fmt.Sprintf("no restore of the snapshots at %s has succeeded since Job %s, whose mark is of %s: %s%s", c.place, last.Name, formatted(last.marked()), c.step, c.advice()))
+		return backupCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed, fmt.Sprintf("no restore of the snapshots at %s has succeeded since Job %s, whose mark is of %s: %s", c.place, last.Name, formatted(last.marked()), c.step))
 	}
 	said := fmt.Sprintf("the snapshots at %s: %s", c.place, last.state.Words)
 	if c.stuck {
 		said += "; " + c.step
 	}
 	if last.state.Answer == rehearsal.Failed {
-		return backupCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed, fmt.Sprintf("Job %s failed on %s%s", last.Name, said, c.advice()))
+		said += "; a new Backup takes a full snapshot"
+		if c.resting {
+			said += fmt.Sprintf(", and deleting Job %s then starts the next rehearsal at once", c.jobs[0].Name)
+		}
+		return backupCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed, fmt.Sprintf("Job %s failed on %s", last.Name, said))
 	}
 	return backupCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, fmt.Sprintf("Job %s restored %s", last.Name, said))
 }
@@ -521,14 +528,6 @@ func (c *cycle) unproven(from time.Time) bool {
 	until := c.etcd.Expected(c.etcd.Expected(from)).Add(unprovenFor)
 	c.wakeAt(until)
 	return !c.now.Before(until)
-}
-
-func (c *cycle) advice() string {
-	const backup = "; a new Backup takes a full snapshot"
-	if len(c.jobs) == 0 {
-		return backup
-	}
-	return fmt.Sprintf("%s, and deleting Job %s then starts the next rehearsal at once", backup, c.jobs[0].Name)
 }
 
 func formatted(at time.Time) string { return at.UTC().Format(time.RFC3339) }

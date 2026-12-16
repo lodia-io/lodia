@@ -1306,7 +1306,7 @@ func TestAHeldPassAtANewGenerationReportsTheQuorumAtTheGenerationItDescribes(t *
 	saved(time.Now())
 	mustPass(t, r, ns, cp)
 	check(lodiav1alpha1.ConditionDatastoreReady, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "Etcd "+cp+"-etcd has quorum, 1 of 1 members ready")
-	check(lodiav1alpha1.ConditionBackupReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, "snapshots are saved at ")
+	check(lodiav1alpha1.ConditionBackupReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, "snapshots are saved, and no restore of them is rehearsed")
 
 	grant(t, getControlPlane(t, ns, cp), revision)
 	mustPass(t, r, ns, cp)

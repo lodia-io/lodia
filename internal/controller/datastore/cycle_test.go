@@ -313,7 +313,13 @@ func TestTheSnapshotsAreRestoredEveryDay(t *testing.T) {
 func TestWhatIsKnownOfTheSnapshots(t *testing.T) {
 	t.Parallel()
 	d := newDaily(t, nil)
-	const late = 2*expected + 48*time.Hour
+	const (
+		late   = 2*expected + 48*time.Hour
+		backup = "; a new Backup takes a full snapshot"
+	)
+	in := func(by time.Duration) string { return d.now.Now().Add(by).UTC().Format(time.RFC3339) }
+	waits := "restores them once a snapshot has to hold it, at " + in(expected)
+	deleting := fmt.Sprintf("%s, and deleting Job src-rehearsal-%d then starts the next rehearsal at once", backup, d.now.Now().Unix()/60)
 	for _, row := range []struct {
 		name   string
 		jobs   []past
@@ -324,26 +330,32 @@ func TestWhatIsKnownOfTheSnapshots(t *testing.T) {
 		status metav1.ConditionStatus
 		reason string
 		parts  []string
+		ends   string
 		wake   time.Duration
 	}{
 		{"nothing saved for too long, beside a restore that succeeded", []past{{answer: rehearsal.Proven, marked: time.Hour}}, "", "", 0, expected, metav1.ConditionFalse, lodiav1alpha1.ReasonBackupFailed,
-			[]string{"nothing was saved at " + d.place(), "the log of container backup-restore in the pods of StatefulSet src-etcd says why"}, 0},
-		{"nothing saved, a second before that", []past{{answer: rehearsal.Proven, marked: time.Hour}}, "", "", 0, expected - time.Second, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, nil, time.Second},
+			[]string{"nothing was saved at " + d.place()}, "the log of container backup-restore in the pods of StatefulSet src-etcd says why", 0},
+		{"nothing saved, a second before that", []past{{answer: rehearsal.Proven, marked: time.Hour}}, "", "", 0, expected - time.Second, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, nil, "", time.Second},
 		{"a restore that failed", []past{{answer: rehearsal.Failed, marked: time.Hour}}, "", "", 0, 0, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed,
-			[]string{"failed on the snapshots at " + d.place(), ": the words of failed; a new Backup takes a full snapshot, and deleting Job src-rehearsal-", " then starts the next rehearsal at once"}, 0},
+			[]string{"failed on the snapshots at " + d.place()}, ": the words of failed" + deleting, 0},
+		{"a failure, and the next mark", []past{{minutes: 90, answer: rehearsal.Failed, marked: 2 * time.Hour, at: time.Hour}}, "", "", 0, 0, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed, nil, ": the words of failed" + backup, 0},
 		{"a failure, and then no answer", []past{{answer: rehearsal.None, marked: time.Hour}, {minutes: 9, answer: rehearsal.Failed, marked: 3 * time.Hour}}, "", "", 0, 0, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed,
-			[]string{"the words of failed; Job src-rehearsal-", "ended without an answer: the words of none"}, 0},
-		{"a success, and then no answer", []past{{answer: rehearsal.None, marked: time.Hour}, {minutes: 9, answer: rehearsal.Proven, marked: 26 * time.Hour}}, "", "", 0, 0, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded,
-			[]string{"the words of proven; Job src-rehearsal-", "ended without an answer: the words of none; the next one starts after "}, 0},
-		{"a success two days too old", []past{{answer: rehearsal.None, marked: time.Hour}, {minutes: 9, answer: rehearsal.Proven, marked: late}}, "", "", 0, 0, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed,
-			[]string{"has succeeded since Job src-rehearsal-", "ended without an answer: the words of none", "a new Backup takes a full snapshot"}, 0},
-		{"a success a second younger", []past{{answer: rehearsal.None, marked: time.Hour}, {minutes: 9, answer: rehearsal.Proven, marked: late - time.Second}}, "", "", 0, 0, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, nil, time.Second},
-		{"a success from another place", []past{{minutes: 9, answer: rehearsal.Proven, marked: time.Hour, place: "S3 elsewhere"}}, "", "", 0, 0, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, nil, 0},
+			[]string{"the words of failed; Job src-rehearsal-"}, "ended without an answer: the words of none; the next one starts after " + in(time.Hour) + deleting, 0},
+		{"a failure, and then the store moved", []past{{minutes: 9, answer: rehearsal.Failed, marked: time.Hour, place: "S3 elsewhere"}}, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed, time.Hour, 0, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed,
+			[]string{"no restore of the snapshots at " + d.place(), "has succeeded yet: Job src-rehearsal-"}, waits, 0},
 		{"a failure whose Job is gone", nil, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed, time.Hour, 0, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed,
-			[]string{"no restore of the snapshots at " + d.place(), "has succeeded yet: Job src-rehearsal-"}, 0},
-		{"snapshots that were late", nil, metav1.ConditionFalse, lodiav1alpha1.ReasonBackupFailed, time.Hour, 0, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, nil, 0},
-		{"no answer for two days", nil, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, late, 0, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed, []string{"has succeeded yet: Job src-rehearsal-"}, 0},
-		{"no answer for a second less", nil, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, late - time.Second, 0, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, nil, time.Second},
+			[]string{"no restore of the snapshots at " + d.place(), "has succeeded yet: Job src-rehearsal-"}, waits, 0},
+		{"a success, and then no answer", []past{{answer: rehearsal.None, marked: time.Hour}, {minutes: 9, answer: rehearsal.Proven, marked: 26 * time.Hour}}, "", "", 0, 0, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded,
+			[]string{"the words of proven; Job src-rehearsal-"}, "ended without an answer: the words of none; the next one starts after " + in(time.Hour), 0},
+		{"a success two days too old", []past{{answer: rehearsal.None, marked: time.Hour}, {minutes: 9, answer: rehearsal.Proven, marked: late}}, "", "", 0, 0, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed,
+			[]string{"has succeeded since Job src-rehearsal-"}, "ended without an answer: the words of none; the next one starts after " + in(time.Hour), 0},
+		{"a success a second younger", []past{{answer: rehearsal.None, marked: time.Hour}, {minutes: 9, answer: rehearsal.Proven, marked: late - time.Second}}, "", "", 0, 0, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, nil, "", time.Second},
+		{"a success, and a pause of three days that ends", []past{{minutes: 9, answer: rehearsal.Proven, marked: 3 * day, at: 3 * day}}, "", "", 0, 0, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed,
+			[]string{"has succeeded since Job src-rehearsal-"}, waits, 0},
+		{"a success from another place", []past{{minutes: 9, answer: rehearsal.Proven, marked: time.Hour, place: "S3 elsewhere"}}, "", "", 0, 0, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, nil, "", 0},
+		{"snapshots that were late", nil, metav1.ConditionFalse, lodiav1alpha1.ReasonBackupFailed, time.Hour, 0, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, nil, "", 0},
+		{"no answer for two days", nil, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, late, 0, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed, []string{"has succeeded yet: Job src-rehearsal-"}, waits, 0},
+		{"no answer for a second less", nil, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, late - time.Second, 0, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, nil, "", time.Second},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			d.fresh(t)
@@ -354,6 +366,9 @@ func TestWhatIsKnownOfTheSnapshots(t *testing.T) {
 			d.lease(t, &druidtest.Saved{At: d.now.Now().Add(-row.saved)})
 			result := d.pass(t)
 			d.says(t, row.status, row.reason, row.parts...)
+			if message := d.backupReady(t).Message; !strings.HasSuffix(message, row.ends) {
+				t.Errorf("BackupReady says %q, want it to end with %q", message, row.ends)
+			}
 			if row.wake != 0 && result.RequeueAfter != row.wake {
 				t.Errorf("a second before its bound a pass asks for the next in %s", result.RequeueAfter)
 			}
@@ -447,7 +462,7 @@ func TestWhichJobsStay(t *testing.T) {
 	d.r.Places = &rehearsal.Places{}
 	d.pass(t)
 	stay("with rehearsals off", theirs.Name)
-	d.says(t, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, "snapshots are saved at "+d.place(), "no restore of them is rehearsed: fleet.maxConcurrentRestoreRehearsals is 0")
+	d.says(t, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, "snapshots are saved, and no restore of them is rehearsed: fleet.maxConcurrentRestoreRehearsals is 0")
 
 	d.r.Places = &rehearsal.Places{Max: 4}
 	d.pass(t)
@@ -815,7 +830,10 @@ func TestAnEtcdThatIsNotReadyStartsNothingAndItsJobIsJudged(t *testing.T) {
 	startJob(t, job, d.now.Now())
 	endJob(t, job, batchv1.JobFailed, podEnd{"check", 3, "2 keys are missing"})
 	d.after(t, 0)
-	d.says(t, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed, "2 keys are missing")
+	d.says(t, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed, "2 keys are missing; a new Backup takes a full snapshot")
+	if message := d.backupReady(t).Message; strings.Contains(message, "deleting Job") {
+		t.Errorf("BackupReady says %q, and nothing starts while the etcd is not ready", message)
+	}
 }
 
 func TestANewRehearsalWaitsForWhatItIsMadeFrom(t *testing.T) {
