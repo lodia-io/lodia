@@ -27,6 +27,12 @@ const (
 	data     = dir + "/data"
 	fetchFor = 10 * time.Minute
 
+	jobUIDEnv    = "JOB_UID"
+	caVolume     = "etcd-ca"
+	caDir        = "/etc/lodia/" + caVolume
+	clientVolume = "etcd-client"
+	clientDir    = "/etc/lodia/" + clientVolume
+
 	// Deadline ends a Job that runs for long, also where the Job controller does not.
 	Deadline = time.Hour
 	// attempts are how often a pod that ends without an answer runs, and the ends with 4 that say that the copy does not start.
@@ -40,7 +46,11 @@ type Restore struct {
 	OperatorImage                 string
 	Sidecar                       *etcddruid.Sidecar
 	Place                         lodiav1alpha1.SnapshotLocation
-	MarkKey, MarkValue            string
+	MarkKey                       string
+	// MarkValue is empty where Live is set: the mark's value is then the Job's own UID.
+	MarkValue string
+	// Live is the etcd that the copy is held against, and nil where the copy alone is checked.
+	Live *etcddruid.Client
 	// Database is the size of the sampled etcd, which the pod asks the node's disk for, if there is a sample.
 	Database *int64
 }
@@ -82,12 +92,31 @@ func (r Restore) Job() *batchv1.Job {
 			"--data=" + data,
 			"--quota=" + strconv.FormatInt(r.Sidecar.Quota, 10),
 			"--mark-key=" + r.MarkKey,
-			"--mark-value=" + r.MarkValue,
-			"--restore-cleanup",
 		},
 		Env:          goruntime.Env(r.Sidecar.EtcdResources),
 		Resources:    withoutDisk(r.Sidecar.EtcdResources),
 		VolumeMounts: []corev1.VolumeMount{volume},
+	}
+	volumes := []corev1.Volume{{Name: volume.Name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}, r.Sidecar.Volume}
+	if r.Live != nil {
+		// A template cannot name the UID of its Job, and the API server labels it with that
+		// (https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/registry/batch/job/strategy.go#L209-L249).
+		check.Env = append(check.Env, corev1.EnvVar{Name: jobUIDEnv, ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.labels['" + batchv1.ControllerUidLabel + "']"}}})
+		check.Command = append(check.Command, "--mark-value=$("+jobUIDEnv+")",
+			"--live="+r.Live.Endpoint,
+			"--cacert="+caDir+"/"+lodiav1alpha1.CACertKey,
+			"--cert="+clientDir+"/"+corev1.TLSCertKey,
+			"--key="+clientDir+"/"+corev1.TLSPrivateKeyKey)
+		check.VolumeMounts = append(check.VolumeMounts,
+			corev1.VolumeMount{Name: caVolume, MountPath: caDir, ReadOnly: true},
+			corev1.VolumeMount{Name: clientVolume, MountPath: clientDir, ReadOnly: true})
+		volumes = append(volumes,
+			corev1.Volume{Name: caVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+				SecretName: r.Live.CASecret, Items: []corev1.KeyToPath{{Key: r.Live.CAKey, Path: lodiav1alpha1.CACertKey}},
+			}}},
+			corev1.Volume{Name: clientVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: r.Live.Certificate}}})
+	} else {
+		check.Command = append(check.Command, "--mark-value="+r.MarkValue, "--restore-cleanup")
 	}
 	// The pod is the first to go where a disk fills up, since it uses twice what it asks for: the snapshots, and the database restored from them.
 	if r.Database != nil {
@@ -102,7 +131,7 @@ func (r Restore) Job() *batchv1.Job {
 		EnableServiceLinks:           new(false),
 		InitContainers:               []corev1.Container{install, fetch},
 		Containers:                   []corev1.Container{check},
-		Volumes:                      []corev1.Volume{{Name: volume.Name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}, r.Sidecar.Volume},
+		Volumes:                      volumes,
 		Tolerations:                  r.Sidecar.Tolerations,
 		Affinity:                     r.Sidecar.Affinity,
 	}
@@ -124,6 +153,16 @@ func (r Restore) Job() *batchv1.Job {
 			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: pod},
 		},
 	}
+}
+
+// Certificate is the Secret of the client certificate that the Job signs in to the live etcd with.
+func Certificate(job *batchv1.Job) string {
+	for _, volume := range job.Spec.Template.Spec.Volumes {
+		if volume.Name == clientVolume && volume.Secret != nil {
+			return volume.Secret.SecretName
+		}
+	}
+	return ""
 }
 
 // withoutDisk leaves the pod without a limit on its disk: a limit would end a large restore, where a full disk ends the pod anyway.
