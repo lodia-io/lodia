@@ -5,6 +5,8 @@ package datastore
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -34,6 +36,8 @@ import (
 // What a rehearsal's Job was made for, beside the annotations of internal/rehearsal: together they are the whole memory of the cycle.
 const (
 	placeAnnotation = "lodia.io/rehearsal-place"
+	// templateAnnotation is the hash of the pod's template as Lodia rendered it: the API server and webhooks change what is stored.
+	templateAnnotation = "lodia.io/rehearsal-template"
 	// markedAnnotation is when the mark was surely in the etcd.
 	markedAnnotation = "lodia.io/rehearsal-marked"
 	// revisionAnnotation is the etcd's revision that holds the mark.
@@ -223,16 +227,12 @@ func (r *Reconciler) judge(ctx context.Context, c *cycle) error {
 }
 
 func (r *Reconciler) takeStep(ctx context.Context, c *cycle) error {
-	signsIn, err := c.etcd.Client()
-	if err != nil {
-		return err
-	}
-	due, err := r.due(ctx, c, signsIn.Certificate)
+	due, err := r.due(ctx, c)
 	if err != nil {
 		return err
 	}
 	if due {
-		if created, err := r.create(ctx, c, signsIn); !created || err != nil {
+		if created, err := r.create(ctx, c); !created || err != nil {
 			return err
 		}
 	}
@@ -274,7 +274,7 @@ func (r *Reconciler) takeStep(ctx context.Context, c *cycle) error {
 	return r.judge(ctx, c)
 }
 
-func (r *Reconciler) due(ctx context.Context, c *cycle, certificate string) (bool, error) {
+func (r *Reconciler) due(ctx context.Context, c *cycle) (bool, error) {
 	if len(c.jobs) == 0 {
 		return true, nil
 	}
@@ -282,8 +282,11 @@ func (r *Reconciler) due(ctx context.Context, c *cycle, certificate string) (boo
 	switch {
 	case newest.Annotations[placeAnnotation] != c.place:
 		return true, nil
+	case newest.state.Answer == "" && newest.suspended():
+		next, err := r.render(ctx, c)
+		return next != nil && next.Annotations[templateAnnotation] != newest.Annotations[templateAnnotation], err
 	case newest.state.Answer == "":
-		return newest.suspended() && rehearsal.Certificate(newest.Job) != certificate, nil
+		return false, nil
 	}
 	if credentials, err := credentialsVersion(ctx, r.Client, c.cp); err != nil || credentials != newest.Annotations[credentialsAnnotation] {
 		return err == nil, err
@@ -307,8 +310,42 @@ func credentialsVersion(ctx context.Context, reader client.Reader, cp *lodiav1al
 	return secret.ResourceVersion, nil
 }
 
+// render is the Job that this pass would create, and nil while there is no StatefulSet to make it from.
+func (r *Reconciler) render(ctx context.Context, c *cycle) (*batchv1.Job, error) {
+	signsIn, err := c.etcd.Client()
+	if err != nil {
+		return nil, err
+	}
+	sidecar, err := r.Druid.Sidecar(ctx, r.Reader, c.cp)
+	if err != nil || sidecar == nil {
+		return nil, err
+	}
+	location, _ := snapshots(c.etcd)
+	restoring := rehearsal.Restore{
+		// Two passes over a cache that lacks the first one's Job give it one name, as a CronJob does.
+		Name: fmt.Sprintf("%s-rehearsal-%d", c.cp.Name, c.minute()), Namespace: c.cp.Namespace, ControlPlane: c.cp.Name,
+		Owner:         *metav1.NewControllerRef(c.cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane")),
+		OperatorImage: r.OperatorImage,
+		Sidecar:       sidecar,
+		Place:         *location,
+		MarkKey:       contract.RehearsalMarkKey,
+		Live:          signsIn,
+	}
+	// Without the size of the database, which is another with each sample.
+	template, err := json.Marshal(restoring.Job().Spec.Template)
+	if err != nil {
+		return nil, err
+	}
+	if sample, ok := r.Sample(client.ObjectKeyFromObject(c.cp), c.cp.UID); ok {
+		restoring.Database = sample.DBSize
+	}
+	job := restoring.Job()
+	job.Annotations = map[string]string{placeAnnotation: c.place, templateAnnotation: fmt.Sprintf("%x", sha256.Sum256(template))}
+	return job, nil
+}
+
 // create says whether it created the next Job. The one that it replaces stays until then.
-func (r *Reconciler) create(ctx context.Context, c *cycle, signsIn *etcddruid.Client) (bool, error) {
+func (r *Reconciler) create(ctx context.Context, c *cycle) (bool, error) {
 	waits := func(step string, stuck bool) (bool, error) {
 		c.step, c.stuck = step, stuck
 		c.wakeIn(lookAgain)
@@ -321,34 +358,17 @@ func (r *Reconciler) create(ctx context.Context, c *cycle, signsIn *etcddruid.Cl
 	if elsewhere != "" {
 		return waits("the next rehearsal waits until every member saves there: "+elsewhere, false)
 	}
-	sidecar, err := r.Druid.Sidecar(ctx, r.Reader, c.cp)
+	job, err := r.render(ctx, c)
 	if err != nil {
 		return false, err
 	}
-	if sidecar == nil {
+	if job == nil {
 		return waits(fmt.Sprintf("the next rehearsal waits for the StatefulSet of Etcd %s, whose sidecar it is made from", c.etcd.Name()), false)
 	}
-	location, _ := snapshots(c.etcd)
-	// Two passes over a cache that lacks the first one's Job give it one name, as a CronJob does.
-	minute := c.now.Unix() / 60
-	restoring := rehearsal.Restore{
-		Name: fmt.Sprintf("%s-rehearsal-%d", c.cp.Name, minute), Namespace: c.cp.Namespace, ControlPlane: c.cp.Name,
-		Owner:         *metav1.NewControllerRef(c.cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane")),
-		OperatorImage: r.OperatorImage,
-		Sidecar:       sidecar,
-		Place:         *location,
-		MarkKey:       contract.RehearsalMarkKey,
-		Live:          signsIn,
-	}
-	if sample, ok := r.Sample(client.ObjectKeyFromObject(c.cp), c.cp.UID); ok {
-		restoring.Database = sample.DBSize
-	}
-	job := restoring.Job()
-	job.Annotations = map[string]string{placeAnnotation: c.place}
 	err = r.Create(ctx, job, client.FieldOwner(FieldManager))
 	switch {
 	case apierrors.IsAlreadyExists(err):
-		return false, again{time.Unix((minute+1)*60, 0).Sub(c.now)}
+		return false, again{time.Unix((c.minute()+1)*60, 0).Sub(c.now)}
 	case apistatus.Refused(err):
 		// Without the minute in the name the message stays the same from one try to the next.
 		return waits("the API server refuses the Job of the next rehearsal: "+strings.ReplaceAll(err.Error(), job.Name, c.cp.Name+"-rehearsal"), true)
@@ -440,6 +460,8 @@ func (c *cycle) unsaved() bool { return c.saved.At.IsZero() || c.saved.None }
 func (c *cycle) late() bool {
 	return !c.saved.At.IsZero() && !c.now.Before(c.etcd.Expected(c.saved.At))
 }
+
+func (c *cycle) minute() int64 { return c.now.Unix() / 60 }
 
 func (c *cycle) wakeIn(d time.Duration) { c.wake = sooner(c.wake, max(0, d)) }
 

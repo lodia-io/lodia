@@ -6,6 +6,7 @@ package datastore_test
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	clientv3 "go.etcd.io/etcd/client/v3"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -30,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
@@ -176,7 +179,7 @@ type past struct {
 	marked, at  time.Duration
 	place       string
 	credentials string
-	certificate string
+	template    string
 	revision    string
 	running     bool
 }
@@ -190,7 +193,7 @@ func (d *daily) had(t *testing.T, p past) *batchv1.Job {
 	job.Spec.Selector, job.Spec.Template.Labels, job.Spec.Suspend = nil, d.rendered.Labels, new(!p.running)
 	job.Annotations["lodia.io/rehearsal-marked"] = d.now.Now().Add(-p.marked).UTC().Format(time.RFC3339)
 	for key, value := range map[string]string{
-		"lodia.io/rehearsal-place": p.place, "lodia.io/rehearsal-credentials": p.credentials, "lodia.io/rehearsal-revision": p.revision, rehearsal.AnswerAnnotation: string(p.answer),
+		"lodia.io/rehearsal-place": p.place, "lodia.io/rehearsal-credentials": p.credentials, "lodia.io/rehearsal-template": p.template, "lodia.io/rehearsal-revision": p.revision, rehearsal.AnswerAnnotation: string(p.answer),
 	} {
 		if value != "" {
 			job.Annotations[key] = value
@@ -202,11 +205,6 @@ func (d *daily) had(t *testing.T, p past) *batchv1.Job {
 	if p.answer != "" {
 		job.Annotations[rehearsal.AnsweredAnnotation] = d.now.Now().Add(-p.at).UTC().Format(time.RFC3339)
 		job.Annotations[rehearsal.WordsAnnotation] = "the words of " + string(p.answer)
-	}
-	for i := range job.Spec.Template.Spec.Volumes {
-		if v := &job.Spec.Template.Spec.Volumes[i]; v.Secret != nil && v.Secret.SecretName == rehearsal.Certificate(d.rendered) {
-			v.Secret.SecretName = cmp.Or(p.certificate, v.Secret.SecretName)
-		}
 	}
 	create(t, job)
 	return job
@@ -384,9 +382,8 @@ func TestWhenTheNextRehearsalStarts(t *testing.T) {
 		{"other credentials, running", past{credentials: "1", running: true}, false},
 		{"other credentials, proven", past{credentials: "1", answer: rehearsal.Proven, marked: time.Hour}, true},
 		{"other credentials, failed", past{credentials: "1", answer: rehearsal.Failed, marked: time.Hour}, true},
-		{"another certificate, suspended", past{certificate: "other"}, true},
-		{"another certificate, running", past{certificate: "other", running: true}, false},
-		{"another certificate, proven", past{certificate: "other", answer: rehearsal.Proven, marked: time.Hour}, false},
+		{"another template, running", past{template: "other", running: true}, false},
+		{"another template, proven", past{template: "other", answer: rehearsal.Proven, marked: time.Hour}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			d.fresh(t)
@@ -408,8 +405,8 @@ func TestWhenTheNextRehearsalStarts(t *testing.T) {
 			if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: d.ns, Name: "src-etcd-backup"}, credentials); err != nil {
 				t.Fatal(err)
 			}
-			if got := newest.Annotations["lodia.io/rehearsal-credentials"]; got != credentials.ResourceVersion || rehearsal.Certificate(&newest) != rehearsal.Certificate(d.rendered) {
-				t.Errorf("the next Job has the credentials of resourceVersion %q and the certificate %s, want today's %s and %s", got, rehearsal.Certificate(&newest), credentials.ResourceVersion, rehearsal.Certificate(d.rendered))
+			if got := newest.Annotations["lodia.io/rehearsal-credentials"]; got != credentials.ResourceVersion {
+				t.Errorf("the next Job has the credentials of resourceVersion %q, want today's %s", got, credentials.ResourceVersion)
 			}
 		})
 	}
@@ -516,6 +513,76 @@ func TestARehearsalWaitsForASnapshotOfItsMarksRevision(t *testing.T) {
 			}
 			d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing,
 				"Job "+job.Name+" put its mark at ", "restores them once a snapshot of revision 100 or a later one is saved, at "+d.now.Now().Add(expected+time.Hour-row.since).UTC().Format(time.RFC3339)+" at the latest")
+		})
+	}
+}
+
+func TestASuspendedJobIsReplacedOnceANewOneWouldBeAnother(t *testing.T) {
+	t.Parallel()
+	d := newDaily(t, nil)
+	reader, dial, size := d.r.Reader, d.r.EtcdClient, int64(50<<20)
+	d.r.Sample = func(types.NamespacedName, types.UID) (datastore.EtcdSample, bool) {
+		return datastore.EtcdSample{DBSize: &size}, true
+	}
+	run := func(t *testing.T, quota string) {
+		t.Helper()
+		etcd := getEtcd(t, d.ns, sourceName)
+		etcd.Spec.Etcd.Quota = new(resource.MustParse(quota))
+		if err := druidtest.RunMembers(t.Context(), k8s, etcd, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []struct {
+		name     string
+		unmarked bool
+		change   func(*testing.T)
+		runs     string
+	}{
+		{"a quota raised before the mark", true, func(t *testing.T) { run(t, "3Gi") }, "--quota=3221225472"},
+		{"a quota raised after the mark", false, func(t *testing.T) { run(t, "4Gi") }, "--embedded-etcd-quota-bytes=4294967296"},
+		{"another size of the database", false, func(*testing.T) { size *= 2 }, ""},
+		{"another operator", false, func(*testing.T) { d.r.OperatorImage += "-next" }, operatorImage + "-next"},
+		{"another operator, without a StatefulSet", true, func(*testing.T) {
+			d.r.OperatorImage, d.r.Reader = operatorImage, withoutStatefulSets{reader}
+		}, ""},
+		{"another certificate", false, func(t *testing.T) {
+			writeGeneration(t, d.ns, sourceName, 2)
+			d.pass(t)
+			if err := k8s.Delete(t.Context(), &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdName(sourceName), Namespace: d.ns}}); err != nil {
+				t.Fatal(err)
+			}
+			runStatefulSet(t, d.ns, sourceName, 2)
+			setEtcdStatus(t, d.ns, sourceName)
+			run(t, "4Gi")
+		}, contract.EtcdCertificateSecretName(sourceName, contract.EtcdClientRole, 2)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d.r.Reader = reader
+			d.fresh(t)
+			d.save(t)
+			if row.unmarked {
+				d.r.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) { return nil, errUnanswered }
+			}
+			if _, err := passOf(t, d.r, d.ns, sourceName); errors.Is(err, errUnanswered) != row.unmarked {
+				t.Fatal(err)
+			}
+			job := d.only(t)
+			d.r.EtcdClient = dial
+
+			row.change(t)
+			d.after(t, time.Minute)
+
+			next := d.only(t)
+			if replaced := next.UID != job.UID; replaced != (row.runs != "") {
+				t.Fatalf("there is Job %s after %s, replaced is %t", next.Name, job.Name, replaced)
+			}
+			template, err := json.Marshal(next.Spec.Template)
+			if err != nil || !strings.Contains(string(template), row.runs) {
+				t.Errorf("the next Job runs %s, want it with %s", template, row.runs)
+			}
+			if value, _ := d.marks(t); value != string(next.UID) {
+				t.Errorf("the mark is %q, want that of Job %s, %s", value, next.Name, next.UID)
+			}
 		})
 	}
 }

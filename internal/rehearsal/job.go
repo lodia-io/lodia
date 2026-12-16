@@ -155,16 +155,6 @@ func (r Restore) Job() *batchv1.Job {
 	}
 }
 
-// Certificate is the Secret of the client certificate that the Job signs in to the live etcd with.
-func Certificate(job *batchv1.Job) string {
-	for _, volume := range job.Spec.Template.Spec.Volumes {
-		if volume.Name == clientVolume && volume.Secret != nil {
-			return volume.Secret.SecretName
-		}
-	}
-	return ""
-}
-
 // withoutDisk leaves the pod without a limit on its disk: a limit would end a large restore, where a full disk ends the pod anyway.
 func withoutDisk(resources corev1.ResourceRequirements) corev1.ResourceRequirements {
 	out := *resources.DeepCopy()

@@ -12,6 +12,7 @@ paths:
 - A `ControlPlane`'s rehearsal puts one key into its live etcd, `contract.RehearsalMarkKey`, in one transaction (a `Backup` has its seal), and nothing is ever deleted there: `check` only reads it, and `--live` never goes with `--restore-cleanup`.
 - The annotations of a Job are the memory of a rehearsal, and its answer is written once: no status field, no field of the reconciler.
   Beside them counts only the live `BackupReady`, which holds a failure whose Job is gone and the time since when an answer is awaited.
+- A suspended Job is replaced once the pod that a pass would render differs: by the hash of the template as Lodia rendered it, without the sampled size, never by the stored fields, which the API server and webhooks change.
 - A time that a Lease holds is the node's clock: `Expected` says when the mark is saved, never the Lease's time.
   The Leases' holders only put a rehearsal off, an hour at most, while both are below the mark's revision: one that is higher proves nothing.
 - A message of `BackupReady` holds no time that moves with a snapshot, and a pass that changes nothing sends no apply: a healthy cluster writes no status between two rehearsals.
