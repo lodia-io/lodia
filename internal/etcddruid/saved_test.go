@@ -46,6 +46,7 @@ func TestAChangeIsExpectedInTheStore(t *testing.T) {
 	}{
 		{name: "by the third delta", from: "2026-12-16T10:00:00Z", period: 5 * time.Minute, schedule: new("0 0 * * *"), want: "2026-12-16T10:15:00Z"},
 		{name: "a minute later at least", from: "2026-12-16T10:00:00Z", period: 10 * time.Second, want: "2026-12-16T10:01:00Z"},
+		{name: "with a period of one second", from: "2026-12-16T10:00:00Z", period: time.Second, schedule: new("0 0 * * *"), want: "2026-12-16T10:01:00Z"},
 		{name: "an hour after the next daily snapshot", from: "2026-12-16T10:00:00Z", schedule: new("30 2 * * *"), want: "2026-12-17T03:30:00Z"},
 		{name: "a period under a second", from: "2026-12-16T10:00:00Z", period: 999 * time.Millisecond, schedule: new("30 2 * * *"), want: "2026-12-17T03:30:00Z"},
 		{name: "an hour after the next working day's", from: "2026-12-18T10:00:00Z", schedule: new("0 0 * * 1-5"), want: "2026-12-21T01:00:00Z"},

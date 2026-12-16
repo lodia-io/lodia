@@ -6,6 +6,7 @@ package rehearsal
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -308,6 +309,8 @@ func TestCheckHoldsTheLiveEtcdAgainstTheCopyByTheMarksRevision(t *testing.T) {
 			words: "the mark came back at revision 5; 4 keys equal, 0 changed and 0 created since, 0 only in the copy"},
 		{name: "a key changed since and one created since", live: append(base(), mark()), after: []step{put("/registry/a", "2"), put("/registry/d", "1")}, want: 0,
 			words: "3 keys equal, 1 changed and 1 created since, 0 only in the copy"},
+		{name: "a good copy with the second day's mark", live: append(base(), put(markKey, "yesterday"), put("/registry/a", "2"), mark()), want: 0,
+			words: "the mark came back at revision 7; 4 keys equal, 0 changed and 0 created since, 0 only in the copy"},
 		{name: "a write missing", live: append(base(), put("/registry/e", "1"), mark()), copied: append(base(), put("/pad", "1"), mark()), want: exitFailed,
 			words: `1 keys of the live etcd did not come back as they were at revision 6: "/registry/e" is missing`},
 		{name: "a write missing past a page of keys created since", live: append(base(), put("/registry/z", "1"), mark()), copied: append(base(), put("/pad", "1"), mark()), after: createdSince(150), want: exitFailed,
@@ -381,6 +384,35 @@ func TestALiveEtcdThatLosesItsVolumeUnderTheComparisonSaysNothing(t *testing.T) 
 
 	if want := "the live etcd lost the mark " + markKey + " while it was compared"; code != exitNoAnswer || words != want {
 		t.Errorf("the comparison ended with %d and %q, want %d and %q", code, words, exitNoAnswer, want)
+	}
+}
+
+type etcdThatGoesAway struct {
+	clientv3.KV
+	answers int
+}
+
+func (e *etcdThatGoesAway) Get(ctx context.Context, key string, opts ...clientv3.OpOption) (*clientv3.GetResponse, error) {
+	if e.answers--; e.answers < 0 {
+		return nil, errors.New("injected: the live etcd went away")
+	}
+	return e.KV.Get(ctx, key, opts...)
+}
+
+func TestALiveEtcdThatGoesAwayDuringTheComparisonSaysNothing(t *testing.T) {
+	copied := etcdOf(t, append(base(), put("/pad", "1"), mark())...)
+	live := etcdOf(t, append(base(), put("/registry/e", "1"), mark())...)
+	f := checkFlags{markKey: markKey, markValue: markValue}
+	came, err := copied.Get(t.Context(), markKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for answers, when := range []string{"before it", "under it", "before a lost key is said"} {
+		code, words := against(t.Context(), copied, &etcdThatGoesAway{KV: live, answers: answers}, f, came, "")
+
+		if code != exitNoAnswer || !strings.Contains(words, "the live etcd went away") {
+			t.Errorf("a comparison whose live etcd goes away %s ended with %d and %q, want %d and that", when, code, words, exitNoAnswer)
+		}
 	}
 }
 
