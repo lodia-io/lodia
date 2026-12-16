@@ -99,15 +99,19 @@ func (r *Reconciler) backupReady(ctx context.Context, cp *lodiav1alpha1.ControlP
 	}
 	location, _ := snapshots(etcd)
 	c := &cycle{cp: cp, etcd: etcd, place: where(*location), now: r.Clock.Now(), off: r.Places.Max == 0}
+	if err := r.read(ctx, c); err != nil {
+		return lastBackupReady(cp), 0, err
+	}
 	err := r.rehearse(ctx, c, datastoreReady)
 	if changed := (again{}); errors.As(err, &changed) {
 		return lastBackupReady(cp), changed.after, nil
 	}
 	if err != nil {
-		return lastBackupReady(cp), 0, err
+		// The error's own text can change from pass to pass, and each change would write the status.
+		c.step, c.stuck = "the next step of the rehearsal failed, and Lodia's log says why", true
 	}
 	condition := c.condition()
-	return condition, c.wake, nil
+	return condition, c.wake, err
 }
 
 func backupCondition(status metav1.ConditionStatus, reason, message string) metav1.Condition {
@@ -136,7 +140,7 @@ func lastBackupReady(cp *lodiav1alpha1.ControlPlane) metav1.Condition {
 	return statusapply.FirstPass(cp, lodiav1alpha1.ConditionBackupReady)
 }
 
-func (r *Reconciler) rehearse(ctx context.Context, c *cycle, datastoreReady bool) error {
+func (r *Reconciler) read(ctx context.Context, c *cycle) error {
 	var err error
 	if c.saved, err = r.Druid.Saved(ctx, r.Reader, c.etcd); err != nil {
 		return err
@@ -148,9 +152,10 @@ func (r *Reconciler) rehearse(ctx context.Context, c *cycle, datastoreReady bool
 	if !c.saved.At.IsZero() {
 		c.wakeAt(c.etcd.Expected(c.saved.At))
 	}
-	if err := r.readJobs(ctx, c); err != nil {
-		return err
-	}
+	return r.readJobs(ctx, c)
+}
+
+func (r *Reconciler) rehearse(ctx context.Context, c *cycle, datastoreReady bool) error {
 	if c.off {
 		return r.deleteJobs(ctx, c.jobs)
 	}

@@ -623,15 +623,10 @@ func TestACrashBetweenAnyTwoStepsLosesNone(t *testing.T) {
 	t.Parallel()
 	d := newDaily(t, nil)
 	d.save(t)
-	d.setBackupReady(t, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, 0)
-	was := d.backupReady(t)
 	crash := func(what string, r *datastore.Reconciler, want error) {
 		t.Helper()
 		if _, err := passOf(t, r, d.ns, sourceName); !errors.Is(err, want) {
 			t.Fatalf("%s: the pass returned %v, want %v", what, err, want)
-		}
-		if is := d.backupReady(t); is != was {
-			t.Errorf("%s: BackupReady is %+v, want it as it was, %+v", what, is, was)
 		}
 	}
 	lost := func(times int) interceptor.Funcs {
@@ -667,7 +662,6 @@ func TestACrashBetweenAnyTwoStepsLosesNone(t *testing.T) {
 	if got := d.only(t).Annotations; got["lodia.io/rehearsal-marked"] != marked.UTC().Format(time.RFC3339Nano) || got["lodia.io/rehearsal-revision"] != strconv.FormatInt(revision, 10) {
 		t.Errorf("the Job says that its mark was there at %s, of revision %s; want the pass that read it, %s, and %d", got["lodia.io/rehearsal-marked"], got["lodia.io/rehearsal-revision"], marked.UTC(), revision)
 	}
-	was = d.backupReady(t)
 
 	d.now.SetTime(marked.Add(expected))
 	d.save(t)
@@ -685,6 +679,43 @@ func TestACrashBetweenAnyTwoStepsLosesNone(t *testing.T) {
 	if last := d.only(t); last.UID != job.UID {
 		t.Errorf("Job %s answered, want the first, %s", last.Name, job.Name)
 	}
+}
+
+func TestBackupReadyIsJudgedAlthoughAStepFails(t *testing.T) {
+	t.Parallel()
+	d := newDaily(t, nil)
+	d.fresh(t)
+	proven := d.had(t, past{minutes: 100, answer: rehearsal.Proven, marked: day, at: day})
+	d.setBackupReady(t, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, 0)
+	fails := 0
+	away := *d.r
+	away.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
+		fails++
+		return nil, fmt.Errorf("%w: try %d", errUnanswered, fails)
+	}
+	fail := func(after time.Duration) {
+		t.Helper()
+		d.now.SetTime(d.now.Now().Add(after))
+		if _, err := passOf(t, &away, d.ns, sourceName); !errors.Is(err, errUnanswered) {
+			t.Fatalf("the pass returned %v, want %v", err, errUnanswered)
+		}
+	}
+	const failed = "the next step of the rehearsal failed, and Lodia's log says why"
+
+	d.save(t)
+	fail(0)
+	d.says(t, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, "Job "+proven.Name+" restored", "the words of proven; "+failed)
+	version := getControlPlane(t, d.ns, sourceName).ResourceVersion
+	fail(time.Minute)
+	if now := getControlPlane(t, d.ns, sourceName).ResourceVersion; now != version {
+		t.Errorf("a second pass with the same fault wrote the ControlPlane again: %s", d.backupReady(t).Message)
+	}
+	fail(expected)
+	d.says(t, metav1.ConditionFalse, lodiav1alpha1.ReasonBackupFailed, "nothing was saved at "+d.place())
+	d.now.SetTime(d.now.Now().Add(day + expected))
+	d.save(t)
+	fail(0)
+	d.says(t, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed, "has succeeded since Job "+proven.Name, ": "+failed)
 }
 
 func TestAPassOnAStaleCacheEndsInALaterOne(t *testing.T) {
