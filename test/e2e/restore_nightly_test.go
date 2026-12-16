@@ -21,7 +21,6 @@ import (
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
-	batchv1 "k8s.io/api/batch/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
@@ -40,7 +39,6 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/etcddruid"
-	"go.lodia.io/lodia/internal/rehearsal"
 )
 
 const deltasClass = "e2e-deltas"
@@ -414,15 +412,10 @@ func TestOneMemberRestoredThroughDeltas(t *testing.T) {
 		}).
 		Assess("6. the rehearsal of snapshots without one of their deltas fails, and after a Backup the next one succeeds", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			logs := kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig())
-			again := func() {
-				t.Helper()
-				if err := k8s.DeleteAllOf(ctx, &batchv1.Job{}, client.InNamespace(key.Namespace), client.MatchingLabels(rehearsal.Labels(key.Name)), client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			again()
+			written := []client.Object{event, marker, busy, probe}
+			rehearseAgain(ctx, t, k8s, key)
 			rehearsalSays(ctx, t, k8s, key, time.Minute, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "")
-			rehearsalSays(ctx, t, k8s, key, 5*time.Minute, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, "keys equal")
+			rehearsalFinds(ctx, t, k8s, key, len(written))
 			cp := &lodiav1alpha1.ControlPlane{}
 			if err := k8s.Get(ctx, key, cp); err != nil {
 				t.Fatal(err)
@@ -438,7 +431,7 @@ func TestOneMemberRestoredThroughDeltas(t *testing.T) {
 			})
 			runAWS(ctx, t, k8s, "lose-a-delta", "s3", "rm", "s3://"+s3Bucket+"/"+missing)
 			t.Logf("%s is deleted", missing)
-			again()
+			rehearseAgain(ctx, t, k8s, key)
 			rehearsalSays(ctx, t, k8s, key, 16*time.Minute, metav1.ConditionFalse, lodiav1alpha1.ReasonRehearsalFailed, "found the snapshots and failed to restore them")
 			backup := &lodiav1alpha1.Backup{
 				ObjectMeta: metav1.ObjectMeta{Name: key.Name + "-1", Namespace: key.Namespace},
@@ -454,8 +447,8 @@ func TestOneMemberRestoredThroughDeltas(t *testing.T) {
 				}
 				return nil
 			})
-			again()
-			rehearsalSays(ctx, t, k8s, key, 5*time.Minute, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, "keys equal")
+			rehearseAgain(ctx, t, k8s, key)
+			rehearsalFinds(ctx, t, k8s, key, len(written))
 			return ctx
 		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
