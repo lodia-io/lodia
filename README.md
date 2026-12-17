@@ -9,7 +9,7 @@ Lodia keeps each control plane running, certified and up to date.
 **[Documentation](https://docs.lodia.io/)** · [Get started](https://docs.lodia.io/getting-started/) · [Releases](https://github.com/lodia-io/lodia/releases)
 
 ```sh
-helm install lodia oci://ghcr.io/lodia-io/charts/lodia --version 0.1.0-alpha.5 -n lodia-system --create-namespace
+helm install lodia oci://ghcr.io/lodia-io/charts/lodia --version 0.1.0-alpha.6 -n lodia-system --create-namespace
 ```
 
 [Install Lodia](https://docs.lodia.io/install/) says what the management cluster needs first.

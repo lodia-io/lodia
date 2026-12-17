@@ -6,7 +6,7 @@ version: 0.0.0-dev
 appVersion: 0.0.0-dev
 kubeVersion: ">=1.35.0-0"
 home: https://lodia.io
-icon: https://lodia.io/lodia-icon-small.svg
+icon: https://lodia.io/lodia-icon.svg
 sources:
   - https://github.com/lodia-io/lodia
 keywords:
