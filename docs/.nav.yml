@@ -54,4 +54,4 @@ nav:
       - Versions: reference/versions.md
       - Examples: examples/README.md
   - Roadmap: roadmap.md
-  - What came before: analysis.md
+  - Lodia and other hosted control planes: analysis.md

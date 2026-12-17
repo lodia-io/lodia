@@ -36,6 +36,8 @@ spec:
 Lodia is alpha: every release so far is a pre-release, and its API may change between two of them.
 The [roadmap](docs/roadmap.md) says what is ready.
 
+Kamaji, HyperShift, k0smotron and others host control planes too: [Lodia and other hosted control planes](docs/analysis.md) says how they differ and which one fits.
+
 ## Measured
 
 Each by its test, on every pull request or every night:
