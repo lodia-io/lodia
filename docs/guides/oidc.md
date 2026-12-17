@@ -30,6 +30,7 @@ kubectl --kubeconfig prod-eu.kubeconfig create clusterrolebinding team-a-admins 
 The fields are Kubernetes' own: its documentation covers [claims, rules and expressions](https://kubernetes.io/docs/reference/access-authn-authz/authentication/#using-authentication-configuration).
 A token that maps to a name starting with `system:` or `lodia:` is refused, so use a prefix of your own.
 On a cluster older than 1.37, use only what its own version supports: Lodia does not check that for you.
+On 1.38 Lodia still checks by 1.37's rules, so it refuses `isMask()`, which 1.38 adds.
 [This example](../examples/README.md) maps claims with expressions, in which a list has to be written as `dyn(claims.roles)`.
 
 An edit takes effect without a restart, within a few minutes.

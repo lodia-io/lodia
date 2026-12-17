@@ -315,7 +315,7 @@ func TestDecide(t *testing.T) {
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonWaitingForDatastore, noUpgrade: true, version: "v1.37.6"}},
 		{"DatastoreReady True at an older generation is not enough", world{spec: "v1.38.1", target: "v1.37.6", reports: at("v1.37.6"), cond: staleDatastore},
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonWaitingForDatastore, noUpgrade: true, version: "v1.37.6"}},
-		{"a kubelet four minors older is the third", world{spec: "v1.38.1", target: "v1.37.6", reports: at("v1.37.6"), oldestKubeletVersion: "v1.33.2", held: true},
+		{"a kubelet four minors older is the third", world{spec: "v1.38.1", target: "v1.37.6", reports: at("v1.37.6"), oldestKubeletVersion: "v1.34.2", held: true},
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonWaitingForNodes, noUpgrade: true, version: "v1.37.6"}},
 		{"a kubelet three minors older passes", world{spec: "v1.38.1", target: "v1.37.6", reports: at("v1.37.6"), oldestKubeletVersion: "v1.35.2"},
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepBackup, since: startedNow, backup: name138, version: "v1.37.6"}},

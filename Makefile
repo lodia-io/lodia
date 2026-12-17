@@ -338,7 +338,8 @@ e2e: E2E_TIMEOUT = 30m
 e2e: ## the e2e suite against E2E_KUBECONFIG, else against a kind cluster of its own that it deletes afterwards
 ifdef E2E_KUBECONFIG
 	$(e2e-needs)
-	E2E_KUBECONFIG=$(abspath $(E2E_KUBECONFIG)) go test -v -tags $(E2E_TAGS) -count=1 -timeout $(E2E_TIMEOUT) ./test/e2e/...
+	docker image inspect $(E2E_NODE_IMAGE) > /dev/null 2>&1 || go tool kind build node-image $(E2E_NODE_VERSION) --image $(E2E_NODE_IMAGE)
+	E2E_KUBECONFIG=$(abspath $(E2E_KUBECONFIG)) E2E_NODE_IMAGE=$(E2E_NODE_IMAGE) go test -v -tags $(E2E_TAGS) -count=1 -timeout $(E2E_TIMEOUT) ./test/e2e/...
 else
 	$(e2e-on-kind)
 endif
