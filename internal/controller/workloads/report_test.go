@@ -132,28 +132,28 @@ func TestAComponentReportsTheVersionOfItsImageOnceEveryReplicaRunsIt(t *testing.
 	for _, component := range componentNames {
 		markAvailable(t, deployment(t, cp, component))
 	}
-	expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")
+	expectVersions(t, cp, "v1.38.1 v1.38.1 v1.38.1")
 	expectComponents(t, cp, "2/2/2 2/2/2 2/2/2")
 
-	setTargetVersion(t, cp, "v1.37.2")
-	eventuallyImages(t, cp, "v1.37.2", "kube-apiserver")
-	expectImagesAfterAPass(t, cp, "v1.37.1", "kube-controller-manager", "kube-scheduler")
+	setTargetVersion(t, cp, "v1.38.2")
+	eventuallyImages(t, cp, "v1.38.2", "kube-apiserver")
+	expectImagesAfterAPass(t, cp, "v1.38.1", "kube-controller-manager", "kube-scheduler")
 	expectComponents(t, cp, "2/2/absent 2/2/2 2/2/2")
-	expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")
+	expectVersions(t, cp, "v1.38.1 v1.38.1 v1.38.1")
 
 	setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) {
 		*s = appsv1.DeploymentStatus{ObservedGeneration: deployment(t, cp, "kube-apiserver").Generation, Replicas: 2, UpdatedReplicas: 1, ReadyReplicas: 2, AvailableReplicas: 2}
 	})
 	expectComponents(t, cp, "2/2/1 2/2/2 2/2/2")
-	expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")
-	expectImagesAfterAPass(t, cp, "v1.37.1", "kube-controller-manager", "kube-scheduler")
+	expectVersions(t, cp, "v1.38.1 v1.38.1 v1.38.1")
+	expectImagesAfterAPass(t, cp, "v1.38.1", "kube-controller-manager", "kube-scheduler")
 
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
-	expectVersions(t, cp, "v1.37.2 v1.37.1 v1.37.1")
-	eventuallyImages(t, cp, "v1.37.2", "kube-controller-manager", "kube-scheduler")
+	expectVersions(t, cp, "v1.38.2 v1.38.1 v1.38.1")
+	eventuallyImages(t, cp, "v1.38.2", "kube-controller-manager", "kube-scheduler")
 	markAvailable(t, deployment(t, cp, "kube-controller-manager"))
 	markAvailable(t, deployment(t, cp, "kube-scheduler"))
-	expectVersions(t, cp, "v1.37.2 v1.37.2 v1.37.2")
+	expectVersions(t, cp, "v1.38.2 v1.38.2 v1.38.2")
 }
 
 func TestAGatewayPassReadsTheControlPlaneLiveOnce(t *testing.T) {

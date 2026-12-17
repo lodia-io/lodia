@@ -204,7 +204,7 @@ func TestAHeldPassWritesNothingThatExistsAndTheGrantAppliesTheRender(t *testing.
 	}
 	writeInventory(t, admin, append(withoutCoreDNS(storedInventory(t, admin), "Deployment"), leftTheRender))
 	deleteObject(t, admin, "Deployment kube-system/coredns")
-	setTarget(t, cp, "v1.35.9", previous)
+	setTarget(t, cp, "v1.38.9", previous)
 	listed := inventoryOf(t, admin)
 	editByHand(t, admin, listed)
 	before := resourceVersions(t, admin, listed)
@@ -233,10 +233,10 @@ func TestAHeldPassWritesNothingThatExistsAndTheGrantAppliesTheRender(t *testing.
 		t.Errorf("status.addons went from %+v to %+v on a held pass", addons, got)
 	}
 
-	setTarget(t, cp, "v1.35.9", revision)
+	setTarget(t, cp, "v1.38.9", revision)
 	heldPass(t, cp)
-	if got := image(t, admin, "kube-proxy"); got != "registry.k8s.io/kube-proxy:v1.35.9" {
-		t.Errorf("kube-proxy runs %s after the grant, want v1.35.9", got)
+	if got := image(t, admin, "kube-proxy"); got != "registry.k8s.io/kube-proxy:v1.38.9" {
+		t.Errorf("kube-proxy runs %s after the grant, want v1.38.9", got)
 	}
 	if !exists(t, admin, "Deployment kube-system/coredns") {
 		t.Error("the grant did not create the Deployment the render adds")
@@ -255,8 +255,8 @@ func TestAHeldPassWritesNothingThatExistsAndTheGrantAppliesTheRender(t *testing.
 		}
 	}
 	expectAt(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, cp.Generation)
-	if got := storedStatus(t, cp).Addons.Rendered; got != (lodiav1alpha1.Rendered{Version: "v1.35.9", OperatorRevision: revision}) {
-		t.Errorf("status.addons is %+v after the grant, want v1.35.9 at %s", got, revision)
+	if got := storedStatus(t, cp).Addons.Rendered; got != (lodiav1alpha1.Rendered{Version: "v1.38.9", OperatorRevision: revision}) {
+		t.Errorf("status.addons is %+v after the grant, want v1.38.9 at %s", got, revision)
 	}
 }
 
@@ -272,7 +272,7 @@ func storedStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.C
 func TestAHeldPassCreatesOnlyWhatTheInventoryListsAndTheTenantLacks(t *testing.T) {
 	cp, admin := heldTenant(t, "tenant-held-creates")
 	applied, available := *condition(t, cp, lodiav1alpha1.ConditionAddonsApplied), *condition(t, cp, lodiav1alpha1.ConditionAddonsAvailable)
-	setTarget(t, cp, "v1.35.9", previous)
+	setTarget(t, cp, "v1.38.9", previous)
 	listed := inventoryOf(t, admin)
 	deleteObject(t, admin, "Deployment kube-system/coredns")
 	before := resourceVersions(t, admin, listed)
@@ -870,7 +870,7 @@ func TestAWaitAtANewGenerationLeavesAHeldPassNoTrueToWriteThere(t *testing.T) {
 
 func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
 	cp, admin := heldTenant(t, "tenant-held-stale")
-	setTarget(t, cp, "v1.35.9", revision)
+	setTarget(t, cp, "v1.38.9", revision)
 	refresh(t, cp)
 	stale := cp.DeepCopy()
 	stale.Status.Target.OperatorRevision = previous
@@ -890,10 +890,10 @@ func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
 	}
 
 	heldPass(t, cp)
-	if got := image(t, admin, "kube-proxy"); got != "registry.k8s.io/kube-proxy:v1.35.9" {
-		t.Errorf("kube-proxy runs %s once the cache holds the grant, want v1.35.9", got)
+	if got := image(t, admin, "kube-proxy"); got != "registry.k8s.io/kube-proxy:v1.38.9" {
+		t.Errorf("kube-proxy runs %s once the cache holds the grant, want v1.38.9", got)
 	}
-	if got := storedStatus(t, cp).Addons.Rendered; got != (lodiav1alpha1.Rendered{Version: "v1.35.9", OperatorRevision: revision}) {
+	if got := storedStatus(t, cp).Addons.Rendered; got != (lodiav1alpha1.Rendered{Version: "v1.38.9", OperatorRevision: revision}) {
 		t.Errorf("status.addons is %+v once the cache holds the grant", got)
 	}
 }

@@ -54,7 +54,7 @@ func TestAReportMovesOnlyToWhatTheAPIServerHolds(t *testing.T) {
 	one := int32(1)
 	rolled := lodiav1alpha1.ComponentStatus{
 		RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(1)), ReadyReplicas: new(int32(1)), UpdatedReplicas: &one},
-		Rendered:     lodiav1alpha1.Rendered{Version: "v1.37.2", OperatorRevision: "r2"},
+		Rendered:     lodiav1alpha1.Rendered{Version: "v1.38.2", OperatorRevision: "r2"},
 	}
 	cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: *rolled.DeepCopy()}, ControllerManager: *rolled.DeepCopy(), Scheduler: *rolled.DeepCopy()}
 	expect := func(r *Reconciler, version, revision string) {
@@ -74,25 +74,25 @@ func TestAReportMovesOnlyToWhatTheAPIServerHolds(t *testing.T) {
 		}
 	}
 
-	server := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(rolledOutAt(cp, "v1.37.2", "r2", 2)...).Build()
-	expect(&Reconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(rolledOutAt(cp, "v1.36.6", "r1", 1)...).Build(), Reader: server}, "v1.37.2", "r2")
+	server := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(rolledOutAt(cp, "v1.38.2", "r2", 2)...).Build()
+	expect(&Reconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(rolledOutAt(cp, "v1.37.6", "r1", 1)...).Build(), Reader: server}, "v1.38.2", "r2")
 
-	edited := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(rolledOutAt(cp, "v1.36.6", "r1", 3)...).Build()
-	expect(&Reconciler{Client: edited, Reader: edited}, "v1.36.6", "r1")
+	edited := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(rolledOutAt(cp, "v1.37.6", "r1", 3)...).Build()
+	expect(&Reconciler{Client: edited, Reader: edited}, "v1.37.6", "r1")
 
 	var reads int
 	counting := interceptor.NewClient(server, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 		reads++
 		return c.Get(ctx, key, obj, opts...)
 	}})
-	expect(&Reconciler{Client: server, Reader: counting}, "v1.37.2", "r2")
+	expect(&Reconciler{Client: server, Reader: counting}, "v1.38.2", "r2")
 	if reads != 0 {
 		t.Errorf("a pass at rest read %d Deployments from the API server, want none", reads)
 	}
 
 	successor := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: cp.Name, Namespace: cp.Namespace, UID: "uid-2"}}
-	another := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(rolledOutAt(successor, "v1.37.3", "r3", 2)...).Build()
-	expect(&Reconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(rolledOutAt(cp, "v1.37.3", "r3", 2)...).Build(), Reader: another}, "v1.37.2", "r2")
+	another := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(rolledOutAt(successor, "v1.38.3", "r3", 2)...).Build()
+	expect(&Reconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(rolledOutAt(cp, "v1.38.3", "r3", 2)...).Build(), Reader: another}, "v1.38.2", "r2")
 }
 
 func TestAnUnansweredReadOfTheAPIServersDeploymentIsNotTakenForNone(t *testing.T) {
@@ -106,12 +106,12 @@ func TestAnUnansweredReadOfTheAPIServersDeploymentIsNotTakenForNone(t *testing.T
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "team", Namespace: "ns", UID: "uid-1"}}
 	rolled := lodiav1alpha1.ComponentStatus{
 		RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(1)), ReadyReplicas: new(int32(1)), UpdatedReplicas: new(int32(1))},
-		Rendered:     lodiav1alpha1.Rendered{Version: "v1.37.2", OperatorRevision: "r2"},
+		Rendered:     lodiav1alpha1.Rendered{Version: "v1.38.2", OperatorRevision: "r2"},
 	}
 	cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: *rolled.DeepCopy()}, ControllerManager: *rolled.DeepCopy(), Scheduler: *rolled.DeepCopy()}
 	unanswered := apierrors.NewServiceUnavailable("injected")
 	r := &Reconciler{
-		Client: fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(rolledOutAt(cp, "v1.36.6", "r1", 1)...).Build(),
+		Client: fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(rolledOutAt(cp, "v1.37.6", "r1", 1)...).Build(),
 		Reader: interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme).Build(), interceptor.Funcs{
 			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 				if _, ok := obj.(*appsv1.Deployment); ok {

@@ -24,7 +24,7 @@ import (
 
 const (
 	leasesPage = `{"metadata":{},"items":[{"metadata":{"name":"n","resourceVersion":"1"}}]}`
-	nodesPage  = `{"metadata":{},"items":[{"metadata":{"name":"n"},"status":{"nodeInfo":{"kubeletVersion":"v1.35.0"},"conditions":[{"type":"Ready","status":"True"}]}}]}`
+	nodesPage  = `{"metadata":{},"items":[{"metadata":{"name":"n"},"status":{"nodeInfo":{"kubeletVersion":"v1.38.0"},"conditions":[{"type":"Ready","status":"True"}]}}]}`
 	leaseBody  = `{"metadata":{"resourceVersion":"1"},"spec":{"holderIdentity":"lodia"}}`
 	emptyPage  = `{"metadata":{},"items":[]}`
 )
@@ -316,7 +316,7 @@ func TestThePagesOfAListTakeTheConnectionsOfThePagesBeforeThem(t *testing.T) {
 	server := serveCounted(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.URL.Path {
 		case nodesPath:
-			pageOf(w, req, `{"metadata":{"name":"n"},"status":{"nodeInfo":{"kubeletVersion":"v1.35.0"},"conditions":[{"type":"Ready","status":"True"}]}}`)
+			pageOf(w, req, `{"metadata":{"name":"n"},"status":{"nodeInfo":{"kubeletVersion":"v1.38.0"},"conditions":[{"type":"Ready","status":"True"}]}}`)
 		case nodeLeasesPath:
 			pageOf(w, req, `{"metadata":{"name":"n","resourceVersion":"1"}}`)
 		default:

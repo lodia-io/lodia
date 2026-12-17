@@ -186,9 +186,19 @@ func expect(t *testing.T, err error, want string) {
 		t.Fatalf("want rejected with %q, got accepted", want)
 	case want != "" && !apierrors.IsInvalid(err):
 		t.Fatalf("want an Invalid error with %q, got %v", want, err)
-	case want != "" && !strings.Contains(err.Error(), want):
+	case want != "" && !strings.Contains(inNewestWords(err), want):
 		t.Fatalf("want %q in the error, got %v", want, err)
 	}
+}
+
+var (
+	olderTooShort = regexp.MustCompile(`Invalid value: "": \S+ in body should be at least 1 chars long`)
+	olderTooFew   = regexp.MustCompile(`Invalid value: 0: \S* in body should have at least 1 (items|properties)`)
+)
+
+func inNewestWords(err error) string {
+	said := olderTooShort.ReplaceAllString(err.Error(), "Too short: must be at least 1 character")
+	return olderTooFew.ReplaceAllString(said, "Too few: 0: must have at least 1 item")
 }
 
 // TestEveryPrinterColumnReadsAFieldOfItsSchema finds each printer column's JSONPath, up to its first filter, in its CRD's schema.
@@ -258,7 +268,7 @@ func TestControlPlaneValidation(t *testing.T) {
 		{"a patch with a leading zero", func(t *testing.T, o *unstructured.Unstructured) { set(t, o, "v1.37.01", "spec", "version") }, "spec.version"},
 		{"an empty class name", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "", "spec", "datastoreClassName")
-		}, "spec.datastoreClassName in body should be at least 1 chars long"},
+		}, "spec.datastoreClassName: Too short: must be at least 1 character"},
 		{"a class name of 253 characters", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, strings.Repeat("c", 253), "spec", "datastoreClassName")
 		}, ""},
@@ -538,7 +548,7 @@ func TestExtraArgsAreAListOfFlagsByName(t *testing.T) {
 		{"a flag with an empty value", "apiServer", []any{arg("max-requests-inflight", "")}, ""},
 		{"a name of 256 characters", "apiServer", []any{arg(strings.Repeat("a", 256), "1")}, ""},
 		{"a name of 257 characters", "apiServer", []any{arg(strings.Repeat("a", 257), "1")}, "Too long"},
-		{"an empty name", "apiServer", []any{arg("", "1")}, "name in body should be at least 1 chars long"},
+		{"an empty name", "apiServer", []any{arg("", "1")}, "name: Too short: must be at least 1 character"},
 		{"NodeRestriction disabled after another flag", "apiServer", []any{arg("max-requests-inflight", "800"), arg("disable-admission-plugins", "NodeRestriction")}, "disable-admission-plugins cannot name NodeRestriction"},
 		{"an event-ttl under 1h after another flag", "apiServer", []any{arg("max-requests-inflight", "800"), arg("event-ttl", "30m")}, "event-ttl is at least 1h"},
 		{"merged flags beside others", "apiServer", []any{arg("max-requests-inflight", "800"), arg("enable-admission-plugins", "PodSecurity"), arg("api-audiences", "sts.amazonaws.com")}, ""},
@@ -625,8 +635,8 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 	}
 	everyGroupVersion := strings.Join([]string{
 		"v1", "admission.k8s.io/v1", "admission.k8s.io/v1beta1", "admissionregistration.k8s.io/v1", "admissionregistration.k8s.io/v1alpha1", "admissionregistration.k8s.io/v1beta1",
-		"apidiscovery.k8s.io/v2", "apidiscovery.k8s.io/v2beta1", "internal.apiserver.k8s.io/v1alpha1", "apps/v1", "apps/v1beta1", "apps/v1beta2",
-		"authentication.k8s.io/v1", "authentication.k8s.io/v1alpha1", "authentication.k8s.io/v1beta1", "authorization.k8s.io/v1", "authorization.k8s.io/v1beta1",
+		"apidiscovery.k8s.io/v2", "internal.apiserver.k8s.io/v1alpha1", "apps/v1", "apps/v1beta1", "apps/v1beta2",
+		"authentication.k8s.io/v1", "authentication.k8s.io/v1alpha1", "authentication.k8s.io/v1beta1", "authorization.k8s.io/v1", "authorization.k8s.io/v1alpha1", "authorization.k8s.io/v1beta1",
 		"autoscaling/v1", "autoscaling/v2", "batch/v1", "batch/v1beta1", "certificates.k8s.io/v1", "certificates.k8s.io/v1alpha1", "certificates.k8s.io/v1beta1",
 		"coordination.k8s.io/v1", "coordination.k8s.io/v1alpha2", "coordination.k8s.io/v1beta1", "discovery.k8s.io/v1", "discovery.k8s.io/v1beta1",
 		"events.k8s.io/v1", "events.k8s.io/v1beta1", "extensions/v1beta1", "flowcontrol.apiserver.k8s.io/v1", "flowcontrol.apiserver.k8s.io/v1beta1",
@@ -767,7 +777,7 @@ func TestExtraArgsRefuseWhatConflictsWithTheirValues(t *testing.T) {
 		{"a controller manager value of 2049 characters", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"terminated-pod-gc-threshold": strings.Repeat("8", 2049)})}, "spec.controllerManager.extraArgs[0].value: Too long"},
 		{"a scheduler value of 2048 characters", []func(*testing.T, *unstructured.Unstructured){args("scheduler", map[string]any{"leader-elect-lease-duration": strings.Repeat("8", 2048)})}, ""},
 		{"a scheduler value of 2049 characters", []func(*testing.T, *unstructured.Unstructured){args("scheduler", map[string]any{"leader-elect-lease-duration": strings.Repeat("8", 2049)})}, "spec.scheduler.extraArgs[0].value: Too long"},
-		{"a runtime-config naming every group version of 1.37", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": everyGroupVersion})}, ""},
+		{"a runtime-config naming every group version of 1.38", []func(*testing.T, *unstructured.Unstructured){args("apiServer", map[string]any{"runtime-config": everyGroupVersion})}, ""},
 		{"an IPv4 node mask of 32", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"node-cidr-mask-size-ipv4": "32"})}, ""},
 		{"an IPv4 node mask of 33", []func(*testing.T, *unstructured.Unstructured){args("controllerManager", map[string]any{"node-cidr-mask-size-ipv4": "33"})}, bound4},
 		{"an IPv6 node mask of 128", []func(*testing.T, *unstructured.Unstructured){pods("fd00:10:244::/113"), args("controllerManager", map[string]any{"node-cidr-mask-size-ipv6": "128"})}, ""},
@@ -1375,7 +1385,7 @@ func TestGatewaySectionName(t *testing.T) {
 		{"a label", "tls", ""},
 		{"a subdomain", "tls-443.edge.example.com", ""},
 		{"253 characters", strings.Repeat("a", 253), ""},
-		{"empty", "", "sectionName in body should be at least 1 chars long"},
+		{"empty", "", "sectionName: Too short: must be at least 1 character"},
 		{"254 characters", strings.Repeat("a", 254), "sectionName: Too long: may not be more than 253 bytes"},
 		{"uppercase", "TLS", pattern},
 		{"a slash", "tls/443", pattern},
@@ -1608,7 +1618,7 @@ func TestLoadBalancerHost(t *testing.T) {
 		{"a name of 254 characters", strings.Repeat(strings.Repeat("a", 63)+".", 3) + strings.Repeat("a", 62), false, "host: Too long"},
 		{"a label of 63 characters", strings.Repeat("a", 63) + ".example.com", false, ""},
 		{"a label of 64 characters", strings.Repeat("a", 64) + ".example.com", false, form},
-		{"empty", "", false, "host in body should be at least 1 chars long"},
+		{"empty", "", false, "host: Too short: must be at least 1 character"},
 		{"an uppercase name", "API.dev.example.com", false, form},
 		{"a name with a trailing dot", "api.dev.example.com.", false, form},
 		{"a URL", "https://api.dev.example.com", false, form},
@@ -2016,7 +2026,7 @@ func TestDatastoreStatus(t *testing.T) {
 		{"its servers, class and counts", map[string]any{"etcdServers": servers, "classRef": class, "desiredReplicas": int64(3), "readyReplicas": int64(2), "updatedReplicas": int64(1)}, ""},
 		{"without updatedReplicas", map[string]any{"etcdServers": servers, "desiredReplicas": int64(1), "readyReplicas": int64(1)}, ""},
 		{"without its servers", map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1)}, "status.datastore.etcdServers: Required value"},
-		{"without servers in the list", map[string]any{"etcdServers": []any{}, "desiredReplicas": int64(1), "readyReplicas": int64(1)}, "status.datastore.etcdServers: Invalid value"},
+		{"without servers in the list", map[string]any{"etcdServers": []any{}, "desiredReplicas": int64(1), "readyReplicas": int64(1)}, "status.datastore.etcdServers: Too few: 0: must have at least 1 item"},
 		{"without desiredReplicas", map[string]any{"etcdServers": servers, "readyReplicas": int64(1)}, "status.datastore.desiredReplicas: Required value"},
 		{"without readyReplicas", map[string]any{"etcdServers": servers, "desiredReplicas": int64(1)}, "status.datastore.readyReplicas: Required value"},
 		{"a negative count", map[string]any{"etcdServers": servers, "desiredReplicas": int64(1), "readyReplicas": int64(1), "updatedReplicas": int64(-1)}, "status.datastore.updatedReplicas: Invalid value"},
@@ -2141,7 +2151,7 @@ func TestServiceAccountStatus(t *testing.T) {
 		{"twenty-one", listed(21), "status.serviceAccount.issuers: Too many: 21: must have at most 20 items"},
 		{"one twice", []any{map[string]any{"url": "https://id.example.com"}, map[string]any{"url": "https://id.example.com", "stoppedSigningTime": "2026-12-05T10:00:00Z"}}, "Duplicate value"},
 		{"one without its url", []any{map[string]any{"stoppedSigningTime": "2026-12-05T10:00:00Z"}}, "status.serviceAccount.issuers[0].url: Required value"},
-		{"none", []any{}, "status.serviceAccount.issuers: Invalid value: 0: serviceAccount.issuers in body should have at least 1 items"},
+		{"none", []any{}, "status.serviceAccount.issuers: Too few: 0: must have at least 1 item"},
 		{"a url of 512 characters", []any{map[string]any{"url": "https://" + strings.Repeat("a", 504)}}, ""},
 		{"a url of 513 characters", []any{map[string]any{"url": "https://" + strings.Repeat("a", 505)}}, "status.serviceAccount.issuers[0].url: Too long"},
 	} {
@@ -2514,7 +2524,7 @@ func TestDatastoreClassValidation(t *testing.T) {
 		{"a prefix v1/", "v1/", []string{"spec", "backup", "store", "prefix"}, "etcd-backup-restore's snapshot parser"},
 		{"a prefix v10", "v10", []string{"spec", "backup", "store", "prefix"}, ""},
 		{"a prefix team-v2", "team-v2", []string{"spec", "backup", "store", "prefix"}, ""},
-		{"an empty prefix", "", []string{"spec", "backup", "store", "prefix"}, "spec.backup.store.prefix in body should be at least 1 chars long"},
+		{"an empty prefix", "", []string{"spec", "backup", "store", "prefix"}, "spec.backup.store.prefix: Too short: must be at least 1 character"},
 		{"a prefix /lodia", "/lodia", []string{"spec", "backup", "store", "prefix"}, "must not begin with /"},
 		{"a prefix /", "/", []string{"spec", "backup", "store", "prefix"}, "must not begin with /"},
 		{"a prefix lodia", "lodia", []string{"spec", "backup", "store", "prefix"}, ""},

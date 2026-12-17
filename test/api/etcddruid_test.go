@@ -82,7 +82,7 @@ var acknowledgedEtcdRules = []struct {
 }
 
 func TestDatastoreClassMirrorsEtcdDruid(t *testing.T) {
-	manifests, err := crds.GetAll("1.35")
+	manifests, err := crds.GetAll("1.38")
 	if err != nil {
 		t.Fatal(err)
 	}

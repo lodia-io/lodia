@@ -120,7 +120,7 @@ func TestBothListsPageAndTheTenantsBeyondTheBoundsAreNotCounted(t *testing.T) {
 		r := nodesReconciler(now)
 		pass(r, 0)
 		expectNotHeld(t, cp, silent(0, 120))
-		expectNodes(t, cp, nodesOf(120, 120, "v1.35.0"))
+		expectNodes(t, cp, nodesOf(120, 120, "v1.38.0"))
 		expectPages(t, "the Leases", asked.take(leaseListPath), "500", 1)
 		expectPages(t, "the Nodes", asked.take(nodeListPath), "100", 1)
 	})
@@ -130,7 +130,7 @@ func TestBothListsPageAndTheTenantsBeyondTheBoundsAreNotCounted(t *testing.T) {
 			"apiVersion": lodiav1alpha1.GroupVersion.String(),
 			"kind":       "ControlPlane",
 			"metadata":   map[string]any{"name": cp.Name, "namespace": cp.Namespace},
-			"status":     map[string]any{"kubernetes": map[string]any{"version": "v1.36.1"}},
+			"status":     map[string]any{"kubernetes": map[string]any{"version": "v1.39.1"}},
 		}}
 		if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(kubernetes), client.FieldOwner("test/lifecycle"), client.ForceOwnership); err != nil {
 			t.Fatal(err)
@@ -203,7 +203,7 @@ func TestRow5AHoldIsReleasedByAStopKnownFromAnEarlierPassWhileAccessReadyIsNotTr
 func TestRow5AHoldIsReleasedByAStopOfTheNodesWhileTheLeaseListFails(t *testing.T) {
 	h := holding(t, "a", "b", "c")
 	h.r.MaxNodes = 3
-	addNode(t, "d", corev1.ConditionTrue, h.start, "v1.35.0")
+	addNode(t, "d", corev1.ConditionTrue, h.start, "v1.38.0")
 	h.fail(leaseListPath, http.MethodGet, http.StatusInternalServerError, metav1.StatusReasonInternalError)
 	h.at(30)
 	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonTooManyNodes, tooManyNodes(3))
@@ -227,7 +227,7 @@ func TestRow6ATenantBeyondTheBoundWithAFailingLeaseListOrNoAccessIsTooManyNodes(
 			h := sampling(t, "a", "b", "c")
 			h.r.MaxNodes = 3
 			h.at(0)
-			addNode(t, "d", corev1.ConditionTrue, h.start, "v1.35.0")
+			addNode(t, "d", corev1.ConditionTrue, h.start, "v1.38.0")
 			h.at(30)
 			h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonTooManyNodes, tooManyNodes(3))
 			setup(h)
@@ -312,9 +312,9 @@ func TestAStopOfTheLeaseListLeavesStatusNodesAsTheLastListOfNodesHasIt(t *testin
 	for _, at := range []int{0, 5} {
 		h.at(at)
 		h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonTooManyNodes, tooManyLeases(3))
-		expectNodes(t, h.cp, nodesOf(3, 3, "v1.35.0"))
+		expectNodes(t, h.cp, nodesOf(3, 3, "v1.38.0"))
 	}
-	addNode(t, "d", corev1.ConditionTrue, h.start, "v1.34.0")
+	addNode(t, "d", corev1.ConditionTrue, h.start, "v1.37.0")
 	h.at(30)
 	expectNodes(t, h.cp, truncatedNodes(3, 3))
 	if err := tenant.Delete(t.Context(), &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "d"}}); err != nil {
@@ -322,13 +322,13 @@ func TestAStopOfTheLeaseListLeavesStatusNodesAsTheLastListOfNodesHasIt(t *testin
 	}
 	h.at(60)
 	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonTooManyNodes, tooManyLeases(3))
-	expectNodes(t, h.cp, nodesOf(3, 3, "v1.35.0"))
+	expectNodes(t, h.cp, nodesOf(3, 3, "v1.38.0"))
 }
 
 func TestAStopOfTheNodesStandsWhileTheNextListOfNodesFails(t *testing.T) {
 	h := sampling(t, "a", "b", "c")
 	h.r.MaxNodes = 3
-	addNode(t, "d", corev1.ConditionTrue, h.start, "v1.34.0")
+	addNode(t, "d", corev1.ConditionTrue, h.start, "v1.37.0")
 	h.at(0)
 	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonTooManyNodes, tooManyNodes(3))
 	expectNodes(t, h.cp, truncatedNodes(3, 3))
@@ -350,7 +350,7 @@ func TestAStopOfTheLeaseListStandsWhileTheNextLeaseListFails(t *testing.T) {
 	h.fail(leaseListPath, http.MethodGet, http.StatusInternalServerError, metav1.StatusReasonInternalError)
 	h.at(5)
 	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonTooManyNodes, tooManyLeases(3))
-	expectNodes(t, h.cp, nodesOf(3, 3, "v1.35.0"))
+	expectNodes(t, h.cp, nodesOf(3, 3, "v1.38.0"))
 	if lease := h.lease(); lease != nil {
 		t.Fatalf("a tenant beyond the bound got the Lease %+v", lease.Spec)
 	}
@@ -361,7 +361,7 @@ func TestBackUnderTheBoundOfTheNodesTheClockOfTheLeasesStartsAfresh(t *testing.T
 	h.r.MaxNodes = 3
 	h.at(0)
 	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonNotHeld, silent(0, 3))
-	addNode(t, "d", corev1.ConditionTrue, h.start, "v1.35.0")
+	addNode(t, "d", corev1.ConditionTrue, h.start, "v1.38.0")
 	h.at(30)
 	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonTooManyNodes, tooManyNodes(3))
 	if err := tenant.Delete(t.Context(), &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "d"}}); err != nil {
@@ -427,7 +427,7 @@ func TestATenantBeyondTheBoundLeavesNothingToTheControlPlaneRecreatedUnderItsNam
 	setAccess(t, successor)
 	now.SetTime(start.Add(25 * time.Second))
 	sample(t, r, successor)
-	expectNodes(t, successor, nodesOf(3, 3, "v1.35.0"))
+	expectNodes(t, successor, nodesOf(3, 3, "v1.38.0"))
 	expectNotHeld(t, successor, silent(0, 3))
 }
 
@@ -439,7 +439,7 @@ func TestRow5ReleasesAHoldOfATenantBeyondTheBoundBeforeAnyListOfNodes(t *testing
 	h.r.MaxNodes = 3
 	h.at(25)
 	h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonTooManyNodes, tooManyLeases(3))
-	expectNodes(t, h.cp, nodesOf(3, 3, "v1.35.0"))
+	expectNodes(t, h.cp, nodesOf(3, 3, "v1.38.0"))
 	if holder := h.holder(); holder != "" {
 		t.Fatalf("a restarted operator with no list of Nodes left holder %q", holder)
 	}
@@ -594,7 +594,7 @@ func TestANodeWithACustomConditionOfAnyTypeLengthIsCountedAndItsReadyRead(t *tes
 			}
 			sample(t, r, cp)
 			expectNotHeld(t, cp, silent(0, 2))
-			expectNodes(t, cp, nodesOf(2, 2, "v1.35.0"))
+			expectNodes(t, cp, nodesOf(2, 2, "v1.38.0"))
 		})
 	}
 }

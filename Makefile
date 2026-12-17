@@ -4,7 +4,8 @@
 # and ko, hydrophone, yq, crane, kube-api-linter and crd-ref-docs, which run as `go run <module>@<version>`:
 # their dependency graphs would move the operator's own dependencies.
 
-ENVTEST_K8S_VERSION ?= 1.35.0
+ENVTEST_K8S_VERSION ?= 1.38.0
+ENVTEST_OLDEST_K8S_VERSION ?= 1.35.0
 E2E_CLUSTER ?= lodia-e2e-local
 E2E_DIR ?= $(CURDIR)/work/e2e/$(E2E_CLUSTER)
 E2E_LABEL = io.lodia.e2e.cluster
@@ -103,10 +104,11 @@ kube-scheduler: ## build kube-scheduler from each module of test/schedulerconfig
 	go run ./test/schedulerbinary $(KUBE_SCHEDULER_DIR)
 
 .PHONY: test
-test: etcd kube-scheduler ## unit and envtest tests, those of RACE_PACKAGES with the race detector, and the tests of health that count a tenant of 5,000 Nodes at the operator's Timeout and that bound the heap of a worker over every answer of a tenant without it; envtest runs a real API server and etcd, the tests of Lodia's calls to etcd run the binary that make etcd fetches, and the tests of the scheduler's file run the binaries that make kube-scheduler builds
+test: etcd kube-scheduler ## unit and envtest tests, those of RACE_PACKAGES with the race detector, and the tests of health that count a tenant of 5,000 Nodes at the operator's Timeout and that bound the heap of a worker over every answer of a tenant without it, and those of the API on the oldest Kubernetes of a management cluster; envtest runs a real API server and etcd, the tests of Lodia's calls to etcd run the binary that make etcd fetches, and the tests of the scheduler's file run the binaries that make kube-scheduler builds
 	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" $(ETCD_BINARY) $(KUBE_SCHEDULER_BINARIES) go test -timeout 20m $$(go list ./... | grep -vxF "$$(go list $(RACE_PACKAGES))")
 	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" go test -race $(RACE_PACKAGES)
 	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" go test -count=1 -run '^(TestATenantOfMaxNodesNodesIsCountedWholeAtTheOperatorsTimeout|TestNoAnswerOfATenantHoldsMoreThan30MiBOfHeapForAWorker)$$' ./internal/controller/health
+	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_OLDEST_K8S_VERSION) -p path)" $(KUBE_SCHEDULER_BINARIES) go test -count=1 ./test/api
 	cd api && go test ./...
 	for module in $(AUDIT_POLICY_MODULES); do (cd $$module && go test ./...) || exit 1; done
 

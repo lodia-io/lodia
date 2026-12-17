@@ -103,50 +103,51 @@ func settled(t *testing.T, cp *lodiav1alpha1.ControlPlane, admin *tenantClient, 
 
 func TestTheAddonsFollowTheOldestComponentThroughAMinorUpgrade(t *testing.T) {
 	cp, admin := servedTenant(t, "tenant-oldest")
-	eventuallyAddonsAt(t, cp, admin, "v1.35.8", "v1.13.1")
+	setTargetVersion(t, cp, "v1.37.8")
+	eventuallyAddonsAt(t, cp, admin, "v1.37.8", "v1.14.6")
 
-	setTargetVersion(t, cp, "v1.36.2")
-	eventuallyAddonsAt(t, cp, admin, "v1.36.2", "v1.14.2")
+	setTargetVersion(t, cp, "v1.38.2")
+	eventuallyAddonsAt(t, cp, admin, "v1.38.2", "v1.15.0")
 
-	setComponents(t, cp, running("v1.36.2"), running("v1.35.8"), running("v1.35.8"))
-	eventuallyAddonsAt(t, cp, admin, "v1.35.8", "v1.13.1")
+	setComponents(t, cp, running("v1.38.2"), running("v1.37.8"), running("v1.37.8"))
+	eventuallyAddonsAt(t, cp, admin, "v1.37.8", "v1.14.6")
 
-	setComponents(t, cp, running("v1.36.2"), running("v1.36.2"), running("v1.35.8"))
+	setComponents(t, cp, running("v1.38.2"), running("v1.38.2"), running("v1.37.8"))
 	settled(t, cp, admin, 3)
-	if err := addonsAt(t, cp, admin, "v1.35.8", "v1.13.1"); err != nil {
+	if err := addonsAt(t, cp, admin, "v1.37.8", "v1.14.6"); err != nil {
 		t.Errorf("with the scheduler the only one a minor behind: %v", err)
 	}
 
-	setComponents(t, cp, running("v1.36.2"), running("v1.36.2"), running("v1.36.2"))
-	eventuallyAddonsAt(t, cp, admin, "v1.36.2", "v1.14.2")
+	setComponents(t, cp, running("v1.38.2"), running("v1.38.2"), running("v1.38.2"))
+	eventuallyAddonsAt(t, cp, admin, "v1.38.2", "v1.15.0")
 
-	setTargetVersion(t, cp, "v1.36.3")
-	setComponents(t, cp, running("v1.36.3"), running("v1.36.2"), running("v1.36.3"))
+	setTargetVersion(t, cp, "v1.38.3")
+	setComponents(t, cp, running("v1.38.3"), running("v1.38.2"), running("v1.38.3"))
 	settled(t, cp, admin, 4)
-	if err := addonsAt(t, cp, admin, "v1.36.2", "v1.14.2"); err != nil {
+	if err := addonsAt(t, cp, admin, "v1.38.2", "v1.15.0"); err != nil {
 		t.Errorf("with the controller manager a patch behind: %v", err)
 	}
 
-	setComponents(t, cp, running("v1.36.3"), running("v1.36.3"), running("v1.36.3"))
-	eventuallyAddonsAt(t, cp, admin, "v1.36.3", "v1.14.2")
+	setComponents(t, cp, running("v1.38.3"), running("v1.38.3"), running("v1.38.3"))
+	eventuallyAddonsAt(t, cp, admin, "v1.38.3", "v1.15.0")
 
-	setTargetVersion(t, cp, "v1.36.4")
-	setComponents(t, cp, running("v1.36.3"), nil, running("v1.36.4"))
+	setTargetVersion(t, cp, "v1.38.4")
+	setComponents(t, cp, running("v1.38.3"), nil, running("v1.38.4"))
 	settled(t, cp, admin, 5)
-	if err := addonsAt(t, cp, admin, "v1.36.3", "v1.14.2"); err != nil {
-		t.Errorf("with the controller manager's report absent, the target v1.36.4 and the API server at v1.36.3: %v", err)
+	if err := addonsAt(t, cp, admin, "v1.38.3", "v1.15.0"); err != nil {
+		t.Errorf("with the controller manager's report absent, the target v1.38.4 and the API server at v1.38.3: %v", err)
 	}
 
 	setComponents(t, cp, nil, nil, nil)
-	eventuallyAddonsAt(t, cp, admin, "v1.36.4", "v1.14.2")
+	eventuallyAddonsAt(t, cp, admin, "v1.38.4", "v1.15.0")
 }
 
 func TestAVersionOutsideTheTableWaitsOnBothConditions(t *testing.T) {
 	cp, admin := servedTenant(t, "tenant-outside")
-	setComponents(t, cp, running("v1.35.8"), running("v1.35.8"), running("v1.35.8"))
-	eventuallyAddonsAt(t, cp, admin, "v1.35.8", "v1.13.1")
+	setComponents(t, cp, running("v1.37.8"), running("v1.37.8"), running("v1.37.8"))
+	eventuallyAddonsAt(t, cp, admin, "v1.37.8", "v1.14.6")
 
-	setComponents(t, cp, running("v1.35.8"), running("v1.34.2"), running("v1.35.8"))
+	setComponents(t, cp, running("v1.37.8"), running("v1.34.2"), running("v1.37.8"))
 	testenv.Eventually(t, func() error {
 		for _, conditionType := range []string{lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ConditionAddonsAvailable} {
 			if err := expectCondition(t, cp, conditionType, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget); err != nil {
@@ -158,15 +159,15 @@ func TestAVersionOutsideTheTableWaitsOnBothConditions(t *testing.T) {
 		}
 		return nil
 	})
-	if got := storedAddons(t, cp); got != "v1.35.8" {
-		t.Errorf("status.addons.version is %s while the render waits, want the last render's v1.35.8", got)
+	if got := storedAddons(t, cp); got != "v1.37.8" {
+		t.Errorf("status.addons.version is %s while the render waits, want the last render's v1.37.8", got)
 	}
-	if err := addonsAt(t, cp, admin, "v1.35.8", "v1.13.1"); err != nil {
+	if err := addonsAt(t, cp, admin, "v1.37.8", "v1.14.6"); err != nil {
 		t.Errorf("while the render waits: %v", err)
 	}
 
-	setComponents(t, cp, running("v1.35.8"), running("v1.36.0"), running("v1.35.8"))
-	eventuallyAddonsAt(t, cp, admin, "v1.35.8", "v1.13.1")
+	setComponents(t, cp, running("v1.37.8"), running("v1.38.0"), running("v1.37.8"))
+	eventuallyAddonsAt(t, cp, admin, "v1.37.8", "v1.14.6")
 }
 
 func TestARestoredControlPlaneWithItsControllerManagerAtZeroStillGetsItsAddons(t *testing.T) {
@@ -181,13 +182,13 @@ func TestARestoredControlPlaneWithItsControllerManagerAtZeroStillGetsItsAddons(t
 	setDial(t, admin.host)
 	issuer.Dial = *dial.Load()
 	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, "Ready")
-	setTargetVersion(t, cp, "v1.35.9")
-	setComponents(t, cp, running("v1.35.9"), &reported{version: "v1.35.8"}, running("v1.35.9"))
+	setTargetVersion(t, cp, "v1.38.9")
+	setComponents(t, cp, running("v1.38.9"), &reported{version: "v1.38.8"}, running("v1.38.9"))
 	reconcilePKI(t, issuer, cp)
 	expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
 
-	eventuallyAddonsAt(t, cp, admin, "v1.35.8", "v1.13.1")
+	eventuallyAddonsAt(t, cp, admin, "v1.38.8", "v1.15.0")
 
-	setComponents(t, cp, running("v1.35.9"), nil, running("v1.35.9"))
-	eventuallyAddonsAt(t, cp, admin, "v1.35.9", "v1.13.1")
+	setComponents(t, cp, running("v1.38.9"), nil, running("v1.38.9"))
+	eventuallyAddonsAt(t, cp, admin, "v1.38.9", "v1.15.0")
 }

@@ -184,7 +184,7 @@ func TestCredentialRotationStatus(t *testing.T) {
 		{"8 conditions", map[string]any{"conditions": conditions(8)}, ""},
 		{"9 conditions", map[string]any{"conditions": conditions(9)}, "status.conditions: Too many"},
 		{"a time that is no time", map[string]any{"startTime": "tomorrow"}, "status.startTime"},
-		{"an empty status", map[string]any{}, "should have at least 1 properties"},
+		{"an empty status", map[string]any{}, "status: Too few: 0: must have at least 1 item"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			written := obj.DeepCopy()

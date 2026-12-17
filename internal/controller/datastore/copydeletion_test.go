@@ -178,7 +178,7 @@ func TestADeletedBackupRegistersItsRestoresBeforeItsMark(t *testing.T) {
 	r := backupReconciler(cached)
 	paused := s.restoring(t, "paused", func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) })
 	waiting := s.restoring(t, "waiting", nil)
-	incompatible := s.restoring(t, "incompatible", func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Version = "v1.36.6" })
+	incompatible := s.restoring(t, "incompatible", func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Version = "v1.37.6" })
 	restored := s.restoring(t, "restored", nil)
 	completeRestore(t, restored, s.backup)
 	ownKeys(t, restored)

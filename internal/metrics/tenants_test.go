@@ -79,7 +79,7 @@ func controlPlane(name string, uid int) *lodiav1alpha1.ControlPlane {
 	return &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "tenants", UID: types.UID(fmt.Sprintf("00000000-0000-0000-0000-%012d", uid)), Generation: 1},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version:    "v1.37.1",
+			Version:    "v1.38.1",
 			Endpoint:   lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
 			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 		},
@@ -125,7 +125,7 @@ func gatewayHA(name string, uid int) *lodiav1alpha1.ControlPlane {
 		ParentRef: lodiav1alpha1.ParentReference{Name: "edge", Namespace: "gateways", SectionName: "tls"},
 		Hostnames: lodiav1alpha1.GatewayHostnames{APIServer: lodiav1alpha1.Hostname("api." + name + ".example.com"), Konnectivity: lodiav1alpha1.Hostname("konnectivity." + name + ".example.com"), Tunnel: lodiav1alpha1.Hostname("tunnel." + name + ".example.com")},
 	}}
-	steady(cp, "v1.37.1")
+	steady(cp, "v1.38.1")
 	cp.Status.Conditions = conditions(cp, map[string]state{lodiav1alpha1.ConditionProgressing: {metav1.ConditionTrue, lodiav1alpha1.ReasonMaintaining}})
 	cp.Status.Components = components(count(3, 3, 3), count(2, 2, 2), count(2, 2, 1))
 	cp.Status.Datastore = datastore(count(3, 3, 3))
@@ -142,7 +142,7 @@ func golden() []client.Object {
 	restored := controlPlane("restored", 3)
 	restored.Spec.Endpoint = lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}}
 	restored.Spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "edge-before"}, Release: lodiav1alpha1.RestorePending}
-	steady(restored, "v1.36.4")
+	steady(restored, "v1.37.4")
 	restored.Status.Conditions = conditions(restored, map[string]state{
 		lodiav1alpha1.ConditionAddonsAvailable:    {metav1.ConditionFalse, lodiav1alpha1.ReasonRolloutPending},
 		lodiav1alpha1.ConditionControllersLeading: {metav1.ConditionFalse, lodiav1alpha1.ReasonAwaitingRelease},
@@ -155,30 +155,30 @@ func golden() []client.Object {
 
 	failed := controlPlane("failed", 4)
 	failed.Generation = 2
-	steady(failed, "v1.37.1")
+	steady(failed, "v1.38.1")
 	failed.Status.Conditions = conditions(failed, map[string]state{lodiav1alpha1.ConditionProgressing: {metav1.ConditionFalse, lodiav1alpha1.ReasonMaintenanceFailed}})
 	failed.Status.Datastore = datastore(count(1, 1))
 	failed.Status.Maintenance = &lodiav1alpha1.MaintenanceStatus{SlotAcquireTime: ago(3 * time.Hour)}
 	failed.Status.MemberRestore = lodiav1alpha1.MemberRestoreStatus{Member: "failed-etcd-0", DetectionTime: *ago(2 * time.Hour), From: lodiav1alpha1.MemberRestoreFromEmpty, ReportTime: ago(2 * time.Hour)}
 
 	queued := controlPlane("queued", 5)
-	steady(queued, "v1.37.1")
+	steady(queued, "v1.38.1")
 	queued.Status.Conditions = conditions(queued, map[string]state{lodiav1alpha1.ConditionProgressing: {metav1.ConditionFalse, lodiav1alpha1.ReasonFleetLimit}})
 	queued.Status.Target.OperatorRevision = previous
 	queued.Status.Target.ScheduleTime = ago(20 * time.Minute)
 
 	upgrading := controlPlane("upgrading", 6)
 	upgrading.Generation = 4
-	steady(upgrading, "v1.36.4")
+	steady(upgrading, "v1.37.4")
 	upgrading.Status.Conditions = conditions(upgrading, map[string]state{lodiav1alpha1.ConditionProgressing: {metav1.ConditionTrue, lodiav1alpha1.ReasonUpgrading}})
-	upgrading.Status.Target.Version = "v1.37.1"
+	upgrading.Status.Target.Version = "v1.38.1"
 	upgrading.Status.Kubernetes.Upgrade = lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepAddons, StartTime: *ago(40 * time.Minute)}
 	upgrading.Status.Nodes.OutdatedKubelets = new(int32(2))
 
 	paused := controlPlane("paused", 7)
 	paused.Generation = 5
 	paused.Spec.Paused = new(true)
-	steady(paused, "v1.37.1")
+	steady(paused, "v1.38.1")
 	paused.Status.ObservedGeneration = new(int64(4))
 	paused.Status.Conditions = conditions(paused, map[string]state{lodiav1alpha1.ConditionProgressing: {metav1.ConditionFalse, lodiav1alpha1.ReasonPaused}})
 	paused.Status.Maintenance = &lodiav1alpha1.MaintenanceStatus{SlotAcquireTime: ago(2 * time.Hour)}
@@ -188,36 +188,36 @@ func golden() []client.Object {
 
 	rolling := controlPlane("rolling", 11)
 	rolling.Generation = 2
-	steady(rolling, "v1.36.4")
+	steady(rolling, "v1.37.4")
 	rolling.Status.Conditions = conditions(rolling, map[string]state{lodiav1alpha1.ConditionProgressing: {metav1.ConditionTrue, lodiav1alpha1.ReasonUpgrading}})
-	rolling.Status.Target.Version = "v1.37.1"
+	rolling.Status.Target.Version = "v1.38.1"
 	rolling.Status.Kubernetes.Upgrade = lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepAPIServer, StartTime: *ago(5 * time.Minute)}
 	rolling.Status.Components = components(count(3, 2, 2), count(2, 1, 1), count(2, 2, 1))
 	rolling.Status.Datastore = datastore(count(3, 2, 1))
 
 	waiting := controlPlane("waiting", 12)
-	steady(waiting, "v1.37.1")
+	steady(waiting, "v1.38.1")
 	waiting.Status.Conditions = conditions(waiting, map[string]state{lodiav1alpha1.ConditionProgressing: {metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForWindow}})
 	waiting.Status.Target.OperatorRevision = previous
 	waiting.Status.Target.ScheduleTime = &metav1.Time{Time: beyondAnyClock}
 
 	overdue := controlPlane("overdue", 13)
-	overdue.Status.Target = &lodiav1alpha1.Target{Version: "v1.37.1", OperatorRevision: previous, ScheduleTime: ago(24 * time.Hour)}
+	overdue.Status.Target = &lodiav1alpha1.Target{Version: "v1.38.1", OperatorRevision: previous, ScheduleTime: ago(24 * time.Hour)}
 
 	deleting := controlPlane("deleting", 9)
 	deleting.DeletionTimestamp = ago(5 * time.Minute)
 	deleting.Finalizers = []string{lodiav1alpha1.DatastoreFinalizer}
-	steady(deleting, "v1.37.1")
+	steady(deleting, "v1.38.1")
 	deleting.Status.Conditions = conditions(deleting, map[string]state{lodiav1alpha1.ConditionReady: {metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting}})
 
 	aging := controlPlane("aging", 14)
-	aging.Status.Kubernetes = &lodiav1alpha1.KubernetesStatus{Version: "v1.35.10"}
+	aging.Status.Kubernetes = &lodiav1alpha1.KubernetesStatus{Version: "v1.36.10"}
 
 	legacy := controlPlane("legacy", 15)
 	legacy.Status.Kubernetes = &lodiav1alpha1.KubernetesStatus{Version: "v1.34.9"}
 
 	crowded := controlPlane("crowded", 16)
-	steady(crowded, "v1.37.1")
+	steady(crowded, "v1.38.1")
 	crowded.Status.Conditions = conditions(crowded, map[string]state{lodiav1alpha1.ConditionControllerManagerHeld: {metav1.ConditionFalse, lodiav1alpha1.ReasonTooManyNodes}})
 	crowded.Status.Nodes = lodiav1alpha1.NodesStatus{Count: lodiav1alpha1.Count{Total: new(int32(5000)), Ready: new(int32(4990))}, Truncated: new(true)}
 

@@ -73,7 +73,7 @@ func newSource(t *testing.T, etcd *testetcd.Config, before func(*source)) *sourc
 	s.uid = getControlPlane(t, s.ns, sourceName).UID
 	writeGeneration(t, s.ns, sourceName, 1)
 	waitEtcd(t, s.ns, sourceName, namesGeneration(1))
-	target := []byte(`{"status":{"target":{"version":"v1.37.1"}}}`)
+	target := []byte(`{"status":{"target":{"version":"v1.38.1"}}}`)
 	if err := k8s.Status().Patch(t.Context(), getControlPlane(t, s.ns, sourceName), client.RawPatch(types.MergePatchType, target)); err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +409,7 @@ func TestABackupIsSealedCopiedAndRestoredByAJob(t *testing.T) {
 	if want := (lodiav1alpha1.BackupStatus{
 		Conditions:        started.Status.Conditions,
 		SourceRef:         lodiav1alpha1.UIDReference{Name: sourceName, UID: cp.UID},
-		KubernetesVersion: "v1.37.1",
+		KubernetesVersion: "v1.38.1",
 		Networking:        cp.Spec.Networking,
 		Snapshots: lodiav1alpha1.BackupSnapshotLocation{
 			SnapshotLocation: lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: prefix, DatastoreClassName: etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation]},

@@ -99,7 +99,7 @@ func controlPlane(t *testing.T, ns string) *lodiav1alpha1.ControlPlane {
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: ns},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version:    "v1.35.0",
+			Version:    "v1.38.0",
 			Endpoint:   lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
 			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 		},
@@ -398,7 +398,7 @@ func TestAFirstPassReplacesNoConditionTheServerHoldsWithAnotherReason(t *testing
 			}
 			if c.generation > 1 {
 				changed := stored(t, cp)
-				changed.Spec.Version = "v1.35.1"
+				changed.Spec.Version = "v1.38.1"
 				if err := k8s.Update(t.Context(), changed); err != nil {
 					t.Fatal(err)
 				}
@@ -539,7 +539,7 @@ func TestAFieldThisWriterLeavesOutIsAnotherWritersToKeep(t *testing.T) {
 	cp := controlPlane(t, namespace(t))
 	if err := (statusapply.Writer{Client: k8s, Reader: k8s, Manager: "lodia/other"}).Apply(t.Context(), cp, lodiav1alpha1.ControlPlaneStatus{
 		Conditions: []metav1.Condition{{Type: lodiav1alpha1.ConditionProgressing, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReconciling, ObservedGeneration: 1}},
-		Target:     &lodiav1alpha1.Target{Version: "v1.35.0"},
+		Target:     &lodiav1alpha1.Target{Version: "v1.38.0"},
 	}, true); err != nil {
 		t.Fatal(err)
 	}
@@ -547,7 +547,7 @@ func TestAFieldThisWriterLeavesOutIsAnotherWritersToKeep(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := stored(t, cp)
-	if got.Status.Target == nil || got.Status.Target.Version != "v1.35.0" || meta.FindStatusCondition(got.Status.Conditions, lodiav1alpha1.ConditionProgressing) == nil {
+	if got.Status.Target == nil || got.Status.Target.Version != "v1.38.0" || meta.FindStatusCondition(got.Status.Conditions, lodiav1alpha1.ConditionProgressing) == nil {
 		t.Errorf("another writer's fields went: %+v", got.Status)
 	}
 	if owners := managers(got); !owners[manager] || !owners["lodia/other"] {
@@ -648,7 +648,7 @@ func TestALockedStatusApplyConflictsOnAnEditSinceItsRead(t *testing.T) {
 	cp := controlPlane(t, namespace(t))
 	read := stored(t, cp)
 	edited := read.DeepCopy()
-	edited.Spec.Version = "v1.35.1"
+	edited.Spec.Version = "v1.38.1"
 	if err := k8s.Update(t.Context(), edited); err != nil {
 		t.Fatal(err)
 	}

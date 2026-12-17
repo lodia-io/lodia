@@ -10,7 +10,7 @@
       "apiServer": {
         "desiredReplicas": 0,
         "readyReplicas": 0,
-        "version": "v1.35.0"
+        "version": "v1.38.0"
       }
     },
     "conditions": [

@@ -56,7 +56,7 @@ import (
 )
 
 const (
-	version     = "v1.37.1"
+	version     = "v1.38.1"
 	revision    = "v0.0.0-test+running"
 	signerImage = "registry.example/lodia-signer:test"
 	tunnelImage = "registry.example/lodia-tunnel:test"
@@ -1182,7 +1182,7 @@ func TestAWaitCountsTheDeploymentsWorkloadsControls(t *testing.T) {
 			"the rollout of Deployment dev-kube-controller-manager passed its progress deadline; kube-apiserver has 0 of 2 replicas ready; kube-scheduler has no Deployment")
 	})
 	expectComponents(t, cp, "2/0/0 2/2/2 0/0/absent")
-	expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")
+	expectVersions(t, cp, "v1.38.1 v1.38.1 v1.38.1")
 	if n := deployments(t, cp); n != 2 {
 		t.Errorf("%d Deployments while Workloads waits, want the two it kept", n)
 	}
@@ -1196,7 +1196,7 @@ func TestAWaitCountsTheDeploymentsWorkloadsControls(t *testing.T) {
 			"kube-apiserver has no Deployment; kube-controller-manager has no Deployment; kube-scheduler has no Deployment")
 	})
 	expectComponents(t, cp, "0/0/absent 0/0/absent 0/0/absent")
-	expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")
+	expectVersions(t, cp, "v1.38.1 v1.38.1 v1.38.1")
 
 	setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued")
 	for _, component := range []string{"kube-apiserver", "kube-controller-manager", "kube-scheduler"} {

@@ -52,7 +52,7 @@ import (
 )
 
 const (
-	version          = "v1.35.8"
+	version          = "v1.38.8"
 	endpointHost     = "203.0.113.10"
 	apiServerPort    = 443
 	konnectivityPort = 8132

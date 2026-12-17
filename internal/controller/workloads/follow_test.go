@@ -32,36 +32,36 @@ func reports(apiServer string) map[string]any {
 	}
 	return map[string]any{"components": map[string]any{
 		"apiServer":         report(apiServer),
-		"controllerManager": report("v1.37.1"),
-		"scheduler":         report("v1.37.1"),
+		"controllerManager": report("v1.38.1"),
+		"scheduler":         report("v1.38.1"),
 	}}
 }
 
 func TestTheControllerManagerAndSchedulerFollowTheAPIServerAMinorApart(t *testing.T) {
 	cp := controlPlane(t, loadBalancer())
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
-	setTargetVersion(t, cp, "v1.36.4")
+	setTargetVersion(t, cp, "v1.37.4")
 	inputsReadyBesidesTheTarget(t, cp)
 	for _, component := range componentNames {
 		markAvailable(t, eventuallyDeployment(t, cp, component))
 	}
-	expectVersions(t, cp, "v1.36.4 v1.36.4 v1.36.4")
+	expectVersions(t, cp, "v1.37.4 v1.37.4 v1.37.4")
 
-	setTargetVersion(t, cp, "v1.37.1")
-	eventuallyImages(t, cp, "v1.37.1", "kube-apiserver")
+	setTargetVersion(t, cp, "v1.38.1")
+	eventuallyImages(t, cp, "v1.38.1", "kube-apiserver")
 	konnectivity := deployment(t, cp, "kube-apiserver").Spec.Template.Spec.InitContainers
-	images, _ := versions.For("v1.37.1")
+	images, _ := versions.For("v1.38.1")
 	if i := indexOfContainer(konnectivity, "konnectivity-server"); i < 0 || konnectivity[i].Image != images.KonnectivityServer {
 		t.Errorf("the API server's init containers are %+v, want konnectivity-server at the target's minor, %s", konnectivity, images.KonnectivityServer)
 	}
-	expectImagesAfterAPass(t, cp, "v1.36.4", "kube-controller-manager", "kube-scheduler")
+	expectImagesAfterAPass(t, cp, "v1.37.4", "kube-controller-manager", "kube-scheduler")
 
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
-	expectVersions(t, cp, "v1.37.1 v1.36.4 v1.36.4")
-	eventuallyImages(t, cp, "v1.37.1", "kube-controller-manager", "kube-scheduler")
+	expectVersions(t, cp, "v1.38.1 v1.37.4 v1.37.4")
+	eventuallyImages(t, cp, "v1.38.1", "kube-controller-manager", "kube-scheduler")
 	markAvailable(t, deployment(t, cp, "kube-controller-manager"))
 	markAvailable(t, deployment(t, cp, "kube-scheduler"))
-	expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")
+	expectVersions(t, cp, "v1.38.1 v1.38.1 v1.38.1")
 }
 
 func indexOfContainer(containers []corev1.Container, name string) int {
@@ -78,9 +78,9 @@ func TestAReportOutsideTheTableRollsOnlyTheAPIServer(t *testing.T) {
 	for _, component := range componentNames {
 		markAvailable(t, eventuallyDeployment(t, cp, component))
 	}
-	expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")
+	expectVersions(t, cp, "v1.38.1 v1.38.1 v1.38.1")
 	pause(t, cp)
-	setTargetVersion(t, cp, "v1.37.2")
+	setTargetVersion(t, cp, "v1.38.2")
 	applyStatus(t, cp, workloads.FieldManager, reports("v1.33.2"))
 	before := resourceVersions(t, cp.Namespace, &appsv1.DeploymentList{})
 	budget := &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-kube-apiserver"}}
@@ -114,16 +114,16 @@ func TestAReportOutsideTheTableRollsOnlyTheAPIServer(t *testing.T) {
 			t.Errorf("the pass wrote Deployment %s: resourceVersion %s, then %s", name, before[name], after[name])
 		}
 	}
-	if err := imagesAt(t, cp, "v1.37.2", []string{"kube-apiserver"}); err != nil {
+	if err := imagesAt(t, cp, "v1.38.2", []string{"kube-apiserver"}); err != nil {
 		t.Errorf("the render that moves the report: %v", err)
 	}
-	if err := imagesAt(t, cp, "v1.37.1", []string{"kube-controller-manager", "kube-scheduler"}); err != nil {
+	if err := imagesAt(t, cp, "v1.38.1", []string{"kube-controller-manager", "kube-scheduler"}); err != nil {
 		t.Error(err)
 	}
 
-	applyStatus(t, cp, workloads.FieldManager, reports("v1.37.2"))
+	applyStatus(t, cp, workloads.FieldManager, reports("v1.38.2"))
 	reconcileThrough(t, cp, unpaused())
-	if err := imagesAt(t, cp, "v1.37.2", componentNames); err != nil {
+	if err := imagesAt(t, cp, "v1.38.2", componentNames); err != nil {
 		t.Errorf("once the report is in the table: %v", err)
 	}
 }
@@ -135,9 +135,9 @@ func TestAHeldOrRefusedAPIServerOutranksAReportOutsideTheTable(t *testing.T) {
 		for _, component := range componentNames {
 			markAvailable(t, eventuallyDeployment(t, cp, component))
 		}
-		expectVersions(t, cp, "v1.37.1 v1.37.1 v1.37.1")
+		expectVersions(t, cp, "v1.38.1 v1.38.1 v1.38.1")
 		pause(t, cp)
-		setTargetVersion(t, cp, "v1.37.2")
+		setTargetVersion(t, cp, "v1.38.2")
 		applyStatus(t, cp, workloads.FieldManager, reports("v1.33.2"))
 		return cp
 	}
@@ -160,7 +160,7 @@ func TestAHeldOrRefusedAPIServerOutranksAReportOutsideTheTable(t *testing.T) {
 		if err := expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere); err != nil {
 			t.Error(err)
 		}
-		if err := imagesAt(t, cp, "v1.37.1", componentNames); err != nil {
+		if err := imagesAt(t, cp, "v1.38.1", componentNames); err != nil {
 			t.Error(err)
 		}
 	})

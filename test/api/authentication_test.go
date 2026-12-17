@@ -132,7 +132,7 @@ func TestJWTAuthenticators(t *testing.T) {
 		}, matchAny},
 		{"an empty audience", func(t *testing.T, o *unstructured.Unstructured) {
 			issuer(first(t, o))["audiences"] = []any{""}
-		}, "should be at least 1 chars long"},
+		}, "Too short: must be at least 1 character"},
 		{"two audiences that match any", func(t *testing.T, o *unstructured.Unstructured) {
 			issuer(first(t, o))["audiences"] = []any{"a", "b"}
 			issuer(first(t, o))["audienceMatchPolicy"] = "MatchAny"
@@ -288,7 +288,7 @@ func TestAJWTAuthenticatorHoldsNoEmptyStringWhereOneIsWantedAndMatchesAnyAudienc
 	mapping := func(name string, value map[string]any) func(map[string]any) {
 		return func(o map[string]any) { under(o, "claimMappings")[name] = value }
 	}
-	empty := func(field string) string { return at + field + " in body should be at least 1 chars long" }
+	empty := func(field string) string { return at + field + ": Too short: must be at least 1 character" }
 	for _, c := range []struct {
 		name              string
 		admitted, refused func(map[string]any)
@@ -341,7 +341,7 @@ func TestAJWTAuthenticatorHoldsNoEmptyStringWhereOneIsWantedAndMatchesAnyAudienc
 				under(o, "issuer")["audiences"] = []any{}
 				under(o, "issuer")["audienceMatchPolicy"] = "MatchAny"
 			},
-			at + "issuer.audiences in body should have at least 1 items"},
+			at + "issuer.audiences: Too few: 0: must have at least 1 item"},
 		{"issuer.audienceMatchPolicy is MatchAny or empty",
 			func(o map[string]any) { under(o, "issuer")["audienceMatchPolicy"] = "MatchAny" },
 			func(o map[string]any) { under(o, "issuer")["audienceMatchPolicy"] = "MatchAll" },

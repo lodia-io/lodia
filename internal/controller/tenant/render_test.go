@@ -33,7 +33,7 @@ import (
 var updateGolden = flag.Bool("update-golden", false, "write testdata/render from the render instead of comparing with it")
 
 func TestTheRenderIsPinned(t *testing.T) {
-	table, _ := versions.For("v1.35.8")
+	table, _ := versions.For("v1.38.8")
 	tableTag := ":" + table.KonnectivityAgent[strings.LastIndex(table.KonnectivityAgent, ":")+1:]
 	const tableTagInGolden = ":$konnectivity"
 	network := lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}}
@@ -83,7 +83,7 @@ func TestTheRenderIsPinned(t *testing.T) {
 			cp := &lodiav1alpha1.ControlPlane{
 				ObjectMeta: metav1.ObjectMeta{Name: "dev"},
 				Spec:       lodiav1alpha1.ControlPlaneSpec{Endpoint: endpoint, Networking: network, Addons: c.addons},
-				Status:     lodiav1alpha1.ControlPlaneStatus{Target: &lodiav1alpha1.Target{Version: "v1.35.8"}, Endpoint: c.status},
+				Status:     lodiav1alpha1.ControlPlaneStatus{Target: &lodiav1alpha1.Target{Version: "v1.38.8"}, Endpoint: c.status},
 			}
 			v, waiting, err := newValues(cp, []byte("the cluster CA"))
 			if err != nil || waiting != "" {
@@ -138,7 +138,7 @@ func gatewayControlPlane(inCluster string) *lodiav1alpha1.ControlPlane {
 			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 		},
 		Status: lodiav1alpha1.ControlPlaneStatus{
-			Target: &lodiav1alpha1.Target{Version: "v1.35.8", OperatorRevision: "v0.0.0-test+running"},
+			Target: &lodiav1alpha1.Target{Version: "v1.38.8", OperatorRevision: "v0.0.0-test+running"},
 			Endpoint: lodiav1alpha1.EndpointStatus{
 				APIServer:    lodiav1alpha1.HostPort{Host: "api.dev.example.test", Port: 443},
 				Konnectivity: lodiav1alpha1.HostPort{Host: "konnectivity.dev.example.test", Port: 443},
@@ -157,7 +157,7 @@ func proxiedControlPlane(endpoint lodiav1alpha1.Endpoint, apiServer, inCluster s
 			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 		},
 		Status: lodiav1alpha1.ControlPlaneStatus{
-			Target: &lodiav1alpha1.Target{Version: "v1.35.8", OperatorRevision: "v0.0.0-test+running"},
+			Target: &lodiav1alpha1.Target{Version: "v1.38.8", OperatorRevision: "v0.0.0-test+running"},
 			Endpoint: lodiav1alpha1.EndpointStatus{
 				APIServer:    lodiav1alpha1.HostPort{Host: apiServer, Port: 443},
 				Konnectivity: lodiav1alpha1.HostPort{Host: apiServer, Port: 8132},
@@ -481,10 +481,10 @@ func TestAVersionOutsideTheTableWaitsForTheTarget(t *testing.T) {
 		cp   *lodiav1alpha1.ControlPlane
 		said string
 	}{
-		"the oldest component below the table": {reporting("v1.37.1", "v1.37.1", "v1.34.2", "v1.37.1"), `"v1.34.2"`},
+		"the oldest component below the table": {reporting("v1.38.1", "v1.38.1", "v1.34.2", "v1.38.1"), `"v1.34.2"`},
 		"every component above the table":      {reporting("v1.99.0", "v1.99.0", "v1.99.0", "v1.99.0"), `"v1.99.0"`},
-		"the target the oldest, outside":       {reporting("v1.34.2", "v1.37.1", "", "v1.37.1"), `"v1.34.2"`},
-		"a version that is none":               {reporting("v1.37.1", "v1.37.1", "latest", "v1.37.1"), `""`},
+		"the target the oldest, outside":       {reporting("v1.34.2", "v1.38.1", "", "v1.38.1"), `"v1.34.2"`},
+		"a version that is none":               {reporting("v1.38.1", "v1.38.1", "latest", "v1.38.1"), `""`},
 	} {
 		_, message, err := newValues(c.cp, nil)
 		if err != nil || !strings.Contains(message, c.said) || !strings.HasSuffix(message, "is not a version Lodia runs") {
@@ -494,7 +494,7 @@ func TestAVersionOutsideTheTableWaitsForTheTarget(t *testing.T) {
 }
 
 func TestTheAddonsAreNeverNewerThanTheOldestComponent(t *testing.T) {
-	table := []string{"v1.35.8", "v1.35.9", "v1.36.0", "v1.36.2", "v1.37.1"}
+	table := []string{"v1.36.8", "v1.36.9", "v1.37.0", "v1.37.2", "v1.38.1"}
 	reports := append([]string{""}, table...)
 	checked := 0
 	for _, target := range table {
@@ -537,18 +537,18 @@ func TestTheAddonsAreNeverNewerThanTheOldestComponent(t *testing.T) {
 }
 
 func TestTheComponentVersionsAreInputsAndTheReplicaCountsAreNot(t *testing.T) {
-	cp := reporting("v1.36.2", "v1.36.2", "v1.36.1", "v1.36.0")
+	cp := reporting("v1.37.2", "v1.37.2", "v1.37.1", "v1.37.0")
 	cp.Status.Components.APIServer.RolloutCount = lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(2)), ReadyReplicas: new(int32(2)), UpdatedReplicas: new(int32(2))}
 	runs := func(changed *lodiav1alpha1.ControlPlane) bool {
 		return inputsChanged().Update(event.UpdateEvent{ObjectOld: cp, ObjectNew: changed})
 	}
 	for name, change := range map[string]func(*lodiav1alpha1.ComponentsStatus){
-		"the API server's version":         func(c *lodiav1alpha1.ComponentsStatus) { c.APIServer.Version = "v1.36.1" },
-		"the controller manager's version": func(c *lodiav1alpha1.ComponentsStatus) { c.ControllerManager.Version = "v1.36.2" },
-		"the scheduler's version":          func(c *lodiav1alpha1.ComponentsStatus) { c.Scheduler.Version = "v1.36.1" },
+		"the API server's version":         func(c *lodiav1alpha1.ComponentsStatus) { c.APIServer.Version = "v1.37.1" },
+		"the controller manager's version": func(c *lodiav1alpha1.ComponentsStatus) { c.ControllerManager.Version = "v1.37.2" },
+		"the scheduler's version":          func(c *lodiav1alpha1.ComponentsStatus) { c.Scheduler.Version = "v1.37.1" },
 		"a report that goes":               func(c *lodiav1alpha1.ComponentsStatus) { c.ControllerManager = lodiav1alpha1.ComponentStatus{} },
 		"a report from another component": func(c *lodiav1alpha1.ComponentsStatus) {
-			c.ControllerManager.Version, c.Scheduler.Version = "v1.36.0", "v1.36.1"
+			c.ControllerManager.Version, c.Scheduler.Version = "v1.37.0", "v1.37.1"
 		},
 		"the components that are all gone": func(c *lodiav1alpha1.ComponentsStatus) { *c = lodiav1alpha1.ComponentsStatus{} },
 	} {

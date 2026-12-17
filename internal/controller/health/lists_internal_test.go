@@ -116,7 +116,7 @@ func (f *servedTenant) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		out := corev1.NodeList{TypeMeta: metav1.TypeMeta{Kind: "NodeList", APIVersion: "v1"}, ListMeta: list}
 		for i := from; i < to; i++ {
 			n := corev1.Node{ObjectMeta: meta(i)}
-			n.Status.NodeInfo.KubeletVersion = padded("v1.35.0", f.kubeletLen)
+			n.Status.NodeInfo.KubeletVersion = padded("v1.38.0", f.kubeletLen)
 			n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
 			for c := 1; c < f.conditions[i]; c++ {
 				n.Status.Conditions = append(n.Status.Conditions, corev1.NodeCondition{Type: corev1.NodeConditionType("C" + strconv.Itoa(c)), Status: corev1.ConditionFalse})
