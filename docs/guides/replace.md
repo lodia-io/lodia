@@ -1,3 +1,7 @@
+---
+description: "Restore a Kubernetes cluster from a Backup: a new control plane starts from it and takes the place of the old one."
+---
+
 # Replace a cluster
 
 A running cluster cannot go back in time.

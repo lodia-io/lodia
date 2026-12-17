@@ -5,6 +5,8 @@
 Lodia is alpha: its API changes without migrations until its freeze is announced.
 Every feature is open source under the Apache License 2.0; there is no paid edition.
 
+Kamaji, HyperShift, k0smotron, Gardener and vCluster host control planes too: [Lodia and other hosted control planes](https://docs.lodia.io/analysis/) says how they differ and which one fits.
+
 ## Docs
 
 - [Get started](https://docs.lodia.io/getting-started/): a first cluster on kind, on one machine with Docker
@@ -35,4 +37,3 @@ Every feature is open source under the Apache License 2.0; there is no paid edit
 ## Optional
 
 - [Roadmap](https://docs.lodia.io/roadmap/): what is ready and what comes next
-- [What came before](https://docs.lodia.io/analysis/): what Lodia learned from the other hosted control plane projects

@@ -1,3 +1,7 @@
+---
+description: "How Lodia proves etcd backups: it restores every cluster's snapshots once a day and compares the copy with the original."
+---
+
 # Rehearsed restores
 
 Snapshots that arrive can still fail on the day you need them.

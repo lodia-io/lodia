@@ -21,7 +21,7 @@ paths:
 - A change replaces text: when a page grows, something in it goes.
 - `docs/reference/api.md` is written by `make generate` from the comments in `api/v1alpha1`: change the comment, never the page.
 - docs.lodia.io shows `docs/` but for `docs/decisions/` and `docs/review-checklist.md` ([decision](../../docs/decisions/documentation-site.md)).
-  A new page gets a line in `docs/.nav.yml`.
+  A new page gets a line in `docs/.nav.yml`, and a `description` in its front matter: what search engines and agents show of it, in the words that somebody would search for.
 - A block or a list inside a list item is indented by four spaces: with fewer the site ends the list there, which GitHub does not show.
 - Links inside the repository are relative, as GitHub reads them; run `make site` after a change to a page, a heading or a link.
 - `context7.json` says which pages [Context7](https://context7.com/docs/library-owners) gives to coding agents, and the rules that they get with them.

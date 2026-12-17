@@ -1,3 +1,7 @@
+---
+description: "The six controllers of the Lodia operator, what each does for a hosted control plane, and the conditions it reports."
+---
+
 # Controllers
 
 Lodia is one operator with six controllers.

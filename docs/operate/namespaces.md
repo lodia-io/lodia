@@ -1,3 +1,7 @@
+---
+description: "Prepare the namespace of a hosted control plane: Pod Security, quotas and limits, network access, and names behind a shared Gateway."
+---
+
 # Prepare a namespace
 
 The pods of a control plane run in the namespace of its `ControlPlane`.

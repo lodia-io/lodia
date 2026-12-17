@@ -1,3 +1,7 @@
+---
+description: "Back up the CA keys and the encryption key of hosted Kubernetes clusters, and why an etcd backup does not hold them."
+---
+
 # Keep the CA keys
 
 A [`Backup`](../guides/backup.md) holds what is in a cluster, but not the keys that its nodes and people trust.

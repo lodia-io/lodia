@@ -1,3 +1,7 @@
+---
+description: "Rotate the client CA of a hosted Kubernetes cluster after a kubeconfig leaked or before the CA expires, and what its nodes notice."
+---
+
 # Rotate credentials
 
 Lodia renews certificates by itself, and no node notices.

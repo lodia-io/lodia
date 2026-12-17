@@ -1,3 +1,7 @@
+---
+description: "Approve the certificates of joining kubelets yourself, for machines that outlive their place in a cluster, instead of by default."
+---
+
 # Approve kubelet certificates
 
 By default a cluster approves the certificate of every node that joins, and every renewal.

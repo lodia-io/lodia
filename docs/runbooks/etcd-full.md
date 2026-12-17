@@ -1,3 +1,7 @@
+---
+description: "Runbook: etcd answers database space exceeded, the NOSPACE alarm. Make room, defragment and clear the alarm."
+---
+
 # etcd is full
 
 Alerts: [`LodiaEtcdSpaceNearQuota`](../operate/alerts.md#lodiaetcdspacenearquota) at 80%, and [`LodiaEtcdAlarm`](../operate/alerts.md#lodiaetcdalarm) with `NOSPACE` at the quota.

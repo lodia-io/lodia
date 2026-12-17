@@ -1,3 +1,7 @@
+---
+description: "Runbook: etcd of a hosted cluster has no leader or lost its quorum. Bring the members back, or restore from a snapshot."
+---
+
 # etcd lost its quorum
 
 Alert: [`LodiaEtcdNoLeader`](../operate/alerts.md#lodiaetcdnoleader).

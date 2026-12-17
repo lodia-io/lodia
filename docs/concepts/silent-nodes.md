@@ -1,3 +1,7 @@
+---
+description: "Nodes are NotReady after a network partition: how Lodia keeps Kubernetes from evicting healthy pods when the link breaks."
+---
+
 # When nodes go silent
 
 Every node tells its API server every ten seconds that it is alive.

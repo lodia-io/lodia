@@ -1,3 +1,7 @@
+---
+description: "Try hosted Kubernetes control planes on one machine: a management cluster on kind, Lodia in it, and a first cluster that answers kubectl."
+---
+
 # Run a first cluster on kind
 
 In a few minutes, on one machine with Docker: a management cluster on kind, Lodia in it, and a control plane that answers.
@@ -15,7 +19,7 @@ export KUBECONFIG=$PWD/lodia.kubeconfig
 ## 2. Lodia
 
 ```sh
-helm install lodia oci://ghcr.io/lodia-io/charts/lodia --version 0.1.0-alpha.4 \
+helm install lodia oci://ghcr.io/lodia-io/charts/lodia --version 0.1.0-alpha.5 \
   -n lodia-system --create-namespace --wait
 ```
 

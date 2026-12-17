@@ -1,3 +1,7 @@
+---
+description: "The Prometheus metrics of the Lodia operator, with their labels and what each measures."
+---
+
 # Metrics
 
 The operator serves these on port 8443, the leader alone.

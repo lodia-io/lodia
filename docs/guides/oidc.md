@@ -1,3 +1,7 @@
+---
+description: "Sign in to a hosted Kubernetes cluster with an OIDC identity provider, set in its ControlPlane."
+---
+
 # Sign in with OIDC
 
 People can sign in to a cluster with the tokens of your identity provider.

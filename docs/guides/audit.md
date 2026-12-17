@@ -1,3 +1,7 @@
+---
+description: "Turn on the Kubernetes audit log of a hosted control plane with a policy, and collect it from the API server's pods."
+---
+
 # Record an audit log
 
 Give the cluster a policy, and its API server records every request the policy matches:
