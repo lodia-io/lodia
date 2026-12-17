@@ -34,7 +34,7 @@ Decided 2026-10-25.
   The upgrade gates and two more tests name their versions themselves, so those move by hand (`grep -rn '"v1\.' test/e2e`).
 - The envtest suites run on the newest minor (`ENVTEST_K8S_VERSION` in the `Makefile`).
   Only the tests of the API run on the oldest one of a management cluster too (`ENVTEST_OLDEST_K8S_VERSION`), so nothing runs the controllers against a management cluster that old.
-- Renovate moves the patches, and konnectivity once it has a release of the minor's own number.
+- Renovate moves the patches, and konnectivity's once a minor's row names a release of the minor's own number.
   CoreDNS moves by hand, since it is kubeadm's pin for the minor.
 - The `k8s.io/api` of `api/go.mod` moves by hand too, once its minor leaves the table.
   No test notices if something raises it.

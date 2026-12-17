@@ -59,7 +59,7 @@ The rule is [todo-holds-what-waits](docs/decisions/todo-holds-what-waits.md); no
   Until then the schema refuses `*` for every tenant.
 - When apiserver-network-proxy releases v0.38, give it to 1.38 in the version table (`internal/versions/versions.go`) and drop the `@todo` there.
   Until then 1.38 runs v0.37, as Kubernetes' own manifests at v1.38.0 do ([konnectivity-agent-ds.yaml](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cluster/gce/addons/konnectivity-agent/konnectivity-agent-ds.yaml#L30)), and Renovate does not move it, since it looks for a release of the minor's own number.
-  Until then the upgrade gate's logs and exec under a skew (`test/e2e/upgrade_test.go`) prove only a patch of konnectivity behind, v0.37.2 against v0.37.3, and no gate proves a minor behind.
+  Until then the upgrade gate's logs and exec under a skew (`test/e2e/upgrade_test.go`) prove at most a patch of konnectivity behind, and none once 1.37 runs v0.37.3 too; no gate proves a minor behind.
 - When apiserver-network-proxy reloads `--cluster-cert`, which konnectivity-server loads once ([server.go](https://github.com/kubernetes-sigs/apiserver-network-proxy/blob/v0.37.1/cmd/server/app/server.go#L408-L438), v0.37.1), drop `konnectivity-server` from `restartOnly` (`internal/controller/workloads/render.go`).
   Until then each renewal of that leaf rolls the API server pod ([component-per-deployment](docs/decisions/component-per-deployment.md)).
   Nobody has asked apiserver-network-proxy for it yet; that ask is not one of the held ones, and waits for the maintainer's word.

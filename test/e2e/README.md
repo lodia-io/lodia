@@ -76,7 +76,7 @@ go tool kind delete cluster --name lodia-e2e-dev --kubeconfig work/e2e/dev.kubec
 ```
 
 Without `--kubeconfig` kind writes into your own.
-kind has no image of Kubernetes 1.38 yet, so the first line builds one, once; the suite's nodes take it from `E2E_NODE_IMAGE`.
+kind has no image of Kubernetes 1.38 yet, so the second line builds one, which is needed once; the suite's nodes take it from `E2E_NODE_IMAGE`.
 Another target's tags and time are its `E2E_TAGS` and `E2E_TIMEOUT` in the `Makefile`, and its `E2E_KIND_CONFIG` goes into kind's `--config`.
 Lodia stays installed, and looks for the Gateway's kinds only when it starts, so the tags `gateway` and `hold` need a new cluster.
 

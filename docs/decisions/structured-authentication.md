@@ -40,8 +40,7 @@ Decided 2026-11-19.
 - On an older minor, a file that only the newest one understands passes the check, and the API server does not start on it.
   Whoever writes the field answers for that.
 - On 1.38 the check is still that of 1.37, until controller-runtime has a release for `k8s.io/apiserver` 0.38.
-  What it passes 1.38 loads, since the rules are the same ([v0.37.4](https://github.com/kubernetes/apiserver/blob/v0.37.4/pkg/apis/apiserver/validation/validation.go#L47-L600), [v0.38.0](https://github.com/kubernetes/apiserver/blob/v0.38.0/pkg/apis/apiserver/validation/validation.go#L49-L602)) and 1.38 refuses no expression that 1.37 compiles.
-  When an expression runs, 1.38's `cidr()` and `isCIDR()` also take an address with a prefix, such as `192.168.0.1/16`, which 1.37's refuse ([cidr.go](https://github.com/kubernetes/apiserver/blob/v0.38.0/pkg/cel/library/cidr.go#L41-L70)).
+  What it passes 1.38 loads, since the rules are the same ([v0.37.4](https://github.com/kubernetes/apiserver/blob/v0.37.4/pkg/apis/apiserver/validation/validation.go#L47-L600), [v0.38.0](https://github.com/kubernetes/apiserver/blob/v0.38.0/pkg/apis/apiserver/validation/validation.go#L49-L602)) and 1.38 only adds to the functions of an expression.
   It refuses the one that 1.38 adds, `isMask()` of a CIDR ([base.go](https://github.com/kubernetes/apiserver/blob/v0.38.0/pkg/cel/environment/base.go#L208-L214)).
   What only an older minor understands is refused for every tenant.
 - kube-apiserver refuses an authenticator that names one of its own ServiceAccount issuers ([validation.go](https://github.com/kubernetes/apiserver/blob/v0.37.3/pkg/apis/apiserver/validation/validation.go#L151-L156)).
