@@ -29,7 +29,7 @@ import (
 	"go.lodia.io/lodia/internal/testenv"
 )
 
-const older = "v1.35.7"
+const older = "v1.38.7"
 
 type recorder struct {
 	client.Client
@@ -132,10 +132,10 @@ func TestTheAddonsVersionIsTheRenderOfAPassThatAppliedInFull(t *testing.T) {
 		t.Errorf("no manager owns status.addons: %+v", cp.ManagedFields)
 	}
 
-	setTargetVersion(t, cp, "v1.35.9")
+	setTargetVersion(t, cp, "v1.38.9")
 	testenv.Eventually(t, func() error {
-		if got := storedAddons(t, cp); got != "v1.35.9" {
-			return fmt.Errorf("status.addons.version is %s, want the render's v1.35.9", got)
+		if got := storedAddons(t, cp); got != "v1.38.9" {
+			return fmt.Errorf("status.addons.version is %s, want the render's v1.38.9", got)
 		}
 		return nil
 	})

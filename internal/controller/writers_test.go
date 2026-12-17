@@ -107,7 +107,7 @@ func TestEveryStatusFieldHasOneWriter(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "s3", Namespace: ns.Name},
 		Data:       map[string][]byte{"accessKeyID": []byte("key"), "secretAccessKey": []byte("secret"), "region": []byte("eu-central-1")},
 	}
-	cp.Spec.Version = "v1.36.6"
+	cp.Spec.Version = "v1.38.6"
 	lb := cp.DeepCopy()
 	lb.Name = "lb"
 	lb.Spec.Endpoint = lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: "203.0.113.10", Konnectivity: &lodiav1alpha1.KonnectivityLoadBalancer{Host: "203.0.113.10"}}}
@@ -126,7 +126,7 @@ func TestEveryStatusFieldHasOneWriter(t *testing.T) {
 			"kind":       "ControlPlane",
 			"metadata":   map[string]any{"name": name, "namespace": ns.Name},
 			"status": map[string]any{
-				"target":     map[string]any{"version": "v1.35.0"},
+				"target":     map[string]any{"version": "v1.37.0"},
 				"kubernetes": map[string]any{"upgrade": map[string]any{"step": string(lodiav1alpha1.UpgradeStepRehearsal), "startTime": "2026-11-20T00:00:00Z"}},
 			},
 		}}
@@ -224,7 +224,7 @@ func gatewayTenant(ns string) (*lodiav1alpha1.DatastoreClass, *gatewayv1.Gateway
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: ns},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version: "v1.35.0",
+			Version: "v1.38.0",
 			Endpoint: lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{
 				ParentRef: lodiav1alpha1.ParentReference{Name: "shared", Namespace: ns, SectionName: "tls"},
 				Hostnames: lodiav1alpha1.GatewayHostnames{APIServer: "api.dev.example.com", Konnectivity: "konnectivity.dev.example.com", Tunnel: "tunnel.dev.example.com"},

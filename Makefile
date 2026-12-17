@@ -4,10 +4,14 @@
 # and ko, hydrophone, yq, crane, kube-api-linter and crd-ref-docs, which run as `go run <module>@<version>`:
 # their dependency graphs would move the operator's own dependencies.
 
-ENVTEST_K8S_VERSION ?= 1.35.0
+ENVTEST_K8S_VERSION ?= 1.38.0
+ENVTEST_OLDEST_K8S_VERSION ?= 1.35.0
 E2E_CLUSTER ?= lodia-e2e-local
 E2E_DIR ?= $(CURDIR)/work/e2e/$(E2E_CLUSTER)
 E2E_LABEL = io.lodia.e2e.cluster
+# @todo: built here until kind has a node image of 1.38 (todo.md).
+E2E_NODE_VERSION = v1.38.0
+E2E_NODE_IMAGE = lodia.local/kindest-node:$(E2E_NODE_VERSION)
 E2E_RUN =
 E2E_KIND_CONFIG =
 E2E_HA_TEST ?= TestHighAvailabilityGate
@@ -99,16 +103,35 @@ etcd: ## fetch etcd's release binary at the version etcd-wrapper runs into ETCD_
 kube-scheduler: ## build kube-scheduler from each module of test/schedulerconfig into KUBE_SCHEDULER_DIR, unless a binary is there whose build info names every module at the version its module's go.mod gives it, each in caches of its own that it then deletes, and print the directory
 	go run ./test/schedulerbinary $(KUBE_SCHEDULER_DIR)
 
+# @todo: put together here until controller-tools publishes envtest of 1.38 (todo.md).
+.PHONY: envtest
+envtest: ## on linux/amd64, put envtest 1.38.0 into setup-envtest's store from the release binaries of Kubernetes v1.38.0 and etcd v3.7.3, each checked against the SHA-256 it pins, unless the store has it
+	@go tool setup-envtest use 1.38.0 -i -p path > /dev/null 2>&1 || { \
+		[ "$$(go env GOOS)/$$(go env GOARCH)" = linux/amd64 ] || { echo "envtest 1.38.0 is not published, and it is put together on linux/amd64 alone: elsewhere run with ENVTEST_K8S_VERSION=1.37.0" >&2; exit 0; }; \
+		dir="$$(mktemp -d)" && trap 'rm -rf "$$dir"' EXIT && \
+		curl -fsSL -o "$$dir/kube-apiserver" https://dl.k8s.io/release/v1.38.0/bin/linux/amd64/kube-apiserver && \
+		curl -fsSL -o "$$dir/kubectl" https://dl.k8s.io/release/v1.38.0/bin/linux/amd64/kubectl && \
+		curl -fsSL -o "$$dir/etcd.tar.gz" https://github.com/etcd-io/etcd/releases/download/v3.7.3/etcd-v3.7.3-linux-amd64.tar.gz && \
+		printf '%s  %s\n' \
+			de50ec2634148f2682dd83842f5c601a37cca5a4ba76553b830019d6a9a8ef68 "$$dir/kube-apiserver" \
+			1926169e7cc6b4db41157ea544fb523ef2bf610602d2685839e5628fea9c6cdd "$$dir/kubectl" \
+			5dfa9cc3b3ce3b4b491fbcc2057d3daa166bcc6676f743fcd20f8e5760cb9775 "$$dir/etcd.tar.gz" | sha256sum -c --quiet && \
+		tar -xzf "$$dir/etcd.tar.gz" -C "$$dir" --strip-components 1 etcd-v3.7.3-linux-amd64/etcd && \
+		chmod +x "$$dir/kube-apiserver" "$$dir/kubectl" && \
+		tar -czf "$$dir/envtest.tar.gz" -C "$$dir" etcd kube-apiserver kubectl && \
+		go tool setup-envtest sideload 1.38.0 < "$$dir/envtest.tar.gz"; }
+
 .PHONY: test
-test: etcd kube-scheduler ## unit and envtest tests, those of RACE_PACKAGES with the race detector, and the tests of health that count a tenant of 5,000 Nodes at the operator's Timeout and that bound the heap of a worker over every answer of a tenant without it; envtest runs a real API server and etcd, the tests of Lodia's calls to etcd run the binary that make etcd fetches, and the tests of the scheduler's file run the binaries that make kube-scheduler builds
+test: etcd kube-scheduler envtest ## unit and envtest tests, those of RACE_PACKAGES with the race detector, and the tests of health that count a tenant of 5,000 Nodes at the operator's Timeout and that bound the heap of a worker over every answer of a tenant without it, and those of the API on the oldest Kubernetes of a management cluster; envtest runs a real API server and etcd, the tests of Lodia's calls to etcd run the binary that make etcd fetches, and the tests of the scheduler's file run the binaries that make kube-scheduler builds
 	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" $(ETCD_BINARY) $(KUBE_SCHEDULER_BINARIES) go test -timeout 20m $$(go list ./... | grep -vxF "$$(go list $(RACE_PACKAGES))")
 	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" go test -race $(RACE_PACKAGES)
 	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" go test -count=1 -run '^(TestATenantOfMaxNodesNodesIsCountedWholeAtTheOperatorsTimeout|TestNoAnswerOfATenantHoldsMoreThan30MiBOfHeapForAWorker)$$' ./internal/controller/health
+	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_OLDEST_K8S_VERSION) -p path)" $(KUBE_SCHEDULER_BINARIES) go test -count=1 ./test/api
 	cd api && go test ./...
 	for module in $(AUDIT_POLICY_MODULES); do (cd $$module && go test ./...) || exit 1; done
 
 .PHONY: fleet
-fleet: etcd ## the operator against a synthetic fleet of FLEET_TENANTS ControlPlanes on envtest, FLEET_HANGING of whose tenants hang in one phase; the report and the logs go to FLEET_DIR
+fleet: etcd envtest ## the operator against a synthetic fleet of FLEET_TENANTS ControlPlanes on envtest, FLEET_HANGING of whose tenants hang in one phase; the report and the logs go to FLEET_DIR
 	mkdir -p $(FLEET_DIR)
 	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) -p path)" $(ETCD_BINARY) LODIA_FLEET_TENANTS=$(FLEET_TENANTS) LODIA_FLEET_HANGING=$(FLEET_HANGING) LODIA_FLEET_REPORT=$(FLEET_DIR)/report.txt \
 		go test -count=1 -v -timeout 4h -run '^TestFleet$$' ./test/fleet
@@ -118,7 +141,7 @@ getting-started: ## run docs/getting-started.md as its reader does, the page of 
 	LODIA_GETTING_STARTED_PAGE=$(GETTING_STARTED_PAGE) go test -count=1 -v -timeout 20m -run '^TestGetStartedRunsAsWritten$$' ./test/gettingstarted
 
 .PHONY: restore-keys
-restore-keys: ## against the API server of each minor Lodia runs: the etcd keys a restore's cleanup deletes, and that only an Event is under an etcd lease
+restore-keys: envtest ## against the API server of each minor Lodia runs: the etcd keys a restore's cleanup deletes, and that only an Event is under an etcd lease
 	@minors="$$(go run ./test/restorekeys/minors)" && [ -n "$$minors" ] || { echo "no minors to run"; exit 1; }; \
 	for minor in $$minors; do \
 		assets="$$(go tool setup-envtest use $$minor -p path)" && \
@@ -319,8 +342,9 @@ endef
 define e2e-on-kind
 $(e2e-needs)
 mkdir -p $(E2E_DIR)
-go tool kind create cluster --name $(E2E_CLUSTER) --kubeconfig $(E2E_DIR)/kubeconfig $(if $(E2E_KIND_CONFIG),--config $(E2E_KIND_CONFIG))
-E2E_KUBECONFIG=$(E2E_DIR)/kubeconfig E2E_DUMPS=$(E2E_DIR)/_artifacts/dumps go test -v -tags $(E2E_TAGS) -count=1 -timeout $(E2E_TIMEOUT) $(if $(E2E_RUN),-run '^$(E2E_RUN)$$') -artifacts -outputdir $(E2E_DIR) ./test/e2e/...; status=$$?; \
+docker image inspect $(E2E_NODE_IMAGE) > /dev/null 2>&1 || go tool kind build node-image $(E2E_NODE_VERSION) --image $(E2E_NODE_IMAGE)
+go tool kind create cluster --name $(E2E_CLUSTER) --image $(E2E_NODE_IMAGE) --kubeconfig $(E2E_DIR)/kubeconfig $(if $(E2E_KIND_CONFIG),--config $(E2E_KIND_CONFIG))
+E2E_KUBECONFIG=$(E2E_DIR)/kubeconfig E2E_NODE_IMAGE=$(E2E_NODE_IMAGE) E2E_DUMPS=$(E2E_DIR)/_artifacts/dumps go test -v -tags $(E2E_TAGS) -count=1 -timeout $(E2E_TIMEOUT) $(if $(E2E_RUN),-run '^$(E2E_RUN)$$') -artifacts -outputdir $(E2E_DIR) ./test/e2e/...; status=$$?; \
 ids="$$(docker ps --all --quiet --no-trunc --filter label=$(E2E_LABEL)=$(E2E_CLUSTER))" || status=1; \
 [ -z "$$ids" ] || docker rm --force --volumes $$ids || status=1; \
 go tool kind delete cluster --name $(E2E_CLUSTER) --kubeconfig $(E2E_DIR)/kubeconfig; exit $$status
@@ -332,7 +356,8 @@ e2e: E2E_TIMEOUT = 30m
 e2e: ## the e2e suite against E2E_KUBECONFIG, else against a kind cluster of its own that it deletes afterwards
 ifdef E2E_KUBECONFIG
 	$(e2e-needs)
-	E2E_KUBECONFIG=$(abspath $(E2E_KUBECONFIG)) go test -v -tags $(E2E_TAGS) -count=1 -timeout $(E2E_TIMEOUT) ./test/e2e/...
+	docker image inspect $(E2E_NODE_IMAGE) > /dev/null 2>&1 || go tool kind build node-image $(E2E_NODE_VERSION) --image $(E2E_NODE_IMAGE)
+	E2E_KUBECONFIG=$(abspath $(E2E_KUBECONFIG)) E2E_NODE_IMAGE=$(E2E_NODE_IMAGE) go test -v -tags $(E2E_TAGS) -count=1 -timeout $(E2E_TIMEOUT) ./test/e2e/...
 else
 	$(e2e-on-kind)
 endif

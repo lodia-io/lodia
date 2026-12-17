@@ -68,13 +68,15 @@ To keep one between runs, make it yourself:
 
 ```sh
 mkdir -p work/e2e
-go tool kind create cluster --name lodia-e2e-dev --kubeconfig work/e2e/dev.kubeconfig
-E2E_KUBECONFIG=$PWD/work/e2e/dev.kubeconfig E2E_DUMPS=$PWD/work/e2e/dumps \
+go tool kind build node-image v1.38.0 --image lodia.local/kindest-node:v1.38.0
+go tool kind create cluster --name lodia-e2e-dev --image lodia.local/kindest-node:v1.38.0 --kubeconfig work/e2e/dev.kubeconfig
+E2E_KUBECONFIG=$PWD/work/e2e/dev.kubeconfig E2E_NODE_IMAGE=lodia.local/kindest-node:v1.38.0 E2E_DUMPS=$PWD/work/e2e/dumps \
   go test -v -count=1 -timeout 30m -tags e2e ./test/e2e/... -run TestAuditOnKind
 go tool kind delete cluster --name lodia-e2e-dev --kubeconfig work/e2e/dev.kubeconfig
 ```
 
 Without `--kubeconfig` kind writes into your own.
+kind has no image of Kubernetes 1.38 yet, so the second line builds one, which is needed once; the suite's nodes take it from `E2E_NODE_IMAGE`.
 Another target's tags and time are its `E2E_TAGS` and `E2E_TIMEOUT` in the `Makefile`, and its `E2E_KIND_CONFIG` goes into kind's `--config`.
 Lodia stays installed, and looks for the Gateway's kinds only when it starts, so the tags `gateway` and `hold` need a new cluster.
 

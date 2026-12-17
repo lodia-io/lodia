@@ -35,9 +35,9 @@ import (
 var updateGolden = flag.Bool("update-golden", false, "write testdata/render from the render instead of comparing with it")
 
 func TestTheRenderIsPinned(t *testing.T) {
-	images, ok := versions.For("v1.37.1")
+	images, ok := versions.For("v1.38.1")
 	if !ok {
-		t.Fatal("no images for v1.37.1")
+		t.Fatal("no images for v1.38.1")
 	}
 	tableTag := ":" + images.KonnectivityServer[strings.LastIndex(images.KonnectivityServer, ":")+1:]
 	const tableTagInGolden = ":$konnectivity"
@@ -79,7 +79,7 @@ func TestTheRenderIsPinned(t *testing.T) {
 		cp := &lodiav1alpha1.ControlPlane{
 			ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001"},
 			Spec: lodiav1alpha1.ControlPlaneSpec{
-				Version:    "v1.37.1",
+				Version:    "v1.38.1",
 				Endpoint:   c.endpoint,
 				Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}, ClusterDomain: "cluster.local"},
 				APIServer:  &lodiav1alpha1.APIServer{Audit: c.audit},
@@ -147,7 +147,7 @@ func TestEveryContainerOfEveryPodRunsRestrictedOnAReadOnlyRoot(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001"},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version: "v1.37.1",
+			Version: "v1.38.1",
 			Endpoint: lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{
 				Hostnames: lodiav1alpha1.GatewayHostnames{APIServer: "api.dev.example.test", Konnectivity: "konnectivity.dev.example.test", Tunnel: "tunnel.dev.example.test"},
 			}},
@@ -156,7 +156,7 @@ func TestEveryContainerOfEveryPodRunsRestrictedOnAReadOnlyRoot(t *testing.T) {
 		},
 	}
 	r := copyRendering(t, cp, lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "api.dev.example.test", Port: 443}, InCluster: lodiav1alpha1.HostPort{Host: "240.0.0.1", Port: 6443}})
-	pods := map[string]corev1.PodSpec{"copy": r.rehearsalCopy("v1.37.1", 1, resource.MustParse("4Gi"), members(t)).Spec}
+	pods := map[string]corev1.PodSpec{"copy": r.rehearsalCopy("v1.38.1", 1, resource.MustParse("4Gi"), members(t)).Spec}
 	for _, d := range r.deployments() {
 		pods[d.Name] = d.Spec.Template.Spec
 	}
@@ -189,7 +189,7 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001"},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version: "v1.37.1",
+			Version: "v1.38.1",
 			Endpoint: lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{
 				Hostnames: lodiav1alpha1.GatewayHostnames{APIServer: "api.dev.example.test", Konnectivity: "konnectivity.dev.example.test", Tunnel: "tunnel.dev.example.test"},
 			}},

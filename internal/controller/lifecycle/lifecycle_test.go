@@ -71,36 +71,36 @@ func TestMain(m *testing.M) {
 }
 
 func TestTheTargetFollowsTheVersionWithinAMinorThroughAnUpgrade(t *testing.T) {
-	cp := controlPlane(t, "v1.35.0")
-	reportAll(t, cp, "v1.35.0")
-	testenv.Eventually(t, func() error { return expect(t, cp, "v1.35.0", lodiav1alpha1.ReasonIdle) })
+	cp := controlPlane(t, "v1.38.0")
+	reportAll(t, cp, "v1.38.0")
+	testenv.Eventually(t, func() error { return expect(t, cp, "v1.38.0", lodiav1alpha1.ReasonIdle) })
 
-	setVersion(t, cp, "v1.35.1")
+	setVersion(t, cp, "v1.38.1")
 	testenv.Eventually(t, func() error {
-		return expectProgressing(t, cp, lodiav1alpha1.ReasonUpgrading, "upgrading to v1.35.1, step APIServer: kube-apiserver: reports v1.35.0, not v1.35.1; kube-controller-manager: reports v1.35.0, not v1.35.1; kube-scheduler: reports v1.35.0, not v1.35.1; the addons: reports v1.35.0, not v1.35.1")
+		return expectProgressing(t, cp, lodiav1alpha1.ReasonUpgrading, "upgrading to v1.38.1, step APIServer: kube-apiserver: reports v1.38.0, not v1.38.1; kube-controller-manager: reports v1.38.0, not v1.38.1; kube-scheduler: reports v1.38.0, not v1.38.1; the addons: reports v1.38.0, not v1.38.1")
 	})
 	if u := get(t, cp).Status.Kubernetes.Upgrade; u == (lodiav1alpha1.UpgradeStatus{}) || u.Step != lodiav1alpha1.UpgradeStepAPIServer {
 		t.Errorf("upgrade is %+v, want step APIServer", u)
 	}
-	reportAll(t, cp, "v1.35.1")
+	reportAll(t, cp, "v1.38.1")
 	testenv.Eventually(t, func() error {
 		if k := get(t, cp).Status.Kubernetes; k == nil || k.Upgrade != (lodiav1alpha1.UpgradeStatus{}) {
 			return fmt.Errorf("status.kubernetes is %+v, want no upgrade", k)
 		}
-		return expect(t, cp, "v1.35.1", lodiav1alpha1.ReasonIdle)
+		return expect(t, cp, "v1.38.1", lodiav1alpha1.ReasonIdle)
 	})
 
-	setVersion(t, cp, "v1.38.0")
+	setVersion(t, cp, "v1.99.0")
 	testenv.Eventually(t, func() error {
-		return expect(t, cp, "v1.35.1", lodiav1alpha1.ReasonUnsupported)
+		return expect(t, cp, "v1.38.1", lodiav1alpha1.ReasonUnsupported)
 	})
-	if c := condition(t, cp, lodiav1alpha1.ConditionProgressing); c.Message != "spec.version v1.38.0 is not of a minor Lodia runs: 1.35, 1.36, 1.37" {
+	if c := condition(t, cp, lodiav1alpha1.ConditionProgressing); c.Message != "spec.version v1.99.0 is not of a minor Lodia runs: 1.35, 1.36, 1.37, 1.38" {
 		t.Errorf("Progressing says %q", c.Message)
 	}
 }
 
 func TestReadyFollowsTheReadinessConditions(t *testing.T) {
-	cp := controlPlane(t, "v1.37.1")
+	cp := controlPlane(t, "v1.38.1")
 	testenv.Eventually(t, func() error {
 		return expectReady(t, cp, metav1.ConditionUnknown, lodiav1alpha1.ReasonLatestGenerationNotObserved, "CertificatesReady is not reported for generation 1", 1, 0)
 	})
@@ -128,7 +128,7 @@ func TestReadyFollowsTheReadinessConditions(t *testing.T) {
 		return expectReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing, "CertificatesReady: dev-ca-bundle is not written yet; also APIServerReady (Unavailable), ControllersLeading (SchedulerNotLeading)", 1, 1)
 	})
 
-	setVersion(t, cp, "v1.37.2")
+	setVersion(t, cp, "v1.38.2")
 	testenv.Eventually(t, func() error {
 		if err := expectReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing, "CertificatesReady: dev-ca-bundle is not written yet; also APIServerReady (Unavailable), ControllersLeading (SchedulerNotLeading)", 1, 1); err != nil {
 			return err
@@ -139,7 +139,7 @@ func TestReadyFollowsTheReadinessConditions(t *testing.T) {
 }
 
 func TestAMissingInputLeavesReadyAtTheObjectsGeneration(t *testing.T) {
-	cp := controlPlane(t, "v1.37.1")
+	cp := controlPlane(t, "v1.38.1")
 	for _, conditionType := range readiness[:len(readiness)-1] {
 		setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
 	}
@@ -147,7 +147,7 @@ func TestAMissingInputLeavesReadyAtTheObjectsGeneration(t *testing.T) {
 		return expectReady(t, cp, metav1.ConditionUnknown, lodiav1alpha1.ReasonLatestGenerationNotObserved, "ControllersLeading is not reported for generation 1", 1, 0)
 	})
 
-	setVersion(t, cp, "v1.37.2")
+	setVersion(t, cp, "v1.38.2")
 	testenv.Eventually(t, func() error {
 		if err := expectReady(t, cp, metav1.ConditionUnknown, lodiav1alpha1.ReasonLatestGenerationNotObserved, "ControllersLeading is not reported for generation 2", 2, 0); err != nil {
 			return err
@@ -164,23 +164,23 @@ func TestAMissingInputLeavesReadyAtTheObjectsGeneration(t *testing.T) {
 
 func TestProgressingNamesTheLagAfterUnsupportedAndBeforeTheRollout(t *testing.T) {
 	const generationTwo = "generation 2 is not taken up yet: CertificatesReady at 1, DatastoreReady at 1, APIServerReady at 1, AccessReady at 1, AddonsApplied at 1, Reachable at 1, ControllersLeading at 1"
-	cp := controlPlane(t, "v1.35.0")
+	cp := controlPlane(t, "v1.38.0")
 	for _, conditionType := range readiness {
 		setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
 	}
 	applyStatus(t, cp, "test/components", map[string]any{
 		"components": map[string]any{
-			"apiServer":         versioned("v1.35.0", 2, 2, 1),
-			"controllerManager": versioned("v1.35.0", 1, 1, 1),
-			"scheduler":         versioned("v1.35.0", 1, 1, 1),
+			"apiServer":         versioned("v1.38.0", 2, 2, 1),
+			"controllerManager": versioned("v1.38.0", 1, 1, 1),
+			"scheduler":         versioned("v1.38.0", 1, 1, 1),
 		},
-		"addons": map[string]any{"version": "v1.35.0", "operatorRevision": runningRevision},
+		"addons": map[string]any{"version": "v1.38.0", "operatorRevision": runningRevision},
 	})
 	testenv.Eventually(t, func() error {
 		return expectProgressing(t, cp, lodiav1alpha1.ReasonRollingOut, "kube-apiserver: 1 of 2 replicas updated")
 	})
 
-	setVersion(t, cp, "v1.35.1")
+	setVersion(t, cp, "v1.38.1")
 	testenv.Eventually(t, func() error {
 		return expectProgressing(t, cp, lodiav1alpha1.ReasonLatestGenerationNotObserved, generationTwo)
 	})
@@ -190,23 +190,23 @@ func TestProgressingNamesTheLagAfterUnsupportedAndBeforeTheRollout(t *testing.T)
 	}
 	testenv.Eventually(t, func() error {
 		return expectProgressing(t, cp, lodiav1alpha1.ReasonUpgrading,
-			"upgrading to v1.35.1, step APIServer: kube-apiserver: 1 of 2 replicas updated; kube-apiserver: reports v1.35.0, not v1.35.1; kube-controller-manager: reports v1.35.0, not v1.35.1; kube-scheduler: reports v1.35.0, not v1.35.1; the addons: reports v1.35.0, not v1.35.1")
+			"upgrading to v1.38.1, step APIServer: kube-apiserver: 1 of 2 replicas updated; kube-apiserver: reports v1.38.0, not v1.38.1; kube-controller-manager: reports v1.38.0, not v1.38.1; kube-scheduler: reports v1.38.0, not v1.38.1; the addons: reports v1.38.0, not v1.38.1")
 	})
 
-	setVersion(t, cp, "v1.38.0")
-	testenv.Eventually(t, func() error { return expect(t, cp, "v1.35.1", lodiav1alpha1.ReasonUnsupported) })
+	setVersion(t, cp, "v1.99.0")
+	testenv.Eventually(t, func() error { return expect(t, cp, "v1.38.1", lodiav1alpha1.ReasonUnsupported) })
 }
 
 func TestTheTargetFollowsTheSpecWhileAnInputLags(t *testing.T) {
 	const allTrue = "CertificatesReady, DatastoreReady, APIServerReady, AccessReady, AddonsApplied, Reachable and ControllersLeading are True"
-	cp := controlPlane(t, "v1.37.1")
+	cp := controlPlane(t, "v1.38.1")
 	for _, conditionType := range readiness {
 		setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
 	}
 	testenv.Eventually(t, func() error {
 		return expectReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, allTrue, 1, 1)
 	})
-	setVersion(t, cp, "v1.37.2")
+	setVersion(t, cp, "v1.38.2")
 	for _, conditionType := range readiness {
 		if conditionType != lodiav1alpha1.ConditionAccessReady {
 			setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
@@ -216,8 +216,8 @@ func TestTheTargetFollowsTheSpecWhileAnInputLags(t *testing.T) {
 		if err := expectProgressing(t, cp, lodiav1alpha1.ReasonLatestGenerationNotObserved, "generation 2 is not taken up yet: AccessReady at 1"); err != nil {
 			return err
 		}
-		if target := get(t, cp).Status.Target; target == nil || target.Version != "v1.37.2" {
-			return fmt.Errorf("target is %+v while AccessReady lags, want v1.37.2", target)
+		if target := get(t, cp).Status.Target; target == nil || target.Version != "v1.38.2" {
+			return fmt.Errorf("target is %+v while AccessReady lags, want v1.38.2", target)
 		}
 		return nil
 	})
@@ -225,15 +225,15 @@ func TestTheTargetFollowsTheSpecWhileAnInputLags(t *testing.T) {
 
 func TestAConditionOutsideReadyHoldsNoChange(t *testing.T) {
 	const allTrue = "CertificatesReady, DatastoreReady, APIServerReady, AccessReady, AddonsApplied, Reachable and ControllersLeading are True"
-	cp := controlPlane(t, "v1.37.1")
+	cp := controlPlane(t, "v1.38.1")
 	setCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable, "")
-	setVersion(t, cp, "v1.37.2")
+	setVersion(t, cp, "v1.38.2")
 	for _, conditionType := range readiness {
 		setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
 	}
-	reportAll(t, cp, "v1.37.2")
+	reportAll(t, cp, "v1.38.2")
 	testenv.Eventually(t, func() error {
-		if err := expect(t, cp, "v1.37.2", lodiav1alpha1.ReasonIdle); err != nil {
+		if err := expect(t, cp, "v1.38.2", lodiav1alpha1.ReasonIdle); err != nil {
 			return err
 		}
 		return expectReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, allTrue, 2, 2)
@@ -255,13 +255,13 @@ func setFinalizers(t *testing.T, cp *lodiav1alpha1.ControlPlane, finalizers ...s
 }
 
 func TestAPassThatChangesNothingWritesNothing(t *testing.T) {
-	cp := controlPlane(t, "v1.36.0")
+	cp := controlPlane(t, "v1.38.0")
 	for _, conditionType := range readiness {
 		setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
 	}
 	expectNoWrite(t, cp, lodiav1alpha1.ConditionReady, lodiav1alpha1.ReasonReady)
 
-	setVersion(t, cp, "v1.36.1")
+	setVersion(t, cp, "v1.38.1")
 	expectNoWrite(t, cp, lodiav1alpha1.ConditionProgressing, lodiav1alpha1.ReasonLatestGenerationNotObserved)
 }
 

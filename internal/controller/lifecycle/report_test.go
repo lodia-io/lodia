@@ -67,18 +67,18 @@ func reportAll(t *testing.T, cp *lodiav1alpha1.ControlPlane, version string) {
 }
 
 func TestKubernetesVersionFollowsTheReportsWhilePausedAndDeleting(t *testing.T) {
-	cp := controlPlane(t, "v1.37.1")
-	report(t, cp, "v1.37.1", "v1.37.1", "v1.37.1", "v1.37.1")
-	expectKubernetes(t, cp, "v1.37.1")
+	cp := controlPlane(t, "v1.38.1")
+	report(t, cp, "v1.38.1", "v1.38.1", "v1.38.1", "v1.38.1")
+	expectKubernetes(t, cp, "v1.38.1")
 
 	update(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) })
-	testenv.Eventually(t, func() error { return expect(t, cp, "v1.37.1", lodiav1alpha1.ReasonPaused) })
-	report(t, cp, "v1.37.1", "v1.37.1", "v1.37.1", "v1.37.0")
-	expectKubernetes(t, cp, "v1.37.0")
-	report(t, cp, "v1.37.1", "v1.37.1", "v1.37.1", "")
+	testenv.Eventually(t, func() error { return expect(t, cp, "v1.38.1", lodiav1alpha1.ReasonPaused) })
+	report(t, cp, "v1.38.1", "v1.38.1", "v1.38.1", "v1.38.0")
+	expectKubernetes(t, cp, "v1.38.0")
+	report(t, cp, "v1.38.1", "v1.38.1", "v1.38.1", "")
 	expectKubernetes(t, cp, "")
-	report(t, cp, "v1.37.1", "v1.37.1", "v1.37.1", "v1.37.1")
-	expectKubernetes(t, cp, "v1.37.1")
+	report(t, cp, "v1.38.1", "v1.38.1", "v1.38.1", "v1.38.1")
+	expectKubernetes(t, cp, "v1.38.1")
 
 	setFinalizers(t, cp, "test.lodia.io/hold")
 	if err := k8s.Delete(t.Context(), get(t, cp)); err != nil {
@@ -89,27 +89,27 @@ func TestKubernetesVersionFollowsTheReportsWhilePausedAndDeleting(t *testing.T) 
 		if c == nil || c.Reason != lodiav1alpha1.ReasonDeleting {
 			return fmt.Errorf("Ready is %+v, want %s", c, lodiav1alpha1.ReasonDeleting)
 		}
-		return expect(t, cp, "v1.37.1", lodiav1alpha1.ReasonPaused)
+		return expect(t, cp, "v1.38.1", lodiav1alpha1.ReasonPaused)
 	})
-	report(t, cp, "v1.37.1", "v1.37.1", "v1.37.1", "v1.37.0")
-	expectKubernetes(t, cp, "v1.37.0")
+	report(t, cp, "v1.38.1", "v1.38.1", "v1.38.1", "v1.38.0")
+	expectKubernetes(t, cp, "v1.38.0")
 	setFinalizers(t, cp)
 }
 
 func TestAPassThatChangesNothingWritesNothingWithAKubernetesVersion(t *testing.T) {
-	cp := controlPlane(t, "v1.36.0")
+	cp := controlPlane(t, "v1.37.0")
 	for _, conditionType := range readiness {
 		setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
 	}
-	report(t, cp, "v1.36.0", "v1.36.0", "v1.36.0", "v1.36.0")
-	expectKubernetes(t, cp, "v1.36.0")
+	report(t, cp, "v1.37.0", "v1.37.0", "v1.37.0", "v1.37.0")
+	expectKubernetes(t, cp, "v1.37.0")
 	expectNoWrite(t, cp, lodiav1alpha1.ConditionReady, lodiav1alpha1.ReasonReady)
 }
 
 func TestAPassWritesTheKubernetesVersionThroughAFailureAndADeadlineThatIsSpent(t *testing.T) {
-	cp := controlPlane(t, "v1.37.1")
-	report(t, cp, "v1.37.1", "v1.37.1", "v1.37.1", "v1.37.1")
-	expectKubernetes(t, cp, "v1.37.1")
+	cp := controlPlane(t, "v1.38.1")
+	report(t, cp, "v1.38.1", "v1.38.1", "v1.38.1", "v1.38.1")
+	expectKubernetes(t, cp, "v1.38.1")
 	behind := get(t, cp)
 	behind.Status.Kubernetes = nil
 	stale := interceptor.NewClient(k8s, interceptor.Funcs{
@@ -142,7 +142,7 @@ func TestAPassWritesTheKubernetesVersionThroughAFailureAndADeadlineThatIsSpent(t
 		_, err := (&lifecycle.Reconciler{Client: c, Reader: reader, Clock: wall, Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 		return err
 	}
-	wrote := func() bool { return len(applied) == 1 && applied[0] != nil && applied[0].Version == "v1.37.1" }
+	wrote := func() bool { return len(applied) == 1 && applied[0] != nil && applied[0].Version == "v1.38.1" }
 
 	injected := errors.New("injected: the API server did not answer")
 	if err := pass(t.Context(), stale, injected); !errors.Is(err, injected) || !wrote() {

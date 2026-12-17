@@ -34,15 +34,15 @@ func TestTheImagesFollowTheTargetAndTheAPIServersReport(t *testing.T) {
 		followers         string
 		message, unknown  string
 	}{
-		"no report":                    {target: "v1.37.2", kubeAPIServer: "v1.37.2", followers: "v1.37.2"},
-		"a report a patch behind":      {target: "v1.37.2", apiServer: "v1.37.1", kubeAPIServer: "v1.37.2", followers: "v1.37.1"},
-		"a report a minor behind":      {target: "v1.37.1", apiServer: "v1.36.4", kubeAPIServer: "v1.37.1", followers: "v1.36.4"},
-		"a report at the target":       {target: "v1.37.2", apiServer: "v1.37.2", kubeAPIServer: "v1.37.2", followers: "v1.37.2"},
-		"a report ahead of the target": {target: "v1.37.1", apiServer: "v1.37.2", kubeAPIServer: "v1.37.1", followers: "v1.37.2"},
-		"a report outside the table":   {target: "v1.37.1", apiServer: "v1.33.2", kubeAPIServer: "v1.37.1", unknown: "status.components.apiServer.version v1.33.2 is not a version Lodia runs"},
-		"a report that is no version":  {target: "v1.37.1", apiServer: "latest", kubeAPIServer: "v1.37.1", unknown: "status.components.apiServer.version latest is not a version Lodia runs"},
-		"no target":                    {apiServer: "v1.37.1", message: "waiting for Lifecycle to set status.target.version"},
-		"a target outside the table":   {target: "v1.34.1", apiServer: "v1.37.1", message: "status.target.version v1.34.1 is not a version Lodia runs"},
+		"no report":                    {target: "v1.38.2", kubeAPIServer: "v1.38.2", followers: "v1.38.2"},
+		"a report a patch behind":      {target: "v1.38.2", apiServer: "v1.38.1", kubeAPIServer: "v1.38.2", followers: "v1.38.1"},
+		"a report a minor behind":      {target: "v1.38.1", apiServer: "v1.37.4", kubeAPIServer: "v1.38.1", followers: "v1.37.4"},
+		"a report at the target":       {target: "v1.38.2", apiServer: "v1.38.2", kubeAPIServer: "v1.38.2", followers: "v1.38.2"},
+		"a report ahead of the target": {target: "v1.38.1", apiServer: "v1.38.2", kubeAPIServer: "v1.38.1", followers: "v1.38.2"},
+		"a report outside the table":   {target: "v1.38.1", apiServer: "v1.33.2", kubeAPIServer: "v1.38.1", unknown: "status.components.apiServer.version v1.33.2 is not a version Lodia runs"},
+		"a report that is no version":  {target: "v1.38.1", apiServer: "latest", kubeAPIServer: "v1.38.1", unknown: "status.components.apiServer.version latest is not a version Lodia runs"},
+		"no target":                    {apiServer: "v1.38.1", message: "waiting for Lifecycle to set status.target.version"},
+		"a target outside the table":   {target: "v1.34.1", apiServer: "v1.38.1", message: "status.target.version v1.34.1 is not a version Lodia runs"},
 	} {
 		images, message, unknown := imagesOf(controlPlaneAt(c.target, c.apiServer))
 		if message != c.message || unknown != c.unknown {
@@ -74,7 +74,7 @@ func TestTheImagesFollowTheTargetAndTheAPIServersReport(t *testing.T) {
 }
 
 func TestTheControllerManagerAndSchedulerAreNeverNewerThanTheAPIServersReport(t *testing.T) {
-	table := []string{"v1.35.8", "v1.35.9", "v1.36.0", "v1.36.2", "v1.37.1"}
+	table := []string{"v1.36.8", "v1.36.9", "v1.37.0", "v1.37.2", "v1.38.1"}
 	reports := append([]string{""}, table...)
 	checked := 0
 	for _, target := range table {

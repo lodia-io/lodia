@@ -14,7 +14,7 @@ import (
 
 // A dry run is answered with a 400 at a webhook whose sideEffects are neither None nor NoneOnDryRun, whatever its failurePolicy
 // (k8s.io/apiserver@v0.37.3 pkg/admission/plugin/webhook/validating/dispatcher.go#L249-L255, pkg/admission/plugin/webhook/mutating/dispatcher.go#L248-L254, pkg/admission/plugin/webhook/errors/statuserror.go#L60-L63).
-// It is the same at the patches of 1.35, 1.36 and 1.37 that Lodia runs.
+// It is the same at the patches of 1.35, 1.36, 1.37 and 1.38 that Lodia runs.
 const (
 	unsupportedBy = `admission webhook "`
 	unsupported   = `" does not support dry run`

@@ -35,23 +35,23 @@ func deploymentOf(component, image string, replicas int32, status appsv1.Deploym
 func TestTheVersionIsTheTagOfTheComponentsOwnImage(t *testing.T) {
 	const image = "registry.k8s.io/kube-apiserver"
 	for _, c := range []struct{ image, want string }{
-		{image + ":v1.37.1", "v1.37.1"},
-		{image + ":v1.37.1" + digest, "v1.37.1"},
-		{"kube-apiserver:v1.37.1", "v1.37.1"},
-		{"registry.example:5000/kube-apiserver:v1.37.1", "v1.37.1"},
+		{image + ":v1.38.1", "v1.38.1"},
+		{image + ":v1.38.1" + digest, "v1.38.1"},
+		{"kube-apiserver:v1.38.1", "v1.38.1"},
+		{"registry.example:5000/kube-apiserver:v1.38.1", "v1.38.1"},
 		{"registry.example:5000/kube-apiserver:v10.100.1000", "v10.100.1000"},
-		{image + ":v1.37.1234567890", "v1.37.1234567890"},
-		{image + ":v1.37.12345678901", ""},
+		{image + ":v1.38.1234567890", "v1.38.1234567890"},
+		{image + ":v1.38.12345678901", ""},
 		{image, ""},
 		{image + digest, ""},
 		{image + ":latest", ""},
-		{image + ":1.37.1", ""},
-		{image + ":v1.37", ""},
-		{image + ":v1.37.1-rc.1", ""},
-		{image + ":v1.37.1_build", ""},
-		{image + ":v1.37.x", ""},
-		{image + ":v1.37.01", ""},
-		{"registry.k8s.io/Kube-APIServer:v1.37.1", ""},
+		{image + ":1.38.1", ""},
+		{image + ":v1.38", ""},
+		{image + ":v1.38.1-rc.1", ""},
+		{image + ":v1.38.1_build", ""},
+		{image + ":v1.38.x", ""},
+		{image + ":v1.38.01", ""},
+		{"registry.k8s.io/Kube-APIServer:v1.38.1", ""},
 		{"", ""},
 	} {
 		d := deploymentOf(apiServer, c.image, 1, appsv1.DeploymentStatus{})
@@ -62,9 +62,9 @@ func TestTheVersionIsTheTagOfTheComponentsOwnImage(t *testing.T) {
 }
 
 func TestTheVersionIsOfTheContainerNamedForTheComponent(t *testing.T) {
-	d := deploymentOf(apiServer, "registry.k8s.io/kube-apiserver:v1.37.1", 1, appsv1.DeploymentStatus{})
-	if got := imageVersion(d, apiServer); got != "v1.37.1" {
-		t.Errorf("the version is %q beside a sidecar at v9.9.9 and an init container at v0.37.0, want v1.37.1", got)
+	d := deploymentOf(apiServer, "registry.k8s.io/kube-apiserver:v1.38.1", 1, appsv1.DeploymentStatus{})
+	if got := imageVersion(d, apiServer); got != "v1.38.1" {
+		t.Errorf("the version is %q beside a sidecar at v9.9.9 and an init container at v0.37.0, want v1.38.1", got)
 	}
 	if got := imageVersion(d, scheduler); got != "" {
 		t.Errorf("the version of a container the Deployment does not have is %q", got)
@@ -72,10 +72,10 @@ func TestTheVersionIsOfTheContainerNamedForTheComponent(t *testing.T) {
 }
 
 func TestAComponentReportsTheVersionOnlyOnceEveryReplicaRunsIt(t *testing.T) {
-	const template = "registry.k8s.io/kube-controller-manager:v1.37.2"
+	const template = "registry.k8s.io/kube-controller-manager:v1.38.2"
 	previous := lodiav1alpha1.ComponentStatus{
 		RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(9)), ReadyReplicas: new(int32(9))},
-		Rendered:     lodiav1alpha1.Rendered{Version: "v1.37.1", OperatorRevision: "kept"},
+		Rendered:     lodiav1alpha1.Rendered{Version: "v1.38.1", OperatorRevision: "kept"},
 	}
 	for _, c := range []struct {
 		name     string
@@ -88,7 +88,7 @@ func TestAComponentReportsTheVersionOnlyOnceEveryReplicaRunsIt(t *testing.T) {
 		{
 			"every replica updated and available", template, 2,
 			appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2}, previous,
-			lodiav1alpha1.ComponentStatus{RolloutCount: counts(2, 2, new(int32(2))), Rendered: lodiav1alpha1.Rendered{Version: "v1.37.2", OperatorRevision: "kept"}},
+			lodiav1alpha1.ComponentStatus{RolloutCount: counts(2, 2, new(int32(2))), Rendered: lodiav1alpha1.Rendered{Version: "v1.38.2", OperatorRevision: "kept"}},
 		},
 		{
 			"one of two replicas updated", template, 2,
@@ -113,7 +113,7 @@ func TestAComponentReportsTheVersionOnlyOnceEveryReplicaRunsIt(t *testing.T) {
 		{
 			"0 of 0 replicas", template, 0,
 			appsv1.DeploymentStatus{ObservedGeneration: 3}, previous,
-			lodiav1alpha1.ComponentStatus{RolloutCount: counts(0, 0, new(int32(0))), Rendered: lodiav1alpha1.Rendered{Version: "v1.37.2", OperatorRevision: "kept"}},
+			lodiav1alpha1.ComponentStatus{RolloutCount: counts(0, 0, new(int32(0))), Rendered: lodiav1alpha1.Rendered{Version: "v1.38.2", OperatorRevision: "kept"}},
 		},
 		{
 			"0 of 0 replicas, the generation not observed", template, 0,
@@ -133,7 +133,7 @@ func TestAComponentReportsTheVersionOnlyOnceEveryReplicaRunsIt(t *testing.T) {
 		{
 			"no previous report", template, 1,
 			appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}, lodiav1alpha1.ComponentStatus{},
-			lodiav1alpha1.ComponentStatus{RolloutCount: counts(1, 1, new(int32(1))), Rendered: lodiav1alpha1.Rendered{Version: "v1.37.2"}},
+			lodiav1alpha1.ComponentStatus{RolloutCount: counts(1, 1, new(int32(1))), Rendered: lodiav1alpha1.Rendered{Version: "v1.38.2"}},
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -151,8 +151,8 @@ func TestAComponentWhoseDeploymentIsGoneKeepsItsReportWithNoReplicas(t *testing.
 		previous lodiav1alpha1.ComponentStatus
 		want     lodiav1alpha1.ComponentStatus
 	}{
-		{"a version", lodiav1alpha1.ComponentStatus{RolloutCount: counts(2, 2, new(int32(2))), Rendered: lodiav1alpha1.Rendered{Version: "v1.37.1"}},
-			lodiav1alpha1.ComponentStatus{RolloutCount: counts(0, 0, nil), Rendered: lodiav1alpha1.Rendered{Version: "v1.37.1"}}},
+		{"a version", lodiav1alpha1.ComponentStatus{RolloutCount: counts(2, 2, new(int32(2))), Rendered: lodiav1alpha1.Rendered{Version: "v1.38.1"}},
+			lodiav1alpha1.ComponentStatus{RolloutCount: counts(0, 0, nil), Rendered: lodiav1alpha1.Rendered{Version: "v1.38.1"}}},
 		{"a revision", lodiav1alpha1.ComponentStatus{Rendered: lodiav1alpha1.Rendered{OperatorRevision: "v0.1.0+abc"}},
 			lodiav1alpha1.ComponentStatus{RolloutCount: counts(0, 0, nil), Rendered: lodiav1alpha1.Rendered{OperatorRevision: "v0.1.0+abc"}}},
 		{"a roll after a restored member", lodiav1alpha1.ComponentStatus{MemberRestoreDetectionTime: &restoreAt},
@@ -191,7 +191,7 @@ func TestARollAfterARestoredMemberIsReportedOnceEveryReplicaRunsTheValueRendered
 		{"no value, rolled out", "", rolled, &restoreAt},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			d := deploymentOf(apiServer, "registry.k8s.io/kube-apiserver:v1.37.1", 2, c.status)
+			d := deploymentOf(apiServer, "registry.k8s.io/kube-apiserver:v1.38.1", 2, c.status)
 			if c.annotation != "" {
 				d.Spec.Template.Annotations = map[string]string{lodiav1alpha1.MemberRestoreDetectionTimeAnnotation: c.annotation}
 			}
@@ -216,10 +216,10 @@ func TestTheAPIServerReportsTheEndpointItsDeploymentWasLastWrittenFor(t *testing
 		}
 	}
 	before, moved, none := at("192.0.2.99"), at("192.0.2.77"), lodiav1alpha1.EndpointStatus{}
-	const image = "registry.k8s.io/kube-apiserver:v1.37.1"
+	const image = "registry.k8s.io/kube-apiserver:v1.38.1"
 	rolled := appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2}
 	rolling := appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 4, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2}
-	reported := lodiav1alpha1.ComponentStatus{RolloutCount: counts(2, 2, new(int32(2))), Rendered: lodiav1alpha1.Rendered{Version: "v1.37.1", OperatorRevision: "r1"}}
+	reported := lodiav1alpha1.ComponentStatus{RolloutCount: counts(2, 2, new(int32(2))), Rendered: lodiav1alpha1.Rendered{Version: "v1.38.1", OperatorRevision: "r1"}}
 	neverRolled := lodiav1alpha1.ComponentStatus{RolloutCount: counts(1, 0, new(int32(0)))}
 	for _, c := range []struct {
 		name       string
@@ -278,7 +278,7 @@ func TestTheAPIServerReportsTheEndpointItsDeploymentWasLastWrittenFor(t *testing
 }
 
 func TestWhileAnIssuerStepIsUnderWayTheAPIServersUpdatedCountLeavesOutOlderReplicas(t *testing.T) {
-	const image = "registry.k8s.io/kube-apiserver:v1.37.1"
+	const image = "registry.k8s.io/kube-apiserver:v1.38.1"
 	for _, c := range []struct {
 		name            string
 		status          appsv1.DeploymentStatus

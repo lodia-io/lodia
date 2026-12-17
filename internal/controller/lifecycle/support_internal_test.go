@@ -54,7 +54,7 @@ func TestTheEndOfSupportEndsProgressingsMessageOnEveryReason(t *testing.T) {
 		{"WaitingForWindow, after the token's note", lodiav1alpha1.ReasonWaitingForWindow, held(sixtyBefore, inWindow("20:00", "21:00", ""), requested(strings.Repeat("x", 257)))},
 		{"Maintaining", lodiav1alpha1.ReasonMaintaining, held(sixtyBefore)},
 		{"Upgrading", lodiav1alpha1.ReasonUpgrading, held(running(revisionA), sixtyBefore, specAt("v1.37.2"))},
-		{"Unsupported", lodiav1alpha1.ReasonUnsupported, held(sixtyBefore, specAt("v1.38.0"))},
+		{"Unsupported", lodiav1alpha1.ReasonUnsupported, held(sixtyBefore, specAt("v1.99.0"))},
 		{"Failed", lodiav1alpha1.ReasonFailed, held(running(revisionA), sixtyBefore, upgrading(lodiav1alpha1.UpgradeStepAPIServer), specAt("v1.37.2"), targetAt("v1.37.2"),
 			condition(metav1.Condition{Type: lodiav1alpha1.ConditionAddonsApplied, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRefused}))},
 	} {

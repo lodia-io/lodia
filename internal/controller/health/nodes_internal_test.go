@@ -40,19 +40,19 @@ func TestStatusNodesFollowsTheKubeletsVersions(t *testing.T) {
 		running string
 		want    *lodiav1alpha1.NodesStatus
 	}{
-		{"no node", nil, "v1.35.1", status(0, 0, 0, "")},
-		{"across minors", kubelets(corev1.ConditionTrue, "v1.35.0", "v1.33.12", "v1.34.9"), "", status(3, 3, 0, "v1.33.12")},
-		{"across patches, not as strings", kubelets(corev1.ConditionTrue, "v1.35.10", "v1.35.2", "v1.35.9"), "", status(3, 3, 0, "v1.35.2")},
-		{"a pre-release is older than its release", kubelets(corev1.ConditionTrue, "v1.35.0", "v1.35.0-rc.1"), "", status(2, 2, 0, "v1.35.0-rc.1")},
-		{"a distribution's suffix", kubelets(corev1.ConditionTrue, "v1.34.2+k3s1", "v1.35.0-eks-5e0fdde"), "", status(2, 2, 0, "v1.34.2+k3s1")},
-		{"an unparsable version is left out", kubelets(corev1.ConditionTrue, "not a version", "v1.35.0", ""), "", status(3, 3, 0, "v1.35.0")},
+		{"no node", nil, "v1.38.1", status(0, 0, 0, "")},
+		{"across minors", kubelets(corev1.ConditionTrue, "v1.38.0", "v1.36.12", "v1.37.9"), "", status(3, 3, 0, "v1.36.12")},
+		{"across patches, not as strings", kubelets(corev1.ConditionTrue, "v1.38.10", "v1.38.2", "v1.38.9"), "", status(3, 3, 0, "v1.38.2")},
+		{"a pre-release is older than its release", kubelets(corev1.ConditionTrue, "v1.38.0", "v1.38.0-rc.1"), "", status(2, 2, 0, "v1.38.0-rc.1")},
+		{"a distribution's suffix", kubelets(corev1.ConditionTrue, "v1.37.2+k3s1", "v1.38.0-eks-5e0fdde"), "", status(2, 2, 0, "v1.37.2+k3s1")},
+		{"an unparsable version is left out", kubelets(corev1.ConditionTrue, "not a version", "v1.38.0", ""), "", status(3, 3, 0, "v1.38.0")},
 		{"no parsable version", kubelets(corev1.ConditionTrue, "garbage", ""), "", status(2, 2, 0, "")},
-		{"only the nodes Ready=True are ready", append(kubelets(corev1.ConditionTrue, "v1.35.0"), append(kubelets(corev1.ConditionFalse, "v1.35.0"), kubelets(corev1.ConditionUnknown, "v1.35.0")...)...), "", status(3, 1, 0, "v1.35.0")},
-		{"an older minor is outdated", kubelets(corev1.ConditionTrue, "v1.34.9", "v1.33.1"), "v1.35.1", status(2, 2, 2, "v1.33.1")},
-		{"the same minor is not, whatever its patch", kubelets(corev1.ConditionTrue, "v1.35.0", "v1.35.1", "v1.35.2"), "v1.35.1", status(3, 3, 0, "v1.35.0")},
-		{"nor is a pre-release of the same minor", kubelets(corev1.ConditionTrue, "v1.35.0-rc.1"), "v1.35.1", status(1, 1, 0, "v1.35.0-rc.1")},
-		{"nor a newer minor", kubelets(corev1.ConditionTrue, "v1.36.0"), "v1.35.1", status(1, 1, 0, "v1.36.0")},
-		{"an unparsable kubelet is not outdated", kubelets(corev1.ConditionTrue, "garbage"), "v1.35.1", status(1, 1, 0, "")},
+		{"only the nodes Ready=True are ready", append(kubelets(corev1.ConditionTrue, "v1.38.0"), append(kubelets(corev1.ConditionFalse, "v1.38.0"), kubelets(corev1.ConditionUnknown, "v1.38.0")...)...), "", status(3, 1, 0, "v1.38.0")},
+		{"an older minor is outdated", kubelets(corev1.ConditionTrue, "v1.37.9", "v1.36.1"), "v1.38.1", status(2, 2, 2, "v1.36.1")},
+		{"the same minor is not, whatever its patch", kubelets(corev1.ConditionTrue, "v1.38.0", "v1.38.1", "v1.38.2"), "v1.38.1", status(3, 3, 0, "v1.38.0")},
+		{"nor is a pre-release of the same minor", kubelets(corev1.ConditionTrue, "v1.38.0-rc.1"), "v1.38.1", status(1, 1, 0, "v1.38.0-rc.1")},
+		{"nor a newer minor", kubelets(corev1.ConditionTrue, "v1.39.0"), "v1.38.1", status(1, 1, 0, "v1.39.0")},
+		{"an unparsable kubelet is not outdated", kubelets(corev1.ConditionTrue, "garbage"), "v1.38.1", status(1, 1, 0, "")},
 		{"none is outdated while status.kubernetes.version is absent", kubelets(corev1.ConditionTrue, "v1.30.0"), "", status(1, 1, 0, "v1.30.0")},
 		{"or unparsable", kubelets(corev1.ConditionTrue, "v1.30.0"), "garbage", status(1, 1, 0, "v1.30.0")},
 	} {
@@ -231,17 +231,17 @@ func TestASummaryKeepsNoKubeletVersionOrReadyStatusBeyondItsBound(t *testing.T) 
 		memberOf("long", "v1.30.0-"+strings.Repeat("x", 80000), corev1.ConditionTrue),
 		memberOf("over", atBound+"x", corev1.ConditionTrue),
 		memberOf("at", atBound, corev1.ConditionTrue),
-		memberOf("odd", "v1.35.0", corev1.ConditionStatus(strings.Repeat("x", 80000))),
-		memberOf("unknown", "v1.35.0", corev1.ConditionUnknown),
-		memberOf("false", "v1.35.0", corev1.ConditionFalse),
+		memberOf("odd", "v1.38.0", corev1.ConditionStatus(strings.Repeat("x", 80000))),
+		memberOf("unknown", "v1.38.0", corev1.ConditionUnknown),
+		memberOf("false", "v1.38.0", corev1.ConditionFalse),
 	})
 	for i, want := range []node{
 		{name: "long", ready: corev1.ConditionTrue},
 		{name: "over", ready: corev1.ConditionTrue},
 		{name: "at", ready: corev1.ConditionTrue, kubelet: atBound},
-		{name: "odd", kubelet: "v1.35.0"},
-		{name: "unknown", ready: corev1.ConditionUnknown, kubelet: "v1.35.0"},
-		{name: "false", ready: corev1.ConditionFalse, kubelet: "v1.35.0"},
+		{name: "odd", kubelet: "v1.38.0"},
+		{name: "unknown", ready: corev1.ConditionUnknown, kubelet: "v1.38.0"},
+		{name: "false", ready: corev1.ConditionFalse, kubelet: "v1.38.0"},
 	} {
 		if got[i] != want {
 			t.Errorf("summary %d keeps a name of %d bytes, a Ready status of %d and a kubelet version of %d, want %q, %q and %q", i, len(got[i].name), len(got[i].ready), len(got[i].kubelet), want.name, want.ready, want.kubelet)
@@ -251,8 +251,8 @@ func TestASummaryKeepsNoKubeletVersionOrReadyStatusBeyondItsBound(t *testing.T) 
 
 func TestAKubeletVersionBeyondTheBoundCountsLikeAnUnparsableOne(t *testing.T) {
 	counted := func(kubelet string) *lodiav1alpha1.NodesStatus {
-		nodes, _ := summarize([]nodeObject{memberOf("a", kubelet, corev1.ConditionTrue), memberOf("b", "v1.34.2", corev1.ConditionTrue)})
-		return nodesStatus(nodes, "v1.35.1", false)
+		nodes, _ := summarize([]nodeObject{memberOf("a", kubelet, corev1.ConditionTrue), memberOf("b", "v1.37.2", corev1.ConditionTrue)})
+		return nodesStatus(nodes, "v1.38.1", false)
 	}
 	if long, unparsable := counted("v1.30.0-"+strings.Repeat("x", 80000)), counted("garbage"); !equality.Semantic.DeepEqual(long, unparsable) {
 		t.Errorf("a kubelet version of 80 KB counts %+v, one that does not parse %+v", *long, *unparsable)

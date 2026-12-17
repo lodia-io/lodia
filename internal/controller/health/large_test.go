@@ -62,7 +62,7 @@ func kubeletNode(name string, at time.Time) *corev1.Node {
 			NodeInfo: corev1.NodeSystemInfo{
 				MachineID: "0123456789abcdef0123456789abcdef", SystemUUID: "01234567-89ab-cdef-0123-456789abcdef", BootID: "01234567-89ab-cdef-0123-456789abcdef",
 				KernelVersion: "6.8.0-1000-generic", OSImage: "Ubuntu 24.04.1 LTS", ContainerRuntimeVersion: "containerd://2.0.0",
-				KubeletVersion: "v1.35.0", OperatingSystem: "linux", Architecture: "amd64",
+				KubeletVersion: "v1.38.0", OperatingSystem: "linux", Architecture: "amd64",
 			},
 			Images: images,
 		},
@@ -175,7 +175,7 @@ func countATenantOfMaxNodes(t *testing.T, timeout time.Duration) {
 	took := pass()
 	t.Logf("a first pass of %d Nodes and their Leases took %v", maxNodes, took)
 	expectNotHeld(t, cp, silent(0, maxNodes))
-	expectNodes(t, cp, nodesOf(maxNodes, maxNodes, "v1.35.0"))
+	expectNodes(t, cp, nodesOf(maxNodes, maxNodes, "v1.38.0"))
 
 	create(t, tenant, kubeletNode(fmt.Sprintf("node-%05d", maxNodes), time.Now()))
 	took = pass()

@@ -349,7 +349,7 @@ func TestRow4DisabledTakesNothingAtOrAboveTheFraction(t *testing.T) {
 	if h.lease() != nil {
 		t.Fatal("a disabled hold wrote the Lease")
 	}
-	expectNodes(t, h.cp, nodesOf(3, 3, "v1.35.0"))
+	expectNodes(t, h.cp, nodesOf(3, 3, "v1.38.0"))
 }
 
 func TestRow7WithoutAccessAHoldRenews(t *testing.T) {
@@ -1186,7 +1186,7 @@ func TestAHolderAtItsBoundIsQuotedWholeAndOneBytePastItIsAFailedRead(t *testing.
 			h.at(20)
 			h.expectCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonHoldBlocked, silent(3, 3)+atOrAbove+"60%, but "+holder+" holds Lease kube-system/kube-controller-manager")
 			h.expectUntouched(before)
-			expectNodes(t, h.cp, nodesOf(3, 3, "v1.35.0"))
+			expectNodes(t, h.cp, nodesOf(3, 3, "v1.38.0"))
 			h.r.Client = noControlPlaneWrite(t, k8s)
 			h.at(25)
 		})

@@ -17,7 +17,7 @@
         "type": "Ready"
       }
     ],
-    "kubernetesVersion": "v1.35.0",
+    "kubernetesVersion": "v1.38.0",
     "quotaBackendBytes": "8Gi",
     "sourceRef": {
       "name": "dev",

@@ -56,7 +56,7 @@ import (
 const (
 	operatorNamespace = "lodia-system"
 	copyIP            = "10.99.0.1"
-	rehearsedFrom     = "v1.36.6"
+	rehearsedFrom     = "v1.37.6"
 	unknownGate       = `E1119 21:04:24.723547       1 run.go:72] "command failed" err="unrecognized feature gate: APIServerTracing"`
 )
 
@@ -1118,8 +1118,8 @@ func TestANewGenerationAfterAFailedVerdictIsRehearsedAtOnce(t *testing.T) {
 
 func TestAChainsSecondMinorIsRehearsedAtTheGenerationTheFirstPassedAt(t *testing.T) {
 	cp := controlPlaneForRehearsal(t)
-	latest136, _ := versions.Latest("1.36")
-	setTargetAt(t, cp, "v1.35.10", "")
+	latest136, _ := versions.Latest("1.37")
+	setTargetAt(t, cp, "v1.36.10", "")
 	startRehearsal(t, cp)
 	generation := get(t, cp).Generation
 	passed := func(step string) {

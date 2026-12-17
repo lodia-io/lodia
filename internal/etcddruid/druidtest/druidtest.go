@@ -36,7 +36,7 @@ import (
 
 func CRDs() ([]*apiextensionsv1.CustomResourceDefinition, error) {
 	// The minor of ENVTEST_K8S_VERSION.
-	manifests, err := crds.GetAll("1.35")
+	manifests, err := crds.GetAll("1.38")
 	if err != nil {
 		return nil, err
 	}

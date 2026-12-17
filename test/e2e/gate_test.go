@@ -7,6 +7,7 @@ package e2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
@@ -521,7 +522,6 @@ func gatesExited(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s cli
 
 func createTenant(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey, class string, change ...func(*lodiav1alpha1.ControlPlaneSpec)) {
 	t.Helper()
-	version := kindNodeVersion(t)
 	create(ctx, t, k8s, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: key.Namespace}})
 	create(ctx, t, k8s, &lodiav1alpha1.DatastoreClass{
 		ObjectMeta: metav1.ObjectMeta{Name: class},
@@ -530,7 +530,7 @@ func createTenant(ctx context.Context, t *testing.T, k8s client.Client, key clie
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version:            version,
+			Version:            kindNodeVersion(t),
 			DatastoreClassName: class,
 			Endpoint:           lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
 			Networking:         lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.32.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{gatePodCIDR}},
@@ -541,15 +541,20 @@ func createTenant(ctx context.Context, t *testing.T, k8s client.Client, key clie
 		c(&cp.Spec)
 	}
 	create(ctx, t, k8s, cp)
-	t.Logf("ControlPlane %s created at %s, the version of kind's node image %s", key, version, defaults.Image)
+	t.Logf("ControlPlane %s created at %s", key, cp.Spec.Version)
 }
 
 func kindNodeVersion(t *testing.T) string {
 	t.Helper()
-	image, err := reference.ParseNormalizedNamed(defaults.Image)
+	return nodeVersion(t, newestNode)
+}
+
+func nodeVersion(t *testing.T, node string) string {
+	t.Helper()
+	image, err := reference.ParseNormalizedNamed(node)
 	tagged, ok := image.(reference.Tagged)
 	if err != nil || !ok {
-		t.Fatalf("kind's node image %s has no version: %v", defaults.Image, err)
+		t.Fatalf("the node image %s has no version: %v", node, err)
 	}
 	return tagged.Tag()
 }
@@ -833,7 +838,8 @@ func waitForTunnels(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s 
 
 var (
 	nodeDNS    string
-	nodeImage  = defaults.Image
+	newestNode = cmp.Or(os.Getenv("E2E_NODE_IMAGE"), defaults.Image)
+	nodeImage  = newestNode
 	nodeImages []reference.NamedTagged
 )
 

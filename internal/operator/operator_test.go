@@ -465,7 +465,7 @@ func startEnv(t *testing.T, extra ...*apiextensionsv1.CustomResourceDefinition) 
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS is not set; run make test")
 	}
-	manifests, err := crds.GetAll("1.35")
+	manifests, err := crds.GetAll("1.38")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,8 +483,6 @@ func startEnv(t *testing.T, extra ...*apiextensionsv1.CustomResourceDefinition) 
 		CRDs:                  append(all, extra...),
 		UseExistingCluster:    new(false),
 	}
-	// @todo Drop with testenv.Start's flag of the same gate.
-	env.ControlPlane.GetAPIServer().Configure().Set("feature-gates", "StrictIPCIDRValidation=true")
 	_, err = env.Start()
 	t.Cleanup(func() { _ = env.Stop() })
 	if err != nil {
@@ -602,7 +600,7 @@ func createControlPlane(t *testing.T, k8s client.Client) *lodiav1alpha1.ControlP
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: ns.Name},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version: "v1.37.1",
+			Version: "v1.38.1",
 			Endpoint: lodiav1alpha1.Endpoint{Gateway: lodiav1alpha1.GatewayEndpoint{
 				ParentRef: lodiav1alpha1.ParentReference{Name: "edge", Namespace: "gateways", SectionName: "tls"},
 				Hostnames: lodiav1alpha1.GatewayHostnames{APIServer: "api.dev.example.com", Konnectivity: "konnectivity.dev.example.com", Tunnel: "tunnel.dev.example.com"},
@@ -715,7 +713,7 @@ func TestHealthsMetricsAreServedByLodiasCollectorAloneOnceElected(t *testing.T) 
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: ns.Name},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version:    "v1.37.1",
+			Version:    "v1.38.1",
 			Endpoint:   lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
 			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 		},

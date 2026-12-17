@@ -721,7 +721,7 @@ func TestABackupReplacedAfterItsKeysWereCopiedHoldsTheRestoreUntilItsStatusNames
 	}
 	ofAnotherMinor := func(t *testing.T, namespace string) *lodiav1alpha1.Backup {
 		b := sealed(t, namespace)
-		b.Status.KubernetesVersion = "v1.36.4"
+		b.Status.KubernetesVersion = "v1.37.4"
 		if err := k8s.Status().Update(t.Context(), b); err != nil {
 			t.Fatal(err)
 		}

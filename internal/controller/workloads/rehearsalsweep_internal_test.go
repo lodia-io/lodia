@@ -364,7 +364,7 @@ func TestAPassReadsNoLongerThanWhatIsLeftOfTheCopysMinutes(t *testing.T) {
 	r := &RehearsalReconciler{Clock: clocktesting.NewFakePassiveClock(now), sweeps: map[types.UID]*sweep{pod.UID: {copy: copyClient, tenant: tenant}}}
 	failed := &metav1.Condition{Type: lodiav1alpha1.ConditionRehearsed, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonAPIServerFailed}
 	began := time.Now()
-	result, err := r.sweep(t.Context(), &lodiav1alpha1.ControlPlane{}, "v1.37.1", failed, pod)
+	result, err := r.sweep(t.Context(), &lodiav1alpha1.ControlPlane{}, "v1.38.1", failed, pod)
 	if took := time.Since(began); err != nil || took > 5*time.Second || result.RequeueAfter > 2*time.Second {
 		t.Errorf("a pass 2 s before the copy's deadline ends after %s with %v and waits %s, want it within the 2 s left", took.Round(time.Second), err, result.RequeueAfter)
 	}
@@ -404,7 +404,7 @@ func TestAReadThatAnswersAgainNoLongerFailsAtTheDeadline(t *testing.T) {
 		},
 	})
 	r := &RehearsalReconciler{Client: c, Reader: c, Clock: clock.RealClock{}, sweeps: map[types.UID]*sweep{pod.UID: s}}
-	if _, err := r.expired(t.Context(), cp, "v1.37.1", pod); err != nil {
+	if _, err := r.expired(t.Context(), cp, "v1.38.1", pod); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(applied), `"reason":"CopyFailed"`) || len(s.stopping) > 0 {
@@ -432,9 +432,9 @@ func TestTheSweepOfACopyThatIsGoneOrBeingDeletedIsDropped(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			cp := &lodiav1alpha1.ControlPlane{
 				ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", UID: "cp-uid", Generation: 3},
-				Spec:       lodiav1alpha1.ControlPlaneSpec{Version: "v1.37.1"},
+				Spec:       lodiav1alpha1.ControlPlaneSpec{Version: "v1.38.1"},
 				Status: lodiav1alpha1.ControlPlaneStatus{
-					Target:     &lodiav1alpha1.Target{Version: "v1.36.6"},
+					Target:     &lodiav1alpha1.Target{Version: "v1.37.6"},
 					Kubernetes: &lodiav1alpha1.KubernetesStatus{Upgrade: lodiav1alpha1.UpgradeStatus{Step: c.step}},
 				},
 			}
@@ -587,17 +587,17 @@ func TestACopyLeftBesideAPassedVerdictIsDeleted(t *testing.T) {
 	}
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", UID: "cp-uid", Generation: 3},
-		Spec:       lodiav1alpha1.ControlPlaneSpec{Version: "v1.37.1"},
+		Spec:       lodiav1alpha1.ControlPlaneSpec{Version: "v1.38.1"},
 		Status: lodiav1alpha1.ControlPlaneStatus{
-			Target:     &lodiav1alpha1.Target{Version: "v1.36.6"},
+			Target:     &lodiav1alpha1.Target{Version: "v1.37.6"},
 			Kubernetes: &lodiav1alpha1.KubernetesStatus{Upgrade: lodiav1alpha1.UpgradeStatus{Step: lodiav1alpha1.UpgradeStepRehearsal}},
-			Rehearsal:  lodiav1alpha1.RehearsalStatus{Version: "v1.37.1"},
+			Rehearsal:  lodiav1alpha1.RehearsalStatus{Version: "v1.38.1"},
 			Conditions: []metav1.Condition{{Type: lodiav1alpha1.ConditionRehearsed, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonPassed, ObservedGeneration: 3, LastTransitionTime: metav1.Now()}},
 		},
 	}
 	left := &corev1.Pod{ObjectMeta: objectMeta(cp, copyName(cp.Name)+"-left")}
 	left.Labels = podLabels(cp.Name, lodiav1alpha1.RehearsalComponent)
-	left.Annotations = map[string]string{versionAnnotation: "v1.37.1", generationAnnotation: "3"}
+	left.Annotations = map[string]string{versionAnnotation: "v1.38.1", generationAnnotation: "3"}
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, left).WithStatusSubresource(cp).Build()
 	r := &RehearsalReconciler{Client: c, Reader: c, MaxConcurrent: 1, Clock: clock.RealClock{}}
 	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {

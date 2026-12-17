@@ -29,9 +29,9 @@ import (
 
 func copyRendering(t *testing.T, cp *lodiav1alpha1.ControlPlane, endpoint lodiav1alpha1.EndpointStatus) rendering {
 	t.Helper()
-	images, ok := versions.For("v1.37.1")
+	images, ok := versions.For("v1.38.1")
 	if !ok {
-		t.Fatal("no images for v1.37.1")
+		t.Fatal("no images for v1.38.1")
 	}
 	return rendering{
 		cp:          cp,
@@ -95,11 +95,11 @@ func TestTheCopyIsPinned(t *testing.T) {
 		}},
 	} {
 		spec := c.spec
-		spec.Version = "v1.37.1"
+		spec.Version = "v1.38.1"
 		spec.Networking = lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}, ClusterDomain: "cluster.local"}
 		cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001"}, Spec: spec}
 		var rendered bytes.Buffer
-		for _, obj := range []any{copyRendering(t, cp, c.endpoint).rehearsalCopy("v1.37.1", 3, resource.MustParse("4Gi"), members(t)), copyPolicy(cp, "lodia-system", egress.Default())} {
+		for _, obj := range []any{copyRendering(t, cp, c.endpoint).rehearsalCopy("v1.38.1", 3, resource.MustParse("4Gi"), members(t)), copyPolicy(cp, "lodia-system", egress.Default())} {
 			doc, err := yaml.Marshal(obj)
 			if err != nil {
 				t.Fatalf("%s: %v", mode, err)
@@ -148,7 +148,7 @@ func TestTheCopyChangesOnlyWhatTheDecisionLists(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001"},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version:    "v1.37.1",
+			Version:    "v1.38.1",
 			Endpoint:   lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
 			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 			APIServer: &lodiav1alpha1.APIServer{
@@ -171,7 +171,7 @@ func TestTheCopyChangesOnlyWhatTheDecisionLists(t *testing.T) {
 	r := copyRendering(t, cp, lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "192.0.2.11", Port: 31443}, InCluster: lodiav1alpha1.HostPort{Host: "192.0.2.11", Port: 31443}})
 	r.defaults["lodia-signer"] = lodiav1alpha1.Resources{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi"), corev1.ResourceEphemeralStorage: resource.MustParse("1Gi")}}
 	render := r.apiServer().Spec.Template.Spec
-	pod := r.rehearsalCopy("v1.37.1", 7, resource.MustParse("8Gi"), etcd)
+	pod := r.rehearsalCopy("v1.38.1", 7, resource.MustParse("8Gi"), etcd)
 
 	want := flagsOf(render.Containers[0].Command)
 	for _, name := range []string{"etcd-cafile", "etcd-certfile", "etcd-keyfile"} {
@@ -187,7 +187,7 @@ func TestTheCopyChangesOnlyWhatTheDecisionLists(t *testing.T) {
 	if got := flagsOf(api.Command); !maps.Equal(got, want) {
 		t.Errorf("the copy's flags are %v, want %v", got, want)
 	}
-	if want := withoutEphemeralLimit(resources.Requirements(r.defaults[apiServer])); api.Image != "registry.k8s.io/kube-apiserver:v1.37.1" || !equality.Semantic.DeepEqual(api.Resources, want) {
+	if want := withoutEphemeralLimit(resources.Requirements(r.defaults[apiServer])); api.Image != "registry.k8s.io/kube-apiserver:v1.38.1" || !equality.Semantic.DeepEqual(api.Resources, want) {
 		t.Errorf("the copy's API server runs %s with %+v, want %+v", api.Image, api.Resources, want)
 	}
 	if want := []corev1.EnvVar{{Name: "GOMEMLIMIT", Value: "5798205846"}}; !slices.Equal(api.Env, want) {
@@ -258,7 +258,7 @@ func TestTheCopyReadsTheAdmissionPluginsAsKubeAPIServerDoes(t *testing.T) {
 		cp := &lodiav1alpha1.ControlPlane{
 			ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001"},
 			Spec: lodiav1alpha1.ControlPlaneSpec{
-				Version:    "v1.37.1",
+				Version:    "v1.38.1",
 				Endpoint:   lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
 				Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 				APIServer:  &lodiav1alpha1.APIServer{ExtraArgs: extra},
@@ -270,7 +270,7 @@ func TestTheCopyReadsTheAdmissionPluginsAsKubeAPIServerDoes(t *testing.T) {
 		flags.StringSliceVar(&enabled, "enable-admission-plugins", nil, "")
 		flags.StringSliceVar(&disabled, "disable-admission-plugins", nil, "")
 		flags.ParseErrorsAllowlist.UnknownFlags = true
-		if err := flags.Parse(r.rehearsalCopy("v1.37.1", 1, resource.MustParse("4Gi"), members(t)).Spec.Containers[0].Command[1:]); err != nil {
+		if err := flags.Parse(r.rehearsalCopy("v1.38.1", 1, resource.MustParse("4Gi"), members(t)).Spec.Containers[0].Command[1:]); err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(enabled, []string{"NodeRestriction", "AlwaysPullImages"}) || !slices.Contains(disabled, "MutatingAdmissionWebhook") || !slices.Contains(disabled, "ValidatingAdmissionWebhook") ||

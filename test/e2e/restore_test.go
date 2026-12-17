@@ -69,7 +69,7 @@ const (
 	restoreClass     = "e2e-restore"
 	restoreSource    = "a"
 	restoreTarget    = "b"
-	conformanceImage = "registry.k8s.io/conformance:v1.37.0@sha256:ac2957464746344fe3e44c4ef24bc03e4161c3abb86213cdf62ae3b5cd48946c"
+	conformanceImage = "registry.k8s.io/conformance:v1.38.0@sha256:c0986eb42de15965dd6809850e580e2a275c37feb95f4f4bf1e06a4e97b56038"
 	busyboxImage     = "registry.k8s.io/e2e-test-images/busybox:1.36.1-1@sha256:a9155b13325b2abef48e71de77bb8ac015412a566829f621d06bfae5c699b1b9"
 )
 
@@ -113,7 +113,7 @@ func TestRestoreGate(t *testing.T) {
 			conformance, err := reference.ParseNormalizedNamed(conformanceImage)
 			tagged, ok := conformance.(reference.Tagged)
 			if err != nil || !ok || tagged.Tag() != kindNodeVersion(t) {
-				t.Fatalf("%s is not of %s, the version of kind's node image: check the smoke subset against that version's conformance.yaml and pin its conformance image", conformanceImage, kindNodeVersion(t))
+				t.Fatalf("%s is not of %s, the version of the node image: check the smoke subset against that version's conformance.yaml and pin its conformance image", conformanceImage, kindNodeVersion(t))
 			}
 			k8s = newClient(t, cfg)
 			startStore(ctx, t, k8s)

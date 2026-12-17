@@ -77,14 +77,14 @@ func TestAClassEditReachesTheControlPlanesWhoseEtcdRunsIt(t *testing.T) {
 	classes := map[string]*lodiav1alpha1.DatastoreClass{edited: datastoreClass(t, k8s, edited), kept: datastoreClass(t, k8s, kept)}
 	tenants := map[string]*lodiav1alpha1.ControlPlane{}
 	for _, class := range []string{edited, kept} {
-		cp := controlPlane(t, "v1.37.1")
+		cp := controlPlane(t, "v1.38.1")
 		update(t, cp, func(cp *lodiav1alpha1.ControlPlane) {
 			cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: "20:00", End: "21:00"}}
 		})
 		for _, conditionType := range readiness {
 			setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
 		}
-		reportAll(t, cp, "v1.37.1")
+		reportAll(t, cp, "v1.38.1")
 		applyStatus(t, cp, "test/datastore", runsClass(classes[class], 1))
 		tenants[class] = cp
 	}
@@ -93,7 +93,7 @@ func TestAClassEditReachesTheControlPlanesWhoseEtcdRunsIt(t *testing.T) {
 			if got := classTarget(get(t, cp)); got != classAt(classes[class], 1) {
 				return fmt.Errorf("target.datastoreClass is %+v, want generation 1 of UID %s, what the Etcd runs", got, classes[class].UID)
 			}
-			return expect(t, cp, "v1.37.1", lodiav1alpha1.ReasonIdle)
+			return expect(t, cp, "v1.38.1", lodiav1alpha1.ReasonIdle)
 		})
 	}
 
@@ -154,7 +154,7 @@ func TestAClassEditReachesAnEtcdThatNeverRolledOut(t *testing.T) {
 			if err := quiet.Update(t.Context(), fresh); err != nil {
 				t.Fatal(err)
 			}
-			seedQuiet(t, getQuiet(t, cp), "v1.37.1", "", all("v1.37.1"), "")
+			seedQuiet(t, getQuiet(t, cp), "v1.38.1", "", all("v1.38.1"), "")
 			seedLifecycle(t, cp, runningRevision, lodiav1alpha1.ReasonIdle, nil, nil)
 			applyQuiet(t, cp, "test/class", map[string]any{"datastore": map[string]any{
 				"etcdServers":     []any{map[string]any{"host": "dev-etcd-client.team.svc", "port": int64(2379)}},
@@ -206,7 +206,7 @@ func TestAClassEditReachesAnEtcdCreatedAgainFromAnotherClass(t *testing.T) {
 			if err := quiet.Update(t.Context(), fresh); err != nil {
 				t.Fatal(err)
 			}
-			seedQuiet(t, getQuiet(t, cp), "v1.37.1", "", all("v1.37.1"), "")
+			seedQuiet(t, getQuiet(t, cp), "v1.38.1", "", all("v1.38.1"), "")
 			seedLifecycle(t, cp, runningRevision, lodiav1alpha1.ReasonIdle, nil, nil)
 			applyQuiet(t, cp, "test/class", runsClass(predecessor, 1))
 			r := fleetReconciler(quiet, quiet, later, 5)

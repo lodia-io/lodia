@@ -26,7 +26,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/e2e-framework/pkg/envconf"
 	"sigs.k8s.io/e2e-framework/pkg/features"
-	"sigs.k8s.io/kind/pkg/apis/config/defaults"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
@@ -97,7 +96,7 @@ func TestMinorUpgradeChain(t *testing.T) {
 			until(ctx, t, 10*time.Minute, "the upgrade ends at "+to, func(ctx context.Context) error {
 				return upgradeEnded(ctx, k8s, key, to)
 			})
-			nodeImage = defaults.Image
+			nodeImage = nodeImage137
 			addNode(ctx, t, cfg, k8s, key, access, 3)
 			upgrade.check(t)
 			for name, want := range map[string]string{
@@ -168,7 +167,7 @@ func TestHighAvailabilityUpgrade(t *testing.T) {
 				t.Fatal(err)
 			}
 			loop = image
-			nodeImage = nodeImage136
+			nodeImage = nodeImage137
 			return ctx
 		}).
 		Assess("the tenant is Ready, a node joins, and the loops run", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -212,7 +211,7 @@ func TestHighAvailabilityUpgrade(t *testing.T) {
 		Assess("the upgrade ends with every part at the new version and no loop lost a request", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			older := apiServerPods(ctx, t, k8s, key)
 			setVersionTo(ctx, t, k8s, key, to)
-			expectBackupCompleted(ctx, t, k8s, key, "1.37", from, to, upgrade)
+			expectBackupCompleted(ctx, t, k8s, key, "1.38", from, to, upgrade)
 			until(ctx, t, 15*time.Minute, "the upgrade ends at "+to, func(ctx context.Context) error {
 				return upgradeEnded(ctx, k8s, key, to)
 			})

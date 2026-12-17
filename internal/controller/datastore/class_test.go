@@ -142,7 +142,7 @@ func TestAClassEditWaitsUntilItsGenerationIsGranted(t *testing.T) {
 			waitEtcd(t, ns, cp, namesGeneration(2))
 			runsClass(t, ns, cp, c.quota, "1")
 
-			applyTarget(t, getControlPlane(t, ns, cp), "v1.37.1", revision, classAt(t, cp, 1))
+			applyTarget(t, getControlPlane(t, ns, cp), "v1.38.1", revision, classAt(t, cp, 1))
 			mustPass(t, r, ns, cp)
 			runsClass(t, ns, cp, c.quota, "1")
 

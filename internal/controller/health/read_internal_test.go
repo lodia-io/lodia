@@ -60,7 +60,7 @@ func TestAnArrayKeepsItsBoundAndSaysThereWasMore(t *testing.T) {
 }
 
 func TestAFieldTheTypeLacksIsSkippedAndKeepsNothing(t *testing.T) {
-	body := `{"metadata":{"name":"n","annotations":{"a":"` + strings.Repeat("x", 1<<20) + `"},"managedFields":[{},{}]},"status":{"nodeInfo":{"kubeletVersion":"v1.35.0","machineID":"m"},"images":[{},{}],"conditions":[{"type":"Ready","status":"True","lastTransitionTime":"2026-11-13T10:00:00Z","message":"m"}]}}`
+	body := `{"metadata":{"name":"n","annotations":{"a":"` + strings.Repeat("x", 1<<20) + `"},"managedFields":[{},{}]},"status":{"nodeInfo":{"kubeletVersion":"v1.38.0","machineID":"m"},"images":[{},{}],"conditions":[{"type":"Ready","status":"True","lastTransitionTime":"2026-11-13T10:00:00Z","message":"m"}]}}`
 	n, err := nodeOf([]byte(body))
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +68,7 @@ func TestAFieldTheTypeLacksIsSkippedAndKeepsNothing(t *testing.T) {
 	since, _ := time.Parse(time.RFC3339, "2026-11-13T10:00:00Z")
 	want := nodeObject{}
 	want.Metadata.Name = "n"
-	want.Status.NodeInfo.KubeletVersion = "v1.35.0"
+	want.Status.NodeInfo.KubeletVersion = "v1.38.0"
 	want.Status.Conditions.Items = []nodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(since)}}
 	if n.Metadata != want.Metadata || n.Status.NodeInfo != want.Status.NodeInfo || len(n.Status.Conditions.Items) != 1 || !n.Status.Conditions.Items[0].LastTransitionTime.Equal(&want.Status.Conditions.Items[0].LastTransitionTime) || n.Status.Conditions.Items[0].Type != corev1.NodeReady || n.Status.Conditions.Items[0].Status != corev1.ConditionTrue {
 		t.Errorf("decoded %+v, want %+v", n, want)

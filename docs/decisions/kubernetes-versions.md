@@ -5,7 +5,7 @@ Decided 2026-10-25.
 ## Decision
 
 - A release of Lodia carries a table of the minors that it runs, with their images, their newest patch and [the end of their support](../reference/versions.md).
-  Upstream maintains [three at a time](https://kubernetes.io/releases/).
+  Upstream maintains [three at a time](https://kubernetes.io/releases/), and four for the two months after a new minor.
 - A tenant may run any patch of those minors.
   The newest patch is where automatic updates go, and what an upgrade over several minors takes on its way.
 - The first release after a minor's end drops it, but can still render it, so that its tenants can upgrade.
@@ -30,9 +30,11 @@ Decided 2026-10-25.
 ## Consequences
 
 - A new minor is a release of Lodia: a row in the table, and modules of its own under `test/auditpolicy` and `test/schedulerconfig`, which the tests ask for.
-  Before that the gates and conformance have to pass on it, which nothing asks for: they run on the minor of kind's default node.
+  Before that the gates and conformance have to pass on it, which nothing asks for: they run on the minor of the node image that the `Makefile` names (`E2E_NODE_IMAGE`).
   The upgrade gates and two more tests name their versions themselves, so those move by hand (`grep -rn '"v1\.' test/e2e`).
-- Renovate moves the patches and konnectivity.
+- The envtest suites run on the newest minor (`ENVTEST_K8S_VERSION` in the `Makefile`).
+  Only the tests of the API run on the oldest one of a management cluster too (`ENVTEST_OLDEST_K8S_VERSION`), so nothing runs the controllers against a management cluster that old.
+- Renovate moves the patches, and konnectivity's once a minor's row names a release of the minor's own number.
   CoreDNS moves by hand, since it is kubeadm's pin for the minor.
 - The `k8s.io/api` of `api/go.mod` moves by hand too, once its minor leaves the table.
   No test notices if something raises it.

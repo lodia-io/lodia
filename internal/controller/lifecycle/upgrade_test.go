@@ -44,7 +44,7 @@ func quietControlPlane(t *testing.T) *lodiav1alpha1.ControlPlane {
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: ns.Name},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version:    "v1.37.1",
+			Version:    "v1.38.1",
 			Endpoint:   lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
 			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 		},
@@ -168,7 +168,7 @@ func createBackup(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string, sta
 }
 
 func preUpgrade(cp *lodiav1alpha1.ControlPlane) string {
-	return lodiav1alpha1.PreUpgradeBackupName(cp.Name, "1.37", cp.UID)
+	return lodiav1alpha1.PreUpgradeBackupName(cp.Name, "1.38", cp.UID)
 }
 
 func staleClient(behind *lodiav1alpha1.ControlPlane, applies *int) client.WithWatch {
@@ -198,11 +198,11 @@ func TestAStaleCacheCannotUndoLifecyclesOwnWrite(t *testing.T) {
 			name:    "the target and step already moved by a Backup that completed",
 			backups: 1,
 			seed: func(cp *lodiav1alpha1.ControlPlane) {
-				seedQuiet(t, cp, "v1.37.1", lodiav1alpha1.UpgradeStepAPIServer, all("v1.36.6"), "")
+				seedQuiet(t, cp, "v1.38.1", lodiav1alpha1.UpgradeStepAPIServer, all("v1.37.6"), "")
 				createBackup(t, cp, preUpgrade(cp), metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 			},
 			behind: func(cp *lodiav1alpha1.ControlPlane) {
-				cp.Status.Target.Version = "v1.36.6"
+				cp.Status.Target.Version = "v1.37.6"
 				cp.Status.Kubernetes.Upgrade.Step = lodiav1alpha1.UpgradeStepBackup
 			},
 		},
@@ -210,7 +210,7 @@ func TestAStaleCacheCannotUndoLifecyclesOwnWrite(t *testing.T) {
 			name:    "an upgrade the cache has not seen keeps its startTime",
 			backups: 1,
 			seed: func(cp *lodiav1alpha1.ControlPlane) {
-				seedQuiet(t, cp, "v1.36.6", lodiav1alpha1.UpgradeStepBackup, all("v1.36.6"), "")
+				seedQuiet(t, cp, "v1.37.6", lodiav1alpha1.UpgradeStepBackup, all("v1.37.6"), "")
 				createBackup(t, cp, preUpgrade(cp), metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying)
 			},
 			behind: func(cp *lodiav1alpha1.ControlPlane) { cp.Status.Kubernetes.Upgrade = lodiav1alpha1.UpgradeStatus{} },
@@ -218,10 +218,10 @@ func TestAStaleCacheCannotUndoLifecyclesOwnWrite(t *testing.T) {
 		{
 			name: "an older target restored by the cache",
 			seed: func(cp *lodiav1alpha1.ControlPlane) {
-				seedQuiet(t, cp, "v1.37.1", lodiav1alpha1.UpgradeStepAPIServer, [4]string{"v1.36.5", "v1.36.5", "v1.36.5", "v1.36.5"}, "")
+				seedQuiet(t, cp, "v1.38.1", lodiav1alpha1.UpgradeStepAPIServer, [4]string{"v1.37.5", "v1.37.5", "v1.37.5", "v1.37.5"}, "")
 			},
 			behind: func(cp *lodiav1alpha1.ControlPlane) {
-				cp.Status.Target.Version = "v1.36.5"
+				cp.Status.Target.Version = "v1.37.5"
 				cp.Status.Kubernetes.Upgrade = lodiav1alpha1.UpgradeStatus{}
 			},
 		},
@@ -254,16 +254,16 @@ func TestAStaleCacheCannotUndoLifecyclesOwnWrite(t *testing.T) {
 
 func TestTheLiveDecisionReadsTheBackupOfItsOwnMinor(t *testing.T) {
 	cp := quietControlPlane(t)
-	seedQuiet(t, cp, "v1.36.6", lodiav1alpha1.UpgradeStepBackup, all("v1.36.6"), "")
-	createBackup(t, cp, lodiav1alpha1.PreUpgradeBackupName(cp.Name, "1.36", cp.UID), metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+	seedQuiet(t, cp, "v1.37.6", lodiav1alpha1.UpgradeStepBackup, all("v1.37.6"), "")
+	createBackup(t, cp, lodiav1alpha1.PreUpgradeBackupName(cp.Name, "1.37", cp.UID), metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	behind := getQuiet(t, cp)
-	behind.Status.Target.Version = "v1.35.10"
+	behind.Status.Target.Version = "v1.36.10"
 	applies := 0
 	if err := reconcileQuiet(t, staleClient(behind, &applies), quiet, later, cp); err != nil {
 		t.Fatal(err)
 	}
 	fresh := getQuiet(t, cp)
-	if fresh.Status.Target.Version != "v1.36.6" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepBackup {
+	if fresh.Status.Target.Version != "v1.37.6" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepBackup {
 		t.Errorf("target %s, upgrade %+v: the Backup of the cached minor moved the live one", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade)
 	}
 	if err := quiet.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: preUpgrade(cp)}, &lodiav1alpha1.Backup{}); err != nil {
@@ -273,7 +273,7 @@ func TestTheLiveDecisionReadsTheBackupOfItsOwnMinor(t *testing.T) {
 
 func TestAWriteThatMovesAMinorOnACacheBehindLifecyclesConditionsRecordsNoTransition(t *testing.T) {
 	cp := quietControlPlane(t)
-	seedQuiet(t, cp, "v1.36.6", lodiav1alpha1.UpgradeStepBackup, all("v1.36.6"), "")
+	seedQuiet(t, cp, "v1.37.6", lodiav1alpha1.UpgradeStepBackup, all("v1.37.6"), "")
 	createBackup(t, cp, preUpgrade(cp), metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying)
 	behind := getQuiet(t, cp)
 	quietPass(t, cp)
@@ -293,8 +293,8 @@ func TestAWriteThatMovesAMinorOnACacheBehindLifecyclesConditionsRecordsNoTransit
 		t.Fatal(err)
 	}
 	fresh := getQuiet(t, cp)
-	if fresh.Status.Target.Version != "v1.37.1" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepAPIServer {
-		t.Fatalf("a Completed Backup left the target at %s and the upgrade %+v, want v1.37.1 at step APIServer", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade)
+	if fresh.Status.Target.Version != "v1.38.1" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepAPIServer {
+		t.Fatalf("a Completed Backup left the target at %s and the upgrade %+v, want v1.38.1 at step APIServer", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade)
 	}
 	for _, conditionType := range []string{lodiav1alpha1.ConditionReady, lodiav1alpha1.ConditionProgressing} {
 		before, after := meta.FindStatusCondition(written.Status.Conditions, conditionType), meta.FindStatusCondition(fresh.Status.Conditions, conditionType)
@@ -332,13 +332,13 @@ func TestAPassThatChangesNothingMakesNoLiveReadAndNoWrite(t *testing.T) {
 		name string
 		seed func(cp *lodiav1alpha1.ControlPlane)
 	}{
-		{"an idle tenant", func(cp *lodiav1alpha1.ControlPlane) { seedQuiet(t, cp, "v1.37.1", "", all("v1.37.1"), "") }},
+		{"an idle tenant", func(cp *lodiav1alpha1.ControlPlane) { seedQuiet(t, cp, "v1.38.1", "", all("v1.38.1"), "") }},
 		{"an upgrade at step Backup with a Backup copying", func(cp *lodiav1alpha1.ControlPlane) {
-			seedQuiet(t, cp, "v1.36.6", lodiav1alpha1.UpgradeStepBackup, all("v1.36.6"), "")
+			seedQuiet(t, cp, "v1.37.6", lodiav1alpha1.UpgradeStepBackup, all("v1.37.6"), "")
 			createBackup(t, cp, preUpgrade(cp), metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying)
 		}},
 		{"a rollout under way", func(cp *lodiav1alpha1.ControlPlane) {
-			seedQuiet(t, cp, "v1.37.1", lodiav1alpha1.UpgradeStepAPIServer, all("v1.36.6"), "")
+			seedQuiet(t, cp, "v1.38.1", lodiav1alpha1.UpgradeStepAPIServer, all("v1.37.6"), "")
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -363,7 +363,7 @@ func TestAPassThatChangesNothingMakesNoLiveReadAndNoWrite(t *testing.T) {
 
 func TestStepAndStartTimeSurviveARestartAndThePreflightIsNotRerun(t *testing.T) {
 	cp := quietControlPlane(t)
-	seedQuiet(t, cp, "v1.36.6", lodiav1alpha1.UpgradeStepBackup, all("v1.36.6"), "")
+	seedQuiet(t, cp, "v1.37.6", lodiav1alpha1.UpgradeStepBackup, all("v1.37.6"), "")
 	quietPass(t, cp)
 
 	held := metav1.Condition{Type: lodiav1alpha1.ConditionControllerManagerHeld, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonNodesSilent}
@@ -378,7 +378,7 @@ func TestStepAndStartTimeSurviveARestartAndThePreflightIsNotRerun(t *testing.T) 
 	if u == (lodiav1alpha1.UpgradeStatus{}) || u.Step != lodiav1alpha1.UpgradeStepBackup || !u.StartTime.Time.Equal(startedAt) {
 		t.Errorf("after a restart upgrade is %+v, want step Backup at %s", u, startedAt)
 	}
-	if fresh.Status.Target.Version != "v1.36.6" {
+	if fresh.Status.Target.Version != "v1.37.6" {
 		t.Errorf("target is %s", fresh.Status.Target.Version)
 	}
 	c := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionProgressing)
@@ -395,14 +395,14 @@ func TestStepAndStartTimeSurviveARestartAndThePreflightIsNotRerun(t *testing.T) 
 	}
 	quietPass(t, cp)
 	fresh = getQuiet(t, cp)
-	if fresh.Status.Target.Version != "v1.37.1" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepAPIServer || !fresh.Status.Kubernetes.Upgrade.StartTime.Time.Equal(startedAt) {
+	if fresh.Status.Target.Version != "v1.38.1" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepAPIServer || !fresh.Status.Kubernetes.Upgrade.StartTime.Time.Equal(startedAt) {
 		t.Errorf("a Completed Backup under a hold and a Datastore's fall: target %s, upgrade %+v", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade)
 	}
 }
 
 func TestTheBackupIsCreatedOnceWithTheMinorsNameAndNoOwner(t *testing.T) {
 	cp := quietControlPlane(t)
-	seedQuiet(t, cp, "v1.36.6", "", all("v1.36.6"), "v1.36.6")
+	seedQuiet(t, cp, "v1.37.6", "", all("v1.37.6"), "v1.37.6")
 	quietPass(t, cp)
 	fresh := getQuiet(t, cp)
 	if u := fresh.Status.Kubernetes.Upgrade; u == (lodiav1alpha1.UpgradeStatus{}) || u.Step != lodiav1alpha1.UpgradeStepBackup {
@@ -413,7 +413,7 @@ func TestTheBackupIsCreatedOnceWithTheMinorsNameAndNoOwner(t *testing.T) {
 	if err := quiet.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: want}, backup); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasSuffix(want, "-pre-upgrade-v1.37-"+string(cp.UID)) || len(backup.OwnerReferences) != 0 || backup.Spec.ControlPlaneRef.Name != cp.Name {
+	if !strings.HasSuffix(want, "-pre-upgrade-v1.38-"+string(cp.UID)) || len(backup.OwnerReferences) != 0 || backup.Spec.ControlPlaneRef.Name != cp.Name {
 		t.Errorf("Backup %s has owners %+v and refers to %+v", backup.Name, backup.OwnerReferences, backup.Spec.ControlPlaneRef)
 	}
 
@@ -457,9 +457,9 @@ func TestAnEditThatOvertakesTheWriteMovingTheTargetIsRehearsedFirst(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cp := quietControlPlane(t)
-			seedQuiet(t, cp, "v1.36.6", lodiav1alpha1.UpgradeStepBackup, all("v1.36.6"), "")
+			seedQuiet(t, cp, "v1.37.6", lodiav1alpha1.UpgradeStepBackup, all("v1.37.6"), "")
 			applyQuiet(t, cp, "test/rehearsal", map[string]any{
-				"rehearsal":  map[string]any{"version": "v1.37.1"},
+				"rehearsal":  map[string]any{"version": "v1.38.1"},
 				"conditions": []any{map[string]any{"type": lodiav1alpha1.ConditionRehearsed, "status": "True", "reason": lodiav1alpha1.ReasonPassed, "message": "listed", "observedGeneration": getQuiet(t, cp).Generation, "lastTransitionTime": startedAt.Format(time.RFC3339)}},
 			})
 			createBackup(t, cp, preUpgrade(cp), tc.ready, tc.reason)
@@ -467,7 +467,7 @@ func TestAnEditThatOvertakesTheWriteMovingTheTargetIsRehearsedFirst(t *testing.T
 				class := datastoreClass(t, quiet, "overtaken-"+cp.Namespace)
 				applyQuiet(t, cp, "test/datastore", runsClass(class, 1))
 				applyQuiet(t, cp, lifecycle.FieldManager, map[string]any{
-					"target":     map[string]any{"version": "v1.36.6", "operatorRevision": runningRevision, "datastoreClass": map[string]any{"uid": string(class.UID), "generation": int64(1)}},
+					"target":     map[string]any{"version": "v1.37.6", "operatorRevision": runningRevision, "datastoreClass": map[string]any{"uid": string(class.UID), "generation": int64(1)}},
 					"kubernetes": map[string]any{"upgrade": map[string]any{"step": string(lodiav1alpha1.UpgradeStepBackup), "startTime": startedAt.Format(time.RFC3339)}},
 				})
 				editClass(t, quiet, class.Name)
@@ -507,14 +507,14 @@ func TestAnEditThatOvertakesTheWriteMovingTheTargetIsRehearsedFirst(t *testing.T
 			if taken := fleetLists.Load() > 0; taken != tc.takesSlot {
 				t.Errorf("the pass listed the fleet from the API server %d times, want it to take a slot: %t", fleetLists.Load(), tc.takesSlot)
 			}
-			if fresh := getQuiet(t, cp); fresh.Status.Target.Version != "v1.36.6" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepBackup {
-				t.Fatalf("after the edit overtook the write the target is %s and the upgrade %+v, want v1.36.6 at step Backup", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade)
+			if fresh := getQuiet(t, cp); fresh.Status.Target.Version != "v1.37.6" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepBackup {
+				t.Fatalf("after the edit overtook the write the target is %s and the upgrade %+v, want v1.37.6 at step Backup", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade)
 			}
 			if err := pass(quiet, quiet); err != nil {
 				t.Fatal(err)
 			}
-			if fresh := getQuiet(t, cp); fresh.Status.Target.Version != "v1.36.6" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepRehearsal || !fresh.Status.Kubernetes.Upgrade.StartTime.Time.Equal(startedAt) {
-				t.Errorf("the next pass leaves the target at %s and the upgrade %+v, want v1.36.6 at step Rehearsal since %s", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade, startedAt)
+			if fresh := getQuiet(t, cp); fresh.Status.Target.Version != "v1.37.6" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepRehearsal || !fresh.Status.Kubernetes.Upgrade.StartTime.Time.Equal(startedAt) {
+				t.Errorf("the next pass leaves the target at %s and the upgrade %+v, want v1.37.6 at step Rehearsal since %s", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade, startedAt)
 			}
 		})
 	}
@@ -522,11 +522,11 @@ func TestAnEditThatOvertakesTheWriteMovingTheTargetIsRehearsedFirst(t *testing.T
 
 func TestAPredecessorsBackupOfTheSameNameDoesNotStandIn(t *testing.T) {
 	cp := quietControlPlane(t)
-	seedQuiet(t, cp, "v1.36.6", lodiav1alpha1.UpgradeStepBackup, all("v1.36.6"), "")
-	createBackup(t, cp, lodiav1alpha1.PreUpgradeBackupName(cp.Name, "1.37", types.UID("predecessor")), metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+	seedQuiet(t, cp, "v1.37.6", lodiav1alpha1.UpgradeStepBackup, all("v1.37.6"), "")
+	createBackup(t, cp, lodiav1alpha1.PreUpgradeBackupName(cp.Name, "1.38", types.UID("predecessor")), metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	quietPass(t, cp)
 	fresh := getQuiet(t, cp)
-	if fresh.Status.Target.Version != "v1.36.6" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepBackup {
+	if fresh.Status.Target.Version != "v1.37.6" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepBackup {
 		t.Errorf("target %s, upgrade %+v", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade)
 	}
 	if err := quiet.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: preUpgrade(cp)}, &lodiav1alpha1.Backup{}); err != nil {
@@ -562,7 +562,7 @@ func TestAFailureMidPassLosesNothing(t *testing.T) {
 
 	t.Run("a status write that fails creates no Backup", func(t *testing.T) {
 		cp := quietControlPlane(t)
-		seedQuiet(t, cp, "v1.36.6", "", all("v1.36.6"), "")
+		seedQuiet(t, cp, "v1.37.6", "", all("v1.37.6"), "")
 		if err := reconcileQuiet(t, withApply(injected, nil), quiet, later, cp); !errors.Is(err, injected) {
 			t.Fatalf("the pass returned %v", err)
 		}
@@ -580,7 +580,7 @@ func TestAFailureMidPassLosesNothing(t *testing.T) {
 
 	t.Run("a create that fails after the status write is repaired by the next pass", func(t *testing.T) {
 		cp := quietControlPlane(t)
-		seedQuiet(t, cp, "v1.36.6", "", all("v1.36.6"), "")
+		seedQuiet(t, cp, "v1.37.6", "", all("v1.37.6"), "")
 		if err := reconcileQuiet(t, withApply(nil, injected), quiet, later, cp); !errors.Is(err, injected) {
 			t.Fatalf("the pass returned %v", err)
 		}
@@ -599,7 +599,7 @@ func TestAFailureMidPassLosesNothing(t *testing.T) {
 
 	t.Run("a Backup read that fails writes nothing", func(t *testing.T) {
 		cp := quietControlPlane(t)
-		seedQuiet(t, cp, "v1.36.6", "", all("v1.36.6"), "")
+		seedQuiet(t, cp, "v1.37.6", "", all("v1.37.6"), "")
 		before := getQuiet(t, cp)
 		failing := interceptor.NewClient(quiet, interceptor.Funcs{
 			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -619,7 +619,7 @@ func TestAFailureMidPassLosesNothing(t *testing.T) {
 
 	t.Run("a pass whose deadline is spent writes the status and creates on the next", func(t *testing.T) {
 		cp := quietControlPlane(t)
-		seedQuiet(t, cp, "v1.36.6", "", all("v1.36.6"), "")
+		seedQuiet(t, cp, "v1.37.6", "", all("v1.37.6"), "")
 		expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 		defer cancel()
 		cached := synced(quiet)
@@ -637,24 +637,24 @@ func TestAFailureMidPassLosesNothing(t *testing.T) {
 }
 
 func TestAMinorStepFromEditToEndThroughTheManager(t *testing.T) {
-	cp := controlPlane(t, "v1.36.6")
+	cp := controlPlane(t, "v1.37.6")
 	for _, conditionType := range readiness {
 		setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
 	}
-	reportAll(t, cp, "v1.36.6")
+	reportAll(t, cp, "v1.37.6")
 	applyStatus(t, cp, "test/nodes", map[string]any{"nodes": map[string]any{"total": int64(0), "ready": int64(0)}})
-	testenv.Eventually(t, func() error { return expect(t, cp, "v1.36.6", lodiav1alpha1.ReasonIdle) })
+	testenv.Eventually(t, func() error { return expect(t, cp, "v1.37.6", lodiav1alpha1.ReasonIdle) })
 
-	setVersion(t, cp, "v1.37.1")
+	setVersion(t, cp, "v1.38.1")
 	for _, conditionType := range readiness {
 		setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
 	}
 	created := get(t, cp)
-	name := lodiav1alpha1.PreUpgradeBackupName(created.Name, "1.37", created.UID)
+	name := lodiav1alpha1.PreUpgradeBackupName(created.Name, "1.38", created.UID)
 	var upgradeStarted metav1.Time
 	testenv.Eventually(t, func() error {
 		fresh := get(t, cp)
-		if fresh.Status.Target.Version != "v1.36.6" {
+		if fresh.Status.Target.Version != "v1.37.6" {
 			return fmt.Errorf("target is %s before the Backup", fresh.Status.Target.Version)
 		}
 		k := fresh.Status.Kubernetes
@@ -719,7 +719,7 @@ func TestAMinorStepFromEditToEndThroughTheManager(t *testing.T) {
 	}
 	testenv.Eventually(t, func() error {
 		fresh := get(t, cp)
-		if fresh.Status.Target.Version != "v1.37.1" {
+		if fresh.Status.Target.Version != "v1.38.1" {
 			return fmt.Errorf("target is %s", fresh.Status.Target.Version)
 		}
 		k := fresh.Status.Kubernetes
@@ -728,11 +728,11 @@ func TestAMinorStepFromEditToEndThroughTheManager(t *testing.T) {
 		}
 		return nil
 	})
-	reportAll(t, cp, "v1.37.1")
+	reportAll(t, cp, "v1.38.1")
 	testenv.Eventually(t, func() error {
-		if k := get(t, cp).Status.Kubernetes; k == nil || k.Upgrade != (lodiav1alpha1.UpgradeStatus{}) || k.Version != "v1.37.1" {
+		if k := get(t, cp).Status.Kubernetes; k == nil || k.Upgrade != (lodiav1alpha1.UpgradeStatus{}) || k.Version != "v1.38.1" {
 			return fmt.Errorf("status.kubernetes is %+v", k)
 		}
-		return expect(t, cp, "v1.37.1", lodiav1alpha1.ReasonIdle)
+		return expect(t, cp, "v1.38.1", lodiav1alpha1.ReasonIdle)
 	})
 }

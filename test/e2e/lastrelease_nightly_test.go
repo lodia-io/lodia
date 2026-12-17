@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/e2e-framework/pkg/envconf"
 	"sigs.k8s.io/e2e-framework/pkg/features"
 	"sigs.k8s.io/e2e-framework/third_party/helm"
+	"sigs.k8s.io/kind/pkg/apis/config/defaults"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
@@ -65,7 +66,9 @@ func TestUpgradeFromTheLastRelease(t *testing.T) {
 			if loop, err = build(ctx, cfg.KubeconfigFile(), "./test/"+apiLoop); err != nil {
 				t.Fatal(err)
 			}
+			nodeImage = defaults.Image
 			createTenant(ctx, t, k8s, key, class, func(spec *lodiav1alpha1.ControlPlaneSpec) {
+				spec.Version = nodeVersion(t, nodeImage)
 				spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Zone"}
 			})
 			t.Logf("the tenant is made by %s", last)

@@ -288,7 +288,7 @@ func sealedBackup(t *testing.T, ns, name string, source lodiav1alpha1.UIDReferen
 			Message: "sealed at revision 5 and copied to lodia-backups/" + prefix, LastTransitionTime: now, ObservedGeneration: backup.Generation,
 		}},
 		SourceRef:         source,
-		KubernetesVersion: "v1.37.1",
+		KubernetesVersion: "v1.38.1",
 		Networking:        lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}, ClusterDomain: "cluster.local"},
 		Snapshots: lodiav1alpha1.BackupSnapshotLocation{
 			SnapshotLocation: lodiav1alpha1.SnapshotLocation{Provider: "S3", Endpoint: "https://s3.example.test", Bucket: "lodia-backups", Prefix: prefix, DatastoreClassName: ns},
@@ -712,8 +712,8 @@ func TestARestoreStartsOnlyFromASealedCompatibleBackupInTheClasssStore(t *testin
 		{"completed, marked with another UID", restoreSetup{backup: func(b *lodiav1alpha1.Backup) {
 			b.Annotations[lodiav1alpha1.SealedUIDAnnotation] = "5e1f7c3a-0000-4000-8000-0000000000ff"
 		}}, lodiav1alpha1.ReasonWaitingForBackup, "Backup a-1 is Completed, and its lodia.io/sealed-uid does not name its UID yet"},
-		{"another minor", restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Version = "v1.36.4" }},
-			lodiav1alpha1.ReasonBackupIncompatible, `Backup a-1 was taken at Kubernetes "v1.37.1", and spec.version v1.36.4 is of another minor: use the Backup's`},
+		{"another minor", restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Version = "v1.37.4" }},
+			lodiav1alpha1.ReasonBackupIncompatible, `Backup a-1 was taken at Kubernetes "v1.38.1", and spec.version v1.37.4 is of another minor: use the Backup's`},
 		{"service ranges", restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) {
 			cp.Spec.Networking.ServiceCIDRs = []lodiav1alpha1.CIDR{"10.97.0.0/16"}
 		}},
@@ -751,7 +751,7 @@ func TestARestoreStartsOnlyFromASealedCompatibleBackupInTheClasssStore(t *testin
 		r.waitCopyTask(t)
 	})
 	t.Run("another patch of the minor", func(t *testing.T) {
-		r := newRestore(t, restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Version = "v1.37.2" }})
+		r := newRestore(t, restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Version = "v1.38.2" }})
 		r.waitCopyTask(t)
 	})
 	t.Run("the store moved back", func(t *testing.T) {

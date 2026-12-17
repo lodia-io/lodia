@@ -4,7 +4,7 @@ kind: Pod
 metadata:
   annotations:
     lodia.io/rehearsal-generation: "3"
-    lodia.io/rehearsal-version: v1.37.1
+    lodia.io/rehearsal-version: v1.38.1
   generateName: dev-rehearsal-
   labels:
     app.kubernetes.io/name: rehearsal
@@ -63,7 +63,7 @@ spec:
     env:
     - name: GOMEMLIMIT
       value: "7730941131"
-    image: registry.k8s.io/kube-apiserver:v1.37.1
+    image: registry.k8s.io/kube-apiserver:v1.38.1
     name: kube-apiserver
     ports:
     - containerPort: 6443

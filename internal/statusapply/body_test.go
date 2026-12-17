@@ -119,7 +119,7 @@ func TestTheRequestOfAStatusApplyIsTheOneInTestdata(t *testing.T) {
 			},
 			Components: &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{
 				RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(0)), ReadyReplicas: new(int32(0))},
-				Rendered:     lodiav1alpha1.Rendered{Version: "v1.35.0"},
+				Rendered:     lodiav1alpha1.Rendered{Version: "v1.38.0"},
 			}}},
 			Credentials: &lodiav1alpha1.CredentialsStatus{
 				AdminKubeconfigSecretRef: lodiav1alpha1.LocalReference{Name: "dev-admin-kubeconfig"},
@@ -148,7 +148,7 @@ func TestTheRequestOfALockedApplyIsTheOneInTestdata(t *testing.T) {
 	backup := &lodiav1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "dev-1", Namespace: "team-a", ResourceVersion: "41"}}
 	status, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&lodiav1alpha1.BackupStatus{
 		SourceRef:         lodiav1alpha1.UIDReference{Name: "dev", UID: "5e1f7c3a-0000-4000-8000-000000000001"},
-		KubernetesVersion: "v1.35.0",
+		KubernetesVersion: "v1.38.0",
 		QuotaBackendBytes: new(resource.MustParse("8Gi")),
 		StartTime:         &earlier,
 	})
