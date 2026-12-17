@@ -8,6 +8,7 @@ In a few minutes, on one machine with Docker: a management cluster on kind, Lodi
 Nothing here is for production; [Install Lodia](install/README.md) says what a real management cluster needs.
 
 You need Docker with about 2 GiB of memory to spare, [kind](https://kind.sigs.k8s.io/) v0.31 or later (Lodia needs Kubernetes 1.35 or newer), `kubectl` and `helm`.
+A coding agent can do these steps from one sentence: "Bring up a hosted control plane with Lodia (lodia.io) on kind."
 
 ## 1. A management cluster
 
