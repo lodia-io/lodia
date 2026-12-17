@@ -482,7 +482,7 @@ func TestAVersionOutsideTheTableWaitsForTheTarget(t *testing.T) {
 		said string
 	}{
 		"the oldest component below the table": {reporting("v1.37.1", "v1.37.1", "v1.34.2", "v1.37.1"), `"v1.34.2"`},
-		"every component above the table":      {reporting("v1.38.0", "v1.38.0", "v1.38.0", "v1.38.0"), `"v1.38.0"`},
+		"every component above the table":      {reporting("v1.99.0", "v1.99.0", "v1.99.0", "v1.99.0"), `"v1.99.0"`},
 		"the target the oldest, outside":       {reporting("v1.34.2", "v1.37.1", "", "v1.37.1"), `"v1.34.2"`},
 		"a version that is none":               {reporting("v1.37.1", "v1.37.1", "latest", "v1.37.1"), `""`},
 	} {

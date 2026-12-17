@@ -39,6 +39,9 @@ Decided 2026-11-19.
 - One issuer that does not answer holds back every edit of the whole list ([the guide](../guides/oidc.md#when-an-edit-does-not-take-effect)).
 - On an older minor, a file that only the newest one understands passes the check, and the API server does not start on it.
   Whoever writes the field answers for that.
+- On 1.38 the check is still that of 1.37, until controller-runtime has a release for `k8s.io/apiserver` 0.38.
+  What it passes 1.38 loads, since the rules are the same ([v0.37.4](https://github.com/kubernetes/apiserver/blob/v0.37.4/pkg/apis/apiserver/validation/validation.go#L47-L600), [v0.38.0](https://github.com/kubernetes/apiserver/blob/v0.38.0/pkg/apis/apiserver/validation/validation.go#L49-L602)) and 1.38 only adds to the functions of an expression.
+  It refuses the one that 1.38 adds, `isMask()` of a CIDR ([base.go](https://github.com/kubernetes/apiserver/blob/v0.38.0/pkg/cel/environment/base.go#L208-L214)).
   What only an older minor understands is refused for every tenant.
 - kube-apiserver refuses an authenticator that names one of its own ServiceAccount issuers ([validation.go](https://github.com/kubernetes/apiserver/blob/v0.37.3/pkg/apis/apiserver/validation/validation.go#L151-L156)).
   So none can name an issuer that [the tenant signed with in the last year](service-account-issuer.md).

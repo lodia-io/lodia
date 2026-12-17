@@ -90,11 +90,11 @@ func TestTheTargetFollowsTheVersionWithinAMinorThroughAnUpgrade(t *testing.T) {
 		return expect(t, cp, "v1.35.1", lodiav1alpha1.ReasonIdle)
 	})
 
-	setVersion(t, cp, "v1.38.0")
+	setVersion(t, cp, "v1.99.0")
 	testenv.Eventually(t, func() error {
 		return expect(t, cp, "v1.35.1", lodiav1alpha1.ReasonUnsupported)
 	})
-	if c := condition(t, cp, lodiav1alpha1.ConditionProgressing); c.Message != "spec.version v1.38.0 is not of a minor Lodia runs: 1.35, 1.36, 1.37" {
+	if c := condition(t, cp, lodiav1alpha1.ConditionProgressing); c.Message != "spec.version v1.99.0 is not of a minor Lodia runs: 1.35, 1.36, 1.37, 1.38" {
 		t.Errorf("Progressing says %q", c.Message)
 	}
 }
@@ -193,7 +193,7 @@ func TestProgressingNamesTheLagAfterUnsupportedAndBeforeTheRollout(t *testing.T)
 			"upgrading to v1.35.1, step APIServer: kube-apiserver: 1 of 2 replicas updated; kube-apiserver: reports v1.35.0, not v1.35.1; kube-controller-manager: reports v1.35.0, not v1.35.1; kube-scheduler: reports v1.35.0, not v1.35.1; the addons: reports v1.35.0, not v1.35.1")
 	})
 
-	setVersion(t, cp, "v1.38.0")
+	setVersion(t, cp, "v1.99.0")
 	testenv.Eventually(t, func() error { return expect(t, cp, "v1.35.1", lodiav1alpha1.ReasonUnsupported) })
 }
 

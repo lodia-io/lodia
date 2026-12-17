@@ -14,7 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
-// What kube-apiserver answers, the same at the patches of 1.35, 1.36 and 1.37 that Lodia runs.
+// What kube-apiserver answers, the same at the patches of 1.35, 1.36, 1.37 and 1.38 that Lodia runs.
 const (
 	// A 500, for a webhook that has to admit the request and cannot be called
 	// (k8s.io/apiserver@v0.37.3 pkg/util/webhook/error.go#L34-L39, k8s.io/apimachinery@v0.37.3 pkg/api/errors/errors.go#L387-L397).

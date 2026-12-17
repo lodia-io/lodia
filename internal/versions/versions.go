@@ -27,13 +27,15 @@ type Images struct {
 	KonnectivityAgent  string
 }
 
-// CoreDNS is kubeadm's pin for each minor (kubernetes/kubernetes cmd/kubeadm/app/constants/constants.go at v1.35.0, v1.36.0 and v1.37.1).
+// CoreDNS is kubeadm's pin for each minor (kubernetes/kubernetes cmd/kubeadm/app/constants/constants.go at v1.35.0, v1.36.0, v1.37.1 and v1.38.0).
 // Konnectivity 0.NN serves Kubernetes 1.NN (apiserver-network-proxy README).
+// @todo: 1.38 runs 0.37, as Kubernetes' own manifests at v1.38.0 do, until there is a 0.38 (todo.md).
 // The newest patch is in https://dl.k8s.io/release/stable-<minor>.txt, and the End of Life in https://kubernetes.io/releases/.
 var minors = map[string]struct{ coreDNS, konnectivity, latest, endOfSupport string }{
 	"1.35": {"v1.13.1", "v0.35.0", "v1.35.12", "2027-02-28"},
 	"1.36": {"v1.14.2", "v0.36.0", "v1.36.8", "2027-06-28"},
 	"1.37": {"v1.14.6", "v0.37.2", "v1.37.4", "2027-10-28"},
+	"1.38": {"v1.15.0", "v0.37.3", "v1.38.0", "2028-02-28"},
 }
 
 // EtcdVersion is the etcd that etcd-druid's etcd-wrapper runs

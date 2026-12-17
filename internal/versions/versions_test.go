@@ -36,7 +36,7 @@ func TestImagesOfASupportedVersion(t *testing.T) {
 }
 
 func TestUnsupportedVersions(t *testing.T) {
-	for _, version := range []string{"v1.34.2", "v1.38.0", "v1.35", ""} {
+	for _, version := range []string{"v1.34.2", "v1.39.0", "v1.35", ""} {
 		if _, ok := versions.For(version); ok {
 			t.Errorf("%q is supported", version)
 		}
@@ -44,7 +44,7 @@ func TestUnsupportedVersions(t *testing.T) {
 }
 
 func TestMinors(t *testing.T) {
-	if got, want := versions.Minors(), []string{"1.35", "1.36", "1.37"}; !slices.Equal(got, want) {
+	if got, want := versions.Minors(), []string{"1.35", "1.36", "1.37", "1.38"}; !slices.Equal(got, want) {
 		t.Errorf("minors are %v, want %v", got, want)
 	}
 }
@@ -72,6 +72,7 @@ func TestEndOfSupport(t *testing.T) {
 		"1.35": time.Date(2027, 2, 28, 0, 0, 0, 0, time.UTC),
 		"1.36": time.Date(2027, 6, 28, 0, 0, 0, 0, time.UTC),
 		"1.37": time.Date(2027, 10, 28, 0, 0, 0, 0, time.UTC),
+		"1.38": time.Date(2028, 2, 28, 0, 0, 0, 0, time.UTC),
 	} {
 		if got, ok := versions.EndOfSupport(minor); !ok || !got.Equal(want) {
 			t.Errorf("the end of support of %s is %s, %t, want %s", minor, got, ok, want)
@@ -94,7 +95,8 @@ func TestNext(t *testing.T) {
 	}{
 		{"1.35", "1.36", true},
 		{"1.36", "1.37", true},
-		{"1.37", "1.38", false},
+		{"1.37", "1.38", true},
+		{"1.38", "1.39", false},
 		{"1.34", "1.35", true},
 		{"1.33", "1.34", false},
 		{"nonsense", "", false},
@@ -114,7 +116,7 @@ func TestStep(t *testing.T) {
 		{"v1.37.1", "v1.36.4", "v1.37.1", "1.37", true},
 		{"v1.37.0", "v1.36.6", "v1.37.0", "1.37", true},
 		{"v1.37.1", "v1.35.8", latest136, "1.36", true},
-		{"v1.38.0", "v1.37.2", "", "1.38", false},
+		{"v1.39.0", "v1.38.0", "", "1.39", false},
 	} {
 		version, minor, inTable := versions.Step(c.spec, c.target)
 		if version != c.version || minor != c.minor || inTable != c.inTable {

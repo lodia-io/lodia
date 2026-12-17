@@ -311,8 +311,8 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 		{"3: not a restored tenant whose controller manager runs", held(closedWindow, func(f *facts) {
 			f.cp.Spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "a-1"}}
 		}), granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
-		{"4: Unsupported is the owner's to fix", held(func(f *facts) { f.cp.Spec.Version = "v1.38.0" }),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUnsupported, message: "spec.version v1.38.0"}},
+		{"4: Unsupported is the owner's to fix", held(func(f *facts) { f.cp.Spec.Version = "v1.99.0" }),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUnsupported, message: "spec.version v1.99.0"}},
 		{"4: so is Failed", held(condition(pastDeadline), func(f *facts) { f.cp.Status.Components.Scheduler.OperatorRevision = revisionC }),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "past the deadline"}},
 		{"5: an endpoint that moved past the one the API server is rendered for, at once outside the window", held(closedWindow, endpoints("203.0.113.10", "203.0.113.20")),
@@ -343,8 +343,8 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
 		{"5: before TimeZoneUnsupported", held(inWindow("13:00", "14:00", "Mars/Olympus_Mons"), endpoints("203.0.113.10", "203.0.113.20")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonTimeZoneUnsupported}},
-		{"5: after rule 4's Unsupported", held(closedWindow, endpoints("203.0.113.10", "203.0.113.20"), func(f *facts) { f.cp.Spec.Version = "v1.38.0" }),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUnsupported, message: "spec.version v1.38.0"}},
+		{"5: after rule 4's Unsupported", held(closedWindow, endpoints("203.0.113.10", "203.0.113.20"), func(f *facts) { f.cp.Spec.Version = "v1.99.0" }),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUnsupported, message: "spec.version v1.99.0"}},
 		{"5: after rule 2", held(closedWindow, endpoints("203.0.113.10", "203.0.113.20"), func(f *facts) { f.cp.Status.Addons.Version = "v1.34.9" }),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUnsupported, message: "does not run status.addons.version v1.34.9"}},
 		{"5: not an endpoint the API server is rendered for", held(closedWindow, endpoints("203.0.113.10", "203.0.113.10")),
@@ -678,7 +678,7 @@ func TestProgressingOrderWithMaintenance(t *testing.T) {
 		want string
 	}{
 		{"Paused before Maintaining", held(inSlot, grantedB, func(f *facts) { f.cp.Spec.Paused = new(true) }), lodiav1alpha1.ReasonPaused},
-		{"Unsupported before MaintenanceFailed", held(inSlot, grantedB, refused, func(f *facts) { f.cp.Spec.Version = "v1.38.0" }), lodiav1alpha1.ReasonUnsupported},
+		{"Unsupported before MaintenanceFailed", held(inSlot, grantedB, refused, func(f *facts) { f.cp.Spec.Version = "v1.99.0" }), lodiav1alpha1.ReasonUnsupported},
 		{"MaintenanceFailed before TimeZoneUnsupported", held(inSlot, grantedB, refused, inWindow("12:00", "13:00", "Mars/Olympus_Mons")), lodiav1alpha1.ReasonMaintenanceFailed},
 		{"TimeZoneUnsupported before Maintaining", held(inSlot, grantedB, inWindow("12:00", "13:00", "Mars/Olympus_Mons")), lodiav1alpha1.ReasonTimeZoneUnsupported},
 		{"Maintaining before a preflight", held(inSlot, grantedB, func(f *facts) {

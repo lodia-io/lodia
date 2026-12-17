@@ -6,6 +6,7 @@ Lodia runs the minor versions that the Kubernetes project maintains, in any of t
 
 | Version | End of support | CoreDNS | konnectivity |
 |---|---|---|---|
+| 1.38 | 2028-02-28 | 1.15 | 0.37 |
 | 1.37 | 2027-10-28 | 1.14 | 0.37 |
 | 1.36 | 2027-06-28 | 1.14 | 0.36 |
 | 1.35 | 2027-02-28 | 1.13 | 0.35 |
