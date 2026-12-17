@@ -1,3 +1,7 @@
+---
+description: "Join worker nodes to a hosted control plane with kubeadm join, from any cloud, data centre or edge, behind a firewall too."
+---
+
 # Join nodes
 
 A node is any Linux machine with a container runtime, `kubelet` and `kubeadm` ([how to install them](https://kubernetes.io/docs/setup/production-environment/tools/kubeadm/install-kubeadm/)).

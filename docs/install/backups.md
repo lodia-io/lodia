@@ -1,3 +1,7 @@
+---
+description: "Back up the etcd of every hosted cluster to a bucket all the time: S3, GCS, Azure or Swift, with credentials and retention."
+---
+
 # Store backups
 
 With a bucket, Lodia saves the etcd of every cluster all the time: everything once a day, and the changes every five minutes.

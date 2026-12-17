@@ -1,3 +1,7 @@
+---
+description: "Copy the workloads and volumes of a hosted Kubernetes cluster into a second one with Velero."
+---
+
 # Clone a cluster
 
 To run a copy beside the original, use [Velero](https://velero.io/), and not a [`Backup`](backup.md), from which only a [replacement](replace.md) can start.

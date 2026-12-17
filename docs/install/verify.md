@@ -1,3 +1,7 @@
+---
+description: "Verify the signatures and the build provenance of Lodia's Helm chart and images with cosign and the GitHub CLI."
+---
+
 # Verify a release
 
 The chart and the three images of a release are signed, and each carries a record of the workflow that built it.

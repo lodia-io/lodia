@@ -1,3 +1,7 @@
+---
+description: "Runbook: the CA key of a hosted Kubernetes cluster is missing or unreadable. Put it back from a copy, or get it from the cluster."
+---
+
 # A CA key is lost
 
 `CertificatesReady` says `CAMissing` or `SecretUnreadable`, and its message names the Secret.

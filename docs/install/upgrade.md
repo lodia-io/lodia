@@ -1,3 +1,7 @@
+---
+description: "Upgrade the Lodia operator: how a release reaches the clusters in their maintenance windows, and what to do when one breaks them."
+---
+
 # Upgrade Lodia
 
 Read the [release notes](https://github.com/lodia-io/lodia/releases) first: a change marked with `!` breaks something.

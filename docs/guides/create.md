@@ -1,3 +1,7 @@
+---
+description: "Create a hosted Kubernetes control plane from one ControlPlane object: version, endpoint, networks and high availability."
+---
+
 # Create a cluster
 
 ```yaml

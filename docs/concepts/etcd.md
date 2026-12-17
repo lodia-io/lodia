@@ -1,3 +1,7 @@
+---
+description: "Why each hosted cluster has an etcd of its own instead of a shared one, and what happens when a member or its disk is lost."
+---
+
 # An etcd per cluster
 
 Every cluster has an etcd of its own, in the cluster's namespace.

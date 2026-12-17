@@ -1,3 +1,7 @@
+---
+description: "How much CPU, memory and disk a hosted control plane with its etcd needs, and how many fit on a management cluster."
+---
+
 # Size the management cluster
 
 | One cluster | Single | Highly available |

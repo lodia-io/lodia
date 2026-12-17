@@ -28,6 +28,7 @@ var (
 	link     = regexp.MustCompile(`!?\[([^\]]*)\]\([^)]*\)`)
 	code     = regexp.MustCompile("`[^`]*`")
 	comment  = regexp.MustCompile(`(?s)<!--.*?-->`)
+	front    = regexp.MustCompile(`(?s)\A---\n.*?\n---\n`)
 	word     = regexp.MustCompile(`[\pL\pN]`)
 	sentence = regexp.MustCompile("[.!?:]\\*{0,2}\\s+(?:[\\p{Lu}`*])")
 )
@@ -87,12 +88,12 @@ func pages(t *testing.T) map[string]string {
 	return out
 }
 
-// sentences are the page's prose without its code blocks, one sentence, list
-// item or table cell each.
+// sentences are the page's prose without its front matter and code blocks, one
+// sentence, list item or table cell each.
 func sentences(page string) []string {
 	var out []string
 	fenced := false
-	for line := range strings.Lines(comment.ReplaceAllString(page, "")) {
+	for line := range strings.Lines(comment.ReplaceAllString(front.ReplaceAllString(page, ""), "")) {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "```") {
 			fenced = !fenced
@@ -142,6 +143,7 @@ func TestSentencesAreCountedAsAPersonReadsThem(t *testing.T) {
 		{"a block of code does not count", "Run:\n\n```sh\na b c d\n```\n\nDone.\n", []int{1, 1}},
 		{"each cell is its own", "| one two | three |\n| --- | --- |\n", []int{2, 1}},
 		{"a comment does not count", "<!-- one\ntwo -->\nThree.\n", []int{1}},
+		{"the front matter does not count", "---\ndescription: \"One two.\"\n---\n\nThree.\n", []int{1}},
 		{"a version does not end a sentence", "Version 1.37 is out.\n", []int{4}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

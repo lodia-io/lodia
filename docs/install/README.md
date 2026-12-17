@@ -1,3 +1,7 @@
+---
+description: "Install Lodia with Helm: what the management cluster needs first, the chart, and how etcd is stored."
+---
+
 # Install Lodia
 
 To try Lodia on one machine, [start on kind](../getting-started.md) instead.

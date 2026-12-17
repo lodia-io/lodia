@@ -1,3 +1,7 @@
+---
+description: "Runbook: a Kubernetes upgrade of a hosted control plane failed or stopped half-way. Find what holds it and let it go on."
+---
+
 # An upgrade is stuck
 
 Alerts: [`LodiaUpgradeFailed`](../operate/alerts.md#lodiaupgradefailed), [`LodiaUpgradeStalled`](../operate/alerts.md#lodiaupgradestalled).

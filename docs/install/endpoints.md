@@ -1,3 +1,7 @@
+---
+description: "Expose the API servers of many Kubernetes clusters: one shared Gateway with TLS passthrough, a load balancer for each, or a node port."
+---
+
 # Choose an endpoint
 
 The endpoint is the address at which nodes, people and pods reach a cluster's API.

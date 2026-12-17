@@ -1,3 +1,7 @@
+---
+description: "How hosted control planes are isolated from each other: who is trusted, what you have to do, and what Lodia does by itself."
+---
+
 # Security
 
 ## Who is trusted

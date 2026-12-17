@@ -1,3 +1,7 @@
+---
+description: "Every condition and reason that Lodia reports for a hosted control plane, what it means, and what to do about it."
+---
+
 # Conditions
 
 Every part of a cluster reports in `status.conditions`, with a reason and a message:

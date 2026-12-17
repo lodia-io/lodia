@@ -1,3 +1,7 @@
+---
+description: "Monitor hosted control planes with Prometheus: metrics, alert rules and Grafana dashboards from Lodia's chart."
+---
+
 # Monitor
 
 Lodia brings metrics, alerts and dashboards for [prometheus-operator](https://prometheus-operator.dev/).

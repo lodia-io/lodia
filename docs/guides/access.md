@@ -1,3 +1,7 @@
+---
+description: "Get a kubeconfig for a hosted cluster: short-lived ones for people through KubeconfigRequest, and the admin one for automation."
+---
+
 # Give people access
 
 ## A kubeconfig for an hour

@@ -1,3 +1,7 @@
+---
+description: "The Kubernetes versions that Lodia runs, when each loses support, and the version that the management cluster needs."
+---
+
 # Versions
 
 ## Kubernetes of your clusters

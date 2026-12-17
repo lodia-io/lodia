@@ -1,3 +1,7 @@
+---
+description: "Delete a hosted Kubernetes cluster safely: the confirmation it needs, what goes with it, and what stays."
+---
+
 # Delete a cluster
 
 Lodia takes no last snapshot.

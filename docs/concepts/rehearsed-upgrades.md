@@ -1,3 +1,7 @@
+---
+description: "How Lodia tries a Kubernetes minor upgrade on a copy of the cluster's etcd first, and what such a rehearsal cannot find."
+---
+
 # Rehearsed upgrades
 
 A new minor version of Kubernetes can drop a feature gate, a flag or an old API that your cluster still uses.

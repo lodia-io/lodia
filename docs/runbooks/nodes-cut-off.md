@@ -1,3 +1,7 @@
+---
+description: "Runbook: most nodes are NotReady at once because the link to the control plane broke. Find the break while the pods run on."
+---
+
 # Nodes are cut off
 
 Alert: [`LodiaControllerManagerHeld`](../operate/alerts.md#lodiacontrollermanagerheld).

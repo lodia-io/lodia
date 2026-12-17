@@ -1,3 +1,7 @@
+---
+description: "Upgrade the Kubernetes version of a hosted control plane without losing requests, with maintenance windows and automatic patches."
+---
+
 # Upgrade Kubernetes
 
 Set a newer version in the `ControlPlane`:

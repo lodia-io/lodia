@@ -1,3 +1,7 @@
+---
+description: "Find out why a hosted control plane is not Ready, its API does not answer, logs and exec fail, or an edit does nothing."
+---
+
 # Troubleshooting
 
 Ask the cluster first:
