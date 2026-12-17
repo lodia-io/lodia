@@ -7,7 +7,7 @@ description: "Try hosted Kubernetes control planes on one machine: a management 
 In a few minutes, on one machine with Docker: a management cluster on kind, Lodia in it, and a control plane that answers.
 Nothing here is for production; [Install Lodia](install/README.md) says what a real management cluster needs.
 
-You need Docker, [kind](https://kind.sigs.k8s.io/), `kubectl` and `helm`.
+You need Docker with about 2 GiB of memory to spare, [kind](https://kind.sigs.k8s.io/) v0.31 or later (Lodia needs Kubernetes 1.35 or newer), `kubectl` and `helm`.
 
 ## 1. A management cluster
 
@@ -79,6 +79,7 @@ docker run --rm --network kind -v "$PWD:/w" registry.k8s.io/kubectl:v1.38.0 \
 ```
 
 `kubectl` runs in a container here because the endpoint is an address on Docker's network `kind`, which a Mac or Windows host does not reach.
+The cluster has no nodes yet, so its CoreDNS pods wait in `Pending` until [nodes join](guides/join-nodes.md).
 
 ## 5. Clean up
 
