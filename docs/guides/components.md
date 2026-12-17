@@ -1,3 +1,7 @@
+---
+description: "Set flags, feature gates, memory, CPU and placement for the API server, controller manager and scheduler of a hosted cluster."
+---
+
 # Tune the components
 
 ## Flags and feature gates

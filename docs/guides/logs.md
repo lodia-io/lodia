@@ -1,3 +1,7 @@
+---
+description: "Collect the logs of hosted control planes, from the API server, the controller manager and the scheduler, with your own collector."
+---
+
 # Collect the logs
 
 Lodia sends no logs anywhere: use the collector that your management cluster already has.

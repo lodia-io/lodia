@@ -1,3 +1,7 @@
+---
+description: "Give a hosted control plane a fixed IP address or DNS name that is known beforehand and outlives its load balancer."
+---
+
 # Keep an address
 
 A load balancer usually gets an address of its provider's choice.

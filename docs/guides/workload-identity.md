@@ -1,3 +1,7 @@
+---
+description: "Let pods of a hosted cluster take roles in AWS, Google Cloud, Azure or Vault without keys: a public ServiceAccount issuer."
+---
+
 # Workload identity
 
 Pods can use the roles of a cloud, or of Vault, without a key in a Secret.

@@ -1,22 +1,54 @@
-# What came before
+---
+description: "Lodia beside Kamaji, HyperShift, k0smotron, Gardener, vCluster, Kubermatic KKP and k3k: the Kubernetes, the datastore and the nodes of each."
+---
 
-Before we designed Lodia, we studied the projects that already run Kubernetes control planes as a service.
-They are the reason this space works at all, and most of what Lodia does was first done by one of them.
+# Lodia and other hosted control planes
 
-## The projects
+A hosted control plane runs as pods on a management cluster instead of on machines of its own.
+Several open-source projects do that, and most of what Lodia does was first done by one of them.
+Here is how they differ.
 
-As of November 2026:
+## Side by side
 
-| Project | Control planes | Nodes |
-|---|---|---|
-| [Kamaji](https://kamaji.clastix.io/concepts/tenant-control-plane/) | Deployments on a management cluster; etcd, SQL or NATS | `kubeadm join` or Cluster API |
-| [Gardener](https://gardener.cloud/docs/gardener/concepts/architecture/) | pods in seed clusters, an etcd per cluster | machines that Gardener creates |
-| [HyperShift](https://github.com/openshift/hypershift/blob/main/ARCHITECTURE.md) | hosted OpenShift, an etcd per cluster | node pools through Cluster API, or your own |
-| [k0smotron](https://docs.k0smotron.io/stable/) | k0s in StatefulSets | k0s join tokens or Cluster API |
-| [vCluster](https://www.vcluster.com/docs/vcluster/deploy/worker-nodes/private-nodes/), with private nodes | one container per cluster | a join script based on kubeadm |
-| [Kubermatic KKP](https://docs.kubermatic.com/kubermatic/main/architecture/) | seed clusters, an etcd per cluster | its machine-controller |
-| [k3k](https://github.com/rancher/k3k/blob/v1.2.1/README.md) | K3s in pods | the host cluster's nodes, pods, or your machines |
-| [teuto.net's provider](https://github.com/teutonet/cluster-api-provider-hosted-control-plane/blob/v1.8.0/README.md) | Deployments for Cluster API, an etcd per cluster | Cluster API machines |
+As of December 2026, as each project describes itself:
+
+| Project | Kubernetes | Datastore | Nodes |
+|---|---|---|---|
+| **Lodia** | upstream | [an etcd per cluster](concepts/etcd.md) | [`kubeadm join`](guides/join-nodes.md), or Cluster API |
+| [Kamaji](https://kamaji.clastix.io/concepts/tenant-control-plane/) | upstream | etcd, MySQL or PostgreSQL, [shared or one per cluster](https://kamaji.clastix.io/concepts/datastore/) | [`kubeadm join`](https://kamaji.clastix.io/concepts/tenant-worker-nodes/), or Cluster API |
+| [HyperShift](https://github.com/openshift/hypershift/blob/main/ARCHITECTURE.md) | OpenShift | an etcd per cluster | node pools, in a cloud or on [your own machines](https://github.com/openshift/hypershift/blob/main/docs/content/how-to/agent/create-agent-cluster.md) |
+| [k0smotron](https://docs.k0smotron.io/stable/) | k0s | [an etcd per cluster](https://docs.k0smotron.io/stable/etcd/), or [SQL](https://docs.k0smotron.io/stable/ha/) | [k0s join tokens](https://docs.k0smotron.io/stable/join-nodes/), or Cluster API |
+| [Gardener](https://gardener.cloud/docs/gardener/concepts/architecture/) | upstream | [two etcds per cluster](https://gardener.cloud/docs/gardener/concepts/etcd/) | machines that Gardener creates |
+| [Kubermatic KKP](https://docs.kubermatic.com/kubermatic/main/architecture/) | upstream | an etcd per cluster | machines that KKP creates |
+| [vCluster](https://www.vcluster.com/docs/vcluster/deploy/worker-nodes/private-nodes/) | upstream | [SQLite, etcd or SQL](https://www.vcluster.com/docs/vcluster/configure/vcluster-yaml/control-plane/components/backing-store/) | the host cluster's, or your own by a join script |
+| [k3k](https://github.com/rancher/k3k/blob/v1.2.1/docs/advanced-usage.md) | K3s | etcd in the server pods | the host cluster's, pods, or your own |
+| [teuto.net's provider](https://github.com/teutonet/cluster-api-provider-hosted-control-plane/blob/v1.8.0/README.md) | upstream | an etcd per cluster | Cluster API machines |
+
+## Which one fits
+
+- **Lodia:** nodes that you do not own, far away, behind links that break.
+  Each cluster keeps its own etcd, and a small team looks after all of them.
+- **Kamaji,** the closest to Lodia: many clusters on one shared datastore, or their state in MySQL or PostgreSQL.
+- **HyperShift:** clusters that have to be OpenShift.
+- **k0smotron:** clusters that have to be k0s.
+- **Gardener or KKP:** a whole platform, which also creates the machines in each cloud.
+- **vCluster or k3k:** tenants that may share the nodes of one cluster.
+- **teuto.net's provider:** a fleet that is already in Cluster API, behind one Gateway.
+
+Lodia is alpha, and [its API may still change](roadmap.md): do not build production on it yet.
+
+## What Lodia does about common troubles
+
+| The trouble | What Lodia does |
+|---|---|
+| An upgrade fails half-way | [rehearses it](concepts/rehearsed-upgrades.md) on a copy first |
+| A broken link makes Kubernetes evict healthy pods | [stops the controller manager](concepts/silent-nodes.md) of a cluster of two or more nodes until they are back |
+| A backup does not restore on the day it is needed | [restores the snapshots](concepts/rehearsed-restores.md) of each cluster once a day |
+| A shared store makes tenants depend on each other | gives each cluster [its own etcd](concepts/etcd.md) |
+| A load balancer per cluster costs the most | puts many clusters behind [one Gateway](install/endpoints.md) |
+| A renewed certificate restarts the whole control plane | restarts only the component that cannot reload it |
+| A new release of the operator restarts every cluster at once | updates a few at a time, [each in its window](install/upgrade.md) |
+| An admission webhook that is down blocks every change | has none: the API server checks objects by itself |
 
 ## What Lodia took
 
@@ -25,15 +57,3 @@ As of November 2026:
 - **From HyperShift:** a Deployment for each component, and its rules for keeping tenants apart.
 - **From KKP:** backups and restores as objects.
 - **From Cluster API:** the contract that Lodia's own provider implements.
-
-## What Lodia does about common troubles
-
-| The trouble | What Lodia does |
-|---|---|
-| A renewed certificate restarts the whole control plane | restarts only the component that cannot reload it |
-| A shared store makes tenants depend on each other | gives each cluster [its own etcd](concepts/etcd.md) |
-| A load balancer per cluster costs the most | puts many clusters behind [one Gateway](install/endpoints.md) |
-| A broken link makes Kubernetes evict healthy pods | [stops the controller manager](concepts/silent-nodes.md) of a cluster of two or more nodes until they are back |
-| A new release of the operator restarts every cluster at once | updates a few at a time, [each in its window](install/upgrade.md) |
-| An upgrade fails half-way | [rehearses it](concepts/rehearsed-upgrades.md) on a copy first |
-| An admission webhook that is down blocks every change | has none: the API server checks objects by itself |

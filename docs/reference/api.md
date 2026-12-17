@@ -1,3 +1,7 @@
+---
+description: "Every field of Lodia's objects: ControlPlane, DatastoreClass, Backup, CredentialRotation and KubeconfigRequest."
+---
+
 # API
 
 The fields of Lodia's objects, as `kubectl explain` prints them.

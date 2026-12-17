@@ -1,3 +1,7 @@
+---
+description: "Every alert of Lodia: what it means for the cluster, how urgent it is, and what to do first."
+---
+
 # Alerts
 
 The chart ships 22 alerts for prometheus-operator, and `metrics.rules.enabled` turns them on.

@@ -1,3 +1,7 @@
+---
+description: "Example ControlPlane manifests for hosted Kubernetes clusters: a single one, high availability, a Gateway, load balancers, OIDC and backups."
+---
+
 # Examples
 
 Manifests to start from.

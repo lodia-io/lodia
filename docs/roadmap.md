@@ -1,3 +1,7 @@
+---
+description: "What Lodia can do today as an alpha, what comes next, and what is not planned."
+---
+
 # Roadmap
 
 Lodia is alpha: it works and is tested on every change, but its API may still change between releases.

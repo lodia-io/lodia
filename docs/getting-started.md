@@ -1,3 +1,7 @@
+---
+description: "Try hosted Kubernetes control planes on one machine: a management cluster on kind, Lodia in it, and a first cluster that answers kubectl."
+---
+
 # Run a first cluster on kind
 
 In a few minutes, on one machine with Docker: a management cluster on kind, Lodia in it, and a control plane that answers.

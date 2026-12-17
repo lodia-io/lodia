@@ -1,3 +1,7 @@
+---
+description: "The names, labels, annotations, containers, Secrets and Services of a hosted control plane that your own tools may rely on."
+---
+
 # Names and labels
 
 What your own tools may rely on.

@@ -1,3 +1,7 @@
+---
+description: "The values of Lodia's Helm chart, with their defaults and what each one changes."
+---
+
 # Configuration
 
 The values of the chart `lodia`.

@@ -1,3 +1,7 @@
+---
+description: "How nodes behind NAT or a firewall reach a hosted control plane: they open every connection, and konnectivity carries the way back."
+---
+
 # Networking
 
 Nodes open every connection to the control plane, and it opens none to them.
