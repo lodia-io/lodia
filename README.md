@@ -23,7 +23,7 @@ metadata:
   name: demo
   namespace: demo
 spec:
-  version: v1.37.4
+  version: v1.38.0
   endpoint:
     nodePort: {}
   networking:

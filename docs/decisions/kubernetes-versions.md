@@ -30,6 +30,7 @@ Decided 2026-10-25.
 ## Consequences
 
 - A new minor is a release of Lodia: a row in the table, and modules of its own under `test/auditpolicy` and `test/schedulerconfig`, which the tests ask for.
+  The tests ask too that the examples of the docs move to it.
   Before that the gates and conformance have to pass on it, which nothing asks for: they run on the minor of the node image that the `Makefile` names (`E2E_NODE_IMAGE`).
   The upgrade gates and two more tests name their versions themselves, so those move by hand (`grep -rn '"v1\.' test/e2e`).
 - The envtest suites run on the newest minor (`ENVTEST_K8S_VERSION` in the `Makefile`).
@@ -43,5 +44,5 @@ Decided 2026-10-25.
 ## Code
 
 - `internal/versions/versions.go` — the table.
-- `test/docs/reference_test.go` — the documented table has each minor with its end of support; nothing checks the rest of it.
+- `test/docs/reference_test.go` — the documented table has each minor with its end of support, and every version an example names is of the newest minor; nothing checks the rest of the table.
 - `api/go.mod` and `.github/renovate.json5` — the floor of the API module, which Renovate leaves alone.

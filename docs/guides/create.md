@@ -11,7 +11,7 @@ metadata:
   name: prod-eu
   namespace: team-a
 spec:
-  version: v1.37.4
+  version: v1.38.0
   endpoint:
     loadBalancer: {}
   networking:

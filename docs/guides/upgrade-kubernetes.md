@@ -8,14 +8,14 @@ Set a newer version in the `ControlPlane`:
 
 ```sh
 kubectl -n team-a patch controlplane prod-eu --type merge \
-  -p '{"spec":{"version":"v1.37.4"}}'
+  -p '{"spec":{"version":"v1.38.0"}}'
 ```
 
 The upgrade is done when `status.kubernetes.version` shows the new version:
 
 ```sh
 kubectl -n team-a wait controlplane/prod-eu --timeout=30m \
-  --for=jsonpath='{.status.kubernetes.version}'=v1.37.4
+  --for=jsonpath='{.status.kubernetes.version}'=v1.38.0
 ```
 
 `kubectl get controlplanes` shows the version that you asked for, and not yet the one that runs.
