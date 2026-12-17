@@ -6,7 +6,7 @@ metadata:
   name: oidc
   namespace: team-a
 spec:
-  version: v1.37.1
+  version: v1.38.0
   endpoint:
     loadBalancer: {}
   networking:

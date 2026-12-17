@@ -11,7 +11,7 @@ metadata:
   name: edge
   namespace: team-a
 spec:
-  version: v1.37.1
+  version: v1.38.0
   endpoint:
     loadBalancer:
       host: 203.0.113.10

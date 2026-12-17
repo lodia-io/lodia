@@ -47,6 +47,13 @@ func TestAnExampleNamesTheNewestMinorLodiaRuns(t *testing.T) {
 			texts["docs/"+name] = page
 		}
 	}
+	manifests, err := filepath.Glob(filepath.Join("..", "..", "docs", "examples", "*.yaml"))
+	if err != nil || len(manifests) == 0 {
+		t.Fatalf("docs/examples has no manifest: %v", err)
+	}
+	for _, file := range manifests {
+		texts["docs/examples/"+filepath.Base(file)] = read(t, "docs", "examples", filepath.Base(file))
+	}
 	for name, text := range texts {
 		for _, match := range example.FindAllStringSubmatch(text, -1) {
 			if match[2] != newest {

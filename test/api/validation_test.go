@@ -1270,7 +1270,9 @@ func TestControlPlaneTransitions(t *testing.T) {
 	}
 	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			update(t, example(t, "controlplane-single.yaml", fmt.Sprintf("transition-%d", i)), c.mutate, c.want)
+			o := example(t, "controlplane-single.yaml", fmt.Sprintf("transition-%d", i))
+			set(t, o, "v1.37.1", "spec", "version")
+			update(t, o, c.mutate, c.want)
 		})
 	}
 }

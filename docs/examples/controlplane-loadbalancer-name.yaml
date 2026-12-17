@@ -10,7 +10,7 @@ metadata:
   name: edge-dns
   namespace: team-a
 spec:
-  version: v1.37.1
+  version: v1.38.0
   endpoint:
     loadBalancer:
       host: api.edge.k8s.example.com
