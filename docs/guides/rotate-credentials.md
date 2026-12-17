@@ -68,10 +68,13 @@ If the kubelet signer leaked, its certificates must go, too:
 
 1. Set `spec.health.holdControllerManager: false`.
    Otherwise Lodia takes the cut-off nodes for [a broken link](../concepts/silent-nodes.md).
-2. Delete the join tokens of the cluster, or a node that still has one gets a new certificate by itself.
-3. Create the rotation with `gracePeriodSeconds: 0` and `kubeletCertificates: Revoke`.
-4. Once it is `Completed`, run `kubeadm reset` on every node and [join it](join-nodes.md) with a new token.
-5. Set `holdControllerManager` back.
+2. Turn the automatic approval off, as in [Approve kubelet certificates](../operate/kubelet-certificates.md), or stop your own approver.
+   While both CAs are trusted, a node with an old certificate would get one of the new signer by itself.
+   Wait for `kubectl -n team-a rollout status deployment/prod-eu-kube-controller-manager`.
+3. Delete the join tokens of the cluster, or a node that still has one gets a new certificate by itself.
+4. Create the rotation with `gracePeriodSeconds: 0` and `kubeletCertificates: Revoke`.
+5. Once it is `Completed`, turn the approval back on, then run `kubeadm reset` on every node and [join it](join-nodes.md) with a new token.
+6. Set `holdControllerManager` back.
 
 ## Afterwards
 
