@@ -42,10 +42,11 @@ import (
 const (
 	upgradeTenant = "team-upgrade"
 	upgradeClass  = "e2e-upgrade"
-	upgradeFrom   = "v1.36.4"
-	upgradeTo     = "v1.37.1"
+	upgradeFrom   = "v1.37.0"
+	upgradeTo     = "v1.38.0"
 	nodeImage136  = "kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed"
-	removedGate   = "APIServerTracing"
+	nodeImage137  = "kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5"
+	removedGate   = "JobManagedBy"
 )
 
 func TestMinorUpgradeGate(t *testing.T) {
@@ -75,7 +76,7 @@ func TestMinorUpgradeGate(t *testing.T) {
 				t.Fatal(err)
 			}
 			loop = image
-			nodeImage = nodeImage136
+			nodeImage = nodeImage137
 			return ctx
 		}).
 		Assess("the tenant is Ready at the older minor, and a node of that minor joins and runs a pod", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -138,7 +139,7 @@ func TestMinorUpgradeGate(t *testing.T) {
 				t.Errorf("the API server is %+v after the failed rehearsal, want %+v", after, before)
 			}
 			cp := getControlPlane(ctx, t, k8s, key)
-			if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: lodiav1alpha1.PreUpgradeBackupName(key.Name, "1.37", cp.UID)}, &lodiav1alpha1.Backup{}); !apierrors.IsNotFound(err) {
+			if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: lodiav1alpha1.PreUpgradeBackupName(key.Name, "1.38", cp.UID)}, &lodiav1alpha1.Backup{}); !apierrors.IsNotFound(err) {
 				t.Errorf("the pre-upgrade Backup exists after a failed rehearsal: %v", err)
 			}
 			return ctx
@@ -160,7 +161,7 @@ func TestMinorUpgradeGate(t *testing.T) {
 			})
 			gatesExited(ctx, t, cfg, k8s, key, unrolled)
 			expectRehearsed(ctx, t, k8s, key, upgradeTo, metav1.ConditionTrue, lodiav1alpha1.ReasonPassed)
-			backup := expectBackupCompleted(ctx, t, k8s, key, "1.37", upgradeFrom, upgradeTo, upgrade)
+			backup := expectBackupCompleted(ctx, t, k8s, key, "1.38", upgradeFrom, upgradeTo, upgrade)
 			t.Logf("Backup %s: %s", backup.Name, meta.FindStatusCondition(backup.Status.Conditions, lodiav1alpha1.ConditionReady).Message)
 			expectNoCopy(ctx, t, k8s, key)
 			created, gone := passing.log(t, "passing")

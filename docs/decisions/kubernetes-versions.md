@@ -30,7 +30,7 @@ Decided 2026-10-25.
 ## Consequences
 
 - A new minor is a release of Lodia: a row in the table, and modules of its own under `test/auditpolicy` and `test/schedulerconfig`, which the tests ask for.
-  Before that the gates and conformance have to pass on it, which nothing asks for: they run on the minor of kind's default node.
+  Before that the gates and conformance have to pass on it, which nothing asks for: they run on the minor of the node image that the `Makefile` names (`E2E_NODE_IMAGE`).
   The upgrade gates and two more tests name their versions themselves, so those move by hand (`grep -rn '"v1\.' test/e2e`).
 - Renovate moves the patches and konnectivity.
   CoreDNS moves by hand, since it is kubeadm's pin for the minor.

@@ -42,7 +42,7 @@ func TestAPIServerOnKind(t *testing.T) {
 			create(ctx, t, k8s, &lodiav1alpha1.ControlPlane{
 				ObjectMeta: metav1.ObjectMeta{Name: controlPlane, Namespace: apiTenant},
 				Spec: lodiav1alpha1.ControlPlaneSpec{
-					Version:            "v1.37.1",
+					Version:            "v1.38.0",
 					DatastoreClassName: "e2e-api",
 					Endpoint:           lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
 					Networking:         lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
