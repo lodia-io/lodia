@@ -6,7 +6,7 @@ metadata:
   name: prod-eu
   namespace: team-a
 spec:
-  version: v1.37.1
+  version: v1.38.0
   highAvailability:
     failureTolerance: Node          # Node | Zone
   datastoreClassName: fast-ssd      # a DatastoreClass; omitted → the default class
