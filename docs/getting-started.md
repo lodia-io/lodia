@@ -52,7 +52,7 @@ metadata:
   name: demo
   namespace: demo
 spec:
-  version: v1.37.4
+  version: v1.38.0
   endpoint:
     nodePort: {}
   networking:
@@ -74,7 +74,7 @@ One `ControlPlane` is four pods: a kube-apiserver, a controller manager, a sched
 ```sh
 kubectl -n demo get secret demo-admin-kubeconfig \
   -o jsonpath='{.data.kubeconfig}' | base64 -d > demo.kubeconfig
-docker run --rm --network kind -v "$PWD:/w" registry.k8s.io/kubectl:v1.37.4 \
+docker run --rm --network kind -v "$PWD:/w" registry.k8s.io/kubectl:v1.38.0 \
   --kubeconfig /w/demo.kubeconfig get namespaces
 ```
 

@@ -37,6 +37,25 @@ func TestEveryMetricIsDocumented(t *testing.T) {
 	}
 }
 
+func TestAnExampleNamesTheNewestMinorLodiaRuns(t *testing.T) {
+	minors := versions.Minors()
+	newest := minors[len(minors)-1]
+	example := regexp.MustCompile(`(?m)(?:^|[^/\w.])(v(1\.\d+)\.\d+)\b`)
+	texts := map[string]string{"README.md": read(t, "README.md")}
+	for name, page := range pages(t) {
+		if !strings.HasPrefix(name, "decisions/") {
+			texts["docs/"+name] = page
+		}
+	}
+	for name, text := range texts {
+		for _, match := range example.FindAllStringSubmatch(text, -1) {
+			if match[2] != newest {
+				t.Errorf("%s names %s, want a patch of %s, the newest minor Lodia runs", name, match[1], newest)
+			}
+		}
+	}
+}
+
 func TestEveryMinorIsDocumentedWithItsEndOfSupport(t *testing.T) {
 	page := read(t, "docs", "reference", "versions.md")
 	for _, minor := range versions.Minors() {
