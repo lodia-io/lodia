@@ -7,6 +7,7 @@ package e2e
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -71,23 +72,51 @@ func record(ctx context.Context, t *testing.T, k8s client.WithWatch, key client.
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for event := range w.ResultChan() {
-			switch fresh, ok := event.Object.(*lodiav1alpha1.ControlPlane); {
-			case event.Type == watch.Error:
+		for w != nil {
+			var ended error
+			for event := range w.ResultChan() {
+				switch fresh, ok := event.Object.(*lodiav1alpha1.ControlPlane); {
+				case event.Type == watch.Error:
+					ended = apierrors.FromObject(event.Object)
+				case ok && (event.Type == watch.Added || event.Type == watch.Modified):
+					cp = fresh
+					r.observe(fresh, time.Now())
+				}
+			}
+			w = nil
+			if apierrors.IsResourceExpired(ended) || apierrors.IsGone(ended) {
+				cp, ended = r.catchUp(watching, k8s, cp)
+				if ended == nil {
+					w, ended = watchtools.NewRetryWatcherWithContext(watching, cp.ResourceVersion, lw)
+				}
+			}
+			if ended != nil && watching.Err() == nil {
 				r.mu.Lock()
-				r.broken = apierrors.FromObject(event.Object)
+				r.broken = ended
 				r.mu.Unlock()
-			case ok && (event.Type == watch.Added || event.Type == watch.Modified):
-				r.observe(fresh, time.Now())
 			}
 		}
 	}()
 	r.stop = func() {
 		cancel()
-		w.Stop()
 		<-done
 	}
 	return r
+}
+
+func (r *recorder) catchUp(ctx context.Context, k8s client.Client, last *lodiav1alpha1.ControlPlane) (*lodiav1alpha1.ControlPlane, error) {
+	cp := &lodiav1alpha1.ControlPlane{}
+	if err := k8s.Get(ctx, client.ObjectKeyFromObject(last), cp); err != nil {
+		return nil, err
+	}
+	for _, conditionType := range readyAndInputs {
+		was, is := meta.FindStatusCondition(last.Status.Conditions, conditionType), meta.FindStatusCondition(cp.Status.Conditions, conditionType)
+		if was != nil && is != nil && was.Status == is.Status && !was.LastTransitionTime.Equal(&is.LastTransitionTime) {
+			return nil, fmt.Errorf("%s was not %s for a while before %s, and no watch saw it", conditionType, is.Status, is.LastTransitionTime.Format(time.RFC3339))
+		}
+	}
+	r.observe(cp, time.Now())
+	return cp, nil
 }
 
 func (r *recorder) observe(cp *lodiav1alpha1.ControlPlane, at time.Time) {
