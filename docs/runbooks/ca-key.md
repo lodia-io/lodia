@@ -154,3 +154,31 @@ The kubeconfigs that people have already work until they expire, and only a [rot
 This takes certificates out of the running cluster, one by one.
 [The long form](https://github.com/lodia-io/lodia/blob/f419d9db/docs/operations.md#a-ca-key-or-a-tenants-key-is-lost) of this page has every step.
 If your nodes can join again, replacing the cluster with a `Backup` is simpler.
+
+## When the operator is down
+
+The cluster goes on.
+The tokens of its components last for six more days, or for half of `service-account-max-token-expiration` if you set it and that is less.
+
+Nobody answers a `KubeconfigRequest`, so sign yourself what one would give you for a day:
+
+```sh
+umask 077
+openssl ecparam -name prime256v1 -genkey -noout -out me.key
+openssl req -new -key me.key -subj "/O=lodia:cluster-admins/CN=lodia:user:$USER" -out me.csr
+openssl x509 -req -sha256 -in me.csr -days 1 -set_serial 0x$(openssl rand -hex 16) -out me.crt \
+  -CA <(kubectl -n team-a get secret prod-eu-cakey-kubeconfig-requests -o jsonpath='{.data.tls\.crt}' | base64 -d) \
+  -CAkey <(kubectl -n team-a get secret prod-eu-cakey-kubeconfig-requests -o jsonpath='{.data.tls\.key}' | base64 -d)
+
+# an IPv6 address needs brackets in the URL
+server=https://$(kubectl -n team-a get controlplane prod-eu \
+  -o jsonpath='{.status.endpoint.apiServer.host}:{.status.endpoint.apiServer.port}')
+config() { kubectl config --kubeconfig me.kubeconfig "$@"; }
+config set-cluster prod-eu --server "$server" --embed-certs \
+  --certificate-authority <(kubectl -n team-a get secret prod-eu-ca-bundle -o jsonpath='{.data.ca\.crt}' | base64 -d)
+config set-credentials me --client-certificate me.crt --client-key me.key --embed-certs
+config set-context prod-eu --cluster prod-eu --user me
+config use-context prod-eu
+```
+
+Only a [rotation](../guides/rotate-credentials.md) of `KubeconfigRequestCA` ends the certificate sooner, and it touches no node.
