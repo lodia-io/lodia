@@ -44,7 +44,6 @@ import (
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/jsonscan"
-	"go.lodia.io/lodia/internal/live"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/statusapply"
@@ -94,42 +93,48 @@ func (r *ComponentCredentialReconciler) SetupWithManager(mgr ctrl.Manager, worke
 	}); err != nil {
 		return err
 	}
-	enqueue := func(ctx context.Context, cp client.Object, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-		for _, request := range r.credentialsOf(ctx, cp) {
-			queue.Add(request)
-		}
-	}
-	// A wake on a change of status would let a tenant set how often this runs, since it can make AccessReady alternate.
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("componentcredential").
 		For(&lodiav1alpha1.ComponentCredential{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&lodiav1alpha1.ControlPlane{}, handler.Funcs{
 			CreateFunc: func(ctx context.Context, e event.CreateEvent, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-				enqueue(ctx, e.Object, queue)
+				r.wake(ctx, e.Object, queue, false)
 			},
 			UpdateFunc: func(ctx context.Context, e event.UpdateEvent, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-				enqueue(ctx, e.ObjectNew, queue)
+				before, after := e.ObjectOld.(*lodiav1alpha1.ControlPlane), e.ObjectNew.(*lodiav1alpha1.ControlPlane)
+				switch {
+				case before.Generation != after.Generation:
+					r.wake(ctx, after, queue, false)
+				case !accessReady(before) && accessReady(after):
+					// A tenant can make AccessReady alternate, so this wakes no credential that has reached it, nor one that the gate holds.
+					// A pass meets an error of the gate again and returns it.
+					if unmet, _ := restore.Unreleased(ctx, r.Client, after); len(unmet) == 0 {
+						r.wake(ctx, after, queue, true)
+					}
+				}
 			},
 			DeleteFunc: func(ctx context.Context, e event.DeleteEvent, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 				r.forget(client.ObjectKeyFromObject(e.Object))
-				enqueue(ctx, e.Object, queue)
+				r.wake(ctx, e.Object, queue, false)
 			},
-		}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		}).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
 		Complete(r)
 }
 
-func (r *ComponentCredentialReconciler) credentialsOf(ctx context.Context, cp client.Object) []reconcile.Request {
+// wake queues the credentials of a ControlPlane, with unreached only those without the finalizer, which the first pass into the tenant sets.
+func (r *ComponentCredentialReconciler) wake(ctx context.Context, cp client.Object, queue workqueue.TypedRateLimitingInterface[reconcile.Request], unreached bool) {
 	var list lodiav1alpha1.ComponentCredentialList
 	if err := r.List(ctx, &list, client.InNamespace(cp.GetNamespace()), client.MatchingFields{credentialControlPlaneField: cp.GetName()}); err != nil {
 		logf.FromContext(ctx).Error(err, "list the ComponentCredentials of a ControlPlane", "controlPlane", cp.GetName())
-		return nil
+		return
 	}
-	requests := make([]reconcile.Request, 0, len(list.Items))
 	for i := range list.Items {
-		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+		if unreached && controllerutil.ContainsFinalizer(&list.Items[i], lodiav1alpha1.ComponentCredentialFinalizer) {
+			continue
+		}
+		queue.Add(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
 	}
-	return requests
 }
 
 type credential struct {
@@ -183,6 +188,10 @@ func (r *ComponentCredentialReconciler) Reconcile(ctx context.Context, req ctrl.
 	c.cp = &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, key, c.cp); apierrors.IsNotFound(err) {
 		r.forget(key)
+		// The finalizer stands for one tenant, and a ControlPlane that takes the name later is another.
+		if err := r.setFinalizer(ctx, cc, false); err != nil {
+			return ctrl.Result{}, err
+		}
 		return ctrl.Result{}, r.report(ctx, c, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane "+controlPlane+" in this namespace")
 	} else if err != nil {
 		return ctrl.Result{}, err
@@ -218,25 +227,15 @@ func (r *ComponentCredentialReconciler) Reconcile(ctx context.Context, req ctrl.
 		return r.retry(ctx, c, lodiav1alpha1.ReasonWaitingForAccess, "waiting for PKI to write "+lodiav1alpha1.LodiaKubeconfigSecret.Name(c.cp.Name)+" and "+lodiav1alpha1.CABundleSecret.Name(c.cp.Name))
 	}
 	// A renewal does not wait: AccessReady is also False while only the scheduler has no ready replica.
-	if !c.ours {
-		// The cache may lag an AccessReady that has just turned True, and no change of status would wake this pass again before credentialRetry.
-		if !accessReady(c.cp) {
-			if err := live.Conditions(ctx, r.Reader, c.cp, lodiav1alpha1.ConditionAccessReady); err != nil {
-				return ctrl.Result{}, err
-			}
-		}
-		if !accessReady(c.cp) {
-			return r.retry(ctx, c, lodiav1alpha1.ReasonWaitingForAccess, "AccessReady is not True")
-		}
+	if !c.ours && !accessReady(c.cp) {
+		return r.retry(ctx, c, lodiav1alpha1.ReasonWaitingForAccess, "AccessReady is not True")
 	}
 	if c.tenant, err = r.clientOf(key, kubeconfig.Data[lodiav1alpha1.KubeconfigKey]); err != nil {
 		return ctrl.Result{}, err
 	}
 
-	if !controllerutil.ContainsFinalizer(cc, lodiav1alpha1.ComponentCredentialFinalizer) {
-		if err := r.setFinalizer(ctx, cc, true); err != nil {
-			return ctrl.Result{}, err
-		}
+	if err := r.setFinalizer(ctx, cc, true); err != nil {
+		return ctrl.Result{}, err
 	}
 	if err := c.apply(ctx); err != nil {
 		return ctrl.Result{}, err
@@ -294,6 +293,9 @@ func (r *ComponentCredentialReconciler) input(ctx context.Context, cp *lodiav1al
 }
 
 func (r *ComponentCredentialReconciler) setFinalizer(ctx context.Context, cc *lodiav1alpha1.ComponentCredential, held bool) error {
+	if controllerutil.ContainsFinalizer(cc, lodiav1alpha1.ComponentCredentialFinalizer) == held {
+		return nil
+	}
 	patch := client.MergeFromWithOptions(cc.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	if held {
 		controllerutil.AddFinalizer(cc, lodiav1alpha1.ComponentCredentialFinalizer)

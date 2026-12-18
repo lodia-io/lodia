@@ -50,8 +50,8 @@ Decided 2026-12-18.
   A watch lasts until the server ends it ([get.go](https://github.com/kubernetes/apiserver/blob/v0.37.4/pkg/endpoints/handlers/get.go#L272-L278)), an exec until it ends; lowering `access` ends none either.
 - A leaked `ClusterAdmin` token is a compromised cluster, since what it did outlives it.
 - A stopped operator ends no component for six days, or at least half a tenant's cap.
-- The reconciler wakes on a change of generation alone, so a tenant whose `AccessReady` alternates sets nothing.
-  A credential made before `AccessReady` is True gets its token up to a minute after it.
+- `AccessReady` turning True wakes only a credential that has not reached the tenant yet, and none before the release.
+  So a tenant that makes it alternate brings no more tokens or writes.
 - Each renewal costs a pass of PKI, which every Secret its `ControlPlane` controls wakes.
 - A restore that kept the source's identity would have to decide adoption again.
 
