@@ -1352,6 +1352,8 @@ const rejoin = "a token from kubeadm token create, then kubeadm reset and kubead
 
 const refusedUntilRejoined = "is refused until it joins again, by " + rejoin + "; while those are most of the nodes"
 
+const approvalOff = "the controller manager's or the platform's own, until nothing trusts the old client CA and the requests to kubernetes.io/kube-apiserver-client-kubelet filed meanwhile are deleted"
+
 func revoking(s *lodiav1alpha1.CredentialRotationSpec) {
 	s.KubeletCertificates = lodiav1alpha1.KubeletCertificatesRevoke
 }
@@ -1369,6 +1371,9 @@ func TestARevokingRotationCertifiesNothingAndTheOldSignersLeaveWithTheOldCA(t *t
 	if string(s.next.Data["rotation-kubelet-certificates"]) != "Revoke" {
 		t.Fatalf("the staged Secret records %q", s.next.Data["rotation-kubelet-certificates"])
 	}
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing); !strings.Contains(message, "turn the approval of kubelet certificates off before the promotion, "+approvalOff) {
+		t.Errorf("Preparing says %q, want the approval off", message)
+	}
 	before := reductionOf(t, cp)
 	p := promoted(t, r, clock, cp, s)
 	if got := reductionOf(t, cp); got != before {
@@ -1382,8 +1387,8 @@ func TestARevokingRotationCertifiesNothingAndTheOldSignersLeaveWithTheOldCA(t *t
 			t.Errorf("the %s holds the first signer certified by the new client CA", name)
 		}
 	}
-	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared); !strings.Contains(message, "set spec.health.holdControllerManager to false before then") || !strings.Contains(message, refusedUntilRejoined) {
-		t.Errorf("Prepared says %q, want the way back and the hold's step", message)
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared); !strings.Contains(message, "set spec.health.holdControllerManager to false before then") || !strings.Contains(message, refusedUntilRejoined) || !strings.Contains(message, approvalOff) {
+		t.Errorf("Prepared says %q, want the way back, the hold's step and the approval off", message)
 	}
 	clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
 	reconcileOnce(t, r, cp)
@@ -1397,8 +1402,8 @@ func TestARevokingRotationCertifiesNothingAndTheOldSignersLeaveWithTheOldCA(t *t
 	if moved == before {
 		t.Fatal("the old client CA left and the bundle's stamp stayed")
 	}
-	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.Contains(message, "set spec.health.holdControllerManager to false if it is not") || !strings.Contains(message, refusedUntilRejoined) {
-		t.Errorf("Completing says %q, want the way back and the hold's step", message)
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.Contains(message, "set spec.health.holdControllerManager to false if it is not") || !strings.Contains(message, refusedUntilRejoined) || !strings.Contains(message, approvalOff) {
+		t.Errorf("Completing says %q, want the way back, the hold's step and the approval off", message)
 	}
 	clock.SetTime(clock.Now().Add(time.Hour))
 	reconcileOnce(t, r, cp)
@@ -1411,8 +1416,8 @@ func TestARevokingRotationCertifiesNothingAndTheOldSignersLeaveWithTheOldCA(t *t
 	}
 	setPublished(t, cp, stampOf(stamp.Add(time.Second)))
 	reconcileOnce(t, r, cp)
-	if message := readyMessage(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted); !strings.Contains(message, "joins again by "+rejoin+", and spec.health.holdControllerManager goes back to true") {
-		t.Errorf("Completed says %q, want the way back and the hold's end", message)
+	if message := readyMessage(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted); !strings.Contains(message, "delete the requests to kubernetes.io/kube-apiserver-client-kubelet filed while it was trusted before the approval of kubelet certificates is on again; every node whose certificate one of them signed joins again by "+rejoin+", and spec.health.holdControllerManager goes back to true") {
+		t.Errorf("Completed says %q, want the requests deleted before the approval, the way back and the hold's end", message)
 	}
 }
 
@@ -1425,8 +1430,8 @@ func TestARevokingRotationNoObjectDrivesNamesTheHoldsStep(t *testing.T) {
 	}
 	pass(t, r, clock, cp)
 	c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
-	if c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "no CredentialRotation drives") || !strings.Contains(c.Message, "set spec.health.holdControllerManager to false before then") || !strings.Contains(c.Message, refusedUntilRejoined) {
-		t.Errorf("CertificatesReady is %s: %s, want the rotation that nothing drives, the way back and the hold's step", c.Status, c.Message)
+	if c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "no CredentialRotation drives") || !strings.Contains(c.Message, "set spec.health.holdControllerManager to false before then") || !strings.Contains(c.Message, refusedUntilRejoined) || !strings.Contains(c.Message, approvalOff) {
+		t.Errorf("CertificatesReady is %s: %s, want the rotation that nothing drives, the way back, the hold's step and the approval off", c.Status, c.Message)
 	}
 }
 
