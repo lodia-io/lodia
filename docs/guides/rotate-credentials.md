@@ -90,6 +90,8 @@ If the kubelet signer or a node's certificate leaked, the certificates of every 
     kubectl --kubeconfig prod-eu.kubeconfig delete csr --field-selector spec.signerName=kubernetes.io/kube-apiserver-client-kubelet
     ```
 
+    If a machine was stolen, delete its Node now: until its pods are gone, their tokens work, for up to a year.
+
     Then turn the approval back on, run `kubeadm reset` on every node and [join it](join-nodes.md) with a new token.
 
 6. Set `holdControllerManager` back.
