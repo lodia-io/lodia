@@ -67,6 +67,7 @@ Set `spec.health.holdControllerManager: false` to let it go on, and back to `tru
 
 Stop approving its requests, delete its Node, and delete every join token that the machine may still hold.
 Its access ends with its certificate.
+If its Node came back meanwhile, delete it again then: until its pods are gone, their tokens work, for up to a year.
 
 To cut it off at once, refuse it inside the cluster:
 

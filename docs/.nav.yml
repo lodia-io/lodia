@@ -11,7 +11,7 @@ nav:
   - Guides:
       - Create a cluster: guides/create.md
       - Join nodes: guides/join-nodes.md
-      - Give people access: guides/access.md
+      - Give people and components access: guides/access.md
       - Sign in with OIDC: guides/oidc.md
       - Upgrade Kubernetes: guides/upgrade-kubernetes.md
       - Back up a cluster: guides/backup.md

@@ -29,7 +29,7 @@ Count the pods of a cluster that is changing, not of one at rest:
 | `services.loadbalancers`, with that endpoint | 2 | 2 |
 
 Add one pod for the daily [trial restore](../concepts/rehearsed-restores.md), one for every `Backup` in progress, and two for every API server beyond the default.
-Volumes that stayed after a deleted cluster count, too.
+Volumes that stayed after a deleted cluster count, too, and so do the pods of [components](../guides/access.md#for-a-component) that you run there.
 
 A quota on CPU or memory refuses pods that name no request or limit, and etcd-druid's jobs leave some out.
 Put a LimitRange beside it, with a default memory limit of at least 3 GiB:
@@ -62,6 +62,7 @@ By default a control plane's pods reach each other, every public address, and an
 etcd's pods also reach any address, a private one too, at the ports of the management cluster's API.
 The pods that copy a `Backup` and rehearse a restore reach the bucket as etcd's do, and only the latter reach the cluster's etcd.
 Nothing else that is private is open.
+Lodia limits no pod of yours: give each component that you run there a policy like [the example's](../examples/componentcredential.yaml).
 To allow more, set it in the chart's values.
 It holds for all clusters, whoever edits them, so keep it narrow:
 

@@ -1,5 +1,5 @@
 ---
-description: "Runbook: the CA key of a hosted Kubernetes cluster is missing or unreadable. Put it back from a copy, or get it from the cluster."
+description: "Runbook: the CA key of a hosted Kubernetes cluster is missing or unreadable, or Lodia is down and you need a kubeconfig."
 ---
 
 # A CA key is lost
@@ -94,7 +94,9 @@ An empty one would reach the running pods, too, and take the place of the last c
 To start the container once more, give it another name than `read`, in every line: under the old one the command does nothing.
 
 If no pod runs, make a new `sa-keys`.
-Every ServiceAccount token stops working, pods get new ones within a day, and others have to be asked for again:
+Every ServiceAccount token stops working.
+Pods get new ones within a day, and Lodia replaces those of [components](../guides/access.md#for-a-component) within ten minutes.
+Others have to be asked for again:
 
 ```sh
 openssl genrsa -out signing.key 2048
@@ -153,6 +155,9 @@ The kubeconfigs that people have already work until they expire, and only a [rot
 
 This takes certificates out of the running cluster, one by one.
 [The long form](https://github.com/lodia-io/lodia/blob/f419d9db/docs/operations.md#a-ca-key-or-a-tenants-key-is-lost) of this page has every step.
+Where it reads the Secret `<cp>-admin-kubeconfig`, which is gone, read `<cp>-lodia-kubeconfig`.
+That one calls the cluster's Service, so run `kubectl -n team-a port-forward service/prod-eu-kube-apiserver 6443:443` beside it.
+Then add `--server https://127.0.0.1:6443` to each call of the cluster's API.
 If your nodes can join again, replacing the cluster with a `Backup` is simpler.
 
 ## When the operator is down

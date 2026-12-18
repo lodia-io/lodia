@@ -46,7 +46,7 @@ It limits what it reads from a cluster, and gives a cluster no way into the mana
   The API server alone is open to everybody, since it is the endpoint.
 - Its containers run without root, on a read-only disk.
   etcd's pods are an exception for now, so a namespace can enforce Pod Security `baseline` but not `restricted`.
-- People get [kubeconfigs that expire](../guides/access.md).
+- People get [kubeconfigs that expire](../guides/access.md), and if one leaks, a [rotation](../guides/rotate-credentials.md) ends them all.
 - Secrets are encrypted in each cluster's etcd, with a key that never goes into the bucket.
   Only `encryption.provider: identity` turns that off.
 - Without signing in, one can read a cluster's address, its CA and whether it is healthy, and nothing else.

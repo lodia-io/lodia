@@ -34,6 +34,8 @@ kubectl -n team-a get events --field-selector type=Warning
     kubectl -n team-a logs <pod> -c kube-apiserver --previous
     ```
 
+- **`ContainerCreating`**, for a component of yours beside the cluster: its [credential](../guides/access.md#for-a-component) has no token yet.
+  `kubectl -n team-a get componentcredentials` says why.
 - **`OOMKilled`**: [raise the memory limit](../guides/components.md#memory-and-cpu), or it will come back.
 - **An API server in `Init`** for up to a minute: that is normal.
   It waits for the agents on the nodes to connect.

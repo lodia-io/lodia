@@ -54,6 +54,7 @@ Lodia is alpha, and [its API may still change](roadmap.md): do not build product
 
 - **From Kamaji:** control planes as ordinary workloads, and nodes that join with `kubeadm`.
 - **From Gardener:** etcd-druid with its continuous backups, maintenance windows, staged rotations, one address for many clusters by SNI, and the idea of a watchdog for nodes that are cut off.
+  Its token requestor is the model for [a component's credential](guides/access.md#for-a-component).
 - **From HyperShift:** a Deployment for each component, and its rules for keeping tenants apart.
 - **From KKP:** backups and restores as objects.
 - **From Cluster API:** the contract that Lodia's own provider implements.

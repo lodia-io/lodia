@@ -8,7 +8,7 @@ To try Lodia on one machine, [start on kind](../getting-started.md) instead.
 
 ## What the management cluster needs
 
-- **Kubernetes 1.35 or newer**, with its default feature gates and nothing else in it.
+- **Kubernetes 1.35 or newer**, with its default feature gates, and nothing in it but [what serves your clusters](../concepts/security.md#what-you-have-to-do).
   Lodia can read [every Secret](../concepts/security.md) there.
   One Lodia looks after the whole cluster.
 - **Secrets encrypted at rest.**
@@ -97,6 +97,7 @@ Now [add a bucket](backups.md), and [create a cluster](../guides/create.md).
 
 `helm uninstall` takes Lodia away and leaves the CRDs and your clusters.
 The clusters go on running, but nothing renews their certificates, and nothing guards them against an accidental deletion.
+The tokens of [components](../guides/access.md#for-a-component) end within a week.
 With the chart go the public keys for [workload identity](../guides/workload-identity.md), so pods lose their roles in the clouds.
 
 To be rid of the clusters, too, [delete them](../guides/delete.md) first: without Lodia a deletion never ends.

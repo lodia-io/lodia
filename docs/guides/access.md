@@ -2,7 +2,7 @@
 description: "Get a kubeconfig for a hosted cluster: short-lived ones for people through KubeconfigRequest, and a token for each component."
 ---
 
-# Give people access
+# Give people and components access
 
 ## A kubeconfig for an hour
 
@@ -33,6 +33,8 @@ name=$(kubectl config view --kubeconfig=$cluster.kubeconfig -o jsonpath='{.users
 kubectl config set-credentials "$name" --client-key=$cluster.key --embed-certs --kubeconfig=$cluster.kubeconfig
 kubectl get nodes --kubeconfig=$cluster.kubeconfig
 ```
+
+If nobody answers the request because Lodia is down, [sign a kubeconfig yourself](../runbooks/ca-key.md#when-the-operator-is-down).
 
 This asks for `ClusterAdmin`, which is not the default.
 Set `access` to the level you need:
@@ -80,7 +82,7 @@ The kubeconfig comes without a key, and the user adds theirs, so the backend nev
 
 ## For a component
 
-A component hosted beside the cluster, such as Cluster API or a cloud controller, gets a ServiceAccount of its own in the cluster.
+A component hosted beside the cluster, such as Cluster API, a cloud controller or a CSI controller, gets a ServiceAccount of its own in the cluster.
 Name the cluster, a dot and the component:
 
 ```yaml
@@ -95,16 +97,24 @@ spec:
 
 Lodia makes `kube-system/lodia-ccm` in the cluster, bound to `cluster-admin` by `access: ClusterAdmin`.
 Without `access` it binds nothing, and the cluster's own RBAC decides.
-The Secret `prod-eu.ccm.kubeconfig` holds a token for seven days, which Lodia replaces each day:
+The Secret `prod-eu.ccm.kubeconfig` holds a token for seven days, or less if the cluster allows less, which Lodia replaces each day or sooner:
 
 | Key | For |
 |---|---|
-| `kubeconfig` | a pod in `team-a` that mounts the Secret, and reads each new token by itself |
+| `kubeconfig` | a pod in `team-a` that mounts the whole Secret, since it names the files `token` and `ca.crt` beside it; the pod reads each new token by itself |
 | `value` | a reader through the API: read it again on a 401 |
 
 Make the credential once the cluster's `AccessReady` is True, and its token is there at once; one made with a new cluster gets it up to a minute after `AccessReady`.
-A [restored cluster](replace.md) gets none until you release it.
+Until then, a pod that mounts the Secret stays in `ContainerCreating`.
+A [restored cluster](replace.md) gets none until you release it and the old one is gone.
+To see that the token is there:
+
+```sh
+kubectl -n team-a wait componentcredential/prod-eu.ccm --for=condition=Ready --timeout=2m
+```
+
 Deleting the credential deletes the ServiceAccount, and its token is refused within ten seconds, though a watch it opened goes on.
+If the token leaked, delete the credential and make it again.
 What a leaked `ClusterAdmin` token did stays: replace the cluster from a `Backup` taken before the leak.
 
 Whoever may write a `ComponentCredential` and `get` its Secret is `cluster-admin` of the cluster.

@@ -137,7 +137,7 @@ fleet: etcd envtest ## the operator against a synthetic fleet of FLEET_TENANTS C
 		go test -count=1 -v -timeout 4h -run '^TestFleet$$' ./test/fleet
 
 .PHONY: getting-started
-getting-started: ## run docs/getting-started.md as its reader does, the page of the newest release, or the tree's with GETTING_STARTED_PAGE=tree: its manifests saved under their names, then its commands in order, with the kind, helm, kubectl and docker of the PATH, on a kind cluster that the page makes and removes; it skips itself while the tree's page installs a release that is not out yet
+getting-started: ## run docs/getting-started.md as its reader does, the page of the newest release, or the tree's with GETTING_STARTED_PAGE=tree: its manifests saved under their names, then its commands in order, with the kind, helm, kubectl, openssl and docker of the PATH, on a kind cluster that the page makes and removes; it skips itself while the tree's page installs a release that is not out yet
 	LODIA_GETTING_STARTED_PAGE=$(GETTING_STARTED_PAGE) go test -count=1 -v -timeout 20m -run '^TestGetStartedRunsAsWritten$$' ./test/gettingstarted
 
 .PHONY: restore-keys
