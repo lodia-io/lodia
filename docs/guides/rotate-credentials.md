@@ -73,13 +73,18 @@ If the kubelet signer leaked, its certificates must go, too:
    Check that `kubectl -n team-a get deployment prod-eu-kube-controller-manager -o yaml | grep csrapproving` finds it, then wait for `kubectl -n team-a rollout status deployment/prod-eu-kube-controller-manager`.
 3. Delete the join tokens of the cluster, or a node that still has one gets a new certificate by itself.
 4. Create the rotation with `gracePeriodSeconds: 0` and `kubeletCertificates: Revoke`.
-5. Once it is `Completed`, delete the requests that waited meanwhile, or the approval approves them when it comes back:
+5. Once it is `Completed`, read the admin kubeconfig again, since the old one stopped working.
+   Delete the requests that waited meanwhile, or the approval approves them when it comes back:
 
     ```sh
+    umask 077
+    kubectl -n team-a get secret prod-eu-admin-kubeconfig \
+      -o jsonpath='{.data.kubeconfig}' | base64 -d > prod-eu.kubeconfig
     kubectl --kubeconfig prod-eu.kubeconfig delete csr --field-selector spec.signerName=kubernetes.io/kube-apiserver-client-kubelet
     ```
 
     Then turn the approval back on, run `kubeadm reset` on every node and [join it](join-nodes.md) with a new token.
+
 6. Set `holdControllerManager` back.
 
 ## Afterwards
