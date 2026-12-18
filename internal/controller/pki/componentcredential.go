@@ -7,8 +7,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -63,6 +65,9 @@ const (
 	credentialRetry   = time.Minute
 	credentialRecheck = 10 * time.Minute
 )
+
+// bearerToken is RFC 6750's b64token, the only token a bearer header carries (https://www.rfc-editor.org/rfc/rfc6750#section-2.1).
+var bearerToken = regexp.MustCompile(`^[-A-Za-z0-9._~+/]+=*$`)
 
 // ComponentCredentialReconciler keeps a token of a component's ServiceAccount in the tenant (docs/decisions/a-credential-per-component.md).
 type ComponentCredentialReconciler struct {
@@ -310,9 +315,12 @@ func (c *credential) do(ctx context.Context, what string, request *rest.Request,
 		return nil, true
 	}
 	logf.FromContext(ctx).Error(err, "the tenant did not take a request", "object", what)
-	if apistatus.Refused(err) {
+	switch {
+	case errors.Is(err, tenantclient.ErrResponseTooLong):
+		c.problems = append(c.problems, fmt.Sprintf("the tenant's answer to %s is longer than %d bytes", what, tenantclient.MaxResponseBytes))
+	case apistatus.Refused(err):
 		c.problems = append(c.problems, what+" "+tenantclient.Refused(err))
-	} else {
+	default:
 		c.unanswered = true
 		c.problems = append(c.problems, what+" is not taken by the tenant's API server")
 	}
@@ -436,6 +444,9 @@ func (c *credential) request(ctx context.Context) ([]byte, error) {
 		return nil, nil
 	case len(issued.token) > maxToken:
 		c.refuse(ctx, fmt.Sprintf("the tenant's answer to %s holds a token of more than %d bytes", what, maxToken), nil)
+		return nil, nil
+	case !bearerToken.MatchString(issued.token):
+		c.refuse(ctx, "the tenant's answer to "+what+" holds a token with a character that a bearer token cannot carry", nil)
 		return nil, nil
 	}
 	c.renewal = c.now.Add(min(max(issued.expiration.Sub(c.now)/2, minRenewal), maxRenewal))

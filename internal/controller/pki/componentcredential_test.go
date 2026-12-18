@@ -481,7 +481,7 @@ func kubeconfigsOf(t *testing.T, s *corev1.Secret) map[string]*rest.Config {
 func TestATokenIsReadBackWholeFromBothKubeconfigs(t *testing.T) {
 	f := newCredentialTenant(t, "cc-quoted")
 	cc := newCredential(t, f.cp, "quoted", "")
-	const odd = "first\nsecond \"quoted\": x"
+	const odd = "~"
 	f.proxy.use(f.proxy.rewriting(tokenRequests, func(status map[string]any) { status["token"] = odd }))
 	f.pass(t, cc)
 	s := credentialSecret(t, cc)
@@ -738,7 +738,8 @@ func TestAReviewThatRefusesEveryTokenCostsOneTokenAPass(t *testing.T) {
 	expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued, "")
 }
 
-func TestATokenOfNoBytesOrOverSixteenKiBOrAnAnswerLodiaCannotReadIsRefused(t *testing.T) {
+func TestATokenOrAnAnswerThatLodiaCannotCarryIsRefused(t *testing.T) {
+	const uncarried = " holds a token with a character that a bearer token cannot carry"
 	for _, c := range []struct {
 		name    string
 		token   any
@@ -746,6 +747,10 @@ func TestATokenOfNoBytesOrOverSixteenKiBOrAnAnswerLodiaCannotReadIsRefused(t *te
 	}{
 		{"empty", "", "the tenant's answer to a token of kube-system/lodia-empty holds an empty token"},
 		{"over", strings.Repeat("a", 16<<10+1), "the tenant's answer to a token of kube-system/lodia-over holds a token of more than 16384 bytes"},
+		{"control", "a\u0080b", "the tenant's answer to a token of kube-system/lodia-control" + uncarried},
+		{"nel", "a\u0085b", "the tenant's answer to a token of kube-system/lodia-nel" + uncarried},
+		{"space", "a b", "the tenant's answer to a token of kube-system/lodia-space" + uncarried},
+		{"long", strings.Repeat("a", 8<<20), "the tenant's answer to a token of kube-system/lodia-long is longer than 8388608 bytes"},
 		{"unreadable", 42, "Lodia cannot read the tenant's answer to a token of kube-system/lodia-unreadable"},
 		{"most", strings.Repeat("a", 16<<10), ""},
 	} {
