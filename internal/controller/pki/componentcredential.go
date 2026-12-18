@@ -127,7 +127,6 @@ func (r *ComponentCredentialReconciler) credentialsOf(ctx context.Context, cp cl
 	return requests
 }
 
-// credential is what one pass over a ComponentCredential found.
 type credential struct {
 	cc             *lodiav1alpha1.ComponentCredential
 	cp             *lodiav1alpha1.ControlPlane
@@ -159,7 +158,6 @@ func (c *credential) identity() string {
 // +kubebuilder:rbac:groups=lodia.io,resources=componentcredentials,verbs=list;watch;patch
 // +kubebuilder:rbac:groups=lodia.io,resources=componentcredentials/status,verbs=patch
 
-// Reconcile takes the steps of "A pass" in docs/decisions/a-credential-per-component.md in order.
 func (r *ComponentCredentialReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	cc := &lodiav1alpha1.ComponentCredential{}
 	if err := r.Get(ctx, req.NamespacedName, cc); err != nil {
@@ -339,7 +337,7 @@ func (c *credential) applyRequest(name string, configuration any) (*rest.Request
 		VersionedParams(&metav1.PatchOptions{FieldManager: componentCredentialFieldManager, Force: new(true)}, metav1.ParameterCodec).Body(body), nil
 }
 
-// apply is step 6: the ServiceAccount, then the binding or its deletion.
+// apply writes the ServiceAccount, then the binding or its deletion.
 func (c *credential) apply(ctx context.Context) error {
 	managed := map[string]string{lodiav1alpha1.ManagedByLabel: lodiav1alpha1.ManagedBy}
 	request, err := c.applyRequest(c.serviceAccount, corev1ac.ServiceAccount(c.serviceAccount, metav1.NamespaceSystem).WithLabels(managed))
@@ -365,7 +363,7 @@ func (c *credential) apply(ctx context.Context) error {
 	return nil
 }
 
-// review is step 7: the stored token, while the tenant takes it and it is not due.
+// review returns the stored token while the tenant takes it and it is not due.
 func (c *credential) review(ctx context.Context) ([]byte, error) {
 	if c.stored == nil || len(c.stored.Data[lodiav1alpha1.TokenKey]) == 0 {
 		return nil, nil
@@ -388,12 +386,11 @@ func (c *credential) review(ctx context.Context) ([]byte, error) {
 		return nil, nil
 	}
 	c.works = works
-	due, err := time.Parse(time.RFC3339, c.stored.Annotations[lodiav1alpha1.TokenRenewalTimeAnnotation])
-	if !*works || err != nil || !due.After(c.now) {
-		return nil, nil
+	if due, err := time.Parse(time.RFC3339, c.stored.Annotations[lodiav1alpha1.TokenRenewalTimeAnnotation]); err == nil && *works && due.After(c.now) {
+		c.renewal = due
+		return token, nil
 	}
-	c.renewal = due
-	return token, nil
+	return nil, nil
 }
 
 func authenticated(data []byte) (*bool, error) {
@@ -416,7 +413,6 @@ func authenticated(data []byte) (*bool, error) {
 	return works, err
 }
 
-// request is step 8.
 func (c *credential) request(ctx context.Context) ([]byte, error) {
 	body, err := json.Marshal(&authenticationv1.TokenRequest{
 		TypeMeta: metav1.TypeMeta{APIVersion: authenticationv1.SchemeGroupVersion.String(), Kind: "TokenRequest"},
@@ -481,7 +477,7 @@ func tokenOf(data []byte) (*issuedToken, error) {
 	return issued, nil
 }
 
-// store is step 9: the Secret, written with the resourceVersion that the pass read, so that a stale read puts no older token back.
+// store writes the Secret with the resourceVersion that the pass read, so that a stale read puts no older token back.
 func (r *ComponentCredentialReconciler) store(ctx context.Context, c *credential, token, ca []byte) error {
 	server := lodiav1alpha1.APIServerServiceURL(c.cp.Namespace, c.cp.Name)
 	mounted, err := certs.TokenKubeconfig(c.cp.Name, server, c.serviceAccount, ca, token, false)

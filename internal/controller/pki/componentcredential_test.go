@@ -4,6 +4,7 @@
 package pki_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/pem"
@@ -353,10 +354,10 @@ func refuseInTenant(t *testing.T, group, resource string, operation admissionreg
 func allowInTenant(t *testing.T, policy string) {
 	t.Helper()
 	ctx := context.Background()
-	if err := tenantAdmin.AdmissionregistrationV1().ValidatingAdmissionPolicyBindings().Delete(ctx, policy, metav1.DeleteOptions{}); client.IgnoreNotFound(err) != nil {
+	if err := client.IgnoreNotFound(tenantAdmin.AdmissionregistrationV1().ValidatingAdmissionPolicyBindings().Delete(ctx, policy, metav1.DeleteOptions{})); err != nil {
 		t.Error(err)
 	}
-	if err := tenantAdmin.AdmissionregistrationV1().ValidatingAdmissionPolicies().Delete(ctx, policy, metav1.DeleteOptions{}); client.IgnoreNotFound(err) != nil {
+	if err := client.IgnoreNotFound(tenantAdmin.AdmissionregistrationV1().ValidatingAdmissionPolicies().Delete(ctx, policy, metav1.DeleteOptions{})); err != nil {
 		t.Error(err)
 	}
 }
@@ -439,7 +440,7 @@ func TestBothKubeconfigsSignInAsTheComponent(t *testing.T) {
 	if !metav1.IsControlledBy(s, f.cp) || s.Labels[lodiav1alpha1.ControlPlaneLabel] != f.cp.Name {
 		t.Errorf("the Secret has owners %+v and labels %v", s.OwnerReferences, s.Labels)
 	}
-	if string(s.Data[lodiav1alpha1.CACertKey]) != string(componentTenant.CAData) {
+	if !bytes.Equal(s.Data[lodiav1alpha1.CACertKey], componentTenant.CAData) {
 		t.Error("ca.crt is not the CA bundle's")
 	}
 	for key, cfg := range kubeconfigsOf(t, s) {
@@ -498,7 +499,7 @@ func TestATokenIsReadBackWholeFromBothKubeconfigs(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if cfg.Host != lodiav1alpha1.APIServerServiceURL(f.cp.Namespace, f.cp.Name) || string(ca) != string(componentTenant.CAData) {
+		if cfg.Host != lodiav1alpha1.APIServerServiceURL(f.cp.Namespace, f.cp.Name) || !bytes.Equal(ca, componentTenant.CAData) {
 			t.Errorf("%s names %s and a CA of %d bytes", key, cfg.Host, len(ca))
 		}
 	}
@@ -984,7 +985,7 @@ func TestASecretNobodyControlsIsAdoptedOnceItsTokenIsReviewed(t *testing.T) {
 
 func deleteCredential(t *testing.T, f *credentialTenant, cc *lodiav1alpha1.ComponentCredential) {
 	t.Helper()
-	if err := k8s.Delete(context.Background(), cc); client.IgnoreNotFound(err) != nil {
+	if err := client.IgnoreNotFound(k8s.Delete(context.Background(), cc)); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, 10*time.Second, func() bool {
@@ -1037,7 +1038,7 @@ func TestAStaleReadPutsNoOlderTokenBack(t *testing.T) {
 	}
 	f.r.Reader = apiReader
 	f.pass(t, cc)
-	if s := credentialSecret(t, cc); string(s.Data[lodiav1alpha1.TokenKey]) != newer || string(s.Data[lodiav1alpha1.CACertKey]) != string(bundle.Data[lodiav1alpha1.CACertKey]) {
+	if s := credentialSecret(t, cc); string(s.Data[lodiav1alpha1.TokenKey]) != newer || !bytes.Equal(s.Data[lodiav1alpha1.CACertKey], bundle.Data[lodiav1alpha1.CACertKey]) {
 		t.Error("a new CA bundle is not written beside the token")
 	}
 }
@@ -1106,7 +1107,7 @@ func TestReadyStaysTrueWhileTheTenantRefusesOrIsSilent(t *testing.T) {
 
 func bindOperatorAgain(t *testing.T) {
 	t.Helper()
-	if _, err := tenantAdmin.RbacV1().ClusterRoleBindings().Create(context.Background(), operatorBinding(), metav1.CreateOptions{}); client.IgnoreAlreadyExists(err) != nil {
+	if _, err := tenantAdmin.RbacV1().ClusterRoleBindings().Create(context.Background(), operatorBinding(), metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
 		t.Fatal(err)
 	}
 }
