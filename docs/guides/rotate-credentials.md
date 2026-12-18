@@ -47,7 +47,7 @@ Only then does the leaked kubeconfig stop working.
 
 You cannot stop a rotation that has started, not even by deleting the object.
 
-Nothing else takes a leaked kubeconfig's power away.
+Nothing else takes a leaked kubeconfig's power away before it expires.
 If you delete its ClusterRoleBinding in the cluster or its Secret, Lodia puts it back.
 
 ## Once a year, without haste
