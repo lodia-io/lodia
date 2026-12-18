@@ -2,7 +2,7 @@
 {{- define "gvDetails" -}}
 {{- $gv := . -}}
 {{- $seen := dict -}}
-{{- range list "ControlPlane" "DatastoreClass" "KubeconfigRequest" "Backup" "CredentialRotation" -}}
+{{- range list "ControlPlane" "DatastoreClass" "KubeconfigRequest" "ComponentCredential" "Backup" "CredentialRotation" -}}
 {{ template "walk" (dict "type" ($gv.TypeForKind .) "seen" $seen) }}
 {{- end -}}
 {{- end -}}

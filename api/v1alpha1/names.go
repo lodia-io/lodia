@@ -101,6 +101,22 @@ func PreUpgradeBackupName(controlPlane, minor string, uid types.UID) string {
 // BackupEncryptionConfigSecretName is "<Backup>.encryption-config": the union of the source's encryption keys when the Backup was sealed, under EncryptionConfigKey, immutable and owned by the Backup, which the backup reconciler writes and PKI copies into each ControlPlane restored from it.
 func BackupEncryptionConfigSecretName(backup string) string { return backup + ".encryption-config" }
 
+// ComponentCredentialSecretName is "<ComponentCredential>.kubeconfig", which PKI writes in the credential's namespace, controlled by its ControlPlane.
+// KubeconfigKey names the API server's Service, with the CA and the token as the files CACertKey and TokenKey beside it, for a pod that mounts the Secret; ValueKey holds the same with both inline, for a reader through the API.
+func ComponentCredentialSecretName(credential string) string { return credential + ".kubeconfig" }
+
+// The keys of a ComponentCredential's Secret beside KubeconfigKey and CACertKey.
+const (
+	ValueKey = "value"
+	TokenKey = "token"
+)
+
+// ComponentServiceAccountName is "lodia-<component>", a ComponentCredential's ServiceAccount in the tenant's kube-system, which PKI writes.
+func ComponentServiceAccountName(component string) string { return "lodia-" + component }
+
+// ComponentClusterRoleBindingName is "lodia:component:<component>", the tenant's ClusterRoleBinding of a ComponentCredential with access ClusterAdmin, which PKI writes.
+func ComponentClusterRoleBindingName(component string) string { return "lodia:component:" + component }
+
 // KubeconfigRequestPolicy names both the ValidatingAdmissionPolicy that decides who may create a KubeconfigRequest and its binding, which the chart writes and the kubeconfig request reconciler of PKI reads.
 const KubeconfigRequestPolicy = "kubeconfigrequests.lodia.io"
 

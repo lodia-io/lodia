@@ -52,6 +52,7 @@ Keep these names free: Lodia takes over a Secret of such a name that nobody owns
 | `<cluster>-ca-bundle` | `ca.crt` | the CA of the cluster's API |
 | `<cluster>-cakey-…`, `<cluster>-sa-keys`, `<cluster>-encryption-config` | | the keys of the cluster: [keep a copy](../operate/ca-keys.md) |
 | `<cluster>-etcd-backup` | as in the class | the credentials of the bucket |
+| `<cluster>.<component>.kubeconfig` | `kubeconfig`, `value`, `token`, `ca.crt` | a component's credential |
 
 The rest are certificates and kubeconfigs of the components.
 Lodia makes them again if they are lost, but leave `<cluster>-etcd-…` alone: an etcd that restarts without them does not start.
@@ -71,6 +72,7 @@ Lodia makes them again if they are lost, but leave `<cluster>-etcd-…` alone: a
 | a `KubeconfigRequest` | `lodia:user:<username>` | `lodia:cluster-admins` with `ClusterAdmin` |
 | a `KubeconfigRequest` for `View` | `lodia:viewer:<username>` | `lodia:viewers` |
 | Lodia | `lodia:operator` | |
+| a `ComponentCredential` | `system:serviceaccount:kube-system:lodia-<component>`, bound by `lodia:component:<component>` with `ClusterAdmin` | `system:serviceaccounts` |
 
 ## Lodia's own marks
 
@@ -81,7 +83,8 @@ Leave these alone, and do not copy them to another object:
 | a `ControlPlane` | the finalizer `lodia.io/datastore` |
 | a `Backup` | the finalizer `lodia.io/restore-source`; `lodia.io/restores`, `lodia.io/sealed-uid` |
 | a `CredentialRotation` | `lodia.io/decided-uid` |
+| a `ComponentCredential` | the finalizer `lodia.io/component-credential` |
 | the Job that rehearses a restore, `backup-<UID>` of a `Backup` and `<cluster>-rehearsal-<minute>` of a cluster | `lodia.io/rehearsal-answer`, `lodia.io/rehearsal-answered`, `lodia.io/rehearsal-words`, `lodia.io/rehearsal-resumed`, and of a cluster's also `lodia.io/rehearsal-place`, `lodia.io/rehearsal-template`, `lodia.io/rehearsal-marked`, `lodia.io/rehearsal-revision`, `lodia.io/rehearsal-credentials` |
 | an `Etcd` and its volumes | `lodia.io/datastore-class`, `lodia.io/datastore-class-generation`, `lodia.io/datastore-class-uid`, `lodia.io/etcd-formed`, `lodia.io/etcd-reconcile-requested` |
 | Deployments and their pods | `lodia.io/operator-revision`, `lodia.io/member-restore-detection-time`, `lodia.io/client-trust-reduction-time` |
-| Secrets | `lodia.io/data-hash`, `lodia.io/client-trust-published-time` |
+| Secrets | `lodia.io/data-hash`, `lodia.io/client-trust-published-time`, `lodia.io/token-renewal-time` |

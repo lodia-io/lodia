@@ -91,6 +91,12 @@ const (
 
 	// RestoreSourceFinalizer, held by the backup reconciler of the Datastore controller, keeps a sealed Backup and its <backup>.encryption-config until every ControlPlane that still needs it, registered on it once its copy is marked as going, has an encryption configuration of its own and a completed restore, or lacks one once those keys are gone, and until its copy in the store is deleted or kept; one deleted before it is Completed waits for its copy alone.
 	RestoreSourceFinalizer = "lodia.io/restore-source"
+
+	// TokenRenewalTimeAnnotation, written by PKI on a ComponentCredential's Secret, is when, RFC 3339 in UTC, the token in it is replaced.
+	TokenRenewalTimeAnnotation = "lodia.io/token-renewal-time"
+
+	// ComponentCredentialFinalizer, held by PKI from its first write in the tenant, keeps a ComponentCredential until its ServiceAccount and binding are deleted there and its Secret in the namespace, or until its ControlPlane is gone.
+	ComponentCredentialFinalizer = "lodia.io/component-credential"
 )
 
 // DataHash is the hex SHA-256 over a Secret's keys in order, each key and its value prefixed by its length.

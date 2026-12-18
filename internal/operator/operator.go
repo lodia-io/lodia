@@ -117,12 +117,13 @@ func Cache(gatewayAPI bool, published DiscoveryConfig) (cache.Options, error) {
 	everything := cache.ByObject{Label: labels.Everything()}
 	byObject := map[client.Object]cache.ByObject{
 		// The pods of rehearsals alone. A cached list of a control plane's other Pods is empty, without an error.
-		&corev1.Pod{}:                       {Label: labels.NewSelector().Add(*labelled, *rehearsals)},
-		&lodiav1alpha1.ControlPlane{}:       everything,
-		&lodiav1alpha1.DatastoreClass{}:     everything,
-		&lodiav1alpha1.KubeconfigRequest{}:  everything,
-		&lodiav1alpha1.Backup{}:             everything,
-		&lodiav1alpha1.CredentialRotation{}: everything,
+		&corev1.Pod{}:                        {Label: labels.NewSelector().Add(*labelled, *rehearsals)},
+		&lodiav1alpha1.ControlPlane{}:        everything,
+		&lodiav1alpha1.DatastoreClass{}:      everything,
+		&lodiav1alpha1.KubeconfigRequest{}:   everything,
+		&lodiav1alpha1.ComponentCredential{}: everything,
+		&lodiav1alpha1.Backup{}:              everything,
+		&lodiav1alpha1.CredentialRotation{}:  everything,
 	}
 	// The cache cannot be built with a kind that is not served.
 	if gatewayAPI {

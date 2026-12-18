@@ -111,6 +111,72 @@ type KubeconfigRequestStatus struct {
 	ExpirationTime *metav1.Time `json:"expirationTime,omitempty"`
 }
 
+// ComponentCredential gives a component that runs beside a ControlPlane, such as Cluster API or a cloud controller, a ServiceAccount of its own in the tenant, kube-system/lodia-<component>.
+// Its name is <ControlPlane>.<component>.
+// Lodia keeps a token of the ServiceAccount in the Secret <name>.kubeconfig, controlled by the ControlPlane, and replaces it each day with one valid for seven days.
+// Deleting the object deletes the ServiceAccount, which ends its tokens.
+// A restored ControlPlane gets no token before its release.
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^[a-z]([-a-z0-9]{0,30}[a-z0-9])?[.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')",message="the name is the ControlPlane's name, a dot and the component's name, a DNS label"
+// +kubebuilder:printcolumn:name="Access",type=string,JSONPath=".spec.access"
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"
+// +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].reason"
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
+type ComponentCredential struct {
+	metav1.TypeMeta `json:",inline"`
+
+	// metadata is the standard object metadata.
+	// +optional
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// spec is what the component may do in the tenant.
+	// +optional
+	Spec ComponentCredentialSpec `json:"spec,omitzero"`
+
+	// status says whether the Secret holds a token that works.
+	// +optional
+	Status ComponentCredentialStatus `json:"status,omitzero"`
+}
+
+// ComponentCredentialList is a list of ComponentCredentials.
+// +kubebuilder:object:root=true
+type ComponentCredentialList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []ComponentCredential `json:"items"`
+}
+
+// ComponentCredentialSpec is what the component may do in the tenant.
+// +kubebuilder:validation:MinProperties=1
+type ComponentCredentialSpec struct {
+	// access is what Lodia binds to the ServiceAccount: ClusterAdmin binds cluster-admin through the ClusterRoleBinding lodia:component:<component>.
+	// Without it Lodia binds nothing and deletes a binding of that name, and the tenant's own RBAC decides.
+	// Lowering it ends no request a token has open, such as a watch.
+	// +optional
+	Access ComponentAccess `json:"access,omitempty"`
+}
+
+// ComponentAccess is what Lodia binds to a component's ServiceAccount in the tenant.
+// +kubebuilder:validation:Enum=ClusterAdmin
+type ComponentAccess string
+
+const (
+	// ComponentAccessClusterAdmin binds the ServiceAccount to cluster-admin.
+	ComponentAccessClusterAdmin ComponentAccess = "ClusterAdmin"
+)
+
+// ComponentCredentialStatus says whether the Secret holds a token that works. The component credential reconciler of the PKI controller writes it.
+// +kubebuilder:validation:MinProperties=1
+type ComponentCredentialStatus struct {
+	// conditions include Ready.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	// +kubebuilder:validation:MaxItems=8
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
 // Backup is a sealed copy of a ControlPlane's etcd in the DatastoreClass's store, from which a new ControlPlane can start, and replace its source.
 // A Job restores the copy, finds the seal in it, and runs the restore's cleanup on it within its bound.
 // A Backup without that answer may be Ready all the same, and then says why it was not rehearsed. It outlives its source.

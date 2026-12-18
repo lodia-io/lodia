@@ -1,5 +1,5 @@
 ---
-description: "Every field of Lodia's objects: ControlPlane, DatastoreClass, Backup, CredentialRotation and KubeconfigRequest."
+description: "Every field of Lodia's objects: ControlPlane, DatastoreClass, Backup, CredentialRotation, KubeconfigRequest and ComponentCredential."
 ---
 
 # API
@@ -983,6 +983,43 @@ KubeconfigRequestStatus is the issued kubeconfig. The kubeconfig request reconci
 | `conditions` | list of [Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) | conditions include Ready. |
 | `kubeconfig` | string, in base64 | Names the public endpoint and the cluster CA bundle and embeds the certificate, in base64 in a manifest. It has no key: whoever holds the key of the request adds it. |
 | `expirationTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The certificate's NotAfter. |
+
+## ComponentCredential
+
+ComponentCredential gives a component that runs beside a ControlPlane, such as Cluster API or a cloud controller, a ServiceAccount of its own in the tenant, kube-system/lodia-&lt;component&gt;.
+Its name is &lt;ControlPlane&gt;.&lt;component&gt;.
+Lodia keeps a token of the ServiceAccount in the Secret &lt;name&gt;.kubeconfig, controlled by the ControlPlane, and replaces it each day with one valid for seven days.
+Deleting the object deletes the ServiceAccount, which ends its tokens.
+A restored ControlPlane gets no token before its release.
+
+| Field | Type | |
+| --- | --- | --- |
+| `spec` | [ComponentCredentialSpec](#componentcredentialspec) | What the component may do in the tenant. |
+| `status` | [ComponentCredentialStatus](#componentcredentialstatus) | Says whether the Secret holds a token that works. |
+
+### ComponentCredentialSpec
+
+ComponentCredentialSpec is what the component may do in the tenant.
+
+| Field | Type | |
+| --- | --- | --- |
+| `access` | [ComponentAccess](#componentaccess) | What Lodia binds to the ServiceAccount: ClusterAdmin binds cluster-admin through the ClusterRoleBinding lodia:component:&lt;component&gt;. Without it Lodia binds nothing and deletes a binding of that name, and the tenant's own RBAC decides. Lowering it ends no request a token has open, such as a watch. One of ClusterAdmin. |
+
+### ComponentAccess
+
+ComponentAccess is what Lodia binds to a component's ServiceAccount in the tenant.
+
+| Value | |
+| --- | --- |
+| `ClusterAdmin` | Binds the ServiceAccount to cluster-admin. |
+
+### ComponentCredentialStatus
+
+ComponentCredentialStatus says whether the Secret holds a token that works. The component credential reconciler of the PKI controller writes it.
+
+| Field | Type | |
+| --- | --- | --- |
+| `conditions` | list of [Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) | conditions include Ready. |
 
 ## Backup
 
