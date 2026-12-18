@@ -56,11 +56,11 @@ func TestAnItemWithNoBlankLineAboveContinuesAList(t *testing.T) {
 
 // intoTheBlockAbove are the list items that the site's Markdown reads as more
 // of the paragraph or block above, where GitHub does not: an item with no
-// blank line above it starts nothing, and continues a list only if one began
-// there with an item at its indent or a lower one.
+// blank line above it continues a list that an item at its indent or a lower
+// one began there, or follows a heading at its indent or a lower one.
 func intoTheBlockAbove(page string) []string {
 	var out []string
-	start, fresh, fenced := -1, true, false
+	start, floor, fresh, fenced := -1, 0, true, false
 	for line := range strings.Lines(page) {
 		text := strings.TrimLeft(strings.TrimRight(line, "\n"), " ")
 		indent := len(strings.TrimRight(line, "\n")) - len(text)
@@ -69,13 +69,16 @@ func intoTheBlockAbove(page string) []string {
 		case fenced:
 			fenced = !fence
 			continue
-		case text == "" || strings.HasPrefix(text, "#"):
-			fresh = true
+		case text == "":
+			fresh, floor = true, 0
+			continue
+		case strings.HasPrefix(text, "#"):
+			fresh, floor = true, indent
 			continue
 		case item.MatchString(text):
-			if fresh {
+			if fresh && indent >= floor {
 				start = indent
-			} else if start < 0 || start > indent {
+			} else if fresh || start < 0 || start > indent {
 				out = append(out, text)
 			}
 		case fresh:
@@ -101,6 +104,10 @@ func TestWhatRunsIntoTheBlockAboveIsFound(t *testing.T) {
 		{"an item after a sentence on the next line", "- One.\n  More.\n- Two.\n", nil},
 		{"a nested list that starts on the next line", "- One:\n    - a;\n    - b.\n- Two.\n", nil},
 		{"a list after a heading", "## Steps\n- a\n- b\n", nil},
+		{"an item after a blank line after a heading inside the item above", "- One:\n\n    ## H\n\n- Two.\n", nil},
+		{"a list after a paragraph after a heading", "## Steps\nText:\n- a\n", []string{"- a"}},
+		{"a list after an indented heading inside a paragraph", "Text\n    # x\n- a\n", []string{"- a"}},
+		{"an item after a heading inside the item above", "1. Run:\n\n    Text\n    # x\n2. Two.\n", []string{"2. Two."}},
 		{"a block of code that holds a list", "```yaml\n- a:\n\n    b: c\n- d\n```\n", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
