@@ -315,7 +315,9 @@ type CredentialRotationSpec struct {
 	GracePeriodSeconds *int64 `json:"gracePeriodSeconds,omitempty"`
 
 	// kubeletCertificates is what becomes of the nodes: Keep, also when absent, and they go on working; or Revoke, and every node that still shows a certificate of an old signer is refused until it joins again.
-	// With Revoke set spec.health.holdControllerManager to false first, since the controller manager signs their new certificates.
+	// With Revoke set the ControlPlane's spec.health.holdControllerManager to false first, since the controller manager signs their new certificates.
+	// Turn the approval of kubelet certificates off too, the controller manager's or the platform's own: while both CAs are trusted, a node with an old certificate would get one of the new signer.
+	// Turn it back on only once the rotation is Completed and the requests to kubernetes.io/kube-apiserver-client-kubelet filed meanwhile are deleted.
 	// It is set only with ClientCA, at creation or never.
 	// +optional
 	KubeletCertificates KubeletCertificates `json:"kubeletCertificates,omitempty"`
