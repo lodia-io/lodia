@@ -347,8 +347,9 @@ func (c *credential) apply(ctx context.Context) error {
 	if c.unanswered {
 		return nil
 	}
+	clusterAdmin := c.cc.Spec != nil && c.cc.Spec.Access == lodiav1alpha1.ComponentAccessClusterAdmin
 	request = c.tenant.Delete().Name(c.binding)
-	if c.cc.Spec.Access == lodiav1alpha1.ComponentAccessClusterAdmin {
+	if clusterAdmin {
 		request, err = c.applyRequest(c.binding, rbacv1ac.ClusterRoleBinding(c.binding).
 			WithLabels(managed).
 			WithSubjects(rbacv1ac.Subject().WithKind(rbacv1.ServiceAccountKind).WithNamespace(metav1.NamespaceSystem).WithName(c.serviceAccount)).
@@ -357,7 +358,7 @@ func (c *credential) apply(ctx context.Context) error {
 			return err
 		}
 	}
-	_, bound := c.do(ctx, "ClusterRoleBinding "+c.binding, request.Prefix("apis", rbacv1.GroupName, "v1").Resource("clusterrolebindings"), c.cc.Spec.Access == "")
+	_, bound := c.do(ctx, "ClusterRoleBinding "+c.binding, request.Prefix("apis", rbacv1.GroupName, "v1").Resource("clusterrolebindings"), !clusterAdmin)
 	c.applied = took && bound
 	return nil
 }

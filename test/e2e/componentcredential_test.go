@@ -31,7 +31,7 @@ const (
 func componentCredential(key client.ObjectKey) *lodiav1alpha1.ComponentCredential {
 	return &lodiav1alpha1.ComponentCredential{
 		ObjectMeta: metav1.ObjectMeta{Name: key.Name + ".e2e", Namespace: key.Namespace},
-		Spec:       lodiav1alpha1.ComponentCredentialSpec{Access: lodiav1alpha1.ComponentAccessClusterAdmin},
+		Spec:       &lodiav1alpha1.ComponentCredentialSpec{Access: lodiav1alpha1.ComponentAccessClusterAdmin},
 	}
 }
 

@@ -232,9 +232,9 @@ func setAccessReady(t *testing.T, cp *lodiav1alpha1.ControlPlane, status metav1.
 
 func newCredential(t *testing.T, cp *lodiav1alpha1.ControlPlane, component string, access lodiav1alpha1.ComponentAccess) *lodiav1alpha1.ComponentCredential {
 	t.Helper()
-	cc := &lodiav1alpha1.ComponentCredential{
-		ObjectMeta: metav1.ObjectMeta{Name: cp.Name + "." + component, Namespace: cp.Namespace},
-		Spec:       lodiav1alpha1.ComponentCredentialSpec{Access: access},
+	cc := &lodiav1alpha1.ComponentCredential{ObjectMeta: metav1.ObjectMeta{Name: cp.Name + "." + component, Namespace: cp.Namespace}}
+	if access != "" {
+		cc.Spec = &lodiav1alpha1.ComponentCredentialSpec{Access: access}
 	}
 	if err := k8s.Create(t.Context(), cc); err != nil {
 		t.Fatal(err)
@@ -374,7 +374,12 @@ func bindingRefused(t *testing.T, name string) func() bool {
 
 func TestAComponentCredentialBindsClusterAdminOrNothing(t *testing.T) {
 	f := newCredentialTenant(t, "cc-levels")
-	cc := newCredential(t, f.cp, "levels", lodiav1alpha1.ComponentAccessClusterAdmin)
+	cc := newCredential(t, f.cp, "levels", "")
+	f.pass(t, cc)
+	if _, binding := inTenant(t, "levels"); binding {
+		t.Fatal("a credential without a spec is bound")
+	}
+	updateCredential(t, cc, lodiav1alpha1.ComponentAccessClusterAdmin)
 	if result := f.pass(t, cc); result.RequeueAfter != 10*time.Minute {
 		t.Errorf("an issued credential comes back in %s, want 10m", result.RequeueAfter)
 	}
@@ -423,7 +428,7 @@ func TestAComponentCredentialBindsClusterAdminOrNothing(t *testing.T) {
 func updateCredential(t *testing.T, cc *lodiav1alpha1.ComponentCredential, access lodiav1alpha1.ComponentAccess) {
 	t.Helper()
 	fresh := freshCredential(t, cc)
-	fresh.Spec.Access = access
+	fresh.Spec = &lodiav1alpha1.ComponentCredentialSpec{Access: access}
 	if err := k8s.Update(t.Context(), fresh); err != nil {
 		t.Fatal(err)
 	}
@@ -603,7 +608,7 @@ func TestACredentialMadeBeforeItsControlPlaneIsIssuedWithinAMinuteOfAccess(t *te
 		t.Fatal(err)
 	}
 	credentialManager(t, namespace, new(atomic.Int64))
-	cc := &lodiav1alpha1.ComponentCredential{ObjectMeta: metav1.ObjectMeta{Name: "dev.early", Namespace: namespace}, Spec: lodiav1alpha1.ComponentCredentialSpec{Access: lodiav1alpha1.ComponentAccessClusterAdmin}}
+	cc := &lodiav1alpha1.ComponentCredential{ObjectMeta: metav1.ObjectMeta{Name: "dev.early", Namespace: namespace}, Spec: &lodiav1alpha1.ComponentCredentialSpec{Access: lodiav1alpha1.ComponentAccessClusterAdmin}}
 	if err := k8s.Create(t.Context(), cc); err != nil {
 		t.Fatal(err)
 	}

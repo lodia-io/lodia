@@ -132,7 +132,7 @@ type ComponentCredential struct {
 
 	// spec is what the component may do in the tenant.
 	// +optional
-	Spec ComponentCredentialSpec `json:"spec,omitzero"`
+	Spec *ComponentCredentialSpec `json:"spec,omitempty"`
 
 	// status says whether the Secret holds a token that works.
 	// +optional
@@ -148,7 +148,6 @@ type ComponentCredentialList struct {
 }
 
 // ComponentCredentialSpec is what the component may do in the tenant.
-// +kubebuilder:validation:MinProperties=1
 type ComponentCredentialSpec struct {
 	// access is what Lodia binds to the ServiceAccount: ClusterAdmin binds cluster-admin through the ClusterRoleBinding lodia:component:<component>.
 	// Without it Lodia binds nothing and deletes a binding of that name, and the tenant's own RBAC decides.

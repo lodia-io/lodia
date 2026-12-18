@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -31,4 +32,23 @@ func TestAComponentCredentialIsNamedAfterItsControlPlaneAndComponent(t *testing.
 			expect(t, k8s.Create(context.Background(), example(t, "componentcredential.yaml", c.name), client.DryRunAll), c.want)
 		})
 	}
+}
+
+func TestAComponentCredentialWithoutAccessIsAdmittedAsAnEmptySpecOrAMergePatch(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	empty := example(t, "componentcredential.yaml", "prod.empty")
+	set(t, empty, map[string]any{}, "spec")
+	expect(t, k8s.Create(context.Background(), empty, client.DryRunAll), "")
+
+	lowered := example(t, "componentcredential.yaml", "prod.lowered")
+	if err := k8s.Create(context.Background(), lowered); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := client.IgnoreNotFound(k8s.Delete(context.Background(), lowered)); err != nil {
+			t.Error(err)
+		}
+	})
+	expect(t, k8s.Patch(context.Background(), lowered, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"access":null}}`))), "")
 }

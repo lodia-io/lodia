@@ -575,7 +575,11 @@ func (in *ComponentCredential) DeepCopyInto(out *ComponentCredential) {
 	*out = *in
 	out.TypeMeta = in.TypeMeta
 	in.ObjectMeta.DeepCopyInto(&out.ObjectMeta)
-	out.Spec = in.Spec
+	if in.Spec != nil {
+		in, out := &in.Spec, &out.Spec
+		*out = new(ComponentCredentialSpec)
+		**out = **in
+	}
 	in.Status.DeepCopyInto(&out.Status)
 }
 
