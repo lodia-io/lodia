@@ -121,7 +121,7 @@ Whoever may write a `ComponentCredential` and `get` its Secret is `cluster-admin
 Grant `get` by name, and never on all Secrets of the namespace: others hold the [credentials of the bucket](../concepts/security.md).
 
 Give the pod what Lodia gives its own: Pod Security `restricted`, `automountServiceAccountToken: false` unless it needs the management cluster's API, and a NetworkPolicy like [the example's](../examples/componentcredential.yaml).
-It lets the pod reach the API server, DNS and its cloud's API alone.
+It lets the pod reach the API server, its cloud's API and any address at port 53, and nothing else.
 Mount the component's own Secret, never Cluster API's `<cluster>-kubeconfig`.
 A component outside the management cluster signs in with [OIDC](oidc.md) instead, since the Service's address does not reach it.
 

@@ -66,7 +66,7 @@ The message of `Ready` says what it waits for.
   Mend that, or annotate the cluster with `lodia.io/keep-snapshots=true`, and the deletion goes on within a minute.
 - **A pod on a lost node** does not end.
   Once the node is really gone, delete the pod with `--grace-period=0 --force`.
-- **A `ComponentCredential`** goes once the cluster's API takes the deletion of its ServiceAccount, or the cluster is gone.
+- **A `ComponentCredential`** goes once the cluster's API takes the deletion of its ServiceAccount and its binding, or the cluster is gone.
 
 Never remove the finalizer `lodia.io/datastore` yourself.
 The volumes and snapshots would stay for good, whatever the class says.
