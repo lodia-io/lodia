@@ -777,7 +777,9 @@ func TestTheOldClientCALeavesFifteenMinutesAfterTheLastKubeconfigVerifiesUnderTh
 	if !readClientCAs(t, cp).ca.Equal(s.staged) {
 		t.Fatal("the staged CA was not promoted")
 	}
-	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing); strings.Contains(message, "approval of kubelet certificates") {
+		t.Errorf("a rotation that keeps the kubelet certificates says %q, want no approval step", message)
+	}
 	clock.SetTime(time.Now().Add(time.Hour))
 	reconcileFails(t, r, cp)
 	if p := readClientCAs(t, cp); len(p.replaced) != 1 || !containsCert(p.bundle, first.ca) {
@@ -924,8 +926,8 @@ func TestDeletingTheObjectAtAnyStageChangesNothing(t *testing.T) {
 					return
 				}
 				reconcileOnce(t, r, cp)
-				if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "no CredentialRotation drives") {
-					t.Errorf("CertificatesReady is %s: %s, want a rotation under way that nothing drives named", c.Status, c.Message)
+				if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "no CredentialRotation drives") || strings.Contains(c.Message, "approval of kubelet certificates") {
+					t.Errorf("CertificatesReady is %s: %s, want a rotation under way that nothing drives named, and no approval step", c.Status, c.Message)
 				}
 			}
 			pass(t, r, clock, cp)
