@@ -27,6 +27,7 @@ It limits what it reads from a cluster, and gives a cluster no way into the mana
   For self-service, put an API of your own in front.
 - **Give nobody the Secrets of a cluster's namespace.**
   They hold its CA keys and the credentials of the bucket, which read and delete the snapshots of every cluster on the same `DatastoreClass`.
+  Whoever may start a pod in that namespace can mount every one of them.
   [Automation](../guides/access.md) gets one Secret by name.
 - **Grant a component's Secret as you would `cluster-admin`.**
   Whoever may write a `ComponentCredential` and `get` its Secret is `cluster-admin` of that cluster.

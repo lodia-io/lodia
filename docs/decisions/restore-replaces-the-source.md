@@ -9,6 +9,7 @@ Decided 2026-10-27.
   A copy beside a living cluster is made with other tools ([Clone a cluster](../guides/clone.md)).
 - **It serves at once, but runs no controller manager, and its components get no [credential](a-credential-per-component.md).**
   Both wait until the owner sets `release: Released` and no `ControlPlane` with the source's UID is left in the namespace; the controller manager also waits for the addons.
+  A component that signs in through `spec.apiServer.authentication.jwt` is not held back, so [the guide](../guides/replace.md) stops it first.
 - **Its identity is new:** PKI makes new CAs and keys, and adopts none that it finds under its names.
   So the old nodes join again.
 - **One etcd transaction unbinds the data before any API server reads it.**

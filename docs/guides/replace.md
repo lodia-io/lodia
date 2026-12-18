@@ -38,6 +38,7 @@ So the new one answers requests, but its controllers wait until the old one is g
     kubectl --kubeconfig prod-eu.kubeconfig get nodes -o yaml > nodes.yaml
     ```
 
+    Stop every component that signs in through `spec.apiServer.authentication.jwt` first, since the release does not hold it back, or leave `authentication.jwt` out of the new cluster until the release.
     Then [delete](delete.md) the old cluster, and add the annotations that you left out.
     If it runs on another management cluster, stop it there: Lodia does not see it.
 

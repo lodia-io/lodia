@@ -12,9 +12,11 @@ Rotate when something has leaked, or before a CA expires.
 
 | What leaked | `credential` | What happens |
 |---|---|---|
-| The admin kubeconfig, or the kubeconfig of a component | `ClientCA` | every copy stops working, the nodes keep working |
+| The admin kubeconfig, or the kubeconfig of a control plane component | `ClientCA` | every copy stops working, the nodes keep working |
 | A kubeconfig from a `KubeconfigRequest` | `KubeconfigRequestCA` | every such kubeconfig of the cluster stops working |
 | The Secret `<cluster>-kubelet-signer` | `ClientCA` with `Revoke` | every node has to [join again](#when-the-nodes-have-to-join-again) |
+
+A component's token ends when you delete its [`ComponentCredential`](access.md#for-a-component), which also says what to do after a `ClusterAdmin` one leaked.
 
 ## A leaked kubeconfig
 

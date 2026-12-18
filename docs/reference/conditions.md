@@ -57,7 +57,7 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 | `LatestGenerationNotObserved` | Lodia is still taking up your last edit. If this stays, look at the condition that the message names. |
 | `Paused` | `spec.paused` is true, so nothing is changed. |
 | `Deleting` | It is being deleted, and the message says [what that waits for](../guides/delete.md#when-the-deletion-hangs). |
-| `Refused` | A quota, a policy or a webhook refuses an object, which the message names. Lodia tries again by itself, and its log has the answer. On `CopyDeleted` the bucket refuses: mend its credentials or its policy. |
+| `Refused` | A quota, a policy or a webhook refuses an object, which the message names. Lodia tries again, and its log has the answer. On `CopyDeleted` the bucket refuses: mend its credentials or its policy. For a `ComponentCredential`, Lodia may refuse the cluster's answer: an empty token, one over 16 KiB or unfit for a bearer header, or an answer too long or unreadable. |
 | `RefusedBeforeHold` | A webhook allows no dry run, so Lodia cannot try a new release of its own. Give the webhook `sideEffects: None` or `NoneOnDryRun`. |
 | `ObjectsControlledElsewhere` | Something else owns an object whose name Lodia needs. Delete it, unless a deleted cluster is just taking it along. |
 | `WaitingForEndpoint` | The cluster has no address yet: see `LoadBalancerReady` or `RoutesReady`. |
@@ -65,8 +65,8 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 | `WaitingForDatastore` | See `DatastoreReady`. |
 | `WaitingForAPIServer` | See `APIServerReady`. |
 | `WaitingForAccess` | See `AccessReady`, or the cluster's API does not answer Lodia. |
-| `WaitingForTarget` | Lodia has not allowed the first start yet. If this stays, `Progressing` names a version that this release does not run. |
-| `WaitingForBackup` | The restore waits for its `Backup`. If the message says there is no such `Backup`, or to restore another, create the cluster again with the right one. |
+| `WaitingForTarget` | Lodia has not allowed the first start yet. If this stays, `Progressing` names a version this release does not run. |
+| `WaitingForBackup` | The restore waits for its `Backup`. If the message says it is missing, or names another, create the cluster again with the right one. |
 | `DatastoreClassNotFound` | The class does not exist, or none is marked as the default. An etcd that runs goes on as it is. |
 | `SecretNotFound` | The Secret with the bucket's credentials is gone. Put it back. |
 | `NoBackupStore` | The class has [no bucket](../install/backups.md), so nothing is saved. |
@@ -107,9 +107,9 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 | `VolumesExist` | Disks that belong to another UID are in the way. If the management cluster was restored, they hold this cluster's data: keep them, and restore [its etcd](../operate/ca-keys.md#the-management-cluster-itself) instead. If they are of an earlier cluster with this name and unneeded, [delete them](../guides/delete.md#what-happens-to-the-data). |
 | `DatastoreClassAmbiguous` | Several classes are marked as the default. Leave the mark on one. |
 | `Restoring` | The `Backup` is being copied in. |
-| `BackupNotFound` | There is no such `Backup` in this namespace. Create the cluster again with the right name. |
+| `BackupNotFound` | No such `Backup` is in this namespace. Create the cluster again with the right name. |
 | `BackupIncompatible` | The version, the address ranges or the quota differ from the `Backup`'s. Create the cluster again as the message says. |
-| `CAPredatesControlPlane` | The cluster's Secrets came back without its data. If all clusters are in this state, restore the management cluster's etcd; for this one alone that would take back every other one too. Create it again from a [`Backup`](../guides/replace.md), or put in [a new CA](../runbooks/ca-key.md#cakey-cluster) to start empty. |
+| `CAPredatesControlPlane` | The cluster's Secrets came back without its data. If all clusters are in this state, restore the management cluster's etcd. Create it again from a [`Backup`](../guides/replace.md), or put in [a new CA](../runbooks/ca-key.md#cakey-cluster) to start empty. |
 
 ## APIServerReady
 
@@ -158,7 +158,7 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 | `ControllerManagerNotLeading` | No controller manager works, so Deployments get no pods. Read its pod's events and log. |
 | `SchedulerNotLeading` | No scheduler works, so new pods stay `Pending`. Read its pod's events and log. |
 | `AwaitingRelease` | The cluster starts from a `Backup` and waits [until you release it](../guides/replace.md#before-you-release-it). The message counts what its controllers will act on. |
-| `SourceExists` | You released it, but the cluster that it replaces still exists. Its controllers start once that one is gone, so [make it safe](../guides/replace.md#before-you-release-it) first, then delete the old one. If you only wanted to look, delete the new one. |
+| `SourceExists` | You released it, but the cluster that it replaces still exists. Its controllers start once that one is gone, so [make it safe](../guides/replace.md#before-you-release-it) first, then delete the old one. |
 | `Held`, `NodesSilent` | [Most nodes are silent](../runbooks/nodes-cut-off.md), and Lodia keeps their pods. |
 | `NotHeld` | The usual state. |
 | `HoldBlocked` | Most nodes are silent, but Lodia could not stop the controller manager. The message says what is in the way. |
