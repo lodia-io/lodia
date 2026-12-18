@@ -64,12 +64,12 @@ func Addons(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.Control
 	return nil
 }
 
-func Credentials(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane, conditionTypes ...string) error {
+func CertificatesNotAfter(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane, conditionTypes ...string) error {
 	current, err := conditions(ctx, reader, cp, conditionTypes)
 	if err != nil {
 		return err
 	}
-	cp.Status.Credentials = current.Status.Credentials
+	cp.Status.CertificatesNotAfter = current.Status.CertificatesNotAfter
 	return nil
 }
 

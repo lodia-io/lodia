@@ -570,7 +570,7 @@ ControlPlaneStatus is what Lodia observed and did.
 | `serviceAccount` | [ServiceAccountStatus](#serviceaccountstatus) | The ServiceAccount issuers the API server accepts. |
 | `addons` | [AddonsStatus](#addonsstatus) | What Tenant last applied in full inside the tenant, and the endpoint the tenant is rendered for. |
 | `endpoint` | [EndpointStatus](#endpointstatus) | Where the control plane is reachable. |
-| `credentials` | [CredentialsStatus](#credentialsstatus) | The Secrets clients need. |
+| `certificatesNotAfter` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The earliest expiry among the certificates PKI's Secrets hold for this ControlPlane, its CAs among them. It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged kubelet signer and a previous etcd generation. |
 | `datastore` | [DatastoreStatus](#datastorestatus) | The store in use. |
 | `snapshots` | [SnapshotLocation](#snapshotlocation) | Where this ControlPlane's continuous snapshots are. The Datastore controller writes it from the Etcd while one exists, and from the target of a restore's copy before that copy starts, keeps it while no Etcd exists, and removes it during the deletion once the prefix is found empty or kept. |
 | `restore` | [RestoreStatus](#restorestatus) | The restore this ControlPlane's data came from. The Datastore controller writes it and keeps it for the ControlPlane's life, with or without a store. |
@@ -723,16 +723,6 @@ AddonsStatus is what Tenant last applied in full inside the tenant, and the endp
 | `version` | string | The Kubernetes version of that render. |
 | `operatorRevision` | string | The operator revision of that render, which the annotation lodia.io/operator-revision on its objects records. |
 | `endpoint` | [EndpointStatus](#endpointstatus) | The status.endpoint that the objects inside the tenant name, cluster-info and kube-proxy's kubeconfig among them; after a move it follows status.endpoint once they are written. |
-
-### CredentialsStatus
-
-CredentialsStatus names the Secrets clients need.
-
-| Field | Type | |
-| --- | --- | --- |
-| `adminKubeconfigSecretRef` | [LocalReference](#localreference) | Names the Secret whose key kubeconfig holds a cluster-admin's kubeconfig. Lodia renews it within the year its certificate lasts, so read it again rather than keep a copy. |
-| `caBundleSecretRef` | [LocalReference](#localreference) | Names the Secret whose key ca.crt holds the CAs a client must trust now. |
-| `notAfter` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The earliest expiry among the certificates PKI's Secrets hold for this ControlPlane, its CAs among them. It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged kubelet signer and a previous etcd generation. |
 
 ### DatastoreStatus
 
@@ -1104,14 +1094,14 @@ Only the grace changes after creation, and only downwards; the whole spec stays 
 | Field | Type | |
 | --- | --- | --- |
 | `controlPlaneRef` **required** | [LocalReference](#localreference) | Names a ControlPlane in this namespace. |
-| `credential` **required** | [RotationCredential](#rotationcredential) | The credential to replace: ClientCA, which ends every copy of the admin kubeconfig and touches the nodes as kubeletCertificates says; or KubeconfigRequestCA, which ends every kubeconfig of a KubeconfigRequest and nothing else. One of ClientCA, KubeconfigRequestCA. |
+| `credential` **required** | [RotationCredential](#rotationcredential) | The credential to replace: ClientCA, which ends every copy of the kubeconfigs of Lodia and of the control plane's components and touches the nodes as kubeletCertificates says; or KubeconfigRequestCA, which ends every kubeconfig of a KubeconfigRequest and nothing else. One of ClientCA, KubeconfigRequestCA. |
 | `requestedBy` **required** | string | The username of whoever asks for the rotation, which the admission policy credentialrotations.lodia.io requires to be the requester's own, who must also be allowed to create controlplanes/credentialrotation for the ControlPlane. |
 | `gracePeriodSeconds` | integer | How long after the rotation's start the old credential stays trusted. With ClientCA and kubeletCertificates Revoke it is at most 30 days, within which the nodes join again one at a time. With KubeconfigRequestCA it is at most a day, since no certificate the request CA signs lives longer. With ClientCA and kubeletCertificates Keep it is 0, since there is nothing that it would wait for. It may only be lowered, which hurries the rotation; the old client CA leaves no sooner than Lodia's own clients run on the new one. Default: `0`. At least 0. At most 2.592e+06. |
 | `kubeletCertificates` | [KubeletCertificates](#kubeletcertificates) | What becomes of the nodes: Keep, also when absent, and they go on working; or Revoke, and every node that still shows a certificate of an old signer is refused until it joins again. With Revoke set the ControlPlane's spec.health.holdControllerManager to false first, since the controller manager signs their new certificates. Turn the approval of kubelet certificates off too, the controller manager's or the platform's own: while both CAs are trusted, a node with an old certificate would get one of the new signer. Turn it back on only once the rotation is Completed and the requests to kubernetes.io/kube-apiserver-client-kubelet filed meanwhile are deleted. It is set only with ClientCA, at creation or never. One of Keep, Revoke. |
 
 ### RotationCredential
 
-RotationCredential is the credential a CredentialRotation replaces: ClientCA is the CA that signs the identities the tenant's API server trusts, the admin kubeconfig and Lodia's own clients among them; KubeconfigRequestCA is the CA that signs the certificates of KubeconfigRequests and nothing else.
+RotationCredential is the credential a CredentialRotation replaces: ClientCA is the CA that signs the certificates of Lodia and of the control plane's components, and the kubelet signer; KubeconfigRequestCA is the CA that signs the certificates of KubeconfigRequests and nothing else.
 
 | Value | |
 | --- | --- |

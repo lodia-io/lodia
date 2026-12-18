@@ -12,7 +12,7 @@ Rotate when something has leaked, or before a CA expires.
 
 | What leaked | `credential` | What happens |
 |---|---|---|
-| The admin kubeconfig, or the kubeconfig of a control plane component | `ClientCA` | every copy stops working, the nodes keep working |
+| The kubeconfig of Lodia or of a control plane component | `ClientCA` | every copy stops working, the nodes keep working |
 | A kubeconfig from a `KubeconfigRequest` | `KubeconfigRequestCA` | every such kubeconfig of the cluster stops working |
 | The Secret `<cluster>-kubelet-signer` | `ClientCA` with `Revoke` | every node has to [join again](#when-the-nodes-have-to-join-again) |
 
@@ -43,7 +43,6 @@ kubectl -n team-a wait credentialrotation/prod-eu-leak-2026-12 --for=condition=R
 
 The client CA takes about half an hour, the other one a few minutes.
 Only then does the leaked kubeconfig stop working.
-Read the admin kubeconfig again: its Secret holds a new one.
 
 You cannot stop a rotation that has started, not even by deleting the object.
 
@@ -78,13 +77,10 @@ If the kubelet signer leaked, its certificates must go, too:
    Check that `kubectl -n team-a get deployment prod-eu-kube-controller-manager -o yaml | grep csrapproving` finds it, then wait for `kubectl -n team-a rollout status deployment/prod-eu-kube-controller-manager`.
 3. Delete the join tokens of the cluster, or a node that still has one gets a new certificate by itself.
 4. Create the rotation with `kubeletCertificates: Revoke`.
-5. Once it is `Completed`, read the admin kubeconfig again, since the old one stopped working.
-   Delete the requests that waited meanwhile, or the approval approves them when it comes back:
+5. Once it is `Completed`, delete the requests that waited meanwhile, or the approval approves them when it comes back.
+   Use a [kubeconfig](access.md) that has `ClusterAdmin`:
 
     ```sh
-    umask 077
-    kubectl -n team-a get secret prod-eu-admin-kubeconfig \
-      -o jsonpath='{.data.kubeconfig}' | base64 -d > prod-eu.kubeconfig
     kubectl --kubeconfig prod-eu.kubeconfig delete csr --field-selector spec.signerName=kubernetes.io/kube-apiserver-client-kubelet
     ```
 

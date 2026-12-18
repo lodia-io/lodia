@@ -145,12 +145,11 @@ func distrustOn(t *testing.T, s *corev1.Secret) time.Time {
 	return at
 }
 
-// kubeconfigLeaves are the certificates of the five kubeconfigs.
 func kubeconfigLeaves(t *testing.T, cp *lodiav1alpha1.ControlPlane) map[string]*x509.Certificate {
 	t.Helper()
 	leaves := map[string]*x509.Certificate{}
 	secrets := secretsOf(t, cp)
-	for _, name := range []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig", "dev-admin-kubeconfig"} {
+	for _, name := range []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"} {
 		leaves[name] = leafOf(t, secrets[name]).Cert
 	}
 	return leaves
@@ -373,7 +372,7 @@ func TestThePromotionWritesTheClientCAThenItsSignerThenDeletesTheStagedSecret(t 
 			t.Errorf("the promotion did %s after %s: %v", order[i-1], order[i], writes)
 		}
 	}
-	for _, kubeconfig := range []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig", "dev-admin-kubeconfig"} {
+	for _, kubeconfig := range []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"} {
 		if at("apply "+kubeconfig) < at("delete dev-cakey-client-next") {
 			t.Errorf("%s was written before the promotion ended: %v", kubeconfig, writes)
 		}
@@ -478,7 +477,7 @@ func TestAHalfDonePromotionWhoseNewKeyIsLostIsFinishedFromTheStagedSecret(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	admin := leafOf(t, secretOf(t, cp, "dev-admin-kubeconfig")).Cert
+	old := leafOf(t, secretOf(t, cp, "dev-lodia-kubeconfig")).Cert
 	stamp := reductionOf(t, cp)
 	o := newRotation(t, cp, "rotate", 3600, revoking)
 	s := staged(t, r, clock, cp, o)
@@ -519,7 +518,7 @@ func TestAHalfDonePromotionWhoseNewKeyIsLostIsFinishedFromTheStagedSecret(t *tes
 			t.Errorf("the bundle holds %v without %s", subjects(after.bundle), name)
 		}
 	}
-	for name, leaf := range map[string]*x509.Certificate{"the old admin kubeconfig": admin, "a node of the first signer": node.Cert} {
+	for name, leaf := range map[string]*x509.Certificate{"Lodia's old kubeconfig": old, "a node of the first signer": node.Cert} {
 		if !slices.ContainsFunc(after.bundle, func(root *x509.Certificate) bool { return certs.Verify(leaf, root, clock.Now()) == nil }) {
 			t.Errorf("%s verifies under nothing the bundle holds: %v", name, subjects(after.bundle))
 		}
@@ -772,7 +771,7 @@ func TestTheOldClientCALeavesFifteenMinutesAfterTheLastKubeconfigVerifiesUnderTh
 	o := newRotation(t, cp, "rotate", 0)
 	s := staged(t, r, clock, cp, o)
 	backdateSecret(t, cp, "dev-client-ca", propagation+2*time.Second)
-	r.Client = failingApply{Client: controller, secret: "dev-admin-kubeconfig"}
+	r.Client = failingApply{Client: controller, secret: "dev-lodia-kubeconfig"}
 	reconcileFails(t, r, cp)
 	if !readClientCAs(t, cp).ca.Equal(s.staged) {
 		t.Fatal("the staged CA was not promoted")
@@ -783,16 +782,16 @@ func TestTheOldClientCALeavesFifteenMinutesAfterTheLastKubeconfigVerifiesUnderTh
 	clock.SetTime(time.Now().Add(time.Hour))
 	reconcileFails(t, r, cp)
 	if p := readClientCAs(t, cp); len(p.replaced) != 1 || !containsCert(p.bundle, first.ca) {
-		t.Fatal("the old client CA left while the admin kubeconfig did not verify under the new one")
+		t.Fatal("the old client CA left while Lodia's kubeconfig did not verify under the new one")
 	}
 	r.Client = controller
 	clock.SetTime(time.Now())
 	reconcileOnce(t, r, cp)
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
-	for _, name := range []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"} {
+	for _, name := range []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig"} {
 		backdateSecret(t, cp, name, time.Hour)
 	}
-	written := appliedAt(t, secretOf(t, cp, "dev-admin-kubeconfig"))
+	written := appliedAt(t, secretOf(t, cp, "dev-lodia-kubeconfig"))
 	clock.SetTime(written.Add(15 * time.Minute))
 	reconcileOnce(t, r, cp)
 	if p := readClientCAs(t, cp); len(p.replaced) != 1 || !containsCert(p.bundle, first.ca) {
@@ -820,7 +819,7 @@ func TestTheFloorCountsFromTheLatestWriteOfAnyKubeconfig(t *testing.T) {
 	clock.SetTime(time.Now())
 	reconcileOnce(t, r, cp)
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
-	for _, name := range []string{"dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig", "dev-admin-kubeconfig"} {
+	for _, name := range []string{"dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"} {
 		backdateSecret(t, cp, name, time.Hour)
 	}
 	written := appliedAt(t, secretOf(t, cp, "dev-konnectivity-kubeconfig"))
@@ -841,7 +840,7 @@ func TestPreparedReadsTheFloorsEndWhereItIsLaterThanTheTimeOnTheSecret(t *testin
 	o := newRotation(t, cp, "rotate", 0)
 	p := promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
 	fresh := expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
-	floor := appliedAt(t, secretOf(t, cp, "dev-admin-kubeconfig")).Add(15 * time.Minute)
+	floor := appliedAt(t, secretOf(t, cp, "dev-lodia-kubeconfig")).Add(15 * time.Minute)
 	if !floor.After(distrustOn(t, p.key)) {
 		t.Fatalf("the floor's end %s is not after the time on the Secret %s", floor, distrustOn(t, p.key))
 	}
@@ -1021,7 +1020,7 @@ func TestNoRotationIsStagedBesideOneUnderWay(t *testing.T) {
 
 func TestStagedClientCAIsLeftOutOfNotAfter(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-not-after")
-	want := freshControlPlane(t, cp).Status.Credentials.NotAfter.Time
+	want := freshControlPlane(t, cp).Status.CertificatesNotAfter.Time
 	newRotation(t, cp, "rotate", 0)
 	r.CALifetime = 30 * time.Minute
 	pass(t, r, clock, cp)

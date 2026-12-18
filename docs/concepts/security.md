@@ -28,7 +28,7 @@ It limits what it reads from a cluster, and gives a cluster no way into the mana
 - **Give nobody the Secrets of a cluster's namespace.**
   They hold its CA keys and the credentials of the bucket, which read and delete the snapshots of every cluster on the same `DatastoreClass`.
   Whoever may start a pod in that namespace can mount every one of them.
-  [Automation](../guides/access.md) gets one Secret by name.
+  [A component](../guides/access.md#for-a-component) gets one Secret by name.
 - **Grant a component's Secret as you would `cluster-admin`.**
   Whoever may write a `ComponentCredential` and `get` its Secret is `cluster-admin` of that cluster.
   Cluster API's copy, `<cluster>-kubeconfig`, is such a Secret.
@@ -46,8 +46,6 @@ It limits what it reads from a cluster, and gives a cluster no way into the mana
   The API server alone is open to everybody, since it is the endpoint.
 - Its containers run without root, on a read-only disk.
   etcd's pods are an exception for now, so a namespace can enforce Pod Security `baseline` but not `restricted`.
-- The admin kubeconfig is not in `system:masters`.
-  Its power is an ordinary role binding, and a [rotation](../guides/rotate-credentials.md) ends every copy of it.
 - People get [kubeconfigs that expire](../guides/access.md).
 - Secrets are encrypted in each cluster's etcd, with a key that never goes into the bucket.
   Only `encryption.provider: identity` turns that off.

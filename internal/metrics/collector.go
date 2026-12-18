@@ -83,7 +83,7 @@ var (
 		"status.kubernetes.upgrade.startTime, labelled with its step: when the version change in progress started.",
 		"step")
 	certificatesExpiration = perControlPlane("lodia_controlplane_certificates_expiration_timestamp_seconds",
-		"status.credentials.notAfter: the earliest expiry among the certificates PKI's Secrets hold for the ControlPlane, its CAs among them. It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged kubelet signer and a previous etcd generation.")
+		"status.certificatesNotAfter: the earliest expiry among the certificates PKI's Secrets hold for the ControlPlane, its CAs among them. It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged kubelet signer and a previous etcd generation.")
 	endOfSupport = perControlPlane("lodia_controlplane_kubernetes_end_of_support_timestamp_seconds",
 		"The end-of-support date, at 00:00 UTC, that the version table gives the minor of status.kubernetes.version; absent while the version is absent and for a minor outside the table.")
 	nodesSilent = perControlPlane("lodia_controlplane_nodes_silent",
@@ -284,8 +284,8 @@ func (c *Collector) collect(ch chan<- prometheus.Metric, cp *lodiav1alpha1.Contr
 	if k := status.Kubernetes; k != nil && k.Upgrade != (lodiav1alpha1.UpgradeStatus{}) {
 		emit(upgradeStart, seconds(k.Upgrade.StartTime), string(k.Upgrade.Step))
 	}
-	if c := status.Credentials; c != nil && c.NotAfter != nil {
-		emit(certificatesExpiration, seconds(*c.NotAfter))
+	if t := status.CertificatesNotAfter; t != nil {
+		emit(certificatesExpiration, seconds(*t))
 	}
 }
 

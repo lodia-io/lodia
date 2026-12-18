@@ -481,7 +481,7 @@ func (t *tenant) departs(ca *x509.Certificate, q request) bool {
 // drained is the time after which no such client is left, and false while a kubeconfig is still of the old CA.
 func (t *tenant) drained(ca *x509.Certificate) (time.Time, bool) {
 	var end time.Time
-	for _, k := range t.kubeconfigs() {
+	for _, k := range kubeconfigs {
 		s := t.existing[t.secret(k.secret)]
 		pem := data(s, lodiav1alpha1.TLSCertKey)
 		if k.embed {

@@ -39,12 +39,12 @@ var writtenBy = map[string][]string{
 
 func fields(status *lodiav1alpha1.ControlPlaneStatus) map[string]any {
 	return map[string]any{
-		"pki credentials":      status.Credentials,
-		"workloads endpoint":   status.Endpoint,
-		"workloads components": status.Components,
-		"tenant addons":        status.Addons,
-		"datastore datastore":  status.Datastore,
-		"lifecycle target":     status.Target,
+		"pki certificatesNotAfter": status.CertificatesNotAfter,
+		"workloads endpoint":       status.Endpoint,
+		"workloads components":     status.Components,
+		"tenant addons":            status.Addons,
+		"datastore datastore":      status.Datastore,
+		"lifecycle target":         status.Target,
 	}
 }
 

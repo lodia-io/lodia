@@ -360,7 +360,7 @@ type CredentialRotationSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="controlPlaneRef cannot change"
 	ControlPlaneRef LocalReference `json:"controlPlaneRef,omitzero"`
 
-	// credential is the credential to replace: ClientCA, which ends every copy of the admin kubeconfig and touches the nodes as kubeletCertificates says; or KubeconfigRequestCA, which ends every kubeconfig of a KubeconfigRequest and nothing else.
+	// credential is the credential to replace: ClientCA, which ends every copy of the kubeconfigs of Lodia and of the control plane's components and touches the nodes as kubeletCertificates says; or KubeconfigRequestCA, which ends every kubeconfig of a KubeconfigRequest and nothing else.
 	// +required
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="credential cannot change"
 	Credential RotationCredential `json:"credential,omitempty"`
@@ -393,7 +393,7 @@ type CredentialRotationSpec struct {
 	KubeletCertificates KubeletCertificates `json:"kubeletCertificates,omitempty"`
 }
 
-// RotationCredential is the credential a CredentialRotation replaces: ClientCA is the CA that signs the identities the tenant's API server trusts, the admin kubeconfig and Lodia's own clients among them; KubeconfigRequestCA is the CA that signs the certificates of KubeconfigRequests and nothing else.
+// RotationCredential is the credential a CredentialRotation replaces: ClientCA is the CA that signs the certificates of Lodia and of the control plane's components, and the kubelet signer; KubeconfigRequestCA is the CA that signs the certificates of KubeconfigRequests and nothing else.
 // +kubebuilder:validation:Enum=ClientCA;KubeconfigRequestCA
 type RotationCredential string
 

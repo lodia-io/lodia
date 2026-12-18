@@ -776,9 +776,10 @@ type ControlPlaneStatus struct {
 	// +optional
 	Endpoint EndpointStatus `json:"endpoint,omitzero"`
 
-	// credentials are the Secrets clients need.
+	// certificatesNotAfter is the earliest expiry among the certificates PKI's Secrets hold for this ControlPlane, its CAs among them.
+	// It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged kubelet signer and a previous etcd generation.
 	// +optional
-	Credentials *CredentialsStatus `json:"credentials,omitempty"`
+	CertificatesNotAfter *metav1.Time `json:"certificatesNotAfter,omitempty"`
 
 	// datastore is the store in use.
 	// +optional
@@ -1006,23 +1007,6 @@ type HostPort struct {
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=65535
 	Port int32 `json:"port,omitempty"`
-}
-
-// CredentialsStatus names the Secrets clients need.
-type CredentialsStatus struct {
-	// adminKubeconfigSecretRef names the Secret whose key kubeconfig holds a cluster-admin's kubeconfig.
-	// Lodia renews it within the year its certificate lasts, so read it again rather than keep a copy.
-	// +optional
-	AdminKubeconfigSecretRef LocalReference `json:"adminKubeconfigSecretRef,omitzero"`
-
-	// caBundleSecretRef names the Secret whose key ca.crt holds the CAs a client must trust now.
-	// +optional
-	CABundleSecretRef LocalReference `json:"caBundleSecretRef,omitzero"`
-
-	// notAfter is the earliest expiry among the certificates PKI's Secrets hold for this ControlPlane, its CAs among them.
-	// It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged kubelet signer and a previous etcd generation.
-	// +optional
-	NotAfter *metav1.Time `json:"notAfter,omitempty"`
 }
 
 // DatastoreStatus is the store the API server uses. The Datastore controller writes it whole once the store exists.

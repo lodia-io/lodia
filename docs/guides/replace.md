@@ -24,14 +24,12 @@ So the new one answers requests, but its controllers wait until the old one is g
     Leave `spec.apiServer.authentication.jwt` out until the release, since the release does not hold back the components that sign in through it.
     Or stop them before the new cluster holds the endpoint.
 
-2. Look at it, through a port-forward, since the old cluster may still hold the endpoint:
+2. Get a [kubeconfig](access.md#a-kubeconfig-for-an-hour) with `cluster=prod-eu-2`, and with `expirationSeconds: 86400`, since it has to last until the end.
+   Its last command fails while the old cluster holds the endpoint, so look at the new one through a port-forward:
 
     ```sh
-    umask 077
-    kubectl -n team-a get secret prod-eu-2-admin-kubeconfig \
-      -o jsonpath='{.data.kubeconfig}' | base64 -d > new.kubeconfig
     kubectl -n team-a port-forward service/prod-eu-2-kube-apiserver 6443:443 &
-    new() { kubectl --kubeconfig new.kubeconfig --server https://127.0.0.1:6443 "$@"; }
+    new() { kubectl --kubeconfig prod-eu-2.kubeconfig --server https://127.0.0.1:6443 "$@"; }
     new get namespaces
     ```
 

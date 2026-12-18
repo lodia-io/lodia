@@ -119,7 +119,7 @@ func TestALoadBalancerControlPlaneWaitsForItsEndpoint(t *testing.T) {
 	})
 	expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer)
 	secrets := secretsOf(t, cp)
-	for _, name := range []string{"dev-apiserver-serving", "dev-konnectivity-server", "dev-admin-kubeconfig"} {
+	for _, name := range []string{"dev-apiserver-serving", "dev-konnectivity-server"} {
 		if secrets[name] != nil {
 			t.Errorf("%s issued before the endpoint is known", name)
 		}
@@ -161,10 +161,6 @@ func TestALoadBalancerControlPlaneWaitsForItsEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, 30*time.Second, trusted(parseTLS(t, lost).Cert))
-	creds := fresh.Status.Credentials
-	if creds == nil || creds.AdminKubeconfigSecretRef.Name != "dev-admin-kubeconfig" || creds.CABundleSecretRef.Name != "dev-ca-bundle" {
-		t.Errorf("status.credentials is %+v", creds)
-	}
 
 	secrets = secretsOf(t, cp)
 	rows := secretTable(cp.Name)
@@ -255,7 +251,6 @@ func TestEveryCertificateVerifiesAgainstItsCA(t *testing.T) {
 		{"dev-konnectivity-kubeconfig", clientCA, "system:konnectivity-server", nil, nil, nil, clientAuth, false},
 		{"dev-controller-manager-kubeconfig", clientCA, "system:kube-controller-manager", nil, nil, nil, clientAuth, false},
 		{"dev-scheduler-kubeconfig", clientCA, "system:kube-scheduler", nil, nil, nil, clientAuth, false},
-		{"dev-admin-kubeconfig", clientCA, "kubernetes-admin", []string{"lodia:cluster-admins"}, nil, nil, clientAuth, false},
 		{"dev-lodia-kubeconfig", clientCA, "lodia:operator", nil, nil, nil, clientAuth, false},
 		{"dev-etcd-server-1", etcd, n, nil, slices.Concat([]string{n + "-local"}, forms(n+"-client", "*."+n+"-peer"), []string{"localhost"}), []string{"127.0.0.1"}, serverClientAuth, false},
 		{"dev-etcd-peer-1", etcd, n + "-peer", nil, forms(n+"-peer", "*."+n+"-peer"), nil, serverClientAuth, false},
@@ -356,14 +351,13 @@ func TestEveryCertificateVerifiesAgainstItsCA(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, k := range []struct {
-		secret, server, user string
-		embed                bool
+		secret, user string
+		embed        bool
 	}{
-		{"dev-konnectivity-kubeconfig", internal, "system:konnectivity-server", false},
-		{"dev-controller-manager-kubeconfig", internal, "system:kube-controller-manager", false},
-		{"dev-scheduler-kubeconfig", internal, "system:kube-scheduler", false},
-		{"dev-lodia-kubeconfig", internal, "lodia:operator", true},
-		{"dev-admin-kubeconfig", "https://" + endpointHost + ":443", "kubernetes-admin", true},
+		{"dev-konnectivity-kubeconfig", "system:konnectivity-server", false},
+		{"dev-controller-manager-kubeconfig", "system:kube-controller-manager", false},
+		{"dev-scheduler-kubeconfig", "system:kube-scheduler", false},
+		{"dev-lodia-kubeconfig", "lodia:operator", true},
 	} {
 		s := secrets[k.secret]
 		raw, err := clientcmd.Load(s.Data[lodiav1alpha1.KubeconfigKey])
@@ -375,8 +369,8 @@ func TestEveryCertificateVerifiesAgainstItsCA(t *testing.T) {
 			t.Fatalf("%s has no current context", k.secret)
 		}
 		clusterInfo, user := raw.Clusters[context.Cluster], raw.AuthInfos[context.AuthInfo]
-		if clusterInfo.Server != k.server || context.AuthInfo != k.user {
-			t.Errorf("%s dials %s as %s, want %s as %s", k.secret, clusterInfo.Server, context.AuthInfo, k.server, k.user)
+		if clusterInfo.Server != internal || context.AuthInfo != k.user {
+			t.Errorf("%s dials %s as %s, want %s as %s", k.secret, clusterInfo.Server, context.AuthInfo, internal, k.user)
 		}
 		if k.embed {
 			if !bytes.Equal(clusterInfo.CertificateAuthorityData, clusterPEM) || user.ClientCertificateData == nil || user.ClientKeyData == nil {
@@ -509,7 +503,7 @@ func TestAMovedEndpointReissuesExactlyWhatNamesIt(t *testing.T) {
 			changed = append(changed, name)
 		}
 	}
-	if want := []string{"dev-admin-kubeconfig", "dev-apiserver-serving", "dev-konnectivity-server"}; !slices.Equal(changed, want) {
+	if want := []string{"dev-apiserver-serving", "dev-konnectivity-server"}; !slices.Equal(changed, want) {
 		t.Errorf("a moved endpoint changed %v, want exactly %v", changed, want)
 	}
 	secrets := secretsOf(t, cp)
@@ -517,13 +511,6 @@ func TestAMovedEndpointReissuesExactlyWhatNamesIt(t *testing.T) {
 		if c := parseTLS(t, secrets[name]); !slices.ContainsFunc(c.Cert.IPAddresses, func(ip net.IP) bool { return ip.String() == moved }) {
 			t.Errorf("%s does not name %s", name, moved)
 		}
-	}
-	raw, err := clientcmd.Load(secrets["dev-admin-kubeconfig"].Data[lodiav1alpha1.KubeconfigKey])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if server := raw.Clusters[cp.Name].Server; server != "https://"+moved+":443" {
-		t.Errorf("the admin kubeconfig dials %s", server)
 	}
 }
 
@@ -844,7 +831,6 @@ func secretTable(cp string) []secretRow {
 		{cp + "-konnectivity-kubeconfig", corev1.SecretTypeOpaque, files, nil, false},
 		{cp + "-controller-manager-kubeconfig", corev1.SecretTypeOpaque, files, nil, false},
 		{cp + "-scheduler-kubeconfig", corev1.SecretTypeOpaque, files, nil, false},
-		{cp + "-admin-kubeconfig", corev1.SecretTypeOpaque, []string{lodiav1alpha1.KubeconfigKey}, nil, false},
 		{cp + "-lodia-kubeconfig", corev1.SecretTypeOpaque, []string{lodiav1alpha1.KubeconfigKey}, nil, false},
 		{cp + "-sa-keys", corev1.SecretTypeOpaque, []string{lodiav1alpha1.SigningKeyKey}, nil, false},
 		{cp + "-encryption-config", corev1.SecretTypeOpaque, []string{lodiav1alpha1.EncryptionConfigKey}, nil, false},
@@ -984,7 +970,7 @@ func TestAGatewayControlPlaneWaitsForItsEndpoint(t *testing.T) {
 	reconcile(t, newReconciler(time.Hour), cp)
 	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint)
 	secrets := secretsOf(t, cp)
-	for _, name := range []string{"dev-apiserver-serving", "dev-konnectivity-server", "dev-admin-kubeconfig", "dev-tunnel-serving"} {
+	for _, name := range []string{"dev-apiserver-serving", "dev-konnectivity-server", "dev-tunnel-serving"} {
 		if secrets[name] != nil {
 			t.Errorf("%s issued from spec.endpoint.gateway before status.endpoint", name)
 		}

@@ -20,7 +20,6 @@ import (
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -120,7 +119,6 @@ func TestASecretAnotherOwnerKeepsBlocksEveryWrite(t *testing.T) {
 			if err := k8s.Create(ctx, held); err != nil {
 				t.Fatal(err)
 			}
-			credentials := freshControlPlane(t, cp).Status.Credentials
 
 			down := newReconciler(time.Hour)
 			down.Reader = failingRead{Reader: apiReader, read: "the ControlPlane"}
@@ -143,9 +141,6 @@ func TestASecretAnotherOwnerKeepsBlocksEveryWrite(t *testing.T) {
 			}
 			if result.RequeueAfter != c.requeue {
 				t.Errorf("requeue after %s, want %s", result.RequeueAfter, c.requeue)
-			}
-			if fresh := freshControlPlane(t, cp).Status.Credentials; fresh == nil || fresh.AdminKubeconfigSecretRef != credentials.AdminKubeconfigSecretRef || fresh.CABundleSecretRef != credentials.CABundleSecretRef {
-				t.Errorf("status.credentials moved from %+v to %+v", credentials, fresh)
 			}
 
 			if err := k8s.Delete(ctx, held); err != nil {
@@ -576,16 +571,16 @@ func namespaceSecrets(t *testing.T, namespace string) map[string]string {
 	return versions
 }
 
-func TestABlockedPassOnAStaleCacheLeavesTheCredentialsAsTheServerHoldsThem(t *testing.T) {
+func TestABlockedPassOnAStaleCacheLeavesCertificatesNotAfterAsTheServerHoldsIt(t *testing.T) {
 	ctx := t.Context()
 	r := newReconciler(time.Hour)
-	cp := controlPlane(t, "pki-credentials-stale")
+	cp := controlPlane(t, "pki-not-after-stale")
 	publishEndpoint(t, cp)
 	stale := freshControlPlane(t, cp)
 	reconcile(t, r, cp)
-	credentials := freshControlPlane(t, cp).Status.Credentials
-	if credentials == nil || credentials.AdminKubeconfigSecretRef == (lodiav1alpha1.LocalReference{}) || credentials.CABundleSecretRef == (lodiav1alpha1.LocalReference{}) {
-		t.Fatalf("a full pass left status.credentials %+v", credentials)
+	notAfter := freshControlPlane(t, cp).Status.CertificatesNotAfter
+	if notAfter == nil {
+		t.Fatal("a full pass wrote no status.certificatesNotAfter")
 	}
 
 	old := secretsOf(t, cp)["dev-front-proxy-client"]
@@ -607,8 +602,8 @@ func TestABlockedPassOnAStaleCacheLeavesTheCredentialsAsTheServerHoldsThem(t *te
 	if got := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); got.Reason != lodiav1alpha1.ReasonSecretsControlledElsewhere {
 		t.Fatalf("CertificatesReady is %s: %s", got.Reason, got.Message)
 	}
-	if fresh := freshControlPlane(t, cp).Status.Credentials; !equality.Semantic.DeepEqual(fresh, credentials) {
-		t.Errorf("a blocked pass on a cache older than the last write left status.credentials %+v, want the server's %+v", fresh, credentials)
+	if fresh := freshControlPlane(t, cp).Status.CertificatesNotAfter; !fresh.Equal(notAfter) {
+		t.Errorf("a blocked pass on a cache older than the last write left status.certificatesNotAfter %v, want the server's %v", fresh, notAfter)
 	}
 }
 
