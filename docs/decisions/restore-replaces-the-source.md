@@ -48,5 +48,6 @@ Decided 2026-10-27.
 
 - `internal/controller/datastore/restore.go` — the checks and the snapshot.
 - `internal/restore/cleanup.go` — the clean-up, which `make restore-keys` runs on the API server of every minor.
-- `internal/controller/workloads/workloads.go` — `release` and `ran`, held by `TestTheReleaseWaitsForAddonsAppliedAtItsGenerationAndHoldsForGood`.
+- `internal/restore/restore.go` — `Unreleased`, what a restored tenant waits for before it acts outside itself.
+- `internal/controller/workloads/workloads.go` — `release`, which adds the addons to it, and `ran`, held by `TestTheReleaseWaitsForAddonsAppliedAtItsGenerationAndHoldsForGood`.
 - `test/e2e/restore_test.go` — `TestRestoreGate`.

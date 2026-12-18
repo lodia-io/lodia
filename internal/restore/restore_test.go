@@ -4,6 +4,7 @@
 package restore_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -84,6 +85,45 @@ func TestTheSourceIsFoundByItsUID(t *testing.T) {
 				t.Fatalf("source %s/%s (UID %s), want none", got.Namespace, got.Name, got.UID)
 			case c.want != "" && (got == nil || got.UID != c.want):
 				t.Fatalf("source %+v, want UID %s", got, c.want)
+			}
+		})
+	}
+}
+
+func TestUnreleasedNamesEachWaitOfARestore(t *testing.T) {
+	source := &lodiav1alpha1.UIDReference{Name: "a", UID: sourceUID}
+	restoring := func(release lodiav1alpha1.RestoreRelease, completed bool) *lodiav1alpha1.ControlPlane {
+		ref := source
+		if !completed {
+			ref = nil
+		}
+		cp := controlPlane("b", restoredUID, ref)
+		cp.Spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "a-1"}, Release: release}
+		return cp
+	}
+	exists := "ControlPlane a (UID " + string(sourceUID) + "), the Backup's source, exists"
+	for _, c := range []struct {
+		name    string
+		cp      *lodiav1alpha1.ControlPlane
+		objects []client.Object
+		want    []string
+	}{
+		{"no restore", controlPlane("b", restoredUID, nil), []client.Object{controlPlane("a", sourceUID, nil)}, nil},
+		{"pending and not complete", restoring(lodiav1alpha1.RestorePending, false), []client.Object{controlPlane("a", sourceUID, nil)},
+			[]string{"spec.restoreFrom.release is Pending", "the restore is not complete"}},
+		{"released and not complete", restoring(lodiav1alpha1.RestoreReleased, false), nil, []string{"the restore is not complete"}},
+		{"pending beside its source", restoring(lodiav1alpha1.RestorePending, true), []client.Object{controlPlane("a", sourceUID, nil)},
+			[]string{"spec.restoreFrom.release is Pending", exists}},
+		{"released beside its source", restoring(lodiav1alpha1.RestoreReleased, true), []client.Object{controlPlane("a", sourceUID, nil)}, []string{exists}},
+		{"released with its source gone", restoring(lodiav1alpha1.RestoreReleased, true), []client.Object{controlPlane("a", againUID, nil)}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := restore.Unreleased(t.Context(), reader(t, c.objects...), c.cp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("Unreleased says %q, want %q", got, c.want)
 			}
 		})
 	}
