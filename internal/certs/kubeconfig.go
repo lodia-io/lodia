@@ -13,14 +13,27 @@ import (
 )
 
 func Kubeconfig(cluster, server, user string, ca, cert, key []byte, embed bool) ([]byte, error) {
-	c := clientcmdapi.NewCluster()
-	c.Server = server
-	u := clientcmdapi.NewAuthInfo()
+	c, u := clientcmdapi.NewCluster(), clientcmdapi.NewAuthInfo()
 	if embed {
 		c.CertificateAuthorityData, u.ClientCertificateData, u.ClientKeyData = ca, cert, key
 	} else {
 		c.CertificateAuthority, u.ClientCertificate, u.ClientKey = lodiav1alpha1.CACertKey, lodiav1alpha1.TLSCertKey, lodiav1alpha1.TLSPrivateKeyKey
 	}
+	return write(cluster, server, user, c, u)
+}
+
+func TokenKubeconfig(cluster, server, user string, ca, token []byte, embed bool) ([]byte, error) {
+	c, u := clientcmdapi.NewCluster(), clientcmdapi.NewAuthInfo()
+	if embed {
+		c.CertificateAuthorityData, u.Token = ca, string(token)
+	} else {
+		c.CertificateAuthority, u.TokenFile = lodiav1alpha1.CACertKey, lodiav1alpha1.TokenKey
+	}
+	return write(cluster, server, user, c, u)
+}
+
+func write(cluster, server, user string, c *clientcmdapi.Cluster, u *clientcmdapi.AuthInfo) ([]byte, error) {
+	c.Server = server
 	context := user + "@" + cluster
 	cfg := clientcmdapi.NewConfig()
 	cfg.Clusters[cluster] = c

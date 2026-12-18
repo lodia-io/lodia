@@ -52,12 +52,16 @@ rules:
 - apiGroups:
   - lodia.io
   resources:
-  - controlplanes/finalizers
+  - componentcredentials
+  - credentialrotations
   verbs:
-  - update
+  - list
+  - patch
+  - watch
 - apiGroups:
   - lodia.io
   resources:
+  - componentcredentials/status
   - controlplanes/status
   - credentialrotations/status
   - kubeconfigrequests/status
@@ -66,11 +70,9 @@ rules:
 - apiGroups:
   - lodia.io
   resources:
-  - credentialrotations
+  - controlplanes/finalizers
   verbs:
-  - list
-  - patch
-  - watch
+  - update
 - apiGroups:
   - lodia.io
   resources:
