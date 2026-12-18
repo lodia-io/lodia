@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	certificatesv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -779,6 +780,9 @@ func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rota
 		if len(t.replacedBy(t.existing[t.name("cakey-"+clientCA)], left.staged.Cert)) == 0 {
 			status.ready.Message += "; nothing of the old client CA is kept, since it expired or no valid certificate of it is known: " + rejoining("it anchored", "before the promotion")
 		}
+		if left.request.revoke {
+			status.ready.Message += "; " + approvalOff("before the promotion")
+		}
 	case len(left.replaced) > 0:
 		ca := t.cas[clientCA].Cert
 		status.start = at(ca.NotBefore.Add(certs.Backdate))
@@ -786,6 +790,9 @@ func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rota
 		if !moved {
 			status.ready.Reason = lodiav1alpha1.ReasonPreparing
 			status.ready.Message = fmt.Sprintf("the new client CA %s is the client CA; Lodia's kubeconfigs move to it", ca.Subject.CommonName)
+			if left.request.revoke {
+				status.ready.Message += "; " + approvalOff("if it is not")
+			}
 			break
 		}
 		distrust := later(left.request.distrust, end)
@@ -793,7 +800,7 @@ func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rota
 		status.ready.Reason = lodiav1alpha1.ReasonPrepared
 		status.ready.Message = fmt.Sprintf("everything Lodia issues is of the new client CA %s; both CAs are trusted until %s", ca.Subject.CommonName, distrust.UTC().Format(time.RFC3339))
 		if left.request.revoke {
-			status.ready.Message += ", when the old kubelet signers leave with the old CA: " + rejoining("one of them signed", "before then")
+			status.ready.Message += ", when the old kubelet signers leave with the old CA: " + rejoining("one of them signed", "before then") + "; " + approvalOff("if it is not")
 		}
 	default:
 		status.start = at(t.cas[clientCA].Cert.NotBefore.Add(certs.Backdate))
@@ -807,7 +814,7 @@ func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rota
 			status.completion = at(published)
 			status.ready = metav1.Condition{Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted, Message: "nothing trusts the old client CA; kubelet certificates issued before work until their kubelets renew them, thirty days at most"}
 			if left.request.revoke {
-				status.ready.Message = "nothing trusts the old client CA or the kubelet signers it signed; every node whose certificate one of them signed joins again by " + rejoin + ", and spec.health.holdControllerManager goes back to true once they have"
+				status.ready.Message = "nothing trusts the old client CA or the kubelet signers it signed; delete the requests to " + certificatesv1.KubeAPIServerClientKubeletSignerName + " filed while it was trusted before the approval of kubelet certificates is on again; every node whose certificate one of them signed joins again by " + rejoin + ", and spec.health.holdControllerManager goes back to true once they have"
 			}
 			break
 		}
@@ -818,7 +825,7 @@ func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rota
 		status.ready.Reason = lodiav1alpha1.ReasonCompleting
 		status.ready.Message = "the old client CA " + gone + "; " + t.checkState()
 		if left.request.revoke {
-			status.ready.Message = "the old client CA " + gone + with + " the old kubelet signers: " + rejoining("one of them signed", "if it is not") + "; " + t.checkState()
+			status.ready.Message = "the old client CA " + gone + with + " the old kubelet signers: " + rejoining("one of them signed", "if it is not") + "; " + approvalOff("if it is not") + "; " + t.checkState()
 		}
 	}
 	return status
@@ -900,6 +907,10 @@ func rejoining(which, when string) string {
 	return "every node whose certificate " + which + " is refused until it joins again, by " + rejoin + "; while those are most of the nodes Health holds the controller manager, which signs the certificates of the nodes that join, so set spec.health.holdControllerManager to false " + when + ", and back to true once they have joined"
 }
 
+func approvalOff(when string) string {
+	return "turn the approval of kubelet certificates off " + when + ", the controller manager's or the platform's own, until nothing trusts the old client CA and the requests to " + certificatesv1.KubeAPIServerClientKubeletSignerName + " filed meanwhile are deleted: while the old client CA is trusted beside the new kubelet signer, a node with an old certificate gets one of the new signer"
+}
+
 func (t *tenant) checkState() string {
 	if t.check != "" {
 		return t.check
@@ -972,7 +983,7 @@ func (t *tenant) rotationNote() string {
 		what, carriers := t.carriers(rot)
 		note.WriteString("; a rotation of " + what + " is under way that no CredentialRotation drives: it runs to its end from " + strings.Join(carriers, " and "))
 		if t.rotated(rot).request.revoke {
-			note.WriteString(", and the old kubelet signers leave with the old CA: " + rejoining("one of them signed", "before then"))
+			note.WriteString(", and the old kubelet signers leave with the old CA: " + rejoining("one of them signed", "before then") + "; " + approvalOff("if it is not"))
 		}
 	}
 	return note.String()

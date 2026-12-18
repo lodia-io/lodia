@@ -42,6 +42,7 @@ kubectl --kubeconfig prod-eu.kubeconfig get nodes
 
     If only the first port is open, the node joins, but `logs`, `exec` and webhooks do not work.
     `curl -k https://<the endpoint>/readyz` on the machine should print `ok`.
+
 - **A kubelet** that is not newer than the cluster, and at most three minor versions older.
 - **Names that resolve.**
   With an endpoint that has a name, the node's own DNS has to know it.

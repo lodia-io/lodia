@@ -35,6 +35,7 @@ Two working members of three are enough.
     ```
 
     On a management cluster older than 1.37, also delete the pods that still run with the old limit.
+
 - **`Pending`:** their events say what they wait for.
 - **One disk is gone for good:** delete the claim and the pod of its member `<n>`, and of no other.
   The member starts on a new disk and fills up from the other two.
