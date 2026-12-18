@@ -13,10 +13,11 @@ PKI replaces a kubelet signer in three passes:
 It does so by itself, at two thirds of a signer's life or when one is lost.
 
 A `CredentialRotation` replaces [the client CA](a-ca-for-each-purpose.md) in the same three passes, with a kubelet signer of the new CA's own beside it.
-Then both CAs are trusted until the grace that was asked for is over, and at least until the last kubeconfig that PKI wrote is fifteen minutes old.
+Then both CAs are trusted until the last kubeconfig that PKI wrote is fifteen minutes old.
 
 The nodes keep working, since the new CA certifies the old kubelet signers for another 30 days.
 With `kubeletCertificates: Revoke` it does not, and every node that still shows a certificate of an old signer has to join again.
+Only such a rotation may ask for a grace, of up to 30 days, for which both CAs stay trusted.
 
 A new request CA signs as soon as the bundle holds it, and the old ones leave at the end of the grace.
 No other rotation is built.
@@ -30,6 +31,7 @@ No other rotation is built.
 - A kubelet shows its certificate until it expires ([certificate_manager.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/client-go/util/certificate/certificate_manager.go#L392-L400)), after 30 days at most, and gets no other one while it is refused.
   So the old signers have to outlive their CA.
 - Lodia's own clients take up a new kubeconfig within fifteen minutes, and until then they need the old CA.
+  But for the nodes nobody else has a certificate of the client CA, so without `Revoke` a grace would wait for nothing.
 
 ## Rejected
 

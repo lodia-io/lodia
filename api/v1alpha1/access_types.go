@@ -351,8 +351,9 @@ type CredentialRotationList struct {
 // CredentialRotationSpec is which credential of which ControlPlane is replaced, who asked, and how long the old credential stays trusted.
 // Only the grace changes after creation, and only downwards; the whole spec stays as it is once Ready is True or its reason is Completing, ControlPlaneNotFound, PolicyNotEnforced, RecordLost or RotationInProgress.
 // +kubebuilder:validation:XValidation:rule="has(self.kubeletCertificates) == has(oldSelf.kubeletCertificates) && (!has(self.kubeletCertificates) || self.kubeletCertificates == oldSelf.kubeletCertificates)",message="kubeletCertificates cannot be set, unset or changed after creation"
-// +kubebuilder:validation:XValidation:rule="!has(self.credential) || self.credential != 'KubeconfigRequestCA' || !has(self.gracePeriodSeconds) || self.gracePeriodSeconds <= 86400",message="gracePeriodSeconds is at most 86400 for KubeconfigRequestCA, since no certificate the request CA signs lives longer"
+// +kubebuilder:validation:XValidation:rule="!has(self.credential) || self.credential != 'KubeconfigRequestCA' || self.gracePeriodSeconds <= 86400",message="gracePeriodSeconds is at most 86400 for KubeconfigRequestCA, since no certificate the request CA signs lives longer"
 // +kubebuilder:validation:XValidation:rule="!has(self.kubeletCertificates) || has(self.credential) && self.credential == 'ClientCA'",message="kubeletCertificates is set only with ClientCA"
+// +kubebuilder:validation:XValidation:rule="self.gracePeriodSeconds == 0 || has(self.credential) && self.credential == 'KubeconfigRequestCA' || has(self.kubeletCertificates) && self.kubeletCertificates == 'Revoke'",message="gracePeriodSeconds is above 0 only with KubeconfigRequestCA, or with ClientCA and kubeletCertificates Revoke"
 type CredentialRotationSpec struct {
 	// controlPlaneRef names a ControlPlane in this namespace.
 	// +required
@@ -371,9 +372,13 @@ type CredentialRotationSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="requestedBy cannot change"
 	RequestedBy string `json:"requestedBy,omitempty"`
 
-	// gracePeriodSeconds is how long after the rotation's start the old credential stays trusted: 0 to 30 days, and at most a day for KubeconfigRequestCA, since no certificate the request CA signs lives longer.
+	// gracePeriodSeconds is how long after the rotation's start the old credential stays trusted.
+	// With ClientCA and kubeletCertificates Revoke it is at most 30 days, within which the nodes join again one at a time.
+	// With KubeconfigRequestCA it is at most a day, since no certificate the request CA signs lives longer.
+	// With ClientCA and kubeletCertificates Keep it is 0, since there is nothing that it would wait for.
 	// It may only be lowered, which hurries the rotation; the old client CA leaves no sooner than Lodia's own clients run on the new one.
-	// +required
+	// +optional
+	// +kubebuilder:default=0
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=2592000
 	// +kubebuilder:validation:XValidation:rule="self <= oldSelf",message="gracePeriodSeconds can only be lowered"

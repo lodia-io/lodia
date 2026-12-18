@@ -30,7 +30,6 @@ spec:
   controlPlaneRef: {name: prod-eu}
   credential: ClientCA
   requestedBy: alice
-  gracePeriodSeconds: 0
 ```
 
 `requestedBy` is your own name in the management cluster, the one that `kubectl auth whoami` prints.
@@ -53,15 +52,19 @@ If you delete its ClusterRoleBinding in the cluster or its Secret, Lodia puts it
 
 ## Once a year, without haste
 
-Give it a grace period, here of a week:
+The same rotation replaces the client CA, and no node notices.
+
+To give every node a new certificate, too, revoke the old ones after a grace period, here of a week:
 
 ```yaml
 spec:
   credential: ClientCA
+  kubeletCertificates: Revoke
   gracePeriodSeconds: 604800
 ```
 
-Both CAs are trusted meanwhile, so people and automation have time to take the new kubeconfig.
+Once it is `Prepared`, both CAs are trusted until the week is over, so the nodes can [join again](join-nodes.md) one at a time.
+One that has not by then is cut off until it does.
 You can lower the period later, but not raise it.
 
 ## When the nodes have to join again
@@ -74,7 +77,7 @@ If the kubelet signer leaked, its certificates must go, too:
    While both CAs are trusted, a node with an old certificate would get one of the new signer by itself.
    Check that `kubectl -n team-a get deployment prod-eu-kube-controller-manager -o yaml | grep csrapproving` finds it, then wait for `kubectl -n team-a rollout status deployment/prod-eu-kube-controller-manager`.
 3. Delete the join tokens of the cluster, or a node that still has one gets a new certificate by itself.
-4. Create the rotation with `gracePeriodSeconds: 0` and `kubeletCertificates: Revoke`.
+4. Create the rotation with `kubeletCertificates: Revoke`.
 5. Once it is `Completed`, read the admin kubeconfig again, since the old one stopped working.
    Delete the requests that waited meanwhile, or the approval approves them when it comes back:
 

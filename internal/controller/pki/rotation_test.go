@@ -436,7 +436,7 @@ func TestAHalfDonePromotionThatFindsTheBundleGoneKeepsTheSignerInUse(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			o := newRotation(t, cp, "rotate", 3600, func(s *lodiav1alpha1.CredentialRotationSpec) { s.KubeletCertificates = way })
+			o := newRotation(t, cp, "rotate", 0, func(s *lodiav1alpha1.CredentialRotationSpec) { s.KubeletCertificates = way })
 			s := staged(t, r, clock, cp, o)
 			backdateSecret(t, cp, "dev-client-ca", propagation+2*time.Second)
 			r.Client = failingApply{Client: controller, secret: "dev-kubelet-signer"}
@@ -480,7 +480,7 @@ func TestAHalfDonePromotionWhoseNewKeyIsLostIsFinishedFromTheStagedSecret(t *tes
 	}
 	admin := leafOf(t, secretOf(t, cp, "dev-admin-kubeconfig")).Cert
 	stamp := reductionOf(t, cp)
-	o := newRotation(t, cp, "rotate", 3600)
+	o := newRotation(t, cp, "rotate", 3600, revoking)
 	s := staged(t, r, clock, cp, o)
 	start := s.staged.NotBefore.Add(certs.Backdate)
 	lowerGrace(t, o, 600)
@@ -536,7 +536,7 @@ func TestAPassThatFinishesAPromotionDeletesAKeySecretAnApplyCannotOverwriteFirst
 			t.Parallel()
 			cp, r, clock := rotatingTenant(t, "rotation-half-key-"+strings.ToLower(how))
 			first := readClientCAs(t, cp)
-			o := newRotation(t, cp, "rotate", 3600)
+			o := newRotation(t, cp, "rotate", 3600, revoking)
 			s := staged(t, r, clock, cp, o)
 			start := s.staged.NotBefore.Add(certs.Backdate)
 			lowerGrace(t, o, 600)
@@ -593,7 +593,7 @@ func TestAPassThatFinishesAPromotionDeletesAKeySecretAnApplyCannotOverwriteFirst
 
 func TestAStagedSecretBeingDeletedLeavesThePromotionUnfinishedUntilItIsGone(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-staged-terminating")
-	o := newRotation(t, cp, "rotate", 3600)
+	o := newRotation(t, cp, "rotate", 0)
 	s := staged(t, r, clock, cp, o)
 	held := s.next.DeepCopy()
 	held.Finalizers = append(held.Finalizers, "example.com/hold")
@@ -715,7 +715,7 @@ func TestASignerCertificateThatFailedToWriteIsIssuedAnewFromItsOwnPass(t *testin
 func TestTheOldClientCALeavesNoSoonerThanTheTimeOnItsSecret(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-time")
 	first := readClientCAs(t, cp)
-	o := newRotation(t, cp, "rotate", 3600)
+	o := newRotation(t, cp, "rotate", 3600, revoking)
 	s := staged(t, r, clock, cp, o)
 	at := distrustOn(t, s.next)
 	if want := s.staged.NotBefore.Add(certs.Backdate + time.Hour); !at.Equal(want) {
@@ -749,7 +749,7 @@ func TestAPreparedClientCARotationRequeuesForItsDistrustTime(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			cp, r, clock := rotatingTenant(t, "rotation-wake-"+c.name)
-			o := newRotation(t, cp, "rotate", c.grace)
+			o := newRotation(t, cp, "rotate", c.grace, revoking)
 			promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
 			reconcileOnce(t, r, cp)
 			prepared := expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
@@ -874,7 +874,7 @@ func TestARotationOfALostKeyWritesNoBundleOfItsOwnWhereTheBundleIsLostAfterItsSt
 
 func TestTheTimeOnTheSecretOnlyFalls(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-falls")
-	o := newRotation(t, cp, "rotate", 7200)
+	o := newRotation(t, cp, "rotate", 7200, revoking)
 	s := staged(t, r, clock, cp, o)
 	start := s.staged.NotBefore.Add(certs.Backdate)
 	lowerGrace(t, o, 3600)
@@ -1006,7 +1006,7 @@ func TestNoRotationIsStagedWhileTheBundleIsGone(t *testing.T) {
 
 func TestNoRotationIsStagedBesideOneUnderWay(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-under-way")
-	o := newRotation(t, cp, "rotate", 3600)
+	o := newRotation(t, cp, "rotate", 0)
 	p := promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
 	if err := k8s.Delete(t.Context(), o); err != nil {
 		t.Fatal(err)

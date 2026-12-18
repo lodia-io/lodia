@@ -252,13 +252,13 @@ func TestAnObjectCreatedBesideATenantAtRestStartsItsRotation(t *testing.T) {
 
 func TestATakeOverOnlyLowersTheTime(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "driver-take-over")
-	o := newRotation(t, cp, "rotate", 7200)
+	o := newRotation(t, cp, "rotate", 7200, revoking)
 	s := staged(t, r, clock, cp, o)
 	start := s.staged.NotBefore.Add(certs.Backdate)
 	if err := k8s.Delete(t.Context(), o); err != nil {
 		t.Fatal(err)
 	}
-	hurry := newRotation(t, cp, "hurry", 600)
+	hurry := newRotation(t, cp, "hurry", 600, revoking)
 	pass(t, r, clock, cp)
 	next := readClientCAs(t, cp).next
 	if uidOn(t, next) != hurry.UID || !distrustOn(t, next).Equal(start.Add(10*time.Minute)) {
@@ -269,7 +269,7 @@ func TestATakeOverOnlyLowersTheTime(t *testing.T) {
 	if err := k8s.Delete(t.Context(), hurry); err != nil {
 		t.Fatal(err)
 	}
-	slow := newRotation(t, cp, "slow", 9000)
+	slow := newRotation(t, cp, "slow", 9000, revoking)
 	p := promoted(t, r, clock, cp, s)
 	if uidOn(t, p.key) != slow.UID || !distrustOn(t, p.key).Equal(start.Add(10*time.Minute)) {
 		t.Fatalf("a take-over with a longer grace left UID %s and time %s, want %s and %s", uidOn(t, p.key), distrustOn(t, p.key), slow.UID, start.Add(10*time.Minute))
@@ -278,13 +278,13 @@ func TestATakeOverOnlyLowersTheTime(t *testing.T) {
 
 func TestAPassThatFinishesAPromotionKeepsTheTakeOverItsFirstWriteRecorded(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "driver-half-take-over")
-	o := newRotation(t, cp, "rotate", 3600)
+	o := newRotation(t, cp, "rotate", 3600, revoking)
 	s := staged(t, r, clock, cp, o)
 	start := s.staged.NotBefore.Add(certs.Backdate)
 	if err := k8s.Delete(t.Context(), o); err != nil {
 		t.Fatal(err)
 	}
-	hurry := newRotation(t, cp, "hurry", 600)
+	hurry := newRotation(t, cp, "hurry", 600, revoking)
 	backdateSecret(t, cp, "dev-client-ca", propagation+2*time.Second)
 	r.Client = failingApply{Client: controller, secret: "dev-kubelet-signer"}
 	reconcileFails(t, r, cp)
@@ -320,7 +320,7 @@ func TestAPassThatFinishesAPromotionKeepsTheTakeOverItsFirstWriteRecorded(t *tes
 
 func TestAPassThatFinishesAPromotionKeepsTheLoweringItsFirstWriteRecorded(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "driver-half-lowered")
-	o := newRotation(t, cp, "rotate", 3600)
+	o := newRotation(t, cp, "rotate", 3600, revoking)
 	s := staged(t, r, clock, cp, o)
 	start := s.staged.NotBefore.Add(certs.Backdate)
 	lowerGrace(t, o, 0)
@@ -350,12 +350,12 @@ func TestAPassThatFinishesAPromotionAndCannotDeleteTheKeySecretReadsTheTakeOverF
 		t.Run(why, func(t *testing.T) {
 			t.Parallel()
 			cp, r, clock := rotatingTenant(t, "driver-half-undeleted-"+why)
-			o := newRotation(t, cp, "rotate", 3600)
+			o := newRotation(t, cp, "rotate", 0)
 			s := staged(t, r, clock, cp, o)
 			if err := k8s.Delete(t.Context(), o); err != nil {
 				t.Fatal(err)
 			}
-			hurry := newRotation(t, cp, "hurry", 600)
+			hurry := newRotation(t, cp, "hurry", 0)
 			backdateSecret(t, cp, "dev-client-ca", propagation+2*time.Second)
 			r.Client = failingApply{Client: controller, secret: "dev-kubelet-signer"}
 			reconcileFails(t, r, cp)
@@ -404,7 +404,7 @@ func TestAPassThatFinishesAPromotionAndCannotDeleteTheKeySecretReadsTheTakeOverF
 
 func TestAnObjectWhoseStagedSecretAStartCannotDeleteIsNotRecordLost(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "driver-stage-undeleted")
-	o := newRotation(t, cp, "rotate", 3600)
+	o := newRotation(t, cp, "rotate", 0)
 	pass(t, r, clock, cp)
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
 	expectMarked(t, o)
@@ -430,7 +430,7 @@ func TestAnObjectWhoseStagedSecretAStartCannotDeleteIsNotRecordLost(t *testing.T
 
 func TestATakeOverByAnObjectThatAsksOtherwiseIsRefused(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "driver-otherwise")
-	o := newRotation(t, cp, "rotate", 600)
+	o := newRotation(t, cp, "rotate", 0)
 	staged(t, r, clock, cp, o)
 	if err := k8s.Delete(t.Context(), o); err != nil {
 		t.Fatal(err)
@@ -448,7 +448,7 @@ func TestATakeOverByAnObjectThatAsksOtherwiseIsRefused(t *testing.T) {
 
 func TestATakeOverWaitsUnmarkedWhileTheClientCAsKeyCannotBeReadAndTakesOverOnceItsCopyIsBack(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "driver-take-over-lost")
-	o := newRotation(t, cp, "rotate", 3600)
+	o := newRotation(t, cp, "rotate", 0)
 	p := promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 	copied := p.key.DeepCopy()
@@ -488,7 +488,7 @@ func TestATakeOverWaitsUnmarkedWhileTheClientCAsKeyCannotBeReadAndTakesOverOnceI
 
 func TestATakeOverWhoseWriteFailsIsNeitherMarkedNorRefusedAndTakesOverOnTheNextPass(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "driver-take-over-refused")
-	o := newRotation(t, cp, "rotate", 3600)
+	o := newRotation(t, cp, "rotate", 0)
 	promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
 	if err := k8s.Delete(t.Context(), o); err != nil {
 		t.Fatal(err)
@@ -520,7 +520,7 @@ func TestATakeOverOfARotationOverALostKeyWhoseWriteFailsWaitsForTheNextPass(t *t
 	if err := k8s.Update(t.Context(), lost); err != nil {
 		t.Fatal(err)
 	}
-	o := newRotation(t, cp, "rotate", 3600)
+	o := newRotation(t, cp, "rotate", 0)
 	pass(t, r, clock, cp)
 	pass(t, r, clock, cp)
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
@@ -620,7 +620,7 @@ func TestARefusalIsWrittenOnlyOnceItsMarkIs(t *testing.T) {
 
 func TestATakeOverByAnObjectThePolicyMayNotHaveCheckedIsRefused(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "driver-take-over-policy")
-	o := newRotation(t, cp, "rotate", 7200)
+	o := newRotation(t, cp, "rotate", 0)
 	staged(t, r, clock, cp, o)
 	if err := k8s.Delete(t.Context(), o); err != nil {
 		t.Fatal(err)
