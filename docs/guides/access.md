@@ -104,7 +104,7 @@ The Secret `prod-eu.ccm.kubeconfig` holds a token for seven days, or less if the
 | `kubeconfig` | a pod in `team-a` that mounts the whole Secret, since it names the files `token` and `ca.crt` beside it; the pod reads each new token by itself |
 | `value` | a reader through the API: read it again on a 401 |
 
-Make the credential once the cluster's `AccessReady` is True, and its token is there at once; one made with a new cluster gets it up to a minute after `AccessReady`.
+Make the credential with the cluster or later: its token comes once the cluster's `AccessReady` is True.
 Until then, a pod that mounts the Secret stays in `ContainerCreating`.
 A [restored cluster](replace.md) gets none until you release it and the old one is gone.
 To see that the token is there:

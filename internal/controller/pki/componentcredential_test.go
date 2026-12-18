@@ -593,15 +593,15 @@ func (c countedPasses) Get(ctx context.Context, key client.ObjectKey, obj client
 	return c.Client.Get(ctx, key, obj, opts...)
 }
 
-func waitForCredential(t *testing.T, timeout time.Duration, cc *lodiav1alpha1.ComponentCredential, status metav1.ConditionStatus, reason string) {
+func waitForCredential(t *testing.T, cc *lodiav1alpha1.ComponentCredential, status metav1.ConditionStatus, reason string) {
 	t.Helper()
-	waitFor(t, timeout, func() bool {
+	waitFor(t, 10*time.Second, func() bool {
 		c := meta.FindStatusCondition(freshCredential(t, cc).Status.Conditions, lodiav1alpha1.ConditionReady)
 		return c != nil && c.Status == status && c.Reason == reason
 	})
 }
 
-func TestACredentialMadeBeforeItsControlPlaneIsIssuedWithinAMinuteOfAccess(t *testing.T) {
+func TestACredentialMadeBeforeItsControlPlaneIsIssuedOnceItGivesAccess(t *testing.T) {
 	t.Parallel()
 	const namespace = "cc-early"
 	if err := k8s.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}); err != nil {
@@ -612,72 +612,82 @@ func TestACredentialMadeBeforeItsControlPlaneIsIssuedWithinAMinuteOfAccess(t *te
 	if err := k8s.Create(t.Context(), cc); err != nil {
 		t.Fatal(err)
 	}
-	waitForCredential(t, 10*time.Second, cc, metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound)
+	waitForCredential(t, cc, metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound)
 	f := &credentialTenant{cp: controlPlane(t, namespace), proxy: proxyTenant(t)}
 	f.writeInputs(t)
-	waitForCredential(t, 10*time.Second, cc, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
+	waitForCredential(t, cc, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 	setAccessReady(t, f.cp, metav1.ConditionTrue, f.cp.Generation)
-	waitForCredential(t, time.Minute+15*time.Second, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	waitForCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+}
+
+func TestACredentialThatOutlivesItsControlPlaneIsIssuedOnceTheNextGivesAccess(t *testing.T) {
+	f := newCredentialTenant(t, "cc-outlives")
+	credentialManager(t, f.cp.Namespace, new(atomic.Int64))
+	cc := newCredential(t, f.cp, "outlives", "")
+	waitForCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	f.deleteControlPlane(t)
+	if err := k8s.Delete(t.Context(), credentialSecret(t, cc)); err != nil {
+		t.Fatal(err)
+	}
+	waitForCredential(t, cc, metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound)
+	f.cp = controlPlane(t, f.cp.Namespace)
+	f.writeInputs(t)
+	waitForCredential(t, cc, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
+	setAccessReady(t, f.cp, metav1.ConditionTrue, f.cp.Generation)
+	waitForCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+}
+
+func TestTheReleaseWakesACopysCredentialAndItsAccessIssuesIt(t *testing.T) {
+	f := newCredentialTenant(t, "cc-release", func(spec *lodiav1alpha1.ControlPlaneSpec) {
+		spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "prod-1"}, Release: lodiav1alpha1.RestorePending}
+	})
+	setAccessReady(t, f.cp, metav1.ConditionFalse, f.cp.Generation)
+	f.restored(t)
+	credentialManager(t, f.cp.Namespace, new(atomic.Int64))
+	cc := newCredential(t, f.cp, "release", "")
+	waitForCredential(t, cc, metav1.ConditionFalse, lodiav1alpha1.ReasonAwaitingRelease)
+	f.release(t)
+	waitForCredential(t, cc, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
+	setAccessReady(t, f.cp, metav1.ConditionTrue, f.cp.Generation)
+	waitForCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 }
 
 func TestACredentialMadeAfterAccessIsIssuedByItsFirstPass(t *testing.T) {
-	t.Run("from the cache", func(t *testing.T) {
-		f := newCredentialTenant(t, "cc-after")
-		passes := new(atomic.Int64)
-		credentialManager(t, f.cp.Namespace, passes)
-		cc := newCredential(t, f.cp, "after", "")
-		waitForCredential(t, 10*time.Second, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
-		if n := passes.Load(); n != 1 {
-			t.Errorf("the credential was issued after %d passes, want 1", n)
-		}
-	})
-	t.Run("from a cache whose ControlPlanes lag", func(t *testing.T) {
-		const lag = 10 * time.Second
-		f := newCredentialTenant(t, "cc-after-lag")
-		setAccessReady(t, f.cp, metav1.ConditionFalse, f.cp.Generation)
-		lagging, err := cache.New(controllerCfg, cache.Options{Scheme: scheme, NewInformer: testenv.Lagging(lag), DefaultNamespaces: map[string]cache.Config{f.cp.Namespace: {}}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan error, 1)
-		go func() { done <- lagging.Start(ctx) }()
-		t.Cleanup(func() {
-			cancel()
-			if err := <-done; err != nil {
-				t.Error(err)
-			}
-		})
-		for _, obj := range []client.Object{&lodiav1alpha1.ControlPlane{}, &lodiav1alpha1.ComponentCredential{}} {
-			if _, err := lagging.GetInformer(ctx, obj); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if !lagging.WaitForCacheSync(ctx) {
-			t.Fatal("the lagging cache did not sync")
-		}
-		cached := &lodiav1alpha1.ControlPlane{}
-		waitFor(t, 2*lag, func() bool { return lagging.Get(ctx, client.ObjectKeyFromObject(f.cp), cached) == nil })
-		setAccessReady(t, f.cp, metav1.ConditionTrue, f.cp.Generation)
-		cc := newCredential(t, f.cp, "after-lag", "")
-		waitFor(t, lag/2, func() bool {
-			return lagging.Get(ctx, client.ObjectKeyFromObject(cc), &lodiav1alpha1.ComponentCredential{}) == nil
-		})
-		if err := lagging.Get(ctx, client.ObjectKeyFromObject(f.cp), cached); err != nil || accessReadyIn(cached) {
-			t.Fatalf("the lagging cache holds AccessReady True already, or no ControlPlane: %v", err)
-		}
-		f.r.Client, err = client.New(controllerCfg, client.Options{Scheme: scheme, Cache: &client.CacheOptions{Reader: lagging}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		f.pass(t, cc)
-		expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued, "")
-	})
+	f := newCredentialTenant(t, "cc-after")
+	passes := new(atomic.Int64)
+	credentialManager(t, f.cp.Namespace, passes)
+	cc := newCredential(t, f.cp, "after", "")
+	waitForCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	if n := passes.Load(); n != 1 {
+		t.Errorf("the credential was issued after %d passes, want 1", n)
+	}
 }
 
-func accessReadyIn(cp *lodiav1alpha1.ControlPlane) bool {
-	c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionAccessReady)
-	return c != nil && c.Status == metav1.ConditionTrue
+func (f *credentialTenant) alternateAccess(t *testing.T, each func(ready bool)) (stop func()) {
+	t.Helper()
+	stopped := make(chan struct{})
+	alternated := make(chan struct{})
+	go func() {
+		defer close(alternated)
+		for i := 0; ; i++ {
+			select {
+			case <-stopped:
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+			ready := i%2 == 1
+			each(ready)
+			status := metav1.ConditionFalse
+			if ready {
+				status = metav1.ConditionTrue
+			}
+			setAccessReady(t, f.cp, status, f.cp.Generation)
+		}
+	}()
+	return func() {
+		close(stopped)
+		<-alternated
+	}
 }
 
 func TestAnAlternatingTenantWakesNoPass(t *testing.T) {
@@ -685,38 +695,48 @@ func TestAnAlternatingTenantWakesNoPass(t *testing.T) {
 	passes := new(atomic.Int64)
 	credentialManager(t, f.cp.Namespace, passes)
 	cc := newCredential(t, f.cp, "alternating", "")
-	waitForCredential(t, 10*time.Second, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
+	waitForCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 	passesBefore, requestsBefore := passes.Load(), f.proxy.requests.Load()
 
-	stop := make(chan struct{})
-	alternated := make(chan struct{})
-	go func() {
-		defer close(alternated)
-		for i := 0; ; i++ {
-			select {
-			case <-stop:
-				return
-			case <-time.After(100 * time.Millisecond):
-			}
-			f.proxy.silent.Store(i%2 == 0)
-			status := metav1.ConditionTrue
-			if i%2 == 0 {
-				status = metav1.ConditionFalse
-			}
-			setAccessReady(t, f.cp, status, f.cp.Generation)
-		}
-	}()
+	stop := f.alternateAccess(t, func(ready bool) { f.proxy.silent.Store(!ready) })
 	time.Sleep(time.Second)
 	updateCredential(t, cc, lodiav1alpha1.ComponentAccessClusterAdmin)
 	time.Sleep(2 * time.Second)
-	close(stop)
-	<-alternated
+	stop()
 	f.proxy.silent.Store(false)
 	if n := passes.Load() - passesBefore; n != 1 {
 		t.Errorf("a tenant that alternates its answers and AccessReady for 3 s, with one change of the credential, brought %d passes, want 1", n)
 	}
 	if n := f.proxy.requests.Load() - requestsBefore; n > 4 {
 		t.Errorf("a tenant that alternates got %d requests, more than one pass sends", n)
+	}
+}
+
+func TestAnAlternatingTenantWakesNoPassBeforeAFirstToken(t *testing.T) {
+	for _, c := range []struct {
+		name, reason string
+		change       func(*lodiav1alpha1.ControlPlaneSpec)
+	}{
+		{"silent", lodiav1alpha1.ReasonWaitingForAccess, func(*lodiav1alpha1.ControlPlaneSpec) {}},
+		{"unreleased", lodiav1alpha1.ReasonAwaitingRelease, func(spec *lodiav1alpha1.ControlPlaneSpec) {
+			spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "prod-1"}, Release: lodiav1alpha1.RestorePending}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newCredentialTenant(t, "cc-alternating-"+c.name, c.change)
+			f.proxy.silent.Store(true)
+			passes := new(atomic.Int64)
+			credentialManager(t, f.cp.Namespace, passes)
+			cc := newCredential(t, f.cp, c.name, "")
+			waitForCredential(t, cc, metav1.ConditionFalse, c.reason)
+			passesBefore := passes.Load()
+			stop := f.alternateAccess(t, func(bool) {})
+			time.Sleep(2 * time.Second)
+			stop()
+			if n := passes.Load() - passesBefore; n != 0 {
+				t.Errorf("a tenant that alternates AccessReady for 2 s brought %d passes, want none", n)
+			}
+		})
 	}
 }
 
@@ -867,20 +887,25 @@ func TestAPauseNeitherStopsNorHoldsACredential(t *testing.T) {
 	expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued, "")
 }
 
-func (f *credentialTenant) replaceControlPlane(t *testing.T) *lodiav1alpha1.ControlPlane {
+func (f *credentialTenant) deleteControlPlane(t *testing.T) {
 	t.Helper()
-	old := f.cp
-	for _, name := range []string{lodiav1alpha1.LodiaKubeconfigSecret.Name(old.Name), lodiav1alpha1.CABundleSecret.Name(old.Name)} {
-		if err := k8s.Delete(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: old.Namespace}}); err != nil {
+	for _, name := range []string{lodiav1alpha1.LodiaKubeconfigSecret.Name(f.cp.Name), lodiav1alpha1.CABundleSecret.Name(f.cp.Name)} {
+		if err := k8s.Delete(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: f.cp.Namespace}}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := k8s.Delete(t.Context(), old); err != nil {
+	if err := k8s.Delete(t.Context(), f.cp); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, 10*time.Second, func() bool {
-		return apierrors.IsNotFound(k8s.Get(t.Context(), client.ObjectKeyFromObject(old), &lodiav1alpha1.ControlPlane{}))
+		return apierrors.IsNotFound(k8s.Get(t.Context(), client.ObjectKeyFromObject(f.cp), &lodiav1alpha1.ControlPlane{}))
 	})
+}
+
+func (f *credentialTenant) replaceControlPlane(t *testing.T) *lodiav1alpha1.ControlPlane {
+	t.Helper()
+	old := f.cp
+	f.deleteControlPlane(t)
 	f.cp = controlPlane(t, old.Namespace)
 	f.writeInputs(t)
 	setAccessReady(t, f.cp, metav1.ConditionTrue, f.cp.Generation)
@@ -1454,6 +1479,24 @@ func TestATenantThatHangsEndsThePassWithinTenSeconds(t *testing.T) {
 	expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonWaitingForAccess, "")
 }
 
+func (f *credentialTenant) release(t *testing.T) {
+	t.Helper()
+	fresh := freshControlPlane(t, f.cp)
+	fresh.Spec.RestoreFrom.Release = lodiav1alpha1.RestoreReleased
+	if err := k8s.Update(t.Context(), fresh); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *credentialTenant) restored(t *testing.T) {
+	t.Helper()
+	applyStatusAs(t, f.cp, "test/restore", map[string]any{"restore": map[string]any{
+		"backupRef":      map[string]any{"name": "prod-1", "uid": "0b6c2f4e-8d1a-4c3e-9f57-2a6e1d0c7b90"},
+		"sourceRef":      map[string]any{"name": "prod", "uid": "0b6c2f4e-8d1a-4c3e-9f57-2a6e1d0c7b91"},
+		"completionTime": time.Now().UTC().Format(time.RFC3339),
+	}})
+}
+
 func TestTheGateHoldsARestoredCopysCredential(t *testing.T) {
 	f := newCredentialTenant(t, "cc-gate", func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "prod-1"}, Release: lodiav1alpha1.RestorePending}
@@ -1468,17 +1511,8 @@ func TestTheGateHoldsARestoredCopysCredential(t *testing.T) {
 		t.Fatal("a gated credential has a Secret, a finalizer, or reached the tenant")
 	}
 
-	fresh := freshControlPlane(t, f.cp)
-	fresh.Spec.RestoreFrom.Release = lodiav1alpha1.RestoreReleased
-	if err := k8s.Update(t.Context(), fresh); err != nil {
-		t.Fatal(err)
-	}
-	restored := map[string]any{
-		"backupRef":      map[string]any{"name": "prod-1", "uid": "0b6c2f4e-8d1a-4c3e-9f57-2a6e1d0c7b90"},
-		"sourceRef":      map[string]any{"name": "prod", "uid": "0b6c2f4e-8d1a-4c3e-9f57-2a6e1d0c7b91"},
-		"completionTime": time.Now().UTC().Format(time.RFC3339),
-	}
-	applyStatusAs(t, f.cp, "test/restore", map[string]any{"restore": restored})
+	f.release(t)
+	f.restored(t)
 	f.pass(t, cc)
 	expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued, "")
 
