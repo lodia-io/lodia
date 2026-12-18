@@ -51,9 +51,10 @@ If you delete its ClusterRoleBinding in the cluster or its Secret, Lodia puts it
 
 ## Once a year, without haste
 
-The same rotation replaces the client CA, and no node notices.
+A rotation with `credential: ClientCA` replaces the client CA, and no node notices.
+Each gets a certificate of the new CA by itself within 30 days.
 
-To give every node a new certificate, too, revoke the old ones after a grace period, here of a week:
+To end the old certificates at a set date instead, revoke them, here after a week:
 
 ```yaml
 spec:
@@ -62,7 +63,11 @@ spec:
   gracePeriodSeconds: 604800
 ```
 
-Once it is `Prepared`, both CAs are trusted until the week is over, so the nodes can [join again](join-nodes.md) one at a time.
+First set `spec.health.holdControllerManager: false`, and set it back once the nodes have joined.
+Otherwise, if most nodes have not joined by the end, Lodia stops the controller manager, and then none can join.
+Leave the approval of kubelet certificates on, since the nodes that join again need it.
+
+Once the rotation is `Prepared`, both CAs are trusted until the week is over, so the nodes can [join again](join-nodes.md) one at a time.
 One that has not by then is cut off until it does.
 You can lower the period later, but not raise it.
 

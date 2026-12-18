@@ -1363,9 +1363,9 @@ const rejoin = "a token from kubeadm token create, then kubeadm reset and kubead
 
 const refusedUntilRejoined = "is refused until it joins again, by " + rejoin + "; while those are most of the nodes"
 
-const approvalOff = "the controller manager's or the platform's own, until nothing trusts the old client CA and the requests to kubernetes.io/kube-apiserver-client-kubelet filed meanwhile are deleted"
+const approvalOff = "the controller manager's or the platform's own, until nothing trusts the old client CA and the requests to kubernetes.io/kube-apiserver-client-kubelet filed meanwhile are deleted: while the old client CA is trusted beside the new kubelet signer, a node with an old certificate gets one of the new signer; otherwise leave it on, since the nodes that join again need it"
 
-const approvalOffNow = "turn the approval of kubelet certificates off if it is not, " + approvalOff
+const approvalOffNow = "if a kubelet signer leaked, turn the approval of kubelet certificates off if it is not, " + approvalOff
 
 func revoking(s *lodiav1alpha1.CredentialRotationSpec) {
 	s.KubeletCertificates = lodiav1alpha1.KubeletCertificatesRevoke
@@ -1384,8 +1384,8 @@ func TestARevokingRotationCertifiesNothingAndTheOldSignersLeaveWithTheOldCA(t *t
 	if string(s.next.Data["rotation-kubelet-certificates"]) != "Revoke" {
 		t.Fatalf("the staged Secret records %q", s.next.Data["rotation-kubelet-certificates"])
 	}
-	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing); !strings.Contains(message, "turn the approval of kubelet certificates off before the promotion, "+approvalOff) {
-		t.Errorf("Preparing says %q, want the approval off", message)
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing); !strings.Contains(message, "; if a kubelet signer leaked, turn the approval of kubelet certificates off before the promotion, "+approvalOff) {
+		t.Errorf("Preparing says %q, want the approval off after a leak and on otherwise", message)
 	}
 	before := reductionOf(t, cp)
 	p := promoted(t, r, clock, cp, s)
@@ -1401,7 +1401,7 @@ func TestARevokingRotationCertifiesNothingAndTheOldSignersLeaveWithTheOldCA(t *t
 		}
 	}
 	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared); !strings.Contains(message, "set spec.health.holdControllerManager to false before then") || !strings.Contains(message, refusedUntilRejoined) || !strings.Contains(message, approvalOffNow) {
-		t.Errorf("Prepared says %q, want the way back, the hold's step and the approval off", message)
+		t.Errorf("Prepared says %q, want the way back, the hold's step, and the approval off after a leak and on otherwise", message)
 	}
 	clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
 	reconcileOnce(t, r, cp)
@@ -1416,7 +1416,7 @@ func TestARevokingRotationCertifiesNothingAndTheOldSignersLeaveWithTheOldCA(t *t
 		t.Fatal("the old client CA left and the bundle's stamp stayed")
 	}
 	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.Contains(message, "set spec.health.holdControllerManager to false if it is not") || !strings.Contains(message, refusedUntilRejoined) || !strings.Contains(message, approvalOffNow) {
-		t.Errorf("Completing says %q, want the way back, the hold's step and the approval off", message)
+		t.Errorf("Completing says %q, want the way back, the hold's step, and the approval off after a leak and on otherwise", message)
 	}
 	clock.SetTime(clock.Now().Add(time.Hour))
 	reconcileOnce(t, r, cp)
@@ -1429,8 +1429,8 @@ func TestARevokingRotationCertifiesNothingAndTheOldSignersLeaveWithTheOldCA(t *t
 	}
 	setPublished(t, cp, stampOf(stamp.Add(time.Second)))
 	reconcileOnce(t, r, cp)
-	if message := readyMessage(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted); !strings.Contains(message, "delete the requests to kubernetes.io/kube-apiserver-client-kubelet filed while it was trusted before the approval of kubelet certificates is on again; every node whose certificate one of them signed joins again by "+rejoin+", and spec.health.holdControllerManager goes back to true") {
-		t.Errorf("Completed says %q, want the requests deleted before the approval, the way back and the hold's end", message)
+	if message := readyMessage(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted); !strings.Contains(message, "; if you turned the approval of kubelet certificates off, delete the requests to kubernetes.io/kube-apiserver-client-kubelet filed while the old CA was trusted before you turn it on again; every node whose certificate one of them signed joins again by "+rejoin+", and spec.health.holdControllerManager goes back to true") {
+		t.Errorf("Completed says %q, want the requests deleted before an approval that was off, the way back and the hold's end", message)
 	}
 }
 
@@ -1445,7 +1445,7 @@ func TestARevokingRotationNamesTheApprovalStepWhileLodiasKubeconfigsMove(t *test
 	}
 	reconcileFails(t, r, cp)
 	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing); !strings.Contains(message, "Lodia's kubeconfigs move to it; "+approvalOffNow) {
-		t.Errorf("Preparing after the promotion says %q, want the approval off", message)
+		t.Errorf("Preparing after the promotion says %q, want the approval off after a leak and on otherwise", message)
 	}
 }
 
@@ -1459,7 +1459,7 @@ func TestARevokingRotationNoObjectDrivesNamesTheHoldsStep(t *testing.T) {
 	pass(t, r, clock, cp)
 	c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
 	if c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "no CredentialRotation drives") || !strings.Contains(c.Message, "set spec.health.holdControllerManager to false before then") || !strings.Contains(c.Message, refusedUntilRejoined) || !strings.Contains(c.Message, approvalOffNow) {
-		t.Errorf("CertificatesReady is %s: %s, want the rotation that nothing drives, the way back, the hold's step and the approval off", c.Status, c.Message)
+		t.Errorf("CertificatesReady is %s: %s, want the rotation that nothing drives, the way back, the hold's step, and the approval off after a leak and on otherwise", c.Status, c.Message)
 	}
 }
 

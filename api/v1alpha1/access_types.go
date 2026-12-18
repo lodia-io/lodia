@@ -386,14 +386,15 @@ type CredentialRotationSpec struct {
 
 	// kubeletCertificates is what becomes of the nodes: Keep, also when absent, and they go on working; or Revoke, and every node that still shows a certificate of an old signer is refused until it joins again.
 	// With Revoke set the ControlPlane's spec.health.holdControllerManager to false first, since the controller manager signs their new certificates.
-	// Turn the approval of kubelet certificates off too, the controller manager's or the platform's own: while both CAs are trusted, a node with an old certificate would get one of the new signer.
+	// If a kubelet signer leaked, turn the approval of kubelet certificates off too, the controller manager's or the platform's own: while both CAs are trusted, a node with an old certificate would get one of the new signer.
 	// Turn it back on only once the rotation is Completed and the requests to kubernetes.io/kube-apiserver-client-kubelet filed meanwhile are deleted.
+	// Otherwise leave the approval on, since the nodes that join again need it.
 	// It is set only with ClientCA, at creation or never.
 	// +optional
 	KubeletCertificates KubeletCertificates `json:"kubeletCertificates,omitempty"`
 }
 
-// RotationCredential is the credential a CredentialRotation replaces: ClientCA is the CA that signs the certificates of Lodia and of the control plane's components, and the kubelet signer; KubeconfigRequestCA is the CA that signs the certificates of KubeconfigRequests and nothing else.
+// RotationCredential is the credential a CredentialRotation replaces: ClientCA is the CA that signs the certificates in the kubeconfigs of Lodia and of the control plane's components, and the kubelet signer; KubeconfigRequestCA is the CA that signs the certificates of KubeconfigRequests and nothing else.
 // +kubebuilder:validation:Enum=ClientCA;KubeconfigRequestCA
 type RotationCredential string
 
