@@ -35,6 +35,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	certutil "k8s.io/client-go/util/cert"
 	"k8s.io/client-go/util/keyutil"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -44,6 +45,69 @@ import (
 )
 
 const policyGrace = 10 * time.Second
+
+func kubeconfigRequest(t *testing.T, key client.ObjectKey, user string, access lodiav1alpha1.KubeconfigAccess) (*lodiav1alpha1.KubeconfigRequest, *ecdsa.PrivateKey) {
+	t.Helper()
+	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "e2e"}}, privateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &lodiav1alpha1.KubeconfigRequest{
+		ObjectMeta: metav1.ObjectMeta{GenerateName: "e2e-", Namespace: key.Namespace},
+		Spec: lodiav1alpha1.KubeconfigRequestSpec{
+			ControlPlaneRef: lodiav1alpha1.LocalReference{Name: key.Name},
+			Username:        user,
+			Access:          access,
+			Request:         pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr}),
+		},
+	}, privateKey
+}
+
+func issuedKubeconfig(ctx context.Context, t *testing.T, requester client.Client, kr *lodiav1alpha1.KubeconfigRequest, privateKey *ecdsa.PrivateKey) *clientcmdapi.Config {
+	t.Helper()
+	until(ctx, t, time.Minute, "KubeconfigRequest "+kr.Name+" is Ready", func(ctx context.Context) error {
+		if err := requester.Get(ctx, client.ObjectKeyFromObject(kr), kr); err != nil {
+			return err
+		}
+		if c := meta.FindStatusCondition(kr.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+			return fmt.Errorf("Ready is %+v", c)
+		}
+		return nil
+	})
+	kubeconfig, err := clientcmd.Load(kr.Status.Kubeconfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := kubeconfig.AuthInfos[kubeconfig.Contexts[kubeconfig.CurrentContext].AuthInfo]
+	if user.ClientKeyData != nil {
+		t.Fatal("the kubeconfig holds a key")
+	}
+	if user.ClientKeyData, err = keyutil.MarshalPrivateKeyToPEM(privateKey); err != nil {
+		t.Fatal(err)
+	}
+	return kubeconfig
+}
+
+func requestKubeconfig(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) *clientcmdapi.Config {
+	t.Helper()
+	kr, privateKey := kubeconfigRequest(t, key, whoAmI(ctx, t, k8s), lodiav1alpha1.KubeconfigAccessClusterAdmin)
+	kr.Spec.ExpirationSeconds = 86400
+	create(ctx, t, k8s, kr)
+	kubeconfig := issuedKubeconfig(ctx, t, k8s, kr, privateKey)
+	t.Logf("KubeconfigRequest %s/%s gives a kubeconfig of the tenant %s", kr.Namespace, kr.Name, key.Name)
+	return kubeconfig
+}
+
+func whoAmI(ctx context.Context, t *testing.T, k8s client.Client) string {
+	t.Helper()
+	review := &authenticationv1.SelfSubjectReview{}
+	create(ctx, t, k8s, review)
+	return review.Status.UserInfo.Username
+}
 
 func requestKubeconfigs(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s client.Client, key client.ObjectKey, node string) {
 	t.Helper()
@@ -118,24 +182,8 @@ func requestKubeconfigs(ctx context.Context, t *testing.T, cfg *envconf.Config, 
 	}
 
 	ask := func(user string, access lodiav1alpha1.KubeconfigAccess) (*lodiav1alpha1.KubeconfigRequest, *ecdsa.PrivateKey, error) {
-		privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: name}}, privateKey)
-		if err != nil {
-			t.Fatal(err)
-		}
-		kr := &lodiav1alpha1.KubeconfigRequest{
-			ObjectMeta: metav1.ObjectMeta{GenerateName: name + "-", Namespace: key.Namespace},
-			Spec: lodiav1alpha1.KubeconfigRequestSpec{
-				ControlPlaneRef: lodiav1alpha1.LocalReference{Name: key.Name},
-				Username:        user,
-				Access:          access,
-				Request:         pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr}),
-			},
-		}
-		err = requester.Create(ctx, kr)
+		kr, privateKey := kubeconfigRequest(t, key, user, access)
+		err := requester.Create(ctx, kr)
 		if err == nil {
 			requests = append(requests, kr)
 		}
@@ -152,26 +200,7 @@ func requestKubeconfigs(ctx context.Context, t *testing.T, cfg *envconf.Config, 
 	}
 	answered := func(kr *lodiav1alpha1.KubeconfigRequest, privateKey *ecdsa.PrivateKey) (client.Client, *rest.Config, authenticationv1.UserInfo) {
 		t.Helper()
-		until(ctx, t, time.Minute, "KubeconfigRequest "+kr.Name+" is Ready", func(ctx context.Context) error {
-			if err := requester.Get(ctx, client.ObjectKeyFromObject(kr), kr); err != nil {
-				return err
-			}
-			if c := meta.FindStatusCondition(kr.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
-				return fmt.Errorf("Ready is %+v", c)
-			}
-			return nil
-		})
-		kubeconfig, err := clientcmd.Load(kr.Status.Kubeconfig)
-		if err != nil {
-			t.Fatal(err)
-		}
-		user := kubeconfig.AuthInfos[kubeconfig.Contexts[kubeconfig.CurrentContext].AuthInfo]
-		if user.ClientKeyData != nil {
-			t.Fatal("the kubeconfig holds a key")
-		}
-		if user.ClientKeyData, err = keyutil.MarshalPrivateKeyToPEM(privateKey); err != nil {
-			t.Fatal(err)
-		}
+		kubeconfig := issuedKubeconfig(ctx, t, requester, kr, privateKey)
 		tenantCfg, err := clientcmd.NewNonInteractiveClientConfig(*kubeconfig, kubeconfig.CurrentContext, nil, nil).ClientConfig()
 		if err != nil {
 			t.Fatal(err)
@@ -184,7 +213,7 @@ func requestKubeconfigs(ctx context.Context, t *testing.T, cfg *envconf.Config, 
 		if err := tenant.Create(ctx, review); err != nil {
 			t.Fatal(err)
 		}
-		certificates, err := certutil.ParseCertsPEM(user.ClientCertificateData)
+		certificates, err := certutil.ParseCertsPEM(tenantCfg.CertData)
 		if err != nil {
 			t.Fatal(err)
 		}

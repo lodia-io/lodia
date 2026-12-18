@@ -114,7 +114,7 @@ func TestGatewayGate(t *testing.T) {
 			return ctx
 		}).
 		Assess("a node joins by hostname, default/kubernetes is 240.0.0.1:6443, and the address sits on the node's lo under its label", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			kubeconfig := adminKubeconfig(ctx, t, k8s, a)
+			kubeconfig := requestKubeconfig(ctx, t, k8s, a)
 			throughTheGateway(kubeconfig)
 			access = connect(t, kubeconfig)
 			t.Logf("the tenant's API server is reached at %s with the server name %s", access.cfg.Host, access.cfg.ServerName)
@@ -236,7 +236,7 @@ func TestGatewayGate(t *testing.T) {
 			tunnel := cp.Status.Endpoint.Tunnel
 			cas := x509.NewCertPool()
 			if !cas.AppendCertsFromPEM(access.cfg.CAData) {
-				t.Fatal("the admin kubeconfig holds no CA")
+				t.Fatal("the kubeconfig holds no CA")
 			}
 			before := readLoops(ctx, t, "the in-cluster loop's counts are read before the stranger's session", inside)
 			dialer := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 10 * time.Second}, Config: &tls.Config{ServerName: tunnel.Host, RootCAs: cas, MinVersion: tls.VersionTLS13}}

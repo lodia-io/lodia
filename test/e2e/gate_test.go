@@ -597,22 +597,7 @@ type tenantAccess struct {
 
 func openTenant(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) *tenantAccess {
 	t.Helper()
-	access := connect(t, adminKubeconfig(ctx, t, k8s, key))
-	t.Logf("the tenant's API server %s is reached through status.endpoint, as %s", access.cfg.Host, lodiav1alpha1.AdminKubeconfigSecret.Name(key.Name))
-	return access
-}
-
-func adminKubeconfig(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) *clientcmdapi.Config {
-	t.Helper()
-	secret := &corev1.Secret{}
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: lodiav1alpha1.AdminKubeconfigSecret.Name(key.Name)}, secret); err != nil {
-		t.Fatal(err)
-	}
-	kubeconfig, err := clientcmd.Load(secret.Data[lodiav1alpha1.KubeconfigKey])
-	if err != nil {
-		t.Fatal(err)
-	}
-	return kubeconfig
+	return connect(t, requestKubeconfig(ctx, t, k8s, key))
 }
 
 func connect(t *testing.T, kubeconfig *clientcmdapi.Config) *tenantAccess {
@@ -1092,23 +1077,25 @@ func startLoops(ctx context.Context, t *testing.T, cfg *envconf.Config, k8s clie
 	if err := k8s.Get(ctx, key, cp); err != nil {
 		t.Fatal(err)
 	}
-	kubeconfig := &corev1.Secret{}
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: lodiav1alpha1.AdminKubeconfigSecret.Name(key.Name)}, kubeconfig); err != nil {
+	kubeconfig, err := clientcmd.Write(*requestKubeconfig(ctx, t, k8s, key))
+	if err != nil {
 		t.Fatal(err)
 	}
-	create(ctx, t, access.client, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: metav1.NamespaceDefault, Name: apiLoop},
-		Data:       map[string][]byte{lodiav1alpha1.KubeconfigKey: kubeconfig.Data[lodiav1alpha1.KubeconfigKey]},
-	})
+	for namespace, api := range map[string]client.Client{key.Namespace: k8s, metav1.NamespaceDefault: access.client} {
+		create(ctx, t, api, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: apiLoop},
+			Data:       map[string][]byte{lodiav1alpha1.KubeconfigKey: kubeconfig},
+		})
+	}
 	loadImage(ctx, t, cfg.KubeconfigFile(), node, image)
 	endpoint := "https://" + net.JoinHostPort(cp.Status.Endpoint.APIServer.Host, strconv.Itoa(int(cp.Status.Endpoint.APIServer.Port)))
-	outside := loopPod(key.Namespace, apiLoop, kubeconfig.Name, image, endpoint)
+	outside := loopPod(key.Namespace, apiLoop, apiLoop, image, endpoint)
 	inside := loopPod(metav1.NamespaceDefault, apiLoop, apiLoop, image, "https://kubernetes.default")
 	inside.Spec.NodeName = node
 	create(ctx, t, k8s, outside)
 	create(ctx, t, access.client, inside)
 	serveWebhook(ctx, t, access, node)
-	writer := loopPod(key.Namespace, writeLoop, kubeconfig.Name, image, endpoint, "--write="+writeLoop+"/"+apiLoop)
+	writer := loopPod(key.Namespace, writeLoop, apiLoop, image, endpoint, "--write="+writeLoop+"/"+apiLoop)
 	create(ctx, t, k8s, writer)
 	management := kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig())
 	return []apiLoopRun{
