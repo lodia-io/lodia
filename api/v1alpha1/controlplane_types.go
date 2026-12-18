@@ -136,7 +136,7 @@ type ControlPlaneSpec struct {
 	// +optional
 	RestoreFrom RestoreFrom `json:"restoreFrom,omitzero"`
 
-	// paused stops Lodia's work here, a deletion included; everything keeps running.
+	// paused stops Lodia's work here, a deletion included; everything keeps running, and KubeconfigRequests and ComponentCredentials are still served.
 	// Nothing renews certificates or holds the controller manager meanwhile: in gateway mode every pod of the tenant loses its API 30 days after the renewal time of the tunnel's client certificate.
 	// +optional
 	Paused *bool `json:"paused,omitempty"`
@@ -704,7 +704,7 @@ type ServiceAccountDiscovery string
 const ServiceAccountDiscoveryPublic ServiceAccountDiscovery = "Public"
 
 // RestoreFrom names the Backup a new control plane starts from.
-// The ControlPlane serves the Backup's data from the start, but runs no controller manager until it is released and no ControlPlane with the Backup's source UID exists in the namespace.
+// The ControlPlane serves the Backup's data from the start, but runs no controller manager, and its ComponentCredentials get no token, until it is released and no ControlPlane with the Backup's source UID exists in the namespace.
 type RestoreFrom struct {
 	// backupRef names a Backup in the ControlPlane's namespace, never another tenant's.
 	// +required
@@ -718,14 +718,14 @@ type RestoreFrom struct {
 	Release RestoreRelease `json:"release,omitempty"`
 }
 
-// RestoreRelease says whether a restored control plane may run its controller manager.
+// RestoreRelease says whether a restored control plane may run its controller manager and give its ComponentCredentials tokens.
 // +kubebuilder:validation:Enum=Pending;Released
 type RestoreRelease string
 
 const (
-	// RestorePending keeps the controller manager stopped.
+	// RestorePending keeps the controller manager stopped and the ComponentCredentials without a token.
 	RestorePending RestoreRelease = "Pending"
-	// RestoreReleased lets it run once the Backup's source is gone.
+	// RestoreReleased lets both go once the Backup's source is gone.
 	RestoreReleased RestoreRelease = "Released"
 )
 
@@ -777,7 +777,7 @@ type ControlPlaneStatus struct {
 	Endpoint EndpointStatus `json:"endpoint,omitzero"`
 
 	// certificatesNotAfter is the earliest expiry among the certificates PKI's Secrets hold for this ControlPlane, its CAs among them.
-	// It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged kubelet signer and a previous etcd generation.
+	// It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged client CA and kubelet signer, and a previous etcd generation.
 	// +optional
 	CertificatesNotAfter *metav1.Time `json:"certificatesNotAfter,omitempty"`
 
@@ -1068,7 +1068,7 @@ type RestoreStatus struct {
 	// +required
 	BackupRef UIDReference `json:"backupRef,omitzero"`
 
-	// sourceRef is the ControlPlane the Backup was taken of, which this one replaces: while one with its UID exists in the namespace, the controller manager does not run.
+	// sourceRef is the ControlPlane the Backup was taken of, which this one replaces: while one with its UID exists in the namespace, the controller manager does not run and no ComponentCredential gets a token.
 	// +required
 	SourceRef UIDReference `json:"sourceRef,omitzero"`
 

@@ -40,7 +40,7 @@ ControlPlaneSpec is what the owner of the cluster wants.
 | `health` | [Health](#health) | Configures how Lodia protects the tenant's workloads. |
 | `serviceAccount` | [ServiceAccount](#serviceaccount) | Configures the tokens the API server issues. |
 | `restoreFrom` | [RestoreFrom](#restorefrom) | Starts the datastore from a Backup, whose source this ControlPlane replaces; set only at creation. The restored cluster has new CAs, so its nodes join again and old kubeconfigs stop working. |
-| `paused` | boolean | Stops Lodia's work here, a deletion included; everything keeps running. Nothing renews certificates or holds the controller manager meanwhile: in gateway mode every pod of the tenant loses its API 30 days after the renewal time of the tunnel's client certificate. |
+| `paused` | boolean | Stops Lodia's work here, a deletion included; everything keeps running, and KubeconfigRequests and ComponentCredentials are still served. Nothing renews certificates or holds the controller manager meanwhile: in gateway mode every pod of the tenant loses its API 30 days after the renewal time of the tunnel's client certificate. |
 
 ### HighAvailability
 
@@ -531,7 +531,7 @@ ServiceAccountDiscovery is who serves a ControlPlane's ServiceAccount issuer dis
 ### RestoreFrom
 
 RestoreFrom names the Backup a new control plane starts from.
-The ControlPlane serves the Backup's data from the start, but runs no controller manager until it is released and no ControlPlane with the Backup's source UID exists in the namespace.
+The ControlPlane serves the Backup's data from the start, but runs no controller manager, and its ComponentCredentials get no token, until it is released and no ControlPlane with the Backup's source UID exists in the namespace.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -548,12 +548,12 @@ LocalReference names an object in the same namespace.
 
 ### RestoreRelease
 
-RestoreRelease says whether a restored control plane may run its controller manager.
+RestoreRelease says whether a restored control plane may run its controller manager and give its ComponentCredentials tokens.
 
 | Value | |
 | --- | --- |
-| `Pending` | Keeps the controller manager stopped. |
-| `Released` | Lets it run once the Backup's source is gone. |
+| `Pending` | Keeps the controller manager stopped and the ComponentCredentials without a token. |
+| `Released` | Lets both go once the Backup's source is gone. |
 
 ### ControlPlaneStatus
 
@@ -570,7 +570,7 @@ ControlPlaneStatus is what Lodia observed and did.
 | `serviceAccount` | [ServiceAccountStatus](#serviceaccountstatus) | The ServiceAccount issuers the API server accepts. |
 | `addons` | [AddonsStatus](#addonsstatus) | What Tenant last applied in full inside the tenant, and the endpoint the tenant is rendered for. |
 | `endpoint` | [EndpointStatus](#endpointstatus) | Where the control plane is reachable. |
-| `certificatesNotAfter` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The earliest expiry among the certificates PKI's Secrets hold for this ControlPlane, its CAs among them. It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged kubelet signer and a previous etcd generation. |
+| `certificatesNotAfter` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The earliest expiry among the certificates PKI's Secrets hold for this ControlPlane, its CAs among them. It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged client CA and kubelet signer, and a previous etcd generation. |
 | `datastore` | [DatastoreStatus](#datastorestatus) | The store in use. |
 | `snapshots` | [SnapshotLocation](#snapshotlocation) | Where this ControlPlane's continuous snapshots are. The Datastore controller writes it from the Etcd while one exists, and from the target of a restore's copy before that copy starts, keeps it while no Etcd exists, and removes it during the deletion once the prefix is found empty or kept. |
 | `restore` | [RestoreStatus](#restorestatus) | The restore this ControlPlane's data came from. The Datastore controller writes it and keeps it for the ControlPlane's life, with or without a store. |
@@ -770,7 +770,7 @@ RestoreStatus is a completed restore from a Backup: the Datastore controller wri
 | Field | Type | |
 | --- | --- | --- |
 | `backupRef` **required** | [UIDReference](#uidreference) | The Backup restored. |
-| `sourceRef` **required** | [UIDReference](#uidreference) | The ControlPlane the Backup was taken of, which this one replaces: while one with its UID exists in the namespace, the controller manager does not run. |
+| `sourceRef` **required** | [UIDReference](#uidreference) | The ControlPlane the Backup was taken of, which this one replaces: while one with its UID exists in the namespace, the controller manager does not run and no ComponentCredential gets a token. |
 | `completionTime` **required** | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When the restored data was cleaned up and snapshotted. |
 
 ### UIDReference
@@ -978,9 +978,10 @@ KubeconfigRequestStatus is the issued kubeconfig. The kubeconfig request reconci
 
 ComponentCredential gives a component that runs beside a ControlPlane, such as Cluster API or a cloud controller, a ServiceAccount of its own in the tenant, kube-system/lodia-&lt;component&gt;.
 Its name is &lt;ControlPlane&gt;.&lt;component&gt;.
-Lodia keeps a token of the ServiceAccount in the Secret &lt;name&gt;.kubeconfig, controlled by the ControlPlane, and replaces it each day with one valid for seven days.
+Lodia keeps a token of the ServiceAccount in the Secret &lt;name&gt;.kubeconfig, controlled by the ControlPlane.
+It asks for seven days and replaces the token each day, or at half its life where the API server's service-account-max-token-expiration grants less than two days.
 Deleting the object deletes the ServiceAccount, which ends its tokens.
-A restored ControlPlane gets no token before its release.
+A ControlPlane with spec.restoreFrom gets no token until its restore is complete, it is released and no ControlPlane with the Backup's source UID exists in the namespace.
 
 | Field | Type | |
 | --- | --- | --- |

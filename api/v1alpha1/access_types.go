@@ -113,9 +113,10 @@ type KubeconfigRequestStatus struct {
 
 // ComponentCredential gives a component that runs beside a ControlPlane, such as Cluster API or a cloud controller, a ServiceAccount of its own in the tenant, kube-system/lodia-<component>.
 // Its name is <ControlPlane>.<component>.
-// Lodia keeps a token of the ServiceAccount in the Secret <name>.kubeconfig, controlled by the ControlPlane, and replaces it each day with one valid for seven days.
+// Lodia keeps a token of the ServiceAccount in the Secret <name>.kubeconfig, controlled by the ControlPlane.
+// It asks for seven days and replaces the token each day, or at half its life where the API server's service-account-max-token-expiration grants less than two days.
 // Deleting the object deletes the ServiceAccount, which ends its tokens.
-// A restored ControlPlane gets no token before its release.
+// A ControlPlane with spec.restoreFrom gets no token until its restore is complete, it is released and no ControlPlane with the Backup's source UID exists in the namespace.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^[a-z]([-a-z0-9]{0,30}[a-z0-9])?[.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')",message="the name is the ControlPlane's name, a dot and the component's name, a DNS label"

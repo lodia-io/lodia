@@ -11,7 +11,7 @@ import (
 	"slices"
 )
 
-// The labels, annotations and finalizer Lodia's controllers and its users share, each with its writer.
+// The labels, annotations and finalizers Lodia's controllers and its users share, each with its writer.
 const (
 	// ControlPlaneLabel marks every object Lodia creates for a control plane; its value is the ControlPlane's name.
 	// Every controller writes it on its objects; the operator's cache holds only labelled objects, and a platform's log collector routes the tenant's containers by it with ComponentLabel and the pod's namespace.
@@ -49,7 +49,7 @@ const (
 	// EtcdReconcileRequestedAnnotation, written by the Datastore controller on an Etcd together with etcd-druid's druid.gardener.cloud/operation: reconcile, records the request as "<generation>/<operator revision>/<run ID>", the run ID being that of etcd-druid's status.lastOperation when the request landed, empty when it had written none; the request is served once etcd-druid's annotation is gone and a reconcile succeeded under another run ID.
 	EtcdReconcileRequestedAnnotation = "lodia.io/etcd-reconcile-requested"
 
-	// DataHashAnnotation, written by PKI on every Secret it writes, holds DataHash of the Secret's data, so that Workloads hashes a restart-only Secret into a pod template from its metadata alone.
+	// DataHashAnnotation, written by PKI on every Secret it writes but a ComponentCredential's, holds DataHash of the Secret's data, so that Workloads hashes a restart-only Secret into a pod template from its metadata alone.
 	DataHashAnnotation = "lodia.io/data-hash"
 
 	// ClientTrustReductionTimeAnnotation, written by PKI on <cp>-client-ca, is the time, RFC 3339 in UTC, of the last pass whose write dropped from the stored bundle a self-issued certificate, the client CA's or another, expired or not, or any other certificate not yet expired, but for a request CA 24 h 5 min or more after its successor's issuance, unless the time on <cp>-cakey-kubeconfig-requests has come, the end of a rotation of the request CA, when every request CA the write drops counts, or that found no stored bundle or one without the annotation, or a second past the later of the stored time and ClientTrustPublishedTimeAnnotation when that is later; every other write carries it on.

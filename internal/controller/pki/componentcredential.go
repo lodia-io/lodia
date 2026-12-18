@@ -204,7 +204,7 @@ func (r *ComponentCredentialReconciler) Reconcile(ctx context.Context, req ctrl.
 		return ctrl.Result{}, err
 	}
 	if len(unmet) > 0 {
-		return r.retry(ctx, c, lodiav1alpha1.ReasonAwaitingRelease, "nothing is issued until the restore is released: "+strings.Join(unmet, "; "))
+		return r.retry(ctx, c, lodiav1alpha1.ReasonAwaitingRelease, "nothing is issued while "+strings.Join(unmet, "; "))
 	}
 	kubeconfig, err := r.input(ctx, c.cp, lodiav1alpha1.LodiaKubeconfigSecret.Name(c.cp.Name))
 	if err != nil {
@@ -217,8 +217,9 @@ func (r *ComponentCredentialReconciler) Reconcile(ctx context.Context, req ctrl.
 	if kubeconfig == nil || bundle == nil {
 		return r.retry(ctx, c, lodiav1alpha1.ReasonWaitingForAccess, "waiting for PKI to write "+lodiav1alpha1.LodiaKubeconfigSecret.Name(c.cp.Name)+" and "+lodiav1alpha1.CABundleSecret.Name(c.cp.Name))
 	}
+	// A renewal does not wait: AccessReady is also False while only the scheduler has no ready replica.
 	if !c.ours {
-		// The watch drops changes of status, so the cache may not have the AccessReady that turned True before the credential was made.
+		// The cache may lag an AccessReady that has just turned True, and no change of status would wake this pass again before credentialRetry.
 		if !accessReady(c.cp) {
 			if err := live.Conditions(ctx, r.Reader, c.cp, lodiav1alpha1.ConditionAccessReady); err != nil {
 				return ctrl.Result{}, err
@@ -547,7 +548,7 @@ func (r *ComponentCredentialReconciler) retry(ctx context.Context, c *credential
 }
 
 // report writes Ready, which only a verdict on the token moves while the Secret is this ControlPlane's.
-// It decides on the credential read live, since the watch drops its status updates: a pass on a cache that lags the last write would skip it for good.
+// It decides on the credential read live, since the watch drops its status updates: a pass on a cache that lags the last write would see nothing to change.
 func (r *ComponentCredentialReconciler) report(ctx context.Context, c *credential, reason, detail string) error {
 	cc := &lodiav1alpha1.ComponentCredential{}
 	if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(c.cc), cc); apierrors.IsNotFound(err) {

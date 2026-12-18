@@ -1430,7 +1430,7 @@ spec:
                   rule: self == oldSelf
               paused:
                 description: |-
-                  paused stops Lodia's work here, a deletion included; everything keeps running.
+                  paused stops Lodia's work here, a deletion included; everything keeps running, and KubeconfigRequests and ComponentCredentials are still served.
                   Nothing renews certificates or holds the controller manager meanwhile: in gateway mode every pod of the tenant loses its API 30 days after the renewal time of the tunnel's client certificate.
                 type: boolean
               placement:
@@ -2142,7 +2142,7 @@ spec:
               certificatesNotAfter:
                 description: |-
                   certificatesNotAfter is the earliest expiry among the certificates PKI's Secrets hold for this ControlPlane, its CAs among them.
-                  It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged kubelet signer and a previous etcd generation.
+                  It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged client CA and kubelet signer, and a previous etcd generation.
                 format: date-time
                 type: string
               components:
@@ -2877,7 +2877,8 @@ spec:
                   sourceRef:
                     description: 'sourceRef is the ControlPlane the Backup was taken
                       of, which this one replaces: while one with its UID exists in
-                      the namespace, the controller manager does not run.'
+                      the namespace, the controller manager does not run and no ComponentCredential
+                      gets a token.'
                     properties:
                       name:
                         description: name of the object.

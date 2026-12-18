@@ -1134,7 +1134,7 @@ func credentialWaits(ctx context.Context, t *testing.T, k8s client.Client, cc *l
 		if err := credentialIs(ctx, k8s, cc, metav1.ConditionFalse, lodiav1alpha1.ReasonAwaitingRelease); err != nil {
 			return err
 		}
-		if c := meta.FindStatusCondition(cc.Status.Conditions, lodiav1alpha1.ConditionReady); !strings.HasSuffix(c.Message, "nothing is issued until the restore is released: "+waitsFor) {
+		if c := meta.FindStatusCondition(cc.Status.Conditions, lodiav1alpha1.ConditionReady); !strings.HasSuffix(c.Message, "nothing is issued while "+waitsFor) {
 			return fmt.Errorf("its message: %s", c.Message)
 		}
 		return nil
