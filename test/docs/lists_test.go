@@ -46,20 +46,21 @@ func outsideTheirItem(page string) []string {
 	return out
 }
 
-func TestAnItemAfterABlockOfTheItemAboveFollowsABlankLine(t *testing.T) {
+func TestAnItemWithNoBlankLineAboveContinuesAList(t *testing.T) {
 	for name, page := range pages(t) {
-		for _, line := range intoTheItemAbove(page) {
-			t.Errorf("docs/%s: %q needs a blank line before it: without one the site runs it into the item above", name, line)
+		for _, line := range intoTheBlockAbove(page) {
+			t.Errorf("docs/%s: %q needs a blank line before it: without one the site runs it into the paragraph or block above", name, line)
 		}
 	}
 }
 
-// intoTheItemAbove are the list items that follow a block of the item above,
-// a paragraph, a block of code or a nested list after a blank line, with no
-// blank line between: the site's Markdown reads them as more of that block.
-func intoTheItemAbove(page string) []string {
+// intoTheBlockAbove are the list items that the site's Markdown reads as more
+// of the paragraph or block above, where GitHub does not: an item with no
+// blank line above it starts nothing, and continues a list only if one began
+// there with an item at its indent or a lower one.
+func intoTheBlockAbove(page string) []string {
 	var out []string
-	inner, blank, fenced := false, false, false
+	start, fresh, fenced := -1, true, false
 	for line := range strings.Lines(page) {
 		text := strings.TrimLeft(strings.TrimRight(line, "\n"), " ")
 		indent := len(strings.TrimRight(line, "\n")) - len(text)
@@ -68,36 +69,42 @@ func intoTheItemAbove(page string) []string {
 		case fenced:
 			fenced = !fence
 			continue
-		case text == "":
-			blank, inner = true, false
+		case text == "" || strings.HasPrefix(text, "#"):
+			fresh = true
 			continue
-		case indent >= 4 && blank:
-			inner = true
-		case indent == 0 && item.MatchString(text):
-			if inner {
+		case item.MatchString(text):
+			if fresh {
+				start = indent
+			} else if start < 0 || start > indent {
 				out = append(out, text)
 			}
-			inner = false
+		case fresh:
+			start = -1
 		}
-		blank, fenced = false, fence
+		fresh, fenced = false, fence
 	}
 	return out
 }
 
-func TestWhatRunsIntoTheItemAboveIsFound(t *testing.T) {
+func TestWhatRunsIntoTheBlockAboveIsFound(t *testing.T) {
 	for _, c := range []struct {
 		name, page string
 		want       []string
 	}{
-		{"after a paragraph", "1. One.\n\n    More.\n2. Two.\n", []string{"2. Two."}},
-		{"after a block of code", "1. One.\n\n    ```sh\n    a\n    ```\n2. Two.\n", []string{"2. Two."}},
-		{"after a nested list", "- One:\n\n    - a;\n    - b.\n- Two.\n", []string{"- Two."}},
-		{"after a blank line", "1. One.\n\n    More.\n\n2. Two.\n", nil},
-		{"after a sentence on the next line", "- One.\n  More.\n- Two.\n", nil},
-		{"after a nested list that starts on the next line", "- One:\n    - a;\n    - b.\n- Two.\n", nil},
+		{"an item after a paragraph of the item above", "1. One.\n\n    More.\n2. Two.\n", []string{"2. Two."}},
+		{"an item after a block of code of the item above", "1. One.\n\n    ```sh\n    a\n    ```\n2. Two.\n", []string{"2. Two."}},
+		{"an item after a nested list", "- One:\n\n    - a;\n    - b.\n- Two.\n", []string{"- Two."}},
+		{"a nested item after a paragraph of the nested item above", "- One:\n\n    - a:\n\n        More.\n    - b.\n\n- Two.\n", []string{"- b."}},
+		{"a nested list after a paragraph of its item", "- One.\n\n    More:\n    - a;\n    - b.\n\n- Two.\n", []string{"- a;", "- b."}},
+		{"a list after a paragraph", "Text:\n- a\n- b\n", []string{"- a", "- b"}},
+		{"an item after a blank line", "1. One.\n\n    More.\n\n2. Two.\n", nil},
+		{"an item after a sentence on the next line", "- One.\n  More.\n- Two.\n", nil},
+		{"a nested list that starts on the next line", "- One:\n    - a;\n    - b.\n- Two.\n", nil},
+		{"a list after a heading", "## Steps\n- a\n- b\n", nil},
+		{"a block of code that holds a list", "```yaml\n- a:\n\n    b: c\n- d\n```\n", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := intoTheItemAbove(c.page); !slices.Equal(got, c.want) {
+			if got := intoTheBlockAbove(c.page); !slices.Equal(got, c.want) {
 				t.Errorf("got %q, want %q", got, c.want)
 			}
 		})
