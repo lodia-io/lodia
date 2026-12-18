@@ -28,14 +28,14 @@ Decided 2026-12-18.
 - A `ControlPlane`'s name is at most 32 characters with no dot, so what stands before the dot is the cluster.
   Gardener names a shoot's Secrets `<shoot>.<suffix>` ([shoot.go](https://github.com/gardener/gardener/blob/v1.156.0/pkg/utils/gardener/shoot.go#L274-L295)).
 - A pod that mounts `kubeconfig` follows a renewal, since client-go reads a token file again each minute ([token_source.go](https://github.com/kubernetes/client-go/blob/v0.37.4/transport/token_source.go#L69-L81)).
-  Cluster API reads its Secret again on a 401 ([cluster_cache.go](https://github.com/kubernetes-sigs/cluster-api/blob/v1.15.1/controllers/clustercache/cluster_cache.go#L538-L551)), so it takes `value`.
+  Cluster API reads its Secret again on a 401 ([cluster_cache.go](https://github.com/kubernetes-sigs/cluster-api/blob/v1.15.0/controllers/clustercache/cluster_cache.go#L538-L551)), so it takes `value`.
 - A component beside a copy would act on the source's cloud before the owner releases it.
 - `get` on one Secret by name grants a credential of one cluster.
 
 ## Rejected
 
 - **A certificate for each component:** the API server checks only its chain, until it expires ([x509.go](https://github.com/kubernetes/apiserver/blob/v0.37.4/pkg/authentication/request/x509/x509.go#L191-L214)), so one without Lodia's binding could not be ended.
-- **PKI signs tokens itself:** it would copy the claims that the API server writes and checks ([claims.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/serviceaccount/claims.go#L76-L140)).
+- **PKI signs tokens itself:** it would copy the claims that the API server writes ([claims.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/serviceaccount/claims.go#L76-L140)) and checks ([claims.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/serviceaccount/claims.go#L154-L327)).
 - **The tenant trusts the management cluster's issuer:** Cluster API reaches a cluster only through its kubeconfig Secret ([cluster_accessor_client.go](https://github.com/kubernetes-sigs/cluster-api/blob/v1.15.0/controllers/clustercache/cluster_accessor_client.go#L125-L135)), and the tenant would need the management cluster's keys.
 - **`KubeconfigRequest` for components:** a day at most, and no way to end one.
 - **An admission policy on the kind:** RBAC and the name do it.
