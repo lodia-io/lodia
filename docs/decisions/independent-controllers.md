@@ -36,7 +36,7 @@ Decided 2026-10-25.
   A controller that decides from its own status therefore reads it live at the start of a pass.
   The same read shows whether the object is still the one that the cache holds, and not a new one of its name.
   Every other write of the pass relies on that.
-  Lifecycle and Health read it live only where they are about to write or to keep something.
+  Lifecycle and Health read it live only before they write or keep something.
 - **Every write of `status` wakes four of the six.**
   So a message holds nothing that differs from pass to pass, such as the time, and a pass that changes nothing writes nothing.
 - **The cache holds Lodia's own kinds, Gateways and their routes, and of the rest only what carries Lodia's label**, without the data of Secrets.
@@ -48,6 +48,7 @@ Decided 2026-10-25.
   So a wait on a Node, a volume claim or somebody else's object looks again by itself, within a minute, and inside a tenant within ten.
 - An object under Lodia's name that nobody owns is adopted, but nothing [inside a tenant](tenant-resources-by-inventory.md) is.
   The other exceptions are an `Etcd` and its volumes, which could start a tenant on another's data, the copied keys of a `Backup`, and the Secrets of [a restored tenant](restore-replaces-the-source.md).
+  [A component's credential](a-credential-per-component.md) has exceptions of its own.
 
 ## Code
 

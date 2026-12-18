@@ -28,6 +28,7 @@ func addKnownTypes(s *runtime.Scheme) error {
 		&ControlPlane{}, &ControlPlaneList{},
 		&DatastoreClass{}, &DatastoreClassList{},
 		&KubeconfigRequest{}, &KubeconfigRequestList{},
+		&ComponentCredential{}, &ComponentCredentialList{},
 		&Backup{}, &BackupList{},
 		&CredentialRotation{}, &CredentialRotationList{},
 	)

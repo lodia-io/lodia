@@ -197,6 +197,10 @@ func TestPhase1Gate(t *testing.T) {
 			requestKubeconfigs(ctx, t, cfg, k8s, key, node)
 			return ctx
 		}).
+		Assess("a pod that mounts a ComponentCredential's kubeconfig reads the tenant through its Service, and gets 401 within 15 s of the credential's deletion", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			credentialEndsAtItsDeletion(ctx, t, kubernetes.NewForConfigOrDie(cfg.Client().RESTConfig()), k8s, key, loop)
+			return ctx
+		}).
 		Assess("a pod runs on the node, and logs, exec and port-forward reach it through the konnectivity tunnel", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			throughKonnectivity(ctx, t, cfg, k8s, key, access, node)
 			return ctx

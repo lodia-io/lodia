@@ -82,7 +82,7 @@ To go from `Node` to `Zone` or back, take it away first and then add it again.
 `spec.paused: true` makes Lodia leave the cluster alone while you look into something.
 The cluster goes on running, but nothing is renewed, upgraded or repaired.
 Nor does Lodia then keep the pods of [silent nodes](../concepts/silent-nodes.md) in place: never pause a cluster whose nodes are cut off.
-A deletion, a `Backup` and a rotation wait, and only a `KubeconfigRequest` is still answered.
+A deletion, a `Backup` and a rotation wait, while a `KubeconfigRequest` is still answered, and a [component's token](access.md#for-a-component) still issued, renewed or ended.
 
 Behind a Gateway, do not leave it paused for more than a month.
 Then the certificate of the proxy on the nodes can expire, and the cluster's pods lose the API.

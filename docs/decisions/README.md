@@ -34,11 +34,11 @@ A change of mind changes the file, and git keeps the old text.
 - [dedicated-etcd-by-default](dedicated-etcd-by-default.md) — an etcd for each tenant, run by etcd-druid.
 - [etcd-data-belongs-to-a-uid](etcd-data-belongs-to-a-uid.md) — a name that is used again never brings old data back.
 - [etcd-druid-behind-a-seam](etcd-druid-behind-a-seam.md) — only `internal/etcddruid` knows etcd-druid.
-- [etcd-druid-assumptions](etcd-druid-assumptions.md) — what to read again when etcd-druid's version is raised.
+- [etcd-druid-assumptions](etcd-druid-assumptions.md) — what to read again before raising etcd-druid's version.
 - [backups-are-sealed](backups-are-sealed.md) — a key in etcd proves whose a copy is, and the encryption key stays out of the bucket.
 - [rehearse-a-restore](rehearse-a-restore.md) — a Job restores every `Backup`, and every cluster's snapshots once a day.
 - [restore-replaces-the-source](restore-replaces-the-source.md) — a restored `ControlPlane` replaces the `Backup`'s source.
-- [one-client-for-a-store](one-client-for-a-store.md) — only `internal/objectstore` deletes in a bucket, and only under an object's own prefix.
+- [one-client-for-a-store](one-client-for-a-store.md) — only `internal/objectstore` deletes in a bucket, under an object's own prefix.
 
 ## Networking
 
@@ -57,6 +57,7 @@ A change of mind changes the file, and git keeps the old text.
 - [lost-keys-are-put-back](lost-keys-are-put-back.md) — a lost key is reported and put back, not made again.
 - [tokens-signed-by-a-sidecar](tokens-signed-by-a-sidecar.md) — `lodia-signer` signs ServiceAccount tokens, so a new key needs no restart.
 - [short-lived-kubeconfigs](short-lived-kubeconfigs.md) — people get kubeconfigs that expire.
+- [a-credential-per-component](a-credential-per-component.md) — a token of its own for each component.
 - [no-system-masters](no-system-masters.md) — Lodia's own rights in a tenant are ordinary role bindings.
 - [structured-authentication](structured-authentication.md) — OIDC through upstream's own `JWTAuthenticator`.
 - [kubelet-client-certificates](kubelet-client-certificates.md) — a platform may approve kubelets' certificates itself.
@@ -69,7 +70,7 @@ A change of mind changes the file, and git keeps the old text.
 - [upgrades-and-maintenance-windows](upgrades-and-maintenance-windows.md) — what waits for a window, and what rolls at once.
 - [rehearse-a-minor-step](rehearse-a-minor-step.md) — a minor upgrade is tried on a copy first.
 - [release-by-grant](release-by-grant.md) — a new release of Lodia reaches the tenants a few at a time.
-- [held-writes-by-dry-run](held-writes-by-dry-run.md) — how a tenant that waits finds out that a refusal has ended.
+- [held-writes-by-dry-run](held-writes-by-dry-run.md) — how a waiting tenant learns that a refusal has ended.
 - [controller-manager-hold](controller-manager-hold.md) — a broken link to the nodes of a cluster of two or more evicts nothing.
 
 ## The project
@@ -79,6 +80,6 @@ A change of mind changes the file, and git keeps the old text.
 - [kubernetes-versions](kubernetes-versions.md) — which Kubernetes minors Lodia runs, and when one leaves.
 - [e2e-on-a-named-cluster](e2e-on-a-named-cluster.md) — end-to-end tests never run on the current kube context.
 - [documentation-site](documentation-site.md) — docs.lodia.io is built from `docs/`, one short page a question.
-- [comments-say-what-code-cannot](comments-say-what-code-cannot.md) — what a comment in the code is for, and how long it may be.
+- [comments-say-what-code-cannot](comments-say-what-code-cannot.md) — what a comment is for, and how long it may be.
 - [a-test-is-for-a-fault](a-test-is-for-a-fault.md) — which tests Lodia has, and which it does without.
 - [todo-holds-what-waits](todo-holds-what-waits.md) — `todo.md` holds only what waits on a condition.

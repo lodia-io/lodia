@@ -17,7 +17,7 @@ It limits what it reads from a cluster, and gives a cluster no way into the mana
 
 ## What you have to do
 
-- **Run nothing else in the management cluster.**
+- **Run nothing else in the management cluster but what serves its clusters,** such as Cluster API, or a cluster's cloud controller with [a credential of its own](../guides/access.md#for-a-component).
   Lodia and etcd-druid can read every Secret in it.
 - **Keep Lodia's namespace for Lodia alone.**
   A pod that someone else starts there can get past the network policy of every etcd.
@@ -27,7 +27,11 @@ It limits what it reads from a cluster, and gives a cluster no way into the mana
   For self-service, put an API of your own in front.
 - **Give nobody the Secrets of a cluster's namespace.**
   They hold its CA keys and the credentials of the bucket, which read and delete the snapshots of every cluster on the same `DatastoreClass`.
+  Whoever may start a pod in that namespace can mount every one of them.
   [Automation](../guides/access.md) gets one Secret by name.
+- **Grant a component's Secret as you would `cluster-admin`.**
+  Whoever may write a `ComponentCredential` and `get` its Secret is `cluster-admin` of that cluster.
+  Cluster API's copy, `<cluster>-kubeconfig`, is such a Secret.
 - **Make a `DatastoreClass` for each group of tenants** that must not reach each other's snapshots, with a bucket or credentials of its own.
 - **Encrypt Secrets at rest** in the management cluster.
   Every cluster's keys are Secrets there.

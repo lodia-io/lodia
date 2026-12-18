@@ -7,8 +7,9 @@ Decided 2026-10-27.
 - **A restore replaces.**
   A new `ControlPlane` with `spec.restoreFrom` starts on another's data and takes its place: the same objects, UIDs, volumes and load balancers.
   A copy beside a living cluster is made with other tools ([Clone a cluster](../guides/clone.md)).
-- **It serves at once, but runs no controller manager.**
-  That starts once the owner sets `release: Released`, no `ControlPlane` with the source's UID is left in the namespace, and the addons are applied.
+- **It serves at once, but runs no controller manager, and its components get no [credential](a-credential-per-component.md).**
+  Both wait until the owner sets `release: Released` and no `ControlPlane` with the source's UID is left in the namespace; the controller manager also waits for the addons.
+  A component that signs in through `spec.apiServer.authentication.jwt` is not held back, so [the guide](../guides/replace.md) stops it first.
 - **Its identity is new:** PKI makes new CAs and keys, and adopts none that it finds under its names.
   So the old nodes join again.
 - **One etcd transaction unbinds the data before any API server reads it.**
@@ -48,5 +49,6 @@ Decided 2026-10-27.
 
 - `internal/controller/datastore/restore.go` — the checks and the snapshot.
 - `internal/restore/cleanup.go` — the clean-up, which `make restore-keys` runs on the API server of every minor.
-- `internal/controller/workloads/workloads.go` — `release` and `ran`, held by `TestTheReleaseWaitsForAddonsAppliedAtItsGenerationAndHoldsForGood`.
+- `internal/restore/restore.go` — `Unreleased`, what a restored tenant waits for before it acts outside itself.
+- `internal/controller/workloads/workloads.go` — `release`, which adds the addons to it, and `ran`, held by `TestTheReleaseWaitsForAddonsAppliedAtItsGenerationAndHoldsForGood`.
 - `test/e2e/restore_test.go` — `TestRestoreGate`.

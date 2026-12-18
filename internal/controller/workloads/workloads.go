@@ -911,20 +911,12 @@ func mountsAny(obj client.Object, refused []client.Object) bool {
 
 // release returns what the release of a restored ControlPlane still waits for, and what availability says of its controller manager at 0 replicas.
 func (r *Reconciler) release(ctx context.Context, cp *lodiav1alpha1.ControlPlane) ([]string, string, error) {
-	restoring := cp.Spec.RestoreFrom
-	if restoring == (lodiav1alpha1.RestoreFrom{}) {
+	if cp.Spec.RestoreFrom == (lodiav1alpha1.RestoreFrom{}) {
 		return nil, "", nil
 	}
-	var unmet []string
-	if restoring.Release != lodiav1alpha1.RestoreReleased {
-		unmet = append(unmet, "spec.restoreFrom.release is Pending")
-	}
-	if cp.Status.Restore == (lodiav1alpha1.RestoreStatus{}) {
-		unmet = append(unmet, "the restore is not complete")
-	} else if source, err := restore.Source(ctx, r.Client, cp); err != nil {
+	unmet, err := restore.Unreleased(ctx, r.Client, cp)
+	if err != nil {
 		return nil, "", err
-	} else if source != nil {
-		unmet = append(unmet, fmt.Sprintf("ControlPlane %s (UID %s), the Backup's source, exists", source.Name, source.UID))
 	}
 	if !statusapply.TrueAt(cp, lodiav1alpha1.ConditionAddonsApplied) {
 		unmet = append(unmet, fmt.Sprintf("%s is not True for generation %d", lodiav1alpha1.ConditionAddonsApplied, cp.Generation))

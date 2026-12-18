@@ -12,7 +12,7 @@ The minutes are the whole job's.
 
 | `make` | CI, minutes | Test | It proves |
 |---|---|---|---|
-| `e2e` | PR, 15 | `TestPhase1Gate` | **The phase 1 gate.** A tenant is `Ready` within 90 seconds, a node joins, `logs`, `exec` and `port-forward` reach its pods, and a rollout of the API server loses no request. Network policies limit what the control plane dials, kubeconfigs follow RBAC, and a deletion needs its confirmation. **G7.** The operator's leader serves the tenants' metrics, to those who may read them. |
+| `e2e` | PR, 15 | `TestPhase1Gate` | **The phase 1 gate.** A tenant is `Ready` within 90 seconds, a node joins, `logs`, `exec` and `port-forward` reach its pods, and a rollout of the API server loses no request. Network policies limit what the control plane dials, kubeconfigs follow RBAC, and a deletion needs its confirmation. A pod that mounts a component's credential reads the tenant through its Service, and gets 401 within 15 seconds of the credential's deletion. **G7.** The operator's leader serves the tenants' metrics, to those who may read them. |
 | | | `TestStructuredAuthenticationOnKind` | A token of an OIDC provider, in the tenant or beside Lodia, signs a user in, and another provider needs no restart. |
 | | | `TestAuditOnKind` | The tenant's audit log holds a request as its policy says, also after an edit. |
 | | | `TestDatastoreOnKind` | etcd moves to new certificates of the same CA, and goes with its tenant. |
@@ -20,7 +20,7 @@ The minutes are the whole job's.
 | | | `TestExamplesOnAKindCluster` | The installed CRDs accept all of [the examples](../../docs/examples/). |
 | `e2e-upgrade` | PR, 8 | `TestMinorUpgradeGate` | **G1.** A minor upgrade loses no request, keeps the tenant `Ready` and runs no part newer than the API server, or stops at its rehearsal with the API server untouched. |
 | `e2e-ha` | PR, 8 | `TestHighAvailabilityGate` | **G2.** A highly available tenant spreads over the zones, and stays `Ready` when an API server pod or etcd's leader goes. |
-| `e2e-restore` | PR, 24 | `TestRestoreGate` | **G3.** A `Backup` is `Ready` once a Job restored its copy, and `Failed` when its copy lacks the seal. Another Job finds in the source's own snapshots what the source holds. A tenant restored from it has its source's data and none of its credentials, runs no controllers until the source is gone, and passes 16 conformance tests. |
+| `e2e-restore` | PR, 24 | `TestRestoreGate` | **G3.** A `Backup` is `Ready` once a Job restored its copy, and `Failed` when its copy lacks the seal. Another Job finds in the source's own snapshots what the source holds. A tenant restored from it has its source's data and none of its credentials, and passes 16 conformance tests. It runs no controllers and issues no component's credential until the source is gone. |
 | | | `TestDeletedTenantSnapshots` | A deleted tenant or `Backup` leaves nothing in the bucket, old versions and unfinished uploads included. |
 | | | `TestSnapshotCompaction` | etcd-druid's compaction reaches the bucket through its network policy. |
 | `e2e-maintenance` | PR, 7 | `TestOperatorUpgradeInWindows` | **G5.** A release of Lodia changes a tenant only in its maintenance window, or at once with an edit by its owner. |

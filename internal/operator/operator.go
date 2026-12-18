@@ -117,12 +117,13 @@ func Cache(gatewayAPI bool, published DiscoveryConfig) (cache.Options, error) {
 	everything := cache.ByObject{Label: labels.Everything()}
 	byObject := map[client.Object]cache.ByObject{
 		// The pods of rehearsals alone. A cached list of a control plane's other Pods is empty, without an error.
-		&corev1.Pod{}:                       {Label: labels.NewSelector().Add(*labelled, *rehearsals)},
-		&lodiav1alpha1.ControlPlane{}:       everything,
-		&lodiav1alpha1.DatastoreClass{}:     everything,
-		&lodiav1alpha1.KubeconfigRequest{}:  everything,
-		&lodiav1alpha1.Backup{}:             everything,
-		&lodiav1alpha1.CredentialRotation{}: everything,
+		&corev1.Pod{}:                        {Label: labels.NewSelector().Add(*labelled, *rehearsals)},
+		&lodiav1alpha1.ControlPlane{}:        everything,
+		&lodiav1alpha1.DatastoreClass{}:      everything,
+		&lodiav1alpha1.KubeconfigRequest{}:   everything,
+		&lodiav1alpha1.ComponentCredential{}: everything,
+		&lodiav1alpha1.Backup{}:              everything,
+		&lodiav1alpha1.CredentialRotation{}:  everything,
 	}
 	// The cache cannot be built with a kind that is not served.
 	if gatewayAPI {
@@ -181,17 +182,18 @@ type Sources struct {
 }
 
 type controllers struct {
-	pki       *pki.Reconciler
-	requests  *pki.KubeconfigRequestReconciler
-	datastore *datastore.Reconciler
-	backup    *datastore.BackupReconciler
-	sampler   *datastore.SampleReconciler
-	lifecycle *lifecycle.Reconciler
-	tenant    *tenant.Reconciler
-	health    *health.Reconciler
-	nodes     *health.NodesReconciler
-	workloads *workloads.Reconciler
-	rehearsal *workloads.RehearsalReconciler
+	pki         *pki.Reconciler
+	requests    *pki.KubeconfigRequestReconciler
+	credentials *pki.ComponentCredentialReconciler
+	datastore   *datastore.Reconciler
+	backup      *datastore.BackupReconciler
+	sampler     *datastore.SampleReconciler
+	lifecycle   *lifecycle.Reconciler
+	tenant      *tenant.Reconciler
+	health      *health.Reconciler
+	nodes       *health.NodesReconciler
+	workloads   *workloads.Reconciler
+	rehearsal   *workloads.RehearsalReconciler
 }
 
 // storeCalls is for the Datastore controller and the backup reconciler together.
@@ -219,7 +221,8 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 			Clock:               clock.RealClock{},
 			Dial:                in.Dial,
 		},
-		requests: &pki.KubeconfigRequestReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Clock: clock.RealClock{}, PolicyGrace: 10 * time.Second},
+		requests:    &pki.KubeconfigRequestReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Clock: clock.RealClock{}, PolicyGrace: 10 * time.Second},
+		credentials: &pki.ComponentCredentialReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: secrets, Clock: clock.RealClock{}, Dial: in.Dial},
 		datastore: &datastore.Reconciler{
 			Client:            mgr.GetClient(),
 			Reader:            mgr.GetAPIReader(),
@@ -275,6 +278,9 @@ func Setup(mgr ctrl.Manager, in Inputs) (*Sources, error) {
 	}
 	if err := c.requests.SetupWithManager(mgr, workers.KubeconfigRequest.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the kubeconfig request reconciler: %w", err)
+	}
+	if err := c.credentials.SetupWithManager(mgr, workers.ComponentCredential.ConcurrentSyncs); err != nil {
+		return nil, fmt.Errorf("set up the component credential reconciler: %w", err)
 	}
 	if err := c.datastore.SetupWithManager(mgr, workers.Datastore.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the datastore controller: %w", err)

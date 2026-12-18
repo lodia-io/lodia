@@ -1,6 +1,6 @@
 {{- define "gvList" -}}
 ---
-description: "Every field of Lodia's objects: ControlPlane, DatastoreClass, Backup, CredentialRotation and KubeconfigRequest."
+description: "Every field of Lodia's objects: ControlPlane, DatastoreClass, Backup, CredentialRotation, KubeconfigRequest and ComponentCredential."
 ---
 
 # API

@@ -105,6 +105,8 @@ func TestRestoreGate(t *testing.T) {
 		sourceClientCA      []*x509.Certificate
 		sourceUID           types.UID
 		backup              *lodiav1alpha1.Backup
+		credential          *lodiav1alpha1.ComponentCredential
+		holder              *corev1.Pod
 	)
 	key := client.ObjectKey{Namespace: restoreTenant, Name: restoreSource}
 	restoredKey := client.ObjectKey{Namespace: restoreTenant, Name: restoreTarget}
@@ -301,7 +303,7 @@ func TestRestoreGate(t *testing.T) {
 			})
 			return ctx
 		}).
-		Assess("5. b, restored from the Backup, serves with its controller manager held", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("5. b, restored from the Backup, serves with its controller manager held, and its ComponentCredential issues nothing", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			create(ctx, t, k8s, &lodiav1alpha1.ControlPlane{
 				ObjectMeta: metav1.ObjectMeta{Name: restoredKey.Name, Namespace: restoredKey.Namespace},
 				Spec:       restoreSpec(t, lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: backup.Name}}),
@@ -349,6 +351,11 @@ func TestRestoreGate(t *testing.T) {
 			if c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Status != metav1.ConditionFalse {
 				t.Errorf("b's Ready is %+v, want False", c)
 			}
+			credential = componentCredential(restoredKey)
+			create(ctx, t, k8s, credential)
+			holder = credentialPod(credential)
+			create(ctx, t, k8s, holder)
+			credentialWaits(ctx, t, k8s, credential, holder, fmt.Sprintf("spec.restoreFrom.release is Pending; ControlPlane %s (UID %s), the Backup's source, exists", restoreSource, sourceUID))
 			return ctx
 		}).
 		Assess("6. b holds the source's data as the Backup sealed it, and nothing that bound it to the source's world", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -492,7 +499,7 @@ func TestRestoreGate(t *testing.T) {
 			}
 			return ctx
 		}).
-		Assess("7. b, released, waits while the source exists", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("7. b, released, and its ComponentCredential wait while the source exists", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			cp := &lodiav1alpha1.ControlPlane{}
 			if err := k8s.Get(ctx, restoredKey, cp); err != nil {
 				t.Fatal(err)
@@ -519,9 +526,10 @@ func TestRestoreGate(t *testing.T) {
 			if err := controllerManagerAt(ctx, k8s, restoredKey, 0); err != nil {
 				t.Error(err)
 			}
+			credentialWaits(ctx, t, k8s, credential, holder, fmt.Sprintf("ControlPlane %s (UID %s), the Backup's source, exists", restoreSource, sourceUID))
 			return ctx
 		}).
-		Assess("8. the source deleted, b runs its controller manager, turns Ready and publishes its own CA", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("8. the source deleted, b runs its controller manager, turns Ready, publishes its own CA and issues its ComponentCredential", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			if err := deleteControlPlane(ctx, k8s, key); err != nil {
 				t.Fatal(err)
 			}
@@ -552,6 +560,23 @@ func TestRestoreGate(t *testing.T) {
 					return fmt.Errorf("its ca.crt holds %d certificates, not b's CA alone", len(held))
 				}
 				return nil
+			})
+			until(ctx, t, 4*time.Minute, "b's ComponentCredential is Ready, Issued, and the pod that mounts its Secret runs", func(ctx context.Context) error {
+				if err := credentialIs(ctx, k8s, credential, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued); err != nil {
+					return err
+				}
+				if err := k8s.Get(ctx, client.ObjectKeyFromObject(holder), holder); err != nil {
+					return err
+				}
+				return running(holder)
+			})
+			for _, obj := range []client.Object{holder, credential} {
+				if err := k8s.Delete(ctx, obj); err != nil {
+					t.Fatal(err)
+				}
+			}
+			until(ctx, t, time.Minute, "b's ComponentCredential is gone", func(ctx context.Context) error {
+				return gone(k8s.Get(ctx, client.ObjectKeyFromObject(credential), &lodiav1alpha1.ComponentCredential{}))
 			})
 			return ctx
 		}).
@@ -1084,4 +1109,43 @@ func csrFor(t *testing.T, commonName string) []byte {
 		t.Fatal(err)
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
+}
+
+func credentialPod(cc *lodiav1alpha1.ComponentCredential) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: cc.Namespace, Name: strings.ReplaceAll(cc.Name, ".", "-")},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{
+				Name:         "component",
+				Image:        busyboxImage,
+				Command:      []string{"sleep", "3600"},
+				VolumeMounts: []corev1.VolumeMount{{Name: "credential", MountPath: "/etc/credential", ReadOnly: true}},
+			}},
+			Volumes: []corev1.Volume{{Name: "credential", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+				SecretName: lodiav1alpha1.ComponentCredentialSecretName(cc.Name),
+			}}}},
+		},
+	}
+}
+
+func credentialWaits(ctx context.Context, t *testing.T, k8s client.Client, cc *lodiav1alpha1.ComponentCredential, holder *corev1.Pod, waitsFor string) {
+	t.Helper()
+	until(ctx, t, time.Minute, "ComponentCredential "+cc.Name+" is AwaitingRelease, until "+waitsFor, func(ctx context.Context) error {
+		if err := credentialIs(ctx, k8s, cc, metav1.ConditionFalse, lodiav1alpha1.ReasonAwaitingRelease); err != nil {
+			return err
+		}
+		if c := meta.FindStatusCondition(cc.Status.Conditions, lodiav1alpha1.ConditionReady); !strings.HasSuffix(c.Message, "nothing is issued until the restore is released: "+waitsFor) {
+			return fmt.Errorf("its message: %s", c.Message)
+		}
+		return nil
+	})
+	if err := gone(k8s.Get(ctx, client.ObjectKey{Namespace: cc.Namespace, Name: lodiav1alpha1.ComponentCredentialSecretName(cc.Name)}, &corev1.Secret{})); err != nil {
+		t.Errorf("Secret %s: %v", lodiav1alpha1.ComponentCredentialSecretName(cc.Name), err)
+	}
+	if err := k8s.Get(ctx, client.ObjectKeyFromObject(holder), holder); err != nil {
+		t.Fatal(err)
+	}
+	if holder.Status.Phase != corev1.PodPending {
+		t.Errorf("pod %s, which mounts the credential's Secret, is %s, want Pending", holder.Name, holder.Status.Phase)
+	}
 }

@@ -77,6 +77,7 @@ func TestMain(m *testing.M) {
 	if apiReader, err = client.New(controllerCfg, client.Options{Scheme: scheme}); err != nil {
 		env.Fatal("the controller's reader", err)
 	}
+	startComponentTenant(env)
 	os.Exit(env.Finish(m.Run()))
 }
 

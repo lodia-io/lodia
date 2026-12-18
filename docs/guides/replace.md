@@ -21,6 +21,9 @@ So the new one answers requests, but its controllers wait until the old one is g
     If external-dns writes the endpoint's names, give them as `host`, but leave its annotations out until step 3 is done.
     With them, the running cluster's names would lead to both.
 
+    Leave `spec.apiServer.authentication.jwt` out until the release, since the release does not hold back the components that sign in through it.
+    Or stop them before the new cluster holds the endpoint.
+
 2. Look at it, through a port-forward, since the old cluster may still hold the endpoint:
 
     ```sh
@@ -38,6 +41,7 @@ So the new one answers requests, but its controllers wait until the old one is g
     kubectl --kubeconfig prod-eu.kubeconfig get nodes -o yaml > nodes.yaml
     ```
 
+    If you kept `authentication.jwt`, stop the components that sign in through it.
     Then [delete](delete.md) the old cluster, and add the annotations that you left out.
     If it runs on another management cluster, stop it there: Lodia does not see it.
 
@@ -81,6 +85,7 @@ Then, in this order:
     ```
 
 2. Delete the controllers that act on your cloud with credentials of their own, such as a cloud controller manager, CSI drivers and external-dns.
+   Scale those hosted beside the cluster to zero until the nodes are back: their [credentials](access.md#for-a-component) get a token at the release.
    The message does not count them.
 3. Keep every disk and snapshot, and stop the CronJobs:
 

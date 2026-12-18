@@ -7,6 +7,7 @@ package restore
 
 import (
 	"context"
+	"fmt"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -33,6 +34,26 @@ func Source(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.Control
 		}
 	}
 	return nil, nil
+}
+
+// Unreleased is what a restored ControlPlane still waits for before it may act outside itself, nothing for one that restores nothing.
+func Unreleased(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane) ([]string, error) {
+	restoring := cp.Spec.RestoreFrom
+	if restoring == (lodiav1alpha1.RestoreFrom{}) {
+		return nil, nil
+	}
+	var unmet []string
+	if restoring.Release != lodiav1alpha1.RestoreReleased {
+		unmet = append(unmet, "spec.restoreFrom.release is Pending")
+	}
+	if cp.Status.Restore == (lodiav1alpha1.RestoreStatus{}) {
+		unmet = append(unmet, "the restore is not complete")
+	} else if source, err := Source(ctx, reader, cp); err != nil {
+		return nil, err
+	} else if source != nil {
+		unmet = append(unmet, fmt.Sprintf("ControlPlane %s (UID %s), the Backup's source, exists", source.Name, source.UID))
+	}
+	return unmet, nil
 }
 
 // Final says whether the backup reconciler is done with a Backup that failed.

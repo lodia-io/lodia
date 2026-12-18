@@ -17,4 +17,5 @@ The test suite applies every one of them.
 | [`datastoreclass.yaml`](datastoreclass.yaml) | how etcd is stored and backed up |
 | [`backup.yaml`](backup.yaml) | a sealed copy of a cluster |
 | [`kubeconfigrequest.yaml`](kubeconfigrequest.yaml) | an hour of access for a person |
+| [`componentcredential.yaml`](componentcredential.yaml) | a credential of its own for a component beside the cluster, and what its pods may reach |
 | [`credentialrotation.yaml`](credentialrotation.yaml) | a new client CA |
