@@ -75,6 +75,7 @@ helm upgrade --install cilium oci://quay.io/cilium/charts/cilium --kubeconfig pr
 
 A new cluster knows no cloud.
 Services of type `LoadBalancer` get an address once you install your cloud's controller manager in the cluster, or something like MetalLB.
+The controllers of your cloud and of its CSI driver can also run beside the cluster, each with [a credential of its own](access.md#for-a-component).
 
 Some clouds, Google's among them, ask every node at port 10256 whether it is healthy.
 There, set `addons.kubeProxy.healthzBindAddress: 0.0.0.0:10256`, or the load balancer finds no healthy node.

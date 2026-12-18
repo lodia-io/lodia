@@ -29,9 +29,12 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
+const apiServersRepair = "ipallocator-repair-controller"
+
 var recorders = map[string]string{
-	"lodia.io/backup":            "Backup",
-	"lodia.io/kubeconfigrequest": "KubeconfigRequest",
+	"lodia.io/backup":              "Backup",
+	"lodia.io/componentcredential": "ComponentCredential",
+	"lodia.io/kubeconfigrequest":   "KubeconfigRequest",
 }
 
 func TestEachControllerRecordsItsTransitionsOnceUnderItsName(t *testing.T) {
@@ -66,12 +69,13 @@ func TestEachControllerRecordsItsTransitionsOnceUnderItsName(t *testing.T) {
 			Request:         []byte("-----BEGIN CERTIFICATE REQUEST-----\nA\n-----END CERTIFICATE REQUEST-----\n"),
 		},
 	}
-	for _, obj := range []client.Object{class, gateway, cp, backup, request} {
+	credential := &lodiav1alpha1.ComponentCredential{ObjectMeta: metav1.ObjectMeta{Name: cp.Name + ".ccm", Namespace: ns.Name}, Spec: &lodiav1alpha1.ComponentCredentialSpec{}}
+	for _, obj := range []client.Object{class, gateway, cp, backup, request, credential} {
 		if err := k8s.Create(t.Context(), obj); err != nil {
 			t.Fatal(err)
 		}
 	}
-	uids := map[string]string{"ControlPlane": string(cp.UID), "Backup": string(backup.UID), "KubeconfigRequest": string(request.UID)}
+	uids := map[string]string{"ControlPlane": string(cp.UID), "Backup": string(backup.UID), "KubeconfigRequest": string(request.UID), "ComponentCredential": string(credential.UID)}
 	want := map[string]bool{}
 	for conditionType, writer := range conditionWriters {
 		if conditionType != lodiav1alpha1.ConditionRehearsed {
@@ -83,12 +87,12 @@ func TestEachControllerRecordsItsTransitionsOnceUnderItsName(t *testing.T) {
 	}
 
 	poll(t, time.Minute, func() error {
-		var list eventsv1.EventList
-		if err := k8s.List(t.Context(), &list, client.InNamespace(ns.Name)); err != nil {
+		events, err := lodiaEvents(t.Context(), k8s, ns.Name)
+		if err != nil {
 			return err
 		}
 		recorded := map[string]bool{}
-		for _, e := range list.Items {
+		for _, e := range events {
 			recorded[e.ReportingController] = true
 		}
 		if !maps.Equal(recorded, want) {
@@ -98,11 +102,11 @@ func TestEachControllerRecordsItsTransitionsOnceUnderItsName(t *testing.T) {
 	})
 	before := settled(t, k8s, ns.Name)
 	stop()
-	var list eventsv1.EventList
-	if err := k8s.List(t.Context(), &list, client.InNamespace(ns.Name)); err != nil {
+	events, err := lodiaEvents(t.Context(), k8s, ns.Name)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, e := range list.Items {
+	for _, e := range events {
 		kind, own := recorders[e.ReportingController]
 		if !own {
 			kind = "ControlPlane"
@@ -218,17 +222,23 @@ func allowed(t *testing.T, k8s client.Client, user, ns, verb string) {
 	})
 }
 
+func lodiaEvents(ctx context.Context, k8s client.Client, ns string) ([]eventsv1.Event, error) {
+	var list eventsv1.EventList
+	err := k8s.List(ctx, &list, client.InNamespace(ns))
+	return slices.DeleteFunc(list.Items, func(e eventsv1.Event) bool { return e.ReportingController == apiServersRepair }), err
+}
+
 func settled(t *testing.T, k8s client.Client, ns string) map[string]int32 {
 	t.Helper()
 	var last map[string]int32
 	since := time.Now()
 	poll(t, 2*time.Minute, func() error {
-		var list eventsv1.EventList
-		if err := k8s.List(t.Context(), &list, client.InNamespace(ns)); err != nil {
+		events, err := lodiaEvents(t.Context(), k8s, ns)
+		if err != nil {
 			return err
 		}
 		current := map[string]int32{}
-		for _, e := range list.Items {
+		for _, e := range events {
 			current[e.ReportingController+" "+e.Action+" "+e.Reason+" "+e.Type] += 1
 			if e.Series != nil {
 				current[e.ReportingController+" "+e.Action+" "+e.Reason+" "+e.Type] += e.Series.Count - 1

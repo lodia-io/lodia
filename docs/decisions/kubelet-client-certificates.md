@@ -35,6 +35,8 @@ Decided 2026-12-08.
 - An approval cannot be taken back ([validation.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/certificates/validation/validation.go#L301-L309)).
   So beside the automatic approver, a platform's could refuse only by being faster.
 - With `csrapproving` off and no approver at work, no node joins, and running ones fall out as their certificates end.
+- After a kubelet signer or a node's certificate leaked, a [rotation with `Revoke`](../guides/rotate-credentials.md#when-the-nodes-have-to-join-again) needs the approval off until the old client CA and the requests filed meanwhile are gone.
+  Until then a node with an old certificate would get one of the new signer.
 - A node whose certificate ends while Health [holds the controller manager](controller-manager-hold.md) cannot come back before that ends, since the controller manager is what signs.
   The shorter the life, the shorter the cut that a node survives.
 

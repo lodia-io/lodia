@@ -83,8 +83,9 @@ Then, in this order:
     ```
 
 2. Delete the controllers that act on your cloud with credentials of their own, such as a cloud controller manager, CSI drivers and external-dns.
-   Scale those hosted beside the cluster to zero until the nodes are back: their [credentials](access.md#for-a-component) get a token at the release.
    The message does not count them.
+   Scale those hosted beside the cluster to zero until the nodes are back, but not Cluster API, which makes the nodes.
+   Give each a [credential](access.md#for-a-component) of the new cluster, such as `prod-eu-2.ccm`, which gets its token at the release, and delete the old cluster's.
 3. Keep every disk and snapshot, and stop the CronJobs:
 
     ```sh
@@ -105,3 +106,4 @@ Then, in this order:
 
 Until the release, delete no namespace and no Service of type `LoadBalancer`.
 Once the nodes are back, put everything back as `before.yaml` has it.
+Then start the components beside the cluster with the Secrets of their new credentials, and let their NetworkPolicies reach the new cluster.

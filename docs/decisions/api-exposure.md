@@ -21,7 +21,7 @@ Decided 2026-10-25.
 - To the Gateway API two routes with one hostname are no conflict: the older one gets the traffic ([gateway_types.go](https://github.com/kubernetes-sigs/gateway-api/blob/v1.6.3/apis/v1/gateway_types.go#L459-L469)).
   Envoy Gateway renders both, and Envoy refuses a listener with two chains that match alike ([filter_chain_manager_impl.cc](https://github.com/envoyproxy/envoy/blob/v1.39.5/source/common/listener_manager/filter_chain_manager_impl.cc#L188-L194)).
   We saw the shared listener take no tenant's changes any more, and vanish when Envoy restarted.
-- The serving certificate, every kubeconfig and every joined node name the endpoint, so a new one would cut the tenant off.
+- The serving certificate, every person's kubeconfig and every joined node name the endpoint, so a new one would cut the tenant off.
 
 ## Rejected
 

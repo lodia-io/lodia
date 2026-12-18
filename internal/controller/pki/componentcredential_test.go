@@ -1463,7 +1463,7 @@ func TestTheGateHoldsARestoredCopysCredential(t *testing.T) {
 		t.Errorf("a gated credential comes back in %s, want 1m", result.RequeueAfter)
 	}
 	expectCredential(t, cc, metav1.ConditionFalse, lodiav1alpha1.ReasonAwaitingRelease,
-		"dev.gate.kubeconfig holds no working token of kube-system/lodia-gate; nothing is issued until the restore is released: spec.restoreFrom.release is Pending; the restore is not complete")
+		"dev.gate.kubeconfig holds no working token of kube-system/lodia-gate; nothing is issued while spec.restoreFrom.release is Pending; the restore is not complete")
 	if credentialSecret(t, cc) != nil || f.proxy.requests.Load() != 0 || slices.Contains(freshCredential(t, cc).Finalizers, lodiav1alpha1.ComponentCredentialFinalizer) {
 		t.Fatal("a gated credential has a Secret, a finalizer, or reached the tenant")
 	}
@@ -1487,7 +1487,7 @@ func TestTheGateHoldsARestoredCopysCredential(t *testing.T) {
 	f.step(day + time.Second)
 	f.pass(t, cc)
 	expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonAwaitingRelease,
-		"dev.gate.kubeconfig holds a token of kube-system/lodia-gate; nothing is issued until the restore is released: the restore is not complete")
+		"dev.gate.kubeconfig holds a token of kube-system/lodia-gate; nothing is issued while the restore is not complete")
 	if credentialSecret(t, cc).ResourceVersion != written || f.proxy.requests.Load() != requests {
 		t.Error("a released copy whose status.restore is cleared wrote its Secret or reached the tenant")
 	}

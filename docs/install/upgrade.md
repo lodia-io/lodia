@@ -18,7 +18,7 @@ kubectl apply --server-side --force-conflicts -f "$dir/etcd-druid/crds"
 Then upgrade the chart, which updates Lodia's CRDs and the operator:
 
 ```sh
-helm upgrade lodia oci://ghcr.io/lodia-io/charts/lodia --version 0.1.0-alpha.6 -n lodia-system
+helm upgrade lodia oci://ghcr.io/lodia-io/charts/lodia --version 0.1.0-alpha.7 -n lodia-system
 ```
 
 Name the version: every release is a pre-release for now, and Helm skips those otherwise.

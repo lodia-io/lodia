@@ -4,7 +4,7 @@ description: "Sign in to a hosted Kubernetes cluster with an OIDC identity provi
 
 # Sign in with OIDC
 
-People can sign in to a cluster with the tokens of your identity provider.
+People, and [components outside the management cluster](access.md#for-a-component), can sign in to a cluster with the tokens of your identity provider.
 Name it in the `ControlPlane`:
 
 ```yaml

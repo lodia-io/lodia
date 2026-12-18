@@ -47,7 +47,7 @@ kubectl -n team-a delete backup prod-eu-before-migration
 ```
 
 To keep the copy, annotate it with `lodia.io/keep-snapshots=true` first, and save the Secret `<backup>.encryption-config`, which goes with the `Backup`.
-Lodia starts no cluster from such a copy any more.
+Lodia starts no cluster from such a copy.
 On `GCS`, `ABS` and `Swift` the copy always stays, and you delete it yourself.
 
 The ones from before an upgrade stay until you delete them, even after their cluster is gone.

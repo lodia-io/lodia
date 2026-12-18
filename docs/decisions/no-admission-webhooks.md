@@ -40,6 +40,6 @@ Decided 2026-10-25.
 
 ## Code
 
-- `api/v1alpha1/*_types.go` — the rules and the defaults, as markers, held by `validation_test.go` and `credentialrotation_test.go` in `test/api`.
+- `api/v1alpha1/*_types.go` — the rules and the defaults, as markers, held by `validation_test.go`, `credentialrotation_test.go` and `componentcredential_test.go` in `test/api`.
 - `api/policies/`, `charts/lodia/templates/discovery.yaml` — the policies, held by `policy_test.go`, `credentialrotationpolicy_test.go` and `discovery_test.go` in `test/api`.
 - `internal/admissionpolicy` — when a policy is in force.

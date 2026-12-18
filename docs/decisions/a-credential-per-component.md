@@ -13,9 +13,9 @@ Decided 2026-12-18.
 - **Lodia asks for seven days, and replaces the token at half its life,** at least 30 minutes and at most a day after it asked.
   A TokenReview decides whether a stored token is kept.
 - **A restored `ControlPlane` gets no token until its [release](restore-replaces-the-source.md).**
-  One that signs in through `spec.apiServer.authentication.jwt` is not held back: [the guide](../guides/replace.md) stops it first.
+  A component that signs in through `spec.apiServer.authentication.jwt` is not held back: [the guide](../guides/replace.md) stops it first.
 - **Deletion deletes the ServiceAccount first,** then the binding, then the Secret.
-- **The ServiceAccount and the binding are Lodia's names in every tenant,** applied over whatever holds them, unlike the rest of a tenant ([independent-controllers](independent-controllers.md)).
+- **The ServiceAccount and the binding are Lodia's names in every tenant,** applied over whatever holds them, as PKI applies [its own bindings](no-system-masters.md).
   A Secret of the name that nobody controls is adopted once its token has been reviewed, a restored tenant's too.
 
 ## Why

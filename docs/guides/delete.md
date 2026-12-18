@@ -23,6 +23,9 @@ If another object owns the cluster, deleting that object deletes the cluster onl
 The machines are yours, and the cluster's pods go on running on them.
 Run `kubeadm reset` on each, or switch it off.
 
+The cluster's [`ComponentCredential`s](access.md#for-a-component) stay.
+Delete them, too, or a new cluster of the same name gives the same components access.
+
 ## What happens to the data
 
 The `DatastoreClass` decides, by `storage.reclaimPolicy`:
@@ -63,6 +66,7 @@ The message of `Ready` says what it waits for.
   Mend that, or annotate the cluster with `lodia.io/keep-snapshots=true`, and the deletion goes on within a minute.
 - **A pod on a lost node** does not end.
   Once the node is really gone, delete the pod with `--grace-period=0 --force`.
+- **A `ComponentCredential`** goes once the cluster's API takes the deletion of its ServiceAccount and its binding, or the cluster is gone.
 
 Never remove the finalizer `lodia.io/datastore` yourself.
 The volumes and snapshots would stay for good, whatever the class says.

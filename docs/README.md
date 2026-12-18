@@ -25,6 +25,7 @@ flowchart LR
 | try it on one machine | [Get started](getting-started.md) |
 | set up a management cluster | [Install Lodia](install/README.md) |
 | run clusters | [Create a cluster](guides/create.md), [Join nodes](guides/join-nodes.md), [Upgrade Kubernetes](guides/upgrade-kubernetes.md) |
+| give people and components access | [Give people and components access](guides/access.md) |
 | find out what an alert means | [Alerts](operate/alerts.md) |
 | look up a field | [API](reference/api.md) |
 

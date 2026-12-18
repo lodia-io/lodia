@@ -1,5 +1,5 @@
 ---
-description: "Runbook: the CA key of a hosted Kubernetes cluster is missing or unreadable. Put it back from a copy, or get it from the cluster."
+description: "Runbook: the CA key of a hosted Kubernetes cluster is missing or unreadable, or Lodia is down and you need a kubeconfig."
 ---
 
 # A CA key is lost
@@ -44,7 +44,7 @@ put "$uid/prod-eu-cakey-cluster.yaml"
 Put back only what is missing: first `encryption-config`, then `sa-keys`, then the CA keys.
 `client-ca` comes last, and only if the message still asks for it.
 
-`CertificatesReady` is true again within a minute.
+`CertificatesReady` is true again within a minute, or six after a lost kubelet signer.
 
 ## Without a copy
 
@@ -93,8 +93,11 @@ An empty one would reach the running pods, too, and take the place of the last c
 
 To start the container once more, give it another name than `read`, in every line: under the old one the command does nothing.
 
-If no pod runs, make a new `sa-keys`.
-Every ServiceAccount token stops working, pods get new ones within a day, and others have to be asked for again:
+If no pod runs, only a new `sa-keys` helps.
+Every ServiceAccount token stops working.
+Pods get new ones within a day, and Lodia replaces those of [components](../guides/access.md#for-a-component) within ten minutes.
+Others have to be asked for again.
+To make the new `sa-keys`:
 
 ```sh
 openssl genrsa -out signing.key 2048
@@ -151,9 +154,47 @@ The kubeconfigs that people have already work until they expire, and only a [rot
 
 ### client-ca, together with the kubelet signer or cakey-client
 
-This takes certificates out of the running cluster, one by one.
-[The long form](https://github.com/lodia-io/lodia/blob/f419d9db/docs/operations.md#a-ca-key-or-a-tenants-key-is-lost) of this page has every step.
-If your nodes can join again, replacing the cluster with a `Backup` is simpler.
+The running API servers publish the certificates that they trust.
+These commands keep the ones of the client CA, and leave out any that the cluster's administrators added.
+If `cakey-cluster` is lost, too, run them before you make a new one:
+
+```sh
+mkdir client-ca && cd client-ca
+kubectl -n team-a get secret prod-eu-lodia-kubeconfig -o jsonpath='{.data.kubeconfig}' | base64 -d > lodia.kubeconfig
+kubectl config view --kubeconfig=lodia.kubeconfig --raw \
+  -o jsonpath='{.users[0].user.client-certificate-data}' | base64 -d > lodia.crt
+kubectl -n team-a port-forward service/prod-eu-kube-apiserver 6443:443 > port-forward.log &
+sleep 3
+kubectl --kubeconfig=lodia.kubeconfig --server=https://127.0.0.1:6443 -n kube-system \
+  get configmap extension-apiserver-authentication -o jsonpath='{.data.client-ca-file}' > trusted.pem
+kill $!
+awk '/BEGIN CERTIFICATE/{n++} /BEGIN CERTIFICATE/,/END CERTIFICATE/{print > ("cert-" n ".pem")}' trusted.pem
+for f in $(find . -name 'cert-*.pem'); do
+  openssl verify -CAfile "$f" lodia.crt > /dev/null 2>&1 && cat "$f"; done > root.crt
+cat root.crt > roots.crt
+kubectl -n team-a get secret prod-eu-cakey-client --ignore-not-found \
+  -o jsonpath='{.data.replaced\.crt}' | base64 -d >> roots.crt
+for f in $(find . -name 'cert-*.pem'); do
+  openssl verify -CAfile roots.crt "$f" > /dev/null 2>&1 && cat "$f"; done > ca.crt
+for key in tls replaced; do
+  kubectl -n team-a get secret prod-eu-cakey-kubeconfig-requests -o jsonpath="{.data.$key\.crt}" | base64 -d >> ca.crt; done
+grep -c 'BEGIN CERTIFICATE' root.crt ca.crt
+```
+
+If one of the two counts is 0, stop: something was not read, and the errors say what.
+Mend that, such as a busy port 6443, and begin again in a new folder.
+Only if the cluster's API no longer answers, or Lodia's kubeconfig is gone or refused, [replace the cluster](../guides/replace.md) from a `Backup`.
+
+With both above 0, put the bundle back:
+
+```sh
+kubectl -n team-a create secret generic prod-eu-client-ca --from-file=ca.crt --dry-run=client -o yaml > prod-eu-client-ca.yaml
+put prod-eu-client-ca.yaml
+```
+
+Lodia then makes a missing kubelet signer by itself.
+A missing `cakey-client` you rotate now, as above.
+The nodes stay.
 
 ## When the operator is down
 

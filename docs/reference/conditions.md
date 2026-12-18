@@ -45,7 +45,7 @@ It says nothing about the nodes or about these, so watch them too:
 | `Rehearsed` | the last [rehearsal](../concepts/rehearsed-upgrades.md) of an upgrade went well |
 
 A `Backup`, a `KubeconfigRequest` and a `CredentialRotation` have a `Ready` of their own, which is true once the work is done.
-A `ComponentCredential`'s is true while its token works.
+A `ComponentCredential`'s is true while its token works, as last seen.
 A `Backup` that is being deleted also has `CopyDeleted`.
 
 ## Reasons that several conditions share
@@ -158,7 +158,7 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 | `ControllerManagerNotLeading` | No controller manager works, so Deployments get no pods. Read its pod's events and log. |
 | `SchedulerNotLeading` | No scheduler works, so new pods stay `Pending`. Read its pod's events and log. |
 | `AwaitingRelease` | The cluster starts from a `Backup` and waits [until you release it](../guides/replace.md#before-you-release-it). The message counts what its controllers will act on. |
-| `SourceExists` | You released it, but the cluster that it replaces still exists. Its controllers start once that one is gone, so [make it safe](../guides/replace.md#before-you-release-it) first, then delete the old one. If you only wanted to look, delete the new one. |
+| `SourceExists` | You released it, but the cluster that it replaces still exists. [Make it safe](../guides/replace.md#before-you-release-it) first, then delete the old one. If you only wanted to look, delete the new one. |
 | `Held`, `NodesSilent` | [Most nodes are silent](../runbooks/nodes-cut-off.md), and Lodia keeps their pods. |
 | `NotHeld` | The usual state. |
 | `HoldBlocked` | Most nodes are silent, but Lodia could not stop the controller manager. The message says what is in the way. |
@@ -224,4 +224,4 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 | `Completing` | The old one is leaving. |
 | `RotationInProgress` | Another was running, so this rotation does nothing. Create it again later. |
 | `RecordLost` | Lodia no longer knows this rotation. Create another. |
-| `AwaitingRelease` | No token comes until [you release](../guides/replace.md#before-you-release-it) the restored cluster. |
+| `AwaitingRelease` | No token comes until [you release](../guides/replace.md#before-you-release-it) the restored cluster and its source is gone. |

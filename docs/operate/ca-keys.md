@@ -42,7 +42,7 @@ Encrypt it, and keep it outside the management cluster.
 | Secret | If it is lost for good |
 |---|---|
 | `encryption-config` | the Secrets in the cluster's etcd and in its snapshots cannot be read |
-| `sa-keys` | the tokens of all pods stop working |
+| `sa-keys` | every ServiceAccount token stops working until a new one is issued |
 | `cakey-cluster` | every node joins again |
 | `cakey-client` | [a rotation](../guides/rotate-credentials.md) replaces it |
 | `cakey-etcd` | a new one takes its place, and the API is down for a minute or two |
