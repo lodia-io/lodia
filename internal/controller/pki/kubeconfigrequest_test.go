@@ -149,6 +149,27 @@ func TestAClusterAdminRequestIsInTheAdminGroup(t *testing.T) {
 	}
 }
 
+func TestTheKubeconfigDialsTheEndpointsHostAndPort(t *testing.T) {
+	enforce(t)
+	cp := issuable(t, "kcr-endpoint")
+	for _, c := range []struct {
+		host string
+		port int64
+		want string
+	}{
+		{"203.0.113.10", 31443, "https://203.0.113.10:31443"},
+		{"2001:db8::10", 443, "https://[2001:db8::10]:443"},
+	} {
+		at := map[string]any{"host": c.host, "port": c.port}
+		applyStatus(t, cp, map[string]any{"endpoint": map[string]any{"apiServer": at, "konnectivity": at, "inCluster": at}})
+		kr := kubeconfigRequest(t, cp, p256(t))
+		reconcileRequest(t, requestReconciler(clocktesting.NewFakePassiveClock(kr.CreationTimestamp.Time)), kr)
+		if _, kubeconfig := issued(t, freshRequest(t, kr)); kubeconfig.Clusters[cp.Name].Server != c.want {
+			t.Errorf("at %s, port %d, the kubeconfig dials %s, want %s", c.host, c.port, kubeconfig.Clusters[cp.Name].Server, c.want)
+		}
+	}
+}
+
 func TestAViewRequestIsInTheViewersGroupAlone(t *testing.T) {
 	enforce(t)
 	cp := issuable(t, "kcr-view")
