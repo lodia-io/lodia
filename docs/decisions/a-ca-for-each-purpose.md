@@ -7,7 +7,7 @@ Decided 2026-10-25.
 | CA | What it signs | Who trusts it | Life |
 |---|---|---|---|
 | cluster CA | what the API server, konnectivity and the tunnel serve with, and the certificate that the API server shows to kubelets | every client and every node | 10 years |
-| client CA | the certificates that Lodia and the components sign in with, and the kubelet signer | the API server | 5 years |
+| client CA | the certificates that Lodia and the control plane's components sign in with, and the kubelet signer | the API server | 5 years |
 | kubelet signer | the kubelets' client certificates | the API server | a year |
 | request CA | the kubeconfigs of [`KubeconfigRequest`s](short-lived-kubeconfigs.md) | the API server | a year |
 | front-proxy CA | what the API server shows to extension API servers | the API server and extension API servers | 5 years |

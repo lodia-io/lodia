@@ -46,7 +46,7 @@ Decided 2026-10-25.
   A cached read of one more kind starts an informer, which the suites refuse (`ReaderFailOnMissingInformer`).
 - No event tells of a change outside the cache.
   So a wait on a Node, a volume claim or somebody else's object looks again by itself, within a minute, and inside a tenant within ten.
-- An object under Lodia's name that nobody owns is adopted, but nothing [inside a tenant](tenant-resources-by-inventory.md) is.
+- An object under Lodia's name that nobody owns is adopted, but Tenant [adopts none](tenant-resources-by-inventory.md).
   The other exceptions are an `Etcd` and its volumes, which could start a tenant on another's data, the copied keys of a `Backup`, and the Secrets of [a restored tenant](restore-replaces-the-source.md).
   [A component's credential](a-credential-per-component.md) has exceptions of its own.
 

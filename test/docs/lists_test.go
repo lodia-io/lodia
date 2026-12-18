@@ -54,13 +54,9 @@ func TestAnItemWithNoBlankLineAboveContinuesAList(t *testing.T) {
 	}
 }
 
-// intoTheBlockAbove are the list items that the site's Markdown reads as more
-// of the paragraph or block above, where GitHub does not: an item with no
-// blank line above it continues a list that an item at its indent or a lower
-// one began since the last blank line or heading, or follows a heading that
-// it reaches. The check counts a # line as a heading only at its block's
-// column: 0, or the indent of a block that starts four spaces in or more after
-// a blank line.
+// intoTheBlockAbove are the list items that the site's Markdown reads as more of the block above, where GitHub does not.
+// An item right under a heading that it reaches is none, nor one that continues a list begun at its indent or a lower one.
+// A # line is a heading only at its block's column: 0, or the indent of a block that starts four spaces in or more after a blank line.
 func intoTheBlockAbove(page string) []string {
 	var out []string
 	start, column, floor, blank, fresh, fenced := -1, 0, 0, true, true, false

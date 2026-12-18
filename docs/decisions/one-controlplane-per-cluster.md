@@ -6,7 +6,7 @@ Decided 2026-10-25.
 
 - **One `ControlPlane` holds all that a platform decides for one tenant:** version, availability, endpoint, networks, components, addons and maintenance.
 - **What has an owner and a life of its own is a kind of its own.**
-  A `DatastoreClass` says how an etcd is built, a `Backup` is a snapshot, and a `KubeconfigRequest` is a kubeconfig that expires.
+  A `DatastoreClass` says how an etcd is built, a `Backup` is a snapshot, a `KubeconfigRequest` is a kubeconfig that expires, and a `ComponentCredential` is the access of one component.
 - **An operation that is no desired state is an object, too.**
   There is a kind for each family of operations, with a closed list of what it may ask for.
   A `CredentialRotation` names its credential, and an operation of another shape gets another kind.
@@ -40,5 +40,5 @@ Decided 2026-10-25.
 
 ## Code
 
-- `api/v1alpha1/controlplane_types.go`, `datastore_types.go`, `access_types.go` — the five kinds, from which `make generate` writes the CRDs and [the reference](../reference/api.md).
-- `validation_test.go` and `credentialrotation_test.go` in `test/api` — what each kind takes and refuses.
+- `api/v1alpha1/controlplane_types.go`, `datastore_types.go`, `access_types.go` — the six kinds, from which `make generate` writes the CRDs and [the reference](../reference/api.md).
+- `validation_test.go`, `credentialrotation_test.go` and `componentcredential_test.go` in `test/api` — what each kind takes and refuses.

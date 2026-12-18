@@ -5,7 +5,8 @@ Decided 2026-11-14.
 ## Decision
 
 - **A client of a tenant's API server speaks HTTP/1.1**, whatever the server offers.
-- **It opens no more connections than its controller sends requests at once:** seven where Health lists seven kinds side by side, and one everywhere else.
+- **It opens no more connections than its controller sends requests at once:** seven where Health lists seven kinds side by side, ten by default for `ComponentCredential`s, and one everywhere else.
+  A tenant's credentials share one client, and each of their ten workers may be at one of them.
   net/http's own `MaxConnsPerHost` holds the cap.
 - **It asks for no compression and follows no redirect.**
 
