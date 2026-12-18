@@ -16,7 +16,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -116,7 +115,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// Everything in the pass is issued and verified at this one time.
 	now := r.Clock.Now()
 	owned := []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable, lodiav1alpha1.ConditionAccessReady}
-	if err := live.Credentials(ctx, r.Reader, cp, owned...); err != nil {
+	if err := live.CertificatesNotAfter(ctx, r.Reader, cp, owned...); err != nil {
 		return ctrl.Result{}, err
 	}
 	if slices.ContainsFunc(owned, func(c string) bool { return meta.FindStatusCondition(cp.Status.Conditions, c) == nil }) {
@@ -124,7 +123,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		for _, c := range owned {
 			conditions = append(conditions, previous(cp, c))
 		}
-		if err := r.applyStatus(ctx, cp, now, credentialRefs(cp.Status.Credentials), conditions...); err != nil {
+		if err := r.applyStatus(ctx, cp, now, cp.Status.CertificatesNotAfter, conditions...); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -137,7 +136,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if len(t.foreign) == 0 {
 			blocked = t.secretsExist()
 		}
-		if err := r.applyStatus(ctx, cp, now, credentialRefs(cp.Status.Credentials), blocked, previous(cp, lodiav1alpha1.ConditionCAValidityAcceptable), previous(cp, lodiav1alpha1.ConditionAccessReady)); err != nil {
+		if err := r.applyStatus(ctx, cp, now, cp.Status.CertificatesNotAfter, blocked, previous(cp, lodiav1alpha1.ConditionCAValidityAcceptable), previous(cp, lodiav1alpha1.ConditionAccessReady)); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{RequeueAfter: t.foreignRequeue()}, r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonWaitingForCertificates, "PKI writes none of ControlPlane "+cp.Name+"'s Secrets: CertificatesReady is "+blocked.Reason)
@@ -161,7 +160,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		validity = previous(cp, lodiav1alpha1.ConditionCAValidityAcceptable)
 	}
 	access, bindErr := r.access(ctx, t)
-	if err := r.applyStatus(ctx, cp, now, t.credentials(), certificates, validity, access); err != nil {
+	if err := r.applyStatus(ctx, cp, now, t.notAfter(), certificates, validity, access); err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := errors.Join(t.writeErr, bindErr, r.reportRotations(ctx, t)); err != nil {
@@ -179,7 +178,7 @@ func previous(cp *lodiav1alpha1.ControlPlane, conditionType string) metav1.Condi
 
 var trustedBy = map[string]string{
 	clusterCA:    "which every node and every kubeconfig handed out trusts",
-	clientCA:     "whose certificates every kubelet and every copy of the admin kubeconfig present",
+	clientCA:     "whose certificates every kubelet presents",
 	frontProxyCA: "which the tenant's aggregated API servers trust",
 	etcdCA:       "whose members trust only that CA",
 	tunnelCA:     "whose certificate apiserver-proxy presents on every node",
@@ -273,7 +272,7 @@ func (t *tenant) certificatesReady() metav1.Condition {
 		c.Reason, c.Message = lodiav1alpha1.ReasonIssuing, strings.Join(issuing, "; ")
 	case t.restoreFailed != "":
 		c.Reason, c.Message = lodiav1alpha1.ReasonRestoreFailed, t.restoreFailed
-	case t.endpoint == nil || t.cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) && t.tunnelHost == "":
+	case t.apiServerHost == "" || t.cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) && t.tunnelHost == "":
 		c.Reason, c.Message = lodiav1alpha1.ReasonWaitingForEndpoint, "waiting for Workloads to publish status.endpoint"
 	case t.waitingForBackup != "":
 		c.Reason, c.Message = lodiav1alpha1.ReasonWaitingForBackup, t.waitingForBackup
@@ -414,7 +413,7 @@ func (r *Reconciler) access(ctx context.Context, t *tenant) (metav1.Condition, e
 	return c, err
 }
 
-func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlPlane, now time.Time, credentials *lodiav1alpha1.CredentialsStatus, conditions ...metav1.Condition) error {
+func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlPlane, now time.Time, certificatesNotAfter *metav1.Time, conditions ...metav1.Condition) error {
 	for i := range conditions {
 		// One that is kept from an earlier pass has its own.
 		if conditions[i].ObservedGeneration == 0 {
@@ -422,16 +421,9 @@ func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlP
 		}
 		conditions[i].LastTransitionTime = metav1.NewTime(now)
 	}
-	changed := !equality.Semantic.DeepEqual(credentialRefs(cp.Status.Credentials), credentials)
-	if err := (statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: fieldManager, Events: r.Events}).Apply(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions, Credentials: credentials}, changed); err != nil {
+	changed := !cp.Status.CertificatesNotAfter.Equal(certificatesNotAfter)
+	if err := (statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: fieldManager, Events: r.Events}).Apply(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions, CertificatesNotAfter: certificatesNotAfter}, changed); err != nil {
 		return fmt.Errorf("apply the status of %s: %w", cp.Name, err)
 	}
 	return nil
-}
-
-func credentialRefs(c *lodiav1alpha1.CredentialsStatus) *lodiav1alpha1.CredentialsStatus {
-	if c == nil || c.AdminKubeconfigSecretRef == (lodiav1alpha1.LocalReference{}) && c.CABundleSecretRef == (lodiav1alpha1.LocalReference{}) && c.NotAfter == nil {
-		return nil
-	}
-	return &lodiav1alpha1.CredentialsStatus{AdminKubeconfigSecretRef: c.AdminKubeconfigSecretRef, CABundleSecretRef: c.CABundleSecretRef, NotAfter: c.NotAfter}
 }

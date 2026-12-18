@@ -481,7 +481,7 @@ func (t *tenant) departs(ca *x509.Certificate, q request) bool {
 // drained is the time after which no such client is left, and false while a kubeconfig is still of the old CA.
 func (t *tenant) drained(ca *x509.Certificate) (time.Time, bool) {
 	var end time.Time
-	for _, k := range t.kubeconfigs() {
+	for _, k := range kubeconfigs {
 		s := t.existing[t.secret(k.secret)]
 		pem := data(s, lodiav1alpha1.TLSCertKey)
 		if k.embed {
@@ -814,7 +814,7 @@ func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rota
 			status.completion = at(published)
 			status.ready = metav1.Condition{Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted, Message: "nothing trusts the old client CA; kubelet certificates issued before work until their kubelets renew them, thirty days at most"}
 			if left.request.revoke {
-				status.ready.Message = "nothing trusts the old client CA or the kubelet signers it signed; delete the requests to " + certificatesv1.KubeAPIServerClientKubeletSignerName + " filed while it was trusted before the approval of kubelet certificates is on again; every node whose certificate one of them signed joins again by " + rejoin + ", and spec.health.holdControllerManager goes back to true once they have"
+				status.ready.Message = "nothing trusts the old client CA or the kubelet signers it signed; if you turned the approval of kubelet certificates off, delete the requests to " + certificatesv1.KubeAPIServerClientKubeletSignerName + " filed while the old CA was trusted before you turn it on again; every node whose certificate one of them signed joins again by " + rejoin + ", and spec.health.holdControllerManager goes back to true once they have"
 			}
 			break
 		}
@@ -908,7 +908,7 @@ func rejoining(which, when string) string {
 }
 
 func approvalOff(when string) string {
-	return "turn the approval of kubelet certificates off " + when + ", the controller manager's or the platform's own, until nothing trusts the old client CA and the requests to " + certificatesv1.KubeAPIServerClientKubeletSignerName + " filed meanwhile are deleted: while the old client CA is trusted beside the new kubelet signer, a node with an old certificate gets one of the new signer"
+	return "if a kubelet signer or a node's certificate leaked, turn the approval of kubelet certificates off " + when + ", the controller manager's or the platform's own, until nothing trusts the old client CA and the requests to " + certificatesv1.KubeAPIServerClientKubeletSignerName + " filed meanwhile are deleted: while the old client CA is trusted beside the new kubelet signer, a node with an old certificate gets one of the new signer; otherwise leave it on, since the nodes that join again need it"
 }
 
 func (t *tenant) checkState() string {

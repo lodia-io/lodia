@@ -121,10 +121,7 @@ func TestTheRequestOfAStatusApplyIsTheOneInTestdata(t *testing.T) {
 				RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(0)), ReadyReplicas: new(int32(0))},
 				Rendered:     lodiav1alpha1.Rendered{Version: "v1.38.0"},
 			}}},
-			Credentials: &lodiav1alpha1.CredentialsStatus{
-				AdminKubeconfigSecretRef: lodiav1alpha1.LocalReference{Name: "dev-admin-kubeconfig"},
-				CABundleSecretRef:        lodiav1alpha1.LocalReference{Name: "dev-ca-bundle"},
-			},
+			CertificatesNotAfter: &later,
 		}, true, "")
 		return err
 	})

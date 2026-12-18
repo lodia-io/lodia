@@ -60,12 +60,9 @@ func held(t *testing.T) (client.Reader, *lodiav1alpha1.ControlPlane) {
 					Rendered:     lodiav1alpha1.Rendered{Version: "v1.37.1"},
 				}},
 			},
-			Nodes:  lodiav1alpha1.NodesStatus{Count: lodiav1alpha1.Count{Total: new(int32(3)), Ready: new(int32(2))}, OldestKubeletVersion: "v1.34.2"},
-			Health: &lodiav1alpha1.HealthStatus{ControllerManagerHold: &lodiav1alpha1.ControllerManagerHold{AcquireTime: &at, SilentNodes: new(int32(2)), CountedNodes: new(int32(3))}},
-			Credentials: &lodiav1alpha1.CredentialsStatus{
-				AdminKubeconfigSecretRef: lodiav1alpha1.LocalReference{Name: "dev-admin-kubeconfig"},
-				CABundleSecretRef:        lodiav1alpha1.LocalReference{Name: "dev-ca-bundle"},
-			},
+			Nodes:                lodiav1alpha1.NodesStatus{Count: lodiav1alpha1.Count{Total: new(int32(3)), Ready: new(int32(2))}, OldestKubeletVersion: "v1.34.2"},
+			Health:               &lodiav1alpha1.HealthStatus{ControllerManagerHold: &lodiav1alpha1.ControllerManagerHold{AcquireTime: &at, SilentNodes: new(int32(2)), CountedNodes: new(int32(3))}},
+			CertificatesNotAfter: &at,
 		},
 	}
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(server.DeepCopy()).Build(), server
@@ -163,14 +160,14 @@ func TestAddonsTakesTheAPIServersStatus(t *testing.T) {
 	}
 }
 
-func TestCredentialsTakesTheAPIServersStatus(t *testing.T) {
+func TestCertificatesNotAfterTakesTheAPIServersStatus(t *testing.T) {
 	reader, server := held(t)
 	cp := cachedAs(server.UID)
-	if err := live.Credentials(t.Context(), reader, cp, lodiav1alpha1.ConditionDatastoreReady); err != nil {
+	if err := live.CertificatesNotAfter(t.Context(), reader, cp, lodiav1alpha1.ConditionDatastoreReady); err != nil {
 		t.Fatal(err)
 	}
-	if !equality.Semantic.DeepEqual(cp.Status.Credentials, server.Status.Credentials) {
-		t.Errorf("status.credentials %+v, want the API server's %+v", cp.Status.Credentials, server.Status.Credentials)
+	if !cp.Status.CertificatesNotAfter.Equal(server.Status.CertificatesNotAfter) {
+		t.Errorf("status.certificatesNotAfter %v, want the API server's %v", cp.Status.CertificatesNotAfter, server.Status.CertificatesNotAfter)
 	}
 	for _, c := range []struct {
 		conditionType string

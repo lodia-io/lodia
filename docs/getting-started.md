@@ -7,7 +7,7 @@ description: "Try hosted Kubernetes control planes on one machine: a management 
 In a few minutes, on one machine with Docker: a management cluster on kind, Lodia in it, and a control plane that answers.
 Nothing here is for production; [Install Lodia](install/README.md) says what a real management cluster needs.
 
-You need Docker with about 2 GiB of memory to spare, [kind](https://kind.sigs.k8s.io/) v0.31 or later (Lodia needs Kubernetes 1.35 or newer), `kubectl` and `helm`.
+You need Docker with about 2 GiB of memory to spare, [kind](https://kind.sigs.k8s.io/) v0.31 or later (Lodia needs Kubernetes 1.35 or newer), `kubectl`, `helm` and `openssl`.
 A coding agent can do these steps from one sentence: "Bring up a hosted control plane with Lodia (lodia.io) on kind."
 
 ## 1. A management cluster
@@ -72,9 +72,31 @@ One `ControlPlane` is four pods: a kube-apiserver, a controller manager, a sched
 
 ## 4. Talk to it
 
+Ask for a kubeconfig that lasts an hour, with a private key that stays on your machine:
+
 ```sh
-kubectl -n demo get secret demo-admin-kubeconfig \
-  -o jsonpath='{.data.kubeconfig}' | base64 -d > demo.kubeconfig
+openssl ecparam -name prime256v1 -genkey -noout -out demo.key
+openssl req -new -key demo.key -subj /CN=demo -out demo.csr
+user=$(kubectl auth whoami -o jsonpath='{.status.userInfo.username}')
+request=$(kubectl -n demo create -o name -f - <<EOF
+apiVersion: lodia.io/v1alpha1
+kind: KubeconfigRequest
+metadata: {generateName: demo-}
+spec:
+  controlPlaneRef: {name: demo}
+  username: "$user"
+  access: ClusterAdmin
+  request: $(base64 < demo.csr | tr -d '\n')
+EOF
+)
+kubectl -n demo wait "$request" --for=condition=Ready --timeout=1m
+kubectl -n demo get "$request" -o jsonpath='{.status.kubeconfig}' | base64 -d > demo.kubeconfig
+kubectl config set-credentials "lodia:user:$user" --client-key=demo.key --embed-certs --kubeconfig=demo.kubeconfig
+```
+
+Then use it:
+
+```sh
 docker run --rm --network kind -v "$PWD:/w" registry.k8s.io/kubectl:v1.38.0 \
   --kubeconfig /w/demo.kubeconfig get namespaces
 ```

@@ -420,7 +420,7 @@ func TestAnEtcdGenerationRenewsWithoutAClientCA(t *testing.T) {
 }
 
 func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
-	kubeconfigs := []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig", "dev-admin-kubeconfig"}
+	kubeconfigs := []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"}
 	var generations []string
 	for _, g := range []string{"1", "2"} {
 		for _, role := range []string{"ca", "server", "client", "peer", "backup-restore"} {
@@ -434,7 +434,7 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 	}{
 		{"cluster", "dev-cakey-cluster", "dev-ca-bundle", "which every node and every kubeconfig handed out trusts", false,
 			append([]string{"dev-apiserver-serving", "dev-apiserver-kubelet-client", "dev-konnectivity-server"}, kubeconfigs...)},
-		{"client", "dev-cakey-client", "dev-client-ca", "whose certificates every kubelet and every copy of the admin kubeconfig present", false,
+		{"client", "dev-cakey-client", "dev-client-ca", "whose certificates every kubelet presents", false,
 			append([]string{"dev-kubelet-signer", "dev-cakey-kubeconfig-requests"}, kubeconfigs...)},
 		{"front-proxy", "dev-cakey-front-proxy", "dev-front-proxy-ca", "which the tenant's aggregated API servers trust", false, []string{"dev-front-proxy-client"}},
 		{"etcd", "dev-cakey-etcd", "dev-etcd-ca", "whose members trust only that CA", false, append([]string{"dev-apiserver-etcd-client"}, generations...)},
@@ -651,7 +651,7 @@ func TestNoCAIsCreatedBesideAnEtcdGenerationBeingDeleted(t *testing.T) {
 	all := "missing or unreadable CA key: cluster, client, front-proxy, etcd, tunnel; restore it, nothing it signs is written" +
 		"; a CredentialRotation of the client CA replaces it once dev-client-ca is back, and a copy of dev-cakey-client taken before its last rotation is not the way back" +
 		clause("dev-cakey-cluster", "dev-ca-bundle", "which every node and every kubeconfig handed out trusts") +
-		clause("dev-cakey-client", "dev-client-ca", "whose certificates every kubelet and every copy of the admin kubeconfig present") + ", and PKI then writes dev-client-ca again from its records or names what it needs" +
+		clause("dev-cakey-client", "dev-client-ca", "whose certificates every kubelet presents") + ", and PKI then writes dev-client-ca again from its records or names what it needs" +
 		clause("dev-cakey-front-proxy", "dev-front-proxy-ca", "which the tenant's aggregated API servers trust") + etcd +
 		clause("dev-cakey-tunnel", "dev-tunnel-ca", "whose certificate apiserver-proxy presents on every node")
 	keys := "; missing or unreadable: dev-sa-keys, dev-encryption-config; restore it, PKI never replaces a key it cannot read nor makes one beside an etcd generation"
@@ -691,7 +691,7 @@ func TestNoCAIsCreatedBesideAnEtcdGenerationBeingDeleted(t *testing.T) {
 		t.Error("the request CA put back was written while the signer and the bundle are lost")
 	}
 	secrets := secretsOf(t, cp)
-	for _, name := range []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig", "dev-admin-kubeconfig"} {
+	for _, name := range []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"} {
 		if s := secrets[name]; s == nil || certs.Verify(leafOf(t, s).Cert, clientCA, now.Now()) != nil {
 			t.Errorf("%s was not written under the client CA put back", name)
 		}
@@ -755,7 +755,7 @@ func TestACAIsCreatedOnceTheEtcdGenerationsAreGoneToo(t *testing.T) {
 }
 
 func TestAHandWrittenCAIsTakenInPlaceOfALostOne(t *testing.T) {
-	kubeconfigs := []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig", "dev-admin-kubeconfig"}
+	kubeconfigs := []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"}
 	for _, build := range []string{"libressl", "openssl3"} {
 		handWritten := func(t *testing.T, ca string) (*corev1.Secret, *clocktesting.FakePassiveClock) {
 			t.Helper()

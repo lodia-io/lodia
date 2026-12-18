@@ -81,7 +81,7 @@ func TestGatewayOverhead(t *testing.T) {
 			until(ctx, t, 5*time.Minute, "Ready=True", func(ctx context.Context) error {
 				return controlPlaneReady(ctx, k8s, key, &lodiav1alpha1.ControlPlane{})
 			})
-			kubeconfig := adminKubeconfig(ctx, t, k8s, key)
+			kubeconfig := requestKubeconfig(ctx, t, k8s, key)
 			throughTheGateway(kubeconfig)
 			access = connect(t, kubeconfig)
 			nodeImages = []reference.NamedTagged{tunnelImage(ctx, t, access)}
@@ -263,7 +263,7 @@ func TestGatewayConformance(t *testing.T) {
 			until(ctx, t, 5*time.Minute, "Ready=True", func(ctx context.Context) error {
 				return controlPlaneReady(ctx, k8s, key, &lodiav1alpha1.ControlPlane{})
 			})
-			kubeconfig := adminKubeconfig(ctx, t, k8s, key)
+			kubeconfig := requestKubeconfig(ctx, t, k8s, key)
 			throughTheGateway(kubeconfig)
 			access = connect(t, kubeconfig)
 			nodeImages = []reference.NamedTagged{tunnelImage(ctx, t, access)}

@@ -1,5 +1,5 @@
 ---
-description: "Rotate the client CA of a hosted Kubernetes cluster after a kubeconfig leaked or before the CA expires, and what its nodes notice."
+description: "End a leaked kubeconfig of a hosted Kubernetes cluster, or replace its client CA before it expires, and what its nodes notice."
 ---
 
 # Rotate credentials
@@ -12,9 +12,9 @@ Rotate when something has leaked, or before a CA expires.
 
 | What leaked | `credential` | What happens |
 |---|---|---|
-| The admin kubeconfig, or the kubeconfig of a control plane component | `ClientCA` | every copy stops working, the nodes keep working |
+| The kubeconfig of Lodia or of a control plane component | `ClientCA` | every copy stops working, the nodes keep working |
 | A kubeconfig from a `KubeconfigRequest` | `KubeconfigRequestCA` | every such kubeconfig of the cluster stops working |
-| The Secret `<cluster>-kubelet-signer` | `ClientCA` with `Revoke` | every node has to [join again](#when-the-nodes-have-to-join-again) |
+| The Secret `<cluster>-kubelet-signer`, or a node's certificate | `ClientCA` with `Revoke` | every node has to [join again](#when-the-nodes-have-to-join-again) |
 
 A component's token ends when you delete its [`ComponentCredential`](access.md#for-a-component), which also says what to do after a `ClusterAdmin` one leaked.
 
@@ -28,11 +28,11 @@ metadata:
   namespace: team-a
 spec:
   controlPlaneRef: {name: prod-eu}
-  credential: ClientCA
+  credential: KubeconfigRequestCA
   requestedBy: alice
-  gracePeriodSeconds: 0
 ```
 
+This is for a kubeconfig from a `KubeconfigRequest`; for that of Lodia or of a control plane component, set `credential: ClientCA`.
 `requestedBy` is your own name in the management cluster, the one that `kubectl auth whoami` prints.
 You need the right to `create` on `controlplanes/credentialrotation`, and to `update` it if you want to shorten the grace period.
 
@@ -42,31 +42,39 @@ Wait for the end:
 kubectl -n team-a wait credentialrotation/prod-eu-leak-2026-12 --for=condition=Ready --timeout=1h
 ```
 
-The client CA takes about half an hour, the other one a few minutes.
+The request CA takes a few minutes, the client CA about half an hour.
 Only then does the leaked kubeconfig stop working.
-Read the admin kubeconfig again: its Secret holds a new one.
 
 You cannot stop a rotation that has started, not even by deleting the object.
 
-Nothing else takes a leaked kubeconfig's power away.
+Nothing else ends such a kubeconfig before it expires.
 If you delete its ClusterRoleBinding in the cluster or its Secret, Lodia puts it back.
 
 ## Once a year, without haste
 
-Give it a grace period, here of a week:
+A rotation with `credential: ClientCA` replaces the client CA, and no node notices.
+Each gets a certificate of the new CA by itself within 30 days.
+
+To end the old certificates at a set date instead, revoke them, here after a week:
 
 ```yaml
 spec:
   credential: ClientCA
+  kubeletCertificates: Revoke
   gracePeriodSeconds: 604800
 ```
 
-Both CAs are trusted meanwhile, so people and automation have time to take the new kubeconfig.
+First set `spec.health.holdControllerManager: false`, and set it back once the nodes have joined.
+Otherwise, if most nodes have not joined by the end, Lodia stops the controller manager, and then none can join.
+Leave the approval of kubelet certificates on, since the nodes that join again need it.
+
+Once the rotation is `Prepared`, both CAs are trusted until the week is over, so the nodes can [join again](join-nodes.md) one at a time.
+One that still shows an old certificate by then is cut off until it joins again.
 You can lower the period later, but not raise it.
 
 ## When the nodes have to join again
 
-If the kubelet signer leaked, its certificates must go, too:
+If the kubelet signer or a node's certificate leaked, the certificates of every node must go, too:
 
 1. Set `spec.health.holdControllerManager: false`.
    Otherwise Lodia takes the cut-off nodes for [a broken link](../concepts/silent-nodes.md).
@@ -74,16 +82,15 @@ If the kubelet signer leaked, its certificates must go, too:
    While both CAs are trusted, a node with an old certificate would get one of the new signer by itself.
    Check that `kubectl -n team-a get deployment prod-eu-kube-controller-manager -o yaml | grep csrapproving` finds it, then wait for `kubectl -n team-a rollout status deployment/prod-eu-kube-controller-manager`.
 3. Delete the join tokens of the cluster, or a node that still has one gets a new certificate by itself.
-4. Create the rotation with `gracePeriodSeconds: 0` and `kubeletCertificates: Revoke`.
-5. Once it is `Completed`, read the admin kubeconfig again, since the old one stopped working.
-   Delete the requests that waited meanwhile, or the approval approves them when it comes back:
+4. Create the rotation with `credential: ClientCA` and `kubeletCertificates: Revoke`.
+5. Once it is `Completed`, delete the requests that waited meanwhile, or the approval approves them when it comes back.
+   Use a [kubeconfig](access.md) that has `ClusterAdmin`:
 
     ```sh
-    umask 077
-    kubectl -n team-a get secret prod-eu-admin-kubeconfig \
-      -o jsonpath='{.data.kubeconfig}' | base64 -d > prod-eu.kubeconfig
     kubectl --kubeconfig prod-eu.kubeconfig delete csr --field-selector spec.signerName=kubernetes.io/kube-apiserver-client-kubelet
     ```
+
+    If a machine was stolen, delete its Node now: until its pods are gone, their tokens work, for up to a year.
 
     Then turn the approval back on, run `kubeadm reset` on every node and [join it](join-nodes.md) with a new token.
 

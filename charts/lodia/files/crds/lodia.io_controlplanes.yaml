@@ -2139,6 +2139,12 @@ spec:
                     minLength: 1
                     type: string
                 type: object
+              certificatesNotAfter:
+                description: |-
+                  certificatesNotAfter is the earliest expiry among the certificates PKI's Secrets hold for this ControlPlane, its CAs among them.
+                  It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged kubelet signer and a previous etcd generation.
+                format: date-time
+                type: string
               components:
                 description: components are the rollouts of the API server, the controller
                   manager and the scheduler, and the endpoint the API server is rendered
@@ -2471,41 +2477,6 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
-              credentials:
-                description: credentials are the Secrets clients need.
-                properties:
-                  adminKubeconfigSecretRef:
-                    description: |-
-                      adminKubeconfigSecretRef names the Secret whose key kubeconfig holds a cluster-admin's kubeconfig.
-                      Lodia renews it within the year its certificate lasts, so read it again rather than keep a copy.
-                    properties:
-                      name:
-                        description: name of the object.
-                        maxLength: 253
-                        minLength: 1
-                        type: string
-                    required:
-                    - name
-                    type: object
-                  caBundleSecretRef:
-                    description: caBundleSecretRef names the Secret whose key ca.crt
-                      holds the CAs a client must trust now.
-                    properties:
-                      name:
-                        description: name of the object.
-                        maxLength: 253
-                        minLength: 1
-                        type: string
-                    required:
-                    - name
-                    type: object
-                  notAfter:
-                    description: |-
-                      notAfter is the earliest expiry among the certificates PKI's Secrets hold for this ControlPlane, its CAs among them.
-                      It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged kubelet signer and a previous etcd generation.
-                    format: date-time
-                    type: string
-                type: object
               datastore:
                 description: datastore is the store in use.
                 properties:

@@ -253,8 +253,8 @@ func TestARestoreThatFindsSecretsWritesNoNotAfter(t *testing.T) {
 
 	reconcile(t, r, cp)
 	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonSecretsExist)
-	if credentials := freshControlPlane(t, cp).Status.Credentials; credentials != nil && credentials.NotAfter != nil {
-		t.Errorf("a restore that adopts nothing wrote status.credentials.notAfter %s", credentials.NotAfter)
+	if notAfter := freshControlPlane(t, cp).Status.CertificatesNotAfter; notAfter != nil {
+		t.Errorf("a restore that adopts nothing wrote status.certificatesNotAfter %s", notAfter)
 	}
 
 	if err := k8s.Delete(ctx, planted); err != nil {
@@ -267,11 +267,7 @@ func TestARestoreThatFindsSecretsWritesNoNotAfter(t *testing.T) {
 
 func expectNotAfter(t *testing.T, cp *lodiav1alpha1.ControlPlane, want time.Time) {
 	t.Helper()
-	var got *metav1.Time
-	if credentials := freshControlPlane(t, cp).Status.Credentials; credentials != nil {
-		got = credentials.NotAfter
-	}
-	if got == nil || !got.Time.Equal(want) {
-		t.Fatalf("status.credentials.notAfter is %v, want %s", got, want)
+	if got := freshControlPlane(t, cp).Status.CertificatesNotAfter; got == nil || !got.Time.Equal(want) {
+		t.Fatalf("status.certificatesNotAfter is %v, want %s", got, want)
 	}
 }

@@ -35,7 +35,7 @@ Decided 2026-11-19.
 
 ## Consequences
 
-- Before its first node a tenant has no way to an issuer through the nodes, but the admin kubeconfig and `KubeconfigRequest`s work.
+- Before its first node a tenant has no way to an issuer through the nodes, but a `KubeconfigRequest` works.
 - One issuer that does not answer holds back every edit of the whole list ([the guide](../guides/oidc.md#when-an-edit-does-not-take-effect)).
 - On an older minor, a file that only the newest one understands passes the check, and the API server does not start on it.
   Whoever writes the field answers for that.

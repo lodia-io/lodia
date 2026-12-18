@@ -5,19 +5,16 @@ package pki_test
 
 import (
 	"maps"
-	"net"
 	"slices"
-	"strconv"
 	"testing"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/tools/clientcmd"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-func TestEachWayPodsGoIsNamedInTheCertificatesAndTheKubeconfigs(t *testing.T) {
+func TestEachWayPodsGoIsNamedInTheCertificates(t *testing.T) {
 	const elb = "a1b2c3.elb.example.test"
 	loadBalancer := func(host lodiav1alpha1.EndpointHost) lodiav1alpha1.Endpoint {
 		return lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: host}}
@@ -86,22 +83,6 @@ func TestEachWayPodsGoIsNamedInTheCertificatesAndTheKubeconfigs(t *testing.T) {
 				if !slices.Equal(slices.Sorted(slices.Values(ips)), slices.Sorted(slices.Values(want[0]))) ||
 					!slices.Equal(slices.Sorted(slices.Values(cert.DNSNames)), slices.Sorted(slices.Values(want[1]))) {
 					t.Errorf("%s names %v %v, want %v %v", name, ips, cert.DNSNames, want[0], want[1])
-				}
-			}
-			internal := lodiav1alpha1.APIServerServiceURL(ns, cp.Name)
-			for name, want := range map[string]string{
-				"dev-admin-kubeconfig":              "https://" + net.JoinHostPort(c.public, strconv.Itoa(int(c.port))),
-				"dev-konnectivity-kubeconfig":       internal,
-				"dev-controller-manager-kubeconfig": internal,
-				"dev-scheduler-kubeconfig":          internal,
-				"dev-lodia-kubeconfig":              internal,
-			} {
-				kubeconfig, err := clientcmd.Load(secrets[name].Data[lodiav1alpha1.KubeconfigKey])
-				if err != nil {
-					t.Fatal(err)
-				}
-				if server := kubeconfig.Clusters[cp.Name].Server; server != want {
-					t.Errorf("%s dials %s, want %s", name, server, want)
 				}
 			}
 		})

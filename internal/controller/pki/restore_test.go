@@ -65,7 +65,7 @@ func TestARestoreAdoptsNoSecret(t *testing.T) {
 			return map[string][]metav1.OwnerReference{"dev-sa-keys": {configMap}}
 		}, lodiav1alpha1.ReasonSecretsExist, time.Minute},
 		{"this ControlPlane as an owner but not the controller", false, func(cp *lodiav1alpha1.ControlPlane) map[string][]metav1.OwnerReference {
-			return map[string][]metav1.OwnerReference{"dev-admin-kubeconfig": {{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: cp.Name, UID: cp.UID}}}
+			return map[string][]metav1.OwnerReference{"dev-lodia-kubeconfig": {{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: cp.Name, UID: cp.UID}}}
 		}, lodiav1alpha1.ReasonSecretsExist, time.Minute},
 		{"a controller of another kind beside an ownerless Secret", true, func(*lodiav1alpha1.ControlPlane) map[string][]metav1.OwnerReference {
 			controller := configMap

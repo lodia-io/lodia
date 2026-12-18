@@ -16,9 +16,10 @@ A paused cluster raises almost none.
 ### LodiaOperatorDown
 
 Critical, after 5 minutes.
-No copy of Lodia is leading.
+No copy of Lodia leads.
 Clusters keep running, but nothing is renewed, upgraded or repaired.
 Look at the pods in `lodia-system`; if they are fine, Prometheus cannot reach them.
+Meanwhile, [sign kubeconfigs yourself](../runbooks/ca-key.md#when-the-operator-is-down).
 
 ### LodiaReconcileErrors
 

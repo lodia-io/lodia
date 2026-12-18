@@ -24,7 +24,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
-	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/util/keyutil"
 	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -959,7 +958,7 @@ func TestALostKubeletSignerAndBundleAreCAMissing(t *testing.T) {
 			if secrets["dev-client-ca"] != nil || secrets["dev-kubelet-signer-next"] != nil {
 				t.Error("the bundle or a staged signer was written while no bundle holds the CA of one's own")
 			}
-			for _, name := range []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig", "dev-admin-kubeconfig"} {
+			for _, name := range []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"} {
 				if certs.Verify(leafOf(t, secrets[name]).Cert, own.Cert, time.Now()) != nil {
 					t.Errorf("%s is not under the client CA of one's own", name)
 				}
@@ -1480,12 +1479,8 @@ func TestASecretQuotaHoldsTheStagedSignerUntilItGoes(t *testing.T) {
 		c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
 		secrets := secretsOf(t, cp)
 		ips := parseTLS(t, secrets["dev-apiserver-serving"]).Cert.IPAddresses
-		admin, err := clientcmd.Load(secretOf(t, cp, "dev-admin-kubeconfig").Data[lodiav1alpha1.KubeconfigKey])
-		if err != nil {
-			t.Fatal(err)
-		}
 		return c != nil && c.Reason == lodiav1alpha1.ReasonIssuing && c.Message == "not written yet: dev-kubelet-signer-next; the error is in the log" &&
-			slices.ContainsFunc(ips, func(ip net.IP) bool { return ip.String() == moved }) && admin.Clusters[cp.Name].Server == "https://"+moved+":443"
+			slices.ContainsFunc(ips, func(ip net.IP) bool { return ip.String() == moved })
 	})
 	time.Sleep(2 * time.Second)
 	secrets := secretsOf(t, cp)

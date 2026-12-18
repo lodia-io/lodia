@@ -54,6 +54,7 @@ func TestCredentialRotationValidation(t *testing.T) {
 	const (
 		requestGrace   = "gracePeriodSeconds is at most 86400 for KubeconfigRequestCA, since no certificate the request CA signs lives longer"
 		requestKubelet = "kubeletCertificates is set only with ClientCA"
+		keepGrace      = "gracePeriodSeconds is above 0 only with KubeconfigRequestCA, or with ClientCA and kubeletCertificates Revoke"
 	)
 	cases := []struct {
 		name   string
@@ -95,10 +96,6 @@ func TestCredentialRotationValidation(t *testing.T) {
 			requestCA(3600)(t, o)
 			set(t, o, "Revoke", "spec", "kubeletCertificates")
 		}, requestKubelet},
-		{"the client CA with a grace of 30 days and kubeletCertificates Keep", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, int64(2592000), "spec", "gracePeriodSeconds")
-			set(t, o, "Keep", "spec", "kubeletCertificates")
-		}, ""},
 		{"a credential in lower case", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "clientca", "spec", "credential")
 		}, `spec.credential: Unsupported value: "clientca"`},
@@ -114,9 +111,6 @@ func TestCredentialRotationValidation(t *testing.T) {
 		{"a requester of 513 characters", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, strings.Repeat("u", 513), "spec", "requestedBy")
 		}, "spec.requestedBy"},
-		{"no grace", func(t *testing.T, o *unstructured.Unstructured) {
-			unstructured.RemoveNestedField(o.Object, "spec", "gracePeriodSeconds")
-		}, "spec.gracePeriodSeconds: Required value"},
 		{"a grace of -1", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, int64(-1), "spec", "gracePeriodSeconds")
 		}, "spec.gracePeriodSeconds in body should be greater than or equal to 0"},
@@ -129,11 +123,17 @@ func TestCredentialRotationValidation(t *testing.T) {
 		{"a grace of 30 days and a second", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, int64(2592001), "spec", "gracePeriodSeconds")
 		}, "spec.gracePeriodSeconds in body should be less than or equal to 2592000"},
-		{"kubeletCertificates left out", func(t *testing.T, o *unstructured.Unstructured) {
+		{"kubeletCertificates Keep with a grace of a second", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "Keep", "spec", "kubeletCertificates")
+			set(t, o, int64(1), "spec", "gracePeriodSeconds")
+		}, keepGrace},
+		{"kubeletCertificates left out with a grace of a second", func(t *testing.T, o *unstructured.Unstructured) {
 			unstructured.RemoveNestedField(o.Object, "spec", "kubeletCertificates")
-		}, ""},
-		{"kubeletCertificates Revoke", func(t *testing.T, o *unstructured.Unstructured) {
-			set(t, o, "Revoke", "spec", "kubeletCertificates")
+			set(t, o, int64(1), "spec", "gracePeriodSeconds")
+		}, keepGrace},
+		{"kubeletCertificates Keep with no grace", func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, "Keep", "spec", "kubeletCertificates")
+			set(t, o, int64(0), "spec", "gracePeriodSeconds")
 		}, ""},
 		{"an empty kubeletCertificates", func(t *testing.T, o *unstructured.Unstructured) {
 			set(t, o, "", "spec", "kubeletCertificates")
@@ -151,6 +151,18 @@ func TestCredentialRotationValidation(t *testing.T) {
 			c.mutate(t, obj)
 			expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), c.want)
 		})
+	}
+}
+
+func TestAGraceLeftOutIsZero(t *testing.T) {
+	needsEnvtest(t)
+	ensureNamespaces(t, "team-a")
+	obj := rotation(t, "no-grace")
+	unstructured.RemoveNestedField(obj.Object, "spec", "gracePeriodSeconds")
+	unstructured.RemoveNestedField(obj.Object, "spec", "kubeletCertificates")
+	expect(t, k8s.Create(context.Background(), obj, client.DryRunAll), "")
+	if grace, found, err := unstructured.NestedInt64(obj.Object, "spec", "gracePeriodSeconds"); err != nil || !found || grace != 0 {
+		t.Errorf("gracePeriodSeconds is %d, set %t, error %v, want 0", grace, found, err)
 	}
 }
 
@@ -203,6 +215,7 @@ func TestCredentialRotationTransitions(t *testing.T) {
 	)
 	kubeletAt := func(value string) func(*testing.T, *unstructured.Unstructured) {
 		return func(t *testing.T, o *unstructured.Unstructured) {
+			set(t, o, int64(0), "spec", "gracePeriodSeconds")
 			if value == "" {
 				unstructured.RemoveNestedField(o.Object, "spec", "kubeletCertificates")
 				return
@@ -230,16 +243,17 @@ func TestCredentialRotationTransitions(t *testing.T) {
 			o.SetLabels(map[string]string{"owner": "team-a"})
 		}, ""},
 		{"the grace raised", nil, graceAt(604801), lowered},
-		{"the grace raised from 0", graceAt(0), graceAt(1), lowered},
+		{"a grace added after it was left out", func(t *testing.T, o *unstructured.Unstructured) {
+			unstructured.RemoveNestedField(o.Object, "spec", "gracePeriodSeconds")
+		}, graceAt(1), lowered},
 		{"the grace kept at 0", graceAt(0), graceAt(0), ""},
 		{"kubeletCertificates set after it was left out", kubeletAt(""), kubeletAt("Keep"), kubelet},
 		{"kubeletCertificates set to Revoke after it was left out", kubeletAt(""), kubeletAt("Revoke"), kubelet},
-		{"kubeletCertificates unset from Keep", nil, kubeletAt(""), kubelet},
+		{"kubeletCertificates unset from Keep", kubeletAt("Keep"), kubeletAt(""), kubelet},
 		{"kubeletCertificates unset from Revoke", kubeletAt("Revoke"), kubeletAt(""), kubelet},
-		{"kubeletCertificates changed from Keep", nil, kubeletAt("Revoke"), kubelet},
+		{"kubeletCertificates changed from Keep", kubeletAt("Keep"), kubeletAt("Revoke"), kubelet},
 		{"kubeletCertificates changed from Revoke", kubeletAt("Revoke"), kubeletAt("Keep"), kubelet},
-		{"kubeletCertificates Revoke kept beside a lowered grace", kubeletAt("Revoke"), graceAt(3600), ""},
-		{"kubeletCertificates left out beside a lowered grace", kubeletAt(""), graceAt(3600), ""},
+		{"kubeletCertificates left out beside a lowered grace", requestCA(7200), graceAt(3600), ""},
 		{"kubeletCertificates left out beside a label", kubeletAt(""), func(t *testing.T, o *unstructured.Unstructured) {
 			o.SetLabels(map[string]string{"owner": "team-a"})
 		}, ""},
@@ -362,7 +376,7 @@ func TestACredentialRotationsCredentialCannotChange(t *testing.T) {
 	for _, c := range []struct{ from, to string }{{"ClientCA", "KubeconfigRequestCA"}, {"KubeconfigRequestCA", "ClientCA"}} {
 		t.Run(c.from, func(t *testing.T) {
 			obj := rotation(t, "credential-"+strings.ToLower(c.from))
-			requestCA(3600)(t, obj)
+			requestCA(0)(t, obj)
 			set(t, obj, c.from, "spec", "credential")
 			storedRotation(t, obj)
 			set(t, obj, c.to, "spec", "credential")

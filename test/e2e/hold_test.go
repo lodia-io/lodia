@@ -113,7 +113,7 @@ func TestControllerManagerHold(t *testing.T) {
 			return ctx
 		}).
 		Assess("two nodes join by hostname, the Deployment web runs four pods with the 300 s tolerations on both, and the test starts to watch", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			kubeconfig := adminKubeconfig(ctx, t, k8s, key)
+			kubeconfig := requestKubeconfig(ctx, t, k8s, key)
 			throughTheGateway(kubeconfig)
 			access = connect(t, kubeconfig)
 			var err error

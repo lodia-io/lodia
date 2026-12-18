@@ -999,7 +999,7 @@ func TestAnObjectOfOneCredentialBesideADriverOfTheOtherStartsItsOwnRotation(t *t
 	if readClientCAs(t, cp).next != nil {
 		t.Fatal("an object of the request CA staged a client CA")
 	}
-	client := newRotation(t, cp, "client", 3600)
+	client := newRotation(t, cp, "client", 0)
 	pass(t, r, clock, cp)
 	expectRotation(t, client, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
 	expectRotation(t, requests, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
@@ -1065,7 +1065,7 @@ func TestBothCredentialsRotateAtOnceAndTheirOldOnesLeaveInOneStampedWrite(t *tes
 func TestTheEndOfARequestCARotationKeepsTheSignersOfAPreparedClientCARotation(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "request-rotation-end-keeps-signers")
 	first := readClientCAs(t, cp)
-	client := newRotation(t, cp, "client", 3600)
+	client := newRotation(t, cp, "client", 0)
 	p := promoted(t, r, clock, cp, staged(t, r, clock, cp, client))
 	pass(t, r, clock, cp)
 	expectRotation(t, client, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)

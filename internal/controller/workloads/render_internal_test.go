@@ -314,7 +314,7 @@ func TestTheWatchAdmitsTheSecretsAPassReadsAndNoOther(t *testing.T) {
 		lodiav1alpha1.KubeletSignerSecret, lodiav1alpha1.APIServerServingSecret, lodiav1alpha1.APIServerKubeletClientSecret, lodiav1alpha1.APIServerEtcdClientSecret,
 		lodiav1alpha1.FrontProxyClientSecret, lodiav1alpha1.KonnectivityServerSecret, lodiav1alpha1.TunnelServingSecret, lodiav1alpha1.TunnelCASecret, lodiav1alpha1.TunnelClientSecret,
 		lodiav1alpha1.KonnectivityKubeconfigSecret, lodiav1alpha1.ControllerManagerKubeconfigSecret, lodiav1alpha1.SchedulerKubeconfigSecret,
-		lodiav1alpha1.LodiaKubeconfigSecret, lodiav1alpha1.AdminKubeconfigSecret, lodiav1alpha1.ServiceAccountKeysSecret, lodiav1alpha1.EncryptionConfigSecret,
+		lodiav1alpha1.LodiaKubeconfigSecret, lodiav1alpha1.ServiceAccountKeysSecret, lodiav1alpha1.EncryptionConfigSecret,
 		lodiav1alpha1.EtcdBackupSecret,
 	}
 	for discovery, want := range map[string][]string{

@@ -110,6 +110,7 @@ If the first command gives up, [a key is missing](../runbooks/ca-key.md): bring 
 
 Your clusters go on running and save their snapshots.
 Edits, renewals, `Backup`s and requests for kubeconfigs wait until it is back.
+Meanwhile, [sign a kubeconfig yourself](../runbooks/ca-key.md#when-the-operator-is-down); the tokens of components last for six days.
 But nothing keeps the pods of [silent nodes](../concepts/silent-nodes.md) meanwhile, and behind a Gateway the pods of a cluster lose their API after about a month.
 
 ## An edit does nothing

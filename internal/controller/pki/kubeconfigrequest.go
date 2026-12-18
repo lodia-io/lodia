@@ -16,6 +16,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strconv"
 	"time"
@@ -278,6 +279,15 @@ func (r *KubeconfigRequestReconciler) input(ctx context.Context, cp *lodiav1alph
 func trusts(bundle *corev1.Secret, ca *x509.Certificate) bool {
 	list, err := certs.ParseCerts(data(bundle, lodiav1alpha1.CACertKey))
 	return err == nil && slices.ContainsFunc(list, ca.Equal)
+}
+
+type endpoint struct {
+	host string
+	port int32
+}
+
+func (e *endpoint) url() string {
+	return "https://" + net.JoinHostPort(e.host, strconv.Itoa(int(e.port)))
 }
 
 // requestKubeconfig has no key: its holder adds theirs.

@@ -27,6 +27,8 @@ Decided 2026-10-30.
 - **Groups that the requester chooses:** a list of forbidden ones is never complete, and the tenant's own RBAC can give the user more.
 - **The requester's groups in the management cluster:** they mean nothing in the tenant, but for `system:masters`, which would mean the same.
 - **OIDC alone:** a cluster has to be reachable before an identity provider is wired to it.
+- **A standing admin kubeconfig in a Secret:** everybody would share one user, and only a rotation of the client CA would end a copy.
+  A component gets [a credential of its own](a-credential-per-component.md).
 
 ## Consequences
 

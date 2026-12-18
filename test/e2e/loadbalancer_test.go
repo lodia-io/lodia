@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"reflect"
@@ -98,7 +99,7 @@ func TestLoadBalancerGate(t *testing.T) {
 			return ctx
 		}).
 		Assess("a node joins, default/kubernetes is host:443 with no apiserver-proxy, and a pod reaches its API through https://kubernetes.default", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			direct.access = connect(t, adminKubeconfig(ctx, t, k8s, direct.key))
+			direct.access = openTenant(ctx, t, k8s, direct.key)
 			direct.reach(ctx, t, cfg, k8s, loop, hostPort(ipHost, lodiav1alpha1.APIServerServicePort), false)
 			return ctx
 		}).
@@ -115,9 +116,9 @@ func TestLoadBalancerGate(t *testing.T) {
 
 	mismatched := &balanced{key: client.ObjectKey{Namespace: "team-lb-mismatch", Name: controlPlane}, class: "e2e-lb-mismatch"}
 	var before struct {
-		endpoint   lodiav1alpha1.EndpointStatus
-		pod        string
-		kubeconfig []byte
+		endpoint lodiav1alpha1.EndpointStatus
+		pod      string
+		serving  map[string][]byte
 	}
 	named, given, own := poolAddress(20), poolAddress(21), poolAddress(22)
 	repaired := features.New("an IP host whose annotation asks for another address: AddressMismatch, the tenant built, then the annotation repaired in place").
@@ -156,7 +157,7 @@ func TestLoadBalancerGate(t *testing.T) {
 				return mismatchRecorded(ctx, k8s, mismatched.key, named, given)
 			})
 			before.pod = string(apiServerPod(ctx, t, k8s, mismatched.key).UID)
-			before.kubeconfig = adminKubeconfigBytes(ctx, t, k8s, mismatched.key)
+			before.serving = servingCertificate(ctx, t, k8s, mismatched.key)
 			return ctx
 		}).
 		Assess("the annotation, repaired in place, makes MetalLB move the address to host: Ready, and nothing of the tenant's identity moved", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
@@ -176,13 +177,13 @@ func TestLoadBalancerGate(t *testing.T) {
 			if pod := string(apiServerPod(ctx, t, k8s, mismatched.key).UID); pod != before.pod {
 				t.Errorf("the API server pod %s was replaced by %s", before.pod, pod)
 			}
-			if kubeconfig := adminKubeconfigBytes(ctx, t, k8s, mismatched.key); !bytes.Equal(kubeconfig, before.kubeconfig) {
-				t.Error("the admin kubeconfig changed")
+			if !maps.EqualFunc(servingCertificate(ctx, t, k8s, mismatched.key), before.serving, bytes.Equal) {
+				t.Error("the API server's serving certificate changed")
 			}
 			return ctx
 		}).
 		Assess("a node joins, default/kubernetes is host:443 with no apiserver-proxy, and a pod reaches its API through https://kubernetes.default", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			mismatched.access = connect(t, adminKubeconfig(ctx, t, k8s, mismatched.key))
+			mismatched.access = openTenant(ctx, t, k8s, mismatched.key)
 			mismatched.reach(ctx, t, cfg, k8s, loop, hostPort(named, lodiav1alpha1.APIServerServicePort), false)
 			return ctx
 		}).
@@ -244,7 +245,7 @@ func TestLoadBalancerGate(t *testing.T) {
 			return ctx
 		}).
 		Assess("a node joins by the name, default/kubernetes is 240.0.0.1:6443 served by apiserver-proxy, and a pod reaches its API through https://kubernetes.default", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			kubeconfig := adminKubeconfig(ctx, t, k8s, byName.key)
+			kubeconfig := requestKubeconfig(ctx, t, k8s, byName.key)
 			atAddress(nameAddress)(kubeconfig)
 			byName.access = connect(t, kubeconfig)
 			byName.reach(ctx, t, cfg, k8s, loop, proxied(), true)
@@ -340,7 +341,7 @@ func TestLoadBalancerGate(t *testing.T) {
 			return ctx
 		}).
 		Assess("a node joins by the name, default/kubernetes is 240.0.0.1:6443 served by apiserver-proxy, and a pod reaches its API through https://kubernetes.default", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			kubeconfig := adminKubeconfig(ctx, t, k8s, discovered.key)
+			kubeconfig := requestKubeconfig(ctx, t, k8s, discovered.key)
 			atAddress(cloudAddress)(kubeconfig)
 			discovered.access = connect(t, kubeconfig)
 			discovered.reach(ctx, t, cfg, k8s, loop, proxied(), true)
@@ -465,13 +466,13 @@ func mismatchRecorded(ctx context.Context, k8s client.Client, key client.ObjectK
 	return fmt.Errorf("the events regarding it are %v", regarding)
 }
 
-func adminKubeconfigBytes(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) []byte {
+func servingCertificate(ctx context.Context, t *testing.T, k8s client.Client, key client.ObjectKey) map[string][]byte {
 	t.Helper()
 	secret := &corev1.Secret{}
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: lodiav1alpha1.AdminKubeconfigSecret.Name(key.Name)}, secret); err != nil {
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: lodiav1alpha1.APIServerServingSecret.Name(key.Name)}, secret); err != nil {
 		t.Fatal(err)
 	}
-	return secret.Data[lodiav1alpha1.KubeconfigKey]
+	return secret.Data
 }
 
 func (b *balanced) services() []string {

@@ -1,5 +1,5 @@
 ---
-description: "Get a kubeconfig for a hosted cluster: short-lived ones for people through KubeconfigRequest, a token for each component, and the admin one for automation."
+description: "Get a kubeconfig for a hosted cluster: short-lived ones for people through KubeconfigRequest, and a token for each component."
 ---
 
 # Give people access
@@ -10,26 +10,28 @@ A person asks for one with a `KubeconfigRequest`, and their private key never le
 For the cluster `prod-eu` in the namespace `team-a`:
 
 ```sh
+cluster=prod-eu
 umask 077
-openssl ecparam -name prime256v1 -genkey -noout -out prod-eu.key
-openssl req -new -key prod-eu.key -subj /CN=prod-eu -out prod-eu.csr
+openssl ecparam -name prime256v1 -genkey -noout -out $cluster.key
+openssl req -new -key $cluster.key -subj /CN=$cluster -out $cluster.csr
 user=$(kubectl auth whoami -o jsonpath='{.status.userInfo.username}')
 request=$(kubectl create -n team-a -o name -f - <<EOF
 apiVersion: lodia.io/v1alpha1
 kind: KubeconfigRequest
-metadata: {generateName: prod-eu-}
+metadata: {generateName: $cluster-}
 spec:
-  controlPlaneRef: {name: prod-eu}
+  controlPlaneRef: {name: $cluster}
   username: "$user"
   access: ClusterAdmin
-  request: $(base64 < prod-eu.csr | tr -d '\n')
+  expirationSeconds: 3600
+  request: $(base64 < $cluster.csr | tr -d '\n')
 EOF
 )
 kubectl wait -n team-a "$request" --for=condition=Ready --timeout=1m
-kubectl get -n team-a "$request" -o jsonpath='{.status.kubeconfig}' | base64 -d > prod-eu.kubeconfig
-name=$(kubectl config view --kubeconfig=prod-eu.kubeconfig -o jsonpath='{.users[0].name}')
-kubectl config set-credentials "$name" --client-key=prod-eu.key --embed-certs --kubeconfig=prod-eu.kubeconfig
-kubectl get nodes --kubeconfig=prod-eu.kubeconfig
+kubectl get -n team-a "$request" -o jsonpath='{.status.kubeconfig}' | base64 -d > $cluster.kubeconfig
+name=$(kubectl config view --kubeconfig=$cluster.kubeconfig -o jsonpath='{.users[0].name}')
+kubectl config set-credentials "$name" --client-key=$cluster.key --embed-certs --kubeconfig=$cluster.kubeconfig
+kubectl get nodes --kubeconfig=$cluster.kubeconfig
 ```
 
 This asks for `ClusterAdmin`, which is not the default.
@@ -41,7 +43,7 @@ Set `access` to the level you need:
 | `View` | reading, but no Secrets and no custom resources |
 | left out, the default | only what the cluster's own RBAC gives the user `lodia:user:<username>` |
 
-`expirationSeconds` sets another lifetime, from 10 minutes to 24 hours.
+`expirationSeconds` is the lifetime, from 10 minutes to 24 hours.
 Deleting the request does not end the access sooner: only a [rotation](rotate-credentials.md#a-leaked-kubeconfig) does, for every such kubeconfig of the cluster.
 
 ## Who may ask
@@ -105,19 +107,15 @@ A [restored cluster](replace.md) gets none until you release it.
 Deleting the credential deletes the ServiceAccount, and its token is refused within ten seconds, though a watch it opened goes on.
 What a leaked `ClusterAdmin` token did stays: replace the cluster from a `Backup` taken before the leak.
 
-Whoever may write a `ComponentCredential` and `get` its Secret is `cluster-admin` of the cluster, so grant `get` by name.
+Whoever may write a `ComponentCredential` and `get` its Secret is `cluster-admin` of the cluster.
+Grant `get` by name, and never on all Secrets of the namespace: others hold the [credentials of the bucket](../concepts/security.md).
 
 Give the pod what Lodia gives its own: Pod Security `restricted`, `automountServiceAccountToken: false` unless it needs the management cluster's API, and a NetworkPolicy like [the example's](../examples/componentcredential.yaml).
 It lets the pod reach the API server, DNS and its cloud's API alone.
 Mount the component's own Secret, never Cluster API's `<cluster>-kubeconfig`.
 A component outside the management cluster signs in with [OIDC](oidc.md) instead, since the Service's address does not reach it.
 
-## For automation
+## Inside the cluster
 
-The Secret `<cluster>-admin-kubeconfig` holds a kubeconfig with full access, under the key `kubeconfig`.
-Lodia renews it, so read it again on every run.
-
-Grant `get` on that Secret by name, and never on all Secrets of the namespace: others hold the [credentials of the bucket](../concepts/security.md).
-
-Inside a cluster, get a token for a ServiceAccount with `kubectl create token`.
+Get a token for a ServiceAccount with `kubectl create token`.
 A Secret of type `kubernetes.io/service-account-token` stays empty.

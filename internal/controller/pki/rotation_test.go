@@ -145,12 +145,11 @@ func distrustOn(t *testing.T, s *corev1.Secret) time.Time {
 	return at
 }
 
-// kubeconfigLeaves are the certificates of the five kubeconfigs.
 func kubeconfigLeaves(t *testing.T, cp *lodiav1alpha1.ControlPlane) map[string]*x509.Certificate {
 	t.Helper()
 	leaves := map[string]*x509.Certificate{}
 	secrets := secretsOf(t, cp)
-	for _, name := range []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig", "dev-admin-kubeconfig"} {
+	for _, name := range []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"} {
 		leaves[name] = leafOf(t, secrets[name]).Cert
 	}
 	return leaves
@@ -373,7 +372,7 @@ func TestThePromotionWritesTheClientCAThenItsSignerThenDeletesTheStagedSecret(t 
 			t.Errorf("the promotion did %s after %s: %v", order[i-1], order[i], writes)
 		}
 	}
-	for _, kubeconfig := range []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig", "dev-admin-kubeconfig"} {
+	for _, kubeconfig := range []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"} {
 		if at("apply "+kubeconfig) < at("delete dev-cakey-client-next") {
 			t.Errorf("%s was written before the promotion ended: %v", kubeconfig, writes)
 		}
@@ -436,7 +435,7 @@ func TestAHalfDonePromotionThatFindsTheBundleGoneKeepsTheSignerInUse(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			o := newRotation(t, cp, "rotate", 3600, func(s *lodiav1alpha1.CredentialRotationSpec) { s.KubeletCertificates = way })
+			o := newRotation(t, cp, "rotate", 0, func(s *lodiav1alpha1.CredentialRotationSpec) { s.KubeletCertificates = way })
 			s := staged(t, r, clock, cp, o)
 			backdateSecret(t, cp, "dev-client-ca", propagation+2*time.Second)
 			r.Client = failingApply{Client: controller, secret: "dev-kubelet-signer"}
@@ -478,9 +477,9 @@ func TestAHalfDonePromotionWhoseNewKeyIsLostIsFinishedFromTheStagedSecret(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	admin := leafOf(t, secretOf(t, cp, "dev-admin-kubeconfig")).Cert
+	old := leafOf(t, secretOf(t, cp, "dev-lodia-kubeconfig")).Cert
 	stamp := reductionOf(t, cp)
-	o := newRotation(t, cp, "rotate", 3600)
+	o := newRotation(t, cp, "rotate", 3600, revoking)
 	s := staged(t, r, clock, cp, o)
 	start := s.staged.NotBefore.Add(certs.Backdate)
 	lowerGrace(t, o, 600)
@@ -519,7 +518,7 @@ func TestAHalfDonePromotionWhoseNewKeyIsLostIsFinishedFromTheStagedSecret(t *tes
 			t.Errorf("the bundle holds %v without %s", subjects(after.bundle), name)
 		}
 	}
-	for name, leaf := range map[string]*x509.Certificate{"the old admin kubeconfig": admin, "a node of the first signer": node.Cert} {
+	for name, leaf := range map[string]*x509.Certificate{"Lodia's old kubeconfig": old, "a node of the first signer": node.Cert} {
 		if !slices.ContainsFunc(after.bundle, func(root *x509.Certificate) bool { return certs.Verify(leaf, root, clock.Now()) == nil }) {
 			t.Errorf("%s verifies under nothing the bundle holds: %v", name, subjects(after.bundle))
 		}
@@ -536,7 +535,7 @@ func TestAPassThatFinishesAPromotionDeletesAKeySecretAnApplyCannotOverwriteFirst
 			t.Parallel()
 			cp, r, clock := rotatingTenant(t, "rotation-half-key-"+strings.ToLower(how))
 			first := readClientCAs(t, cp)
-			o := newRotation(t, cp, "rotate", 3600)
+			o := newRotation(t, cp, "rotate", 3600, revoking)
 			s := staged(t, r, clock, cp, o)
 			start := s.staged.NotBefore.Add(certs.Backdate)
 			lowerGrace(t, o, 600)
@@ -593,7 +592,7 @@ func TestAPassThatFinishesAPromotionDeletesAKeySecretAnApplyCannotOverwriteFirst
 
 func TestAStagedSecretBeingDeletedLeavesThePromotionUnfinishedUntilItIsGone(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-staged-terminating")
-	o := newRotation(t, cp, "rotate", 3600)
+	o := newRotation(t, cp, "rotate", 0)
 	s := staged(t, r, clock, cp, o)
 	held := s.next.DeepCopy()
 	held.Finalizers = append(held.Finalizers, "example.com/hold")
@@ -715,7 +714,7 @@ func TestASignerCertificateThatFailedToWriteIsIssuedAnewFromItsOwnPass(t *testin
 func TestTheOldClientCALeavesNoSoonerThanTheTimeOnItsSecret(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-time")
 	first := readClientCAs(t, cp)
-	o := newRotation(t, cp, "rotate", 3600)
+	o := newRotation(t, cp, "rotate", 3600, revoking)
 	s := staged(t, r, clock, cp, o)
 	at := distrustOn(t, s.next)
 	if want := s.staged.NotBefore.Add(certs.Backdate + time.Hour); !at.Equal(want) {
@@ -749,7 +748,7 @@ func TestAPreparedClientCARotationRequeuesForItsDistrustTime(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			cp, r, clock := rotatingTenant(t, "rotation-wake-"+c.name)
-			o := newRotation(t, cp, "rotate", c.grace)
+			o := newRotation(t, cp, "rotate", c.grace, revoking)
 			promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
 			reconcileOnce(t, r, cp)
 			prepared := expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
@@ -772,7 +771,7 @@ func TestTheOldClientCALeavesFifteenMinutesAfterTheLastKubeconfigVerifiesUnderTh
 	o := newRotation(t, cp, "rotate", 0)
 	s := staged(t, r, clock, cp, o)
 	backdateSecret(t, cp, "dev-client-ca", propagation+2*time.Second)
-	r.Client = failingApply{Client: controller, secret: "dev-admin-kubeconfig"}
+	r.Client = failingApply{Client: controller, secret: "dev-lodia-kubeconfig"}
 	reconcileFails(t, r, cp)
 	if !readClientCAs(t, cp).ca.Equal(s.staged) {
 		t.Fatal("the staged CA was not promoted")
@@ -783,16 +782,16 @@ func TestTheOldClientCALeavesFifteenMinutesAfterTheLastKubeconfigVerifiesUnderTh
 	clock.SetTime(time.Now().Add(time.Hour))
 	reconcileFails(t, r, cp)
 	if p := readClientCAs(t, cp); len(p.replaced) != 1 || !containsCert(p.bundle, first.ca) {
-		t.Fatal("the old client CA left while the admin kubeconfig did not verify under the new one")
+		t.Fatal("the old client CA left while Lodia's kubeconfig did not verify under the new one")
 	}
 	r.Client = controller
 	clock.SetTime(time.Now())
 	reconcileOnce(t, r, cp)
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
-	for _, name := range []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"} {
+	for _, name := range []string{"dev-konnectivity-kubeconfig", "dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig"} {
 		backdateSecret(t, cp, name, time.Hour)
 	}
-	written := appliedAt(t, secretOf(t, cp, "dev-admin-kubeconfig"))
+	written := appliedAt(t, secretOf(t, cp, "dev-lodia-kubeconfig"))
 	clock.SetTime(written.Add(15 * time.Minute))
 	reconcileOnce(t, r, cp)
 	if p := readClientCAs(t, cp); len(p.replaced) != 1 || !containsCert(p.bundle, first.ca) {
@@ -820,7 +819,7 @@ func TestTheFloorCountsFromTheLatestWriteOfAnyKubeconfig(t *testing.T) {
 	clock.SetTime(time.Now())
 	reconcileOnce(t, r, cp)
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
-	for _, name := range []string{"dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig", "dev-admin-kubeconfig"} {
+	for _, name := range []string{"dev-controller-manager-kubeconfig", "dev-scheduler-kubeconfig", "dev-lodia-kubeconfig"} {
 		backdateSecret(t, cp, name, time.Hour)
 	}
 	written := appliedAt(t, secretOf(t, cp, "dev-konnectivity-kubeconfig"))
@@ -841,7 +840,7 @@ func TestPreparedReadsTheFloorsEndWhereItIsLaterThanTheTimeOnTheSecret(t *testin
 	o := newRotation(t, cp, "rotate", 0)
 	p := promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
 	fresh := expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
-	floor := appliedAt(t, secretOf(t, cp, "dev-admin-kubeconfig")).Add(15 * time.Minute)
+	floor := appliedAt(t, secretOf(t, cp, "dev-lodia-kubeconfig")).Add(15 * time.Minute)
 	if !floor.After(distrustOn(t, p.key)) {
 		t.Fatalf("the floor's end %s is not after the time on the Secret %s", floor, distrustOn(t, p.key))
 	}
@@ -874,7 +873,7 @@ func TestARotationOfALostKeyWritesNoBundleOfItsOwnWhereTheBundleIsLostAfterItsSt
 
 func TestTheTimeOnTheSecretOnlyFalls(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-falls")
-	o := newRotation(t, cp, "rotate", 7200)
+	o := newRotation(t, cp, "rotate", 7200, revoking)
 	s := staged(t, r, clock, cp, o)
 	start := s.staged.NotBefore.Add(certs.Backdate)
 	lowerGrace(t, o, 3600)
@@ -1006,7 +1005,7 @@ func TestNoRotationIsStagedWhileTheBundleIsGone(t *testing.T) {
 
 func TestNoRotationIsStagedBesideOneUnderWay(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-under-way")
-	o := newRotation(t, cp, "rotate", 3600)
+	o := newRotation(t, cp, "rotate", 0)
 	p := promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
 	if err := k8s.Delete(t.Context(), o); err != nil {
 		t.Fatal(err)
@@ -1021,7 +1020,7 @@ func TestNoRotationIsStagedBesideOneUnderWay(t *testing.T) {
 
 func TestStagedClientCAIsLeftOutOfNotAfter(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-not-after")
-	want := freshControlPlane(t, cp).Status.Credentials.NotAfter.Time
+	want := freshControlPlane(t, cp).Status.CertificatesNotAfter.Time
 	newRotation(t, cp, "rotate", 0)
 	r.CALifetime = 30 * time.Minute
 	pass(t, r, clock, cp)
@@ -1364,9 +1363,9 @@ const rejoin = "a token from kubeadm token create, then kubeadm reset and kubead
 
 const refusedUntilRejoined = "is refused until it joins again, by " + rejoin + "; while those are most of the nodes"
 
-const approvalOff = "the controller manager's or the platform's own, until nothing trusts the old client CA and the requests to kubernetes.io/kube-apiserver-client-kubelet filed meanwhile are deleted"
+const approvalOff = "the controller manager's or the platform's own, until nothing trusts the old client CA and the requests to kubernetes.io/kube-apiserver-client-kubelet filed meanwhile are deleted: while the old client CA is trusted beside the new kubelet signer, a node with an old certificate gets one of the new signer; otherwise leave it on, since the nodes that join again need it"
 
-const approvalOffNow = "turn the approval of kubelet certificates off if it is not, " + approvalOff
+const approvalOffNow = "if a kubelet signer or a node's certificate leaked, turn the approval of kubelet certificates off if it is not, " + approvalOff
 
 func revoking(s *lodiav1alpha1.CredentialRotationSpec) {
 	s.KubeletCertificates = lodiav1alpha1.KubeletCertificatesRevoke
@@ -1385,8 +1384,8 @@ func TestARevokingRotationCertifiesNothingAndTheOldSignersLeaveWithTheOldCA(t *t
 	if string(s.next.Data["rotation-kubelet-certificates"]) != "Revoke" {
 		t.Fatalf("the staged Secret records %q", s.next.Data["rotation-kubelet-certificates"])
 	}
-	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing); !strings.Contains(message, "turn the approval of kubelet certificates off before the promotion, "+approvalOff) {
-		t.Errorf("Preparing says %q, want the approval off", message)
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing); !strings.Contains(message, "; if a kubelet signer or a node's certificate leaked, turn the approval of kubelet certificates off before the promotion, "+approvalOff) {
+		t.Errorf("Preparing says %q, want the approval off after a leak and on otherwise", message)
 	}
 	before := reductionOf(t, cp)
 	p := promoted(t, r, clock, cp, s)
@@ -1402,7 +1401,7 @@ func TestARevokingRotationCertifiesNothingAndTheOldSignersLeaveWithTheOldCA(t *t
 		}
 	}
 	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared); !strings.Contains(message, "set spec.health.holdControllerManager to false before then") || !strings.Contains(message, refusedUntilRejoined) || !strings.Contains(message, approvalOffNow) {
-		t.Errorf("Prepared says %q, want the way back, the hold's step and the approval off", message)
+		t.Errorf("Prepared says %q, want the way back, the hold's step, and the approval off after a leak and on otherwise", message)
 	}
 	clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
 	reconcileOnce(t, r, cp)
@@ -1417,7 +1416,7 @@ func TestARevokingRotationCertifiesNothingAndTheOldSignersLeaveWithTheOldCA(t *t
 		t.Fatal("the old client CA left and the bundle's stamp stayed")
 	}
 	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.Contains(message, "set spec.health.holdControllerManager to false if it is not") || !strings.Contains(message, refusedUntilRejoined) || !strings.Contains(message, approvalOffNow) {
-		t.Errorf("Completing says %q, want the way back, the hold's step and the approval off", message)
+		t.Errorf("Completing says %q, want the way back, the hold's step, and the approval off after a leak and on otherwise", message)
 	}
 	clock.SetTime(clock.Now().Add(time.Hour))
 	reconcileOnce(t, r, cp)
@@ -1430,8 +1429,8 @@ func TestARevokingRotationCertifiesNothingAndTheOldSignersLeaveWithTheOldCA(t *t
 	}
 	setPublished(t, cp, stampOf(stamp.Add(time.Second)))
 	reconcileOnce(t, r, cp)
-	if message := readyMessage(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted); !strings.Contains(message, "delete the requests to kubernetes.io/kube-apiserver-client-kubelet filed while it was trusted before the approval of kubelet certificates is on again; every node whose certificate one of them signed joins again by "+rejoin+", and spec.health.holdControllerManager goes back to true") {
-		t.Errorf("Completed says %q, want the requests deleted before the approval, the way back and the hold's end", message)
+	if message := readyMessage(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted); !strings.Contains(message, "; if you turned the approval of kubelet certificates off, delete the requests to kubernetes.io/kube-apiserver-client-kubelet filed while the old CA was trusted before you turn it on again; every node whose certificate one of them signed joins again by "+rejoin+", and spec.health.holdControllerManager goes back to true") {
+		t.Errorf("Completed says %q, want the requests deleted before an approval that was off, the way back and the hold's end", message)
 	}
 }
 
@@ -1446,7 +1445,7 @@ func TestARevokingRotationNamesTheApprovalStepWhileLodiasKubeconfigsMove(t *test
 	}
 	reconcileFails(t, r, cp)
 	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing); !strings.Contains(message, "Lodia's kubeconfigs move to it; "+approvalOffNow) {
-		t.Errorf("Preparing after the promotion says %q, want the approval off", message)
+		t.Errorf("Preparing after the promotion says %q, want the approval off after a leak and on otherwise", message)
 	}
 }
 
@@ -1460,7 +1459,7 @@ func TestARevokingRotationNoObjectDrivesNamesTheHoldsStep(t *testing.T) {
 	pass(t, r, clock, cp)
 	c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
 	if c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "no CredentialRotation drives") || !strings.Contains(c.Message, "set spec.health.holdControllerManager to false before then") || !strings.Contains(c.Message, refusedUntilRejoined) || !strings.Contains(c.Message, approvalOffNow) {
-		t.Errorf("CertificatesReady is %s: %s, want the rotation that nothing drives, the way back, the hold's step and the approval off", c.Status, c.Message)
+		t.Errorf("CertificatesReady is %s: %s, want the rotation that nothing drives, the way back, the hold's step, and the approval off after a leak and on otherwise", c.Status, c.Message)
 	}
 }
 

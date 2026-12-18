@@ -954,9 +954,9 @@ func TestAClientCARotationUnderATenantAPIServer(t *testing.T) {
 				t.Fatal(err)
 			}
 			node := presenting(t, cfg, leaf)
-			oldAdmin := fromKubeconfig(t, cfg, secrets["dev-admin-kubeconfig"])
+			old := fromKubeconfig(t, cfg, secrets["dev-lodia-kubeconfig"])
 			expectUser(t, node, "system:node:n1")
-			expectUser(t, oldAdmin, "kubernetes-admin")
+			expectUser(t, old, "lodia:operator")
 
 			o := newRotation(t, cp, "rotate", 0, func(s *lodiav1alpha1.CredentialRotationSpec) { s.KubeletCertificates = way })
 			s := staged(t, r, clock, cp, o)
@@ -969,15 +969,15 @@ func TestAClientCARotationUnderATenantAPIServer(t *testing.T) {
 			waitFor(t, 30*time.Second, func() bool { return userOf(t, presenting(t, cfg, probe)) == "probe" })
 			promoted(t, r, clock, cp, s)
 			follow()
-			newAdmin := fromKubeconfig(t, cfg, secretOf(t, cp, "dev-admin-kubeconfig"))
-			expectUser(t, newAdmin, "kubernetes-admin")
-			expectUser(t, oldAdmin, "kubernetes-admin")
+			renewed := fromKubeconfig(t, cfg, secretOf(t, cp, "dev-lodia-kubeconfig"))
+			expectUser(t, renewed, "lodia:operator")
+			expectUser(t, old, "lodia:operator")
 			expectUser(t, node, "system:node:n1")
 
 			clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
 			reconcileOnce(t, r, cp)
 			follow()
-			waitFor(t, 30*time.Second, func() bool { return userOf(t, oldAdmin) == "" })
+			waitFor(t, 30*time.Second, func() bool { return userOf(t, old) == "" })
 			switch way {
 			case lodiav1alpha1.KubeletCertificatesKeep:
 				expectUser(t, node, "system:node:n1")
@@ -992,7 +992,7 @@ func TestAClientCARotationUnderATenantAPIServer(t *testing.T) {
 			reportRolledFor(t, cp, stamp, nil)
 			clock.SetTime(stamp.Add(propagation + time.Second))
 			reconcileOnce(t, r, cp)
-			admin, err := kubernetes.NewForConfig(newAdmin)
+			admin, err := kubernetes.NewForConfig(renewed)
 			if err != nil {
 				t.Fatal(err)
 			}

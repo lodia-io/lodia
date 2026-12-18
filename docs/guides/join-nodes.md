@@ -7,12 +7,9 @@ description: "Join worker nodes to a hosted control plane with kubeadm join, fro
 A node is any Linux machine with a container runtime, `kubelet` and `kubeadm` ([how to install them](https://kubernetes.io/docs/setup/production-environment/tools/kubeadm/install-kubeadm/)).
 Lodia installs nothing on it.
 
-Print the command, with the cluster's [admin kubeconfig](access.md#for-automation):
+Print the command, with a [kubeconfig](access.md) that has `ClusterAdmin`:
 
 ```sh
-umask 077
-kubectl -n team-a get secret prod-eu-admin-kubeconfig \
-  -o jsonpath='{.data.kubeconfig}' | base64 -d > prod-eu.kubeconfig
 kubeadm token create --print-join-command --kubeconfig prod-eu.kubeconfig
 ```
 

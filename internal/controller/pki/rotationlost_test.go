@@ -127,7 +127,7 @@ func TestARotationReplacesAnExpiredClientCAAndKeepsNothing(t *testing.T) {
 	expectMessage(t, cp, lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ReasonCAExpired, "expired CA: client; nothing it signs is written; a CredentialRotation of the client CA replaces it, and every node joins again")
 	before := reductionOf(t, cp)
 
-	o := newRotation(t, cp, "rotate", 600)
+	o := newRotation(t, cp, "rotate", 0)
 	reconcileOnce(t, r, cp)
 	staged, signer := stagedPair(t, cp)
 	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing); !strings.Contains(message, "nothing of the old client CA is kept") || !strings.Contains(message, "set spec.health.holdControllerManager to false before the promotion") || !strings.Contains(message, refusedUntilRejoined) {
@@ -142,6 +142,7 @@ func TestARotationReplacesAnExpiredClientCAAndKeepsNothing(t *testing.T) {
 		t.Errorf("the trust pass moved the bundle's stamp from %s to %s", before, got)
 	}
 
+	clock.SetTime(clock.Now().Add(10 * time.Minute))
 	reconcileOnce(t, r, cp)
 	promotion := clock.Now().UTC().Truncate(time.Second)
 	p := readClientCAs(t, cp)
@@ -211,7 +212,7 @@ func TestAHalfDonePromotionThatKeepsNothingNamesTheHoldsStep(t *testing.T) {
 	reconcile(t, r, cp)
 	clock.SetTime(time.Now().Add(3 * time.Hour))
 	reconcileOnce(t, r, cp)
-	o := newRotation(t, cp, "rotate", 600)
+	o := newRotation(t, cp, "rotate", 0)
 	reconcileOnce(t, r, cp)
 	staged, _ := stagedPair(t, cp)
 	reconcileOnce(t, r, cp)
@@ -249,7 +250,7 @@ func TestAPromotionThatKeepsNothingWithItsBundleWriteRefusedIsCompletedOnlyOnceT
 	setPublished(t, cp, stampOf(stamp.Add(time.Second)))
 	clock.SetTime(time.Now().Add(3 * time.Hour))
 	reconcileOnce(t, r, cp)
-	o := newRotation(t, cp, "rotate", 600)
+	o := newRotation(t, cp, "rotate", 0)
 	reconcileOnce(t, r, cp)
 	reconcileOnce(t, r, cp)
 	r.Client = failingApply{Client: controller, secret: "dev-client-ca"}
@@ -332,7 +333,7 @@ func TestCAExpiringOffersARotationOfTheClientCAAloneAndNamesTheOneUnderWay(t *te
 
 func TestALostKeyBesideAnObjectThatReadsPreparedNamesTheCopyTakenThen(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "rotation-prepared-lost-key")
-	o := newRotation(t, cp, "rotate", 3600)
+	o := newRotation(t, cp, "rotate", 0)
 	promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 	lost := readClientCAs(t, cp).key.DeepCopy()

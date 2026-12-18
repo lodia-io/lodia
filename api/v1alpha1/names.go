@@ -49,13 +49,12 @@ const (
 )
 
 // The kubeconfigs, under KubeconfigKey.
-// A component's names its certificate, key and CA as the files TLSCertKey, TLSPrivateKeyKey and CACertKey beside it in the same Secret, which is mounted whole; Lodia's and the admin's embed them.
+// A component's names its certificate, key and CA as the files TLSCertKey, TLSPrivateKeyKey and CACertKey beside it in the same Secret, which is mounted whole; Lodia's embeds them.
 const (
 	KonnectivityKubeconfigSecret      Secret = "konnectivity-kubeconfig"
 	ControllerManagerKubeconfigSecret Secret = "controller-manager-kubeconfig"
 	SchedulerKubeconfigSecret         Secret = "scheduler-kubeconfig"
 	LodiaKubeconfigSecret             Secret = "lodia-kubeconfig"
-	AdminKubeconfigSecret             Secret = "admin-kubeconfig"
 
 	KubeconfigKey = "kubeconfig"
 )

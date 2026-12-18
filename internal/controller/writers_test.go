@@ -66,7 +66,7 @@ var modeConditions = map[string]func(lodiav1alpha1.Endpoint) bool{
 var fieldWriters = map[string]string{
 	"addons":                "lodia/tenant",
 	"components":            "lodia/workloads",
-	"credentials":           "lodia/pki",
+	"certificatesNotAfter":  "lodia/pki",
 	"datastore":             "lodia/datastore",
 	"endpoint.apiServer":    "lodia/workloads",
 	"endpoint.konnectivity": "lodia/workloads",
@@ -236,7 +236,7 @@ func gatewayTenant(ns string) (*lodiav1alpha1.DatastoreClass, *gatewayv1.Gateway
 }
 
 func complete(cp *lodiav1alpha1.ControlPlane) bool {
-	if len(cp.Status.Datastore.EtcdServers) == 0 || cp.Status.Snapshots == (lodiav1alpha1.SnapshotLocation{}) || cp.Status.Credentials == nil || cp.Status.Target == nil || cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) || cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) && cp.Status.Endpoint.Tunnel == (lodiav1alpha1.HostPort{}) {
+	if len(cp.Status.Datastore.EtcdServers) == 0 || cp.Status.Snapshots == (lodiav1alpha1.SnapshotLocation{}) || cp.Status.CertificatesNotAfter == nil || cp.Status.Target == nil || cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) || cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) && cp.Status.Endpoint.Tunnel == (lodiav1alpha1.HostPort{}) {
 		return false
 	}
 	for conditionType := range conditionWriters {

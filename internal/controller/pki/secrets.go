@@ -85,7 +85,7 @@ var written = []lodiav1alpha1.Secret{
 	lodiav1alpha1.CABundleSecret, lodiav1alpha1.ClientCASecret, lodiav1alpha1.FrontProxyCASecret, lodiav1alpha1.EtcdCASecret,
 	lodiav1alpha1.KubeletSignerSecret, lodiav1alpha1.APIServerServingSecret, lodiav1alpha1.APIServerKubeletClientSecret, lodiav1alpha1.APIServerEtcdClientSecret,
 	lodiav1alpha1.FrontProxyClientSecret, lodiav1alpha1.KonnectivityServerSecret, lodiav1alpha1.KonnectivityKubeconfigSecret,
-	lodiav1alpha1.ControllerManagerKubeconfigSecret, lodiav1alpha1.SchedulerKubeconfigSecret, lodiav1alpha1.LodiaKubeconfigSecret, lodiav1alpha1.AdminKubeconfigSecret,
+	lodiav1alpha1.ControllerManagerKubeconfigSecret, lodiav1alpha1.SchedulerKubeconfigSecret, lodiav1alpha1.LodiaKubeconfigSecret,
 	lodiav1alpha1.ServiceAccountKeysSecret, lodiav1alpha1.EncryptionConfigSecret,
 }
 
@@ -152,7 +152,7 @@ type tenant struct {
 	restoreFailed    string
 	// gated is a restore that waits for its Backup's keys.
 	gated            bool
-	endpoint         *endpoint
+	apiServerHost    string
 	konnectivityHost string
 	tunnelHost       string
 	// requests is the request CA the pass writes at its end.
@@ -183,23 +183,12 @@ type foreign struct {
 	owner metav1.OwnerReference
 }
 
-type endpoint struct {
-	host string
-	port int32
-}
-
-func (e *endpoint) url() string {
-	return "https://" + net.JoinHostPort(e.host, strconv.Itoa(int(e.port)))
-}
-
 func newTenant(cp *lodiav1alpha1.ControlPlane, now time.Time) *tenant {
 	t := &tenant{cp: cp, existing: map[string]*corev1.Secret{}, generations: map[int]bool{}, now: now, cas: map[string]*certs.Certificate{}, caCerts: map[string]*x509.Certificate{}}
-	if e := cp.Status.Endpoint; e != (lodiav1alpha1.EndpointStatus{}) {
-		t.endpoint = &endpoint{host: e.APIServer.Host, port: e.APIServer.Port}
-		t.konnectivityHost = e.Konnectivity.Host
-		if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) && e.Tunnel != (lodiav1alpha1.HostPort{}) {
-			t.tunnelHost = e.Tunnel.Host
-		}
+	e := cp.Status.Endpoint
+	t.apiServerHost, t.konnectivityHost = e.APIServer.Host, e.Konnectivity.Host
+	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
+		t.tunnelHost = e.Tunnel.Host
 	}
 	return t
 }
@@ -316,16 +305,6 @@ func (t *tenant) foreignRequeue() time.Duration {
 	return 10 * time.Second
 }
 
-func (t *tenant) credentials() *lodiav1alpha1.CredentialsStatus {
-	ref := func(secret lodiav1alpha1.Secret) lodiav1alpha1.LocalReference {
-		if name := t.secret(secret); t.existing[name] != nil {
-			return lodiav1alpha1.LocalReference{Name: name}
-		}
-		return lodiav1alpha1.LocalReference{}
-	}
-	return credentialRefs(&lodiav1alpha1.CredentialsStatus{AdminKubeconfigSecretRef: ref(lodiav1alpha1.AdminKubeconfigSecret), CABundleSecretRef: ref(lodiav1alpha1.CABundleSecret), NotAfter: t.notAfter()})
-}
-
 // notAfter is the earliest end of a certificate that a Secret holds for itself.
 // The CA bundles do not count, since they keep what was replaced.
 func (t *tenant) notAfter() *metav1.Time {
@@ -409,7 +388,7 @@ func (r *Reconciler) issue(ctx context.Context, t *tenant) error {
 		if err := r.tls(ctx, t, t.secret(lodiav1alpha1.APIServerKubeletClientSecret), cluster, certs.Profile{CommonName: "kube-apiserver-kubelet-client", Organizations: []string{"lodia:kubelet-api-admins"}, Usages: clientAuth}, r.LeafLifetime); err != nil {
 			return err
 		}
-		if t.endpoint != nil {
+		if t.apiServerHost != "" {
 			if err := r.tls(ctx, t, t.secret(lodiav1alpha1.APIServerServingSecret), cluster, t.servingProfile(), r.LeafLifetime); err != nil {
 				return err
 			}
@@ -432,7 +411,7 @@ func (r *Reconciler) issue(ctx context.Context, t *tenant) error {
 		return err
 	}
 	if cl != nil && cluster != nil {
-		for _, k := range t.kubeconfigs() {
+		for _, k := range kubeconfigs {
 			if err := r.kubeconfig(ctx, t, k); err != nil {
 				return err
 			}
@@ -1014,7 +993,7 @@ func (t *tenant) servingProfile() certs.Profile {
 			p.SAN(prefix.Masked().Addr().Next().String())
 		}
 	}
-	for _, name := range []string{api, api + "." + cp.Namespace, api + "." + cp.Namespace + ".svc", "localhost", "127.0.0.1", t.endpoint.host, cp.Status.Endpoint.InCluster.Host} {
+	for _, name := range []string{api, api + "." + cp.Namespace, api + "." + cp.Namespace + ".svc", "localhost", "127.0.0.1", t.apiServerHost, cp.Status.Endpoint.InCluster.Host} {
 		p.SAN(name)
 	}
 	if api := cp.Spec.APIServer; api != nil {
@@ -1039,27 +1018,18 @@ func (t *tenant) tunnelServingProfile() certs.Profile {
 	return p
 }
 
-func (t *tenant) kubeconfigs() []kubeconfig {
-	internal := lodiav1alpha1.APIServerServiceURL(t.cp.Namespace, t.cp.Name)
-	kubeconfigs := []kubeconfig{
-		{lodiav1alpha1.KonnectivityKubeconfigSecret, "system:konnectivity-server", nil, internal, false},
-		{lodiav1alpha1.ControllerManagerKubeconfigSecret, "system:kube-controller-manager", nil, internal, false},
-		{lodiav1alpha1.SchedulerKubeconfigSecret, "system:kube-scheduler", nil, internal, false},
-		{lodiav1alpha1.LodiaKubeconfigSecret, "lodia:operator", nil, internal, true},
-	}
-	if t.endpoint != nil {
-		kubeconfigs = append(kubeconfigs, kubeconfig{lodiav1alpha1.AdminKubeconfigSecret, "kubernetes-admin", []string{clusterAdmins}, t.endpoint.url(), true})
-	}
-	return kubeconfigs
-}
-
 type kubeconfig struct {
 	secret lodiav1alpha1.Secret
 	user   string
-	groups []string
-	server string
 	// embed is for a kubeconfig that no pod mounts. The others name files beside them, which client-go reloads.
 	embed bool
+}
+
+var kubeconfigs = []kubeconfig{
+	{lodiav1alpha1.KonnectivityKubeconfigSecret, "system:konnectivity-server", false},
+	{lodiav1alpha1.ControllerManagerKubeconfigSecret, "system:kube-controller-manager", false},
+	{lodiav1alpha1.SchedulerKubeconfigSecret, "system:kube-scheduler", false},
+	{lodiav1alpha1.LodiaKubeconfigSecret, "lodia:operator", true},
 }
 
 func (r *Reconciler) kubeconfig(ctx context.Context, t *tenant, k kubeconfig) error {
@@ -1069,7 +1039,7 @@ func (r *Reconciler) kubeconfig(ctx context.Context, t *tenant, k kubeconfig) er
 	if k.embed {
 		certPEM, keyPEM, _ = certs.Embedded(data(s, lodiav1alpha1.KubeconfigKey))
 	}
-	c, err := t.leaf(certPEM, keyPEM, t.cas[clientCA], certs.Profile{CommonName: k.user, Organizations: k.groups, Usages: clientAuth}, r.LeafLifetime)
+	c, err := t.leaf(certPEM, keyPEM, t.cas[clientCA], certs.Profile{CommonName: k.user, Usages: clientAuth}, r.LeafLifetime)
 	if err != nil {
 		return err
 	}
@@ -1085,7 +1055,7 @@ func (r *Reconciler) kubeconfig(ctx context.Context, t *tenant, k kubeconfig) er
 	if err != nil {
 		return err
 	}
-	rendered, err := certs.Kubeconfig(t.cp.Name, k.server, k.user, ca, cert, key, k.embed)
+	rendered, err := certs.Kubeconfig(t.cp.Name, lodiav1alpha1.APIServerServiceURL(t.cp.Namespace, t.cp.Name), k.user, ca, cert, key, k.embed)
 	if err != nil {
 		return err
 	}
