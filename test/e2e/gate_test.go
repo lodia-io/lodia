@@ -1223,6 +1223,9 @@ func stopLoops(ctx context.Context, t *testing.T, loops []apiLoopRun) {
 		if err := l.api.CoreV1().Pods(l.pod.Namespace).Delete(ctx, l.pod.Name, metav1.DeleteOptions{}); err != nil {
 			t.Error(err)
 		}
+		if err := client.IgnoreNotFound(l.api.CoreV1().Secrets(l.pod.Namespace).Delete(ctx, apiLoop, metav1.DeleteOptions{})); err != nil {
+			t.Error(err)
+		}
 	}
 }
 

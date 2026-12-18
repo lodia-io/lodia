@@ -98,6 +98,9 @@ func requestKubeconfig(ctx context.Context, t *testing.T, k8s client.Client, key
 	kr.Spec.ExpirationSeconds = 86400
 	create(ctx, t, k8s, kr)
 	kubeconfig := issuedKubeconfig(ctx, t, k8s, kr, privateKey)
+	if err := k8s.Delete(ctx, kr); err != nil {
+		t.Fatal(err)
+	}
 	t.Logf("KubeconfigRequest %s/%s gives a kubeconfig of the tenant %s", kr.Namespace, kr.Name, key.Name)
 	return kubeconfig
 }
