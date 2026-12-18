@@ -1,5 +1,5 @@
 ---
-description: "Get a kubeconfig for a hosted cluster: short-lived ones for people through KubeconfigRequest, and the admin one for automation."
+description: "Get a kubeconfig for a hosted cluster: short-lived ones for people through KubeconfigRequest, a token for each component, and the admin one for automation."
 ---
 
 # Give people access
@@ -75,6 +75,42 @@ The first rule alone lets its holders ask without `access`, in their own name, f
 A backend may ask in the name of its users: grant it `create` on `controlplanes/userkubeconfig` beside the level.
 It can then act as any user of that cluster, so name the cluster in `resourceNames` and grant it to that backend alone.
 The kubeconfig comes without a key, and the user adds theirs, so the backend never sees it.
+
+## For a component
+
+A component hosted beside the cluster, such as Cluster API or a cloud controller, gets a ServiceAccount of its own in the cluster.
+Name the cluster, a dot and the component:
+
+```yaml
+apiVersion: lodia.io/v1alpha1
+kind: ComponentCredential
+metadata:
+  name: prod-eu.ccm
+  namespace: team-a
+spec:
+  access: ClusterAdmin
+```
+
+Lodia makes `kube-system/lodia-ccm` in the cluster, bound to `cluster-admin` by `access: ClusterAdmin`.
+Without `access` it binds nothing, and the cluster's own RBAC decides.
+The Secret `prod-eu.ccm.kubeconfig` holds a token for seven days, which Lodia replaces each day:
+
+| Key | For |
+|---|---|
+| `kubeconfig` | a pod in `team-a` that mounts the Secret, and reads each new token by itself |
+| `value` | a reader through the API: read it again on a 401 |
+
+Make the credential once the cluster's `AccessReady` is True, and its token is there at once; one made with a new cluster gets it up to a minute after `AccessReady`.
+A [restored cluster](replace.md) gets none until you release it.
+Deleting the credential deletes the ServiceAccount, and its token is refused within ten seconds, though a watch it opened goes on.
+What a leaked `ClusterAdmin` token did stays: replace the cluster from a `Backup` taken before the leak.
+
+Whoever may write a `ComponentCredential` and `get` its Secret is `cluster-admin` of the cluster, so grant `get` by name.
+
+Give the pod what Lodia gives its own: Pod Security `restricted`, `automountServiceAccountToken: false` unless it needs the management cluster's API, and a NetworkPolicy like [the example's](../examples/componentcredential.yaml).
+It lets the pod reach the API server, DNS and its cloud's API alone.
+Mount the component's own Secret, never Cluster API's `<cluster>-kubeconfig`, whose token ends within a week.
+A component outside the management cluster signs in with [OIDC](oidc.md) instead, since the Service's address does not reach it.
 
 ## For automation
 

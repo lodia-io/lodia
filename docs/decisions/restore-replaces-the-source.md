@@ -7,8 +7,8 @@ Decided 2026-10-27.
 - **A restore replaces.**
   A new `ControlPlane` with `spec.restoreFrom` starts on another's data and takes its place: the same objects, UIDs, volumes and load balancers.
   A copy beside a living cluster is made with other tools ([Clone a cluster](../guides/clone.md)).
-- **It serves at once, but runs no controller manager.**
-  That starts once the owner sets `release: Released`, no `ControlPlane` with the source's UID is left in the namespace, and the addons are applied.
+- **It serves at once, but runs no controller manager, and its components get no [credential](a-credential-per-component.md).**
+  Both wait until the owner sets `release: Released` and no `ControlPlane` with the source's UID is left in the namespace; the controller manager also waits for the addons.
 - **Its identity is new:** PKI makes new CAs and keys, and adopts none that it finds under its names.
   So the old nodes join again.
 - **One etcd transaction unbinds the data before any API server reads it.**

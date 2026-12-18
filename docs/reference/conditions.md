@@ -33,7 +33,7 @@ It takes its reason from one of these that is wrong, and its message lists the o
 | `Reachable` | the endpoint answers |
 | `ControllersLeading` | the controller manager and the scheduler are at work |
 
-It says nothing about the nodes, and nothing about these, so watch them too:
+It says nothing about the nodes or about these, so watch them too:
 
 | Condition | True while |
 |---|---|
@@ -45,6 +45,7 @@ It says nothing about the nodes, and nothing about these, so watch them too:
 | `Rehearsed` | the last [rehearsal](../concepts/rehearsed-upgrades.md) of an upgrade went well |
 
 A `Backup`, a `KubeconfigRequest` and a `CredentialRotation` have a `Ready` of their own, which is true once the work is done.
+A `ComponentCredential`'s is true while its token works.
 A `Backup` that is being deleted also has `CopyDeleted`.
 
 ## Reasons that several conditions share
@@ -63,10 +64,10 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 | `WaitingForCertificates` | See `CertificatesReady`. |
 | `WaitingForDatastore` | See `DatastoreReady`. |
 | `WaitingForAPIServer` | See `APIServerReady`. |
-| `WaitingForAccess` | See `AccessReady`. |
+| `WaitingForAccess` | See `AccessReady`, or the cluster's API does not answer Lodia. |
 | `WaitingForTarget` | Lodia has not allowed the first start yet. If this stays, `Progressing` names a version that this release does not run. |
-| `WaitingForBackup` | The restore waits for its `Backup`. If the message says that there is no such `Backup`, or to restore another, create the cluster again with the right one. |
-| `DatastoreClassNotFound` | The class does not exist, or none is marked as the default. An etcd that runs already goes on as it is. |
+| `WaitingForBackup` | The restore waits for its `Backup`. If the message says there is no such `Backup`, or to restore another, create the cluster again with the right one. |
+| `DatastoreClassNotFound` | The class does not exist, or none is marked as the default. An etcd that runs goes on as it is. |
 | `SecretNotFound` | The Secret with the bucket's credentials is gone. Put it back. |
 | `NoBackupStore` | The class has [no bucket](../install/backups.md), so nothing is saved. |
 | `RestoreFailed` | This `Backup` cannot be restored. If the message names another bucket, create the cluster again with a class of its own for that bucket; otherwise from another `Backup`. |
@@ -83,7 +84,7 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 |---|---|
 | `Issuing` | A certificate could not be written yet. Lodia tries again, and its log says why. |
 | `CAExpired` | A CA has ended. [Rotate](../guides/rotate-credentials.md#when-the-nodes-have-to-join-again) the client CA and join the nodes again; for another see [its section](../runbooks/ca-key.md#without-a-copy). |
-| `SecretsControlledElsewhere` | Something else owns Secrets under Lodia's names, so nothing is renewed. Delete them, unless a deleted cluster is just taking them along. |
+| `SecretsControlledElsewhere` | As `ObjectsControlledElsewhere`, for Secrets: nothing is renewed meanwhile. |
 | `SecretUnreadable` | The encryption key or the ServiceAccount key [is lost or damaged](../runbooks/ca-key.md). |
 | `SecretsExist` | A cluster that comes from a `Backup` takes over no Secret that it does not own. Before its first start, delete those that the message names. Later, [put them back](../runbooks/ca-key.md#put-a-secret-back) instead: without them its nodes are cut off. |
 | `Valid` | No CA ends within a year. |
@@ -102,13 +103,13 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 |---|---|
 | `Provisioning` | etcd is being made, or the message names what it lacks, such as [a certificate](../operate/troubleshooting.md#a-certificate-of-etcd-is-gone). If this stays, read the events and logs of its pods and of etcd-druid. |
 | `QuorumLost` | [Too few members work](../runbooks/etcd-quorum.md), so the API is down. A single member that restarts comes back by itself. |
-| `MemberRestored` | A member lost its data, and the newest writes are gone, or all of them if the message says that it started empty. [See that the rest restarted](../runbooks/etcd-quorum.md#4-after-a-restore-see-that-the-rest-restarted), or [replace the cluster](../guides/replace.md). |
-| `VolumesExist` | Disks that belong to another UID are in the way. If the management cluster was restored, they hold this cluster's data: keep them, and restore [its etcd](../operate/ca-keys.md#the-management-cluster-itself) instead. If they are of an earlier cluster with this name, [delete them](../guides/delete.md#what-happens-to-the-data), if you do not need them. |
+| `MemberRestored` | A member lost its data, and the newest writes are gone, or all if the message says it started empty. [See that the rest restarted](../runbooks/etcd-quorum.md#4-after-a-restore-see-that-the-rest-restarted), or [replace the cluster](../guides/replace.md). |
+| `VolumesExist` | Disks that belong to another UID are in the way. If the management cluster was restored, they hold this cluster's data: keep them, and restore [its etcd](../operate/ca-keys.md#the-management-cluster-itself) instead. If they are of an earlier cluster with this name and unneeded, [delete them](../guides/delete.md#what-happens-to-the-data). |
 | `DatastoreClassAmbiguous` | Several classes are marked as the default. Leave the mark on one. |
 | `Restoring` | The `Backup` is being copied in. |
 | `BackupNotFound` | There is no such `Backup` in this namespace. Create the cluster again with the right name. |
 | `BackupIncompatible` | The version, the address ranges or the quota differ from the `Backup`'s. Create the cluster again as the message says. |
-| `CAPredatesControlPlane` | The cluster's Secrets came back without its data. If all clusters are in this state, restore the management cluster's etcd instead. For this one alone do not, since that takes back every other one, too. Create it again from a [`Backup`](../guides/replace.md), or put in [a new CA](../runbooks/ca-key.md#cakey-cluster) to start empty. |
+| `CAPredatesControlPlane` | The cluster's Secrets came back without its data. If all clusters are in this state, restore the management cluster's etcd; for this one alone that would take back every other one too. Create it again from a [`Backup`](../guides/replace.md), or put in [a new CA](../runbooks/ca-key.md#cakey-cluster) to start empty. |
 
 ## APIServerReady
 
@@ -213,7 +214,7 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 | `Kept` | `lodia.io/keep-snapshots` keeps the copy, where the message says. |
 | `Deleted` | The copy is gone. |
 
-## KubeconfigRequest and CredentialRotation
+## KubeconfigRequest, CredentialRotation and ComponentCredential
 
 | Reason | What it means, and what to do |
 |---|---|
@@ -223,3 +224,4 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 | `Completing` | The old one is leaving. |
 | `RotationInProgress` | Another rotation was running, so this one does nothing. Create it again later. |
 | `RecordLost` | Lodia no longer knows this rotation. Create a new one. |
+| `AwaitingRelease` | No token comes until [you release](../guides/replace.md#before-you-release-it) the restored cluster. |

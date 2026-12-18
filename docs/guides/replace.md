@@ -81,6 +81,7 @@ Then, in this order:
     ```
 
 2. Delete the controllers that act on your cloud with credentials of their own, such as a cloud controller manager, CSI drivers and external-dns.
+   Scale those hosted beside the cluster to zero until the nodes are back: their [credentials](access.md#for-a-component) get a token at the release.
    The message does not count them.
 3. Keep every disk and snapshot, and stop the CronJobs:
 
