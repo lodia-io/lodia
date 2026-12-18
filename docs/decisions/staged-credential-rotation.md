@@ -17,7 +17,7 @@ Then both CAs are trusted until the last kubeconfig that PKI wrote is fifteen mi
 
 The nodes keep working, since the new CA certifies the old kubelet signers for another 30 days.
 With `kubeletCertificates: Revoke` it does not, and every node that still shows a certificate of an old signer has to join again.
-Only such a rotation may ask for a grace, of up to 30 days, for which both CAs stay trusted.
+Of the client CA's rotations only this one may ask for a grace, of up to 30 days, for which both CAs stay trusted.
 
 A new request CA signs as soon as the bundle holds it, and the old ones leave at the end of the grace.
 No other rotation is built.

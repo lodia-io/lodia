@@ -1,5 +1,5 @@
 ---
-description: "Rotate the client CA of a hosted Kubernetes cluster after a kubeconfig leaked or before the CA expires, and what its nodes notice."
+description: "End a leaked kubeconfig of a hosted Kubernetes cluster, or replace its client CA before it expires, and what its nodes notice."
 ---
 
 # Rotate credentials
@@ -28,10 +28,11 @@ metadata:
   namespace: team-a
 spec:
   controlPlaneRef: {name: prod-eu}
-  credential: ClientCA
+  credential: KubeconfigRequestCA
   requestedBy: alice
 ```
 
+This is for a kubeconfig from a `KubeconfigRequest`; for anything else, take `credential` from the table.
 `requestedBy` is your own name in the management cluster, the one that `kubectl auth whoami` prints.
 You need the right to `create` on `controlplanes/credentialrotation`, and to `update` it if you want to shorten the grace period.
 
@@ -41,7 +42,7 @@ Wait for the end:
 kubectl -n team-a wait credentialrotation/prod-eu-leak-2026-12 --for=condition=Ready --timeout=1h
 ```
 
-The client CA takes about half an hour, the other one a few minutes.
+The request CA takes a few minutes, the client CA about half an hour.
 Only then does the leaked kubeconfig stop working.
 
 You cannot stop a rotation that has started, not even by deleting the object.
@@ -81,7 +82,7 @@ If the kubelet signer leaked, its certificates must go, too:
    While both CAs are trusted, a node with an old certificate would get one of the new signer by itself.
    Check that `kubectl -n team-a get deployment prod-eu-kube-controller-manager -o yaml | grep csrapproving` finds it, then wait for `kubectl -n team-a rollout status deployment/prod-eu-kube-controller-manager`.
 3. Delete the join tokens of the cluster, or a node that still has one gets a new certificate by itself.
-4. Create the rotation with `kubeletCertificates: Revoke`.
+4. Create the rotation with `credential: ClientCA` and `kubeletCertificates: Revoke`.
 5. Once it is `Completed`, delete the requests that waited meanwhile, or the approval approves them when it comes back.
    Use a [kubeconfig](access.md) that has `ClusterAdmin`:
 

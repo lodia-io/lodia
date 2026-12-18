@@ -105,7 +105,7 @@ put prod-eu-sa-keys.yaml
 
 ### cakey-client
 
-[Rotate it](../guides/rotate-credentials.md#a-leaked-kubeconfig).
+[Rotate it](../guides/rotate-credentials.md#a-leaked-kubeconfig) with `credential: ClientCA`.
 The nodes stay.
 
 ### cakey-cluster
@@ -158,7 +158,7 @@ If your nodes can join again, replacing the cluster with a `Backup` is simpler.
 ## When the operator is down
 
 The cluster goes on.
-The tokens of its components last for six more days, or for half of `service-account-max-token-expiration` if you set it and that is less.
+The tokens of its components last for six more days, or with a `service-account-max-token-expiration` below seven days for at least half of it.
 
 Nobody answers a `KubeconfigRequest`, so sign yourself what one would give you for a day:
 

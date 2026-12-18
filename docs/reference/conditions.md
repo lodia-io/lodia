@@ -218,10 +218,10 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 
 | Reason | What it means, and what to do |
 |---|---|
-| `RequestInvalid` | `spec.request` is damaged, or its key is of a kind that Lodia does not take. Create another. |
-| `Preparing` | The new CA is being added beside the old one. |
-| `Prepared` | Both work until `status.distrustTime`. Hand out the new kubeconfigs by then. |
+| `RequestInvalid` | `spec.request` is damaged, or Lodia does not take its kind of key. Create another. |
+| `Preparing` | The new CA is added beside the old. |
+| `Prepared` | Both work until `status.distrustTime`. By then, ask for new kubeconfigs after a `KubeconfigRequestCA` rotation, or with `Revoke` join the nodes again. |
 | `Completing` | The old one is leaving. |
-| `RotationInProgress` | Another rotation was running, so this one does nothing. Create it again later. |
-| `RecordLost` | Lodia no longer knows this rotation. Create a new one. |
+| `RotationInProgress` | Another was running, so this rotation does nothing. Create it again later. |
+| `RecordLost` | Lodia no longer knows this rotation. Create another. |
 | `AwaitingRelease` | No token comes until [you release](../guides/replace.md#before-you-release-it) the restored cluster. |
