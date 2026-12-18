@@ -161,7 +161,7 @@ func TestTheKubeconfigDialsTheEndpointsHostAndPort(t *testing.T) {
 		{"2001:db8::10", 443, "https://[2001:db8::10]:443"},
 	} {
 		at := map[string]any{"host": c.host, "port": c.port}
-		applyStatus(t, cp, map[string]any{"endpoint": map[string]any{"apiServer": at, "konnectivity": at, "inCluster": at}})
+		applyStatus(t, cp, map[string]any{"endpoint": map[string]any{"apiServer": at, "konnectivity": at, "inCluster": map[string]any{"host": "240.0.0.1", "port": int64(6443)}}})
 		kr := kubeconfigRequest(t, cp, p256(t))
 		reconcileRequest(t, requestReconciler(clocktesting.NewFakePassiveClock(kr.CreationTimestamp.Time)), kr)
 		if _, kubeconfig := issued(t, freshRequest(t, kr)); kubeconfig.Clusters[cp.Name].Server != c.want {
