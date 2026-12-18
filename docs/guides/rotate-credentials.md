@@ -14,7 +14,7 @@ Rotate when something has leaked, or before a CA expires.
 |---|---|---|
 | The kubeconfig of Lodia or of a control plane component | `ClientCA` | every copy stops working, the nodes keep working |
 | A kubeconfig from a `KubeconfigRequest` | `KubeconfigRequestCA` | every such kubeconfig of the cluster stops working |
-| The Secret `<cluster>-kubelet-signer` | `ClientCA` with `Revoke` | every node has to [join again](#when-the-nodes-have-to-join-again) |
+| The Secret `<cluster>-kubelet-signer`, or a node's certificate | `ClientCA` with `Revoke` | every node has to [join again](#when-the-nodes-have-to-join-again) |
 
 A component's token ends when you delete its [`ComponentCredential`](access.md#for-a-component), which also says what to do after a `ClusterAdmin` one leaked.
 
@@ -32,7 +32,7 @@ spec:
   requestedBy: alice
 ```
 
-This is for a kubeconfig from a `KubeconfigRequest`; for anything else, take `credential` from the table.
+This is for a kubeconfig from a `KubeconfigRequest`; for that of Lodia or of a control plane component, set `credential: ClientCA`.
 `requestedBy` is your own name in the management cluster, the one that `kubectl auth whoami` prints.
 You need the right to `create` on `controlplanes/credentialrotation`, and to `update` it if you want to shorten the grace period.
 
@@ -47,7 +47,7 @@ Only then does the leaked kubeconfig stop working.
 
 You cannot stop a rotation that has started, not even by deleting the object.
 
-Nothing else takes a leaked kubeconfig's power away before it expires.
+Nothing else ends such a kubeconfig before it expires.
 If you delete its ClusterRoleBinding in the cluster or its Secret, Lodia puts it back.
 
 ## Once a year, without haste
@@ -69,12 +69,12 @@ Otherwise, if most nodes have not joined by the end, Lodia stops the controller 
 Leave the approval of kubelet certificates on, since the nodes that join again need it.
 
 Once the rotation is `Prepared`, both CAs are trusted until the week is over, so the nodes can [join again](join-nodes.md) one at a time.
-One that has not by then is cut off until it does.
+One that still shows an old certificate by then is cut off until it joins again.
 You can lower the period later, but not raise it.
 
 ## When the nodes have to join again
 
-If the kubelet signer leaked, its certificates must go, too:
+If the kubelet signer or a node's certificate leaked, the certificates of every node must go, too:
 
 1. Set `spec.health.holdControllerManager: false`.
    Otherwise Lodia takes the cut-off nodes for [a broken link](../concepts/silent-nodes.md).

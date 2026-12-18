@@ -220,7 +220,7 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 |---|---|
 | `RequestInvalid` | `spec.request` is damaged, or Lodia does not take its kind of key. Create another. |
 | `Preparing` | The new CA is added beside the old. |
-| `Prepared` | Both work until `status.distrustTime`. By then, ask for new kubeconfigs after a `KubeconfigRequestCA` rotation, or with `Revoke` join the nodes again. |
+| `Prepared` | Both work until `status.distrustTime`. By then, ask for new kubeconfigs (`KubeconfigRequestCA`), or with `Revoke` and a grace join the nodes again. |
 | `Completing` | The old one is leaving. |
 | `RotationInProgress` | Another was running, so this rotation does nothing. Create it again later. |
 | `RecordLost` | Lodia no longer knows this rotation. Create another. |

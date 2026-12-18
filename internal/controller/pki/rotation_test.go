@@ -1365,7 +1365,7 @@ const refusedUntilRejoined = "is refused until it joins again, by " + rejoin + "
 
 const approvalOff = "the controller manager's or the platform's own, until nothing trusts the old client CA and the requests to kubernetes.io/kube-apiserver-client-kubelet filed meanwhile are deleted: while the old client CA is trusted beside the new kubelet signer, a node with an old certificate gets one of the new signer; otherwise leave it on, since the nodes that join again need it"
 
-const approvalOffNow = "if a kubelet signer leaked, turn the approval of kubelet certificates off if it is not, " + approvalOff
+const approvalOffNow = "if a kubelet signer or a node's certificate leaked, turn the approval of kubelet certificates off if it is not, " + approvalOff
 
 func revoking(s *lodiav1alpha1.CredentialRotationSpec) {
 	s.KubeletCertificates = lodiav1alpha1.KubeletCertificatesRevoke
@@ -1384,7 +1384,7 @@ func TestARevokingRotationCertifiesNothingAndTheOldSignersLeaveWithTheOldCA(t *t
 	if string(s.next.Data["rotation-kubelet-certificates"]) != "Revoke" {
 		t.Fatalf("the staged Secret records %q", s.next.Data["rotation-kubelet-certificates"])
 	}
-	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing); !strings.Contains(message, "; if a kubelet signer leaked, turn the approval of kubelet certificates off before the promotion, "+approvalOff) {
+	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing); !strings.Contains(message, "; if a kubelet signer or a node's certificate leaked, turn the approval of kubelet certificates off before the promotion, "+approvalOff) {
 		t.Errorf("Preparing says %q, want the approval off after a leak and on otherwise", message)
 	}
 	before := reductionOf(t, cp)

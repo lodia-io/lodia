@@ -908,7 +908,7 @@ func rejoining(which, when string) string {
 }
 
 func approvalOff(when string) string {
-	return "if a kubelet signer leaked, turn the approval of kubelet certificates off " + when + ", the controller manager's or the platform's own, until nothing trusts the old client CA and the requests to " + certificatesv1.KubeAPIServerClientKubeletSignerName + " filed meanwhile are deleted: while the old client CA is trusted beside the new kubelet signer, a node with an old certificate gets one of the new signer; otherwise leave it on, since the nodes that join again need it"
+	return "if a kubelet signer or a node's certificate leaked, turn the approval of kubelet certificates off " + when + ", the controller manager's or the platform's own, until nothing trusts the old client CA and the requests to " + certificatesv1.KubeAPIServerClientKubeletSignerName + " filed meanwhile are deleted: while the old client CA is trusted beside the new kubelet signer, a node with an old certificate gets one of the new signer; otherwise leave it on, since the nodes that join again need it"
 }
 
 func (t *tenant) checkState() string {
