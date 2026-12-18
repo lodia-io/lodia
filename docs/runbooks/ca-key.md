@@ -44,7 +44,7 @@ put "$uid/prod-eu-cakey-cluster.yaml"
 Put back only what is missing: first `encryption-config`, then `sa-keys`, then the CA keys.
 `client-ca` comes last, and only if the message still asks for it.
 
-`CertificatesReady` is true again within a minute.
+`CertificatesReady` is true again within a minute, or six after a lost kubelet signer.
 
 ## Without a copy
 
@@ -97,7 +97,7 @@ If no pod runs, only a new `sa-keys` helps.
 Every ServiceAccount token stops working.
 Pods get new ones within a day, and Lodia replaces those of [components](../guides/access.md#for-a-component) within ten minutes.
 Others have to be asked for again.
-To make one:
+To make the new `sa-keys`:
 
 ```sh
 openssl genrsa -out signing.key 2048
@@ -155,7 +155,8 @@ The kubeconfigs that people have already work until they expire, and only a [rot
 ### client-ca, together with the kubelet signer or cakey-client
 
 The running API servers publish the certificates that they trust.
-These commands keep the ones of the client CA, and leave out any that the cluster's administrators added:
+These commands keep the ones of the client CA, and leave out any that the cluster's administrators added.
+If `cakey-cluster` is lost, too, run them before you make a new one:
 
 ```sh
 mkdir client-ca && cd client-ca
@@ -167,7 +168,7 @@ sleep 3
 kubectl --kubeconfig=lodia.kubeconfig --server=https://127.0.0.1:6443 -n kube-system \
   get configmap extension-apiserver-authentication -o jsonpath='{.data.client-ca-file}' > trusted.pem
 kill $!
-awk '/BEGIN CERTIFICATE/{n++} {print > ("cert-" n ".pem")}' trusted.pem
+awk '/BEGIN CERTIFICATE/{n++} /BEGIN CERTIFICATE/,/END CERTIFICATE/{print > ("cert-" n ".pem")}' trusted.pem
 for f in $(find . -name 'cert-*.pem'); do
   openssl verify -CAfile "$f" lodia.crt > /dev/null 2>&1 && cat "$f"; done > root.crt
 cat root.crt > roots.crt
@@ -180,8 +181,9 @@ for key in tls replaced; do
 grep -c 'BEGIN CERTIFICATE' root.crt ca.crt
 ```
 
-If one of the two counts is 0, stop: something was not read, so begin again in a new folder.
-If it stays 0, the client CA has expired: [replace the cluster](../guides/replace.md) from a `Backup`.
+If one of the two counts is 0, stop: something was not read, and the errors say what.
+Mend that, such as a busy port 6443, and begin again in a new folder.
+Only if the cluster's API no longer answers, or Lodia's kubeconfig is gone or refused, [replace the cluster](../guides/replace.md) from a `Backup`.
 
 With both above 0, put the bundle back:
 
