@@ -57,23 +57,32 @@ func TestAnItemWithNoBlankLineAboveContinuesAList(t *testing.T) {
 // intoTheBlockAbove are the list items that the site's Markdown reads as more
 // of the paragraph or block above, where GitHub does not: an item with no
 // blank line above it continues a list that an item at its indent or a lower
-// one began there, or follows a heading at its indent or a lower one.
+// one began since the last blank line or heading, or follows a heading that
+// it reaches. A line is a heading only at its block's column: 0, or the
+// indent of a block that starts four spaces in or more after a blank line.
 func intoTheBlockAbove(page string) []string {
 	var out []string
-	start, floor, fresh, fenced := -1, 0, true, false
+	start, column, floor, blank, fresh, fenced := -1, 0, 0, true, true, false
 	for line := range strings.Lines(page) {
 		text := strings.TrimLeft(strings.TrimRight(line, "\n"), " ")
 		indent := len(strings.TrimRight(line, "\n")) - len(text)
 		fence := strings.HasPrefix(text, "```")
+		if blank && !fenced && text != "" {
+			column = 0
+			if indent >= 4 {
+				column = indent
+			}
+			blank = false
+		}
 		switch {
 		case fenced:
 			fenced = !fence
 			continue
 		case text == "":
-			fresh, floor = true, 0
+			blank, fresh, floor = true, true, 0
 			continue
-		case strings.HasPrefix(text, "#"):
-			fresh, floor = true, indent
+		case strings.HasPrefix(text, "#") && indent == column:
+			fresh, floor = true, column
 			continue
 		case item.MatchString(text):
 			if fresh && indent >= floor {
@@ -108,6 +117,11 @@ func TestWhatRunsIntoTheBlockAboveIsFound(t *testing.T) {
 		{"a list after a paragraph after a heading", "## Steps\nText:\n- a\n", []string{"- a"}},
 		{"a list after an indented heading inside a paragraph", "Text\n    # x\n- a\n", []string{"- a"}},
 		{"an item after a heading inside the item above", "1. Run:\n\n    Text\n    # x\n2. Two.\n", []string{"2. Two."}},
+		{"an item after a line in the item above that starts with #", "- One:\n    # x\n- Two.\n", nil},
+		{"an item after a heading at the column of the item above", "1. Run:\n\n    Text\n# x\n2. Two.\n", []string{"2. Two."}},
+		{"a list after a line of a paragraph that starts with #", "Text\n  # x\n  - alpha\n", []string{"- alpha"}},
+		{"a list after a heading after a paragraph", "Text\n## Steps\n- a\n", nil},
+		{"a list after a heading that ends a list", "- alpha\n## H\nText\n- beta\n", []string{"- beta"}},
 		{"a block of code that holds a list", "```yaml\n- a:\n\n    b: c\n- d\n```\n", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
