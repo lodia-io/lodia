@@ -1048,6 +1048,59 @@ func TestAStaleReadPutsNoOlderTokenBack(t *testing.T) {
 	}
 }
 
+type staleCredential struct {
+	client.Client
+	cc *lodiav1alpha1.ComponentCredential
+}
+
+func (c staleCredential) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if cc, ok := obj.(*lodiav1alpha1.ComponentCredential); ok && key == client.ObjectKeyFromObject(c.cc) {
+		c.cc.DeepCopyInto(cc)
+		return nil
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func TestAPassOnACacheThatLagsItsLastStatusWriteStillWrites(t *testing.T) {
+	f := newCredentialTenant(t, "cc-status-lag")
+	cc := newCredential(t, f.cp, "status-lag", "")
+	f.pass(t, cc)
+	stale := freshCredential(t, cc)
+	f.proxy.use(f.proxy.rewriting(tokenReviews, func(status map[string]any) { status["authenticated"] = false }), failing(tokenRequests, http.StatusServiceUnavailable))
+	f.pass(t, cc)
+	expectCredential(t, cc, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "")
+	f.proxy.plain()
+	updateCredential(t, cc, lodiav1alpha1.ComponentAccessClusterAdmin)
+	f.r.Client = staleCredential{Client: controller, cc: stale}
+	f.pass(t, cc)
+	if c := expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued, ""); c.ObservedGeneration != stale.Generation {
+		t.Errorf("a pass on generation %d reports generation %d", stale.Generation, c.ObservedGeneration)
+	}
+}
+
+func TestAPassOnACopyOfACredentialThatIsGoneOrMadeAgainWritesNoStatus(t *testing.T) {
+	f := newCredentialTenant(t, "cc-copy")
+	cc := &lodiav1alpha1.ComponentCredential{ObjectMeta: metav1.ObjectMeta{Name: "none.copy", Namespace: f.cp.Namespace}}
+	if err := k8s.Create(t.Context(), cc); err != nil {
+		t.Fatal(err)
+	}
+	f.pass(t, cc)
+	stale := freshCredential(t, cc)
+	if err := k8s.Delete(t.Context(), cc); err != nil {
+		t.Fatal(err)
+	}
+	f.r.Client = staleCredential{Client: controller, cc: stale}
+	f.pass(t, cc)
+	again := &lodiav1alpha1.ComponentCredential{ObjectMeta: metav1.ObjectMeta{Name: cc.Name, Namespace: cc.Namespace}}
+	if err := k8s.Create(t.Context(), again); err != nil {
+		t.Fatal(err)
+	}
+	f.pass(t, cc)
+	if conditions := freshCredential(t, again).Status.Conditions; len(conditions) != 0 {
+		t.Errorf("a pass on a copy of a credential made again wrote %+v onto the new one", conditions)
+	}
+}
+
 func TestReadyStaysTrueWhileTheTenantRefusesOrIsSilent(t *testing.T) {
 	f := newCredentialTenant(t, "cc-held")
 	cc := newCredential(t, f.cp, "held", "")

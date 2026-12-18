@@ -155,7 +155,7 @@ func (c *credential) identity() string {
 	return metav1.NamespaceSystem + "/" + c.serviceAccount
 }
 
-// +kubebuilder:rbac:groups=lodia.io,resources=componentcredentials,verbs=list;watch;patch
+// +kubebuilder:rbac:groups=lodia.io,resources=componentcredentials,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=lodia.io,resources=componentcredentials/status,verbs=patch
 
 func (r *ComponentCredentialReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -536,8 +536,17 @@ func (r *ComponentCredentialReconciler) retry(ctx context.Context, c *credential
 }
 
 // report writes Ready, which only a verdict on the token moves while the Secret is this ControlPlane's.
+// It decides on the credential read live, since the watch drops its status updates: a pass on a cache that lags the last write would skip it for good.
 func (r *ComponentCredentialReconciler) report(ctx context.Context, c *credential, reason, detail string) error {
-	cc := c.cc
+	cc := &lodiav1alpha1.ComponentCredential{}
+	if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(c.cc), cc); apierrors.IsNotFound(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if cc.UID != c.cc.UID {
+		return nil
+	}
 	kept := meta.FindStatusCondition(cc.Status.Conditions, lodiav1alpha1.ConditionReady)
 	status := metav1.ConditionFalse
 	switch {
@@ -555,7 +564,7 @@ func (r *ComponentCredentialReconciler) report(ctx context.Context, c *credentia
 		message += "; " + detail
 	}
 	// A refused change leaves Ready describing the generation it had.
-	generation := cc.Generation
+	generation := c.cc.Generation
 	if !c.applied && kept != nil {
 		generation = kept.ObservedGeneration
 	}

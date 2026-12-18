@@ -53,8 +53,8 @@ rules:
   - lodia.io
   resources:
   - componentcredentials
-  - credentialrotations
   verbs:
+  - get
   - list
   - patch
   - watch
@@ -73,6 +73,14 @@ rules:
   - controlplanes/finalizers
   verbs:
   - update
+- apiGroups:
+  - lodia.io
+  resources:
+  - credentialrotations
+  verbs:
+  - list
+  - patch
+  - watch
 - apiGroups:
   - lodia.io
   resources:
