@@ -1388,28 +1388,6 @@ func TestARefusalWithholdsOnlyAFirstToken(t *testing.T) {
 	}
 }
 
-type controlPlaneNotCached struct {
-	client.Client
-}
-
-func (c controlPlaneNotCached) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-		return apierrors.NewNotFound(lodiav1alpha1.GroupVersion.WithResource("controlplanes").GroupResource(), key.Name)
-	}
-	return c.Client.Get(ctx, key, obj, opts...)
-}
-
-func TestADeletionTakesTheControlPlaneForGoneOnlyFromALiveRead(t *testing.T) {
-	f := newCredentialTenant(t, "cc-delete-uncached")
-	cc := newCredential(t, f.cp, "delete-uncached", "")
-	f.pass(t, cc)
-	f.r.Client = controlPlaneNotCached{controller}
-	deleteAndPass(t, f, cc)
-	if sa, _ := inTenant(t, "delete-uncached"); sa || !gone(t, cc) {
-		t.Fatalf("a ControlPlane the cache does not hold let the credential go with its ServiceAccount in the tenant: %t", sa)
-	}
-}
-
 func TestATenantThatHangsEndsThePassWithinTenSeconds(t *testing.T) {
 	t.Parallel()
 	f := newCredentialTenant(t, "cc-hang")

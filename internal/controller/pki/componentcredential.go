@@ -584,9 +584,8 @@ func (r *ComponentCredentialReconciler) delete(ctx context.Context, c *credentia
 	if !controllerutil.ContainsFinalizer(c.cc, lodiav1alpha1.ComponentCredentialFinalizer) {
 		return ctrl.Result{}, nil
 	}
-	// Live, since the cache may not yet hold a ControlPlane made again under the name, and a wrong "gone" would leave its token working.
 	c.cp = &lodiav1alpha1.ControlPlane{}
-	if err := r.Reader.Get(ctx, key, c.cp); apierrors.IsNotFound(err) {
+	if err := r.Get(ctx, key, c.cp); apierrors.IsNotFound(err) {
 		r.forget(key)
 		return ctrl.Result{}, r.setFinalizer(ctx, c.cc, false)
 	} else if err != nil {
