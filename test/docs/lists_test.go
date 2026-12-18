@@ -58,8 +58,9 @@ func TestAnItemWithNoBlankLineAboveContinuesAList(t *testing.T) {
 // of the paragraph or block above, where GitHub does not: an item with no
 // blank line above it continues a list that an item at its indent or a lower
 // one began since the last blank line or heading, or follows a heading that
-// it reaches. A line is a heading only at its block's column: 0, or the
-// indent of a block that starts four spaces in or more after a blank line.
+// it reaches. The check counts a # line as a heading only at its block's
+// column: 0, or the indent of a block that starts four spaces in or more after
+// a blank line.
 func intoTheBlockAbove(page string) []string {
 	var out []string
 	start, column, floor, blank, fresh, fenced := -1, 0, 0, true, true, false
@@ -67,7 +68,7 @@ func intoTheBlockAbove(page string) []string {
 		text := strings.TrimLeft(strings.TrimRight(line, "\n"), " ")
 		indent := len(strings.TrimRight(line, "\n")) - len(text)
 		fence := strings.HasPrefix(text, "```")
-		if blank && !fenced && text != "" {
+		if blank && text != "" {
 			column = 0
 			if indent >= 4 {
 				column = indent
@@ -120,6 +121,7 @@ func TestWhatRunsIntoTheBlockAboveIsFound(t *testing.T) {
 		{"an item after a line in the item above that starts with #", "- One:\n    # x\n- Two.\n", nil},
 		{"an item after a heading at the column of the item above", "1. Run:\n\n    Text\n# x\n2. Two.\n", []string{"2. Two."}},
 		{"a list after a line of a paragraph that starts with #", "Text\n  # x\n  - alpha\n", []string{"- alpha"}},
+		{"a list after a heading after a paragraph of the item above", "1. One.\n\n    More.\n\n## Next\n- a\n", nil},
 		{"a list after a heading after a paragraph", "Text\n## Steps\n- a\n", nil},
 		{"a list after a heading that ends a list", "- alpha\n## H\nText\n- beta\n", []string{"- beta"}},
 		{"a block of code that holds a list", "```yaml\n- a:\n\n    b: c\n- d\n```\n", nil},
