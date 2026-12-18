@@ -790,6 +790,9 @@ func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rota
 		if !moved {
 			status.ready.Reason = lodiav1alpha1.ReasonPreparing
 			status.ready.Message = fmt.Sprintf("the new client CA %s is the client CA; Lodia's kubeconfigs move to it", ca.Subject.CommonName)
+			if left.request.revoke {
+				status.ready.Message += "; " + approvalOff("if it is not")
+			}
 			break
 		}
 		distrust := later(left.request.distrust, end)
