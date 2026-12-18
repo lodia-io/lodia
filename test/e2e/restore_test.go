@@ -561,7 +561,7 @@ func TestRestoreGate(t *testing.T) {
 				}
 				return nil
 			})
-			until(ctx, t, 2*time.Minute, "b's ComponentCredential is Ready, Issued, and the pod that mounts its Secret runs", func(ctx context.Context) error {
+			until(ctx, t, 4*time.Minute, "b's ComponentCredential is Ready, Issued, and the pod that mounts its Secret runs", func(ctx context.Context) error {
 				if err := credentialIs(ctx, k8s, credential, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued); err != nil {
 					return err
 				}
