@@ -185,12 +185,10 @@ type foreign struct {
 
 func newTenant(cp *lodiav1alpha1.ControlPlane, now time.Time) *tenant {
 	t := &tenant{cp: cp, existing: map[string]*corev1.Secret{}, generations: map[int]bool{}, now: now, cas: map[string]*certs.Certificate{}, caCerts: map[string]*x509.Certificate{}}
-	if e := cp.Status.Endpoint; e != (lodiav1alpha1.EndpointStatus{}) {
-		t.apiServerHost = e.APIServer.Host
-		t.konnectivityHost = e.Konnectivity.Host
-		if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) && e.Tunnel != (lodiav1alpha1.HostPort{}) {
-			t.tunnelHost = e.Tunnel.Host
-		}
+	e := cp.Status.Endpoint
+	t.apiServerHost, t.konnectivityHost = e.APIServer.Host, e.Konnectivity.Host
+	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
+		t.tunnelHost = e.Tunnel.Host
 	}
 	return t
 }
