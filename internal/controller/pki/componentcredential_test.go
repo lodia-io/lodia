@@ -1280,7 +1280,7 @@ func TestADeletionLeavesAnotherControlPlanesSecretAlone(t *testing.T) {
 	}
 }
 
-func TestADeletionUnderAControlPlaneBeingDeletedReachesItsTenant(t *testing.T) {
+func TestACredentialUnderAControlPlaneBeingDeletedIsRenewedAndEnded(t *testing.T) {
 	f := newCredentialTenant(t, "cc-delete-going")
 	cc := newCredential(t, f.cp, "delete-going", "")
 	f.pass(t, cc)
@@ -1303,6 +1303,13 @@ func TestADeletionUnderAControlPlaneBeingDeletedReachesItsTenant(t *testing.T) {
 	if err := k8s.Delete(t.Context(), f.cp); err != nil {
 		t.Fatal(err)
 	}
+	first := tokenIn(t, cc)
+	f.step(day + time.Second)
+	f.pass(t, cc)
+	if tokenIn(t, cc) == first {
+		t.Error("a due token is not renewed under a ControlPlane being deleted")
+	}
+	expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued, "")
 	deleteAndPass(t, f, cc)
 	if sa, _ := inTenant(t, "delete-going"); sa || !gone(t, cc) {
 		t.Fatalf("the ServiceAccount stays: %t, or the object", sa)
@@ -1329,6 +1336,37 @@ func TestADeletionWaitsForAWayToTheTenant(t *testing.T) {
 	f.pass(t, cc)
 	if sa, _ := inTenant(t, "delete-no-way"); sa || !gone(t, cc) {
 		t.Fatal("the deletion did not end once the tenant could be reached")
+	}
+}
+
+func TestInputsAnotherControlPlaneControlsAreNotUsed(t *testing.T) {
+	kubeconfig, bundle := lodiav1alpha1.LodiaKubeconfigSecret.Name("dev"), lodiav1alpha1.CABundleSecret.Name("dev")
+	for _, input := range []string{kubeconfig, bundle} {
+		t.Run(input, func(t *testing.T) {
+			f := newCredentialTenant(t, "cc-elsewhere-"+input)
+			cc := newCredential(t, f.cp, "elsewhere", "")
+			f.pass(t, cc)
+			s := &corev1.Secret{}
+			if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: f.cp.Namespace, Name: input}, s); err != nil {
+				t.Fatal(err)
+			}
+			s.OwnerReferences = []metav1.OwnerReference{{APIVersion: lodiav1alpha1.GroupVersion.String(), Kind: "ControlPlane", Name: f.cp.Name, UID: "another", Controller: new(true)}}
+			if err := k8s.Update(t.Context(), s); err != nil {
+				t.Fatal(err)
+			}
+			requests := f.proxy.requests.Load()
+			f.pass(t, cc)
+			expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonWaitingForAccess,
+				"dev.elsewhere.kubeconfig holds a token of kube-system/lodia-elsewhere; waiting for PKI to write "+kubeconfig+" and "+bundle)
+			if input == kubeconfig {
+				deleteAndPass(t, f, cc)
+				expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonDeleting,
+					"dev.elsewhere.kubeconfig holds a token of kube-system/lodia-elsewhere; waiting for PKI to write "+kubeconfig+" to reach the tenant")
+			}
+			if f.proxy.requests.Load() != requests {
+				t.Error("a pass or a deletion reached the tenant through another ControlPlane's Secret")
+			}
+		})
 	}
 }
 
