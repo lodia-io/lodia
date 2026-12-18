@@ -323,7 +323,7 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 	if _, ok := c.health.Secrets.(*secretcache.Reader); !ok {
 		t.Errorf("health reads Secrets through %T, want a *secretcache.Reader", c.health.Secrets)
 	}
-	for name, got := range map[string]client.Reader{"tenant": c.tenant.Secrets, "health-nodes": c.nodes.Secrets, "workloads": c.workloads.Secrets, "rehearsal": c.rehearsal.Secrets} {
+	for name, got := range map[string]client.Reader{"tenant": c.tenant.Secrets, "health-nodes": c.nodes.Secrets, "workloads": c.workloads.Secrets, "rehearsal": c.rehearsal.Secrets, "componentcredential": c.credentials.Secrets} {
 		if got != c.health.Secrets {
 			t.Errorf("%s reads Secrets through %T, want health's", name, got)
 		}

@@ -32,8 +32,9 @@ import (
 const apiServersRepair = "ipallocator-repair-controller"
 
 var recorders = map[string]string{
-	"lodia.io/backup":            "Backup",
-	"lodia.io/kubeconfigrequest": "KubeconfigRequest",
+	"lodia.io/backup":              "Backup",
+	"lodia.io/componentcredential": "ComponentCredential",
+	"lodia.io/kubeconfigrequest":   "KubeconfigRequest",
 }
 
 func TestEachControllerRecordsItsTransitionsOnceUnderItsName(t *testing.T) {
@@ -68,12 +69,13 @@ func TestEachControllerRecordsItsTransitionsOnceUnderItsName(t *testing.T) {
 			Request:         []byte("-----BEGIN CERTIFICATE REQUEST-----\nA\n-----END CERTIFICATE REQUEST-----\n"),
 		},
 	}
-	for _, obj := range []client.Object{class, gateway, cp, backup, request} {
+	credential := &lodiav1alpha1.ComponentCredential{ObjectMeta: metav1.ObjectMeta{Name: cp.Name + ".ccm", Namespace: ns.Name}, Spec: &lodiav1alpha1.ComponentCredentialSpec{}}
+	for _, obj := range []client.Object{class, gateway, cp, backup, request, credential} {
 		if err := k8s.Create(t.Context(), obj); err != nil {
 			t.Fatal(err)
 		}
 	}
-	uids := map[string]string{"ControlPlane": string(cp.UID), "Backup": string(backup.UID), "KubeconfigRequest": string(request.UID)}
+	uids := map[string]string{"ControlPlane": string(cp.UID), "Backup": string(backup.UID), "KubeconfigRequest": string(request.UID), "ComponentCredential": string(credential.UID)}
 	want := map[string]bool{}
 	for conditionType, writer := range conditionWriters {
 		if conditionType != lodiav1alpha1.ConditionRehearsed {
