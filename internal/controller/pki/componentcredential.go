@@ -56,7 +56,7 @@ const (
 	tokenSeconds = 7 * 24 * 60 * 60
 	// maxToken bounds what Lodia stores twice, and Cluster API a third time.
 	maxToken = 16 << 10
-	// The floor is half the shortest cap of a token that a tenant may set.
+	// The floor is half the shortest service-account-max-token-expiration that a ControlPlane admits.
 	minRenewal = 30 * time.Minute
 	maxRenewal = 24 * time.Hour
 
@@ -337,7 +337,6 @@ func (c *credential) applyRequest(name string, configuration any) (*rest.Request
 		VersionedParams(&metav1.PatchOptions{FieldManager: componentCredentialFieldManager, Force: new(true)}, metav1.ParameterCodec).Body(body), nil
 }
 
-// apply writes the ServiceAccount, then the binding or its deletion.
 func (c *credential) apply(ctx context.Context) error {
 	managed := map[string]string{lodiav1alpha1.ManagedByLabel: lodiav1alpha1.ManagedBy}
 	request, err := c.applyRequest(c.serviceAccount, corev1ac.ServiceAccount(c.serviceAccount, metav1.NamespaceSystem).WithLabels(managed))
@@ -525,7 +524,6 @@ func holdsData(stored, data map[string][]byte) bool {
 	return true
 }
 
-// retry reports the pass, which comes back when its token is due and within ten minutes, or in a minute if it ends with no token.
 func (r *ComponentCredentialReconciler) retry(ctx context.Context, c *credential, reason, detail string) (ctrl.Result, error) {
 	if err := r.report(ctx, c, reason, detail); err != nil {
 		return ctrl.Result{}, err
