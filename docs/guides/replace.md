@@ -41,6 +41,7 @@ So the new one answers requests, but its controllers wait until the old one is g
     kubectl --kubeconfig prod-eu.kubeconfig get nodes -o yaml > nodes.yaml
     ```
 
+    If you kept `authentication.jwt`, stop the components that sign in through it.
     Then [delete](delete.md) the old cluster, and add the annotations that you left out.
     If it runs on another management cluster, stop it there: Lodia does not see it.
 
