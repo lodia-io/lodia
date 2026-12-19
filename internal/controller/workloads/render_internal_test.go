@@ -213,7 +213,7 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 			}
 		}
 	}
-	if want := []string{"audit", "install", "konnectivity-gate", "konnectivity-server", "kube-apiserver", "kube-controller-manager", "kube-scheduler", "lodia-signer", "lodia-exec"}; !slices.Equal(slices.Sorted(maps.Keys(seen)), want) {
+	if want := []string{"audit", "install", "konnectivity-gate", "konnectivity-server", "kube-apiserver", "kube-controller-manager", "kube-scheduler", "lodia-signer", "lodia-tunnel"}; !slices.Equal(slices.Sorted(maps.Keys(seen)), want) {
 		t.Errorf("the Deployments hold %v, want %v", slices.Sorted(maps.Keys(seen)), want)
 	}
 }

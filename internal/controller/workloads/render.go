@@ -59,8 +59,9 @@ const (
 	// requestTimeout is kube-apiserver's default --request-timeout
 	// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/staging/src/k8s.io/apiserver/pkg/server/config.go#L453).
 	requestTimeout = time.Minute
-	// schedulerWait ends within the four minutes of the startup probe, which fails while the scheduler waits.
-	schedulerWait = 3 * time.Minute
+	// schedulerWait leaves a minute of the startup probe's four to spare.
+	// kube-scheduler itself spends one on two reads of 30 s before it serves, when its API server drops every packet.
+	schedulerWait = 2 * time.Minute
 
 	restartHashAnnotation = "lodia.io/restart-hash"
 	signerSocket          = "/run/signer/signer.sock"
@@ -974,7 +975,7 @@ func command(binary string, flags map[string]string, repeated map[string][]strin
 // The probes are kubeadm's
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.1/cmd/kubeadm/app/util/staticpod/utils.go#L255-L296, https://github.com/kubernetes/kubernetes/blob/v1.37.1/cmd/kubeadm/app/phases/controlplane/manifests.go#L67-L107),
 // but the startup probe asks every second, where kubeadm's waits ten and asks every ten.
-// Its 240 failures are kubeadm's four minutes for a component to come up.
+// Its 240 failures are kubeadm's four minutes for a component that refuses the probe, and an hour for one that lets each run into its timeout.
 func livenessProbe(path string, port intstr.IntOrString) *corev1.Probe {
 	return httpsProbe(path, port, 10, 8, 10)
 }

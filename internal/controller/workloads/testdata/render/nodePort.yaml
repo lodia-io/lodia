@@ -1132,7 +1132,7 @@ spec:
         - /run/lodia/lodia-exec
         - wait
         - --kubeconfig=/etc/lodia/kubeconfig/kubeconfig
-        - --for=3m0s
+        - --for=2m0s
         - --
         - kube-scheduler
         - --authentication-kubeconfig=/etc/lodia/kubeconfig/kubeconfig

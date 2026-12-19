@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -558,7 +559,10 @@ func TestTheGateTakesAnAnswerAfterATLSHandshakeLongerThanASecond(t *testing.T) {
 func waiting(t *testing.T, kubeconfig string, most time.Duration) (*syncBuffer, <-chan []string) {
 	t.Helper()
 	ran := make(chan []string, 1)
-	execute = func(path string, command, _ []string) error {
+	execute = func(path string, command, environ []string) error {
+		if !slices.Equal(environ, os.Environ()) {
+			t.Errorf("wait ran its command in %q, want its own environment", environ)
+		}
 		ran <- append([]string{path}, command...)
 		return nil
 	}
@@ -611,11 +615,18 @@ func TestWaitRunsItsCommandOnTheFirstAnswerWhateverItsStatusAndNotBefore(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }))
+	var hung atomic.Bool
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hung.CompareAndSwap(false, true) {
+			<-r.Context().Done()
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
 	server.Listener = listener
 	server.Start()
 	defer server.Close()
-	expectRun(t, log, ran, 10*time.Second)
+	expectRun(t, log, ran, 40*time.Second)
 }
 
 func TestWaitReadsAReplacedCAAndTakesASlowHandshakeAndAnswer(t *testing.T) {
