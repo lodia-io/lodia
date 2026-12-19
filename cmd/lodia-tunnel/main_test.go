@@ -590,7 +590,7 @@ func TestWaitEndsOnTheFirstAnswerWhateverItsStatusAndNotBefore(t *testing.T) {
 	}
 }
 
-func TestWaitReadsAReplacedCAAndTakesASlowAnswer(t *testing.T) {
+func TestWaitReadsAReplacedCAAndTakesASlowHandshakeAndAnswer(t *testing.T) {
 	now := time.Now()
 	old, err := certs.NewCA("cluster", now, time.Hour)
 	if err != nil {
@@ -608,7 +608,8 @@ func TestWaitReadsAReplacedCAAndTakesASlowAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { time.Sleep(6 * time.Second) }))
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { time.Sleep(3500 * time.Millisecond) }))
+	server.Listener = slowListener{server.Listener, 3500 * time.Millisecond}
 	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{serving.Cert.Raw}, PrivateKey: serving.Key}}, MinVersion: tls.VersionTLS12}
 	server.StartTLS()
 	defer server.Close()
@@ -627,13 +628,10 @@ func TestWaitReadsAReplacedCAAndTakesASlowAnswer(t *testing.T) {
 	var log syncBuffer
 	exited := make(chan int, 1)
 	go func() { exited <- run([]string{"wait", "--kubeconfig=" + filepath.Join(dir, "kubeconfig")}, &log) }()
-	select {
-	case code := <-exited:
-		t.Fatalf("wait exited %d under a CA that is not the server's: %s", code, log.String())
-	case <-time.After(time.Second):
-	}
-	if !strings.Contains(log.String(), "unknown authority") {
-		t.Fatalf("wait logged %q, want the CA it does not know", log.String())
+	for deadline := time.Now().Add(30 * time.Second); !strings.Contains(log.String(), "unknown authority"); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("wait logged %q, want the CA it does not know", log.String())
+		}
 	}
 	if err := os.Rename(filepath.Join(dir, "new.crt"), filepath.Join(dir, "ca.crt")); err != nil {
 		t.Fatal(err)
@@ -643,7 +641,7 @@ func TestWaitReadsAReplacedCAAndTakesASlowAnswer(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("wait exited %d on an answer: %s", code, log.String())
 		}
-	case <-time.After(20 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatalf("wait goes on after the CA was replaced: %s", log.String())
 	}
 }
