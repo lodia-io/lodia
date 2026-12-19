@@ -32,7 +32,7 @@ The other holds the scheduler until its API server answers.
 - **konnectivity-server in a Deployment of its own:** the API server would need TLS to it and one more hop, where a socket does.
 - **The scheduler's Deployment only once the API server is ready:** that helps a new cluster, and not one that loses both pods with their node.
 - **`delayCacheUntilActive` in the scheduler's configuration:** a replica that does not lead is then never ready ([server.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kube-scheduler/app/server.go#L230-L238)), and a rollout would not end.
-- **The same wait for the controller manager:** it asks for its Lease every two seconds, and starts its informers only once it leads.
+- **The same wait for the controller manager:** it asks for its Lease [every two seconds](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/component-base/config/v1alpha1/defaults.go#L43-L45), and starts its informers [only once it leads](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kube-controller-manager/app/controllermanager.go#L425-L438).
 - **Three API servers by default:** two already survive the loss of a node and a rollout.
   `spec.apiServer.replicas` raises it.
 
@@ -42,7 +42,7 @@ The other holds the scheduler until its API server answers.
   What a component reloads by itself is not hashed, or every renewal would be a rollout.
 - A reload does not end requests that were authenticated before it.
   So a certificate that leaves the client CA bundle rolls the API server by a stamp, not by a hash ([trust-ends-with-a-restart](trust-ends-with-a-restart.md)).
-- A scheduler whose container alone restarts does not wait again, since init containers run once for a pod.
+- A scheduler whose container alone restarts does not wait again, since init containers run again only [with the whole pod](https://kubernetes.io/docs/concepts/workloads/pods/init-containers/#pod-restart-reasons).
 - A Secret's hash is the annotation that PKI writes on it, so Workloads hashes it without reading its data.
 
 ## Code

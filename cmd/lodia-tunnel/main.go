@@ -48,8 +48,10 @@ const (
 )
 
 const (
-	waitEvery   = 500 * time.Millisecond
-	waitTimeout = 3 * time.Second
+	waitEvery       = 500 * time.Millisecond
+	waitDialTimeout = 5 * time.Second
+	// As long as the API server's own readiness probe gives it.
+	waitTimeout = 15 * time.Second
 )
 
 // terminationLog is the kubelet's default terminationMessagePath.
@@ -210,7 +212,7 @@ func gate(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger
 	return 0
 }
 
-// wait takes any status for an answer: the API server's Service leads only to replicas that are ready.
+// wait takes any status for an answer: the API server's Service leads to no replica that is still starting.
 func wait(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger) int {
 	flags := newFlags("wait", stderr)
 	kubeconfig := flags.String("kubeconfig", "", "The kubeconfig of the component that waits, which names its certificate files relative to itself. Required.")
@@ -221,20 +223,21 @@ func wait(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger
 		log.ErrorContext(ctx, "--kubeconfig is required")
 		return exitUsage
 	}
-	cfg, err := clientcmd.BuildConfigFromFlags("", *kubeconfig)
-	if err != nil {
-		return finish(log, err)
-	}
-	tenant, err := tenantclient.New(cfg, tenantclient.Options{Connections: 1, Timeout: waitTimeout})
-	if err != nil {
-		return finish(log, err)
-	}
-	defer tenant.Close()
 	var last string
 	for {
+		// A client reads its files once, and PKI may replace the CA meanwhile.
+		cfg, err := clientcmd.BuildConfigFromFlags("", *kubeconfig)
+		if err != nil {
+			return finish(log, err)
+		}
+		tenant, err := tenantclient.New(cfg, tenantclient.Options{Connections: 1, Timeout: waitDialTimeout})
+		if err != nil {
+			return finish(log, err)
+		}
 		ask, cancel := context.WithTimeout(ctx, waitTimeout)
-		_, err := tenant.Do(ask, tenant.Get().AbsPath("/readyz"))
+		_, err = tenant.Do(ask, tenant.Get().AbsPath("/readyz"))
 		cancel()
+		tenant.Close()
 		var answered apierrors.APIStatus
 		if err == nil || errors.As(err, &answered) {
 			log.InfoContext(ctx, "the API server answers")

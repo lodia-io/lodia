@@ -77,6 +77,7 @@ func TestUsageExitsTwo(t *testing.T) {
 		{"proxy with an upstream without a port", []string{"proxy", "--listen=l:1", "--upstream=u", "--cert-dir=c", "--ca=a", "--socket=s"}, "--upstream"},
 		{"probe without --socket", []string{"probe"}, "--socket"},
 		{"probe --ready without --socket", []string{"probe", "--ready"}, "--socket"},
+		{"wait without --kubeconfig", []string{"wait"}, "--kubeconfig"},
 		{"audit without --file", []string{"audit", "--position=p"}, "--file"},
 		{"audit without --position", []string{"audit", "--file=f"}, "--position"},
 		{"discovery without --url", []string{"discovery", "--namespace=n"}, "--url"},
@@ -586,6 +587,64 @@ func TestWaitEndsOnTheFirstAnswerWhateverItsStatusAndNotBefore(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatalf("wait goes on after an answer: %s", log.String())
+	}
+}
+
+func TestWaitReadsAReplacedCAAndTakesASlowAnswer(t *testing.T) {
+	now := time.Now()
+	old, err := certs.NewCA("cluster", now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := certs.NewCA("cluster", now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serving, err := ca.Issue(certs.Profile{CommonName: "kube-apiserver", IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}, now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := ca.Issue(certs.Profile{CommonName: "system:kube-scheduler", Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { time.Sleep(6 * time.Second) }))
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{serving.Cert.Raw}, PrivateKey: serving.Key}}, MinVersion: tls.VersionTLS12}
+	server.StartTLS()
+	defer server.Close()
+	kubeconfig, err := certs.Kubeconfig("default", server.URL, "kube-scheduler", nil, nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldPEM, _ := certs.CertPEM(old.Cert)
+	caPEM, _ := certs.CertPEM(ca.Cert)
+	certPEM, _ := certs.CertPEM(client.Cert)
+	keyPEM, err := certs.KeyPEM(client.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := writeDir(t, map[string][]byte{"kubeconfig": kubeconfig, "ca.crt": oldPEM, "new.crt": caPEM, "tls.crt": certPEM, "tls.key": keyPEM})
+	var log syncBuffer
+	exited := make(chan int, 1)
+	go func() { exited <- run([]string{"wait", "--kubeconfig=" + filepath.Join(dir, "kubeconfig")}, &log) }()
+	select {
+	case code := <-exited:
+		t.Fatalf("wait exited %d under a CA that is not the server's: %s", code, log.String())
+	case <-time.After(time.Second):
+	}
+	if !strings.Contains(log.String(), "unknown authority") {
+		t.Fatalf("wait logged %q, want the CA it does not know", log.String())
+	}
+	if err := os.Rename(filepath.Join(dir, "new.crt"), filepath.Join(dir, "ca.crt")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case code := <-exited:
+		if code != 0 {
+			t.Fatalf("wait exited %d on an answer: %s", code, log.String())
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatalf("wait goes on after the CA was replaced: %s", log.String())
 	}
 }
 

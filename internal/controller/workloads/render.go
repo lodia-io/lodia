@@ -557,11 +557,16 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		Containers:                    []corev1.Container{container},
 		Volumes:                       volumes,
 		TerminationGracePeriodSeconds: new(int64((shutdownDelay + requestTimeout + konnectivityGrace + 5*time.Second) / time.Second)),
-		// Go's resolver waits 5 s for a lost DNS query
-		// (https://github.com/golang/go/blob/go1.27.4/src/net/dnsconfig_unix.go#L22),
-		// longer than the gate's konnectivitygate.Silence.
-		DNSConfig: &corev1.PodDNSConfig{Options: []corev1.PodDNSConfigOption{{Name: "timeout", Value: new("1")}, {Name: "attempts", Value: new("3")}}},
+		DNSConfig:                     promptDNS(),
 	})
+}
+
+// promptDNS is for a pod with an init container that asks a server by its name.
+// Go's resolver waits 5 s for a lost DNS query
+// (https://github.com/golang/go/blob/go1.27.4/src/net/dnsconfig_unix.go#L22),
+// longer than the gate's konnectivitygate.Silence and as long as a dial of the scheduler's wait.
+func promptDNS() *corev1.PodDNSConfig {
+	return &corev1.PodDNSConfig{Options: []corev1.PodDNSConfigOption{{Name: "timeout", Value: new("1")}, {Name: "attempts", Value: new("3")}}}
 }
 
 func (r rendering) gate() corev1.Container {
@@ -718,6 +723,7 @@ func (r rendering) scheduler() *appsv1.Deployment {
 		Containers:     []corev1.Container{container},
 		Volumes: append(secretVolumes(cp.Name, map[string]lodiav1alpha1.Secret{"kubeconfig": lodiav1alpha1.SchedulerKubeconfigSecret}),
 			configMapVolume("config", cp.Name+"-scheduler-config")),
+		DNSConfig: promptDNS(),
 	})
 }
 
@@ -950,7 +956,7 @@ func command(binary string, flags map[string]string, repeated map[string][]strin
 	return out
 }
 
-// The probes are kubeadm's
+// The probes are kubeadm's, but for promptStartupProbe
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.1/cmd/kubeadm/app/util/staticpod/utils.go#L255-L296, https://github.com/kubernetes/kubernetes/blob/v1.37.1/cmd/kubeadm/app/phases/controlplane/manifests.go#L67-L107).
 // The 24 failures of the startup probe, ten seconds apart, are its default four minutes for a component to come up.
 func livenessProbe(path string, port intstr.IntOrString) *corev1.Probe {
@@ -965,7 +971,7 @@ func startupProbe(path string, port intstr.IntOrString) *corev1.Probe {
 	return httpsProbe(path, port, 10, 24, 10)
 }
 
-// promptStartupProbe is for a component with a readiness probe, which starts only once this one has passed.
+// promptStartupProbe gives the same four minutes to a component with a readiness probe, which starts only once this one has passed.
 // The controller manager has none, and an early pass would end the old replica before a new one that soon exits.
 func promptStartupProbe(path string, port intstr.IntOrString) *corev1.Probe {
 	return httpsProbe(path, port, 0, 240, 1)

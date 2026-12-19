@@ -1347,6 +1347,12 @@ spec:
         - mountPath: /etc/lodia/config
           name: config
           readOnly: true
+      dnsConfig:
+        options:
+        - name: timeout
+          value: "1"
+        - name: attempts
+          value: "3"
       enableServiceLinks: false
       initContainers:
       - args:
