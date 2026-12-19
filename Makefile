@@ -50,8 +50,9 @@ CHART_ENV = $(RELEASE_DIR)/chart.env
 CHART_VERSION = $(patsubst v%,%,$(TAG))
 GITHUB_REPO = lodia-io/lodia
 RELEASE_WORKFLOW = $(GITHUB_REPO)/.github/workflows/release.yml
-VERIFY_IDENTITY = --certificate-identity https://github.com/$(RELEASE_WORKFLOW)@refs/tags/$(TAG) --certificate-oidc-issuer https://token.actions.githubusercontent.com
-VERIFY_ATTESTATION = -R $(GITHUB_REPO) --signer-workflow $(RELEASE_WORKFLOW) --source-ref refs/tags/$(TAG)
+RELEASE_REF = refs/tags/$(TAG)
+VERIFY_IDENTITY = --certificate-identity https://github.com/$(RELEASE_WORKFLOW)@$(RELEASE_REF) --certificate-oidc-issuer https://token.actions.githubusercontent.com
+VERIFY_ATTESTATION = -R $(GITHUB_REPO) --signer-workflow $(RELEASE_WORKFLOW) --source-ref $(RELEASE_REF)
 DRUID_SUM = $(CURDIR)/charts/etcd-druid.sha256
 SITE_DIR ?= work/docs
 SITE_COMMIT ?= $(shell git rev-parse HEAD)
@@ -215,6 +216,10 @@ monitoring: ## lint the collector's golden as promtool lints a scrape, check the
 	for dashboard in $(DASHBOARDS); do dashboard-linter lint --strict $$dashboard || exit 1; done
 	cd test/monitoring && go test -count=1 ./...
 
+.PHONY: main-tag
+main-tag: ## print the TAG under which ci.yml publishes the build of HEAD, a commit of main: the pseudo-version that Go gives a commit with no release before it, which sorts by the commit's time
+	@TZ=UTC0 git log -1 --abbrev=12 --date=format-local:%Y%m%d%H%M%S --format=v0.0.0-%cd-%h
+
 .PHONY: release-login
 release-login: ## log in to the registry of IMAGE_REGISTRY as $$GITHUB_ACTOR with $$GITHUB_TOKEN, ko for the images and helm for the chart
 	@printf '%s' "$$GITHUB_TOKEN" | $(KO) login $(firstword $(subst /, ,$(IMAGE_REGISTRY))) --username "$$GITHUB_ACTOR" --password-stdin
@@ -289,7 +294,7 @@ release-sign: ## sign keyless, with the workflow's OIDC token, each image of $(I
 	cosign sign --yes $$CHART_IMAGE
 
 .PHONY: release-verify-signatures
-release-verify-signatures: ## run what a user runs for TAG, with DOCKER_CONFIG empty and the signer pinned to release.yml at refs/tags/TAG: cosign verify of each image's index by its digest, of each image that the index lists, and of the chart by its digest
+release-verify-signatures: ## run what a user runs for TAG, with DOCKER_CONFIG empty and the signer pinned to RELEASE_WORKFLOW at RELEASE_REF, which are release.yml and refs/tags/TAG unless set: cosign verify of each image's index by its digest, of each image that the index lists, and of the chart by its digest
 	. $(IMAGES_ENV) && . $(CHART_ENV) && \
 	export DOCKER_CONFIG="$$(mktemp -d)" && \
 	for image in $$LODIA_IMAGE $$SIGNER_IMAGE $$EXEC_IMAGE; do \

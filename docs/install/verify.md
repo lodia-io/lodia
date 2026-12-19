@@ -27,3 +27,12 @@ The first command proves that Lodia's release workflow signed the image, the sec
 
 The other three are `lodia-signer`, `lodia-exec` and `charts/lodia`.
 The chart names its images by digest, so what you checked is what it installs.
+
+## A build of `main`
+
+[These builds](README.md#a-build-of-main) are signed as well, by another workflow, and have no attestation.
+Read the chart's digest with `helm show chart oci://ghcr.io/lodia-io/charts-dev/lodia --devel`, and give `cosign verify` this identity:
+
+```sh
+--certificate-identity https://github.com/lodia-io/lodia/.github/workflows/ci.yml@refs/heads/main
+```

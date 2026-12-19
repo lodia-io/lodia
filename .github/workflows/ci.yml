@@ -214,3 +214,42 @@ jobs:
           name: ${{ github.job }}
           path: work/e2e/lodia-e2e-local/_artifacts/
           if-no-files-found: ignore
+
+  publish:
+    needs: [verify, docs, e2e, e2e-ha, e2e-restore, e2e-gateway, e2e-loadbalancer, e2e-upgrade, e2e-maintenance]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.4
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.1
+      - name: Name the build
+        run: echo "TAG=$(make --no-print-directory main-tag)" >> "$GITHUB_ENV"
+      - name: Log in to the registry
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: make release-login
+      - name: Push the images
+        run: make release-images TAG="$TAG"
+      - name: Package and push the chart
+        run: make release-chart TAG="$TAG" HELM_PUSH=true CHART_REGISTRY=ghcr.io/lodia-io/charts-dev
+      - name: Pull all four without credentials
+        run: DOCKER_CONFIG="$(mktemp -d)" HELM_REGISTRY_CONFIG="$(mktemp -d)/config.json" make release-pull
+      - name: Sign the images and the chart
+        run: make release-sign
+      - name: Verify the signatures as a user does
+        run: DOCKER_CONFIG="$(mktemp -d)" make release-verify-signatures RELEASE_WORKFLOW=lodia-io/lodia/.github/workflows/ci.yml RELEASE_REF=refs/heads/main
