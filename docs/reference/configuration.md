@@ -29,7 +29,6 @@ The chart brings etcd-druid with it.
 | `etcdDruidNamespace` | | the namespace of your own etcd-druid |
 | `etcdDruidVersion` | | its image tag, with the digest if it has one |
 | `etcdDruidDeployment` | | its Deployment |
-| `etcdDruidStatusSyncPeriod` | | its `etcdStatusSyncPeriod` |
 
 Your own etcd-druid has to run with leader election and without `enableEtcdSpecAutoReconcile`, or its upgrade restarts every etcd at once.
 Its pods need the label `gardener.cloud/role: etcd-druid`.

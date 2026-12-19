@@ -55,7 +55,6 @@ func TestTheRevisionIsTheVersionAndADigestOfTheRunTimeInputs(t *testing.T) {
 	other := revisionInputs()
 	other.Config.Health.Period.Duration++
 	other.Served = operator.Served{GatewayAPI: !other.Served.GatewayAPI, BackendTrafficPolicy: !other.Served.BackendTrafficPolicy}
-	other.EtcdDruidStatusSync++
 	other.Config.Discovery.Namespace = "elsewhere"
 	if got := revisionOf(t, other); got != revision {
 		t.Errorf("an input outside the digest changed the revision from %q to %q", revision, got)

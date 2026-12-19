@@ -139,7 +139,7 @@ var (
 )
 
 func newDruid() *etcddruid.Engine {
-	return &etcddruid.Engine{Namespace: druidNamespace, Deployment: druidDeployment, Version: druidVersion, StatusSync: time.Hour}
+	return &etcddruid.Engine{Namespace: druidNamespace, Deployment: druidDeployment, Version: druidVersion, Poll: time.Hour}
 }
 
 func TestMain(m *testing.M) {

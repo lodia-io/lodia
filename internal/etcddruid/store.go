@@ -400,7 +400,7 @@ func (s *Store) Resources() corev1.ResourceRequirements {
 	return *s.etcd.Spec.Etcd.Resources.DeepCopy()
 }
 
-// etcdChanged keeps out the new timestamps that etcd-druid writes into every Etcd's status every StatusSync, 15 seconds by default
+// etcdChanged keeps out the new timestamps that etcd-druid writes into every Etcd's status every 15 seconds by default
 // (etcd-druid@v0.39.2 api/config/v1alpha1/defaults.go#L104, charts/values.yaml#L63).
 func etcdChanged() predicate.Funcs {
 	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {

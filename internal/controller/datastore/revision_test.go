@@ -613,8 +613,8 @@ func TestARequestThatConflictsIsMadeByTheNextPass(t *testing.T) {
 		},
 	})
 	racer := operatorAt(racing, revision)
-	if result, err := passOf(t, racer, ns, cp); err != nil || result.RequeueAfter != racer.Druid.StatusSync {
-		t.Errorf("a pass whose request conflicts returned %v and a requeue after %s, want none and %s", err, result.RequeueAfter, racer.Druid.StatusSync)
+	if result, err := passOf(t, racer, ns, cp); err != nil || result.RequeueAfter != racer.Druid.Poll {
+		t.Errorf("a pass whose request conflicts returned %v and a requeue after %s, want none and %s", err, result.RequeueAfter, racer.Druid.Poll)
 	}
 	etcd := getEtcd(t, ns, cp)
 	if err := namesGeneration(2)(etcd); err != nil {
@@ -829,8 +829,8 @@ func TestAGrantAsksEtcdDruidOnceItRunsTheGivenVersion(t *testing.T) {
 		t.Run(c.deployment, func(t *testing.T) {
 			r := operatorAt(unpaused(k8s), revision)
 			r.Druid.Deployment = c.deployment
-			if result := mustPass(t, r, ns, cp); result.RequeueAfter != r.Druid.StatusSync {
-				t.Errorf("a request that waits for etcd-druid requeues after %s, want %s", result.RequeueAfter, r.Druid.StatusSync)
+			if result := mustPass(t, r, ns, cp); result.RequeueAfter != r.Druid.Poll {
+				t.Errorf("a request that waits for etcd-druid requeues after %s, want %s", result.RequeueAfter, r.Druid.Poll)
 			}
 			etcd := getEtcd(t, ns, cp)
 			if quota := quantity(etcd.Spec.Etcd.Quota); quota != "3Gi" || stamped(etcd) != revision {
@@ -916,8 +916,8 @@ func TestTheOperatorRevisionIsReportedOnceEtcdDruidRolledItOut(t *testing.T) {
 	t.Run("the record differs", func(t *testing.T) {
 		waiting := operatorAt(unpaused(k8s), revision)
 		waiting.Druid.Deployment = "absent"
-		if result := mustPass(t, waiting, ns, cp); result.RequeueAfter != waiting.Druid.StatusSync {
-			t.Errorf("a pass whose record differs from a settled Etcd requeues after %s, want %s", result.RequeueAfter, waiting.Druid.StatusSync)
+		if result := mustPass(t, waiting, ns, cp); result.RequeueAfter != waiting.Druid.Poll {
+			t.Errorf("a pass whose record differs from a settled Etcd requeues after %s, want %s", result.RequeueAfter, waiting.Druid.Poll)
 		}
 		if got := reportedRevision(t, ns, cp); got != previousRevision {
 			t.Errorf("status.datastore.operatorRevision is %q, want %s kept", got, previousRevision)
@@ -1072,8 +1072,8 @@ func druidEnds(t *testing.T, ns, cp, run string) {
 
 func asksAgain(t *testing.T, r *datastore.Reconciler, ns, cp, request, run string) {
 	t.Helper()
-	if result := mustPass(t, r, ns, cp); result.RequeueAfter != r.Druid.StatusSync {
-		t.Errorf("a pass over a request that is not served requeues after %s, want %s", result.RequeueAfter, r.Druid.StatusSync)
+	if result := mustPass(t, r, ns, cp); result.RequeueAfter != r.Druid.Poll {
+		t.Errorf("a pass over a request that is not served requeues after %s, want %s", result.RequeueAfter, r.Druid.Poll)
 	}
 	if err := requestedAs(request, true)(getEtcd(t, ns, cp)); err != nil {
 		t.Errorf("a request etcd-druid's annotation is gone from, not served: %v", err)
@@ -1204,8 +1204,8 @@ func servedRequest(t *testing.T, cp string) (string, *datastore.Reconciler, stri
 
 func waits(t *testing.T, r *datastore.Reconciler, ns, cp, request, run string) {
 	t.Helper()
-	if result := mustPass(t, r, ns, cp); result.RequeueAfter != r.Druid.StatusSync {
-		t.Errorf("a pass while a reconcile that started after the request runs requeues after %s, want %s", result.RequeueAfter, r.Druid.StatusSync)
+	if result := mustPass(t, r, ns, cp); result.RequeueAfter != r.Druid.Poll {
+		t.Errorf("a pass while a reconcile that started after the request runs requeues after %s, want %s", result.RequeueAfter, r.Druid.Poll)
 	}
 	if err := requestedAs(request, false)(getEtcd(t, ns, cp)); err != nil || recordedRun(t, ns, cp) != run {
 		t.Errorf("a pass while a reconcile that started after the request runs left run ID %q, want %q: %v", recordedRun(t, ns, cp), run, err)
@@ -1226,31 +1226,6 @@ func TestARequestIsNotAskedAgainWhileAReconcileThatStartedAfterItRuns(t *testing
 	}
 	if err := requestedAs(request, false)(getEtcd(t, ns, cp)); err != nil || recordedRun(t, ns, cp) != run {
 		t.Errorf("a request served by the reconcile that ran left run ID %q, want %q: %v", recordedRun(t, ns, cp), run, err)
-	}
-}
-
-func TestAPassWaitsForEtcdDruidsNextSyncWhileMembersAreNotUpdated(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		name, cp    string
-		statefulSet func(*appsv1.StatefulSetStatus)
-	}{
-		{"a member that is not updated", "members-not-updated", func(s *appsv1.StatefulSetStatus) { s.UpdatedReplicas = 0 }},
-		{"a StatefulSet whose latest generation its controller has not observed", "sts-not-observed", func(s *appsv1.StatefulSetStatus) { s.ObservedGeneration = 0 }},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			ns := namespace(t)
-			createClass(t, newClass(c.cp, "Retain"))
-			heldTenant(t, ns, c.cp, c.cp, nil)
-			r := operatorAt(unpaused(k8s), previousRevision)
-			if result := mustPass(t, r, ns, c.cp); result.RequeueAfter != 0 {
-				t.Fatalf("a pass over a settled etcd requeues after %s, want none", result.RequeueAfter)
-			}
-			setStatefulSetStatus(t, ns, c.cp, c.statefulSet)
-			if result := mustPass(t, r, ns, c.cp); result.RequeueAfter != r.Druid.StatusSync {
-				t.Errorf("a pass over a served request while %s requeues after %s, want %s", c.name, result.RequeueAfter, r.Druid.StatusSync)
-			}
-		})
 	}
 }
 

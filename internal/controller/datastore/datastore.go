@@ -688,8 +688,8 @@ func (r *Reconciler) applyEtcd(ctx context.Context, p *pass) (*outcome, error) {
 		condition.Message = note(condition.Message, etcd.MemberNote(p.members))
 	}
 	requeueAfter := p.heldFor
-	if updated := etcd.UpdatedMembers(p.rollout); updated == nil || *updated < etcd.Members() || !etcd.Served() {
-		requeueAfter = r.Druid.StatusSync
+	if !etcd.Served() {
+		requeueAfter = r.Druid.Poll
 	}
 	return &outcome{etcd: etcd, rollout: p.rollout, applied: true, restore: p.check.restored, condition: condition, requeueAfter: sooner(requeueAfter, p.check.requeueAfter)}, nil
 }
