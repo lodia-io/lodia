@@ -229,7 +229,6 @@ func TestEveryCertificateVerifiesAgainstItsCA(t *testing.T) {
 		}
 		return out
 	}
-	internal := "https://dev-kube-apiserver." + ns + ".svc:443"
 
 	rows := []struct {
 		secret         string
@@ -369,8 +368,12 @@ func TestEveryCertificateVerifiesAgainstItsCA(t *testing.T) {
 			t.Fatalf("%s has no current context", k.secret)
 		}
 		clusterInfo, user := raw.Clusters[context.Cluster], raw.AuthInfos[context.AuthInfo]
-		if clusterInfo.Server != internal || context.AuthInfo != k.user {
-			t.Errorf("%s dials %s as %s, want %s as %s", k.secret, clusterInfo.Server, context.AuthInfo, internal, k.user)
+		server := "https://dev-kube-apiserver:443"
+		if k.embed {
+			server = "https://dev-kube-apiserver." + ns + ".svc:443"
+		}
+		if clusterInfo.Server != server || context.AuthInfo != k.user {
+			t.Errorf("%s dials %s as %s, want %s as %s", k.secret, clusterInfo.Server, context.AuthInfo, server, k.user)
 		}
 		if k.embed {
 			if !bytes.Equal(clusterInfo.CertificateAuthorityData, clusterPEM) || user.ClientCertificateData == nil || user.ClientKeyData == nil {
