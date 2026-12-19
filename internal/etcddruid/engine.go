@@ -41,14 +41,14 @@ func (e *Engine) StoreChanged() predicate.Funcs { return etcdChanged() }
 
 func (e *Engine) RolloutObject() client.Object { return &appsv1.StatefulSet{} }
 
-// ControlPlaneOf goes by the name, since a StatefulSet's owner is its Etcd and it carries no label of Lodia's
+// ControlPlaneOf goes by the name of an Etcd or of its StatefulSet, whose owner is the Etcd and which carries no label of Lodia's
 // (etcd-druid@v0.39.2 internal/component/statefulset/builder.go#L123-L138).
-func (e *Engine) ControlPlaneOf(_ context.Context, sts client.Object) []reconcile.Request {
-	cp, ok := contract.ControlPlaneOfEtcd(sts.GetName())
+func (e *Engine) ControlPlaneOf(_ context.Context, obj client.Object) []reconcile.Request {
+	cp, ok := contract.ControlPlaneOfEtcd(obj.GetName())
 	if !ok {
 		return nil
 	}
-	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: sts.GetNamespace(), Name: cp}}}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: obj.GetNamespace(), Name: cp}}}
 }
 
 // Labelled selects what etcd-druid labels, the StatefulSets of its Etcds among it.

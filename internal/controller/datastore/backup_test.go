@@ -1253,6 +1253,12 @@ func TestTheWatchesBringTheNextPass(t *testing.T) {
 	endJob(t, job, batchv1.JobComplete, podEnd{"check", 0, "the mark came back"})
 	awaitBackup(t, src.ns, "early", readyIs(metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted, "restored by Job"))
 
+	setEtcdStatus(t, src.ns, sourceName, druidtest.Condition(druidtest.Ready(false, time.Now(), time.Now())))
+	late := createBackup(t, src.ns, "late", nil)
+	awaitBackup(t, src.ns, late.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "etcd-druid takes no snapshot of Etcd src-etcd before it reports it as Ready"))
+	setEtcdStatus(t, src.ns, sourceName)
+	awaitBackup(t, src.ns, late.Name, sealed)
+
 	ready := meta.FindStatusCondition(getControlPlane(t, src.ns, sourceName).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
 	setPaused(t, src.ns, sourceName, true)
 	generation := getControlPlane(t, src.ns, sourceName).Generation

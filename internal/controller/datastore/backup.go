@@ -82,6 +82,7 @@ func (r *BackupReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error
 		Owns(r.Druid.CopyTaskObject()).
 		Owns(&batchv1.Job{}).
 		Watches(&lodiav1alpha1.ControlPlane{}, handler.EnqueueRequestsFromMapFunc(r.backupsOf)).
+		Watches(r.Druid.StoreObject(), handler.EnqueueRequestsFromMapFunc(r.backupsOfEtcd), builder.WithPredicates(r.Druid.StoreChanged())).
 		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.restoredKeys), builder.WithPredicates(predicate.NewPredicateFuncs(func(secret client.Object) bool {
 			cp, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
 			return ok && secret.GetName() == lodiav1alpha1.EncryptionConfigSecret.Name(cp)
@@ -108,6 +109,14 @@ func (r *BackupReconciler) backupsOf(ctx context.Context, obj client.Object) []r
 		if source || cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}) && cp.Spec.RestoreFrom.BackupRef.Name == backup.Name {
 			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(backup)})
 		}
+	}
+	return requests
+}
+
+func (r *BackupReconciler) backupsOfEtcd(ctx context.Context, etcd client.Object) []reconcile.Request {
+	var requests []reconcile.Request
+	for _, source := range r.Druid.ControlPlaneOf(ctx, etcd) {
+		requests = append(requests, r.backupsOf(ctx, &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: source.Namespace, Name: source.Name}})...)
 	}
 	return requests
 }
@@ -669,7 +678,7 @@ func sealable(source *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store) string 
 	case etcd == nil:
 		return fmt.Sprintf("ControlPlane %s controls no Etcd %s", source.Name, contract.EtcdName(source.Name))
 	}
-	return ""
+	return etcd.NoSnapshotYet()
 }
 
 func snapshotLocation(store lodiav1alpha1.SnapshotLocation, fromSecret *lodiav1alpha1.StoreSecretFields, backup types.UID) lodiav1alpha1.BackupSnapshotLocation {
