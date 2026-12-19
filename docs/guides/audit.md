@@ -15,7 +15,7 @@ spec:
         - level: None
           users: [lodia:operator, lodia:bootstrap, system:konnectivity-server]
         - level: None
-          users: [system:anonymous]
+          users: [system:anonymous, system:kube-scheduler]
           nonResourceURLs: ["/livez*", "/readyz*"]
         - level: Metadata
           resources:
@@ -61,7 +61,7 @@ A LimitRange that sets a smaller limit for `ephemeral-storage` keeps the pod fro
   When the container `kube-apiserver` restarts, two events can run together.
   Keep a line that is no JSON, and alert on it and on that restart.
 
-Events of a node's last moments go with the node.
+Events of a node's last moments go with the node, also when cluster-autoscaler removes it.
 
 ## Who made a request
 

@@ -55,5 +55,5 @@ Two starts wait for another component, and only for a time:
 ## Code
 
 - `internal/controller/workloads/render.go` — the Deployments, their spread and their budgets, and what each one hashes.
+  `TestEachConfigMapRollsTheComponentThatMountsItAndNoOther` and `TestOnlyARestartOnlyInputRollsItsComponent` in the same package hold what they hash.
 - `cmd/lodia-exec` — `install` and `wait`, which hold the scheduler.
-- `TestEachConfigMapRollsTheComponentThatMountsItAndNoOther` and `TestOnlyARestartOnlyInputRollsItsComponent` in the same package hold it.

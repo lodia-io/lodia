@@ -37,7 +37,7 @@ func main() {
 	flag.StringVar(&configPath, "config", "", "Path to the operator's configuration file, YAML; without it the defaults apply.")
 	flag.StringVar(&operatorImage, "operator-image", "", "Image of the operator itself, which a rehearsal of a restore runs; required.")
 	flag.StringVar(&signerImage, "signer-image", "", "Image of lodia-signer, the API server's ServiceAccount token signer; required.")
-	flag.StringVar(&execImage, "exec-image", "", "Image of lodia-exec, the gate before every API server, the wait before every scheduler, the API server's sidecar in gateway mode and apiserver-proxy on the nodes of a gateway tenant and of a loadBalancer tenant without an IP host; required.")
+	flag.StringVar(&execImage, "exec-image", "", "Image of lodia-exec, the gate before every API server, the wait before every scheduler, the API server's sidecars in gateway mode and for the audit log, and apiserver-proxy on the nodes of a gateway tenant and of a loadBalancer tenant without an IP host; required.")
 	flag.StringVar(&etcdDruidVersion, "etcd-druid-version", "", "Version of etcd-druid, what follows the repository and its colon in its image, a digest included, which the operator revision covers; required.")
 	flag.StringVar(&etcdDruidNamespace, "etcd-druid-namespace", "", "Namespace etcd-druid runs in, whose etcd-druid pods each etcd's NetworkPolicy admits to the client port and the backup-restore sidecar; required.")
 	flag.DurationVar(&etcdDruidStatusSync, "etcd-druid-status-sync-period", 0, "How often etcd-druid syncs an Etcd's status, its etcdStatusSyncPeriod, which the Datastore controller polls a rollout at and Lifecycle's settling time counts; required.")

@@ -11,11 +11,17 @@ Lodia does not make a new key by itself, because that would cut off everything t
 
 **Until the Secrets are back, restart no API server pod and drain no node under one.**
 A running pod may hold the last copy of a key.
+Keep cluster-autoscaler off their nodes, too:
+
+```sh
+kubectl -n team-a annotate pod --overwrite \
+  -l lodia.io/control-plane=prod-eu,app.kubernetes.io/name=kube-apiserver \
+  cluster-autoscaler.kubernetes.io/safe-to-evict=false
+```
 
 ## Put a Secret back
 
-These commands take a Secret from a file and make it belong to this cluster again.
-The name of the file has to be the name of the Secret:
+These commands take a Secret from a file of the same name and make it belong to this cluster again:
 
 ```sh
 umask 077

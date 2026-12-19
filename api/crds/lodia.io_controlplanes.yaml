@@ -2510,8 +2510,9 @@ spec:
                     minimum: 0
                     type: integer
                   etcdServers:
-                    description: etcdServers are where the API server reaches etcd,
-                      its --etcd-servers.
+                    description: |-
+                      etcdServers are where the API server reaches etcd, its --etcd-servers.
+                      The host is the name of a Service, which only pods of this namespace resolve.
                     items:
                       description: HostPort is a host and a port.
                       properties:
