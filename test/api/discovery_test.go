@@ -168,7 +168,7 @@ func TestTheChartRendersTheDiscoveryServer(t *testing.T) {
 		"discovery.service.annotations.cloud\\.google\\.com/backend-config=oidc",
 		"discovery.resources.requests.cpu=20m",
 		"discovery.goMemLimit=96MiB",
-		"tunnelImage.digest=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		"execImage.digest=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	)
 	policy := discovery.PolicyName(ns)
 	selector := map[string]string{"app.kubernetes.io/name": "lodia-discovery", "app.kubernetes.io/instance": "edge"}
@@ -193,7 +193,7 @@ func TestTheChartRendersTheDiscoveryServer(t *testing.T) {
 	}
 	c := pod.Containers[0]
 	wantArgs := []string{"discovery", "--url=" + discoveryURL, "--namespace=" + ns, "--listen=:8080", "--probe-listen=:8081"}
-	if !slices.Equal(c.Args, wantArgs) || c.Image != "ghcr.io/lodia-io/lodia-tunnel@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" {
+	if !slices.Equal(c.Args, wantArgs) || c.Image != "ghcr.io/lodia-io/lodia-exec@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" {
 		t.Errorf("the container runs %s %v", c.Image, c.Args)
 	}
 	if c.ReadinessProbe.HTTPGet.Path != "/readyz" || c.ReadinessProbe.HTTPGet.Port.String() != "probes" || c.LivenessProbe.HTTPGet.Path != "/healthz" || c.LivenessProbe.HTTPGet.Port.String() != "probes" {

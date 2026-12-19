@@ -32,7 +32,7 @@ const (
 	apiserverProxy  = "apiserver-proxy"
 )
 
-func tunnelImage(ctx context.Context, t *testing.T, access *tenantAccess) reference.NamedTagged {
+func execImage(ctx context.Context, t *testing.T, access *tenantAccess) reference.NamedTagged {
 	t.Helper()
 	ds := &appsv1.DaemonSet{}
 	if err := access.client.Get(ctx, client.ObjectKey{Namespace: metav1.NamespaceSystem, Name: apiserverProxy}, ds); err != nil {

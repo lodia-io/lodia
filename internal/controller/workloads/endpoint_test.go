@@ -295,7 +295,7 @@ func TestAGrantedPassThatStopsAtItsServiceKeepsTheReportUntilTheReleaseRendersTh
 			moved := expectUnrenderedMove(t, cp, before)
 			grant(t, cp, next)
 			stops := interceptor.NewClient(unpaused(), c.funcs(cp))
-			r := &workloads.Reconciler{Client: stops, Reader: movedFrom(before, stops), SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Resources: resources, Revision: next}
+			r := &workloads.Reconciler{Client: stops, Reader: movedFrom(before, stops), SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: next}
 			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil && !apistatus.Refused(err) {
 				t.Fatal(err)
 			}
@@ -341,7 +341,7 @@ func TestEveryReleaseDuringAWaitAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t *
 				applyStatus(t, cp, "test/datastore", map[string]any{})
 			},
 			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-				setDatastore(t, cp, lodiav1alpha1.HostPort{Host: "dev-etcd-client." + cp.Namespace + ".svc", Port: 2379})
+				setDatastore(t, cp, lodiav1alpha1.HostPort{Host: "dev-etcd-client", Port: 2379})
 			}},
 	} {
 		t.Run(input.name, func(t *testing.T) {
@@ -441,7 +441,7 @@ func TestAGrantedPassStoppedBeforeTheAPIServersDeploymentKeepsTheReport(t *testi
 			before := reportsItsEndpoint(t, cp)
 			pause(t, cp)
 			stops := interceptor.NewClient(unpaused(), c.funcs(cp))
-			r := &workloads.Reconciler{Client: stops, Reader: movedFrom(before, stops), SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
+			r := &workloads.Reconciler{Client: stops, Reader: movedFrom(before, stops), SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
 			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil && !apistatus.Refused(err) {
 				t.Fatal(err)
 			}

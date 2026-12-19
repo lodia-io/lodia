@@ -112,7 +112,7 @@ func TestMain(m *testing.M) {
 		Reader:      mgr.GetAPIReader(),
 		Secrets:     secretcache.New(mgr.GetCache(), mgr.GetAPIReader()),
 		ApplyPeriod: 2 * time.Second,
-		TunnelImage: tunnelImage,
+		ExecImage:   execImage,
 		Revision:    revision,
 		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
 			return (*dial.Load())(ctx, network, address)

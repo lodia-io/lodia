@@ -343,10 +343,11 @@ func (s *Store) OnStore(cp *lodiav1alpha1.ControlPlane, backup lodiav1alpha1.Etc
 // Endpoint is etcd-druid's client Service (etcd-druid@v0.39.2 api/core/v1alpha1/helper.go#L27-L30).
 // A member without a leader leaves it about 30 s later, by the readiness probe that etcd-druid gives it
 // (etcd-druid@v0.39.2 internal/component/statefulset/builder.go#L603-L610).
-func (s *Store) Endpoint() (string, int32) { return clientEndpoint(s.etcd) }
-
-func clientEndpoint(etcd *druidv1alpha1.Etcd) (string, int32) {
-	return druidv1alpha1.GetClientServiceName(etcd.ObjectMeta) + "." + etcd.Namespace + ".svc", druidv1alpha1.GetClientPort(etcd)
+//
+// The name is for pods of the Etcd's own namespace, which resolve it with one query.
+// kube-apiserver resolves it for each of its many clients, and each query waits a second for a first nameserver that is dead.
+func (s *Store) Endpoint() (string, int32) {
+	return druidv1alpha1.GetClientServiceName(s.etcd.ObjectMeta), druidv1alpha1.GetClientPort(s.etcd)
 }
 
 // Snapshots can be a location that no status can hold: etcd-druid's schema takes any provider or none, no container, and a prefix and an endpoint of any length

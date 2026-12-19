@@ -37,6 +37,8 @@ spec:
 `controllerManager` and `scheduler` take the same flag.
 A few lines stay plain text, such as errors of the HTTP server.
 
+Each start of `kube-scheduler` first logs how Lodia waits for the API server, and those few lines are always JSON.
+
 ## Before you hand logs to a cluster's owner
 
 - Keep the flag `v`, and every level in `vmodule`, below 8.

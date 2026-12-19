@@ -85,7 +85,7 @@ func APIServerServiceName(controlPlane string) string { return controlPlane + "-
 // KonnectivityServiceName is konnectivity-server's Service, which Workloads writes and which publishes the API server's pods before they are ready, so that the agents reach a new pod's konnectivity-server before its kube-apiserver serves.
 func KonnectivityServiceName(controlPlane string) string { return controlPlane + "-konnectivity" }
 
-// APIServerServiceURL is the address of APIServerServiceName's Service as the pods of the namespace resolve it, which PKI's kubeconfigs dial and Health probes.
+// APIServerServiceURL is the address of APIServerServiceName's Service for the pods of every namespace, which Lodia and a ComponentCredential's kubeconfig dial.
 func APIServerServiceURL(namespace, controlPlane string) string {
 	return "https://" + APIServerServiceName(controlPlane) + "." + namespace + ".svc:" + strconv.Itoa(APIServerServicePort)
 }

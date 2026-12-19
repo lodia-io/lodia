@@ -319,7 +319,7 @@ func readyForRehearsal(t *testing.T, cp *lodiav1alpha1.ControlPlane) *lodiav1alp
 		"konnectivity": map[string]any{"host": lbAddress, "port": int64(8132)},
 		"inCluster":    map[string]any{"host": "240.0.0.1", "port": int64(6443)},
 	}})
-	setDatastore(t, cp, lodiav1alpha1.HostPort{Host: "dev-etcd-client." + cp.Namespace + ".svc", Port: 2379})
+	setDatastore(t, cp, lodiav1alpha1.HostPort{Host: "dev-etcd-client", Port: 2379})
 	writeKubeconfig(t, cp)
 	return cp
 }
@@ -608,7 +608,7 @@ func TestACopyWaitsForTheTenantsEtcdAndRunsItsDefaultQuotaWhenItNamesNone(t *tes
 		"inCluster":    map[string]any{"host": "240.0.0.1", "port": int64(6443)},
 	}})
 	applyStatus(t, cp, "test/datastore", map[string]any{"datastore": map[string]any{
-		"etcdServers":     []any{map[string]any{"host": "dev-etcd-client." + cp.Namespace + ".svc", "port": int64(2379)}},
+		"etcdServers":     []any{map[string]any{"host": "dev-etcd-client", "port": int64(2379)}},
 		"desiredReplicas": int64(1), "readyReplicas": int64(1),
 	}})
 	writeKubeconfig(t, cp)
@@ -733,6 +733,50 @@ func TestAReadyCopyWhoseNodeIsGoneEndsAtItsDeadline(t *testing.T) {
 				t.Errorf("the copy of generation %d took the name %s of the one being deleted", fresh.Generation, replaced.Name)
 			}
 		})
+	}
+}
+
+func TestAVerdictKeepsItsReasonWhileTheCacheStillShowsTheCopy(t *testing.T) {
+	copyServers.refuse.Store(true)
+	t.Cleanup(func() { copyServers.refuse.Store(false) })
+	cp := controlPlaneForRehearsal(t)
+	pause(t, cp)
+	startRehearsal(t, cp)
+	deletions := 0
+	r := newRehearsal()
+	r.Client = interceptor.NewClient(unpaused(), interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if _, ok := obj.(*corev1.Pod); ok {
+				deletions++
+				return nil
+			}
+			return c.Delete(ctx, obj, opts...)
+		},
+	})
+	pass := func() {
+		t.Helper()
+		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var pod *corev1.Pod
+	testenv.Eventually(t, func() error {
+		pass()
+		if pod = copyOf(t, cp); pod == nil {
+			return errors.New("no copy yet")
+		}
+		return nil
+	})
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), pod, client.GracePeriodSeconds(0)) })
+	setCopy(t, pod, readyCopy())
+	pass()
+	rehearsalClock.offset.Store(int64(20 * time.Minute))
+	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
+	for want := 1; want <= 2; want++ {
+		pass()
+		if c, _ := rehearsed(t, cp); c == nil || c.Reason != lodiav1alpha1.ReasonCopyFailed || !strings.HasSuffix(c.Message, "connection refused") || deletions != want {
+			t.Errorf("after pass %d past the deadline Rehearsed is %+v and the copy was deleted %d times, want the refusal in it and a deletion each pass", want, c, deletions)
+		}
 	}
 }
 

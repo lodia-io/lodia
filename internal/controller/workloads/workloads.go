@@ -100,7 +100,7 @@ type Reconciler struct {
 	Reader      client.Reader
 	Events      events.EventRecorder
 	SignerImage string
-	TunnelImage string
+	ExecImage   string
 	// GatewayAPI and BackendTrafficPolicy say whether the management cluster served these kinds when the operator started.
 	GatewayAPI           bool
 	BackendTrafficPolicy bool
@@ -565,7 +565,7 @@ func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 			cp:          cp,
 			images:      images,
 			signerImage: r.SignerImage,
-			tunnelImage: r.TunnelImage,
+			execImage:   r.ExecImage,
 			revision:    r.Revision,
 			endpoint:    endpoint,
 			etcd:        cp.Status.Datastore.EtcdServers,

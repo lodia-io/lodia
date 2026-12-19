@@ -57,7 +57,7 @@ func (c unpaused) Get(ctx context.Context, key client.ObjectKey, obj client.Obje
 }
 
 func runningOperator() *tenant.Reconciler {
-	return &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, ApplyPeriod: time.Hour, TunnelImage: tunnelImage, Revision: revision, Dial: *dial.Load()}
+	return &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, ApplyPeriod: time.Hour, ExecImage: execImage, Revision: revision, Dial: *dial.Load()}
 }
 
 func passWith(t *testing.T, r *tenant.Reconciler, cp *lodiav1alpha1.ControlPlane) error {

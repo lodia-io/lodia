@@ -19,13 +19,13 @@ func TestReleaseImagesTakesEachDigestFromTheRepositoryItNames(t *testing.T) {
 	const (
 		operator = "sha256:" + "1111111111111111111111111111111111111111111111111111111111111111"
 		signer   = "sha256:" + "2222222222222222222222222222222222222222222222222222222222222222"
-		tunnel   = "sha256:" + "3333333333333333333333333333333333333333333333333333333333333333"
+		exec     = "sha256:" + "3333333333333333333333333333333333333333333333333333333333333333"
 		stranger = "sha256:" + "4444444444444444444444444444444444444444444444444444444444444444"
 
 		stale = "stale\n"
 		built = "LODIA_IMAGE=ghcr.io/lodia-io/lodia@" + operator + "\n" +
 			"SIGNER_IMAGE=ghcr.io/lodia-io/lodia-signer@" + signer + "\n" +
-			"TUNNEL_IMAGE=ghcr.io/lodia-io/lodia-tunnel@" + tunnel + "\n"
+			"EXEC_IMAGE=ghcr.io/lodia-io/lodia-exec@" + exec + "\n"
 	)
 	pushed := func(name, digest string) string { return imageRegistry + "/" + name + "@" + digest }
 	tagged := func(name, digest string) string {
@@ -37,15 +37,15 @@ func TestReleaseImagesTakesEachDigestFromTheRepositoryItNames(t *testing.T) {
 		want    string
 		wantErr string
 	}{
-		{name: "in the order of the arguments", printed: []string{pushed("lodia", operator), pushed("lodia-signer", signer), pushed("lodia-tunnel", tunnel)}, want: built},
-		{name: "in another order", printed: []string{pushed("lodia-tunnel", tunnel), pushed("lodia", operator), pushed("lodia-signer", signer)}, want: built},
-		{name: "in the order of a map, with the tag ko puts on an image it does not push", printed: []string{tagged("lodia-signer", signer), tagged("lodia-tunnel", tunnel), tagged("lodia", operator)}, want: built},
-		{name: "with a line of another repository", printed: []string{pushed("lodia", operator), pushed("lodia-signer", signer), pushed("lodia-tunnel", tunnel), pushed("lodia-other", stranger)}, want: built},
-		{name: "without the signer", printed: []string{pushed("lodia", operator), pushed("lodia-tunnel", tunnel)}, wantErr: "ko printed [] for ghcr.io/lodia-io/lodia-signer"},
-		{name: "without the operator, beside two repositories that start with its name", printed: []string{pushed("lodia-signer", signer), pushed("lodia-tunnel", tunnel)}, wantErr: "ko printed [] for ghcr.io/lodia-io/lodia,"},
-		{name: "with the tunnel twice at two digests", printed: []string{pushed("lodia", operator), pushed("lodia-signer", signer), pushed("lodia-tunnel", tunnel), pushed("lodia-tunnel", stranger)}, wantErr: "for ghcr.io/lodia-io/lodia-tunnel, want one digest"},
-		{name: "with the tunnel twice at one digest", printed: []string{pushed("lodia", operator), pushed("lodia-signer", signer), pushed("lodia-tunnel", tunnel), pushed("lodia-tunnel", tunnel)}, wantErr: "for ghcr.io/lodia-io/lodia-tunnel, want one digest"},
-		{name: "with a digest that is not a sha256", printed: []string{pushed("lodia", operator), pushed("lodia-signer", "sha256:abc"), pushed("lodia-tunnel", tunnel)}, wantErr: "ko printed [sha256:abc] for ghcr.io/lodia-io/lodia-signer"},
+		{name: "in the order of the arguments", printed: []string{pushed("lodia", operator), pushed("lodia-signer", signer), pushed("lodia-exec", exec)}, want: built},
+		{name: "in another order", printed: []string{pushed("lodia-exec", exec), pushed("lodia", operator), pushed("lodia-signer", signer)}, want: built},
+		{name: "in the order of a map, with the tag ko puts on an image it does not push", printed: []string{tagged("lodia-signer", signer), tagged("lodia-exec", exec), tagged("lodia", operator)}, want: built},
+		{name: "with a line of another repository", printed: []string{pushed("lodia", operator), pushed("lodia-signer", signer), pushed("lodia-exec", exec), pushed("lodia-other", stranger)}, want: built},
+		{name: "without the signer", printed: []string{pushed("lodia", operator), pushed("lodia-exec", exec)}, wantErr: "ko printed [] for ghcr.io/lodia-io/lodia-signer"},
+		{name: "without the operator, beside two repositories that start with its name", printed: []string{pushed("lodia-signer", signer), pushed("lodia-exec", exec)}, wantErr: "ko printed [] for ghcr.io/lodia-io/lodia,"},
+		{name: "with lodia-exec twice at two digests", printed: []string{pushed("lodia", operator), pushed("lodia-signer", signer), pushed("lodia-exec", exec), pushed("lodia-exec", stranger)}, wantErr: "for ghcr.io/lodia-io/lodia-exec, want one digest"},
+		{name: "with lodia-exec twice at one digest", printed: []string{pushed("lodia", operator), pushed("lodia-signer", signer), pushed("lodia-exec", exec), pushed("lodia-exec", exec)}, wantErr: "for ghcr.io/lodia-io/lodia-exec, want one digest"},
+		{name: "with a digest that is not a sha256", printed: []string{pushed("lodia", operator), pushed("lodia-signer", "sha256:abc"), pushed("lodia-exec", exec)}, wantErr: "ko printed [sha256:abc] for ghcr.io/lodia-io/lodia-signer"},
 		{name: "with nothing", wantErr: "ko printed [] for ghcr.io/lodia-io/lodia,"},
 	}
 	for _, tt := range tests {
@@ -83,7 +83,7 @@ func TestReleaseImagesBuildsTwoPlatformsTaggedWithTheVersionWithoutItsV(t *testi
 	printed := lines(references[0], references[1], references[2])
 	box := newToolbox(t, map[string]string{"ko": koTool})
 	out := box.write("ko-out", printed)
-	const build = "ko build --push=%s --base-import-paths --platform=linux/amd64,linux/arm64 --tags=" + releaseVersion + " ./cmd/lodia ./cmd/lodia-signer ./cmd/lodia-tunnel"
+	const build = "ko build --push=%s --base-import-paths --platform=linux/amd64,linux/arm64 --tags=" + releaseVersion + " ./cmd/lodia ./cmd/lodia-signer ./cmd/lodia-exec"
 	for _, tt := range []struct {
 		name string
 		args []string

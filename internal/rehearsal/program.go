@@ -7,7 +7,6 @@ package rehearsal
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,6 +14,8 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"go.lodia.io/lodia/internal/selfcopy"
 )
 
 // The ends of the program, which the Job's pod failure policy and its answer read.
@@ -67,7 +68,7 @@ func (p program) run(ctx context.Context, args []string) int {
 		if len(args) != 2 {
 			return p.end(exitNoAnswer, usage)
 		}
-		if err := install(args[1]); err != nil {
+		if err := selfcopy.To(args[1]); err != nil {
 			return p.end(exitNoAnswer, err.Error())
 		}
 		return 0
@@ -93,23 +94,4 @@ func (p program) end(code int, words string) int {
 		_, _ = fmt.Fprintf(p.stderr, "write the termination message: %v\n", err)
 	}
 	return code
-}
-
-// install copies the running binary to where the containers of the other images run it.
-func install(path string) error {
-	self, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	in, err := os.Open(self)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = in.Close() }()
-	out, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755) //nolint:gosec // G302: the copy is a program that the other containers run
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(out, in)
-	return errors.Join(err, out.Close())
 }

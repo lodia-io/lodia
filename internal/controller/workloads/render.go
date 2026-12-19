@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"maps"
 	"net"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,10 +59,14 @@ const (
 	// requestTimeout is kube-apiserver's default --request-timeout
 	// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/staging/src/k8s.io/apiserver/pkg/server/config.go#L453).
 	requestTimeout = time.Minute
+	// schedulerWait leaves a minute of the startup probe's four to spare.
+	// kube-scheduler itself spends one on two reads of 30 s before it serves, when its API server drops every packet.
+	schedulerWait = 2 * time.Minute
 
 	restartHashAnnotation = "lodia.io/restart-hash"
 	signerSocket          = "/run/signer/signer.sock"
 	konnectivitySocket    = "/run/konnectivity/konnectivity-server.socket"
+	waitBinary            = "/run/lodia/lodia-exec"
 	egressFile            = "egress-selector.yaml"
 	authenticationFile    = "authentication-config.yaml"
 	auditPolicyFile       = "audit-policy.json"
@@ -349,7 +354,7 @@ type rendering struct {
 	cp          *lodiav1alpha1.ControlPlane
 	images      versions.Images
 	signerImage string
-	tunnelImage string
+	execImage   string
 	revision    string
 	endpoint    *lodiav1alpha1.EndpointStatus
 	etcd        []lodiav1alpha1.HostPort
@@ -557,17 +562,13 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		Containers:                    []corev1.Container{container},
 		Volumes:                       volumes,
 		TerminationGracePeriodSeconds: new(int64((shutdownDelay + requestTimeout + konnectivityGrace + 5*time.Second) / time.Second)),
-		// Go's resolver waits 5 s for a lost DNS query
-		// (https://github.com/golang/go/blob/go1.27.4/src/net/dnsconfig_unix.go#L22),
-		// longer than the gate's konnectivitygate.Silence.
-		DNSConfig: &corev1.PodDNSConfig{Options: []corev1.PodDNSConfigOption{{Name: "timeout", Value: new("1")}, {Name: "attempts", Value: new("3")}}},
 	})
 }
 
 func (r rendering) gate() corev1.Container {
 	return corev1.Container{
 		Name:  "konnectivity-gate",
-		Image: r.tunnelImage,
+		Image: r.execImage,
 		Args: []string{
 			"gate",
 			"--kubeconfig=/etc/lodia/konnectivity-kubeconfig/" + lodiav1alpha1.KubeconfigKey,
@@ -583,7 +584,7 @@ func (r rendering) gate() corev1.Container {
 func (r rendering) audit() corev1.Container {
 	return corev1.Container{
 		Name:          lodiav1alpha1.AuditContainer,
-		Image:         r.tunnelImage,
+		Image:         r.execImage,
 		RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
 		Args:          []string{"audit", "--file=" + auditLogDir + "/audit.log", "--position=" + auditLogDir + "/position.json"},
 		// Its log is the tenant's events, so its error goes into the termination file.
@@ -598,7 +599,7 @@ func (r rendering) tunnel(gateway lodiav1alpha1.GatewayEndpoint) corev1.Containe
 	health := corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(tunnelHealthPort)}}
 	return corev1.Container{
 		Name:          "lodia-tunnel",
-		Image:         r.tunnelImage,
+		Image:         r.execImage,
 		RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
 		Args: []string{
 			"serve",
@@ -702,10 +703,28 @@ func (r rendering) scheduler() *appsv1.Deployment {
 		Resources:                r.resources(scheduler, settings.Resources),
 		VolumeMounts:             mounts("kubeconfig", "config"),
 	}
+	// Its informers retry at growing intervals, of up to a minute
+	// (https://github.com/kubernetes/client-go/blob/v0.38.0/tools/cache/reflector.go#L57-L68),
+	// so one that starts before the API server is ready long after it.
+	// An init container would hold the first start alone, and the scheduler exits whenever it loses its Lease.
+	container.Command = slices.Concat([]string{waitBinary, "wait", "--kubeconfig=" + kubeconfig, "--for=" + schedulerWait.String(), "--"}, container.Command)
+	program := corev1.VolumeMount{Name: "lodia-exec", MountPath: path.Dir(waitBinary)}
+	install := corev1.Container{
+		Name:                     "install",
+		Image:                    r.execImage,
+		Args:                     []string{"install", waitBinary},
+		TerminationMessagePolicy: messagePolicy("install"),
+		Resources:                container.Resources,
+		VolumeMounts:             []corev1.VolumeMount{program},
+	}
+	program.ReadOnly = true
+	container.VolumeMounts = append(container.VolumeMounts, program)
 	return r.deployment(scheduler, defaultReplicas(cp), corev1.PodSpec{
-		Containers: []corev1.Container{container},
+		InitContainers: []corev1.Container{install},
+		Containers:     []corev1.Container{container},
 		Volumes: append(secretVolumes(cp.Name, map[string]lodiav1alpha1.Secret{"kubeconfig": lodiav1alpha1.SchedulerKubeconfigSecret}),
-			configMapVolume("config", cp.Name+"-scheduler-config")),
+			configMapVolume("config", cp.Name+"-scheduler-config"),
+			corev1.Volume{Name: program.Name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}),
 	})
 }
 
@@ -717,27 +736,36 @@ func (r rendering) deployment(component string, replicas int32, pod corev1.PodSp
 	// The components never talk to the management cluster.
 	pod.AutomountServiceAccountToken = new(false)
 	pod.EnableServiceLinks = new(false)
+	// Go's resolver waits 5 s for a lost DNS query
+	// (https://github.com/golang/go/blob/go1.27.4/src/net/dnsconfig_unix.go#L22),
+	// longer than the gate's konnectivitygate.Silence and as long as a dial of the scheduler's wait.
+	pod.DNSConfig = &corev1.PodDNSConfig{Options: []corev1.PodDNSConfigOption{{Name: "timeout", Value: new("1")}, {Name: "attempts", Value: new("3")}}}
 	if p := cp.Spec.Placement; p != nil {
 		pod.NodeSelector, pod.Tolerations, pod.PriorityClassName = p.PodNodeSelector(), p.PodTolerations(), p.PriorityClassName
 	}
 	if ha := cp.Spec.HighAvailability; ha != (lodiav1alpha1.HighAvailability{}) {
 		pod.TopologySpreadConstraints = spread(ha.FailureTolerance, labels, replicas)
 	}
-	template := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: pod}
+	template := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: map[string]string{}}, Spec: pod}
 	if hash, ok := r.hashes[component]; ok {
-		template.Annotations = map[string]string{restartHashAnnotation: hash}
+		template.Annotations[restartHashAnnotation] = hash
+	}
+	var emptyDirs []string
+	for _, v := range pod.Volumes {
+		if v.EmptyDir != nil {
+			emptyDirs = append(emptyDirs, v.Name)
+		}
+	}
+	// Without it cluster-autoscaler keeps the node of a pod with an emptyDir
+	// (https://github.com/kubernetes/autoscaler/blob/master/cluster-autoscaler/FAQ.md).
+	if len(emptyDirs) > 0 {
+		template.Annotations["cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes"] = strings.Join(emptyDirs, ",")
 	}
 	// @todo: stop this roll for a member restored from snapshots once etcd-backup-restore restores with RevisionBump and MarkCompacted; a member that starts empty keeps it (todo.md).
 	if detectionTime := rollsFor(cp, component); detectionTime != nil {
-		if template.Annotations == nil {
-			template.Annotations = map[string]string{}
-		}
 		template.Annotations[lodiav1alpha1.MemberRestoreDetectionTimeAnnotation] = annotated(*detectionTime)
 	}
 	if component == apiServer && r.reduction != nil {
-		if template.Annotations == nil {
-			template.Annotations = map[string]string{}
-		}
 		template.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] = annotated(*r.reduction)
 	}
 	d := &appsv1.Deployment{
@@ -939,25 +967,26 @@ func command(binary string, flags map[string]string, repeated map[string][]strin
 }
 
 // The probes are kubeadm's
-// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/cmd/kubeadm/app/util/staticpod/utils.go#L255-L296, https://github.com/kubernetes/kubernetes/blob/v1.37.1/cmd/kubeadm/app/phases/controlplane/manifests.go#L67-L107).
-// The 24 failures of the startup probe, ten seconds apart, are its default four minutes for a component to come up.
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/cmd/kubeadm/app/util/staticpod/utils.go#L255-L296, https://github.com/kubernetes/kubernetes/blob/v1.37.1/cmd/kubeadm/app/phases/controlplane/manifests.go#L67-L107),
+// but the startup probe asks every second, where kubeadm's waits ten and asks every ten.
+// Its 240 failures are kubeadm's four minutes for a component that refuses the probe, and an hour for one that lets each run into its timeout.
 func livenessProbe(path string, port intstr.IntOrString) *corev1.Probe {
-	return httpsProbe(path, port, 10, 15, 8, 10)
+	return httpsProbe(path, port, 10, 8, 10)
 }
 
 func readinessProbe(path string, port intstr.IntOrString) *corev1.Probe {
-	return httpsProbe(path, port, 0, 15, 3, 1)
+	return httpsProbe(path, port, 0, 3, 1)
 }
 
 func startupProbe(path string, port intstr.IntOrString) *corev1.Probe {
-	return httpsProbe(path, port, 10, 15, 24, 10)
+	return httpsProbe(path, port, 0, 240, 1)
 }
 
-func httpsProbe(path string, port intstr.IntOrString, initialDelay, timeout, failures, period int32) *corev1.Probe {
+func httpsProbe(path string, port intstr.IntOrString, initialDelay, failures, period int32) *corev1.Probe {
 	return &corev1.Probe{
 		ProbeHandler:        corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Scheme: corev1.URISchemeHTTPS, Path: path, Port: port}},
 		InitialDelaySeconds: initialDelay,
-		TimeoutSeconds:      timeout,
+		TimeoutSeconds:      15,
 		FailureThreshold:    failures,
 		PeriodSeconds:       period,
 	}

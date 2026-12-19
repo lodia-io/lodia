@@ -162,7 +162,7 @@ type Inputs struct {
 	Version             string
 	OperatorImage       string
 	SignerImage         string
-	TunnelImage         string
+	ExecImage           string
 	EtcdDruidVersion    string
 	EtcdDruidNamespace  string
 	EtcdDruidDeployment string
@@ -238,11 +238,11 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 		},
 		sampler:   &datastore.SampleReconciler{Cache: mgr.GetCache(), Reader: mgr.GetAPIReader(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
 		lifecycle: newLifecycle(mgr.GetClient(), mgr.GetAPIReader(), in.Config, in.EtcdDruidStatusSync, revision),
-		tenant:    &tenant.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: secrets, ApplyPeriod: 10 * time.Minute, TunnelImage: in.TunnelImage, Revision: revision, Dial: in.Dial},
+		tenant:    &tenant.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: secrets, ApplyPeriod: 10 * time.Minute, ExecImage: in.ExecImage, Revision: revision, Dial: in.Dial},
 		health:    newHealth(mgr.GetClient(), mgr.GetAPIReader(), secrets, in.Config.Health),
 		nodes:     newNodes(mgr.GetClient(), mgr.GetAPIReader(), secrets, in.Config.Health),
 		workloads: &workloads.Reconciler{
-			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), SignerImage: in.SignerImage, TunnelImage: in.TunnelImage, GatewayAPI: in.Served.GatewayAPI, BackendTrafficPolicy: in.Served.BackendTrafficPolicy,
+			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), SignerImage: in.SignerImage, ExecImage: in.ExecImage, GatewayAPI: in.Served.GatewayAPI, BackendTrafficPolicy: in.Served.BackendTrafficPolicy,
 			Revision: revision, Network: in.Config.Network, Resources: in.Config.Defaults.Resources,
 			DiscoveryURL: in.Config.Discovery.URL, DiscoveryNamespace: in.Config.Discovery.Namespace, Secrets: secrets,
 		},

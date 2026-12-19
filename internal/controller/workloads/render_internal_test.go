@@ -107,10 +107,10 @@ func TestTheRenderIsPinned(t *testing.T) {
 			cp:          cp,
 			images:      images,
 			signerImage: "registry.example/lodia-signer:test",
-			tunnelImage: "registry.example/lodia-tunnel:test",
+			execImage:   "registry.example/lodia-exec:test",
 			revision:    "v0.0.0-test+golden",
 			endpoint:    &c.status,
-			etcd:        []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team-a.svc", Port: 2379}},
+			etcd:        []lodiav1alpha1.HostPort{{Host: "dev-etcd-client", Port: 2379}},
 			hashes:      map[string]string{apiServer: "api-hash", controllerManager: "cm-hash", scheduler: "scheduler-hash"},
 			defaults:    chartDefaults(t),
 			issuers:     []string{defaultURL},
@@ -180,7 +180,7 @@ func TestEveryContainerOfEveryPodRunsRestrictedOnAReadOnlyRoot(t *testing.T) {
 			}
 		}
 	}
-	if want := 6 + 1 + 1 + 5; containers != want {
+	if want := 6 + 1 + 2 + 5; containers != want {
 		t.Errorf("the pods hold %d containers, want %d", containers, want)
 	}
 }
@@ -213,7 +213,7 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 			}
 		}
 	}
-	if want := []string{"audit", "konnectivity-gate", "konnectivity-server", "kube-apiserver", "kube-controller-manager", "kube-scheduler", "lodia-signer", "lodia-tunnel"}; !slices.Equal(slices.Sorted(maps.Keys(seen)), want) {
+	if want := []string{"audit", "install", "konnectivity-gate", "konnectivity-server", "kube-apiserver", "kube-controller-manager", "kube-scheduler", "lodia-signer", "lodia-tunnel"}; !slices.Equal(slices.Sorted(maps.Keys(seen)), want) {
 		t.Errorf("the Deployments hold %v, want %v", slices.Sorted(maps.Keys(seen)), want)
 	}
 }
@@ -282,7 +282,7 @@ func TestEachConfigMapRollsTheComponentThatMountsItAndNoOther(t *testing.T) {
 		}
 	}
 	mounted := map[string][]string{}
-	for _, d := range (rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, etcd: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team.svc", Port: 2379}}, issuers: []string{defaultURL}}).deployments() {
+	for _, d := range (rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, etcd: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client", Port: 2379}}, issuers: []string{defaultURL}}).deployments() {
 		for _, v := range d.Spec.Template.Spec.Volumes {
 			if v.ConfigMap != nil {
 				mounted[v.ConfigMap.Name] = append(mounted[v.ConfigMap.Name], d.Labels[lodiav1alpha1.ComponentLabel])
@@ -383,8 +383,12 @@ func TestTheSchedulerReadsItsFileAndItsKubeconfigWhereItsPodsMountThemAndTakesNo
 			t.Errorf("kube-scheduler runs %v, while the pods mount its file at %q", command, configDir)
 		}
 	}
-	if i := slices.IndexFunc(pod.Containers[0].Command, func(arg string) bool { return strings.HasPrefix(arg, "--kubeconfig=") }); i >= 0 {
-		t.Errorf("kube-scheduler runs %s, which it ignores beside --config", pod.Containers[0].Command[i])
+	wait, command, _ := strings.Cut(strings.Join(pod.Containers[0].Command, " "), " -- ")
+	if !strings.Contains(wait, " wait --kubeconfig="+kubeconfigDir+"/"+lodiav1alpha1.KubeconfigKey+" ") {
+		t.Errorf("the scheduler waits by %q, while the pods mount its kubeconfig at %q", wait, kubeconfigDir)
+	}
+	if strings.Contains(command, " --kubeconfig=") {
+		t.Errorf("kube-scheduler runs %q, whose --kubeconfig it ignores beside --config", command)
 	}
 }
 
@@ -425,7 +429,7 @@ func TestAnExtraArgumentNeverReplacesAFlagLodiaSets(t *testing.T) {
 			ControllerManager: &lodiav1alpha1.Component{ExtraArgs: []lodiav1alpha1.Arg{{Name: "leader-elect", Value: new(lodiav1alpha1.FlagValue("false"))}, {Name: "node-monitor-grace-period", Value: new(lodiav1alpha1.FlagValue("40s"))}, {Name: "controllers", Value: new(lodiav1alpha1.FlagValue("-ttl-controller"))}}},
 		},
 	}
-	r := rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, etcd: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team.svc", Port: 2379}}, issuers: []string{defaultURL}}
+	r := rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, etcd: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client", Port: 2379}}, issuers: []string{defaultURL}}
 	for component, want := range map[string][]string{
 		"kube-apiserver":          {"--endpoint-reconciler-type=none", "--shutdown-delay-duration=0s", "--enable-admission-plugins=NodeRestriction,PodSecurity", "--event-ttl=2h"},
 		"kube-controller-manager": {"--leader-elect=true", "--node-monitor-grace-period=60s", "--controllers=*,bootstrap-signer-controller,token-cleaner-controller,-ttl-controller"},
@@ -457,7 +461,7 @@ func TestTheControllerManagerSignsForTheLifetimeExtraArgsGivesElseForLodias(t *t
 				ControllerManager: &lodiav1alpha1.Component{ExtraArgs: c.args},
 			},
 		}
-		r := rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, etcd: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team.svc", Port: 2379}}, issuers: []string{defaultURL}}
+		r := rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, etcd: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client", Port: 2379}}, issuers: []string{defaultURL}}
 		var got []string
 		for _, flag := range r.controllerManager().Spec.Template.Spec.Containers[0].Command {
 			if strings.HasPrefix(flag, "--cluster-signing-duration") {
@@ -485,7 +489,7 @@ func TestExtraArgumentsRenderInTheOrderOfTheirNamesWhateverTheirOrderInTheList(t
 				APIServer:  &lodiav1alpha1.APIServer{ExtraArgs: args},
 			},
 		}
-		r := rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, etcd: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team.svc", Port: 2379}}, issuers: []string{defaultURL}}
+		r := rendering{cp: cp, endpoint: &lodiav1alpha1.EndpointStatus{}, etcd: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client", Port: 2379}}, issuers: []string{defaultURL}}
 		return r.apiServer().Spec.Template.Spec.Containers[0].Command
 	}
 	given := command(args)

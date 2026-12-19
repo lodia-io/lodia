@@ -26,7 +26,7 @@ func revisionInputs() operator.Inputs {
 	return operator.Inputs{
 		Version:            "v1.2.3",
 		SignerImage:        "registry.example/lodia-signer:v1.2.3",
-		TunnelImage:        "registry.example/lodia-tunnel:v1.2.3",
+		ExecImage:          "registry.example/lodia-exec:v1.2.3",
 		EtcdDruidVersion:   "v0.39.2@sha256:8b6313f529cfd1539dbd372756a9ca930ed95aeb5a672864d51ab7ebcfe145db",
 		EtcdDruidNamespace: "lodia-system",
 		OperatorNamespace:  "lodia-system",
@@ -73,7 +73,7 @@ func TestTheRevisionChangesWithEachInputAndWithTheVersion(t *testing.T) {
 		change func(*operator.Inputs)
 	}{
 		{"the signer image", func(in *operator.Inputs) { in.SignerImage += "x" }},
-		{"the tunnel image", func(in *operator.Inputs) { in.TunnelImage += "x" }},
+		{"the lodia-exec image", func(in *operator.Inputs) { in.ExecImage += "x" }},
 		{"etcd-druid's version", func(in *operator.Inputs) { in.EtcdDruidVersion += "x" }},
 		{"etcd-druid's namespace", func(in *operator.Inputs) { in.EtcdDruidNamespace += "x" }},
 		{"the operator's namespace", func(in *operator.Inputs) { in.OperatorNamespace += "x" }},
@@ -132,7 +132,7 @@ func TestEqualNetworkSectionsGiveOneRevision(t *testing.T) {
 
 func TestTheDigestTellsWhereOneInputEndsAndTheNextBegins(t *testing.T) {
 	inputs := func(in *operator.Inputs) []*string {
-		return []*string{&in.SignerImage, &in.TunnelImage, &in.EtcdDruidVersion, &in.EtcdDruidNamespace, &in.OperatorNamespace}
+		return []*string{&in.SignerImage, &in.ExecImage, &in.EtcdDruidVersion, &in.EtcdDruidNamespace, &in.OperatorNamespace}
 	}
 	for i := range len(inputs(&operator.Inputs{})) - 1 {
 		in := revisionInputs()

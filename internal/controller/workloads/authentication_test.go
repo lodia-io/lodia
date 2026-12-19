@@ -382,7 +382,7 @@ func TestAHeldPassValidatesTheFieldWithWhatTheFileItKeepsServes(t *testing.T) {
 					},
 				})
 				granted := &workloads.Reconciler{
-					Client: stopped, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Resources: resources, Revision: next,
+					Client: stopped, Reader: k8s, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: next,
 					DiscoveryURL: moved, DiscoveryNamespace: discoveryNamespace, Secrets: k8s,
 				}
 				if _, err := granted.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil {

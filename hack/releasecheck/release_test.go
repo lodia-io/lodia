@@ -43,7 +43,7 @@ const (
 const (
 	imagesEnv = "LODIA_IMAGE=ghcr.io/lodia-io/lodia@sha256:" + digestA + "\n" +
 		"SIGNER_IMAGE=ghcr.io/lodia-io/lodia-signer@sha256:" + digestB + "\n" +
-		"TUNNEL_IMAGE=ghcr.io/lodia-io/lodia-tunnel@sha256:" + digestC + "\n"
+		"EXEC_IMAGE=ghcr.io/lodia-io/lodia-exec@sha256:" + digestC + "\n"
 	chartEnv = "CHART_IMAGE=ghcr.io/lodia-io/charts/lodia@sha256:" + digestD + "\n"
 
 	digestA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -55,7 +55,7 @@ const (
 var references = []string{
 	"ghcr.io/lodia-io/lodia@sha256:" + digestA,
 	"ghcr.io/lodia-io/lodia-signer@sha256:" + digestB,
-	"ghcr.io/lodia-io/lodia-tunnel@sha256:" + digestC,
+	"ghcr.io/lodia-io/lodia-exec@sha256:" + digestC,
 	"ghcr.io/lodia-io/charts/lodia@sha256:" + digestD,
 }
 

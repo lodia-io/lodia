@@ -229,7 +229,7 @@ func TestAReleaseBetweenTheTwoStepsIsGrantedAtOnceOnceNoOlderReplicaIsLeft(t *te
 	})
 	passOf(t, operatorAt(unpaused(), revision), cp)
 	applyStatus(t, cp, "test/datastore", map[string]any{"datastore": map[string]any{
-		"etcdServers":     []any{map[string]any{"host": "dev-etcd-client." + cp.Namespace + ".svc", "port": int64(2379)}},
+		"etcdServers":     []any{map[string]any{"host": "dev-etcd-client", "port": int64(2379)}},
 		"desiredReplicas": int64(1), "readyReplicas": int64(1), "updatedReplicas": int64(1),
 	}})
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))

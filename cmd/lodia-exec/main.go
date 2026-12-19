@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Command lodia-tunnel is several small programs in one image.
+// Command lodia-exec is several small programs in one image.
 // The modes serve, addr, proxy and probe are the way of a tenant's pods to their API (docs/decisions/apiserver-proxy.md).
 // The gate waits for konnectivity's agents
 // (docs/decisions/konnectivity.md),
@@ -9,6 +9,7 @@
 // (docs/decisions/audit.md),
 // and discovery serves the public discovery
 // (docs/decisions/public-discovery.md).
+// Through install and wait each start of kube-scheduler waits for its API server (docs/decisions/component-per-deployment.md).
 package main
 
 import (
@@ -22,10 +23,13 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"os/exec"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -33,19 +37,29 @@ import (
 	"go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/discoveryserver"
 	"go.lodia.io/lodia/internal/konnectivitygate"
+	"go.lodia.io/lodia/internal/selfcopy"
 	"go.lodia.io/lodia/internal/tenantclient"
 	"go.lodia.io/lodia/internal/tunnel"
 )
 
-const usage = "usage: lodia-tunnel serve|addr|proxy|probe|gate|audit|discovery [flags]"
+const usage = "usage: lodia-exec serve|addr|proxy|probe|gate|install|wait|audit|discovery [flags]"
 
 const (
 	exitFailed = 1
 	exitUsage  = 2
 )
 
+const (
+	waitEvery       = 500 * time.Millisecond
+	waitDialTimeout = 5 * time.Second
+	// As long as the API server's own readiness probe gives it.
+	waitTimeout = 15 * time.Second
+)
+
 // terminationLog is the kubelet's default terminationMessagePath.
 var terminationLog = "/dev/termination-log"
+
+var execute = syscall.Exec
 
 func main() {
 	// First of all, since even a panic goes to stderr, which the container runtime logs among the events on stdout.
@@ -75,6 +89,10 @@ func run(args []string, stderr io.Writer) int {
 		return probe(ctx, args[1:], stderr, log)
 	case "gate":
 		return gate(ctx, args[1:], stderr, log)
+	case "install":
+		return install(args[1:], stderr, log)
+	case "wait":
+		return wait(ctx, args[1:], stderr, log)
 	case "audit":
 		return audit(ctx, args[1:], stderr, log)
 	case "discovery":
@@ -198,6 +216,90 @@ func gate(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger
 	defer tenant.Close()
 	(&konnectivitygate.Gate{Metrics: *metrics, HTTP: &http.Client{}, Tenant: tenant, Log: log}).Run(ctx)
 	return 0
+}
+
+// wait runs the command after -- once the API server answers, and without an answer once --for has passed.
+func wait(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger) int {
+	var command []string
+	if i := slices.Index(args, "--"); i >= 0 {
+		args, command = args[:i], args[i+1:]
+	}
+	flags := newFlags("wait", stderr)
+	kubeconfig := flags.String("kubeconfig", "", "The kubeconfig of the component that waits, which names its certificate files relative to itself. Required.")
+	most := flags.Duration("for", 0, "How long to wait at most. Required.")
+	if code, done := parse(flags, args); done {
+		return code
+	}
+	switch {
+	case *kubeconfig == "":
+		log.ErrorContext(ctx, "--kubeconfig is required")
+		return exitUsage
+	case *most <= 0:
+		log.ErrorContext(ctx, "--for is required")
+		return exitUsage
+	case len(command) == 0:
+		log.ErrorContext(ctx, "a command after -- is required")
+		return exitUsage
+	}
+	path, err := exec.LookPath(command[0])
+	if err != nil {
+		return finish(log, err)
+	}
+	untilAnswered(ctx, *kubeconfig, *most, log)
+	if ctx.Err() != nil {
+		return 0
+	}
+	return finish(log, execute(path, command, os.Environ()))
+}
+
+// untilAnswered takes any status for an answer: the API server's Service leads to no replica that is still starting.
+func untilAnswered(ctx context.Context, kubeconfig string, most time.Duration, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(ctx, most)
+	defer cancel()
+	var last string
+	for {
+		err := ask(ctx, kubeconfig)
+		var answered apierrors.APIStatus
+		if err == nil || errors.As(err, &answered) {
+			log.InfoContext(ctx, "the API server answers")
+			return
+		}
+		if err.Error() != last {
+			last = err.Error()
+			log.InfoContext(ctx, "the API server does not answer yet", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			log.InfoContext(ctx, "the wait ends without an answer")
+			return
+		case <-time.After(waitEvery):
+		}
+	}
+}
+
+// ask has a client of its own, since a client reads its files once and PKI may replace the CA between two tries.
+func ask(ctx context.Context, kubeconfig string) error {
+	cfg, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
+	if err != nil {
+		return err
+	}
+	tenant, err := tenantclient.New(cfg, tenantclient.Options{Connections: 1, Timeout: waitDialTimeout})
+	if err != nil {
+		return err
+	}
+	defer tenant.Close()
+	ctx, cancel := context.WithTimeout(ctx, waitTimeout)
+	defer cancel()
+	_, err = tenant.Do(ctx, tenant.Get().AbsPath("/readyz"))
+	return err
+}
+
+func install(args []string, stderr io.Writer, log *slog.Logger) int {
+	if len(args) != 1 {
+		_, _ = fmt.Fprintln(stderr, "usage: lodia-exec install <path>")
+		return exitUsage
+	}
+	return finish(log, selfcopy.To(args[0]))
 }
 
 func audit(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger) int {

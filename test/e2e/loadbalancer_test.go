@@ -508,7 +508,7 @@ func (b *balanced) reach(ctx context.Context, t *testing.T, cfg *envconf.Config,
 	t.Helper()
 	nodeImages = nil
 	if viaProxy {
-		nodeImages = []reference.NamedTagged{tunnelImage(ctx, t, b.access)}
+		nodeImages = []reference.NamedTagged{execImage(ctx, t, b.access)}
 	}
 	b.node = joinOneNode(ctx, t, cfg, k8s, b.key, b.access)
 	want := net.JoinHostPort(inCluster.Host, strconv.Itoa(int(inCluster.Port)))
@@ -527,7 +527,7 @@ func (b *balanced) reach(ctx context.Context, t *testing.T, cfg *envconf.Config,
 			t.Errorf("DaemonSet %s in the tenant, whose pods dial an IP host: %v", apiserverProxy, err)
 		}
 	} else {
-		until(ctx, t, 2*time.Minute, lodiav1alpha1.DefaultAdvertiseAddress+"/32 is on "+b.node+"'s lo, held by lodia-tunnel at port 6443", func(ctx context.Context) error {
+		until(ctx, t, 2*time.Minute, lodiav1alpha1.DefaultAdvertiseAddress+"/32 is on "+b.node+"'s lo, held by lodia-exec at port 6443", func(ctx context.Context) error {
 			if err := onLoopback(ctx, b.node); err != nil {
 				return err
 			}
@@ -535,8 +535,8 @@ func (b *balanced) reach(ctx context.Context, t *testing.T, cfg *envconf.Config,
 			if err != nil {
 				return err
 			}
-			if !strings.Contains(listening, `"lodia-tunnel"`) {
-				return fmt.Errorf("%s is not lodia-tunnel's: %q", want, listening)
+			if !strings.Contains(listening, `"lodia-exec"`) {
+				return fmt.Errorf("%s is not lodia-exec's: %q", want, listening)
 			}
 			return nil
 		})

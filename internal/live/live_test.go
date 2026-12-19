@@ -35,7 +35,7 @@ func held(t *testing.T) (client.Reader, *lodiav1alpha1.ControlPlane) {
 				{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, Message: "the API server's", LastTransitionTime: at},
 			},
 			Datastore: lodiav1alpha1.DatastoreStatus{
-				EtcdServers:  []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team-a.svc", Port: 2379}},
+				EtcdServers:  []lodiav1alpha1.HostPort{{Host: "dev-etcd-client", Port: 2379}},
 				RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(1)), ReadyReplicas: new(int32(1))},
 			},
 			Snapshots: lodiav1alpha1.SnapshotLocation{Provider: "S3", Bucket: "snapshots", Prefix: "team-a/controlplanes/dev"},

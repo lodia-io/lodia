@@ -23,7 +23,7 @@ Decided 2026-12-05.
   If Lodia parsed it, a client could send what the parser refuses, and its event would be dropped.
 - kube-apiserver checks each rule of a policy by its own fields ([validation.go](https://github.com/kubernetes/kubernetes/blob/v1.37.3/staging/src/k8s.io/apiserver/pkg/apis/audit/validation/validation.go)), so a schema can do the same.
   A refusal later would need a condition, and a last valid policy to keep.
-- The copier is one more role of `lodia-tunnel`, an image that every API server pod runs already.
+- The copier is one more role of `lodia-exec`, an image that every API server pod runs already.
 
 ## Rejected
 

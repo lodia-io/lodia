@@ -629,7 +629,7 @@ func TestFinalizerAndEtcdFromClass(t *testing.T) {
 			APIVersion: "lodia.io/v1alpha1", Kind: "ControlPlane", Name: "dev", UID: cp.UID, Controller: new(true), BlockOwnerDeletion: new(true),
 		}}},
 		{"the Etcd → status.datastore", cp.Status.Datastore, lodiav1alpha1.DatastoreStatus{
-			EtcdServers:  []lodiav1alpha1.HostPort{{Host: "dev-etcd-client." + ns + ".svc", Port: 2379}},
+			EtcdServers:  []lodiav1alpha1.HostPort{{Host: "dev-etcd-client", Port: 2379}},
 			ClassRef:     lodiav1alpha1.DatastoreClassStatus{Name: "mapped", DatastoreClassGeneration: lodiav1alpha1.DatastoreClassGeneration{UID: mapped.UID, Generation: 1}},
 			RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(1)), ReadyReplicas: new(int32(0))},
 		}},
@@ -1560,7 +1560,7 @@ func TestDatastoreReadyIsQuorum(t *testing.T) {
 		return nil
 	})
 	if got, want := getControlPlane(t, ns, cp).Status.Datastore, (lodiav1alpha1.DatastoreStatus{
-		EtcdServers:  []lodiav1alpha1.HostPort{{Host: "reported-etcd-client." + ns + ".svc", Port: 2379}},
+		EtcdServers:  []lodiav1alpha1.HostPort{{Host: "reported-etcd-client", Port: 2379}},
 		ClassRef:     lodiav1alpha1.DatastoreClassStatus{Name: "reported", DatastoreClassGeneration: lodiav1alpha1.DatastoreClassGeneration{UID: class.UID, Generation: 1}},
 		RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(1)), ReadyReplicas: new(int32(1)), UpdatedReplicas: new(int32(1))},
 	}); !reflect.DeepEqual(got, want) {

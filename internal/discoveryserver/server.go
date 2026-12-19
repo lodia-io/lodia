@@ -119,7 +119,7 @@ func New(cfg *rest.Config, o Options) (*Server, error) {
 		c.APIPath = apiPath
 		c.GroupVersion = &gv
 		c.NegotiatedSerializer = codecs
-		c.UserAgent = "lodia-tunnel-discovery"
+		c.UserAgent = "lodia-exec-discovery"
 		return rest.RESTClientFor(c)
 	}
 	core, err := client("/api", corev1.SchemeGroupVersion)

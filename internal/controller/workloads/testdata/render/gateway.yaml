@@ -728,6 +728,7 @@ spec:
   template:
     metadata:
       annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: konnectivity-socket,signer-socket
         lodia.io/restart-hash: api-hash
       labels:
         app.kubernetes.io/name: kube-apiserver
@@ -752,7 +753,7 @@ spec:
         - --etcd-cafile=/etc/lodia/etcd-ca/ca.crt
         - --etcd-certfile=/etc/lodia/etcd-client/tls.crt
         - --etcd-keyfile=/etc/lodia/etcd-client/tls.key
-        - --etcd-servers=https://dev-etcd-client.team-a.svc:2379
+        - --etcd-servers=https://dev-etcd-client:2379
         - --feature-gates=UnknownVersionInteroperabilityProxy=false
         - --kubelet-client-certificate=/etc/lodia/kubelet-client/tls.crt
         - --kubelet-client-key=/etc/lodia/kubelet-client/tls.key
@@ -819,13 +820,12 @@ spec:
             - ALL
           readOnlyRootFilesystem: true
         startupProbe:
-          failureThreshold: 24
+          failureThreshold: 240
           httpGet:
             path: /livez
             port: https
             scheme: HTTPS
-          initialDelaySeconds: 10
-          periodSeconds: 10
+          periodSeconds: 1
           timeoutSeconds: 15
         terminationMessagePolicy: File
         volumeMounts:
@@ -985,7 +985,7 @@ spec:
         env:
         - name: GOMEMLIMIT
           value: "483183819"
-        image: registry.example/lodia-tunnel:test
+        image: registry.example/lodia-exec:test
         livenessProbe:
           httpGet:
             path: /healthz
@@ -1030,7 +1030,7 @@ spec:
         env:
         - name: GOMEMLIMIT
           value: "30198987"
-        image: registry.example/lodia-tunnel:test
+        image: registry.example/lodia-exec:test
         name: konnectivity-gate
         resources:
           limits:
@@ -1200,13 +1200,12 @@ spec:
             - ALL
           readOnlyRootFilesystem: true
         startupProbe:
-          failureThreshold: 24
+          failureThreshold: 240
           httpGet:
             path: /healthz
             port: 10257
             scheme: HTTPS
-          initialDelaySeconds: 10
-          periodSeconds: 10
+          periodSeconds: 1
           timeoutSeconds: 15
         terminationMessagePolicy: File
         volumeMounts:
@@ -1225,6 +1224,12 @@ spec:
         - mountPath: /etc/lodia/ca-bundle
           name: ca-bundle
           readOnly: true
+      dnsConfig:
+        options:
+        - name: timeout
+          value: "1"
+        - name: attempts
+          value: "3"
       enableServiceLinks: false
       securityContext:
         runAsGroup: 65532
@@ -1281,6 +1286,7 @@ spec:
   template:
     metadata:
       annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: lodia-exec
         lodia.io/restart-hash: scheduler-hash
       labels:
         app.kubernetes.io/name: kube-scheduler
@@ -1289,6 +1295,11 @@ spec:
       automountServiceAccountToken: false
       containers:
       - command:
+        - /run/lodia/lodia-exec
+        - wait
+        - --kubeconfig=/etc/lodia/kubeconfig/kubeconfig
+        - --for=2m0s
+        - --
         - kube-scheduler
         - --authentication-kubeconfig=/etc/lodia/kubeconfig/kubeconfig
         - --authorization-kubeconfig=/etc/lodia/kubeconfig/kubeconfig
@@ -1333,13 +1344,12 @@ spec:
             - ALL
           readOnlyRootFilesystem: true
         startupProbe:
-          failureThreshold: 24
+          failureThreshold: 240
           httpGet:
             path: /livez
             port: 10259
             scheme: HTTPS
-          initialDelaySeconds: 10
-          periodSeconds: 10
+          periodSeconds: 1
           timeoutSeconds: 15
         terminationMessagePolicy: FallbackToLogsOnError
         volumeMounts:
@@ -1349,7 +1359,41 @@ spec:
         - mountPath: /etc/lodia/config
           name: config
           readOnly: true
+        - mountPath: /run/lodia
+          name: lodia-exec
+          readOnly: true
+      dnsConfig:
+        options:
+        - name: timeout
+          value: "1"
+        - name: attempts
+          value: "3"
       enableServiceLinks: false
+      initContainers:
+      - args:
+        - install
+        - /run/lodia/lodia-exec
+        env:
+        - name: GOMEMLIMIT
+          value: "483183819"
+        image: registry.example/lodia-exec:test
+        name: install
+        resources:
+          limits:
+            memory: 512Mi
+          requests:
+            cpu: 20m
+            memory: 32Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        terminationMessagePolicy: FallbackToLogsOnError
+        volumeMounts:
+        - mountPath: /run/lodia
+          name: lodia-exec
       securityContext:
         runAsGroup: 65532
         runAsNonRoot: true
@@ -1363,4 +1407,6 @@ spec:
       - configMap:
           name: dev-scheduler-config
         name: config
+      - emptyDir: {}
+        name: lodia-exec
 status: {}

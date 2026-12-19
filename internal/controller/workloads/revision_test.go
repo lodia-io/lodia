@@ -49,7 +49,7 @@ func highAvailability(spec *lodiav1alpha1.ControlPlaneSpec) {
 
 func operatorAt(c client.WithWatch, rev string) *workloads.Reconciler {
 	return &workloads.Reconciler{
-		Client: c, Reader: apiReader, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, BackendTrafficPolicy: true, Network: network, Resources: resources, Revision: rev,
+		Client: c, Reader: apiReader, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, BackendTrafficPolicy: true, Network: network, Resources: resources, Revision: rev,
 		DiscoveryNamespace: discoveryNamespace, Secrets: k8s,
 	}
 }
@@ -1054,7 +1054,7 @@ func TestAStampThatDoesNotFitTheFieldIsNotReported(t *testing.T) {
 				return nil
 			},
 		})
-		reconciler := &workloads.Reconciler{Client: edited, Reader: edited, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
+		reconciler := &workloads.Reconciler{Client: edited, Reader: edited, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
 		if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 			t.Fatal(err)
 		}

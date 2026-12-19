@@ -1055,7 +1055,13 @@ func (r *Reconciler) kubeconfig(ctx context.Context, t *tenant, k kubeconfig) er
 	if err != nil {
 		return err
 	}
-	rendered, err := certs.Kubeconfig(t.cp.Name, lodiav1alpha1.APIServerServiceURL(t.cp.Namespace, t.cp.Name), k.user, ca, cert, key, k.embed)
+	server := lodiav1alpha1.APIServerServiceURL(t.cp.Namespace, t.cp.Name)
+	if !k.embed {
+		// A pod of the namespace resolves the Service's bare name with one query and the URL's with three.
+		// Each waits a second for a first nameserver that is dead, and the gate opens after three without an answer.
+		server = "https://" + net.JoinHostPort(lodiav1alpha1.APIServerServiceName(t.cp.Name), strconv.Itoa(lodiav1alpha1.APIServerServicePort))
+	}
+	rendered, err := certs.Kubeconfig(t.cp.Name, server, k.user, ca, cert, key, k.embed)
 	if err != nil {
 		return err
 	}

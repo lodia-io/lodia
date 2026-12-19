@@ -142,7 +142,7 @@ func TestAHeldOrRefusedAPIServerOutranksAReportOutsideTheTable(t *testing.T) {
 		return cp
 	}
 	reconcile := func(cp *lodiav1alpha1.ControlPlane, c client.WithWatch) error {
-		r := &workloads.Reconciler{Client: c, Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
+		r := &workloads.Reconciler{Client: c, Reader: k8s, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
 		_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 		return err
 	}

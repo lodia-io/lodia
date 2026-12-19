@@ -335,7 +335,7 @@ func answeredTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane
 	pause(t, cp)
 	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
 	a := answeringFor(t, cp)
-	return cp, a, &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, ApplyPeriod: time.Hour, TunnelImage: tunnelImage, Revision: revision, Dial: a.dial}
+	return cp, a, &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, ApplyPeriod: time.Hour, ExecImage: execImage, Revision: revision, Dial: a.dial}
 }
 
 const coreDNSDeployment = "/apis/apps/v1/namespaces/kube-system/deployments/coredns"

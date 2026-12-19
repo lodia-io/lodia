@@ -1085,18 +1085,18 @@ spec:
         - --cert-dir=/etc/lodia/client
         - --ca=/etc/lodia/ca
         - --socket=/run/lodia/proxy.sock
-        image: registry.example/lodia-tunnel:test
+        image: registry.example/lodia-exec:test
         livenessProbe:
           exec:
             command:
-            - /ko-app/lodia-tunnel
+            - /ko-app/lodia-exec
             - probe
             - --socket=/run/lodia/proxy.sock
         name: proxy
         readinessProbe:
           exec:
             command:
-            - /ko-app/lodia-tunnel
+            - /ko-app/lodia-exec
             - probe
             - --socket=/run/lodia/proxy.sock
             - --ready
@@ -1131,7 +1131,7 @@ spec:
       - args:
         - addr
         - --address=240.0.0.1
-        image: registry.example/lodia-tunnel:test
+        image: registry.example/lodia-exec:test
         name: addr
         resources:
           requests:
@@ -1151,7 +1151,7 @@ spec:
         startupProbe:
           exec:
             command:
-            - /ko-app/lodia-tunnel
+            - /ko-app/lodia-exec
             - addr
             - --address=240.0.0.1
             - --check

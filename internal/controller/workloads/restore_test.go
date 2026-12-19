@@ -181,7 +181,7 @@ func TestTheReleaseWaitsForAddonsAppliedAtItsGenerationAndHoldsForGood(t *testin
 func TestAControllerManagerScaledByHandIsReleased(t *testing.T) {
 	cp := restored(t, namespace(t), lodiav1alpha1.RestorePending)
 	pause(t, cp)
-	r := &workloads.Reconciler{Client: unpaused(), Reader: k8s, SignerImage: signerImage, TunnelImage: tunnelImage, Network: network, Resources: resources, Revision: revision}
+	r := &workloads.Reconciler{Client: unpaused(), Reader: k8s, SignerImage: signerImage, ExecImage: execImage, Network: network, Resources: resources, Revision: revision}
 	testenv.Eventually(t, func() error {
 		if d := deployment(t, cp, "kube-controller-manager"); *d.Spec.Replicas == 0 {
 			d.Spec.Replicas = new(int32(1))
@@ -313,7 +313,7 @@ func TestAStaleCacheNeverStopsAReleasedControllerManager(t *testing.T) {
 		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
 			return injected
 		},
-	}), SignerImage: signerImage, TunnelImage: tunnelImage, Network: network, Resources: resources, Revision: revision}
+	}), SignerImage: signerImage, ExecImage: execImage, Network: network, Resources: resources, Revision: revision}
 	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !errors.Is(err, injected) {
 		t.Fatalf("a pass that cannot read the controller manager from the server returned %v, want the read's error", err)
 	}
@@ -384,7 +384,7 @@ func setRestore(t *testing.T, cp *lodiav1alpha1.ControlPlane, of lodiav1alpha1.U
 	t.Helper()
 	applyStatus(t, cp, "test/datastore", map[string]any{
 		"datastore": map[string]any{
-			"etcdServers":     []any{map[string]any{"host": "dev-etcd-client." + cp.Namespace + ".svc", "port": int64(2379)}},
+			"etcdServers":     []any{map[string]any{"host": "dev-etcd-client", "port": int64(2379)}},
 			"desiredReplicas": int64(1), "readyReplicas": int64(1),
 		},
 		"restore": map[string]any{

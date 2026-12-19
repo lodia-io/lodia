@@ -63,7 +63,7 @@ type Reconciler struct {
 	Secrets     client.Reader
 	Events      events.EventRecorder
 	ApplyPeriod time.Duration
-	TunnelImage string
+	ExecImage   string
 	// Revision is the running operator's.
 	Revision string
 	// Dial is for tests: envtest has no DNS for the tenant's Service.
@@ -171,7 +171,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	var objects []*unstructured.Unstructured
 	if outside == "" {
-		v.TunnelImage, v.tunnelCert, v.tunnelKey = r.TunnelImage, tunnelClient.Data[corev1.TLSCertKey], tunnelClient.Data[corev1.TLSPrivateKeyKey]
+		v.ExecImage, v.tunnelCert, v.tunnelKey = r.ExecImage, tunnelClient.Data[corev1.TLSCertKey], tunnelClient.Data[corev1.TLSPrivateKeyKey]
 		if objects, err = render(v); err != nil {
 			return ctrl.Result{}, err
 		}

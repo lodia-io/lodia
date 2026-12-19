@@ -125,7 +125,7 @@ func TestGatewayGate(t *testing.T) {
 			if host := cp.Status.Endpoint.APIServer.Host; net.ParseIP(host) != nil {
 				t.Fatalf("status.endpoint.apiServer is the address %s, not a hostname", host)
 			}
-			nodeImages = []reference.NamedTagged{tunnelImage(ctx, t, access)}
+			nodeImages = []reference.NamedTagged{execImage(ctx, t, access)}
 			node = joinOneNode(ctx, t, cfg, k8s, a, access)
 			slice := &discoveryv1.EndpointSlice{}
 			if err := access.client.Get(ctx, client.ObjectKey{Namespace: metav1.NamespaceDefault, Name: "kubernetes"}, slice); err != nil {
@@ -151,8 +151,8 @@ func TestGatewayGate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(listening, `"lodia-tunnel"`) {
-				t.Errorf("on node %s, %s:6443 is not lodia-tunnel's: %q", node, lodiav1alpha1.DefaultAdvertiseAddress, listening)
+			if !strings.Contains(listening, `"lodia-exec"`) {
+				t.Errorf("on node %s, %s:6443 is not lodia-exec's: %q", node, lodiav1alpha1.DefaultAdvertiseAddress, listening)
 			}
 			t.Logf("on node %s: %s", node, strings.TrimSpace(listening))
 			return ctx

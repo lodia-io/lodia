@@ -28,7 +28,7 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "rehearse" {
 		os.Exit(rehearsal.Command(os.Args[2:]))
 	}
-	var metricsAddr, probeAddr, configPath, operatorImage, signerImage, tunnelImage, etcdDruidVersion, etcdDruidNamespace, etcdDruidDeployment, operatorNamespace string
+	var metricsAddr, probeAddr, configPath, operatorImage, signerImage, execImage, etcdDruidVersion, etcdDruidNamespace, etcdDruidDeployment, operatorNamespace string
 	var etcdDruidStatusSync time.Duration
 	var leaderElect bool
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8443", "Address of the metrics endpoint, served over HTTPS behind authentication and authorization.")
@@ -37,7 +37,7 @@ func main() {
 	flag.StringVar(&configPath, "config", "", "Path to the operator's configuration file, YAML; without it the defaults apply.")
 	flag.StringVar(&operatorImage, "operator-image", "", "Image of the operator itself, which a rehearsal of a restore runs; required.")
 	flag.StringVar(&signerImage, "signer-image", "", "Image of lodia-signer, the API server's ServiceAccount token signer; required.")
-	flag.StringVar(&tunnelImage, "tunnel-image", "", "Image of lodia-tunnel, the gate before every API server, its sidecar in gateway mode and apiserver-proxy on the nodes of a gateway tenant and of a loadBalancer tenant without an IP host; required.")
+	flag.StringVar(&execImage, "exec-image", "", "Image of lodia-exec, the gate before every API server, the wait before every scheduler, the API server's sidecar in gateway mode and apiserver-proxy on the nodes of a gateway tenant and of a loadBalancer tenant without an IP host; required.")
 	flag.StringVar(&etcdDruidVersion, "etcd-druid-version", "", "Version of etcd-druid, what follows the repository and its colon in its image, a digest included, which the operator revision covers; required.")
 	flag.StringVar(&etcdDruidNamespace, "etcd-druid-namespace", "", "Namespace etcd-druid runs in, whose etcd-druid pods each etcd's NetworkPolicy admits to the client port and the backup-restore sidecar; required.")
 	flag.DurationVar(&etcdDruidStatusSync, "etcd-druid-status-sync-period", 0, "How often etcd-druid syncs an Etcd's status, its etcdStatusSyncPeriod, which the Datastore controller polls a rollout at and Lifecycle's settling time counts; required.")
@@ -56,8 +56,8 @@ func main() {
 		log.Error(nil, "--signer-image is required")
 		os.Exit(1)
 	}
-	if tunnelImage == "" {
-		log.Error(nil, "--tunnel-image is required")
+	if execImage == "" {
+		log.Error(nil, "--exec-image is required")
 		os.Exit(1)
 	}
 	if etcdDruidVersion == "" {
@@ -132,7 +132,7 @@ func main() {
 		log.Error(err, "create the manager")
 		os.Exit(1)
 	}
-	in := operator.Inputs{Config: config, Version: version, OperatorImage: operatorImage, SignerImage: signerImage, TunnelImage: tunnelImage, EtcdDruidVersion: etcdDruidVersion, EtcdDruidNamespace: etcdDruidNamespace, EtcdDruidDeployment: etcdDruidDeployment, EtcdDruidStatusSync: etcdDruidStatusSync, OperatorNamespace: operatorNamespace, Served: served}
+	in := operator.Inputs{Config: config, Version: version, OperatorImage: operatorImage, SignerImage: signerImage, ExecImage: execImage, EtcdDruidVersion: etcdDruidVersion, EtcdDruidNamespace: etcdDruidNamespace, EtcdDruidDeployment: etcdDruidDeployment, EtcdDruidStatusSync: etcdDruidStatusSync, OperatorNamespace: operatorNamespace, Served: served}
 	sources, err := operator.Setup(mgr, in)
 	if err != nil {
 		log.Error(err, "set up the controllers")

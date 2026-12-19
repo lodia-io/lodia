@@ -91,6 +91,8 @@ type RehearsalReconciler struct {
 type verdictAt struct {
 	key types.NamespacedName
 	at  time.Time
+	// copy is the Pod that the verdict was given on.
+	copy types.UID
 }
 
 func (r *RehearsalReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
@@ -151,6 +153,9 @@ func (r *RehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if pod != nil {
 		if pod.Annotations[versionAnnotation] != version || pod.Annotations[generationAnnotation] != strconv.FormatInt(cp.Generation, 10) {
 			return ctrl.Result{RequeueAfter: copyGrace}, r.deleteCopy(ctx, pod)
+		}
+		if r.judged(cp.UID, pod.UID) {
+			return ctrl.Result{RequeueAfter: rehearseAgain}, r.remove(ctx, cp, pod)
 		}
 		return r.judge(ctx, cp, version, verdict, pod)
 	}
@@ -413,8 +418,15 @@ func quoted(s string) string {
 	return s[:cut] + "…"
 }
 
+// judged is true for a copy whose deletion failed, or that the cache still shows.
+// Judged again without its sweep, it would lose the reason of its verdict.
+func (r *RehearsalReconciler) judged(cp, pod types.UID) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.verdicts[cp].copy == pod
+}
+
 // conclude writes the verdict before it deletes the copy.
-// One whose deletion fails is judged again and deleted on the next pass.
 func (r *RehearsalReconciler) conclude(ctx context.Context, cp *lodiav1alpha1.ControlPlane, version string, pod *corev1.Pod, status metav1.ConditionStatus, reason, message string) (ctrl.Result, error) {
 	if err := r.report(ctx, cp, version, status, reason, message); err != nil {
 		return ctrl.Result{}, err
@@ -423,7 +435,7 @@ func (r *RehearsalReconciler) conclude(ctx context.Context, cp *lodiav1alpha1.Co
 	if r.verdicts == nil {
 		r.verdicts = map[types.UID]verdictAt{}
 	}
-	r.verdicts[cp.UID] = verdictAt{key: client.ObjectKeyFromObject(cp), at: r.Clock.Now()}
+	r.verdicts[cp.UID] = verdictAt{key: client.ObjectKeyFromObject(cp), at: r.Clock.Now(), copy: pod.UID}
 	r.mu.Unlock()
 	if err := r.remove(ctx, cp, pod); err != nil {
 		return ctrl.Result{}, err

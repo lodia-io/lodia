@@ -8,8 +8,8 @@ signerImage:
   tag: ""
   digest: ""
 
-tunnelImage:
-  repository: ghcr.io/lodia-io/lodia-tunnel
+execImage:
+  repository: ghcr.io/lodia-io/lodia-exec
   tag: ""
   digest: ""
 

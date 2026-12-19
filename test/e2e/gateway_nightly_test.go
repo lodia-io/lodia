@@ -84,7 +84,7 @@ func TestGatewayOverhead(t *testing.T) {
 			kubeconfig := requestKubeconfig(ctx, t, k8s, key)
 			throughTheGateway(kubeconfig)
 			access = connect(t, kubeconfig)
-			nodeImages = []reference.NamedTagged{tunnelImage(ctx, t, access)}
+			nodeImages = []reference.NamedTagged{execImage(ctx, t, access)}
 			node = joinOneNode(ctx, t, cfg, k8s, key, access)
 			loadImage(ctx, t, cfg.KubeconfigFile(), node, image)
 			until(ctx, t, 3*time.Minute, "CoreDNS is available", func(ctx context.Context) error {
@@ -266,7 +266,7 @@ func TestGatewayConformance(t *testing.T) {
 			kubeconfig := requestKubeconfig(ctx, t, k8s, key)
 			throughTheGateway(kubeconfig)
 			access = connect(t, kubeconfig)
-			nodeImages = []reference.NamedTagged{tunnelImage(ctx, t, access)}
+			nodeImages = []reference.NamedTagged{execImage(ctx, t, access)}
 			joinNodes(ctx, t, cfg, k8s, key, access, 2)
 			until(ctx, t, 3*time.Minute, "CoreDNS is available", func(ctx context.Context) error {
 				return coreDNSAvailable(ctx, access.client)
