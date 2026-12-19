@@ -736,6 +736,50 @@ func TestAReadyCopyWhoseNodeIsGoneEndsAtItsDeadline(t *testing.T) {
 	}
 }
 
+func TestAVerdictKeepsItsReasonWhileTheCacheStillShowsTheCopy(t *testing.T) {
+	copyServers.refuse.Store(true)
+	t.Cleanup(func() { copyServers.refuse.Store(false) })
+	cp := controlPlaneForRehearsal(t)
+	pause(t, cp)
+	startRehearsal(t, cp)
+	deletions := 0
+	r := newRehearsal()
+	r.Client = interceptor.NewClient(unpaused(), interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if _, ok := obj.(*corev1.Pod); ok {
+				deletions++
+				return nil
+			}
+			return c.Delete(ctx, obj, opts...)
+		},
+	})
+	pass := func() {
+		t.Helper()
+		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var pod *corev1.Pod
+	testenv.Eventually(t, func() error {
+		pass()
+		if pod = copyOf(t, cp); pod == nil {
+			return errors.New("no copy yet")
+		}
+		return nil
+	})
+	t.Cleanup(func() { _ = k8s.Delete(context.Background(), pod, client.GracePeriodSeconds(0)) })
+	setCopy(t, pod, readyCopy())
+	pass()
+	rehearsalClock.offset.Store(int64(20 * time.Minute))
+	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
+	for want := 1; want <= 2; want++ {
+		pass()
+		if c, _ := rehearsed(t, cp); c == nil || c.Reason != lodiav1alpha1.ReasonCopyFailed || !strings.HasSuffix(c.Message, "connection refused") || deletions != want {
+			t.Errorf("after pass %d past the deadline Rehearsed is %+v and the copy was deleted %d times, want the refusal in it and a deletion each pass", want, c, deletions)
+		}
+	}
+}
+
 func keep(t *testing.T, pod *corev1.Pod) {
 	t.Helper()
 	testenv.Eventually(t, func() error {
