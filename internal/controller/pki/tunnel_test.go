@@ -131,8 +131,8 @@ func TestAGatewayControlPlaneGetsTheTunnelsSecrets(t *testing.T) {
 		usages   []x509.ExtKeyUsage
 		lifetime time.Duration
 	}{
-		{"dev-tunnel-serving", cluster, "lodia-tunnel", []string{tunnelHost}, serverAuth, r.LeafLifetime},
-		{"dev-tunnel-client", ca, "lodia-tunnel-client", nil, clientAuth, 90 * day},
+		{"dev-tunnel-serving", cluster, "tunnel", []string{tunnelHost}, serverAuth, r.LeafLifetime},
+		{"dev-tunnel-client", ca, "tunnel-client", nil, clientAuth, 90 * day},
 	} {
 		c := parseTLS(t, secrets[row.name]).Cert
 		if err := certs.Verify(c, row.ca, now.Now()); err != nil {
@@ -278,8 +278,8 @@ func TestATunnelCertificateOfAnotherProfileIsIssuedAgain(t *testing.T) {
 	clientAuth := []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
 	serverAuth := []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
 	both := []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
-	client := certs.Profile{CommonName: "lodia-tunnel-client", Usages: clientAuth}
-	serving := certs.Profile{CommonName: "lodia-tunnel", DNSNames: []string{tunnelHost}, Usages: serverAuth}
+	client := certs.Profile{CommonName: "tunnel-client", Usages: clientAuth}
+	serving := certs.Profile{CommonName: "tunnel", DNSNames: []string{tunnelHost}, Usages: serverAuth}
 	for name, c := range map[string]struct {
 		secret, signer, ca string
 		want, stored       certs.Profile

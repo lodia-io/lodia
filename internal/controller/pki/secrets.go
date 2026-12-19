@@ -440,7 +440,7 @@ func (r *Reconciler) issue(ctx context.Context, t *tenant) error {
 		if err := r.bundle(ctx, t, t.secret(lodiav1alpha1.TunnelCASecret), tunnel.Cert); err != nil {
 			return err
 		}
-		if err := r.tls(ctx, t, t.secret(lodiav1alpha1.TunnelClientSecret), tunnel, certs.Profile{CommonName: "lodia-tunnel-client", Usages: clientAuth}, certs.TunnelClientLifetime); err != nil {
+		if err := r.tls(ctx, t, t.secret(lodiav1alpha1.TunnelClientSecret), tunnel, certs.Profile{CommonName: "tunnel-client", Usages: clientAuth}, certs.TunnelClientLifetime); err != nil {
 			return err
 		}
 	}
@@ -1013,7 +1013,7 @@ func (t *tenant) konnectivityProfile() certs.Profile {
 }
 
 func (t *tenant) tunnelServingProfile() certs.Profile {
-	p := certs.Profile{CommonName: "lodia-tunnel", Usages: serverAuth}
+	p := certs.Profile{CommonName: "tunnel", Usages: serverAuth}
 	p.SAN(t.tunnelHost)
 	return p
 }

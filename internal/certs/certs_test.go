@@ -58,7 +58,7 @@ func TestTheTunnelsClientCertificateRenewsWithThirtyDaysLeft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaf, err := ca.Issue(certs.Profile{CommonName: "lodia-tunnel-client", Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, now, certs.TunnelClientLifetime)
+	leaf, err := ca.Issue(certs.Profile{CommonName: "tunnel-client", Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, now, certs.TunnelClientLifetime)
 	if err != nil {
 		t.Fatal(err)
 	}

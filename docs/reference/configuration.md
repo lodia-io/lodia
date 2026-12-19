@@ -67,7 +67,7 @@ Its pods need the label `gardener.cloud/role: etcd-druid`.
 What you leave out keeps its default, and `null` takes a container's limits away.
 A `ControlPlane` and a `DatastoreClass` can [set their own](../guides/components.md#memory-and-cpu).
 
-The containers are `kube-apiserver`, `kube-controller-manager`, `kube-scheduler`, `konnectivity-server`, `konnectivity-gate`, `lodia-signer`, `lodia-tunnel`, `audit`, `etcd` and `etcd-backup-restore`.
+The containers are `kube-apiserver`, `kube-controller-manager`, `kube-scheduler`, `konnectivity-server`, `konnectivity-gate`, `lodia-signer`, `tunnel`, `audit`, `etcd` and `etcd-backup-restore`.
 The init container `install` of the scheduler takes the figures of `kube-scheduler`.
 
 A CPU limit is refused, since it would slow the component down for nothing.

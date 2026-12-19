@@ -55,7 +55,7 @@ type gatewayFixture struct {
 func leafPair(t *testing.T, ca *certs.Certificate, usages ...x509.ExtKeyUsage) (tls.Certificate, []byte, []byte) {
 	t.Helper()
 	now := time.Now()
-	leaf, err := ca.Issue(certs.Profile{CommonName: "lodia-tunnel-client", IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, Usages: usages}, now, time.Hour)
+	leaf, err := ca.Issue(certs.Profile{CommonName: "tunnel-client", IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, Usages: usages}, now, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

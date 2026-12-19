@@ -130,7 +130,7 @@ func DefaultConfig() Config {
 			lodiav1alpha1.ControllerManagerComponent: figures("50m", "64Mi", "4Gi"),
 			lodiav1alpha1.SchedulerComponent:         figures("20m", "32Mi", "512Mi"),
 			"konnectivity-server":                    figures("20m", "32Mi", "128Mi"),
-			"lodia-tunnel":                           figures("10m", "32Mi", "512Mi"),
+			"tunnel":                                 figures("10m", "32Mi", "512Mi"),
 			"lodia-signer":                           figures("10m", "16Mi", "32Mi"),
 			"konnectivity-gate":                      figures("10m", "16Mi", "32Mi"),
 			lodiav1alpha1.AuditContainer:             {Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("20m"), corev1.ResourceMemory: resource.MustParse("16Mi"), corev1.ResourceEphemeralStorage: resource.MustParse("3Gi")}, Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("32Mi")}},

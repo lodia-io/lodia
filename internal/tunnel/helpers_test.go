@@ -36,7 +36,7 @@ var (
 		CommonName: tunnelHost, DNSNames: []string{tunnelHost}, IPAddresses: []net.IP{loopbackIP},
 		Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
-	clientProfile = certs.Profile{CommonName: "lodia-tunnel-client", Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+	clientProfile = certs.Profile{CommonName: "tunnel-client", Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
 )
 
 func newCA(t *testing.T, name string) *certs.Certificate {
@@ -244,7 +244,7 @@ func (r *runner) await(t *testing.T, what string, ready func() bool) bool {
 
 func socketPath(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "lodia-tunnel-")
+	dir, err := os.MkdirTemp("/tmp", "tunnel-")
 	if err != nil {
 		t.Fatal(err)
 	}

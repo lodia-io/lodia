@@ -991,7 +991,7 @@ spec:
             path: /healthz
             port: 8135
           periodSeconds: 10
-        name: lodia-tunnel
+        name: tunnel
         ports:
         - containerPort: 6444
           name: tunnel

@@ -19,7 +19,7 @@ uid=$(kubectl -n team-a get controlplane "$cluster" -o jsonpath='{.metadata.uid}
 kubectl -n team-a wait controlplane/"$cluster" --for=condition=CertificatesReady --timeout=1m &&
 mkdir -p "$uid" &&
 for s in cakey-cluster cakey-client cakey-front-proxy cakey-etcd cakey-tunnel \
-  cakey-kubeconfig-requests client-ca sa-keys encryption-config; do
+  cakey-kubeconfig-requests kubelet-signer client-ca sa-keys encryption-config; do
   yaml=$(kubectl -n team-a get secret "$cluster-$s" -o yaml --ignore-not-found)
   if [ -n "$yaml" ]; then printf '%s\n' "$yaml" > "$uid/$cluster-$s.yaml"; else echo "not copied: $cluster-$s"; fi
 done
@@ -48,6 +48,7 @@ Encrypt it, and keep it outside the management cluster.
 | `cakey-etcd` | a new one takes its place, and the API is down for a minute or two |
 | `cakey-front-proxy`, `cakey-tunnel` | a new one takes its place |
 | `cakey-kubeconfig-requests` | Lodia makes a new one, and the kubeconfigs already handed out work until they expire |
+| `kubelet-signer` | a new one takes its place after five minutes, as long as `client-ca` is there |
 | `client-ca` | Lodia writes it again, as long as the others are there |
 
 To put them back, see [A CA key is lost](../runbooks/ca-key.md).
