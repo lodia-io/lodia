@@ -410,20 +410,15 @@ func etcdChanged() predicate.Funcs {
 	}}
 }
 
-// readinessInput has to hold what readiness, status.datastore, membersHeld and a request read of an Etcd's status, since a change of anything else brings no pass.
+// readinessInput has to hold what readiness, status.datastore, membersHeld, a restore's snapshot and a request read of an Etcd's status, since a change of anything else brings no pass.
 func readinessInput(etcd *druidv1alpha1.Etcd) string {
 	var b strings.Builder
 	_, kept := keptMember(etcd)
-	fmt.Fprintf(&b, "%d %t %d %d %d %t %q %t;", etcd.Generation, !etcd.DeletionTimestamp.IsZero(), ptr.Deref(etcd.Status.ObservedGeneration, 0),
-		etcd.Spec.Replicas, len(etcd.Status.Members), kept,
+	fmt.Fprintf(&b, "%d %t %d %t %t %t %q %t;", etcd.Generation, !etcd.DeletionTimestamp.IsZero(), ptr.Deref(etcd.Status.ObservedGeneration, 0),
+		kept, etcd.IsReady(), druidv1alpha1.HasScaleOperationCompleted(etcd),
 		etcd.Annotations[lodiav1alpha1.EtcdReconcileRequestedAnnotation], druidv1alpha1.HasReconcileOperationAnnotation(etcd.ObjectMeta))
 	if last := etcd.Status.LastOperation; last != nil {
 		fmt.Fprintf(&b, "%s %s/%s;", last.RunID, last.Type, last.State)
-	}
-	for _, c := range etcd.Status.Conditions {
-		if c.Type != druidv1alpha1.ConditionTypeBackupReady {
-			fmt.Fprintf(&b, "%s=%s/%s;", c.Type, c.Status, c.Reason)
-		}
 	}
 	return b.String()
 }

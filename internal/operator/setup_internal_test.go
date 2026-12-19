@@ -74,8 +74,8 @@ func TestHealthNodesRunOnTheFilesValues(t *testing.T) {
 }
 
 func TestLifecycleRunsOnTheFilesValues(t *testing.T) {
-	if got := newLifecycle(nil, nil, DefaultConfig(), "v1.0.0+0"); got.Settling != 45*time.Second || got.MaxConcurrentRollouts != 5 {
-		t.Errorf("at the defaults Settling = %s and MaxConcurrentRollouts = %d, want 45s and 5", got.Settling, got.MaxConcurrentRollouts)
+	if got := newLifecycle(nil, nil, DefaultConfig(), "v1.0.0+0"); got.Settling != 30*time.Second || got.MaxConcurrentRollouts != 5 {
+		t.Errorf("at the defaults Settling = %s and MaxConcurrentRollouts = %d, want 30s and 5", got.Settling, got.MaxConcurrentRollouts)
 	}
 	cfg := DefaultConfig()
 	cfg.Health.Period = metav1.Duration{Duration: 7 * time.Second}
@@ -83,7 +83,7 @@ func TestLifecycleRunsOnTheFilesValues(t *testing.T) {
 	cfg.Fleet.MaxConcurrentRollouts = 2
 	cfg.Fleet.MaxConcurrentRehearsals = 0
 	got := newLifecycle(nil, nil, cfg, "v1.0.0+0")
-	if want := 4*(7*time.Second+newHealth(nil, nil, nil, cfg.Health).Timeout) + 15*time.Second; got.Settling != want {
+	if want := 4 * (7*time.Second + newHealth(nil, nil, nil, cfg.Health).Timeout); got.Settling != want {
 		t.Errorf("Settling = %s, want %s", got.Settling, want)
 	}
 	if got.MaxConcurrentRollouts != 2 || got.MaxConcurrentRehearsals != 0 || got.Revision != "v1.0.0+0" {

@@ -332,9 +332,9 @@ func newLifecycle(c client.Client, reader client.Reader, cfg Config, revision st
 		Client: c, Reader: reader, Clock: clock.RealClock{}, Revision: revision,
 		MaxConcurrentRollouts:   cfg.Fleet.MaxConcurrentRollouts,
 		MaxConcurrentRehearsals: cfg.Fleet.MaxConcurrentRehearsals,
-		// Longer than Health takes to turn Reachable False, so that a change that breaks a tenant shows before its slot is free
+		// As long as Health takes to turn Reachable False, so that a change that breaks a tenant shows before its slot is free
 		// (docs/decisions/release-by-grant.md).
-		Settling: time.Duration(cfg.Health.FailureThreshold)*(cfg.Health.Period.Duration+healthTimeout) + 15*time.Second,
+		Settling: time.Duration(cfg.Health.FailureThreshold) * (cfg.Health.Period.Duration + healthTimeout),
 	}
 }
 
