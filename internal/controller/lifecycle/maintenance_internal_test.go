@@ -25,7 +25,7 @@ var slotTaken = present.Add(-2 * time.Hour)
 func held(change ...func(*facts)) facts {
 	f := world{spec: "v1.37.1", target: "v1.37.1", revision: revisionA, reports: at("v1.37.1")}.facts()
 	f.revision, f.limit, f.settling = revisionB, 5, settling
-	f.cp.Status.Datastore = lodiav1alpha1.DatastoreStatus{EtcdServers: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team.svc", Port: 2379}}, RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(1)), ReadyReplicas: new(int32(1)), UpdatedReplicas: new(int32(1))}}
+	f.cp.Status.Datastore = lodiav1alpha1.DatastoreStatus{EtcdServers: []lodiav1alpha1.HostPort{{Host: "dev-etcd-client", Port: 2379}}, RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(1)), ReadyReplicas: new(int32(1)), UpdatedReplicas: new(int32(1))}}
 	reported(&f, revisionA)
 	set(&f, metav1.Condition{Type: lodiav1alpha1.ConditionProgressing, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonIdle, ObservedGeneration: 3})
 	set(&f, metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, ObservedGeneration: 3, LastTransitionTime: metav1.NewTime(present.Add(-time.Hour))})

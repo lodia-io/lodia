@@ -319,7 +319,7 @@ func readyForRehearsal(t *testing.T, cp *lodiav1alpha1.ControlPlane) *lodiav1alp
 		"konnectivity": map[string]any{"host": lbAddress, "port": int64(8132)},
 		"inCluster":    map[string]any{"host": "240.0.0.1", "port": int64(6443)},
 	}})
-	setDatastore(t, cp, lodiav1alpha1.HostPort{Host: "dev-etcd-client." + cp.Namespace + ".svc", Port: 2379})
+	setDatastore(t, cp, lodiav1alpha1.HostPort{Host: "dev-etcd-client", Port: 2379})
 	writeKubeconfig(t, cp)
 	return cp
 }
@@ -608,7 +608,7 @@ func TestACopyWaitsForTheTenantsEtcdAndRunsItsDefaultQuotaWhenItNamesNone(t *tes
 		"inCluster":    map[string]any{"host": "240.0.0.1", "port": int64(6443)},
 	}})
 	applyStatus(t, cp, "test/datastore", map[string]any{"datastore": map[string]any{
-		"etcdServers":     []any{map[string]any{"host": "dev-etcd-client." + cp.Namespace + ".svc", "port": int64(2379)}},
+		"etcdServers":     []any{map[string]any{"host": "dev-etcd-client", "port": int64(2379)}},
 		"desiredReplicas": int64(1), "readyReplicas": int64(1),
 	}})
 	writeKubeconfig(t, cp)

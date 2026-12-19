@@ -73,7 +73,7 @@ func reportsOf(t *testing.T, cp *lodiav1alpha1.ControlPlane, revision string) {
 		"components": components,
 		"addons":     map[string]any{"version": "v1.37.1", "operatorRevision": revision},
 		"datastore": map[string]any{
-			"etcdServers":     []any{map[string]any{"host": "dev-etcd-client.team.svc", "port": int64(2379)}},
+			"etcdServers":     []any{map[string]any{"host": "dev-etcd-client", "port": int64(2379)}},
 			"desiredReplicas": int64(1), "readyReplicas": int64(1), "updatedReplicas": int64(1),
 			"operatorRevision": revision,
 		},

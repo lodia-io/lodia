@@ -753,7 +753,7 @@ spec:
         - --etcd-cafile=/etc/lodia/etcd-ca/ca.crt
         - --etcd-certfile=/etc/lodia/etcd-client/tls.crt
         - --etcd-keyfile=/etc/lodia/etcd-client/tls.key
-        - --etcd-servers=https://dev-etcd-client.team-a.svc:2379
+        - --etcd-servers=https://dev-etcd-client:2379
         - --feature-gates=UnknownVersionInteroperabilityProxy=false
         - --kubelet-client-certificate=/etc/lodia/kubelet-client/tls.crt
         - --kubelet-client-key=/etc/lodia/kubelet-client/tls.key

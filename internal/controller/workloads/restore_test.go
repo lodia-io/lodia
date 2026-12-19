@@ -384,7 +384,7 @@ func setRestore(t *testing.T, cp *lodiav1alpha1.ControlPlane, of lodiav1alpha1.U
 	t.Helper()
 	applyStatus(t, cp, "test/datastore", map[string]any{
 		"datastore": map[string]any{
-			"etcdServers":     []any{map[string]any{"host": "dev-etcd-client." + cp.Namespace + ".svc", "port": int64(2379)}},
+			"etcdServers":     []any{map[string]any{"host": "dev-etcd-client", "port": int64(2379)}},
 			"desiredReplicas": int64(1), "readyReplicas": int64(1),
 		},
 		"restore": map[string]any{

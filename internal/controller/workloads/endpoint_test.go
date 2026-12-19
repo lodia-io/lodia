@@ -341,7 +341,7 @@ func TestEveryReleaseDuringAWaitAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t *
 				applyStatus(t, cp, "test/datastore", map[string]any{})
 			},
 			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-				setDatastore(t, cp, lodiav1alpha1.HostPort{Host: "dev-etcd-client." + cp.Namespace + ".svc", Port: 2379})
+				setDatastore(t, cp, lodiav1alpha1.HostPort{Host: "dev-etcd-client", Port: 2379})
 			}},
 	} {
 		t.Run(input.name, func(t *testing.T) {
