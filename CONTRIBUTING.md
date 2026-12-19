@@ -67,6 +67,11 @@ helm install lodia charts/lodia -n lodia-system --create-namespace \
 - Every commit is signed off: its `Signed-off-by` line certifies the [Developer Certificate of Origin](https://developercertificate.org/).
   `git commit -s` adds the line; the DCO check on a pull request refuses a commit without one.
 
+## Builds of `main`
+
+The job `publish` of [`ci.yml`](.github/workflows/ci.yml) publishes each commit of `main` at which all other jobs passed ([how to install one](docs/install/README.md#a-build-of-main)).
+When that job fails for a cause outside the commit, re-run it: a release needs the whole run green.
+
 ## Releasing
 
 A release is two signed annotated tags at one commit, `v<version>` and `api/v<version>`, which the maintainer cuts; `release.yml` runs on `v<version>` and publishes the images and the chart ([releases-and-support](docs/decisions/releases-and-support.md)).

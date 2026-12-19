@@ -76,21 +76,27 @@ type workflow struct {
 	Env         map[string]string `json:"env"`
 	Permissions map[string]string `json:"permissions"`
 	Jobs        map[string]struct {
-		Needs       any               `json:"needs"`
-		Env         map[string]string `json:"env"`
-		If          string            `json:"if"`
-		Permissions map[string]string `json:"permissions"`
-		Steps       []step            `json:"steps"`
+		Needs           any               `json:"needs"`
+		Env             map[string]string `json:"env"`
+		If              string            `json:"if"`
+		ContinueOnError any               `json:"continue-on-error"`
+		Permissions     map[string]string `json:"permissions"`
+		Steps           []step            `json:"steps"`
 	} `json:"jobs"`
 }
 
-func releaseFile() string {
-	return filepath.Join(root, ".github", "workflows", "release.yml")
+func workflowFile(name string) string {
+	return filepath.Join(root, ".github", "workflows", name)
 }
 
 func readRelease(t *testing.T) workflow {
 	t.Helper()
-	raw, err := os.ReadFile(releaseFile())
+	return readWorkflow(t, "release.yml")
+}
+
+func readWorkflow(t *testing.T, name string) workflow {
+	t.Helper()
+	raw, err := os.ReadFile(workflowFile(name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +408,7 @@ for arg in "$@"; do printf '%s\0' "$arg"; done > "$CALLS"
 }
 
 func TestTheReleaseWorkflowPinsEveryActionToACommitWithItsVersion(t *testing.T) {
-	raw, err := os.ReadFile(releaseFile())
+	raw, err := os.ReadFile(workflowFile("release.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}

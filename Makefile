@@ -50,8 +50,9 @@ CHART_ENV = $(RELEASE_DIR)/chart.env
 CHART_VERSION = $(patsubst v%,%,$(TAG))
 GITHUB_REPO = lodia-io/lodia
 RELEASE_WORKFLOW = $(GITHUB_REPO)/.github/workflows/release.yml
-VERIFY_IDENTITY = --certificate-identity https://github.com/$(RELEASE_WORKFLOW)@refs/tags/$(TAG) --certificate-oidc-issuer https://token.actions.githubusercontent.com
-VERIFY_ATTESTATION = -R $(GITHUB_REPO) --signer-workflow $(RELEASE_WORKFLOW) --source-ref refs/tags/$(TAG)
+RELEASE_REF = refs/tags/$(TAG)
+VERIFY_IDENTITY = --certificate-identity https://github.com/$(RELEASE_WORKFLOW)@$(RELEASE_REF) --certificate-oidc-issuer https://token.actions.githubusercontent.com
+VERIFY_ATTESTATION = -R $(GITHUB_REPO) --signer-workflow $(RELEASE_WORKFLOW) --source-ref $(RELEASE_REF)
 DRUID_SUM = $(CURDIR)/charts/etcd-druid.sha256
 SITE_DIR ?= work/docs
 SITE_COMMIT ?= $(shell git rev-parse HEAD)
@@ -203,6 +204,8 @@ chart: ## check the vendored etcd-druid chart against charts/etcd-druid.sha256, 
 		name="$$(basename $$file .json)"; \
 		helm template check $(CHART) --namespace lodia-system --set $(METRICS) --show-only templates/dashboards.yaml | awk -v want="check-dashboard-$$name" -v key="lodia-$$name.json" '/^---/ {config = 0} /^  name: / {config = ($$2 == want)} config && $$0 == "  " key ": |" {data = 1; next} data && /^    / {print substr($$0, 5); next} data {data = 0}' | diff $$file - > /dev/null || { echo "the ConfigMap check-dashboard-$$name does not hold $$file as lodia-$$name.json"; exit 1; }; \
 	done
+	helm package $(CHART) --version 0.0.0-20261219143726-b4542c84060c --app-version 0.0.0-20261219143726-b4542c84060c --destination work/chart > /dev/null
+	helm template check work/chart/lodia-0.0.0-20261219143726-b4542c84060c.tgz --namespace lodia-system --set $(METRICS) --show-only templates/prometheusrule.yaml | awk 'spec && $$0 != "" {print substr($$0, 3)} /^spec:$$/ {spec = 1}' | diff $(CHART)/files/rules/lodia.yaml - || { echo "the PrometheusRule of a build of main is not the rule file $(CHART)/files/rules/lodia.yaml, whose runbooks are at main"; exit 1; }
 	helm package $(CHART) --version 1.2.3 --app-version 1.2.3 --destination work/chart > /dev/null
 	helm template check work/chart/lodia-1.2.3.tgz --namespace lodia-system --set $(METRICS) --show-only templates/prometheusrule.yaml | awk 'spec && $$0 != "" {print substr($$0, 3)} /^spec:$$/ {spec = 1}' | sed 's|https://github.com/lodia-io/lodia/blob/v1.2.3/|https://github.com/lodia-io/lodia/blob/main/|' | diff $(CHART)/files/rules/lodia.yaml - || { echo "the PrometheusRule of appVersion 1.2.3 is not the rule file with its runbooks at the tag v1.2.3"; exit 1; }
 	! helm template check work/chart/lodia-1.2.3.tgz --namespace lodia-system --set $(METRICS) --show-only templates/prometheusrule.yaml | grep -q 'https://github.com/lodia-io/lodia/blob/main/' || { echo "the PrometheusRule of appVersion 1.2.3 links a runbook at main, not at the tag v1.2.3"; exit 1; }
@@ -214,6 +217,10 @@ monitoring: ## lint the collector's golden as promtool lints a scrape, check the
 	promtool test rules test/rules/lodia_test.yaml
 	for dashboard in $(DASHBOARDS); do dashboard-linter lint --strict $$dashboard || exit 1; done
 	cd test/monitoring && go test -count=1 ./...
+
+.PHONY: main-tag
+main-tag: ## print the TAG under which ci.yml publishes the build of HEAD, a commit of main: the pseudo-version that Go gives a commit with no release before it, which sorts by the commit's time
+	@TZ=UTC0 git log -1 --abbrev=12 --date=format-local:%Y%m%d%H%M%S --format=v0.0.0-%cd-%h
 
 .PHONY: release-login
 release-login: ## log in to the registry of IMAGE_REGISTRY as $$GITHUB_ACTOR with $$GITHUB_TOKEN, ko for the images and helm for the chart
@@ -289,7 +296,7 @@ release-sign: ## sign keyless, with the workflow's OIDC token, each image of $(I
 	cosign sign --yes $$CHART_IMAGE
 
 .PHONY: release-verify-signatures
-release-verify-signatures: ## run what a user runs for TAG, with DOCKER_CONFIG empty and the signer pinned to release.yml at refs/tags/TAG: cosign verify of each image's index by its digest, of each image that the index lists, and of the chart by its digest
+release-verify-signatures: ## run what a user runs for TAG, with DOCKER_CONFIG empty and the signer pinned to RELEASE_WORKFLOW at RELEASE_REF, which are release.yml and refs/tags/TAG unless set: cosign verify of each image's index by its digest, of each image that the index lists, and of the chart by its digest
 	. $(IMAGES_ENV) && . $(CHART_ENV) && \
 	export DOCKER_CONFIG="$$(mktemp -d)" && \
 	for image in $$LODIA_IMAGE $$SIGNER_IMAGE $$EXEC_IMAGE; do \

@@ -41,6 +41,22 @@ If you run it already, see [Configuration](../reference/configuration.md#etcd-dr
 The namespace cannot enforce Pod Security `restricted`, because of etcd-druid.
 If your own policies deny traffic there, let Lodia reach the DNS, the API of the management cluster, your buckets, and every cluster's pods and endpoint.
 
+### A build of `main`
+
+Each change is also published once it is merged and tested, so you can try it before its release:
+
+```sh
+helm upgrade --install lodia oci://ghcr.io/lodia-io/charts-dev/lodia --devel \
+  -n lodia-system --create-namespace --wait
+```
+
+`--devel` takes the newest build.
+`helm list -n lodia-system` shows which one that was, such as `0.0.0-20261219143726-b4542c84060c`: the time of the change and its commit.
+To stay with a build, name it with `--version` instead.
+
+Use these builds for trying things out only.
+They get no fixes, and the next release may not take over the clusters that they made.
+
 ### On GKE
 
 GKE allows critical pods, such as Lodia's, only in a namespace with a quota for them.
