@@ -4,8 +4,7 @@
 package main
 
 import (
-	"os/exec"
-	"strconv"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -73,32 +72,39 @@ func TestABuildOfMainIsPublishedAsAReleaseIsButForItsNameAndTheChartsAddress(t *
 		{Name: "Name the build", Run: `echo "TAG=$(make --no-print-directory main-tag)" >> "$GITHUB_ENV"`},
 		release[login], release[pushImages], chart, release[pull], release[sign], verify,
 	}
-	job := readWorkflow(t, ciWorkflow).Jobs[publishJob]
+	w := readWorkflow(t, ciWorkflow)
+	job := w.Jobs[publishJob]
 
 	if diff := cmp.Diff(want, job.Steps); diff != "" {
 		t.Errorf("the steps of the job (-want +got):\n%s", diff)
 	}
-	if job.Env != nil || job.ContinueOnError != nil {
-		t.Errorf("the job sets the environment %v and continue-on-error %v, want neither", job.Env, job.ContinueOnError)
+	if w.Env != nil || job.Env != nil {
+		t.Errorf("the workflow sets the environment %v and the job %v, which every make call of the job reads", w.Env, job.Env)
+	}
+	if job.ContinueOnError != nil {
+		t.Errorf("the job sets continue-on-error %v, so a build that failed leaves the run green", job.ContinueOnError)
 	}
 }
 
 func TestABuildOfMainHasThePseudoVersionOfACommitWithNoReleaseBeforeIt(t *testing.T) {
-	out, err := exec.CommandContext(t.Context(), "git", "-C", root, "log", "-1", "--format=%ct %H").Output()
-	if err != nil {
-		t.Fatal(err)
+	repo := t.TempDir()
+	gitOutput(t, repo, "init", "--quiet", "--bare")
+	for key, value := range map[string]string{
+		"GIT_AUTHOR_NAME": "test", "GIT_AUTHOR_EMAIL": "test@example.invalid", "GIT_AUTHOR_DATE": "2026-12-18T09:00:00+02:00",
+		"GIT_COMMITTER_NAME": "test", "GIT_COMMITTER_EMAIL": "test@example.invalid", "GIT_COMMITTER_DATE": "2026-12-19T01:37:26+02:00",
+	} {
+		t.Setenv(key, value)
 	}
-	stamp, commit, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
-	seconds, err := strconv.ParseInt(stamp, 10, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
+	commit := gitOutput(t, repo, "commit-tree", "-m", "A change", gitOutput(t, repo, "hash-object", "-t", "tree", "-w", os.DevNull))
+	gitOutput(t, repo, "update-ref", "HEAD", commit)
 
-	got, stderr, err := runMakeEnv(t, []string{"TZ=America/New_York"}, "main-tag")
+	t.Setenv("GIT_DIR", repo)
+	t.Setenv("TZ", "America/New_York")
+	got, stderr, err := runMake(t, "main-tag")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, stderr)
 	}
-	if want := module.PseudoVersion("v0", "", time.Unix(seconds, 0).UTC(), commit[:12]); strings.TrimSpace(got) != want {
+	if want := module.PseudoVersion("v0", "", time.Date(2026, time.December, 18, 23, 37, 26, 0, time.UTC), commit[:12]); strings.TrimSpace(got) != want {
 		t.Errorf("main-tag prints %q, want %q", got, want)
 	}
 }
@@ -113,4 +119,13 @@ func TestTheSignaturesOfABuildOfMainNameCI(t *testing.T) {
 	if verified, pinned := strings.Count(out, "cosign verify "), strings.Count(out, "cosign verify "+identity); verified == 0 || pinned != verified {
 		t.Errorf("%d of %d calls of cosign verify pin the signer to %s in:\n%s", pinned, verified, identity, out)
 	}
+}
+
+func gitOutput(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := git(t.Context(), dir, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(out))
 }
