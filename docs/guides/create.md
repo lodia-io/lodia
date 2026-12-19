@@ -71,6 +71,7 @@ With two, the third member of etcd never starts, and the loss of either zone sto
 
 Draining a node then takes one copy at a time.
 Without it, a drain takes the whole control plane down until its pods run elsewhere.
+So does cluster-autoscaler when it removes the node of a pod.
 `apiServer.replicas` alone adds pods, but does not spread them.
 
 You can add this to a running cluster without an outage.

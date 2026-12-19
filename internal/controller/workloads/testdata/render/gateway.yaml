@@ -728,6 +728,7 @@ spec:
   template:
     metadata:
       annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: konnectivity-socket,signer-socket
         lodia.io/restart-hash: api-hash
       labels:
         app.kubernetes.io/name: kube-apiserver
@@ -990,7 +991,7 @@ spec:
             path: /healthz
             port: 8135
           periodSeconds: 10
-        name: lodia-exec
+        name: lodia-tunnel
         ports:
         - containerPort: 6444
           name: tunnel

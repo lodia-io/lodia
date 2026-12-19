@@ -640,6 +640,7 @@ spec:
   template:
     metadata:
       annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: konnectivity-socket,signer-socket,audit-log
         lodia.io/restart-hash: api-hash
       labels:
         app.kubernetes.io/name: kube-apiserver

@@ -727,7 +727,7 @@ func (r rendering) scheduler() *appsv1.Deployment {
 	}
 	program.ReadOnly = true
 	container.VolumeMounts = append(container.VolumeMounts, program)
-	d := r.deployment(scheduler, defaultReplicas(cp), corev1.PodSpec{
+	return r.deployment(scheduler, defaultReplicas(cp), corev1.PodSpec{
 		InitContainers: []corev1.Container{install},
 		Containers:     []corev1.Container{container},
 		Volumes: append(secretVolumes(cp.Name, map[string]lodiav1alpha1.Secret{"kubeconfig": lodiav1alpha1.SchedulerKubeconfigSecret}),
@@ -735,13 +735,6 @@ func (r rendering) scheduler() *appsv1.Deployment {
 			corev1.Volume{Name: program.Name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}),
 		DNSConfig: promptDNS(),
 	})
-	if d.Spec.Template.Annotations == nil {
-		d.Spec.Template.Annotations = map[string]string{}
-	}
-	// Without it cluster-autoscaler keeps the node of a pod with an emptyDir
-	// (https://github.com/kubernetes/autoscaler/blob/master/cluster-autoscaler/FAQ.md).
-	d.Spec.Template.Annotations["cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes"] = program.Name
-	return d
 }
 
 func (r rendering) deployment(component string, replicas int32, pod corev1.PodSpec) *appsv1.Deployment {
@@ -758,21 +751,26 @@ func (r rendering) deployment(component string, replicas int32, pod corev1.PodSp
 	if ha := cp.Spec.HighAvailability; ha != (lodiav1alpha1.HighAvailability{}) {
 		pod.TopologySpreadConstraints = spread(ha.FailureTolerance, labels, replicas)
 	}
-	template := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: pod}
+	template := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: map[string]string{}}, Spec: pod}
 	if hash, ok := r.hashes[component]; ok {
-		template.Annotations = map[string]string{restartHashAnnotation: hash}
+		template.Annotations[restartHashAnnotation] = hash
+	}
+	var emptyDirs []string
+	for _, v := range pod.Volumes {
+		if v.EmptyDir != nil {
+			emptyDirs = append(emptyDirs, v.Name)
+		}
+	}
+	// Without it cluster-autoscaler keeps the node of a pod with an emptyDir
+	// (https://github.com/kubernetes/autoscaler/blob/master/cluster-autoscaler/FAQ.md).
+	if len(emptyDirs) > 0 {
+		template.Annotations["cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes"] = strings.Join(emptyDirs, ",")
 	}
 	// @todo: stop this roll for a member restored from snapshots once etcd-backup-restore restores with RevisionBump and MarkCompacted; a member that starts empty keeps it (todo.md).
 	if detectionTime := rollsFor(cp, component); detectionTime != nil {
-		if template.Annotations == nil {
-			template.Annotations = map[string]string{}
-		}
 		template.Annotations[lodiav1alpha1.MemberRestoreDetectionTimeAnnotation] = annotated(*detectionTime)
 	}
 	if component == apiServer && r.reduction != nil {
-		if template.Annotations == nil {
-			template.Annotations = map[string]string{}
-		}
 		template.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] = annotated(*r.reduction)
 	}
 	d := &appsv1.Deployment{
