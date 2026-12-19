@@ -9,9 +9,11 @@ That is four pods for a single control plane and nine for a highly available one
 
 What serves the API server over a Unix socket, loopback or a shared file runs in its pod: konnectivity-server, lodia-signer, lodia-tunnel and the audit copier.
 
-Two init containers hold a start.
-One holds an API server until the agents on the nodes have found its konnectivity-server, and for a minute at most.
-The other holds the scheduler until its API server answers.
+Two starts wait for another component, and only for a time:
+
+- An API server waits until the agents on the nodes have found its konnectivity-server, for a minute at most.
+- Each start of the scheduler's process waits until the API server answers, for three minutes at most.
+  An init container copies `lodia-tunnel` into the pod, and `lodia-tunnel wait` then becomes kube-scheduler.
 
 ## Why
 
@@ -22,17 +24,22 @@ The other holds the scheduler until its API server answers.
 - A renewed serving certificate needs no rollout, since kube-apiserver reloads the file.
   konnectivity-server does not reload its own, so that renewal still rolls the pod (`todo.md`).
 - A scheduler that starts before its API server asks again at growing intervals, of up to a minute ([reflector.go](https://github.com/kubernetes/client-go/blob/v0.38.0/tools/cache/reflector.go#L57-L68)).
-  It is ready only once every one of its informers has got through, so the new cluster waits for it.
-  HyperShift holds its scheduler [the same way](https://github.com/openshift/hypershift/blob/0a5e8e3d597e98413099a62238ec8e5948fe9fef/control-plane-operator/controllers/hostedcontrolplane/v2/kube_scheduler/component.go).
+  It works only once every one of its informers has got through.
+  It also exits when it loses its Lease ([server.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kube-scheduler/app/server.go#L334-L345)), so an API server that is away for more than ten seconds has it start again.
+  After a minute away, kube-scheduler 1.37 was ready 42 to 47 s after the API server, and 0.2 s after it behind the wait.
+- [Kubermatic](https://github.com/kubermatic/kubermatic/blob/92c58dec93e6168aaf2eac63401ec2c57d0fdb8a/pkg/resources/apiserver/is-running.go#L45-L50) puts a copied program in front of the process in the same way.
 - [Gardener](https://github.com/gardener/gardener/blob/master/docs/development/high-availability-of-components.md) and [HyperShift](https://github.com/openshift/hypershift/blob/main/ARCHITECTURE.md) run their hosted control planes this way.
 
 ## Rejected
 
 - **One pod for everything:** the fewest pods, but every change restarts the API.
 - **konnectivity-server in a Deployment of its own:** the API server would need TLS to it and one more hop, where a socket does.
-- **The scheduler's Deployment only once the API server is ready:** that helps a new cluster, and not one that loses both pods with their node.
+- **The scheduler's wait in an init container,** as [HyperShift](https://github.com/openshift/hypershift/blob/0a5e8e3d597e98413099a62238ec8e5948fe9fef/control-plane-operator/controllers/hostedcontrolplane/v2/kube_scheduler/component.go) has it: it runs once for a pod, and not when the container starts again.
+- **The container restart rule `RestartAllContainers`,** which would run an init container again: it is off in [Kubernetes 1.35](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/features/kube_features.go#L2088-L2091), which a management cluster may run.
+- **`lodia-tunnel` from an [image volume](https://kubernetes.io/docs/tasks/configure-pod-container/image-volumes/),** with no init container: the container runtime has to support it too, and Lodia does not ask for one that does.
+- **The same wait for the controller manager:** it asks for its Lease every two seconds, and starts its informers only once it leads.
+  It led 0.2 to 3.8 s after an API server that came 42 s late, and 0.4 s after it behind the wait.
 - **`delayCacheUntilActive` in the scheduler's configuration:** a replica that does not lead is then never ready ([server.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kube-scheduler/app/server.go#L230-L238)), and a rollout would not end.
-- **The same wait for the controller manager:** it asks for its Lease [every two seconds](https://github.com/kubernetes/kubernetes/blob/v1.38.0/staging/src/k8s.io/component-base/config/v1alpha1/defaults.go#L43-L45), and starts its informers [only once it leads](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kube-controller-manager/app/controllermanager.go#L425-L438).
 - **Three API servers by default:** two already survive the loss of a node and a rollout.
   `spec.apiServer.replicas` raises it.
 
@@ -42,11 +49,11 @@ The other holds the scheduler until its API server answers.
   What a component reloads by itself is not hashed, or every renewal would be a rollout.
 - A reload does not end requests that were authenticated before it.
   So a certificate that leaves the client CA bundle rolls the API server by a stamp, not by a hash ([trust-ends-with-a-restart](trust-ends-with-a-restart.md)).
-- A scheduler whose container alone restarts does not wait again, since init containers run again only [with the whole pod](https://kubernetes.io/docs/concepts/workloads/pods/init-containers/#pod-restart-reasons).
+- With the API server away for more than three minutes the scheduler starts without it, and may be ready up to a minute after it.
 - A Secret's hash is the annotation that PKI writes on it, so Workloads hashes it without reading its data.
 
 ## Code
 
 - `internal/controller/workloads/render.go` — the Deployments, their spread and their budgets, and what each one hashes.
-- `cmd/lodia-tunnel` — `wait`, which holds the scheduler.
+- `cmd/lodia-tunnel` — `install` and `wait`, which hold the scheduler.
 - `TestEachConfigMapRollsTheComponentThatMountsItAndNoOther` and `TestOnlyARestartOnlyInputRollsItsComponent` in the same package hold it.

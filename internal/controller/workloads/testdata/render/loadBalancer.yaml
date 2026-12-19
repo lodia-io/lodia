@@ -1039,13 +1039,12 @@ spec:
             - ALL
           readOnlyRootFilesystem: true
         startupProbe:
-          failureThreshold: 24
+          failureThreshold: 240
           httpGet:
             path: /healthz
             port: 10257
             scheme: HTTPS
-          initialDelaySeconds: 10
-          periodSeconds: 10
+          periodSeconds: 1
           timeoutSeconds: 15
         terminationMessagePolicy: File
         volumeMounts:
@@ -1120,6 +1119,7 @@ spec:
   template:
     metadata:
       annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: lodia-tunnel
         lodia.io/restart-hash: scheduler-hash
       labels:
         app.kubernetes.io/name: kube-scheduler
@@ -1128,6 +1128,11 @@ spec:
       automountServiceAccountToken: false
       containers:
       - command:
+        - /run/lodia/lodia-tunnel
+        - wait
+        - --kubeconfig=/etc/lodia/kubeconfig/kubeconfig
+        - --for=3m0s
+        - --
         - kube-scheduler
         - --authentication-kubeconfig=/etc/lodia/kubeconfig/kubeconfig
         - --authorization-kubeconfig=/etc/lodia/kubeconfig/kubeconfig
@@ -1187,6 +1192,9 @@ spec:
         - mountPath: /etc/lodia/config
           name: config
           readOnly: true
+        - mountPath: /run/lodia
+          name: lodia-tunnel
+          readOnly: true
       dnsConfig:
         options:
         - name: timeout
@@ -1196,19 +1204,19 @@ spec:
       enableServiceLinks: false
       initContainers:
       - args:
-        - wait
-        - --kubeconfig=/etc/lodia/kubeconfig/kubeconfig
+        - install
+        - /run/lodia/lodia-tunnel
         env:
         - name: GOMEMLIMIT
-          value: "30198987"
+          value: "483183819"
         image: registry.example/lodia-tunnel:test
-        name: apiserver-wait
+        name: install
         resources:
           limits:
-            memory: 32Mi
+            memory: 512Mi
           requests:
-            cpu: 10m
-            memory: 16Mi
+            cpu: 20m
+            memory: 32Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -1217,9 +1225,8 @@ spec:
           readOnlyRootFilesystem: true
         terminationMessagePolicy: FallbackToLogsOnError
         volumeMounts:
-        - mountPath: /etc/lodia/kubeconfig
-          name: kubeconfig
-          readOnly: true
+        - mountPath: /run/lodia
+          name: lodia-tunnel
       securityContext:
         runAsGroup: 65532
         runAsNonRoot: true
@@ -1233,4 +1240,6 @@ spec:
       - configMap:
           name: dev-scheduler-config
         name: config
+      - emptyDir: {}
+        name: lodia-tunnel
 status: {}

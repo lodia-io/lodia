@@ -4,7 +4,6 @@
 package rehearsal
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -591,33 +590,5 @@ func TestTheWordsAreCutToWhatTheKubeletKeeps(t *testing.T) {
 	}
 	if want := strings.Repeat("a", maxWords-1); string(words) != want {
 		t.Errorf("the termination message has %d bytes ending in %q, want the %d before the rune that crosses %d", len(words), words[max(0, len(words)-4):], len(want), maxWords)
-	}
-}
-
-func TestInstallCopiesTheRunningBinary(t *testing.T) {
-	to := filepath.Join(t.TempDir(), "lodia")
-
-	if err := install(to); err != nil {
-		t.Fatal(err)
-	}
-
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, err := os.ReadFile(self)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := os.ReadFile(to)
-	if err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(to)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(got, want) || info.Mode().Perm()&0o111 != 0o111 {
-		t.Errorf("install wrote %d bytes with mode %v, want the %d of the running binary, executable", len(got), info.Mode(), len(want))
 	}
 }

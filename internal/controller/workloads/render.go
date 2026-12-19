@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"maps"
 	"net"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,10 +59,13 @@ const (
 	// requestTimeout is kube-apiserver's default --request-timeout
 	// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/staging/src/k8s.io/apiserver/pkg/server/config.go#L453).
 	requestTimeout = time.Minute
+	// schedulerWait ends within the four minutes of the startup probe, which fails while the scheduler waits.
+	schedulerWait = 3 * time.Minute
 
 	restartHashAnnotation = "lodia.io/restart-hash"
 	signerSocket          = "/run/signer/signer.sock"
 	konnectivitySocket    = "/run/konnectivity/konnectivity-server.socket"
+	waitBinary            = "/run/lodia/lodia-tunnel"
 	egressFile            = "egress-selector.yaml"
 	authenticationFile    = "authentication-config.yaml"
 	auditPolicyFile       = "audit-policy.json"
@@ -436,7 +440,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		Ports:                    []corev1.ContainerPort{{Name: "https", ContainerPort: kubernetesPort, Protocol: corev1.ProtocolTCP}},
 		ReadinessProbe:           readinessProbe(contract.APIServerReadyzPath, intstr.FromString("https")),
 		LivenessProbe:            livenessProbe("/livez", intstr.FromString("https")),
-		StartupProbe:             promptStartupProbe("/livez", intstr.FromString("https")),
+		StartupProbe:             startupProbe("/livez", intstr.FromString("https")),
 		TerminationMessagePolicy: messagePolicy(apiServer),
 		// @todo: kube-apiserver closes its signer connection on SIGTERM (kubernetes#142980), so the shutdown delay is a preStop sleep; undo with todo.md's signer item.
 		Lifecycle: &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Sleep: &corev1.SleepAction{Seconds: int64(shutdownDelay / time.Second)}}},
@@ -702,7 +706,7 @@ func (r rendering) scheduler() *appsv1.Deployment {
 		Command:                  command(scheduler, flags, nil, settings.ExtraArgs, settings.FeatureGates),
 		ReadinessProbe:           readinessProbe("/readyz", intstr.FromInt32(10259)),
 		LivenessProbe:            livenessProbe("/livez", intstr.FromInt32(10259)),
-		StartupProbe:             promptStartupProbe("/livez", intstr.FromInt32(10259)),
+		StartupProbe:             startupProbe("/livez", intstr.FromInt32(10259)),
 		TerminationMessagePolicy: messagePolicy(scheduler),
 		Resources:                r.resources(scheduler, settings.Resources),
 		VolumeMounts:             mounts("kubeconfig", "config"),
@@ -710,21 +714,34 @@ func (r rendering) scheduler() *appsv1.Deployment {
 	// Its informers retry at growing intervals, of up to a minute
 	// (https://github.com/kubernetes/client-go/blob/v0.38.0/tools/cache/reflector.go#L57-L68),
 	// so one that starts before the API server is ready long after it.
-	wait := corev1.Container{
-		Name:                     "apiserver-wait",
+	// An init container would hold the first start alone, and the scheduler exits whenever it loses its Lease.
+	container.Command = slices.Concat([]string{waitBinary, "wait", "--kubeconfig=" + kubeconfig, "--for=" + schedulerWait.String(), "--"}, container.Command)
+	program := corev1.VolumeMount{Name: "lodia-tunnel", MountPath: path.Dir(waitBinary)}
+	install := corev1.Container{
+		Name:                     "install",
 		Image:                    r.tunnelImage,
-		Args:                     []string{"wait", "--kubeconfig=" + kubeconfig},
-		TerminationMessagePolicy: messagePolicy("apiserver-wait"),
-		Resources:                r.resources("apiserver-wait", nil),
-		VolumeMounts:             mounts("kubeconfig"),
+		Args:                     []string{"install", waitBinary},
+		TerminationMessagePolicy: messagePolicy("install"),
+		Resources:                container.Resources,
+		VolumeMounts:             []corev1.VolumeMount{program},
 	}
-	return r.deployment(scheduler, defaultReplicas(cp), corev1.PodSpec{
-		InitContainers: []corev1.Container{wait},
+	program.ReadOnly = true
+	container.VolumeMounts = append(container.VolumeMounts, program)
+	d := r.deployment(scheduler, defaultReplicas(cp), corev1.PodSpec{
+		InitContainers: []corev1.Container{install},
 		Containers:     []corev1.Container{container},
 		Volumes: append(secretVolumes(cp.Name, map[string]lodiav1alpha1.Secret{"kubeconfig": lodiav1alpha1.SchedulerKubeconfigSecret}),
-			configMapVolume("config", cp.Name+"-scheduler-config")),
+			configMapVolume("config", cp.Name+"-scheduler-config"),
+			corev1.Volume{Name: program.Name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}),
 		DNSConfig: promptDNS(),
 	})
+	if d.Spec.Template.Annotations == nil {
+		d.Spec.Template.Annotations = map[string]string{}
+	}
+	// Without it cluster-autoscaler keeps the node of a pod with an emptyDir
+	// (https://github.com/kubernetes/autoscaler/blob/master/cluster-autoscaler/FAQ.md).
+	d.Spec.Template.Annotations["cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes"] = program.Name
+	return d
 }
 
 func (r rendering) deployment(component string, replicas int32, pod corev1.PodSpec) *appsv1.Deployment {
@@ -956,9 +973,10 @@ func command(binary string, flags map[string]string, repeated map[string][]strin
 	return out
 }
 
-// The probes are kubeadm's, but for promptStartupProbe
-// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/cmd/kubeadm/app/util/staticpod/utils.go#L255-L296, https://github.com/kubernetes/kubernetes/blob/v1.37.1/cmd/kubeadm/app/phases/controlplane/manifests.go#L67-L107).
-// The 24 failures of the startup probe, ten seconds apart, are its default four minutes for a component to come up.
+// The probes are kubeadm's
+// (https://github.com/kubernetes/kubernetes/blob/v1.37.1/cmd/kubeadm/app/util/staticpod/utils.go#L255-L296, https://github.com/kubernetes/kubernetes/blob/v1.37.1/cmd/kubeadm/app/phases/controlplane/manifests.go#L67-L107),
+// but the startup probe asks every second, where kubeadm's waits ten and asks every ten.
+// Its 240 failures are kubeadm's four minutes for a component to come up.
 func livenessProbe(path string, port intstr.IntOrString) *corev1.Probe {
 	return httpsProbe(path, port, 10, 8, 10)
 }
@@ -968,12 +986,6 @@ func readinessProbe(path string, port intstr.IntOrString) *corev1.Probe {
 }
 
 func startupProbe(path string, port intstr.IntOrString) *corev1.Probe {
-	return httpsProbe(path, port, 10, 24, 10)
-}
-
-// promptStartupProbe gives the same four minutes to a component with a readiness probe, which starts only once this one has passed.
-// The controller manager has none, and an early pass would end the old replica before a new one that soon exits.
-func promptStartupProbe(path string, port intstr.IntOrString) *corev1.Probe {
 	return httpsProbe(path, port, 0, 240, 1)
 }
 

@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -77,7 +79,10 @@ func TestUsageExitsTwo(t *testing.T) {
 		{"proxy with an upstream without a port", []string{"proxy", "--listen=l:1", "--upstream=u", "--cert-dir=c", "--ca=a", "--socket=s"}, "--upstream"},
 		{"probe without --socket", []string{"probe"}, "--socket"},
 		{"probe --ready without --socket", []string{"probe", "--ready"}, "--socket"},
-		{"wait without --kubeconfig", []string{"wait"}, "--kubeconfig"},
+		{"install without a path", []string{"install"}, "install <path>"},
+		{"wait without --kubeconfig", []string{"wait", "--for=1m", "--", "sh"}, "--kubeconfig"},
+		{"wait without --for", []string{"wait", "--kubeconfig=k", "--", "sh"}, "--for"},
+		{"wait without a command", []string{"wait", "--kubeconfig=k", "--for=1m"}, "command"},
 		{"audit without --file", []string{"audit", "--position=p"}, "--file"},
 		{"audit without --position", []string{"audit", "--file=f"}, "--position"},
 		{"discovery without --url", []string{"discovery", "--namespace=n"}, "--url"},
@@ -550,7 +555,40 @@ func TestTheGateTakesAnAnswerAfterATLSHandshakeLongerThanASecond(t *testing.T) {
 	}
 }
 
-func TestWaitEndsOnTheFirstAnswerWhateverItsStatusAndNotBefore(t *testing.T) {
+// waiting starts wait in front of a command and returns its log and what it runs.
+func waiting(t *testing.T, kubeconfig string, most time.Duration) (*syncBuffer, <-chan []string) {
+	t.Helper()
+	ran := make(chan []string, 1)
+	execute = func(path string, command, _ []string) error {
+		ran <- append([]string{path}, command...)
+		return nil
+	}
+	t.Cleanup(func() { execute = syscall.Exec })
+	log := &syncBuffer{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if code := run([]string{"wait", "--kubeconfig=" + kubeconfig, "--for=" + most.String(), "--", "sh", "-c", "--kubeconfig=its own"}, log); code != 0 {
+			t.Errorf("wait exited %d: %s", code, log.String())
+		}
+	}()
+	t.Cleanup(func() { <-done })
+	return log, ran
+}
+
+func expectRun(t *testing.T, log *syncBuffer, ran <-chan []string, within time.Duration) {
+	t.Helper()
+	select {
+	case got := <-ran:
+		if sh, err := exec.LookPath("sh"); err != nil || !slices.Equal(got, []string{sh, "sh", "-c", "--kubeconfig=its own"}) {
+			t.Errorf("wait ran %q, want the command after --, %v", got, err)
+		}
+	case <-time.After(within):
+		t.Errorf("wait ran nothing within %s: %s", within, log.String())
+	}
+}
+
+func TestWaitRunsItsCommandOnTheFirstAnswerWhateverItsStatusAndNotBefore(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -564,12 +602,10 @@ func TestWaitEndsOnTheFirstAnswerWhateverItsStatusAndNotBefore(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := writeDir(t, map[string][]byte{"kubeconfig": kubeconfig, "ca.crt": nil, "tls.crt": nil, "tls.key": nil})
-	var log syncBuffer
-	exited := make(chan int, 1)
-	go func() { exited <- run([]string{"wait", "--kubeconfig=" + filepath.Join(dir, "kubeconfig")}, &log) }()
+	log, ran := waiting(t, filepath.Join(dir, "kubeconfig"), time.Minute)
 	select {
-	case code := <-exited:
-		t.Fatalf("wait exited %d while nothing listened: %s", code, log.String())
+	case got := <-ran:
+		t.Fatalf("wait ran %q while nothing listened: %s", got, log.String())
 	case <-time.After(2 * time.Second):
 	}
 	listener, err = net.Listen("tcp", address)
@@ -580,14 +616,7 @@ func TestWaitEndsOnTheFirstAnswerWhateverItsStatusAndNotBefore(t *testing.T) {
 	server.Listener = listener
 	server.Start()
 	defer server.Close()
-	select {
-	case code := <-exited:
-		if code != 0 {
-			t.Fatalf("wait exited %d on an answer: %s", code, log.String())
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatalf("wait goes on after an answer: %s", log.String())
-	}
+	expectRun(t, log, ran, 10*time.Second)
 }
 
 func TestWaitReadsAReplacedCAAndTakesASlowHandshakeAndAnswer(t *testing.T) {
@@ -625,9 +654,7 @@ func TestWaitReadsAReplacedCAAndTakesASlowHandshakeAndAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := writeDir(t, map[string][]byte{"kubeconfig": kubeconfig, "ca.crt": oldPEM, "new.crt": caPEM, "tls.crt": certPEM, "tls.key": keyPEM})
-	var log syncBuffer
-	exited := make(chan int, 1)
-	go func() { exited <- run([]string{"wait", "--kubeconfig=" + filepath.Join(dir, "kubeconfig")}, &log) }()
+	log, ran := waiting(t, filepath.Join(dir, "kubeconfig"), time.Minute)
 	for deadline := time.Now().Add(30 * time.Second); !strings.Contains(log.String(), "unknown authority"); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("wait logged %q, want the CA it does not know", log.String())
@@ -636,13 +663,30 @@ func TestWaitReadsAReplacedCAAndTakesASlowHandshakeAndAnswer(t *testing.T) {
 	if err := os.Rename(filepath.Join(dir, "new.crt"), filepath.Join(dir, "ca.crt")); err != nil {
 		t.Fatal(err)
 	}
+	expectRun(t, log, ran, 30*time.Second)
+}
+
+func TestWaitRunsItsCommandWithoutAnAnswerOnceItsTimeIsUp(t *testing.T) {
+	log, ran := waiting(t, filepath.Join(t.TempDir(), "missing"), 2*time.Second)
 	select {
-	case code := <-exited:
-		if code != 0 {
-			t.Fatalf("wait exited %d on an answer: %s", code, log.String())
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatalf("wait goes on after the CA was replaced: %s", log.String())
+	case got := <-ran:
+		t.Fatalf("wait ran %q at once: %s", got, log.String())
+	case <-time.After(time.Second):
+	}
+	expectRun(t, log, ran, 10*time.Second)
+}
+
+func TestWaitRunsNothingOnceItIsTold(t *testing.T) {
+	execute = func(path string, _, _ []string) error {
+		t.Errorf("wait ran %s while its pod ends", path)
+		return nil
+	}
+	t.Cleanup(func() { execute = syscall.Exec })
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var log strings.Builder
+	if code := wait(ctx, []string{"--kubeconfig=" + filepath.Join(t.TempDir(), "missing"), "--for=1m", "--", "sh"}, &log, slog.New(slog.NewJSONHandler(&log, nil))); code != 0 {
+		t.Errorf("wait exited %d, want 0: %s", code, log.String())
 	}
 }
 

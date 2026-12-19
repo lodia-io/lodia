@@ -97,12 +97,6 @@ defaults:
         memory: 16Mi
       limits:
         memory: 32Mi
-    apiserver-wait:
-      requests:
-        cpu: 10m
-        memory: 16Mi
-      limits:
-        memory: 32Mi
     audit:
       requests:
         cpu: 20m

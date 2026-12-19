@@ -213,7 +213,7 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 			}
 		}
 	}
-	if want := []string{"apiserver-wait", "audit", "konnectivity-gate", "konnectivity-server", "kube-apiserver", "kube-controller-manager", "kube-scheduler", "lodia-signer", "lodia-tunnel"}; !slices.Equal(slices.Sorted(maps.Keys(seen)), want) {
+	if want := []string{"audit", "install", "konnectivity-gate", "konnectivity-server", "kube-apiserver", "kube-controller-manager", "kube-scheduler", "lodia-signer", "lodia-tunnel"}; !slices.Equal(slices.Sorted(maps.Keys(seen)), want) {
 		t.Errorf("the Deployments hold %v, want %v", slices.Sorted(maps.Keys(seen)), want)
 	}
 }
@@ -383,8 +383,12 @@ func TestTheSchedulerReadsItsFileAndItsKubeconfigWhereItsPodsMountThemAndTakesNo
 			t.Errorf("kube-scheduler runs %v, while the pods mount its file at %q", command, configDir)
 		}
 	}
-	if i := slices.IndexFunc(pod.Containers[0].Command, func(arg string) bool { return strings.HasPrefix(arg, "--kubeconfig=") }); i >= 0 {
-		t.Errorf("kube-scheduler runs %s, which it ignores beside --config", pod.Containers[0].Command[i])
+	wait, command, _ := strings.Cut(strings.Join(pod.Containers[0].Command, " "), " -- ")
+	if !strings.Contains(wait, " wait --kubeconfig="+kubeconfigDir+"/"+lodiav1alpha1.KubeconfigKey+" ") {
+		t.Errorf("the scheduler waits by %q, while the pods mount its kubeconfig at %q", wait, kubeconfigDir)
+	}
+	if strings.Contains(command, " --kubeconfig=") {
+		t.Errorf("kube-scheduler runs %q, whose --kubeconfig it ignores beside --config", command)
 	}
 }
 
