@@ -549,6 +549,46 @@ func TestTheGateTakesAnAnswerAfterATLSHandshakeLongerThanASecond(t *testing.T) {
 	}
 }
 
+func TestWaitEndsOnTheFirstAnswerWhateverItsStatusAndNotBefore(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	kubeconfig, err := certs.Kubeconfig("default", "http://"+address, "kube-scheduler", nil, nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := writeDir(t, map[string][]byte{"kubeconfig": kubeconfig, "ca.crt": nil, "tls.crt": nil, "tls.key": nil})
+	var log syncBuffer
+	exited := make(chan int, 1)
+	go func() { exited <- run([]string{"wait", "--kubeconfig=" + filepath.Join(dir, "kubeconfig")}, &log) }()
+	select {
+	case code := <-exited:
+		t.Fatalf("wait exited %d while nothing listened: %s", code, log.String())
+	case <-time.After(2 * time.Second):
+	}
+	listener, err = net.Listen("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }))
+	server.Listener = listener
+	server.Start()
+	defer server.Close()
+	select {
+	case code := <-exited:
+		if code != 0 {
+			t.Fatalf("wait exited %d on an answer: %s", code, log.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("wait goes on after an answer: %s", log.String())
+	}
+}
+
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf strings.Builder

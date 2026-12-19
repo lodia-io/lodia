@@ -714,13 +714,12 @@ spec:
             - ALL
           readOnlyRootFilesystem: true
         startupProbe:
-          failureThreshold: 24
+          failureThreshold: 240
           httpGet:
             path: /livez
             port: https
             scheme: HTTPS
-          initialDelaySeconds: 10
-          periodSeconds: 10
+          periodSeconds: 1
           timeoutSeconds: 15
         terminationMessagePolicy: File
         volumeMounts:
@@ -1173,13 +1172,12 @@ spec:
             - ALL
           readOnlyRootFilesystem: true
         startupProbe:
-          failureThreshold: 24
+          failureThreshold: 240
           httpGet:
             path: /livez
             port: 10259
             scheme: HTTPS
-          initialDelaySeconds: 10
-          periodSeconds: 10
+          periodSeconds: 1
           timeoutSeconds: 15
         terminationMessagePolicy: FallbackToLogsOnError
         volumeMounts:
@@ -1190,6 +1188,32 @@ spec:
           name: config
           readOnly: true
       enableServiceLinks: false
+      initContainers:
+      - args:
+        - wait
+        - --kubeconfig=/etc/lodia/kubeconfig/kubeconfig
+        env:
+        - name: GOMEMLIMIT
+          value: "30198987"
+        image: registry.example/lodia-tunnel:test
+        name: apiserver-wait
+        resources:
+          limits:
+            memory: 32Mi
+          requests:
+            cpu: 10m
+            memory: 16Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        terminationMessagePolicy: FallbackToLogsOnError
+        volumeMounts:
+        - mountPath: /etc/lodia/kubeconfig
+          name: kubeconfig
+          readOnly: true
       securityContext:
         runAsGroup: 65532
         runAsNonRoot: true

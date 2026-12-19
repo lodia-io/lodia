@@ -180,7 +180,7 @@ func TestEveryContainerOfEveryPodRunsRestrictedOnAReadOnlyRoot(t *testing.T) {
 			}
 		}
 	}
-	if want := 6 + 1 + 1 + 5; containers != want {
+	if want := 6 + 1 + 2 + 5; containers != want {
 		t.Errorf("the pods hold %d containers, want %d", containers, want)
 	}
 }
@@ -213,7 +213,7 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 			}
 		}
 	}
-	if want := []string{"audit", "konnectivity-gate", "konnectivity-server", "kube-apiserver", "kube-controller-manager", "kube-scheduler", "lodia-signer", "lodia-tunnel"}; !slices.Equal(slices.Sorted(maps.Keys(seen)), want) {
+	if want := []string{"apiserver-wait", "audit", "konnectivity-gate", "konnectivity-server", "kube-apiserver", "kube-controller-manager", "kube-scheduler", "lodia-signer", "lodia-tunnel"}; !slices.Equal(slices.Sorted(maps.Keys(seen)), want) {
 		t.Errorf("the Deployments hold %v, want %v", slices.Sorted(maps.Keys(seen)), want)
 	}
 }

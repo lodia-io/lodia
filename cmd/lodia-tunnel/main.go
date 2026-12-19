@@ -5,6 +5,8 @@
 // The modes serve, addr, proxy and probe are the way of a tenant's pods to their API (docs/decisions/apiserver-proxy.md).
 // The gate waits for konnectivity's agents
 // (docs/decisions/konnectivity.md),
+// wait holds kube-scheduler until its API server answers
+// (docs/decisions/component-per-deployment.md),
 // audit copies the audit log
 // (docs/decisions/audit.md),
 // and discovery serves the public discovery
@@ -26,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -37,11 +40,16 @@ import (
 	"go.lodia.io/lodia/internal/tunnel"
 )
 
-const usage = "usage: lodia-tunnel serve|addr|proxy|probe|gate|audit|discovery [flags]"
+const usage = "usage: lodia-tunnel serve|addr|proxy|probe|gate|wait|audit|discovery [flags]"
 
 const (
 	exitFailed = 1
 	exitUsage  = 2
+)
+
+const (
+	waitEvery   = 500 * time.Millisecond
+	waitTimeout = 3 * time.Second
 )
 
 // terminationLog is the kubelet's default terminationMessagePath.
@@ -75,6 +83,8 @@ func run(args []string, stderr io.Writer) int {
 		return probe(ctx, args[1:], stderr, log)
 	case "gate":
 		return gate(ctx, args[1:], stderr, log)
+	case "wait":
+		return wait(ctx, args[1:], stderr, log)
 	case "audit":
 		return audit(ctx, args[1:], stderr, log)
 	case "discovery":
@@ -198,6 +208,48 @@ func gate(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger
 	defer tenant.Close()
 	(&konnectivitygate.Gate{Metrics: *metrics, HTTP: &http.Client{}, Tenant: tenant, Log: log}).Run(ctx)
 	return 0
+}
+
+// wait takes any status for an answer: the API server's Service leads only to replicas that are ready.
+func wait(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger) int {
+	flags := newFlags("wait", stderr)
+	kubeconfig := flags.String("kubeconfig", "", "The kubeconfig of the component that waits, which names its certificate files relative to itself. Required.")
+	if code, done := parse(flags, args); done {
+		return code
+	}
+	if *kubeconfig == "" {
+		log.ErrorContext(ctx, "--kubeconfig is required")
+		return exitUsage
+	}
+	cfg, err := clientcmd.BuildConfigFromFlags("", *kubeconfig)
+	if err != nil {
+		return finish(log, err)
+	}
+	tenant, err := tenantclient.New(cfg, tenantclient.Options{Connections: 1, Timeout: waitTimeout})
+	if err != nil {
+		return finish(log, err)
+	}
+	defer tenant.Close()
+	var last string
+	for {
+		ask, cancel := context.WithTimeout(ctx, waitTimeout)
+		_, err := tenant.Do(ask, tenant.Get().AbsPath("/readyz"))
+		cancel()
+		var answered apierrors.APIStatus
+		if err == nil || errors.As(err, &answered) {
+			log.InfoContext(ctx, "the API server answers")
+			return 0
+		}
+		if err.Error() != last {
+			last = err.Error()
+			log.InfoContext(ctx, "the API server does not answer yet", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return 0
+		case <-time.After(waitEvery):
+		}
+	}
 }
 
 func audit(ctx context.Context, args []string, stderr io.Writer, log *slog.Logger) int {

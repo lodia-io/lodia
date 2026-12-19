@@ -134,7 +134,7 @@ const (
 // ResourceContainers are the keys of the operator's defaults.resources.
 func ResourceContainers() []string {
 	return []string{
-		lodiav1alpha1.APIServerComponent, lodiav1alpha1.ControllerManagerComponent, lodiav1alpha1.SchedulerComponent, "konnectivity-server", "lodia-tunnel", "lodia-signer", "konnectivity-gate", lodiav1alpha1.AuditContainer,
+		lodiav1alpha1.APIServerComponent, lodiav1alpha1.ControllerManagerComponent, lodiav1alpha1.SchedulerComponent, "konnectivity-server", "lodia-tunnel", "lodia-signer", "konnectivity-gate", "apiserver-wait", lodiav1alpha1.AuditContainer,
 		EtcdResources, BackupRestoreResources,
 	}
 }

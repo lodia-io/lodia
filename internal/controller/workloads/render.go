@@ -436,7 +436,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		Ports:                    []corev1.ContainerPort{{Name: "https", ContainerPort: kubernetesPort, Protocol: corev1.ProtocolTCP}},
 		ReadinessProbe:           readinessProbe(contract.APIServerReadyzPath, intstr.FromString("https")),
 		LivenessProbe:            livenessProbe("/livez", intstr.FromString("https")),
-		StartupProbe:             startupProbe("/livez", intstr.FromString("https")),
+		StartupProbe:             promptStartupProbe("/livez", intstr.FromString("https")),
 		TerminationMessagePolicy: messagePolicy(apiServer),
 		// @todo: kube-apiserver closes its signer connection on SIGTERM (kubernetes#142980), so the shutdown delay is a preStop sleep; undo with todo.md's signer item.
 		Lifecycle: &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Sleep: &corev1.SleepAction{Seconds: int64(shutdownDelay / time.Second)}}},
@@ -697,13 +697,25 @@ func (r rendering) scheduler() *appsv1.Deployment {
 		Command:                  command(scheduler, flags, nil, settings.ExtraArgs, settings.FeatureGates),
 		ReadinessProbe:           readinessProbe("/readyz", intstr.FromInt32(10259)),
 		LivenessProbe:            livenessProbe("/livez", intstr.FromInt32(10259)),
-		StartupProbe:             startupProbe("/livez", intstr.FromInt32(10259)),
+		StartupProbe:             promptStartupProbe("/livez", intstr.FromInt32(10259)),
 		TerminationMessagePolicy: messagePolicy(scheduler),
 		Resources:                r.resources(scheduler, settings.Resources),
 		VolumeMounts:             mounts("kubeconfig", "config"),
 	}
+	// Its informers retry at growing intervals, of up to a minute
+	// (https://github.com/kubernetes/client-go/blob/v0.38.0/tools/cache/reflector.go#L57-L68),
+	// so one that starts before the API server is ready long after it.
+	wait := corev1.Container{
+		Name:                     "apiserver-wait",
+		Image:                    r.tunnelImage,
+		Args:                     []string{"wait", "--kubeconfig=" + kubeconfig},
+		TerminationMessagePolicy: messagePolicy("apiserver-wait"),
+		Resources:                r.resources("apiserver-wait", nil),
+		VolumeMounts:             mounts("kubeconfig"),
+	}
 	return r.deployment(scheduler, defaultReplicas(cp), corev1.PodSpec{
-		Containers: []corev1.Container{container},
+		InitContainers: []corev1.Container{wait},
+		Containers:     []corev1.Container{container},
 		Volumes: append(secretVolumes(cp.Name, map[string]lodiav1alpha1.Secret{"kubeconfig": lodiav1alpha1.SchedulerKubeconfigSecret}),
 			configMapVolume("config", cp.Name+"-scheduler-config")),
 	})
@@ -942,22 +954,28 @@ func command(binary string, flags map[string]string, repeated map[string][]strin
 // (https://github.com/kubernetes/kubernetes/blob/v1.37.1/cmd/kubeadm/app/util/staticpod/utils.go#L255-L296, https://github.com/kubernetes/kubernetes/blob/v1.37.1/cmd/kubeadm/app/phases/controlplane/manifests.go#L67-L107).
 // The 24 failures of the startup probe, ten seconds apart, are its default four minutes for a component to come up.
 func livenessProbe(path string, port intstr.IntOrString) *corev1.Probe {
-	return httpsProbe(path, port, 10, 15, 8, 10)
+	return httpsProbe(path, port, 10, 8, 10)
 }
 
 func readinessProbe(path string, port intstr.IntOrString) *corev1.Probe {
-	return httpsProbe(path, port, 0, 15, 3, 1)
+	return httpsProbe(path, port, 0, 3, 1)
 }
 
 func startupProbe(path string, port intstr.IntOrString) *corev1.Probe {
-	return httpsProbe(path, port, 10, 15, 24, 10)
+	return httpsProbe(path, port, 10, 24, 10)
 }
 
-func httpsProbe(path string, port intstr.IntOrString, initialDelay, timeout, failures, period int32) *corev1.Probe {
+// promptStartupProbe is for a component with a readiness probe, which starts only once this one has passed.
+// The controller manager has none, and an early pass would end the old replica before a new one that soon exits.
+func promptStartupProbe(path string, port intstr.IntOrString) *corev1.Probe {
+	return httpsProbe(path, port, 0, 240, 1)
+}
+
+func httpsProbe(path string, port intstr.IntOrString, initialDelay, failures, period int32) *corev1.Probe {
 	return &corev1.Probe{
 		ProbeHandler:        corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Scheme: corev1.URISchemeHTTPS, Path: path, Port: port}},
 		InitialDelaySeconds: initialDelay,
-		TimeoutSeconds:      timeout,
+		TimeoutSeconds:      15,
 		FailureThreshold:    failures,
 		PeriodSeconds:       period,
 	}
