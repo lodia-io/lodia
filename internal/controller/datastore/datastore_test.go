@@ -2605,6 +2605,9 @@ func reconcileNow(t *testing.T, ns, name string) time.Duration {
 	t.Helper()
 	for range 10 {
 		result, err := (&datastore.Reconciler{Client: k8s, Reader: k8s, Druid: newDruid(), Places: &rehearsal.Places{}, Clock: clock.RealClock{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches(), Store: managerStore}).Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
+		if apierrors.IsConflict(err) {
+			continue
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
