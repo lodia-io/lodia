@@ -565,7 +565,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 	})
 }
 
-// promptDNS is for a pod with an init container that asks a server by its name.
+// promptDNS is for a pod that asks a server by its name before its component starts.
 // Go's resolver waits 5 s for a lost DNS query
 // (https://github.com/golang/go/blob/go1.27.4/src/net/dnsconfig_unix.go#L22),
 // longer than the gate's konnectivitygate.Silence and as long as a dial of the scheduler's wait.

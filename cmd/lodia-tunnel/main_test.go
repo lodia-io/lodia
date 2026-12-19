@@ -555,7 +555,6 @@ func TestTheGateTakesAnAnswerAfterATLSHandshakeLongerThanASecond(t *testing.T) {
 	}
 }
 
-// waiting starts wait in front of a command and returns its log and what it runs.
 func waiting(t *testing.T, kubeconfig string, most time.Duration) (*syncBuffer, <-chan []string) {
 	t.Helper()
 	ran := make(chan []string, 1)
