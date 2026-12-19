@@ -730,7 +730,7 @@ DatastoreStatus is the store the API server uses. The Datastore controller write
 
 | Field | Type | |
 | --- | --- | --- |
-| `etcdServers` **required** | list of [HostPort](#hostport) | Where the API server reaches etcd, its --etcd-servers. |
+| `etcdServers` **required** | list of [HostPort](#hostport) | Where the API server reaches etcd, its --etcd-servers. The host is the name of a Service, which only pods of this namespace resolve. |
 | `classRef` | [DatastoreClassStatus](#datastoreclassstatus) | The DatastoreClass a dedicated etcd was built from. |
 | `desiredReplicas` **required** | integer | How many the spec asks for. At least 0. |
 | `readyReplicas` **required** | integer | readyReplicas never exceeds desiredReplicas. At least 0. |

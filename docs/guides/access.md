@@ -110,7 +110,7 @@ A [restored cluster](replace.md) gets none until you release it and the old one 
 To see that the token is there:
 
 ```sh
-kubectl -n team-a wait componentcredential/prod-eu.ccm --for=condition=Ready --timeout=2m
+kubectl -n team-a wait componentcredential/prod-eu.ccm --for=condition=Ready --timeout=10m
 ```
 
 Deleting the credential deletes the ServiceAccount, and its token is refused within ten seconds, though a watch it opened goes on.

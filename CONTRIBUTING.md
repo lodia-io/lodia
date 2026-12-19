@@ -28,7 +28,7 @@ On macOS the etcd stays on its port and its `etcd-*` directory stays in `$TMPDIR
 The tests of the scheduler's configuration file run kube-scheduler of each minor Lodia runs, built from source by the repository's Go toolchain from the modules in `test/schedulerconfig`.
 `make test` builds them into `work/kube-scheduler` first (`make kube-scheduler`), and builds one again only when it names a module at another version than its module's `go.mod` gives it; a test run by hand needs `LODIA_KUBE_SCHEDULER_DIR="$(go run ./test/schedulerbinary work/kube-scheduler)"`.
 
-CI runs `make verify`, `make e2e`, `make e2e-ha`, `make e2e-restore`, `make e2e-gateway`, `make e2e-loadbalancer`, `make e2e-upgrade` and `make e2e-maintenance` on every pull request, and every night `make conformance`, `make e2e-gateway-g6`, `make conformance-gateway`, `make e2e-hold`, `make e2e-upgrade-ha`, `make e2e-last-release`, `make e2e-rotation`, `make getting-started`, and `make e2e-ha`, `make e2e-restore`, `make e2e-upgrade` and `make e2e-maintenance` with their nightly tests.
+CI runs `make verify`, `make e2e`, `make e2e-ha`, `make e2e-restore`, `make e2e-gateway`, `make e2e-loadbalancer`, `make e2e-upgrade` and `make e2e-maintenance` on every pull request, and every night `make conformance`, `make e2e-gateway-g6`, `make conformance-gateway`, `make fleet`, `make e2e-hold`, `make e2e-upgrade-ha`, `make e2e-last-release`, `make e2e-rotation`, `make getting-started`, and `make e2e-ha`, `make e2e-restore`, `make e2e-upgrade` and `make e2e-maintenance` with their nightly tests.
 
 `test/rules/lodia_test.yaml`, promtool's cases of the alert rules, is generated and never edited by hand.
 To add or change a case, edit the alert's function in `test/rules/cases_test.go`, run `go test ./test/rules/ -update` and commit the file it rewrites.
@@ -36,7 +36,7 @@ To add or change a case, edit the alert's function in `test/rules/cases_test.go`
 
 A test is for a fault that no other test notices: make the fault, see the test red, and take the fault back ([decision](docs/decisions/a-test-is-for-a-fault.md)).
 
-To run a commit that is no release, build its images and install the chart from the tree:
+To run a commit that is not on `main`, where [each is published](docs/install/README.md#a-build-of-main), build its images and install the chart from the tree:
 
 ```sh
 VERSION="$(git describe --tags --match 'v[0-9]*' --always --dirty)" KO_DOCKER_REPO=<registry> go run github.com/google/ko@v0.19.1 build \
@@ -100,5 +100,4 @@ A run that fails:
 - Any other failure: fix it on `main` and cut the next pre-release the same way, `v0.1.0-alpha.2` after `v0.1.0-alpha.1`.
   The failed tags stay, because the tag ruleset `release-tags` blocks moving and deleting them.
   Delete the failed run's versions from the four packages by hand, with a classic token that has `read:packages` and `delete:packages` ([the endpoint](https://github.com/github/rest-api-description/blob/c9c95fe34ced05fe076001f5c55704742bc8e7f8/descriptions/api.github.com/api.github.com.2022-11-28.yaml#L41855-L41859)), so that no unsigned, unreleased chart stays installable.
-  A package whose last tagged version GitHub refuses to delete (`You cannot delete the last tagged version of a package. You must delete the package instead.`) is deleted whole, which is every package after a failed first release.
-  The next release's push creates it again, public as the repository.
+  Never delete a package whole: it holds the other releases and the builds of `main`.

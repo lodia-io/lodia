@@ -1012,6 +1012,7 @@ type HostPort struct {
 // DatastoreStatus is the store the API server uses. The Datastore controller writes it whole once the store exists.
 type DatastoreStatus struct {
 	// etcdServers are where the API server reaches etcd, its --etcd-servers.
+	// The host is the name of a Service, which only pods of this namespace resolve.
 	// +required
 	// +listType=atomic
 	// +kubebuilder:validation:MinItems=1

@@ -1214,7 +1214,7 @@ func lastExit(pod *corev1.Pod, component string) (string, *corev1.ContainerState
 		t := terminated(status)
 		j := slices.IndexFunc(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == status.Name })
 		sidecar := j >= 0 && ptr.Deref(pod.Spec.InitContainers[j].RestartPolicy, "") == corev1.ContainerRestartPolicyAlways
-		// The gate ends with 0 in every pod that got past it, but a sidecar does so on the SIGTERM after a failed probe.
+		// The gate and the scheduler's install end with 0 in every pod that got past them, but a sidecar does so on the SIGTERM after a failed probe.
 		if t == nil || !sidecar && t.ExitCode == 0 || last != nil && !t.FinishedAt.After(last.FinishedAt.Time) {
 			continue
 		}

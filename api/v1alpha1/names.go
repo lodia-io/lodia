@@ -50,6 +50,7 @@ const (
 
 // The kubeconfigs, under KubeconfigKey.
 // A component's names its certificate, key and CA as the files TLSCertKey, TLSPrivateKeyKey and CACertKey beside it in the same Secret, which is mounted whole; Lodia's embeds them.
+// A component's names the API server by its Service alone, which only pods of the namespace resolve; Lodia's names the namespace, too.
 const (
 	KonnectivityKubeconfigSecret      Secret = "konnectivity-kubeconfig"
 	ControllerManagerKubeconfigSecret Secret = "controller-manager-kubeconfig"
