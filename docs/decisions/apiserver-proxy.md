@@ -9,7 +9,7 @@ Decided 2026-10-25.
   That address is the endpoint of the tenant's `kubernetes` Service for the tenant's whole life.
 - **Tenant writes that endpoint**, and the API servers run with `--endpoint-reconciler-type=none`.
 - **Through a Gateway the proxy opens a tunnel:** a TLS session to the hostname `tunnel`, which carries the pod's own session as it is.
-  Beside each API server `lodia-tunnel serve` ends it, and takes only clients with a certificate of the tenant's tunnel CA.
+  Beside each API server `lodia-exec serve` ends it, and takes only clients with a certificate of the tenant's tunnel CA.
 
 ## Why
 
@@ -52,7 +52,7 @@ Decided 2026-10-25.
 
 ## Code
 
-- `cmd/lodia-tunnel`, `internal/tunnel` — `addr`, `proxy`, `probe` and `serve`.
+- `cmd/lodia-exec`, `internal/tunnel` — `addr`, `proxy`, `probe` and `serve`.
 - `internal/controller/tenant/manifests/apiserver-proxy.yaml`, `endpoints.yaml` — the proxy and the endpoint, held by `render_test.go` and `proxy_test.go`.
 - `api/v1alpha1/names.go` — `NodeProxy`, where the proxy runs, and `DefaultAdvertiseAddress`.
 - `test/e2e/gateway_test.go` — `TestGatewayGate`, a pod's way through the tunnel.

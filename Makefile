@@ -174,8 +174,8 @@ chart: ## check the vendored etcd-druid chart against charts/etcd-druid.sha256, 
 	helm template lodia $(CHART) --namespace lodia-system | awk '/^---/ {kind = ""; ns = ""} /^kind: / {kind = $$2} /^  namespace: / {ns = $$2} /^    resourceNames: \[etcd-druid\]$$/ && kind == "Role" && ns == "lodia-system" {found = 1} END {exit !found}' || { echo "no Role in the release namespace lets the operator read etcd-druid's Deployment"; exit 1; }
 	helm template lodia $(CHART) --namespace lodia-system --set etcdDruid.enabled=false,etcdDruidNamespace=druid,etcdDruidVersion=v0.0.0-check,etcdDruidDeployment=druid-check,etcdDruidStatusSyncPeriod=9s | grep -q -- '--etcd-druid-deployment=druid-check$$' || { echo "--etcd-druid-deployment does not follow etcdDruidDeployment"; exit 1; }
 	helm template lodia $(CHART) --namespace lodia-system --set etcdDruid.enabled=false,etcdDruidNamespace=druid,etcdDruidVersion=v0.0.0-check,etcdDruidDeployment=druid-check,etcdDruidStatusSyncPeriod=9s | awk '/^---/ {kind = ""; ns = ""} /^kind: / {kind = $$2} /^  namespace: / {ns = $$2} /^    resourceNames: \[druid-check\]$$/ && kind == "Role" && ns == "druid" {found = 1} END {exit !found}' || { echo "no Role in etcdDruidNamespace lets the operator read etcdDruidDeployment"; exit 1; }
-	helm lint --strict $(CHART) --set image.digest=$(DIGEST),signerImage.digest=$(DIGEST),tunnelImage.digest=$(DIGEST)
-	helm template lodia $(CHART) --namespace lodia-system --set image.digest=$(DIGEST),signerImage.digest=$(DIGEST),tunnelImage.digest=$(DIGEST) > /dev/null
+	helm lint --strict $(CHART) --set image.digest=$(DIGEST),signerImage.digest=$(DIGEST),execImage.digest=$(DIGEST)
+	helm template lodia $(CHART) --namespace lodia-system --set image.digest=$(DIGEST),signerImage.digest=$(DIGEST),execImage.digest=$(DIGEST) > /dev/null
 	helm template lodia $(CHART) --namespace lodia-system | awk '/^---/ {kind = ""} /^kind: / {kind = $$2} kind == "ServiceMonitor" || kind == "PrometheusRule" || kind == "Service" && /^  name: lodia-metrics$$/ {found = 1} END {exit found}' || { echo "the defaults render the Service lodia-metrics, a ServiceMonitor or a PrometheusRule"; exit 1; }
 	helm template lodia $(CHART) --namespace lodia-system | awk '/^---/ {kind = ""} /^kind: / {kind = $$2} kind == "ConfigMap" && /^    grafana_dashboard:/ {found = 1} END {exit found}' || { echo "the defaults render a ConfigMap labelled grafana_dashboard"; exit 1; }
 	helm lint --strict $(CHART) --set $(METRICS)
@@ -225,9 +225,9 @@ release-images: ## build the three images with ko for PLATFORMS, tagged CHART_VE
 	@[ -n "$(TAG)" ] || { echo "usage: make release-images TAG=vX.Y.Z [KO_PUSH=false]"; exit 1; }
 	mkdir -p $(RELEASE_DIR)
 	rm -f $(IMAGES_ENV) $(CHART_ENV)
-	refs="$$(VERSION=$(TAG) KO_DOCKER_REPO=$(IMAGE_REGISTRY) $(KO) build --push=$(KO_PUSH) --base-import-paths --platform=$(PLATFORMS) --tags=$(CHART_VERSION) ./cmd/lodia ./cmd/lodia-signer ./cmd/lodia-tunnel)" && \
+	refs="$$(VERSION=$(TAG) KO_DOCKER_REPO=$(IMAGE_REGISTRY) $(KO) build --push=$(KO_PUSH) --base-import-paths --platform=$(PLATFORMS) --tags=$(CHART_VERSION) ./cmd/lodia ./cmd/lodia-signer ./cmd/lodia-exec)" && \
 	digest() { printf '%s\n' "$$refs" | awk -v repository="$(IMAGE_REGISTRY)/$$1" '{ at = index($$0, "@"); name = substr($$0, 1, at - 1); sub(/:[^\/]*$$/, "", name); if (name == repository) print substr($$0, at + 1) }'; } && \
-	for entry in LODIA_IMAGE:lodia SIGNER_IMAGE:lodia-signer TUNNEL_IMAGE:lodia-tunnel; do \
+	for entry in LODIA_IMAGE:lodia SIGNER_IMAGE:lodia-signer EXEC_IMAGE:lodia-exec; do \
 		digest="$$(digest $${entry#*:})"; \
 		[ "$$(printf '%s\n' "$$digest" | grep -c .)" = 1 ] && printf '%s\n' "$$digest" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "ko printed [$$digest] for $(IMAGE_REGISTRY)/$${entry#*:}, want one digest" >&2; exit 1; }; \
 		echo "$${entry%:*}=$(IMAGE_REGISTRY)/$${entry#*:}@$$digest"; \
@@ -244,13 +244,13 @@ release-chart: ## package the chart as version and appVersion CHART_VERSION into
 	helm dependency build $(RELEASE_DIR)/chart/lodia
 	$(call check-druid-sum,$(RELEASE_DIR)/chart/lodia)
 	. $(IMAGES_ENV) && values=$(RELEASE_DIR)/chart/lodia/values.yaml && \
-	for entry in image:$${LODIA_IMAGE##*@} signerImage:$${SIGNER_IMAGE##*@} tunnelImage:$${TUNNEL_IMAGE##*@}; do \
+	for entry in image:$${LODIA_IMAGE##*@} signerImage:$${SIGNER_IMAGE##*@} execImage:$${EXEC_IMAGE##*@}; do \
 		line="$$($(YQ) ".$${entry%%:*}.digest | line" $$values)" && sed -i.bak "$${line}s|\"\"|\"$${entry#*:}\"|" $$values || exit 1; \
 	done && rm $$values.bak
 	epoch="$$(git log -1 --format=%ct)" && [ -n "$$epoch" ] && SOURCE_DATE_EPOCH=$$epoch helm package $(RELEASE_DIR)/chart/lodia --version $(CHART_VERSION) --app-version $(CHART_VERSION) --destination $(RELEASE_DIR) && \
 	TZ=UTC0 touch -t "$$(TZ=UTC0 git log -1 --format=%cd --date=format-local:%Y%m%d%H%M.%S)" $(RELEASE_DIR)/lodia-$(CHART_VERSION).tgz
 	. $(IMAGES_ENV) && \
-	want="$$(printf '<   digest: ""\n>   digest: "%s"\n' "$${LODIA_IMAGE##*@}" "$${SIGNER_IMAGE##*@}" "$${TUNNEL_IMAGE##*@}" | sort)" && \
+	want="$$(printf '<   digest: ""\n>   digest: "%s"\n' "$${LODIA_IMAGE##*@}" "$${SIGNER_IMAGE##*@}" "$${EXEC_IMAGE##*@}" | sort)" && \
 	got="$$(tar -xzOf $(RELEASE_DIR)/lodia-$(CHART_VERSION).tgz lodia/values.yaml | diff $(CHART)/values.yaml - | grep '^[<>]' | sort)"; \
 	[ "$$got" = "$$want" ] || { printf 'the packaged values.yaml differs from %s/values.yaml in\n%s\nwant\n%s\n' $(CHART) "$$got" "$$want"; exit 1; }
 	@if [ "$(HELM_PUSH)" = true ]; then \
@@ -261,11 +261,11 @@ release-chart: ## package the chart as version and appVersion CHART_VERSION into
 	fi
 
 .PHONY: release-render-check
-release-render-check: ## fail unless the default render of CHART, a packaged chart, has LODIA_IMAGE as the image of the container lodia of the Deployment lodia and as that container's --operator-image, and SIGNER_IMAGE and TUNNEL_IMAGE as its --signer-image and --tunnel-image, all of $(IMAGES_ENV), and no other ghcr.io/lodia-io reference
+release-render-check: ## fail unless the default render of CHART, a packaged chart, has LODIA_IMAGE as the image of the container lodia of the Deployment lodia and as that container's --operator-image, and SIGNER_IMAGE and EXEC_IMAGE as its --signer-image and --exec-image, all of $(IMAGES_ENV), and no other ghcr.io/lodia-io reference
 	@[ "$(CHART)" != charts/lodia ] || { echo "usage: make release-render-check CHART=<packaged chart>"; exit 1; }
 	. $(IMAGES_ENV) && \
 	render="$$(helm template lodia $(CHART) --namespace lodia-system)" && \
-	want="$$(printf '%s\n' "image: $$LODIA_IMAGE" "--operator-image=$$LODIA_IMAGE" "--signer-image=$$SIGNER_IMAGE" "--tunnel-image=$$TUNNEL_IMAGE" | sort)" && \
+	want="$$(printf '%s\n' "image: $$LODIA_IMAGE" "--operator-image=$$LODIA_IMAGE" "--signer-image=$$SIGNER_IMAGE" "--exec-image=$$EXEC_IMAGE" | sort)" && \
 	got="$$(printf '%s\n' "$$render" | $(YQ) -N 'select(.kind == "Deployment" and .metadata.name == "lodia") | .spec.template.spec.containers[] | select(.name == "lodia") | (("image: " + .image), (.args[] | select(test("^--(operator|signer|tunnel)-image="))))' | sort)" && \
 	references="$$(printf '%s\n' "$$render" | grep -o 'ghcr\.io/lodia-io/' | wc -l | tr -d ' ')" && \
 	{ [ "$$got" = "$$want" ] && [ "$$references" = 4 ] || { printf 'the default render of %s has the lines\n%s\nin the container lodia of the Deployment lodia and %s references to ghcr.io/lodia-io/, want\n%s\nand 4\n' $(CHART) "$$got" "$$references" "$$want"; exit 1; }; }
@@ -276,7 +276,7 @@ release-pull: ## pull the three images of $(IMAGES_ENV), every platform of each,
 	mkdir -p $(RELEASE_DIR)/pull/images $(RELEASE_DIR)/pull/chart
 	. $(IMAGES_ENV) && . $(CHART_ENV) && \
 	export DOCKER_CONFIG="$$(mktemp -d)" HELM_REGISTRY_CONFIG="$$(mktemp -d)/config.json" && \
-	for image in $$LODIA_IMAGE $$SIGNER_IMAGE $$TUNNEL_IMAGE; do \
+	for image in $$LODIA_IMAGE $$SIGNER_IMAGE $$EXEC_IMAGE; do \
 		name="$${image%@*}"; $(CRANE) pull --format oci $$image $(RELEASE_DIR)/pull/images/$${name##*/} || exit 1; \
 	done && \
 	helm pull oci://$$CHART_IMAGE --destination $(RELEASE_DIR)/pull/chart
@@ -285,14 +285,14 @@ release-pull: ## pull the three images of $(IMAGES_ENV), every platform of each,
 .PHONY: release-sign
 release-sign: ## sign keyless, with the workflow's OIDC token, each image of $(IMAGES_ENV) by its digest, its index and every image the index lists, and the chart of $(CHART_ENV) by its digest
 	. $(IMAGES_ENV) && . $(CHART_ENV) && \
-	for image in $$LODIA_IMAGE $$SIGNER_IMAGE $$TUNNEL_IMAGE; do cosign sign --yes --recursive $$image || exit 1; done && \
+	for image in $$LODIA_IMAGE $$SIGNER_IMAGE $$EXEC_IMAGE; do cosign sign --yes --recursive $$image || exit 1; done && \
 	cosign sign --yes $$CHART_IMAGE
 
 .PHONY: release-verify-signatures
 release-verify-signatures: ## run what a user runs for TAG, with DOCKER_CONFIG empty and the signer pinned to release.yml at refs/tags/TAG: cosign verify of each image's index by its digest, of each image that the index lists, and of the chart by its digest
 	. $(IMAGES_ENV) && . $(CHART_ENV) && \
 	export DOCKER_CONFIG="$$(mktemp -d)" && \
-	for image in $$LODIA_IMAGE $$SIGNER_IMAGE $$TUNNEL_IMAGE; do \
+	for image in $$LODIA_IMAGE $$SIGNER_IMAGE $$EXEC_IMAGE; do \
 		cosign verify $(VERIFY_IDENTITY) $$image || exit 1; \
 		digests="$$($(CRANE) manifest $$image | jq -r '.manifests[].digest')" && [ -n "$$digests" ] || exit 1; \
 		for digest in $$digests; do cosign verify $(VERIFY_IDENTITY) $${image%@*}@$$digest || exit 1; done; \
@@ -302,7 +302,7 @@ release-verify-signatures: ## run what a user runs for TAG, with DOCKER_CONFIG e
 .PHONY: release-verify-attestations
 release-verify-attestations: ## run what a user runs for TAG, with the repository, release.yml and refs/tags/TAG pinned: gh attestation verify of each image and of the chart by its digest; gh reads $$GH_TOKEN
 	. $(IMAGES_ENV) && . $(CHART_ENV) && \
-	for image in $$LODIA_IMAGE $$SIGNER_IMAGE $$TUNNEL_IMAGE $$CHART_IMAGE; do gh attestation verify oci://$$image $(VERIFY_ATTESTATION) || exit 1; done
+	for image in $$LODIA_IMAGE $$SIGNER_IMAGE $$EXEC_IMAGE $$CHART_IMAGE; do gh attestation verify oci://$$image $(VERIFY_ATTESTATION) || exit 1; done
 
 # RELEASE_DIR of its own, so that verify never leaves the digests of an image it did not push where a release's release-chart reads them.
 .PHONY: verify-release

@@ -40,12 +40,12 @@ To run a commit that is no release, build its images and install the chart from 
 
 ```sh
 VERSION="$(git describe --tags --match 'v[0-9]*' --always --dirty)" KO_DOCKER_REPO=<registry> go run github.com/google/ko@v0.19.1 build \
-  --base-import-paths --platform=linux/amd64,linux/arm64 ./cmd/lodia ./cmd/lodia-signer ./cmd/lodia-tunnel
+  --base-import-paths --platform=linux/amd64,linux/arm64 ./cmd/lodia ./cmd/lodia-signer ./cmd/lodia-exec
 helm dependency build charts/lodia
 helm install lodia charts/lodia -n lodia-system --create-namespace \
   --set image.repository=<registry>/lodia,image.digest=sha256:… \
   --set signerImage.repository=<registry>/lodia-signer,signerImage.digest=sha256:… \
-  --set tunnelImage.repository=<registry>/lodia-tunnel,tunnelImage.digest=sha256:…
+  --set execImage.repository=<registry>/lodia-exec,execImage.digest=sha256:…
 ```
 
 ## Docs
@@ -84,7 +84,7 @@ A release is two signed annotated tags at one commit, `v<version>` and `api/v<ve
    `site.yml` publishes docs.lodia.io once `release.yml` has succeeded.
 5. Move the version on the front page, in [`lodia-io/lodia.io`](https://github.com/lodia-io/lodia.io).
 
-The four packages `lodia`, `lodia-signer`, `lodia-tunnel` and `charts/lodia` take the repository's visibility, public, when a run's push creates them ([GitHub's docs](https://github.com/github/docs/blob/d7487f5debb5a5a2a6e65e6f9fa539266f5f8db6/content/packages/managing-github-packages-using-github-actions-workflows/publishing-and-installing-a-package-with-github-actions.md?plain=1#L60-L62)).
+The four packages `lodia`, `lodia-signer`, `lodia-exec` and `charts/lodia` take the repository's visibility, public, when a run's push creates them ([GitHub's docs](https://github.com/github/docs/blob/d7487f5debb5a5a2a6e65e6f9fa539266f5f8db6/content/packages/managing-github-packages-using-github-actions-workflows/publishing-and-installing-a-package-with-github-actions.md?plain=1#L60-L62)).
 A run that finds any of them private stops at the anonymous pull: make it public in its package settings (Danger Zone, Change visibility), then re-run the job on the same tag.
 The chart is reproducible, so the re-run pushes the chart digest the first run pushed.
 

@@ -120,7 +120,7 @@ func TestControllerManagerHold(t *testing.T) {
 			if tenantAPI, err = client.NewWithWatch(access.cfg, client.Options{}); err != nil {
 				t.Fatal(err)
 			}
-			nodeImages = []reference.NamedTagged{tunnelImage(ctx, t, access)}
+			nodeImages = []reference.NamedTagged{execImage(ctx, t, access)}
 			nodes = joinNodes(ctx, t, cfg, k8s, key, access, 2)
 			until(ctx, t, 3*time.Minute, "CoreDNS is available", func(ctx context.Context) error {
 				return coreDNSAvailable(ctx, access.client)

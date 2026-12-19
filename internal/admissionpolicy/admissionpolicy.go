@@ -3,7 +3,7 @@
 
 // Package admissionpolicy says whether an admission policy that Lodia relies on is in force
 // (docs/decisions/no-admission-webhooks.md).
-// It links neither controller-runtime nor Lodia's API, since lodia-tunnel imports it, too.
+// It links neither controller-runtime nor Lodia's API, since lodia-exec imports it, too.
 package admissionpolicy
 
 import (

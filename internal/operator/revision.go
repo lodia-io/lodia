@@ -30,7 +30,7 @@ func (in Inputs) Revision() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("encode the configuration for the operator revision: %w", err)
 	}
-	sum := sha256.Sum256(fmt.Appendf(nil, "%q%s", []string{in.SignerImage, in.TunnelImage, in.EtcdDruidVersion, in.EtcdDruidNamespace, in.OperatorNamespace}, rendered))
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q%s", []string{in.SignerImage, in.ExecImage, in.EtcdDruidVersion, in.EtcdDruidNamespace, in.OperatorNamespace}, rendered))
 	revision := in.Version + "+" + hex.EncodeToString(sum[:])
 	if len(revision) > maxRevisionLength {
 		return "", fmt.Errorf("the operator revision %q is %d characters, more than the %d its fields hold: shorten the version", revision, len(revision), maxRevisionLength)

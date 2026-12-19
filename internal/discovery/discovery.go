@@ -1,9 +1,9 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package discovery is what the operator and lodia-tunnel's discovery server share of a tenant's public OIDC discovery
+// Package discovery is what the operator and lodia-exec's discovery server share of a tenant's public OIDC discovery
 // (docs/decisions/public-discovery.md).
-// It links neither controller-runtime nor client-go's typed clients, which would grow lodia-tunnel.
+// It links neither controller-runtime nor client-go's typed clients, which would grow lodia-exec.
 package discovery
 
 import (
@@ -32,7 +32,7 @@ const (
 	ConfigurationKey = "openid-configuration"
 	JWKSKey          = "jwks"
 
-	// The first two are api/v1alpha1's, which lodia-tunnel does not import. A test holds them equal.
+	// The first two are api/v1alpha1's, which lodia-exec does not import. A test holds them equal.
 	ControlPlaneLabel          = "lodia.io/control-plane"
 	ControlPlaneUIDLabel       = "lodia.io/control-plane-uid"
 	ControlPlaneNamespaceLabel = "lodia.io/control-plane-namespace"

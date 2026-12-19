@@ -107,7 +107,7 @@ func TestTheRenderIsPinned(t *testing.T) {
 			cp:          cp,
 			images:      images,
 			signerImage: "registry.example/lodia-signer:test",
-			tunnelImage: "registry.example/lodia-tunnel:test",
+			execImage:   "registry.example/lodia-exec:test",
 			revision:    "v0.0.0-test+golden",
 			endpoint:    &c.status,
 			etcd:        []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team-a.svc", Port: 2379}},
@@ -213,7 +213,7 @@ func TestUnderTheDefaultsEveryContainerHasAMemoryLimitAndItsGoRuntime(t *testing
 			}
 		}
 	}
-	if want := []string{"audit", "install", "konnectivity-gate", "konnectivity-server", "kube-apiserver", "kube-controller-manager", "kube-scheduler", "lodia-signer", "lodia-tunnel"}; !slices.Equal(slices.Sorted(maps.Keys(seen)), want) {
+	if want := []string{"audit", "install", "konnectivity-gate", "konnectivity-server", "kube-apiserver", "kube-controller-manager", "kube-scheduler", "lodia-signer", "lodia-exec"}; !slices.Equal(slices.Sorted(maps.Keys(seen)), want) {
 		t.Errorf("the Deployments hold %v, want %v", slices.Sorted(maps.Keys(seen)), want)
 	}
 }

@@ -13,7 +13,7 @@ Two starts wait for another component, and only for a time:
 
 - An API server waits until the agents on the nodes have found its konnectivity-server, for a minute at most.
 - Each start of the scheduler's process waits until the API server answers, for three minutes at most.
-  An init container copies `lodia-tunnel` into the pod, and `lodia-tunnel wait` then becomes kube-scheduler.
+  An init container copies `lodia-exec` into the pod, and `lodia-exec wait` then becomes kube-scheduler.
 
 ## Why
 
@@ -36,7 +36,7 @@ Two starts wait for another component, and only for a time:
 - **konnectivity-server in a Deployment of its own:** the API server would need TLS to it and one more hop, where a socket does.
 - **The scheduler's wait in an init container,** as [HyperShift](https://github.com/openshift/hypershift/blob/0a5e8e3d597e98413099a62238ec8e5948fe9fef/control-plane-operator/controllers/hostedcontrolplane/v2/kube_scheduler/component.go) has it: it runs once for a pod, and not when the container starts again.
 - **The container restart rule `RestartAllContainers`,** which would run an init container again: it is off in [Kubernetes 1.35](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/features/kube_features.go#L2088-L2091), which a management cluster may run.
-- **`lodia-tunnel` from an [image volume](https://kubernetes.io/docs/tasks/configure-pod-container/image-volumes/),** with no init container: the container runtime has to support it too, and Lodia does not ask for one that does.
+- **`lodia-exec` from an [image volume](https://kubernetes.io/docs/tasks/configure-pod-container/image-volumes/),** with no init container: the container runtime has to support it too, and Lodia does not ask for one that does.
 - **The same wait for the controller manager:** it asks for its Lease every two seconds, and starts its informers only once it leads.
   It led 0.2 to 3.8 s after an API server that came 42 s late, and 0.4 s after it behind the wait.
 - **`delayCacheUntilActive` in the scheduler's configuration:** a replica that does not lead is then never ready ([server.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/cmd/kube-scheduler/app/server.go#L230-L238)), and a rollout would not end.
@@ -55,5 +55,5 @@ Two starts wait for another component, and only for a time:
 ## Code
 
 - `internal/controller/workloads/render.go` — the Deployments, their spread and their budgets, and what each one hashes.
-- `cmd/lodia-tunnel` — `install` and `wait`, which hold the scheduler.
+- `cmd/lodia-exec` — `install` and `wait`, which hold the scheduler.
 - `TestEachConfigMapRollsTheComponentThatMountsItAndNoOther` and `TestOnlyARestartOnlyInputRollsItsComponent` in the same package hold it.

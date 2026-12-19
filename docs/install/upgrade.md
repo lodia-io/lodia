@@ -42,7 +42,7 @@ kubectl -n team-a annotate controlplane prod-eu --overwrite \
 
 `Progressing` says what a cluster waits for, and the dashboard `Lodia / Fleet` shows how far the release has come.
 
-A release with a new `lodia-tunnel` image also restarts the proxy on every node.
+A release with a new `lodia-exec` image also restarts the proxy on every node.
 That ends the connections of the cluster's pods to their API, and they connect again.
 
 ## When a release breaks clusters

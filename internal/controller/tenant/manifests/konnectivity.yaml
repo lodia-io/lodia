@@ -1,7 +1,7 @@
 # The konnectivity agents, and what the servers need in the tenant: TokenReviews for the agents' tokens, and leases of their own in kube-public
 # (apiserver-network-proxy v0.35.0, cmd/agent/app/options and pkg/server/leases).
 # The agents count the servers by these leases. kube-public holds no others, so the agents' cache of them stays small, and the API server refuses its deletion.
-# As the servers, lodia-tunnel gate reads the agents' DaemonSet or Deployment before each API server starts.
+# As the servers, lodia-exec gate reads the agents' DaemonSet or Deployment before each API server starts.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:

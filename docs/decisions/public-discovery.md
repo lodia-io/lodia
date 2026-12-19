@@ -7,7 +7,7 @@ Decided 2026-12-06.
 - A tenant with `serviceAccount.discovery: Public` signs as `<discovery.url>/<its UID>` ([service-account-issuer](service-account-issuer.md)).
   The UID keeps the issuer of a deleted tenant, which a cloud may still trust, from a new one of the same name.
 - Workloads writes the two OIDC documents of that issuer into a ConfigMap, in a namespace of their own.
-- `lodia-tunnel discovery` runs there, can read nothing but them and the policy below, and serves them over plain HTTP behind the platform's own proxy.
+- `lodia-exec discovery` runs there, can read nothing but them and the policy below, and serves them over plain HTTP behind the platform's own proxy.
 - An admission policy lets nobody but the operator write those ConfigMaps.
   The server trusts only one that was made at least ten seconds after the policy and its binding.
 

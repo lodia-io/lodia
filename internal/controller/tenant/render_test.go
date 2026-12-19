@@ -89,7 +89,7 @@ func TestTheRenderIsPinned(t *testing.T) {
 			if err != nil || waiting != "" {
 				t.Fatalf("%s, %s: %v %s", golden, mode, err, waiting)
 			}
-			v.TunnelImage, v.tunnelCert, v.tunnelKey = tunnelImage, []byte(tunnelCert), []byte(tunnelKey)
+			v.ExecImage, v.tunnelCert, v.tunnelKey = execImage, []byte(tunnelCert), []byte(tunnelKey)
 			objects, err := render(v)
 			if err != nil {
 				t.Fatalf("%s, %s: %v", golden, mode, err)
@@ -122,9 +122,9 @@ func TestTheRenderIsPinned(t *testing.T) {
 }
 
 const (
-	tunnelImage = "registry.example/lodia-tunnel:test"
-	tunnelCert  = "the tunnel client's certificate"
-	tunnelKey   = "the tunnel client's key"
+	execImage  = "registry.example/lodia-exec:test"
+	tunnelCert = "the tunnel client's certificate"
+	tunnelKey  = "the tunnel client's key"
 )
 
 func gatewayControlPlane(inCluster string) *lodiav1alpha1.ControlPlane {
@@ -183,7 +183,7 @@ func rendered(t *testing.T, cp *lodiav1alpha1.ControlPlane) []*unstructured.Unst
 	if err != nil || waiting != "" {
 		t.Fatalf("%v %s", err, waiting)
 	}
-	v.TunnelImage, v.tunnelCert, v.tunnelKey = tunnelImage, []byte(tunnelCert), []byte(tunnelKey)
+	v.ExecImage, v.tunnelCert, v.tunnelKey = execImage, []byte(tunnelCert), []byte(tunnelKey)
 	objects, err := render(v)
 	if err != nil {
 		t.Fatal(err)

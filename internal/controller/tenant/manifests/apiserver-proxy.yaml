@@ -50,7 +50,7 @@ spec:
           type: RuntimeDefault
       initContainers:
       - name: addr
-        image: {{ quote .TunnelImage }}
+        image: {{ quote .ExecImage }}
         restartPolicy: Always
         args:
         - addr
@@ -72,7 +72,7 @@ spec:
         startupProbe:
           exec:
             command:
-            - /ko-app/lodia-tunnel
+            - /ko-app/lodia-exec
             - addr
             - --address={{ .InClusterHost }}
             - --check
@@ -80,7 +80,7 @@ spec:
           failureThreshold: 30
       containers:
       - name: proxy
-        image: {{ quote .TunnelImage }}
+        image: {{ quote .ExecImage }}
         args:
         - proxy
         - --listen={{ .ProxyListen }}
@@ -107,7 +107,7 @@ spec:
         readinessProbe:
           exec:
             command:
-            - /ko-app/lodia-tunnel
+            - /ko-app/lodia-exec
             - probe
             - --socket=/run/lodia/proxy.sock
             - --ready
@@ -118,7 +118,7 @@ spec:
         livenessProbe:
           exec:
             command:
-            - /ko-app/lodia-tunnel
+            - /ko-app/lodia-exec
             - probe
             - --socket=/run/lodia/proxy.sock
         volumeMounts:

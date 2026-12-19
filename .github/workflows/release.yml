@@ -59,8 +59,8 @@ jobs:
             echo "lodia-digest=${LODIA_IMAGE#*@}"
             echo "signer-name=${SIGNER_IMAGE%@*}"
             echo "signer-digest=${SIGNER_IMAGE#*@}"
-            echo "tunnel-name=${TUNNEL_IMAGE%@*}"
-            echo "tunnel-digest=${TUNNEL_IMAGE#*@}"
+            echo "exec-name=${EXEC_IMAGE%@*}"
+            echo "exec-digest=${EXEC_IMAGE#*@}"
             echo "chart-name=${CHART_IMAGE%@*}"
             echo "chart-digest=${CHART_IMAGE#*@}"
           } >> "$GITHUB_OUTPUT"
@@ -84,8 +84,8 @@ jobs:
         env:
           NODE_OPTIONS: --max-http-header-size=32768
         with:
-          subject-name: ${{ steps.refs.outputs.tunnel-name }}
-          subject-digest: ${{ steps.refs.outputs.tunnel-digest }}
+          subject-name: ${{ steps.refs.outputs.exec-name }}
+          subject-digest: ${{ steps.refs.outputs.exec-digest }}
           push-to-registry: true
           create-storage-record: false
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -107,7 +107,7 @@ jobs:
           . work/release/images.env
           . work/release/chart.env
           notes="$(printf 'Chart: `oci://ghcr.io/lodia-io/charts/lodia`, version `%s`.\n\nBy digest:\n\n' "${GITHUB_REF_NAME#v}"
-          printf -- '- `%s`\n' "$CHART_IMAGE" "$LODIA_IMAGE" "$SIGNER_IMAGE" "$TUNNEL_IMAGE")"
+          printf -- '- `%s`\n' "$CHART_IMAGE" "$LODIA_IMAGE" "$SIGNER_IMAGE" "$EXEC_IMAGE")"
           # Without a start GitHub lists every pull request since the first.
           previous="$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[].tagName')"
           flags=()

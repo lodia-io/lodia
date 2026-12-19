@@ -145,7 +145,7 @@ spec:
       {{- end }}
       containers:
         - name: discovery
-          image: {{ include "lodia.image" (dict "image" .Values.tunnelImage "appVersion" .Chart.AppVersion) }}
+          image: {{ include "lodia.image" (dict "image" .Values.execImage "appVersion" .Chart.AppVersion) }}
           args:
             - discovery
             - --url={{ .Values.discovery.url }}

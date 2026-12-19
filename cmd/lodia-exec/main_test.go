@@ -31,8 +31,8 @@ import (
 )
 
 const (
-	runMainEnv        = "LODIA_TUNNEL_TEST_RUN_MAIN"
-	terminationLogEnv = "LODIA_TUNNEL_TEST_TERMINATION_LOG"
+	runMainEnv        = "LODIA_EXEC_TEST_RUN_MAIN"
+	terminationLogEnv = "LODIA_EXEC_TEST_TERMINATION_LOG"
 )
 
 func TestMain(m *testing.M) {
@@ -279,7 +279,7 @@ func TestTheModesWorkUnderTheirFlags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	socketDir, err := os.MkdirTemp("/tmp", "lodia-tunnel-")
+	socketDir, err := os.MkdirTemp("/tmp", "lodia-exec-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +368,7 @@ func TestTheModesWorkUnderTheirFlags(t *testing.T) {
 
 func startProxyTo(t *testing.T, upstream string, ca *certs.Certificate) string {
 	t.Helper()
-	socketDir, err := os.MkdirTemp("/tmp", "lodia-tunnel-")
+	socketDir, err := os.MkdirTemp("/tmp", "lodia-exec-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -857,7 +857,7 @@ func TestAuditWritesTheErrorItExitsOnToItsTerminationFile(t *testing.T) {
 
 func TestAuditPointsItsStderrAtItsTerminationFileFromMain(t *testing.T) {
 	path := emptyFile(t)
-	binary := filepath.Join(t.TempDir(), "lodia-tunnel")
+	binary := filepath.Join(t.TempDir(), "lodia-exec")
 	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "-ldflags=-X=main.terminationLog="+path, ".")
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, output)

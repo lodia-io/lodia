@@ -37,7 +37,7 @@ func copyRendering(t *testing.T, cp *lodiav1alpha1.ControlPlane, endpoint lodiav
 		cp:          cp,
 		images:      images,
 		signerImage: "registry.example/lodia-signer:test",
-		tunnelImage: "registry.example/lodia-tunnel:test",
+		execImage:   "registry.example/lodia-exec:test",
 		revision:    "v0.0.0-test+golden",
 		endpoint:    &endpoint,
 		etcd:        []lodiav1alpha1.HostPort{{Host: "dev-etcd-client.team-a.svc", Port: 2379}},

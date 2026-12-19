@@ -25,5 +25,5 @@ gh attestation verify "oci://$REF" -R lodia-io/lodia \
 
 The first command proves that Lodia's release workflow signed the image, the second that it was built from that tag.
 
-The other three are `lodia-signer`, `lodia-tunnel` and `charts/lodia`.
+The other three are `lodia-signer`, `lodia-exec` and `charts/lodia`.
 The chart names its images by digest, so what you checked is what it installs.

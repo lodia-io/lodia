@@ -16,7 +16,7 @@ One of `network`, `defaults` or `discovery.url` reaches each cluster in its [mai
 
 | Value | Default | Meaning |
 |---|---|---|
-| `image`, `signerImage`, `tunnelImage` | the release's own, by digest | `repository`, `tag` and `digest`; a digest wins over a tag |
+| `image`, `signerImage`, `execImage` | the release's own, by digest | `repository`, `tag` and `digest`; a digest wins over a tag |
 | `crds.enabled` | `true` | install and update Lodia's CRDs; they stay when the chart goes |
 
 ## etcd-druid

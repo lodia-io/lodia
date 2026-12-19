@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Command lodia-tunnel is several small programs in one image.
+// Command lodia-exec is several small programs in one image.
 // The modes serve, addr, proxy and probe are the way of a tenant's pods to their API (docs/decisions/apiserver-proxy.md).
 // The gate waits for konnectivity's agents
 // (docs/decisions/konnectivity.md),
@@ -42,7 +42,7 @@ import (
 	"go.lodia.io/lodia/internal/tunnel"
 )
 
-const usage = "usage: lodia-tunnel serve|addr|proxy|probe|gate|install|wait|audit|discovery [flags]"
+const usage = "usage: lodia-exec serve|addr|proxy|probe|gate|install|wait|audit|discovery [flags]"
 
 const (
 	exitFailed = 1
@@ -296,7 +296,7 @@ func ask(ctx context.Context, kubeconfig string) error {
 
 func install(args []string, stderr io.Writer, log *slog.Logger) int {
 	if len(args) != 1 {
-		_, _ = fmt.Fprintln(stderr, "usage: lodia-tunnel install <path>")
+		_, _ = fmt.Fprintln(stderr, "usage: lodia-exec install <path>")
 		return exitUsage
 	}
 	return finish(log, selfcopy.To(args[0]))

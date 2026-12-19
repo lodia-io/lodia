@@ -154,7 +154,7 @@ func TestTheMakefileSignsAndVerifiesTheImagesAndTheChartOfTheRelease(t *testing.
 	platforms := map[string][2]string{
 		"lodia":        {"sha256:" + strings.Repeat("1", 64), "sha256:" + strings.Repeat("2", 64)},
 		"lodia-signer": {"sha256:" + strings.Repeat("3", 64), "sha256:" + strings.Repeat("4", 64)},
-		"lodia-tunnel": {"sha256:" + strings.Repeat("5", 64), "sha256:" + strings.Repeat("6", 64)},
+		"lodia-exec":   {"sha256:" + strings.Repeat("5", 64), "sha256:" + strings.Repeat("6", 64)},
 	}
 	box := newToolbox(t, map[string]string{"cosign": recorder, "gh": recorder, "crane": recorder})
 	indexes := filepath.Join(box.dir, "indexes")

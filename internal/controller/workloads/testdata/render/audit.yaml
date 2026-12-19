@@ -903,7 +903,7 @@ spec:
         env:
         - name: GOMEMLIMIT
           value: "30198987"
-        image: registry.example/lodia-tunnel:test
+        image: registry.example/lodia-exec:test
         name: konnectivity-gate
         resources:
           limits:
@@ -929,7 +929,7 @@ spec:
         env:
         - name: GOMEMLIMIT
           value: "30198987"
-        image: registry.example/lodia-tunnel:test
+        image: registry.example/lodia-exec:test
         name: audit
         resources:
           limits:
@@ -1179,7 +1179,7 @@ spec:
   template:
     metadata:
       annotations:
-        cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: lodia-tunnel
+        cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: lodia-exec
         lodia.io/restart-hash: scheduler-hash
       labels:
         app.kubernetes.io/name: kube-scheduler
@@ -1188,7 +1188,7 @@ spec:
       automountServiceAccountToken: false
       containers:
       - command:
-        - /run/lodia/lodia-tunnel
+        - /run/lodia/lodia-exec
         - wait
         - --kubeconfig=/etc/lodia/kubeconfig/kubeconfig
         - --for=3m0s
@@ -1253,7 +1253,7 @@ spec:
           name: config
           readOnly: true
         - mountPath: /run/lodia
-          name: lodia-tunnel
+          name: lodia-exec
           readOnly: true
       dnsConfig:
         options:
@@ -1265,11 +1265,11 @@ spec:
       initContainers:
       - args:
         - install
-        - /run/lodia/lodia-tunnel
+        - /run/lodia/lodia-exec
         env:
         - name: GOMEMLIMIT
           value: "483183819"
-        image: registry.example/lodia-tunnel:test
+        image: registry.example/lodia-exec:test
         name: install
         resources:
           limits:
@@ -1286,7 +1286,7 @@ spec:
         terminationMessagePolicy: FallbackToLogsOnError
         volumeMounts:
         - mountPath: /run/lodia
-          name: lodia-tunnel
+          name: lodia-exec
       securityContext:
         runAsGroup: 65532
         runAsNonRoot: true
@@ -1301,5 +1301,5 @@ spec:
           name: dev-scheduler-config
         name: config
       - emptyDir: {}
-        name: lodia-tunnel
+        name: lodia-exec
 status: {}

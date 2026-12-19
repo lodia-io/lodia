@@ -48,7 +48,7 @@ spec:
           args:
             - --operator-image={{ include "lodia.image" (dict "image" .Values.image "appVersion" .Chart.AppVersion) }}
             - --signer-image={{ include "lodia.image" (dict "image" .Values.signerImage "appVersion" .Chart.AppVersion) }}
-            - --tunnel-image={{ include "lodia.image" (dict "image" .Values.tunnelImage "appVersion" .Chart.AppVersion) }}
+            - --exec-image={{ include "lodia.image" (dict "image" .Values.execImage "appVersion" .Chart.AppVersion) }}
             {{- if .Values.etcdDruid.enabled }}
             - --etcd-druid-version={{ .Values.etcdDruid.image.tag }}
             {{- else }}

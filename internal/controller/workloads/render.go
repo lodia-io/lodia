@@ -65,7 +65,7 @@ const (
 	restartHashAnnotation = "lodia.io/restart-hash"
 	signerSocket          = "/run/signer/signer.sock"
 	konnectivitySocket    = "/run/konnectivity/konnectivity-server.socket"
-	waitBinary            = "/run/lodia/lodia-tunnel"
+	waitBinary            = "/run/lodia/lodia-exec"
 	egressFile            = "egress-selector.yaml"
 	authenticationFile    = "authentication-config.yaml"
 	auditPolicyFile       = "audit-policy.json"
@@ -353,7 +353,7 @@ type rendering struct {
 	cp          *lodiav1alpha1.ControlPlane
 	images      versions.Images
 	signerImage string
-	tunnelImage string
+	execImage   string
 	revision    string
 	endpoint    *lodiav1alpha1.EndpointStatus
 	etcd        []lodiav1alpha1.HostPort
@@ -576,7 +576,7 @@ func promptDNS() *corev1.PodDNSConfig {
 func (r rendering) gate() corev1.Container {
 	return corev1.Container{
 		Name:  "konnectivity-gate",
-		Image: r.tunnelImage,
+		Image: r.execImage,
 		Args: []string{
 			"gate",
 			"--kubeconfig=/etc/lodia/konnectivity-kubeconfig/" + lodiav1alpha1.KubeconfigKey,
@@ -592,7 +592,7 @@ func (r rendering) gate() corev1.Container {
 func (r rendering) audit() corev1.Container {
 	return corev1.Container{
 		Name:          lodiav1alpha1.AuditContainer,
-		Image:         r.tunnelImage,
+		Image:         r.execImage,
 		RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
 		Args:          []string{"audit", "--file=" + auditLogDir + "/audit.log", "--position=" + auditLogDir + "/position.json"},
 		// Its log is the tenant's events, so its error goes into the termination file.
@@ -607,7 +607,7 @@ func (r rendering) tunnel(gateway lodiav1alpha1.GatewayEndpoint) corev1.Containe
 	health := corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(tunnelHealthPort)}}
 	return corev1.Container{
 		Name:          "lodia-tunnel",
-		Image:         r.tunnelImage,
+		Image:         r.execImage,
 		RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
 		Args: []string{
 			"serve",
@@ -716,10 +716,10 @@ func (r rendering) scheduler() *appsv1.Deployment {
 	// so one that starts before the API server is ready long after it.
 	// An init container would hold the first start alone, and the scheduler exits whenever it loses its Lease.
 	container.Command = slices.Concat([]string{waitBinary, "wait", "--kubeconfig=" + kubeconfig, "--for=" + schedulerWait.String(), "--"}, container.Command)
-	program := corev1.VolumeMount{Name: "lodia-tunnel", MountPath: path.Dir(waitBinary)}
+	program := corev1.VolumeMount{Name: "lodia-exec", MountPath: path.Dir(waitBinary)}
 	install := corev1.Container{
 		Name:                     "install",
-		Image:                    r.tunnelImage,
+		Image:                    r.execImage,
 		Args:                     []string{"install", waitBinary},
 		TerminationMessagePolicy: messagePolicy("install"),
 		Resources:                container.Resources,

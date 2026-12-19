@@ -106,7 +106,7 @@ type values struct {
 	AgentDeployment          bool
 	AgentReplicas            int32
 	NodeProxy, Tunnel        bool
-	TunnelImage              string
+	ExecImage                string
 	ProxyListen              string
 	ProxyUpstream            string
 	ViewersGroup             string

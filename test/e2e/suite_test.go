@@ -92,7 +92,7 @@ type lodiaImages map[string]reference.NamedTagged
 
 func buildLodia(ctx context.Context, cfg *envconf.Config) (lodiaImages, error) {
 	images := lodiaImages{}
-	for value, command := range map[string]string{"image": "./cmd/lodia", "signerImage": "./cmd/lodia-signer", "tunnelImage": "./cmd/lodia-tunnel"} {
+	for value, command := range map[string]string{"image": "./cmd/lodia", "signerImage": "./cmd/lodia-signer", "execImage": "./cmd/lodia-exec"} {
 		image, err := build(ctx, cfg.KubeconfigFile(), command)
 		if err != nil {
 			return nil, err
