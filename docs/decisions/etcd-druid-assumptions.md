@@ -93,6 +93,7 @@ G2 and G3 are [gates](../../test/e2e/README.md), and the nightly is `TestEtcdDru
 | A spec reconcile writes a new run ID first, syncs the `Etcd` that this write returned ([reconcile_spec.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcd/reconcile_spec.go#L33-L42)), and removes the annotation once it has succeeded ([reconcile_complete.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcd/reconcile_complete.go#L44-L55)). | `served` | the nightly |
 | With leader election one etcd-druid reconciles at a time, so a new run ID is a later reconcile, and its Deployment shows which version serves. | `served` and `druidPending` | `make chart` for the setting, the nightly |
 | etcd-druid syncs the status of an `Etcd` every `etcdStatusSyncPeriod` and watches no StatefulSet ([reconciler.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/controller/etcd/reconciler.go#L147)). | the poll of a rollout, and Lifecycle's settling time | `make chart`: both get one value |
+| The StatefulSet has the name of its `Etcd`, which controls it, and the label `app.kubernetes.io/managed-by: etcd-druid` ([builder.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/component/statefulset/builder.go#L123-L138)). | `DatastoreReady` and the watch that brings it | every gate: without them no `ControlPlane` gets an API server |
 | A new etcd-druid renders anew every `Etcd` that it reconciles. | etcd-druid's version in the operator revision | the nightly |
 
 ### Certificates and Services

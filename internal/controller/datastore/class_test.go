@@ -466,6 +466,7 @@ func TestANewEtcdTakesTheClassAsItIs(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustPass(t, r, ns, cp)
+	runStatefulSet(t, ns, cp, 1)
 	rollOut(t, r, ns, cp)
 	runsClass(t, ns, cp, "1Gi", "3")
 }
@@ -700,10 +701,11 @@ func defaultClass(name string) *lodiav1alpha1.DatastoreClass {
 func recreateEtcd(t *testing.T, r *datastore.Reconciler, ns, cp string) *druidv1alpha1.Etcd {
 	t.Helper()
 	predecessor := getEtcd(t, ns, cp)
-	if err := k8s.Delete(t.Context(), predecessor); err != nil {
-		t.Fatal(err)
+	for _, obj := range []client.Object{&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: predecessor.Name, Namespace: ns}}, predecessor} {
+		if err := k8s.Delete(t.Context(), obj); err != nil {
+			t.Fatal(err)
+		}
 	}
-	setStatefulSetStatus(t, ns, cp, func(s *appsv1.StatefulSetStatus) { s.AvailableReplicas, s.ReadyReplicas = 0, 0 })
 	mustPass(t, r, ns, cp)
 	return predecessor
 }

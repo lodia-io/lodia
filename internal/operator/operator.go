@@ -12,6 +12,7 @@ import (
 
 	clientv3 "go.etcd.io/etcd/client/v3"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -104,7 +105,7 @@ func Discover(cfg *rest.Config) (Served, error) {
 }
 
 // Cache holds Lodia's own kinds, TLSRoutes and Gateways whole, and never the data of a Secret, whichever informer reads it.
-// Of any other kind it holds what carries Lodia's label, but for the two exceptions below.
+// Of any other kind it holds what carries Lodia's label, but for the three exceptions below.
 func Cache(gatewayAPI bool, published DiscoveryConfig) (cache.Options, error) {
 	labelled, err := labels.NewRequirement(lodiav1alpha1.ControlPlaneLabel, selection.Exists, nil)
 	if err != nil {
@@ -118,6 +119,7 @@ func Cache(gatewayAPI bool, published DiscoveryConfig) (cache.Options, error) {
 	byObject := map[client.Object]cache.ByObject{
 		// The pods of rehearsals alone. A cached list of a control plane's other Pods is empty, without an error.
 		&corev1.Pod{}:                        {Label: labels.NewSelector().Add(*labelled, *rehearsals)},
+		&appsv1.StatefulSet{}:                {Label: etcddruid.Labelled()},
 		&lodiav1alpha1.ControlPlane{}:        everything,
 		&lodiav1alpha1.DatastoreClass{}:      everything,
 		&lodiav1alpha1.KubeconfigRequest{}:   everything,

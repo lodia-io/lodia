@@ -115,6 +115,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
 		For(&lodiav1alpha1.ControlPlane{}).
 		Owns(r.Druid.StoreObject(), builder.WithPredicates(r.Druid.StoreChanged())).
+		Watches(r.Druid.RolloutObject(), handler.EnqueueRequestsFromMapFunc(r.Druid.ControlPlaneOf), builder.OnlyMetadata).
 		Owns(&networkingv1.NetworkPolicy{}, builder.WithPredicates(etcdPolicy)).
 		Owns(r.Druid.CopyTaskObject()).
 		Owns(r.Druid.SnapshotTaskObject()).
@@ -163,7 +164,7 @@ func (r *Reconciler) controlPlanesUsing(ctx context.Context, class client.Object
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;patch;delete
-// +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get
+// +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 // The chart writes the get on etcd-druid's Deployment as a Role in its namespace, which no marker can name.
@@ -468,6 +469,9 @@ func (r *Reconciler) readInputs(ctx context.Context, p *pass) (*outcome, error) 
 		return &outcome{condition: notReady(lodiav1alpha1.ReasonVolumesExist, current.Foreign()), requeueAfter: time.Minute}, nil
 	}
 	p.current = current
+	if p.rollout, err = r.Druid.Rollout(ctx, r.Reader, current); err != nil {
+		return nil, err
+	}
 	if current == nil {
 		if p.claims, err = r.claims(ctx, cp); err != nil {
 			return nil, err
@@ -502,7 +506,7 @@ func (r *Reconciler) readInputs(ctx context.Context, p *pass) (*outcome, error) 
 		}
 		message := fmt.Sprintf("waiting for a complete generation of the etcd certificates that this ControlPlane controls: the Secrets %s-etcd-{%s}-<g> labelled %s=<g>",
 			cp.Name, strings.Join(roles, ","), lodiav1alpha1.EtcdCertificatesLabel)
-		return &outcome{etcd: current, condition: notReady(lodiav1alpha1.ReasonWaitingForCertificates, message)}, nil
+		return &outcome{etcd: current, rollout: p.rollout, condition: notReady(lodiav1alpha1.ReasonWaitingForCertificates, message)}, nil
 	}
 	p.generation = generation
 	if current == nil {
@@ -613,14 +617,11 @@ func (r *Reconciler) renderEtcd(ctx context.Context, p *pass) error {
 			return err
 		}
 	}
-	if p.rollout, err = r.Druid.Rollout(ctx, r.Reader, cp); err != nil {
-		return err
-	}
 	if err := r.restoreMembers(ctx, p); err != nil {
 		return err
 	}
 	if p.copied {
-		p.rendered = r.Druid.Copy(cp, p.current, p.generation)
+		p.rendered = r.Druid.Copy(cp, p.current, p.rollout, p.generation)
 		p.held = note(p.held, p.current.KeptCap(p.class))
 		return nil
 	}
@@ -645,7 +646,7 @@ func (r *Reconciler) applyEtcd(ctx context.Context, p *pass) (*outcome, error) {
 			if readErr != nil {
 				return nil, errors.Join(err, heldErr, readErr)
 			}
-			return &outcome{etcd: p.current, restore: p.check.restored, condition: condition}, errors.Join(err, heldErr)
+			return &outcome{etcd: p.current, rollout: p.rollout, restore: p.check.restored, condition: condition}, errors.Join(err, heldErr)
 		}
 		return nil, err
 	}
@@ -664,7 +665,7 @@ func (r *Reconciler) applyEtcd(ctx context.Context, p *pass) (*outcome, error) {
 	}
 	p.held = note(p.held, waiting)
 	// The rollout read before the apply can be older than a request that the answer shows as served.
-	if p.rollout, err = r.Druid.Rollout(ctx, r.Reader, cp); err != nil {
+	if p.rollout, err = r.Druid.Rollout(ctx, r.Reader, requested); err != nil {
 		return nil, errors.Join(requestErr, err)
 	}
 	if requestErr != nil {
@@ -679,7 +680,7 @@ func (r *Reconciler) applyEtcd(ctx context.Context, p *pass) (*outcome, error) {
 	if err != nil {
 		return nil, err
 	}
-	condition := p.check.reported(cp, etcd.Readiness(absent))
+	condition := p.check.reported(cp, etcd.Readiness(p.rollout, absent))
 	if condition.Status == metav1.ConditionTrue && p.heldReason != "" {
 		condition.Reason = p.heldReason
 	}
@@ -724,7 +725,7 @@ func (r *Reconciler) refusing(ctx context.Context, p *pass, etcd *etcddruid.Stor
 	if err != nil {
 		return metav1.Condition{}, err
 	}
-	c := statusapply.Refusing(p.check.reported(p.cp, etcd.Readiness(absent)), refused)
+	c := statusapply.Refusing(p.check.reported(p.cp, etcd.Readiness(p.rollout, absent)), refused)
 	c.ObservedGeneration = statusapply.Described(p.cp, c.Type)
 	return c, nil
 }
@@ -1082,10 +1083,13 @@ func datastoreStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, roll
 	host, port := etcd.Endpoint()
 	status := lodiav1alpha1.DatastoreStatus{
 		EtcdServers:  []lodiav1alpha1.HostPort{{Host: host, Port: port}},
-		RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(etcd.Members()), ReadyReplicas: new(etcd.ReadyMembers()), UpdatedReplicas: etcd.UpdatedMembers(rollout)},
+		RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(etcd.Members()), ReadyReplicas: new(etcd.ReadyMembers(rollout))},
+	}
+	if applied {
+		status.UpdatedReplicas = etcd.UpdatedMembers(rollout)
 	}
 	class := ptr.Deref(etcd.ClassStatus(), lodiav1alpha1.DatastoreClassStatus{})
-	if stamp := etcd.Revision(); etcd.RolledOut(rollout) && len(stamp) <= maxRevision {
+	if stamp := etcd.Revision(); applied && etcd.RolledOut(rollout) && len(stamp) <= maxRevision {
 		status.ClassRef, status.OperatorRevision = class, stamp
 		return status
 	}

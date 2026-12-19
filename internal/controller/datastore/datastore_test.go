@@ -767,6 +767,7 @@ func TestARefusalWhoseStatusApplyMeetsAnotherWriteIsStillThePasssError(t *testin
 	writeGeneration(t, ns, cp, 1)
 	waitEtcd(t, ns, cp, namesGeneration(1))
 	readyOn(t, ns, cp, 1)
+	settle(t, ns, cp)
 	managerReads.leave(ns)
 	refuse(t, ns, admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"secrets"}}, func() client.Object {
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns}}
@@ -1192,6 +1193,12 @@ func readyOn(t *testing.T, ns, cp string, generation int) {
 	runStatefulSet(t, ns, cp, generation)
 	setEtcdStatus(t, ns, cp)
 	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum, 1 of 1 members ready")
+	waitEtcd(t, ns, cp, func(etcd *druidv1alpha1.Etcd) error {
+		if etcd.Annotations[lodiav1alpha1.EtcdFormedAnnotation] != string(etcd.UID) || etcd.Annotations[lodiav1alpha1.EtcdReconcileRequestedAnnotation] == "" {
+			return fmt.Errorf("the manager has yet to write the mark or the request of Etcd %s: %v", etcd.Name, etcd.Annotations)
+		}
+		return nil
+	})
 }
 
 func TestHeldClass(t *testing.T) {
@@ -1484,38 +1491,21 @@ func certificateVolumes(cp string, generation int) []corev1.Volume {
 
 func runStatefulSet(t *testing.T, ns, cp string, generation int) {
 	t.Helper()
-	sts := &appsv1.StatefulSet{}
-	err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: cp + "-etcd"}, sts)
-	switch {
-	case apierrors.IsNotFound(err):
-		labels := druidv1alpha1.GetDefaultLabels(metav1.ObjectMeta{Name: cp + "-etcd"})
-		create(t, &appsv1.StatefulSet{
-			ObjectMeta: metav1.ObjectMeta{Name: cp + "-etcd", Namespace: ns, Labels: labels},
-			Spec: appsv1.StatefulSetSpec{
-				Replicas:    new(int32(1)),
-				Selector:    &metav1.LabelSelector{MatchLabels: labels},
-				ServiceName: cp + "-etcd-peer",
-				Template: corev1.PodTemplateSpec{
-					ObjectMeta: metav1.ObjectMeta{Labels: labels},
-					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "etcd", Image: "etcd"}}, Volumes: certificateVolumes(cp, generation)},
-				},
-			},
-		})
-	case err != nil:
+	sts, err := druidtest.StatefulSet(t.Context(), k8s, getEtcd(t, ns, cp))
+	if err != nil {
 		t.Fatal(err)
-	default:
-		sts.Spec.Template.Spec.Volumes = certificateVolumes(cp, generation)
-		if err := k8s.Update(t.Context(), sts); err != nil {
-			t.Fatal(err)
-		}
+	}
+	sts.Spec.Template.Spec.Volumes = certificateVolumes(cp, generation)
+	if err := k8s.Update(t.Context(), sts); err != nil {
+		t.Fatal(err)
 	}
 	setStatefulSetStatus(t, ns, cp, nil)
 }
 
 func setStatefulSetStatus(t *testing.T, ns, cp string, mutate func(*appsv1.StatefulSetStatus)) {
 	t.Helper()
-	sts := &appsv1.StatefulSet{}
-	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: cp + "-etcd"}, sts); err != nil {
+	sts, err := druidtest.StatefulSet(t.Context(), k8s, getEtcd(t, ns, cp))
+	if err != nil {
 		t.Fatal(err)
 	}
 	sts.Status = appsv1.StatefulSetStatus{ObservedGeneration: sts.Generation, Replicas: 1, ReadyReplicas: 1, AvailableReplicas: 1, CurrentReplicas: 1, UpdatedReplicas: 1, CurrentRevision: "rev", UpdateRevision: "rev"}
@@ -1600,9 +1590,9 @@ func TestDatastoreReadyIsQuorum(t *testing.T) {
 		})
 	}
 
-	setEtcdStatus(t, ns, cp, druidtest.Members(1, 0))
+	setStatefulSetStatus(t, ns, cp, func(s *appsv1.StatefulSetStatus) { s.ReadyReplicas, s.AvailableReplicas = 0, 0 })
 	waitCondition(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "Etcd reported-etcd has 0 of 1 members ready")
-	setEtcdStatus(t, ns, cp)
+	setStatefulSetStatus(t, ns, cp, nil)
 	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "Etcd reported-etcd has quorum, 1 of 1 members ready")
 
 	etcd := getEtcd(t, ns, cp)

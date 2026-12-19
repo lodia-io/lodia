@@ -8,6 +8,7 @@ import (
 	"time"
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
+	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -19,11 +20,13 @@ import (
 
 func TestASyncKeepsATransitionTimeWhileTheStatusHolds(t *testing.T) {
 	scheme := runtime.NewScheme()
-	if err := druidv1alpha1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
+	for _, add := range []func(*runtime.Scheme) error{druidv1alpha1.AddToScheme, appsv1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
 	}
 	key := client.ObjectKey{Namespace: "ns", Name: contract.EtcdName("cp")}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&druidv1alpha1.Etcd{}).
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&druidv1alpha1.Etcd{}, &appsv1.StatefulSet{}).
 		WithObjects(&druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name, Generation: 1}}).Build()
 	earlier := time.Now().Add(-time.Hour).Truncate(time.Second)
 	sync := func(options ...druidtest.Option) time.Time {

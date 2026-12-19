@@ -215,7 +215,7 @@ func (r *Reconciler) restoreMembers(ctx context.Context, p *pass) error {
 	cp := p.cp
 	if cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}) && p.current != nil {
 		var err error
-		if p.check, err = r.checkRestore(ctx, cp, p.current); err != nil {
+		if p.check, err = r.checkRestore(ctx, cp, p.current, p.rollout); err != nil {
 			return err
 		}
 	}
@@ -264,8 +264,8 @@ func (r *Reconciler) gateFirstEtcd(ctx context.Context, p *pass) (*outcome, erro
 
 // checkRestore goes by the marker in the etcd and by a full snapshot that holds it, and never by a status.
 // A check that cannot run changes nothing.
-func (r *Reconciler) checkRestore(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store) (restoreCheck, error) {
-	if etcd.ReadyMembers() == 0 {
+func (r *Reconciler) checkRestore(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, rollout *etcddruid.Rollout) (restoreCheck, error) {
+	if etcd.ReadyMembers(rollout) == 0 {
 		return restoreCheck{}, nil
 	}
 	c, err := r.EtcdClient(ctx, etcd)

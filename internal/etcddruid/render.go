@@ -86,7 +86,7 @@ func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass,
 		metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, allowUnhealthyPodEviction, "")
 		etcd.Spec.SchedulingConstraints.TopologySpreadConstraints = spread(ha.FailureTolerance, memberLabels(etcd))
 	}
-	if current != nil && (formed(current) || current.Status.ReadyReplicas > 0) {
+	if current != nil && (formed(current) || readyMembers(current, sts) > 0) {
 		metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, lodiav1alpha1.EtcdFormedAnnotation, string(current.UID))
 	}
 	// The class waits, is held or is gone, and what it and the defaults gave the Etcd stays.
@@ -207,11 +207,11 @@ func etcdMeta(cp *lodiav1alpha1.ControlPlane) metav1.ObjectMeta {
 }
 
 // Copy is the Etcd that a held pass applies: the stored one, on the certificate generation given.
-func (e *Engine) Copy(cp *lodiav1alpha1.ControlPlane, current *Store, generation int) *Store {
-	return &Store{etcd: copied(cp, current.etcd, generation)}
+func (e *Engine) Copy(cp *lodiav1alpha1.ControlPlane, current *Store, rollout *Rollout, generation int) *Store {
+	return &Store{etcd: copied(cp, current.etcd, rollout.statefulSet(), generation)}
 }
 
-func copied(cp *lodiav1alpha1.ControlPlane, current *druidv1alpha1.Etcd, generation int) *druidv1alpha1.Etcd {
+func copied(cp *lodiav1alpha1.ControlPlane, current *druidv1alpha1.Etcd, sts *appsv1.StatefulSet, generation int) *druidv1alpha1.Etcd {
 	etcd := &druidv1alpha1.Etcd{
 		TypeMeta:   metav1.TypeMeta{APIVersion: druidv1alpha1.SchemeGroupVersion.String(), Kind: "Etcd"},
 		ObjectMeta: etcdMeta(cp),
@@ -226,7 +226,7 @@ func copied(cp *lodiav1alpha1.ControlPlane, current *druidv1alpha1.Etcd, generat
 			metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, key, value)
 		}
 	}
-	if formed(current) || current.Status.ReadyReplicas > 0 {
+	if formed(current) || readyMembers(current, sts) > 0 {
 		metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, lodiav1alpha1.EtcdFormedAnnotation, string(current.UID))
 	}
 	name := func(certificate contract.EtcdCertificateRole) string {

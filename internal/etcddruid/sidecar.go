@@ -48,7 +48,6 @@ type Sidecar struct {
 }
 
 // Sidecar is nil for a StatefulSet that does not exist yet, or whose sidecar has no store.
-// The cache does not hold the StatefulSet, so reader must not be it.
 func (e *Engine) Sidecar(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane) (*Sidecar, error) {
 	sts := &appsv1.StatefulSet{}
 	if err := reader.Get(ctx, etcdKey(cp), sts); err != nil {

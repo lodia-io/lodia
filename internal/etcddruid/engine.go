@@ -6,12 +6,19 @@
 package etcddruid
 
 import (
+	"context"
 	"time"
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
+	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	"go.lodia.io/lodia/internal/contract"
 )
 
 type Engine struct {
@@ -31,6 +38,23 @@ func AddToScheme(scheme *runtime.Scheme) error {
 func (e *Engine) StoreObject() client.Object { return &druidv1alpha1.Etcd{} }
 
 func (e *Engine) StoreChanged() predicate.Funcs { return etcdChanged() }
+
+func (e *Engine) RolloutObject() client.Object { return &appsv1.StatefulSet{} }
+
+// ControlPlaneOf goes by the name, since a StatefulSet's owner is its Etcd and it carries no label of Lodia's
+// (etcd-druid@v0.39.2 internal/component/statefulset/builder.go#L123-L138).
+func (e *Engine) ControlPlaneOf(_ context.Context, sts client.Object) []reconcile.Request {
+	cp, ok := contract.ControlPlaneOfEtcd(sts.GetName())
+	if !ok {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: sts.GetNamespace(), Name: cp}}}
+}
+
+// Labelled selects what etcd-druid labels, the StatefulSets of its Etcds among it.
+func Labelled() labels.Selector {
+	return labels.SelectorFromSet(labels.Set{druidv1alpha1.LabelManagedByKey: druidv1alpha1.LabelManagedByValue})
+}
 
 func (e *Engine) SnapshotTaskObject() client.Object { return &druidv1alpha1.EtcdOpsTask{} }
 
