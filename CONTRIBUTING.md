@@ -87,7 +87,8 @@ A release is two signed annotated tags at one commit, `v<version>` and `api/v<ve
 3. Tag the commit: `git tag -s -m v<version> v<version> <commit>` and `git tag -s -m api/v<version> api/v<version> <commit>`.
 4. Run `make release-check TAG=v<version> COMMIT=<commit>` until it passes, then `git push --atomic origin v<version> api/v<version>`.
    `site.yml` publishes docs.lodia.io once `release.yml` has succeeded.
-5. Move the version on the front page, in [`lodia-io/lodia.io`](https://github.com/lodia-io/lodia.io).
+5. Write the notes above those that `release.yml` made (`gh release edit v<version> --notes-file <file>`): `## What is new`, what a user gains, each with its pull request, then `## Before you upgrade`, what a user has to do or will see.
+6. Move the version on the front page, in [`lodia-io/lodia.io`](https://github.com/lodia-io/lodia.io).
 
 The four packages `lodia`, `lodia-signer`, `lodia-exec` and `charts/lodia` take the repository's visibility, public, when a run's push creates them ([GitHub's docs](https://github.com/github/docs/blob/d7487f5debb5a5a2a6e65e6f9fa539266f5f8db6/content/packages/managing-github-packages-using-github-actions-workflows/publishing-and-installing-a-package-with-github-actions.md?plain=1#L60-L62)).
 A run that finds any of them private stops at the anonymous pull: make it public in its package settings (Danger Zone, Change visibility), then re-run the job on the same tag.

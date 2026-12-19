@@ -49,7 +49,7 @@ Keep these names free: Lodia takes over a Secret of such a name that nobody owns
 | Secret | Keys | What it is |
 |---|---|---|
 | `<cluster>-ca-bundle` | `ca.crt` | the CA of the cluster's API |
-| `<cluster>-cakey-…`, `<cluster>-sa-keys`, `<cluster>-encryption-config` | | the keys of the cluster: [keep a copy](../operate/ca-keys.md) |
+| `<cluster>-cakey-…`, `<cluster>-kubelet-signer`, `<cluster>-client-ca`, `<cluster>-sa-keys`, `<cluster>-encryption-config` | | the keys of the cluster: [keep a copy](../operate/ca-keys.md) |
 | `<cluster>-etcd-backup` | as in the class | the credentials of the bucket |
 | `<cluster>.<component>.kubeconfig` | `kubeconfig`, `value`, `token`, `ca.crt` | a component's credential |
 

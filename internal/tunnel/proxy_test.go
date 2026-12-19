@@ -755,7 +755,7 @@ func TestProxyStopsBeforeItsWaitWhenItsConnectionsHaveFinished(t *testing.T) {
 func TestAnExpiredClientPairIsRefusedUntilItsRenewalLoads(t *testing.T) {
 	f := startTunnel(t, echo)
 	writeVolume(t, f.proxy.certDir, pairFiles(t, expired(t, f.server.tunnelCA, certs.Profile{
-		CommonName: "lodia-tunnel-client", Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		CommonName: "tunnel-client", Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	})))
 	eventually(t, "the loaded pair", func() bool { return f.proxy.logs.count("msg=loaded") >= 3 })
 	eventually(t, "the expired pair's refusal", func() bool { return tripThrough(t, f.proxy.Listen) != nil })

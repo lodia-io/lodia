@@ -47,10 +47,10 @@ put "$uid/prod-eu-sa-keys.yaml"
 put "$uid/prod-eu-cakey-cluster.yaml"
 ```
 
-Put back only what is missing: first `encryption-config`, then `sa-keys`, then the CA keys.
+Put back only what is missing: first `encryption-config`, then `sa-keys`, then the CA keys, then `kubelet-signer`.
 `client-ca` comes last, and only if the message still asks for it.
 
-`CertificatesReady` is true again within a minute, or six after a lost kubelet signer.
+`CertificatesReady` is true again within a minute, or six without a copy of `kubelet-signer`.
 
 ## Without a copy
 

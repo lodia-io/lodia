@@ -252,7 +252,7 @@ func TestTheModesWorkUnderTheirFlags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clientLeaf, err := tunnelCA.Issue(certs.Profile{CommonName: "lodia-tunnel-client", Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, time.Now(), time.Hour)
+	clientLeaf, err := tunnelCA.Issue(certs.Profile{CommonName: "tunnel-client", Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, time.Now(), time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

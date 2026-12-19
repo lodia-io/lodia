@@ -598,7 +598,7 @@ func (r rendering) audit() corev1.Container {
 func (r rendering) tunnel(gateway lodiav1alpha1.GatewayEndpoint) corev1.Container {
 	health := corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(tunnelHealthPort)}}
 	return corev1.Container{
-		Name:          "lodia-tunnel",
+		Name:          "tunnel",
 		Image:         r.execImage,
 		RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
 		Args: []string{
@@ -613,8 +613,8 @@ func (r rendering) tunnel(gateway lodiav1alpha1.GatewayEndpoint) corev1.Containe
 		Ports:                    []corev1.ContainerPort{{Name: "tunnel", ContainerPort: tunnelPort, Protocol: corev1.ProtocolTCP}},
 		StartupProbe:             &corev1.Probe{ProbeHandler: health, PeriodSeconds: 1, FailureThreshold: 30},
 		LivenessProbe:            &corev1.Probe{ProbeHandler: *health.DeepCopy(), PeriodSeconds: 10},
-		TerminationMessagePolicy: messagePolicy("lodia-tunnel"),
-		Resources:                r.resources("lodia-tunnel", nil),
+		TerminationMessagePolicy: messagePolicy("tunnel"),
+		Resources:                r.resources("tunnel", nil),
 		VolumeMounts:             mounts("tunnel-serving", "tunnel-ca"),
 	}
 }

@@ -11,7 +11,7 @@ Then comes the `Backup`, then the [roll](upgrade-order.md).
 The copy is the render of the tenant's own API server at the next version, and only this differs:
 
 - its etcd is in the pod, restored from the snapshot, and never compacts;
-- it calls no admission webhook, and has no konnectivity-server, no gate that waits for one and no lodia-tunnel;
+- it calls no admission webhook, and has no konnectivity-server, no gate that waits for one and no end of the tunnel;
 - it loads the audit policy and records nothing;
 - of the probes only a readiness probe is left, it has no `preStop` sleep, and its termination message quotes its log;
 - it is one Pod that no Service selects, without a limit on its ephemeral storage, and gone after 15 minutes at the latest, unless the `ControlPlane` is paused.
