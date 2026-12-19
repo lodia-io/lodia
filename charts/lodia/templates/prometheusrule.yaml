@@ -11,7 +11,7 @@ metadata:
     {{- end }}
 spec:
   {{- $rules := .Files.Get "files/rules/lodia.yaml" }}
-  {{- if not (hasSuffix "-dev" .Chart.AppVersion) }}
+  {{- if not (hasPrefix "0.0.0-" .Chart.AppVersion) }}
   {{- $rules = replace "https://github.com/lodia-io/lodia/blob/main/" (printf "https://github.com/lodia-io/lodia/blob/v%s/" .Chart.AppVersion) $rules }}
   {{- end }}
   {{- $rules | trim | nindent 2 }}

@@ -15,7 +15,7 @@ Decided 2026-10-25.
   The workflow pushes all four, pulls them with no credentials, signs them, attests where they came from, and [verifies all that](../install/verify.md) as a user does.
 - **The signature needs no key:** it names the workflow and the tag, through GitHub's OIDC.
 - **Each commit of `main` is published, too**, once all of `ci.yml` is green at it: the same images and chart, signed.
-  Its version is the one that [Go would give it](https://go.dev/ref/mod#pseudo-versions), `0.0.0-<time>-<commit>`, and its chart goes to `charts-dev`.
+  Its version is `0.0.0-<time>-<commit>`, [Go's form](https://go.dev/ref/mod#pseudo-versions) for a commit with no release before it, and its chart goes to `charts-dev`.
   It is [for trying things out](../install/README.md#a-build-of-main), and nothing deletes it.
 - **Lodia's CRDs are templates of the chart**, and they stay when the chart is uninstalled.
 - **Renovate** opens its pull requests once a week, most small updates in one; a fix for a security alert comes at any time.
@@ -55,6 +55,7 @@ Decided 2026-10-25.
 ## Code
 
 - `.github/workflows/release.yml` — the release, whose order `TestTheReleaseWorkflowRunsItsStepsInOrder` holds.
+- The job `publish` of `.github/workflows/ci.yml` — the build of each commit of `main`, held by `hack/releasecheck/mainbuild_test.go`.
 - `hack/releasecheck` — the check of a tag.
 - `.ko.yaml`, the `release-*` targets of the `Makefile`, `.github/renovate.json5`.
 - [CONTRIBUTING](../../CONTRIBUTING.md#releasing) — how to cut one, and what to do when a run fails.

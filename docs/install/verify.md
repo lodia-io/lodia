@@ -31,8 +31,14 @@ The chart names its images by digest, so what you checked is what it installs.
 ## A build of `main`
 
 [These builds](README.md#a-build-of-main) are signed as well, by another workflow, and have no attestation.
-Read the chart's digest with `helm show chart oci://ghcr.io/lodia-io/charts-dev/lodia --devel`, and give `cosign verify` this identity:
+Helm prints the digest of the newest chart:
 
 ```sh
---certificate-identity https://github.com/lodia-io/lodia/.github/workflows/ci.yml@refs/heads/main
+CHART=ghcr.io/lodia-io/charts-dev/lodia
+DIGEST=$(helm show chart "oci://$CHART" --devel 2>&1 | sed -n 's/^Digest: //p')
+cosign verify "$CHART@$DIGEST" \
+  --certificate-identity "https://github.com/lodia-io/lodia/.github/workflows/ci.yml@refs/heads/main" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
+
+The chart names its images by digest, and `cosign verify` takes the same identity for them.

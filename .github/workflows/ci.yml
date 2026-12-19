@@ -217,7 +217,7 @@ jobs:
 
   publish:
     needs: [verify, docs, e2e, e2e-ha, e2e-restore, e2e-gateway, e2e-loadbalancer, e2e-upgrade, e2e-maintenance]
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.repository == 'lodia-io/lodia'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -252,4 +252,4 @@ jobs:
       - name: Sign the images and the chart
         run: make release-sign
       - name: Verify the signatures as a user does
-        run: DOCKER_CONFIG="$(mktemp -d)" make release-verify-signatures RELEASE_WORKFLOW=lodia-io/lodia/.github/workflows/ci.yml RELEASE_REF=refs/heads/main
+        run: DOCKER_CONFIG="$(mktemp -d)" make release-verify-signatures TAG="$TAG" RELEASE_WORKFLOW=lodia-io/lodia/.github/workflows/ci.yml RELEASE_REF=refs/heads/main

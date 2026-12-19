@@ -40,7 +40,7 @@ func TestOnlyAPushToMainPublishesABuild(t *testing.T) {
 	if diff := cmp.Diff(map[string]any{"pull_request": nil, "push": map[string]any{"branches": []any{"main"}}}, w.On); diff != "" {
 		t.Errorf("the triggers (-want +got):\n%s", diff)
 	}
-	if got, want := w.Jobs[publishJob].If, "github.event_name == 'push'"; got != want {
+	if got, want := w.Jobs[publishJob].If, "github.event_name == 'push' && github.repository == 'lodia-io/lodia'"; got != want {
 		t.Errorf("the job runs if %q, want %q", got, want)
 	}
 	granted := map[string]map[string]string{"workflow": w.Permissions}
@@ -58,30 +58,32 @@ func TestOnlyAPushToMainPublishesABuild(t *testing.T) {
 }
 
 func TestABuildOfMainIsPublishedAsAReleaseIsButForItsNameAndTheChartsAddress(t *testing.T) {
-	var got []string
-	for _, s := range readWorkflow(t, ciWorkflow).Jobs[publishJob].Steps {
-		if s.If != nil || s.ContinueOnError != nil {
-			t.Errorf("the step %q has an if or a continue-on-error, so a failed step may not stop the job", s.Name)
-		}
-		if s.Run != "" {
-			got = append(got, s.Run)
-		}
+	release := map[string]step{}
+	for _, s := range releaseSteps(t) {
+		action, _, _ := strings.Cut(s.Uses, "@")
+		s.Run = strings.ReplaceAll(s.Run, "$GITHUB_REF_NAME", "$TAG")
+		release[action+s.Name] = s
 	}
+	source, chart, verify := release[checkout], release[pushChart], release[verifySigned]
+	source.With = map[string]any{"persist-credentials": false}
+	chart.Run += " CHART_REGISTRY=ghcr.io/lodia-io/charts-dev"
+	verify.Run += " RELEASE_WORKFLOW=lodia-io/lodia/.github/workflows/ci.yml RELEASE_REF=refs/heads/main"
+	want := []step{
+		source, release[setupGo], release[cosign], release[setupHelm],
+		{Name: "Name the build", Run: `echo "TAG=$(make --no-print-directory main-tag)" >> "$GITHUB_ENV"`},
+		release[login], release[pushImages], chart, release[pull], release[sign], verify,
+	}
+	job := readWorkflow(t, ciWorkflow).Jobs[publishJob]
 
-	if diff := cmp.Diff([]string{
-		`echo "TAG=$(make --no-print-directory main-tag)" >> "$GITHUB_ENV"`,
-		stepNamed(t, login).Run,
-		`make release-images TAG="$TAG"`,
-		`make release-chart TAG="$TAG" HELM_PUSH=true CHART_REGISTRY=ghcr.io/lodia-io/charts-dev`,
-		stepNamed(t, pull).Run,
-		stepNamed(t, sign).Run,
-		`DOCKER_CONFIG="$(mktemp -d)" make release-verify-signatures RELEASE_WORKFLOW=lodia-io/lodia/.github/workflows/ci.yml RELEASE_REF=refs/heads/main`,
-	}, got); diff != "" {
-		t.Errorf("what the job runs (-want +got):\n%s", diff)
+	if diff := cmp.Diff(want, job.Steps); diff != "" {
+		t.Errorf("the steps of the job (-want +got):\n%s", diff)
+	}
+	if job.Env != nil || job.ContinueOnError != nil {
+		t.Errorf("the job sets the environment %v and continue-on-error %v, want neither", job.Env, job.ContinueOnError)
 	}
 }
 
-func TestABuildOfMainHasThePseudoVersionThatGoGivesItsCommit(t *testing.T) {
+func TestABuildOfMainHasThePseudoVersionOfACommitWithNoReleaseBeforeIt(t *testing.T) {
 	out, err := exec.CommandContext(t.Context(), "git", "-C", root, "log", "-1", "--format=%ct %H").Output()
 	if err != nil {
 		t.Fatal(err)
