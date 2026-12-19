@@ -731,6 +731,9 @@ func TestARefusedApplyKeepsTheDatastoreThatRuns(t *testing.T) {
 	if len(got.Status.Datastore.EtcdServers) == 0 || !reflect.DeepEqual(got.Status.Datastore.EtcdServers, running.EtcdServers) {
 		t.Errorf("a refused apply left status.datastore %+v, want the running Etcd's endpoints %+v", got.Status.Datastore, running.EtcdServers)
 	}
+	if updated := got.Status.Datastore.UpdatedReplicas; updated != nil {
+		t.Errorf("status.datastore.updatedReplicas is %d though the API server refuses what is to roll out, want it absent", *updated)
+	}
 	if backup := meta.FindStatusCondition(got.Status.Conditions, lodiav1alpha1.ConditionBackupReady); backup == nil || backup.Reason != lodiav1alpha1.ReasonNoBackupStore {
 		t.Errorf("a refused apply left BackupReady %+v, want the running Etcd's NoBackupStore", backup)
 	}
@@ -2764,8 +2767,9 @@ func TestDeletion(t *testing.T) {
 			createClass(t, newClass(className, policy))
 			create(t, controlPlane(ns, "dev", className))
 			writeGeneration(t, ns, "dev", 1)
-			etcd := waitEtcd(t, ns, "dev", nil)
-			cp := getControlPlane(t, ns, "dev")
+			waitEtcd(t, ns, "dev", nil)
+			readyOn(t, ns, "dev", 1)
+			etcd, cp := getEtcd(t, ns, "dev"), getControlPlane(t, ns, "dev")
 
 			etcdLabels := druidv1alpha1.GetDefaultLabels(etcd.ObjectMeta)
 			previous := maps.Clone(etcdLabels)
@@ -2796,6 +2800,9 @@ func TestDeletion(t *testing.T) {
 				t.Fatal("the finalizer left before the Etcd was gone")
 			}
 			waitCondition(t, ns, "dev", metav1.ConditionFalse, lodiav1alpha1.ReasonDeleting, "the ControlPlane is being deleted")
+			if ready := getControlPlane(t, ns, "dev").Status.Datastore.ReadyReplicas; ptr.Deref(ready, 0) != 1 {
+				t.Errorf("status.datastore.readyReplicas is %d while the Etcd that is going still has its member, want 1", ptr.Deref(ready, 0))
+			}
 			untouched(t, ns, "dev-etcd-dev-etcd-0")
 			untouched(t, ns, "dev-etcd-dev-etcd-1")
 			for _, name := range []string{"dev-etcd", "dev-etcd-compaction", "dev-etcd-copy"} {
