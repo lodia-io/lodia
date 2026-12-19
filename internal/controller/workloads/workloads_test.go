@@ -586,7 +586,8 @@ func TestEveryFlagLodiaRendersIsRefusedMergedOrOverridden(t *testing.T) {
 	}
 	for component, c := range components {
 		flags := maps.Clone(c.alsoRefused)
-		for _, arg := range deployment(t, cp, component).Spec.Template.Spec.Containers[0].Command[1:] {
+		command := deployment(t, cp, component).Spec.Template.Spec.Containers[0].Command
+		for _, arg := range command[slices.Index(command, component)+1:] {
 			if name, _, _ := strings.Cut(strings.TrimPrefix(arg, "--"), "="); !merged[name] && !overridden[name] {
 				flags[name] = sets
 			}
