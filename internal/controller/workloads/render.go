@@ -562,16 +562,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		Containers:                    []corev1.Container{container},
 		Volumes:                       volumes,
 		TerminationGracePeriodSeconds: new(int64((shutdownDelay + requestTimeout + konnectivityGrace + 5*time.Second) / time.Second)),
-		DNSConfig:                     promptDNS(),
 	})
-}
-
-// promptDNS is for a pod that asks a server by its name before its component starts.
-// Go's resolver waits 5 s for a lost DNS query
-// (https://github.com/golang/go/blob/go1.27.4/src/net/dnsconfig_unix.go#L22),
-// longer than the gate's konnectivitygate.Silence and as long as a dial of the scheduler's wait.
-func promptDNS() *corev1.PodDNSConfig {
-	return &corev1.PodDNSConfig{Options: []corev1.PodDNSConfigOption{{Name: "timeout", Value: new("1")}, {Name: "attempts", Value: new("3")}}}
 }
 
 func (r rendering) gate() corev1.Container {
@@ -734,7 +725,6 @@ func (r rendering) scheduler() *appsv1.Deployment {
 		Volumes: append(secretVolumes(cp.Name, map[string]lodiav1alpha1.Secret{"kubeconfig": lodiav1alpha1.SchedulerKubeconfigSecret}),
 			configMapVolume("config", cp.Name+"-scheduler-config"),
 			corev1.Volume{Name: program.Name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}),
-		DNSConfig: promptDNS(),
 	})
 }
 
@@ -746,6 +736,10 @@ func (r rendering) deployment(component string, replicas int32, pod corev1.PodSp
 	// The components never talk to the management cluster.
 	pod.AutomountServiceAccountToken = new(false)
 	pod.EnableServiceLinks = new(false)
+	// Go's resolver waits 5 s for a lost DNS query
+	// (https://github.com/golang/go/blob/go1.27.4/src/net/dnsconfig_unix.go#L22),
+	// longer than the gate's konnectivitygate.Silence and as long as a dial of the scheduler's wait.
+	pod.DNSConfig = &corev1.PodDNSConfig{Options: []corev1.PodDNSConfigOption{{Name: "timeout", Value: new("1")}, {Name: "attempts", Value: new("3")}}}
 	if p := cp.Spec.Placement; p != nil {
 		pod.NodeSelector, pod.Tolerations, pod.PriorityClassName = p.PodNodeSelector(), p.PodTolerations(), p.PriorityClassName
 	}

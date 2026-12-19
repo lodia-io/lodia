@@ -1124,6 +1124,12 @@ spec:
         - mountPath: /etc/lodia/ca-bundle
           name: ca-bundle
           readOnly: true
+      dnsConfig:
+        options:
+        - name: timeout
+          value: "1"
+        - name: attempts
+          value: "3"
       enableServiceLinks: false
       securityContext:
         runAsGroup: 65532

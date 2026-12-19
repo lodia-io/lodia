@@ -266,7 +266,7 @@ release-render-check: ## fail unless the default render of CHART, a packaged cha
 	. $(IMAGES_ENV) && \
 	render="$$(helm template lodia $(CHART) --namespace lodia-system)" && \
 	want="$$(printf '%s\n' "image: $$LODIA_IMAGE" "--operator-image=$$LODIA_IMAGE" "--signer-image=$$SIGNER_IMAGE" "--exec-image=$$EXEC_IMAGE" | sort)" && \
-	got="$$(printf '%s\n' "$$render" | $(YQ) -N 'select(.kind == "Deployment" and .metadata.name == "lodia") | .spec.template.spec.containers[] | select(.name == "lodia") | (("image: " + .image), (.args[] | select(test("^--(operator|signer|tunnel)-image="))))' | sort)" && \
+	got="$$(printf '%s\n' "$$render" | $(YQ) -N 'select(.kind == "Deployment" and .metadata.name == "lodia") | .spec.template.spec.containers[] | select(.name == "lodia") | (("image: " + .image), (.args[] | select(test("^--(operator|signer|exec)-image="))))' | sort)" && \
 	references="$$(printf '%s\n' "$$render" | grep -o 'ghcr\.io/lodia-io/' | wc -l | tr -d ' ')" && \
 	{ [ "$$got" = "$$want" ] && [ "$$references" = 4 ] || { printf 'the default render of %s has the lines\n%s\nin the container lodia of the Deployment lodia and %s references to ghcr.io/lodia-io/, want\n%s\nand 4\n' $(CHART) "$$got" "$$references" "$$want"; exit 1; }; }
 
