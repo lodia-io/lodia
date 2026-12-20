@@ -135,6 +135,16 @@ func TestOneMemberRestoredThroughDeltas(t *testing.T) {
 			create(ctx, t, access.client, event)
 			current := currentRevision(ctx, t, access.client)
 			t.Logf("Event %s is at revision %s, the tenant's etcd at %d", event.Name, event.ResourceVersion, current)
+			until(ctx, t, time.Minute, "etcd-druid says that Etcd "+etcdKey.Name+" is ready, without which it refuses a task for good", func(ctx context.Context) error {
+				etcd := &druidv1alpha1.Etcd{}
+				if err := k8s.Get(ctx, etcdKey, etcd); err != nil {
+					return err
+				}
+				if !etcd.IsReady() {
+					return fmt.Errorf("conditions %+v", etcd.Status.Conditions)
+				}
+				return nil
+			})
 			create(ctx, t, k8s, &druidv1alpha1.EtcdOpsTask{
 				ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: "full-snapshot"},
 				Spec: druidv1alpha1.EtcdOpsTaskSpec{

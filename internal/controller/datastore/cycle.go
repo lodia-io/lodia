@@ -239,9 +239,16 @@ func (r *Reconciler) takeStep(ctx context.Context, c *cycle) error {
 		return err
 	}
 	if due {
-		if created, err := r.create(ctx, c); !created || err != nil {
+		created, err := r.create(ctx, c)
+		if !created || err != nil {
 			return err
 		}
+		// The Job controller writes the status of a new suspended Job at once
+		// (https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/controller/job/job_controller.go#L1186-L1192),
+		// so a mark patched in this pass under the Job's resourceVersion would conflict.
+		// The Job's own event brings the pass that marks it.
+		c.step, c.stuck = fmt.Sprintf("Job %s is made, and gets its mark in the next pass", c.jobs[0].Name), false
+		return nil
 	}
 	newest := &c.jobs[0]
 	if newest.state.Answer != "" || !newest.suspended() {

@@ -38,6 +38,9 @@ Decided 2026-10-25.
   So Lodia writes a `BackendTrafficPolicy` that sends them to the Service's own address, until Envoy Gateway goes by `ready` (`todo.md`).
   Before 1.8 Envoy Gateway does nothing with the policy's `routingType` ([v1.8.0.yaml](https://github.com/envoyproxy/gateway/blob/v1.8.0/release-notes/v1.8.0.yaml#L23)), hence the version that [the installation](../install/endpoints.md#gateway) asks for.
 - Only the tenant's API says which agents there are, so the gate passes after three seconds without an answer.
+  It passes after one second when every try was refused, which is what a Service without an endpoint does ([proxier.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/proxy/iptables/proxier.go#L893-L901)).
+  So does a replica whose API server has just exited, until its endpoint is gone.
+  A timeout, a reset or any answer puts the three seconds back for good.
   A tenant whose only replica was lost therefore serves again before its agents are back.
 - The gate guards this rollout alone.
   A konnectivity-server that restarts, or an agent that stops, fails what is under way through it.

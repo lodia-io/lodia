@@ -738,7 +738,7 @@ func (r rendering) deployment(component string, replicas int32, pod corev1.PodSp
 	pod.EnableServiceLinks = new(false)
 	// Go's resolver waits 5 s for a lost DNS query
 	// (https://github.com/golang/go/blob/go1.27.4/src/net/dnsconfig_unix.go#L22),
-	// longer than the gate's konnectivitygate.Silence and as long as a dial of the scheduler's wait.
+	// longer than the gate's konnectivitygate.Silence and than a dial of the scheduler's wait.
 	pod.DNSConfig = &corev1.PodDNSConfig{Options: []corev1.PodDNSConfigOption{{Name: "timeout", Value: new("1")}, {Name: "attempts", Value: new("3")}}}
 	if p := cp.Spec.Placement; p != nil {
 		pod.NodeSelector, pod.Tolerations, pod.PriorityClassName = p.PodNodeSelector(), p.PodTolerations(), p.PriorityClassName

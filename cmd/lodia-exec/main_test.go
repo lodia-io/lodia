@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"gopkg.in/natefinch/lumberjack.v2"
@@ -674,6 +675,27 @@ func TestWaitReadsAReplacedCAAndTakesASlowHandshakeAndAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectRun(t, log, ran, 30*time.Second)
+}
+
+func TestWaitEndsADialThatNeverConnectsAfterTwoSeconds(t *testing.T) {
+	previous := waitDialer.ControlContext
+	waitDialer.ControlContext = func(ctx context.Context, _, _ string, _ syscall.RawConn) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	t.Cleanup(func() { waitDialer.ControlContext = previous })
+	kubeconfig, err := certs.Kubeconfig("default", "http://127.0.0.1:1", "kube-scheduler", nil, nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := writeDir(t, map[string][]byte{"kubeconfig": kubeconfig, "ca.crt": nil, "tls.crt": nil, "tls.key": nil})
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		err := ask(t.Context(), filepath.Join(dir, "kubeconfig"))
+		if took := time.Since(start); err == nil || took != 2*time.Second {
+			t.Errorf("ask ended with %v after %s, want an error after 2s", err, took)
+		}
+	})
 }
 
 func TestWaitRunsItsCommandWithoutAnAnswerOnceItsTimeIsUp(t *testing.T) {
