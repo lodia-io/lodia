@@ -201,13 +201,23 @@ func runtimeVersion() string {
 }
 
 func (f *fleet) create(from, to int) {
+	n := to - from + 1
+	before, _ := f.settle(time.Minute)
+	s := sample(f.op)
 	start := time.Now()
 	created := f.createOnly(from, to)
-	s := sample(f.op)
-	times := f.waitFor("every ControlPlane Ready", start, max(10*time.Minute, time.Duration(to-from+1)*2*time.Second), readyAt)
-	peak, _, _ := s.end()
+	times := f.waitFor("every ControlPlane Ready", start, max(10*time.Minute, time.Duration(n)*2*time.Second), readyAt)
+	ready := time.Since(start)
+	after, changed := f.settle(10 * time.Minute)
+	took := changed.Sub(start)
+	peak, _, busiest := s.end()
+	d := diff(before, after)
 	f.report("create %d tenants: created in %s, all Ready %s after the first; each Ready after the start: %s; peak %s",
-		to-from+1, created.Round(time.Second), time.Since(start).Round(time.Second), quantiles(since(times, from)), peak)
+		n, created.Round(time.Second), ready.Round(time.Second), quantiles(since(times, from)), peak)
+	f.report("the creation, from the first ControlPlane until the fleet settled %s after it: requests %d, %.1f a tenant: %s",
+		took.Round(time.Second), total(d.requests), float64(total(d.requests))/float64(n), counts(d.requests, 0))
+	f.report("the creation: passes %s; status writes %d, %.1f a tenant, %.1f/s, at most %d in a second; the Datastore's status applies that conflicted %d",
+		counts(d.reconciles, 0), d.requests[statusWrites], float64(d.requests[statusWrites])/float64(n), float64(d.requests[statusWrites])/took.Seconds(), busiest, d.conflicts)
 }
 
 func since(times map[string]time.Duration, from int) []time.Duration {
