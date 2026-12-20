@@ -3,13 +3,13 @@
 Why Lodia is built the way it is, for those who work on it.
 What it does is in [the docs](../README.md).
 
-Each file holds one decision as it stands now: what was decided, why, what was rejected, what follows, and where the code is.
+Each file holds one decision as it stands now: what was decided, why, what was rejected, what follows, and the code.
 A change of mind changes the file, and git keeps the old text.
 
 ## The API
 
-- [one-controlplane-per-cluster](one-controlplane-per-cluster.md) — one `ControlPlane` is a whole tenant, and an operation on it is an object of its own.
-- [no-admission-webhooks](no-admission-webhooks.md) — the schema and admission policies check objects, so that an outage of Lodia blocks nothing.
+- [one-controlplane-per-cluster](one-controlplane-per-cluster.md) — one `ControlPlane` is a whole tenant, and an operation on it an object of its own.
+- [no-admission-webhooks](no-admission-webhooks.md) — the schema and admission policies check objects, so an outage of Lodia blocks nothing.
 - [metrics-are-part-of-the-api](metrics-are-part-of-the-api.md) — a metric changes by the API's rules.
 
 ## Controllers
@@ -26,7 +26,7 @@ A change of mind changes the file, and git keeps the old text.
 - [control-plane-pods-locked-down](control-plane-pods-locked-down.md) — Pod Security `restricted`, and egress to named destinations only.
 - [control-plane-memory-limits](control-plane-memory-limits.md) — by default every container has a memory limit, and Go knows it.
 - [scheduler-configuration](scheduler-configuration.md) — kube-scheduler runs with a configuration file of Lodia's.
-- [audit](audit.md) — a tenant's audit policy is in its `ControlPlane`, and its events go to a container's log.
+- [audit](audit.md) — a tenant's audit policy is in its `ControlPlane`, its events in a container's log.
 - [control-plane-logs](control-plane-logs.md) — the platform's collector ships the logs, by names that Lodia promises.
 
 ## etcd and backups
@@ -37,6 +37,7 @@ A change of mind changes the file, and git keeps the old text.
 - [etcd-druid-assumptions](etcd-druid-assumptions.md) — what to read again before raising etcd-druid's version.
 - [backups-are-sealed](backups-are-sealed.md) — a key in etcd proves whose a copy is, and the encryption key stays out of the bucket.
 - [rehearse-a-restore](rehearse-a-restore.md) — a Job restores every `Backup`, and every cluster's snapshots once a day.
+- [a-rehearsal-follows-the-start](a-rehearsal-follows-the-start.md) — a rehearsal waits for a ready etcd.
 - [restore-replaces-the-source](restore-replaces-the-source.md) — a restored `ControlPlane` replaces the `Backup`'s source.
 - [one-client-for-a-store](one-client-for-a-store.md) — only `internal/objectstore` deletes in a bucket, under an object's own prefix.
 
@@ -69,7 +70,7 @@ A change of mind changes the file, and git keeps the old text.
 - [upgrade-order](upgrade-order.md) — one minor at a time, and each part follows what already runs.
 - [upgrades-and-maintenance-windows](upgrades-and-maintenance-windows.md) — what waits for a window, and what rolls at once.
 - [rehearse-a-minor-step](rehearse-a-minor-step.md) — a minor upgrade is tried on a copy first.
-- [release-by-grant](release-by-grant.md) — a new release of Lodia reaches the tenants a few at a time.
+- [release-by-grant](release-by-grant.md) — a release reaches the tenants a few at a time.
 - [held-writes-by-dry-run](held-writes-by-dry-run.md) — how a waiting tenant learns that a refusal has ended.
 - [controller-manager-hold](controller-manager-hold.md) — a broken link to the nodes of a cluster of two or more evicts nothing.
 

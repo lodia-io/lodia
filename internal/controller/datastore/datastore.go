@@ -205,6 +205,8 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		requeueAfter, err := r.finalize(ctx, cp, l)
 		return ctrl.Result{RequeueAfter: requeueAfter}, err
 	}
+	// Read before applyStatus puts the pass's own conditions into cp: a rehearsal's step waits for the pass after the one that wrote True.
+	wasReady := meta.IsStatusConditionTrue(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
 	if !controllerutil.ContainsFinalizer(cp, lodiav1alpha1.DatastoreFinalizer) {
 		err := r.setFinalizer(ctx, cp, true)
 		switch {
@@ -248,7 +250,7 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 	if out.tried != nil {
 		err = errors.Join(err, out.tried.refusals)
 	}
-	backup, wake, backupErr := r.backupReady(ctx, cp, out.etcd, ready.Status == metav1.ConditionTrue)
+	backup, wake, backupErr := r.backupReady(ctx, cp, out.etcd, wasReady && ready.Status == metav1.ConditionTrue)
 	err = errors.Join(err, backupErr)
 	if r.held(cp) {
 		ready.ObservedGeneration, backup.ObservedGeneration = statusapply.Described(cp, ready.Type), statusapply.Described(cp, backup.Type)

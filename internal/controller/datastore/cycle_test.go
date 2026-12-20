@@ -82,7 +82,17 @@ func (d *daily) with(funcs interceptor.Funcs) *datastore.Reconciler {
 
 func (d *daily) pass(t *testing.T) ctrl.Result {
 	t.Helper()
-	return mustPass(t, d.r, d.ns, sourceName)
+	known := map[types.UID]bool{}
+	for _, job := range d.jobs(t) {
+		known[job.UID] = true
+	}
+	result := mustPass(t, d.r, d.ns, sourceName)
+	for _, job := range d.jobs(t) {
+		if !known[job.UID] {
+			return mustPass(t, d.r, d.ns, sourceName)
+		}
+	}
+	return result
 }
 
 func (d *daily) save(t *testing.T) {
@@ -255,10 +265,14 @@ func TestTheSnapshotsAreRestoredEveryDay(t *testing.T) {
 		dialled = c
 		return c, err
 	}
-	if result := d.pass(t); result.RequeueAfter != time.Minute {
+	if result := mustPass(t, d.r, d.ns, sourceName); result.RequeueAfter != time.Minute {
 		t.Errorf("a pass without a snapshot Lease asks for the next in %s, want a minute", result.RequeueAfter)
 	}
 	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotsPending, "Etcd src-etcd has no snapshot Lease yet")
+	if dialled != nil {
+		t.Fatal("the pass that made the Job dialled the etcd, want the next pass to put the mark")
+	}
+	mustPass(t, d.r, d.ns, sourceName)
 	if state := dialled.ActiveConnection().GetState(); state != connectivity.Shutdown {
 		t.Errorf("after the pass that put the mark its client's connection is %s, want %s", state, connectivity.Shutdown)
 	}
@@ -599,12 +613,14 @@ func TestASuspendedJobIsReplacedOnceANewOneWouldBeAnother(t *testing.T) {
 			runStatefulSet(t, d.ns, sourceName, 2)
 			setEtcdStatus(t, d.ns, sourceName)
 			run(t, "4Gi")
+			d.pass(t)
 		}, contract.EtcdCertificateSecretName(sourceName, contract.EtcdClientRole, 2)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			d.r.Reader = reader
 			d.fresh(t)
 			d.save(t)
+			mustPass(t, d.r, d.ns, sourceName)
 			if row.unmarked {
 				d.r.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) { return nil, errUnanswered }
 			}
@@ -727,6 +743,7 @@ func TestACrashBetweenAnyTwoStepsLosesNone(t *testing.T) {
 	if jobs := d.jobs(t); len(jobs) != 0 {
 		t.Fatalf("there are %v before a pass created one", names(jobs))
 	}
+	mustPass(t, d.r, d.ns, sourceName)
 	away := *d.r
 	away.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) { return nil, errUnanswered }
 	crash("after the Job", &away, errUnanswered)
@@ -776,6 +793,7 @@ func TestAnEtcdThatDoesNotAnswerEndsThePassWithinItsDeadline(t *testing.T) {
 	t.Parallel()
 	d := newDaily(t, nil)
 	d.save(t)
+	mustPass(t, d.r, d.ns, sourceName)
 	d.r.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
 		return clientv3.New(clientv3.Config{Endpoints: []string{"http://127.0.0.1:1"}, Logger: zap.NewNop()})
 	}
@@ -812,6 +830,7 @@ func TestBackupReadyIsJudgedAlthoughAStepFails(t *testing.T) {
 	const failed = "the next step of the rehearsal failed, and Lodia's log says why"
 
 	d.save(t)
+	mustPass(t, d.r, d.ns, sourceName)
 	fail(0)
 	d.says(t, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, "Job "+proven.Name+" restored", "the words of proven; "+failed)
 	version := getControlPlane(t, d.ns, sourceName).ResourceVersion
@@ -1085,4 +1104,104 @@ func TestAChangeOfARehearsalsStatusBringsAPass(t *testing.T) {
 		}
 		return errors.Join(errors.New("the suite's manager, whose rehearsals are off, left the Job that has started"), err)
 	})
+}
+
+func TestARehearsalTakesNoStepInThePassThatWritesDatastoreReadyTrue(t *testing.T) {
+	t.Parallel()
+	d := newDaily(t, nil)
+	d.save(t)
+	mustPass(t, d.r, d.ns, sourceName)
+	if marked := d.only(t).Annotations["lodia.io/rehearsal-marked"]; marked != "" {
+		t.Fatalf("the Job of the first pass says %q, want it without a mark", marked)
+	}
+	for _, row := range []struct {
+		name  string
+		start func(*testing.T)
+	}{
+		{"a condition that was False", func(t *testing.T) {
+			if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				cp := getControlPlane(t, d.ns, sourceName)
+				c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
+				c.Status, c.Reason = metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning
+				return k8s.Status().Update(t.Context(), cp)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"no condition", func(t *testing.T) {
+			if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				cp := getControlPlane(t, d.ns, sourceName)
+				cp.Status.Conditions = nil
+				return k8s.Status().Update(t.Context(), cp)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			row.start(t)
+			dials := 0
+			d.r.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
+				dials++
+				return nil, errUnanswered
+			}
+			if _, err := passOf(t, d.r, d.ns, sourceName); err != nil || dials != 0 {
+				t.Fatalf("the pass that found the etcd ready returned %v after %d calls of the etcd, want none of either", err, dials)
+			}
+			cp := getControlPlane(t, d.ns, sourceName)
+			if c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c == nil || c.Status != metav1.ConditionTrue {
+				t.Fatalf("DatastoreReady is %+v, want it True", c)
+			}
+			if _, err := passOf(t, d.r, d.ns, sourceName); !errors.Is(err, errUnanswered) || dials != 1 {
+				t.Errorf("the next pass returned %v after %d calls of the etcd, want %v after one", err, dials, errUnanswered)
+			}
+		})
+	}
+}
+
+func TestAJobIsMarkedByThePassAfterTheOneThatMadeItWithoutAConflict(t *testing.T) {
+	t.Parallel()
+	d := newDaily(t, nil)
+	d.save(t)
+	dials, patches := 0, 0
+	d.r.EtcdClient = func(ctx context.Context, etcd *etcddruid.Store) (*clientv3.Client, error) {
+		dials++
+		return d.dial(ctx, etcd)
+	}
+	r := d.with(interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if err := c.Create(ctx, obj, opts...); err != nil {
+				return err
+			}
+			job, ok := obj.(*batchv1.Job)
+			if !ok {
+				return nil
+			}
+			written := job.DeepCopy()
+			written.Annotations["test.lodia.io/written-by-the-job-controller"] = "yes"
+			return k8s.Patch(ctx, written, client.MergeFrom(job))
+		},
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if _, ok := obj.(*batchv1.Job); ok {
+				patches++
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	})
+
+	mustPass(t, r, d.ns, sourceName)
+	job := d.only(t)
+	if marked := job.Annotations["lodia.io/rehearsal-marked"]; marked != "" || dials != 0 || patches != 0 {
+		t.Fatalf("the pass that made Job %s says %q after %d calls of the etcd and %d patches of Jobs, want none", job.Name, marked, dials, patches)
+	}
+	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "Job "+job.Name+" is made, and gets its mark in the next pass")
+
+	mustPass(t, r, d.ns, sourceName)
+	if marked := d.only(t).Annotations["lodia.io/rehearsal-marked"]; marked == "" || dials != 1 || patches != 1 {
+		t.Errorf("the next pass left %q after %d calls of the etcd and %d patches of Jobs, want a mark after one of each", marked, dials, patches)
+	}
+	if value, _ := d.marks(t); value != string(job.UID) {
+		t.Errorf("the mark is %q, want the UID of Job %s, %s", value, job.Name, job.UID)
+	}
+	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "Job "+job.Name+" put its mark at")
 }
