@@ -90,7 +90,7 @@ func (t *Snapshot) Ended() bool { return t.task.IsCompleted() }
 
 func (t *Snapshot) State() string { return string(ptr.Deref(t.task.Status.State, "not admitted yet")) }
 
-// NoSnapshotYet is empty once etcd-druid takes a snapshot task: it rejects one while its own Ready of the Etcd, which comes after the StatefulSet's, is not True
+// NoSnapshotYet is empty once etcd-druid takes a snapshot task: it rejects one while its own Ready of the Etcd, which it writes on a timer, is not True
 // (etcd-druid@v0.39.2 internal/controller/etcdopstask/handler/ondemandsnapshot/ondemandsnapshot.go#L181-L188).
 func (s *Store) NoSnapshotYet() string {
 	if s.etcd.IsReady() {
@@ -116,10 +116,10 @@ func (e *Engine) RestoredSnapshot(ctx context.Context, c client.Client, clk cloc
 	etcd, task := s.etcd, t.task
 	// An outage after the task's startedAt
 	// (etcd-druid@v0.39.2 internal/controller/etcdopstask/utils.go#L91-L94)
-	// must not shorten the wait: the task can have taken a snapshot.
+	// must not shorten the wait: a task that was not rejected can have taken a snapshot.
 	start := etcd.CreationTimestamp.Time
 	if ready := druidv1alpha1.GetCondition(etcd, druidv1alpha1.ConditionTypeReady); ready != nil && ready.Status == druidv1alpha1.ConditionTrue &&
-		!ready.LastTransitionTime.After(ptr.Deref(task.Status.StartedAt, task.CreationTimestamp).Time) {
+		(*task.Status.State == druidv1alpha1.TaskStateRejected || !ready.LastTransitionTime.After(ptr.Deref(task.Status.StartedAt, task.CreationTimestamp).Time)) {
 		start = ready.LastTransitionTime.Time
 	}
 	return e.Resend(ctx, c, clk.Now(), t, start)

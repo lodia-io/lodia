@@ -731,6 +731,9 @@ func TestARefusedApplyKeepsTheDatastoreThatRuns(t *testing.T) {
 	if len(got.Status.Datastore.EtcdServers) == 0 || !reflect.DeepEqual(got.Status.Datastore.EtcdServers, running.EtcdServers) {
 		t.Errorf("a refused apply left status.datastore %+v, want the running Etcd's endpoints %+v", got.Status.Datastore, running.EtcdServers)
 	}
+	if ready := ptr.Deref(got.Status.Datastore.ReadyReplicas, 0); ready != 1 {
+		t.Errorf("status.datastore.readyReplicas is %d while the API server refuses the Etcd, want the 1 that runs", ready)
+	}
 	if updated := got.Status.Datastore.UpdatedReplicas; updated != nil {
 		t.Errorf("status.datastore.updatedReplicas is %d though the API server refuses what is to roll out, want it absent", *updated)
 	}

@@ -1258,6 +1258,10 @@ func TestTheWatchesBringTheNextPass(t *testing.T) {
 	awaitBackup(t, src.ns, late.Name, readyIs(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, "etcd-druid takes no snapshot of Etcd src-etcd before it reports it as Ready"))
 	setEtcdStatus(t, src.ns, sourceName)
 	awaitBackup(t, src.ns, late.Name, sealed)
+	setEtcdStatus(t, src.ns, sourceName, druidtest.Condition(druidtest.Ready(false, time.Now(), time.Now())))
+	finishFlush(t, src.ns, task(late.UID), druidv1alpha1.TaskStateSucceeded, time.Now())
+	awaitBackup(t, src.ns, late.Name, readyIs(metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying, ""))
+	setEtcdStatus(t, src.ns, sourceName)
 
 	ready := meta.FindStatusCondition(getControlPlane(t, src.ns, sourceName).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
 	setPaused(t, src.ns, sourceName, true)

@@ -420,6 +420,8 @@ func (r *BackupReconciler) copy(ctx context.Context, backup *lodiav1alpha1.Backu
 	switch {
 	case err != nil:
 		return "", "", "", 0, err
+	case snapshot == nil && src.etcd.NoSnapshotYet() != "":
+		return metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore, src.etcd.NoSnapshotYet(), 0, nil
 	case snapshot == nil:
 		revision, err := r.seal(ctx, src.etcd, backup.UID)
 		if errors.Is(err, rpctypes.ErrNoSpace) {
@@ -678,7 +680,7 @@ func sealable(source *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store) string 
 	case etcd == nil:
 		return fmt.Sprintf("ControlPlane %s controls no Etcd %s", source.Name, contract.EtcdName(source.Name))
 	}
-	return etcd.NoSnapshotYet()
+	return ""
 }
 
 func snapshotLocation(store lodiav1alpha1.SnapshotLocation, fromSecret *lodiav1alpha1.StoreSecretFields, backup types.UID) lodiav1alpha1.BackupSnapshotLocation {
