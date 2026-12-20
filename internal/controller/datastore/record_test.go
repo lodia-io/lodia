@@ -331,8 +331,7 @@ func TestARecordThatDidNotLandIsWrittenAtTheNextPass(t *testing.T) {
 func TestAConflictAloneOnTheLastApplyOfAFormedTenantRequeuesWithNoErrorAndNoEvent(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
-	cp := formedControlPlane(t, ns, "conflicted")
-	managerReads.leave(ns)
+	cp := takenFromManager(t, ns, "conflicted")
 	latches := datastore.NewLatches()
 	told := toldAt("conflicted-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots)
 	tell(latches, cp, told)

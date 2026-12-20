@@ -12,6 +12,7 @@ import (
 
 	clientv3 "go.etcd.io/etcd/client/v3"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -104,7 +105,7 @@ func Discover(cfg *rest.Config) (Served, error) {
 }
 
 // Cache holds Lodia's own kinds, TLSRoutes and Gateways whole, and never the data of a Secret, whichever informer reads it.
-// Of any other kind it holds what carries Lodia's label, but for the two exceptions below.
+// Of any other kind it holds what carries Lodia's label, but for the three exceptions below.
 func Cache(gatewayAPI bool, published DiscoveryConfig) (cache.Options, error) {
 	labelled, err := labels.NewRequirement(lodiav1alpha1.ControlPlaneLabel, selection.Exists, nil)
 	if err != nil {
@@ -118,6 +119,7 @@ func Cache(gatewayAPI bool, published DiscoveryConfig) (cache.Options, error) {
 	byObject := map[client.Object]cache.ByObject{
 		// The pods of rehearsals alone. A cached list of a control plane's other Pods is empty, without an error.
 		&corev1.Pod{}:                        {Label: labels.NewSelector().Add(*labelled, *rehearsals)},
+		&appsv1.StatefulSet{}:                {Label: etcddruid.Labelled()},
 		&lodiav1alpha1.ControlPlane{}:        everything,
 		&lodiav1alpha1.DatastoreClass{}:      everything,
 		&lodiav1alpha1.KubeconfigRequest{}:   everything,
@@ -166,7 +168,6 @@ type Inputs struct {
 	EtcdDruidVersion    string
 	EtcdDruidNamespace  string
 	EtcdDruidDeployment string
-	EtcdDruidStatusSync time.Duration
 	OperatorNamespace   string
 	Served              Served
 	// Dial is for tests: nothing outside a cluster resolves a tenant's names.
@@ -200,9 +201,11 @@ type controllers struct {
 // It is below the workers of either, so that a store that hangs, or a namespace of tenants deleted at once, leaves workers for the others.
 const storeCalls = 3
 
+const druidPoll = 15 * time.Second
+
 func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 	secrets := secretcache.New(mgr.GetCache(), mgr.GetAPIReader())
-	druid := &etcddruid.Engine{Namespace: in.EtcdDruidNamespace, Deployment: in.EtcdDruidDeployment, Version: in.EtcdDruidVersion, StatusSync: in.EtcdDruidStatusSync}
+	druid := &etcddruid.Engine{Namespace: in.EtcdDruidNamespace, Deployment: in.EtcdDruidDeployment, Version: in.EtcdDruidVersion, Poll: druidPoll}
 	dialEtcd := func(ctx context.Context, etcd *etcddruid.Store) (*clientv3.Client, error) {
 		return druid.Dial(ctx, secrets, etcd)
 	}
@@ -237,7 +240,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 			Store:             store,
 		},
 		sampler:   &datastore.SampleReconciler{Cache: mgr.GetCache(), Reader: mgr.GetAPIReader(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
-		lifecycle: newLifecycle(mgr.GetClient(), mgr.GetAPIReader(), in.Config, in.EtcdDruidStatusSync, revision),
+		lifecycle: newLifecycle(mgr.GetClient(), mgr.GetAPIReader(), in.Config, revision),
 		tenant:    &tenant.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: secrets, ApplyPeriod: 10 * time.Minute, ExecImage: in.ExecImage, Revision: revision, Dial: in.Dial},
 		health:    newHealth(mgr.GetClient(), mgr.GetAPIReader(), secrets, in.Config.Health),
 		nodes:     newNodes(mgr.GetClient(), mgr.GetAPIReader(), secrets, in.Config.Health),
@@ -324,14 +327,14 @@ func Metrics(reader client.Reader, elected <-chan struct{}, in Inputs, sources *
 	}, nil
 }
 
-func newLifecycle(c client.Client, reader client.Reader, cfg Config, statusSync time.Duration, revision string) *lifecycle.Reconciler {
+func newLifecycle(c client.Client, reader client.Reader, cfg Config, revision string) *lifecycle.Reconciler {
 	return &lifecycle.Reconciler{
 		Client: c, Reader: reader, Clock: clock.RealClock{}, Revision: revision,
 		MaxConcurrentRollouts:   cfg.Fleet.MaxConcurrentRollouts,
 		MaxConcurrentRehearsals: cfg.Fleet.MaxConcurrentRehearsals,
-		// As long as Health takes to turn Reachable False, and then etcd-druid to report the loss of a member
+		// As long as Health takes to turn Reachable False, so that a change that breaks a tenant shows before its slot is free
 		// (docs/decisions/release-by-grant.md).
-		Settling: time.Duration(cfg.Health.FailureThreshold)*(cfg.Health.Period.Duration+healthTimeout) + statusSync,
+		Settling: time.Duration(cfg.Health.FailureThreshold) * (cfg.Health.Period.Duration + healthTimeout),
 	}
 }
 

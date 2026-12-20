@@ -17,10 +17,19 @@ func TestAnEtcdBringsAPassOnlyForWhatAPassReads(t *testing.T) {
 	with := func(conditionType druidv1alpha1.ConditionType, status druidv1alpha1.ConditionStatus) *druidv1alpha1.Etcd {
 		return &druidv1alpha1.Etcd{Status: druidv1alpha1.EtcdStatus{Conditions: []druidv1alpha1.Condition{{Type: conditionType, Status: status, LastUpdateTime: metav1.Now()}}}}
 	}
-	for conditionType, want := range map[druidv1alpha1.ConditionType]bool{druidv1alpha1.ConditionTypeReady: true, druidv1alpha1.ConditionTypeBackupReady: false} {
+	for conditionType, want := range map[druidv1alpha1.ConditionType]bool{
+		druidv1alpha1.ConditionTypeReady: true, druidv1alpha1.ConditionTypeScaleOperationComplete: true,
+		druidv1alpha1.ConditionTypeBackupReady: false, druidv1alpha1.ConditionTypeAllMembersReady: false,
+	} {
 		update := event.UpdateEvent{ObjectOld: with(conditionType, druidv1alpha1.ConditionTrue), ObjectNew: with(conditionType, druidv1alpha1.ConditionFalse)}
 		if got := (&etcddruid.Engine{}).StoreChanged().Update(update); got != want {
 			t.Errorf("a change of etcd-druid's %s brings a pass: %t, want %t", conditionType, got, want)
 		}
+	}
+	listing := func(status druidv1alpha1.EtcdMemberConditionStatus) *druidv1alpha1.Etcd {
+		return &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd"}, Status: druidv1alpha1.EtcdStatus{Members: []druidv1alpha1.EtcdMemberStatus{{Name: "dev-etcd-0", Status: status}}}}
+	}
+	if !(&etcddruid.Engine{}).StoreChanged().Update(event.UpdateEvent{ObjectOld: listing(druidv1alpha1.EtcdMemberStatusNotReady), ObjectNew: listing(druidv1alpha1.EtcdMemberStatusReady)}) {
+		t.Error("etcd-druid lists the member that a scale-in keeps as ready, and no pass comes")
 	}
 }

@@ -384,9 +384,10 @@ func (d druid) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, er
 }
 
 func (d druid) statefulSet(ctx context.Context, etcd *druidv1alpha1.Etcd) error {
-	labels := map[string]string{"app.kubernetes.io/name": etcd.Name}
+	labels := druidv1alpha1.GetDefaultLabels(etcd.ObjectMeta)
 	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: etcd.Name, Namespace: etcd.Namespace}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, d.Client, sts, func() error {
+		sts.Labels, sts.OwnerReferences = labels, []metav1.OwnerReference{druidv1alpha1.GetAsOwnerReference(etcd.ObjectMeta)}
 		sts.Spec.Replicas = new(etcd.Spec.Replicas)
 		sts.Spec.Selector = &metav1.LabelSelector{MatchLabels: labels}
 		sts.Spec.Template.Labels = labels

@@ -27,6 +27,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -116,6 +117,23 @@ func TestTheCacheHoldsTheRehearsalsCopiesAloneOfThePods(t *testing.T) {
 			t.Errorf("the cache holds a Pod labelled %v: %t, want %t", c.labels, got, c.held)
 		}
 	}
+}
+
+func TestTheCacheHoldsTheStatefulSetsOfEtcdDruid(t *testing.T) {
+	options, err := operator.Cache(false, operator.DiscoveryConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for obj, byObject := range options.ByObject {
+		if _, ok := obj.(*appsv1.StatefulSet); !ok {
+			continue
+		}
+		if of := druidv1alpha1.GetDefaultLabels(metav1.ObjectMeta{Name: "dev-etcd"}); !byObject.Label.Matches(labels.Set(of)) || byObject.Label.Empty() {
+			t.Errorf("the cache holds StatefulSets by %q, want those labelled %v alone", byObject.Label, of)
+		}
+		return
+	}
+	t.Error("the cache holds StatefulSets by the default selector, and etcd-druid's carry no label of Lodia's")
 }
 
 func TestTheCacheHoldsEveryKindOfLodiaWhole(t *testing.T) {
@@ -589,7 +607,7 @@ func runAs(t *testing.T, cfg, as *rest.Config, in operator.Inputs) (client.Clien
 	return k8s, stopped
 }
 
-var testInputs = operator.Inputs{Config: operator.DefaultConfig(), Version: "v0.0.0-test", SignerImage: "registry.example/lodia-signer:test", ExecImage: "registry.example/lodia-exec:test", EtcdDruidVersion: "v0.39.2", EtcdDruidNamespace: "etcd-druid", EtcdDruidDeployment: "etcd-druid", EtcdDruidStatusSync: 15 * time.Second, OperatorNamespace: "lodia-system"}
+var testInputs = operator.Inputs{Config: operator.DefaultConfig(), Version: "v0.0.0-test", SignerImage: "registry.example/lodia-signer:test", ExecImage: "registry.example/lodia-exec:test", EtcdDruidVersion: "v0.39.2", EtcdDruidNamespace: "etcd-druid", EtcdDruidDeployment: "etcd-druid", OperatorNamespace: "lodia-system"}
 
 func createControlPlane(t *testing.T, k8s client.Client) *lodiav1alpha1.ControlPlane {
 	t.Helper()

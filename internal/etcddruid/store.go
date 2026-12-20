@@ -118,17 +118,25 @@ func (e *Engine) List(ctx context.Context, reader client.Reader) (map[types.Name
 	return byName, nil
 }
 
-// Rollout has to be read after the Etcd that shows a request as served.
+// Rollout is nil without an Etcd, or a StatefulSet of it.
+// It has to be read after the Etcd that shows a request as served.
 // The StatefulSet is synced before etcd-druid removes its annotation
 // (etcd-druid@v0.39.2 internal/controller/etcd/reconciler.go#L119-L142),
 // so one that was read earlier can be older than the request.
-func (e *Engine) Rollout(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane) (*Rollout, error) {
+func (e *Engine) Rollout(ctx context.Context, reader client.Reader, s *Store) (*Rollout, error) {
+	if s == nil {
+		return nil, nil
+	}
 	sts := &appsv1.StatefulSet{}
-	if err := reader.Get(ctx, etcdKey(cp), sts); err != nil {
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(s.etcd), sts); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, nil
 		}
-		return nil, err
+		return nil, fmt.Errorf("read StatefulSet %s: %w", s.etcd.Name, err)
+	}
+	// One of a deleted Etcd of the same name can still count its members as ready.
+	if !metav1.IsControlledBy(sts, s.etcd) {
+		return nil, nil
 	}
 	return &Rollout{sts: sts}, nil
 }
@@ -203,7 +211,19 @@ func (s *Store) Stamp(revision string) {
 
 func (s *Store) Members() int32 { return s.etcd.Spec.Replicas }
 
-func (s *Store) ReadyMembers() int32 { return min(s.etcd.Status.ReadyReplicas, s.etcd.Spec.Replicas) }
+func (s *Store) ReadyMembers(rollout *Rollout) int32 {
+	return readyMembers(s.etcd, rollout.statefulSet())
+}
+
+// readyMembers goes by the StatefulSet, since etcd-druid copies its count into the Etcd only on a timer.
+// It is 10 seconds while a reconcile waits for the members, and etcdStatusSyncPeriod otherwise
+// (etcd-druid@v0.39.2 internal/controller/etcd/reconcile_spec.go#L27, internal/controller/etcd/reconciler.go#L147).
+func readyMembers(etcd *druidv1alpha1.Etcd, sts *appsv1.StatefulSet) int32 {
+	if sts == nil {
+		return 0
+	}
+	return min(sts.Status.ReadyReplicas, etcd.Spec.Replicas)
+}
 
 func (s *Store) UpdatedMembers(rollout *Rollout) *int32 {
 	return updatedMembers(s.etcd, rollout.statefulSet())
@@ -236,9 +256,11 @@ func formed(etcd *druidv1alpha1.Etcd) bool {
 	return ok && mark == string(etcd.UID)
 }
 
-func (s *Store) Readiness(missing []string) metav1.Condition { return readiness(s.etcd, missing) }
+func (s *Store) Readiness(rollout *Rollout, missing []string) metav1.Condition {
+	return readiness(s.etcd, rollout.statefulSet(), missing)
+}
 
-func readiness(etcd *druidv1alpha1.Etcd, missing []string) metav1.Condition {
+func readiness(etcd *druidv1alpha1.Etcd, sts *appsv1.StatefulSet, missing []string) metav1.Condition {
 	not := func(message string) metav1.Condition {
 		return newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, message)
 	}
@@ -249,7 +271,7 @@ func readiness(etcd *druidv1alpha1.Etcd, missing []string) metav1.Condition {
 		return not(fmt.Sprintf("Secrets Etcd %s mounts do not exist: %s", etcd.Name, strings.Join(missing, ", ")))
 	}
 	observed := ptr.Deref(etcd.Status.ObservedGeneration, 0)
-	ready := min(etcd.Status.ReadyReplicas, etcd.Spec.Replicas)
+	ready := readyMembers(etcd, sts)
 	// One ready member shows a quorum: it is ready only while it answers a linearizable read.
 	switch {
 	case ready > 0 && !druidv1alpha1.HasScaleOperationCompleted(etcd):
@@ -378,7 +400,7 @@ func (s *Store) Resources() corev1.ResourceRequirements {
 	return *s.etcd.Spec.Etcd.Resources.DeepCopy()
 }
 
-// etcdChanged keeps out the new timestamps that etcd-druid writes into every Etcd's status every StatusSync, 15 seconds by default
+// etcdChanged keeps out the new timestamps that etcd-druid writes into every Etcd's status every 15 seconds by default
 // (etcd-druid@v0.39.2 api/config/v1alpha1/defaults.go#L104, charts/values.yaml#L63).
 func etcdChanged() predicate.Funcs {
 	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
@@ -388,20 +410,15 @@ func etcdChanged() predicate.Funcs {
 	}}
 }
 
-// readinessInput has to hold what readiness, status.datastore, membersHeld and a request read of an Etcd's status, since a change of anything else brings no pass.
+// readinessInput has to hold what readiness, status.datastore, membersHeld, a restore's snapshot and a request read of an Etcd's status, since a change of anything else brings no pass.
 func readinessInput(etcd *druidv1alpha1.Etcd) string {
 	var b strings.Builder
 	_, kept := keptMember(etcd)
-	fmt.Fprintf(&b, "%d %t %d %t %d/%d %d %t %q %t;", etcd.Generation, !etcd.DeletionTimestamp.IsZero(), ptr.Deref(etcd.Status.ObservedGeneration, 0),
-		ptr.Deref(etcd.Status.Ready, false), etcd.Status.ReadyReplicas, etcd.Spec.Replicas, len(etcd.Status.Members), kept,
+	fmt.Fprintf(&b, "%d %t %d %t %t %t %q %t;", etcd.Generation, !etcd.DeletionTimestamp.IsZero(), ptr.Deref(etcd.Status.ObservedGeneration, 0),
+		kept, etcd.IsReady(), druidv1alpha1.HasScaleOperationCompleted(etcd),
 		etcd.Annotations[lodiav1alpha1.EtcdReconcileRequestedAnnotation], druidv1alpha1.HasReconcileOperationAnnotation(etcd.ObjectMeta))
 	if last := etcd.Status.LastOperation; last != nil {
 		fmt.Fprintf(&b, "%s %s/%s;", last.RunID, last.Type, last.State)
-	}
-	for _, c := range etcd.Status.Conditions {
-		if c.Type != druidv1alpha1.ConditionTypeBackupReady {
-			fmt.Fprintf(&b, "%s=%s/%s;", c.Type, c.Status, c.Reason)
-		}
 	}
 	return b.String()
 }

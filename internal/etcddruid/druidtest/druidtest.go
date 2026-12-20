@@ -22,6 +22,7 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -54,6 +55,7 @@ func CRDs() ([]*apiextensionsv1.CustomResourceDefinition, error) {
 type Option func(etcd string, generation int64, s *druidv1alpha1.EtcdStatus)
 
 // SetStatus writes the status of an Etcd that etcd-druid has reconciled, with one member that is ready, and then applies the options.
+// The StatefulSet gets the same count of members before, since the Etcd's is a copy of it.
 func SetStatus(ctx context.Context, c client.Client, namespace, cp string, options ...Option) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		etcd := &druidv1alpha1.Etcd{}
@@ -77,8 +79,56 @@ func SetStatus(ctx context.Context, c client.Client, namespace, cp string, optio
 		for _, option := range options {
 			option(etcd.Name, etcd.Generation, &etcd.Status)
 		}
+		if err := countMembers(ctx, c, etcd); err != nil {
+			return err
+		}
 		return c.Status().Update(ctx, etcd)
 	})
+}
+
+func countMembers(ctx context.Context, c client.Client, etcd *druidv1alpha1.Etcd) error {
+	sts, err := StatefulSet(ctx, c, etcd)
+	if err != nil {
+		return err
+	}
+	s, replicas, ready := &sts.Status, etcd.Status.Replicas, etcd.Status.ReadyReplicas
+	s.Replicas, s.CurrentReplicas, s.ReadyReplicas = replicas, replicas, ready
+	s.UpdatedReplicas, s.AvailableReplicas = min(s.UpdatedReplicas, replicas), min(s.AvailableReplicas, ready)
+	return c.Status().Update(ctx, sts)
+}
+
+// StatefulSet is the Etcd's, which it creates with an empty pod if there is none (internal/component/statefulset/builder.go#L123-L160).
+// One of a deleted Etcd goes first, as etcd-druid deletes it before it lets its Etcd go (internal/controller/etcd/reconcile_delete.go).
+func StatefulSet(ctx context.Context, c client.Client, etcd *druidv1alpha1.Etcd) (*appsv1.StatefulSet, error) {
+	sts := &appsv1.StatefulSet{}
+	err := c.Get(ctx, client.ObjectKeyFromObject(etcd), sts)
+	switch {
+	case err == nil && metav1.IsControlledBy(sts, etcd):
+		return sts, nil
+	case err == nil:
+		if err := c.Delete(ctx, sts, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil {
+			return nil, err
+		}
+	case !apierrors.IsNotFound(err):
+		return nil, err
+	}
+	selector := druidv1alpha1.GetDefaultLabels(etcd.ObjectMeta)
+	labels := maps.Clone(selector)
+	labels[druidv1alpha1.LabelComponentKey], labels[druidv1alpha1.LabelAppNameKey] = "etcd-statefulset", etcd.Name
+	sts = &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: etcd.Name, Namespace: etcd.Namespace, Labels: labels,
+			OwnerReferences: []metav1.OwnerReference{druidv1alpha1.GetAsOwnerReference(etcd.ObjectMeta)},
+		},
+		Spec: appsv1.StatefulSetSpec{
+			Replicas: new(etcd.Spec.Replicas), Selector: &metav1.LabelSelector{MatchLabels: selector}, ServiceName: druidv1alpha1.GetPeerServiceName(etcd.ObjectMeta),
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "etcd", Image: "etcd"}}},
+			},
+		},
+	}
+	return sts, c.Create(ctx, sts)
 }
 
 // synced are the conditions of etcd-druid's checks (internal/health/status/check.go#L36-L44).
@@ -457,26 +507,13 @@ func RunMembers(ctx context.Context, c client.Client, etcd *druidv1alpha1.Etcd, 
 		Affinity:    etcd.Spec.SchedulingConstraints.Affinity,
 	}
 	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		sts := &appsv1.StatefulSet{}
-		err := c.Get(ctx, client.ObjectKeyFromObject(etcd), sts)
-		if client.IgnoreNotFound(err) != nil {
-			return err
-		}
+		sts, err := StatefulSet(ctx, c, etcd)
 		if err != nil {
-			sts = &appsv1.StatefulSet{
-				ObjectMeta: metav1.ObjectMeta{Name: etcd.Name, Namespace: etcd.Namespace, Labels: labels},
-				Spec: appsv1.StatefulSetSpec{
-					Replicas: new(int32(len(ready))), Selector: &metav1.LabelSelector{MatchLabels: labels}, ServiceName: etcd.Name + "-peer",
-					Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}},
-				},
-			}
+			return err
 		}
 		template := &sts.Spec.Template.Spec
 		template.Containers, template.Tolerations, template.Affinity = spec.Containers, spec.Tolerations, spec.Affinity
 		template.Volumes = append(slices.DeleteFunc(template.Volumes, func(v corev1.Volume) bool { return v.Name == volume.Name }), volume)
-		if err != nil {
-			return c.Create(ctx, sts)
-		}
 		return c.Update(ctx, sts)
 	}); err != nil {
 		return err

@@ -384,12 +384,12 @@ func (r *restore) waitCopyTask(t *testing.T) *druidv1alpha1.EtcdCopyBackupsTask 
 	return task
 }
 
-func (r *restore) copied(t *testing.T) *druidv1alpha1.Etcd {
+func (r *restore) copied(t *testing.T, options ...druidtest.Option) *druidv1alpha1.Etcd {
 	t.Helper()
 	finishCopy(t, r.ns, r.waitCopyTask(t).Name, druidv1alpha1.EtcdCopyBackupsTaskSucceeded, "")
 	etcd := waitEtcd(t, r.ns, restoredCP, nil)
 	runStatefulSet(t, r.ns, restoredCP, 1)
-	setEtcdStatus(t, r.ns, restoredCP)
+	setEtcdStatus(t, r.ns, restoredCP, options...)
 	return etcd
 }
 
@@ -1069,7 +1069,7 @@ func TestAFullSnapshotThatEndsShortOfTheMarkerIsSentAgain(t *testing.T) {
 		{druidv1alpha1.TaskStateSucceeded, lost(readyAt.Add(5 * time.Minute)), nil, time.Time{}, created, 20 * time.Minute, 20 * time.Minute},
 		{druidv1alpha1.TaskStateFailed, lost(created.Add(51 * time.Minute)), []quorum{quorate(created.Add(52 * time.Minute))}, created.Add(time.Minute), created, 50 * time.Minute, 50 * time.Minute},
 		{druidv1alpha1.TaskStateFailed, quorate(created.Add(90 * time.Minute)), nil, created.Add(90*time.Minute - time.Second), created, 2 * time.Hour, time.Hour},
-		{druidv1alpha1.TaskStateRejected, lost(readyAt), nil, time.Time{}, created, 30 * time.Minute, 30 * time.Minute},
+		{druidv1alpha1.TaskStateRejected, quorate(created.Add(3 * time.Hour)), nil, time.Time{}, created.Add(3 * time.Hour), 10 * time.Minute, 10 * time.Minute},
 		{druidv1alpha1.TaskStateFailed, quorate(created.Add(4 * time.Hour)), nil, created.Add(4*time.Hour + time.Second), created.Add(4 * time.Hour), 10 * time.Minute, 10 * time.Minute},
 		{druidv1alpha1.TaskStateFailed, quorate(created.Add(5 * time.Hour)), nil, created.Add(5 * time.Hour), created.Add(5 * time.Hour), 20 * time.Minute, 20 * time.Minute},
 	} {
@@ -1118,6 +1118,9 @@ func TestAFullSnapshotThatEndsShortOfTheMarkerIsSentAgain(t *testing.T) {
 		if again := r.opsTask(t); again == nil || again.UID != ops.UID || !again.DeletionTimestamp.IsZero() {
 			t.Fatal("the finished EtcdOpsTask went though its delete was refused")
 		}
+		if !round.ready.quorate && round.after == nil {
+			setReady(quorate(next))
+		}
 		testenv.Eventually(t, func() error {
 			if _, err := pass(); err != nil {
 				return err
@@ -1132,41 +1135,20 @@ func TestAFullSnapshotThatEndsShortOfTheMarkerIsSentAgain(t *testing.T) {
 	r.complete(t, marker)
 }
 
-func TestAFullSnapshotRejectedBeforeTheEtcdIsReadyGoesOnceItIs(t *testing.T) {
+func TestARestoreAsksForItsFullSnapshotOnceEtcdDruidReportsTheEtcdReady(t *testing.T) {
 	t.Parallel()
 	r := newRestore(t, restoreSetup{})
-	created := r.copied(t).CreationTimestamp.Time
-	marker := r.cleanedUp(t)
-	r.setReady(t, druidtest.Ready(false, created.Add(5*time.Minute), time.Now().Truncate(time.Second)))
-	now := clocktesting.NewFakePassiveClock(time.Now())
-	reconciler := &datastore.Reconciler{Client: cached, Reader: apiReader, Druid: newDruid(), Places: &rehearsal.Places{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: now, Latches: datastore.NewLatches()}
-	pass := func() error {
-		_, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}})
-		return err
+	r.copied(t, druidtest.Condition(druidtest.Ready(false, time.Now(), time.Now())))
+	r.cleanedUp(t)
+	waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring,
+		fmt.Sprintf("EtcdOpsTask %s is not created: etcd-druid takes no snapshot of Etcd %s-etcd before it reports it as Ready", r.taskName(t), restoredCP))
+	if ops := r.opsTask(t); ops != nil {
+		t.Fatalf("EtcdOpsTask %s, which etcd-druid rejects, exists before etcd-druid reports the Etcd as Ready", ops.Name)
 	}
-	ops := r.opsTask(t)
-	rejected := created.Add(20 * time.Minute)
-	finishFlush(t, r.ns, ops.Name, druidv1alpha1.TaskStateRejected, rejected)
-	now.SetTime(rejected.Add(5 * time.Second))
-	want := fmt.Sprintf("cleaned up; waiting for a full snapshot of revision %d: the store holds 0; EtcdOpsTask %s is Rejected at %s; the next goes at %s",
-		marker, ops.Name, rejected.UTC().Format(time.RFC3339), rejected.Add(20*time.Minute).UTC().Format(time.RFC3339))
+	setEtcdStatus(t, r.ns, restoredCP)
 	testenv.Eventually(t, func() error {
-		if err := pass(); err != nil {
-			return err
-		}
-		if ready := meta.FindStatusCondition(r.controlPlane(t).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); ready.Reason != lodiav1alpha1.ReasonRestoring || ready.Message != want {
-			return fmt.Errorf("DatastoreReady is %s %q, want Restoring %q", ready.Reason, ready.Message, want)
-		}
-		return nil
-	})
-	now.SetTime(rejected.Add(40 * time.Second))
-	setEtcdStatus(t, r.ns, restoredCP, druidtest.Condition(druidtest.Ready(true, rejected.Add(30*time.Second), now.Now())))
-	testenv.Eventually(t, func() error {
-		if err := pass(); err != nil {
-			return err
-		}
-		if again := r.opsTask(t); again == nil || again.UID == ops.UID {
-			return fmt.Errorf("the EtcdOpsTask rejected at %s is not sent again once Ready turned True at %s", rejected.UTC(), rejected.Add(30*time.Second).UTC())
+		if r.opsTask(t) == nil {
+			return errors.New("no EtcdOpsTask once etcd-druid reports the Etcd as Ready")
 		}
 		return nil
 	})

@@ -26,6 +26,8 @@ const (
 	EtcdBackupRestoreRole EtcdCertificateRole = "backup-restore"
 )
 
+const etcdSuffix = "-etcd"
+
 func EtcdCertificateRoles() []EtcdCertificateRole {
 	return []EtcdCertificateRole{EtcdCARole, EtcdServerRole, EtcdClientRole, EtcdPeerRole, EtcdBackupRestoreRole}
 }
@@ -50,7 +52,9 @@ func ParseEtcdCertificateSecretName(controlPlane, name string) (EtcdCertificateR
 	return "", 0, false
 }
 
-func EtcdName(controlPlane string) string { return controlPlane + "-etcd" }
+func EtcdName(controlPlane string) string { return controlPlane + etcdSuffix }
+
+func ControlPlaneOfEtcd(etcd string) (string, bool) { return strings.CutSuffix(etcd, etcdSuffix) }
 
 // OperatorPods are the labels that the chart gives the operator's pods.
 func OperatorPods() map[string]string { return map[string]string{"app.kubernetes.io/name": "lodia"} }

@@ -317,7 +317,7 @@ func TestTheDiscoveryNamespaceIsOneOfItsOwn(t *testing.T) {
 		want string
 	}{
 		{"the release's", []string{"discovery.namespace=lodia-system"}, "not the release's"},
-		{"etcd-druid's apart", []string{"discovery.namespace=druid", "etcdDruid.enabled=false", "etcdDruidNamespace=druid", "etcdDruidVersion=v0.39.2", "etcdDruidDeployment=etcd-druid", "etcdDruidStatusSyncPeriod=15s"}, "not etcd-druid's"},
+		{"etcd-druid's apart", []string{"discovery.namespace=druid", "etcdDruid.enabled=false", "etcdDruidNamespace=druid", "etcdDruidVersion=v0.39.2", "etcdDruidDeployment=etcd-druid"}, "not etcd-druid's"},
 		{"none", []string{"discovery.namespace="}, "discovery.namespace must name"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -328,7 +328,7 @@ func TestTheDiscoveryNamespaceIsOneOfItsOwn(t *testing.T) {
 		})
 	}
 	if _, err := renderChart(t, "lodia", "lodia-system", "discovery.url="+discoveryURL, "discovery.namespace=lodia-system-discovery", "etcdDruid.enabled=false", "etcdDruidNamespace=druid",
-		"etcdDruidVersion=v0.39.2", "etcdDruidDeployment=etcd-druid", "etcdDruidStatusSyncPeriod=15s"); err != nil {
+		"etcdDruidVersion=v0.39.2", "etcdDruidDeployment=etcd-druid"); err != nil {
 		t.Fatalf("a namespace of its own: %v", err)
 	}
 }

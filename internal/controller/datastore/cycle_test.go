@@ -587,8 +587,8 @@ func TestASuspendedJobIsReplacedOnceANewOneWouldBeAnother(t *testing.T) {
 		{"a quota raised after the mark", false, func(t *testing.T) { run(t, "4Gi") }, "--embedded-etcd-quota-bytes=4294967296"},
 		{"another size of the database", false, func(*testing.T) { size *= 2 }, ""},
 		{"another operator", false, func(*testing.T) { d.r.OperatorImage += "-next" }, operatorImage + "-next"},
-		{"another operator, without a StatefulSet", true, func(*testing.T) {
-			d.r.OperatorImage, d.r.Reader = operatorImage, withoutStatefulSets{reader}
+		{"another operator, without a sidecar", true, func(*testing.T) {
+			d.r.OperatorImage, d.r.Reader = operatorImage, withoutSidecars{reader}
 		}, ""},
 		{"another certificate", false, func(t *testing.T) {
 			writeGeneration(t, d.ns, sourceName, 2)
@@ -950,6 +950,18 @@ func TestAnEtcdThatIsNotReadyStartsNothingAndItsJobIsJudged(t *testing.T) {
 	}
 }
 
+type withoutSidecars struct {
+	client.Reader
+}
+
+func (w withoutSidecars) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := w.Reader.Get(ctx, key, obj, opts...)
+	if sts, ok := obj.(*appsv1.StatefulSet); ok {
+		sts.Spec.Template.Spec.Containers = nil
+	}
+	return err
+}
+
 func TestANewRehearsalWaitsForWhatItIsMadeFrom(t *testing.T) {
 	t.Parallel()
 	d := newDaily(t, nil)
@@ -974,7 +986,7 @@ func TestANewRehearsalWaitsForWhatItIsMadeFrom(t *testing.T) {
 	waits(d.r, "the next rehearsal waits until every member saves there: member src-etcd-0 saves to S3 https://s3.example.test lodia-backups/prod/elsewhere")
 	runMembers(t, d.ns, sourceName, true)
 	bare := *d.r
-	bare.Reader = withoutStatefulSets{d.r.Reader}
+	bare.Reader = withoutSidecars{d.r.Reader}
 	waits(&bare, "the next rehearsal waits for the StatefulSet of Etcd src-etcd, whose sidecar it is made from")
 }
 

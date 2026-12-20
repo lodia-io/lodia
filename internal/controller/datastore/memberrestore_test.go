@@ -183,8 +183,7 @@ func TestARecordIsCarriedThroughPassesWithoutAnEtcd(t *testing.T) {
 func TestAPassWhoseCacheLacksTheRecordCarriesItAndReportsIt(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
-	cp := formedControlPlane(t, ns, "lagging")
-	managerReads.leave(ns)
+	cp := takenFromManager(t, ns, "lagging")
 	before := getControlPlane(t, ns, cp.Name)
 	previous := datastore.NewLatches()
 	tell(previous, cp, toldAt("lagging-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots))
@@ -211,8 +210,7 @@ func TestAPassWhoseCacheLacksTheRecordCarriesItAndReportsIt(t *testing.T) {
 func TestANextLeaderWhoseCacheLagsTheReportsOfAFinishedRollKeepsReady(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
-	cp := formedControlPlane(t, ns, "relapse")
-	managerReads.leave(ns)
+	cp := takenFromManager(t, ns, "relapse")
 	latches := datastore.NewLatches()
 	told := toldAt("relapse-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots)
 	tell(latches, cp, told)
@@ -248,8 +246,7 @@ func TestANextLeaderWhoseCacheLagsTheReportsOfAFinishedRollKeepsReady(t *testing
 func TestALaterPassBeforeTheRollKeepsReportTimeAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
-	cp := formedControlPlane(t, ns, "reported")
-	managerReads.leave(ns)
+	cp := takenFromManager(t, ns, "reported")
 	latches := datastore.NewLatches()
 	tell(latches, cp, toldAt("reported-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots))
 	clk := clocktesting.NewFakeClock(time.Now())

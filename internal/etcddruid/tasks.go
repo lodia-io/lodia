@@ -90,14 +90,24 @@ func (t *Snapshot) Ended() bool { return t.task.IsCompleted() }
 
 func (t *Snapshot) State() string { return string(ptr.Deref(t.task.Status.State, "not admitted yet")) }
 
+// NoSnapshotYet is empty once etcd-druid takes a snapshot task: it rejects one while its own Ready of the Etcd, which it writes on a timer, is not True
+// (etcd-druid@v0.39.2 internal/controller/etcdopstask/handler/ondemandsnapshot/ondemandsnapshot.go#L181-L188).
+func (s *Store) NoSnapshotYet() string {
+	if s.etcd.IsReady() {
+		return ""
+	}
+	return fmt.Sprintf("etcd-druid takes no snapshot of Etcd %s before it reports it as Ready", s.etcd.Name)
+}
+
 // RestoredSnapshot asks for full snapshots until the caller finds one that holds what it needs, since a task does not say which revision it reached.
-// It counts the wait of Resend from when the Etcd became Ready: before that etcd-druid rejects the task
-// (etcd-druid@v0.39.2 internal/controller/etcdopstask/handler/ondemandsnapshot/ondemandsnapshot.go#L181-L188, internal/controller/etcdopstask/reconcile_task.go#L83-L121).
+// It counts the wait of Resend from when the Etcd became Ready.
 func (e *Engine) RestoredSnapshot(ctx context.Context, c client.Client, clk clock.PassiveClock, manager string, meta metav1.ObjectMeta, s *Store) (string, time.Duration, error) {
 	t, err := e.SnapshotOf(ctx, c, client.ObjectKey{Namespace: meta.Namespace, Name: meta.Name})
 	switch {
 	case err != nil:
 		return "", 0, err
+	case t == nil && s.NoSnapshotYet() != "":
+		return "not created: " + s.NoSnapshotYet(), 0, nil
 	case t == nil:
 		return "created", 0, e.FullSnapshot(ctx, c, manager, meta, s)
 	case !t.Ended():

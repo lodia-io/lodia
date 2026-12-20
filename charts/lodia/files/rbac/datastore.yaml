@@ -41,6 +41,8 @@ rules:
   - statefulsets
   verbs:
   - get
+  - list
+  - watch
 - apiGroups:
   - batch
   resources:

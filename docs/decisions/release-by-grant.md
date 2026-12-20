@@ -32,7 +32,7 @@ Lifecycle grants all three by these rules, in this order:
 
 **The slots.**
 At most `fleet.maxConcurrentRollouts` tenants have one, five by default.
-A tenant gives it back once `Ready` has stayed true for a settling time after the rollout, 45 seconds by default.
+A tenant gives it back once `Ready` has stayed true for a settling time after the rollout, 30 seconds by default.
 A change that fails keeps its slot, and neither an edit nor a pause frees it.
 
 ## Why

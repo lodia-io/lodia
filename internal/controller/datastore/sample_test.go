@@ -721,12 +721,14 @@ func formedControlPlane(t *testing.T, ns, name string) *lodiav1alpha1.ControlPla
 	writeGeneration(t, ns, name, 1)
 	waitEtcd(t, ns, name, namesGeneration(1))
 	readyOn(t, ns, name, 1)
-	waitEtcd(t, ns, name, func(etcd *druidv1alpha1.Etcd) error {
-		if mark := etcd.Annotations[lodiav1alpha1.EtcdFormedAnnotation]; mark != string(etcd.UID) {
-			return fmt.Errorf("Etcd %s is marked formed with %q", etcd.Name, mark)
-		}
-		return nil
-	})
+	return getControlPlane(t, ns, name)
+}
+
+func takenFromManager(t *testing.T, ns, name string) *lodiav1alpha1.ControlPlane {
+	t.Helper()
+	formedControlPlane(t, ns, name)
+	settle(t, ns, name)
+	managerReads.leave(ns)
 	return getControlPlane(t, ns, name)
 }
 
