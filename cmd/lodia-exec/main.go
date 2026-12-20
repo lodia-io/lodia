@@ -50,13 +50,15 @@ const (
 )
 
 const (
-	waitEvery = 500 * time.Millisecond
-	// Bounds a dial with its name lookup, which takes a second beside a dead first nameserver.
-	// A dial that hangs on a packet lost while the node's rules are written starts over sooner.
-	waitDialTimeout = 2 * time.Second
+	waitEvery            = 500 * time.Millisecond
+	waitHandshakeTimeout = 5 * time.Second
 	// As long as the API server's own readiness probe gives it.
 	waitTimeout = 15 * time.Second
 )
+
+// waitDialer bounds a dial with its name lookup, which takes a second beside a dead first nameserver.
+// One that hangs on a packet lost while the node's rules are written starts over sooner.
+var waitDialer = &net.Dialer{Timeout: 2 * time.Second}
 
 // terminationLog is the kubelet's default terminationMessagePath.
 var terminationLog = "/dev/termination-log"
@@ -285,7 +287,7 @@ func ask(ctx context.Context, kubeconfig string) error {
 	if err != nil {
 		return err
 	}
-	tenant, err := tenantclient.New(cfg, tenantclient.Options{Connections: 1, Timeout: waitDialTimeout})
+	tenant, err := tenantclient.New(cfg, tenantclient.Options{Connections: 1, Timeout: waitHandshakeTimeout, Dial: waitDialer.DialContext})
 	if err != nil {
 		return err
 	}

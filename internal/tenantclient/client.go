@@ -29,7 +29,7 @@ type Options struct {
 	Connections int
 	// Timeout bounds a dial and a TLS handshake, which net/http runs on a context detached from the request's.
 	Timeout time.Duration
-	// Dial is for tests.
+	// Dial takes the place of the default dialer.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
