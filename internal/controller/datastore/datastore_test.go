@@ -1824,16 +1824,16 @@ func TestThreeMembersWithHighAvailability(t *testing.T) {
 		t.Errorf("the Etcd's annotations are %v, want etcd-druid's allow-unhealthy-pod-eviction", etcd.Annotations)
 	}
 
-	runStatefulSet(t, ns, cp, 1)
 	quorate := func(ready int32) {
 		t.Helper()
 		setEtcdStatus(t, ns, cp, druidtest.Members(3, ready), druidtest.Member(1, druidv1alpha1.EtcdMemberStatusReady, "LeaseSucceeded"), druidtest.Member(2, druidv1alpha1.EtcdMemberStatusReady, "LeaseSucceeded"))
 	}
+	quorate(0)
+	waitCondition(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "Etcd ha-etcd has 0 of 3 members ready")
+	runStatefulSet(t, ns, cp, 1)
 	setStatefulSetStatus(t, ns, cp, func(s *appsv1.StatefulSetStatus) {
 		s.Replicas, s.ReadyReplicas, s.AvailableReplicas, s.CurrentReplicas, s.UpdatedReplicas = 3, 3, 3, 3, 3
 	})
-	quorate(0)
-	waitCondition(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "Etcd ha-etcd has 0 of 3 members ready")
 	quorate(3)
 	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "Etcd ha-etcd has quorum, 3 of 3 members ready")
 	quorate(2)
