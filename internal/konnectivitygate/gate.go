@@ -7,6 +7,7 @@ package konnectivitygate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/prometheus/common/expfmt"
@@ -33,6 +35,11 @@ const (
 	// Silence is how long the tenant's API may give no answer before the gate opens, since nothing else says which agents to wait for.
 	// One request may take as long, so a slow API delays the exit on the agents, too.
 	Silence = 3 * time.Second
+	// Refusals is how long the gate waits while every try since its start was refused with ECONNREFUSED.
+	// The tenant's Service has no endpoint then, so no agent is there to wait for.
+	// A replica that is still in the Service answers, so a refusal means that none is.
+	// A try that ends in anything else, or any answer, puts Silence back for good.
+	Refusals = time.Second
 
 	readyBackends = "konnectivity_network_proxy_server_ready_backends"
 	processStart  = "process_start_time_seconds"
@@ -84,6 +91,7 @@ type Outcome struct {
 func (g *Gate) Run(ctx context.Context) Outcome {
 	start := time.Now()
 	earliest, lastAnswer := start, start
+	onlyRefused := true
 	var c Counts
 	var nextTenant time.Time
 	tick := time.NewTicker(MetricsEvery)
@@ -97,8 +105,12 @@ func (g *Gate) Run(ctx context.Context) Outcome {
 		return o
 	}
 	exit := func(now time.Time) Reason {
+		silence := Silence
+		if onlyRefused {
+			silence = Refusals
+		}
 		switch {
-		case !now.Before(lastAnswer.Add(Silence)):
+		case !now.Before(lastAnswer.Add(silence)):
 			return NothingAnswers
 		case c.Tenant && c.DaemonSet+c.Deployment == 0:
 			return NoAgent
@@ -128,6 +140,7 @@ func (g *Gate) Run(ctx context.Context) Outcome {
 		}
 		if !now.Before(nextTenant) {
 			answered, err := g.agents(ctx, &c, earliest.Add(Bound))
+			onlyRefused = onlyRefused && answered.IsZero() && errors.Is(err, syscall.ECONNREFUSED)
 			if !answered.IsZero() {
 				lastAnswer, nextTenant = answered, now.Add(TenantEvery)
 			}

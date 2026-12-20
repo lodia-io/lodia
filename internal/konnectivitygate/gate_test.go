@@ -288,7 +288,7 @@ func TestTheGateExitsAtOnceOnWhatTheFirstTenantReadDecidesNotAtTheNextTick(t *te
 }
 
 func TestNothingAnswersWhenTheTenantsAPIGivesNoAnswerForSilenceFromTheGatesStart(t *testing.T) {
-	refused, timedOut := syscall.ECONNREFUSED, syscall.ETIMEDOUT
+	refused, timedOut, reset := syscall.ECONNREFUSED, syscall.ETIMEDOUT, syscall.ECONNRESET
 	for _, c := range []struct {
 		name   string
 		then   error
@@ -296,10 +296,12 @@ func TestNothingAnswersWhenTheTenantsAPIGivesNoAnswerForSilenceFromTheGatesStart
 		silent bool
 		held   time.Duration
 	}{
-		{"refusals alone", refused, nil, false, Silence},
+		{"refusals alone", refused, nil, false, Refusals},
 		{"timed-out dials alone", timedOut, nil, false, Silence},
 		{"timed-out reads alone", nil, nil, true, Silence},
 		{"refusals and timed-out dials, the one sent at 250ms in flight as the window closes", refused, []error{refused, timedOut, refused, timedOut, refused, timedOut}, false, Silence + 250*time.Millisecond},
+		{"refusals and a reset at 250ms, then refusals", refused, []error{refused, reset}, false, Silence},
+		{"an answer to the first request and a refusal of the second, then refusals", refused, []error{nil, refused}, false, Silence},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := &fakes{daemonSet: "1", deployment: "404", destHost: 1, defaults: 1, silent: c.silent}
@@ -313,7 +315,7 @@ func TestNothingAnswersWhenTheTenantsAPIGivesNoAnswerForSilenceFromTheGatesStart
 
 func TestAnswersThatStopExitTheGateOnceSilenceHasPassedSinceTheLastAndNoRequestIsInFlight(t *testing.T) {
 	refused, timedOut := syscall.ECONNREFUSED, syscall.ETIMEDOUT
-	aSecondOfRefusals := []error{refused, refused, refused, refused}
+	refusals := []error{refused, refused, refused}
 	for _, c := range []struct {
 		name        string
 		answer      string
@@ -322,10 +324,10 @@ func TestAnswersThatStopExitTheGateOnceSilenceHasPassedSinceTheLastAndNoRequestI
 		silentAfter time.Duration
 		held        time.Duration
 	}{
-		{"a 403 after a second of refusals, then refusals", "403", append(aSecondOfRefusals, nil), refused, 0, time.Second + Silence},
+		{"a 403 after 750ms of refusals, then refusals", "403", append(refusals, nil), refused, 0, 750*time.Millisecond + Silence},
 		{"a 500 every second for five seconds, then refusals", "500", []error{nil, nil, nil, nil, nil}, refused, 0, 4*time.Second + Silence},
-		{"a 429 after a second of refusals, then a timed-out dial sent a second later", "429", append(aSecondOfRefusals, nil), timedOut, 0, 2*time.Second + Silence},
-		{"a body cut short after a second of refusals, then refusals", "a body cut short", append(aSecondOfRefusals, nil), refused, 0, time.Second + Silence},
+		{"a 429 after 750ms of refusals, then a timed-out dial sent a second later", "429", append(refusals, nil), timedOut, 0, 1750*time.Millisecond + Silence},
+		{"a body cut short after 750ms of refusals, then refusals", "a body cut short", append(refusals, nil), refused, 0, 750*time.Millisecond + Silence},
 		{"a count short of the server's every second, then a timed-out read sent a second later", "2", nil, nil, 1500 * time.Millisecond, 2*time.Second + Silence},
 	} {
 		t.Run(c.name, func(t *testing.T) {
