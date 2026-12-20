@@ -84,10 +84,12 @@ func TestSnapshotCompaction(t *testing.T) {
 			}
 			defer pods.Stop()
 
-			delta, err := snapshotLease(ctx, k8s, key.Namespace, druidv1alpha1.GetDeltaSnapshotLeaseName(etcd))
-			if err != nil {
-				t.Fatal(err)
-			}
+			var delta int64
+			until(ctx, t, time.Minute, "the delta snapshot Lease holds a revision", func(ctx context.Context) error {
+				var err error
+				delta, err = snapshotLease(ctx, k8s, key.Namespace, druidv1alpha1.GetDeltaSnapshotLeaseName(etcd))
+				return err
+			})
 			threshold := &unstructured.Unstructured{Object: map[string]any{
 				"apiVersion": druidv1alpha1.SchemeGroupVersion.String(), "kind": "Etcd",
 				"metadata": map[string]any{"name": etcd.Name, "namespace": etcd.Namespace},
