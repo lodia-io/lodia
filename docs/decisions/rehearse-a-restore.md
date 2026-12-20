@@ -7,7 +7,7 @@ Decided 2026-12-15.
 - **A Job restores the copy of a `Backup`, or the snapshots of a `ControlPlane`.**
   In its pod `fetch` runs `etcdbrctl restore` with the sidecar's image, flags and credentials, and `check` starts an etcd on what came back.
 - **In a `Backup` it looks for the seal,** and runs the restore's cleanup.
-- **In a `ControlPlane` it looks for a mark,** one key that Lodia put into its etcd [after the start](a-rehearsal-follows-the-start.md), with the Job's UID.
+- **In a `ControlPlane` it looks for a mark,** one key that Lodia put into its etcd before, with the Job's UID.
   What the live etcd still holds from then has to be in the copy, as it was.
 - **The Job is the memory of a rehearsal.**
   Its answer, *proven*, *failed* or *none*, and what it was made for are annotations on it.
@@ -30,7 +30,7 @@ Decided 2026-12-15.
 - A `False` without a cause makes people ignore the next one.
   So whatever else explains what `check` saw makes it *none*: an etcd that lost its volume after the mark has no mark either.
 - **Time says when the store has to hold the mark:** three periods of the deltas, a minute at least.
-  Without deltas: an hour after the next full snapshot.
+  Without deltas: an hour after the next scheduled full snapshot.
   The operator's clock and the node's differ, so no Lease's time tells it.
 - **The Leases' holders only put it off, an hour at most:** while both are below the mark's revision, no snapshot holds the mark.
   A long full snapshot does that: the sidecar watches nothing meanwhile ([snapshotter.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapshot/snapshotter/snapshotter.go#L307-L400)), and then renews the delta Lease with nothing saved ([snapshotter.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapshot/snapshotter/snapshotter.go#L689-L699)).
@@ -48,7 +48,7 @@ Decided 2026-12-15.
 ## Consequences
 
 - For an hour at most a pod holds the store's credentials, and a copy of the data on the node's disk.
-  It asks for the database's size and uses twice that.
+  It asks for the database's size there, and uses twice that.
   A `ControlPlane`'s also holds a client certificate of its etcd, never the CA's key.
 - The mark stays in the etcd, under `/lodia.io/`, where Kubernetes keeps nothing.
 - A new delta period or schedule can turn `BackupReady` to `BackupFailed` until the members have rolled.

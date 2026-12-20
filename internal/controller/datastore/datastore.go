@@ -205,7 +205,8 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		requeueAfter, err := r.finalize(ctx, cp, l)
 		return ctrl.Result{RequeueAfter: requeueAfter}, err
 	}
-	// Read before applyStatus puts the pass's own conditions into cp: a rehearsal's step waits for the pass after the one that wrote True.
+	// A rehearsal's step waits for the pass after the one that writes True: it dials the etcd, and the API server's start waits for that write.
+	// So this is read before applyStatus puts the pass's own conditions into cp.
 	wasReady := meta.IsStatusConditionTrue(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
 	if !controllerutil.ContainsFinalizer(cp, lodiav1alpha1.DatastoreFinalizer) {
 		err := r.setFinalizer(ctx, cp, true)
