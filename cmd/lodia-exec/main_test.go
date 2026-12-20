@@ -479,6 +479,39 @@ func (l slowListener) Accept() (net.Conn, error) {
 	return c, err
 }
 
+type swallowingListener struct {
+	net.Listener
+	mu        sync.Mutex
+	swallowed []net.Conn
+}
+
+func (l *swallowingListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		l.mu.Lock()
+		first := len(l.swallowed) == 0
+		if first {
+			l.swallowed = append(l.swallowed, c)
+		}
+		l.mu.Unlock()
+		if !first {
+			return c, nil
+		}
+	}
+}
+
+func (l *swallowingListener) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, c := range l.swallowed {
+		_ = c.Close()
+	}
+	return l.Listener.Close()
+}
+
 func gateAgainstATenant(t *testing.T, handshakeAfter time.Duration) (stderr string, took time.Duration, asked []string) {
 	t.Helper()
 	ca, err := certs.NewCA("cluster", time.Now(), time.Hour)
@@ -648,7 +681,7 @@ func TestWaitReadsAReplacedCAAndTakesASlowHandshakeAndAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { time.Sleep(3500 * time.Millisecond) }))
-	server.Listener = slowListener{server.Listener, 3500 * time.Millisecond}
+	server.Listener = slowListener{server.Listener, time.Second}
 	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{serving.Cert.Raw}, PrivateKey: serving.Key}}, MinVersion: tls.VersionTLS12}
 	server.StartTLS()
 	defer server.Close()
@@ -674,6 +707,40 @@ func TestWaitReadsAReplacedCAAndTakesASlowHandshakeAndAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectRun(t, log, ran, 30*time.Second)
+}
+
+func TestWaitDialsAgainWhenTheFirstHandshakeIsNeverAnswered(t *testing.T) {
+	now := time.Now()
+	ca, err := certs.NewCA("cluster", now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serving, err := ca.Issue(certs.Profile{CommonName: "kube-apiserver", IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}, now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := ca.Issue(certs.Profile{CommonName: "system:kube-scheduler", Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }))
+	server.Listener = &swallowingListener{Listener: server.Listener}
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{serving.Cert.Raw}, PrivateKey: serving.Key}}, MinVersion: tls.VersionTLS12}
+	server.StartTLS()
+	defer server.Close()
+	kubeconfig, err := certs.Kubeconfig("default", server.URL, "kube-scheduler", nil, nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPEM, _ := certs.CertPEM(ca.Cert)
+	certPEM, _ := certs.CertPEM(client.Cert)
+	keyPEM, err := certs.KeyPEM(client.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := writeDir(t, map[string][]byte{"kubeconfig": kubeconfig, "ca.crt": caPEM, "tls.crt": certPEM, "tls.key": keyPEM})
+	log, ran := waiting(t, filepath.Join(dir, "kubeconfig"), time.Minute)
+	expectRun(t, log, ran, 4*time.Second)
 }
 
 func TestWaitRunsItsCommandWithoutAnAnswerOnceItsTimeIsUp(t *testing.T) {

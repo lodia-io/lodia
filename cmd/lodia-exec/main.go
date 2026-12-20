@@ -50,8 +50,10 @@ const (
 )
 
 const (
-	waitEvery       = 500 * time.Millisecond
-	waitDialTimeout = 5 * time.Second
+	waitEvery = 500 * time.Millisecond
+	// Bounds a dial with its name lookup, which takes a second beside a dead first nameserver.
+	// A dial that hangs on a packet lost while the node's rules are written starts over sooner.
+	waitDialTimeout = 2 * time.Second
 	// As long as the API server's own readiness probe gives it.
 	waitTimeout = 15 * time.Second
 )
