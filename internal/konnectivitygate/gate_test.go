@@ -296,7 +296,7 @@ func TestNothingAnswersWhenTheTenantsAPIGivesNoAnswerForSilenceFromTheGatesStart
 		silent bool
 		held   time.Duration
 	}{
-		{"refusals alone", refused, nil, false, Refusals},
+		{"refusals alone", refused, nil, false, time.Second},
 		{"timed-out dials alone", timedOut, nil, false, Silence},
 		{"timed-out reads alone", nil, nil, true, Silence},
 		{"refusals and timed-out dials, the one sent at 250ms in flight as the window closes", refused, []error{refused, timedOut, refused, timedOut, refused, timedOut}, false, Silence + 250*time.Millisecond},
@@ -311,6 +311,27 @@ func TestNothingAnswersWhenTheTenantsAPIGivesNoAnswerForSilenceFromTheGatesStart
 			}
 		})
 	}
+}
+
+type stallingTransport struct {
+	*http.Transport
+	once  sync.Once
+	delay time.Duration
+}
+
+func (s *stallingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	s.once.Do(func() { time.Sleep(s.delay) })
+	return s.Transport.RoundTrip(req)
+}
+
+func TestTheGateAsksTheTenantBeforeItSaysNothingAnswersWhateverTheFirstReadOfTheMetricsTakes(t *testing.T) {
+	f := &fakes{daemonSet: "1", deployment: "404", destHost: 1, defaults: 1}
+	inBubble(t, f, nil, func(t *testing.T, g *Gate, _ *strings.Builder) {
+		g.HTTP.Transport = &stallingTransport{Transport: g.HTTP.Transport.(*http.Transport), delay: Silence}
+		if got := g.Run(t.Context()); got.Reason != Agents {
+			t.Errorf("the gate exited %s after %s with %+v, want %s", got.Reason, got.Held, got.Counts, Agents)
+		}
+	})
 }
 
 func TestAnswersThatStopExitTheGateOnceSilenceHasPassedSinceTheLastAndNoRequestIsInFlight(t *testing.T) {

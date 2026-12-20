@@ -35,9 +35,8 @@ const (
 	// Silence is how long the tenant's API may give no answer before the gate opens, since nothing else says which agents to wait for.
 	// One request may take as long, so a slow API delays the exit on the agents, too.
 	Silence = 3 * time.Second
-	// Refusals is how long the gate waits while every try since its start was refused with ECONNREFUSED.
-	// The tenant's Service has no endpoint then, so no agent is there to wait for.
-	// A replica that is still in the Service answers, so a refusal means that none is.
+	// Refusals is how long the gate waits while every try was refused with ECONNREFUSED, as a Service without an endpoint refuses.
+	// Nothing says then which agents to wait for, whether the tenant is new or lost its only replica.
 	// A try that ends in anything else, or any answer, puts Silence back for good.
 	Refusals = time.Second
 
@@ -91,7 +90,7 @@ type Outcome struct {
 func (g *Gate) Run(ctx context.Context) Outcome {
 	start := time.Now()
 	earliest, lastAnswer := start, start
-	onlyRefused := true
+	onlyRefused, tried := true, false
 	var c Counts
 	var nextTenant time.Time
 	tick := time.NewTicker(MetricsEvery)
@@ -110,7 +109,7 @@ func (g *Gate) Run(ctx context.Context) Outcome {
 			silence = Refusals
 		}
 		switch {
-		case !now.Before(lastAnswer.Add(silence)):
+		case tried && !now.Before(lastAnswer.Add(silence)):
 			return NothingAnswers
 		case c.Tenant && c.DaemonSet+c.Deployment == 0:
 			return NoAgent
@@ -140,6 +139,7 @@ func (g *Gate) Run(ctx context.Context) Outcome {
 		}
 		if !now.Before(nextTenant) {
 			answered, err := g.agents(ctx, &c, earliest.Add(Bound))
+			tried = true
 			onlyRefused = onlyRefused && answered.IsZero() && errors.Is(err, syscall.ECONNREFUSED)
 			if !answered.IsZero() {
 				lastAnswer, nextTenant = answered, now.Add(TenantEvery)
