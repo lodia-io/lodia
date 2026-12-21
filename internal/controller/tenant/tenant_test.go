@@ -395,25 +395,28 @@ func TestAnotherOwnersObjectStaysReportedThoughTheRolloutReadFails(t *testing.T)
 	}
 }
 
-func TestAPassTheTenantDoesNotAnswerKeepsARefusalAndAnotherOwnersObject(t *testing.T) {
-	cp := controlPlane(t, "tenant-unanswered-causes")
-	publish(t, cp)
-	reconcilePKI(t, issuer(), cp)
-	testenv.EventuallyWithin(t, 10*time.Second, func() error {
-		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
-	})
-	pause(t, cp)
-	setAPIServerReady(t, cp)
-	for _, reason := range []string{lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere} {
-		setAddonsApplied(t, cp, metav1.ConditionFalse, reason, cp.Generation)
-		refresh(t, cp)
-		before := *condition(t, cp, lodiav1alpha1.ConditionAddonsApplied)
-		r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, Dial: unreachable}
-		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil {
-			t.Fatalf("%s: a pass that could not reach the tenant succeeded", reason)
+func TestAnApplyOfTheAddonsWithoutAnAnswerKeepsWhatWasKnownOfThem(t *testing.T) {
+	cp, a, r := answeredTenant(t, "tenant-unanswered-causes")
+	a.fails(http.MethodGet, "/api/v1/namespaces/kube-system/configmaps/lodia-inventory", http.StatusServiceUnavailable)
+	applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAddonsAvailable, map[string]any{"conditions": []any{
+		conditionAt(lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonRolloutPending, cp.Generation-1),
+	}})
+	for _, known := range []struct {
+		status metav1.ConditionStatus
+		reason string
+	}{
+		{metav1.ConditionTrue, lodiav1alpha1.ReasonApplied},
+		{metav1.ConditionFalse, lodiav1alpha1.ReasonRefused},
+		{metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere},
+	} {
+		setAddonsApplied(t, cp, known.status, known.reason, cp.Generation-1)
+		applied, available := *condition(t, cp, lodiav1alpha1.ConditionAddonsApplied), *condition(t, cp, lodiav1alpha1.ConditionAddonsAvailable)
+		if err := passWith(t, r, cp); err == nil {
+			t.Fatalf("over %s %s a pass whose read of the inventory got no answer succeeded", known.status, known.reason)
 		}
-		expectSame(t, cp, before)
-		expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding)
+		expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
+		expectSame(t, cp, applied)
+		expectSame(t, cp, available)
 	}
 }
 
@@ -1010,29 +1013,16 @@ func TestATenantThatDoesNotAnswerAtANewGenerationKeepsWhatItDescribed(t *testing
 	}
 }
 
-func TestATenantThatNeverAnsweredIsApplying(t *testing.T) {
-	cp := controlPlane(t, "tenant-never-answered")
-	publish(t, cp)
-	reconcilePKI(t, issuer(), cp)
-	dial.Store(&unreachable)
-	testenv.Eventually(t, func() error {
-		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
-	})
-	setAPIServerReady(t, cp)
-	testenv.Eventually(t, func() error {
-		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding); err != nil {
-			return err
-		}
-		for _, conditionType := range []string{lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ConditionAddonsAvailable} {
-			if err := expectCondition(t, cp, conditionType, metav1.ConditionFalse, lodiav1alpha1.ReasonApplying); err != nil {
-				return err
-			}
-			if c := condition(t, cp, conditionType); !strings.Contains(c.Message, "does not answer") {
-				return fmt.Errorf("%s says %q", conditionType, c.Message)
-			}
-		}
-		return nil
-	})
+func TestATenantThatNeverAnsweredWaitsForAccess(t *testing.T) {
+	r, cp, _ := bindingOf(t, "tenant-never-answered")
+	applyStatus(t, cp, tenant.FieldManager, map[string]any{})
+	r.Dial = unreachable
+	if err := passWith(t, r, cp); err == nil {
+		t.Fatal("a pass that could not reach the tenant succeeded")
+	}
+	expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding)
+	expectNow(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
+	expectNow(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 }
 
 func TestASecretAnotherOwnerKeepsIsNotUsed(t *testing.T) {
@@ -1069,7 +1059,10 @@ func TestASecretAnotherOwnerKeepsIsNotUsed(t *testing.T) {
 		t.Fatal(err)
 	}
 	testenv.Eventually(t, func() error {
-		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonApplying)
+		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding); err != nil {
+			return err
+		}
+		return expectAddonsApplied(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "AccessReady is not True for this generation", cp.Generation)
 	})
 }
 

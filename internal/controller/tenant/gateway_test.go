@@ -510,8 +510,8 @@ func TestABlockingDialCostsDeliveryItsTimeoutAndThePassReports(t *testing.T) {
 		t.Errorf("a pass that binds took %s, want the delivery's 10 s and the bindings' 10 s", elapsed)
 	}
 	expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding)
-	expectNow(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonApplying)
-	expectNow(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonApplying)
+	expectNow(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
+	expectNow(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 }
 
 func TestWhatStopsDelivery(t *testing.T) {
@@ -1027,10 +1027,12 @@ func TestATenantThatAnswersNothingCostsThePassItsTimeoutsAndThePassReports(t *te
 		namespace string
 		mode      func(*lodiav1alpha1.ControlPlane)
 		published func(*testing.T, *lodiav1alpha1.ControlPlane)
+		applied   bool
 		timeouts  time.Duration
 	}{
-		{"tenant-answers-nothing-gateway", gatewayMode, publishGateway, 20 * time.Second},
-		{"tenant-answers-nothing-load-balancer", func(*lodiav1alpha1.ControlPlane) {}, publish, 10 * time.Second},
+		{"tenant-answers-nothing-gateway", gatewayMode, publishGateway, false, 20 * time.Second},
+		{"tenant-answers-nothing-load-balancer", func(*lodiav1alpha1.ControlPlane) {}, publish, false, 10 * time.Second},
+		{"tenant-answers-nothing-applied", func(*lodiav1alpha1.ControlPlane) {}, publish, true, 10 * time.Second},
 	} {
 		t.Run(c.namespace, func(t *testing.T) {
 			t.Parallel()
@@ -1039,7 +1041,13 @@ func TestATenantThatAnswersNothingCostsThePassItsTimeoutsAndThePassReports(t *te
 			reconcilePKI(t, gatewayIssuer(), cp)
 			pause(t, cp)
 			setAPIServerReady(t, cp)
+			if c.applied {
+				appliedAtTheGeneration(t, cp)
+			} else {
+				applyStatus(t, cp, tenant.FieldManager, map[string]any{})
+			}
 			refresh(t, cp)
+			written := cp.ResourceVersion
 			r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: answersNothing(t, cp)}
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
@@ -1062,10 +1070,16 @@ func TestATenantThatAnswersNothingCostsThePassItsTimeoutsAndThePassReports(t *te
 			if elapsed < c.timeouts || elapsed > c.timeouts+5*time.Second {
 				t.Errorf("the pass took %s, want its timeouts' %s", elapsed, c.timeouts)
 			}
+			if c.applied {
+				if refresh(t, cp); cp.ResourceVersion != written {
+					t.Errorf("the pass wrote the ControlPlane: resourceVersion %s, then %s, conditions %+v", written, cp.ResourceVersion, cp.Status.Conditions)
+				}
+				return
+			}
 			expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding)
 			for _, conditionType := range []string{lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ConditionAddonsAvailable} {
-				expectNow(t, cp, conditionType, metav1.ConditionFalse, lodiav1alpha1.ReasonApplying)
-				if got := condition(t, cp, conditionType); !strings.Contains(got.Message, "does not answer") {
+				expectNow(t, cp, conditionType, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
+				if got := condition(t, cp, conditionType); got.Message != "AccessReady is not True for this generation" {
 					t.Errorf("%s says %q", conditionType, got.Message)
 				}
 			}

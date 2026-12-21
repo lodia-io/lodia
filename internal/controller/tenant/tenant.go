@@ -208,15 +208,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// Before the addons, since Health and the components' credentials wait for AccessReady, and a rotation for the stamp.
 	err = r.applyStatus(ctx, cp, addons, access)
 	var result ctrl.Result
+	// The addons are not Applying where the access got no answer, since that says that an apply of theirs has stopped half-way.
+	// Lifecycle ends it with a release at once, outside the window and without a slot.
 	switch {
 	case err != nil:
-		err = errors.Join(unanswered, err)
-	case unanswered == nil && !statusapply.TrueAt(cp, lodiav1alpha1.ConditionAccessReady):
+	case !statusapply.TrueAt(cp, lodiav1alpha1.ConditionAccessReady):
 		err = r.wait(ctx, cp, lodiav1alpha1.ReasonWaitingForAccess, noAccess)
-	default:
-		result, err = r.addons(ctx, cp, tenant, clusterCA, tunnelClient, unanswered)
+	case unanswered == nil:
+		result, err = r.addons(ctx, cp, tenant, clusterCA, tunnelClient)
 	}
-	if err := errors.Join(joined(refused), err); err != nil {
+	if err := errors.Join(joined(refused), unanswered, err); err != nil {
 		return ctrl.Result{}, err
 	}
 	if look.after > 0 && (result.RequeueAfter == 0 || look.after < result.RequeueAfter) {
@@ -225,12 +226,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return result, nil
 }
 
-// addons brings the addons to the tenant.
-// After a request without an answer, unanswered, it sends nothing more, and reports as if its own first request had got none.
-func (r *Reconciler) addons(ctx context.Context, cp *lodiav1alpha1.ControlPlane, tenant tenantAPI, clusterCA []byte, tunnelClient *corev1.Secret, unanswered error) (ctrl.Result, error) {
+func (r *Reconciler) addons(ctx context.Context, cp *lodiav1alpha1.ControlPlane, tenant tenantAPI, clusterCA []byte, tunnelClient *corev1.Secret) (ctrl.Result, error) {
 	applied, available := previous(cp, lodiav1alpha1.ConditionAddonsApplied), previous(cp, lodiav1alpha1.ConditionAddonsAvailable)
 	if reason, message := waitsFor(cp); message != "" {
-		return ctrl.Result{}, errors.Join(unanswered, r.wait(ctx, cp, reason, message))
+		return ctrl.Result{}, r.wait(ctx, cp, reason, message)
 	}
 	held := cp.Status.Target.OperatorRevision != r.Revision
 	v, outside, err := newValues(cp, clusterCA)
@@ -238,7 +237,7 @@ func (r *Reconciler) addons(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		return ctrl.Result{}, err
 	}
 	if outside != "" && !held {
-		return ctrl.Result{}, errors.Join(unanswered, r.wait(ctx, cp, lodiav1alpha1.ReasonWaitingForTarget, outside))
+		return ctrl.Result{}, r.wait(ctx, cp, lodiav1alpha1.ReasonWaitingForTarget, outside)
 	}
 	var objects []*unstructured.Unstructured
 	if outside == "" {
@@ -248,19 +247,10 @@ func (r *Reconciler) addons(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		}
 	}
 	if held {
-		if unanswered != nil {
-			return ctrl.Result{}, unanswered
-		}
 		return r.hold(ctx, cp, tenant, objects, applied, available)
 	}
 
-	var others []foreignObject
-	var refused []*failure
-	var written []entry
-	applyErr := unanswered
-	if applyErr == nil {
-		others, refused, written, applyErr = applyInventory(ctx, tenant, objects)
-	}
+	others, refused, written, applyErr := applyInventory(ctx, tenant, objects)
 	var rolled metav1.Condition
 	var rolloutErr error
 	_, _, answered := outcome(applyErr)
