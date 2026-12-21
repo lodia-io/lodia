@@ -35,6 +35,7 @@ import (
 	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/statusapply"
 	"go.lodia.io/lodia/internal/tenantclient"
+	"go.lodia.io/lodia/internal/wake"
 )
 
 const (
@@ -72,7 +73,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	r.Events = mgr.GetEventRecorder("lodia.io/pki")
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("pki").
-		For(&lodiav1alpha1.ControlPlane{}).
+		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(pkiWatch)).
 		// PKI's own writes count, too: what one pass stores, such as a staged signer, the next one takes up.
 		Owns(&corev1.Secret{}, builder.OnlyMetadata).
 		// A Backup is Completed only once its Secret of keys is written, so its own events are all that a restore waits for.
@@ -82,6 +83,45 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 		})).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
 		Complete(r)
+}
+
+var pkiWatch = wake.On(pkiReads, pkiWakes)
+
+func pkiReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	c := wake.Copy(cp)
+	e := cp.Status.Endpoint
+	c.Status.Endpoint = lodiav1alpha1.EndpointStatus{
+		APIServer: lodiav1alpha1.HostPort{Host: e.APIServer.Host}, Konnectivity: lodiav1alpha1.HostPort{Host: e.Konnectivity.Host},
+		InCluster: lodiav1alpha1.HostPort{Host: e.InCluster.Host}, Tunnel: lodiav1alpha1.HostPort{Host: e.Tunnel.Host},
+	}
+	if components := cp.Status.Components; components != nil {
+		c.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{
+			ComponentStatus:          lodiav1alpha1.ComponentStatus{MemberRestoreDetectionTime: components.APIServer.MemberRestoreDetectionTime.DeepCopy()},
+			ClientTrustReductionTime: components.APIServer.ClientTrustReductionTime.DeepCopy(),
+		}}
+	}
+	c.Status.MemberRestore.DetectionTime = cp.Status.MemberRestore.DetectionTime
+	c.Status.Restore = cp.Status.Restore
+	c.Status.CertificatesNotAfter = cp.Status.CertificatesNotAfter.DeepCopy()
+	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{
+		lodiav1alpha1.ConditionAPIServerReady:       wake.Status | wake.ObservedGeneration,
+		lodiav1alpha1.ConditionCertificatesReady:    wake.Whole,
+		lodiav1alpha1.ConditionCAValidityAcceptable: wake.Whole,
+		lodiav1alpha1.ConditionAccessReady:          wake.Whole,
+	})
+	return c
+}
+
+func pkiWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	wake.Clear(c)
+	// A pass only writes back what it read of these, or compares it to skip a write (applyStatus, previous).
+	c.Status.CertificatesNotAfter = nil
+	// AccessReady's status decides whether a pass reads the tenant's bindings (access).
+	c.Status.Conditions = wake.Conditions(c, map[string]wake.Part{
+		lodiav1alpha1.ConditionAPIServerReady: wake.Status | wake.ObservedGeneration,
+		lodiav1alpha1.ConditionAccessReady:    wake.Status,
+	})
+	return c
 }
 
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch
@@ -104,6 +144,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		return ctrl.Result{}, err
 	}
+	cp = pkiReads(cp)
 	objects, err := rotationsIn(ctx, r.Client, cp.Namespace, cp.Name)
 	if err != nil {
 		return ctrl.Result{}, err
