@@ -33,9 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
@@ -44,6 +42,7 @@ import (
 	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/statusapply"
 	"go.lodia.io/lodia/internal/tenantclient"
+	"go.lodia.io/lodia/internal/wake"
 )
 
 const (
@@ -104,17 +103,31 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
-		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, inputsChanged()))).
+		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(healthWatch)).
 		Complete(r)
 }
 
+var healthWatch = wake.On(healthReads, healthWakes)
+
+func healthReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	c := wake.Copy(cp)
+	c.Status.Endpoint = cp.Status.Endpoint
+	c.Status.Restore = cp.Status.Restore
+	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{
+		lodiav1alpha1.ConditionAccessReady:        wake.Status,
+		lodiav1alpha1.ConditionReachable:          wake.Whole,
+		lodiav1alpha1.ConditionControllersLeading: wake.Whole,
+	})
+	return c
+}
+
 // No other change of the status brings a pass, or failed probes would count less than a Period apart.
-func inputsChanged() predicate.Funcs {
-	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
-		before, ok := e.ObjectOld.(*lodiav1alpha1.ControlPlane)
-		after, ok2 := e.ObjectNew.(*lodiav1alpha1.ControlPlane)
-		return !ok || !ok2 || endpoint(before) != endpoint(after) || access(before) != access(after)
-	}}
+func healthWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	wake.Clear(c)
+	wake.Endpoint(c)
+	c.Status.Restore = lodiav1alpha1.RestoreStatus{}
+	c.Status.Conditions = wake.Conditions(c, map[string]wake.Part{lodiav1alpha1.ConditionAccessReady: wake.True})
+	return c
 }
 
 func access(cp *lodiav1alpha1.ControlPlane) bool {
@@ -137,6 +150,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	cp = healthReads(cp)
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
 	}
