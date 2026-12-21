@@ -740,7 +740,7 @@ type secretField struct {
 	value **string
 }
 
-// secretFields are the keys by which etcd-backup-restore@v0.45.3 finds a store, and never key material.
+// secretFields are the keys by which etcd-backup-restore@v0.46.0 finds a store, and never key material.
 func secretFields(provider lodiav1alpha1.StoreProvider, fields *lodiav1alpha1.StoreSecretFields) []secretField {
 	switch provider {
 	case "S3":
@@ -769,7 +769,7 @@ func storeSecretFields(ctx context.Context, reader client.Reader, namespace stri
 
 // secretStoreFields reads the keys of a store as the sidecar does.
 // For every provider but GCS that is from a .json file, if there is one, and else each from the key of its name
-// (etcd-backup-restore@v0.45.3 pkg/snapstore/s3_snapstore.go#L106-L139).
+// (etcd-backup-restore@v0.46.0 pkg/snapstore/s3_snapstore.go#L106-L139).
 func secretStoreFields(provider lodiav1alpha1.StoreProvider, data map[string][]byte) (*lodiav1alpha1.StoreSecretFields, error) {
 	fields := &lodiav1alpha1.StoreSecretFields{}
 	wanted := secretFields(provider, fields)
@@ -799,7 +799,7 @@ func secretStoreFields(provider lodiav1alpha1.StoreProvider, data map[string][]b
 }
 
 // jsonKey is the first in name order, as the sidecar finds the file
-// (etcd-backup-restore@v0.45.3 pkg/snapstore/utils.go#L221-L235).
+// (etcd-backup-restore@v0.46.0 pkg/snapstore/utils.go#L221-L235).
 func jsonKey(data map[string][]byte) string {
 	for _, key := range slices.Sorted(maps.Keys(data)) {
 		if path.Ext(key) == ".json" {

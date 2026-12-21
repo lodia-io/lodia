@@ -15,11 +15,11 @@ Decided 2026-10-24.
 ## Why
 
 - A StatefulSet attaches any claim that has the right name, whatever its labels say ([stateful_pod_control.go](https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/controller/statefulset/stateful_pod_control.go#L381-L405)).
-- An empty member restores itself from the newest snapshot under its prefix ([initializer.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/initializer/initializer.go#L201-L278)).
+- An empty member restores itself from the newest snapshot under its prefix ([initializer.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/initializer/initializer.go#L201-L278)).
   With names in the prefix, a tenant would wake up with the data of its predecessor.
-- etcd-backup-restore takes the last `v1/` in a key for its own layout and skips what it misreads ([snapshot.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapstore/snapshot.go#L39-L59)).
+- etcd-backup-restore takes the last `v1/` in a key for its own layout and skips what it misreads ([snapshot.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/snapstore/snapshot.go#L39-L59)).
   A namespace `team-v1` in the prefix would hide every snapshot, and a member that lost its disk would start empty.
-- It lists a prefix without a slash at its end ([s3_snapstore.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapstore/s3_snapstore.go#L590-L596)).
+- It lists a prefix without a slash at its end ([s3_snapstore.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/snapstore/s3_snapstore.go#L590-L596)).
   All UIDs have one length, so no tenant's prefix begins another's.
 - CA Secrets that came back without their data would lead the old nodes into an empty cluster.
 

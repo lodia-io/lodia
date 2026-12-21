@@ -130,7 +130,7 @@ spec:
           value: /var/etcd-backup
         - name: GOMEMLIMIT
           value: "7730941131"
-        image: europe-docker.pkg.dev/gardener-project/releases/gardener/etcdbrctl:v0.45.3
+        image: europe-docker.pkg.dev/gardener-project/releases/gardener/etcdbrctl:v0.46.0
         name: fetch
         resources:
           limits:

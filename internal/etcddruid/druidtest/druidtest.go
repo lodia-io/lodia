@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package druidtest writes what etcd-druid v0.39.2 writes, for tests that run no etcd-druid.
+// Package druidtest writes what etcd-druid v0.40.1 writes, for tests that run no etcd-druid.
 // The paths in its comments are of that version.
 package druidtest
 
@@ -97,7 +97,7 @@ func countMembers(ctx context.Context, c client.Client, etcd *druidv1alpha1.Etcd
 	return c.Status().Update(ctx, sts)
 }
 
-// StatefulSet is the Etcd's, which it creates with an empty pod if there is none (internal/component/statefulset/builder.go#L123-L160).
+// StatefulSet is the Etcd's, which it creates with an empty pod if there is none (internal/component/statefulset/builder.go#L125-L162).
 // One of a deleted Etcd goes first, as etcd-druid deletes it before it lets its Etcd go (internal/controller/etcd/reconcile_delete.go).
 func StatefulSet(ctx context.Context, c client.Client, etcd *druidv1alpha1.Etcd) (*appsv1.StatefulSet, error) {
 	sts := &appsv1.StatefulSet{}
@@ -370,7 +370,7 @@ func Etcd(ctx context.Context, c client.Client, namespace, cp string, quota *res
 	})
 }
 
-// MemberPod has the labels of etcd-druid's StatefulSet (internal/component/statefulset/builder.go#L132-L138, #L205-L209).
+// MemberPod has the labels of etcd-druid's StatefulSet (internal/component/statefulset/builder.go#L134-L140, #L207-L211).
 func MemberPod(ctx context.Context, c client.Client, namespace, cp string, ordinal int) (*corev1.Pod, error) {
 	etcd := contract.EtcdName(cp)
 	labels := druidv1alpha1.GetDefaultLabels(metav1.ObjectMeta{Name: etcd})
@@ -447,7 +447,7 @@ func runningPod(ctx context.Context, c client.Client, namespace, name string, la
 
 // BackupRestore is the sidecar's container and its store's Secret volume, as etcd-druid renders them of etcd, without the data volume.
 // The flags, variables and mount are the store's
-// (internal/component/statefulset/builder.go#L397-L428, #L505-L509, #L537-L547, #L336-L359, #L853-L893, internal/store/store.go#L109-L150).
+// (internal/component/statefulset/builder.go#L405-L436, #L522-L526, #L554-L564, #L344-L367, #L882-L922, internal/store/store.go#L109-L150).
 func BackupRestore(etcd *druidv1alpha1.Etcd) (corev1.Container, corev1.Volume) {
 	store := etcd.Spec.Backup.Store
 	provider := string(ptr.Deref(store.Provider, ""))
@@ -475,7 +475,7 @@ func BackupRestore(etcd *druidv1alpha1.Etcd) (corev1.Container, corev1.Volume) {
 	}
 	return corev1.Container{
 		Name:  "backup-restore",
-		Image: "europe-docker.pkg.dev/gardener-project/releases/gardener/etcdbrctl:v0.45.3",
+		Image: "europe-docker.pkg.dev/gardener-project/releases/gardener/etcdbrctl:v0.46.0",
 		Args:  args,
 		Env: []corev1.EnvVar{
 			{Name: "POD_NAME", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}}},
@@ -492,14 +492,14 @@ func BackupRestore(etcd *druidv1alpha1.Etcd) (corev1.Container, corev1.Volume) {
 }
 
 // RunMembers writes the containers of etcd and of its sidecar into the template of etcd's StatefulSet, and the members, each ready or not, as pods of that template.
-// The scheduling constraints are the Etcd's (internal/component/statefulset/builder.go#L180-L182).
+// The scheduling constraints are the Etcd's (internal/component/statefulset/builder.go#L182-L184).
 func RunMembers(ctx context.Context, c client.Client, etcd *druidv1alpha1.Etcd, ready ...bool) error {
 	sidecar, volume := BackupRestore(etcd)
 	labels := druidv1alpha1.GetDefaultLabels(etcd.ObjectMeta)
 	labels[druidv1alpha1.LabelComponentKey], labels[druidv1alpha1.LabelAppNameKey] = "etcd-statefulset", etcd.Name
 	spec := corev1.PodSpec{
 		Containers: []corev1.Container{
-			{Name: "etcd", Image: "europe-docker.pkg.dev/gardener-project/releases/gardener/etcd-wrapper:v0.8.4", Resources: ptr.Deref(etcd.Spec.Etcd.Resources, corev1.ResourceRequirements{})},
+			{Name: "etcd", Image: "europe-docker.pkg.dev/gardener-project/releases/gardener/etcd-wrapper:v0.8.5", Resources: ptr.Deref(etcd.Spec.Etcd.Resources, corev1.ResourceRequirements{})},
 			sidecar,
 		},
 		Volumes:     []corev1.Volume{volume},

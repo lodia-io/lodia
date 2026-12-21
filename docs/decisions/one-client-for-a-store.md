@@ -30,7 +30,7 @@ Decided 2026-12-01.
 
 ## Rejected
 
-- **etcd-backup-restore's `snapstore` as a library:** it builds its client through the SDK's default chain ([s3_snapstore.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapstore/s3_snapstore.go#L99)).
+- **etcd-backup-restore's `snapstore` as a library:** it builds its client through the SDK's default chain ([s3_snapstore.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/snapstore/s3_snapstore.go#L99)).
 - **A Job in the operator's namespace:** it would need a copy of every tenant's credentials there.
 - **Comparing the bucket that a listing names:** AWS answers for an access point with another name than the one asked ([ListMultipartUploads](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListMultipartUploads.html#API_ListMultipartUploads_ResponseElements)).
   So the check reads the root element alone.

@@ -27,7 +27,7 @@ func revisionInputs() operator.Inputs {
 		Version:            "v1.2.3",
 		SignerImage:        "registry.example/lodia-signer:v1.2.3",
 		ExecImage:          "registry.example/lodia-exec:v1.2.3",
-		EtcdDruidVersion:   "v0.39.2@sha256:8b6313f529cfd1539dbd372756a9ca930ed95aeb5a672864d51ab7ebcfe145db",
+		EtcdDruidVersion:   "v0.40.1@sha256:fb99e17f9ad8cf5be41cd550e7c64b96e1a8648c0f93a9d7c4b605b0454987bf",
 		EtcdDruidNamespace: "lodia-system",
 		OperatorNamespace:  "lodia-system",
 	}

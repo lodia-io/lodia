@@ -32,7 +32,7 @@ import (
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
-// S3Credentials are read as etcd-backup-restore v0.45.3 reads them (pkg/snapstore/s3_snapstore.go#L50-L65, #L106-L139, #L273-L366, pkg/snapstore/utils.go#L221-L235).
+// S3Credentials are read as etcd-backup-restore v0.46.0 reads them (pkg/snapstore/s3_snapstore.go#L50-L65, #L106-L139, #L273-L366, pkg/snapstore/utils.go#L221-L235).
 type S3Credentials struct {
 	AccessKeyID                string  `json:"accessKeyID"`
 	SecretAccessKey            string  `json:"secretAccessKey"`

@@ -25,22 +25,22 @@ Decided 2026-12-15.
 ## Why
 
 - The exit code of `etcdbrctl restore` proves nothing.
-  It is 0 where no full snapshot is ([restore.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/cmd/restore.go#L33-L45)), and 1 both for a broken set and for an unreachable store.
-  `fetch` tells them apart by the line it writes once the store has listed the set ([restorer.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapshot/restorer/restorer.go#L144)).
+  It is 0 where no full snapshot is ([restore.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/cmd/restore.go#L33-L45)), and 1 both for a broken set and for an unreachable store.
+  `fetch` tells them apart by the line it writes once the store has listed the set ([restorer.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/snapshot/restorer/restorer.go#L190)).
 - A `False` without a cause makes people ignore the next one.
   So whatever else explains what `check` saw makes it *none*: an etcd that lost its volume after the mark has no mark either.
 - **Time says when the store has to hold the mark:** three periods of the deltas, a minute at least.
   Without deltas: an hour after the next scheduled full snapshot.
   The operator's clock and the node's differ, so no Lease's time tells it.
 - **The Leases' holders only put it off, an hour at most:** while both are below the mark's revision, no snapshot holds the mark.
-  A long full snapshot does that: the sidecar watches nothing meanwhile ([snapshotter.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapshot/snapshotter/snapshotter.go#L307-L400)), and then renews the delta Lease with nothing saved ([snapshotter.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapshot/snapshotter/snapshotter.go#L689-L699)).
+  A long full snapshot does that: the sidecar watches nothing meanwhile ([snapshotter.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/snapshot/snapshotter/snapshotter.go#L307-L400)), and then renews the delta Lease with nothing saved ([snapshotter.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/snapshot/snapshotter/snapshotter.go#L689-L699)).
 - **No Job is resumed while snapshots are late:** a sidecar that was away for a moment would fail a good backup.
 - The wait for an answer counts from the condition, since a quota may refuse every Job.
 
 ## Rejected
 
-- **etcd-druid's `BackupReady`:** it says that the Leases are renewed ([check_backup_ready.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/internal/health/condition/check_backup_ready.go#L34-L125)), never that a snapshot restores, and is `Unknown` without deltas.
-- **The Leases' holders as the only sign of a saved mark:** an etcd that lost its volume can be at a lower revision ([heartbeat.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/health/heartbeat/heartbeat.go#L203-L216)).
+- **etcd-druid's `BackupReady`:** it says that the Leases are renewed ([check_backup_ready.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/health/condition/check_backup_ready.go#L34-L125)), never that a snapshot restores, and is `Unknown` without deltas.
+- **The Leases' holders as the only sign of a saved mark:** an etcd that lost its volume can be at a lower revision ([heartbeat.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/health/heartbeat/heartbeat.go#L203-L216)).
 - **The answer in a status:** a crash before that is written would lose it.
 - **The compaction Job as the rehearsal:** it starts only after a million changes, and writes to the bucket.
 - **A snapshot after each failure:** each pushes an older one out of the bucket.

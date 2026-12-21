@@ -35,7 +35,7 @@ The minutes are the whole job's.
 | `e2e-upgrade` | `nightly-upgrade`, 10 | `TestMinorUpgradeChain` | An upgrade over two minors takes them in turn, each after a `Backup`, and the older nodes stay. |
 | `e2e-upgrade-ha` | `nightly-upgrade`, 10 | `TestHighAvailabilityUpgrade` | A minor upgrade of a highly available tenant loses no request. Then a `Backup` of it, taken as its class moves to another prefix, is `Ready`, restored by its Job, with a full snapshot in its new place. |
 | `e2e-maintenance` | `nightly-upgrade`, 9 | `TestFleetLimitInQueueOrder` | With a fleet limit of one, a release reaches four tenants one by one, in their order. |
-| `e2e-maintenance` | `nightly-etcd-druid`, 8 | `TestEtcdDruidPatchUpgradeUnderAHeldTenant` | A new etcd-druid changes a tenant's etcd only in its window, once, and after the old one is gone. |
+| `e2e-maintenance` | `nightly-etcd-druid`, 8 | `TestEtcdDruidUpgradeUnderAHeldTenant` | A new etcd-druid changes a tenant's etcd only in its window, once, and after the old one is gone. |
 | `e2e-restore` | `nightly-restore`, 20 | `TestOneMemberRestoredThroughDeltas` | A lone etcd member that loses its volume comes back from its snapshots, and the tenant shows nothing that was lost. When a delta is missing from the bucket, `BackupReady` turns `False`, and `True` again after a `Backup`. |
 | `e2e-last-release` | `nightly-last-release`, 15 | `TestUpgradeFromTheLastRelease` | A highly available tenant of the last release moves to the one that is tested, stays `Ready` and loses no request. |
 | `e2e-rotation` | `nightly-rotation`, 37 | `TestClientCARotation` | The client CA is replaced while two nodes stay `Ready` and a pod loses no request, and then the CA of `KubeconfigRequest`s. Old kubeconfigs end with each, the one that [the runbook](../../docs/runbooks/ca-key.md#when-the-operator-is-down) makes among them. |
@@ -162,7 +162,7 @@ For good:
   With Envoy Gateway's default, [`Local`](https://github.com/envoyproxy/gateway/blob/v1.9.3/api/v1alpha1/shared_types.go#L376-L381), nothing would answer there.
 - **G5 tags the second signer `e2e-b`:** ko builds the same image from the same source, and only another name rolls the API server.
 - **`nightly-etcd-druid` pauses etcd-druid's Deployment**, as if in the middle of its rollout, so that only Lodia's wait can hold its request back.
-  It moves the image's tag alone, since both releases' charts have [the same templates](https://github.com/gardener/etcd-druid/compare/v0.39.1...v0.39.2): look again when the version moves.
+  It moves the image's tag alone, since both releases' charts have [the same templates](https://github.com/gardener/etcd-druid/compare/v0.39.2...v0.40.1): look again when the version moves.
 - **`nightly-restore` updates a Deployment a hundred times before it deletes the volume.**
   So the API server has seen revisions that the restored etcd gives out again, and misses what comes at them until it restarts.
   That has to be Lodia's doing: when it restarts by itself, the test gives up.

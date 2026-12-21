@@ -428,7 +428,7 @@ e2e-upgrade-ha: ## the nightly upgrade of a highly available tenant, on a kind c
 e2e-maintenance: E2E_TAGS = e2e,maintenance
 e2e-maintenance: E2E_TIMEOUT = 40m
 e2e-maintenance: E2E_RUN = $(E2E_MAINTENANCE_TEST)
-e2e-maintenance: ## gate G5, an operator upgrade that re-renders tenants only in their windows, on a kind cluster of its own that it deletes afterwards; E2E_MAINTENANCE_TEST=TestFleetLimitInQueueOrder or TestEtcdDruidPatchUpgradeUnderAHeldTenant runs a nightly instead
+e2e-maintenance: ## gate G5, an operator upgrade that re-renders tenants only in their windows, on a kind cluster of its own that it deletes afterwards; E2E_MAINTENANCE_TEST=TestFleetLimitInQueueOrder or TestEtcdDruidUpgradeUnderAHeldTenant runs a nightly instead
 	$(e2e-on-kind)
 
 .PHONY: e2e-last-release

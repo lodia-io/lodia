@@ -121,7 +121,7 @@ func (e *Engine) List(ctx context.Context, reader client.Reader) (map[types.Name
 // Rollout is nil without an Etcd, or a StatefulSet of it.
 // It has to be read after the Etcd that shows a request as served.
 // The StatefulSet is synced before etcd-druid removes its annotation
-// (etcd-druid@v0.39.2 internal/controller/etcd/reconciler.go#L119-L142),
+// (etcd-druid@v0.40.1 internal/controller/etcd/reconciler.go#L119-L142),
 // so one that was read earlier can be older than the request.
 func (e *Engine) Rollout(ctx context.Context, reader client.Reader, s *Store) (*Rollout, error) {
 	if s == nil {
@@ -217,7 +217,7 @@ func (s *Store) ReadyMembers(rollout *Rollout) int32 {
 
 // readyMembers goes by the StatefulSet, since etcd-druid copies its count into the Etcd only on a timer.
 // It is 10 seconds while a reconcile waits for the members, and etcdStatusSyncPeriod otherwise
-// (etcd-druid@v0.39.2 internal/controller/etcd/reconcile_spec.go#L27, internal/controller/etcd/reconciler.go#L147).
+// (etcd-druid@v0.40.1 internal/controller/etcd/reconcile_spec.go#L27, internal/controller/etcd/reconciler.go#L147).
 func readyMembers(etcd *druidv1alpha1.Etcd, sts *appsv1.StatefulSet) int32 {
 	if sts == nil {
 		return 0
@@ -241,7 +241,7 @@ func updatedMembers(etcd *druidv1alpha1.Etcd, sts *appsv1.StatefulSet) *int32 {
 func (s *Store) RolledOut(rollout *Rollout) bool {
 	// The observed generation does not tell.
 	// A new operator revision can roll the members at the same one, and etcd-druid can mark one as observed that it did not reconcile
-	// (etcd-druid@v0.39.2 internal/controller/etcd/reconcile_complete.go#L33-L36).
+	// (etcd-druid@v0.40.1 internal/controller/etcd/reconcile_complete.go#L33-L36).
 	// A class edit judged by it would free its slot before any member rolls.
 	updated := updatedMembers(s.etcd, rollout.statefulSet())
 	return served(s.etcd) && updated != nil && *updated == s.etcd.Spec.Replicas
@@ -318,7 +318,7 @@ func (s *Store) RequestRefused() string {
 
 // Secrets are those that the Etcd mounts.
 // One that is being deleted still counts, since etcd-druid holds a finalizer on it while an Etcd names it
-// (etcd-druid@v0.39.2 internal/controller/secret/reconciler.go#L44-L101).
+// (etcd-druid@v0.40.1 internal/controller/secret/reconciler.go#L44-L101).
 func (s *Store) Secrets() []string {
 	etcd := s.etcd
 	configs := []*druidv1alpha1.TLSConfig{etcd.Spec.Etcd.ClientUrlTLS, etcd.Spec.Backup.TLS}
@@ -362,9 +362,9 @@ func (s *Store) OnStore(cp *lodiav1alpha1.ControlPlane, backup lodiav1alpha1.Etc
 	return equality.Semantic.DeepEqual(store(cp, backup, namespaceUID), s.etcd.Spec.Backup.Store)
 }
 
-// Endpoint is etcd-druid's client Service (etcd-druid@v0.39.2 api/core/v1alpha1/helper.go#L27-L30).
+// Endpoint is etcd-druid's client Service (etcd-druid@v0.40.1 api/core/v1alpha1/helper.go#L27-L30).
 // A member without a leader leaves it about 30 s later, by the readiness probe that etcd-druid gives it
-// (etcd-druid@v0.39.2 internal/component/statefulset/builder.go#L603-L610).
+// (etcd-druid@v0.40.1 internal/component/statefulset/builder.go#L620-L627).
 //
 // The name is for pods of the Etcd's own namespace, which resolve it with one query.
 // kube-apiserver resolves it for each of its many clients, and each query waits a second for a first nameserver that is dead.
@@ -373,7 +373,7 @@ func (s *Store) Endpoint() (string, int32) {
 }
 
 // Snapshots can be a location that no status can hold: etcd-druid's schema takes any provider or none, no container, and a prefix and an endpoint of any length
-// (etcd-druid@v0.39.2 api/core/v1alpha1/store.go#L13-L35).
+// (etcd-druid@v0.40.1 api/core/v1alpha1/store.go#L13-L35).
 func (s *Store) Snapshots() *lodiav1alpha1.SnapshotLocation {
 	store := s.etcd.Spec.Backup.Store
 	if store == nil {
@@ -401,7 +401,7 @@ func (s *Store) Resources() corev1.ResourceRequirements {
 }
 
 // etcdChanged keeps out the new timestamps that etcd-druid writes into every Etcd's status every 15 seconds by default
-// (etcd-druid@v0.39.2 api/config/v1alpha1/defaults.go#L104, charts/values.yaml#L63).
+// (etcd-druid@v0.40.1 api/config/v1alpha1/defaults.go#L104, charts/values.yaml#L63).
 func etcdChanged() predicate.Funcs {
 	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
 		before, ok := e.ObjectOld.(*druidv1alpha1.Etcd)

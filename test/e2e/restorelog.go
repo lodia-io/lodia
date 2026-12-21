@@ -12,7 +12,7 @@ var baseSnapshot = regexp.MustCompile(`Restoring from base snapshot: \S*Full-\d+
 
 // baseRevision is the last revision of the full snapshot that a restore's log line names.
 // etcd-backup-restore calls one Full-<start>-<last>-<time>
-// (https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/types/snapstore.go#L118-L121).
+// (https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/types/snapstore.go#L118-L121).
 func baseRevision(message string) (int64, bool) {
 	m := baseSnapshot.FindStringSubmatch(message)
 	if m == nil {

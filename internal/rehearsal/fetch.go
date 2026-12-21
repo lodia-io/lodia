@@ -20,14 +20,14 @@ import (
 )
 
 // restoringLine shows that the store answered and listed a full snapshot: etcdbrctl writes it once it has the set, before it fetches it
-// (etcd-backup-restore@v0.45.3 pkg/snapshot/restorer/restorer.go#L144, cmd/miscellaneous.go#L45-L59).
+// (etcd-backup-restore@v0.46.0 pkg/snapshot/restorer/restorer.go#L190, cmd/miscellaneous.go#L45-L59).
 const restoringLine = "Restoring from base snapshot"
 
 const stopWithin = 10 * time.Second
 
 // fetch runs a restore until it leaves data, and says why when none does.
 // etcdbrctl ends with 0 for a store that holds no full snapshot, and with 1 for a broken one as for a store that is away
-// (etcd-backup-restore@v0.45.3 cmd/restore.go#L33-L45).
+// (etcd-backup-restore@v0.46.0 cmd/restore.go#L33-L45).
 func (p program) fetch(ctx context.Context, args []string) (int, string) {
 	flags := flag.NewFlagSet("fetch", flag.ContinueOnError)
 	flags.SetOutput(p.stderr)

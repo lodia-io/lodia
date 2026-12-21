@@ -12,7 +12,7 @@ import (
 )
 
 // CleanupBound is the most operations that the sidecar replays of one revision, in one transaction
-// (etcd-backup-restore@v0.45.3 pkg/types/restorer.go#L27).
+// (etcd-backup-restore@v0.46.0 pkg/types/restorer.go#L27).
 // The cleanup and its marker have to fit, or no delta that holds them can be restored.
 const CleanupBound = 10240
 

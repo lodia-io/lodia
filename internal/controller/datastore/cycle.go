@@ -268,7 +268,7 @@ func (r *Reconciler) takeStep(ctx context.Context, c *cycle) error {
 	// What it would find is known already.
 	case c.unsaved() || c.late():
 		return nil
-	// The delta Lease is renewed right after a full snapshot too, however long that took (etcd-backup-restore@v0.45.3 pkg/snapshot/snapshotter/snapshotter.go#L307-L400, #L689-L699).
+	// The delta Lease is renewed right after a full snapshot too, however long that took (etcd-backup-restore@v0.46.0 pkg/snapshot/snapshotter/snapshotter.go#L307-L400, #L689-L699).
 	// What was written meanwhile comes with the next delta.
 	case c.saved.Revision < newest.revision() && c.now.Before(expected.Add(unsavedFor)):
 		c.step = fmt.Sprintf("Job %s put its mark at %s, and restores them once a snapshot of revision %d or a later one is saved, at %s at the latest", newest.Name, formatted(newest.marked()), newest.revision(), formatted(expected.Add(unsavedFor)))
