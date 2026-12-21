@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,6 +29,7 @@ import (
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"k8s.io/utils/clock"
 	clocktesting "k8s.io/utils/clock/testing"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -52,7 +54,32 @@ var (
 	tenant           client.Client
 	tenantKubeconfig []byte
 	healthRole       *rest.Config
+	managerReads     *pausedReads
 )
+
+type pausedReads struct {
+	client.Client
+	mu     sync.Mutex
+	paused map[client.ObjectKey]int64
+}
+
+func (r *pausedReads) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if err := r.Client.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+	if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok && ptr.Deref(cp.Spec.Paused, false) {
+		r.mu.Lock()
+		r.paused[key] = max(r.paused[key], cp.Generation)
+		r.mu.Unlock()
+	}
+	return nil
+}
+
+func (r *pausedReads) pausedAt(key client.ObjectKey) int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.paused[key]
+}
 
 func TestMain(m *testing.M) {
 	testenv.SkipUnlessAvailable("the health controller tests")
@@ -71,7 +98,8 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		env.Fatal("manager", err)
 	}
-	if err := (&health.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: secretcache.New(mgr.GetCache(), mgr.GetAPIReader()), FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: 2 * time.Second, Clock: clock.RealClock{}}).SetupWithManager(mgr, 1); err != nil {
+	managerReads = &pausedReads{Client: mgr.GetClient(), paused: map[client.ObjectKey]int64{}}
+	if err := (&health.Reconciler{Client: managerReads, Reader: mgr.GetAPIReader(), Secrets: secretcache.New(mgr.GetCache(), mgr.GetAPIReader()), FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: 2 * time.Second, Clock: clock.RealClock{}}).SetupWithManager(mgr, 1); err != nil {
 		env.Fatal("controller", err)
 	}
 	env.StartManager(mgr)
@@ -1025,6 +1053,13 @@ func renew(t *testing.T, name, holder string, at time.Time) {
 func pause(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
 	updateSpec(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) })
+	generation := get(t, cp).Generation
+	testenv.Eventually(t, func() error {
+		if read := managerReads.pausedAt(client.ObjectKeyFromObject(cp)); read < generation {
+			return fmt.Errorf("the suite's manager has read the ControlPlane paused at generation %d, want %d", read, generation)
+		}
+		return nil
+	})
 }
 
 func unpaused(t *testing.T, cp *lodiav1alpha1.ControlPlane) client.WithWatch {

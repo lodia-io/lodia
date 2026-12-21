@@ -1424,7 +1424,7 @@ func TestAWriteThatRunsIntoItsTimeoutRequeuesAPeriodAfterItsEnd(t *testing.T) {
 		hang(w, req)
 		return true
 	})
-	h.r.Period = 100 * time.Millisecond
+	h.r.Period = 200 * time.Millisecond
 	h.at(20)
 }
 

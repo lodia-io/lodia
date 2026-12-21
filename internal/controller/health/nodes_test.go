@@ -728,13 +728,13 @@ func TestAPassLongerThanThePeriodStillRequeues(t *testing.T) {
 		return false
 	}))
 	r := nodesReconciler(clock.RealClock{})
-	r.Period = 100 * time.Millisecond
+	r.Period = 200 * time.Millisecond
 	result, err := decide(t.Context(), t, r, cp)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if result.RequeueAfter != time.Second {
-		t.Errorf("a pass of 400 ms at a period of 100 ms requeues after %s, want 1s", result.RequeueAfter)
+		t.Errorf("a pass of 400 ms at a period of 200 ms requeues after %s, want 1s", result.RequeueAfter)
 	}
 }
 
@@ -750,7 +750,7 @@ func TestAPassThatRunsIntoItsTimeoutRequeuesAPeriodAfterItsEnd(t *testing.T) {
 		}))
 		r := nodesReconciler(clock.RealClock{})
 		r.Timeout = 300 * time.Millisecond
-		for _, period := range []time.Duration{100 * time.Millisecond, 2 * time.Second} {
+		for _, period := range []time.Duration{200 * time.Millisecond, 2 * time.Second} {
 			r.Period = period
 			result, err := decide(t.Context(), t, r, cp)
 			if err != nil {
@@ -770,7 +770,7 @@ func TestAPassAfterOneThatRanIntoItsTimeoutRequeuesByItsOwnEnd(t *testing.T) {
 		answer time.Duration
 	}{
 		{name: "in time", period: 2 * time.Second},
-		{name: "longer than the period", period: 100 * time.Millisecond, answer: 400 * time.Millisecond},
+		{name: "longer than the period", period: 200 * time.Millisecond, answer: 400 * time.Millisecond},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp := tenantControlPlane(t)
