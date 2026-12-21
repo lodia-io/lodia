@@ -75,7 +75,7 @@ func (r *Reconciler) finalize(ctx context.Context, cp *lodiav1alpha1.ControlPlan
 			return 0, err
 		}
 		logf.FromContext(ctx).Info("leaving the Etcd and the claims its StatefulSet uses alone, the ControlPlane does not control it", "etcd", contract.EtcdName(cp.Name))
-		return 0, r.release(ctx, cp)
+		return 0, r.release(ctx, cp, l)
 	}
 	if snapshots == (lodiav1alpha1.SnapshotLocation{}) {
 		if err := report("the Etcd is gone, and its claims go as the class says", snapshots); err != nil {
@@ -98,18 +98,18 @@ func (r *Reconciler) finalize(ctx context.Context, cp *lodiav1alpha1.ControlPlan
 	if err := r.reclaimClaims(ctx, cp); err != nil {
 		return 0, err
 	}
-	return 0, r.release(ctx, cp)
+	return 0, r.release(ctx, cp, l)
 }
 
-func (r *Reconciler) release(ctx context.Context, cp *lodiav1alpha1.ControlPlane) error {
+func (r *Reconciler) release(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock) error {
 	if err := r.releaseCopy(ctx, cp.Namespace, cp.Name, controlledBy(cp)); err != nil {
 		return err
 	}
-	// A conflict is a change since the read, which brings the next pass.
-	if err := r.setFinalizer(ctx, cp, false); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
-		return err
+	err := r.setFinalizer(ctx, cp, l, false)
+	if apierrors.IsConflict(err) {
+		return conflicted{err}
 	}
-	return nil
+	return client.IgnoreNotFound(err)
 }
 
 // decision lets the snapshots go where keep is empty.

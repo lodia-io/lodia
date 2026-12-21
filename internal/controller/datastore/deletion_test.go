@@ -233,6 +233,60 @@ func TestADeletedTenantsSnapshotsGoOnceNothingWritesThere(t *testing.T) {
 	}
 }
 
+func TestTheDeletionsLastPassDropsTheFinalizerAfterItsOwnStatusWrite(t *testing.T) {
+	t.Parallel()
+	ns := namespace(t)
+	cp := controlPlane(ns, "last", "missing")
+	cp.Spec.Paused = new(true)
+	create(t, cp)
+	r := operatorAt(interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			err := c.Patch(ctx, obj, patch, opts...)
+			if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok && apierrors.IsConflict(err) {
+				t.Errorf("the patch of the finalizer conflicted: %v", err)
+			}
+			return err
+		},
+	}), revision)
+	mustPass(t, r, ns, "last")
+	if err := k8s.Delete(t.Context(), getControlPlane(t, ns, "last")); err != nil {
+		t.Fatal(err)
+	}
+	if result := mustPass(t, r, ns, "last"); result != (ctrl.Result{}) {
+		t.Errorf("the pass that ends the deletion returned %+v, want no requeue", result)
+	}
+	if err := gone(k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: "last"}, &lodiav1alpha1.ControlPlane{})); err != nil {
+		t.Errorf("the ControlPlane is %v after the pass that wrote its deletion", err)
+	}
+}
+
+func TestAFinalizerPatchThatMeetsAnUnreadWriteIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	ns := namespace(t)
+	create(t, controlPlane(ns, "interrupted", "missing"))
+	waitCondition(t, ns, "interrupted", metav1.ConditionFalse, lodiav1alpha1.ReasonDatastoreClassNotFound, "DatastoreClass missing does not exist")
+	key := client.ObjectKey{Namespace: ns, Name: "interrupted"}
+	written := make(chan error, 1)
+	managerReads.beforePatch(t, key, func(ctx context.Context) {
+		written <- k8s.Patch(ctx, &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "interrupted"}},
+			client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"example.com/note":"between the read and the patch"}}}`)))
+	})
+	if err := k8s.Delete(t.Context(), getControlPlane(t, ns, "interrupted")); err != nil {
+		t.Fatal(err)
+	}
+	testenv.Eventually(t, func() error {
+		return gone(k8s.Get(t.Context(), key, &lodiav1alpha1.ControlPlane{}))
+	})
+	select {
+	case err := <-written:
+		if err != nil {
+			t.Fatalf("the write between the read and the patch failed: %v", err)
+		}
+	default:
+		t.Fatal("no write came between the read and the patch of the finalizer")
+	}
+}
+
 func restoreTask(t *testing.T, d *doomed) string {
 	t.Helper()
 	cp := getControlPlane(t, d.ns, doomedCP)

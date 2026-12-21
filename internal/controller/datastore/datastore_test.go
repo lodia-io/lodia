@@ -74,6 +74,31 @@ type reads struct {
 	etcdReady map[client.ObjectKey]druidv1alpha1.Condition
 	paused    map[client.ObjectKey]int64
 	left      map[string]bool
+	before    map[client.ObjectKey]func(context.Context)
+}
+
+func (r *reads) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
+		r.mu.Lock()
+		before := r.before[client.ObjectKeyFromObject(obj)]
+		delete(r.before, client.ObjectKeyFromObject(obj))
+		r.mu.Unlock()
+		if before != nil {
+			before(ctx)
+		}
+	}
+	return r.Client.Patch(ctx, obj, patch, opts...)
+}
+
+func (r *reads) beforePatch(t *testing.T, key client.ObjectKey, write func(context.Context)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.before[key] = write
+	t.Cleanup(func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		delete(r.before, key)
+	})
 }
 
 func (r *reads) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -161,7 +186,7 @@ func TestMain(m *testing.M) {
 		env.Fatal("etcd-druid's Deployment", err)
 	}
 	mgr := env.Manager(asDatastore, false, operator.DiscoveryConfig{})
-	managerReads = &reads{Client: mgr.GetClient(), etcdReady: map[client.ObjectKey]druidv1alpha1.Condition{}, paused: map[client.ObjectKey]int64{}, left: map[string]bool{}}
+	managerReads = &reads{Client: mgr.GetClient(), etcdReady: map[client.ObjectKey]druidv1alpha1.Condition{}, paused: map[client.ObjectKey]int64{}, left: map[string]bool{}, before: map[client.ObjectKey]func(context.Context){}}
 	managerLatches = datastore.NewLatches()
 	if err := (&datastore.Reconciler{Client: managerReads, Reader: mgr.GetAPIReader(), Druid: newDruid(), Places: &rehearsal.Places{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: managerLatches, Store: managerStore}).SetupWithManager(mgr, 10); err != nil {
 		env.Fatal("controller", err)

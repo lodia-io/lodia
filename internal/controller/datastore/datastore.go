@@ -253,7 +253,7 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 	// So this is read before applyStatus puts the pass's own conditions into cp.
 	wasReady := meta.IsStatusConditionTrue(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
 	if !controllerutil.ContainsFinalizer(cp, lodiav1alpha1.DatastoreFinalizer) {
-		err := r.setFinalizer(ctx, cp, true)
+		err := r.setFinalizer(ctx, cp, l, true)
 		switch {
 		case apierrors.IsNotFound(err):
 			return ctrl.Result{}, nil
@@ -262,7 +262,6 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		case err != nil:
 			return ctrl.Result{}, err
 		}
-		l.version = cp.ResourceVersion
 	}
 	if meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady) == nil {
 		first := statusapply.FirstPass(cp, lodiav1alpha1.ConditionDatastoreReady)
@@ -1122,7 +1121,9 @@ func (r *Reconciler) reclaimClaims(ctx context.Context, cp *lodiav1alpha1.Contro
 }
 
 // setFinalizer patches and never applies: an apply would create a ControlPlane that the cache still shows after its deletion.
-func (r *Reconciler) setFinalizer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, held bool) error {
+// It locks on the version of the pass's own last write, which a status write of the same pass has moved past cp's.
+func (r *Reconciler) setFinalizer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock, held bool) error {
+	cp.ResourceVersion = l.version
 	patch := client.MergeFromWithOptions(cp.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	if held {
 		controllerutil.AddFinalizer(cp, lodiav1alpha1.DatastoreFinalizer)
@@ -1133,6 +1134,7 @@ func (r *Reconciler) setFinalizer(ctx context.Context, cp *lodiav1alpha1.Control
 	r.written.Wrote(cp, err)
 	if err == nil {
 		*cp = *datastoreReads(cp)
+		l.version = cp.ResourceVersion
 	}
 	return err
 }
