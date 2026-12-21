@@ -87,39 +87,45 @@ type ComponentCredentialReconciler struct {
 func (r *ComponentCredentialReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	r.Events = mgr.GetEventRecorder("lodia.io/componentcredential")
 	r.workers = workers
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &lodiav1alpha1.ComponentCredential{}, credentialControlPlaneField, func(obj client.Object) []string {
-		controlPlane, _, _ := strings.Cut(obj.GetName(), ".")
-		return []string{controlPlane}
-	}); err != nil {
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &lodiav1alpha1.ComponentCredential{}, credentialControlPlaneField, credentialControlPlane); err != nil {
 		return err
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("componentcredential").
 		For(&lodiav1alpha1.ComponentCredential{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Watches(&lodiav1alpha1.ControlPlane{}, handler.Funcs{
-			CreateFunc: func(ctx context.Context, e event.CreateEvent, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-				r.wake(ctx, e.Object, queue, false)
-			},
-			UpdateFunc: func(ctx context.Context, e event.UpdateEvent, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-				before, after := e.ObjectOld.(*lodiav1alpha1.ControlPlane), e.ObjectNew.(*lodiav1alpha1.ControlPlane)
-				switch {
-				case before.Generation != after.Generation:
-					r.wake(ctx, after, queue, false)
-				case !accessReady(before) && accessReady(after):
-					// A tenant can make AccessReady alternate, so this wakes no credential that has reached it, nor one that the gate holds.
-					// A pass meets an error of the gate again and returns it.
-					if unmet, _ := restore.Unreleased(ctx, r.Client, after); len(unmet) == 0 {
-						r.wake(ctx, after, queue, true)
-					}
-				}
-			},
-			DeleteFunc: func(ctx context.Context, e event.DeleteEvent, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-				r.forget(client.ObjectKeyFromObject(e.Object))
-				r.wake(ctx, e.Object, queue, false)
-			},
-		}).
+		Watches(&lodiav1alpha1.ControlPlane{}, r.controlPlaneEvents()).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
 		Complete(r)
+}
+
+func credentialControlPlane(obj client.Object) []string {
+	controlPlane, _, _ := strings.Cut(obj.GetName(), ".")
+	return []string{controlPlane}
+}
+
+func (r *ComponentCredentialReconciler) controlPlaneEvents() handler.Funcs {
+	return handler.Funcs{
+		CreateFunc: func(ctx context.Context, e event.CreateEvent, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			r.wake(ctx, e.Object, queue, false)
+		},
+		UpdateFunc: func(ctx context.Context, e event.UpdateEvent, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			before, after := e.ObjectOld.(*lodiav1alpha1.ControlPlane), e.ObjectNew.(*lodiav1alpha1.ControlPlane)
+			switch {
+			case before.Generation != after.Generation || before.UID != after.UID:
+				r.wake(ctx, after, queue, false)
+			case !accessReady(before) && accessReady(after):
+				// A tenant can make AccessReady alternate, so this wakes no credential that has reached it, nor one that the gate holds.
+				// A pass meets an error of the gate again and returns it.
+				if unmet, _ := restore.Unreleased(ctx, r.Client, after); len(unmet) == 0 {
+					r.wake(ctx, after, queue, true)
+				}
+			}
+		},
+		DeleteFunc: func(ctx context.Context, e event.DeleteEvent, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			r.forget(client.ObjectKeyFromObject(e.Object))
+			r.wake(ctx, e.Object, queue, false)
+		},
+	}
 }
 
 // wake queues the credentials of a ControlPlane, with unreached only those without the finalizer, which the first pass into the tenant sets.

@@ -27,9 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
@@ -37,6 +35,7 @@ import (
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/statusapply"
 	"go.lodia.io/lodia/internal/tenantclient"
+	"go.lodia.io/lodia/internal/wake"
 )
 
 const (
@@ -79,37 +78,45 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
-		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(inputsChanged())).
+		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(tenantWatch)).
 		Complete(r)
 }
 
-// The other controllers' conditions change often.
-// What the render or a wait reads of the status has to be in inputs, or its change brings no pass.
-func inputsChanged() predicate.Funcs {
-	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
-		before, ok := e.ObjectOld.(*lodiav1alpha1.ControlPlane)
-		after, ok2 := e.ObjectNew.(*lodiav1alpha1.ControlPlane)
-		return !ok || !ok2 || inputs(before) != inputs(after)
-	}}
-}
+var tenantWatch = wake.On(tenantReads, tenantWakes)
 
-func inputs(cp *lodiav1alpha1.ControlPlane) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "%d %t", cp.Generation, cp.DeletionTimestamp.IsZero())
-	if t := cp.Status.Target; t != nil {
-		fmt.Fprintf(&b, " target=%s %s", t.Version, t.OperatorRevision)
+func tenantReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	c := wake.Copy(cp)
+	if target := cp.Status.Target; target != nil {
+		c.Status.Target = &lodiav1alpha1.Target{Version: target.Version, OperatorRevision: target.OperatorRevision}
 	}
-	fmt.Fprintf(&b, " components=%q", reported(cp))
-	if e := cp.Status.Endpoint; e != (lodiav1alpha1.EndpointStatus{}) {
-		fmt.Fprintf(&b, " %s:%d %s:%d %s:%d", e.APIServer.Host, e.APIServer.Port, e.Konnectivity.Host, e.Konnectivity.Port, e.InCluster.Host, e.InCluster.Port)
-		if e.Tunnel != (lodiav1alpha1.HostPort{}) {
-			fmt.Fprintf(&b, " %s:%d", e.Tunnel.Host, e.Tunnel.Port)
+	if components := cp.Status.Components; components != nil {
+		version := func(component lodiav1alpha1.ComponentStatus) lodiav1alpha1.ComponentStatus {
+			return lodiav1alpha1.ComponentStatus{Rendered: lodiav1alpha1.Rendered{Version: component.Version}}
+		}
+		c.Status.Components = &lodiav1alpha1.ComponentsStatus{
+			APIServer:         lodiav1alpha1.APIServerStatus{ComponentStatus: version(components.APIServer.ComponentStatus)},
+			ControllerManager: version(components.ControllerManager),
+			Scheduler:         version(components.Scheduler),
 		}
 	}
-	if c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionAccessReady); c != nil {
-		fmt.Fprintf(&b, " %s/%d", c.Status, c.ObservedGeneration)
-	}
-	return b.String()
+	c.Status.Endpoint = cp.Status.Endpoint
+	c.Status.Addons = cp.Status.Addons.DeepCopy()
+	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{
+		lodiav1alpha1.ConditionAccessReady:     wake.Status | wake.ObservedGeneration,
+		lodiav1alpha1.ConditionAddonsApplied:   wake.Whole,
+		lodiav1alpha1.ConditionAddonsAvailable: wake.Whole,
+	})
+	return c
+}
+
+func tenantWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	wake.Clear(c)
+	// Of its own conditions a pass decides by AddonsApplied's status and reason alone, and keeps or writes back the rest.
+	c.Status.Conditions = wake.Conditions(c, map[string]wake.Part{
+		lodiav1alpha1.ConditionAccessReady:   wake.Status | wake.ObservedGeneration,
+		lodiav1alpha1.ConditionAddonsApplied: wake.Status | wake.Reason,
+	})
+	return c
 }
 
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch
@@ -126,6 +133,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	cp = tenantReads(cp)
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
 	}

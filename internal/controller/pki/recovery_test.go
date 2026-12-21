@@ -20,7 +20,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	"k8s.io/client-go/tools/clientcmd"
@@ -931,10 +930,6 @@ func TestASecretPutBackWithItsControllerWakesPKI(t *testing.T) {
 			lose := func() {
 				t.Helper()
 				deleteSecrets(t, cp, "dev-cakey-cluster", "dev-ca-bundle")
-				pass := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"example.com/pass":"`+time.Now().Format(time.RFC3339Nano)+`"}}}`))
-				if err := k8s.Patch(ctx, freshControlPlane(t, cp), pass); err != nil {
-					t.Fatal(err)
-				}
 				waitFor(t, 30*time.Second, reads(lodiav1alpha1.ReasonCAMissing))
 				settled(t, cp)
 			}

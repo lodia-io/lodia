@@ -493,6 +493,7 @@ func TestAListOfAHeldRestoreBeyondItsBoundsIsAKindThatCouldNotBeListed(t *testin
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp := restoredControlPlane(t, lodiav1alpha1.RestorePending)
+			pause(t, cp)
 			setAccess(t, cp)
 			writeKubeconfig(t, cp, throughProxy(t, func(w http.ResponseWriter, req *http.Request) bool {
 				body, ok := c.answer[req.URL.Path]
@@ -501,7 +502,7 @@ func TestAListOfAHeldRestoreBeyondItsBoundsIsAKindThatCouldNotBeListed(t *testin
 				}
 				return ok
 			}))
-			reconcile(t, &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, Period: time.Hour, Timeout: 2 * time.Second, Clock: clock.RealClock{}}, cp)
+			reconcile(t, &health.Reconciler{Client: unpaused(t, cp), Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, Period: time.Hour, Timeout: 2 * time.Second, Clock: clock.RealClock{}}, cp)
 			if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAwaitingRelease, actsOn+c.want); err != nil {
 				t.Error(err)
 			}

@@ -646,10 +646,12 @@ func TestAGatewayEndpointWithoutTheTunnelWaitsForIt(t *testing.T) {
 
 func TestARotatedTunnelClientReachesTheNextProbe(t *testing.T) {
 	f := newGateway(t)
+	pause(t, f.cp)
 	f.publishWorking(t)
 	setAccess(t, f.cp)
 	writeKubeconfig(t, f.cp, tenantKubeconfig)
 	probe := f.probe(2 * time.Second)
+	probe.Client = unpaused(t, f.cp)
 	reconcile(t, probe, f.cp)
 	if err := expect(t, f.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, f.allAnswered()); err != nil {
 		t.Fatal(err)
@@ -672,6 +674,7 @@ func TestARotatedTunnelClientReachesTheNextProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range failureThreshold {
+		probe.Client = unpaused(t, f.cp)
 		reconcile(t, probe, f.cp)
 	}
 	if err := expect(t, f.cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, f.allAnswered()); err != nil {

@@ -372,8 +372,9 @@ func TestAPassThatFailsKeepsTheCountOfFailedProbes(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered())
 	})
+	pause(t, cp)
 	e.code.Store(http.StatusServiceUnavailable)
-	probe := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: time.Second, Clock: clock.RealClock{}}
+	probe := &health.Reconciler{Client: unpaused(t, cp), Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: time.Second, Clock: clock.RealClock{}}
 	reconcile(t, probe, cp)
 	injected := errors.New("injected")
 	probe.Reader = interceptor.NewClient(k8s, interceptor.Funcs{
@@ -385,11 +386,13 @@ func TestAPassThatFailsKeepsTheCountOfFailedProbes(t *testing.T) {
 		},
 	})
 	probe.Secrets = probe.Reader
+	probe.Client = unpaused(t, cp)
 	if _, err := decide(t.Context(), t, probe, cp); !errors.Is(err, injected) {
 		t.Fatalf("a pass whose read of Lodia's kubeconfig failed returned %v, want the read's error", err)
 	}
 	probe.Reader, probe.Secrets = k8s, k8s
 	for range failureThreshold - 1 {
+		probe.Client = unpaused(t, cp)
 		reconcile(t, probe, cp)
 	}
 	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "api: "+e.url+" answered 503"); err != nil {
@@ -409,12 +412,13 @@ func TestAFailedApplyAfterAFailedProbeCountsNoFailure(t *testing.T) {
 	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
 		t.Fatal(err)
 	}
+	pause(t, cp)
 	writeKubeconfig(t, cp, tenantKubeconfig)
 
 	e.code.Store(http.StatusServiceUnavailable)
 	injected := errors.New("injected: the status apply failed")
 	probe := &health.Reconciler{Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: time.Second, Clock: clock.RealClock{}}
-	probe.Client = interceptor.NewClient(k8s, interceptor.Funcs{
+	probe.Client = interceptor.NewClient(unpaused(t, cp), interceptor.Funcs{
 		SubResourceApply: func(context.Context, client.Client, string, runtime.ApplyConfiguration, ...client.SubResourceApplyOption) error {
 			return injected
 		},
@@ -424,7 +428,7 @@ func TestAFailedApplyAfterAFailedProbeCountsNoFailure(t *testing.T) {
 			t.Fatalf("a pass whose status apply failed returned %v, want the apply's error", err)
 		}
 	}
-	probe.Client = k8s
+	probe.Client = unpaused(t, cp)
 	reconcile(t, probe, cp)
 	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
 		t.Errorf("one failed probe after passes whose apply failed: %v", err)
@@ -513,6 +517,7 @@ func TestAPassWhoseServiceHangsStillWaitsForAccessAndForgetsTheLeases(t *testing
 	testenv.Eventually(t, func() error {
 		return expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for PKI to write dev-lodia-kubeconfig")
 	})
+	pause(t, cp)
 	writeKubeconfig(t, cp, tenantKubeconfig)
 	start := time.Now().Truncate(time.Second)
 	renew(t, contract.ControllerManagerLease, "dev-kube-controller-manager-7d9_1", start)
@@ -520,7 +525,7 @@ func TestAPassWhoseServiceHangsStillWaitsForAccessAndForgetsTheLeases(t *testing
 	var hanging atomic.Bool
 	const timeout = 500 * time.Millisecond
 	now := clocktesting.NewFakePassiveClock(start)
-	r := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, Period: 10 * time.Second, Timeout: timeout, Clock: now,
+	r := &health.Reconciler{Client: unpaused(t, cp), Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, Period: 10 * time.Second, Timeout: timeout, Clock: now,
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			if hanging.Load() {
 				return blackHole(ctx, network, address)
@@ -532,7 +537,6 @@ func TestAPassWhoseServiceHangsStillWaitsForAccessAndForgetsTheLeases(t *testing
 	if err := expectLeading(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonLeading, leading); err != nil {
 		t.Fatal(err)
 	}
-	pause(t, cp)
 
 	hanging.Store(true)
 	for _, c := range []struct {
@@ -660,9 +664,10 @@ func TestAFailedLeaseReadKeepsControllersLeading(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		return expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for PKI to write dev-lodia-kubeconfig")
 	})
+	pause(t, cp)
 	start := time.Now().Truncate(time.Second)
 	now := clocktesting.NewFakePassiveClock(start)
-	r := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: 10 * time.Second, Timeout: 2 * time.Second, Clock: now}
+	r := &health.Reconciler{Client: unpaused(t, cp), Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: 10 * time.Second, Timeout: 2 * time.Second, Clock: now}
 	writeKubeconfig(t, cp, tenantKubeconfig)
 	renew(t, contract.ControllerManagerLease, "dev-kube-controller-manager-7d9_1", start)
 	renew(t, contract.SchedulerLease, "dev-kube-scheduler-5c4_2", start)
@@ -677,9 +682,9 @@ func TestAFailedLeaseReadKeepsControllersLeading(t *testing.T) {
 	}
 	writeKubeconfig(t, cp, unreachable)
 	now.SetTime(start.Add(time.Hour))
-	r.Client = noControlPlaneWrite(t, k8s)
+	r.Client = noControlPlaneWrite(t, unpaused(t, cp))
 	reconcile(t, r, cp)
-	r.Client = k8s
+	r.Client = unpaused(t, cp)
 
 	writeKubeconfig(t, cp, tenantKubeconfig)
 	reconcile(t, r, cp)
@@ -700,11 +705,12 @@ func TestAKeptConditionIsWrittenAtTheObjectsGeneration(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		return expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for PKI to write dev-lodia-kubeconfig")
 	})
+	pause(t, cp)
 	writeKubeconfig(t, cp, tenantKubeconfig)
 	start := time.Now().Truncate(time.Second)
 	renew(t, contract.ControllerManagerLease, "dev-kube-controller-manager-7d9_1", start)
 	renew(t, contract.SchedulerLease, "dev-kube-scheduler-5c4_2", start)
-	r := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: 10 * time.Second, Timeout: 2 * time.Second, Clock: clocktesting.NewFakePassiveClock(start)}
+	r := &health.Reconciler{Client: unpaused(t, cp), Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: 10 * time.Second, Timeout: 2 * time.Second, Clock: clocktesting.NewFakePassiveClock(start)}
 	reconcile(t, r, cp)
 	const leading = "the leader Leases of kube-controller-manager and kube-scheduler are renewed"
 	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
@@ -721,6 +727,7 @@ func TestAKeptConditionIsWrittenAtTheObjectsGeneration(t *testing.T) {
 	}
 	writeKubeconfig(t, cp, unreachable)
 	changed := get(t, cp)
+	changed.Spec.Paused = nil
 	changed.Spec.Placement = &lodiav1alpha1.Placement{PriorityClassName: "system-cluster-critical"}
 	if err := k8s.Update(t.Context(), changed); err != nil {
 		t.Fatal(err)
@@ -739,9 +746,10 @@ func TestControllersLeadingWaitsForAccessReadyAtAnyGeneration(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		return expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for PKI to write dev-lodia-kubeconfig")
 	})
+	pause(t, cp)
 	start := time.Now().Truncate(time.Second)
 	now := clocktesting.NewFakePassiveClock(start)
-	r := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: 10 * time.Second, Timeout: 2 * time.Second, Clock: now}
+	r := &health.Reconciler{Client: unpaused(t, cp), Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: 10 * time.Second, Timeout: 2 * time.Second, Clock: now}
 	writeKubeconfig(t, cp, tenantKubeconfig)
 	renew(t, contract.ControllerManagerLease, "dev-kube-controller-manager-7d9_1", start)
 	renew(t, contract.SchedulerLease, "dev-kube-scheduler-5c4_2", start)
@@ -753,6 +761,7 @@ func TestControllersLeadingWaitsForAccessReadyAtAnyGeneration(t *testing.T) {
 
 	changed := get(t, cp)
 	stale := changed.Generation
+	changed.Spec.Paused = nil
 	changed.Spec.Placement = &lodiav1alpha1.Placement{PriorityClassName: "system-cluster-critical"}
 	if err := k8s.Update(t.Context(), changed); err != nil {
 		t.Fatal(err)
@@ -761,6 +770,7 @@ func TestControllersLeadingWaitsForAccessReadyAtAnyGeneration(t *testing.T) {
 		return expectLeading(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonLeading, leading)
 	})
 	now.SetTime(start.Add(26 * time.Second))
+	r.Client = k8s
 	reconcile(t, r, cp)
 	renewed := start.UTC().Format(time.RFC3339)
 	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonControllerManagerNotLeading,

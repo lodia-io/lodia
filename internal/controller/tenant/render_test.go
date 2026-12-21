@@ -23,7 +23,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/version"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/utils/ptr"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -431,33 +430,6 @@ func TestAGatewayEndpointWithoutATunnelWaits(t *testing.T) {
 	}
 }
 
-func TestTheTunnelIsAnInput(t *testing.T) {
-	cp := gatewayControlPlane("240.0.0.1")
-	before := inputs(cp)
-	for name, change := range map[string]func(*lodiav1alpha1.HostPort){
-		"host": func(h *lodiav1alpha1.HostPort) { h.Host = "other.dev.example.test" },
-		"port": func(h *lodiav1alpha1.HostPort) { h.Port = 8443 },
-	} {
-		changed := cp.DeepCopy()
-		change(&changed.Status.Endpoint.Tunnel)
-		if inputs(changed) == before {
-			t.Errorf("a pass does not run for a change of the tunnel's %s", name)
-		}
-	}
-}
-
-func TestTheOperatorRevisionIsAnInput(t *testing.T) {
-	cp := gatewayControlPlane("240.0.0.1")
-	before := inputs(cp)
-	for name, revision := range map[string]string{"granted": "v0.0.1-test+next", "gone": ""} {
-		changed := cp.DeepCopy()
-		changed.Status.Target.OperatorRevision = revision
-		if inputs(changed) == before {
-			t.Errorf("a pass does not run when the operator revision is %s", name)
-		}
-	}
-}
-
 func reporting(target, apiServer, controllerManager, scheduler string) *lodiav1alpha1.ControlPlane {
 	component := func(version string) lodiav1alpha1.ComponentStatus {
 		return lodiav1alpha1.ComponentStatus{Rendered: lodiav1alpha1.Rendered{Version: version}}
@@ -533,42 +505,6 @@ func TestTheAddonsAreNeverNewerThanTheOldestComponent(t *testing.T) {
 	}
 	if want := len(table) * len(reports) * len(reports) * len(reports); checked != want {
 		t.Errorf("checked %d combinations, want %d", checked, want)
-	}
-}
-
-func TestTheComponentVersionsAreInputsAndTheReplicaCountsAreNot(t *testing.T) {
-	cp := reporting("v1.37.2", "v1.37.2", "v1.37.1", "v1.37.0")
-	cp.Status.Components.APIServer.RolloutCount = lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(2)), ReadyReplicas: new(int32(2)), UpdatedReplicas: new(int32(2))}
-	runs := func(changed *lodiav1alpha1.ControlPlane) bool {
-		return inputsChanged().Update(event.UpdateEvent{ObjectOld: cp, ObjectNew: changed})
-	}
-	for name, change := range map[string]func(*lodiav1alpha1.ComponentsStatus){
-		"the API server's version":         func(c *lodiav1alpha1.ComponentsStatus) { c.APIServer.Version = "v1.37.1" },
-		"the controller manager's version": func(c *lodiav1alpha1.ComponentsStatus) { c.ControllerManager.Version = "v1.37.2" },
-		"the scheduler's version":          func(c *lodiav1alpha1.ComponentsStatus) { c.Scheduler.Version = "v1.37.1" },
-		"a report that goes":               func(c *lodiav1alpha1.ComponentsStatus) { c.ControllerManager = lodiav1alpha1.ComponentStatus{} },
-		"a report from another component": func(c *lodiav1alpha1.ComponentsStatus) {
-			c.ControllerManager.Version, c.Scheduler.Version = "v1.37.0", "v1.37.1"
-		},
-		"the components that are all gone": func(c *lodiav1alpha1.ComponentsStatus) { *c = lodiav1alpha1.ComponentsStatus{} },
-	} {
-		changed := cp.DeepCopy()
-		change(changed.Status.Components)
-		if !runs(changed) {
-			t.Errorf("a pass does not run for a change of %s", name)
-		}
-	}
-	for name, change := range map[string]func(*lodiav1alpha1.ComponentStatus){
-		"desiredReplicas":       func(c *lodiav1alpha1.ComponentStatus) { c.DesiredReplicas = new(int32(3)) },
-		"readyReplicas":         func(c *lodiav1alpha1.ComponentStatus) { c.ReadyReplicas = new(int32(1)) },
-		"updatedReplicas":       func(c *lodiav1alpha1.ComponentStatus) { c.UpdatedReplicas = new(int32(1)) },
-		"updatedReplicas, gone": func(c *lodiav1alpha1.ComponentStatus) { c.UpdatedReplicas = nil },
-	} {
-		changed := cp.DeepCopy()
-		change(&changed.Status.Components.APIServer.ComponentStatus)
-		if runs(changed) {
-			t.Errorf("a pass runs for a change of the replica count %s", name)
-		}
 	}
 }
 

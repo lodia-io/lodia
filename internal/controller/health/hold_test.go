@@ -1492,16 +1492,19 @@ func TestPodsAreListedOnlyOnTheBranchThatNeedsThem(t *testing.T) {
 
 func TestAHolderLodiaReadsHeldAndAStaleSchedulerNotLeading(t *testing.T) {
 	cp := tenantControlPlane(t)
+	pause(t, cp)
 	start := time.Now().Truncate(time.Second)
 	now := clocktesting.NewFakePassiveClock(start)
-	leaders := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: 5 * time.Second, Timeout: 2 * time.Second, Clock: now}
+	leaders := &health.Reconciler{Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: 5 * time.Second, Timeout: 2 * time.Second, Clock: now}
 	renew(t, contract.ControllerManagerLease, contract.HoldHolderIdentity, start)
 	renew(t, contract.SchedulerLease, "dev-kube-scheduler-5c4_2", start)
+	leaders.Client = unpaused(t, cp)
 	reconcile(t, leaders, cp)
 	if err := expectLeading(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonHeld, "Lodia holds the leader Lease of kube-controller-manager, and that of kube-scheduler is renewed"); err != nil {
 		t.Fatal(err)
 	}
 	now.SetTime(start.Add(26 * time.Second))
+	leaders.Client = unpaused(t, cp)
 	reconcile(t, leaders, cp)
 	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonSchedulerNotLeading,
 		"Lease kube-system/kube-scheduler of dev-kube-scheduler-5c4_2 was last renewed "+start.UTC().Format(time.RFC3339)); err != nil {
@@ -1511,14 +1514,17 @@ func TestAHolderLodiaReadsHeldAndAStaleSchedulerNotLeading(t *testing.T) {
 
 func TestAHeldLeaseOfNoRecentRenewalStaysHeld(t *testing.T) {
 	cp := tenantControlPlane(t)
+	pause(t, cp)
 	start := time.Now().Truncate(time.Second)
 	now := clocktesting.NewFakePassiveClock(start)
-	leaders := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: 5 * time.Second, Timeout: 2 * time.Second, Clock: now}
+	leaders := &health.Reconciler{Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: 5 * time.Second, Timeout: 2 * time.Second, Clock: now}
 	renew(t, contract.ControllerManagerLease, contract.HoldHolderIdentity, start)
 	renew(t, contract.SchedulerLease, "dev-kube-scheduler-5c4_2", start)
+	leaders.Client = unpaused(t, cp)
 	reconcile(t, leaders, cp)
 	now.SetTime(start.Add(26 * time.Second))
 	renew(t, contract.SchedulerLease, "dev-kube-scheduler-5c4_2", start.Add(26*time.Second))
+	leaders.Client = unpaused(t, cp)
 	reconcile(t, leaders, cp)
 	if err := expectLeading(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonHeld, "Lodia holds the leader Lease of kube-controller-manager, and that of kube-scheduler is renewed"); err != nil {
 		t.Fatal(err)

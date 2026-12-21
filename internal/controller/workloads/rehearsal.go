@@ -28,6 +28,7 @@ import (
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 
@@ -41,6 +42,7 @@ import (
 	"go.lodia.io/lodia/internal/statusapply"
 	"go.lodia.io/lodia/internal/tenantclient"
 	"go.lodia.io/lodia/internal/versions"
+	"go.lodia.io/lodia/internal/wake"
 )
 
 const (
@@ -101,9 +103,36 @@ func (r *RehearsalReconciler) SetupWithManager(mgr ctrl.Manager, workers int) er
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(RehearsalName).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
-		For(&lodiav1alpha1.ControlPlane{}).
+		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(rehearsalWatch)).
 		Owns(&corev1.Pod{}).
 		Complete(r)
+}
+
+var rehearsalWatch = wake.On(rehearsalReads, rehearsalWakes)
+
+func rehearsalReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	c := wake.Copy(cp)
+	if k := cp.Status.Kubernetes; k != nil {
+		c.Status.Kubernetes = &lodiav1alpha1.KubernetesStatus{Upgrade: lodiav1alpha1.UpgradeStatus{Step: k.Upgrade.Step}}
+	}
+	if target := cp.Status.Target; target != nil {
+		c.Status.Target = &lodiav1alpha1.Target{Version: target.Version}
+	}
+	c.Status.Endpoint = cp.Status.Endpoint
+	c.Status.Datastore.EtcdServers = slices.Clone(cp.Status.Datastore.EtcdServers)
+	c.Status.ServiceAccount = *cp.Status.ServiceAccount.DeepCopy()
+	c.Status.MemberRestore = *cp.Status.MemberRestore.DeepCopy()
+	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{lodiav1alpha1.ConditionRehearsed: wake.Whole})
+	c.Status.Rehearsal = cp.Status.Rehearsal
+	return c
+}
+
+func rehearsalWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	wake.Clear(c)
+	// A copy takes the API server's pod spec alone (rehearsalCopy), without the template's mark of a member's restore.
+	c.Status.MemberRestore = lodiav1alpha1.MemberRestoreStatus{}
+	c.Status.Conditions = wake.Conditions(c, map[string]wake.Part{lodiav1alpha1.ConditionRehearsed: wake.Status | wake.Reason | wake.ObservedGeneration})
+	return c
 }
 
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch
@@ -123,6 +152,7 @@ func (r *RehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	cp = rehearsalReads(cp)
 	if !cp.DeletionTimestamp.IsZero() {
 		r.forget(req.NamespacedName)
 		return ctrl.Result{}, nil

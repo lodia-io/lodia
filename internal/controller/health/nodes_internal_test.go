@@ -11,13 +11,11 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/tenantclient"
@@ -59,41 +57,6 @@ func TestStatusNodesFollowsTheKubeletsVersions(t *testing.T) {
 		if got := nodesStatus(c.nodes, c.running, false); !equality.Semantic.DeepEqual(got, c.want) {
 			t.Errorf("%s: status.nodes is %+v, want %+v", c.name, got, c.want)
 		}
-	}
-}
-
-func TestOnlyAChangeOfWhetherAccessReadyIsTrueBringsAPassOfTheNodes(t *testing.T) {
-	access := func(status metav1.ConditionStatus, host string) *lodiav1alpha1.ControlPlane {
-		return &lodiav1alpha1.ControlPlane{Status: lodiav1alpha1.ControlPlaneStatus{
-			Conditions: []metav1.Condition{{Type: lodiav1alpha1.ConditionAccessReady, Status: status}},
-			Endpoint:   lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: host, Port: 443}},
-		}}
-	}
-	for _, c := range []struct {
-		name          string
-		before, after *lodiav1alpha1.ControlPlane
-		want          bool
-	}{
-		{"a new endpoint", access(metav1.ConditionTrue, "a.example.com"), access(metav1.ConditionTrue, "b.example.com"), false},
-		{"False to Unknown", access(metav1.ConditionFalse, "a.example.com"), access(metav1.ConditionUnknown, "a.example.com"), false},
-		{"True to False", access(metav1.ConditionTrue, "a.example.com"), access(metav1.ConditionFalse, "a.example.com"), true},
-		{"missing to True", &lodiav1alpha1.ControlPlane{}, access(metav1.ConditionTrue, "a.example.com"), true},
-	} {
-		if got := accessChanged().Update(event.UpdateEvent{ObjectOld: c.before, ObjectNew: c.after}); got != c.want {
-			t.Errorf("%s brings a pass: %t, want %t", c.name, got, c.want)
-		}
-	}
-}
-
-func TestANewGenerationBringsAPassOfTheNodes(t *testing.T) {
-	before := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Generation: 1}}
-	after := before.DeepCopy()
-	if passInputs().Update(event.UpdateEvent{ObjectOld: before, ObjectNew: after}) {
-		t.Error("an update of neither the generation nor AccessReady brought a pass")
-	}
-	after.Generation = 2
-	if !passInputs().Update(event.UpdateEvent{ObjectOld: before, ObjectNew: after}) {
-		t.Error("a new generation brought no pass, so an unpaused ControlPlane is never sampled again")
 	}
 }
 

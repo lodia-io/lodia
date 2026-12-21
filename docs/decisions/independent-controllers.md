@@ -38,8 +38,8 @@ Decided 2026-10-25.
   Without a record of the UID, as after a start, it takes the live version.
   While the object is being deleted or has no finalizer, it checks the UID live.
   The Datastore's sampler and its latch's first take read `status.memberRestore` live.
-- **Every write of `status` wakes four of the six.**
-  So a message holds nothing that differs from pass to pass, such as the time, and a pass that changes nothing writes nothing.
+- **A write of `status` wakes Lifecycle, the others [only for what they read](a-controller-wakes-for-what-it-reads.md).**
+  So a message holds nothing that differs from pass to pass, and a pass that changes nothing writes nothing.
 - **The cache holds Lodia's own kinds, Gateways and their routes, and of the rest only what carries Lodia's label**, without the data of Secrets.
   It also holds etcd-druid's StatefulSets, by metadata, and with a `discovery.url` the policy on the public documents.
   Of anything else it says that there is none, so a controller reads that uncached.

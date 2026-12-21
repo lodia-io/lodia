@@ -29,15 +29,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/jsonscan"
 	"go.lodia.io/lodia/internal/statusapply"
 	"go.lodia.io/lodia/internal/tenantclient"
+	"go.lodia.io/lodia/internal/wake"
 )
 
 const (
@@ -151,20 +150,32 @@ func (r *NodesReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error 
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(NodesName).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
-		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(passInputs())).
+		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(nodesWatch)).
 		Complete(r)
 }
 
-func passInputs() predicate.Predicate {
-	return predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, accessChanged())
+var nodesWatch = wake.On(nodesPassReads, nodesPassWakes)
+
+func nodesPassReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	c := wake.Copy(cp)
+	if k := cp.Status.Kubernetes; k != nil {
+		c.Status.Kubernetes = &lodiav1alpha1.KubernetesStatus{Version: k.Version}
+	}
+	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{
+		lodiav1alpha1.ConditionAccessReady:           wake.Status,
+		lodiav1alpha1.ConditionControllerManagerHeld: wake.Whole,
+	})
+	c.Status.Nodes = *cp.Status.Nodes.DeepCopy()
+	c.Status.Health = cp.Status.Health.DeepCopy()
+	return c
 }
 
-func accessChanged() predicate.Funcs {
-	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
-		before, ok := e.ObjectOld.(*lodiav1alpha1.ControlPlane)
-		after, ok2 := e.ObjectNew.(*lodiav1alpha1.ControlPlane)
-		return !ok || !ok2 || access(before) != access(after)
-	}}
+// nodesPassWakes leaves status.kubernetes.version to the next pass, due within the Period, and its own fields, which a pass writes back or compares to skip a write.
+func nodesPassWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	wake.Clear(c)
+	c.Status.Kubernetes, c.Status.Nodes, c.Status.Health = nil, lodiav1alpha1.NodesStatus{}, nil
+	c.Status.Conditions = wake.Conditions(c, map[string]wake.Part{lodiav1alpha1.ConditionAccessReady: wake.True})
+	return c
 }
 
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch
@@ -188,6 +199,7 @@ func (r *NodesReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		result, _ := r.again(now, false)
 		return result, nil
 	}
+	cp = nodesPassReads(cp)
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
 		r.forget(req.NamespacedName)
 		return ctrl.Result{}, nil

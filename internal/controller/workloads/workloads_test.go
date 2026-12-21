@@ -183,7 +183,8 @@ func TestMain(m *testing.M) {
 			Network: network, Resources: resources, Druid: &etcddruid.Engine{}, OperatorNamespace: operatorNamespace, MaxConcurrent: 1, Timeout: 5 * time.Second, Dial: copies.dial,
 		}
 	}
-	if err := newRehearsal().SetupWithManager(mgr, 2); err != nil {
+	rehearsals = newRehearsal()
+	if err := rehearsals.SetupWithManager(mgr, 2); err != nil {
 		env.Fatal("rehearsal", err)
 	}
 	env.StartManager(mgr)

@@ -42,6 +42,7 @@ import (
 	"go.lodia.io/lodia/internal/admissionpolicy"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/wake"
 )
 
 const (
@@ -81,12 +82,26 @@ func (r *KubeconfigRequestReconciler) SetupWithManager(mgr ctrl.Manager, workers
 		For(&lodiav1alpha1.KubeconfigRequest{}).
 		Watches(&lodiav1alpha1.ControlPlane{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, cp client.Object) []reconcile.Request {
 			return r.requestsOf(ctx, cp.GetNamespace(), cp.GetName())
-		})).
+		}), builder.WithPredicates(requestWatch)).
 		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, secret client.Object) []reconcile.Request {
 			return r.requestsOf(ctx, secret.GetNamespace(), secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel])
 		}), builder.WithPredicates(inputs)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
 		Complete(r)
+}
+
+var requestWatch = wake.On(requestReads, requestWakes)
+
+func requestReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	c := wake.Copy(cp)
+	c.Status.Endpoint = cp.Status.Endpoint
+	return c
+}
+
+func requestWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	wake.Clear(c)
+	wake.Endpoint(c)
+	return c
 }
 
 func (r *KubeconfigRequestReconciler) requestsOf(ctx context.Context, namespace, controlPlane string) []reconcile.Request {
@@ -151,6 +166,7 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	} else if err != nil {
 		return ctrl.Result{}, err
 	}
+	cp = requestReads(cp)
 	if cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) {
 		return notReady(lodiav1alpha1.ReasonWaitingForEndpoint, "waiting for Workloads to publish status.endpoint of ControlPlane "+cp.Name)
 	}

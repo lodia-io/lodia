@@ -3,7 +3,7 @@
 Why Lodia is built the way it is, for those who work on it.
 What it does is in [the docs](../README.md).
 
-Each file holds one decision as it stands now: what was decided, why, what was rejected, what follows, and where the code is.
+Each file holds one decision as it stands now.
 A change of mind changes the file, and git keeps the old text.
 
 ## The API
@@ -15,6 +15,7 @@ A change of mind changes the file, and git keeps the old text.
 ## Controllers
 
 - [independent-controllers](independent-controllers.md) — six controllers share one object and meet only through its conditions.
+- [a-controller-wakes-for-what-it-reads](a-controller-wakes-for-what-it-reads.md) — a controller wakes only for what its pass reads of its `ControlPlane`.
 - [conditions-report-availability](conditions-report-availability.md) — a condition says whether a tenant works, and a refused change does not take that away.
 - [tenant-resources-by-inventory](tenant-resources-by-inventory.md) — objects inside a tenant are applied on a timer and pruned by an inventory.
 - [one-client-for-a-tenant](one-client-for-a-tenant.md) — every request to a tenant goes through one package, with bounds on the answer.

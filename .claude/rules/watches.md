@@ -1,0 +1,15 @@
+---
+paths:
+  - "internal/controller/**"
+---
+
+# A controller's watch of its ControlPlane
+
+- A pass reads its `ControlPlane` only through its controller's copy, `…Reads` beside its `SetupWithManager`, made right after the cached read ([decision](../../docs/decisions/a-controller-wakes-for-what-it-reads.md)).
+  componentcredential and the Datastore's sampler read it whole, and Lifecycle has no copy and wakes for every update.
+- A new read adds its field to that copy, and to what wakes the controller unless `…Wakes` clears it under a comment that says why.
+  It clears a field whose change alone cannot change what the pass does, such as an own field that a pass only writes back or compares to skip a write.
+  In Health it also clears what waits for the `Period`.
+- A pass may leave its next step to the event of an object that it watches, or of a field that its `…Wakes` keeps.
+  Any other work left undone, as after a conflict, ends with an error or a requeue: another write of the `ControlPlane` may wake nothing.
+- The controller's test in `wake_internal_test.go` lists every field that wakes it, written from what the pass reads, never taken from the code.
