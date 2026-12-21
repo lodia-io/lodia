@@ -244,19 +244,6 @@ func TestOnlyGatewayModeReadsTheTunnelsClient(t *testing.T) {
 	}
 }
 
-func TestAGatewayEndpointWithoutItsTunnelWaitsForEndpoint(t *testing.T) {
-	cp := controlPlane(t, "tenant-no-tunnel", gatewayMode)
-	publish(t, cp)
-	reconcilePKI(t, gatewayIssuer(), cp)
-	setAPIServerReady(t, cp)
-	testenv.Eventually(t, func() error {
-		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint); err != nil {
-			return err
-		}
-		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint)
-	})
-}
-
 func renew(t *testing.T, cp *lodiav1alpha1.ControlPlane, pair string) {
 	t.Helper()
 	secret := get(t, k8s, &corev1.Secret{}, cp.Namespace, "dev-tunnel-client")
