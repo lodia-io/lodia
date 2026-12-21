@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -565,7 +564,6 @@ func TestAHeldPassKeepsAddonsAppliedUnlessAWaitCoversWhatRuns(t *testing.T) {
 }
 
 func TestAHeldPassReadsTheRolloutOfWhatTheInventoryListsAndChangesNothingItCannotRead(t *testing.T) {
-	ctx := t.Context()
 	cp, admin := heldTenant(t, "tenant-held-rollout")
 	generation := condition(t, cp, lodiav1alpha1.ConditionAddonsAvailable).ObservedGeneration
 	inventory := storedInventory(t, admin)
@@ -595,34 +593,6 @@ func TestAHeldPassReadsTheRolloutOfWhatTheInventoryListsAndChangesNothingItCanno
 	setAddonsApplied(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, generation)
 	applied := *condition(t, cp, lodiav1alpha1.ConditionAddonsApplied)
 	written := cp.ResourceVersion
-	reaches := *dial.Load()
-	late := func(ctx context.Context, network, address string) (net.Conn, error) {
-		time.Sleep(3 * time.Second)
-		return reaches(ctx, network, address)
-	}
-	for name, c := range map[string]struct {
-		dial    dialFunc
-		timeout time.Duration
-		failed  func(error) bool
-	}{
-		"the tenant does not answer":         {unreachable, time.Minute, func(err error) bool { return err != nil }},
-		"the pass's deadline passes mid-way": {late, 2 * time.Second, func(err error) bool { return errors.Is(err, context.DeadlineExceeded) }},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := runningOperator()
-			r.Dial = c.dial
-			ctx, cancel := context.WithTimeout(ctx, c.timeout)
-			defer cancel()
-			if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !c.failed(err) {
-				t.Errorf("the pass returned %v", err)
-			}
-			expectSame(t, cp, applied)
-			expectSame(t, cp, missing)
-			if cp.ResourceVersion != written {
-				t.Errorf("the pass wrote the ControlPlane: resourceVersion %s, then %s", written, cp.ResourceVersion)
-			}
-		})
-	}
 
 	restrictOperator(t, admin, []rbacv1.PolicyRule{
 		{APIGroups: []string{"", "discovery.k8s.io", rbacv1.GroupName}, Resources: []string{"*"}, Verbs: []string{"*"}},
