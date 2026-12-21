@@ -211,9 +211,13 @@ func (s *source) runTasks(t *testing.T) {
 
 func finishFlush(t *testing.T, ns, name string, state druidv1alpha1.TaskState, at time.Time) {
 	t.Helper()
-	if err := druidtest.FinishSnapshot(t.Context(), k8s, ns, name, state, at); err != nil {
-		t.Fatal(err)
-	}
+	testenv.Eventually(t, func() error {
+		err := druidtest.FinishSnapshot(t.Context(), k8s, ns, name, state, at)
+		if client.IgnoreNotFound(err) != nil {
+			t.Fatal(err)
+		}
+		return err
+	})
 }
 
 func finishCopy(t *testing.T, ns, name string, conditionType druidv1alpha1.ConditionType, message string) {
