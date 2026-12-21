@@ -310,18 +310,21 @@ func TestAFailedLeaseListRestartsTheClockOfEveryLease(t *testing.T) {
 
 func TestANodeNamedLikeALeaderLeaseSharesNoClockWithIt(t *testing.T) {
 	cp := tenantControlPlane(t)
+	pause(t, cp)
 	start := time.Now().Truncate(time.Second)
 	now := clocktesting.NewFakePassiveClock(start)
 	nodes := nodesReconciler(now)
 	nodes.NodeLeaseFailureFraction = 1000
-	leaders := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: 5 * time.Second, Timeout: 2 * time.Second, Clock: now}
+	leaders := &health.Reconciler{Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: 5 * time.Second, Timeout: 2 * time.Second, Clock: now}
 	joined(t, contract.SchedulerLease, corev1.ConditionTrue, start)
 	removeLeases(t)
 	renew(t, contract.ControllerManagerLease, "dev-kube-controller-manager-7d9_1", start)
 	renew(t, contract.SchedulerLease, "dev-kube-scheduler-5c4_2", start)
 	both := func(at time.Duration) {
 		now.SetTime(start.Add(at))
+		nodes.Client = unpaused(t, cp)
 		sample(t, nodes, cp)
+		leaders.Client = unpaused(t, cp)
 		reconcile(t, leaders, cp)
 	}
 

@@ -108,9 +108,10 @@ func TestAHeldRestoreNamesWhatItsControllerManagerActsOn(t *testing.T) {
 	}
 
 	cp := restoredControlPlane(t, lodiav1alpha1.RestorePending)
+	pause(t, cp)
 	setAccess(t, cp)
 	writeKubeconfig(t, cp, kubeconfig)
-	r := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, Period: time.Hour, Timeout: 2 * time.Second, Clock: clock.RealClock{}}
+	r := &health.Reconciler{Client: unpaused(t, cp), Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, Period: time.Hour, Timeout: 2 * time.Second, Clock: clock.RealClock{}}
 	reconcile(t, r, cp)
 	rest := "; 2 PersistentVolumes with reclaimPolicy Delete (pv-a, pv-b); 1 pending PersistentVolumeClaims (shop/data)" +
 		"; 3 webhooks that call a URL or fail closed (audit/x.audit.example.com, guard/b.guard.example.com, guard/c.guard.example.com)" +
@@ -122,6 +123,7 @@ func TestAHeldRestoreNamesWhatItsControllerManagerActsOn(t *testing.T) {
 	for i := range 501 {
 		create(t, inside, loadBalancer("billing", fmt.Sprintf("svc-%03d", i)))
 	}
+	r.Client = unpaused(t, cp)
 	reconcile(t, r, cp)
 	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAwaitingRelease,
 		actsOn+"500 or more LoadBalancer Services (billing/svc-000, billing/svc-001, billing/svc-002…)"+rest); err != nil {
@@ -134,9 +136,10 @@ func TestAKindTheTenantDoesNotServeIsSaidInItsPlace(t *testing.T) {
 		api.Configure().Set("runtime-config", "batch/v1=false")
 	})
 	cp := restoredControlPlane(t, lodiav1alpha1.RestorePending)
+	pause(t, cp)
 	setAccess(t, cp)
 	writeKubeconfig(t, cp, kubeconfig)
-	reconcile(t, &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, Period: time.Hour, Timeout: 2 * time.Second, Clock: clock.RealClock{}}, cp)
+	reconcile(t, &health.Reconciler{Client: unpaused(t, cp), Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, Period: time.Hour, Timeout: 2 * time.Second, Clock: clock.RealClock{}}, cp)
 	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAwaitingRelease, actsOn+"0 LoadBalancer Services; 0 PersistentVolumes with reclaimPolicy Delete"+
 		"; 0 pending PersistentVolumeClaims; 0 webhooks that call a URL or fail closed; 0 APIServices served by a Service; CronJobs could not be listed"); err != nil {
 		t.Error(err)
@@ -145,6 +148,7 @@ func TestAKindTheTenantDoesNotServeIsSaidInItsPlace(t *testing.T) {
 
 func TestARestoreLeadsOnceReleasedWithItsSourceGone(t *testing.T) {
 	cp := restoredControlPlane(t, lodiav1alpha1.RestorePending)
+	pause(t, cp)
 	prod := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "prod", Namespace: cp.Namespace, Finalizers: []string{"test.lodia.io/keep"}},
 		Spec:       *cp.Spec.DeepCopy(),
@@ -157,8 +161,9 @@ func TestARestoreLeadsOnceReleasedWithItsSourceGone(t *testing.T) {
 	setAccess(t, cp)
 	writeKubeconfig(t, cp, tenantKubeconfig)
 	removeLeases(t)
-	r := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, Period: 10 * time.Second, Timeout: 2 * time.Second, Clock: clock.RealClock{}}
+	r := &health.Reconciler{Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, Period: 10 * time.Second, Timeout: 2 * time.Second, Clock: clock.RealClock{}}
 	sourceExists := "ControlPlane prod (UID " + string(prod.UID) + "), the Backup's source, still exists in the namespace; delete it to release this one"
+	r.Client = unpaused(t, cp)
 	reconcile(t, r, cp)
 	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAwaitingRelease, actsOn+"0 LoadBalancer Services; 0 PersistentVolumes with reclaimPolicy Delete"+
 		"; 0 pending PersistentVolumeClaims; 0 webhooks that call a URL or fail closed; 0 APIServices served by a Service; 0 CronJobs not suspended"); err != nil {
@@ -166,6 +171,7 @@ func TestARestoreLeadsOnceReleasedWithItsSourceGone(t *testing.T) {
 	}
 
 	releaseRestore(t, cp)
+	r.Client = unpaused(t, cp)
 	reconcile(t, r, cp)
 	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonSourceExists, sourceExists); err != nil {
 		t.Fatal(err)
@@ -174,6 +180,7 @@ func TestARestoreLeadsOnceReleasedWithItsSourceGone(t *testing.T) {
 	if err := k8s.Delete(t.Context(), prod); err != nil {
 		t.Fatal(err)
 	}
+	r.Client = unpaused(t, cp)
 	reconcile(t, r, cp)
 	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonSourceExists, sourceExists); err != nil {
 		t.Fatal(err)
@@ -186,6 +193,7 @@ func TestARestoreLeadsOnceReleasedWithItsSourceGone(t *testing.T) {
 	if err := k8s.Update(t.Context(), prod); err != nil {
 		t.Fatal(err)
 	}
+	r.Client = unpaused(t, cp)
 	reconcile(t, r, cp)
 	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonControllerManagerNotLeading,
 		"Lease kube-system/kube-controller-manager does not exist; Lease kube-system/kube-scheduler does not exist"); err != nil {
@@ -228,10 +236,11 @@ func TestARestoreWhoseServiceHangsListsNothingAndStillNamesItsSource(t *testing.
 
 func TestAReleasedRestoreNotCompleteReadsTheLeases(t *testing.T) {
 	cp := restoredControlPlane(t, lodiav1alpha1.RestoreReleased)
+	pause(t, cp)
 	setAccess(t, cp)
 	writeKubeconfig(t, cp, tenantKubeconfig)
 	removeLeases(t)
-	reconcile(t, &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, Period: 10 * time.Second, Timeout: 2 * time.Second, Clock: clock.RealClock{}}, cp)
+	reconcile(t, &health.Reconciler{Client: unpaused(t, cp), Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, Period: 10 * time.Second, Timeout: 2 * time.Second, Clock: clock.RealClock{}}, cp)
 	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonControllerManagerNotLeading,
 		"Lease kube-system/kube-controller-manager does not exist; Lease kube-system/kube-scheduler does not exist"); err != nil {
 		t.Error(err)
