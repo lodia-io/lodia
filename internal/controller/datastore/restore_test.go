@@ -522,10 +522,13 @@ func TestARestoreCopiesChecksCleansUpAndSnapshots(t *testing.T) {
 	if want := (restoreMarkerJSON{Backup: lodiav1alpha1.UIDReference{Name: backupName, UID: r.backup.UID}, Source: r.source}); value != want {
 		t.Errorf("the marker holds %+v, want %+v", value, want)
 	}
-	ops := r.opsTask(t)
-	if ops == nil {
-		t.Fatal("no EtcdOpsTask")
-	}
+	var ops *druidv1alpha1.EtcdOpsTask
+	testenv.Eventually(t, func() error {
+		if ops = r.opsTask(t); ops == nil {
+			return errors.New("no EtcdOpsTask yet")
+		}
+		return nil
+	})
 	if want := (druidv1alpha1.EtcdOpsTaskSpec{
 		Config:                  druidv1alpha1.EtcdOpsTaskConfig{OnDemandSnapshot: &druidv1alpha1.OnDemandSnapshotConfig{Type: druidv1alpha1.OnDemandSnapshotTypeFull, TimeoutSecondsDelta: new(int32(60)), TimeoutSecondsFull: new(int32(900))}},
 		TTLSecondsAfterFinished: new(int32(3600)),
