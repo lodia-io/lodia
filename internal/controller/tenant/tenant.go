@@ -45,7 +45,7 @@ const (
 	FieldManager = "lodia/" + Name
 )
 
-// waitPeriod is for what no event reports: the addons' pods on the nodes, and a Secret that is missing or that this ControlPlane does not control.
+// waitPeriod is for what no event reports: the addons' pods on the nodes, a ConfigMap that kube-apiserver writes again, and a Secret that is missing or not this ControlPlane's.
 const waitPeriod = time.Minute
 
 // A pass sends its requests one after another, and has a minute for all of them

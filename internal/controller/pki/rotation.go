@@ -915,7 +915,7 @@ func (t *tenant) tenantFollows(bundle *corev1.Secret) bool {
 	return err == nil && addons != nil && addons.ClientTrustReductionTime != nil && addons.ClientTrustReductionTime.Time.Equal(stamp)
 }
 
-// rotationEnd does not tell the restart of the API servers from Tenant's look, since PKI reads nothing of either.
+// rotationEnd cannot say which of its two steps is left: PKI reads Tenant's report alone, which comes after both.
 func (t *tenant) rotationEnd(bundle *corev1.Secret) string {
 	return "the rotation ends once every API server has restarted for the bundle's time " + bundle.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] + " and Tenant has found the tenant's " + metav1.NamespaceSystem + "/extension-apiserver-authentication holding the bundle alone; until then status.addons.clientTrustReductionTime of ControlPlane " + t.cp.Name + " is another time, and its AccessReady and Reachable say what the tenant refuses or does not answer"
 }
