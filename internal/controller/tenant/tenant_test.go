@@ -1316,6 +1316,11 @@ func startTenant(t *testing.T, cp *lodiav1alpha1.ControlPlane) *tenantClient {
 	api.Configure().
 		Set("tls-cert-file", file("dev-apiserver-serving", "tls.crt")).
 		Set("tls-private-key-file", file("dev-apiserver-serving", "tls.key")).
+		Set("requestheader-client-ca-file", file("dev-front-proxy-ca", "ca.crt")).
+		Set("requestheader-allowed-names", "front-proxy-client").
+		Set("requestheader-username-headers", "X-Remote-User").
+		Set("requestheader-group-headers", "X-Remote-Group").
+		Set("requestheader-extra-headers-prefix", "X-Remote-Extra-").
 		Set("service-account-signing-key-file", saKey).
 		Set("service-account-key-file", saKey).
 		Set("service-cluster-ip-range", string(cp.Spec.Networking.ServiceCIDRs[0])).

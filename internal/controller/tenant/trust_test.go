@@ -151,7 +151,7 @@ func TestTheTenantsClientCAFileEndsHoldingTheBundleAlone(t *testing.T) {
 		}
 		expectReported(t, cp, when, time.Time{})
 	}
-	now.SetTime(stamp.Add(time.Hour))
+	now.SetTime(stamp.Add(10 * time.Minute))
 	pass()
 	untouched("while an API server may run an older bundle")
 	reportRolledFor(t, cp, stamp)
@@ -159,7 +159,7 @@ func TestTheTenantsClientCAFileEndsHoldingTheBundleAlone(t *testing.T) {
 	pass()
 	untouched("within five minutes of the stamp")
 
-	at := stamp.Add(time.Hour)
+	at := stamp.Add(10 * time.Minute)
 	now.SetTime(at)
 	pass()
 	after := expectTheTrust(t, admin, "once the API servers run the bundle", bundle...)
@@ -192,7 +192,7 @@ func TestTheTenantsClientCAFileEndsHoldingTheBundleAlone(t *testing.T) {
 	}
 	old := stranger(t, "client-ca@1")
 	addToTheTrust(t, admin, old)
-	now.SetTime(reduced.Add(time.Hour))
+	now.SetTime(reduced.Add(10 * time.Minute))
 	pass()
 	expectTheTrust(t, admin, "with the report behind the stamp", append(slices.Clone(bundle), old)...)
 	expectReported(t, cp, "with the report behind the stamp", stamp)
@@ -208,7 +208,7 @@ func TestARefusedLookIsMadeAgainUntilItPassesAndTheAddonsGoOn(t *testing.T) {
 	old := stranger(t, "client-ca@0")
 	addToTheTrust(t, admin, old)
 	reportRolledFor(t, cp, stamp)
-	now.SetTime(stamp.Add(time.Hour))
+	now.SetTime(stamp.Add(10 * time.Minute))
 	refuseConfigMap(t, admin, trustConfigMap)
 	for range 2 {
 		deleteObject(t, admin, "ConfigMap kube-system/coredns")
@@ -236,7 +236,7 @@ func TestABundleThatIsGoneStopsTheLookAndNothingElse(t *testing.T) {
 	old := stranger(t, "client-ca@0")
 	addToTheTrust(t, admin, old)
 	reportRolledFor(t, cp, stamp)
-	now.SetTime(stamp.Add(time.Hour))
+	now.SetTime(stamp.Add(10 * time.Minute))
 	if err := k8s.Delete(t.Context(), s); err != nil {
 		t.Fatal(err)
 	}
