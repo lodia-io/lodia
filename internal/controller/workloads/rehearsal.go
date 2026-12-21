@@ -33,10 +33,10 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/fence"
-	"go.lodia.io/lodia/internal/live"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/statusapply"
 	"go.lodia.io/lodia/internal/tenantclient"
@@ -79,7 +79,8 @@ type RehearsalReconciler struct {
 	// Dial is for tests.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 
-	places fence.Fence
+	places  fence.Fence
+	written consistency.Writes
 
 	mu      sync.Mutex
 	tenants *tenantclient.Clients
@@ -118,6 +119,7 @@ func (r *RehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.forget(req.NamespacedName)
+			r.written.Forget(req.NamespacedName)
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -143,8 +145,12 @@ func (r *RehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if !wanted {
 		return ctrl.Result{}, r.remove(ctx, cp, pod)
 	}
-	if err := live.Rehearsal(ctx, r.Reader, cp, lodiav1alpha1.ConditionRehearsed); err != nil {
+	usable, err := r.written.Usable(ctx, r.Reader, cp)
+	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if !usable {
+		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	verdict := verdictOf(cp, version)
 	if verdict != nil && verdict.Status == metav1.ConditionTrue {
@@ -550,7 +556,7 @@ func (r *RehearsalReconciler) report(ctx context.Context, cp *lodiav1alpha1.Cont
 	condition := metav1.Condition{Type: lodiav1alpha1.ConditionRehearsed, Status: status, Reason: reason, Message: message, ObservedGeneration: cp.Generation}
 	changed := cp.Status.Rehearsal == (lodiav1alpha1.RehearsalStatus{}) || cp.Status.Rehearsal.Version != version
 	desired := lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition}, Rehearsal: lodiav1alpha1.RehearsalStatus{Version: version}}
-	return statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: RehearsalFieldManager, Events: r.Events}.ApplyInto(ctx, cp, desired, changed)
+	return statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: RehearsalFieldManager, Events: r.Events, Writes: &r.written}.ApplyInto(ctx, cp, desired, changed)
 }
 
 func (r *RehearsalReconciler) forget(key types.NamespacedName) {

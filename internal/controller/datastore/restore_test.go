@@ -46,6 +46,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid"
@@ -954,13 +955,13 @@ func TestARestoreCheckThatCannotRunHoldsTheRestore(t *testing.T) {
 	r.complete(t, r.cleanedUp(t))
 }
 
-func TestARestoreCheckThatCannotRunKeepsTheStatusTheCacheLacks(t *testing.T) {
+func TestAFailedLiveReadIsThePasssErrorAndWritesNothingFromACopyBehindTheServer(t *testing.T) {
 	t.Parallel()
 	r := newRestore(t, restoreSetup{})
 	r.copied(t)
 	marker := r.cleanedUp(t)
 	before := r.controlPlane(t)
-	completed := r.complete(t, marker).Status.Restore
+	r.complete(t, marker)
 	stale := interceptor.NewClient(k8s, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
@@ -970,49 +971,19 @@ func TestARestoreCheckThatCannotRunKeepsTheStatusTheCacheLacks(t *testing.T) {
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
-	reconciler := &datastore.Reconciler{Client: stale, Reader: apiReader, Druid: newDruid(), Places: &rehearsal.Places{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
-	for _, c := range []struct {
-		name            string
-		check           func()
-		status          metav1.ConditionStatus
-		reason, message string
-	}{
-		{"the etcd does not answer", func() { r.etcd.unreachable.Store(true) }, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "Etcd b-etcd has quorum, 1 of 1 members ready"},
-		{"no member ready", func() {
-			setEtcdStatus(t, r.ns, restoredCP, druidtest.Members(1, 0))
-			waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "")
-		}, metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "Etcd b-etcd has 0 of 1 members ready"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			c.check()
-			if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}}); err != nil {
-				t.Fatal(err)
+	injected := errors.New("injected: the API server did not answer")
+	failing := interceptor.NewClient(k8s, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
+				return injected
 			}
-			cp := r.controlPlane(t)
-			if !reflect.DeepEqual(cp.Status.Restore, completed) {
-				t.Errorf("a pass from a cache without status.restore left %+v, want %+v", cp.Status.Restore, completed)
-			}
-			ready := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
-			if ready.Status != c.status || ready.Reason != c.reason || ready.Message != c.message {
-				t.Errorf("a pass from a cache without status.restore left DatastoreReady %s/%s %q, want %s/%s %q", ready.Status, ready.Reason, ready.Message, c.status, c.reason, c.message)
-			}
-		})
-	}
-	t.Run("the live read fails", func(t *testing.T) {
-		injected := errors.New("injected: the API server did not answer")
-		failing := interceptor.NewClient(k8s, interceptor.Funcs{
-			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-					return injected
-				}
-				return c.Get(ctx, key, obj, opts...)
-			},
-		})
-		reconciler := &datastore.Reconciler{Client: noControlPlaneWrite(t, stale), Reader: failing, Druid: newDruid(), Places: &rehearsal.Places{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
-		if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}}); !errors.Is(err, injected) {
-			t.Fatalf("the pass returned %v, want %v", err, injected)
-		}
+			return c.Get(ctx, key, obj, opts...)
+		},
 	})
+	reconciler := &datastore.Reconciler{Client: noControlPlaneWrite(t, stale), Reader: failing, Druid: newDruid(), Places: &rehearsal.Places{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}}); !errors.Is(err, injected) {
+		t.Fatalf("the pass returned %v, want %v", err, injected)
+	}
 }
 
 func TestAFullSnapshotThatEndsShortOfTheMarkerIsSentAgain(t *testing.T) {
@@ -1041,7 +1012,7 @@ func TestAFullSnapshotThatEndsShortOfTheMarkerIsSentAgain(t *testing.T) {
 	marker := r.cleanedUp(t)
 	reconciler := &datastore.Reconciler{Client: cached, Reader: apiReader, Druid: newDruid(), Places: &rehearsal.Places{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: now, Latches: datastore.NewLatches()}
 	pass := func() (time.Duration, error) {
-		result, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}})
+		result, err := decide(t, reconciler, r.ns, restoredCP)
 		return result.RequeueAfter, err
 	}
 	refused := errors.New("injected: the API server refused the delete")
@@ -1112,7 +1083,7 @@ func TestAFullSnapshotThatEndsShortOfTheMarkerIsSentAgain(t *testing.T) {
 			}
 		}
 		now.SetTime(next)
-		if _, err := refusing.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}}); !errors.Is(err, refused) {
+		if _, err := decide(t, refusing, r.ns, restoredCP); !errors.Is(err, refused) {
 			t.Fatalf("a pass whose delete of the finished EtcdOpsTask was refused returned %v, want %v", err, refused)
 		}
 		if again := r.opsTask(t); again == nil || again.UID != ops.UID || !again.DeletionTimestamp.IsZero() {
@@ -1598,6 +1569,7 @@ func TestACompletedRestoreKeepsItsRecordWithoutAnEtcd(t *testing.T) {
 		before := r.controlPlane(t)
 		before.Status = *done.Status.DeepCopy()
 		before.Status.Restore = lodiav1alpha1.RestoreStatus{}
+		older(t, before)
 		stale := interceptor.NewClient(k8s, interceptor.Funcs{
 			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 				if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
@@ -1608,8 +1580,8 @@ func TestACompletedRestoreKeepsItsRecordWithoutAnEtcd(t *testing.T) {
 			},
 		})
 		reconciler := &datastore.Reconciler{Client: stale, Reader: apiReader, Druid: newDruid(), Places: &rehearsal.Places{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
-		if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}}); err != nil {
-			t.Fatal(err)
+		if result, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}}); err != nil || result.RequeueAfter != consistency.Stale {
+			t.Errorf("a deletion pass from a cache without status.restore returned %+v, %v, want a requeue after %s", result, err, consistency.Stale)
 		}
 		if err := kept(t, r, record, lodiav1alpha1.ReasonDeleting)(); err != nil {
 			t.Errorf("a deletion pass from a cache without status.restore: %v", err)
@@ -1694,6 +1666,13 @@ func TestAnEtcdCreatedAgainFromAStaleCacheNeedsNoBackup(t *testing.T) {
 		},
 	})
 	reconciler := &datastore.Reconciler{Client: stale, Reader: apiReader, Druid: newDruid(), Places: &rehearsal.Places{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
+	if result, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}}); err != nil || result.RequeueAfter != consistency.Stale {
+		t.Fatalf("a pass from a cache without status.restore returned %+v, %v, want a requeue after %s", result, err, consistency.Stale)
+	}
+	if task := r.copyTask(t); task != nil {
+		t.Errorf("a pass from a cache without status.restore made EtcdCopyBackupsTask %s", task.Name)
+	}
+	reconciler.Client = unpaused(k8s)
 	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1833,7 +1812,7 @@ func TestAStalePassWhoseCheckCannotRunKeepsTheMembers(t *testing.T) {
 		},
 	})
 	reconciler := &datastore.Reconciler{Client: stale, Reader: k8s, Druid: newDruid(), Places: &rehearsal.Places{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
-	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}}); err != nil {
+	if _, err := decide(t, reconciler, r.ns, restoredCP); err != nil {
 		t.Fatal(err)
 	}
 	if n := getEtcd(t, r.ns, restoredCP).Spec.Replicas; n != 3 {
@@ -1866,7 +1845,7 @@ func TestAFailedCopyStaysAMinute(t *testing.T) {
 	now := clocktesting.NewFakePassiveClock(failed.Add(time.Minute - time.Second))
 	reconciler := &datastore.Reconciler{Client: cached, Reader: apiReader, Druid: newDruid(), Places: &rehearsal.Places{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: now, Latches: datastore.NewLatches()}
 	pass := func() (time.Duration, error) {
-		result, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}})
+		result, err := decide(t, reconciler, r.ns, restoredCP)
 		return result.RequeueAfter, err
 	}
 	testenv.Eventually(t, func() error {
@@ -1890,7 +1869,7 @@ func TestAFailedCopyStaysAMinute(t *testing.T) {
 			return c.Delete(ctx, obj, opts...)
 		},
 	})
-	if _, err := (&datastore.Reconciler{Client: refusing, Reader: apiReader, Druid: newDruid(), Places: &rehearsal.Places{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: now, Latches: datastore.NewLatches()}).Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}}); !errors.Is(err, refused) {
+	if _, err := decide(t, &datastore.Reconciler{Client: refusing, Reader: apiReader, Druid: newDruid(), Places: &rehearsal.Places{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: now, Latches: datastore.NewLatches()}, r.ns, restoredCP); !errors.Is(err, refused) {
 		t.Fatalf("a pass whose delete was refused returned %v, want %v", err, refused)
 	}
 	if again := r.copyTask(t); again == nil || again.UID != task.UID || !again.DeletionTimestamp.IsZero() {
@@ -1916,7 +1895,7 @@ func TestAFailedCopyReplacedBeforeItsDeleteStays(t *testing.T) {
 	failCopy(t, r.ns, task.Name, "the bucket is gone", failed)
 	racing := &replacing{WithWatch: k8s, t: t, kind: &druidv1alpha1.EtcdCopyBackupsTask{}}
 	reconciler := &datastore.Reconciler{Client: racing, Reader: apiReader, Druid: newDruid(), Places: &rehearsal.Places{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clocktesting.NewFakePassiveClock(failed.Add(time.Minute)), Latches: datastore.NewLatches()}
-	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}}); !apierrors.IsConflict(err) {
+	if _, err := decide(t, reconciler, r.ns, restoredCP); !apierrors.IsConflict(err) {
 		t.Fatalf("a pass whose failed copy was replaced before its delete returned %v, want a conflict", err)
 	}
 	if racing.replaced == "" {

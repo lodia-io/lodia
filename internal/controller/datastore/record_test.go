@@ -19,9 +19,12 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/datastore"
+	"go.lodia.io/lodia/internal/testenv"
 )
 
 var restoredAt = time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
@@ -122,8 +125,8 @@ func rewrite(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 
 func wantConflict(t *testing.T, result ctrl.Result, err error) {
 	t.Helper()
-	if err != nil || result.RequeueAfter != time.Second {
-		t.Fatalf("the pass returned %+v, %v, want a requeue after a second and no error", result, err)
+	if err != nil || result.RequeueAfter != consistency.Stale {
+		t.Fatalf("the pass returned %+v, %v, want a requeue after %s and no error", result, err, consistency.Stale)
 	}
 }
 
@@ -161,13 +164,68 @@ func TestAPassWhoseCacheLagsAnotherManagersWriteLandsItsRecord(t *testing.T) {
 	t.Parallel()
 	ns := leftAlone(t)
 	latches := datastore.NewLatches()
-	cp := waiting(t, ns, "lagged", recorder(k8s, k8s, latches))
+	r := recorder(k8s, k8s, latches)
+	cp := waiting(t, ns, "lagged", r)
 	stale := getControlPlane(t, ns, cp.Name)
 	rewrite(t, cp)
 	told := toldAt("dev-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots)
 	tell(latches, cp, told)
-	passOver(t, recorder(caching(stale), k8s, latches), cp)
+	r.Client = caching(stale)
+	result, err := pass(t, r, cp)
+	wantConflict(t, result, err)
+	r.Client = k8s
+	passOver(t, r, cp)
 	wantRecord(t, cp, told)
+}
+
+func TestALatchsFirstTakeReadsItsBaseLiveAndKeepsAPreviousLeadersRecordTheCacheLacks(t *testing.T) {
+	t.Parallel()
+	ns := leftAlone(t)
+	latches := datastore.NewLatches()
+	r := recorder(k8s, k8s, latches)
+	cp := waiting(t, ns, "based", r)
+	rewrite(t, cp)
+	cached := getControlPlane(t, ns, cp.Name)
+	previous := datastore.NewLatches()
+	before := toldAt("dev-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots)
+	tell(previous, cp, before)
+	passOver(t, recorder(k8s, k8s, previous), cp)
+	wantRecord(t, cp, before)
+	told := toldAt("dev-etcd-0", restoredAt.Add(time.Hour), lodiav1alpha1.MemberRestoreFromSnapshots)
+	tell(latches, cp, told)
+	r.Client = caching(cached)
+	result, err := pass(t, r, cp)
+	wantConflict(t, result, err)
+	wantRecord(t, cp, before)
+	r.Client = k8s
+	passOver(t, r, cp)
+	wantRecord(t, cp, told)
+}
+
+func TestAPassWithoutARecordOnACacheBehindAPauseAndADeletionDoesNothing(t *testing.T) {
+	t.Parallel()
+	ns := leftAlone(t)
+	cp := waiting(t, ns, "paused-gone", recorder(k8s, k8s, datastore.NewLatches()))
+	paused := cp.DeepCopy()
+	paused.Spec.Paused = new(true)
+	if err := k8s.Update(t.Context(), paused); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.Delete(t.Context(), paused); err != nil {
+		t.Fatal(err)
+	}
+	deleting := getControlPlane(t, ns, cp.Name)
+	r := recorder(caching(cp), k8s, datastore.NewLatches())
+	if result, err := pass(t, r, cp); err != nil || result.RequeueAfter != consistency.Stale {
+		t.Errorf("a pass on a cache behind a pause and a deletion returned %+v, %v, want a requeue after %s", result, err, consistency.Stale)
+	}
+	r.Client = caching(deleting)
+	if result, err := pass(t, r, cp); err != nil || result != (ctrl.Result{}) {
+		t.Errorf("a pass on a cache that shows the pause returned %+v, %v, want neither a requeue nor an error", result, err)
+	}
+	if got := getControlPlane(t, ns, cp.Name); got.ResourceVersion != deleting.ResourceVersion || !controllerutil.ContainsFinalizer(got, lodiav1alpha1.DatastoreFinalizer) {
+		t.Errorf("the passes moved the paused ControlPlane being deleted from resourceVersion %s to %s, finalizers %v", deleting.ResourceVersion, got.ResourceVersion, got.Finalizers)
+	}
 }
 
 func TestASamplerPassSendsNoLatchAReconcilerPassTook(t *testing.T) {
@@ -483,14 +541,16 @@ func TestAPreviousLeadersFirstTakeBetweenTheNextLeadersReadAndApplyStandsForTheL
 	t.Parallel()
 	ns := leftAlone(t)
 	previous, next := datastore.NewLatches(), datastore.NewLatches()
-	cp := waiting(t, ns, "overtaken", recorder(k8s, k8s, next))
+	leader := recorder(k8s, k8s, next)
+	cp := waiting(t, ns, "overtaken", leader)
 	tell(previous, cp, toldAt("dev-etcd-0", restoredAt.Add(-time.Minute), lodiav1alpha1.MemberRestoreFromSnapshots))
 	restored := toldAt("dev-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots)
 	tell(next, cp, restored)
-	passOver(t, recorder(k8s, k8s, next), cp)
+	passOver(t, leader, cp)
 	empty := toldAt("dev-etcd-0", restoredAt.Add(time.Minute), lodiav1alpha1.MemberRestoreFromEmpty)
 	tell(next, cp, empty)
-	result, err := pass(t, recorder(k8s, afterRead(func() { passOver(t, recorder(k8s, k8s, previous), cp) }), next), cp)
+	leader.Reader = afterRead(func() { passOver(t, recorder(k8s, k8s, previous), cp) })
+	result, err := pass(t, leader, cp)
 	wantConflict(t, result, err)
 	stands := toldAt("dev-etcd-0", restoredAt.Add(time.Second), lodiav1alpha1.MemberRestoreFromSnapshots)
 	wantRecord(t, cp, stands)
@@ -500,22 +560,47 @@ func TestAPreviousLeadersFirstTakeBetweenTheNextLeadersReadAndApplyStandsForTheL
 	}
 }
 
-func TestAFinalizerTheCacheLacksStays(t *testing.T) {
+func TestAPassOnACacheBehindDatastoresLastWriteSendsNoRequest(t *testing.T) {
 	t.Parallel()
 	ns := leftAlone(t)
-	cp := controlPlane(ns, "kept", "")
+	cp := controlPlane(ns, "behind", "")
+	cp.Finalizers = []string{lodiav1alpha1.DatastoreFinalizer}
 	if err := k8s.Create(t.Context(), cp); err != nil {
 		t.Fatal(err)
 	}
-	stale := getControlPlane(t, ns, cp.Name)
+	behind := getControlPlane(t, ns, cp.Name)
+	r := recorder(k8s, k8s, datastore.NewLatches())
+	passOver(t, r, cp)
+	if getControlPlane(t, ns, cp.Name).ResourceVersion == behind.ResourceVersion {
+		t.Fatal("the first pass wrote nothing")
+	}
+	var requests testenv.Requests
+	r.Client, r.Reader = requests.Cache(k8s, behind), requests.Server(k8s)
+	result, err := pass(t, r, cp)
+	if err != nil || result.RequeueAfter != consistency.Stale || requests.Sent() != 0 {
+		t.Errorf("a pass on a cache behind Datastore's last write returned %+v, %v after %d requests, want a requeue after %s and none", result, err, requests.Sent(), consistency.Stale)
+	}
+}
+
+func TestAFinalizerTheCacheLacksStays(t *testing.T) {
+	t.Parallel()
+	ns := leftAlone(t)
+	r := recorder(k8s, k8s, datastore.NewLatches())
+	cp := waiting(t, ns, "kept", r)
+	controllerutil.RemoveFinalizer(cp, lodiav1alpha1.DatastoreFinalizer)
+	if err := k8s.Update(t.Context(), cp); err != nil {
+		t.Fatal(err)
+	}
+	stale := cp.DeepCopy()
 	held := stale.DeepCopy()
 	held.Finalizers = []string{"example.com/keep"}
 	if err := k8s.Update(t.Context(), held); err != nil {
 		t.Fatal(err)
 	}
-	result, err := pass(t, recorder(caching(stale), k8s, datastore.NewLatches()), cp)
-	if err != nil || result.RequeueAfter != time.Second {
-		t.Fatalf("a pass whose cache lacks a finalizer returned %+v, %v, want a requeue after a second", result, err)
+	r.Client = caching(stale)
+	result, err := pass(t, r, cp)
+	if err != nil || result.RequeueAfter != consistency.Stale {
+		t.Fatalf("a pass whose cache lacks a finalizer returned %+v, %v, want a requeue after %s", result, err, consistency.Stale)
 	}
 	if got := getControlPlane(t, ns, cp.Name).Finalizers; len(got) != 1 || got[0] != "example.com/keep" {
 		t.Fatalf("the finalizers are %v, want example.com/keep alone", got)

@@ -40,6 +40,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/rehearsal"
@@ -60,19 +61,40 @@ func unpaused(c client.WithWatch) client.WithWatch {
 	})
 }
 
+func older(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	version, err := strconv.ParseUint(cp.ResourceVersion, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp.ResourceVersion = strconv.FormatUint(version-1, 10)
+}
+
 func operatorAt(c client.WithWatch, operatorRevision string) *datastore.Reconciler {
 	return &datastore.Reconciler{Client: c, Reader: k8s, Druid: newDruid(), Places: &rehearsal.Places{}, Revision: operatorRevision, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Clock: clock.RealClock{}, Latches: datastore.NewLatches(), Store: managerStore}
 }
 
 func ahead(r *datastore.Reconciler, by time.Duration) *datastore.Reconciler {
-	later := *r
+	later := like(r)
 	later.Clock = clocktesting.NewFakePassiveClock(time.Now().Add(by))
-	return &later
+	return later
 }
 
 func passOf(t *testing.T, r *datastore.Reconciler, ns, name string) (ctrl.Result, error) {
 	t.Helper()
 	return r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
+}
+
+func decide(t *testing.T, r *datastore.Reconciler, ns, name string) (result ctrl.Result, err error) {
+	t.Helper()
+	testenv.Eventually(t, func() error {
+		result, err = passOf(t, r, ns, name)
+		if err == nil && result.RequeueAfter == consistency.Stale {
+			return errors.New("the pass found its copy of the ControlPlane behind the server's")
+		}
+		return nil
+	})
+	return result, err
 }
 
 func mustPass(t *testing.T, r *datastore.Reconciler, ns, name string) ctrl.Result {
@@ -924,21 +946,24 @@ func TestTheOperatorRevisionIsReportedOnceEtcdDruidRolledItOut(t *testing.T) {
 		}
 	})
 	t.Run("the cache holds an older report", func(t *testing.T) {
-		older := interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
+		behind := interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
 			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 				if err := c.Get(ctx, key, obj, opts...); err != nil {
 					return err
 				}
 				if plane, ok := obj.(*lodiav1alpha1.ControlPlane); ok && len(plane.Status.Datastore.EtcdServers) > 0 {
 					plane.Status.Datastore.OperatorRevision = "v0.0.0-test+older"
+					older(t, plane)
 				}
 				return nil
 			},
 		})
-		waiting := operatorAt(older, revision)
+		waiting := operatorAt(behind, revision)
 		waiting.Druid.Deployment = "absent"
 		setStatefulSetStatus(t, ns, cp, func(s *appsv1.StatefulSetStatus) { s.AvailableReplicas = 0 })
-		mustPass(t, waiting, ns, cp)
+		if result := mustPass(t, waiting, ns, cp); result.RequeueAfter != consistency.Stale {
+			t.Errorf("a pass on a cache that holds an older report requeues after %s, want %s", result.RequeueAfter, consistency.Stale)
+		}
 		if got := reportedRevision(t, ns, cp); got != previousRevision {
 			t.Errorf("status.datastore.operatorRevision is %q, want %s, as the API server holds it", got, previousRevision)
 		}
@@ -1304,16 +1329,23 @@ func TestAHeldPassAtANewGenerationReportsTheQuorumAtTheGenerationItDescribes(t *
 				for i := range plane.Status.Conditions {
 					plane.Status.Conditions[i].ObservedGeneration = 1
 				}
+				older(t, plane)
 			}
 			return nil
 		},
 	})
 	setEtcdStatus(t, ns, cp, druidtest.Members(1, 0))
-	mustPass(t, operatorAt(stale, "v0.0.0-test+next"), ns, cp)
-	if ready := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); ready.Reason != lodiav1alpha1.ReasonQuorumLost {
-		t.Errorf("a held pass on a cache that lags the last write left DatastoreReady %s %q", ready.Reason, ready.Message)
+	held := operatorAt(stale, "v0.0.0-test+next")
+	if result := mustPass(t, held, ns, cp); result.RequeueAfter != consistency.Stale {
+		t.Errorf("a held pass on a cache that lags the last write requeues after %s, want %s", result.RequeueAfter, consistency.Stale)
 	}
 	atGeneration("after a held pass on a cache that lags the last write,")
+	held.Client = unpaused(k8s)
+	mustPass(t, held, ns, cp)
+	if ready := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); ready.Reason != lodiav1alpha1.ReasonQuorumLost {
+		t.Errorf("a held pass once the cache holds the last write left DatastoreReady %s %q", ready.Reason, ready.Message)
+	}
+	atGeneration("after a held pass once the cache holds the last write,")
 }
 
 func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {

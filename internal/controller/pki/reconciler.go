@@ -31,7 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/live"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/statusapply"
 	"go.lodia.io/lodia/internal/tenantclient"
@@ -65,6 +65,7 @@ type Reconciler struct {
 
 	mu      sync.Mutex
 	clients *tenantclient.Clients
+	written consistency.Writes
 }
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
@@ -98,6 +99,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.forget(req.NamespacedName)
+			r.written.Forget(req.NamespacedName)
 			return ctrl.Result{}, r.controlPlaneGone(ctx, req.NamespacedName)
 		}
 		return ctrl.Result{}, err
@@ -112,12 +114,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	case ptr.Deref(cp.Spec.Paused, false):
 		return ctrl.Result{}, r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonPaused, "ControlPlane "+cp.Name+" is paused: PKI writes none of its Secrets, and the rotation goes on once spec.paused is false")
 	}
+	usable, err := r.written.Usable(ctx, r.Reader, cp)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !usable {
+		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
+	}
 	// Everything in the pass is issued and verified at this one time.
 	now := r.Clock.Now()
 	owned := []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable, lodiav1alpha1.ConditionAccessReady}
-	if err := live.CertificatesNotAfter(ctx, r.Reader, cp, owned...); err != nil {
-		return ctrl.Result{}, err
-	}
 	if slices.ContainsFunc(owned, func(c string) bool { return meta.FindStatusCondition(cp.Status.Conditions, c) == nil }) {
 		conditions := make([]metav1.Condition, 0, len(owned))
 		for _, c := range owned {
@@ -422,7 +428,7 @@ func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlP
 		conditions[i].LastTransitionTime = metav1.NewTime(now)
 	}
 	changed := !cp.Status.CertificatesNotAfter.Equal(certificatesNotAfter)
-	if err := (statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: fieldManager, Events: r.Events}).Apply(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions, CertificatesNotAfter: certificatesNotAfter}, changed); err != nil {
+	if err := (statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: fieldManager, Events: r.Events, Writes: &r.written}).Apply(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions, CertificatesNotAfter: certificatesNotAfter}, changed); err != nil {
 		return fmt.Errorf("apply the status of %s: %w", cp.Name, err)
 	}
 	return nil

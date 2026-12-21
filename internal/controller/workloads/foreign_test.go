@@ -125,7 +125,7 @@ func TestAnObjectAnotherOwnerKeepsOutsideTheCacheIsLeftAlone(t *testing.T) {
 						}
 					}
 					r := operatorAt(labelledOnly(), revision)
-					res, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+					res, err := decide(t, r, cp)
 					if err != nil {
 						t.Fatal(err)
 					}

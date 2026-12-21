@@ -14,6 +14,8 @@ paths:
 - A golden file holds the render.
   A test beside it is for a rule that nobody would see in a diff of it: a root that can be written, a policy that opens too much.
 - No test of a state that the schema refuses or that only an older Lodia left, and none of the tests' own helpers.
-- A test that asks for a pass of its own pauses the tenant first, and its client hides the pause (`unpaused`): else the suite's manager passes at the same time, and one of the two gets a conflict.
+- A test that asks for a pass of its own pauses the tenant first, and its client hides the pause (`unpaused`): else the suite's manager passes at the same time.
+  Then one of the two gets a conflict, or the test's pass, without a record of the controller's writes, finds its copy behind the server's and waits (`consistency.Stale`).
+  A helper whose pass may run beside the manager's repeats a pass that returns `consistency.Stale`, so that the test checks the pass that decides.
 - Whoever waits for silence waits longer than the period of what could break it.
 - The name says what holds, the message says what is wrong, and there is no comment.

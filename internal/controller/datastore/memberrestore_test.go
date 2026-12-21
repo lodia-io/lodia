@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/testenv"
@@ -102,7 +103,7 @@ func TestARestoredMemberIsReportedUntilItsRollIsDone(t *testing.T) {
 			waitCondition(t, ns, cp.Name, metav1.ConditionTrue, lodiav1alpha1.ReasonMemberRestored, "member rolling-etcd-0")
 			reportRoll(t, cp, told.DetectionTime, rolledComponents...)
 			waitCondition(t, ns, cp.Name, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum, 1 of 1 members ready")
-			if _, err := pass(t, recorder(k8s, k8s, datastore.NewLatches()), cp); err != nil || liveRecord(t, cp) == (lodiav1alpha1.MemberRestoreStatus{}) {
+			if _, err := decide(t, recorder(k8s, k8s, datastore.NewLatches()), ns, cp.Name); err != nil || liveRecord(t, cp) == (lodiav1alpha1.MemberRestoreStatus{}) {
 				t.Errorf("a restarted reconciler's pass returned %v and left status.memberRestore %+v, want it kept", err, liveRecord(t, cp))
 			}
 		})
@@ -195,15 +196,22 @@ func TestAPassWhoseCacheLacksTheRecordCarriesItAndReportsIt(t *testing.T) {
 		t.Fatalf("DatastoreReady is %+v and status.memberRestore %+v after the previous leader's record, want MemberRestored and reportTime", c, recorded.Status.MemberRestore)
 	}
 	rewrite(t, cp)
-	if _, err := pass(t, recorder(caching(before), k8s, datastore.NewLatches()), cp); err != nil {
+	next := recorder(caching(before), k8s, datastore.NewLatches())
+	unchanged(t, cp, func() {
+		if result, err := pass(t, next, cp); err != nil || result.RequeueAfter != consistency.Stale {
+			t.Errorf("a pass whose cache lacks the record returned %+v, %v, want a requeue after %s", result, err, consistency.Stale)
+		}
+	})
+	next.Client = k8s
+	if _, err := pass(t, next, cp); err != nil {
 		t.Fatal(err)
 	}
 	got := getControlPlane(t, ns, cp.Name)
 	if c := meta.FindStatusCondition(got.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c == nil || c.Reason != lodiav1alpha1.ReasonMemberRestored {
-		t.Errorf("DatastoreReady is %+v after a pass whose cache lacks the record, want MemberRestored", c)
+		t.Errorf("DatastoreReady is %+v once the cache holds the record, want MemberRestored", c)
 	}
 	if !equality.Semantic.DeepEqual(got.Status.MemberRestore, recorded.Status.MemberRestore) {
-		t.Errorf("status.memberRestore is %+v after a pass whose cache lacks it, want %+v", got.Status.MemberRestore, recorded.Status.MemberRestore)
+		t.Errorf("status.memberRestore is %+v once the cache holds it, want %+v", got.Status.MemberRestore, recorded.Status.MemberRestore)
 	}
 }
 

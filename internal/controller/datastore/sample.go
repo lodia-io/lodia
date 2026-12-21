@@ -29,8 +29,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/etcddruid"
-	"go.lodia.io/lodia/internal/live"
 )
 
 const (
@@ -311,7 +311,7 @@ func (r *SampleReconciler) tell(ctx context.Context, cp *lodiav1alpha1.ControlPl
 }
 
 func (r *SampleReconciler) newest(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (lodiav1alpha1.MemberRestoreFrom, bool) {
-	current, err := live.Object(ctx, r.Reader, cp)
+	current, err := consistency.Live(ctx, r.Reader, cp)
 	if err != nil {
 		logf.FromContext(ctx).Error(err, "read the ControlPlane's memberRestore")
 		return "", false

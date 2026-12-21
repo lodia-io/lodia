@@ -51,11 +51,11 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/authnconfig"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/envoygateway"
 	"go.lodia.io/lodia/internal/fence"
-	"go.lodia.io/lodia/internal/live"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/statusapply"
@@ -122,6 +122,8 @@ type Reconciler struct {
 
 	replacing    sync.Mutex
 	replaceAfter map[types.NamespacedName]time.Time
+
+	written consistency.Writes
 }
 
 type validation struct {
@@ -225,21 +227,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		r.validating.Lock()
 		delete(r.validations, req.NamespacedName)
 		r.validating.Unlock()
+		r.written.Forget(req.NamespacedName)
 		return ctrl.Result{}, r.unpublish(ctx, req.NamespacedName)
 	}
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
 	}
-	read := []string{lodiav1alpha1.ConditionAPIServerReady}
-	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
-		read = append(read, lodiav1alpha1.ConditionRoutesReady)
-	}
-	if cp.Spec.Endpoint.LoadBalancer != nil {
-		read = append(read, lodiav1alpha1.ConditionLoadBalancerReady)
-	}
-	// Live, since a render from a cache behind status.memberRestore would roll the API server back and forth.
-	if err := live.Components(ctx, r.Reader, cp, read...); err != nil {
+	usable, err := r.written.Usable(ctx, r.Reader, cp)
+	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if !usable {
+		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	if meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady) == nil {
 		first := statusapply.FirstPass(cp, lodiav1alpha1.ConditionAPIServerReady)
@@ -1961,7 +1960,7 @@ func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlP
 	}
 	published := ptr.Deref(endpoint, lodiav1alpha1.EndpointStatus{})
 	changed := cp.Status.Endpoint != published || !equality.Semantic.DeepEqual(cp.Status.Components, components) || !equality.Semantic.DeepEqual(cp.Status.ServiceAccount, accounts)
-	return statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events}.Apply(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions, Endpoint: published, Components: components, ServiceAccount: accounts}, changed)
+	return statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}.Apply(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions, Endpoint: published, Components: components, ServiceAccount: accounts}, changed)
 }
 
 func newCondition(status metav1.ConditionStatus, reason, message string) metav1.Condition {

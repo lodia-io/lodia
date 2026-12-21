@@ -36,6 +36,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/lifecycle"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/controller/tenant"
@@ -60,9 +61,16 @@ func runningOperator() *tenant.Reconciler {
 	return &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, ApplyPeriod: time.Hour, ExecImage: execImage, Revision: revision, Dial: *dial.Load()}
 }
 
-func passWith(t *testing.T, r *tenant.Reconciler, cp *lodiav1alpha1.ControlPlane) error {
+func passWith(t *testing.T, r *tenant.Reconciler, cp *lodiav1alpha1.ControlPlane) (err error) {
 	t.Helper()
-	_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	testenv.Eventually(t, func() error {
+		var result ctrl.Result
+		result, err = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+		if err == nil && result.RequeueAfter == consistency.Stale {
+			return errors.New("the pass found its copy of the ControlPlane behind the server's")
+		}
+		return nil
+	})
 	return err
 }
 
@@ -870,6 +878,10 @@ func TestAWaitAtANewGenerationLeavesAHeldPassNoTrueToWriteThere(t *testing.T) {
 
 func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
 	cp, admin := heldTenant(t, "tenant-held-stale")
+	r := runningOperator()
+	if err := passWith(t, r, cp); err != nil {
+		t.Fatal(err)
+	}
 	setTarget(t, cp, "v1.38.9", revision)
 	refresh(t, cp)
 	stale := cp.DeepCopy()
@@ -877,7 +889,6 @@ func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
 	listed := inventoryOf(t, admin)
 	editByHand(t, admin, listed)
 	before := resourceVersions(t, admin, listed)
-	r := runningOperator()
 	r.Client = snapshot{Client: k8s, cp: stale}
 	if err := passWith(t, r, cp); err != nil {
 		t.Fatal(err)

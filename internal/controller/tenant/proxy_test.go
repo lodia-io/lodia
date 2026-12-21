@@ -148,6 +148,10 @@ func TestATunnelsProxyLeftInTheTenantBecomesThePlainProxy(t *testing.T) {
 
 	pause(t, cp)
 	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
+	r := &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: *dial.Load()}
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+		t.Fatal(err)
+	}
 	refresh(t, cp)
 	restored := cp.DeepCopy()
 	nameHostMode(restored)
@@ -156,7 +160,7 @@ func TestATunnelsProxyLeftInTheTenantBecomesThePlainProxy(t *testing.T) {
 		Konnectivity: lodiav1alpha1.HostPort{Host: nameHost, Port: konnectivityPort},
 		InCluster:    lodiav1alpha1.HostPort{Host: lodiav1alpha1.DefaultAdvertiseAddress, Port: 6443},
 	}
-	r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: restored}, Reader: k8s, Secrets: k8s, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: *dial.Load()}
+	r.Client = snapshot{Client: k8s, cp: restored}
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 		t.Fatal(err)
 	}

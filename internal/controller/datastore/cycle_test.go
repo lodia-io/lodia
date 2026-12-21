@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -75,9 +76,20 @@ func (d *daily) client(funcs interceptor.Funcs) client.WithWatch {
 }
 
 func (d *daily) with(funcs interceptor.Funcs) *datastore.Reconciler {
-	r := *d.r
+	r := like(d.r)
 	r.Client = d.client(funcs)
-	return &r
+	return r
+}
+
+func like(r *datastore.Reconciler) *datastore.Reconciler {
+	copied := &datastore.Reconciler{}
+	from, to := reflect.ValueOf(r).Elem(), reflect.ValueOf(copied).Elem()
+	for i := range from.NumField() {
+		if from.Type().Field(i).IsExported() {
+			to.Field(i).Set(from.Field(i))
+		}
+	}
+	return copied
 }
 
 func (d *daily) pass(t *testing.T) ctrl.Result {
@@ -252,9 +264,9 @@ func (d *daily) setBackupReady(t *testing.T, status metav1.ConditionStatus, reas
 func TestTheSnapshotsAreRestoredEveryDay(t *testing.T) {
 	t.Parallel()
 	d := newDaily(t, nil)
-	paused := *d.r
+	paused := like(d.r)
 	paused.Client = k8s
-	mustPass(t, &paused, d.ns, sourceName)
+	mustPass(t, paused, d.ns, sourceName)
 	if jobs := d.jobs(t); len(jobs) != 0 {
 		t.Fatalf("a paused ControlPlane got %v", names(jobs))
 	}
@@ -707,9 +719,9 @@ func (u unread) List(ctx context.Context, list client.ObjectList, opts ...client
 }
 
 func (d *daily) unread(what string) *datastore.Reconciler {
-	r := *d.r
+	r := like(d.r)
 	r.Reader = unread{d.r.Reader, what}
-	return &r
+	return r
 }
 
 func TestACrashBetweenAnyTwoStepsLosesNone(t *testing.T) {
@@ -744,9 +756,9 @@ func TestACrashBetweenAnyTwoStepsLosesNone(t *testing.T) {
 		t.Fatalf("there are %v before a pass created one", names(jobs))
 	}
 	mustPass(t, d.r, d.ns, sourceName)
-	away := *d.r
+	away := like(d.r)
 	away.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) { return nil, errUnanswered }
-	crash("after the Job", &away, errUnanswered)
+	crash("after the Job", away, errUnanswered)
 	job := d.only(t)
 	if job.Annotations["lodia.io/rehearsal-marked"] != "" {
 		t.Fatalf("a Job whose mark was never put says %v", job.Annotations)
@@ -773,9 +785,9 @@ func TestACrashBetweenAnyTwoStepsLosesNone(t *testing.T) {
 
 	d.now.SetTime(marked.Add(expected))
 	d.save(t)
-	unread := *d.r
+	unread := like(d.r)
 	unread.Reader = unreadableJobs{d.r.Reader}
-	crash("after the resumption", &unread, errJobUnread)
+	crash("after the resumption", unread, errJobUnread)
 	resumed := d.only(t)
 	if ptr.Deref(resumed.Spec.Suspend, true) {
 		t.Fatal("the Job is suspended after the pass that resumed it")
@@ -815,7 +827,7 @@ func TestBackupReadyIsJudgedAlthoughAStepFails(t *testing.T) {
 	proven := d.had(t, past{minutes: 100, answer: rehearsal.Proven, marked: day, at: day})
 	d.setBackupReady(t, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, 0)
 	fails := 0
-	away := *d.r
+	away := like(d.r)
 	away.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
 		fails++
 		return nil, fmt.Errorf("%w: try %d", errUnanswered, fails)
@@ -823,7 +835,7 @@ func TestBackupReadyIsJudgedAlthoughAStepFails(t *testing.T) {
 	fail := func(after time.Duration) {
 		t.Helper()
 		d.now.SetTime(d.now.Now().Add(after))
-		if _, err := passOf(t, &away, d.ns, sourceName); !errors.Is(err, errUnanswered) {
+		if _, err := passOf(t, away, d.ns, sourceName); !errors.Is(err, errUnanswered) {
 			t.Fatalf("the pass returned %v, want %v", err, errUnanswered)
 		}
 	}
@@ -1004,9 +1016,9 @@ func TestANewRehearsalWaitsForWhatItIsMadeFrom(t *testing.T) {
 	}
 	waits(d.r, "the next rehearsal waits until every member saves there: member src-etcd-0 saves to S3 https://s3.example.test lodia-backups/prod/elsewhere")
 	runMembers(t, d.ns, sourceName, true)
-	bare := *d.r
+	bare := like(d.r)
 	bare.Reader = withoutSidecars{d.r.Reader}
-	waits(&bare, "the next rehearsal waits for the StatefulSet of Etcd src-etcd, whose sidecar it is made from")
+	waits(bare, "the next rehearsal waits for the StatefulSet of Etcd src-etcd, whose sidecar it is made from")
 }
 
 func TestAHeldTenantIsRehearsedToo(t *testing.T) {

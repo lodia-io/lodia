@@ -172,29 +172,25 @@ func TestAHeldTenantWhoseAPIServerReportsAMinorTheRevisionDoesNotRunRollsTheAPIS
 	const report = "v1.33.2"
 	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-kube-apiserver"}}
 	byHand(t, d, func() { d.Spec.Template.Spec.Containers[0].Image = "registry.k8s.io/kube-apiserver:" + report })
-	reader := interceptor.NewClient(k8s, interceptor.Funcs{
-		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if err := cl.Get(ctx, key, obj, opts...); err != nil {
-				return err
-			}
-			if live, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-				live.Status.Components.APIServer.Version = report
-			}
-			return nil
-		},
-	})
+	reported := func(_ client.ObjectKey, obj client.Object) {
+		if cached, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
+			cached.Status.Components.APIServer.Version = report
+		}
+	}
 	setTargetAt(t, cp, version, previous)
 	recordRestore(t, cp, firstRestore)
-	r := operatorAt(unpaused(), revision)
-	r.Reader = reader
+	pass := func() {
+		t.Helper()
+		passOf(t, operatorAt(unpaused(reported), revision), cp)
+	}
 	at := firstRestore.UTC().Format(time.RFC3339)
-	passOf(t, r, cp)
+	pass()
 	if got := rollsOf(t, cp); got != at+" none none" {
 		t.Fatalf("the held pass left the templates carrying %s, want the API server's alone", got)
 	}
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
-	passOf(t, r, cp)
-	passOf(t, r, cp)
+	pass()
+	pass()
 	if got := rollsOf(t, cp); got != at+" none none" {
 		t.Errorf("once the API server rolled the templates carry %s, want the API server's alone", got)
 	}

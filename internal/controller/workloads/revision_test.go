@@ -56,7 +56,7 @@ func operatorAt(c client.WithWatch, rev string) *workloads.Reconciler {
 
 func passOf(t *testing.T, r *workloads.Reconciler, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+	if _, err := decide(t, r, cp); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -434,23 +434,15 @@ func TestAHeldPassOutsideTheRunningTableReportsWhatRuns(t *testing.T) {
 				d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-kube-apiserver"}}
 				byHand(t, d, func() { d.Spec.Template.Spec.Containers[0].Image = "registry.k8s.io/kube-apiserver:" + c.report })
 			}
-			reader := interceptor.NewClient(k8s, interceptor.Funcs{
-				Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-					if err := cl.Get(ctx, key, obj, opts...); err != nil {
-						return err
-					}
-					if live, ok := obj.(*lodiav1alpha1.ControlPlane); ok && c.report != "" {
-						live.Status.Components.APIServer.Version = c.report
-					}
-					return nil
-				},
-			})
+			reported := func(_ client.ObjectKey, obj client.Object) {
+				if cached, ok := obj.(*lodiav1alpha1.ControlPlane); ok && c.report != "" {
+					cached.Status.Components.APIServer.Version = c.report
+				}
+			}
 			pass := func(rev string) {
 				t.Helper()
 				setTargetAt(t, cp, c.target, rev)
-				r := operatorAt(unpaused(), revision)
-				r.Reader = reader
-				passOf(t, r, cp)
+				passOf(t, operatorAt(unpaused(reported), revision), cp)
 			}
 			before := objectsOf(t, cp)
 			pass(previous)
@@ -602,7 +594,7 @@ func admitted(t *testing.T, binding *admissionregistrationv1.ValidatingAdmission
 
 func heldPass(t *testing.T, r *workloads.Reconciler, cp *lodiav1alpha1.ControlPlane) error {
 	t.Helper()
-	_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	_, err := decide(t, r, cp)
 	return err
 }
 
@@ -936,9 +928,11 @@ func TestAHeldPassDeletesThePodDisruptionBudgetsARemovedHighAvailabilityLeaves(t
 func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
 	cp := running(t)
 	grant(t, cp, next)
+	r := operatorAt(k8s, next)
+	passOf(t, r, cp)
 	settle(t, cp)
 	before := objectsOf(t, cp)
-	r := operatorAt(interceptor.NewClient(k8s, interceptor.Funcs{
+	r.Client = interceptor.NewClient(k8s, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if err := c.Get(ctx, key, obj, opts...); err != nil {
 				return err
@@ -948,7 +942,7 @@ func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
 			}
 			return nil
 		},
-	}), next)
+	})
 	r.SignerImage = "registry.example/lodia-signer:next"
 	passOf(t, r, cp)
 	expectNoWrites(t, cp, before, "a pass on a cache that holds the previous revision")
