@@ -41,9 +41,8 @@ Decided 2026-10-25.
 - **Dockerfiles and buildx:** slower, and the SBOM is extra work.
 - **Chainguard's static image:** without a subscription there is [only `latest`](https://edu.chainguard.dev/chainguard/chainguard-images/about/images-categories/), which cannot be pinned to a release.
 - **A chart of its own for the CRDs:** one more step for everybody, where `crds.enabled` serves those who manage CRDs themselves.
-- **etcd-druid's CRDs as templates, too:** an install applies the `crds/` of the dependency first, and Helm then [refuses](https://github.com/helm/helm/blob/v4.3.1/pkg/action/validate.go#L94-L97) to take over what the release did not create.
-  A copy of its chart without them would not be the archive that Gardener publishes.
-- **A Job that applies etcd-druid's CRDs before an upgrade**, which [kube-prometheus-stack](https://github.com/prometheus-community/helm-charts/blob/79b0dfcf08a99fc24e748ec7c7dc08af1c387aaf/charts/kube-prometheus-stack/values.yaml#L39-L40) has, off by default: one more image, with the right to change CRDs, for one command.
+- **etcd-druid's CRDs applied by the chart:** Helm [refuses](https://github.com/helm/helm/blob/v4.3.1/pkg/action/validate.go#L94-L97) them as templates, since an install applies the dependency's `crds/` first.
+  A Job before the upgrade, [off by default](https://github.com/prometheus-community/helm-charts/blob/79b0dfcf08a99fc24e748ec7c7dc08af1c387aaf/charts/kube-prometheus-stack/values.yaml#L39-L40) in kube-prometheus-stack, needs an image that may change CRDs.
 
 ## Consequences
 
