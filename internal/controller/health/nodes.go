@@ -170,7 +170,7 @@ func nodesPassReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane 
 	return c
 }
 
-// nodesPassWakes leaves status.kubernetes.version to the Period, and its own fields, which a pass writes back or compares to skip a write.
+// nodesPassWakes leaves status.kubernetes.version to the next pass, due within the Period, and its own fields, which a pass writes back or compares to skip a write.
 func nodesPassWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	wake.Clear(c)
 	c.Status.Kubernetes, c.Status.Nodes, c.Status.Health = nil, lodiav1alpha1.NodesStatus{}, nil
