@@ -44,6 +44,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/controller/tenant"
 	"go.lodia.io/lodia/internal/operator"
@@ -1407,9 +1408,16 @@ func sealBackup(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 func reconcilePKI(t *testing.T, r *pki.Reconciler, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
 	refresh(t, cp)
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-		t.Fatal(err)
-	}
+	testenv.Eventually(t, func() error {
+		result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.RequeueAfter == consistency.Stale {
+			return errors.New("the PKI pass found its cached ControlPlane behind the server's")
+		}
+		return nil
+	})
 }
 
 func applyStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, manager string, status map[string]any) {

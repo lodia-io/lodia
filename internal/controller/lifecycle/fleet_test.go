@@ -453,6 +453,7 @@ func TestAStaleCacheNeverRevokesAGrantOrASlot(t *testing.T) {
 			settled := expectMaintenance(t, cp, lodiav1alpha1.ReasonMaintaining, runningRevision)
 			stale := settled.DeepCopy()
 			c.behind(stale)
+			stale.ResourceVersion = earlier(t, settled)
 			applies := 0
 			if _, err := passOf(t.Context(), fleetReconciler(staleClient(stale, &applies), quiet, later, 1), cp); err != nil {
 				t.Fatal(err)
