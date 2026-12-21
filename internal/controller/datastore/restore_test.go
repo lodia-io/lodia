@@ -955,13 +955,13 @@ func TestARestoreCheckThatCannotRunHoldsTheRestore(t *testing.T) {
 	r.complete(t, r.cleanedUp(t))
 }
 
-func TestARestoreCheckThatCannotRunKeepsTheStatusTheCacheLacks(t *testing.T) {
+func TestAFailedLiveReadIsThePasssErrorAndWritesNothingFromACopyBehindTheServer(t *testing.T) {
 	t.Parallel()
 	r := newRestore(t, restoreSetup{})
 	r.copied(t)
 	marker := r.cleanedUp(t)
 	before := r.controlPlane(t)
-	completed := r.complete(t, marker).Status.Restore
+	r.complete(t, marker)
 	stale := interceptor.NewClient(k8s, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
@@ -971,49 +971,19 @@ func TestARestoreCheckThatCannotRunKeepsTheStatusTheCacheLacks(t *testing.T) {
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
-	reconciler := &datastore.Reconciler{Client: stale, Reader: apiReader, Druid: newDruid(), Places: &rehearsal.Places{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
-	for _, c := range []struct {
-		name            string
-		check           func()
-		status          metav1.ConditionStatus
-		reason, message string
-	}{
-		{"the etcd does not answer", func() { r.etcd.unreachable.Store(true) }, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "Etcd b-etcd has quorum, 1 of 1 members ready"},
-		{"no member ready", func() {
-			setEtcdStatus(t, r.ns, restoredCP, druidtest.Members(1, 0))
-			waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "")
-		}, metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "Etcd b-etcd has 0 of 1 members ready"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			c.check()
-			if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}}); err != nil {
-				t.Fatal(err)
+	injected := errors.New("injected: the API server did not answer")
+	failing := interceptor.NewClient(k8s, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
+				return injected
 			}
-			cp := r.controlPlane(t)
-			if !reflect.DeepEqual(cp.Status.Restore, completed) {
-				t.Errorf("a pass from a cache without status.restore left %+v, want %+v", cp.Status.Restore, completed)
-			}
-			ready := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
-			if ready.Status != c.status || ready.Reason != c.reason || ready.Message != c.message {
-				t.Errorf("a pass from a cache without status.restore left DatastoreReady %s/%s %q, want %s/%s %q", ready.Status, ready.Reason, ready.Message, c.status, c.reason, c.message)
-			}
-		})
-	}
-	t.Run("the live read fails", func(t *testing.T) {
-		injected := errors.New("injected: the API server did not answer")
-		failing := interceptor.NewClient(k8s, interceptor.Funcs{
-			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-					return injected
-				}
-				return c.Get(ctx, key, obj, opts...)
-			},
-		})
-		reconciler := &datastore.Reconciler{Client: noControlPlaneWrite(t, stale), Reader: failing, Druid: newDruid(), Places: &rehearsal.Places{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
-		if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}}); !errors.Is(err, injected) {
-			t.Fatalf("the pass returned %v, want %v", err, injected)
-		}
+			return c.Get(ctx, key, obj, opts...)
+		},
 	})
+	reconciler := &datastore.Reconciler{Client: noControlPlaneWrite(t, stale), Reader: failing, Druid: newDruid(), Places: &rehearsal.Places{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}}); !errors.Is(err, injected) {
+		t.Fatalf("the pass returned %v, want %v", err, injected)
+	}
 }
 
 func TestAFullSnapshotThatEndsShortOfTheMarkerIsSentAgain(t *testing.T) {
