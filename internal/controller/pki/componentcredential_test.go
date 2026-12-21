@@ -227,7 +227,7 @@ func setAccessReady(t *testing.T, cp *lodiav1alpha1.ControlPlane, status metav1.
 	if status != metav1.ConditionTrue {
 		reason = lodiav1alpha1.ReasonWaitingForAPIServer
 	}
-	applyCondition(t, cp, lodiav1alpha1.ConditionAccessReady, status, reason, "set by the test", generation)
+	applyCondition(t, cp, status, reason, "set by the test", generation)
 }
 
 func newCredential(t *testing.T, cp *lodiav1alpha1.ControlPlane, component string, access lodiav1alpha1.ComponentAccess) *lodiav1alpha1.ComponentCredential {

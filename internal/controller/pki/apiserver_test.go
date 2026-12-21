@@ -716,14 +716,14 @@ func TestATrueKeptWithoutAnAnswerKeepsItsGeneration(t *testing.T) {
 	expectConditionAt(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound, stale)
 }
 
-func applyCondition(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType string, status metav1.ConditionStatus, reason, message string, generation int64) {
+func applyCondition(t *testing.T, cp *lodiav1alpha1.ControlPlane, status metav1.ConditionStatus, reason, message string, generation int64) {
 	t.Helper()
 	u := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": lodiav1alpha1.GroupVersion.String(),
 		"kind":       "ControlPlane",
 		"metadata":   map[string]any{"name": cp.Name, "namespace": cp.Namespace},
 		"status": map[string]any{"conditions": []any{map[string]any{
-			"type": conditionType, "status": string(status), "reason": reason, "message": message,
+			"type": lodiav1alpha1.ConditionAccessReady, "status": string(status), "reason": reason, "message": message,
 			"observedGeneration": generation, "lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
 		}}},
 	}}
@@ -746,9 +746,9 @@ func TestAWaitComparesItsWriteWithTheServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcile(t, r, cp)
-	applyCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer, "APIServerReady is not True for this generation", cp.Generation)
+	applyCondition(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer, "APIServerReady is not True for this generation", cp.Generation)
 	stale := freshControlPlane(t, cp)
-	applyCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound, "lodia:operator, lodia:cluster-admins and lodia:kubelet-api-admins are bound", cp.Generation)
+	applyCondition(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonBound, "lodia:operator, lodia:cluster-admins and lodia:kubelet-api-admins are bound", cp.Generation)
 	withRead := newReconciler(time.Hour)
 	withRead.Client, withRead.Reader = snapshot{Client: controller, cp: stale}, apiReader
 	withRead.Dial = func(context.Context, string, string) (net.Conn, error) {
@@ -774,7 +774,7 @@ func TestANoAnswerComparesItsWriteWithTheServer(t *testing.T) {
 	}
 	expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding)
 	stale := freshControlPlane(t, cp)
-	applyCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "ClusterRoleBinding lodia:operator is refused by the tenant's API server; the reason is in Lodia's log", cp.Generation)
+	applyCondition(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "ClusterRoleBinding lodia:operator is refused by the tenant's API server; the reason is in Lodia's log", cp.Generation)
 	withRead := newReconciler(time.Hour)
 	withRead.Client, withRead.Reader, withRead.Dial = snapshot{Client: controller, cp: stale}, apiReader, unreachable
 	if _, err := withRead.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil {
@@ -814,7 +814,7 @@ func TestABlockedPassLeavesAccessReadyAndDialsNothing(t *testing.T) {
 				t.Fatal("no dev-lodia-kubeconfig to dial with")
 			}
 			holdSecret(t, cp, "dev-front-proxy-client", c.owners)
-			applyCondition(t, cp, lodiav1alpha1.ConditionAccessReady, c.status, c.reason, c.message, cp.Generation)
+			applyCondition(t, cp, c.status, c.reason, c.message, cp.Generation)
 			if c.olderGeneration {
 				if err := k8s.Get(ctx, client.ObjectKeyFromObject(cp), cp); err != nil {
 					t.Fatal(err)
