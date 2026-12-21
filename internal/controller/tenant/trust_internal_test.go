@@ -16,7 +16,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/cert"
 	clocktesting "k8s.io/utils/clock/testing"
@@ -234,46 +233,43 @@ func TestTheLookDecidesAccessReadyOnlyOnAnAnswer(t *testing.T) {
 	}
 }
 
-func TestARefusedLookStaysRefusedWhileALaterStampWaits(t *testing.T) {
+func TestWhileTheLookWaitsTheBindingsAloneDecideAccessReady(t *testing.T) {
 	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 	reported := stamp.Add(-time.Hour)
-	refused := accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allBound+"; "+fileRefused, 2)
-	boundNow := accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonBound, allBound, 2)
+	want := accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonBound, allBound, 2)
 	file := pemOf(t, newTestCA(t, "client-ca@2", stamp, 24*time.Hour).Cert)
 	for _, c := range []struct {
-		name          string
-		kept, waiting metav1.Condition
+		name string
+		kept metav1.Condition
 	}{
-		{"a refused look", at(refused, 1), refused},
-		{"a bound tenant", at(boundNow, 1), boundNow},
-		{"a binding refused and missing", accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "ClusterRoleBinding lodia:operator is refused by the tenant's API server; the reason is in Lodia's log", 1), boundNow},
+		{"a refused look", accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allBound+"; "+fileRefused, 1)},
+		{"a bound tenant", accessReady(metav1.ConditionTrue, lodiav1alpha1.ReasonBound, allBound, 1)},
+		{"a binding refused and missing", accessReady(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "ClusterRoleBinding lodia:operator is refused by the tenant's API server; the reason is in Lodia's log", 1)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			api := standInWithFile(t, answerEmpty, answerFile(""), answerFile(file))
-			cp := rolledFor(stamp, c.kept)
-			secrets := secretsHolding(ownBundle(cp, stamp, file))
 			asked := 0
 			for _, pass := range []struct {
 				name        string
 				report, now time.Time
-				want        metav1.Condition
 				asks        bool
 				after       time.Duration
 			}{
-				{"the report behind the stamp, within five minutes of it", reported, stamp.Add(time.Minute), c.waiting, false, 4 * time.Minute},
-				{"the report behind the stamp", reported, stamp.Add(time.Hour), c.waiting, false, 0},
-				{"within five minutes of the stamp", stamp, stamp.Add(time.Minute), c.waiting, false, 4 * time.Minute},
-				{"a stamp ahead of the clock", stamp, stamp.Add(-time.Hour), c.waiting, false, 65 * time.Minute},
-				{"the look made", stamp, stamp.Add(time.Hour), boundNow, true, 0},
+				{"the report behind the stamp, within five minutes of it", reported, stamp.Add(time.Minute), false, 4 * time.Minute},
+				{"the report behind the stamp", reported, stamp.Add(time.Hour), false, 0},
+				{"within five minutes of the stamp", stamp, stamp.Add(time.Minute), false, 4 * time.Minute},
+				{"a stamp ahead of the clock", stamp, stamp.Add(-time.Hour), false, 65 * time.Minute},
+				{"the look made", stamp, stamp.Add(time.Hour), true, 0},
 			} {
-				cp.Status.Components.APIServer.ClientTrustReductionTime = &metav1.Time{Time: pass.report}
+				cp := rolledFor(pass.report, c.kept)
+				secrets := secretsHolding(ownBundle(cp, stamp, file))
 				r := looker(pass.now, secrets, secrets)
 				got, look, refused, err := r.access(t.Context(), cp, api.tenantAPI, nil, trustIn(t, r, cp))
 				if err != nil || len(refused) != 0 {
 					t.Errorf("%s: the pass returned %v, %v", pass.name, joined(refused), err)
 				}
-				if !equality.Semantic.DeepEqual(got, pass.want) {
-					t.Errorf("%s: AccessReady is %+v, want %+v", pass.name, got, pass.want)
+				if !equality.Semantic.DeepEqual(got, want) {
+					t.Errorf("%s: AccessReady is %+v, want %+v", pass.name, got, want)
 				}
 				if look.after != pass.after || (look.stamp != nil) != pass.asks {
 					t.Errorf("%s: the pass reports %v and comes back after %s, want a report: %t, and %s", pass.name, look.stamp, look.after, pass.asks, pass.after)
@@ -283,7 +279,6 @@ func TestARefusedLookStaysRefusedWhileALaterStampWaits(t *testing.T) {
 					t.Errorf("%s: the pass asked the tenant's ConfigMap %d times", pass.name, now-asked)
 				}
 				asked = now
-				meta.SetStatusCondition(&cp.Status.Conditions, got)
 			}
 		})
 	}

@@ -83,8 +83,6 @@ type trustLook struct {
 	// stamp is that of the bundle that the file holds, nil where the pass has not found one.
 	stamp   *metav1.Time
 	refused *failure
-	// waits says that the file could not be looked at yet.
-	waits bool
 	// after is when the pass has to come back for the file, zero where the next pass is soon enough.
 	after time.Duration
 }
@@ -101,7 +99,7 @@ func (r *Reconciler) look(ctx context.Context, cp *lodiav1alpha1.ControlPlane, t
 	// A pod of that roll may have started on the old bundle, before the kubelet updated it.
 	left := max(trust.stamp.Add(r.SignerPropagation).Sub(r.Clock.Now()), 0)
 	if !rolled || left > 0 {
-		return trustLook{waits: true, after: left}, nil
+		return trustLook{after: left}, nil
 	}
 	found, err := trust.publish(ctx, tenant)
 	switch {

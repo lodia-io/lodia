@@ -125,10 +125,10 @@ func tenantReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 
 func tenantWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	wake.Clear(c)
-	// Of its own conditions a pass decides by the status and reason of two alone, and keeps or writes back the rest.
+	// Of its own conditions a pass decides by the status of AccessReady and the status and reason of AddonsApplied alone, and keeps or writes back the rest.
 	c.Status.Conditions = wake.Conditions(c, map[string]wake.Part{
 		lodiav1alpha1.ConditionAPIServerReady: wake.Status | wake.ObservedGeneration,
-		lodiav1alpha1.ConditionAccessReady:    wake.Status | wake.Reason,
+		lodiav1alpha1.ConditionAccessReady:    wake.Status,
 		lodiav1alpha1.ConditionAddonsApplied:  wake.Status | wake.Reason,
 	})
 	return c

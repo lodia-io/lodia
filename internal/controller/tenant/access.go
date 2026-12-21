@@ -67,9 +67,6 @@ func (r *Reconciler) access(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		return kept, look, refused, err
 	case !confirmed && len(refused) == 0:
 		return newCondition(cp, kept.Type, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, "the tenant has not confirmed the bindings since its API server became ready; the error is in the log"), look, nil, err
-	case len(refused) == 0 && look.waits && stands && kept.Reason == lodiav1alpha1.ReasonRefused:
-		// Only an answer to the look ends a refusal of it, and the reason does not tell that from the refusal of a binding.
-		return at(kept, cp.Generation), look, nil, nil
 	case len(refused) == 0:
 		return bound, look, nil, err
 	}
