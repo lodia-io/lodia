@@ -1013,11 +1013,6 @@ func condition(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType strin
 
 func expectCondition(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType string, status metav1.ConditionStatus, reason string) {
 	t.Helper()
-	expectConditionAt(t, cp, conditionType, status, reason, cp.Generation)
-}
-
-func expectConditionAt(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType string, status metav1.ConditionStatus, reason string, generation int64) {
-	t.Helper()
 	c := condition(t, cp, conditionType)
 	if c == nil {
 		t.Fatalf("no %s condition", conditionType)
@@ -1025,8 +1020,8 @@ func expectConditionAt(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionTy
 	if c.Status != status || c.Reason != reason {
 		t.Fatalf("%s is %s %s (%s), want %s %s", conditionType, c.Status, c.Reason, c.Message, status, reason)
 	}
-	if c.ObservedGeneration != generation {
-		t.Errorf("%s observed generation %d, want %d", conditionType, c.ObservedGeneration, generation)
+	if c.ObservedGeneration != cp.Generation {
+		t.Errorf("%s observed generation %d, want %d", conditionType, c.ObservedGeneration, cp.Generation)
 	}
 }
 

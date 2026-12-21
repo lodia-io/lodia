@@ -41,7 +41,7 @@ func TestATenantAPIServerStartedFromTheCertificates(t *testing.T) {
 	reconcile(t, r, cp)
 	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 	secrets := secretsOf(t, cp)
-	tenantCfg, admin := tenantFrom(t, secrets)
+	tenantCfg, admin, _ := tenantReading(t, secrets)
 
 	kcmDir := t.TempDir()
 	for key, value := range secrets["dev-controller-manager-kubeconfig"].Data {
@@ -142,13 +142,6 @@ func bindToClusterAdmin(t *testing.T, admin *kubernetes.Clientset, kind, name st
 		review, err := admin.AuthorizationV1().SubjectAccessReviews().Create(t.Context(), &authorizationv1.SubjectAccessReview{Spec: spec}, metav1.CreateOptions{})
 		return err == nil && review.Status.Allowed
 	})
-}
-
-// tenantFrom starts a tenant kube-apiserver from the certificates PKI wrote, and returns its admin's config and client.
-func tenantFrom(t *testing.T, secrets map[string]*corev1.Secret) (*rest.Config, *kubernetes.Clientset) {
-	t.Helper()
-	cfg, admin, _ := tenantReading(t, secrets)
-	return cfg, admin
 }
 
 func tenantReading(t *testing.T, secrets map[string]*corev1.Secret) (*rest.Config, *kubernetes.Clientset, string) {

@@ -230,13 +230,13 @@ func TestADeletedPredecessorWithoutAFinalizerWhoseNameHasASuccessorStopsThePass(
 	}
 }
 
-func holdSecret(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string, owners []metav1.OwnerReference) {
+func holdSecret(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	old := secretsOf(t, cp)[name]
+	old := secretsOf(t, cp)["dev-sa-keys"]
 	if err := k8s.Delete(t.Context(), old); err != nil {
 		t.Fatal(err)
 	}
-	held := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cp.Namespace, Labels: old.Labels, OwnerReferences: owners}, Type: old.Type, Data: old.Data}
+	held := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: old.Name, Namespace: cp.Namespace, Labels: old.Labels, OwnerReferences: []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "other", UID: "other-uid", Controller: new(true)}}}, Type: old.Type, Data: old.Data}
 	if err := k8s.Create(t.Context(), held); err != nil {
 		t.Fatal(err)
 	}

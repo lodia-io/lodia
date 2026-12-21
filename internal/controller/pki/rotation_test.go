@@ -1113,7 +1113,7 @@ func TestWhereThePassReturnsEarlyTheObjectsSayWhy(t *testing.T) {
 	t.Run("blocked", func(t *testing.T) {
 		cp, r, clock := rotatingTenant(t, "rotation-blocked")
 		o := newRotation(t, cp, "rotate", 0)
-		holdSecret(t, cp, "dev-sa-keys", []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "other", UID: "other-uid", Controller: new(true)}})
+		holdSecret(t, cp)
 		pass(t, r, clock, cp)
 		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
 	})
