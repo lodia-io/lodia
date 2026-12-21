@@ -305,7 +305,8 @@ func TestARenewalReachesTheTenantWhateverTheConditionsSay(t *testing.T) {
 		t.Errorf("the ordinary apply ran while the generation is stuck: CoreDNS has %v replicas", replicas)
 	}
 
-	refresh(t, cp)
+	setAPIServerReady(t, cp)
+	applied(t, cp)
 	applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAPIServerReady, map[string]any{"conditions": []any{
 		conditionAt(lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, cp.Generation),
 	}})
