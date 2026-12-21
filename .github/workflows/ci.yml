@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# A commit of main has a group of its own: each is published, so none may cancel another.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     runs-on: ubuntu-24.04
