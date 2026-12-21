@@ -1151,7 +1151,7 @@ func TestARefusalKeepsTheStoresError(t *testing.T) {
 }
 
 func TestAnAnswerWhoseBodyFailedIsQuotedByItsCause(t *testing.T) {
-	const decoding = "deserialization failed, failed to decode response body, XML syntax error on line 1: unexpected EOF"
+	const decoding = "deserialization failed, XML syntax error on line 1: unexpected EOF"
 	for _, c := range []struct {
 		name, body string
 	}{
@@ -1180,7 +1180,7 @@ func TestAnAnswerWhoseBodyFailedIsQuotedByItsCause(t *testing.T) {
 			reset := &net.OpError{Op: "read", Net: "tcp", Source: &net.TCPAddr{IP: net.IPv4(10, 0, 0, 7), Port: port}, Addr: &net.TCPAddr{IP: net.IPv4(52, 216, 1, 9), Port: 443}, Err: os.NewSyscallError("read", syscall.ECONNRESET)}
 			failures[i] = &awshttp.ResponseError{ResponseError: &smithyhttp.ResponseError{
 				Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusOK}},
-				Err:      &smithy.DeserializationError{Err: fmt.Errorf("failed to decode response body, %w", reset)},
+				Err:      &smithy.DeserializationError{Err: reset},
 			}}
 		}
 		if failures[0].Error() == failures[1].Error() {
