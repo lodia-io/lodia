@@ -37,8 +37,8 @@ Decided 2026-12-21.
 
 ## Consequences
 
-- A pass may leave its next step to the event of its own write of a field that its `…Wakes` keeps.
-  Any other work left undone, as after a conflict, ends with an error or a requeue: the event of another write may wake nothing.
+- A pass may leave its next step to the event of an object that it watches, or of a field that its `…Wakes` keeps.
+  Any other work left undone, as after a conflict, ends with an error or a requeue: another write of the `ControlPlane` may wake nothing.
 - A test cannot wake a controller by writing a field that the controller does not read, such as an annotation of its own.
 
 ## Code
