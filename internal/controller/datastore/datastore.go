@@ -53,6 +53,7 @@ import (
 	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/wake"
 )
 
 const (
@@ -115,7 +116,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
-		For(&lodiav1alpha1.ControlPlane{}).
+		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(datastoreWatch)).
 		Owns(r.Druid.StoreObject(), builder.WithPredicates(r.Druid.StoreChanged())).
 		Watches(r.Druid.RolloutObject(), handler.EnqueueRequestsFromMapFunc(r.Druid.ControlPlaneOf), builder.OnlyMetadata).
 		Owns(&networkingv1.NetworkPolicy{}, builder.WithPredicates(etcdPolicy)).
@@ -127,6 +128,42 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 		Watches(&lodiav1alpha1.Backup{}, handler.EnqueueRequestsFromMapFunc(restore.RestoresOf(r.Client))).
 		WatchesRawSource(source.Channel(r.Latches.told, &handler.EnqueueRequestForObject{})).
 		Complete(r)
+}
+
+var datastoreWatch = wake.On(datastoreReads, datastoreWakes)
+
+func datastoreReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	c := wake.Copy(cp, lodiav1alpha1.KeepSnapshotsAnnotation)
+	if target := cp.Status.Target; target != nil {
+		c.Status.Target = &lodiav1alpha1.Target{OperatorRevision: target.OperatorRevision, DatastoreClass: target.DatastoreClass}
+	}
+	if components := cp.Status.Components; components != nil {
+		detected := func(component lodiav1alpha1.ComponentStatus) lodiav1alpha1.ComponentStatus {
+			return lodiav1alpha1.ComponentStatus{MemberRestoreDetectionTime: component.MemberRestoreDetectionTime.DeepCopy()}
+		}
+		c.Status.Components = &lodiav1alpha1.ComponentsStatus{
+			APIServer:         lodiav1alpha1.APIServerStatus{ComponentStatus: detected(components.APIServer.ComponentStatus)},
+			ControllerManager: detected(components.ControllerManager),
+			Scheduler:         detected(components.Scheduler),
+		}
+	}
+	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{lodiav1alpha1.ConditionDatastoreReady: wake.Whole, lodiav1alpha1.ConditionBackupReady: wake.Whole})
+	c.Status.Restore = cp.Status.Restore
+	c.Status.MemberRestore = *cp.Status.MemberRestore.DeepCopy()
+	c.Status.Snapshots = cp.Status.Snapshots
+	c.Status.Datastore = *cp.Status.Datastore.DeepCopy()
+	return c
+}
+
+func datastoreWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	wake.Clear(c, lodiav1alpha1.DatastoreFinalizer)
+	// A pass only writes it back, or compares it to skip a write (applyStatus).
+	c.Status.Datastore = lodiav1alpha1.DatastoreStatus{}
+	c.Status.Conditions = wake.Conditions(c, map[string]wake.Part{
+		lodiav1alpha1.ConditionDatastoreReady: wake.Status | wake.Reason,
+		lodiav1alpha1.ConditionBackupReady:    wake.Status | wake.Reason,
+	})
+	return c
 }
 
 func controlPlaneOf(_ context.Context, secret client.Object) []reconcile.Request {
@@ -187,6 +224,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		return ctrl.Result{}, err
 	}
+	cp = datastoreReads(cp)
 	if ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
 	}
@@ -1093,6 +1131,9 @@ func (r *Reconciler) setFinalizer(ctx context.Context, cp *lodiav1alpha1.Control
 	}
 	err := r.Patch(ctx, cp, patch, client.FieldOwner(FieldManager))
 	r.written.Wrote(cp, err)
+	if err == nil {
+		*cp = *datastoreReads(cp)
+	}
 	return err
 }
 

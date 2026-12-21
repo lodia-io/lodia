@@ -221,9 +221,6 @@ func TestADeletedTenantsSnapshotsGoOnceNothingWritesThere(t *testing.T) {
 				return nil
 			})
 			c.release(t, d)
-			if err := k8s.Patch(t.Context(), getControlPlane(t, d.ns, doomedCP), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"test.lodia.io/nudge":"1"}}}`))); err != nil {
-				t.Fatal(err)
-			}
 			d.gone(t)
 			d.storeCalled(t)
 			if err := gone(k8s.Get(t.Context(), client.ObjectKey{Namespace: d.ns, Name: doomedCP + "-etcd-backup"}, &corev1.Secret{})); err == nil {

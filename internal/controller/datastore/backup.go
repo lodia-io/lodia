@@ -44,6 +44,7 @@ import (
 	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/statusapply"
 	"go.lodia.io/lodia/internal/versions"
+	"go.lodia.io/lodia/internal/wake"
 )
 
 const (
@@ -81,13 +82,36 @@ func (r *BackupReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error
 		Owns(r.Druid.SnapshotTaskObject()).
 		Owns(r.Druid.CopyTaskObject()).
 		Owns(&batchv1.Job{}).
-		Watches(&lodiav1alpha1.ControlPlane{}, handler.EnqueueRequestsFromMapFunc(r.backupsOf)).
+		Watches(&lodiav1alpha1.ControlPlane{}, handler.EnqueueRequestsFromMapFunc(r.backupsOf), builder.WithPredicates(sourceWatch)).
 		Watches(r.Druid.StoreObject(), handler.EnqueueRequestsFromMapFunc(r.backupsOfEtcd), builder.WithPredicates(r.Druid.StoreChanged())).
 		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.restoredKeys), builder.WithPredicates(predicate.NewPredicateFuncs(func(secret client.Object) bool {
 			cp, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
 			return ok && secret.GetName() == lodiav1alpha1.EncryptionConfigSecret.Name(cp)
 		}))).
 		Complete(r)
+}
+
+var sourceWatch = wake.On(sourceReads, sourceWakes)
+
+// sourceReads also holds all that is read of a ControlPlane that restores from a Backup, by live lists.
+func sourceReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	c := wake.Copy(cp)
+	if target := cp.Status.Target; target != nil {
+		c.Status.Target = &lodiav1alpha1.Target{Version: target.Version}
+	}
+	if components := cp.Status.Components; components != nil {
+		c.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{
+			Rendered: lodiav1alpha1.Rendered{Version: components.APIServer.Version},
+		}}}
+	}
+	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{lodiav1alpha1.ConditionDatastoreReady: wake.Status | wake.Reason | wake.ObservedGeneration})
+	c.Status.Restore = cp.Status.Restore
+	return c
+}
+
+func sourceWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	wake.Clear(c)
+	return c
 }
 
 func (r *BackupReconciler) backupsOf(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -276,9 +300,9 @@ func (r *BackupReconciler) source(ctx context.Context, backup *lodiav1alpha1.Bac
 	case err != nil:
 		return src, err
 	}
-	src.cp = cp
-	src.credentials = lodiav1alpha1.EtcdBackupSecret.Name(cp.Name)
-	if src.etcd, err = r.sourceEtcd(ctx, cp); err != nil || src.etcd == nil || src.etcd.Snapshots() == nil {
+	src.cp = sourceReads(cp)
+	src.credentials = lodiav1alpha1.EtcdBackupSecret.Name(src.cp.Name)
+	if src.etcd, err = r.sourceEtcd(ctx, src.cp); err != nil || src.etcd == nil || src.etcd.Snapshots() == nil {
 		return src, err
 	}
 	store := *src.etcd.Snapshots()
