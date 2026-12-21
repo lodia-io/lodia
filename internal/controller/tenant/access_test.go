@@ -10,9 +10,11 @@ import (
 	"testing"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -106,28 +108,41 @@ func TestAPassGivesTheAdministratorsTheirRightsAndRestoresItsOwn(t *testing.T) {
 }
 
 func TestARefusalOfABindingKeepsAccessReadyTrueWhileTheBindingStands(t *testing.T) {
-	const refused = "ClusterRoleBinding lodia:kubelet-api-admins is refused by the tenant's API server; the reason is in Lodia's log"
-	cp, admin, r := boundTenant(t, "tenant-access-refused")
-	served := cp.Generation
-	policy := refuseBinding(t, admin, "lodia:kubelet-api-admins", admissionregistrationv1.Create, admissionregistrationv1.Update)
-	setReplicas(t, cp, 3)
-	setAPIServerReady(t, cp)
-	if err := passWith(t, r, cp); err == nil {
-		t.Fatal("a pass whose binding the tenant refused succeeded")
-	}
-	expectAccessRefused(t, cp, metav1.ConditionTrue, allBound+"; "+refused, served)
+	reads := authorizationv1.ResourceAttributes{Verb: "get", Group: rbacv1.GroupName, Resource: "clusterrolebindings"}
+	for _, c := range []struct{ namespace, binding string }{
+		{"tenant-access-refused", "lodia:kubelet-api-admins"},
+		{"tenant-access-refused-operator", "lodia:operator"},
+	} {
+		t.Run(c.binding, func(t *testing.T) {
+			refused := "ClusterRoleBinding " + c.binding + " is refused by the tenant's API server; the reason is in Lodia's log"
+			cp, admin, r := boundTenant(t, c.namespace)
+			served := cp.Generation
+			policy := refuseBinding(t, admin, c.binding, admissionregistrationv1.Create, admissionregistrationv1.Update)
+			setReplicas(t, cp, 3)
+			setAPIServerReady(t, cp)
+			if err := passWith(t, r, cp); err == nil {
+				t.Fatal("a pass whose binding the tenant refused succeeded")
+			}
+			expectAccessRefused(t, cp, metav1.ConditionTrue, allBound+"; "+refused, served)
 
-	deleteBinding(t, admin, "lodia:kubelet-api-admins")
-	if err := passWith(t, r, cp); err == nil {
-		t.Fatal("a pass whose binding the tenant refused succeeded")
-	}
-	expectAccessRefused(t, cp, metav1.ConditionFalse, refused, cp.Generation)
+			deleteBinding(t, admin, c.binding)
+			expectOperator(t, admin, reads, c.binding != "lodia:operator")
+			if err := passWith(t, r, cp); err == nil {
+				t.Fatal("a pass whose binding the tenant refused succeeded")
+			}
+			expectAccessRefused(t, cp, metav1.ConditionFalse, refused, cp.Generation)
+			expectAt(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, served)
+			if replicas := get(t, admin, &appsv1.Deployment{}, "kube-system", "coredns").Spec.Replicas; replicas == nil || *replicas != 2 {
+				t.Errorf("CoreDNS has %v replicas while the binding is refused and missing, want the 2 from before the edit", ptr.Deref(replicas, 0))
+			}
 
-	if err := admin.Delete(t.Context(), policy); err != nil {
-		t.Fatal(err)
+			if err := admin.Delete(t.Context(), policy); err != nil {
+				t.Fatal(err)
+			}
+			testenv.Eventually(t, func() error { return passWith(t, r, cp) })
+			expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
+		})
 	}
-	testenv.Eventually(t, func() error { return passWith(t, r, cp) })
-	expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
 }
 
 func TestATenantsWebhookThatRefusesTheBindingsIsNamedByAccessReady(t *testing.T) {
