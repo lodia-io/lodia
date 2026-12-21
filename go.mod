@@ -11,7 +11,7 @@ require (
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/distribution/reference v0.6.0
 	github.com/fsnotify/fsnotify v1.10.1
-	github.com/gardener/etcd-druid/api v0.39.2
+	github.com/gardener/etcd-druid/api v0.40.1
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-logr/logr v1.4.4
 	github.com/google/go-cmp v0.7.0

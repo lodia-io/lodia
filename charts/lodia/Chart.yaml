@@ -28,6 +28,6 @@ annotations:
 dependencies:
   - name: etcd-druid
     alias: etcdDruid
-    version: v0.39.2
+    version: v0.40.1
     repository: oci://europe-docker.pkg.dev/gardener-project/releases/charts/gardener
     condition: etcdDruid.enabled
