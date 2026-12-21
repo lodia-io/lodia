@@ -258,10 +258,12 @@ func TestAPromotionThatKeepsNothingWithItsBundleWriteRefusedIsCompletedOnlyOnceT
 	}
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
 	reportTrustLost(t, cp)
+	ended := clock.Now().UTC().Truncate(time.Second).Add(time.Minute)
+	clock.SetTime(ended)
 	reconcileOnce(t, r, cp)
 	fresh := expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
-	if fresh.Status.CompletionTime == nil || !fresh.Status.CompletionTime.After(fresh.Status.StartTime.Time) {
-		t.Errorf("completionTime is %v, want after startTime %v", fresh.Status.CompletionTime, fresh.Status.StartTime)
+	if fresh.Status.CompletionTime == nil || !fresh.Status.CompletionTime.Time.Equal(ended) {
+		t.Errorf("completionTime is %v, want the time of the pass after Tenant's report, %s", fresh.Status.CompletionTime, ended)
 	}
 }
 
