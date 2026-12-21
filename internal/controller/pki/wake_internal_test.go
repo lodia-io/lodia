@@ -48,5 +48,5 @@ func TestAComponentCredentialWakesForWhatItReads(t *testing.T) {
 		defer queue.ShutDown()
 		events.Update(context.Background(), e, queue)
 		return queue.Len() > 0
-	}}, "metadata.uid", "metadata.generation", "status.conditions[AccessReady].status")
+	}}, "metadata.uid", "metadata.generation", "status.conditions[AccessReady].status[False→True]", "status.conditions[AccessReady].status[Unknown→True]")
 }

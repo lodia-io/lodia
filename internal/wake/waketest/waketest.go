@@ -5,10 +5,10 @@
 package waketest
 
 import (
-	"fmt"
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +25,6 @@ var (
 	timeType        = reflect.TypeFor[metav1.Time]()
 	quantityType    = reflect.TypeFor[resource.Quantity]()
 	typeMetaType    = reflect.TypeFor[metav1.TypeMeta]()
-	statusType      = reflect.TypeFor[metav1.ConditionStatus]()
 	conditionStruct = reflect.TypeFor[metav1.Condition]()
 	plainKey        = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	start           = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
@@ -80,17 +79,21 @@ func Wakes(t *testing.T, p predicate.Predicate, want ...string) {
 	}
 	named := map[string]bool{}
 	for i := range len(leaves(Full())) {
-		changed := Full()
-		leaf := leaves(changed)[i]
+		before, after := Full(), Full()
+		from, leaf := leaves(before)[i], leaves(after)[i]
+		if leaf.prepare != nil {
+			from.prepare()
+			leaf.prepare()
+		}
 		leaf.change()
-		changed.ResourceVersion = "2"
+		after.ResourceVersion = "2"
 		wanted := false
 		for _, w := range want {
 			if leaf.path == w || strings.HasPrefix(leaf.path, w+".") || strings.HasPrefix(leaf.path, w+"[") {
 				named[w], wanted = true, true
 			}
 		}
-		if woke := p.Update(event.UpdateEvent{ObjectOld: Full(), ObjectNew: changed}); woke != wanted {
+		if woke := p.Update(event.UpdateEvent{ObjectOld: before, ObjectNew: after}); woke != wanted {
 			t.Errorf("a change of %s wakes it: %t, want %t", leaf.path, woke, wanted)
 		}
 	}
@@ -101,9 +104,10 @@ func Wakes(t *testing.T, p predicate.Predicate, want ...string) {
 	}
 }
 
+// leaf is one change of after; prepare, where it is set, is made to before and after first.
 type leaf struct {
-	path   string
-	change func()
+	path            string
+	prepare, change func()
 }
 
 func leaves(cp *lodiav1alpha1.ControlPlane) []leaf {
@@ -118,8 +122,10 @@ func walk(v reflect.Value, path string, out *[]leaf) {
 	}
 	switch v.Type() {
 	case timeType, quantityType:
-		*out = append(*out, leaf{path, func() { v.Set(changed(v)) }})
+		*out = append(*out, leaf{path: path, change: func() { v.Set(changed(v)) }})
 		return
+	case conditionStruct:
+		condition(v.Addr().Interface().(*metav1.Condition), path, out)
 	}
 	switch v.Kind() {
 	case reflect.Pointer:
@@ -132,7 +138,7 @@ func walk(v reflect.Value, path string, out *[]leaf) {
 			case !f.IsExported() || f.Type == typeMetaType || name == "-":
 			case inline:
 				walk(v.Field(i), path, out)
-			case v.Type() == conditionStruct && name == "type":
+			case v.Type() == conditionStruct && slices.Contains([]string{"type", "status", "observedGeneration"}, name):
 			default:
 				walk(v.Field(i), join(path, name), out)
 			}
@@ -151,10 +157,24 @@ func walk(v reflect.Value, path string, out *[]leaf) {
 			} else {
 				key = "[" + key + "]"
 			}
-			*out = append(*out, leaf{path + key, func() { v.SetMapIndex(k, changed(v.MapIndex(k))) }})
+			*out = append(*out, leaf{path: path + key, change: func() { v.SetMapIndex(k, changed(v.MapIndex(k))) }})
 		}
 	default:
-		*out = append(*out, leaf{path, func() { v.Set(changed(v)) }})
+		*out = append(*out, leaf{path: path, change: func() { v.Set(changed(v)) }})
+	}
+}
+
+// condition changes a condition's status from each value to each other, named as status[False→True], and its observedGeneration at each status, as observedGeneration[True].
+func condition(c *metav1.Condition, path string, out *[]leaf) {
+	statuses := []metav1.ConditionStatus{metav1.ConditionTrue, metav1.ConditionFalse, metav1.ConditionUnknown}
+	for _, from := range statuses {
+		at := func() { c.Status = from }
+		for _, to := range statuses {
+			if to != from {
+				*out = append(*out, leaf{path: path + ".status[" + string(from) + "→" + string(to) + "]", prepare: at, change: func() { c.Status = to }})
+			}
+		}
+		*out = append(*out, leaf{path: path + ".observedGeneration[" + string(from) + "]", prepare: at, change: func() { c.ObservedGeneration++ }})
 	}
 }
 
@@ -185,7 +205,7 @@ func element(list reflect.Value, i int) string {
 			return name.String()
 		}
 	}
-	return fmt.Sprint(i)
+	return strconv.Itoa(i)
 }
 
 func changed(v reflect.Value) reflect.Value {
@@ -196,11 +216,6 @@ func changed(v reflect.Value) reflect.Value {
 		q := v.Interface().(resource.Quantity)
 		q.Add(resource.MustParse("1"))
 		return reflect.ValueOf(q)
-	case statusType:
-		if v.String() == string(metav1.ConditionTrue) {
-			return reflect.ValueOf(metav1.ConditionFalse)
-		}
-		return reflect.ValueOf(metav1.ConditionTrue)
 	}
 	out := reflect.New(v.Type()).Elem()
 	switch v.Kind() {
