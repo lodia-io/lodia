@@ -1,0 +1,44 @@
+# A controller wakes only for what it reads of its ControlPlane
+
+Decided 2026-12-21.
+
+## Decision
+
+- **Each controller of a `ControlPlane` but Lifecycle reads it through a copy of its own.**
+  Its pass makes the copy right after the cached read, and works on it alone, its checks and its writes of `status` included.
+  The copy holds the metadata that a pass reads, the whole spec, and of `status` only what the controller reads.
+  A field that the copy forgets reads as its zero value, so a test that sets it fails, not a tenant.
+- **Its watch wakes it for an update only where two copies differ once cleared.**
+  Clearing takes out the `resourceVersion`, the `creationTimestamp`, every finalizer but the Datastore's own in its copy, and each condition's message and `lastTransitionTime`.
+  It also takes out the controller's own fields that its next pass only writes back, or compares to skip a write.
+  An own field that decides the next pass wakes it, even where that pass then does nothing new: that costs less than a guard no test can hold.
+- **An update that keeps the `resourceVersion` wakes these watches:** it is the cache's resync, every 10 hours ([controller-runtime](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/cache/cache.go#L94-L128)).
+- The `KubeconfigRequest`s that name a `ControlPlane`, and the Backup reconciler, filter the watch that maps it by the copy of what they read.
+  componentcredential keeps its handler, and wakes every credential for a new UID as for a new generation.
+  Workloads' `replacements` wake only for a deletion and a new UID.
+- **Of `status`, Health wakes only for its endpoint's API server and for whether `AccessReady` is True, and its nodes for the latter alone.**
+  Health counts a failed probe once a pass, so the rest of what it reads waits for its `Period`, and its nodes see `status.kubernetes.version` at theirs.
+- **Lifecycle has no filter:** it reads nearly everything, and a pass that changes nothing sends nothing.
+
+## Why
+
+- Unfiltered, every write of a `ControlPlane` by any controller wakes PKI, the Datastore, Workloads and rehearsal.
+  Each of their passes lists or applies objects: PKI lists the tenant's Secrets, and the Datastore applies its NetworkPolicies and the `Etcd`.
+- A filter built from the copy cannot miss a field that the pass decides by: a field the copy forgets is zero in the pass too.
+
+## Rejected
+
+- **A list of fields in a predicate, apart from the copy that the pass reads:** Tenant's missed its own `status.addons`, and none compared the UID.
+  A field it misses can stop a tenant until the resync, 10 hours later.
+- **A filter for Lifecycle:** it reads nearly every field, so the filter would let nearly every update through, and could still miss one.
+
+## Consequences
+
+- A test cannot wake a controller by writing a field that the controller does not read, such as an annotation of its own.
+
+## Code
+
+- `internal/wake` — the common part of each copy, what clearing takes out of every one, and the predicate.
+- `internal/wake/waketest` — changes one field of a full `ControlPlane` at a time, and says which ones wake a watch.
+- `…Reads` and `…Wakes` beside each controller's `SetupWithManager`, and its test in `wake_internal_test.go`.
+- `.claude/rules/watches.md` — the rule for whoever adds a read of the `ControlPlane`.
