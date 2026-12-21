@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -54,6 +55,12 @@ const (
 	applyTimeout    = 30 * time.Second
 )
 
+// noAccess is the addons' wait for the access, whatever AccessReady says of it.
+const noAccess = "AccessReady is not True for this generation"
+
+// owned are the conditions that Tenant writes.
+var owned = []string{lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ConditionAddonsAvailable}
+
 type Reconciler struct {
 	client.Client
 	// Reader reads past the cache.
@@ -61,6 +68,7 @@ type Reconciler struct {
 	// Secrets reads copies (internal/secretcache), since the cache drops the data.
 	Secrets     client.Reader
 	Events      events.EventRecorder
+	Clock       clock.PassiveClock
 	ApplyPeriod time.Duration
 	ExecImage   string
 	// Revision is the running operator's.
@@ -102,7 +110,8 @@ func tenantReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	c.Status.Endpoint = cp.Status.Endpoint
 	c.Status.Addons = cp.Status.Addons.DeepCopy()
 	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{
-		lodiav1alpha1.ConditionAccessReady:     wake.Status | wake.ObservedGeneration,
+		lodiav1alpha1.ConditionAPIServerReady:  wake.Status | wake.ObservedGeneration,
+		lodiav1alpha1.ConditionAccessReady:     wake.Whole,
 		lodiav1alpha1.ConditionAddonsApplied:   wake.Whole,
 		lodiav1alpha1.ConditionAddonsAvailable: wake.Whole,
 	})
@@ -111,10 +120,11 @@ func tenantReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 
 func tenantWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	wake.Clear(c)
-	// Of its own conditions a pass decides by AddonsApplied's status and reason alone, and keeps or writes back the rest.
+	// Of its own conditions a pass decides by the status and reason of two alone, and keeps or writes back the rest.
 	c.Status.Conditions = wake.Conditions(c, map[string]wake.Part{
-		lodiav1alpha1.ConditionAccessReady:   wake.Status | wake.ObservedGeneration,
-		lodiav1alpha1.ConditionAddonsApplied: wake.Status | wake.Reason,
+		lodiav1alpha1.ConditionAPIServerReady: wake.Status | wake.ObservedGeneration,
+		lodiav1alpha1.ConditionAccessReady:    wake.Status | wake.Reason,
+		lodiav1alpha1.ConditionAddonsApplied:  wake.Status | wake.Reason,
 	})
 	return c
 }
@@ -147,14 +157,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if !usable {
 		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
-	applied, available := previous(cp, lodiav1alpha1.ConditionAddonsApplied), previous(cp, lodiav1alpha1.ConditionAddonsAvailable)
-	if meta.FindStatusCondition(cp.Status.Conditions, applied.Type) == nil || meta.FindStatusCondition(cp.Status.Conditions, available.Type) == nil {
-		if err := r.applyStatus(ctx, cp, cp.Status.Addons, applied, available); err != nil {
+	if slices.ContainsFunc(owned, func(c string) bool { return meta.FindStatusCondition(cp.Status.Conditions, c) == nil }) {
+		if err := r.applyStatus(ctx, cp, cp.Status.Addons); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
-	if !statusapply.TrueAt(cp, lodiav1alpha1.ConditionAccessReady) {
-		if err := r.wait(ctx, cp, lodiav1alpha1.ReasonWaitingForAccess, "AccessReady is not True for this generation"); err != nil {
+	if !statusapply.TrueAt(cp, lodiav1alpha1.ConditionAPIServerReady) {
+		access := accessWaits(cp, lodiav1alpha1.ReasonWaitingForAPIServer, "APIServerReady is not True for this generation")
+		if err := r.wait(ctx, cp, lodiav1alpha1.ReasonWaitingForAccess, noAccess, access); err != nil {
 			return ctrl.Result{}, err
 		}
 		if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
@@ -167,13 +177,43 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 	if unusable != "" {
-		if err := r.wait(ctx, cp, lodiav1alpha1.ReasonWaitingForAccess, unusable); err != nil {
+		access := previous(cp, lodiav1alpha1.ConditionAccessReady)
+		if access.Status != metav1.ConditionTrue {
+			access = accessWaits(cp, lodiav1alpha1.ReasonWaitingForCertificates, unusable)
+		}
+		if err := r.wait(ctx, cp, lodiav1alpha1.ReasonWaitingForAccess, unusable, access); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{RequeueAfter: min(waitPeriod, r.ApplyPeriod)}, nil
 	}
+	tenant, err := r.reach(client.ObjectKeyFromObject(cp), kubeconfig, applyTimeout)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	access, refused, unanswered := r.access(ctx, cp, tenant, kubeconfig)
+	// Before the addons, since Health and the components' credentials wait for it.
+	err = r.applyStatus(ctx, cp, cp.Status.Addons, access)
+	var result ctrl.Result
+	switch {
+	case err != nil:
+		err = errors.Join(unanswered, err)
+	case unanswered == nil && !statusapply.TrueAt(cp, lodiav1alpha1.ConditionAccessReady):
+		err = r.wait(ctx, cp, lodiav1alpha1.ReasonWaitingForAccess, noAccess)
+	default:
+		result, err = r.addons(ctx, cp, tenant, clusterCA, tunnelClient, unanswered)
+	}
+	if err := errors.Join(joined(refused), err); err != nil {
+		return ctrl.Result{}, err
+	}
+	return result, nil
+}
+
+// addons brings the addons to the tenant.
+// After a request without an answer, unanswered, it sends nothing more, and reports as if its own first request had got none.
+func (r *Reconciler) addons(ctx context.Context, cp *lodiav1alpha1.ControlPlane, tenant tenantAPI, clusterCA []byte, tunnelClient *corev1.Secret, unanswered error) (ctrl.Result, error) {
+	applied, available := previous(cp, lodiav1alpha1.ConditionAddonsApplied), previous(cp, lodiav1alpha1.ConditionAddonsAvailable)
 	if reason, message := waitsFor(cp); message != "" {
-		return ctrl.Result{}, r.wait(ctx, cp, reason, message)
+		return ctrl.Result{}, errors.Join(unanswered, r.wait(ctx, cp, reason, message))
 	}
 	held := cp.Status.Target.OperatorRevision != r.Revision
 	v, outside, err := newValues(cp, clusterCA)
@@ -181,7 +221,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 	if outside != "" && !held {
-		return ctrl.Result{}, r.wait(ctx, cp, lodiav1alpha1.ReasonWaitingForTarget, outside)
+		return ctrl.Result{}, errors.Join(unanswered, r.wait(ctx, cp, lodiav1alpha1.ReasonWaitingForTarget, outside))
 	}
 	var objects []*unstructured.Unstructured
 	if outside == "" {
@@ -190,15 +230,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 	}
-	tenant, err := r.reach(client.ObjectKeyFromObject(cp), kubeconfig, applyTimeout)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
 	if held {
+		if unanswered != nil {
+			return ctrl.Result{}, unanswered
+		}
 		return r.hold(ctx, cp, tenant, objects, applied, available)
 	}
 
-	others, refused, written, applyErr := applyInventory(ctx, tenant, objects)
+	var others []foreignObject
+	var refused []*failure
+	var written []entry
+	applyErr := unanswered
+	if applyErr == nil {
+		others, refused, written, applyErr = applyInventory(ctx, tenant, objects)
+	}
 	var rolled metav1.Condition
 	var rolloutErr error
 	_, _, answered := outcome(applyErr)
@@ -415,15 +460,21 @@ func outcome(err error) (string, string, bool) {
 	return lodiav1alpha1.ReasonApplying, "the tenant's API server does not answer; the error is in Lodia's log", false
 }
 
-// wait leaves a condition alone that describes an earlier generation.
+// wait is the addons'. It leaves a condition alone that describes an earlier generation.
 // Tenant has not acted on this one, and a held pass writes True over a wait, at the generation that the wait names.
-func (r *Reconciler) wait(ctx context.Context, cp *lodiav1alpha1.ControlPlane, reason, message string) error {
-	conditions := make([]metav1.Condition, 0, 2)
+// It writes access with them, where that waits, too.
+func (r *Reconciler) wait(ctx context.Context, cp *lodiav1alpha1.ControlPlane, reason, message string, access ...metav1.Condition) error {
+	conditions := access
 	for _, conditionType := range []string{lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ConditionAddonsAvailable} {
 		c := previous(cp, conditionType)
 		conditions = append(conditions, statusapply.Wait(cp, &c, waiting(c, newCondition(cp, conditionType, metav1.ConditionFalse, reason, message))))
 	}
 	return r.applyStatus(ctx, cp, cp.Status.Addons, conditions...)
+}
+
+func accessWaits(cp *lodiav1alpha1.ControlPlane, reason, message string) metav1.Condition {
+	c := previous(cp, lodiav1alpha1.ConditionAccessReady)
+	return statusapply.Wait(cp, &c, newCondition(cp, c.Type, metav1.ConditionFalse, reason, message))
 }
 
 // waiting keeps an AddonsApplied that reports a refusal or an unfinished apply: a lost access undoes neither, and a held pass would write True over a wait.
@@ -481,7 +532,7 @@ func keptApart(obj *corev1.Secret, cp *lodiav1alpha1.ControlPlane) string {
 	if ref := ownership.ControlledElsewhere(obj, cp); ref != nil {
 		return fmt.Sprintf("Secret %s is kept by %s %s with UID %s", obj.Name, ref.Kind, ref.Name, ref.UID)
 	}
-	// AccessReady does not say so: PKI grants access with a Secret that it has not adopted, and a restore adopts none.
+	// It is not PKI's until PKI has adopted it, and a restored ControlPlane adopts none.
 	if !metav1.IsControlledBy(obj, cp) {
 		return fmt.Sprintf("Secret %s is not controlled by this ControlPlane", obj.Name)
 	}
@@ -525,12 +576,16 @@ func (r *Reconciler) applyTunnelClient(ctx context.Context, key types.Namespaced
 func (r *Reconciler) reach(key types.NamespacedName, kubeconfig []byte, timeout time.Duration) (tenantAPI, error) {
 	r.mu.Lock()
 	if r.clients == nil {
-		r.clients = tenantclient.NewClients(tenantclient.Options{Connections: 1, Timeout: deliveryTimeout, Dial: r.Dial})
+		r.clients = tenantclient.NewClients(r.options())
 	}
 	clients := r.clients
 	r.mu.Unlock()
 	c, err := clients.Of(key, kubeconfig)
 	return tenantAPI{client: c, timeout: timeout}, err
+}
+
+func (r *Reconciler) options() tenantclient.Options {
+	return tenantclient.Options{Connections: 1, Timeout: deliveryTimeout, Dial: r.Dial}
 }
 
 func (r *Reconciler) forget(key types.NamespacedName) {
@@ -599,8 +654,13 @@ func newCondition(cp *lodiav1alpha1.ControlPlane, conditionType string, status m
 	return metav1.Condition{Type: conditionType, Status: status, Reason: reason, Message: message, ObservedGeneration: cp.Generation}
 }
 
-// applyStatus needs both conditions and addons each time: an apply that leaves one out removes it.
+// applyStatus writes back each condition of Tenant's that the caller leaves out, since an apply that leaves one out removes it.
 // A path that changes no addons passes cp's.
 func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlPlane, addons *lodiav1alpha1.AddonsStatus, conditions ...metav1.Condition) error {
+	for _, conditionType := range owned {
+		if meta.FindStatusCondition(conditions, conditionType) == nil {
+			conditions = append(conditions, previous(cp, conditionType))
+		}
+	}
 	return statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}.ApplyInto(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions, Addons: addons}, !equality.Semantic.DeepEqual(cp.Status.Addons, addons))
 }

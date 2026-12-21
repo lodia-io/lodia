@@ -24,6 +24,7 @@ import (
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/jsonscan"
+	"go.lodia.io/lodia/internal/statusapply"
 	"go.lodia.io/lodia/internal/tenantclient"
 )
 
@@ -36,48 +37,50 @@ const (
 )
 
 // trust makes the third step of docs/decisions/trust-ends-with-a-restart.md.
-// It returns the tenant's refusal, false where the tenant gave no answer, and whether the step has to wait.
-func (r *Reconciler) trust(ctx context.Context, t *tenant) (string, bool, bool, error) {
+func (r *Reconciler) trust(ctx context.Context, t *tenant) error {
+	if !statusapply.TrueAt(t.cp, lodiav1alpha1.ConditionAPIServerReady) || t.existing[t.secret(lodiav1alpha1.LodiaKubeconfigSecret)] == nil {
+		return nil
+	}
 	name := t.secret(lodiav1alpha1.ClientCASecret)
 	bundle := t.existing[name]
-	stamp, owed, restoreWaits := t.trustOwed(bundle)
+	stamp, owed := t.trustOwed(bundle)
 	if !owed {
-		return "", true, restoreWaits, nil
+		return nil
 	}
 	// An older pod would put back what the bundle has dropped.
 	if c := t.cp.Status.Components; c == nil || c.APIServer.ClientTrustReductionTime == nil || c.APIServer.ClientTrustReductionTime.Time.Before(stamp) {
 		t.check = "the API server rolls for the bundle's stamp " + stamp.UTC().Format(time.RFC3339) + ", which status.components.apiServer.clientTrustReductionTime reports once no older pod is left"
-		return "", true, true, nil
+		return nil
 	}
 	// A pod of that roll may have started on the old bundle, before the kubelet updated it.
 	if due := stamp.Add(r.SignerPropagation); t.now.Before(due) {
 		t.wakeAt(due)
 		t.check = "the tenant's " + metav1.NamespaceSystem + "/" + trustConfigMap + " is checked at " + due.UTC().Format(time.RFC3339)
-		return "", true, true, nil
+		return nil
 	}
 	encoded := data(bundle, lodiav1alpha1.CACertKey)
 	trusted := certificatesOf(encoded)
 	if len(trusted) == 0 {
-		return "", true, false, nil
+		return nil
 	}
 	refused, missing, err := r.publish(ctx, t, trusted)
 	switch {
 	case refused != "":
 		t.check = "the tenant refuses the check of its " + metav1.NamespaceSystem + "/" + trustConfigMap + ": " + refused
-		return refused, true, false, err
+		return err
 	case err != nil:
 		t.check = "the tenant has not answered the check of its " + metav1.NamespaceSystem + "/" + trustConfigMap + "; the error is in the log"
-		return "", false, false, err
+		return err
 	case missing:
 		t.check = "the tenant's " + metav1.NamespaceSystem + "/" + trustConfigMap + " is missing; kube-apiserver writes it again, and PKI checks it then"
-		return "", true, false, nil
+		return nil
 	}
 	annotations := map[string]string{
 		lodiav1alpha1.ClientTrustReductionTimeAnnotation: bundle.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation],
 		lodiav1alpha1.ClientTrustPublishedTimeAnnotation: t.now.UTC().Format(time.RFC3339),
 	}
 	r.applySecret(ctx, t, name, corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: encoded}, nil, annotations, false)
-	return "", true, false, nil
+	return nil
 }
 
 // publish patches client-ca-file alone and never deletes the ConfigMap, without which its readers keep the trust that they loaded last
@@ -88,7 +91,7 @@ func (r *Reconciler) publish(ctx context.Context, t *tenant, trusted []*x509.Cer
 	if err != nil {
 		return "", false, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, bindTimeout)
+	ctx, cancel := context.WithTimeout(ctx, trustTimeout)
 	defer cancel()
 	body, err := operator.Do(ctx, operator.Get().Prefix("api", "v1").Namespace(metav1.NamespaceSystem).Resource("configmaps").Name(trustConfigMap))
 	if err == nil && !holdsExactly(body, trusted) {
@@ -124,23 +127,21 @@ func certificatesOf(encoded []byte) []*x509.Certificate {
 
 // trustOwed says for which stamp the tenant's ConfigMap has to be written, and whether it has to be.
 // A member restored from its snapshots has lost PKI's write, which is owed again once the API server has rolled for the restore.
-// Until then the last result is true.
-func (t *tenant) trustOwed(bundle *corev1.Secret) (time.Time, bool, bool) {
+func (t *tenant) trustOwed(bundle *corev1.Secret) (time.Time, bool) {
 	if bundle == nil {
-		return time.Time{}, false, false
+		return time.Time{}, false
 	}
 	stamp, err := time.Parse(time.RFC3339, bundle.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation])
 	if err != nil {
-		return time.Time{}, false, false
+		return time.Time{}, false
 	}
 	published, err := time.Parse(time.RFC3339, bundle.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation])
 	if err != nil || !published.After(stamp) {
-		return stamp, true, false
+		return stamp, true
 	}
 	restore, components := t.cp.Status.MemberRestore.DetectionTime, t.cp.Status.Components
 	rolled := components != nil && components.APIServer.MemberRestoreDetectionTime != nil && !components.APIServer.MemberRestoreDetectionTime.Before(&restore)
-	later := !restore.IsZero() && published.Before(restore.Time)
-	return stamp, later && rolled, later && !rolled
+	return stamp, rolled && !restore.IsZero() && published.Before(restore.Time)
 }
 
 // holdsExactly reads client-ca-file as kube-apiserver does, the CERTIFICATE blocks without headers.

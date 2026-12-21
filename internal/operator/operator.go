@@ -241,7 +241,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 		},
 		sampler:   &datastore.SampleReconciler{Cache: mgr.GetCache(), Reader: mgr.GetAPIReader(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
 		lifecycle: newLifecycle(mgr.GetClient(), mgr.GetAPIReader(), in.Config, revision),
-		tenant:    &tenant.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: secrets, ApplyPeriod: 10 * time.Minute, ExecImage: in.ExecImage, Revision: revision, Dial: in.Dial},
+		tenant:    &tenant.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: secrets, Clock: clock.RealClock{}, ApplyPeriod: 10 * time.Minute, ExecImage: in.ExecImage, Revision: revision, Dial: in.Dial},
 		health:    newHealth(mgr.GetClient(), mgr.GetAPIReader(), secrets, in.Config.Health),
 		nodes:     newNodes(mgr.GetClient(), mgr.GetAPIReader(), secrets, in.Config.Health),
 		workloads: &workloads.Reconciler{

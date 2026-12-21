@@ -117,7 +117,6 @@ func TestALoadBalancerControlPlaneWaitsForItsEndpoint(t *testing.T) {
 		c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady)
 		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == lodiav1alpha1.ReasonWaitingForEndpoint
 	})
-	expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer)
 	secrets := secretsOf(t, cp)
 	for _, name := range []string{"dev-apiserver-serving", "dev-konnectivity-server"} {
 		if secrets[name] != nil {
@@ -710,7 +709,7 @@ func TestTheFirstVisitWritesUnknown(t *testing.T) {
 	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil {
 		t.Fatal("a pass with a failing reader succeeded")
 	}
-	for _, conditionType := range []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable, lodiav1alpha1.ConditionAccessReady} {
+	for _, conditionType := range []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable} {
 		expectCondition(t, cp, conditionType, metav1.ConditionUnknown, lodiav1alpha1.ReasonReconciling)
 	}
 	r.Reader = apiReader
@@ -756,7 +755,7 @@ func TestAConditionsTransitionIsThePasssClock(t *testing.T) {
 	r.Clock = clocktesting.NewFakePassiveClock(start)
 	cp := controlPlane(t, "pki-transition-clock")
 	reconcileOnce(t, r, cp)
-	for _, conditionType := range []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable, lodiav1alpha1.ConditionAccessReady} {
+	for _, conditionType := range []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable} {
 		c := meta.FindStatusCondition(freshControlPlane(t, cp).Status.Conditions, conditionType)
 		if c == nil || !c.LastTransitionTime.Time.Equal(start) {
 			t.Errorf("%s is %+v, want lastTransitionTime %s", conditionType, c, start)

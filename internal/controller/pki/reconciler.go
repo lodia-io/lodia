@@ -32,6 +32,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/statusapply"
 	"go.lodia.io/lodia/internal/tenantclient"
@@ -107,7 +108,6 @@ func pkiReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 		lodiav1alpha1.ConditionAPIServerReady:       wake.Status | wake.ObservedGeneration,
 		lodiav1alpha1.ConditionCertificatesReady:    wake.Whole,
 		lodiav1alpha1.ConditionCAValidityAcceptable: wake.Whole,
-		lodiav1alpha1.ConditionAccessReady:          wake.Whole,
 	})
 	return c
 }
@@ -116,11 +116,7 @@ func pkiWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	wake.Clear(c)
 	// A pass only writes back what it read of these, or compares it to skip a write (applyStatus, previous).
 	c.Status.CertificatesNotAfter = nil
-	// AccessReady's status decides whether a pass reads the tenant's bindings (access).
-	c.Status.Conditions = wake.Conditions(c, map[string]wake.Part{
-		lodiav1alpha1.ConditionAPIServerReady: wake.Status | wake.ObservedGeneration,
-		lodiav1alpha1.ConditionAccessReady:    wake.Status,
-	})
+	c.Status.Conditions = wake.Conditions(c, map[string]wake.Part{lodiav1alpha1.ConditionAPIServerReady: wake.Status | wake.ObservedGeneration})
 	return c
 }
 
@@ -164,7 +160,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	// Everything in the pass is issued and verified at this one time.
 	now := r.Clock.Now()
-	owned := []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable, lodiav1alpha1.ConditionAccessReady}
+	owned := []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable}
 	if slices.ContainsFunc(owned, func(c string) bool { return meta.FindStatusCondition(cp.Status.Conditions, c) == nil }) {
 		conditions := make([]metav1.Condition, 0, len(owned))
 		for _, c := range owned {
@@ -183,7 +179,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if len(t.foreign) == 0 {
 			blocked = t.secretsExist()
 		}
-		if err := r.applyStatus(ctx, cp, now, cp.Status.CertificatesNotAfter, blocked, previous(cp, lodiav1alpha1.ConditionCAValidityAcceptable), previous(cp, lodiav1alpha1.ConditionAccessReady)); err != nil {
+		if err := r.applyStatus(ctx, cp, now, cp.Status.CertificatesNotAfter, blocked, previous(cp, lodiav1alpha1.ConditionCAValidityAcceptable)); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{RequeueAfter: t.foreignRequeue()}, r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonWaitingForCertificates, "PKI writes none of ControlPlane "+cp.Name+"'s Secrets: CertificatesReady is "+blocked.Reason)
@@ -206,11 +202,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if !read {
 		validity = previous(cp, lodiav1alpha1.ConditionCAValidityAcceptable)
 	}
-	access, bindErr := r.access(ctx, t)
-	if err := r.applyStatus(ctx, cp, now, t.notAfter(), certificates, validity, access); err != nil {
+	trustErr := r.trust(ctx, t)
+	if err := r.applyStatus(ctx, cp, now, t.notAfter(), certificates, validity); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := errors.Join(t.writeErr, bindErr, r.reportRotations(ctx, t)); err != nil {
+	if err := errors.Join(t.writeErr, trustErr, r.reportRotations(ctx, t)); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: t.requeueAfter()}, nil
@@ -241,7 +237,7 @@ func (t *tenant) missingCAMessage(signer bool) string {
 	var message strings.Builder
 	message.WriteString("missing or unreadable CA key: " + strings.Join(missing, ", ") + "; restore it, nothing it signs is written")
 	if slices.Contains(t.missingCAs, clientCA) {
-		message.WriteString(t.clientCAWay(true) + ", and a copy of " + t.name("cakey-"+clientCA) + " taken before its last rotation is not the way back")
+		message.WriteString(t.clientCAWay(true) + ", and a copy of " + t.secret(contract.ClientCAKeySecret) + " taken before its last rotation is not the way back")
 	}
 	for _, ca := range t.bareCAs {
 		key := t.name("cakey-" + ca.ca)
@@ -272,10 +268,10 @@ func (t *tenant) clientCAWay(lost bool) string {
 	case left.staged != nil:
 		return "; the rotation of the client CA under way replaces it" + back
 	case len(left.replaced) > 0 && lost:
-		return "; the rotation of the client CA under way waits for the copy of " + t.name("cakey-"+clientCA) + " taken once it held replaced.crt, when the rotation read Prepared: put that copy back"
+		return "; the rotation of the client CA under way waits for the copy of " + t.secret(contract.ClientCAKeySecret) + " taken once it held replaced.crt, when the rotation read Prepared: put that copy back"
 	// A new object would be refused beside this one.
 	case driver >= 0 && lost:
-		return "; the rotation of the client CA, which CredentialRotation " + t.clientRotation.objects[driver].Name + " drives, waits for the copy of " + t.name("cakey-"+clientCA) + " taken once it held the new client CA and no replaced.crt, when the rotation read Completing: put that copy back"
+		return "; the rotation of the client CA, which CredentialRotation " + t.clientRotation.objects[driver].Name + " drives, waits for the copy of " + t.secret(contract.ClientCAKeySecret) + " taken once it held the new client CA and no replaced.crt, when the rotation read Completing: put that copy back"
 	case len(left.replaced) > 0 || driver >= 0:
 		return "; a CredentialRotation of the client CA replaces it once the rotation under way has ended"
 	}
@@ -395,69 +391,6 @@ func listed(items []string) string {
 		return strings.Join(items, ", ")
 	}
 	return strings.Join(items[:5], ", ") + " and " + strconv.Itoa(len(items)-5) + " more"
-}
-
-// access takes a refusal by the tenant for an answer.
-// Without an answer it keeps a True: whether the tenant can be reached is Health's to report.
-// While APIServerReady is not True it asks nothing, and waits.
-func (r *Reconciler) access(ctx context.Context, t *tenant) (metav1.Condition, error) {
-	c := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForAPIServer, Message: "APIServerReady is not True for this generation"}
-	kept := meta.FindStatusCondition(t.cp.Status.Conditions, c.Type)
-	if !statusapply.TrueAt(t.cp, lodiav1alpha1.ConditionAPIServerReady) {
-		return statusapply.Wait(t.cp, kept, c), nil
-	}
-	if kubeconfig := t.secret(lodiav1alpha1.LodiaKubeconfigSecret); t.existing[kubeconfig] == nil {
-		c.Message = kubeconfig + " is not written yet"
-		return statusapply.Wait(t.cp, kept, c), nil
-	}
-	refused, err := r.bind(ctx, t)
-	if err != nil && len(refused) == 0 {
-		if kept != nil && kept.Status == metav1.ConditionTrue {
-			return *kept, err
-		}
-		c.Reason, c.Message = lodiav1alpha1.ReasonBinding, "the tenant has not confirmed the bindings since its API server became ready; the error is in the log"
-		return c, err
-	}
-	distrusted, answered, waiting, trustErr := r.trust(ctx, t)
-	err = errors.Join(err, trustErr)
-	if !answered && kept != nil && kept.Status == metav1.ConditionTrue {
-		return *kept, err
-	}
-	messages := make([]string, 0, len(refused)+1)
-	for _, f := range refused {
-		messages = append(messages, "ClusterRoleBinding "+f.name+" "+tenantclient.Refused(f.err))
-	}
-	if distrusted != "" {
-		messages = append(messages, "ConfigMap "+metav1.NamespaceSystem+"/"+trustConfigMap+" "+distrusted)
-	}
-	bound := metav1.Condition{Type: c.Type, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonBound, Message: "lodia:operator, lodia:cluster-admins and lodia:kubelet-api-admins are bound"}
-	if len(messages) == 0 {
-		// Only an answer to the check ends a refusal of it, and the reason does not tell that from the refusal of a binding.
-		if waiting && kept != nil && kept.Status == metav1.ConditionTrue && kept.Reason == lodiav1alpha1.ReasonRefused {
-			return metav1.Condition{Type: c.Type, Status: kept.Status, Reason: kept.Reason, Message: kept.Message}, err
-		}
-		return bound, err
-	}
-	c.Reason, c.Message = lodiav1alpha1.ReasonRefused, strings.Join(messages, "; ")+"; the reason is in Lodia's log"
-	if len(refused) == 0 {
-		return statusapply.Refusing(bound, c), err
-	}
-	if kept == nil || kept.Status != metav1.ConditionTrue {
-		return c, err
-	}
-	// True only while lodia:operator can read each binding that was refused.
-	for _, f := range refused {
-		held, answered, readErr := r.held(ctx, t, f.name)
-		switch {
-		case !answered:
-			return *kept, errors.Join(err, readErr)
-		case !held:
-			return c, errors.Join(err, readErr)
-		}
-	}
-	c = statusapply.Refusing(bound, c)
-	c.ObservedGeneration = kept.ObservedGeneration
-	return c, err
 }
 
 func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlPlane, now time.Time, certificatesNotAfter *metav1.Time, conditions ...metav1.Condition) error {

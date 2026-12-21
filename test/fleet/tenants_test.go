@@ -349,8 +349,6 @@ func clientOf(path string) string {
 		return "health"
 	case path == nodeLeasePath || path == nodesPath:
 		return "health-nodes"
-	case strings.Contains(path, "/clusterrolebindings"):
-		return "pki"
 	}
 	return "tenant"
 }

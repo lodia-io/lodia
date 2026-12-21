@@ -26,7 +26,6 @@ func TestPKIWakesForWhatItReads(t *testing.T) {
 		"status.components.apiServer.clientTrustReductionTime", "status.components.apiServer.memberRestoreDetectionTime",
 		"status.memberRestore.detectionTime", "status.restore",
 		"status.conditions[APIServerReady].status", "status.conditions[APIServerReady].observedGeneration",
-		"status.conditions[AccessReady].status",
 	)
 }
 

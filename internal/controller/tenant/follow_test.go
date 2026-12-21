@@ -7,16 +7,13 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/clock"
 	"sigs.k8s.io/yaml"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/testenv"
 	"go.lodia.io/lodia/internal/versions"
 )
@@ -89,7 +86,7 @@ func addonsAt(t *testing.T, cp *lodiav1alpha1.ControlPlane, admin *tenantClient,
 func settled(t *testing.T, cp *lodiav1alpha1.ControlPlane, admin *tenantClient, replicas int32) {
 	t.Helper()
 	setReplicas(t, cp, replicas)
-	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
+	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
 	testenv.Eventually(t, func() error {
 		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied); err != nil {
 			return err
@@ -176,16 +173,12 @@ func TestARestoredControlPlaneWithItsControllerManagerAtZeroStillGetsItsAddons(t
 	})
 	publish(t, cp)
 	sealBackup(t, cp)
-	issuer := &pki.Reconciler{Client: k8s, Reader: k8s, LeafLifetime: time.Hour, CALifetime: 24 * time.Hour, TrustAnchorLifetime: 48 * time.Hour, CAExpiryNotice: time.Hour, Clock: clock.RealClock{}}
-	reconcilePKI(t, issuer, cp)
+	reconcilePKI(t, issuer(), cp)
 	admin := startTenant(t, cp)
 	setDial(t, admin.host)
-	issuer.Dial = *dial.Load()
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, "Ready")
+	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
 	setTargetVersion(t, cp, "v1.38.9")
 	setComponents(t, cp, running("v1.38.9"), &reported{version: "v1.38.8"}, running("v1.38.9"))
-	reconcilePKI(t, issuer, cp)
-	expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
 
 	eventuallyAddonsAt(t, cp, admin, "v1.38.8", "v1.15.0")
 

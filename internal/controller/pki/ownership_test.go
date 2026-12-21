@@ -187,7 +187,7 @@ func TestACacheHoldingADeletedPredecessorStopsThePass(t *testing.T) {
 	publishEndpoint(t, cp)
 	stale := freshControlPlane(t, cp)
 	stale.UID = "8f0c6f2e-0d6e-4f4e-9e44-0d6a7c1b5a22"
-	for _, conditionType := range []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable, lodiav1alpha1.ConditionAccessReady} {
+	for _, conditionType := range []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable} {
 		stale.Status.Conditions = append(stale.Status.Conditions, metav1.Condition{Type: conditionType, Status: metav1.ConditionUnknown, Reason: lodiav1alpha1.ReasonReconciling, ObservedGeneration: stale.Generation})
 	}
 	r.Client = snapshot{Client: controller, cp: stale}

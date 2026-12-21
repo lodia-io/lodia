@@ -29,10 +29,10 @@ import (
 const lag = time.Second
 
 var writtenBy = map[string][]string{
-	"pki":         {lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable, lodiav1alpha1.ConditionAccessReady},
+	"pki":         {lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable},
 	"datastore":   {lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ConditionBackupReady},
 	"workloads":   {lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ConditionRoutesReady},
-	"tenant":      {lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ConditionAddonsAvailable},
+	"tenant":      {lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ConditionAddonsAvailable},
 	"health":      {lodiav1alpha1.ConditionReachable, lodiav1alpha1.ConditionControllersLeading},
 	"healthNodes": {lodiav1alpha1.ConditionControllerManagerHeld},
 }
@@ -229,7 +229,7 @@ func TestNoControllerWritesAStatusOlderThanItsOwnLast(t *testing.T) {
 			t.Fatalf("Tenant applies no CoreDNS of %d replicas within 2 minutes", replicas)
 		}
 		next := edit()
-		o.until(t, fmt.Sprintf("PKI writes AccessReady at generation %d", next), describes(lodiav1alpha1.ConditionAccessReady, next))
+		o.until(t, fmt.Sprintf("Workloads writes APIServerReady at generation %d", next), describes(lodiav1alpha1.ConditionAPIServerReady, next))
 		time.Sleep(2 * lag)
 		stub.matching.Store(&tenantApply{key: coreDNS, contains: scaled, refuse: true})
 		close(held.release)

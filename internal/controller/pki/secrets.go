@@ -90,7 +90,7 @@ var written = []lodiav1alpha1.Secret{
 }
 
 func names(cp *lodiav1alpha1.ControlPlane) []string {
-	names := []string{"cakey-cluster", "cakey-client", clientCANext, "cakey-front-proxy", "cakey-etcd", "cakey-kubeconfig-requests", kubeletSignerNext}
+	names := []string{"cakey-cluster", string(contract.ClientCAKeySecret), clientCANext, "cakey-front-proxy", "cakey-etcd", "cakey-kubeconfig-requests", kubeletSignerNext}
 	for _, s := range written {
 		names = append(names, string(s))
 	}
@@ -385,7 +385,7 @@ func (r *Reconciler) issue(ctx context.Context, t *tenant) error {
 		if err := r.bundle(ctx, t, t.secret(lodiav1alpha1.CABundleSecret), cluster.Cert); err != nil {
 			return err
 		}
-		if err := r.tls(ctx, t, t.secret(lodiav1alpha1.APIServerKubeletClientSecret), cluster, certs.Profile{CommonName: "kube-apiserver-kubelet-client", Organizations: []string{"lodia:kubelet-api-admins"}, Usages: clientAuth}, r.LeafLifetime); err != nil {
+		if err := r.tls(ctx, t, t.secret(lodiav1alpha1.APIServerKubeletClientSecret), cluster, certs.Profile{CommonName: "kube-apiserver-kubelet-client", Organizations: []string{contract.KubeletAPIAdminsGroup}, Usages: clientAuth}, r.LeafLifetime); err != nil {
 			return err
 		}
 		if t.apiServerHost != "" {
@@ -1029,7 +1029,7 @@ var kubeconfigs = []kubeconfig{
 	{lodiav1alpha1.KonnectivityKubeconfigSecret, "system:konnectivity-server", false},
 	{lodiav1alpha1.ControllerManagerKubeconfigSecret, "system:kube-controller-manager", false},
 	{lodiav1alpha1.SchedulerKubeconfigSecret, "system:kube-scheduler", false},
-	{lodiav1alpha1.LodiaKubeconfigSecret, "lodia:operator", true},
+	{lodiav1alpha1.LodiaKubeconfigSecret, contract.OperatorUser, true},
 }
 
 func (r *Reconciler) kubeconfig(ctx context.Context, t *tenant, k kubeconfig) error {

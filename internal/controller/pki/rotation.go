@@ -30,7 +30,7 @@ import (
 )
 
 // clientCANext holds a staged client CA and the kubelet signer that it signed, which no component mounts.
-const clientCANext = "cakey-client-next"
+const clientCANext = string(contract.ClientCAKeySecret) + "-next"
 
 // Keys beside tls.crt and tls.key: the kubelet signer of a staged client CA, and what was asked of a rotation (request).
 const (
@@ -167,7 +167,7 @@ func (t *tenant) readRotation() {
 	next := t.existing[t.name(clientCANext)]
 	rot.staged, rot.stagedSigner = t.readStaged(next)
 	rot.next = readRequest(next)
-	key := t.existing[t.name("cakey-"+clientCA)]
+	key := t.existing[t.secret(contract.ClientCAKeySecret)]
 	rot.held = readRequest(key)
 	rot.replaced = readReplaced(key)
 	rot.promoting = holdsStaged(key, rot.staged)
@@ -607,7 +607,7 @@ func (t *tenant) rotated(rot *rotation) rotated {
 	}
 	next := t.existing[t.name(clientCANext)]
 	left.staged, left.stagedSigner = t.readStaged(next)
-	key := t.existing[t.name("cakey-"+clientCA)]
+	key := t.existing[t.secret(contract.ClientCAKeySecret)]
 	left.request = readRequest(key)
 	if left.staged != nil && !holdsStaged(key, left.staged) {
 		left.request = readRequest(next)
@@ -622,7 +622,7 @@ func (t *tenant) carriers(rot *rotation) (string, []string) {
 	if rot.credential == lodiav1alpha1.RotationCredentialKubeconfigRequestCA {
 		return "the request CA", []string{t.name("cakey-" + requestCA)}
 	}
-	return "the client CA", []string{t.name(clientCANext), t.name("cakey-" + clientCA)}
+	return "the client CA", []string{t.name(clientCANext), t.secret(contract.ClientCAKeySecret)}
 }
 
 func (t *tenant) unattended(rot *rotation) bool {
@@ -713,7 +713,7 @@ func (r *Reconciler) reportRotation(ctx context.Context, t *tenant, rot *rotatio
 				continue
 			}
 			mark = false
-			key := t.name("cakey-" + clientCA)
+			key := t.secret(contract.ClientCAKeySecret)
 			status = waiting(lodiav1alpha1.ReasonWaitingForCertificates, "this object takes over the rotation of the client CA under way, which no object drives, once PKI can write it to "+key+", whose client CA's key cannot be read: put back the copy of "+key+" taken once it held replaced.crt, when the rotation read Prepared; CertificatesReady says what is missing", o)
 		case left.underWay && (o.Spec.KubeletCertificates == lodiav1alpha1.KubeletCertificatesRevoke) != left.request.revoke:
 			status = waiting(lodiav1alpha1.ReasonRotationInProgress, "a rotation of "+what+" is under way that asks for other kubelet certificates than this object; nothing is rotated for this object", o)
@@ -777,7 +777,7 @@ func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rota
 		} else {
 			status.ready.Message = fmt.Sprintf("the new client CA %s and its kubelet signer are staged in %s; %s trusts them next", left.staged.Cert.Subject.CommonName, t.name(clientCANext), t.secret(lodiav1alpha1.ClientCASecret))
 		}
-		if len(t.replacedBy(t.existing[t.name("cakey-"+clientCA)], left.staged.Cert)) == 0 {
+		if len(t.replacedBy(t.existing[t.secret(contract.ClientCAKeySecret)], left.staged.Cert)) == 0 {
 			status.ready.Message += "; nothing of the old client CA is kept, since it expired or no valid certificate of it is known: " + rejoining("it anchored", "before the promotion")
 		}
 		if left.request.revoke {
@@ -807,7 +807,7 @@ func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rota
 		if !left.request.distrust.IsZero() {
 			status.distrust = at(left.request.distrust)
 		}
-		stamp, owed, _ := t.trustOwed(bundle)
+		stamp, owed := t.trustOwed(bundle)
 		published, err := time.Parse(time.RFC3339, bundle.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation])
 		pending := t.keepsAnOldRoot(bundle)
 		if err == nil && published.After(stamp) && !owed && !pending {
@@ -865,7 +865,7 @@ func (t *tenant) requestStageOf(o *lodiav1alpha1.CredentialRotation, left rotate
 		status.ready.Reason = lodiav1alpha1.ReasonCompleting
 		status.ready.Message = "the time on " + name + " has come: the old request CAs leave " + bundle.Name + " and the record of " + name + " at PKI's next write of them, and every KubeconfigRequest certificate signed before the start is refused once the API servers have loaded the bundle without them, about a minute after that write; a stream such a certificate opened ends with the API server's roll that follows; " + signs
 	default:
-		stamp, owed, _ := t.trustOwed(bundle)
+		stamp, owed := t.trustOwed(bundle)
 		published, err := time.Parse(time.RFC3339, bundle.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation])
 		if err == nil && published.After(stamp) && !owed {
 			status.completion = &metav1.Time{Time: published.UTC()}

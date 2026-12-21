@@ -21,6 +21,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/contract"
 )
 
 func TestTheLargestRequestKubeconfigFitsItsStatus(t *testing.T) {
@@ -77,7 +78,7 @@ func TestTheLargestRequestKubeconfigFitsItsStatus(t *testing.T) {
 		access        lodiav1alpha1.KubeconfigAccess
 		prefix, group string
 	}{
-		{lodiav1alpha1.KubeconfigAccessClusterAdmin, userPrefix, clusterAdmins},
+		{lodiav1alpha1.KubeconfigAccessClusterAdmin, userPrefix, contract.ClusterAdminsGroup},
 		{lodiav1alpha1.KubeconfigAccessView, viewerPrefix, lodiav1alpha1.KubeconfigViewersGroup},
 	} {
 		user := level.prefix + strings.Repeat("\U0001F600", 512)

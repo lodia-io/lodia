@@ -13,7 +13,7 @@ import (
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes"
@@ -51,11 +51,11 @@ func owingTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, *
 		t.Fatalf("the bundle that dropped a root carries %q, want %q", got, stampOf(stamp))
 	}
 	cfg, admin := tenantFrom(t, secretsOf(t, cp))
+	bindToClusterAdmin(t, admin, rbacv1.UserKind, "lodia:operator")
 	keepInTheConfigMap(t, admin, dropped)
 	setAPIServerReady(t, cp)
 	r.Dial = dialer(t, cfg.Host)
 	reconcileOnce(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
 	return cp, admin, r, now, stamp, bundle, dropped
 }
 
@@ -172,7 +172,6 @@ func TestTheTenantsConfigMapEndsHoldingTheBundleAlone(t *testing.T) {
 	if got := publishedOf(t, cp); got != stampOf(at) {
 		t.Errorf("the bundle carries the published time %q, want %q", got, stampOf(at))
 	}
-	expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
 	version := secretOf(t, cp, "dev-client-ca").ResourceVersion
 	now.SetTime(at.Add(time.Minute))
 	reconcileOnce(t, r, cp)
@@ -281,53 +280,27 @@ func refuseTheConfigMap(t *testing.T, admin *kubernetes.Clientset) string {
 	return policy.Name
 }
 
-func TestARefusedCheckOfTheConfigMapIsRefusedAccessUntilItPasses(t *testing.T) {
+func TestARefusedCheckOfTheConfigMapIsMadeAgainUntilItPasses(t *testing.T) {
 	ctx := t.Context()
 	cp, admin, r, now, stamp, bundle, dropped := owingTenant(t, "pki-trust-refused")
 	reportRolledFor(t, cp, stamp, nil)
 	now.SetTime(stamp.Add(time.Hour))
 	binding := refuseTheConfigMap(t, admin)
-	const want = "lodia:operator, lodia:cluster-admins and lodia:kubelet-api-admins are bound; ConfigMap kube-system/extension-apiserver-authentication is refused by the tenant's API server; the reason is in Lodia's log"
 	for range 2 {
 		reconcileFails(t, r, cp)
-		expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused)
-		if c := condition(t, cp, lodiav1alpha1.ConditionAccessReady); c.Message != want {
-			t.Errorf("AccessReady says %q, want %q", c.Message, want)
-		}
 		expectTheConfigMapHolds(t, admin, append(slices.Clone(bundle), dropped)...)
 		if got := publishedOf(t, cp); got != "" {
 			t.Errorf("a refused write left the published time %q", got)
 		}
 	}
 
-	if err := k8s.Get(ctx, client.ObjectKeyFromObject(cp), cp); err != nil {
-		t.Fatal(err)
-	}
-	cp.Spec.Placement = &lodiav1alpha1.Placement{PriorityClassName: "system-cluster-critical"}
-	if err := k8s.Update(ctx, cp); err != nil {
-		t.Fatal(err)
-	}
-	setAPIServerReady(t, cp)
-	reconcileFails(t, r, cp)
-	expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused)
-
-	refused := condition(t, cp, lodiav1alpha1.ConditionAccessReady)
-	dial := r.Dial
-	r.Dial = unreachable
-	reconcileFails(t, r, cp)
-	if got := condition(t, cp, lodiav1alpha1.ConditionAccessReady); !equality.Semantic.DeepEqual(got, refused) {
-		t.Errorf("a tenant that does not answer turned AccessReady from %+v to %+v", refused, got)
-	}
-
 	if err := admin.AdmissionregistrationV1().ValidatingAdmissionPolicyBindings().Delete(ctx, binding, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	r.Dial = dial
 	waitFor(t, 10*time.Second, func() bool {
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 		return err == nil
 	})
-	expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
 	expectTheConfigMapHolds(t, admin, bundle...)
 	if got := publishedOf(t, cp); got != stampOf(stamp.Add(time.Hour)) {
 		t.Errorf("the check once the refusal ended left the published time %q", got)

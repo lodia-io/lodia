@@ -7,8 +7,8 @@ Decided 2026-10-30.
 - A [`KubeconfigRequest`](short-lived-kubeconfigs.md) for `ClusterAdmin` gets the group `lodia:cluster-admins`, which an ordinary ClusterRoleBinding ties to `cluster-admin`.
   Lodia itself is the user `lodia:operator`, bound the same way.
 - The API server shows the kubelets a certificate of the group `lodia:kubelet-api-admins`, bound to the built-in role `system:kubelet-api-admin`.
-- PKI applies these three bindings on every pass, as `lodia:operator`.
-  Where that is forbidden, the first time or after somebody has deleted its binding, PKI makes a certificate in `system:masters` for ten minutes and never stores it.
+- Tenant applies these three bindings on every pass, before the addons, as `lodia:operator`.
+  Where that is forbidden, the first time or after somebody has deleted its binding, Tenant makes a certificate in `system:masters` for ten minutes and never stores it.
 
 ## Why
 
@@ -19,9 +19,9 @@ Decided 2026-10-30.
 
 - **The bindings have a condition of their own, `AccessReady`, and must stay out of `CertificatesReady`.**
   The API server does not start before `CertificatesReady`, and the bindings need a running API server.
-- The viewers' binding is Tenant's and not PKI's: it needs no such start, and Tenant already prunes what it applies.
+- **The bindings stay out of [the inventory](tenant-resources-by-inventory.md), and the prune never deletes them.**
+  The inventory is written with the rights that they give, and the tenant's administrator can edit it.
 
 ## Code
 
-- `internal/controller/pki/access.go` — the three bindings and the certificate for the start.
-  `TestATenantAPIServerStartedFromTheCertificates` and `bind_test.go` hold them.
+- `internal/controller/tenant/access.go` — the three bindings and the certificate for the start, held by `access_test.go` and `bind_test.go`.

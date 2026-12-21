@@ -18,17 +18,15 @@ import (
 
 func TestADriverWhoseTenantRefusesTheCheckIsCompletingWithTheRefusal(t *testing.T) {
 	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
-	bound := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonBound, ObservedGeneration: 1, Message: allBound}
-	url, asked := stubTenant(t, answerEmpty, answerStatus(http.StatusForbidden, metav1.StatusReasonForbidden))
-	tn := tenantWith(t, url, bound, stampedBundle(t, stamp), stamp)
+	url, asked := stubTenant(t, answerStatus(http.StatusForbidden, metav1.StatusReasonForbidden))
+	tn := tenantWith(t, url, stampedBundle(t, stamp), stamp)
 	ca, err := certs.NewCA("client-ca@2", stamp, 24*time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
 	tn.cas = map[string]*certs.Certificate{clientCA: ca}
-	access, err := acceptingReconciler().access(t.Context(), tn)
-	if err == nil || access.Reason != lodiav1alpha1.ReasonRefused || asked() == 0 {
-		t.Fatalf("AccessReady is %+v after the tenant refused the check: %v", access, err)
+	if err := acceptingReconciler().trust(t.Context(), tn); err == nil || asked() == 0 {
+		t.Fatalf("the check that the tenant refuses returned %v after %d requests", err, asked())
 	}
 	o := &lodiav1alpha1.CredentialRotation{ObjectMeta: metav1.ObjectMeta{Name: "rotate", UID: "rotate-uid"}}
 	status := tn.stageOf(o, rotated{request: request{uid: o.UID, distrust: stamp}})
@@ -39,8 +37,7 @@ func TestADriverWhoseTenantRefusesTheCheckIsCompletingWithTheRefusal(t *testing.
 
 func TestADriverOfTheRequestCAWhoseTenantRefusesTheCheckIsCompletingWithTheRefusal(t *testing.T) {
 	stamp := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
-	bound := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonBound, ObservedGeneration: 1, Message: allBound}
-	url, asked := stubTenant(t, answerEmpty, answerStatus(http.StatusForbidden, metav1.StatusReasonForbidden))
+	url, asked := stubTenant(t, answerStatus(http.StatusForbidden, metav1.StatusReasonForbidden))
 	client, err := certs.NewCA("client-ca@2", stamp, 24*time.Hour)
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +50,7 @@ func TestADriverOfTheRequestCAWhoseTenantRefusesTheCheckIsCompletingWithTheRefus
 	if bundle.Data[lodiav1alpha1.CACertKey], err = certs.Bundle(client.Cert, requests.Cert); err != nil {
 		t.Fatal(err)
 	}
-	tn := tenantWith(t, url, bound, bundle, stamp)
+	tn := tenantWith(t, url, bundle, stamp)
 	tn.cas = map[string]*certs.Certificate{clientCA: client}
 	content, err := tlsContent(requests)
 	if err != nil {
@@ -63,9 +60,8 @@ func TestADriverOfTheRequestCAWhoseTenantRefusesTheCheckIsCompletingWithTheRefus
 	q := request{uid: o.UID, distrust: stamp}
 	q.into(content)
 	tn.existing[tn.name("cakey-"+requestCA)] = &corev1.Secret{Data: content}
-	access, err := acceptingReconciler().access(t.Context(), tn)
-	if err == nil || access.Reason != lodiav1alpha1.ReasonRefused || asked() == 0 {
-		t.Fatalf("AccessReady is %+v after the tenant refused the check: %v", access, err)
+	if err := acceptingReconciler().trust(t.Context(), tn); err == nil || asked() == 0 {
+		t.Fatalf("the check that the tenant refuses returned %v after %d requests", err, asked())
 	}
 	status := tn.requestStageOf(o, rotated{request: q})
 	if status.ready.Reason != lodiav1alpha1.ReasonCompleting || !strings.Contains(status.ready.Message, "the tenant refuses the check of its kube-system/extension-apiserver-authentication") {

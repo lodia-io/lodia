@@ -102,7 +102,7 @@ func (f *failure) Unwrap() error {
 	return f.err
 }
 
-func failed(e entry, err error) error {
+func failed(e entry, err error) *failure {
 	f := &failure{entry: e, err: err}
 	if apistatus.Refused(err) {
 		f.reason, f.verdict = lodiav1alpha1.ReasonRefused, tenantclient.Refused(err)
@@ -198,8 +198,12 @@ func readEntry(ctx context.Context, a tenantAPI, e entry) (*object, error) {
 }
 
 func prune(ctx context.Context, a tenantAPI, e entry) error {
+	// The tenant's administrator can write any object into the inventory.
+	// Lodia deletes only what it applied itself, and never a binding that gives it its rights.
+	if isBinding(e) {
+		return nil
+	}
 	existing, err := readEntry(ctx, a, e)
-	// The tenant's administrator can write any object into the inventory, and Lodia deletes only what it applied itself.
 	if err != nil || existing == nil || !existing.applied {
 		return err
 	}
