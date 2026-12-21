@@ -7,6 +7,7 @@ Decided 2026-12-21.
 - **PKI, the Datastore, Workloads, rehearsal, Tenant, Health and Health's nodes each read their `ControlPlane` through a copy of their own.**
   A pass makes the copy right after the cached read, and works on it alone, its checks and its writes of `status` included.
   The copy holds the metadata that a pass reads, the whole spec, and of `status` only what the controller reads.
+  Tenant's also holds `components.apiServer.memberRestoreDetectionTime`, which only wakes it.
   A field that the copy forgets reads as its zero value, so a test that sets it fails, not a tenant.
 - **Its watch wakes it for an update only where two copies differ once cleared.**
   Clearing takes out the `resourceVersion`, the `creationTimestamp`, every finalizer but the Datastore's own in its copy, and each condition's message and `lastTransitionTime`.
@@ -39,6 +40,8 @@ Decided 2026-12-21.
 
 - A pass may leave its next step to the event of an object that it watches, or of a field that its `…Wakes` keeps.
   Any other work left undone, as after a conflict, ends with an error or a requeue: another write of the `ControlPlane` may wake nothing.
+- **PKI has no period:** a step of its that waits for a time asks for a pass at that time (`wakeAt`), or it waits for the resync.
+  While `CertificatesReady` is not True PKI looks again within a minute, since a Secret without Lodia's label brings no event.
 - A test cannot wake a controller by writing a field that the controller does not read, such as an annotation of its own.
 
 ## Code

@@ -187,7 +187,7 @@ func TestACacheHoldingADeletedPredecessorStopsThePass(t *testing.T) {
 	publishEndpoint(t, cp)
 	stale := freshControlPlane(t, cp)
 	stale.UID = "8f0c6f2e-0d6e-4f4e-9e44-0d6a7c1b5a22"
-	for _, conditionType := range []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable, lodiav1alpha1.ConditionAccessReady} {
+	for _, conditionType := range []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable} {
 		stale.Status.Conditions = append(stale.Status.Conditions, metav1.Condition{Type: conditionType, Status: metav1.ConditionUnknown, Reason: lodiav1alpha1.ReasonReconciling, ObservedGeneration: stale.Generation})
 	}
 	r.Client = snapshot{Client: controller, cp: stale}
@@ -230,13 +230,13 @@ func TestADeletedPredecessorWithoutAFinalizerWhoseNameHasASuccessorStopsThePass(
 	}
 }
 
-func holdSecret(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string, owners []metav1.OwnerReference) {
+func holdSecret(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	old := secretsOf(t, cp)[name]
+	old := secretsOf(t, cp)["dev-sa-keys"]
 	if err := k8s.Delete(t.Context(), old); err != nil {
 		t.Fatal(err)
 	}
-	held := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cp.Namespace, Labels: old.Labels, OwnerReferences: owners}, Type: old.Type, Data: old.Data}
+	held := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: old.Name, Namespace: cp.Namespace, Labels: old.Labels, OwnerReferences: []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "other", UID: "other-uid", Controller: new(true)}}}, Type: old.Type, Data: old.Data}
 	if err := k8s.Create(t.Context(), held); err != nil {
 		t.Fatal(err)
 	}

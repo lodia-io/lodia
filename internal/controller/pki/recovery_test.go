@@ -105,8 +105,8 @@ func TestALeafEndingWithItsCAIsIssuedOnceAndAnExpiredCAWritesNothing(t *testing.
 	if !maps.Equal(before, after) {
 		t.Error("a Secret was written under an expired CA")
 	}
-	if result.RequeueAfter != 10*time.Minute {
-		t.Errorf("requeue after %s: something is scheduled under an expired CA", result.RequeueAfter)
+	if result.RequeueAfter != time.Minute {
+		t.Errorf("requeue after %s, want a minute while CertificatesReady is not True", result.RequeueAfter)
 	}
 	reconcile(t, r, cp)
 	again, cpAfter := resourceVersions(t, cp)

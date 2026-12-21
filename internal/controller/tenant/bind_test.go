@@ -1,11 +1,13 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-package pki_test
+package tenant_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -17,15 +19,18 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/controller/pki"
+	"go.lodia.io/lodia/internal/controller/tenant"
+	"go.lodia.io/lodia/internal/testenv"
 )
 
-func TestATenantThatNeverAnswersEndsTheBindWithinTenSecondsAndKeepsTheStatusWritable(t *testing.T) {
+func TestATenantThatNeverCompletesTLSEndsTheBindWithinTenSecondsAndKeepsTheStatusWritable(t *testing.T) {
+	t.Parallel()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -49,25 +54,20 @@ func TestATenantThatNeverAnswersEndsTheBindWithinTenSecondsAndKeepsTheStatusWrit
 			_ = conn.Close()
 		}
 	})
-	r := newReconciler(time.Hour)
+	r, cp, request := bindingOf(t, "tenant-bind-silent")
 	r.Dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, listener.Addr().String())
 	}
-	cp := controlPlane(t, "pki-bind-silent")
-	publishEndpoint(t, cp)
-	reconcile(t, r, cp)
-	setAPIServerReady(t, cp)
-
 	start := time.Now()
-	_, err = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	_, err = r.Reconcile(t.Context(), request)
 	elapsed := time.Since(start)
 	if err == nil {
 		t.Fatal("a pass whose tenant answered nothing succeeded")
 	}
 	if elapsed < 9*time.Second || elapsed > 12*time.Second {
-		t.Errorf("the bind took %s, want the bindTimeout of 10 s", elapsed)
+		t.Errorf("the pass took %s, want the bindings' 10 s", elapsed)
 	}
-	expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding)
+	expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding)
 }
 
 type sent struct {
@@ -106,7 +106,7 @@ const forbidden = `{"kind":"Status","apiVersion":"v1","status":"Failure","reason
 
 func standingInForTheTenant(t *testing.T, cp *lodiav1alpha1.ControlPlane, holdFirstHandshake bool, handler func(n int, w http.ResponseWriter, r *http.Request)) *tenantStandIn {
 	t.Helper()
-	serving := secretOf(t, cp, "dev-apiserver-serving")
+	serving := get(t, k8s, &corev1.Secret{}, cp.Namespace, "dev-apiserver-serving")
 	pair, err := tls.X509KeyPair(serving.Data[lodiav1alpha1.TLSCertKey], serving.Data[lodiav1alpha1.TLSPrivateKeyKey])
 	if err != nil {
 		t.Fatal(err)
@@ -121,7 +121,8 @@ func standingInForTheTenant(t *testing.T, cp *lodiav1alpha1.ControlPlane, holdFi
 		stand.mu.Lock()
 		stand.requests = append(stand.requests, sent{r.Method, r.URL.Path, r.URL.Query().Get("fieldManager"), r.URL.Query().Get("force"), identity})
 		stand.mu.Unlock()
-		_, _ = io.Copy(io.Discard, r.Body)
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
 		handler(int(count.Add(1)), w, r)
 	}))
 	if holdFirstHandshake {
@@ -154,66 +155,41 @@ func standingInForTheTenant(t *testing.T, cp *lodiav1alpha1.ControlPlane, holdFi
 	return stand
 }
 
-func answers(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte(`{}`))
-}
-
-func bindingOf(t *testing.T, namespace string, reconciler *pki.Reconciler) (*lodiav1alpha1.ControlPlane, ctrl.Request) {
+func bindingOf(t *testing.T, namespace string) (*tenant.Reconciler, *lodiav1alpha1.ControlPlane, ctrl.Request) {
 	t.Helper()
 	cp := controlPlane(t, namespace)
-	publishEndpoint(t, cp)
-	reconcile(t, reconciler, cp)
+	publish(t, cp)
+	reconcilePKI(t, issuer(), cp)
+	pause(t, cp)
 	setAPIServerReady(t, cp)
-	return cp, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}
+	return runningOperator(), cp, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}
 }
 
-func TestATenantThatCompletesTLSAndNeverAnswersEndsTheBindWithinTenSeconds(t *testing.T) {
+func TestAHandshakeHeldPastItsTimeoutGivesItsPlaceBackAndTheNextPassDialsAfterwards(t *testing.T) {
 	t.Parallel()
-	r := newReconciler(time.Hour)
-	cp, request := bindingOf(t, "pki-bind-no-answer", r)
-	r.Dial = standingInForTheTenant(t, cp, false, func(_ int, _ http.ResponseWriter, req *http.Request) { <-req.Context().Done() }).dial
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	start := time.Now()
-	_, err := r.Reconcile(ctx, request)
-	elapsed := time.Since(start)
-	if err == nil {
-		t.Fatal("a pass whose tenant answered nothing succeeded")
-	}
-	if elapsed < 9*time.Second || elapsed > 12*time.Second {
-		t.Errorf("the bind took %s, want the bindTimeout of 10 s", elapsed)
-	}
-	expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding)
-}
-
-func TestAHandshakeHeldPastTheBindTimeoutGivesItsPlaceBackAndTheNextBindDialsAfterwards(t *testing.T) {
-	t.Parallel()
-	r := newReconciler(time.Hour)
-	cp, request := bindingOf(t, "pki-bind-handshake", r)
-	stand := standingInForTheTenant(t, cp, true, func(_ int, w http.ResponseWriter, req *http.Request) { answers(w, req) })
-	r.Dial = stand.dial
+	r, cp, request := bindingOf(t, "tenant-bind-handshake")
+	answering := &answeringTenant{failing: map[string]int{}}
+	r.Dial = standingInForTheTenant(t, cp, true, func(_ int, w http.ResponseWriter, req *http.Request) { answering.ServeHTTP(w, req) }).dial
 	start := time.Now()
 	if _, err := r.Reconcile(t.Context(), request); err == nil {
 		t.Fatal("a pass whose tenant held its handshake succeeded")
 	}
 	if elapsed := time.Since(start); elapsed < 9*time.Second || elapsed > 12*time.Second {
-		t.Errorf("the bind took %s, want the bindTimeout of 10 s", elapsed)
+		t.Errorf("the pass took %s, want the bindings' 10 s", elapsed)
 	}
 	start = time.Now()
-	if _, err := r.Reconcile(t.Context(), request); err != nil {
-		t.Fatalf("the bind behind a handshake that ended at its timeout: %v", err)
+	if err := passWith(t, r, cp); err != nil {
+		t.Fatalf("the pass behind a handshake that ended at its timeout: %v", err)
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Errorf("the bind behind it took %s, want a dial of its own as soon as the handshake's place is given back", elapsed)
+		t.Errorf("the pass behind it took %s, want a dial of its own as soon as the handshake's place is given back", elapsed)
 	}
-	expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
+	expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
 }
 
 func TestTheBindThroughTheBootstrapEndsWithinTwentySeconds(t *testing.T) {
 	t.Parallel()
-	r := newReconciler(time.Hour)
-	cp, request := bindingOf(t, "pki-bind-bootstrap-silent", r)
+	r, cp, request := bindingOf(t, "tenant-bind-bootstrap-silent")
 	r.Dial = standingInForTheTenant(t, cp, false, func(n int, w http.ResponseWriter, req *http.Request) {
 		if n > 1 {
 			<-req.Context().Done()
@@ -237,16 +213,16 @@ func TestTheBindThroughTheBootstrapEndsWithinTwentySeconds(t *testing.T) {
 		t.Fatal("a pass whose tenant forbids lodia:operator and then answers nothing succeeded")
 	}
 	if elapsed < 19*time.Second || elapsed > 22*time.Second {
-		t.Errorf("the bind took %s, want the 9 s of lodia:operator's answer and the bindTimeout of 10 s of the bootstrap's", elapsed)
+		t.Errorf("the pass took %s, want the 9 s of lodia:operator's answer and the 10 s of the bootstrap's bindings", elapsed)
 	}
-	if c := condition(t, cp, lodiav1alpha1.ConditionAccessReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonRefused || !strings.HasPrefix(c.Message, "ClusterRoleBinding lodia:operator is refused by the tenant's API server") {
+	if c := condition(t, cp, lodiav1alpha1.ConditionAccessReady); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonRefused || !strings.HasPrefix(c.Message, "ClusterRoleBinding lodia:operator is refused by the tenant's API server") {
 		t.Errorf("AccessReady is %+v, want False Refused naming lodia:operator's refusal", c)
 	}
 }
 
-func TestTheBindThroughTheBootstrapAppliesAsLodiaPKIForcingAndClosesItsConnection(t *testing.T) {
-	r := newReconciler(time.Hour)
-	cp, request := bindingOf(t, "pki-bind-bootstrap", r)
+func TestTheBindThroughTheBootstrapAppliesAsLodiaTenantForcingAndClosesItsConnection(t *testing.T) {
+	r, cp, request := bindingOf(t, "tenant-bind-bootstrap")
+	answering := &answeringTenant{failing: map[string]int{}}
 	stand := standingInForTheTenant(t, cp, false, func(n int, w http.ResponseWriter, req *http.Request) {
 		if n == 1 {
 			w.Header().Set("Content-Type", "application/json")
@@ -254,47 +230,35 @@ func TestTheBindThroughTheBootstrapAppliesAsLodiaPKIForcingAndClosesItsConnectio
 			_, _ = w.Write([]byte(forbidden))
 			return
 		}
-		answers(w, req)
+		answering.ServeHTTP(w, req)
 	})
 	r.Dial = stand.dial
 	if _, err := r.Reconcile(t.Context(), request); err != nil {
 		t.Fatal(err)
 	}
-	expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
+	expectNow(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
 	stand.mu.Lock()
 	requests := slices.Clone(stand.requests)
 	stand.mu.Unlock()
+	const bindings = "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/"
 	patch := func(binding, identity string) sent {
-		return sent{http.MethodPatch, "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/" + binding, "lodia/pki", "true", identity}
+		return sent{http.MethodPatch, bindings + binding, tenant.FieldManager, "true", identity}
 	}
 	want := []sent{
 		patch("lodia:operator", "lodia:operator"),
 		patch("lodia:operator", "lodia:bootstrap"), patch("lodia:cluster-admins", "lodia:bootstrap"), patch("lodia:kubelet-api-admins", "lodia:bootstrap"),
+		{http.MethodGet, bindings + "lodia:operator", "", "", "lodia:operator"},
 	}
-	if !slices.Equal(requests, want) {
-		t.Errorf("the tenant got %+v, want %+v", requests, want)
+	if len(requests) < len(want) || !slices.Equal(requests[:len(want)], want) {
+		t.Errorf("the tenant got %+v, want %+v first", requests, want)
 	}
-	waitFor(t, 5*time.Second, func() bool { return stand.open.Load() == 1 })
-}
-
-func TestAControlPlaneThatIsGoneLeavesNoClientAndNoConnectionOfPKI(t *testing.T) {
-	r := newReconciler(time.Hour)
-	cp, request := bindingOf(t, "pki-bind-forgotten", r)
-	stand := standingInForTheTenant(t, cp, false, func(_ int, w http.ResponseWriter, req *http.Request) { answers(w, req) })
-	r.Dial = stand.dial
-	if _, err := r.Reconcile(t.Context(), request); err != nil {
-		t.Fatal(err)
+	if i := slices.IndexFunc(requests[min(len(want), len(requests)):], func(s sent) bool { return s.identity != "lodia:operator" }); i >= 0 {
+		t.Errorf("the pass went on with %+v, want lodia:operator alone after the bindings", requests[len(want)+i])
 	}
-	if got := stand.open.Load(); got != 1 {
-		t.Fatalf("the bind left %d connections open, want its kept client's one", got)
-	}
-	if err := k8s.Delete(t.Context(), cp); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, 10*time.Second, func() bool {
-		if _, err := r.Reconcile(t.Context(), request); err != nil {
-			t.Fatal(err)
+	testenv.Eventually(t, func() error {
+		if open := stand.open.Load(); open != 1 {
+			return fmt.Errorf("%d connections are open, want lodia:operator's one", open)
 		}
-		return stand.open.Load() == 0
+		return nil
 	})
 }

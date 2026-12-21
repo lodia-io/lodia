@@ -23,7 +23,7 @@ Each names a failure that hosted control planes run into; a change that fails on
    A setting that is ignored, or refused only during a reconcile, breaks the cluster long after it was written.
 7. **Other owners' data is left alone.**
    Server-side apply with Lodia's field manager, selectors on Lodia's own labels, and no deletion by a broad selector.
-   Labels and fields another owner set survive every pass, but for the two that PKI takes back ([rotations-run-from-secrets](decisions/rotations-run-from-secrets.md), [trust-ends-with-a-restart](decisions/trust-ends-with-a-restart.md)).
+   Labels and fields another owner set survive every pass, but for the two that Lodia takes back ([rotations-run-from-secrets](decisions/rotations-run-from-secrets.md), [trust-ends-with-a-restart](decisions/trust-ends-with-a-restart.md)).
 8. **Every operation works in every state.**
    Rotation, upgrade, restore and deletion are defined while paused, mid-rollout, mid-rotation and with a dependency already gone, and deletion always completes.
    Each pass survives a write failing midway, a restart between writes, a transient API error, an object outside the cache, a predecessor's leftover and an expired deadline.

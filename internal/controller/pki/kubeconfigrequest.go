@@ -41,6 +41,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/admissionpolicy"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/statusapply"
 	"go.lodia.io/lodia/internal/wake"
 )
@@ -191,7 +192,7 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	var groups []string
 	switch kr.Spec.Access {
 	case lodiav1alpha1.KubeconfigAccessClusterAdmin:
-		groups = []string{clusterAdmins}
+		groups = []string{contract.ClusterAdminsGroup}
 	case lodiav1alpha1.KubeconfigAccessView:
 		user = viewerPrefix + kr.Spec.Username
 		groups = []string{lodiav1alpha1.KubeconfigViewersGroup}

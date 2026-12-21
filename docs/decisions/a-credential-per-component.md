@@ -15,7 +15,7 @@ Decided 2026-12-18.
 - **A restored `ControlPlane` gets no token until its [release](restore-replaces-the-source.md).**
   A component that signs in through `spec.apiServer.authentication.jwt` is not held back: [the guide](../guides/replace.md) stops it first.
 - **Deletion deletes the ServiceAccount first,** then the binding, then the Secret.
-- **The ServiceAccount and the binding are Lodia's names in every tenant,** applied over whatever holds them, as PKI applies [its own bindings](no-system-masters.md).
+- **The ServiceAccount and the binding are Lodia's names in every tenant,** applied over whatever holds them, as Tenant applies [Lodia's own bindings](no-system-masters.md).
   A Secret of the name that nobody controls is adopted once its token has been reviewed, a restored tenant's too.
 
 ## Why

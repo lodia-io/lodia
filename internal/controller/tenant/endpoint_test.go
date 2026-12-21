@@ -73,7 +73,7 @@ func TestAHeldTenantWhoseEndpointMovesIsGrantedAtOnceAndRendersIt(t *testing.T) 
 		now := time.Now().UTC()
 		cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
 	})
-	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
+	setAPIServerReady(t, cp)
 	heldPass(t, cp)
 	if got := wiring(t, admin); got != at {
 		t.Fatalf("before the move the tenant has %s, want %s", got, at)
@@ -145,7 +145,7 @@ func TestAMoveWorkloadsRenderedBeforeAReleaseIsStillRenderedByTenantAtOnce(t *te
 		now := time.Now().UTC()
 		cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
 	})
-	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
+	setAPIServerReady(t, cp)
 	heldPass(t, cp)
 	if got := wiring(t, admin); got != at {
 		t.Fatalf("before the move the tenant has %s, want %s", got, at)
@@ -180,17 +180,20 @@ func TestAReleaseWhileTenantWaitsAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t 
 		"cluster-info [https://203.0.113.77:31443], kube-proxy [https://203.0.113.77:31443], EndpointSlice default/kubernetes [203.0.113.77] [31443]"
 	for _, c := range []struct {
 		name, namespace string
+		unanswered      bool
 		waits           func(*testing.T, *lodiav1alpha1.ControlPlane, *tenant.Reconciler)
-		ends            func(*testing.T, *lodiav1alpha1.ControlPlane)
 	}{
-		{"AccessReady", "tenant-move-wait-access", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *tenant.Reconciler) {
-			applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAccessReady, map[string]any{"conditions": []any{conditionAt(lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, cp.Generation)}})
-		}, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
+		{"AccessReady", "tenant-move-wait-access", true, func(t *testing.T, cp *lodiav1alpha1.ControlPlane, granted *tenant.Reconciler) {
+			applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAPIServerReady, map[string]any{"conditions": []any{conditionAt(lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, cp.Generation)}})
+			if err := passWith(t, granted, cp); err != nil {
+				t.Fatal(err)
+			}
+			setAPIServerReady(t, cp)
+			granted.Dial = unreachable
 		}},
-		{"a Secret Tenant cannot use", "tenant-move-wait-secret", func(_ *testing.T, _ *lodiav1alpha1.ControlPlane, granted *tenant.Reconciler) {
+		{"a Secret Tenant cannot use", "tenant-move-wait-secret", false, func(_ *testing.T, _ *lodiav1alpha1.ControlPlane, granted *tenant.Reconciler) {
 			granted.Secrets = hidingSecret{Reader: k8s, name: "dev-ca-bundle"}
-		}, func(*testing.T, *lodiav1alpha1.ControlPlane) {}},
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp, admin := heldTenant(t, c.namespace)
@@ -198,10 +201,13 @@ func TestAReleaseWhileTenantWaitsAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t 
 				now := time.Now().UTC()
 				cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
 			})
-			setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
-			granted := runningOperator()
-			granted.Revision = previous
-			if err := passWith(t, granted, cp); err != nil {
+			setAPIServerReady(t, cp)
+			operator := func() *tenant.Reconciler {
+				r := runningOperator()
+				r.Revision = previous
+				return r
+			}
+			if err := passWith(t, operator(), cp); err != nil {
 				t.Fatal(err)
 			}
 			if got := wiring(t, admin); got != at {
@@ -215,9 +221,10 @@ func TestAReleaseWhileTenantWaitsAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t 
 			applyStatus(t, cp, "test/components", map[string]any{"components": map[string]any{"apiServer": map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1), "endpoint": published}}})
 			applyStatus(t, cp, "test/endpoint", map[string]any{"endpoint": published})
 			refresh(t, cp)
+			granted := operator()
 			c.waits(t, cp, granted)
-			if err := passWith(t, granted, cp); err != nil {
-				t.Fatal(err)
+			if err := passWith(t, granted, cp); (err != nil) != c.unanswered {
+				t.Fatalf("the granted pass returned %v", err)
 			}
 			if a := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied); a.Reason != lodiav1alpha1.ReasonWaitingForAccess {
 				t.Fatalf("AddonsApplied is %s %s after the granted pass, want WaitingForAccess", a.Status, a.Reason)
@@ -229,7 +236,6 @@ func TestAReleaseWhileTenantWaitsAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t 
 			if cp.Status.Target.OperatorRevision != previous || cp.Status.Target.ScheduleTime == nil {
 				t.Fatalf("Lifecycle left status.target at %+v while Tenant waits for %s, want %s scheduled for the window", cp.Status.Target, c.name, previous)
 			}
-			c.ends(t, cp)
 			heldPass(t, cp)
 			lifecyclePass(t, cp)
 			if cp.Status.Target.OperatorRevision != revision || cp.Status.Target.ScheduleTime != nil {
@@ -255,40 +261,42 @@ type answeringTenant struct {
 
 func answeringFor(t *testing.T, cp *lodiav1alpha1.ControlPlane) *answeringTenant {
 	t.Helper()
-	const object = `{"metadata":{"uid":"7a3c","resourceVersion":"42","managedFields":[{"manager":"%s","operation":"%s"}]}`
 	a := &answeringTenant{failing: map[string]int{}}
-	a.tenantStand = tenantServing(t, cp, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		inventory := strings.HasSuffix(r.URL.Path, "/lodia-inventory")
-		switch code, failing := a.failing[r.Method+" "+r.URL.Path]; {
-		case failing:
-			w.WriteHeader(code)
-			_, _ = fmt.Fprintf(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":%q,"message":"the answer of the test","code":%d}`, metav1.StatusReason(http.StatusText(code)), code)
-		case inventory && r.Method == http.MethodPatch:
-			var cm struct {
-				Data map[string]string `json:"data"`
-			}
-			_ = json.Unmarshal(body, &cm)
-			a.inventory = cm.Data["objects"]
-			_, _ = w.Write([]byte(`{}`))
-		case inventory && a.inventory == "":
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(notFound))
-		case inventory:
-			quoted, _ := json.Marshal(a.inventory)
-			_, _ = fmt.Fprintf(w, object+`,"data":{"objects":%s}}`, tenant.FieldManager, metav1.ManagedFieldsOperationApply, quoted)
-		case r.Method == http.MethodGet && r.URL.Path == a.foreign:
-			_, _ = fmt.Fprintf(w, object+"}", "kubectl-create", metav1.ManagedFieldsOperationUpdate)
-		case r.Method == http.MethodGet:
-			_, _ = fmt.Fprintf(w, object+"}", tenant.FieldManager, metav1.ManagedFieldsOperationApply)
-		default:
-			_, _ = w.Write([]byte(`{}`))
-		}
-	}))
+	a.tenantStand = tenantServing(t, cp, a)
 	return a
+}
+
+func (a *answeringTenant) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	const object = `{"metadata":{"uid":"7a3c","resourceVersion":"42","managedFields":[{"manager":"%s","operation":"%s"}]}`
+	body, _ := io.ReadAll(r.Body)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	inventory := strings.HasSuffix(r.URL.Path, "/lodia-inventory")
+	switch code, failing := a.failing[r.Method+" "+r.URL.Path]; {
+	case failing:
+		w.WriteHeader(code)
+		_, _ = fmt.Fprintf(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":%q,"message":"the answer of the test","code":%d}`, metav1.StatusReason(http.StatusText(code)), code)
+	case inventory && r.Method == http.MethodPatch:
+		var cm struct {
+			Data map[string]string `json:"data"`
+		}
+		_ = json.Unmarshal(body, &cm)
+		a.inventory = cm.Data["objects"]
+		_, _ = w.Write([]byte(`{}`))
+	case inventory && a.inventory == "":
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(notFound))
+	case inventory:
+		quoted, _ := json.Marshal(a.inventory)
+		_, _ = fmt.Fprintf(w, object+`,"data":{"objects":%s}}`, tenant.FieldManager, metav1.ManagedFieldsOperationApply, quoted)
+	case r.Method == http.MethodGet && r.URL.Path == a.foreign:
+		_, _ = fmt.Fprintf(w, object+"}", "kubectl-create", metav1.ManagedFieldsOperationUpdate)
+	case r.Method == http.MethodGet:
+		_, _ = fmt.Fprintf(w, object+"}", tenant.FieldManager, metav1.ManagedFieldsOperationApply)
+	default:
+		_, _ = w.Write([]byte(`{}`))
+	}
 }
 
 func (a *answeringTenant) fails(method, path string, code int) {
@@ -333,22 +341,24 @@ func answeredTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane
 	publish(t, cp)
 	reconcilePKI(t, gatewayIssuer(), cp)
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
+	setAPIServerReady(t, cp)
 	a := answeringFor(t, cp)
-	return cp, a, &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, ApplyPeriod: time.Hour, ExecImage: execImage, Revision: revision, Dial: a.dial}
+	return cp, a, &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, ApplyPeriod: time.Hour, ExecImage: execImage, Clock: clock.RealClock{}, Revision: revision, Dial: a.dial}
 }
 
 const coreDNSDeployment = "/apis/apps/v1/namespaces/kube-system/deployments/coredns"
 
 func TestTenantReportsNoEndpointBeforeItAppliesTheAddonsInFull(t *testing.T) {
 	cp, a, r := answeredTenant(t, "tenant-report-first")
+	_, stamp, _ := bundleOf(t, cp)
+	reportRolledFor(t, cp, stamp)
 	a.fails(http.MethodPatch, coreDNSDeployment, http.StatusForbidden)
 	if err := passWith(t, r, cp); !apistatus.Refused(err) {
 		t.Fatalf("a first pass whose CoreDNS Deployment is refused returned %v", err)
 	}
-	refresh(t, cp)
-	if cp.Status.Addons != nil {
-		t.Errorf("status.addons is %+v after a first pass refused past the objects that name the endpoint, want none", *cp.Status.Addons)
+	expectReported(t, cp, "after the first pass", stamp)
+	if got := *storedStatus(t, cp).Addons; got.Rendered != (lodiav1alpha1.Rendered{}) || got.Endpoint != (lodiav1alpha1.EndpointStatus{}) {
+		t.Errorf("status.addons is %+v after a first pass refused past the objects that name the endpoint, want no version and no endpoint", got)
 	}
 }
 
@@ -415,7 +425,7 @@ func TestTenantReportsTheEndpointItsWritesOfTheObjectsThatNameItRendered(t *test
 			a.fails(http.MethodGet, "/api/v1/namespaces/kube-system/configmaps/lodia-inventory", http.StatusForbidden)
 		}, false},
 		{"a wait", "tenant-report-wait", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *answeringTenant) {
-			applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAccessReady, map[string]any{"conditions": []any{conditionAt(lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, cp.Generation)}})
+			applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAPIServerReady, map[string]any{"conditions": []any{conditionAt(lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, cp.Generation)}})
 		}, false},
 		{"a held pass", "tenant-report-held", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *answeringTenant) {
 			setTarget(t, cp, version, previous)

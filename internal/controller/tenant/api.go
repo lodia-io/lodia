@@ -61,12 +61,20 @@ func (a tenantAPI) readObject(ctx context.Context, e entry) (*object, error) {
 }
 
 func (a tenantAPI) apply(ctx context.Context, e entry, body []byte) error {
-	request, ok := addressed(a.client.Patch(types.ApplyPatchType), e)
+	return a.patch(ctx, types.ApplyPatchType, e, body, new(true))
+}
+
+func (a tenantAPI) merge(ctx context.Context, e entry, body []byte) error {
+	return a.patch(ctx, types.MergePatchType, e, body, nil)
+}
+
+func (a tenantAPI) patch(ctx context.Context, patchType types.PatchType, e entry, body []byte, force *bool) error {
+	request, ok := addressed(a.client.Patch(patchType), e)
 	if !ok {
 		return &failure{entry: e, err: errNotInTable}
 	}
 	_, err := a.do(ctx, request.
-		VersionedParams(&metav1.PatchOptions{FieldManager: FieldManager, Force: new(true), DryRun: a.dryRuns()}, metav1.ParameterCodec).
+		VersionedParams(&metav1.PatchOptions{FieldManager: FieldManager, Force: force, DryRun: a.dryRuns()}, metav1.ParameterCodec).
 		Body(body))
 	return err
 }
