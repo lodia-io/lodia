@@ -153,6 +153,7 @@ func TestATenantsWebhookThatRefusesTheBindingsIsNamedByAccessReady(t *testing.T)
 	}{
 		{testenv.Uncallable(), "is refused by the tenant's API server: its admission webhook " + testenv.Webhook + " cannot be called"},
 		{testenv.Denying(t, http.StatusInternalServerError), "is refused by the tenant's admission webhook " + testenv.Webhook},
+		{testenv.Denying(t, http.StatusForbidden), "is refused by the tenant's admission webhook " + testenv.Webhook},
 	} {
 		configuration := testenv.RefusingWebhook(c.hook, admissionregistrationv1.RuleWithOperations{
 			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
