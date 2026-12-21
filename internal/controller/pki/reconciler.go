@@ -39,8 +39,6 @@ import (
 const (
 	fieldManager = "lodia/pki"
 	kind         = "ControlPlane"
-	// bindingsPeriod is the Tenant controller's apply period.
-	bindingsPeriod = 10 * time.Minute
 )
 
 type Reconciler struct {
@@ -193,6 +191,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if err := errors.Join(t.writeErr, r.reportRotations(ctx, t)); err != nil {
 		return ctrl.Result{}, err
+	}
+	if certificates.Status != metav1.ConditionTrue {
+		// A Secret that somebody puts back without Lodia's label brings no event.
+		t.wakeAt(now.Add(time.Minute))
 	}
 	return ctrl.Result{RequeueAfter: t.requeueAfter()}, nil
 }

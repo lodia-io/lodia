@@ -292,6 +292,43 @@ func TestEachRequestCAIsKeptByItsOwnSuccessor(t *testing.T) {
 	expectBundle(t, cp, clientCA, signer, current.Cert, chain[2].Cert, chain[1].Cert)
 }
 
+func TestPKIAtRestComesBackOnlyForARenewalAndForTheDayOfAReplacedRequestCA(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "kcr-request-ca-day")
+	comesBack := func(want time.Time) {
+		t.Helper()
+		before, status := resourceVersions(t, cp)
+		result := reconcileOnce(t, r, cp)
+		if after, statusAfter := resourceVersions(t, cp); !maps.Equal(before, after) || status != statusAfter {
+			t.Errorf("a pass at rest wrote: %v, then %v", before, after)
+		}
+		if back := clock.Now().Add(result.RequeueAfter); back.Before(want) || !back.Before(want.Add(time.Second)) {
+			t.Errorf("the pass at %s comes back at %s, want %s", clock.Now(), back, want)
+		}
+	}
+	renewal := certs.RenewalTime(parseTLS(t, secretOf(t, cp, "dev-apiserver-serving")).Cert)
+	comesBack(renewal)
+
+	original := readRequestCAs(t, cp)
+	if err := k8s.Delete(t.Context(), original.secret); err != nil {
+		t.Fatal(err)
+	}
+	pass(t, r, clock, cp)
+	pass(t, r, clock, cp)
+	day := startOf(readRequestCAs(t, cp).ca).Add(certs.KubeconfigRequestLifetime + certs.Backdate)
+	comesBack(day)
+	clock.SetTime(day.Add(-time.Second))
+	comesBack(day)
+	if !containsCert(readRequestCAs(t, cp).bundle, original.ca) {
+		t.Error("the replaced request CA left the bundle before its day was over")
+	}
+	clock.SetTime(day)
+	reconcileOnce(t, r, cp)
+	if containsCert(readRequestCAs(t, cp).bundle, original.ca) {
+		t.Error("the replaced request CA is in the bundle after its day")
+	}
+	comesBack(renewal)
+}
+
 func TestTheBundleKeepsTheNewestTenRequestCAs(t *testing.T) {
 	ctx := t.Context()
 	r := newReconciler(time.Hour)

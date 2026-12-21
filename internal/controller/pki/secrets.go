@@ -281,13 +281,13 @@ func (t *tenant) renew(c, ca *x509.Certificate) {
 	}
 }
 
-// requeueAfter rounds up, so that no pass a deadline schedules starts before it.
+// requeueAfter is zero where nothing is due.
+// It rounds up, so that no pass a deadline schedules starts before it.
 func (t *tenant) requeueAfter() time.Duration {
-	after := bindingsPeriod
-	if !t.wake.IsZero() {
-		after = min(after, t.wake.Sub(t.now))
+	if t.wake.IsZero() {
+		return 0
 	}
-	return max((after + time.Second - 1).Truncate(time.Second), time.Second)
+	return (t.wake.Sub(t.now) + time.Second - 1).Truncate(time.Second)
 }
 
 // foreignRequeue is short while the garbage collector alone has to come, for a previous ControlPlane's Secrets of this name.
@@ -941,12 +941,14 @@ func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs
 	}
 	var past []*x509.Certificate
 	for i, c := range predecessors {
-		// The longest request made before the successor has expired, also by a clock that lags.
-		if issued := successor.NotBefore.Add(certs.Backdate); !t.now.Before(issued.Add(certs.KubeconfigRequestLifetime + certs.Backdate)) {
+		// The longest request made before the successor has expired then, also by a clock that lags.
+		end := successor.NotBefore.Add(certs.Backdate + certs.KubeconfigRequestLifetime + certs.Backdate)
+		if !t.now.Before(end) {
 			past = predecessors[i:]
 			break
 		}
 		if i < limit {
+			t.wakeAt(end)
 			bundle = append(bundle, c)
 		}
 		successor = c

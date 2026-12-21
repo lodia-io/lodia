@@ -479,8 +479,8 @@ func TestASignerIsPromotedOnceTheBundleHasHeldItUnchangedSincePKIsLastWrite(t *t
 	}
 	reconcileOnce(t, r, cp)
 	next := parseTLS(t, secretsOf(t, cp)["dev-kubelet-signer-next"]).Cert
-	if result := reconcileOnce(t, r, cp); result.RequeueAfter > 5*time.Minute {
-		t.Errorf("the pass that trusts the staged signer requeues after %s, want the propagation", result.RequeueAfter)
+	if result := reconcileOnce(t, r, cp); result.RequeueAfter != time.Minute {
+		t.Errorf("the pass that trusts the staged signer requeues after %s, want a minute while CertificatesReady is not True", result.RequeueAfter)
 	}
 	requests := parseTLS(t, secretsOf(t, cp)["dev-cakey-kubeconfig-requests"]).Cert
 	expectBundle(t, cp, clientCA, next, original, requests)
@@ -492,8 +492,8 @@ func TestASignerIsPromotedOnceTheBundleHasHeldItUnchangedSincePKIsLastWrite(t *t
 		if secretsOf(t, cp)["dev-kubelet-signer"] != nil {
 			t.Fatal("the staged signer was written early")
 		}
-		if until < want-2*time.Second || until > want+2*time.Second || result.RequeueAfter < time.Until(at) || result.RequeueAfter >= until+time.Second {
-			t.Errorf("requeue after %s, want the promotion in %s, at %s", result.RequeueAfter, want, at)
+		if until < want-2*time.Second || until > want+2*time.Second || result.RequeueAfter < min(time.Until(at), time.Minute) || result.RequeueAfter >= min(until, time.Minute)+time.Second {
+			t.Errorf("requeue after %s, want a minute, or the promotion in %s, at %s, where that is sooner", result.RequeueAfter, want, at)
 		}
 		if c := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); c.Reason != lodiav1alpha1.ReasonIssuing ||
 			c.Message != "dev-kubelet-signer holds no usable signer; its successor is written at "+at.UTC().Format(time.RFC3339) {
@@ -502,20 +502,20 @@ func TestASignerIsPromotedOnceTheBundleHasHeldItUnchangedSincePKIsLastWrite(t *t
 	}
 	waits(5 * time.Minute)
 
-	backdate(t, cp, 4*time.Minute)
-	waits(time.Minute)
+	backdate(t, cp, 4*time.Minute+30*time.Second)
+	waits(30 * time.Second)
 	labelled := secretOf(t, cp, "dev-client-ca")
 	labelled.Labels["example.com/team"] = "a"
 	if err := k8s.Update(t.Context(), labelled); err != nil {
 		t.Fatal(err)
 	}
-	waits(time.Minute)
+	waits(30 * time.Second)
 
 	if err := k8s.Delete(t.Context(), secretOf(t, cp, "dev-cakey-kubeconfig-requests")); err != nil {
 		t.Fatal(err)
 	}
-	waits(time.Minute)
-	waits(time.Minute)
+	waits(30 * time.Second)
+	waits(30 * time.Second)
 	waits(5 * time.Minute)
 
 	backdate(t, cp, 6*time.Minute)

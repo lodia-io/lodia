@@ -20,7 +20,7 @@ Decided 2026-11-18.
   The next pass is retry enough.
 - Health looks at every tenant every five seconds.
   For 1,000 tenants the operator read Secrets from the management API 833 times a second.
-  At rest only PKI still reads them: every ten minutes it lists those of each tenant, and gets the one of each `ComponentCredential`.
+  At rest only PKI still reads them: it gets the one of each `ComponentCredential` every ten minutes, and lists those of each tenant at the cache's resync, every ten hours.
 
 ## Rejected
 
