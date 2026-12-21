@@ -285,7 +285,7 @@ func TestAFailedReadLeavesTheStatus(t *testing.T) {
 	})
 	probe := &health.Reconciler{Client: noControlPlaneWrite(t, k8s), Reader: failing, Secrets: failing, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: time.Second}
 	for range failureThreshold {
-		if _, err := probe.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil {
+		if _, err := decide(t.Context(), t, probe, cp); err == nil {
 			t.Fatal("a pass whose read of the CA bundle failed returned no error")
 		}
 	}
@@ -322,7 +322,7 @@ func TestAPassThatFailsAfterAFailedProbeCountsNoFailure(t *testing.T) {
 		})
 		probe.Secrets = probe.Reader
 		for range failureThreshold - 1 {
-			if _, err := probe.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !errors.Is(err, injected) {
+			if _, err := decide(t.Context(), t, probe, cp); !errors.Is(err, injected) {
 				t.Fatalf("a pass whose read of %s failed returned %v, want the read's error", failed.read, err)
 			}
 		}
@@ -357,7 +357,7 @@ func TestAPassThatFailsKeepsTheCountOfFailedProbes(t *testing.T) {
 		},
 	})
 	probe.Secrets = probe.Reader
-	if _, err := probe.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !errors.Is(err, injected) {
+	if _, err := decide(t.Context(), t, probe, cp); !errors.Is(err, injected) {
 		t.Fatalf("a pass whose read of Lodia's kubeconfig failed returned %v, want the read's error", err)
 	}
 	probe.Reader, probe.Secrets = k8s, k8s
@@ -392,7 +392,7 @@ func TestAFailedApplyAfterAFailedProbeCountsNoFailure(t *testing.T) {
 		},
 	})
 	for range failureThreshold - 1 {
-		if _, err := probe.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !errors.Is(err, injected) {
+		if _, err := decide(t.Context(), t, probe, cp); !errors.Is(err, injected) {
 			t.Fatalf("a pass whose status apply failed returned %v, want the apply's error", err)
 		}
 	}
@@ -447,7 +447,7 @@ func TestASuccessfulProbeClearsTheCountInAPassThatFails(t *testing.T) {
 		},
 	})
 	probe.Secrets = probe.Reader
-	if _, err := probe.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !errors.Is(err, injected) {
+	if _, err := decide(t.Context(), t, probe, cp); !errors.Is(err, injected) {
 		t.Fatalf("a pass whose read of Lodia's kubeconfig failed returned %v, want the read's error", err)
 	}
 	probe.Reader, probe.Secrets = k8s, k8s
@@ -882,9 +882,25 @@ func noControlPlaneWrite(t *testing.T, c client.WithWatch) client.WithWatch {
 	})
 }
 
+type reconciler interface {
+	Reconcile(context.Context, ctrl.Request) (ctrl.Result, error)
+}
+
+func decide(ctx context.Context, t *testing.T, r reconciler, cp *lodiav1alpha1.ControlPlane) (result ctrl.Result, err error) {
+	t.Helper()
+	testenv.Eventually(t, func() error {
+		result, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+		if err == nil && result.RequeueAfter == consistency.Stale {
+			return errors.New("the pass found its copy of the ControlPlane behind the server's")
+		}
+		return nil
+	})
+	return result, err
+}
+
 func reconcile(t *testing.T, r *health.Reconciler, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	result, err := decide(t.Context(), t, r, cp)
 	if err != nil {
 		t.Fatal(err)
 	}

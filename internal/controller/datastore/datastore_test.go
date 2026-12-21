@@ -668,7 +668,7 @@ func TestConditionsFromState(t *testing.T) {
 		},
 	}))
 	reconciler := &datastore.Reconciler{Client: failing, Reader: failing, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
-	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "dev"}}); !errors.Is(err, injected) {
+	if _, err := decide(t, reconciler, ns, "dev"); !errors.Is(err, injected) {
 		t.Fatalf("a pass whose Etcd read fails returned %v, want the read's error", err)
 	}
 }
@@ -758,7 +758,7 @@ func TestACredentialsCopyTheAPIServerRefusesIsThePasssError(t *testing.T) {
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns}}
 	})
 	reconciler := &datastore.Reconciler{Client: k8s, Reader: k8s, Druid: newDruid(), Places: &rehearsal.Places{}, Clock: clock.RealClock{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
-	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: cp}}); !apistatus.Refused(err) {
+	if _, err := decide(t, reconciler, ns, cp); !apistatus.Refused(err) {
 		t.Fatalf("a pass whose credentials copy is refused returned %v, want the refusal, which the log then holds", err)
 	}
 	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "DatastoreClass refused-copy is held: the API server refuses "+cp+"-etcd-backup; the reason is in Lodia's log")
@@ -1190,7 +1190,7 @@ func TestBackupPrefixHoldsNoName(t *testing.T) {
 		},
 	}))
 	reconciler := &datastore.Reconciler{Client: failing, Reader: failing, Druid: newDruid(), Places: &rehearsal.Places{}, Clock: clock.RealClock{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
-	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns.Name, Name: "v1"}}); !errors.Is(err, injected) {
+	if _, err := decide(t, reconciler, ns.Name, "v1"); !errors.Is(err, injected) {
 		t.Fatalf("a pass whose Namespace read fails returned %v, want the read's error", err)
 	}
 }
@@ -1656,7 +1656,7 @@ func TestAPassFromAStaleCacheChangesNoEtcd(t *testing.T) {
 		},
 	})
 	pass := func(c client.WithWatch) error {
-		_, err := (&datastore.Reconciler{Client: c, Reader: c, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}).Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: cp}})
+		_, err := decide(t, &datastore.Reconciler{Client: c, Reader: c, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}, ns, cp)
 		return err
 	}
 
@@ -2747,7 +2747,7 @@ func TestDeletionBeforeLabelling(t *testing.T) {
 	waitEtcd(t, ns, "dev", nil)
 	refuseEtcds(t, ns)
 	reconciler := &datastore.Reconciler{Client: k8s, Reader: k8s, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
-	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "dev"}}); !apistatus.Refused(err) {
+	if _, err := decide(t, reconciler, ns, "dev"); !apistatus.Refused(err) {
 		t.Fatalf("a pass returned %v, want the refusal: a pass whose apply is not refused labels the claim", err)
 	}
 	waitCondition(t, ns, "dev", metav1.ConditionFalse, lodiav1alpha1.ReasonProvisioning, "; the API server refuses Etcd dev-etcd")
@@ -3166,7 +3166,7 @@ func TestAFailedNetworkPolicyCallLeavesTheStatus(t *testing.T) {
 			t.Run(policy+", "+row.name, func(t *testing.T) {
 				failing := noControlPlaneWrite(t, interceptor.NewClient(k8s, row.funcs))
 				reconciler := &datastore.Reconciler{Client: failing, Reader: failing, Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
-				if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: cp}}); !errors.Is(err, row.err) {
+				if _, err := decide(t, reconciler, ns, cp); !errors.Is(err, row.err) {
 					t.Fatalf("the pass returned %v, want %v", err, row.err)
 				}
 			})

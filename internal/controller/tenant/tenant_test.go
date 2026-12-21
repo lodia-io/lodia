@@ -209,7 +209,7 @@ func TestOnlyAConditionAtTheGenerationWaitsForAccess(t *testing.T) {
 	})
 }
 
-func TestAWaitOnAStaleReadIsDecidedFromTheServer(t *testing.T) {
+func TestAWaitOnAStaleReadWritesNothingUntilTheCopyIsCurrent(t *testing.T) {
 	cp := controlPlane(t, "tenant-stale")
 	testenv.EventuallyWithin(t, 10*time.Second, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
@@ -999,7 +999,7 @@ func TestATenantThatDoesNotAnswerAtANewGenerationKeepsWhatItDescribed(t *testing
 	setReplicas(t, cp, 2)
 	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
 	r := &tenant.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, Revision: revision, ApplyPeriod: time.Hour, Dial: unreachable}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil {
+	if err := passWith(t, r, cp); err == nil {
 		t.Fatal("a pass that could not reach the tenant succeeded")
 	}
 	for _, before := range []metav1.Condition{applied, available} {

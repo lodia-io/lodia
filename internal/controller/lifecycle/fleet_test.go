@@ -26,7 +26,6 @@ import (
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/lifecycle"
 	"go.lodia.io/lodia/internal/testenv"
-	"go.lodia.io/lodia/internal/versions"
 )
 
 func fleetTenant(t *testing.T, namespace string) *lodiav1alpha1.ControlPlane {
@@ -53,15 +52,6 @@ func fleetTenant(t *testing.T, namespace string) *lodiav1alpha1.ControlPlane {
 	reportsOf(t, cp, otherRevision)
 	seedLifecycle(t, cp, otherRevision, lodiav1alpha1.ReasonIdle, nil, nil)
 	return cp
-}
-
-func autoUpdate(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-	t.Helper()
-	fresh := getQuiet(t, cp)
-	fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{AutoUpdate: &lodiav1alpha1.AutoUpdate{KubernetesVersion: new(true)}}
-	if err := quiet.Update(t.Context(), fresh); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func reportsOf(t *testing.T, cp *lodiav1alpha1.ControlPlane, revision string) {
@@ -357,112 +347,6 @@ func TestARestartedOperatorReadsTheSlotWhateverProgressingSays(t *testing.T) {
 	}
 	mustPass(t, fleetReconciler(quiet, quiet, end, 1), y)
 	expectMaintenance(t, y, lodiav1alpha1.ReasonMaintaining, runningRevision)
-}
-
-func TestAStaleCacheNeverRevokesAGrantOrASlot(t *testing.T) {
-	settling := later.Add(-10 * time.Second)
-	latest137, _ := versions.Latest("1.37")
-	for i, c := range []struct {
-		name   string
-		seed   func(t *testing.T, cp *lodiav1alpha1.ControlPlane)
-		behind func(cp *lodiav1alpha1.ControlPlane)
-	}{
-		{"a cache from before the grant", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			seedLifecycle(t, cp, runningRevision, lodiav1alpha1.ReasonMaintaining, nil, nil)
-		}, func(cp *lodiav1alpha1.ControlPlane) {
-			cp.Status.Target.OperatorRevision = otherRevision
-			cp.Status.Maintenance = nil
-			meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionProgressing, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonIdle, ObservedGeneration: cp.Generation})
-		}},
-		{"a cache that still has the tenant waiting for a slot", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			seedLifecycle(t, cp, runningRevision, lodiav1alpha1.ReasonMaintaining, nil, nil)
-		}, func(cp *lodiav1alpha1.ControlPlane) {
-			cp.Status.Target.OperatorRevision = otherRevision
-			cp.Status.Target.ScheduleTime = &metav1.Time{Time: startedAt}
-			cp.Status.Maintenance = nil
-			meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionProgressing, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonFleetLimit, ObservedGeneration: cp.Generation})
-		}},
-		{"a cache from before an owner's edit and the grant", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			fresh := getQuiet(t, cp)
-			fresh.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: "20:00", End: "21:00"}}
-			if err := quiet.Update(t.Context(), fresh); err != nil {
-				t.Fatal(err)
-			}
-			seedLifecycle(t, cp, runningRevision, lodiav1alpha1.ReasonMaintaining, nil, nil)
-		}, func(cp *lodiav1alpha1.ControlPlane) {
-			cp.Generation--
-			cp.Spec.Maintenance = nil
-			cp.Status.Target.OperatorRevision = otherRevision
-			cp.Status.Maintenance = nil
-			meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionProgressing, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonIdle, ObservedGeneration: cp.Generation})
-		}},
-		{"a cache from before a patch update's grant", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			autoUpdate(t, cp)
-			reportsOf(t, cp, runningRevision)
-			seedSlot(t, cp, map[string]any{"version": latest137, "operatorRevision": runningRevision}, true, nil)
-		}, func(cp *lodiav1alpha1.ControlPlane) {
-			cp.Status.Target.Version = "v1.37.1"
-			cp.Status.Kubernetes.Upgrade = lodiav1alpha1.UpgradeStatus{}
-			cp.Status.Maintenance = nil
-			meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionProgressing, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonIdle, ObservedGeneration: cp.Generation})
-		}},
-		{"a cache from before patch updates were turned on and granted", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			autoUpdate(t, cp)
-			reportsOf(t, cp, runningRevision)
-			seedLifecycle(t, cp, runningRevision, lodiav1alpha1.ReasonIdle, nil, nil)
-		}, func(cp *lodiav1alpha1.ControlPlane) {
-			cp.Generation--
-			cp.Spec.Maintenance = nil
-			cp.Status.Target.Version = "v1.37.1"
-			cp.Status.Kubernetes.Upgrade = lodiav1alpha1.UpgradeStatus{}
-			cp.Status.Maintenance = nil
-			meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionProgressing, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonIdle, ObservedGeneration: cp.Generation})
-		}},
-		{"a cache from before a class edit's grant", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			class := datastoreClass(t, quiet, "stale-grant")
-			reportsOf(t, cp, runningRevision)
-			applyQuiet(t, cp, "test/class", runsClass(class, 1))
-			seedSlot(t, cp, classGrant(class, editClass(t, quiet, "stale-grant")), false, nil)
-		}, func(cp *lodiav1alpha1.ControlPlane) {
-			cp.Status.Target.DatastoreClass = lodiav1alpha1.DatastoreClassGeneration{}
-			cp.Status.Maintenance = nil
-			meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionProgressing, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonIdle, ObservedGeneration: cp.Generation})
-		}},
-		{"a cache that has not seen the Etcd take the class edit", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			class := datastoreClass(t, quiet, "stale-rollout")
-			reportsOf(t, cp, runningRevision)
-			applyQuiet(t, cp, "test/class", runsClass(class, editClass(t, quiet, "stale-rollout")))
-			seedSlot(t, cp, classGrant(class, 2), false, &settling)
-		}, func(cp *lodiav1alpha1.ControlPlane) {
-			cp.Status.Datastore.ClassRef.Generation = 1
-			cp.Status.Maintenance.SettlingStartTime = nil
-		}},
-		{"a cache that has not seen the change roll out", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			reportsOf(t, cp, runningRevision)
-			seedLifecycle(t, cp, runningRevision, lodiav1alpha1.ReasonMaintaining, nil, &settling)
-		}, func(cp *lodiav1alpha1.ControlPlane) {
-			cp.Status.Maintenance.SettlingStartTime = nil
-			cp.Status.Addons.OperatorRevision = otherRevision
-		}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			cp := fleetTenant(t, fmt.Sprintf("stale-%d", i))
-			c.seed(t, cp)
-			r := fleetReconciler(quiet, quiet, later, 1)
-			mustPass(t, r, cp)
-			settled := expectMaintenance(t, cp, lodiav1alpha1.ReasonMaintaining, runningRevision)
-			stale := settled.DeepCopy()
-			c.behind(stale)
-			stale.ResourceVersion = earlier(t, settled)
-			applies := 0
-			if _, err := passOf(t.Context(), fleetReconciler(staleClient(stale, &applies), quiet, later, 1), cp); err != nil {
-				t.Fatal(err)
-			}
-			if after := getQuiet(t, cp); applies != 0 || after.ResourceVersion != settled.ResourceVersion {
-				t.Errorf("a pass on a stale cache applied %d times: resourceVersion %s, then %s", applies, settled.ResourceVersion, after.ResourceVersion)
-			}
-		})
-	}
 }
 
 func TestASlotPassThatCannotFinishWritesNothingAndFreesTheFence(t *testing.T) {

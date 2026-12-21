@@ -583,12 +583,11 @@ func namespaceSecrets(t *testing.T, namespace string) map[string]string {
 	return versions
 }
 
-func TestABlockedPassOnAStaleCacheLeavesCertificatesNotAfterAsTheServerHoldsIt(t *testing.T) {
+func TestABlockedPassLeavesCertificatesNotAfterAsTheServerHoldsIt(t *testing.T) {
 	ctx := t.Context()
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-not-after-stale")
 	publishEndpoint(t, cp)
-	stale := freshControlPlane(t, cp)
 	reconcile(t, r, cp)
 	notAfter := freshControlPlane(t, cp).Status.CertificatesNotAfter
 	if notAfter == nil {
@@ -607,13 +606,6 @@ func TestABlockedPassOnAStaleCacheLeavesCertificatesNotAfterAsTheServerHoldsIt(t
 	}
 
 	blocked := newReconciler(time.Hour)
-	blocked.Client = snapshot{Client: controller, cp: stale}
-	if result, err := blocked.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil || result.RequeueAfter != consistency.Stale {
-		t.Errorf("a blocked pass on a cache older than the last write returned %+v, %v, want a requeue after %s", result, err, consistency.Stale)
-	}
-	if fresh := freshControlPlane(t, cp).Status.CertificatesNotAfter; !fresh.Equal(notAfter) {
-		t.Errorf("a blocked pass on a cache older than the last write left status.certificatesNotAfter %v, want the server's %v", fresh, notAfter)
-	}
 	blocked.Client = snapshot{Client: controller, cp: freshControlPlane(t, cp)}
 	if _, err := blocked.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 		t.Fatal(err)

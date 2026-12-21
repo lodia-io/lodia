@@ -318,7 +318,7 @@ func TestWithoutTheGatewayAPIServedAGatewayControlPlaneIsUnsupported(t *testing.
 			},
 		})
 		r := &workloads.Reconciler{Client: blind, Reader: blind, SignerImage: signerImage, ExecImage: execImage, Network: network, Resources: resources, Revision: revision}
-		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+		if _, err := decide(t, r, cp); err != nil {
 			t.Fatal(err)
 		}
 		if applied == nil {
@@ -450,7 +450,7 @@ func TestAPublishedEndpointStays(t *testing.T) {
 	t.Run("the Service is refused", func(t *testing.T) {
 		binding := refuse(t, ns, "", "services", "dev-kube-apiserver", getService(t, cp))
 		r := &workloads.Reconciler{Client: k8s, Reader: k8s, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
+		if _, err := decide(t, r, cp); !apistatus.Refused(err) {
 			t.Errorf("a pass whose Service is refused returned %v, want the refusal", err)
 		}
 		kept(t, lodiav1alpha1.ReasonAccepted, lodiav1alpha1.ReasonRefused, "")
@@ -458,7 +458,7 @@ func TestAPublishedEndpointStays(t *testing.T) {
 			t.Fatal(err)
 		}
 		testenv.Eventually(t, func() error {
-			_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+			_, err := decide(t, r, cp)
 			return err
 		})
 		kept(t, lodiav1alpha1.ReasonAccepted, lodiav1alpha1.ReasonReady, "")
@@ -815,7 +815,13 @@ func reconcileAtOnce(t *testing.T, r *workloads.Reconciler, cps ...*lodiav1alpha
 	var passes sync.WaitGroup
 	for i, cp := range cps {
 		passes.Go(func() {
-			_, errs[i] = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+			for range 10 {
+				var result ctrl.Result
+				if result, errs[i] = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); errs[i] != nil || result.RequeueAfter != consistency.Stale {
+					return
+				}
+			}
+			errs[i] = fmt.Errorf("ten passes of %s in a row found their copy of the ControlPlane behind the server's", cp.Name)
 		})
 	}
 	passes.Wait()
@@ -956,7 +962,7 @@ func TestARoutingProblemLeavesTheAPIServerReady(t *testing.T) {
 		t.Error("want the two routes before the refused one, and not the refused one")
 	}
 	r := &workloads.Reconciler{Client: k8s, Reader: k8s, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
+	if _, err := decide(t, r, cp); !apistatus.Refused(err) {
 		t.Errorf("a pass whose route is refused returned %v, want the refusal for the backoff", err)
 	}
 
@@ -1088,7 +1094,7 @@ func TestARestartBetweenWritesGoesThroughTheUncachedRead(t *testing.T) {
 		},
 	})
 	r := &workloads.Reconciler{Client: lackingRoutes(t, k8s), Reader: reader, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+	if _, err := decide(t, r, cp); err != nil {
 		t.Fatal(err)
 	}
 	if n := lists.Load(); n != 3 {
@@ -1146,7 +1152,7 @@ func TestATransientErrorReturnsBeforeAnyStatus(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := &workloads.Reconciler{Client: noControlPlaneWrite(t, interceptor.NewClient(k8s, c.client)), Reader: interceptor.NewClient(k8s, c.reader), SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apierrors.IsServiceUnavailable(err) {
+			if _, err := decide(t, r, cp); !apierrors.IsServiceUnavailable(err) {
 				t.Errorf("the pass returned %v, want the injected error", err)
 			}
 		})
@@ -1174,7 +1180,7 @@ func TestAPredecessorsRoutesWaitForTheGarbageCollector(t *testing.T) {
 		t.Error("a route was written for a hostname the predecessor's route holds")
 	}
 	r := &workloads.Reconciler{Client: lackingRoutes(t, k8s), Reader: k8s, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+	if _, err := decide(t, r, cp); err != nil {
 		t.Fatal(err)
 	}
 	if fresh := tlsRoute(t, ns, sameName.Name); fresh.ResourceVersion != sameName.ResourceVersion {
@@ -1518,7 +1524,7 @@ func expectNoRouteWrites(t *testing.T, cp *lodiav1alpha1.ControlPlane, what stri
 		},
 	})
 	r := &workloads.Reconciler{Client: noControlPlaneWrite(t, counting), Reader: counting, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+	if _, err := decide(t, r, cp); err != nil {
 		t.Fatal(err)
 	}
 	if writes.Load() > 0 || lists.Load() > 0 || statuses.Load() > 0 {

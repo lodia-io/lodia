@@ -103,7 +103,7 @@ func TestARestoredMemberIsReportedUntilItsRollIsDone(t *testing.T) {
 			waitCondition(t, ns, cp.Name, metav1.ConditionTrue, lodiav1alpha1.ReasonMemberRestored, "member rolling-etcd-0")
 			reportRoll(t, cp, told.DetectionTime, rolledComponents...)
 			waitCondition(t, ns, cp.Name, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum, 1 of 1 members ready")
-			if _, err := pass(t, recorder(k8s, k8s, datastore.NewLatches()), cp); err != nil || liveRecord(t, cp) == (lodiav1alpha1.MemberRestoreStatus{}) {
+			if _, err := decide(t, recorder(k8s, k8s, datastore.NewLatches()), ns, cp.Name); err != nil || liveRecord(t, cp) == (lodiav1alpha1.MemberRestoreStatus{}) {
 				t.Errorf("a restarted reconciler's pass returned %v and left status.memberRestore %+v, want it kept", err, liveRecord(t, cp))
 			}
 		})

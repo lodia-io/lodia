@@ -77,7 +77,7 @@ func tenantControlPlane(t *testing.T) *lodiav1alpha1.ControlPlane {
 
 func sample(t *testing.T, r *health.NodesReconciler, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	result, err := decide(t.Context(), t, r, cp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -625,19 +625,7 @@ func TestARestartWhoseListOfNodesFailsKeepsStatusNodes(t *testing.T) {
 		}
 		return false
 	}))
-	restarted := nodesReconciler(now)
-	restarted.Client = interceptor.NewClient(k8s, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if err := c.Get(ctx, key, obj, opts...); err != nil {
-				return err
-			}
-			if plane, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-				plane.Status.Nodes = lodiav1alpha1.NodesStatus{}
-			}
-			return nil
-		},
-	})
-	sample(t, restarted, cp)
+	sample(t, nodesReconciler(now), cp)
 	expectNotHeld(t, cp, "the nodes are not listed yet")
 	expectNodes(t, cp, nodesOf(3, 2, "v1.38.0"))
 }
@@ -682,7 +670,7 @@ func TestWithNoListOfNodesAtAllThereIsNoStatusNodes(t *testing.T) {
 	r := nodesReconciler(clock.RealClock{})
 	r.Timeout = 500 * time.Millisecond
 	started := time.Now()
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+	if _, err := decide(t.Context(), t, r, cp); err != nil {
 		t.Fatal(err)
 	}
 	if took := time.Since(started); took > 4*r.Timeout {
@@ -716,7 +704,7 @@ func TestReconcilingIsAppliedBeforeATenantThatNeverAnswersIsCalled(t *testing.T)
 	r.Secrets = kubeconfigOverride{Reader: k8s, key: client.ObjectKey{Namespace: cp.Namespace, Name: lodiav1alpha1.LodiaKubeconfigSecret.Name(cp.Name)}, kubeconfig: kubeconfig}
 	r.Timeout = 500 * time.Millisecond
 	started := time.Now()
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+	if _, err := decide(t.Context(), t, r, cp); err != nil {
 		t.Fatal(err)
 	}
 	if took := time.Since(started); took > 4*r.Timeout {
@@ -741,7 +729,7 @@ func TestAPassLongerThanThePeriodStillRequeues(t *testing.T) {
 	}))
 	r := nodesReconciler(clock.RealClock{})
 	r.Period = 100 * time.Millisecond
-	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	result, err := decide(t.Context(), t, r, cp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -764,7 +752,7 @@ func TestAPassThatRunsIntoItsTimeoutRequeuesAPeriodAfterItsEnd(t *testing.T) {
 		r.Timeout = 300 * time.Millisecond
 		for _, period := range []time.Duration{100 * time.Millisecond, 2 * time.Second} {
 			r.Period = period
-			result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+			result, err := decide(t.Context(), t, r, cp)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -801,8 +789,7 @@ func TestAPassAfterOneThatRanIntoItsTimeoutRequeuesByItsOwnEnd(t *testing.T) {
 			}))
 			r := nodesReconciler(clock.RealClock{})
 			r.Period, r.Timeout = c.period, time.Second
-			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}
-			result, err := r.Reconcile(t.Context(), req)
+			result, err := decide(t.Context(), t, r, cp)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -811,7 +798,7 @@ func TestAPassAfterOneThatRanIntoItsTimeoutRequeuesByItsOwnEnd(t *testing.T) {
 			}
 			hanging.Store(false)
 			started := time.Now()
-			result, err = r.Reconcile(t.Context(), req)
+			result, err = decide(t.Context(), t, r, cp)
 			took := time.Since(started)
 			if err != nil {
 				t.Fatal(err)

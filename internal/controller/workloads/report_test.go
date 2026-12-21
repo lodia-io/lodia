@@ -13,7 +13,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -168,10 +167,10 @@ func TestAGatewayPassReadsTheControlPlaneLiveOnce(t *testing.T) {
 		},
 	})
 	r := &workloads.Reconciler{Client: k8s, Reader: counting, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+	if _, err := decide(t, r, cp); err != nil {
 		t.Fatal(err)
 	}
 	if n := live.Load(); n != 1 {
-		t.Errorf("the pass read the ControlPlane live %d times, want once for the endpoint, RoutesReady and the components", n)
+		t.Errorf("the pass read the ControlPlane live %d times, want once, the check of a reconciler without a record of its writes", n)
 	}
 }

@@ -85,6 +85,18 @@ func passOf(t *testing.T, r *datastore.Reconciler, ns, name string) (ctrl.Result
 	return r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
 }
 
+func decide(t *testing.T, r *datastore.Reconciler, ns, name string) (result ctrl.Result, err error) {
+	t.Helper()
+	testenv.Eventually(t, func() error {
+		result, err = passOf(t, r, ns, name)
+		if err == nil && result.RequeueAfter == consistency.Stale {
+			return errors.New("the pass found its copy of the ControlPlane behind the server's")
+		}
+		return nil
+	})
+	return result, err
+}
+
 func mustPass(t *testing.T, r *datastore.Reconciler, ns, name string) ctrl.Result {
 	t.Helper()
 	result, err := passOf(t, r, ns, name)

@@ -89,7 +89,7 @@ func TestAFailedReadOfPodsWritesTheConditionWithoutTheExit(t *testing.T) {
 		},
 	})
 	reconciler := &workloads.Reconciler{Client: k8s, Reader: reader, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-	result, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	result, err := decide(t, reconciler, cp)
 	if err != nil {
 		t.Fatalf("a failed read of pods fails the pass: %v", err)
 	}
@@ -108,7 +108,7 @@ func TestAHeldOrWaitingPassNamesANewReplicasExitAndComesBackWithin15s(t *testing
 		pass func(*testing.T, *lodiav1alpha1.ControlPlane) ctrl.Result
 	}{
 		{"held", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) ctrl.Result {
-			result, err := operatorAt(k8s, next).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+			result, err := decide(t, operatorAt(k8s, next), cp)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -177,7 +177,7 @@ func TestAPassAtRestReadsNoReplicaSetOrPod(t *testing.T) {
 		},
 	})
 	reconciler := &workloads.Reconciler{Client: k8s, Reader: reader, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-	result, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	result, err := decide(t, reconciler, cp)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -56,7 +56,7 @@ func operatorAt(c client.WithWatch, rev string) *workloads.Reconciler {
 
 func passOf(t *testing.T, r *workloads.Reconciler, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+	if _, err := decide(t, r, cp); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -594,7 +594,7 @@ func admitted(t *testing.T, binding *admissionregistrationv1.ValidatingAdmission
 
 func heldPass(t *testing.T, r *workloads.Reconciler, cp *lodiav1alpha1.ControlPlane) error {
 	t.Helper()
-	_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	_, err := decide(t, r, cp)
 	return err
 }
 

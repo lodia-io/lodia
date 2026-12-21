@@ -76,7 +76,7 @@ func (h *holdRun) taking(at, took time.Duration) {
 	})
 	defer h.inject(nil)
 	h.now.SetTime(h.start.Add(at))
-	result, err := h.r.Reconcile(h.t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(h.cp)})
+	result, err := decide(h.t.Context(), h.t, h.r, h.cp)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -413,7 +413,7 @@ func TestAProbePastItsOwnTimeoutCounts(t *testing.T) {
 	e.hang.Store(true)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	if _, err := probe.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+	if _, err := decide(ctx, t, probe, cp); err != nil {
 		t.Fatal(err)
 	}
 	if got := testutil.ToFloat64(failures.WithLabelValues(lodiav1alpha1.MetricProbeAPI)); got != 1 {
@@ -462,7 +462,7 @@ func TestAProbeThePassCutCountsNoFailure(t *testing.T) {
 			probe := f.probe(10 * time.Second)
 			probe.ProbeFailures = failures
 			ctx := c.cut(t, f, probe)
-			_, _ = probe.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(f.cp)})
+			_, _ = decide(ctx, t, probe, f.cp)
 			for _, path := range []string{lodiav1alpha1.MetricProbeAPI, lodiav1alpha1.MetricProbeInternal, lodiav1alpha1.MetricProbeTunnel, lodiav1alpha1.MetricProbeKonnectivity} {
 				if got := testutil.ToFloat64(failures.WithLabelValues(path)); got != c.want[path] {
 					t.Errorf("path %s counts %v failures, want %v", path, got, c.want[path])

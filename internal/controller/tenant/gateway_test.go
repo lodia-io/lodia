@@ -417,7 +417,7 @@ func TestTheFirstWriteIsTheInventorys(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &tenant.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: *dial.Load()}
-	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+	if err := passWith(t, r, cp); err != nil {
 		t.Fatal(err)
 	}
 	if exists(t, admin, "Secret kube-system/"+clientSecret) {

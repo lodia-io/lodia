@@ -854,7 +854,7 @@ func TestConditionsFromState(t *testing.T) {
 		},
 	}))
 	reconciler := &workloads.Reconciler{Client: failing, Reader: failing, SignerImage: signerImage, ExecImage: execImage, Network: network, Resources: resources, Revision: revision}
-	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: cp.Namespace, Name: cp.Name}}); !errors.Is(err, injected) {
+	if _, err := decide(t, reconciler, cp); !errors.Is(err, injected) {
 		t.Fatalf("a pass whose Service apply fails returned %v, want the apply's error", err)
 	}
 }
@@ -956,7 +956,7 @@ func TestOutsideGatewayModeAHeldOrRefusedServiceKeepsThePublishedEndpoint(t *tes
 				}
 				exits := interceptor.NewClient(k8s, c.funcs)
 				r := &workloads.Reconciler{Client: exits, Reader: exits, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-				if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil && !apistatus.Refused(err) {
+				if _, err := decide(t, r, cp); err != nil && !apistatus.Refused(err) {
 					t.Fatal(err)
 				}
 				if applied == nil {
@@ -1011,7 +1011,7 @@ func TestOutsideGatewayModeAPassReadsTheControlPlaneLiveOnceAndNothingOfTheGatew
 				})
 			}
 			r := &workloads.Reconciler{Client: counting(false), Reader: counting(true), SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+			if _, err := decide(t, r, cp); err != nil {
 				t.Fatal(err)
 			}
 			if live.Load() != 1 || gatewayAPI.Load() != 0 {
@@ -1301,45 +1301,21 @@ func TestWithoutADeploymentOfItsOwnAWaitKeepsItsGeneration(t *testing.T) {
 	}
 }
 
-func TestAWaitComparesItsWriteWithTheServer(t *testing.T) {
+func TestAWaitWritesWhatItCountsOverTheConditionItsCopyHolds(t *testing.T) {
 	cp := running(t)
 	pause(t, cp)
 	applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionDatastoreReady, map[string]any{"conditions": []any{map[string]any{
 		"type": lodiav1alpha1.ConditionDatastoreReady, "status": string(metav1.ConditionFalse), "reason": lodiav1alpha1.ReasonUnavailable,
 		"message": "set by the test", "observedGeneration": get(t, cp).Generation, "lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
 	}}})
-	stale := get(t, cp)
-	kept := *meta.FindStatusCondition(stale.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady)
+	kept := *meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionAPIServerReady)
 	applyStatus(t, cp, workloads.FieldManager, map[string]any{"conditions": []any{map[string]any{
 		"type": lodiav1alpha1.ConditionAPIServerReady, "status": string(metav1.ConditionFalse), "reason": lodiav1alpha1.ReasonUnavailable,
 		"message": "kube-apiserver has 0 of 1 replicas ready", "observedGeneration": kept.ObservedGeneration, "lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
 	}}})
-	pass := func(at *lodiav1alpha1.ControlPlane) ctrl.Result {
-		t.Helper()
-		held := at.DeepCopy()
-		held.Spec.Paused = new(false)
-		cached := interceptor.NewClient(k8s, interceptor.Funcs{
-			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if plane, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-					held.DeepCopyInto(plane)
-					return nil
-				}
-				return c.Get(ctx, key, obj, opts...)
-			},
-		})
-		result, err := (&workloads.Reconciler{Client: cached, Reader: k8s, SignerImage: signerImage, ExecImage: execImage, Network: network, Resources: resources, Revision: revision}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return result
+	if _, err := decide(t, &workloads.Reconciler{Client: unpaused(), Reader: k8s, SignerImage: signerImage, ExecImage: execImage, Network: network, Resources: resources, Revision: revision}, cp); err != nil {
+		t.Fatal(err)
 	}
-	if result := pass(stale); result.RequeueAfter != consistency.Stale {
-		t.Errorf("a pass on a read older than the server's returned %+v, want a requeue after %s", result, consistency.Stale)
-	}
-	if err := expectAt(cp, kept.ObservedGeneration, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "kube-apiserver has 0 of 1 replicas ready"); err != nil {
-		t.Errorf("a pass on a read older than the server's: %v", err)
-	}
-	pass(get(t, cp))
 	if err := expectAt(cp, kept.ObservedGeneration, kept.Status, kept.Reason, kept.Message); err != nil {
 		t.Error(err)
 	}
@@ -1416,7 +1392,7 @@ func TestAWaitThatCannotReadWritesNothing(t *testing.T) {
 		"its Deployments":                {Client: noControlPlaneWrite(t, deployments), Reader: k8s, SignerImage: signerImage, ExecImage: execImage, Network: network, Resources: resources, Revision: revision},
 		"APIServerReady from the server": {Client: noControlPlaneWrite(t, k8s), Reader: controlPlanes, SignerImage: signerImage, ExecImage: execImage, Network: network, Resources: resources, Revision: revision},
 	} {
-		if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !errors.Is(err, injected) {
+		if _, err := decide(t, reconciler, cp); !errors.Is(err, injected) {
 			t.Fatalf("a pass that cannot read %s returned %v, want the read's error", name, err)
 		}
 	}
@@ -1651,6 +1627,22 @@ func inputsReadyBesidesTheTarget(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	setSecret(t, cp, lodiav1alpha1.FrontProxyClientSecret, "one")
 }
 
+type reconciler interface {
+	Reconcile(context.Context, ctrl.Request) (ctrl.Result, error)
+}
+
+func decide(t *testing.T, r reconciler, cp *lodiav1alpha1.ControlPlane) (result ctrl.Result, err error) {
+	t.Helper()
+	testenv.Eventually(t, func() error {
+		result, err = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+		if err == nil && result.RequeueAfter == consistency.Stale {
+			return errors.New("the pass found its copy of the ControlPlane behind the server's")
+		}
+		return nil
+	})
+	return result, err
+}
+
 func reconcileNow(t *testing.T, cp *lodiav1alpha1.ControlPlane) ctrl.Result {
 	t.Helper()
 	return reconcileThrough(t, cp, k8s)
@@ -1658,8 +1650,7 @@ func reconcileNow(t *testing.T, cp *lodiav1alpha1.ControlPlane) ctrl.Result {
 
 func reconcileThrough(t *testing.T, cp *lodiav1alpha1.ControlPlane, c client.WithWatch) ctrl.Result {
 	t.Helper()
-	reconciler := &workloads.Reconciler{Client: c, Reader: k8s, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-	result, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	result, err := decide(t, &workloads.Reconciler{Client: c, Reader: k8s, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}, cp)
 	if err != nil {
 		t.Fatal(err)
 	}

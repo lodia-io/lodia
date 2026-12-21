@@ -702,7 +702,7 @@ func TestAReadyCopyWhoseNodeIsGoneEndsAtItsDeadline(t *testing.T) {
 				}
 				return nil
 			})
-			if result, err := newRehearsal().Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil || result.RequeueAfter <= 0 || result.RequeueAfter > 5*time.Second {
+			if result, err := decide(t, newRehearsal(), cp); err != nil || result.RequeueAfter <= 0 || result.RequeueAfter > 5*time.Second {
 				t.Errorf("a pass over the copy that does not answer ends with %v and waits %s, want the read sent again within 5 s", err, result.RequeueAfter)
 			}
 			rehearsalClock.offset.Store(int64(after))
@@ -1018,7 +1018,7 @@ func TestTheWaitBeforeARunAgainSurvivesARestart(t *testing.T) {
 			rehearsalClock.offset.Store(int64(c.restart))
 			t.Cleanup(func() { rehearsalClock.offset.Store(0) })
 			restarted := newRehearsal()
-			result, err := restarted.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+			result, err := decide(t, restarted, cp)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1026,7 +1026,7 @@ func TestTheWaitBeforeARunAgainSurvivesARestart(t *testing.T) {
 				t.Errorf("a restarted operator %s after the verdict of %s made a copy (%t) and waits %s, want no copy and the rest of the time to the %s mark", c.restart, failed.LastTransitionTime, pod != nil, result.RequeueAfter, c.mark)
 			}
 			rehearsalClock.offset.Store(int64(c.mark + time.Second))
-			if _, err := restarted.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+			if _, err := decide(t, restarted, cp); err != nil {
 				t.Fatal(err)
 			}
 			if created(copies, 30*time.Second) == nil {

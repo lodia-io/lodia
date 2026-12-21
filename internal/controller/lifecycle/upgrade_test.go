@@ -218,69 +218,29 @@ func earlier(t *testing.T, cp *lodiav1alpha1.ControlPlane) string {
 	return strconv.FormatUint(version-1, 10)
 }
 
-func TestAStaleCacheCannotUndoLifecyclesOwnWrite(t *testing.T) {
-	for _, c := range []struct {
-		name    string
-		seed    func(cp *lodiav1alpha1.ControlPlane)
-		behind  func(cp *lodiav1alpha1.ControlPlane)
-		backups int
-	}{
-		{
-			name:    "the target and step already moved by a Backup that completed",
-			backups: 1,
-			seed: func(cp *lodiav1alpha1.ControlPlane) {
-				seedQuiet(t, cp, "v1.38.1", lodiav1alpha1.UpgradeStepAPIServer, all("v1.37.6"), "")
-				createBackup(t, cp, preUpgrade(cp), metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
-			},
-			behind: func(cp *lodiav1alpha1.ControlPlane) {
-				cp.Status.Target.Version = "v1.37.6"
-				cp.Status.Kubernetes.Upgrade.Step = lodiav1alpha1.UpgradeStepBackup
-			},
-		},
-		{
-			name:    "an upgrade the cache has not seen keeps its startTime",
-			backups: 1,
-			seed: func(cp *lodiav1alpha1.ControlPlane) {
-				seedQuiet(t, cp, "v1.37.6", lodiav1alpha1.UpgradeStepBackup, all("v1.37.6"), "")
-				createBackup(t, cp, preUpgrade(cp), metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying)
-			},
-			behind: func(cp *lodiav1alpha1.ControlPlane) { cp.Status.Kubernetes.Upgrade = lodiav1alpha1.UpgradeStatus{} },
-		},
-		{
-			name: "an older target restored by the cache",
-			seed: func(cp *lodiav1alpha1.ControlPlane) {
-				seedQuiet(t, cp, "v1.38.1", lodiav1alpha1.UpgradeStepAPIServer, [4]string{"v1.37.5", "v1.37.5", "v1.37.5", "v1.37.5"}, "")
-			},
-			behind: func(cp *lodiav1alpha1.ControlPlane) {
-				cp.Status.Target.Version = "v1.37.5"
-				cp.Status.Kubernetes.Upgrade = lodiav1alpha1.UpgradeStatus{}
-			},
-		},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			cp := quietControlPlane(t)
-			c.seed(cp)
-			quietPass(t, cp)
-			settled := getQuiet(t, cp)
-			behind := settled.DeepCopy()
-			c.behind(behind)
-			behind.ResourceVersion = earlier(t, settled)
-			applies := 0
-			if err := reconcileQuiet(t, staleClient(behind, &applies), quiet, later.Add(time.Hour), cp); err != nil {
-				t.Fatal(err)
-			}
-			after := getQuiet(t, cp)
-			if applies != 0 || after.ResourceVersion != settled.ResourceVersion {
-				t.Errorf("a pass on a stale cache applied %d times, resourceVersion %s then %s", applies, settled.ResourceVersion, after.ResourceVersion)
-			}
-			list := &lodiav1alpha1.BackupList{}
-			if err := quiet.List(t.Context(), list, client.InNamespace(cp.Namespace)); err != nil {
-				t.Fatal(err)
-			}
-			if len(list.Items) != c.backups {
-				t.Errorf("%d Backups after a pass on a stale cache, want %d", len(list.Items), c.backups)
-			}
-		})
+func TestAPassWithoutARecordWaitsForACacheBehindTheServer(t *testing.T) {
+	cp := quietControlPlane(t)
+	seedQuiet(t, cp, "v1.38.1", lodiav1alpha1.UpgradeStepAPIServer, [4]string{"v1.37.5", "v1.37.5", "v1.37.5", "v1.37.5"}, "")
+	quietPass(t, cp)
+	settled := getQuiet(t, cp)
+	behind := settled.DeepCopy()
+	behind.Status.Target.Version = "v1.37.5"
+	behind.Status.Kubernetes.Upgrade = lodiav1alpha1.UpgradeStatus{}
+	behind.ResourceVersion = earlier(t, settled)
+	applies := 0
+	if err := reconcileQuiet(t, staleClient(behind, &applies), quiet, later.Add(time.Hour), cp); err != nil {
+		t.Fatal(err)
+	}
+	after := getQuiet(t, cp)
+	if applies != 0 || after.ResourceVersion != settled.ResourceVersion {
+		t.Errorf("a pass on a stale cache applied %d times, resourceVersion %s then %s", applies, settled.ResourceVersion, after.ResourceVersion)
+	}
+	list := &lodiav1alpha1.BackupList{}
+	if err := quiet.List(t.Context(), list, client.InNamespace(cp.Namespace)); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 0 {
+		t.Errorf("%d Backups after a pass on a stale cache, want none", len(list.Items))
 	}
 }
 

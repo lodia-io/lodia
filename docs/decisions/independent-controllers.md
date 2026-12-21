@@ -26,8 +26,8 @@ Decided 2026-10-25.
 - **One reconcile that runs every step in order:** a step that fails or hangs stops the rest, and the function grows without end.
 - **An operator for each tenant:** strong isolation, for one more pod a tenant.
   [Maintenance windows](upgrades-and-maintenance-windows.md) give most of it.
-- **controller-runtime's `EnableReadYourWritesConsistency` in place of the record below:** it keeps the client's own writes of every kind, and starts an informer for each ([consistency.go](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/client/consistency.go#L346-L382)).
-  It knows neither a previous leader's writes nor a new object under the same name.
+- **controller-runtime's `EnableReadYourWritesConsistency` in place of the record below:** it starts an informer for each kind written ([consistency.go](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/client/consistency.go#L346-L382)).
+  It knows neither a previous leader's writes nor a recreated object.
 
 ## Consequences
 
@@ -37,6 +37,7 @@ Decided 2026-10-25.
   Versions of one resource compare from Kubernetes v1.35, the oldest management cluster Lodia supports ([KEP-5504](https://github.com/kubernetes/enhancements/tree/3748c7b6ccfa4bc0e23fd5240897b7f2630a104e/keps/sig-api-machinery/5504-comparable-resource-version)).
   Without a record of the UID, as after a start, it takes the live version.
   While the object is being deleted or has no finalizer, it checks the UID live.
+  The Datastore's latch alone takes `status.memberRestore` live, on its first take.
 - **Every write of `status` wakes four of the six.**
   So a message holds nothing that differs from pass to pass, such as the time, and a pass that changes nothing writes nothing.
 - **The cache holds Lodia's own kinds, Gateways and their routes, and of the rest only what carries Lodia's label**, without the data of Secrets.
