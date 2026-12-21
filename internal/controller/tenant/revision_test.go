@@ -85,7 +85,7 @@ func heldTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, *t
 	cp, admin := servedTenant(t, namespace)
 	applied(t, cp)
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	setTarget(t, cp, version, previous)
 	heldPass(t, cp)
 	refresh(t, cp)
@@ -468,7 +468,7 @@ func TestAHeldPassKeepsAddonsAppliedUnlessAWaitCoversWhatRuns(t *testing.T) {
 	cp, admin := heldTenant(t, "tenant-held-applied")
 	generation := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied).ObservedGeneration
 	setReplicas(t, cp, 3)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	heldPass(t, cp)
 	expectAt(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, generation)
 	if replicas := get(t, admin, &appsv1.Deployment{}, "kube-system", "coredns").Spec.Replicas; replicas == nil || *replicas != 2 {
@@ -702,7 +702,7 @@ func TestWithoutAGrantedRevisionTenantWaitsForTheTarget(t *testing.T) {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 	})
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	applyStatus(t, cp, "test/target", map[string]any{"target": map[string]any{"version": version}})
 	appliedAtTheGeneration(t, cp)
 	r := runningOperator()
@@ -789,7 +789,7 @@ func TestAWaitAtANewGenerationKeepsBothConditions(t *testing.T) {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 	})
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	applyStatus(t, cp, tenant.FieldManager, map[string]any{"conditions": []any{
 		conditionAt(lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound, cp.Generation-1),
 		conditionAt(lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, cp.Generation-1),
@@ -806,7 +806,7 @@ func TestAWaitAtANewGenerationKeepsBothConditions(t *testing.T) {
 			applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAPIServerReady, map[string]any{"conditions": []any{
 				conditionAt(lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, cp.Generation),
 			}})
-		}, func() { setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady) }},
+		}, func() { setAPIServerReady(t, cp) }},
 		{"a Secret Tenant cannot use", hidingSecret{Reader: k8s, name: "dev-ca-bundle"}, func() {}, func() {}},
 		{"status.target has no version", k8s, func() { applyStatus(t, cp, "test/target", map[string]any{}) }, func() { setTarget(t, cp, version, revision) }},
 		{"status.target has no operatorRevision", k8s, func() {
@@ -841,7 +841,7 @@ func TestAWaitAtANewGenerationLeavesAHeldPassNoTrueToWriteThere(t *testing.T) {
 	cp, admin := heldTenant(t, "tenant-held-wait-generation")
 	generation := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied).ObservedGeneration
 	setReplicas(t, cp, 3)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	heldPass(t, cp)
 	expectAt(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, generation)
 	for _, granted := range []string{previous, revision} {
@@ -901,7 +901,7 @@ func TestARenewalReachesAHeldTenant(t *testing.T) {
 	cp, admin := gatewayTenant(t, "tenant-held-delivery")
 	applied(t, cp)
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	setTarget(t, cp, version, previous)
 	before := get(t, admin, &corev1.ConfigMap{}, "kube-system", "lodia-inventory").ResourceVersion
 	renew(t, cp, "under a hold")
@@ -1036,7 +1036,7 @@ func TestAHeldPassTriesARefusedNarrowingOfTheInventory(t *testing.T) {
 		return expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "ConfigMap kube-system/lodia-inventory is refused by the tenant's API server; the reason is in Lodia's log", taken)
 	})
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	setTarget(t, cp, version, previous)
 	refresh(t, cp)
 	for range 2 {

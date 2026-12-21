@@ -111,7 +111,7 @@ func TestARefusalOfABindingKeepsAccessReadyTrueWhileTheBindingStands(t *testing.
 	served := cp.Generation
 	policy := refuseBinding(t, admin, "lodia:kubelet-api-admins", admissionregistrationv1.Create, admissionregistrationv1.Update)
 	setReplicas(t, cp, 3)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	if err := passWith(t, r, cp); err == nil {
 		t.Fatal("a pass whose binding the tenant refused succeeded")
 	}

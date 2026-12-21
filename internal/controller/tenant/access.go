@@ -56,7 +56,8 @@ func (r *Reconciler) access(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	refused, confirmed := unbound, err == nil
 	var look trustLook
 	if confirmed {
-		if look, err = r.look(ctx, cp, tenant, trust); look.refused != nil {
+		look, err = r.look(ctx, cp, tenant, trust)
+		if look.refused != nil {
 			refused = append(slices.Clone(unbound), look.refused)
 		}
 	}

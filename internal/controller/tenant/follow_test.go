@@ -86,7 +86,7 @@ func addonsAt(t *testing.T, cp *lodiav1alpha1.ControlPlane, admin *tenantClient,
 func settled(t *testing.T, cp *lodiav1alpha1.ControlPlane, admin *tenantClient, replicas int32) {
 	t.Helper()
 	setReplicas(t, cp, replicas)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	testenv.Eventually(t, func() error {
 		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied); err != nil {
 			return err
@@ -176,7 +176,7 @@ func TestARestoredControlPlaneWithItsControllerManagerAtZeroStillGetsItsAddons(t
 	reconcilePKI(t, issuer(), cp)
 	admin := startTenant(t, cp)
 	setDial(t, admin.host)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	setTargetVersion(t, cp, "v1.38.9")
 	setComponents(t, cp, running("v1.38.9"), &reported{version: "v1.38.8"}, running("v1.38.9"))
 

@@ -78,7 +78,7 @@ func gatewayTenantWithoutAccess(t *testing.T, namespace string) (*lodiav1alpha1.
 func gatewayTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, *tenantClient) {
 	t.Helper()
 	cp, admin := gatewayTenantWithoutAccess(t, namespace)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	return cp, admin
 }
 
@@ -164,7 +164,7 @@ func TestAGatewayTenantGetsApiserverProxy(t *testing.T) {
 	})
 
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	refresh(t, cp)
 	left := cp.DeepCopy()
 	left.Spec.Endpoint = lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: endpointHost}}
@@ -231,7 +231,7 @@ func TestOnlyGatewayModeReadsTheTunnelsClient(t *testing.T) {
 		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 			t.Errorf("%s: a pass waiting for access returned %v", c.namespace, err)
 		}
-		setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+		setAPIServerReady(t, cp)
 		refresh(t, cp)
 		r.Client = snapshot{Client: k8s, cp: cp.DeepCopy()}
 		_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
@@ -248,7 +248,7 @@ func TestAGatewayEndpointWithoutItsTunnelWaitsForEndpoint(t *testing.T) {
 	cp := controlPlane(t, "tenant-no-tunnel", gatewayMode)
 	publish(t, cp)
 	reconcilePKI(t, gatewayIssuer(), cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	testenv.Eventually(t, func() error {
 		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint); err != nil {
 			return err
@@ -322,7 +322,7 @@ func TestARenewalReachesTheTenantWhateverTheConditionsSay(t *testing.T) {
 		{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"patch"}},
 		{NonResourceURLs: []string{"*"}, Verbs: []string{"*"}},
 	}, authorizationv1.ResourceAttributes{Resource: "configmaps", Verb: "patch", Namespace: "kube-system"})
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	testenv.Eventually(t, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused)
 	})
@@ -343,7 +343,7 @@ func TestAnotherOwnersSecretUnderThatNameIsLeftAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := get(t, admin, &corev1.Secret{}, "kube-system", clientSecret).ResourceVersion
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	testenv.Eventually(t, func() error {
 		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere); err != nil {
 			return err
@@ -355,7 +355,7 @@ func TestAnotherOwnersSecretUnderThatNameIsLeftAlone(t *testing.T) {
 	})
 	renew(t, cp, "renewed")
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	refresh(t, cp)
 	r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: *dial.Load()}
 	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
@@ -377,7 +377,7 @@ func TestARenewalReachesATenantWhoseEndpointIsGone(t *testing.T) {
 	cp, admin := gatewayTenant(t, "tenant-delivery-no-endpoint")
 	applied(t, cp)
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	applyStatus(t, cp, "test/endpoint", map[string]any{})
 	refresh(t, cp)
 	if cp.Status.Endpoint != (lodiav1alpha1.EndpointStatus{}) {
@@ -416,7 +416,7 @@ func TestTheFirstWriteIsTheInventorys(t *testing.T) {
 		t.Error("a pass waiting for access wrote the inventory")
 	}
 
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	applied(t, cp)
 	if !slices.Contains(inventoryOf(t, admin), "Secret kube-system/"+clientSecret) {
 		t.Error("the inventory does not list the Secret it wrote")
@@ -434,7 +434,7 @@ func TestAnUnchangedPairMovesNoResourceVersion(t *testing.T) {
 	before := get(t, admin, &corev1.Secret{}, "kube-system", clientSecret)
 	for name, access := range map[string]bool{"a pass that applies": true, "a pass that waits": false} {
 		if access {
-			setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+			setAPIServerReady(t, cp)
 		} else {
 			refresh(t, cp)
 			applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAPIServerReady, map[string]any{"conditions": []any{
@@ -499,7 +499,7 @@ func TestABlockingDialCostsDeliveryItsTimeoutAndThePassReports(t *testing.T) {
 	expectNow(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 	expectNow(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	elapsed, err = pass()
 	if err == nil {
 		t.Error("a pass that could not reach the tenant succeeded")
@@ -598,7 +598,7 @@ func TestAFailedDeliveryStopsNothing(t *testing.T) {
 	cp, admin := gatewayTenant(t, "tenant-delivery-fails")
 	applied(t, cp)
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	refresh(t, cp)
 	renew(t, cp, "through the ordinary apply")
 	reaches := *dial.Load()
@@ -634,7 +634,7 @@ func TestAFailedDeliveryStopsNothing(t *testing.T) {
 		{NonResourceURLs: []string{"*"}, Verbs: []string{"*"}},
 	}, authorizationv1.ResourceAttributes{Resource: "secrets", Verb: "patch", Namespace: "kube-system"})
 	renew(t, cp, "refused")
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	refresh(t, cp)
 	r = &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: reaches}
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apierrors.IsForbidden(err) {
@@ -669,7 +669,7 @@ func TestASecretTenantCannotUseIsReportedAndNothingIsWritten(t *testing.T) {
 			cp, admin := c.tenant(t, c.namespace)
 			applied(t, cp)
 			pause(t, cp)
-			setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+			setAPIServerReady(t, cp)
 			pass := func() ctrl.Result {
 				t.Helper()
 				refresh(t, cp)
@@ -995,7 +995,7 @@ func slowSetUp(t *testing.T, namespace string, mode endpointMode, held bool, del
 	mode.publish(t, cp)
 	reconcilePKI(t, gatewayIssuer(), cp)
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	var listed []string
 	if held {
 		setTarget(t, cp, version, previous)
@@ -1037,7 +1037,7 @@ func TestATenantThatAnswersNothingCostsThePassItsTimeoutsAndThePassReports(t *te
 			c.published(t, cp)
 			reconcilePKI(t, gatewayIssuer(), cp)
 			pause(t, cp)
-			setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+			setAPIServerReady(t, cp)
 			refresh(t, cp)
 			r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: answersNothing(t, cp)}
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -1218,7 +1218,7 @@ func TestACopyOfASecretThatLagsMakesNoPassWaitAndAPassThatWaitsReadsItLive(t *te
 	publishGateway(t, cp)
 	reconcilePKI(t, gatewayIssuer(), cp)
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	refresh(t, cp)
 	pass := func(secrets client.Reader) (*countingSecrets, error) {
 		t.Helper()
@@ -1263,7 +1263,7 @@ func TestAControlPlaneThatIsGoneLeavesNoClientAndNoConnectionOfTenant(t *testing
 	publishGateway(t, cp)
 	reconcilePKI(t, gatewayIssuer(), cp)
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	refresh(t, cp)
 	stand := answersSlowly(t, cp, 0, nil)
 	r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: stand.dial}

@@ -65,7 +65,7 @@ func TestATenantWhosePodsDoNotDialAnIPHostGetsApiserverProxyWithoutTheTunnel(t *
 			reconcilePKI(t, gatewayIssuer(), cp)
 			admin := startTenant(t, cp)
 			setDial(t, admin.host)
-			setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+			setAPIServerReady(t, cp)
 			testenv.Eventually(t, func() error {
 				return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
 			})
@@ -148,7 +148,7 @@ func TestATunnelsProxyLeftInTheTenantBecomesThePlainProxy(t *testing.T) {
 	}
 
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	r := &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: *dial.Load()}
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 		t.Fatal(err)

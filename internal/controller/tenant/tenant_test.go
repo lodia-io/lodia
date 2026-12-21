@@ -163,7 +163,7 @@ func TestTheConditionsStayAsTheyWereUntilTheAPIServerTakesUpAChange(t *testing.T
 		t.Errorf("the ControlPlane was written while APIServerReady describes generation %d of %d", condition(t, cp, lodiav1alpha1.ConditionAPIServerReady).ObservedGeneration, cp.Generation)
 	}
 
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	testenv.Eventually(t, func() error {
 		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound); err != nil {
 			return err
@@ -247,7 +247,7 @@ func TestAWaitOnAStaleReadWritesNothingUntilTheCopyIsCurrent(t *testing.T) {
 		conditionAt(lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, cp.Generation-1),
 		conditionAt(lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonApplying, cp.Generation-1),
 	}})
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	refresh(t, cp)
 	stale := cp.DeepCopy()
 	applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAPIServerReady, map[string]any{"conditions": []any{
@@ -290,7 +290,7 @@ func TestAPassCancelledBeforeTheTenantAnswersWritesNothing(t *testing.T) {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 	})
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	refresh(t, cp)
 	written := cp.ResourceVersion
 	ctx, cancel := context.WithCancel(t.Context())
@@ -319,7 +319,7 @@ func TestAnApplyTheTenantForbidsIsRefused(t *testing.T) {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
 	})
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	ctx := t.Context()
 	restrictOperator(t, admin, writesButConfigMaps, authorizationv1.ResourceAttributes{Resource: "configmaps", Verb: "patch", Namespace: "kube-system"})
 	refresh(t, cp)
@@ -372,7 +372,7 @@ func TestAnotherOwnersObjectStaysReportedThoughTheRolloutReadFails(t *testing.T)
 		return expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonObjectsControlledElsewhere, others, taken)
 	})
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	restrictOperator(t, admin, []rbacv1.PolicyRule{
 		{APIGroups: []string{"", "discovery.k8s.io", rbacv1.GroupName}, Resources: []string{"*"}, Verbs: []string{"*"}},
 		{APIGroups: []string{appsv1.GroupName}, Resources: []string{"deployments"}, Verbs: []string{"*"}},
@@ -403,7 +403,7 @@ func TestAPassTheTenantDoesNotAnswerKeepsARefusalAndAnotherOwnersObject(t *testi
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 	})
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	for _, reason := range []string{lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere} {
 		setAddonsApplied(t, cp, metav1.ConditionFalse, reason, cp.Generation)
 		refresh(t, cp)
@@ -423,7 +423,7 @@ func TestAPassTheTenantAnswersReplacesAStoredCause(t *testing.T) {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
 	})
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	restrictOperator(t, admin, []rbacv1.PolicyRule{
 		{APIGroups: []string{"*"}, Resources: []string{"*"}, Verbs: []string{"get", "list", "watch"}},
 		{NonResourceURLs: []string{"*"}, Verbs: []string{"*"}},
@@ -471,7 +471,7 @@ func TestTheTenantGetsItsObjects(t *testing.T) {
 	reconcilePKI(t, issuer(), cp)
 	admin := startTenant(t, cp)
 	setDial(t, admin.host)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 
 	testenv.Eventually(t, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
@@ -700,9 +700,9 @@ func TestAnObjectTheTenantRefusesIsReportedAndNeverLeaks(t *testing.T) {
 	reconcilePKI(t, issuer(), cp)
 	admin := startTenant(t, cp)
 	setDial(t, admin.host)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	setCoreDNS(t, cp, false)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	testenv.Eventually(t, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
 	})
@@ -749,7 +749,7 @@ func TestAnObjectTheTenantRefusesIsReportedAndNeverLeaks(t *testing.T) {
 	})
 
 	setCoreDNS(t, cp, true)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	testenv.Eventually(t, func() error {
 		return expectAddonsApplied(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "Deployment kube-system/coredns is refused by the tenant's API server; the reason is in Lodia's log", cp.Generation)
 	})
@@ -758,7 +758,7 @@ func TestAnObjectTheTenantRefusesIsReportedAndNeverLeaks(t *testing.T) {
 	}
 
 	setCoreDNS(t, cp, false)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	testenv.Eventually(t, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
 	})
@@ -780,7 +780,7 @@ func TestARefusalOfAnObjectTheTenantHoldsKeepsAddonsAppliedTrue(t *testing.T) {
 	refuseConfigMap(t, admin, "coredns")
 
 	setReplicas(t, cp, 3)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	const refused = "ConfigMap kube-system/coredns is refused by the tenant's API server; the reason is in Lodia's log"
 	testenv.Eventually(t, func() error {
 		return expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, refused, taken)
@@ -790,7 +790,7 @@ func TestARefusalOfAnObjectTheTenantHoldsKeepsAddonsAppliedTrue(t *testing.T) {
 		t.Fatal(err)
 	}
 	setReplicas(t, cp, 4)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	testenv.Eventually(t, func() error {
 		return expectAddonsApplied(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, refused, cp.Generation)
 	})
@@ -839,7 +839,7 @@ func TestAPassWithARefusalLeavesItsPruneToTheNext(t *testing.T) {
 			if err := admin.Delete(ctx, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: binding}}); err != nil {
 				t.Fatal(err)
 			}
-			setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+			setAPIServerReady(t, cp)
 			testenv.Eventually(t, func() error {
 				return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
 			})
@@ -876,7 +876,7 @@ func TestATenantsWebhookThatFailsOrDeniesIsItsVerdict(t *testing.T) {
 				t.Fatal(err)
 			}
 			setReplicas(t, cp, 3)
-			setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+			setAPIServerReady(t, cp)
 			testenv.Eventually(t, func() error {
 				return expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, refusedConfigMaps(c.refused), taken)
 			})
@@ -884,7 +884,7 @@ func TestATenantsWebhookThatFailsOrDeniesIsItsVerdict(t *testing.T) {
 			if err := admin.Delete(t.Context(), configuration); err != nil {
 				t.Fatal(err)
 			}
-			setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+			setAPIServerReady(t, cp)
 			testenv.Eventually(t, func() error {
 				return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
 			})
@@ -917,7 +917,7 @@ func TestTheRolloutIsReadAfterAnApplyTheTenantRefuses(t *testing.T) {
 	coreDNS(2)
 	refuseConfigMap(t, admin, "coredns")
 	const refused = "ConfigMap kube-system/coredns is refused by the tenant's API server; the reason is in Lodia's log"
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	testenv.Eventually(t, func() error {
 		if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, refused, cp.Generation); err != nil {
 			return err
@@ -954,7 +954,7 @@ func TestATenantThatDoesNotAnswerKeepsATrueAddonsApplied(t *testing.T) {
 	reconcilePKI(t, issuer(), cp)
 	admin := startTenant(t, cp)
 	setDial(t, admin.host)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	testenv.Eventually(t, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
 	})
@@ -968,7 +968,7 @@ func TestATenantThatDoesNotAnswerKeepsATrueAddonsApplied(t *testing.T) {
 
 	setDial(t, admin.host)
 	setReplicas(t, cp, 3)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	testenv.Eventually(t, func() error {
 		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied); err != nil {
 			return err
@@ -986,7 +986,7 @@ func TestATenantThatDoesNotAnswerAtANewGenerationKeepsWhatItDescribed(t *testing
 	reconcilePKI(t, issuer(), cp)
 	admin := startTenant(t, cp)
 	setDial(t, admin.host)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	testenv.Eventually(t, func() error {
 		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied); err != nil {
 			return err
@@ -997,7 +997,7 @@ func TestATenantThatDoesNotAnswerAtANewGenerationKeepsWhatItDescribed(t *testing
 
 	dial.Store(&unreachable)
 	setReplicas(t, cp, 2)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	r := &tenant.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, Dial: unreachable}
 	if err := passWith(t, r, cp); err == nil {
 		t.Fatal("a pass that could not reach the tenant succeeded")
@@ -1018,7 +1018,7 @@ func TestATenantThatNeverAnsweredIsApplying(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 	})
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	testenv.Eventually(t, func() error {
 		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding); err != nil {
 			return err
@@ -1048,7 +1048,7 @@ func TestASecretAnotherOwnerKeepsIsNotUsed(t *testing.T) {
 	if err := k8s.Update(t.Context(), bundle); err != nil {
 		t.Fatal(err)
 	}
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	testenv.Eventually(t, func() error {
 		if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess); err != nil {
 			return err
@@ -1277,7 +1277,7 @@ func servedTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, 
 	reconcilePKI(t, issuer(), cp)
 	admin := startTenant(t, cp)
 	setDial(t, admin.host)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	return cp, admin
 }
 
@@ -1478,10 +1478,10 @@ func setTarget(t *testing.T, cp *lodiav1alpha1.ControlPlane, to, rev string) {
 	applyStatus(t, cp, "test/target", map[string]any{"target": map[string]any{"version": to, "operatorRevision": rev}})
 }
 
-func setCondition(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType, reason string) {
+func setAPIServerReady(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
 	refresh(t, cp)
-	applyStatus(t, cp, "test/"+conditionType, map[string]any{"conditions": []any{conditionAt(conditionType, metav1.ConditionTrue, reason, cp.Generation)}})
+	applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAPIServerReady, map[string]any{"conditions": []any{conditionAt(lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, cp.Generation)}})
 }
 
 func conditionAt(conditionType string, status metav1.ConditionStatus, reason string, generation int64) map[string]any {
@@ -1517,7 +1517,7 @@ func setCoreDNS(t *testing.T, cp *lodiav1alpha1.ControlPlane, enabled bool) {
 		}
 		cp.Spec.Addons.CoreDNS.Enabled = &enabled
 	})
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 }
 
 func setReplicas(t *testing.T, cp *lodiav1alpha1.ControlPlane, replicas int32) {

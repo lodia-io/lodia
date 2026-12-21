@@ -161,7 +161,7 @@ func bindingOf(t *testing.T, namespace string) (*tenant.Reconciler, *lodiav1alph
 	publish(t, cp)
 	reconcilePKI(t, issuer(), cp)
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	return runningOperator(), cp, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}
 }
 

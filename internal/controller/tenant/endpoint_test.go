@@ -73,7 +73,7 @@ func TestAHeldTenantWhoseEndpointMovesIsGrantedAtOnceAndRendersIt(t *testing.T) 
 		now := time.Now().UTC()
 		cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
 	})
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	heldPass(t, cp)
 	if got := wiring(t, admin); got != at {
 		t.Fatalf("before the move the tenant has %s, want %s", got, at)
@@ -145,7 +145,7 @@ func TestAMoveWorkloadsRenderedBeforeAReleaseIsStillRenderedByTenantAtOnce(t *te
 		now := time.Now().UTC()
 		cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
 	})
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	heldPass(t, cp)
 	if got := wiring(t, admin); got != at {
 		t.Fatalf("before the move the tenant has %s, want %s", got, at)
@@ -186,7 +186,7 @@ func TestAReleaseWhileTenantWaitsAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t 
 		{"AccessReady", "tenant-move-wait-access", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *tenant.Reconciler) {
 			applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAPIServerReady, map[string]any{"conditions": []any{conditionAt(lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, cp.Generation)}})
 		}, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+			setAPIServerReady(t, cp)
 		}},
 		{"a Secret Tenant cannot use", "tenant-move-wait-secret", func(_ *testing.T, _ *lodiav1alpha1.ControlPlane, granted *tenant.Reconciler) {
 			granted.Secrets = hidingSecret{Reader: k8s, name: "dev-ca-bundle"}
@@ -198,7 +198,7 @@ func TestAReleaseWhileTenantWaitsAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t 
 				now := time.Now().UTC()
 				cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
 			})
-			setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+			setAPIServerReady(t, cp)
 			granted := runningOperator()
 			granted.Revision = previous
 			if err := passWith(t, granted, cp); err != nil {
@@ -335,7 +335,7 @@ func answeredTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane
 	publish(t, cp)
 	reconcilePKI(t, gatewayIssuer(), cp)
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	a := answeringFor(t, cp)
 	return cp, a, &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, ApplyPeriod: time.Hour, ExecImage: execImage, Clock: clock.RealClock{}, Revision: revision, Dial: a.dial}
 }

@@ -171,7 +171,7 @@ func TestAPassThatAppliedInFullReportsEvenWhenTheRolloutCannotBeRead(t *testing.
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
 	})
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	restrictOperator(t, admin, []rbacv1.PolicyRule{
 		{APIGroups: []string{"", "discovery.k8s.io", "rbac.authorization.k8s.io"}, Resources: []string{"*"}, Verbs: []string{"*"}},
 		{APIGroups: []string{"apps"}, Resources: []string{"*"}, Verbs: []string{"patch"}},
@@ -205,7 +205,7 @@ func TestAPassThatDidNotApplyInFullKeepsTheAddonsVersion(t *testing.T) {
 		})
 		taken := cp.Generation
 		pause(t, cp)
-		setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+		setAPIServerReady(t, cp)
 		restrictOperator(t, admin, writesButConfigMaps, authorizationv1.ResourceAttributes{Resource: "configmaps", Verb: "patch", Namespace: "kube-system"})
 		setAddons(t, cp, older)
 		refresh(t, cp)
@@ -247,7 +247,7 @@ func TestAPassThatDidNotApplyInFullKeepsTheAddonsVersion(t *testing.T) {
 			return expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonObjectsControlledElsewhere, "ConfigMap kube-system/coredns exists and is not Lodia's: its field managers are helm, kubectl; delete it or disable the addon", taken)
 		})
 		pause(t, cp)
-		setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+		setAPIServerReady(t, cp)
 		setAddons(t, cp, older)
 		refresh(t, cp)
 
@@ -282,7 +282,7 @@ func TestAFailedStatusWriteLeavesTheAddonsVersionForTheNextPass(t *testing.T) {
 		return nil
 	})
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+	setAPIServerReady(t, cp)
 	heldPass(t, cp)
 	setAddons(t, cp, older)
 	refresh(t, cp)
@@ -379,7 +379,7 @@ func TestEveryPathThatAppliesStatusKeepsTheAddons(t *testing.T) {
 	t.Run("a Secret is missing", func(t *testing.T) {
 		cp := controlPlane(t, "tenant-addons-secret", paused)
 		setAddons(t, cp, older)
-		setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+		setAPIServerReady(t, cp)
 		refresh(t, cp)
 		made, err := pass(t, cp, cp.DeepCopy(), unreachable, nil)
 		if err != nil {
@@ -399,7 +399,7 @@ func TestEveryPathThatAppliesStatusKeepsTheAddons(t *testing.T) {
 			return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 		})
 		pause(t, cp)
-		setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+		setAPIServerReady(t, cp)
 		setAddons(t, cp, older)
 		applyStatus(t, cp, "test/target", map[string]any{})
 		appliedAtTheGeneration(t, cp)
@@ -424,7 +424,7 @@ func TestEveryPathThatAppliesStatusKeepsTheAddons(t *testing.T) {
 			return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 		})
 		pause(t, cp)
-		setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonReady)
+		setAPIServerReady(t, cp)
 		setAddons(t, cp, older)
 		setComponents(t, cp, running(version), running("v1.34.2"), running(version))
 		appliedAtTheGeneration(t, cp)
