@@ -1121,7 +1121,7 @@ func (r *Reconciler) reclaimClaims(ctx context.Context, cp *lodiav1alpha1.Contro
 }
 
 // setFinalizer patches and never applies: an apply would create a ControlPlane that the cache still shows after its deletion.
-// It locks on the version of the pass's own last write, which a status write of the same pass has moved past cp's.
+// It locks on l.version: a status write of the same pass leaves cp at the version it was read at.
 func (r *Reconciler) setFinalizer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock, held bool) error {
 	cp.ResourceVersion = l.version
 	patch := client.MergeFromWithOptions(cp.DeepCopy(), client.MergeFromWithOptimisticLock{})

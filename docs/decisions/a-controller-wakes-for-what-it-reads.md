@@ -10,7 +10,8 @@ Decided 2026-12-21.
   A field that the copy forgets reads as its zero value, so a test that sets it fails, not a tenant.
 - **Its watch wakes it for an update only where two copies differ once cleared.**
   Clearing takes out the `resourceVersion`, the `creationTimestamp`, every finalizer but the Datastore's own in its copy, and each condition's message and `lastTransitionTime`.
-  It also takes out the controller's own fields that its next pass only writes back, or compares to skip a write.
+  It also takes out a field whose change alone cannot change what the pass does.
+  Such is an own field that the next pass only writes back, or compares to skip a write, and in rehearsal `status.memberRestore`.
   An own field that decides the next pass wakes it, even where that pass then does nothing new: that costs less than a guard no test can hold.
 - **An update that keeps the `resourceVersion` wakes these watches:** it is the cache's resync, every 10 hours ([controller-runtime](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/cache/cache.go#L94-L128)).
 - The `KubeconfigRequest`s that name a `ControlPlane`, and the Backup reconciler, read it through such a copy too, and filter the watch that maps it by that copy.
@@ -25,7 +26,7 @@ Decided 2026-12-21.
 
 - Unfiltered, every write of a `ControlPlane` by any controller wakes PKI, the Datastore, Workloads and rehearsal.
   Each of their passes lists or applies objects: PKI lists the tenant's Secrets, and the Datastore applies its NetworkPolicies and the `Etcd`.
-- A filter built from the copy misses no field that the copy holds, and a field the copy forgets reads as zero in the pass too.
+- Of the fields that the copy holds, the filter misses only what clearing takes out, and a field the copy forgets reads as zero in the pass too.
   What clearing takes out is chosen by hand, and each controller's test lists what is left.
 
 ## Rejected
@@ -36,7 +37,8 @@ Decided 2026-12-21.
 
 ## Consequences
 
-- A pass that leaves work undone, as after a conflict, ends with an error or a requeue: the event of a write, its own or another's, may wake nothing.
+- A pass may leave its next step to the event of its own write of a field that its `…Wakes` keeps.
+  Any other work left undone, as after a conflict, ends with an error or a requeue: the event of another write may wake nothing.
 - A test cannot wake a controller by writing a field that the controller does not read, such as an annotation of its own.
 
 ## Code
