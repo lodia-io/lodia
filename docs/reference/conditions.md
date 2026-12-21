@@ -139,7 +139,7 @@ A `Backup` that is being deleted also has `CopyDeleted`.
 | Reason | What it means, and what to do |
 |---|---|
 | `Applied`, `Available` | They are written; they run. |
-| `Applying` | The cluster's API stopped answering while Lodia wrote the addons, or the message names a ConfigMap to delete. |
+| `Applying` | The cluster's API stopped answering during a write, or the message names a ConfigMap to delete. |
 | `RolloutPending` | Pods are not ready. That is normal until a node and a network plugin are there. |
 
 ## Reachable
