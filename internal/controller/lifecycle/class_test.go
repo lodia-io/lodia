@@ -52,12 +52,12 @@ func editClass(t *testing.T, c client.Client, name string) int64 {
 	return class.Generation
 }
 
-func runsClass(class *lodiav1alpha1.DatastoreClass, generation int64) map[string]any {
+func runsClass(class *lodiav1alpha1.DatastoreClass) map[string]any {
 	return map[string]any{"datastore": map[string]any{
 		"etcdServers":     []any{map[string]any{"host": "dev-etcd-client", "port": int64(2379)}},
 		"desiredReplicas": int64(1), "readyReplicas": int64(1), "updatedReplicas": int64(1),
 		"operatorRevision": runningRevision,
-		"classRef":         map[string]any{"name": class.Name, "uid": string(class.UID), "generation": generation},
+		"classRef":         map[string]any{"name": class.Name, "uid": string(class.UID), "generation": int64(1)},
 	}}
 }
 
@@ -85,7 +85,7 @@ func TestAClassEditReachesTheControlPlanesWhoseEtcdRunsIt(t *testing.T) {
 			setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
 		}
 		reportAll(t, cp, "v1.38.1")
-		applyStatus(t, cp, "test/datastore", runsClass(classes[class], 1))
+		applyStatus(t, cp, "test/datastore", runsClass(classes[class]))
 		tenants[class] = cp
 	}
 	for class, cp := range tenants {
@@ -111,26 +111,18 @@ func TestAClassEditReachesTheControlPlanesWhoseEtcdRunsIt(t *testing.T) {
 	}
 }
 
-func seedSlot(t *testing.T, cp *lodiav1alpha1.ControlPlane, target map[string]any, upgrade bool, settlingStartTime *time.Time) {
+func seedSlot(t *testing.T, cp *lodiav1alpha1.ControlPlane, target map[string]any) {
 	t.Helper()
 	fresh := getQuiet(t, cp)
 	condition := func(conditionType, status, reason string) map[string]any {
 		return map[string]any{"type": conditionType, "status": status, "reason": reason, "message": "seeded", "observedGeneration": fresh.Generation, "lastTransitionTime": startedAt.Format(time.RFC3339)}
 	}
-	maintenance := map[string]any{"slotAcquireTime": startedAt.Format(time.RFC3339)}
-	if settlingStartTime != nil {
-		maintenance["settlingStartTime"] = settlingStartTime.Format(time.RFC3339)
-	}
-	status := map[string]any{
+	applyQuiet(t, cp, lifecycle.FieldManager, map[string]any{
 		"observedGeneration": fresh.Generation,
 		"target":             target,
 		"conditions":         []any{condition(lodiav1alpha1.ConditionProgressing, "True", lodiav1alpha1.ReasonMaintaining), condition(lodiav1alpha1.ConditionReady, "True", lodiav1alpha1.ReasonReady)},
-		"maintenance":        maintenance,
-	}
-	if upgrade {
-		status["kubernetes"] = map[string]any{"upgrade": map[string]any{"step": string(lodiav1alpha1.UpgradeStepAPIServer), "startTime": startedAt.Format(time.RFC3339)}}
-	}
-	applyQuiet(t, cp, lifecycle.FieldManager, status)
+		"maintenance":        map[string]any{"slotAcquireTime": startedAt.Format(time.RFC3339)},
+	})
 }
 
 func classGrant(class *lodiav1alpha1.DatastoreClass, generation int64) map[string]any {
@@ -155,7 +147,7 @@ func TestAClassEditReachesAnEtcdThatNeverRolledOut(t *testing.T) {
 				t.Fatal(err)
 			}
 			seedQuiet(t, getQuiet(t, cp), "v1.38.1", "", all("v1.38.1"), "")
-			seedLifecycle(t, cp, runningRevision, lodiav1alpha1.ReasonIdle, nil, nil)
+			seedLifecycle(t, cp, runningRevision, lodiav1alpha1.ReasonIdle, nil)
 			applyQuiet(t, cp, "test/class", map[string]any{"datastore": map[string]any{
 				"etcdServers":     []any{map[string]any{"host": "dev-etcd-client", "port": int64(2379)}},
 				"desiredReplicas": int64(3), "readyReplicas": int64(2), "updatedReplicas": int64(2),
@@ -207,15 +199,15 @@ func TestAClassEditReachesAnEtcdCreatedAgainFromAnotherClass(t *testing.T) {
 				t.Fatal(err)
 			}
 			seedQuiet(t, getQuiet(t, cp), "v1.38.1", "", all("v1.38.1"), "")
-			seedLifecycle(t, cp, runningRevision, lodiav1alpha1.ReasonIdle, nil, nil)
-			applyQuiet(t, cp, "test/class", runsClass(predecessor, 1))
+			seedLifecycle(t, cp, runningRevision, lodiav1alpha1.ReasonIdle, nil)
+			applyQuiet(t, cp, "test/class", runsClass(predecessor))
 			r := fleetReconciler(quiet, quiet, later, 5)
 			mustPass(t, r, cp)
 			if got := classTarget(getQuiet(t, cp)); got != classAt(predecessor, 1) {
 				t.Fatalf("target.datastoreClass is %+v, want generation 1 of UID %s, what the Etcd runs", got, predecessor.UID)
 			}
 
-			applyQuiet(t, cp, "test/class", runsClass(class, 1))
+			applyQuiet(t, cp, "test/class", runsClass(class))
 			generation := editClass(t, quiet, class.Name)
 			if row.token {
 				mustPass(t, r, cp)
@@ -241,8 +233,8 @@ func TestAClassReadThatFailsWritesNothing(t *testing.T) {
 	class := datastoreClass(t, quiet, "lifecycle-unread")
 	cp := fleetTenant(t, "class-unread")
 	reportsOf(t, cp, runningRevision)
-	applyQuiet(t, cp, "test/class", runsClass(class, 1))
-	seedSlot(t, cp, classGrant(class, editClass(t, quiet, class.Name)), false, nil)
+	applyQuiet(t, cp, "test/class", runsClass(class))
+	seedSlot(t, cp, classGrant(class, editClass(t, quiet, class.Name)))
 	before := getQuiet(t, cp)
 	injected := errors.New("injected: the class cannot be read")
 	failing := interceptor.NewClient(quiet, interceptor.Funcs{

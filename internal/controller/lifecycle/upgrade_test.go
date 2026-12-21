@@ -460,7 +460,7 @@ func TestAnEditThatOvertakesTheWriteMovingTheTargetIsRehearsedFirst(t *testing.T
 			createBackup(t, cp, preUpgrade(cp), tc.ready, tc.reason)
 			if tc.takesSlot {
 				class := datastoreClass(t, quiet, "overtaken-"+cp.Namespace)
-				applyQuiet(t, cp, "test/datastore", runsClass(class, 1))
+				applyQuiet(t, cp, "test/datastore", runsClass(class))
 				applyQuiet(t, cp, lifecycle.FieldManager, map[string]any{
 					"target":     map[string]any{"version": "v1.37.6", "operatorRevision": runningRevision, "datastoreClass": map[string]any{"uid": string(class.UID), "generation": int64(1)}},
 					"kubernetes": map[string]any{"upgrade": map[string]any{"step": string(lodiav1alpha1.UpgradeStepBackup), "startTime": startedAt.Format(time.RFC3339)}},

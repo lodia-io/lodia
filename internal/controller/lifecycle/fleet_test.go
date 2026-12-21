@@ -50,7 +50,7 @@ func fleetTenant(t *testing.T, namespace string) *lodiav1alpha1.ControlPlane {
 		}
 	})
 	reportsOf(t, cp, otherRevision)
-	seedLifecycle(t, cp, otherRevision, lodiav1alpha1.ReasonIdle, nil, nil)
+	seedLifecycle(t, cp, otherRevision, lodiav1alpha1.ReasonIdle, nil)
 	return cp
 }
 
@@ -73,9 +73,9 @@ func reportsOf(t *testing.T, cp *lodiav1alpha1.ControlPlane, revision string) {
 	})
 }
 
-func seedLifecycle(t *testing.T, cp *lodiav1alpha1.ControlPlane, granted, reason string, scheduleTime, settlingStartTime *time.Time) {
+func seedLifecycle(t *testing.T, cp *lodiav1alpha1.ControlPlane, granted, reason string, scheduleTime *time.Time) {
 	t.Helper()
-	seedStatus(t, cp, granted, reason, scheduleTime, settlingStartTime, reason == lodiav1alpha1.ReasonMaintaining || reason == lodiav1alpha1.ReasonMaintenanceFailed)
+	seedStatus(t, cp, granted, reason, scheduleTime, nil, reason == lodiav1alpha1.ReasonMaintaining || reason == lodiav1alpha1.ReasonMaintenanceFailed)
 }
 
 func seedStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, granted, reason string, scheduleTime, settlingStartTime *time.Time, slot bool) {
@@ -210,7 +210,7 @@ func TestASlotIsCountedFromTheCacheThenFromTheAPIServer(t *testing.T) {
 		t.Errorf("a grant from a cache that has not seen the slot taken listed the fleet without the cache %d times and wrote %d times, want once each, the refusal", lists, applies)
 	}
 
-	seedLifecycle(t, x, runningRevision, lodiav1alpha1.ReasonIdle, nil, nil)
+	seedLifecycle(t, x, runningRevision, lodiav1alpha1.ReasonIdle, nil)
 	if result := mustPass(t, fleetReconciler(cacheShowing(func(cp *lodiav1alpha1.ControlPlane) {
 		if cp.Namespace == x.Namespace {
 			meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionProgressing, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonMaintaining})
@@ -235,7 +235,7 @@ func TestATenantNotPausedInItsSpecCountsTheFleetsSlots(t *testing.T) {
 		t.Fatal(err)
 	}
 	reportsOf(t, y, otherRevision)
-	seedLifecycle(t, y, otherRevision, lodiav1alpha1.ReasonIdle, nil, nil)
+	seedLifecycle(t, y, otherRevision, lodiav1alpha1.ReasonIdle, nil)
 	mustPass(t, fleetReconciler(quiet, quiet, later, 1), y)
 	expectMaintenance(t, y, lodiav1alpha1.ReasonFleetLimit, otherRevision)
 }
@@ -398,7 +398,7 @@ func TestASlotPassThatCannotFinishWritesNothingAndFreesTheFence(t *testing.T) {
 		}
 		cancel()
 		expectMaintenance(t, cp, lodiav1alpha1.ReasonMaintaining, runningRevision)
-		seedLifecycle(t, cp, otherRevision, lodiav1alpha1.ReasonIdle, nil, nil)
+		seedLifecycle(t, cp, otherRevision, lodiav1alpha1.ReasonIdle, nil)
 	}
 }
 
@@ -528,9 +528,9 @@ func TestAGrantHoldsTheFenceUntilTheCacheShowsItSoTheNextCountsIt(t *testing.T) 
 
 func TestARecountOnAStaleCacheKeepsTheQueuePlace(t *testing.T) {
 	x, z := fleetTenant(t, "recount-x"), fleetTenant(t, "recount-z")
-	seedLifecycle(t, x, runningRevision, lodiav1alpha1.ReasonMaintaining, nil, nil)
+	seedLifecycle(t, x, runningRevision, lodiav1alpha1.ReasonMaintaining, nil)
 	waitingSince := later.Add(-time.Hour)
-	seedLifecycle(t, z, otherRevision, lodiav1alpha1.ReasonFleetLimit, &waitingSince, nil)
+	seedLifecycle(t, z, otherRevision, lodiav1alpha1.ReasonFleetLimit, &waitingSince)
 	stale := getQuiet(t, z)
 	idle(z.Namespace)(stale)
 	stale.ResourceVersion = earlier(t, stale)
