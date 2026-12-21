@@ -26,9 +26,9 @@ import (
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 )
 
-var storeEdits = []struct{ name, patch, why string }{
-	{"an unknown provider", `{"spec":{"backup":{"store":{"provider":"Local"}}}}`, "provider"},
-	{"no container", `{"spec":{"backup":{"store":{"container":null}}}}`, "bucket"},
+var storeEdits = []struct{ name, patch string }{
+	{"an unknown provider", `{"spec":{"backup":{"store":{"provider":"Local"}}}}`},
+	{"no container", `{"spec":{"backup":{"store":{"container":null}}}}`},
 }
 
 func editStore(t *testing.T, ns, cp, patch string) {
@@ -38,7 +38,7 @@ func editStore(t *testing.T, ns, cp, patch string) {
 	}
 }
 
-func TestAStoreTheStatusCannotHoldIsLeftOutAndSaid(t *testing.T) {
+func TestAStoreTheStatusCannotHoldIsLeftOut(t *testing.T) {
 	t.Parallel()
 	for i, edit := range storeEdits {
 		t.Run(edit.name, func(t *testing.T) {
@@ -63,10 +63,6 @@ func TestAStoreTheStatusCannotHoldIsLeftOutAndSaid(t *testing.T) {
 				}
 				if ready := meta.FindStatusCondition(status.Conditions, lodiav1alpha1.ConditionDatastoreReady); ready == nil || ready.Reason != pass.ready {
 					t.Errorf("%s: DatastoreReady is %+v, want %s", pass.name, ready, pass.ready)
-				}
-				backup := meta.FindStatusCondition(status.Conditions, lodiav1alpha1.ConditionBackupReady)
-				if backup == nil || backup.Status != metav1.ConditionFalse || backup.Reason != lodiav1alpha1.ReasonStoreUnsupported || !strings.Contains(backup.Message, edit.why) {
-					t.Errorf("%s: BackupReady is %+v, want False, %s, naming the %s", pass.name, backup, lodiav1alpha1.ReasonStoreUnsupported, edit.why)
 				}
 			}
 		})

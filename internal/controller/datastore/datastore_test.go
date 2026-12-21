@@ -19,6 +19,7 @@ import (
 	"time"
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
+	clientv3 "go.etcd.io/etcd/client/v3"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -64,6 +65,7 @@ var (
 	apiReader      client.Reader
 	asDatastore    *rest.Config
 	managerReads   *reads
+	rehearsalReads *reads
 	managerLatches *datastore.Latches
 	etcd           string
 )
@@ -73,7 +75,12 @@ type reads struct {
 	mu        sync.Mutex
 	etcdReady map[client.ObjectKey]druidv1alpha1.Condition
 	paused    map[client.ObjectKey]int64
+	passes    map[client.ObjectKey]int
 	left      map[string]bool
+}
+
+func newReads(c client.Client) *reads {
+	return &reads{Client: c, etcdReady: map[client.ObjectKey]druidv1alpha1.Condition{}, paused: map[client.ObjectKey]int64{}, passes: map[client.ObjectKey]int{}, left: map[string]bool{}}
 }
 
 func (r *reads) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -91,6 +98,7 @@ func (r *reads) Get(ctx context.Context, key client.ObjectKey, obj client.Object
 			r.etcdReady[key] = *ready
 		}
 	case *lodiav1alpha1.ControlPlane:
+		r.passes[key]++
 		if ptr.Deref(read.Spec.Paused, false) {
 			r.paused[key] = max(r.paused[key], read.Generation)
 		}
@@ -98,10 +106,12 @@ func (r *reads) Get(ctx context.Context, key client.ObjectKey, obj client.Object
 	return nil
 }
 
-func (r *reads) leave(ns string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.left[ns] = true
+func leave(ns string) {
+	for _, r := range []*reads{managerReads, rehearsalReads} {
+		r.mu.Lock()
+		r.left[ns] = true
+		r.mu.Unlock()
+	}
 }
 
 func (r *reads) leaves(ns string) bool {
@@ -123,6 +133,12 @@ func (r *reads) pausedAt(key client.ObjectKey) int64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.paused[key]
+}
+
+func (r *reads) passesOf(key client.ObjectKey) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.passes[key]
 }
 
 const (
@@ -161,10 +177,13 @@ func TestMain(m *testing.M) {
 		env.Fatal("etcd-druid's Deployment", err)
 	}
 	mgr := env.Manager(asDatastore, false, operator.DiscoveryConfig{})
-	managerReads = &reads{Client: mgr.GetClient(), etcdReady: map[client.ObjectKey]druidv1alpha1.Condition{}, paused: map[client.ObjectKey]int64{}, left: map[string]bool{}}
+	managerReads, rehearsalReads = newReads(mgr.GetClient()), newReads(mgr.GetClient())
 	managerLatches = datastore.NewLatches()
-	if err := (&datastore.Reconciler{Client: managerReads, Reader: mgr.GetAPIReader(), Druid: newDruid(), Places: &rehearsal.Places{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: managerLatches, Store: managerStore}).SetupWithManager(mgr, 10); err != nil {
+	if err := (&datastore.Reconciler{Client: managerReads, Reader: mgr.GetAPIReader(), Druid: newDruid(), OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: managerLatches, Store: managerStore}).SetupWithManager(mgr, 10); err != nil {
 		env.Fatal("controller", err)
+	}
+	if err := (&datastore.BackupRehearsalReconciler{Client: rehearsalReads, Reader: mgr.GetAPIReader(), Druid: newDruid(), Clock: clock.RealClock{}, Places: &rehearsal.Places{}}).SetupWithManager(mgr, 10); err != nil {
+		env.Fatal("backup rehearsal reconciler", err)
 	}
 	ctx := env.StartManager(mgr)
 	for _, obj := range []client.Object{&lodiav1alpha1.Backup{}, &druidv1alpha1.EtcdOpsTask{}, &druidv1alpha1.EtcdCopyBackupsTask{}, &batchv1.Job{}} {
@@ -412,8 +431,10 @@ func pause(t *testing.T, ns, name string) {
 	setPaused(t, ns, name, true)
 	generation := getControlPlane(t, ns, name).Generation
 	testenv.Eventually(t, func() error {
-		if read := managerReads.pausedAt(client.ObjectKey{Namespace: ns, Name: name}); read < generation {
-			return fmt.Errorf("the suite's manager has read the ControlPlane paused at generation %d, want %d", read, generation)
+		for _, r := range []*reads{managerReads, rehearsalReads} {
+			if read := r.pausedAt(client.ObjectKey{Namespace: ns, Name: name}); read < generation {
+				return fmt.Errorf("a controller of the suite's manager has read the ControlPlane paused at generation %d, want %d", read, generation)
+			}
 		}
 		return nil
 	})
@@ -520,9 +541,10 @@ func settle(t *testing.T, ns, name string) {
 	}
 	testenv.Eventually(t, func() error {
 		current := getControlPlane(t, ns, name)
-		condition := meta.FindStatusCondition(current.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
-		if condition == nil || condition.ObservedGeneration != cp.Generation {
-			return fmt.Errorf("generation %d not yet reported: %+v", cp.Generation, condition)
+		for _, conditionType := range []string{lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ConditionBackupReady} {
+			if condition := meta.FindStatusCondition(current.Status.Conditions, conditionType); condition == nil || condition.ObservedGeneration != cp.Generation {
+				return fmt.Errorf("generation %d not yet reported: %s is %+v", cp.Generation, conditionType, condition)
+			}
 		}
 		return nil
 	})
@@ -738,9 +760,25 @@ func TestARefusedApplyKeepsTheDatastoreThatRuns(t *testing.T) {
 	if updated := got.Status.Datastore.UpdatedReplicas; updated != nil {
 		t.Errorf("status.datastore.updatedReplicas is %d though the API server refuses what is to roll out, want it absent", *updated)
 	}
-	if backup := meta.FindStatusCondition(got.Status.Conditions, lodiav1alpha1.ConditionBackupReady); backup == nil || backup.Reason != lodiav1alpha1.ReasonNoBackupStore {
-		t.Errorf("a refused apply left BackupReady %+v, want the running Etcd's NoBackupStore", backup)
+}
+
+func TestAPassReadsNoLeaseAndDialsNoEtcdOfATenantThatRestoresNothing(t *testing.T) {
+	t.Parallel()
+	ns, credentialsNamespace := namespace(t), namespace(t)
+	const cp = "left-to-the-rehearsal"
+	create(t, credentials(credentialsNamespace))
+	createClass(t, fullClass(cp, credentialsNamespace))
+	heldTenant(t, ns, cp, cp, nil)
+	if c := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c.Status != metav1.ConditionTrue {
+		t.Fatalf("DatastoreReady is %+v before the pass, want it True", c)
 	}
+	r := operatorAt(unpaused(k8s), previousRevision)
+	r.Reader = unread{k8s, "*v1.Lease"}
+	r.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
+		t.Error("the pass dialled the etcd")
+		return nil, errUnanswered
+	}
+	mustPass(t, r, ns, cp)
 }
 
 func TestACredentialsCopyTheAPIServerRefusesIsThePasssError(t *testing.T) {
@@ -757,7 +795,7 @@ func TestACredentialsCopyTheAPIServerRefusesIsThePasssError(t *testing.T) {
 	refuse(t, ns, admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"secrets"}}, func() client.Object {
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns}}
 	})
-	reconciler := &datastore.Reconciler{Client: k8s, Reader: k8s, Druid: newDruid(), Places: &rehearsal.Places{}, Clock: clock.RealClock{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
+	reconciler := &datastore.Reconciler{Client: k8s, Reader: k8s, Druid: newDruid(), Clock: clock.RealClock{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
 	if _, err := decide(t, reconciler, ns, cp); !apistatus.Refused(err) {
 		t.Fatalf("a pass whose credentials copy is refused returned %v, want the refusal, which the log then holds", err)
 	}
@@ -775,12 +813,12 @@ func TestARefusalWhoseStatusApplyMeetsAnotherWriteIsStillThePasssError(t *testin
 	waitEtcd(t, ns, cp, namesGeneration(1))
 	readyOn(t, ns, cp, 1)
 	settle(t, ns, cp)
-	managerReads.leave(ns)
+	leave(ns)
 	refuse(t, ns, admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"secrets"}}, func() client.Object {
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns}}
 	})
 	plane := getControlPlane(t, ns, cp)
-	reconciler := &datastore.Reconciler{Client: k8s, Reader: afterRead(func() { rewrite(t, plane) }), Druid: newDruid(), Places: &rehearsal.Places{}, Clock: clock.RealClock{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
+	reconciler := &datastore.Reconciler{Client: k8s, Reader: afterRead(func() { rewrite(t, plane) }), Druid: newDruid(), Clock: clock.RealClock{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
 	if result, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: cp}}); !apistatus.Refused(err) {
 		t.Fatalf("a pass whose credentials copy is refused and whose status apply met another write returned %+v, %v, want the refusal", result, err)
 	}
@@ -1189,7 +1227,7 @@ func TestBackupPrefixHoldsNoName(t *testing.T) {
 			return c.Get(ctx, key, obj, opts...)
 		},
 	}))
-	reconciler := &datastore.Reconciler{Client: failing, Reader: failing, Druid: newDruid(), Places: &rehearsal.Places{}, Clock: clock.RealClock{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
+	reconciler := &datastore.Reconciler{Client: failing, Reader: failing, Druid: newDruid(), Clock: clock.RealClock{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
 	if _, err := decide(t, reconciler, ns.Name, "v1"); !errors.Is(err, injected) {
 		t.Fatalf("a pass whose Namespace read fails returned %v, want the read's error", err)
 	}
@@ -2608,7 +2646,7 @@ func TestRecordedClass(t *testing.T) {
 func reconcileNow(t *testing.T, ns, name string) time.Duration {
 	t.Helper()
 	for range 10 {
-		result, err := (&datastore.Reconciler{Client: k8s, Reader: k8s, Druid: newDruid(), Places: &rehearsal.Places{}, EtcdClient: dialRestored, Clock: clock.RealClock{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches(), Store: managerStore}).Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
+		result, err := (&datastore.Reconciler{Client: k8s, Reader: k8s, Druid: newDruid(), EtcdClient: dialRestored, Clock: clock.RealClock{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches(), Store: managerStore}).Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
 		if apierrors.IsConflict(err) {
 			continue
 		}

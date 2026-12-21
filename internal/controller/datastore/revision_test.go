@@ -37,13 +37,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
-	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -71,7 +71,7 @@ func older(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 }
 
 func operatorAt(c client.WithWatch, operatorRevision string) *datastore.Reconciler {
-	return &datastore.Reconciler{Client: c, Reader: k8s, Druid: newDruid(), Places: &rehearsal.Places{}, Revision: operatorRevision, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Clock: clock.RealClock{}, Latches: datastore.NewLatches(), Store: managerStore}
+	return &datastore.Reconciler{Client: c, Reader: k8s, Druid: newDruid(), Revision: operatorRevision, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Clock: clock.RealClock{}, Latches: datastore.NewLatches(), Store: managerStore}
 }
 
 func ahead(r *datastore.Reconciler, by time.Duration) *datastore.Reconciler {
@@ -80,7 +80,7 @@ func ahead(r *datastore.Reconciler, by time.Duration) *datastore.Reconciler {
 	return later
 }
 
-func passOf(t *testing.T, r *datastore.Reconciler, ns, name string) (ctrl.Result, error) {
+func passOf(t *testing.T, r reconcile.Reconciler, ns, name string) (ctrl.Result, error) {
 	t.Helper()
 	return r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
 }
@@ -97,7 +97,7 @@ func decide(t *testing.T, r *datastore.Reconciler, ns, name string) (result ctrl
 	return result, err
 }
 
-func mustPass(t *testing.T, r *datastore.Reconciler, ns, name string) ctrl.Result {
+func mustPass(t *testing.T, r reconcile.Reconciler, ns, name string) ctrl.Result {
 	t.Helper()
 	result, err := passOf(t, r, ns, name)
 	if err != nil {
@@ -709,9 +709,6 @@ func TestARequestTheAPIServerRefusesIsRefused(t *testing.T) {
 	if datastore := plane.Status.Datastore; len(datastore.EtcdServers) != 1 || datastore.OperatorRevision != previousRevision || datastore.UpdatedReplicas == nil {
 		t.Errorf("a refused request leaves status.datastore %+v, want the applied Etcd's, members updated, and %s kept", datastore, previousRevision)
 	}
-	if backup := meta.FindStatusCondition(plane.Status.Conditions, lodiav1alpha1.ConditionBackupReady); backup.Reason != lodiav1alpha1.ReasonNoBackupStore {
-		t.Errorf("a refused request leaves BackupReady %s, want the applied Etcd's %s", backup.Reason, lodiav1alpha1.ReasonNoBackupStore)
-	}
 	if etcd := getEtcd(t, ns, cp); stamped(etcd) != revision {
 		t.Errorf("the pass whose request is refused applied the Etcd stamped %s, want %s", stamped(etcd), revision)
 	}
@@ -1269,53 +1266,39 @@ func TestANewRunIDRestartsTheWait(t *testing.T) {
 
 func TestAHeldPassAtANewGenerationReportsTheQuorumAtTheGenerationItDescribes(t *testing.T) {
 	t.Parallel()
-	ns, credentialsNamespace := namespace(t), namespace(t)
+	ns := namespace(t)
 	const cp = "held-generation"
-	create(t, credentials(credentialsNamespace))
-	createClass(t, fullClass("held-generation", credentialsNamespace))
+	createClass(t, newClass("held-generation", "Retain"))
 	heldTenant(t, ns, cp, "held-generation", nil)
-	saved := func(at time.Time) {
-		t.Helper()
-		if err := druidtest.SnapshotLeases(t.Context(), k8s, ns, cp, &druidtest.Saved{At: at}, nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	saved(time.Now())
 	r := operatorAt(unpaused(k8s), revision)
 	mustPass(t, r, ns, cp)
 	setHighAvailability(t, ns, cp, lodiav1alpha1.HighAvailability{FailureTolerance: "Node"})
 	generation := getControlPlane(t, ns, cp).Generation
 
-	check := func(conditionType string, status metav1.ConditionStatus, reason, message string) {
+	check := func(status metav1.ConditionStatus, reason, message string) {
 		t.Helper()
-		c := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, conditionType)
+		c := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
 		if c == nil || c.Status != status || c.Reason != reason || !strings.Contains(c.Message, message) || c.ObservedGeneration != 1 {
-			t.Errorf("%s is %+v, want %s %s with %q at generation 1 while the ControlPlane is at %d", conditionType, c, status, reason, message, generation)
+			t.Errorf("DatastoreReady is %+v, want %s %s with %q at generation 1 while the ControlPlane is at %d", c, status, reason, message, generation)
 		}
 	}
 	setEtcdStatus(t, ns, cp, druidtest.Members(1, 0))
-	saved(time.Now().Add(-time.Hour))
 	mustPass(t, r, ns, cp)
-	check(lodiav1alpha1.ConditionDatastoreReady, metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "Etcd "+cp+"-etcd has 0 of 1 members ready")
-	check(lodiav1alpha1.ConditionBackupReady, metav1.ConditionFalse, lodiav1alpha1.ReasonBackupFailed, "nothing was saved at ")
+	check(metav1.ConditionFalse, lodiav1alpha1.ReasonQuorumLost, "Etcd "+cp+"-etcd has 0 of 1 members ready")
 	if etcd := getEtcd(t, ns, cp); etcd.Spec.Replicas != 1 {
 		t.Errorf("a held pass gave the Etcd %d members", etcd.Spec.Replicas)
 	}
 
 	setEtcdStatus(t, ns, cp)
-	saved(time.Now())
 	mustPass(t, r, ns, cp)
-	check(lodiav1alpha1.ConditionDatastoreReady, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "Etcd "+cp+"-etcd has quorum, 1 of 1 members ready")
-	check(lodiav1alpha1.ConditionBackupReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBackupSucceeded, "snapshots are saved, and no restore of them is rehearsed")
+	check(metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "Etcd "+cp+"-etcd has quorum, 1 of 1 members ready")
 
 	grant(t, getControlPlane(t, ns, cp), revision)
 	mustPass(t, r, ns, cp)
 	atGeneration := func(after string) {
 		t.Helper()
-		for _, conditionType := range []string{lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ConditionBackupReady} {
-			if c := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, conditionType); c.ObservedGeneration != generation {
-				t.Errorf("%s %s is at generation %d, want %d", after, conditionType, c.ObservedGeneration, generation)
-			}
+		if c := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c.ObservedGeneration != generation {
+			t.Errorf("%s DatastoreReady is at generation %d, want %d", after, c.ObservedGeneration, generation)
 		}
 	}
 	atGeneration("after the grant")
@@ -1391,7 +1374,6 @@ func TestWithoutAGrantedRevisionDatastoreWaitsForTheTarget(t *testing.T) {
 	}
 	writeGeneration(t, ns, cp, 1)
 	waitCondition(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, "waiting for Lifecycle to set status.target.operatorRevision")
-	waitBackupReady(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, "waiting for Lifecycle to set status.target.operatorRevision")
 	if !controllerutil.ContainsFinalizer(getControlPlane(t, ns, cp), lodiav1alpha1.DatastoreFinalizer) {
 		t.Error("the finalizer waits for the target")
 	}
@@ -1404,10 +1386,8 @@ func TestWithoutAGrantedRevisionDatastoreWaitsForTheTarget(t *testing.T) {
 
 	setHighAvailability(t, ns, cp, lodiav1alpha1.HighAvailability{FailureTolerance: "Node"})
 	consistently(t, func() error {
-		for _, c := range getControlPlane(t, ns, cp).Status.Conditions {
-			if (c.Type == lodiav1alpha1.ConditionDatastoreReady || c.Type == lodiav1alpha1.ConditionBackupReady) && c.ObservedGeneration != 1 {
-				return fmt.Errorf("%s moved to generation %d while it waits", c.Type, c.ObservedGeneration)
-			}
+		if c := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c.ObservedGeneration != 1 {
+			return fmt.Errorf("DatastoreReady moved to generation %d while it waits", c.ObservedGeneration)
 		}
 		return nil
 	})

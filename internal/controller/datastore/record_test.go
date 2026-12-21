@@ -36,7 +36,7 @@ func toldAt(member string, at time.Time, from lodiav1alpha1.MemberRestoreFrom) l
 func leftAlone(t *testing.T) string {
 	t.Helper()
 	ns := namespace(t)
-	managerReads.leave(ns)
+	leave(ns)
 	return ns
 }
 

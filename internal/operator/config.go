@@ -68,6 +68,7 @@ type ControllersConfig struct {
 	ComponentCredential ControllerConfig `json:"componentCredential"`
 	Datastore           ControllerConfig `json:"datastore"`
 	Backup              ControllerConfig `json:"backup"`
+	BackupRehearsal     ControllerConfig `json:"backupRehearsal"`
 	DatastoreSample     ControllerConfig `json:"datastoreSample"`
 	Lifecycle           ControllerConfig `json:"lifecycle"`
 	Tenant              ControllerConfig `json:"tenant"`
@@ -120,7 +121,7 @@ func DefaultConfig() Config {
 		},
 		Fleet: FleetConfig{MaxConcurrentRollouts: 5, MaxConcurrentRehearsals: 5, MaxConcurrentRestoreRehearsals: 5},
 		Controllers: ControllersConfig{
-			PKI: ControllerConfig{10}, KubeconfigRequest: ControllerConfig{10}, ComponentCredential: ControllerConfig{10}, Datastore: ControllerConfig{10}, Backup: ControllerConfig{10},
+			PKI: ControllerConfig{10}, KubeconfigRequest: ControllerConfig{10}, ComponentCredential: ControllerConfig{10}, Datastore: ControllerConfig{10}, Backup: ControllerConfig{10}, BackupRehearsal: ControllerConfig{10},
 			DatastoreSample: ControllerConfig{10}, Lifecycle: ControllerConfig{10}, Tenant: ControllerConfig{10}, Health: ControllerConfig{100},
 			HealthNodes: ControllerConfig{100}, Workloads: ControllerConfig{10}, Rehearsal: ControllerConfig{10},
 		},

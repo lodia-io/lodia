@@ -142,8 +142,8 @@ func TestBothReconcilersRehearseRestoresOnTheFilesLimitWithTheOperatorsImage(t *
 		if got := c.backup; got.Places.Max != limit || got.OperatorImage != in.OperatorImage || got.Sample == nil {
 			t.Errorf("with fleet.maxConcurrentRestoreRehearsals %d the backup reconciler has %d places, the image %q and a sample %t", limit, got.Places.Max, got.OperatorImage, got.Sample != nil)
 		}
-		if got := c.datastore; got.Places != c.backup.Places || got.OperatorImage != in.OperatorImage || got.Sample == nil {
-			t.Errorf("the Datastore controller has the places %p, the image %q and a sample %t, want the backup reconciler's places %p and image", got.Places, got.OperatorImage, got.Sample != nil, c.backup.Places)
+		if got := c.backupRehearsal; got.Places != c.backup.Places || got.OperatorImage != in.OperatorImage || got.Sample == nil {
+			t.Errorf("the backup rehearsal reconciler has the places %p, the image %q and a sample %t, want the backup reconciler's places %p and image", got.Places, got.OperatorImage, got.Sample != nil, c.backup.Places)
 		}
 	}
 }

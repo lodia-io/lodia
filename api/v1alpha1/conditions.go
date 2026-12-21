@@ -17,7 +17,7 @@ const (
 	ConditionReachable             = "Reachable"             // Health
 	ConditionControllersLeading    = "ControllersLeading"    // Health
 	ConditionControllerManagerHeld = "ControllerManagerHeld" // Health
-	ConditionBackupReady           = "BackupReady"           // Datastore
+	ConditionBackupReady           = "BackupReady"           // Datastore's rehearsal
 	ConditionRehearsed             = "Rehearsed"             // Workloads' rehearsal
 	ConditionProgressing           = "Progressing"           // Lifecycle
 	ConditionReady                 = "Ready"                 // Lifecycle

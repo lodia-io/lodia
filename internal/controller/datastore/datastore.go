@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package datastore is the Datastore controller, with the backup reconciler and the sampler of etcd.
+// Package datastore is the Datastore controller, with the backup reconciler, the daily rehearsal of backups and the sampler of etcd.
 package datastore
 
 import (
@@ -18,7 +18,6 @@ import (
 	"unicode/utf8"
 
 	clientv3 "go.etcd.io/etcd/client/v3"
-	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -50,7 +49,6 @@ import (
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/objectstore"
 	"go.lodia.io/lodia/internal/ownership"
-	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/statusapply"
 	"go.lodia.io/lodia/internal/wake"
@@ -80,11 +78,6 @@ type Reconciler struct {
 	Clock      clock.PassiveClock
 	Latches    *Latches
 	Store      Store
-	// Places are the backup reconciler's, too.
-	Places        *rehearsal.Places
-	OperatorImage string
-	// Sample gives the size of the database that a rehearsal restores, if the etcd was sampled.
-	Sample func(key types.NamespacedName, uid types.UID) (EtcdSample, bool)
 
 	written consistency.Writes
 }
@@ -101,10 +94,6 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	if err != nil {
 		return err
 	}
-	backupCopy := predicate.NewPredicateFuncs(func(secret client.Object) bool {
-		cp, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
-		return ok && secret.GetName() == lodiav1alpha1.EtcdBackupSecret.Name(cp)
-	})
 	caBundle := predicate.NewPredicateFuncs(func(secret client.Object) bool {
 		cp, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
 		return ok && secret.GetName() == lodiav1alpha1.CABundleSecret.Name(cp)
@@ -122,7 +111,6 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 		Owns(&networkingv1.NetworkPolicy{}, builder.WithPredicates(etcdPolicy)).
 		Owns(r.Druid.CopyTaskObject()).
 		Owns(r.Druid.SnapshotTaskObject()).
-		Owns(&batchv1.Job{}).
 		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(controlPlaneOf), builder.WithPredicates(predicate.Or(certificates, backupCopy, caBundle))).
 		Watches(&lodiav1alpha1.DatastoreClass{}, handler.EnqueueRequestsFromMapFunc(r.controlPlanesUsing)).
 		Watches(&lodiav1alpha1.Backup{}, handler.EnqueueRequestsFromMapFunc(restore.RestoresOf(r.Client))).
@@ -147,7 +135,7 @@ func datastoreReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane 
 			Scheduler:         detected(components.Scheduler),
 		}
 	}
-	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{lodiav1alpha1.ConditionDatastoreReady: wake.Whole, lodiav1alpha1.ConditionBackupReady: wake.Whole})
+	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{lodiav1alpha1.ConditionDatastoreReady: wake.Whole})
 	c.Status.Restore = cp.Status.Restore
 	c.Status.MemberRestore = *cp.Status.MemberRestore.DeepCopy()
 	c.Status.Snapshots = cp.Status.Snapshots
@@ -159,12 +147,14 @@ func datastoreWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	wake.Clear(c, lodiav1alpha1.DatastoreFinalizer)
 	// A pass only writes it back, or compares it to skip a write (applyStatus).
 	c.Status.Datastore = lodiav1alpha1.DatastoreStatus{}
-	c.Status.Conditions = wake.Conditions(c, map[string]wake.Part{
-		lodiav1alpha1.ConditionDatastoreReady: wake.Status | wake.Reason,
-		lodiav1alpha1.ConditionBackupReady:    wake.Status | wake.Reason,
-	})
+	c.Status.Conditions = wake.Conditions(c, map[string]wake.Part{lodiav1alpha1.ConditionDatastoreReady: wake.Status | wake.Reason})
 	return c
 }
+
+var backupCopy = predicate.NewPredicateFuncs(func(secret client.Object) bool {
+	cp, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
+	return ok && secret.GetName() == lodiav1alpha1.EtcdBackupSecret.Name(cp)
+})
 
 func controlPlaneOf(_ context.Context, secret client.Object) []reconcile.Request {
 	name, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
@@ -202,7 +192,7 @@ func (r *Reconciler) controlPlanesUsing(ctx context.Context, class client.Object
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=list;patch;delete
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
-// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=list
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
@@ -249,9 +239,6 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		requeueAfter, err := r.finalize(ctx, cp, l)
 		return ctrl.Result{RequeueAfter: requeueAfter}, err
 	}
-	// A rehearsal's step waits for the pass after the one that writes True: it dials the etcd, and the API server's start waits for that write.
-	// So this is read before applyStatus puts the pass's own conditions into cp.
-	wasReady := meta.IsStatusConditionTrue(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
 	if !controllerutil.ContainsFinalizer(cp, lodiav1alpha1.DatastoreFinalizer) {
 		err := r.setFinalizer(ctx, cp, l, true)
 		switch {
@@ -264,10 +251,7 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		}
 	}
 	if meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady) == nil {
-		first := statusapply.FirstPass(cp, lodiav1alpha1.ConditionDatastoreReady)
-		backup := first
-		backup.Type = lodiav1alpha1.ConditionBackupReady
-		if err := r.applyStatus(ctx, cp, l, cp.Status.Datastore, cp.Status.Snapshots, cp.Status.Restore, first, backup); err != nil {
+		if err := r.applyStatus(ctx, cp, l, cp.Status.Datastore, cp.Status.Snapshots, cp.Status.Restore, statusapply.FirstPass(cp, lodiav1alpha1.ConditionDatastoreReady)); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -294,24 +278,22 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 	if out.tried != nil {
 		err = errors.Join(err, out.tried.refusals)
 	}
-	backup, wake, backupErr := r.backupReady(ctx, cp, out.etcd, wasReady && ready.Status == metav1.ConditionTrue)
-	err = errors.Join(err, backupErr)
 	if r.held(cp) {
-		ready.ObservedGeneration, backup.ObservedGeneration = statusapply.Described(cp, ready.Type), statusapply.Described(cp, backup.Type)
+		ready.ObservedGeneration = statusapply.Described(cp, ready.Type)
 	}
 	ready = r.memberRestored(cp, l, ready)
 	snapshots := snapshotsStatus(cp, out.etcd)
 	if out.snapshots != nil {
 		snapshots = *out.snapshots
 	}
-	if statusErr := r.applyStatus(ctx, cp, l, datastoreStatus(cp, out.etcd, out.rollout, out.applied), snapshots, out.restore, ready, backup); statusErr != nil || err != nil {
+	if statusErr := r.applyStatus(ctx, cp, l, datastoreStatus(cp, out.etcd, out.rollout, out.applied), snapshots, out.restore, ready); statusErr != nil || err != nil {
 		// A conflict yields to the pass's own error, which is logged and counted.
 		if err != nil && errors.As(statusErr, new(conflicted)) {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, errors.Join(err, statusErr)
 	}
-	return ctrl.Result{RequeueAfter: sooner(out.requeueAfter, wake)}, nil
+	return ctrl.Result{RequeueAfter: out.requeueAfter}, nil
 }
 
 // lock is what every status apply of a pass carries.
@@ -416,11 +398,8 @@ func granted(cp *lodiav1alpha1.ControlPlane) string {
 
 func (r *Reconciler) waitForTarget(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock) error {
 	waiting := notReady(lodiav1alpha1.ReasonWaitingForTarget, "waiting for Lifecycle to set status.target.operatorRevision")
-	backup := waiting
-	backup.Type = lodiav1alpha1.ConditionBackupReady
 	return r.applyStatus(ctx, cp, l, cp.Status.Datastore, cp.Status.Snapshots, cp.Status.Restore,
-		statusapply.Wait(cp, meta.FindStatusCondition(cp.Status.Conditions, waiting.Type), waiting),
-		statusapply.Wait(cp, meta.FindStatusCondition(cp.Status.Conditions, backup.Type), backup))
+		statusapply.Wait(cp, meta.FindStatusCondition(cp.Status.Conditions, waiting.Type), waiting))
 }
 
 // outcome is what a pass reports. A nil one writes no status, and a refusal has an error beside it.
@@ -1215,15 +1194,13 @@ func unrecordable(location lodiav1alpha1.SnapshotLocation) string {
 	return strings.Join(why, ", ")
 }
 
-// applyStatus writes both conditions and every field each time, since an apply that leaves one out removes it.
-func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock, datastore lodiav1alpha1.DatastoreStatus, snapshots lodiav1alpha1.SnapshotLocation, restore lodiav1alpha1.RestoreStatus, ready, backup metav1.Condition) error {
-	for _, c := range []*metav1.Condition{&ready, &backup} {
-		if c.ObservedGeneration == 0 {
-			c.ObservedGeneration = cp.Generation
-		}
+// applyStatus writes every field each time, since an apply that leaves one out removes it.
+func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock, datastore lodiav1alpha1.DatastoreStatus, snapshots lodiav1alpha1.SnapshotLocation, restore lodiav1alpha1.RestoreStatus, ready metav1.Condition) error {
+	if ready.ObservedGeneration == 0 {
+		ready.ObservedGeneration = cp.Generation
 	}
 	changed := !equality.Semantic.DeepEqual(cp.Status.Datastore, datastore) || cp.Status.Snapshots != snapshots || !equality.Semantic.DeepEqual(cp.Status.Restore, restore) || !equality.Semantic.DeepEqual(cp.Status.MemberRestore, l.record)
-	desired := lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{ready, backup}, Datastore: datastore, Snapshots: snapshots, Restore: restore, MemberRestore: l.record}
+	desired := lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{ready}, Datastore: datastore, Snapshots: snapshots, Restore: restore, MemberRestore: l.record}
 	version, err := statusapply.Writer{Client: r.Client, Manager: FieldManager, Events: r.Events, Writes: &r.written}.ApplyVersion(ctx, cp, desired, changed, l.version)
 	if apierrors.IsConflict(err) {
 		return conflicted{err}

@@ -1144,8 +1144,8 @@ func TestBackupReadyWithoutAStoreToAnswerFor(t *testing.T) {
 			managers = append(managers, entry.Manager)
 		}
 	}
-	if !reflect.DeepEqual(managers, []string{datastore.FieldManager}) {
-		t.Errorf("BackupReady is written by %v, want %s alone", managers, datastore.FieldManager)
+	if !reflect.DeepEqual(managers, []string{datastore.BackupRehearsalFieldManager}) {
+		t.Errorf("BackupReady is written by %v, want %s alone", managers, datastore.BackupRehearsalFieldManager)
 	}
 }
 
