@@ -60,13 +60,12 @@ func (w *Writes) Usable(ctx context.Context, reader client.Reader, cached *lodia
 			return false, err
 		}
 	}
-	order, err := resourceversion.CompareResourceVersion(cached.ResourceVersion, last.version)
-	if err != nil {
-		// As Kubernetes' own controllers do, so that a version that does not compare blocks no pass
-		// (https://github.com/kubernetes/kubernetes/blob/v1.36.0/pkg/controller/util/consistency/consistency.go#L180-L184).
-		return true, nil
+	if order, err := resourceversion.CompareResourceVersion(cached.ResourceVersion, last.version); err == nil {
+		return order > 0 || order == 0 && !last.past, nil
 	}
-	return order > 0 || order == 0 && !last.past, nil
+	// As Kubernetes' own controllers do, so that a version that does not compare blocks no pass
+	// (https://github.com/kubernetes/kubernetes/blob/v1.36.0/pkg/controller/util/consistency/consistency.go#L180-L184).
+	return true, nil
 }
 
 // Wrote takes the outcome of the controller's write of obj: err, and the resourceVersion in obj, the one that the write left or the one that it was locked on.
