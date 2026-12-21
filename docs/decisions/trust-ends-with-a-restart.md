@@ -9,10 +9,10 @@ When PKI takes a certificate that still counts out of `<cp>-client-ca`, three th
 1. The write that takes it out also puts its time on that Secret, as the annotation `lodia.io/client-trust-reduction-time`.
 2. Workloads copies that time into the API server's pod template, which restarts every replica: at once, [outside the window](upgrades-and-maintenance-windows.md), and also on a tenant that waits for a release.
    It comes later where Workloads cannot write: `CertificatesReady` or `DatastoreReady` is not True, another owner keeps one of its objects, or the waiting release does not run the tenant's version.
-3. Once no older pod is left and five minutes have passed since that time, PKI writes the bundle into the tenant's copy of it.
+3. Once no older pod is left and five minutes have passed since that time, Tenant writes the bundle into the tenant's copy of it.
    That is `client-ca-file` in the ConfigMap `kube-system/extension-apiserver-authentication`.
 
-Only then is a rotation `Completed`.
+Tenant then reports that time in `status.addons.clientTrustReductionTime`, and a rotation is `Completed` once it is the one on the Secret.
 
 ## Why
 
@@ -34,13 +34,15 @@ Only then is a rotation `Completed`.
   The end of a request CA's rotation always counts, and so does a bundle that was lost, since nobody can tell what it held.
 - **Each certificate in the bundle is trusted by itself**, a root or not ([dynamic_cafile_content.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/server/dynamiccertificates/dynamic_cafile_content.go#L269-L281), [verify.go](https://github.com/golang/go/blob/go1.27.4/src/crypto/x509/verify.go#L742-L791)).
   A kubelet signer that stays there is trusted without its CA.
-- An etcd member that comes back from a snapshot has lost PKI's write.
-  So PKI looks again once the API server has restarted for the restore.
+- Tenant compares that file with the bundle on every pass, so what somebody else adds to it goes with the next one.
+- An etcd member that comes back from a snapshot has lost Tenant's writes.
+  So Tenant passes at once when the API server has restarted for the restore.
 - A policy of the tenant's can refuse the write.
-  `AccessReady` then stays true with the reason `Refused`, PKI tries again on every pass, and the rotation does not complete.
+  `AccessReady` then stays true with the reason `Refused`, and the rotation does not complete until a later pass succeeds.
 
 ## Code
 
 - `internal/controller/pki/secrets.go` — `reduction`, what counts, held by `trustreduction_test.go`.
 - `internal/controller/workloads/workloads.go` — `trustReduction`, the restart, held by `clienttrust_test.go`.
-- `internal/controller/pki/trust.go` — the tenant's ConfigMap, held by `TestTheTenantsConfigMapEndsHoldingTheBundleAlone`.
+- `internal/controller/tenant/trust.go` — the tenant's ConfigMap, held by `trust_test.go`.
+- `internal/controller/pki/rotation.go` — `tenantFollows`, the end of a rotation, held by `rotation_internal_test.go`.

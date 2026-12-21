@@ -90,7 +90,7 @@ var written = []lodiav1alpha1.Secret{
 }
 
 func names(cp *lodiav1alpha1.ControlPlane) []string {
-	names := []string{"cakey-cluster", "cakey-client", clientCANext, "cakey-front-proxy", "cakey-etcd", "cakey-kubeconfig-requests", kubeletSignerNext}
+	names := []string{"cakey-cluster", string(contract.ClientCAKeySecret), clientCANext, "cakey-front-proxy", "cakey-etcd", "cakey-kubeconfig-requests", kubeletSignerNext}
 	for _, s := range written {
 		names = append(names, string(s))
 	}
@@ -168,10 +168,8 @@ type tenant struct {
 	// signerWithoutBundle is the etcd generation of a tenant that has lost both its kubelet signer and its client CA bundle.
 	signerWithoutBundle int
 	// bundleFound says that the pass has found the client CA bundle, and not that it wrote it again.
-	// For a person, check says how the write of the tenant's ConfigMap stands (trust).
 	clientRotation, requestRotation rotation
 	bundleFound                     bool
-	check                           string
 	// After writeErr the pass writes no more Secrets. Only a late write that failed stops no other late one (issue).
 	// What it had to change and did not write is pending.
 	writeErr error
@@ -283,13 +281,13 @@ func (t *tenant) renew(c, ca *x509.Certificate) {
 	}
 }
 
-// requeueAfter rounds up, so that no pass a deadline schedules starts before it.
+// requeueAfter is zero where nothing is due.
+// It rounds up, so that no pass a deadline schedules starts before it.
 func (t *tenant) requeueAfter() time.Duration {
-	after := bindingsPeriod
-	if !t.wake.IsZero() {
-		after = min(after, t.wake.Sub(t.now))
+	if t.wake.IsZero() {
+		return 0
 	}
-	return max((after + time.Second - 1).Truncate(time.Second), time.Second)
+	return (t.wake.Sub(t.now) + time.Second - 1).Truncate(time.Second)
 }
 
 // foreignRequeue is short while the garbage collector alone has to come, for a previous ControlPlane's Secrets of this name.
@@ -385,7 +383,7 @@ func (r *Reconciler) issue(ctx context.Context, t *tenant) error {
 		if err := r.bundle(ctx, t, t.secret(lodiav1alpha1.CABundleSecret), cluster.Cert); err != nil {
 			return err
 		}
-		if err := r.tls(ctx, t, t.secret(lodiav1alpha1.APIServerKubeletClientSecret), cluster, certs.Profile{CommonName: "kube-apiserver-kubelet-client", Organizations: []string{"lodia:kubelet-api-admins"}, Usages: clientAuth}, r.LeafLifetime); err != nil {
+		if err := r.tls(ctx, t, t.secret(lodiav1alpha1.APIServerKubeletClientSecret), cluster, certs.Profile{CommonName: "kube-apiserver-kubelet-client", Organizations: []string{contract.KubeletAPIAdminsGroup}, Usages: clientAuth}, r.LeafLifetime); err != nil {
 			return err
 		}
 		if t.apiServerHost != "" {
@@ -651,9 +649,6 @@ func (r *Reconciler) writeClientBundle(ctx context.Context, t *tenant, stored *c
 	}
 	// In the write that drops a certificate: with two, an operator that stops in between would lose the restart.
 	annotations := map[string]string{lodiav1alpha1.ClientTrustReductionTimeAnnotation: t.reduction(stored, kept, past)}
-	if stored != nil && stored.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation] != "" {
-		annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation] = stored.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation]
-	}
 	r.applySecret(ctx, t, t.secret(lodiav1alpha1.ClientCASecret), corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: pem}, nil, annotations, false)
 	return nil
 }
@@ -678,10 +673,7 @@ func (t *tenant) reduction(stored *corev1.Secret, kept, past []*x509.Certificate
 	}) {
 		return value
 	}
-	// The API server's template never takes an earlier time, and a published time later than the stamp owes no check.
-	if published, err := time.Parse(time.RFC3339, stored.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation]); err == nil && published.After(at) {
-		at = published
-	}
+	// The API server's template never takes an earlier time, and a rotation ends by the very time.
 	if next := at.Add(time.Second).UTC(); next.After(now) {
 		now = next
 	}
@@ -949,12 +941,14 @@ func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs
 	}
 	var past []*x509.Certificate
 	for i, c := range predecessors {
-		// The longest request made before the successor has expired, also by a clock that lags.
-		if issued := successor.NotBefore.Add(certs.Backdate); !t.now.Before(issued.Add(certs.KubeconfigRequestLifetime + certs.Backdate)) {
+		// The longest request made before the successor has expired then, also by a clock that lags.
+		end := successor.NotBefore.Add(certs.Backdate + certs.KubeconfigRequestLifetime + certs.Backdate)
+		if !t.now.Before(end) {
 			past = predecessors[i:]
 			break
 		}
 		if i < limit {
+			t.wakeAt(end)
 			bundle = append(bundle, c)
 		}
 		successor = c
@@ -1029,7 +1023,7 @@ var kubeconfigs = []kubeconfig{
 	{lodiav1alpha1.KonnectivityKubeconfigSecret, "system:konnectivity-server", false},
 	{lodiav1alpha1.ControllerManagerKubeconfigSecret, "system:kube-controller-manager", false},
 	{lodiav1alpha1.SchedulerKubeconfigSecret, "system:kube-scheduler", false},
-	{lodiav1alpha1.LodiaKubeconfigSecret, "lodia:operator", true},
+	{lodiav1alpha1.LodiaKubeconfigSecret, contract.OperatorUser, true},
 }
 
 func (r *Reconciler) kubeconfig(ctx context.Context, t *tenant, k kubeconfig) error {

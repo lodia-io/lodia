@@ -101,6 +101,15 @@ func TestTheDatastoreControllerPollsARequestOfEtcdDruids(t *testing.T) {
 	}
 }
 
+func TestPKIAndTenantGiveAChangeOfTheClientCABundleFiveMinutesToReachEveryAPIServer(t *testing.T) {
+	c := newControllers(managerOf{cache: cacheOf{secrets: secretsOf{}}, reader: &liveSecrets{secrets: secretsOf{}}}, Inputs{Config: DefaultConfig()}, "v1.0.0+0")
+	for name, got := range map[string]time.Duration{"PKI": c.pki.SignerPropagation, "Tenant": c.tenant.SignerPropagation} {
+		if got != 5*time.Minute {
+			t.Errorf("%s waits %s after a change of the client CA bundle, want 5m", name, got)
+		}
+	}
+}
+
 func TestTheDatastoreControllerAndTheBackupReconcilerShareOneBoundOfStoreCalls(t *testing.T) {
 	c := newControllers(managerOf{cache: cacheOf{secrets: secretsOf{}}, reader: &liveSecrets{secrets: secretsOf{}}}, Inputs{Config: DefaultConfig()}, "v1.0.0+0")
 	store, ok := c.datastore.Store.(*objectstore.Store)

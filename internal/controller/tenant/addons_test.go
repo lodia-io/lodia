@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +26,6 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
-	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/controller/tenant"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -67,7 +67,7 @@ func (w recording) Apply(ctx context.Context, obj runtime.ApplyConfiguration, op
 func pass(t *testing.T, cp, cached *lodiav1alpha1.ControlPlane, dial dialFunc, fail error) ([]lodiav1alpha1.ControlPlaneStatus, error) {
 	t.Helper()
 	var made []lodiav1alpha1.ControlPlaneStatus
-	r := &tenant.Reconciler{Client: recorder{Client: snapshot{Client: k8s, cp: cached}, made: &made, fail: fail}, Reader: k8s, Secrets: k8s, Revision: revision, ApplyPeriod: time.Hour, Dial: dial}
+	r := &tenant.Reconciler{Client: recorder{Client: snapshot{Client: k8s, cp: cached}, made: &made, fail: fail}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, Dial: dial}
 	_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 	return made, err
 }
@@ -81,7 +81,7 @@ func TestAPassOnACacheBehindTenantsLastWriteSendsNoRequest(t *testing.T) {
 	refresh(t, cp)
 	behind := cp.DeepCopy()
 	behind.Spec.Paused = new(false)
-	r := &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, Revision: revision, ApplyPeriod: time.Hour, Dial: unreachable}
+	r := &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, Dial: unreachable}
 	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 		t.Fatal(err)
 	}
@@ -171,8 +171,8 @@ func TestAPassThatAppliedInFullReportsEvenWhenTheRolloutCannotBeRead(t *testing.
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied)
 	})
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
-	rebindOperator(t, admin, []rbacv1.PolicyRule{
+	setAPIServerReady(t, cp)
+	restrictOperator(t, admin, []rbacv1.PolicyRule{
 		{APIGroups: []string{"", "discovery.k8s.io", "rbac.authorization.k8s.io"}, Resources: []string{"*"}, Verbs: []string{"*"}},
 		{APIGroups: []string{"apps"}, Resources: []string{"*"}, Verbs: []string{"patch"}},
 		{NonResourceURLs: []string{"*"}, Verbs: []string{"*"}},
@@ -187,7 +187,11 @@ func TestAPassThatAppliedInFullReportsEvenWhenTheRolloutCannotBeRead(t *testing.
 	if err := expectCondition(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied); err != nil {
 		t.Error(err)
 	}
-	expectAddons(t, made, version, revision)
+	if len(made) != 2 {
+		t.Fatalf("the pass applied %+v, want AccessReady first and the addons after it", made)
+	}
+	expectAddons(t, made[:1], older, previous)
+	expectAddons(t, made[1:], version, revision)
 	if got := storedAddons(t, cp); got != version {
 		t.Errorf("status.addons.version is %s after a full apply, want %s", got, version)
 	}
@@ -201,8 +205,8 @@ func TestAPassThatDidNotApplyInFullKeepsTheAddonsVersion(t *testing.T) {
 		})
 		taken := cp.Generation
 		pause(t, cp)
-		setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
-		rebindOperator(t, admin, writesButConfigMaps, authorizationv1.ResourceAttributes{Resource: "configmaps", Verb: "patch", Namespace: "kube-system"})
+		setAPIServerReady(t, cp)
+		restrictOperator(t, admin, writesButConfigMaps, authorizationv1.ResourceAttributes{Resource: "configmaps", Verb: "patch", Namespace: "kube-system"})
 		setAddons(t, cp, older)
 		refresh(t, cp)
 
@@ -243,7 +247,7 @@ func TestAPassThatDidNotApplyInFullKeepsTheAddonsVersion(t *testing.T) {
 			return expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonObjectsControlledElsewhere, "ConfigMap kube-system/coredns exists and is not Lodia's: its field managers are helm, kubectl; delete it or disable the addon", taken)
 		})
 		pause(t, cp)
-		setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
+		setAPIServerReady(t, cp)
 		setAddons(t, cp, older)
 		refresh(t, cp)
 
@@ -278,7 +282,8 @@ func TestAFailedStatusWriteLeavesTheAddonsVersionForTheNextPass(t *testing.T) {
 		return nil
 	})
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
+	setAPIServerReady(t, cp)
+	heldPass(t, cp)
 	setAddons(t, cp, older)
 	refresh(t, cp)
 
@@ -302,6 +307,30 @@ func TestAFailedStatusWriteLeavesTheAddonsVersionForTheNextPass(t *testing.T) {
 	}
 }
 
+func TestAPassWhoseWriteOfAccessReadyFailsSendsNoAddon(t *testing.T) {
+	r, cp, s := slowSetUp(t, "tenant-access-write", direct, false, 0)
+	applyStatus(t, cp, tenant.FieldManager, map[string]any{"conditions": []any{
+		conditionAt(lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer, cp.Generation),
+		conditionAt(lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, cp.Generation),
+		conditionAt(lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, cp.Generation),
+	}})
+	injected := errors.New("injected: the API server did not answer")
+	var made []lodiav1alpha1.ControlPlaneStatus
+	r.Client = recorder{Client: unpaused{k8s}, made: &made, fail: injected}
+	_, sent, err := slowPass(t, r, cp, s)
+	if !errors.Is(err, injected) {
+		t.Fatalf("a pass whose status write fails returned %v, want the write's error", err)
+	}
+	if len(made) != 1 || !meta.IsStatusConditionTrue(made[0].Conditions, lodiav1alpha1.ConditionAccessReady) || made[0].Addons == nil || made[0].Addons.ClientTrustReductionTime == nil {
+		t.Errorf("the pass applied %+v, want AccessReady True with the stamp alone", made)
+	}
+	if len(sent) != 5 || slices.ContainsFunc(sent, func(request string) bool {
+		return !strings.Contains(request, "/clusterrolebindings/lodia:") && !strings.HasSuffix(request, "/"+trustConfigMap)
+	}) {
+		t.Errorf("the pass sent %v, want the three bindings, the look and nothing after them", sent)
+	}
+}
+
 func TestEveryPathThatAppliesStatusKeepsTheAddons(t *testing.T) {
 	t.Run("the first pass", func(t *testing.T) {
 		cp := controlPlane(t, "tenant-addons-first", paused)
@@ -317,7 +346,7 @@ func TestEveryPathThatAppliesStatusKeepsTheAddons(t *testing.T) {
 		expectAddons(t, made, older, previous)
 	})
 
-	t.Run("AccessReady is not True, and the cache is older than the API server", func(t *testing.T) {
+	t.Run("APIServerReady is not True, and the cache is older than the API server", func(t *testing.T) {
 		cp := controlPlane(t, "tenant-addons-access", paused)
 		setAddons(t, cp, older)
 		refresh(t, cp)
@@ -325,11 +354,12 @@ func TestEveryPathThatAppliesStatusKeepsTheAddons(t *testing.T) {
 		setAddons(t, cp, version)
 		refresh(t, cp)
 		applyStatus(t, cp, tenant.FieldManager, map[string]any{"conditions": []any{
+			conditionAt(lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound, cp.Generation),
 			conditionAt(lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, cp.Generation),
 			conditionAt(lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable, cp.Generation),
 		}})
-		applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAccessReady, map[string]any{"conditions": []any{
-			conditionAt(lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer, cp.Generation),
+		applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAPIServerReady, map[string]any{"conditions": []any{
+			conditionAt(lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, cp.Generation),
 		}})
 		made, err := pass(t, cp, stale, unreachable, nil)
 		if err != nil || len(made) != 0 {
@@ -349,7 +379,7 @@ func TestEveryPathThatAppliesStatusKeepsTheAddons(t *testing.T) {
 	t.Run("a Secret is missing", func(t *testing.T) {
 		cp := controlPlane(t, "tenant-addons-secret", paused)
 		setAddons(t, cp, older)
-		setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
+		setAPIServerReady(t, cp)
 		refresh(t, cp)
 		made, err := pass(t, cp, cp.DeepCopy(), unreachable, nil)
 		if err != nil {
@@ -364,19 +394,19 @@ func TestEveryPathThatAppliesStatusKeepsTheAddons(t *testing.T) {
 	t.Run("the render waits", func(t *testing.T) {
 		cp := controlPlane(t, "tenant-addons-render")
 		publish(t, cp)
-		reconcilePKI(t, &pki.Reconciler{Client: k8s, Reader: k8s, LeafLifetime: time.Hour, CALifetime: 24 * time.Hour, TrustAnchorLifetime: 48 * time.Hour, CAExpiryNotice: time.Hour, Clock: clock.RealClock{}}, cp)
+		reconcilePKI(t, issuer(), cp)
 		testenv.EventuallyWithin(t, 10*time.Second, func() error {
 			return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 		})
 		pause(t, cp)
-		setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
+		setAPIServerReady(t, cp)
 		setAddons(t, cp, older)
 		applyStatus(t, cp, "test/target", map[string]any{})
 		appliedAtTheGeneration(t, cp)
 		if cp.Status.Target != nil && cp.Status.Target.Version != "" {
 			t.Fatalf("status.target is %+v, want none", cp.Status.Target)
 		}
-		made, err := pass(t, cp, cp.DeepCopy(), unreachable, nil)
+		made, err := pass(t, cp, cp.DeepCopy(), answeringFor(t, cp).dial, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -389,16 +419,16 @@ func TestEveryPathThatAppliesStatusKeepsTheAddons(t *testing.T) {
 	t.Run("a component runs a version outside the table", func(t *testing.T) {
 		cp := controlPlane(t, "tenant-addons-outside")
 		publish(t, cp)
-		reconcilePKI(t, &pki.Reconciler{Client: k8s, Reader: k8s, LeafLifetime: time.Hour, CALifetime: 24 * time.Hour, TrustAnchorLifetime: 48 * time.Hour, CAExpiryNotice: time.Hour, Clock: clock.RealClock{}}, cp)
+		reconcilePKI(t, issuer(), cp)
 		testenv.EventuallyWithin(t, 10*time.Second, func() error {
 			return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 		})
 		pause(t, cp)
-		setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
+		setAPIServerReady(t, cp)
 		setAddons(t, cp, older)
 		setComponents(t, cp, running(version), running("v1.34.2"), running(version))
 		appliedAtTheGeneration(t, cp)
-		made, err := pass(t, cp, cp.DeepCopy(), unreachable, nil)
+		made, err := pass(t, cp, cp.DeepCopy(), answeringFor(t, cp).dial, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

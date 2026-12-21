@@ -82,6 +82,7 @@ func TestARequestCARotationRunsFromItsStartToCompleted(t *testing.T) {
 	client := readClientCAs(t, cp)
 	leaves := kubeconfigLeaves(t, cp)
 	stamp := reductionOf(t, cp)
+	reportTrustLost(t, cp)
 	o := newRotation(t, cp, "rotate", 3600, ofRequestCA)
 	old, fresh := startedRequestRotation(t, r, clock, cp, o)
 	start := startOf(fresh)
@@ -134,15 +135,13 @@ func TestARequestCARotationRunsFromItsStartToCompleted(t *testing.T) {
 			t.Errorf("a rotation of the request CA issued %s again", name)
 		}
 	}
-	setPublished(t, cp, stampOf(moved))
-	reconcileOnce(t, r, cp)
-	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
-	published := moved.Add(time.Second)
-	setPublished(t, cp, stampOf(published))
+	reportTrustLost(t, cp)
+	ended := left.Add(time.Minute)
+	clock.SetTime(ended)
 	reconcileOnce(t, r, cp)
 	done := expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
-	if done.Status.CompletionTime == nil || !done.Status.CompletionTime.Time.Equal(published) {
-		t.Errorf("completionTime is %v, want %s", done.Status.CompletionTime, published)
+	if done.Status.CompletionTime == nil || !done.Status.CompletionTime.Time.Equal(ended) {
+		t.Errorf("completionTime is %v, want the time of the pass after Tenant's report, %s", done.Status.CompletionTime, ended)
 	}
 	clock.SetTime(clock.Now().Add(time.Hour))
 	reconcileOnce(t, r, cp)
@@ -232,13 +231,9 @@ func TestAnEndThatComesPastTheOldRequestCAsDayStillMovesTheStamp(t *testing.T) {
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
 }
 
-func TestADropOfTheOldRequestCAsWhoseBundleWriteFailsIsCompletedOnlyOnceTheBundleWithoutThemIsChecked(t *testing.T) {
+func TestADropOfTheOldRequestCAsWhoseBundleWriteFailsIsCompletedOnlyOnceTenantReportsTheBundleWithoutThem(t *testing.T) {
 	cp, r, clock := rotatingTenant(t, "request-rotation-drop-refused")
-	stamp, err := time.Parse(time.RFC3339, reductionOf(t, cp))
-	if err != nil {
-		t.Fatal(err)
-	}
-	setPublished(t, cp, stampOf(stamp.Add(time.Second)))
+	reportTrustLost(t, cp)
 	o := newRotation(t, cp, "rotate", 600, ofRequestCA)
 	old, fresh := startedRequestRotation(t, r, clock, cp, o)
 	pass(t, r, clock, cp)
@@ -258,11 +253,7 @@ func TestADropOfTheOldRequestCAsWhoseBundleWriteFailsIsCompletedOnlyOnceTheBundl
 		t.Fatal("the next pass left the old request CA in the bundle or the record")
 	}
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
-	moved, err := time.Parse(time.RFC3339, reductionOf(t, cp))
-	if err != nil {
-		t.Fatal(err)
-	}
-	setPublished(t, cp, stampOf(moved.Add(time.Second)))
+	reportTrustLost(t, cp)
 	reconcileOnce(t, r, cp)
 	expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 }
@@ -609,11 +600,7 @@ func TestARenewalOfTheRequestCAAfterItsRotationKeepsTheUIDDropsTheTimeAndStampsN
 	if !sameTimes(again.Status.StartTime, completing.Status.StartTime) || !sameTimes(again.Status.DistrustTime, completing.Status.DistrustTime) {
 		t.Errorf("after the renewal the times are %+v, want %+v", again.Status, completing.Status)
 	}
-	at, err := time.Parse(time.RFC3339, stamp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	setPublished(t, cp, stampOf(at.Add(time.Second)))
+	reportTrustLost(t, cp)
 	reconcileOnce(t, r, cp)
 	done := expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	if !sameTimes(done.Status.StartTime, completing.Status.StartTime) || !sameTimes(done.Status.DistrustTime, completing.Status.DistrustTime) {
@@ -1052,11 +1039,7 @@ func TestBothCredentialsRotateAtOnceAndTheirOldOnesLeaveInOneStampedWrite(t *tes
 	if got := reductionOf(t, cp); got != moved {
 		t.Errorf("the stamp moved again, from %s to %s", moved, got)
 	}
-	at, err := time.Parse(time.RFC3339, moved)
-	if err != nil {
-		t.Fatal(err)
-	}
-	setPublished(t, cp, stampOf(at.Add(time.Second)))
+	reportTrustLost(t, cp)
 	reconcileOnce(t, r, cp)
 	expectRotation(t, client, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	expectRotation(t, requests, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
@@ -1188,11 +1171,7 @@ func TestRequestCARotationObjectsAreDecidedAsTheClientCAsAre(t *testing.T) {
 		o := newRotation(t, cp, "rotate", 0, ofRequestCA)
 		startedRequestRotation(t, r, clock, cp, o)
 		pass(t, r, clock, cp)
-		stamp, err := time.Parse(time.RFC3339, reductionOf(t, cp))
-		if err != nil {
-			t.Fatal(err)
-		}
-		setPublished(t, cp, stampOf(stamp.Add(time.Second)))
+		reportTrustLost(t, cp)
 		reconcileOnce(t, r, cp)
 		done := expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 		ca := readRequestCAs(t, cp).ca
@@ -1207,7 +1186,7 @@ func TestRequestCARotationObjectsAreDecidedAsTheClientCAsAre(t *testing.T) {
 		applyRotationStatus(t, o, map[string]any{"startTime": done.Status.StartTime.UTC().Format(time.RFC3339)})
 		reconcileOnce(t, r, cp)
 		again := expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
-		if !sameTimes(again.Status.StartTime, done.Status.StartTime) || !sameTimes(again.Status.DistrustTime, done.Status.DistrustTime) || !sameTimes(again.Status.CompletionTime, done.Status.CompletionTime) {
+		if !sameTimes(again.Status.StartTime, done.Status.StartTime) || !sameTimes(again.Status.DistrustTime, done.Status.DistrustTime) {
 			t.Errorf("a wiped status was written again as %+v, want %+v", again.Status, done.Status)
 		}
 		if !readRequestCAs(t, cp).ca.Equal(ca) {
@@ -1282,7 +1261,7 @@ func TestWhereThePassReturnsEarlyTheObjectsOfTheRequestCASayWhy(t *testing.T) {
 	t.Run("blocked", func(t *testing.T) {
 		cp, r, clock := rotatingTenant(t, "request-rotation-blocked")
 		o := newRotation(t, cp, "rotate", 0, ofRequestCA)
-		holdSecret(t, cp, "dev-sa-keys", []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "other", UID: "other-uid", Controller: new(true)}})
+		holdSecret(t, cp)
 		pass(t, r, clock, cp)
 		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
 	})

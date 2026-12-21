@@ -26,6 +26,10 @@ const (
 	EtcdBackupRestoreRole EtcdCertificateRole = "backup-restore"
 )
 
+// ClientCAKeySecret is the client CA with its key, a kubernetes.io/tls Secret that PKI writes.
+// Tenant signs with it where the tenant forbids lodia:operator (docs/decisions/no-system-masters.md).
+const ClientCAKeySecret lodiav1alpha1.Secret = "cakey-client"
+
 const etcdSuffix = "-etcd"
 
 func EtcdCertificateRoles() []EtcdCertificateRole {
@@ -71,6 +75,14 @@ const RehearsalMarkKey = "/lodia.io/rehearsal"
 const (
 	RehearsalLabel   = "lodia.io/rehearsal"
 	RestoreRehearsal = "restore"
+)
+
+// Lodia's own user in every tenant, the group of the administrators' kubeconfigs and that of the API servers' certificate for the kubelets.
+// PKI puts them into certificates, and Tenant binds them (docs/decisions/no-system-masters.md).
+const (
+	OperatorUser          = "lodia:operator"
+	ClusterAdminsGroup    = "lodia:cluster-admins"
+	KubeletAPIAdminsGroup = "lodia:kubelet-api-admins"
 )
 
 // Refusals are the reasons by which a condition, whatever its status, says that something is refused.

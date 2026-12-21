@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -38,7 +37,6 @@ import (
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/lifecycle"
-	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/controller/tenant"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -58,7 +56,7 @@ func (c unpaused) Get(ctx context.Context, key client.ObjectKey, obj client.Obje
 }
 
 func runningOperator() *tenant.Reconciler {
-	return &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, ApplyPeriod: time.Hour, ExecImage: execImage, Revision: revision, Dial: *dial.Load()}
+	return &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, ApplyPeriod: time.Hour, ExecImage: execImage, Clock: clock.RealClock{}, Revision: revision, Dial: *dial.Load()}
 }
 
 func passWith(t *testing.T, r *tenant.Reconciler, cp *lodiav1alpha1.ControlPlane) (err error) {
@@ -86,8 +84,9 @@ func heldTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, *t
 	cp, admin := servedTenant(t, namespace)
 	applied(t, cp)
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
+	setAPIServerReady(t, cp)
 	setTarget(t, cp, version, previous)
+	heldPass(t, cp)
 	refresh(t, cp)
 	return cp, admin
 }
@@ -237,7 +236,7 @@ func TestAHeldPassWritesNothingThatExistsAndTheGrantAppliesTheRender(t *testing.
 		t.Errorf("kube-proxy runs %s under the hold, want the stored render's %s", got, version)
 	}
 	expectAt(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, generation)
-	if got := *storedStatus(t, cp).Addons; got != addons {
+	if got := *storedStatus(t, cp).Addons; !equality.Semantic.DeepEqual(got, addons) {
 		t.Errorf("status.addons went from %+v to %+v on a held pass", addons, got)
 	}
 
@@ -311,16 +310,14 @@ func TestAHeldPassCreatesOnlyWhatTheInventoryListsAndTheTenantLacks(t *testing.T
 
 // A held create the tenant refuses is recorded beside the rollout of what the inventory lists, stops no create after it, and the next pass finishes it and ends the refusal.
 func TestAHeldCreateTheTenantRefusesIsRefusedAndTheNextPassFinishesIt(t *testing.T) {
-	ctx := t.Context()
 	cp, admin := heldTenant(t, "tenant-held-refused")
 	applied := *condition(t, cp, lodiav1alpha1.ConditionAddonsApplied)
 	available := *condition(t, cp, lodiav1alpha1.ConditionAddonsAvailable)
 	deleteObject(t, admin, "ConfigMap kube-system/coredns")
 	deleteObject(t, admin, "Deployment kube-system/coredns")
 	deleteObject(t, admin, "ClusterRole system:coredns")
-	binding := get(t, admin, &rbacv1.ClusterRoleBinding{}, "", "lodia:operator")
 	denied := authorizationv1.ResourceAttributes{Group: appsv1.GroupName, Resource: "deployments", Verb: "patch", Namespace: "kube-system"}
-	rebindOperator(t, admin, []rbacv1.PolicyRule{
+	allowAgain := restrictOperator(t, admin, []rbacv1.PolicyRule{
 		{APIGroups: []string{"", "discovery.k8s.io", rbacv1.GroupName}, Resources: []string{"*"}, Verbs: []string{"*"}},
 		{APIGroups: []string{"*"}, Resources: []string{"*"}, Verbs: []string{"get", "list", "watch"}},
 		{NonResourceURLs: []string{"*"}, Verbs: []string{"*"}},
@@ -342,22 +339,7 @@ func TestAHeldCreateTheTenantRefusesIsRefusedAndTheNextPassFinishesIt(t *testing
 		t.Error("the ClusterRole listed after the refused Deployment is not created")
 	}
 
-	if err := admin.Delete(ctx, binding.DeepCopy()); err != nil {
-		t.Fatal(err)
-	}
-	if err := admin.Create(ctx, &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: binding.Name}, RoleRef: binding.RoleRef, Subjects: binding.Subjects}); err != nil {
-		t.Fatal(err)
-	}
-	testenv.Eventually(t, func() error {
-		review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{User: "lodia:operator", ResourceAttributes: &denied}}
-		if err := admin.Create(ctx, review); err != nil {
-			return err
-		}
-		if !review.Status.Allowed {
-			return fmt.Errorf("lodia:operator may not %s %s yet", denied.Verb, denied.Resource)
-		}
-		return nil
-	})
+	allowAgain()
 	heldPass(t, cp)
 	if !exists(t, admin, "Deployment kube-system/coredns") {
 		t.Error("the next held pass did not create the Deployment")
@@ -485,7 +467,7 @@ func TestAHeldPassKeepsAddonsAppliedUnlessAWaitCoversWhatRuns(t *testing.T) {
 	cp, admin := heldTenant(t, "tenant-held-applied")
 	generation := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied).ObservedGeneration
 	setReplicas(t, cp, 3)
-	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
+	setAPIServerReady(t, cp)
 	heldPass(t, cp)
 	expectAt(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, generation)
 	if replicas := get(t, admin, &appsv1.Deployment{}, "kube-system", "coredns").Spec.Replicas; replicas == nil || *replicas != 2 {
@@ -582,7 +564,6 @@ func TestAHeldPassKeepsAddonsAppliedUnlessAWaitCoversWhatRuns(t *testing.T) {
 }
 
 func TestAHeldPassReadsTheRolloutOfWhatTheInventoryListsAndChangesNothingItCannotRead(t *testing.T) {
-	ctx := t.Context()
 	cp, admin := heldTenant(t, "tenant-held-rollout")
 	generation := condition(t, cp, lodiav1alpha1.ConditionAddonsAvailable).ObservedGeneration
 	inventory := storedInventory(t, admin)
@@ -612,36 +593,8 @@ func TestAHeldPassReadsTheRolloutOfWhatTheInventoryListsAndChangesNothingItCanno
 	setAddonsApplied(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, generation)
 	applied := *condition(t, cp, lodiav1alpha1.ConditionAddonsApplied)
 	written := cp.ResourceVersion
-	reaches := *dial.Load()
-	late := func(ctx context.Context, network, address string) (net.Conn, error) {
-		time.Sleep(3 * time.Second)
-		return reaches(ctx, network, address)
-	}
-	for name, c := range map[string]struct {
-		dial    dialFunc
-		timeout time.Duration
-		failed  func(error) bool
-	}{
-		"the tenant does not answer":         {unreachable, time.Minute, func(err error) bool { return err != nil }},
-		"the pass's deadline passes mid-way": {late, 2 * time.Second, func(err error) bool { return errors.Is(err, context.DeadlineExceeded) }},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := runningOperator()
-			r.Dial = c.dial
-			ctx, cancel := context.WithTimeout(ctx, c.timeout)
-			defer cancel()
-			if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !c.failed(err) {
-				t.Errorf("the pass returned %v", err)
-			}
-			expectSame(t, cp, applied)
-			expectSame(t, cp, missing)
-			if cp.ResourceVersion != written {
-				t.Errorf("the pass wrote the ControlPlane: resourceVersion %s, then %s", written, cp.ResourceVersion)
-			}
-		})
-	}
 
-	rebindOperator(t, admin, []rbacv1.PolicyRule{
+	restrictOperator(t, admin, []rbacv1.PolicyRule{
 		{APIGroups: []string{"", "discovery.k8s.io", rbacv1.GroupName}, Resources: []string{"*"}, Verbs: []string{"*"}},
 		{APIGroups: []string{appsv1.GroupName}, Resources: []string{"deployments"}, Verbs: []string{"*"}},
 		{APIGroups: []string{appsv1.GroupName}, Resources: []string{"daemonsets"}, Verbs: []string{"create", "patch", "update", "delete", "list", "watch"}},
@@ -714,16 +667,16 @@ func TestAHeldPassOutsideTheRunningTableReportsWhatRuns(t *testing.T) {
 func TestWithoutAGrantedRevisionTenantWaitsForTheTarget(t *testing.T) {
 	cp := controlPlane(t, "tenant-no-revision")
 	publish(t, cp)
-	reconcilePKI(t, &pki.Reconciler{Client: k8s, Reader: k8s, LeafLifetime: time.Hour, CALifetime: 24 * time.Hour, TrustAnchorLifetime: 48 * time.Hour, CAExpiryNotice: time.Hour, Clock: clock.RealClock{}}, cp)
+	reconcilePKI(t, issuer(), cp)
 	testenv.EventuallyWithin(t, 10*time.Second, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 	})
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
+	setAPIServerReady(t, cp)
 	applyStatus(t, cp, "test/target", map[string]any{"target": map[string]any{"version": version}})
 	appliedAtTheGeneration(t, cp)
 	r := runningOperator()
-	r.Dial = unreachable
+	r.Dial = answeringFor(t, cp).dial
 	if err := passWith(t, r, cp); err != nil {
 		t.Fatalf("the pass returned %v, which a wait does not", err)
 	}
@@ -740,17 +693,17 @@ func TestAWaitKeepsARefusalAndAnUnfinishedApply(t *testing.T) {
 	publish(t, cp)
 	for _, granted := range []string{revision, previous} {
 		for wait, c := range map[string]struct {
-			access          metav1.ConditionStatus
+			apiServer       metav1.ConditionStatus
 			reason, message string
 		}{
-			"for access":                     {metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer, "AccessReady is not True for this generation"},
-			"for a Secret Tenant cannot use": {metav1.ConditionTrue, lodiav1alpha1.ReasonBound, "Secret dev-ca-bundle does not exist"},
+			"for access":                     {metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "AccessReady is not True for this generation"},
+			"for a Secret Tenant cannot use": {metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "Secret dev-ca-bundle does not exist"},
 		} {
 			t.Run(fmt.Sprintf("%s, %s granted", wait, granted), func(t *testing.T) {
 				setTarget(t, cp, version, granted)
 				refresh(t, cp)
-				applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAccessReady, map[string]any{"conditions": []any{
-					conditionAt(lodiav1alpha1.ConditionAccessReady, c.access, c.reason, cp.Generation),
+				applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAPIServerReady, map[string]any{"conditions": []any{
+					conditionAt(lodiav1alpha1.ConditionAPIServerReady, c.apiServer, c.reason, cp.Generation),
 				}})
 				for _, before := range []struct {
 					status metav1.ConditionStatus
@@ -801,27 +754,29 @@ func (r hidingSecret) Get(ctx context.Context, key client.ObjectKey, obj client.
 func TestAWaitAtANewGenerationKeepsBothConditions(t *testing.T) {
 	cp := controlPlane(t, "tenant-wait-generation")
 	publish(t, cp)
-	reconcilePKI(t, &pki.Reconciler{Client: k8s, Reader: k8s, LeafLifetime: time.Hour, CALifetime: 24 * time.Hour, TrustAnchorLifetime: 48 * time.Hour, CAExpiryNotice: time.Hour, Clock: clock.RealClock{}}, cp)
+	reconcilePKI(t, issuer(), cp)
 	testenv.EventuallyWithin(t, 10*time.Second, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 	})
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
+	setAPIServerReady(t, cp)
 	applyStatus(t, cp, tenant.FieldManager, map[string]any{"conditions": []any{
+		conditionAt(lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound, cp.Generation-1),
 		conditionAt(lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, cp.Generation-1),
 		conditionAt(lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable, cp.Generation-1),
 	}})
+	answers := answeringFor(t, cp).dial
 	applied, available := *condition(t, cp, lodiav1alpha1.ConditionAddonsApplied), *condition(t, cp, lodiav1alpha1.ConditionAddonsAvailable)
 	for _, c := range []struct {
 		name            string
 		reader          client.Reader
 		breaks, repairs func()
 	}{
-		{"AccessReady is not True", k8s, func() {
-			applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAccessReady, map[string]any{"conditions": []any{
-				conditionAt(lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer, cp.Generation),
+		{"APIServerReady is not True", k8s, func() {
+			applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionAPIServerReady, map[string]any{"conditions": []any{
+				conditionAt(lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, cp.Generation),
 			}})
-		}, func() { setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound) }},
+		}, func() { setAPIServerReady(t, cp) }},
 		{"a Secret Tenant cannot use", hidingSecret{Reader: k8s, name: "dev-ca-bundle"}, func() {}, func() {}},
 		{"status.target has no version", k8s, func() { applyStatus(t, cp, "test/target", map[string]any{}) }, func() { setTarget(t, cp, version, revision) }},
 		{"status.target has no operatorRevision", k8s, func() {
@@ -833,15 +788,18 @@ func TestAWaitAtANewGenerationKeepsBothConditions(t *testing.T) {
 		}, func() { setComponents(t, cp, nil, nil, nil) }},
 	} {
 		c.breaks()
-		refresh(t, cp)
-		written := cp.ResourceVersion
 		r := runningOperator()
-		r.Reader, r.Secrets, r.Dial = c.reader, c.reader, unreachable
-		if err := passWith(t, r, cp); err != nil {
-			t.Errorf("when %s, the pass returned %v, which a wait does not", c.name, err)
+		r.Reader, r.Secrets, r.Dial = c.reader, c.reader, answers
+		var written string
+		for range 2 {
+			refresh(t, cp)
+			written = cp.ResourceVersion
+			if err := passWith(t, r, cp); err != nil {
+				t.Errorf("when %s, the pass returned %v, which a wait does not", c.name, err)
+			}
+			expectSame(t, cp, applied)
+			expectSame(t, cp, available)
 		}
-		expectSame(t, cp, applied)
-		expectSame(t, cp, available)
 		if cp.ResourceVersion != written {
 			t.Errorf("when %s, a wait at generation %d wrote the ControlPlane: resourceVersion %s, then %s", c.name, cp.Generation, written, cp.ResourceVersion)
 		}
@@ -853,7 +811,7 @@ func TestAWaitAtANewGenerationLeavesAHeldPassNoTrueToWriteThere(t *testing.T) {
 	cp, admin := heldTenant(t, "tenant-held-wait-generation")
 	generation := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied).ObservedGeneration
 	setReplicas(t, cp, 3)
-	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
+	setAPIServerReady(t, cp)
 	heldPass(t, cp)
 	expectAt(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, generation)
 	for _, granted := range []string{previous, revision} {
@@ -910,10 +868,10 @@ func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
 }
 
 func TestARenewalReachesAHeldTenant(t *testing.T) {
-	cp, admin, _ := gatewayTenant(t, "tenant-held-delivery")
+	cp, admin := gatewayTenant(t, "tenant-held-delivery")
 	applied(t, cp)
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
+	setAPIServerReady(t, cp)
 	setTarget(t, cp, version, previous)
 	before := get(t, admin, &corev1.ConfigMap{}, "kube-system", "lodia-inventory").ResourceVersion
 	renew(t, cp, "under a hold")
@@ -1048,7 +1006,7 @@ func TestAHeldPassTriesARefusedNarrowingOfTheInventory(t *testing.T) {
 		return expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "ConfigMap kube-system/lodia-inventory is refused by the tenant's API server; the reason is in Lodia's log", taken)
 	})
 	pause(t, cp)
-	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
+	setAPIServerReady(t, cp)
 	setTarget(t, cp, version, previous)
 	refresh(t, cp)
 	for range 2 {

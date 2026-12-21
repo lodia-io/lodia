@@ -54,8 +54,7 @@ const (
 	hangWindow     = 60 * time.Second
 	boundsWindow   = 30 * time.Second
 	settledFor     = 5 * time.Second
-	// idleTimeout outlasts client-go's IdleConnTimeout of 90 s, after which
-	// the connections Tenant and PKI left idle in the creation are closed.
+	// idleTimeout outlasts client-go's IdleConnTimeout of 90 s, after which the connections that the creation left idle are closed.
 	idleTimeout  = 100 * time.Second
 	firstVersion = "v0.0.0-fleet"
 	nextVersion  = "v0.0.1-fleet"
@@ -398,6 +397,9 @@ func (f *fleet) less(requests map[string]int64, window time.Duration, tenants in
 }
 
 func (f *fleet) rest() {
+	f.waitFor("every tenant's client-ca-file looked at, five minutes after its bundle was made", time.Now(), 10*time.Minute, func(cp *lodiav1alpha1.ControlPlane) bool {
+		return cp.Status.Addons != nil && cp.Status.Addons.ClientTrustReductionTime != nil
+	})
 	f.settle(10 * time.Minute)
 	time.Sleep(idleTimeout)
 	before, err := f.op.read(f.t.Context())

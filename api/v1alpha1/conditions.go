@@ -6,7 +6,7 @@ package v1alpha1
 // Condition types, each with its one writer.
 const (
 	ConditionCertificatesReady     = "CertificatesReady"     // PKI
-	ConditionAccessReady           = "AccessReady"           // PKI
+	ConditionAccessReady           = "AccessReady"           // Tenant
 	ConditionCAValidityAcceptable  = "CAValidityAcceptable"  // PKI
 	ConditionDatastoreReady        = "DatastoreReady"        // Datastore
 	ConditionAPIServerReady        = "APIServerReady"        // Workloads

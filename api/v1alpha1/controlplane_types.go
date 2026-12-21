@@ -768,7 +768,7 @@ type ControlPlaneStatus struct {
 	// +optional
 	ServiceAccount ServiceAccountStatus `json:"serviceAccount,omitzero"`
 
-	// addons is what Tenant last applied in full inside the tenant, and the endpoint the tenant is rendered for.
+	// addons is what Tenant last applied in full inside the tenant, the endpoint the tenant is rendered for, and the client trust it has lost.
 	// +optional
 	Addons *AddonsStatus `json:"addons,omitempty"`
 
@@ -936,13 +936,18 @@ type ServiceAccountIssuer struct {
 	StoppedSigningTime *metav1.Time `json:"stoppedSigningTime,omitempty"`
 }
 
-// AddonsStatus is what Tenant last applied in full inside the tenant, and the endpoint the granted operator revision has rendered the tenant for.
+// AddonsStatus is what Tenant last applied in full inside the tenant, the endpoint the granted operator revision has rendered the tenant for, and the client trust the tenant has lost.
+// It can exist before the addons were ever applied in full, and has no version then.
 type AddonsStatus struct {
 	Rendered `json:",inline"`
 
 	// endpoint is the status.endpoint that the objects inside the tenant name, cluster-info and kube-proxy's kubeconfig among them; after a move it follows status.endpoint once they are written.
 	// +optional
 	Endpoint EndpointStatus `json:"endpoint,omitzero"`
+
+	// clientTrustReductionTime is the last loss of client trust that the tenant's own copy of the client CAs, client-ca-file of kube-system/extension-apiserver-authentication, has taken over; a CredentialRotation of the client CA or of the request CA ends with it.
+	// +optional
+	ClientTrustReductionTime *metav1.Time `json:"clientTrustReductionTime,omitempty"`
 }
 
 // ComponentStatus counts one component's replicas, those its Deployment asks for, and says what all of them run.

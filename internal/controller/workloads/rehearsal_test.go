@@ -100,7 +100,6 @@ var (
 	testenvAdmin *rest.Config
 	apis         client.Client
 	newRehearsal func() *workloads.RehearsalReconciler
-	rehearsals   *workloads.RehearsalReconciler
 )
 
 func startCopies(env *testenv.Env) *copies {
@@ -630,7 +629,7 @@ func TestACopyWaitsForTheTenantsEtcdAndRunsItsDefaultQuotaWhenItNamesNone(t *tes
 	if err := druidtest.Etcd(t.Context(), k8s, cp.Namespace, cp.Name, nil, (*lodiav1alpha1.Resources)(nil).Requirements(resources[contract.EtcdResources])); err != nil {
 		t.Fatal(err)
 	}
-	poke(t, cp)
+	wakeRehearsal(t, cp)
 	etcd := copysEtcd(t, eventuallyCopy(t, cp, get(t, cp).Generation))
 	if !slices.Contains(etcd.Command, "--quota-backend-bytes=4294967296") {
 		t.Errorf("the copy of an Etcd without a quota runs etcd with %v, want the default quota", etcd.Command)
@@ -708,7 +707,7 @@ func TestAReadyCopyWhoseNodeIsGoneEndsAtItsDeadline(t *testing.T) {
 			}
 			rehearsalClock.offset.Store(int64(after))
 			t.Cleanup(func() { rehearsalClock.offset.Store(0) })
-			poke(t, cp)
+			wakeRehearsal(t, cp)
 			expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed, "gave no verdict within 15m0s of its creation: ", "connection refused")
 			testenv.Eventually(t, func() error {
 				if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(gone), gone); err != nil {
@@ -980,7 +979,7 @@ func TestAnAPIServerThatExitsFailsTheRehearsalWhichRunsAgainKeepingItsVerdict(t 
 	defer updates.Stop()
 	rehearsalClock.offset.Store(int64(11 * time.Minute))
 	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
-	poke(t, cp)
+	wakeRehearsal(t, cp)
 	again := eventuallyCopy(t, cp, generation)
 	setCopy(t, again, corev1.PodStatus{Phase: corev1.PodPending})
 	time.Sleep(time.Second)
@@ -1049,7 +1048,7 @@ func TestARunAgainThatFailsWaitsForTheNextMarkFromItsEnd(t *testing.T) {
 	}
 
 	at(11 * time.Minute)
-	poke(t, cp)
+	wakeRehearsal(t, cp)
 	setCopy(t, eventuallyCopy(t, cp, generation), exitedCopy(unknownGate+" again"))
 	again := expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed, unknownGate+" again")
 	expectNoCopy(t, cp)
@@ -1057,12 +1056,12 @@ func TestARunAgainThatFailsWaitsForTheNextMarkFromItsEnd(t *testing.T) {
 		t.Errorf("the failed verdict's lastTransitionTime moved from %s to %s", failed.LastTransitionTime, again.LastTransitionTime)
 	}
 	copies := watchCopies(t, cp)
-	poke(t, cp)
+	wakeRehearsal(t, cp)
 	if pod := created(copies, 3*time.Second); pod != nil {
 		t.Fatalf("a run again that ended 11 minutes after the verdict was followed by %s before the 20-minute mark", pod.Name)
 	}
 	at(20*time.Minute + time.Second)
-	poke(t, cp)
+	wakeRehearsal(t, cp)
 	if created(copies, 30*time.Second) == nil {
 		t.Error("no copy at the 20-minute mark")
 	}
@@ -1123,7 +1122,7 @@ func TestAPolicyAnotherOwnerKeepsIsTriedAgainSooner(t *testing.T) {
 		}
 		return nil
 	})
-	poke(t, cp)
+	wakeRehearsal(t, cp)
 	eventuallyCopy(t, cp, get(t, cp).Generation)
 }
 
@@ -1148,9 +1147,12 @@ func TestAPodTheAPIServerRefusesIsRefusedAndTriedAgainSooner(t *testing.T) {
 	eventuallyCopy(t, cp, get(t, cp).Generation)
 }
 
-func poke(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+func wakeRehearsal(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	if _, err := decide(t, rehearsals, cp); err != nil {
+	fresh := get(t, cp)
+	patch := client.MergeFrom(fresh.DeepCopy())
+	fresh.Status.Endpoint.InCluster.Port++
+	if err := k8s.Status().Patch(t.Context(), fresh, patch); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1236,7 +1238,7 @@ func TestACopyThatDoesNotRunItsAPIServerFailsTheStep(t *testing.T) {
 	}}})
 	rehearsalClock.offset.Store(int64(6 * time.Minute))
 	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
-	poke(t, stuck)
+	wakeRehearsal(t, stuck)
 	expectRehearsed(t, stuck, metav1.ConditionFalse, lodiav1alpha1.ReasonAPIServerFailed, "runs and is not ready 5m0s after the pod's creation")
 	expectNoCopy(t, stuck)
 	rehearsalClock.offset.Store(0)
@@ -1245,7 +1247,7 @@ func TestACopyThatDoesNotRunItsAPIServerFailsTheStep(t *testing.T) {
 	eventuallyCopy(t, unscheduled, get(t, unscheduled).Generation)
 	rehearsalClock.offset.Store(int64(16 * time.Minute))
 	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
-	poke(t, unscheduled)
+	wakeRehearsal(t, unscheduled)
 	expectRehearsed(t, unscheduled, metav1.ConditionFalse, lodiav1alpha1.ReasonCopyFailed, "within 15m0s of its creation: the pod is Pending")
 	expectNoCopy(t, unscheduled)
 }
@@ -1383,7 +1385,7 @@ func TestAListThatStillFailsThroughTheCopyAtItsDeadlineStopsTheStep(t *testing.T
 	expectRehearsed(t, cp, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing)
 	rehearsalClock.offset.Store(int64(16 * time.Minute))
 	t.Cleanup(func() { rehearsalClock.offset.Store(0) })
-	poke(t, cp)
+	wakeRehearsal(t, cp)
 	expectRehearsed(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonListFailed, "the list of configmaps of v1 still fails after 15m0s: injected")
 	expectNoCopy(t, cp)
 }

@@ -300,6 +300,7 @@ const (
 	leasePath     = "/apis/coordination.k8s.io/v1/namespaces/kube-system/leases/"
 	nodeLeasePath = "/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases"
 	nodesPath     = "/api/v1/nodes"
+	clientCAsPath = "/api/v1/namespaces/kube-system/configmaps/extension-apiserver-authentication"
 )
 
 func (s *tenantServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -323,7 +324,7 @@ func (s *tenantServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = io.WriteString(w, "ok")
 	case r.Method == http.MethodGet && (path == leasePath+contract.ControllerManagerLease || path == leasePath+contract.SchedulerLease):
-		s.writeJSON(w, http.StatusOK, s.leaderLease(strings.TrimPrefix(path, leasePath)))
+		s.writeJSON(w, s.leaderLease(strings.TrimPrefix(path, leasePath)))
 	case r.Method == http.MethodGet && path == nodeLeasePath:
 		if r.URL.Query().Get("continue") == "" {
 			s.record.saw(kindNodeLeases, t.namespace)
@@ -331,6 +332,8 @@ func (s *tenantServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.writeList(w, t, s.nodeLeases())
 	case r.Method == http.MethodGet && path == nodesPath:
 		s.writeList(w, t, s.nodeList())
+	case r.Method == http.MethodGet && path == clientCAsPath:
+		s.writeClientCAs(w, r, t)
 	default:
 		res, ok := parseResource(path)
 		if !ok {
@@ -349,20 +352,17 @@ func clientOf(path string) string {
 		return "health"
 	case path == nodeLeasePath || path == nodesPath:
 		return "health-nodes"
-	case strings.Contains(path, "/clusterrolebindings"):
-		return "pki"
 	}
 	return "tenant"
 }
 
-func (s *tenantServer) writeJSON(w http.ResponseWriter, code int, obj any) {
+func (s *tenantServer) writeJSON(w http.ResponseWriter, obj any) {
 	body, err := json.Marshal(obj)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
 	_, _ = w.Write(body)
 }
 
@@ -382,6 +382,19 @@ func (s *tenantServer) writeList(w http.ResponseWriter, t *stubTenant, list any)
 	_, _ = io.WriteString(w, `,"padding":"`)
 	_, _ = w.Write(padding)
 	_, _ = io.WriteString(w, `"}`)
+}
+
+func (s *tenantServer) writeClientCAs(w http.ResponseWriter, r *http.Request, t *stubTenant) {
+	bundle := &corev1.Secret{}
+	if err := s.admin.Get(r.Context(), client.ObjectKey{Namespace: t.namespace, Name: lodiav1alpha1.ClientCASecret.Name(controlPlaneName)}, bundle); err != nil {
+		writeStatus(w, http.StatusServiceUnavailable, metav1.StatusReasonServiceUnavailable, err.Error())
+		return
+	}
+	s.writeJSON(w, &corev1.ConfigMap{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+		ObjectMeta: metav1.ObjectMeta{Name: "extension-apiserver-authentication", Namespace: metav1.NamespaceSystem},
+		Data:       map[string]string{"client-ca-file": string(bundle.Data[lodiav1alpha1.CACertKey])},
+	})
 }
 
 // leaderLease is renewed every 2 s, as Workloads renders the components'
@@ -462,7 +475,7 @@ func (s *tenantServer) serveResource(w http.ResponseWriter, r *http.Request, t *
 	switch r.Method {
 	case http.MethodGet:
 		if res.name == "" {
-			s.writeJSON(w, http.StatusOK, t.list(res))
+			s.writeJSON(w, t.list(res))
 			return
 		}
 		if obj, ok := t.get(res.key()); ok {
@@ -512,7 +525,7 @@ func (s *tenantServer) serveResource(w http.ResponseWriter, r *http.Request, t *
 			writeStatus(w, http.StatusNotFound, metav1.StatusReasonNotFound, fmt.Sprintf("%s %q not found", res.plural, res.name))
 			return
 		}
-		s.writeJSON(w, http.StatusOK, &metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: metav1.StatusSuccess})
+		s.writeJSON(w, &metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: metav1.StatusSuccess})
 	default:
 		s.unexpected.Add(1)
 		writeStatus(w, http.StatusMethodNotAllowed, metav1.StatusReasonMethodNotAllowed, r.Method)

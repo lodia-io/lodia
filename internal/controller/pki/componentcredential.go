@@ -61,6 +61,8 @@ const (
 	minRenewal = 30 * time.Minute
 	maxRenewal = 24 * time.Hour
 
+	// credentialTimeout bounds each request to the tenant.
+	credentialTimeout = 10 * time.Second
 	credentialRetry   = time.Minute
 	credentialRecheck = 10 * time.Minute
 )
@@ -314,7 +316,7 @@ func (r *ComponentCredentialReconciler) setFinalizer(ctx context.Context, cc *lo
 // do sends one request to the tenant, and says whether the tenant took it.
 // Under gone a 404 counts as taken, as a delete's does.
 func (c *credential) do(ctx context.Context, what string, request *rest.Request, gone bool) ([]byte, bool) {
-	ctx, cancel := context.WithTimeout(ctx, bindTimeout)
+	ctx, cancel := context.WithTimeout(ctx, credentialTimeout)
 	defer cancel()
 	body, err := c.tenant.Do(ctx, request)
 	switch {
@@ -645,7 +647,7 @@ func (r *ComponentCredentialReconciler) delete(ctx context.Context, c *credentia
 func (r *ComponentCredentialReconciler) clientOf(key types.NamespacedName, kubeconfig []byte) (*tenantclient.Client, error) {
 	r.mu.Lock()
 	if r.clients == nil {
-		r.clients = tenantclient.NewClients(tenantclient.Options{Connections: r.workers, Timeout: bindTimeout, Dial: r.dial})
+		r.clients = tenantclient.NewClients(tenantclient.Options{Connections: r.workers, Timeout: credentialTimeout, Dial: r.dial})
 	}
 	clients := r.clients
 	r.mu.Unlock()

@@ -42,7 +42,7 @@ var managers atomic.Int32
 var conditionWriters = map[string]string{
 	lodiav1alpha1.ConditionCertificatesReady:     "lodia/pki",
 	lodiav1alpha1.ConditionCAValidityAcceptable:  "lodia/pki",
-	lodiav1alpha1.ConditionAccessReady:           "lodia/pki",
+	lodiav1alpha1.ConditionAccessReady:           "lodia/tenant",
 	lodiav1alpha1.ConditionDatastoreReady:        "lodia/datastore",
 	lodiav1alpha1.ConditionBackupReady:           "lodia/datastore",
 	lodiav1alpha1.ConditionAPIServerReady:        "lodia/workloads",

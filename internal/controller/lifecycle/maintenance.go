@@ -415,7 +415,7 @@ func behind(cp *lodiav1alpha1.ControlPlane, granted, running string) []string {
 			}
 		}
 	}
-	if a := cp.Status.Addons; a != nil {
+	if a := cp.Status.Addons; a != nil && a.Version != "" {
 		reports = append(reports, report{"the addons", a.OperatorRevision})
 	}
 	if d := cp.Status.Datastore; len(d.EtcdServers) > 0 {

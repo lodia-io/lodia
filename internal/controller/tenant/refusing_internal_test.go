@@ -4,7 +4,6 @@
 package tenant
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -28,42 +27,30 @@ func TestTheReadBackOfRefusedObjectsDecidesOnlyOnAnAnswer(t *testing.T) {
 	if want := "ConfigMap kube-system/coredns is refused by the tenant's API server; Deployment kube-system/coredns is refused by the tenant's API server; the reason is in Lodia's log"; refused.Message != want {
 		t.Errorf("the refusal says %q, want %q", refused.Message, want)
 	}
-	held := func(w http.ResponseWriter) {
+	held := func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"metadata":{"uid":"7a3c","resourceVersion":"42"}}`))
-	}
-	status := func(code int, reason metav1.StatusReason) func(http.ResponseWriter) {
-		return func(w http.ResponseWriter) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(code)
-			_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure, Code: int32(code), Reason: reason, Message: "the test says so"})
-		}
-	}
-	unanswered := func(w http.ResponseWriter) {
-		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
-			_ = conn.Close()
-		}
 	}
 	standing := refused
 	standing.Status, standing.ObservedGeneration = metav1.ConditionTrue, previous.ObservedGeneration
 	for _, c := range []struct {
 		name                  string
-		configMap, deployment func(http.ResponseWriter)
+		configMap, deployment http.HandlerFunc
 		want                  metav1.Condition
 	}{
 		{"both held", held, held, standing},
-		{"the second missing", held, status(http.StatusNotFound, metav1.StatusReasonNotFound), refused},
-		{"the second's read refused", held, status(http.StatusForbidden, metav1.StatusReasonForbidden), refused},
+		{"the second missing", held, answerStatus(http.StatusNotFound, metav1.StatusReasonNotFound), refused},
+		{"the second's read refused", held, answerStatus(http.StatusForbidden, metav1.StatusReasonForbidden), refused},
 		{"the second's read unanswered", held, unanswered, previous},
 		{"the first's read unanswered", unanswered, held, previous},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.Contains(r.URL.Path, "/configmaps/") {
-					c.configMap(w)
+					c.configMap(w, r)
 					return
 				}
-				c.deployment(w)
+				c.deployment(w, r)
 			}))
 			got, _ := refusing(t.Context(), api, previous, refused, failures)
 			if !equality.Semantic.DeepEqual(got, c.want) {

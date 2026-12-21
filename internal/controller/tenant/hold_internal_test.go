@@ -154,16 +154,26 @@ func heldApplied(status metav1.ConditionStatus, reason string) metav1.Condition 
 	return metav1.Condition{Type: lodiav1alpha1.ConditionAddonsApplied, Status: status, Reason: reason, Message: "ConfigMap kube-system/coredns is refused by the tenant's API server; the reason is in Lodia's log", ObservedGeneration: 1}
 }
 
-// A held pass whose dry run of the grant's writes gets no answer returns the error and writes no status: no answer is no observation.
-func TestAHeldDryRunWithoutAnAnswerChangesNothing(t *testing.T) {
-	r, cp, api, _, _, written := heldTrial(t, heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), []entry{configMap, dns}, FieldManager, func(w http.ResponseWriter, _ *http.Request) {
+func TestAHeldPassWithoutAnAnswerReturnsTheErrorAndWritesNothing(t *testing.T) {
+	r, cp, noDryRun, _, _, written := heldTrial(t, heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), []entry{configMap, dns}, FieldManager, func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "no Status", http.StatusInternalServerError)
 	})
-	if _, err := r.hold(t.Context(), cp, api, heldObjects(), cp.Status.Conditions[0], cp.Status.Conditions[1]); err == nil {
-		t.Error("a held pass whose dry run got no answer returned no error")
-	}
-	if *written != nil {
-		t.Errorf("a held pass whose dry run got no answer wrote %+v", (*written).Status.Conditions)
+	for _, c := range []struct {
+		name    string
+		api     tenantAPI
+		objects []*unstructured.Unstructured
+	}{
+		{"to the read of the inventory, in a pass that cannot render", standingIn(t, http.HandlerFunc(unanswered)), nil},
+		{"to the dry run", noDryRun, heldObjects()},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := r.hold(t.Context(), cp, c.api, c.objects, cp.Status.Conditions[0], cp.Status.Conditions[1]); err == nil {
+				t.Error("the pass returned no error")
+			}
+			if *written != nil {
+				t.Errorf("the pass wrote %+v", (*written).Status.Conditions)
+			}
+		})
 	}
 }
 

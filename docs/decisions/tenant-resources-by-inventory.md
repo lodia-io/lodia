@@ -26,7 +26,7 @@ Decided 2026-10-25.
 
 - **Informers in every tenant:** repair at once, for memory and connections that grow with the tenants.
 - **An agent in every tenant that pulls its state:** one more component to keep at a version, where the platforms on top have node agents already.
-- **The label `app.kubernetes.io/managed-by` as the sign of Lodia's own:** the bindings that PKI makes carry it, too.
+- **The label `app.kubernetes.io/managed-by` as the sign of Lodia's own:** [the bindings that give Lodia its rights](no-system-masters.md) carry it, too, and are in no inventory.
 
 ## Consequences
 

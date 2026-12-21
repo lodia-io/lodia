@@ -568,7 +568,7 @@ ControlPlaneStatus is what Lodia observed and did.
 | `rehearsal` | [RehearsalStatus](#rehearsalstatus) | The minor step the condition Rehearsed is about. |
 | `components` | [ComponentsStatus](#componentsstatus) | The rollouts of the API server, the controller manager and the scheduler, and the endpoint the API server is rendered for. |
 | `serviceAccount` | [ServiceAccountStatus](#serviceaccountstatus) | The ServiceAccount issuers the API server accepts. |
-| `addons` | [AddonsStatus](#addonsstatus) | What Tenant last applied in full inside the tenant, and the endpoint the tenant is rendered for. |
+| `addons` | [AddonsStatus](#addonsstatus) | What Tenant last applied in full inside the tenant, the endpoint the tenant is rendered for, and the client trust it has lost. |
 | `endpoint` | [EndpointStatus](#endpointstatus) | Where the control plane is reachable. |
 | `certificatesNotAfter` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The earliest expiry among the certificates PKI's Secrets hold for this ControlPlane, its CAs among them. It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged client CA and kubelet signer, and a previous etcd generation. |
 | `datastore` | [DatastoreStatus](#datastorestatus) | The store in use. |
@@ -716,13 +716,15 @@ ServiceAccountIssuer is a ServiceAccount issuer the API server accepts.
 
 ### AddonsStatus
 
-AddonsStatus is what Tenant last applied in full inside the tenant, and the endpoint the granted operator revision has rendered the tenant for.
+AddonsStatus is what Tenant last applied in full inside the tenant, the endpoint the granted operator revision has rendered the tenant for, and the client trust the tenant has lost.
+It can exist before the addons were ever applied in full, and has no version then.
 
 | Field | Type | |
 | --- | --- | --- |
 | `version` | string | The Kubernetes version of that render. |
 | `operatorRevision` | string | The operator revision of that render, which the annotation lodia.io/operator-revision on its objects records. |
 | `endpoint` | [EndpointStatus](#endpointstatus) | The status.endpoint that the objects inside the tenant name, cluster-info and kube-proxy's kubeconfig among them; after a move it follows status.endpoint once they are written. |
+| `clientTrustReductionTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The last loss of client trust that the tenant's own copy of the client CAs, client-ca-file of kube-system/extension-apiserver-authentication, has taken over; a CredentialRotation of the client CA or of the request CA ends with it. |
 
 ### DatastoreStatus
 
