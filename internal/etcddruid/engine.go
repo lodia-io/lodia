@@ -42,7 +42,7 @@ func (e *Engine) StoreChanged() predicate.Funcs { return etcdChanged() }
 func (e *Engine) RolloutObject() client.Object { return &appsv1.StatefulSet{} }
 
 // ControlPlaneOf goes by the name of an Etcd or of its StatefulSet, whose owner is the Etcd and which carries no label of Lodia's
-// (etcd-druid@v0.39.2 internal/component/statefulset/builder.go#L123-L138).
+// (etcd-druid@v0.40.1 internal/component/statefulset/builder.go#L125-L140).
 func (e *Engine) ControlPlaneOf(_ context.Context, obj client.Object) []reconcile.Request {
 	cp, ok := contract.ControlPlaneOfEtcd(obj.GetName())
 	if !ok {

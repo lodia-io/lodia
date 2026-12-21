@@ -24,7 +24,7 @@ Decided 2026-12-09.
 ## Rejected
 
 - **A finalizer on the object:** nothing waits for it.
-- **Deleting finished objects after a while**, as etcd-druid does ([etcdopstask.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/api/core/v1alpha1/etcdopstask.go#L110-L115)): GitOps would bring the object back, and it would rotate again.
+- **Deleting finished objects after a while**, as etcd-druid does ([etcdopstask.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/api/core/v1alpha1/etcdopstask.go#L110-L115)): GitOps would bring the object back, and it would rotate again.
 - **A queue**, as KubeBlocks has ([type.go](https://github.com/apecloud/kubeblocks/blob/v1.0.2/apis/operations/v1alpha1/type.go#L128-L131)): a rotation that starts by itself a month later is a surprise.
 
 ## Consequences

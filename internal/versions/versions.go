@@ -39,7 +39,7 @@ var minors = map[string]struct{ coreDNS, konnectivity, latest, endOfSupport stri
 }
 
 // EtcdVersion is the etcd that etcd-druid's etcd-wrapper runs
-// (https://github.com/gardener/etcd-wrapper/blob/v0.8.4/go.mod#L10).
+// (https://github.com/gardener/etcd-wrapper/blob/v0.8.5/go.mod#L10).
 const EtcdVersion = "v3.5.27"
 
 // EtcdArchives are the sums of what test/etcdbinary fetches, from the release's SHA256SUMS.

@@ -34,14 +34,14 @@ import (
 )
 
 // allowUnhealthyPodEviction on an Etcd gives its PodDisruptionBudget the policy AlwaysAllow for unhealthy members
-// (etcd-druid@v0.39.2 internal/component/poddistruptionbudget/poddisruptionbudget.go#L36-L38).
+// (etcd-druid@v0.40.1 internal/component/poddistruptionbudget/poddisruptionbudget.go#L36-L38).
 const allowUnhealthyPodEviction = "resources.druid.gardener.cloud/allow-unhealthy-pod-eviction"
 
 // Render also returns a note on a quota that it capped.
 func (e *Engine) Render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, namespaceUID types.UID, generation int, current *Store, claims []corev1.PersistentVolumeClaim, rollout *Rollout, members int32, defaults map[string]lodiav1alpha1.Resources) (*Store, string) {
 	etcd, capped := render(cp, class, namespaceUID, generation, current.object(), claims, rollout.statefulSet(), members, defaults)
 	// The sidecar gets no GOMEMLIMIT: etcd-druid copies spec.backup.env into the compaction Job, which has no limit
-	// (etcd-druid@v0.39.2 internal/controller/compaction/reconciler.go#L550).
+	// (etcd-druid@v0.40.1 internal/controller/compaction/reconciler.go#L550).
 	etcd.Spec.Etcd.EnvVar = goruntime.Env(ptr.Deref(etcd.Spec.Etcd.Resources, corev1.ResourceRequirements{}))
 	return &Store{etcd: etcd}, capped
 }
@@ -51,7 +51,7 @@ func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass,
 		return corev1.SecretReference{Name: contract.EtcdCertificateSecretName(cp.Name, certificate, generation)}
 	}
 	// etcd-druid reads the CA under ca.crt for the members and under bundle.crt for its own calls to the sidecar unless the key is named
-	// (etcd-druid@v0.39.2 internal/component/statefulset/builder.go#L468, internal/controller/compaction/snapshot.go#L87).
+	// (etcd-druid@v0.40.1 internal/component/statefulset/builder.go#L476, internal/controller/compaction/snapshot.go#L87).
 	ca := druidv1alpha1.SecretReference{SecretReference: secret(contract.EtcdCARole), DataKey: new(lodiav1alpha1.CACertKey)}
 	etcd := &druidv1alpha1.Etcd{
 		TypeMeta:   metav1.TypeMeta{APIVersion: druidv1alpha1.SchemeGroupVersion.String(), Kind: "Etcd"},
@@ -65,7 +65,7 @@ func render(cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass,
 			},
 			Backup: druidv1alpha1.BackupSpec{
 				// Client TLS makes the members serve HTTPS, and their readiness probe takes HTTPS only with backup.tls, so neither goes without the other
-				// (etcd-druid@v0.39.2 internal/component/statefulset/builder.go#L613-L619).
+				// (etcd-druid@v0.40.1 internal/component/statefulset/builder.go#L630-L636).
 				TLS: &druidv1alpha1.TLSConfig{TLSCASecretRef: ca, ServerTLSSecretRef: secret(contract.EtcdBackupRestoreRole), ClientTLSSecretRef: secret(contract.EtcdClientRole)},
 			},
 		},
@@ -187,7 +187,7 @@ func store(cp *lodiav1alpha1.ControlPlane, backup lodiav1alpha1.EtcdBackup, name
 		// UIDs, and no name
 		// (docs/decisions/etcd-data-belongs-to-a-uid.md):
 		// the sidecar takes the last v1/ in a key for its own layout, and ignores the snapshots that it misreads
-		// (etcd-backup-restore@v0.45.3 pkg/snapstore/snapshot.go#L39-L59).
+		// (etcd-backup-restore@v0.46.0 pkg/snapstore/snapshot.go#L39-L59).
 		Prefix:    path.Join(backup.Store.Prefix, string(namespaceUID), "controlplanes", string(cp.UID)),
 		SecretRef: &corev1.SecretReference{Name: lodiav1alpha1.EtcdBackupSecret.Name(cp.Name)},
 	}
@@ -483,7 +483,7 @@ func (e *Engine) Delete(ctx context.Context, c client.Client, s *Store) error {
 
 // ClaimOrdinal is the member that a claim of this name belongs to.
 // A StatefulSet names it <template>-<StatefulSet>-<ordinal>, and etcd-druid names the template after the Etcd
-// (kubernetes/kubernetes@v1.35.0 pkg/controller/statefulset/stateful_set_utils.go#L116-L119, etcd-druid@v0.39.2 internal/component/statefulset/builder.go#L234).
+// (kubernetes/kubernetes@v1.35.0 pkg/controller/statefulset/stateful_set_utils.go#L116-L119, etcd-druid@v0.40.1 internal/component/statefulset/builder.go#L236).
 func (e *Engine) ClaimOrdinal(cp, claim string) (int, bool) {
 	ordinal, named := strings.CutPrefix(claim, contract.EtcdName(cp)+"-"+contract.EtcdName(cp)+"-")
 	n, err := strconv.Atoi(ordinal)

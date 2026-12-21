@@ -30,10 +30,10 @@ func deployment(name, initContainers string, containers ...string) string {
 }
 
 const druid = "---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: etcd-druid\nspec:\n  template:\n    spec:\n      containers:\n" +
-	"        - name: etcd-druid\n          image: europe-docker.pkg.dev/gardener-project/releases/gardener/etcd-druid:v0.39.2\n"
+	"        - name: etcd-druid\n          image: europe-docker.pkg.dev/gardener-project/releases/gardener/etcd-druid:v0.40.1\n"
 
 func operatorRender(operator, signer, exec string) string {
-	return deployment("lodia", "", container("lodia", operator, "--operator-image="+operator, "--signer-image="+signer, "--exec-image="+exec, "--etcd-druid-version=v0.39.2")) + druid
+	return deployment("lodia", "", container("lodia", operator, "--operator-image="+operator, "--signer-image="+signer, "--exec-image="+exec, "--etcd-druid-version=v0.40.1")) + druid
 }
 
 func TestReleaseRenderCheckRequiresEachReferenceInItsRole(t *testing.T) {

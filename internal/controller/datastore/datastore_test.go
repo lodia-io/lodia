@@ -128,7 +128,7 @@ func (r *reads) pausedAt(key client.ObjectKey) int64 {
 const (
 	druidNamespace    = "druid-system"
 	druidDeployment   = "etcd-druid"
-	druidVersion      = "v0.39.2"
+	druidVersion      = "v0.40.1"
 	operatorNamespace = "lodia-system"
 	revision          = "v0.0.0-test+running"
 	previousRevision  = "v0.0.0-test+previous"

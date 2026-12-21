@@ -47,11 +47,11 @@ type druidRelease struct {
 }
 
 var (
-	druidBefore = druidRelease{tag: "v0.39.1@sha256:979f0ae62d1e84a5b083132445bfe5621369727ba9787c7098e3b0ac206902f8", wrapper: "v0.8.3", brctl: "v0.45.2"}
-	druidAfter  = druidRelease{wrapper: "v0.8.4", brctl: "v0.45.3"}
+	druidBefore = druidRelease{tag: "v0.39.2@sha256:8b6313f529cfd1539dbd372756a9ca930ed95aeb5a672864d51ab7ebcfe145db", wrapper: "v0.8.4", brctl: "v0.45.3"}
+	druidAfter  = druidRelease{wrapper: "v0.8.5", brctl: "v0.46.0"}
 )
 
-func TestEtcdDruidPatchUpgradeUnderAHeldTenant(t *testing.T) {
+func TestEtcdDruidUpgradeUnderAHeldTenant(t *testing.T) {
 	var (
 		k8s       client.WithWatch
 		history   *druidHistory
@@ -62,12 +62,12 @@ func TestEtcdDruidPatchUpgradeUnderAHeldTenant(t *testing.T) {
 		opened    time.Time
 		resumed   time.Time
 	)
-	key := client.ObjectKey{Namespace: "team-druid-patch", Name: controlPlane}
+	key := client.ObjectKey{Namespace: "team-druid-upgrade", Name: controlPlane}
 	etcdKey := client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name)}
 	start := time.Now().UTC().Truncate(time.Minute)
 	clock := func(at time.Time, d time.Duration) string { return at.Add(d).Format("15:04") }
 	closedOpens := start.Add(4 * time.Hour)
-	f := features.New("nightly on kind: etcd-druid upgraded across a patch under a tenant held outside its window").
+	f := features.New("nightly on kind: etcd-druid upgraded under a tenant held outside its window").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
 			druidAfter.tag = chartDruidTag(t)
@@ -79,12 +79,12 @@ func TestEtcdDruidPatchUpgradeUnderAHeldTenant(t *testing.T) {
 			until(ctx, t, 3*time.Minute, "etcd-druid's Deployment runs "+druidBefore.tag+" in every replica", func(ctx context.Context) error {
 				return druidRunning(ctx, k8s, druidBefore.tag)
 			})
-			createTenant(ctx, t, k8s, key, "e2e-druid-patch", func(spec *lodiav1alpha1.ControlPlaneSpec) {
+			createTenant(ctx, t, k8s, key, "e2e-druid-upgrade", func(spec *lodiav1alpha1.ControlPlaneSpec) {
 				spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: clock(start, 4*time.Hour), End: clock(start, 5*time.Hour), TimeZone: "UTC"}}
 			})
 			return ctx
 		}).
-		Assess("the tenant is Ready under etcd-druid v0.39.1, its member on that release's sidecars", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("the tenant is Ready under etcd-druid v0.39.2, its member on that release's sidecars", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			version, err := buildVersion()
 			if err != nil {
 				t.Fatal(err)
@@ -101,7 +101,7 @@ func TestEtcdDruidPatchUpgradeUnderAHeldTenant(t *testing.T) {
 			history = recordDruid(ctx, t, k8s, key, etcdKey)
 			return ctx
 		}).
-		Assess("with etcd-druid's Deployment paused, the chart upgrades to v0.39.2, and the tenant waits for its window for 2 minutes with nothing asked of etcd-druid", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("with etcd-druid's Deployment paused, the chart upgrades to v0.40.1, and the tenant waits for its window for 2 minutes with nothing asked of etcd-druid", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			history.mark("etcd-druid's Deployment is paused")
 			pauseDruid(ctx, t, k8s, true)
 			history.mark("helm upgrade --reuse-values --set etcdDruid.image.tag=" + druidAfter.tag)
@@ -144,7 +144,7 @@ func TestEtcdDruidPatchUpgradeUnderAHeldTenant(t *testing.T) {
 			})
 			return ctx
 		}).
-		Assess("once the Deployment runs v0.39.2 in every replica, etcd-druid is asked once under the new revision, serves it once, and the member runs the new sidecars", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("once the Deployment runs v0.40.1 in every replica, etcd-druid is asked once under the new revision, serves it once, and the member runs the new sidecars", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			resumed = time.Now()
 			history.mark("etcd-druid's Deployment is resumed")
 			pauseDruid(ctx, t, k8s, false)
@@ -179,7 +179,7 @@ func TestEtcdDruidPatchUpgradeUnderAHeldTenant(t *testing.T) {
 			if k8s != nil {
 				pauseDruid(ctx, t, k8s, false)
 			}
-			closeTenant(ctx, t, k8s, key, "e2e-druid-patch")
+			closeTenant(ctx, t, k8s, key, "e2e-druid-upgrade")
 			return ctx
 		}).
 		Feature()
@@ -631,11 +631,11 @@ func (h *druidHistory) verify(t *testing.T, c druidChange) {
 	}
 	switch {
 	case rolledOut.IsZero():
-		t.Error("etcd-druid's Deployment was never seen running v0.39.2 in every replica after it was resumed")
+		t.Error("etcd-druid's Deployment was never seen running v0.40.1 in every replica after it was resumed")
 	case !asked.After(rolledOut):
-		t.Errorf("etcd-druid was asked at %s, before its Deployment ran v0.39.2 in every replica at %s", asked.Format(time.RFC3339Nano), rolledOut.Format(time.RFC3339Nano))
+		t.Errorf("etcd-druid was asked at %s, before its Deployment ran v0.40.1 in every replica at %s", asked.Format(time.RFC3339Nano), rolledOut.Format(time.RFC3339Nano))
 	default:
-		t.Logf("etcd-druid's Deployment ran v0.39.2 in every replica %s after it was resumed, and the request came %s after that", rolledOut.Sub(c.resumed).Round(time.Second), asked.Sub(rolledOut).Round(time.Millisecond))
+		t.Logf("etcd-druid's Deployment ran v0.40.1 in every replica %s after it was resumed, and the request came %s after that", rolledOut.Sub(c.resumed).Round(time.Second), asked.Sub(rolledOut).Round(time.Millisecond))
 	}
 }
 
@@ -664,7 +664,7 @@ func (h *druidHistory) log(t *testing.T) {
 	}
 	for i, s := range h.deployment {
 		if i == 0 || s != h.deployment[i-1] && (s.paused != h.deployment[i-1].paused || s.image != h.deployment[i-1].image || s.updated != h.deployment[i-1].updated || s.rolledOut != h.deployment[i-1].rolledOut) {
-			stages = append(stages, stage{at: s.at, what: fmt.Sprintf("Deployment etcd-druid asks for %s, paused %t, %d updated, rolled out to v0.39.2 %t", s.image, s.paused, s.updated, s.rolledOut)})
+			stages = append(stages, stage{at: s.at, what: fmt.Sprintf("Deployment etcd-druid asks for %s, paused %t, %d updated, rolled out to v0.40.1 %t", s.image, s.paused, s.updated, s.rolledOut)})
 		}
 	}
 	for i, s := range h.pod {

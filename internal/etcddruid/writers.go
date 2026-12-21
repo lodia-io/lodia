@@ -24,7 +24,7 @@ func (e *Engine) Location(cp *lodiav1alpha1.ControlPlane, backup lodiav1alpha1.E
 }
 
 // CopyGone deletes a copy task, which etcd-druid keeps until its Job is gone
-// (etcd-druid@v0.39.2 internal/controller/etcdcopybackupstask/reconciler.go#L187-L212).
+// (etcd-druid@v0.40.1 internal/controller/etcdcopybackupstask/reconciler.go#L187-L212).
 // The cache may not hold the task yet, so reader must not be it.
 func (e *Engine) CopyGone(ctx context.Context, c client.Client, reader client.Reader, key client.ObjectKey) (bool, error) {
 	task := &druidv1alpha1.EtcdCopyBackupsTask{}
@@ -48,7 +48,7 @@ func (e *Engine) Writers(ctx context.Context, reader client.Reader, namespace st
 	var writers []string
 	for _, name := range names {
 		// What etcd-druid puts on the members, and on a compaction or copy Job and its pods
-		// (etcd-druid@v0.39.2 api/core/v1alpha1/helper.go#L284-L289, internal/controller/compaction/reconciler.go#L716-L724, internal/controller/etcdcopybackupstask/reconciler.go#L389-L396).
+		// (etcd-druid@v0.40.1 api/core/v1alpha1/helper.go#L285-L290, internal/controller/compaction/reconciler.go#L716-L724, internal/controller/etcdcopybackupstask/reconciler.go#L389-L396).
 		labels := client.MatchingLabels{druidv1alpha1.LabelManagedByKey: druidv1alpha1.LabelManagedByValue, druidv1alpha1.LabelPartOfKey: name}
 		jobs := &batchv1.JobList{}
 		if err := reader.List(ctx, jobs, client.InNamespace(namespace), labels); err != nil {
@@ -61,7 +61,7 @@ func (e *Engine) Writers(ctx context.Context, reader client.Reader, namespace st
 			}
 		}
 		// An Etcd goes once its objects are gone, not their pods
-		// (etcd-druid@v0.39.2 internal/controller/etcd/reconcile_delete.go#L56-L72).
+		// (etcd-druid@v0.40.1 internal/controller/etcd/reconcile_delete.go#L56-L72).
 		pods := &corev1.PodList{}
 		if err := reader.List(ctx, pods, client.InNamespace(namespace), labels); err != nil {
 			return nil, fmt.Errorf("list the pods of %s: %w", name, err)

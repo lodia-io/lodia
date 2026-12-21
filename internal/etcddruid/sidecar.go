@@ -20,7 +20,7 @@ import (
 )
 
 // The names that etcd-druid gives the containers, the store's Secret volume and the store's variable
-// (etcd-druid@v0.39.2 internal/common/constants.go#L43-L46, #L71-L72, #L152-L153).
+// (etcd-druid@v0.40.1 internal/common/constants.go#L43-L46, #L71-L72, #L154-L155).
 const (
 	etcdContainer          = "etcd"
 	backupRestoreContainer = "backup-restore"
@@ -28,7 +28,7 @@ const (
 	storageContainerEnv    = "STORAGE_CONTAINER"
 )
 
-// etcdbrctl is the entrypoint of the sidecar's image (etcd-backup-restore@v0.45.3 build/Dockerfile#L14-L16).
+// etcdbrctl is the entrypoint of the sidecar's image (etcd-backup-restore@v0.46.0 build/Dockerfile#L14-L16).
 const etcdbrctl = "/etcdbrctl"
 
 // Sidecar is what the StatefulSet's backup-restore container runs with, so that a Job can restore as a member does.
@@ -36,7 +36,7 @@ type Sidecar struct {
 	Image string
 	// Env reads the store's Secret where Volume and Mount put it.
 	Env []corev1.EnvVar
-	// Volume is readable by its group alone (etcd-druid@v0.39.2 internal/component/statefulset/builder.go#L885-L891).
+	// Volume is readable by its group alone (etcd-druid@v0.40.1 internal/component/statefulset/builder.go#L914-L920).
 	Volume corev1.Volume
 	Mount  corev1.VolumeMount
 	// Quota is the sidecar's --embedded-etcd-quota-bytes.
@@ -73,7 +73,7 @@ func (e *Engine) Sidecar(ctx context.Context, reader client.Reader, cp *lodiav1a
 	return &Sidecar{
 		Image: sidecar.Image,
 		// POD_NAME and POD_NAMESPACE name the member, and the pod of a Job is none
-		// (etcd-druid@v0.39.2 internal/utils/envvar.go#L54-L74).
+		// (etcd-druid@v0.40.1 internal/utils/envvar.go#L54-L79).
 		Env: slices.DeleteFunc(slices.Clone(sidecar.Env), func(v corev1.EnvVar) bool {
 			return strings.HasPrefix(v.Name, "POD_")
 		}),
@@ -94,7 +94,7 @@ func (s *Store) SidecarLog() string {
 
 // Restore is the command that restores the snapshots at place into data, as a member called name at peer.
 // The bucket is a flag: etcdbrctl reads the sidecar's variable only where no flag names one
-// (etcd-backup-restore@v0.45.3 pkg/snapstore/utils.go#L37-L45).
+// (etcd-backup-restore@v0.46.0 pkg/snapstore/utils.go#L37-L45).
 func (s *Sidecar) Restore(place lodiav1alpha1.SnapshotLocation, data, temp, name, peer string) []string {
 	command := []string{
 		etcdbrctl, "restore",
@@ -177,7 +177,7 @@ func container(containers []corev1.Container, name string) *corev1.Container {
 }
 
 // flag is the value of --name=value, as etcd-druid writes each flag of the sidecar
-// (etcd-druid@v0.39.2 internal/component/statefulset/builder.go#L509, #L543-L547).
+// (etcd-druid@v0.40.1 internal/component/statefulset/builder.go#L526, #L560-L564).
 func flag(args []string, name string) string {
 	for _, arg := range args {
 		if value, ok := strings.CutPrefix(arg, "--"+name+"="); ok {

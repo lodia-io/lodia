@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const druidArchive = "etcd-druid-v0.39.2.tgz"
+const druidArchive = "etcd-druid-v0.40.1.tgz"
 
 const (
 	yqTool = `#!/bin/sh
@@ -33,7 +33,7 @@ awk -v key="$key:" '/^[^ #]/ { inside = ($1 == key) } inside && $1 == "digest:" 
 	helmTool = `#!/bin/sh
 case "$1" in
 dependency)
-	mkdir -p "$3/charts" && cp "$DEPENDENCY" "$3/charts/etcd-druid-v0.39.2.tgz"
+	mkdir -p "$3/charts" && cp "$DEPENDENCY" "$3/charts/etcd-druid-v0.40.1.tgz"
 	;;
 push)
 	{ printf 'helm'; printf ' %s' "$@"; echo; } >> "$CALLS"
@@ -80,7 +80,7 @@ func druidTarball(t *testing.T) []byte {
 	zipper := gzip.NewWriter(&buf)
 	archive := tar.NewWriter(zipper)
 	for _, file := range [][2]string{
-		{"etcd-druid/Chart.yaml", "apiVersion: v2\nname: etcd-druid\nversion: v0.39.2\n"},
+		{"etcd-druid/Chart.yaml", "apiVersion: v2\nname: etcd-druid\nversion: v0.40.1\n"},
 		{"etcd-druid/values.yaml", "{}\n"},
 	} {
 		if err := archive.WriteHeader(&tar.Header{Name: file[0], Mode: 0o644, Size: int64(len(file[1])), ModTime: time.Unix(1, 0)}); err != nil {
