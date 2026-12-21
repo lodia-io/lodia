@@ -282,20 +282,17 @@ func TestAClientCARotationRunsFromStagingToCompleted(t *testing.T) {
 		t.Errorf("distrustTime is %v, want %s", fresh.Status.DistrustTime, left)
 	}
 	keepsApproval(lodiav1alpha1.ReasonCompleting)
-	stamp, err := time.Parse(time.RFC3339, reductionOf(t, cp))
-	if err != nil || stamp.Before(left) {
+	if stamp, err := time.Parse(time.RFC3339, reductionOf(t, cp)); err != nil || stamp.Before(left) {
 		t.Fatalf("the bundle's stamp %q is not at the old CA's departure %s", reductionOf(t, cp), left)
 	}
-	setPublished(t, cp, stampOf(stamp))
-	reconcileOnce(t, r, cp)
-	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
-	published := stamp.Add(time.Second)
-	setPublished(t, cp, stampOf(published))
+	reportTrustLost(t, cp)
+	ended := left.Add(time.Minute)
+	clock.SetTime(ended)
 	reconcileOnce(t, r, cp)
 	fresh = expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	keepsApproval(lodiav1alpha1.ReasonCompleted)
-	if fresh.Status.CompletionTime == nil || !fresh.Status.CompletionTime.Time.Equal(published) {
-		t.Errorf("completionTime is %v, want %s", fresh.Status.CompletionTime, published)
+	if fresh.Status.CompletionTime == nil || !fresh.Status.CompletionTime.Time.Equal(ended) {
+		t.Errorf("completionTime is %v, want the time of the pass after Tenant's report, %s", fresh.Status.CompletionTime, ended)
 	}
 }
 
@@ -1064,7 +1061,7 @@ func TestASecondRotationCertifiesTheFirstsSignersNoLongerThanTheirEnd(t *testing
 	certified := signedBy(p.record, p.ca, clock.Now())[0]
 	clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
 	reconcileOnce(t, r, cp)
-	setPublished(t, cp, stampOf(clock.Now().Add(time.Hour)))
+	reportTrustLost(t, cp)
 	reconcileOnce(t, r, cp)
 	expectRotation(t, one, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	clock.SetTime(clock.Now().Add(10 * day))
@@ -1162,17 +1159,13 @@ func TestARotationSurvivesEachRefusedWrite(t *testing.T) {
 	}
 }
 
-func TestADepartureWhoseWriteFailsIsCompletedOnlyOnceTheBundleWithoutTheOldCAIsChecked(t *testing.T) {
+func TestADepartureWhoseWriteFailsIsCompletedOnlyOnceTenantReportsTheBundleWithoutTheOldCA(t *testing.T) {
 	for _, refused := range []string{"dev-cakey-client", "dev-kubelet-signer", "dev-client-ca"} {
 		t.Run(refused, func(t *testing.T) {
 			t.Parallel()
 			cp, r, clock := rotatingTenant(t, "rotation-departure-"+strings.TrimPrefix(refused, "dev-"))
 			first := readClientCAs(t, cp)
-			stamp, err := time.Parse(time.RFC3339, reductionOf(t, cp))
-			if err != nil {
-				t.Fatal(err)
-			}
-			setPublished(t, cp, stampOf(stamp.Add(time.Second)))
+			reportTrustLost(t, cp)
 			o := newRotation(t, cp, "rotate", 0)
 			promoted(t, r, clock, cp, staged(t, r, clock, cp, o))
 			clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
@@ -1198,11 +1191,7 @@ func TestADepartureWhoseWriteFailsIsCompletedOnlyOnceTheBundleWithoutTheOldCAIsC
 				t.Fatal("the next pass left the old client CA in the bundle")
 			}
 			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
-			moved, err := time.Parse(time.RFC3339, reductionOf(t, cp))
-			if err != nil {
-				t.Fatal(err)
-			}
-			setPublished(t, cp, stampOf(moved.Add(time.Second)))
+			reportTrustLost(t, cp)
 			reconcileOnce(t, r, cp)
 			fresh := expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 			if fresh.Status.CompletionTime == nil || !fresh.Status.CompletionTime.After(fresh.Status.StartTime.Time) {
@@ -1423,11 +1412,7 @@ func TestARevokingRotationCertifiesNothingAndTheOldSignersLeaveWithTheOldCA(t *t
 	if got := reductionOf(t, cp); got != moved {
 		t.Errorf("a pass after the old client CA left moved the stamp again, from %s to %s", moved, got)
 	}
-	stamp, err := time.Parse(time.RFC3339, moved)
-	if err != nil {
-		t.Fatal(err)
-	}
-	setPublished(t, cp, stampOf(stamp.Add(time.Second)))
+	reportTrustLost(t, cp)
 	reconcileOnce(t, r, cp)
 	if message := readyMessage(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted); !strings.Contains(message, "; if you turned the approval of kubelet certificates off, delete the requests to kubernetes.io/kube-apiserver-client-kubelet filed while the old CA was trusted before you turn it on again; every node whose certificate one of them signed joins again by "+rejoin+", and spec.health.holdControllerManager goes back to true") {
 		t.Errorf("Completed says %q, want the requests deleted before an approval that was off, the way back and the hold's end", message)

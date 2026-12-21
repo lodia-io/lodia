@@ -344,13 +344,15 @@ const coreDNSDeployment = "/apis/apps/v1/namespaces/kube-system/deployments/core
 
 func TestTenantReportsNoEndpointBeforeItAppliesTheAddonsInFull(t *testing.T) {
 	cp, a, r := answeredTenant(t, "tenant-report-first")
+	_, stamp, _ := bundleOf(t, cp)
+	reportRolledFor(t, cp, stamp)
 	a.fails(http.MethodPatch, coreDNSDeployment, http.StatusForbidden)
 	if err := passWith(t, r, cp); !apistatus.Refused(err) {
 		t.Fatalf("a first pass whose CoreDNS Deployment is refused returned %v", err)
 	}
-	refresh(t, cp)
-	if cp.Status.Addons != nil {
-		t.Errorf("status.addons is %+v after a first pass refused past the objects that name the endpoint, want none", *cp.Status.Addons)
+	expectReported(t, cp, "after the first pass", stamp)
+	if got := *storedStatus(t, cp).Addons; got.Rendered != (lodiav1alpha1.Rendered{}) || got.Endpoint != (lodiav1alpha1.EndpointStatus{}) {
+		t.Errorf("status.addons is %+v after a first pass refused past the objects that name the endpoint, want no version and no endpoint", got)
 	}
 }
 

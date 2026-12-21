@@ -281,8 +281,7 @@ func TestAClientCARotationUnderATenantAPIServer(t *testing.T) {
 			t.Parallel()
 			cp, r, clock := rotatingTenant(t, "pki-rotation-tenant-"+strings.ToLower(string(way)))
 			secrets := secretsOf(t, cp)
-			cfg, clusterAdmin, bundleFile := tenantReading(t, secrets)
-			bindToClusterAdmin(t, clusterAdmin, rbacv1.UserKind, "lodia:operator")
+			cfg, _, bundleFile := tenantReading(t, secrets)
 			follow := func() {
 				t.Helper()
 				next := bundleFile + ".next"
@@ -293,11 +292,6 @@ func TestAClientCARotationUnderATenantAPIServer(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			applyStatusAs(t, cp, "test/apiserver", map[string]any{"conditions": []any{map[string]any{
-				"type": lodiav1alpha1.ConditionAPIServerReady, "status": string(metav1.ConditionTrue), "reason": lodiav1alpha1.ReasonReady, "message": "",
-				"observedGeneration": cp.Generation, "lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
-			}}})
-			r.Dial = dialer(t, cfg.Host)
 			pass(t, r, clock, cp)
 			signer := parseTLS(t, secrets["dev-kubelet-signer"])
 			leaf, err := signer.Issue(certs.Profile{CommonName: "system:node:n1", Organizations: []string{"system:nodes"}, Usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}, time.Now(), time.Hour)
@@ -336,18 +330,7 @@ func TestAClientCARotationUnderATenantAPIServer(t *testing.T) {
 				expectUser(t, node, "")
 			}
 
-			stamp, err := time.Parse(time.RFC3339, reductionOf(t, cp))
-			if err != nil {
-				t.Fatal(err)
-			}
-			reportRolledFor(t, cp, stamp, nil)
-			clock.SetTime(stamp.Add(propagation + time.Second))
-			reconcileOnce(t, r, cp)
-			admin, err := kubernetes.NewForConfig(renewed)
-			if err != nil {
-				t.Fatal(err)
-			}
-			expectTheConfigMapHolds(t, admin, certificatesIn(t, cp, "dev-client-ca", lodiav1alpha1.CACertKey)...)
+			reportTrustLost(t, cp)
 			reconcileOnce(t, r, cp)
 			expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 		})

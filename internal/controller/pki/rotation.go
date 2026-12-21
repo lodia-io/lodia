@@ -807,25 +807,23 @@ func (t *tenant) stageOf(o *lodiav1alpha1.CredentialRotation, left rotated) rota
 		if !left.request.distrust.IsZero() {
 			status.distrust = at(left.request.distrust)
 		}
-		stamp, owed := t.trustOwed(bundle)
-		published, err := time.Parse(time.RFC3339, bundle.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation])
 		pending := t.keepsAnOldRoot(bundle)
-		if err == nil && published.After(stamp) && !owed && !pending {
-			status.completion = at(published)
+		if !pending && t.tenantFollows(bundle) {
+			status.completion = at(t.now)
 			status.ready = metav1.Condition{Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted, Message: "nothing trusts the old client CA; kubelet certificates issued before work until their kubelets renew them, thirty days at most"}
 			if left.request.revoke {
 				status.ready.Message = "nothing trusts the old client CA or the kubelet signers it signed; if you turned the approval of kubelet certificates off, delete the requests to " + certificatesv1.KubeAPIServerClientKubeletSignerName + " filed while the old CA was trusted before you turn it on again; every node whose certificate one of them signed joins again by " + rejoin + ", and spec.health.holdControllerManager goes back to true once they have"
 			}
 			break
 		}
-		gone, with := "has left "+t.secret(lodiav1alpha1.ClientCASecret), " with"
+		gone, with, end := "has left "+t.secret(lodiav1alpha1.ClientCASecret), " with", t.rotationEnd(bundle)
 		if pending {
-			gone, with = "is off the record and leaves "+t.secret(lodiav1alpha1.ClientCASecret)+" at PKI's next write of it", ", with"
+			gone, with, end = "is off the record and leaves "+t.secret(lodiav1alpha1.ClientCASecret)+" at PKI's next write of it", ", with", "the rotation goes on from there"
 		}
 		status.ready.Reason = lodiav1alpha1.ReasonCompleting
-		status.ready.Message = "the old client CA " + gone + "; " + t.checkState()
+		status.ready.Message = "the old client CA " + gone + "; " + end
 		if left.request.revoke {
-			status.ready.Message = "the old client CA " + gone + with + " the old kubelet signers: " + rejoining("one of them signed", "if it is not") + "; " + approvalOff("if it is not") + "; " + t.checkState()
+			status.ready.Message = "the old client CA " + gone + with + " the old kubelet signers: " + rejoining("one of them signed", "if it is not") + "; " + approvalOff("if it is not") + "; " + end
 		}
 	}
 	return status
@@ -865,15 +863,13 @@ func (t *tenant) requestStageOf(o *lodiav1alpha1.CredentialRotation, left rotate
 		status.ready.Reason = lodiav1alpha1.ReasonCompleting
 		status.ready.Message = "the time on " + name + " has come: the old request CAs leave " + bundle.Name + " and the record of " + name + " at PKI's next write of them, and every KubeconfigRequest certificate signed before the start is refused once the API servers have loaded the bundle without them, about a minute after that write; a stream such a certificate opened ends with the API server's roll that follows; " + signs
 	default:
-		stamp, owed := t.trustOwed(bundle)
-		published, err := time.Parse(time.RFC3339, bundle.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation])
-		if err == nil && published.After(stamp) && !owed {
-			status.completion = &metav1.Time{Time: published.UTC()}
+		if t.tenantFollows(bundle) {
+			status.completion = &metav1.Time{Time: t.now.UTC()}
 			status.ready = metav1.Condition{Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonCompleted, Message: "nothing trusts the old request CAs: every KubeconfigRequest certificate signed before the start is refused, and " + signs}
 			break
 		}
 		status.ready.Reason = lodiav1alpha1.ReasonCompleting
-		status.ready.Message = "the old request CAs have left " + bundle.Name + ": every KubeconfigRequest certificate signed before the start is refused once the API servers have loaded it, about a minute after its write, and a stream such a certificate opened ends with the API server's roll; " + signs + "; " + t.checkState()
+		status.ready.Message = "the old request CAs have left " + bundle.Name + ": every KubeconfigRequest certificate signed before the start is refused once the API servers have loaded it, about a minute after its write, and a stream such a certificate opened ends with the API server's roll; " + signs + "; " + t.rotationEnd(bundle)
 	}
 	return status
 }
@@ -911,11 +907,17 @@ func approvalOff(when string) string {
 	return "if a kubelet signer or a node's certificate leaked, turn the approval of kubelet certificates off " + when + ", the controller manager's or the platform's own, until nothing trusts the old client CA and the requests to " + certificatesv1.KubeAPIServerClientKubeletSignerName + " filed meanwhile are deleted: while the old client CA is trusted beside the new kubelet signer, a node with an old certificate gets one of the new signer; otherwise leave it on, since the nodes that join again need it"
 }
 
-func (t *tenant) checkState() string {
-	if t.check != "" {
-		return t.check
-	}
-	return "the API server rolls for the bundle's stamp, and then PKI checks the tenant's " + metav1.NamespaceSystem + "/" + trustConfigMap + " once APIServerReady is True"
+// tenantFollows says whether the tenant has lost the trust that the bundle has lost, which Tenant reports
+// (docs/decisions/trust-ends-with-a-restart.md).
+func (t *tenant) tenantFollows(bundle *corev1.Secret) bool {
+	stamp, err := time.Parse(time.RFC3339, bundle.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation])
+	addons := t.cp.Status.Addons
+	return err == nil && addons != nil && addons.ClientTrustReductionTime != nil && addons.ClientTrustReductionTime.Time.Equal(stamp)
+}
+
+// rotationEnd does not tell the restart of the API servers from Tenant's look, since PKI reads nothing of either.
+func (t *tenant) rotationEnd(bundle *corev1.Secret) string {
+	return "the rotation ends once every API server has restarted for the bundle's time " + bundle.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] + " and Tenant has found the tenant's " + metav1.NamespaceSystem + "/extension-apiserver-authentication holding the bundle alone; until then status.addons.clientTrustReductionTime of ControlPlane " + t.cp.Name + " is another time, and its AccessReady and Reachable say what the tenant refuses or does not answer"
 }
 
 func (r *Reconciler) applyRotation(ctx context.Context, o *lodiav1alpha1.CredentialRotation, status rotationStatus) error {

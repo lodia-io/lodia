@@ -7,6 +7,7 @@ Decided 2026-12-21.
 - **PKI, the Datastore, Workloads, rehearsal, Tenant, Health and Health's nodes each read their `ControlPlane` through a copy of their own.**
   A pass makes the copy right after the cached read, and works on it alone, its checks and its writes of `status` included.
   The copy holds the metadata that a pass reads, the whole spec, and of `status` only what the controller reads.
+  Tenant's also holds `components.apiServer.memberRestoreDetectionTime`, which only wakes it.
   A field that the copy forgets reads as its zero value, so a test that sets it fails, not a tenant.
 - **Its watch wakes it for an update only where two copies differ once cleared.**
   Clearing takes out the `resourceVersion`, the `creationTimestamp`, every finalizer but the Datastore's own in its copy, and each condition's message and `lastTransitionTime`.

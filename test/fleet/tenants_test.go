@@ -300,6 +300,7 @@ const (
 	leasePath     = "/apis/coordination.k8s.io/v1/namespaces/kube-system/leases/"
 	nodeLeasePath = "/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases"
 	nodesPath     = "/api/v1/nodes"
+	clientCAsPath = "/api/v1/namespaces/kube-system/configmaps/extension-apiserver-authentication"
 )
 
 func (s *tenantServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -331,6 +332,8 @@ func (s *tenantServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.writeList(w, t, s.nodeLeases())
 	case r.Method == http.MethodGet && path == nodesPath:
 		s.writeList(w, t, s.nodeList())
+	case r.Method == http.MethodGet && path == clientCAsPath:
+		s.writeClientCAs(w, r, t)
 	default:
 		res, ok := parseResource(path)
 		if !ok {
@@ -380,6 +383,19 @@ func (s *tenantServer) writeList(w http.ResponseWriter, t *stubTenant, list any)
 	_, _ = io.WriteString(w, `,"padding":"`)
 	_, _ = w.Write(padding)
 	_, _ = io.WriteString(w, `"}`)
+}
+
+func (s *tenantServer) writeClientCAs(w http.ResponseWriter, r *http.Request, t *stubTenant) {
+	bundle := &corev1.Secret{}
+	if err := s.admin.Get(r.Context(), client.ObjectKey{Namespace: t.namespace, Name: lodiav1alpha1.ClientCASecret.Name(controlPlaneName)}, bundle); err != nil {
+		writeStatus(w, http.StatusServiceUnavailable, metav1.StatusReasonServiceUnavailable, err.Error())
+		return
+	}
+	s.writeJSON(w, http.StatusOK, &corev1.ConfigMap{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+		ObjectMeta: metav1.ObjectMeta{Name: "extension-apiserver-authentication", Namespace: metav1.NamespaceSystem},
+		Data:       map[string]string{"client-ca-file": string(bundle.Data[lodiav1alpha1.CACertKey])},
+	})
 }
 
 // leaderLease is renewed every 2 s, as Workloads renders the components'

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -44,35 +45,50 @@ var bindings = []struct {
 	{contract.KubeletAPIAdminsGroup, rbacv1.GroupKind, "system:kubelet-api-admin"},
 }
 
-// access gives lodia:operator and the administrators their rights in the tenant, and returns AccessReady with what the tenant refused.
+// access gives lodia:operator and the administrators their rights in the tenant, and then makes its own copy of the client CAs hold trust.
+// It returns AccessReady, what it found of that copy, and what the tenant refused.
 // The error is of a request without an answer, which ends what the pass asks of the tenant.
 // A True stays then: whether the tenant can be reached is Health's to report.
-func (r *Reconciler) access(ctx context.Context, cp *lodiav1alpha1.ControlPlane, tenant tenantAPI, kubeconfig []byte) (metav1.Condition, []*failure, error) {
+func (r *Reconciler) access(ctx context.Context, cp *lodiav1alpha1.ControlPlane, tenant tenantAPI, kubeconfig []byte, trust *clientTrust) (metav1.Condition, trustLook, []*failure, error) {
 	kept := previous(cp, lodiav1alpha1.ConditionAccessReady)
-	refused, err := r.bind(ctx, cp, tenant, kubeconfig)
-	bound := newCondition(cp, kept.Type, metav1.ConditionTrue, lodiav1alpha1.ReasonBound, contract.OperatorUser+", "+contract.ClusterAdminsGroup+" and "+contract.KubeletAPIAdminsGroup+" are bound")
-	switch {
-	case err != nil && kept.Status == metav1.ConditionTrue:
-		return kept, refused, err
-	case err != nil && len(refused) == 0:
-		return newCondition(cp, kept.Type, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, "the tenant has not confirmed the bindings since its API server became ready; the error is in the log"), nil, err
-	case len(refused) == 0:
-		return bound, nil, nil
-	}
-	c := refusal(cp, kept.Type, refused, nil, nil)
-	if kept.Status != metav1.ConditionTrue {
-		return c, refused, err
-	}
-	// True only while lodia:operator can read each binding that was refused.
-	for _, f := range refused {
-		switch held, err := bindingHeld(ctx, tenant, f.entry); {
-		case err != nil:
-			return kept, refused, err
-		case !held:
-			return c, refused, nil
+	stands := kept.Status == metav1.ConditionTrue
+	unbound, err := r.bind(ctx, cp, tenant, kubeconfig)
+	refused, confirmed := unbound, err == nil
+	var look trustLook
+	if confirmed {
+		if look, err = r.look(ctx, cp, tenant, trust); look.refused != nil {
+			refused = append(slices.Clone(unbound), look.refused)
 		}
 	}
-	return at(statusapply.Refusing(bound, c), kept.ObservedGeneration), refused, nil
+	bound := newCondition(cp, kept.Type, metav1.ConditionTrue, lodiav1alpha1.ReasonBound, contract.OperatorUser+", "+contract.ClusterAdminsGroup+" and "+contract.KubeletAPIAdminsGroup+" are bound")
+	switch {
+	case err != nil && stands:
+		return kept, look, refused, err
+	case !confirmed && len(refused) == 0:
+		return newCondition(cp, kept.Type, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, "the tenant has not confirmed the bindings since its API server became ready; the error is in the log"), look, nil, err
+	case len(refused) == 0 && look.waits && stands && kept.Reason == lodiav1alpha1.ReasonRefused:
+		// Only an answer to the look ends a refusal of it, and the reason does not tell that from the refusal of a binding.
+		return at(kept, cp.Generation), look, nil, nil
+	case len(refused) == 0:
+		return bound, look, nil, err
+	}
+	c := refusal(cp, kept.Type, refused, nil, nil)
+	switch {
+	case len(unbound) == 0:
+		return statusapply.Refusing(bound, c), look, refused, nil
+	case !stands:
+		return c, look, refused, err
+	}
+	// True only while lodia:operator can read each binding that was refused.
+	for _, f := range unbound {
+		switch held, err := bindingHeld(ctx, tenant, f.entry); {
+		case err != nil:
+			return kept, look, refused, err
+		case !held:
+			return c, look, refused, nil
+		}
+	}
+	return at(statusapply.Refusing(bound, c), kept.ObservedGeneration), look, refused, nil
 }
 
 // bind applies the bindings as lodia:operator and, where that is forbidden, with a certificate that is never stored

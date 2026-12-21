@@ -181,11 +181,7 @@ func TestARotationReplacesAnExpiredClientCAAndKeepsNothing(t *testing.T) {
 	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting); !strings.Contains(message, "set spec.health.holdControllerManager to false if it is not") {
 		t.Errorf("Completing says %q, want the hold's step", message)
 	}
-	stamp, err := time.Parse(time.RFC3339, reductionOf(t, cp))
-	if err != nil {
-		t.Fatal(err)
-	}
-	setPublished(t, cp, stampOf(stamp.Add(time.Second)))
+	reportTrustLost(t, cp)
 	reconcileOnce(t, r, cp)
 	if message := readyMessage(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted); !strings.Contains(message, "spec.health.holdControllerManager goes back to true") {
 		t.Errorf("Completed says %q, want Revoke's, with the hold's end", message)
@@ -227,7 +223,7 @@ func TestAHalfDonePromotionThatKeepsNothingNamesTheHoldsStep(t *testing.T) {
 	}
 }
 
-func TestAPromotionThatKeepsNothingWithItsBundleWriteRefusedIsCompletedOnlyOnceTheBundleIsChecked(t *testing.T) {
+func TestAPromotionThatKeepsNothingWithItsBundleWriteRefusedIsCompletedOnlyOnceTenantReportsTheBundle(t *testing.T) {
 	clock := clocktesting.NewFakePassiveClock(time.Now())
 	r := longLived()
 	r.Clock, r.SignerPropagation = clock, propagation
@@ -243,11 +239,7 @@ func TestAPromotionThatKeepsNothingWithItsBundleWriteRefusedIsCompletedOnlyOnceT
 	publishEndpoint(t, cp)
 	reconcile(t, r, cp)
 	first := readClientCAs(t, cp)
-	stamp, err := time.Parse(time.RFC3339, reductionOf(t, cp))
-	if err != nil {
-		t.Fatal(err)
-	}
-	setPublished(t, cp, stampOf(stamp.Add(time.Second)))
+	reportTrustLost(t, cp)
 	clock.SetTime(time.Now().Add(3 * time.Hour))
 	reconcileOnce(t, r, cp)
 	o := newRotation(t, cp, "rotate", 0)
@@ -265,11 +257,7 @@ func TestAPromotionThatKeepsNothingWithItsBundleWriteRefusedIsCompletedOnlyOnceT
 		t.Fatal("the next pass left the expired client CA in the bundle")
 	}
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
-	moved, err := time.Parse(time.RFC3339, reductionOf(t, cp))
-	if err != nil {
-		t.Fatal(err)
-	}
-	setPublished(t, cp, stampOf(moved.Add(time.Second)))
+	reportTrustLost(t, cp)
 	reconcileOnce(t, r, cp)
 	fresh := expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	if fresh.Status.CompletionTime == nil || !fresh.Status.CompletionTime.After(fresh.Status.StartTime.Time) {
@@ -317,11 +305,7 @@ func TestCAExpiringOffersARotationOfTheClientCAAloneAndNamesTheOneUnderWay(t *te
 	if c := condition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable); c.Message != later {
 		t.Errorf("CAValidityAcceptable says %q while the rotation reads Completing, want another rotation offered once it has ended", c.Message)
 	}
-	stamp, err := time.Parse(time.RFC3339, reductionOf(t, cp))
-	if err != nil {
-		t.Fatal(err)
-	}
-	setPublished(t, cp, stampOf(stamp.Add(time.Second)))
+	reportTrustLost(t, cp)
 	reconcileOnce(t, r, cp)
 	expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	reconcileOnce(t, r, cp)
@@ -355,11 +339,7 @@ func TestALostKeyAfterACompletedRotationIsOfferedANewOne(t *testing.T) {
 	clock.SetTime(time.Now().Add(15*time.Minute + 2*time.Second))
 	reconcileOnce(t, r, cp)
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
-	stamp, err := time.Parse(time.RFC3339, reductionOf(t, cp))
-	if err != nil {
-		t.Fatal(err)
-	}
-	setPublished(t, cp, stampOf(stamp.Add(time.Second)))
+	reportTrustLost(t, cp)
 	reconcileOnce(t, r, cp)
 	expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	lost := readClientCAs(t, cp).key.DeepCopy()

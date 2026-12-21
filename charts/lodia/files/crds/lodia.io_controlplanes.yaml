@@ -2010,8 +2010,17 @@ spec:
             properties:
               addons:
                 description: addons is what Tenant last applied in full inside the
-                  tenant, and the endpoint the tenant is rendered for.
+                  tenant, the endpoint the tenant is rendered for, and the client
+                  trust it has lost.
                 properties:
+                  clientTrustReductionTime:
+                    description: clientTrustReductionTime is the last loss of client
+                      trust that the tenant's own copy of the client CAs, client-ca-file
+                      of kube-system/extension-apiserver-authentication, has taken
+                      over; a CredentialRotation of the client CA or of the request
+                      CA ends with it.
+                    format: date-time
+                    type: string
                   endpoint:
                     description: endpoint is the status.endpoint that the objects
                       inside the tenant name, cluster-info and kube-proxy's kubeconfig

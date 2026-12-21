@@ -68,7 +68,7 @@ func TestTheReadOfARefusedBindingDecidesOnlyOnAnAnswer(t *testing.T) {
 			}))
 			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", Generation: 2}}
 			cp.Status.Conditions = []metav1.Condition{kept}
-			got, refusals, err := (&Reconciler{}).access(t.Context(), cp, api, nil)
+			got, _, refusals, err := (&Reconciler{}).access(t.Context(), cp, api, nil, nil)
 			if len(refusals) != 2 || (err != nil) != (c.name == "no answer") {
 				t.Errorf("a pass whose tenant refused two bindings returned %v, %v", joined(refusals), err)
 			}
@@ -101,7 +101,7 @@ func TestAPassWithoutAnAnswerKeepsATrueAccessReadyAlone(t *testing.T) {
 			}))
 			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", Generation: 2}}
 			cp.Status.Conditions = []metav1.Condition{c.kept}
-			got, refusals, err := (&Reconciler{}).access(t.Context(), cp, api, nil)
+			got, _, refusals, err := (&Reconciler{}).access(t.Context(), cp, api, nil, nil)
 			if err == nil || len(refusals) != 0 {
 				t.Errorf("a pass without an answer returned %v, %v, want an error and no refusal", joined(refusals), err)
 			}
@@ -133,7 +133,7 @@ func TestAForbiddenOperatorIsRefusedWhileTheClientCACannotSignABootstrap(t *test
 				w.WriteHeader(http.StatusForbidden)
 				_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure, Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden, Message: "forbidden"})
 			}))
-			got, refusals, err := (&Reconciler{Reader: fake.NewClientBuilder().WithObjects(c.objects...).Build(), Clock: clock.RealClock{}}).access(t.Context(), cp, api, nil)
+			got, _, refusals, err := (&Reconciler{Reader: fake.NewClientBuilder().WithObjects(c.objects...).Build(), Clock: clock.RealClock{}}).access(t.Context(), cp, api, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

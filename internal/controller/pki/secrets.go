@@ -168,10 +168,8 @@ type tenant struct {
 	// signerWithoutBundle is the etcd generation of a tenant that has lost both its kubelet signer and its client CA bundle.
 	signerWithoutBundle int
 	// bundleFound says that the pass has found the client CA bundle, and not that it wrote it again.
-	// For a person, check says how the write of the tenant's ConfigMap stands (trust).
 	clientRotation, requestRotation rotation
 	bundleFound                     bool
-	check                           string
 	// After writeErr the pass writes no more Secrets. Only a late write that failed stops no other late one (issue).
 	// What it had to change and did not write is pending.
 	writeErr error
@@ -651,9 +649,6 @@ func (r *Reconciler) writeClientBundle(ctx context.Context, t *tenant, stored *c
 	}
 	// In the write that drops a certificate: with two, an operator that stops in between would lose the restart.
 	annotations := map[string]string{lodiav1alpha1.ClientTrustReductionTimeAnnotation: t.reduction(stored, kept, past)}
-	if stored != nil && stored.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation] != "" {
-		annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation] = stored.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation]
-	}
 	r.applySecret(ctx, t, t.secret(lodiav1alpha1.ClientCASecret), corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: pem}, nil, annotations, false)
 	return nil
 }
@@ -678,10 +673,7 @@ func (t *tenant) reduction(stored *corev1.Secret, kept, past []*x509.Certificate
 	}) {
 		return value
 	}
-	// The API server's template never takes an earlier time, and a published time later than the stamp owes no check.
-	if published, err := time.Parse(time.RFC3339, stored.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation]); err == nil && published.After(at) {
-		at = published
-	}
+	// The API server's template never takes an earlier time, and a rotation ends by the very time.
 	if next := at.Add(time.Second).UTC(); next.After(now) {
 		now = next
 	}

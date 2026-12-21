@@ -203,6 +203,8 @@ const storeCalls = 3
 
 const druidPoll = 15 * time.Second
 
+const signerPropagation = 5 * time.Minute
+
 func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 	secrets := secretcache.New(mgr.GetCache(), mgr.GetAPIReader())
 	druid := &etcddruid.Engine{Namespace: in.EtcdDruidNamespace, Deployment: in.EtcdDruidDeployment, Version: in.EtcdDruidVersion, Poll: druidPoll}
@@ -219,10 +221,9 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 			CALifetime:          5 * 365 * 24 * time.Hour,
 			TrustAnchorLifetime: 10 * 365 * 24 * time.Hour,
 			CAExpiryNotice:      365 * 24 * time.Hour,
-			SignerPropagation:   5 * time.Minute,
+			SignerPropagation:   signerPropagation,
 			PolicyGrace:         10 * time.Second,
 			Clock:               clock.RealClock{},
-			Dial:                in.Dial,
 		},
 		requests:    &pki.KubeconfigRequestReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Clock: clock.RealClock{}, PolicyGrace: 10 * time.Second},
 		credentials: &pki.ComponentCredentialReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: secrets, Clock: clock.RealClock{}, Dial: in.Dial},
@@ -241,7 +242,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) *controllers {
 		},
 		sampler:   &datastore.SampleReconciler{Cache: mgr.GetCache(), Reader: mgr.GetAPIReader(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
 		lifecycle: newLifecycle(mgr.GetClient(), mgr.GetAPIReader(), in.Config, revision),
-		tenant:    &tenant.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: secrets, Clock: clock.RealClock{}, ApplyPeriod: 10 * time.Minute, ExecImage: in.ExecImage, Revision: revision, Dial: in.Dial},
+		tenant:    &tenant.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: secrets, Clock: clock.RealClock{}, ApplyPeriod: 10 * time.Minute, SignerPropagation: signerPropagation, ExecImage: in.ExecImage, Revision: revision, Dial: in.Dial},
 		health:    newHealth(mgr.GetClient(), mgr.GetAPIReader(), secrets, in.Config.Health),
 		nodes:     newNodes(mgr.GetClient(), mgr.GetAPIReader(), secrets, in.Config.Health),
 		workloads: &workloads.Reconciler{

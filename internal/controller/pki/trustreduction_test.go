@@ -16,7 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	clocktesting "k8s.io/utils/clock/testing"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
@@ -30,6 +32,24 @@ func reductionOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) string {
 
 func stampOf(at time.Time) string {
 	return at.UTC().Format(time.RFC3339)
+}
+
+func reportTrustLost(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	applyStatusAs(t, cp, "test/tenant", map[string]any{"addons": map[string]any{"clientTrustReductionTime": reductionOf(t, cp)}})
+}
+
+func applyStatusAs(t *testing.T, cp *lodiav1alpha1.ControlPlane, manager string, status map[string]any) {
+	t.Helper()
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": lodiav1alpha1.GroupVersion.String(),
+		"kind":       "ControlPlane",
+		"metadata":   map[string]any{"name": cp.Name, "namespace": cp.Namespace},
+		"status":     status,
+	}}
+	if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner(manager), client.ForceOwnership); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func stampedTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, *pki.Reconciler, *clocktesting.FakePassiveClock, time.Time) {
@@ -237,15 +257,12 @@ func TestAStampSurvivesARestartAndAFailedWriteOfTheBundle(t *testing.T) {
 
 func TestAStampMovesPastTheStoredOne(t *testing.T) {
 	for _, c := range []struct {
-		name              string
-		stored, published func(time.Time) string
-		at, want          time.Duration
+		name   string
+		stored func(time.Time) string
+		want   time.Duration
 	}{
-		{"a stored stamp ahead of the clock", func(start time.Time) string { return stampOf(start.Add(time.Hour)) }, nil, time.Minute, time.Hour + time.Second},
-		{"a stamp ahead over an earlier published time", func(start time.Time) string { return stampOf(start.Add(time.Hour)) }, stampOf, time.Minute, time.Hour + time.Second},
-		{"a stored stamp that is no time", func(time.Time) string { return "yesterday" }, nil, time.Minute, time.Minute},
-		{"a stored published time ahead", stampOf, func(start time.Time) string { return stampOf(start.Add(20 * time.Minute)) }, 10 * time.Minute, 20*time.Minute + time.Second},
-		{"a published time ahead and no stamp", func(time.Time) string { return "yesterday" }, func(start time.Time) string { return stampOf(start.Add(20 * time.Minute)) }, 10 * time.Minute, 20*time.Minute + time.Second},
+		{"a stored stamp ahead of the clock", func(start time.Time) string { return stampOf(start.Add(time.Hour)) }, time.Hour + time.Second},
+		{"a stored stamp that is no time", func(time.Time) string { return "yesterday" }, time.Minute},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp, r, now, start := stampedTenant(t, "trust-"+strings.ReplaceAll(c.name, " ", "-"))
@@ -253,13 +270,10 @@ func TestAStampMovesPastTheStoredOne(t *testing.T) {
 			s := secretOf(t, cp, "dev-client-ca")
 			s.Data = map[string][]byte{lodiav1alpha1.CACertKey: mustBundle(t, append(stored, newCA(t, "client-ca@1", start, time.Hour))...)}
 			s.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] = c.stored(start)
-			if c.published != nil {
-				s.Annotations[lodiav1alpha1.ClientTrustPublishedTimeAnnotation] = c.published(start)
-			}
 			if err := k8s.Update(t.Context(), s); err != nil {
 				t.Fatal(err)
 			}
-			now.SetTime(start.Add(c.at))
+			now.SetTime(start.Add(time.Minute))
 			reconcileOnce(t, r, cp)
 			expectBundle(t, cp, stored...)
 			if got, want := reductionOf(t, cp), stampOf(start.Add(c.want)); got != want {

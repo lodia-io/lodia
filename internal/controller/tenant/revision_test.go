@@ -237,7 +237,7 @@ func TestAHeldPassWritesNothingThatExistsAndTheGrantAppliesTheRender(t *testing.
 		t.Errorf("kube-proxy runs %s under the hold, want the stored render's %s", got, version)
 	}
 	expectAt(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, generation)
-	if got := *storedStatus(t, cp).Addons; got != addons {
+	if got := *storedStatus(t, cp).Addons; !equality.Semantic.DeepEqual(got, addons) {
 		t.Errorf("status.addons went from %+v to %+v on a held pass", addons, got)
 	}
 

@@ -1002,23 +1002,6 @@ func publishDiscovered(t *testing.T, cp *lodiav1alpha1.ControlPlane, host string
 	}})
 }
 
-func setAPIServerReady(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-	t.Helper()
-	setAPIServer(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
-}
-
-func setAPIServer(t *testing.T, cp *lodiav1alpha1.ControlPlane, status metav1.ConditionStatus, reason string) {
-	t.Helper()
-	applyStatus(t, cp, map[string]any{"conditions": []any{map[string]any{
-		"type":               lodiav1alpha1.ConditionAPIServerReady,
-		"status":             string(status),
-		"reason":             reason,
-		"message":            "",
-		"observedGeneration": cp.Generation,
-		"lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
-	}}})
-}
-
 func condition(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType string) *metav1.Condition {
 	t.Helper()
 	fresh := &lodiav1alpha1.ControlPlane{}

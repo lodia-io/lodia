@@ -8,11 +8,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -35,7 +33,6 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/statusapply"
-	"go.lodia.io/lodia/internal/tenantclient"
 	"go.lodia.io/lodia/internal/wake"
 )
 
@@ -62,11 +59,7 @@ type Reconciler struct {
 	// PolicyGrace is how much younger than the admission policy and its binding an object has to be: each API server enforces them only once it has loaded them.
 	PolicyGrace time.Duration
 	Clock       clock.PassiveClock
-	// Dial is for tests: envtest has no DNS for the tenant's Service.
-	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 
-	mu      sync.Mutex
-	clients *tenantclient.Clients
 	written consistency.Writes
 }
 
@@ -95,17 +88,12 @@ func pkiReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 		APIServer: lodiav1alpha1.HostPort{Host: e.APIServer.Host}, Konnectivity: lodiav1alpha1.HostPort{Host: e.Konnectivity.Host},
 		InCluster: lodiav1alpha1.HostPort{Host: e.InCluster.Host}, Tunnel: lodiav1alpha1.HostPort{Host: e.Tunnel.Host},
 	}
-	if components := cp.Status.Components; components != nil {
-		c.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{
-			ComponentStatus:          lodiav1alpha1.ComponentStatus{MemberRestoreDetectionTime: components.APIServer.MemberRestoreDetectionTime.DeepCopy()},
-			ClientTrustReductionTime: components.APIServer.ClientTrustReductionTime.DeepCopy(),
-		}}
+	if addons := cp.Status.Addons; addons != nil && addons.ClientTrustReductionTime != nil {
+		c.Status.Addons = &lodiav1alpha1.AddonsStatus{ClientTrustReductionTime: addons.ClientTrustReductionTime.DeepCopy()}
 	}
-	c.Status.MemberRestore.DetectionTime = cp.Status.MemberRestore.DetectionTime
 	c.Status.Restore = cp.Status.Restore
 	c.Status.CertificatesNotAfter = cp.Status.CertificatesNotAfter.DeepCopy()
 	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{
-		lodiav1alpha1.ConditionAPIServerReady:       wake.Status | wake.ObservedGeneration,
 		lodiav1alpha1.ConditionCertificatesReady:    wake.Whole,
 		lodiav1alpha1.ConditionCAValidityAcceptable: wake.Whole,
 	})
@@ -115,8 +103,7 @@ func pkiReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 func pkiWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	wake.Clear(c)
 	// A pass only writes back what it read of these, or compares it to skip a write (applyStatus, previous).
-	c.Status.CertificatesNotAfter = nil
-	c.Status.Conditions = wake.Conditions(c, map[string]wake.Part{lodiav1alpha1.ConditionAPIServerReady: wake.Status | wake.ObservedGeneration})
+	c.Status.CertificatesNotAfter, c.Status.Conditions = nil, nil
 	return c
 }
 
@@ -134,7 +121,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	cp := &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
 		if apierrors.IsNotFound(err) {
-			r.forget(req.NamespacedName)
 			r.written.Forget(req.NamespacedName)
 			return ctrl.Result{}, r.controlPlaneGone(ctx, req.NamespacedName)
 		}
@@ -202,11 +188,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if !read {
 		validity = previous(cp, lodiav1alpha1.ConditionCAValidityAcceptable)
 	}
-	trustErr := r.trust(ctx, t)
 	if err := r.applyStatus(ctx, cp, now, t.notAfter(), certificates, validity); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := errors.Join(t.writeErr, trustErr, r.reportRotations(ctx, t)); err != nil {
+	if err := errors.Join(t.writeErr, r.reportRotations(ctx, t)); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: t.requeueAfter()}, nil

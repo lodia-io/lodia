@@ -863,6 +863,21 @@ func TestProgressingNamesTheRefusalThatBlocksFirst(t *testing.T) {
 	}
 }
 
+func TestAddonsNeverAppliedInFullSayNothingOfAnOperatorRevision(t *testing.T) {
+	progressing := func(addons *lodiav1alpha1.AddonsStatus) string {
+		t.Helper()
+		c := meta.FindStatusCondition(decide(held(running(revisionA), func(f *facts) { f.cp.Status.Addons = addons })).status.Conditions, lodiav1alpha1.ConditionProgressing)
+		if c == nil {
+			t.Fatal("Lifecycle wrote no Progressing")
+		}
+		return c.Reason + ": " + c.Message
+	}
+	none, stamped := progressing(nil), progressing(&lodiav1alpha1.AddonsStatus{ClientTrustReductionTime: &metav1.Time{Time: present}})
+	if stamped != none || !strings.Contains(none, "the addons: reports no version") {
+		t.Errorf("Progressing says %q once status.addons has a loss of client trust alone, want what it says without one, %q", stamped, none)
+	}
+}
+
 func TestAnOwnersRevisionThatIsRefusedFails(t *testing.T) {
 	refused := condition(metav1.Condition{Type: lodiav1alpha1.ConditionAddonsApplied, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRefused, Message: "the tenant refuses"})
 	expectGrant(t, held(running(revisionA), refused, func(f *facts) { f.cp.Status.Components.APIServer.OperatorRevision = revisionC }),

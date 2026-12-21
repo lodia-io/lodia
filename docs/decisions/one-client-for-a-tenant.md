@@ -30,7 +30,7 @@ Decided 2026-11-18.
 
 ## Consequences
 
-- A pass of Tenant has a minute for all its requests, 46 to 52 of them at rest.
+- A pass of Tenant has a minute for all its requests, 47 to 53 of them at rest.
   A tenant behind a Gateway that takes more than about 1.1 seconds for each never gets a whole one.
   Every pass ends at the same object, the rest is never applied, and `AddonsApplied` stays True if it was.
   Each object added to the render lowers that bound.

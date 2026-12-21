@@ -321,11 +321,13 @@ func TestAPassWhoseWriteOfAccessReadyFailsSendsNoAddon(t *testing.T) {
 	if !errors.Is(err, injected) {
 		t.Fatalf("a pass whose status write fails returned %v, want the write's error", err)
 	}
-	if len(made) != 1 || !meta.IsStatusConditionTrue(made[0].Conditions, lodiav1alpha1.ConditionAccessReady) {
-		t.Errorf("the pass applied %+v, want AccessReady True alone", made)
+	if len(made) != 1 || !meta.IsStatusConditionTrue(made[0].Conditions, lodiav1alpha1.ConditionAccessReady) || made[0].Addons == nil || made[0].Addons.ClientTrustReductionTime == nil {
+		t.Errorf("the pass applied %+v, want AccessReady True with the stamp alone", made)
 	}
-	if len(sent) != 3 || slices.ContainsFunc(sent, func(request string) bool { return !strings.Contains(request, "/clusterrolebindings/lodia:") }) {
-		t.Errorf("the pass sent %v, want the three bindings and nothing after them", sent)
+	if len(sent) != 5 || slices.ContainsFunc(sent, func(request string) bool {
+		return !strings.Contains(request, "/clusterrolebindings/lodia:") && !strings.HasSuffix(request, "/"+trustConfigMap)
+	}) {
+		t.Errorf("the pass sent %v, want the three bindings, the look and nothing after them", sent)
 	}
 }
 

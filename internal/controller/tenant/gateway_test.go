@@ -968,7 +968,7 @@ func ofBinding(r *http.Request) bool {
 
 func ofAddon(method string) func(*http.Request) bool {
 	return func(r *http.Request) bool {
-		return r.Method == method && !ofBinding(r) && !strings.HasSuffix(r.URL.Path, "/lodia-inventory")
+		return r.Method == method && !ofBinding(r) && !ofTrust(r) && !strings.HasSuffix(r.URL.Path, "/lodia-inventory")
 	}
 }
 
@@ -1001,6 +1001,8 @@ func slowSetUp(t *testing.T, namespace string, mode endpointMode, held bool, del
 		setTarget(t, cp, version, previous)
 		listed = []string{"cm-0", "cm-1", "cm-2", "cm-3", "cm-4", "cm-5", "cm-6", "cm-7"}
 	}
+	_, stamp, _ := bundleOf(t, cp)
+	reportRolledFor(t, cp, stamp)
 	refresh(t, cp)
 	s := answersSlowly(t, cp, delay, listed)
 	return &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: s.dial}, cp, s
@@ -1129,6 +1131,7 @@ func TestATenantThatHoldsOneKindOfRequestCostsThePassThatRequestsDeadline(t *tes
 		timeouts  time.Duration
 	}{
 		{"tenant-held-bindings", direct, "binding", ofBinding, 10 * time.Second},
+		{"tenant-held-trust", direct, "request for client-ca-file", ofTrust, 10 * time.Second},
 		{"tenant-held-applies-load-balancer", direct, "apply of an addon", ofAddon(http.MethodPatch), 30 * time.Second},
 		{"tenant-held-applies-gateway", tunnel, "apply of an addon", ofAddon(http.MethodPatch), 40 * time.Second},
 		{"tenant-held-deletes", direct, "delete", ofAddon(http.MethodDelete), 30 * time.Second},
@@ -1157,9 +1160,9 @@ func TestAPassSendsTheRequestsTheTimeoutsAreSizedFor(t *testing.T) {
 		mode                    endpointMode
 		beforeInventory, atRest int
 	}{
-		{"tenant-requests-defaults", direct, 44, 46},
-		{"tenant-requests-proxy", proxied, 46, 49},
-		{"tenant-requests-gateway", tunnel, 48, 52},
+		{"tenant-requests-defaults", direct, 45, 47},
+		{"tenant-requests-proxy", proxied, 47, 50},
+		{"tenant-requests-gateway", tunnel, 49, 53},
 	} {
 		t.Run(c.namespace, func(t *testing.T) {
 			t.Parallel()

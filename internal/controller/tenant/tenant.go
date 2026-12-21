@@ -5,6 +5,7 @@
 package tenant
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -70,7 +71,9 @@ type Reconciler struct {
 	Events      events.EventRecorder
 	Clock       clock.PassiveClock
 	ApplyPeriod time.Duration
-	ExecImage   string
+	// SignerPropagation is how long a change of the client CA bundle may take to reach every API server, as for PKI.
+	SignerPropagation time.Duration
+	ExecImage         string
 	// Revision is the running operator's.
 	Revision string
 	// Dial is for tests: envtest has no DNS for the tenant's Service.
@@ -102,10 +105,12 @@ func tenantReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 			return lodiav1alpha1.ComponentStatus{Rendered: lodiav1alpha1.Rendered{Version: component.Version}}
 		}
 		c.Status.Components = &lodiav1alpha1.ComponentsStatus{
-			APIServer:         lodiav1alpha1.APIServerStatus{ComponentStatus: version(components.APIServer.ComponentStatus)},
+			APIServer:         lodiav1alpha1.APIServerStatus{ComponentStatus: version(components.APIServer.ComponentStatus), ClientTrustReductionTime: components.APIServer.ClientTrustReductionTime.DeepCopy()},
 			ControllerManager: version(components.ControllerManager),
 			Scheduler:         version(components.Scheduler),
 		}
+		// It only wakes: a member restored from an old snapshot has lost what Tenant wrote last, and may have brought an old client-ca-file back.
+		c.Status.Components.APIServer.MemberRestoreDetectionTime = components.APIServer.MemberRestoreDetectionTime.DeepCopy()
 	}
 	c.Status.Endpoint = cp.Status.Endpoint
 	c.Status.Addons = cp.Status.Addons.DeepCopy()
@@ -186,13 +191,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		return ctrl.Result{RequeueAfter: min(waitPeriod, r.ApplyPeriod)}, nil
 	}
+	trust, err := r.clientTrust(ctx, cp)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	tenant, err := r.reach(client.ObjectKeyFromObject(cp), kubeconfig, applyTimeout)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	access, refused, unanswered := r.access(ctx, cp, tenant, kubeconfig)
-	// Before the addons, since Health and the components' credentials wait for it.
-	err = r.applyStatus(ctx, cp, cp.Status.Addons, access)
+	access, look, refused, unanswered := r.access(ctx, cp, tenant, kubeconfig, trust)
+	addons := cp.Status.Addons
+	if look.stamp != nil {
+		addons = cmp.Or(addons.DeepCopy(), &lodiav1alpha1.AddonsStatus{})
+		addons.ClientTrustReductionTime = look.stamp
+	}
+	// Before the addons, since Health and the components' credentials wait for AccessReady, and a rotation for the stamp.
+	err = r.applyStatus(ctx, cp, addons, access)
 	var result ctrl.Result
 	switch {
 	case err != nil:
@@ -204,6 +218,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if err := errors.Join(joined(refused), err); err != nil {
 		return ctrl.Result{}, err
+	}
+	if look.after > 0 && (result.RequeueAfter == 0 || look.after < result.RequeueAfter) {
+		result.RequeueAfter = look.after
 	}
 	return result, nil
 }
@@ -265,12 +282,13 @@ func (r *Reconciler) addons(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		// Without an answer a True stays, and so do a refused object and another owner's: nothing says that they are gone.
 		applied = newCondition(cp, applied.Type, metav1.ConditionFalse, reason, message)
 	}
-	addons := cp.Status.Addons
+	addons := cp.Status.Addons.DeepCopy()
 	if applyErr == nil && len(refused) == 0 && len(others) == 0 {
-		addons = &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: v.Version, OperatorRevision: r.Revision}}
+		addons = cmp.Or(addons, &lodiav1alpha1.AddonsStatus{})
+		addons.Rendered = lodiav1alpha1.Rendered{Version: v.Version, OperatorRevision: r.Revision}
 	}
-	if addons != nil && rendersEndpoint(objects, written, ptr.Deref(cp.Status.Addons, lodiav1alpha1.AddonsStatus{}).Endpoint, cp.Status.Endpoint) {
-		addons = &lodiav1alpha1.AddonsStatus{Rendered: addons.Rendered, Endpoint: cp.Status.Endpoint}
+	if addons != nil && addons.Version != "" && rendersEndpoint(objects, written, addons.Endpoint, cp.Status.Endpoint) {
+		addons.Endpoint = cp.Status.Endpoint
 	}
 	switch {
 	case read && rolloutErr == nil:
@@ -655,12 +673,16 @@ func newCondition(cp *lodiav1alpha1.ControlPlane, conditionType string, status m
 }
 
 // applyStatus writes back each condition of Tenant's that the caller leaves out, since an apply that leaves one out removes it.
-// A path that changes no addons passes cp's.
+// A path that changes no addons passes cp's, which are those of the last write.
 func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlPlane, addons *lodiav1alpha1.AddonsStatus, conditions ...metav1.Condition) error {
 	for _, conditionType := range owned {
 		if meta.FindStatusCondition(conditions, conditionType) == nil {
 			conditions = append(conditions, previous(cp, conditionType))
 		}
 	}
-	return statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}.ApplyInto(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions, Addons: addons}, !equality.Semantic.DeepEqual(cp.Status.Addons, addons))
+	err := statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}.ApplyInto(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions, Addons: addons}, !equality.Semantic.DeepEqual(cp.Status.Addons, addons))
+	if err == nil {
+		cp.Status.Addons = addons
+	}
+	return err
 }
