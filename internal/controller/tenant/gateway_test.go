@@ -174,10 +174,6 @@ func TestAGatewayTenantGetsApiserverProxy(t *testing.T) {
 
 	pause(t, cp)
 	setCondition(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
-	r := &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, Revision: revision, ApplyPeriod: time.Hour, Dial: *dial.Load()}
-	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-		t.Fatal(err)
-	}
 	refresh(t, cp)
 	left := cp.DeepCopy()
 	left.Spec.Endpoint = lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{Host: endpointHost}}
@@ -186,7 +182,7 @@ func TestAGatewayTenantGetsApiserverProxy(t *testing.T) {
 		Konnectivity: lodiav1alpha1.HostPort{Host: endpointHost, Port: konnectivityPort},
 		InCluster:    lodiav1alpha1.HostPort{Host: endpointHost, Port: inClusterPort},
 	}
-	r.Client = snapshot{Client: k8s, cp: left}
+	r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: left}, Reader: k8s, Secrets: k8s, Revision: revision, ApplyPeriod: time.Hour, Dial: *dial.Load()}
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 		t.Fatal(err)
 	}
@@ -1220,6 +1216,7 @@ func TestACopyOfASecretThatLagsMakesNoPassWaitAndAPassThatWaitsReadsItLive(t *te
 	refresh(t, cp)
 	pass := func(secrets client.Reader) (*countingSecrets, error) {
 		t.Helper()
+		refresh(t, cp)
 		live := &countingSecrets{Reader: k8s}
 		r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: live, Secrets: secrets, Revision: revision, ApplyPeriod: time.Hour, ExecImage: execImage, Dial: unreachable}
 		_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})

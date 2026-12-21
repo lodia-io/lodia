@@ -607,21 +607,29 @@ func (w landsAndFails) Apply(ctx context.Context, obj runtime.ApplyConfiguration
 	return apierrors.NewServiceUnavailable("the answer was lost")
 }
 
+func kept(t *testing.T, cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	t.Helper()
+	cp.Finalizers = []string{"test.lodia.io/keep"}
+	if err := k8s.Update(t.Context(), cp); err != nil {
+		t.Fatal(err)
+	}
+	return cp
+}
+
 func TestAControlPlaneWriteIsRecordedAtTheVersionItLeft(t *testing.T) {
-	cp := controlPlane(t, namespace(t))
+	cp := kept(t, controlPlane(t, namespace(t)))
 	before := stored(t, cp)
 	var writes consistency.Writes
 	w := statusapply.Writer{Client: k8s, Reader: k8s, Manager: manager, Writes: &writes}
 	if err := w.Apply(t.Context(), before.DeepCopy(), lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition(metav1.ConditionTrue, "written", earlier)}}, false); err != nil {
 		t.Fatal(err)
 	}
-	after := stored(t, cp)
 	r := &counted{Reader: k8s}
-	if got, err := writes.Copy(t.Context(), r, before); err != nil || got != nil {
-		t.Errorf("a cached copy from before the write gave %+v, %v, want none", got, err)
+	if usable, err := writes.Usable(t.Context(), r, before); err != nil || usable {
+		t.Errorf("a cached copy from before the write gave %t, %v, want false", usable, err)
 	}
-	if got, err := writes.Copy(t.Context(), r, after); err != nil || got != after {
-		t.Errorf("a cached copy that holds the write gave %+v, %v, want the cached copy", got, err)
+	if usable, err := writes.Usable(t.Context(), r, stored(t, cp)); err != nil || !usable {
+		t.Errorf("a cached copy that holds the write gave %t, %v, want true", usable, err)
 	}
 	if r.reads != 0 {
 		t.Errorf("%d live reads, want none", r.reads)
@@ -629,7 +637,7 @@ func TestAControlPlaneWriteIsRecordedAtTheVersionItLeft(t *testing.T) {
 }
 
 func TestAControlPlaneWriteThatMayHaveLandedDropsTheRecord(t *testing.T) {
-	cp := controlPlane(t, namespace(t))
+	cp := kept(t, controlPlane(t, namespace(t)))
 	var writes consistency.Writes
 	w := statusapply.Writer{Client: k8s, Reader: k8s, Manager: manager, Writes: &writes}
 	if err := w.Apply(t.Context(), stored(t, cp), lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition(metav1.ConditionTrue, "recorded", earlier)}}, false); err != nil {
@@ -640,15 +648,17 @@ func TestAControlPlaneWriteThatMayHaveLandedDropsTheRecord(t *testing.T) {
 	if err := w.Apply(t.Context(), recorded.DeepCopy(), lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition(metav1.ConditionTrue, "landed", earlier)}}, false); !apierrors.IsServiceUnavailable(err) {
 		t.Fatalf("error %v, want ServiceUnavailable", err)
 	}
-	landed := stored(t, cp)
 	r := &counted{Reader: k8s}
-	if got, err := writes.Copy(t.Context(), r, recorded); err != nil || got == nil || got.ResourceVersion != landed.ResourceVersion || r.reads != 1 {
-		t.Errorf("a cached copy from before a write that landed gave %+v, %v after %d reads, want one read of resourceVersion %s", got, err, r.reads, landed.ResourceVersion)
+	if usable, err := writes.Usable(t.Context(), r, recorded); err != nil || usable || r.reads != 1 {
+		t.Errorf("a cached copy from before a write that landed gave %t, %v after %d reads, want false after one read", usable, err, r.reads)
+	}
+	if usable, err := writes.Usable(t.Context(), r, stored(t, cp)); err != nil || !usable || r.reads != 1 {
+		t.Errorf("a cached copy that holds the write that landed gave %t, %v after %d reads, want true and no other read", usable, err, r.reads)
 	}
 }
 
 func TestAControlPlaneWriteThatConflictedWaitsForALaterVersion(t *testing.T) {
-	cp := controlPlane(t, namespace(t))
+	cp := kept(t, controlPlane(t, namespace(t)))
 	read := stored(t, cp)
 	edited := read.DeepCopy()
 	edited.Spec.Version = "v1.38.1"
@@ -662,12 +672,11 @@ func TestAControlPlaneWriteThatConflictedWaitsForALaterVersion(t *testing.T) {
 		t.Fatalf("error %v, want a conflict", err)
 	}
 	r := &counted{Reader: k8s}
-	if got, err := writes.Copy(t.Context(), r, read); err != nil || got != nil {
-		t.Errorf("a cached copy at the version the write conflicted on gave %+v, %v, want none", got, err)
+	if usable, err := writes.Usable(t.Context(), r, read); err != nil || usable {
+		t.Errorf("a cached copy at the version the write conflicted on gave %t, %v, want false", usable, err)
 	}
-	current := stored(t, cp)
-	if got, err := writes.Copy(t.Context(), r, current); err != nil || got != current {
-		t.Errorf("a cached copy at a later version gave %+v, %v, want the cached copy", got, err)
+	if usable, err := writes.Usable(t.Context(), r, stored(t, cp)); err != nil || !usable {
+		t.Errorf("a cached copy at a later version gave %t, %v, want true", usable, err)
 	}
 	if r.reads != 0 {
 		t.Errorf("%d live reads, want none", r.reads)

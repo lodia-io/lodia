@@ -114,11 +114,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	case ptr.Deref(cp.Spec.Paused, false):
 		return ctrl.Result{}, r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonPaused, "ControlPlane "+cp.Name+" is paused: PKI writes none of its Secrets, and the rotation goes on once spec.paused is false")
 	}
-	cp, err = r.written.Copy(ctx, r.Reader, cp)
+	usable, err := r.written.Usable(ctx, r.Reader, cp)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if cp == nil {
+	if !usable {
 		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	// Everything in the pass is issued and verified at this one time.

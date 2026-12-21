@@ -141,18 +141,16 @@ func (r *RehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		running = pod.UID
 	}
 	r.endSweeps(cp.UID, running)
-	if _, wanted := r.rehearsing(cp); !wanted {
-		return ctrl.Result{}, r.remove(ctx, cp, pod)
-	}
-	if cp, err = r.written.Copy(ctx, r.Reader, cp); err != nil {
-		return ctrl.Result{}, err
-	}
-	if cp == nil {
-		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
-	}
 	version, wanted := r.rehearsing(cp)
 	if !wanted {
 		return ctrl.Result{}, r.remove(ctx, cp, pod)
+	}
+	usable, err := r.written.Usable(ctx, r.Reader, cp)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !usable {
+		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	verdict := verdictOf(cp, version)
 	if verdict != nil && verdict.Status == metav1.ConditionTrue {

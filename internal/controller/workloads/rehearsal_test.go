@@ -785,6 +785,11 @@ func TestAPassOnACacheBehindTheRehearsalsLastWriteSendsNoRequest(t *testing.T) {
 	cp := controlPlaneForRehearsal(t)
 	pause(t, cp)
 	startRehearsal(t, cp)
+	testenv.Eventually(t, func() error {
+		fresh := get(t, cp)
+		fresh.Finalizers = []string{"test.lodia.io/keep"}
+		return k8s.Update(t.Context(), fresh)
+	})
 	behind := get(t, cp)
 	behind.Spec.Paused = new(false)
 	r := newRehearsal()

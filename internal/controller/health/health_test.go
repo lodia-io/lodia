@@ -172,6 +172,7 @@ func frozenCache(held *lodiav1alpha1.ControlPlane, lostAnswers int) client.WithW
 func TestAPassOnACacheBehindHealthsLastWriteSendsNoRequest(t *testing.T) {
 	cp := controlPlane(t)
 	pause(t, cp)
+	updateSpec(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Finalizers = []string{"test.lodia.io/keep"} })
 	publish(t, cp, serve(t))
 	behind := get(t, cp)
 	behind.Spec.Paused = new(false)
@@ -196,7 +197,10 @@ func TestAWriteWhoseAnswerIsLostIsReadLiveInTheNextPass(t *testing.T) {
 	testenv.Eventually(t, func() error {
 		return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered())
 	})
-	r := &health.Reconciler{Client: frozenCache(get(t, cp), 1), Reader: k8s, Secrets: k8s, FailureThreshold: 1, DialContext: dialService, Period: time.Hour, Timeout: time.Second}
+	pause(t, cp)
+	held := get(t, cp)
+	held.Spec.Paused = new(false)
+	r := &health.Reconciler{Client: frozenCache(held, 1), Reader: k8s, Secrets: k8s, FailureThreshold: 1, DialContext: dialService, Period: time.Hour, Timeout: time.Second}
 
 	e.code.Store(http.StatusServiceUnavailable)
 	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil {
@@ -206,9 +210,11 @@ func TestAWriteWhoseAnswerIsLostIsReadLiveInTheNextPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.code.Store(http.StatusOK)
-	reconcile(t, r, cp)
-	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
-		t.Errorf("the pass after a write whose answer was lost: %v", err)
+	if result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil || result.RequeueAfter != consistency.Stale {
+		t.Errorf("the pass after a write whose answer was lost, on a cache without it, returned %+v, %v, want a requeue after %s", result, err, consistency.Stale)
+	}
+	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "api: "+e.url+" answered 503"); err != nil {
+		t.Errorf("the pass after a write whose answer was lost, on a cache without it: %v", err)
 	}
 }
 

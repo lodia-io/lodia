@@ -126,10 +126,10 @@ func TestASecretAnotherOwnerKeepsBlocksEveryWrite(t *testing.T) {
 			down.Reader = failingRead{Reader: apiReader, read: "the ControlPlane"}
 			written := freshControlPlane(t, cp).ResourceVersion
 			if _, err := down.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil || err.Error() != "the API server is down" {
-				t.Errorf("a pass that cannot read AccessReady from the server returned %v, want the read's error", err)
+				t.Errorf("a pass that cannot read the ControlPlane from the server returned %v, want the read's error", err)
 			}
 			if after := freshControlPlane(t, cp).ResourceVersion; after != written {
-				t.Errorf("a pass that cannot read AccessReady from the server wrote the ControlPlane: resourceVersion %s, then %s", written, after)
+				t.Errorf("a pass that cannot read the ControlPlane from the server wrote it: resourceVersion %s, then %s", written, after)
 			}
 
 			before := namespaceSecrets(t, cp.Namespace)
@@ -161,6 +161,11 @@ func TestAPassOnACacheBehindPKIsLastWriteSendsNoRequest(t *testing.T) {
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-cache-behind")
 	publishEndpoint(t, cp)
+	kept := freshControlPlane(t, cp)
+	kept.Finalizers = []string{"test.lodia.io/keep"}
+	if err := k8s.Update(t.Context(), kept); err != nil {
+		t.Fatal(err)
+	}
 	behind := freshControlPlane(t, cp)
 	reconcileOnce(t, r, cp)
 	if written := freshControlPlane(t, cp); written.ResourceVersion == behind.ResourceVersion {
@@ -195,6 +200,33 @@ func TestACacheHoldingADeletedPredecessorStopsThePass(t *testing.T) {
 	}
 	if after := freshControlPlane(t, cp).ResourceVersion; after != written {
 		t.Errorf("a pass on a predecessor's cached copy wrote the status: resourceVersion %s, then %s", written, after)
+	}
+}
+
+func TestADeletedPredecessorWithoutAFinalizerWhoseNameHasASuccessorStopsThePass(t *testing.T) {
+	ctx := t.Context()
+	r := newReconciler(time.Hour)
+	predecessor := controlPlane(t, "pki-predecessor-gone")
+	publishEndpoint(t, predecessor)
+	reconcile(t, r, predecessor)
+	cached := freshControlPlane(t, predecessor)
+	if err := k8s.Delete(ctx, predecessor); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.DeleteAllOf(ctx, &corev1.Secret{}, client.InNamespace(predecessor.Namespace)); err != nil {
+		t.Fatal(err)
+	}
+	successor := controlPlane(t, predecessor.Namespace)
+	written := freshControlPlane(t, successor).ResourceVersion
+	r.Client = snapshot{Client: controller, cp: cached}
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(successor)}); err == nil {
+		t.Fatal("a pass on a deleted predecessor's cached copy succeeded")
+	}
+	if secrets := namespaceSecrets(t, successor.Namespace); len(secrets) != 0 {
+		t.Errorf("a pass on a deleted predecessor's cached copy wrote %v", secrets)
+	}
+	if after := freshControlPlane(t, successor).ResourceVersion; after != written {
+		t.Errorf("a pass on a deleted predecessor's cached copy wrote the successor's status: resourceVersion %s, then %s", written, after)
 	}
 }
 
@@ -576,6 +608,13 @@ func TestABlockedPassOnAStaleCacheLeavesCertificatesNotAfterAsTheServerHoldsIt(t
 
 	blocked := newReconciler(time.Hour)
 	blocked.Client = snapshot{Client: controller, cp: stale}
+	if result, err := blocked.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil || result.RequeueAfter != consistency.Stale {
+		t.Errorf("a blocked pass on a cache older than the last write returned %+v, %v, want a requeue after %s", result, err, consistency.Stale)
+	}
+	if fresh := freshControlPlane(t, cp).Status.CertificatesNotAfter; !fresh.Equal(notAfter) {
+		t.Errorf("a blocked pass on a cache older than the last write left status.certificatesNotAfter %v, want the server's %v", fresh, notAfter)
+	}
+	blocked.Client = snapshot{Client: controller, cp: freshControlPlane(t, cp)}
 	if _, err := blocked.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 		t.Fatal(err)
 	}
@@ -583,7 +622,7 @@ func TestABlockedPassOnAStaleCacheLeavesCertificatesNotAfterAsTheServerHoldsIt(t
 		t.Fatalf("CertificatesReady is %s: %s", got.Reason, got.Message)
 	}
 	if fresh := freshControlPlane(t, cp).Status.CertificatesNotAfter; !fresh.Equal(notAfter) {
-		t.Errorf("a blocked pass on a cache older than the last write left status.certificatesNotAfter %v, want the server's %v", fresh, notAfter)
+		t.Errorf("a blocked pass left status.certificatesNotAfter %v, want the server's %v", fresh, notAfter)
 	}
 }
 

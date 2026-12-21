@@ -434,23 +434,15 @@ func TestAHeldPassOutsideTheRunningTableReportsWhatRuns(t *testing.T) {
 				d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-kube-apiserver"}}
 				byHand(t, d, func() { d.Spec.Template.Spec.Containers[0].Image = "registry.k8s.io/kube-apiserver:" + c.report })
 			}
-			reader := interceptor.NewClient(k8s, interceptor.Funcs{
-				Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-					if err := cl.Get(ctx, key, obj, opts...); err != nil {
-						return err
-					}
-					if live, ok := obj.(*lodiav1alpha1.ControlPlane); ok && c.report != "" {
-						live.Status.Components.APIServer.Version = c.report
-					}
-					return nil
-				},
-			})
+			reported := func(_ client.ObjectKey, obj client.Object) {
+				if cached, ok := obj.(*lodiav1alpha1.ControlPlane); ok && c.report != "" {
+					cached.Status.Components.APIServer.Version = c.report
+				}
+			}
 			pass := func(rev string) {
 				t.Helper()
 				setTargetAt(t, cp, c.target, rev)
-				r := operatorAt(unpaused(), revision)
-				r.Reader = reader
-				passOf(t, r, cp)
+				passOf(t, operatorAt(unpaused(reported), revision), cp)
 			}
 			before := objectsOf(t, cp)
 			pass(previous)

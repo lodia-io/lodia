@@ -1027,6 +1027,11 @@ func TestOutsideGatewayModeAPassReadsTheControlPlaneLiveOnceAndNothingOfTheGatew
 func TestAPassOnACacheBehindWorkloadsLastWriteSendsNoRequest(t *testing.T) {
 	cp := running(t)
 	pause(t, cp)
+	testenv.Eventually(t, func() error {
+		fresh := get(t, cp)
+		fresh.Finalizers = []string{"test.lodia.io/keep"}
+		return k8s.Update(t.Context(), fresh)
+	})
 	behind := get(t, cp)
 	behind.Spec.Paused = new(false)
 	r := operatorAt(unpaused(), revision)
@@ -1309,20 +1314,32 @@ func TestAWaitComparesItsWriteWithTheServer(t *testing.T) {
 		"type": lodiav1alpha1.ConditionAPIServerReady, "status": string(metav1.ConditionFalse), "reason": lodiav1alpha1.ReasonUnavailable,
 		"message": "kube-apiserver has 0 of 1 replicas ready", "observedGeneration": kept.ObservedGeneration, "lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
 	}}})
-	held := stale.DeepCopy()
-	held.Spec.Paused = new(false)
-	cached := interceptor.NewClient(k8s, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if plane, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-				held.DeepCopyInto(plane)
-				return nil
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-	})
-	if _, err := (&workloads.Reconciler{Client: cached, Reader: k8s, SignerImage: signerImage, ExecImage: execImage, Network: network, Resources: resources, Revision: revision}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-		t.Fatal(err)
+	pass := func(at *lodiav1alpha1.ControlPlane) ctrl.Result {
+		t.Helper()
+		held := at.DeepCopy()
+		held.Spec.Paused = new(false)
+		cached := interceptor.NewClient(k8s, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if plane, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
+					held.DeepCopyInto(plane)
+					return nil
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+		result, err := (&workloads.Reconciler{Client: cached, Reader: k8s, SignerImage: signerImage, ExecImage: execImage, Network: network, Resources: resources, Revision: revision}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
 	}
+	if result := pass(stale); result.RequeueAfter != consistency.Stale {
+		t.Errorf("a pass on a read older than the server's returned %+v, want a requeue after %s", result, consistency.Stale)
+	}
+	if err := expectAt(cp, kept.ObservedGeneration, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "kube-apiserver has 0 of 1 replicas ready"); err != nil {
+		t.Errorf("a pass on a read older than the server's: %v", err)
+	}
+	pass(get(t, cp))
 	if err := expectAt(cp, kept.ObservedGeneration, kept.Status, kept.Reason, kept.Message); err != nil {
 		t.Error(err)
 	}
@@ -1456,7 +1473,7 @@ func TestAFailureAmongTheObjectsEndsThePassInAnErrorAndWritesNoStatus(t *testing
 	}
 }
 
-func TestAWaitOnAStaleReadKeepsTheGenerationItsConditionNames(t *testing.T) {
+func TestAWaitKeepsTheGenerationItsConditionNames(t *testing.T) {
 	cp := running(t, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.APIServer = &lodiav1alpha1.APIServer{Replicas: 2}
 	})
@@ -1484,21 +1501,18 @@ func TestAWaitOnAStaleReadKeepsTheGenerationItsConditionNames(t *testing.T) {
 	if err := expectAt(cp, read.Generation, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "every replica of kube-apiserver, kube-controller-manager and kube-scheduler is ready"); err != nil {
 		t.Fatal(err)
 	}
-	unavailable := metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonUnavailable, Message: "set by the test", ObservedGeneration: read.Generation, LastTransitionTime: metav1.Now()}
 	applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionDatastoreReady, map[string]any{"conditions": []any{map[string]any{
-		"type":               unavailable.Type,
-		"status":             string(unavailable.Status),
-		"reason":             unavailable.Reason,
-		"message":            unavailable.Message,
-		"observedGeneration": unavailable.ObservedGeneration,
-		"lastTransitionTime": unavailable.LastTransitionTime.UTC().Format(time.RFC3339),
+		"type":               lodiav1alpha1.ConditionDatastoreReady,
+		"status":             string(metav1.ConditionFalse),
+		"reason":             lodiav1alpha1.ReasonUnavailable,
+		"message":            "set by the test",
+		"observedGeneration": read.Generation,
+		"lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
 	}}})
-	stale := read.DeepCopy()
-	meta.SetStatusCondition(&stale.Status.Conditions, unavailable)
 	setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 1, 1 })
-	pass(stale)
+	pass(get(t, cp))
 	if err := expectAt(cp, read.Generation, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "kube-apiserver has 1 of 2 replicas ready"); err != nil {
-		t.Errorf("a wait on a read without APIServerReady at generation %d: %v", read.Generation, err)
+		t.Errorf("a wait at generation %d: %v", read.Generation, err)
 	}
 }
 

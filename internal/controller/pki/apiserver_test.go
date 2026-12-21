@@ -37,6 +37,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -562,27 +563,38 @@ func TestAccessReadyOnAStaleReadIsDecidedFromTheServer(t *testing.T) {
 	}
 	setAPIServerReady(t, cp)
 	read := fresh()
-	setAPIServer(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable)
-	pass := func(reader client.Reader) error {
+	pass := func(at *lodiav1alpha1.ControlPlane, reader client.Reader, dial func(context.Context, string, string) (net.Conn, error)) (ctrl.Result, error) {
 		withRead := newReconciler(time.Hour)
-		withRead.Client, withRead.Reader = snapshot{Client: controller, cp: read}, reader
-		withRead.Dial = func(context.Context, string, string) (net.Conn, error) {
-			t.Error("the tenant was dialed on the cache's APIServerReady")
-			return nil, errors.New("not dialed")
-		}
-		_, err := withRead.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-		return err
+		withRead.Client, withRead.Reader, withRead.Dial = snapshot{Client: controller, cp: at}, reader, dial
+		return withRead.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	}
+	notDialed := func(context.Context, string, string) (net.Conn, error) {
+		t.Error("the tenant was dialed on the stale read's APIServerReady")
+		return nil, errors.New("not dialed")
 	}
 
+	if _, err := pass(read, apiReader, unreachable); err == nil {
+		t.Fatal("a pass that could not reach the tenant succeeded")
+	}
+	expectConditionAt(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, read.Generation)
+	setAPIServer(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable)
+
 	written := fresh().ResourceVersion
-	if err := pass(failingRead{Reader: apiReader, read: "the ControlPlane"}); err == nil || err.Error() != "the API server is down" {
+	if _, err := pass(read, failingRead{Reader: apiReader, read: "the ControlPlane"}, notDialed); err == nil || err.Error() != "the API server is down" {
 		t.Errorf("a pass that cannot read the ControlPlane from the server returned %v, want the read's error", err)
 	}
 	if after := fresh().ResourceVersion; after != written {
 		t.Errorf("a pass that cannot read the ControlPlane from the server wrote it: resourceVersion %s, then %s", written, after)
 	}
 
-	if err := pass(apiReader); err != nil {
+	if result, err := pass(read, apiReader, notDialed); err != nil || result.RequeueAfter != consistency.Stale {
+		t.Errorf("a pass on a read older than the server's returned %+v, %v, want a requeue after %s", result, err, consistency.Stale)
+	}
+	if after := fresh().ResourceVersion; after != written {
+		t.Errorf("a pass on a read older than the server's wrote the ControlPlane: resourceVersion %s, then %s", written, after)
+	}
+
+	if _, err := pass(fresh(), apiReader, notDialed); err != nil {
 		t.Fatal(err)
 	}
 	expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer)
@@ -657,22 +669,28 @@ func TestAKeptAccessReadyOnAStaleReadIsDecidedFromTheServer(t *testing.T) {
 	}
 	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 	bound(cp.Generation)
-	pass := func(reader client.Reader) error {
+	pass := func(at *lodiav1alpha1.ControlPlane, reader client.Reader) (ctrl.Result, error) {
 		withRead := newReconciler(time.Hour)
-		withRead.Client, withRead.Reader, withRead.Dial = snapshot{Client: controller, cp: stale}, reader, unreachable
-		_, err := withRead.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-		return err
+		withRead.Client, withRead.Reader, withRead.Dial = snapshot{Client: controller, cp: at}, reader, unreachable
+		return withRead.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 	}
 
 	written := fresh().ResourceVersion
-	if err := pass(failingRead{Reader: apiReader, read: "the ControlPlane"}); err == nil || err.Error() != "the API server is down" {
-		t.Errorf("a pass that cannot read AccessReady from the server returned %v, want the read's error", err)
+	if _, err := pass(stale, failingRead{Reader: apiReader, read: "the ControlPlane"}); err == nil || err.Error() != "the API server is down" {
+		t.Errorf("a pass that cannot read the ControlPlane from the server returned %v, want the read's error", err)
 	}
 	if after := fresh().ResourceVersion; after != written {
-		t.Errorf("a pass that cannot read AccessReady from the server wrote the ControlPlane: resourceVersion %s, then %s", written, after)
+		t.Errorf("a pass that cannot read the ControlPlane from the server wrote it: resourceVersion %s, then %s", written, after)
 	}
 
-	if err := pass(apiReader); err == nil {
+	if result, err := pass(stale, apiReader); err != nil || result.RequeueAfter != consistency.Stale {
+		t.Errorf("a pass on a read older than the server's returned %+v, %v, want a requeue after %s", result, err, consistency.Stale)
+	}
+	if after := fresh().ResourceVersion; after != written {
+		t.Errorf("a pass on a read older than the server's wrote the ControlPlane: resourceVersion %s, then %s", written, after)
+	}
+
+	if _, err := pass(fresh(), apiReader); err == nil {
 		t.Fatal("a pass that could not reach the tenant succeeded")
 	}
 	expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
@@ -749,15 +767,25 @@ func TestAWaitComparesItsWriteWithTheServer(t *testing.T) {
 	applyCondition(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer, "APIServerReady is not True for this generation", cp.Generation)
 	stale := freshControlPlane(t, cp)
 	applyCondition(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonBound, "lodia:operator, lodia:cluster-admins and lodia:kubelet-api-admins are bound", cp.Generation)
-	withRead := newReconciler(time.Hour)
-	withRead.Client, withRead.Reader = snapshot{Client: controller, cp: stale}, apiReader
-	withRead.Dial = func(context.Context, string, string) (net.Conn, error) {
-		t.Error("the tenant was dialed while APIServerReady is missing")
-		return nil, errors.New("not dialed")
+	pass := func(at *lodiav1alpha1.ControlPlane) ctrl.Result {
+		t.Helper()
+		withRead := newReconciler(time.Hour)
+		withRead.Client, withRead.Reader = snapshot{Client: controller, cp: at}, apiReader
+		withRead.Dial = func(context.Context, string, string) (net.Conn, error) {
+			t.Error("the tenant was dialed while APIServerReady is missing")
+			return nil, errors.New("not dialed")
+		}
+		result, err := withRead.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
 	}
-	if _, err := withRead.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-		t.Fatal(err)
+	if result := pass(stale); result.RequeueAfter != consistency.Stale {
+		t.Errorf("a pass on a read older than the server's returned %+v, want a requeue after %s", result, consistency.Stale)
 	}
+	expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionTrue, lodiav1alpha1.ReasonBound)
+	pass(freshControlPlane(t, cp))
 	expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer)
 }
 
@@ -775,9 +803,16 @@ func TestANoAnswerComparesItsWriteWithTheServer(t *testing.T) {
 	expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding)
 	stale := freshControlPlane(t, cp)
 	applyCondition(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "ClusterRoleBinding lodia:operator is refused by the tenant's API server; the reason is in Lodia's log", cp.Generation)
-	withRead := newReconciler(time.Hour)
-	withRead.Client, withRead.Reader, withRead.Dial = snapshot{Client: controller, cp: stale}, apiReader, unreachable
-	if _, err := withRead.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil {
+	pass := func(at *lodiav1alpha1.ControlPlane) (ctrl.Result, error) {
+		withRead := newReconciler(time.Hour)
+		withRead.Client, withRead.Reader, withRead.Dial = snapshot{Client: controller, cp: at}, apiReader, unreachable
+		return withRead.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	}
+	if result, err := pass(stale); err != nil || result.RequeueAfter != consistency.Stale {
+		t.Errorf("a pass on a read older than the server's returned %+v, %v, want a requeue after %s", result, err, consistency.Stale)
+	}
+	expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused)
+	if _, err := pass(freshControlPlane(t, cp)); err == nil {
 		t.Fatal("a pass that could not reach the tenant succeeded")
 	}
 	expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding)

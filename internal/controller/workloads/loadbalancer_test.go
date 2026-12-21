@@ -215,12 +215,7 @@ func TestAHeldPassLeavesLoadBalancerReadyAtTheGenerationItDescribes(t *testing.T
 	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.Endpoint.LoadBalancer.LoadBalancerSourceRanges = []lodiav1alpha1.CIDR{"198.51.100.0/24"}
 	})
-	lagging := unpaused(func(_ client.ObjectKey, obj client.Object) {
-		if cached, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-			meta.RemoveStatusCondition(&cached.Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady)
-		}
-	})
-	passOf(t, operatorAt(lagging, next), cp)
+	passOf(t, operatorAt(unpaused(), next), cp)
 	if svc := getService(t, cp); len(svc.Spec.LoadBalancerSourceRanges) != 0 {
 		t.Fatalf("a held pass applied the source ranges %v", svc.Spec.LoadBalancerSourceRanges)
 	}
@@ -232,7 +227,7 @@ func TestAHeldPassLeavesLoadBalancerReadyAtTheGenerationItDescribes(t *testing.T
 	if err := k8s.Delete(t.Context(), getService(t, cp)); err != nil {
 		t.Fatal(err)
 	}
-	passOf(t, operatorAt(lagging, next), cp)
+	passOf(t, operatorAt(unpaused(), next), cp)
 	if svc := getService(t, cp); !slices.Equal(svc.Spec.LoadBalancerSourceRanges, []string{"198.51.100.0/24"}) {
 		t.Fatalf("a held pass wrote the missing Service with the source ranges %v", svc.Spec.LoadBalancerSourceRanges)
 	}

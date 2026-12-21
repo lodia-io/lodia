@@ -42,11 +42,16 @@ func (s *server) List(context.Context, client.ObjectList, ...client.ListOption) 
 }
 
 func at(version string) *lodiav1alpha1.ControlPlane {
-	return &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", UID: uid, ResourceVersion: version}}
+	return &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", UID: uid, ResourceVersion: version, Finalizers: []string{"test.lodia.io/keep"}}}
 }
 
 func deleting(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	cp.DeletionTimestamp = new(metav1.Now())
+	return cp
+}
+
+func bare(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	cp.Finalizers = nil
 	return cp
 }
 
@@ -55,90 +60,89 @@ func ofAnother(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	return cp
 }
 
-func TestACopyComesFromTheCacheOnceItHoldsTheControllersLastWrite(t *testing.T) {
+func TestTheCachedCopyIsUsableOnceItHoldsTheControllersLastWrite(t *testing.T) {
 	conflict := apierrors.NewConflict(controlPlanes, "dev", errors.New("the object has been modified"))
 	invalid := apierrors.NewInvalid(schema.GroupKind{Group: "lodia.io", Kind: "ControlPlane"}, "dev", field.ErrorList{field.Invalid(field.NewPath("status", "conditions"), "x", "refused")})
 	for _, c := range []struct {
 		name   string
 		writes func(w *consistency.Writes)
 		cached *lodiav1alpha1.ControlPlane
-		want   string
+		reads  int
+		usable bool
 	}{
-		{"no record", func(*consistency.Writes) {}, at("10"), "live"},
-		{"a record of a predecessor of the name", func(w *consistency.Writes) { w.Wrote(ofAnother(at("11")), nil) }, at("11"), "live"},
-		{"a write that the cache holds", func(w *consistency.Writes) { w.Wrote(at("11"), nil) }, at("11"), "cached"},
-		{"a write that the cache holds with a later one", func(w *consistency.Writes) { w.Wrote(at("10"), nil) }, at("11"), "cached"},
-		{"a write that the cache is behind", func(w *consistency.Writes) { w.Wrote(at("11"), nil) }, at("10"), "none"},
-		{"a locked write that conflicted on the cached version", func(w *consistency.Writes) { w.Wrote(at("11"), conflict) }, at("11"), "none"},
-		{"a locked write that conflicted on an earlier version", func(w *consistency.Writes) { w.Wrote(at("11"), conflict) }, at("12"), "cached"},
-		{"an unlocked write that conflicted", func(w *consistency.Writes) { w.Wrote(at("11"), nil); w.Wrote(at(""), conflict) }, at("11"), "cached"},
-		{"a refused write", func(w *consistency.Writes) { w.Wrote(at("11"), nil); w.Wrote(at(""), invalid) }, at("11"), "cached"},
+		{"no record", func(*consistency.Writes) {}, at("12"), 1, true},
+		{"no record and a cache behind the API server", func(*consistency.Writes) {}, at("11"), 1, false},
+		{"a record of a predecessor of the name", func(w *consistency.Writes) { w.Wrote(ofAnother(at("11")), nil) }, at("11"), 1, false},
+		{"a write that the cache holds", func(w *consistency.Writes) { w.Wrote(at("11"), nil) }, at("11"), 0, true},
+		{"a write that the cache holds with a later one", func(w *consistency.Writes) { w.Wrote(at("10"), nil) }, at("11"), 0, true},
+		{"a write that the cache is behind", func(w *consistency.Writes) { w.Wrote(at("11"), nil) }, at("10"), 0, false},
+		{"a locked write that conflicted on the cached version", func(w *consistency.Writes) { w.Wrote(at("11"), conflict) }, at("11"), 0, false},
+		{"a locked write that conflicted on an earlier version", func(w *consistency.Writes) { w.Wrote(at("11"), conflict) }, at("12"), 0, true},
+		{"an unlocked write that conflicted", func(w *consistency.Writes) { w.Wrote(at("11"), nil); w.Wrote(at(""), conflict) }, at("11"), 0, true},
+		{"a refused write", func(w *consistency.Writes) { w.Wrote(at("11"), nil); w.Wrote(at(""), invalid) }, at("11"), 0, true},
 		{"a write that the API server failed", func(w *consistency.Writes) {
 			w.Wrote(at("11"), nil)
 			w.Wrote(at(""), apierrors.NewServiceUnavailable("etcdserver: request timed out"))
-		}, at("11"), "live"},
-		{"a write whose answer is lost", func(w *consistency.Writes) { w.Wrote(at("11"), nil); w.Wrote(at(""), context.DeadlineExceeded) }, at("11"), "live"},
+		}, at("11"), 1, false},
+		{"a write whose answer is lost", func(w *consistency.Writes) { w.Wrote(at("11"), nil); w.Wrote(at(""), context.DeadlineExceeded) }, at("11"), 1, false},
 		{"a name that the cache no longer held", func(w *consistency.Writes) {
 			w.Wrote(at("11"), nil)
 			w.Forget(types.NamespacedName{Namespace: "team-a", Name: "dev"})
-		}, at("11"), "live"},
-		{"an object being deleted", func(w *consistency.Writes) { w.Wrote(at("11"), nil) }, deleting(at("11")), "live"},
-		{"a cached version that does not parse", func(w *consistency.Writes) { w.Wrote(at("11"), nil) }, at("x11"), "live"},
+		}, at("11"), 1, false},
+		{"an object being deleted", func(w *consistency.Writes) { w.Wrote(at("11"), nil) }, deleting(at("11")), 1, true},
+		{"an object without a finalizer", func(w *consistency.Writes) { w.Wrote(at("11"), nil) }, bare(at("11")), 1, true},
+		{"an object without a finalizer behind the write", func(w *consistency.Writes) { w.Wrote(at("11"), nil) }, bare(at("10")), 1, false},
+		{"a cached version that does not parse", func(w *consistency.Writes) { w.Wrote(at("11"), nil) }, at("x11"), 0, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := &server{stored: at("12")}
 			w := &consistency.Writes{}
 			c.writes(w)
-			got, err := w.Copy(t.Context(), s, c.cached)
+			usable, err := w.Usable(t.Context(), s, c.cached)
 			if err != nil {
 				t.Fatal(err)
 			}
-			switch c.want {
-			case "live":
-				if s.reads != 1 || got == nil || got.ResourceVersion != "12" {
-					t.Errorf("%d reads gave %+v, want one read of the API server's copy at 12", s.reads, got)
-				}
-			case "cached":
-				if s.reads != 0 || got != c.cached {
-					t.Errorf("%d reads gave %+v, want the cached copy and no read", s.reads, got)
-				}
-			default:
-				if s.reads != 0 || got != nil {
-					t.Errorf("%d reads gave %+v, want no copy and no read", s.reads, got)
-				}
+			if usable != c.usable || s.reads != c.reads {
+				t.Errorf("usable %t after %d reads, want %t after %d", usable, s.reads, c.usable, c.reads)
 			}
 		})
 	}
 }
 
-func TestALiveCopyIsRecorded(t *testing.T) {
+func TestALiveVersionIsRecorded(t *testing.T) {
 	s := &server{stored: at("12")}
 	w := &consistency.Writes{}
-	if _, err := w.Copy(t.Context(), s, at("10")); err != nil {
-		t.Fatal(err)
+	for _, version := range []string{"10", "11"} {
+		if usable, err := w.Usable(t.Context(), s, at(version)); err != nil || usable {
+			t.Errorf("a cached copy at %s, older than the live one, gave %t, %v, want false", version, usable, err)
+		}
 	}
-	if got, err := w.Copy(t.Context(), s, at("11")); err != nil || got != nil {
-		t.Errorf("a cached copy older than the live one gave %+v, %v, want none", got, err)
-	}
-	cached := at("12")
-	if got, err := w.Copy(t.Context(), s, cached); err != nil || got != cached {
-		t.Errorf("a cached copy at the live one gave %+v, %v, want the cached copy", got, err)
+	if usable, err := w.Usable(t.Context(), s, at("12")); err != nil || !usable {
+		t.Errorf("a cached copy at the live one gave %t, %v, want true", usable, err)
 	}
 	if s.reads != 1 {
 		t.Errorf("%d reads, want the first alone", s.reads)
 	}
 }
 
-func TestACopyOfANameThatAnotherUIDHoldsFails(t *testing.T) {
-	w := &consistency.Writes{}
-	if got, err := w.Copy(t.Context(), &server{stored: ofAnother(at("12"))}, at("10")); err == nil || got != nil {
-		t.Errorf("a copy of a predecessor whose name has a successor gave %+v, %v, want an error", got, err)
+func TestANameThatAnotherUIDHoldsFails(t *testing.T) {
+	for name, writes := range map[string]func(w *consistency.Writes){
+		"without a record":                  func(*consistency.Writes) {},
+		"a predecessor without a finalizer": func(w *consistency.Writes) { w.Wrote(at("11"), nil) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := &consistency.Writes{}
+			writes(w)
+			if usable, err := w.Usable(t.Context(), &server{stored: ofAnother(at("12"))}, bare(at("11"))); err == nil || usable {
+				t.Errorf("a predecessor whose name has a successor gave %t, %v, want an error", usable, err)
+			}
+		})
 	}
 }
 
-func TestACopyOfANameTheAPIServerNoLongerHasFails(t *testing.T) {
+func TestANameTheAPIServerNoLongerHasFails(t *testing.T) {
 	w := &consistency.Writes{}
-	if got, err := w.Copy(t.Context(), &server{}, at("10")); !apierrors.IsNotFound(err) || got != nil {
-		t.Errorf("a copy of a deleted ControlPlane gave %+v, %v, want NotFound", got, err)
+	if usable, err := w.Usable(t.Context(), &server{}, at("10")); !apierrors.IsNotFound(err) || usable {
+		t.Errorf("a deleted ControlPlane gave %t, %v, want NotFound", usable, err)
 	}
 }

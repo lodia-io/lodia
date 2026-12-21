@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/lifecycle"
 	"go.lodia.io/lodia/internal/testenv"
 	"go.lodia.io/lodia/internal/versions"
@@ -466,7 +467,12 @@ func TestAStaleCacheNeverRevokesAGrantOrASlot(t *testing.T) {
 func TestASlotPassThatCannotFinishWritesNothingAndFreesTheFence(t *testing.T) {
 	injected := errors.New("injected: the API server did not answer")
 	cp := fleetTenant(t, "edges")
-	r := fleetReconciler(synced(quiet), quiet, later, 1)
+	checked := interceptor.NewClient(quiet, interceptor.Funcs{
+		Get: func(_ context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			return c.Get(context.Background(), key, obj, opts...)
+		},
+	})
+	r := fleetReconciler(synced(quiet), checked, later, 1)
 
 	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
@@ -642,6 +648,7 @@ func TestARecountOnAStaleCacheKeepsTheQueuePlace(t *testing.T) {
 	seedLifecycle(t, z, otherRevision, lodiav1alpha1.ReasonFleetLimit, &waitingSince, nil)
 	stale := getQuiet(t, z)
 	idle(z.Namespace)(stale)
+	stale.ResourceVersion = earlier(t, stale)
 	var served atomic.Bool
 	cache := interceptor.NewClient(cacheShowing(idle(x.Namespace)), interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -652,7 +659,11 @@ func TestARecountOnAStaleCacheKeepsTheQueuePlace(t *testing.T) {
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
-	mustPass(t, fleetReconciler(cache, quiet, later, 1), z)
+	r := fleetReconciler(cache, quiet, later, 1)
+	if result := mustPass(t, r, z); result.RequeueAfter != consistency.Stale {
+		t.Errorf("a pass on a cache behind the API server returned %+v, want a requeue after %s", result, consistency.Stale)
+	}
+	mustPass(t, r, z)
 	if after := expectMaintenance(t, z, lodiav1alpha1.ReasonFleetLimit, otherRevision); !after.Status.Target.ScheduleTime.Time.Equal(waitingSince) {
 		t.Errorf("a recount the API server refused left scheduleTime %v, want %s kept", after.Status.Target.ScheduleTime, waitingSince)
 	}

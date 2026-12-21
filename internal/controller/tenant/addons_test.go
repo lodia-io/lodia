@@ -74,8 +74,10 @@ func pass(t *testing.T, cp, cached *lodiav1alpha1.ControlPlane, dial dialFunc, f
 
 func paused(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) }
 
+func kept(cp *lodiav1alpha1.ControlPlane) { cp.Finalizers = []string{"test.lodia.io/keep"} }
+
 func TestAPassOnACacheBehindTenantsLastWriteSendsNoRequest(t *testing.T) {
-	cp := controlPlane(t, "tenant-cache-behind", paused)
+	cp := controlPlane(t, "tenant-cache-behind", paused, kept)
 	refresh(t, cp)
 	behind := cp.DeepCopy()
 	behind.Spec.Paused = new(false)
@@ -330,6 +332,11 @@ func TestEveryPathThatAppliesStatusKeepsTheAddons(t *testing.T) {
 			conditionAt(lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer, cp.Generation),
 		}})
 		made, err := pass(t, cp, stale, unreachable, nil)
+		if err != nil || len(made) != 0 {
+			t.Fatalf("a pass on the older cache returned %v after applying %+v, want nothing applied", err, made)
+		}
+		refresh(t, cp)
+		made, err = pass(t, cp, cp.DeepCopy(), unreachable, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

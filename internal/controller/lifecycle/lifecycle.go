@@ -117,26 +117,26 @@ func (r *Reconciler) controlPlanesOn(ctx context.Context, class client.Object) [
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	cached := &lodiav1alpha1.ControlPlane{}
-	if err := r.Get(ctx, req.NamespacedName, cached); err != nil {
+	cp := &lodiav1alpha1.ControlPlane{}
+	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.written.Forget(req.NamespacedName)
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	current, err := r.written.Copy(ctx, r.Reader, cached)
+	usable, err := r.written.Usable(ctx, r.Reader, cp)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if current == nil {
+	if !usable {
 		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
-	gathered, err := r.gather(ctx, current, r.Client)
+	gathered, err := r.gather(ctx, cp, r.Client)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	d := decide(gathered)
-	if d.createBackup == "" && !d.differs(current) {
+	if d.createBackup == "" && !d.differs(cp) {
 		return ctrl.Result{RequeueAfter: d.requeue}, nil
 	}
 	fenced := d.takesSlot
@@ -150,7 +150,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if r.slots.Cached() {
 			fleet = r.Client
 		}
-		if gathered, err = r.gather(ctx, current, fleet); err != nil {
+		if gathered, err = r.gather(ctx, cp, fleet); err != nil {
 			return ctrl.Result{}, err
 		}
 		d = decide(gathered)
@@ -158,11 +158,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	var lock string
 	if d.movesMinor {
 		// An edit made since makes the write conflict. The next pass decides at its generation, and has it rehearsed first.
-		lock = current.ResourceVersion
+		lock = cp.ResourceVersion
 	}
-	version, err := (statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}).ApplyVersion(ctx, current, d.status, d.fieldsDiffer(current), lock)
+	version, err := (statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}).ApplyVersion(ctx, cp, d.status, d.fieldsDiffer(cp), lock)
 	if fenced && d.takesSlot {
-		written := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: current.Namespace, Name: current.Name, ResourceVersion: version}}
+		written := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name, ResourceVersion: version}}
 		err = r.slots.Wrote(ctx, r.Client, written, err)
 	}
 	if err != nil {
@@ -170,8 +170,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if d.createBackup != "" {
 		err := client.IgnoreAlreadyExists(r.Create(ctx, &lodiav1alpha1.Backup{
-			ObjectMeta: metav1.ObjectMeta{Name: d.createBackup, Namespace: current.Namespace},
-			Spec:       lodiav1alpha1.BackupSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: current.Name}},
+			ObjectMeta: metav1.ObjectMeta{Name: d.createBackup, Namespace: cp.Namespace},
+			Spec:       lodiav1alpha1.BackupSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: cp.Name}},
 		}))
 		if err != nil {
 			return ctrl.Result{}, err

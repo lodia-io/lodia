@@ -46,6 +46,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid"
@@ -970,6 +971,7 @@ func TestARestoreCheckThatCannotRunKeepsTheStatusTheCacheLacks(t *testing.T) {
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
+	reconciler := &datastore.Reconciler{Client: stale, Reader: apiReader, Druid: newDruid(), Places: &rehearsal.Places{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
 	for _, c := range []struct {
 		name            string
 		check           func()
@@ -984,7 +986,6 @@ func TestARestoreCheckThatCannotRunKeepsTheStatusTheCacheLacks(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			c.check()
-			reconciler := &datastore.Reconciler{Client: stale, Reader: apiReader, Druid: newDruid(), Places: &rehearsal.Places{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
 			if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}}); err != nil {
 				t.Fatal(err)
 			}
@@ -1598,6 +1599,7 @@ func TestACompletedRestoreKeepsItsRecordWithoutAnEtcd(t *testing.T) {
 		before := r.controlPlane(t)
 		before.Status = *done.Status.DeepCopy()
 		before.Status.Restore = lodiav1alpha1.RestoreStatus{}
+		older(t, before)
 		stale := interceptor.NewClient(k8s, interceptor.Funcs{
 			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 				if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
@@ -1608,8 +1610,8 @@ func TestACompletedRestoreKeepsItsRecordWithoutAnEtcd(t *testing.T) {
 			},
 		})
 		reconciler := &datastore.Reconciler{Client: stale, Reader: apiReader, Druid: newDruid(), Places: &rehearsal.Places{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
-		if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}}); err != nil {
-			t.Fatal(err)
+		if result, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}}); err != nil || result.RequeueAfter != consistency.Stale {
+			t.Errorf("a deletion pass from a cache without status.restore returned %+v, %v, want a requeue after %s", result, err, consistency.Stale)
 		}
 		if err := kept(t, r, record, lodiav1alpha1.ReasonDeleting)(); err != nil {
 			t.Errorf("a deletion pass from a cache without status.restore: %v", err)
@@ -1694,6 +1696,13 @@ func TestAnEtcdCreatedAgainFromAStaleCacheNeedsNoBackup(t *testing.T) {
 		},
 	})
 	reconciler := &datastore.Reconciler{Client: stale, Reader: apiReader, Druid: newDruid(), Places: &rehearsal.Places{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, EtcdClient: dialRestored, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
+	if result, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}}); err != nil || result.RequeueAfter != consistency.Stale {
+		t.Fatalf("a pass from a cache without status.restore returned %+v, %v, want a requeue after %s", result, err, consistency.Stale)
+	}
+	if task := r.copyTask(t); task != nil {
+		t.Errorf("a pass from a cache without status.restore made EtcdCopyBackupsTask %s", task.Name)
+	}
+	reconciler.Client = unpaused(k8s)
 	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: r.ns, Name: restoredCP}}); err != nil {
 		t.Fatal(err)
 	}

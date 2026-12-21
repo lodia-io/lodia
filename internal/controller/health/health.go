@@ -140,11 +140,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
 	}
-	cp, err := r.written.Copy(ctx, r.Reader, cp)
+	usable, err := r.written.Usable(ctx, r.Reader, cp)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if cp == nil {
+	if !usable {
 		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	if meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionReachable) == nil || meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionControllersLeading) == nil {

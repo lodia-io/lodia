@@ -501,6 +501,7 @@ func TestASamplingPassThatChangesNothingWritesNothing(t *testing.T) {
 func TestAPassOnACacheBehindTheNodesLastWriteSendsNoRequest(t *testing.T) {
 	cp := tenantControlPlane(t)
 	pause(t, cp)
+	updateSpec(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Finalizers = []string{"test.lodia.io/keep"} })
 	behind := get(t, cp)
 	behind.Spec.Paused = new(false)
 	start := time.Now().Truncate(time.Second)
@@ -543,7 +544,15 @@ func TestAWriteOfStatusNodesWhoseAnswerIsLostIsReadLiveInTheNextPass(t *testing.
 	expectNodes(t, cp, nodesOf(3, 3, "v1.38.0"))
 	expectNotHeld(t, cp, silent(0, 3))
 	removeNode(t, "c")
-	pass(60 * time.Second)
+	renewNodeLease(t, "a", time.Now())
+	renewNodeLease(t, "b", time.Now())
+	now.SetTime(start.Add(60 * time.Second))
+	if result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil || result.RequeueAfter != consistency.Stale {
+		t.Errorf("the pass after a write whose answer was lost, on a cache without it, returned %+v, %v, want a requeue after %s", result, err, consistency.Stale)
+	}
+	expectNodes(t, cp, nodesOf(3, 3, "v1.38.0"))
+	r.Client = k8s
+	sample(t, r, cp)
 	expectNodes(t, cp, nodesOf(2, 2, "v1.38.0"))
 	expectNotHeld(t, cp, silent(0, 2))
 }

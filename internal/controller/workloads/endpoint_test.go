@@ -457,26 +457,22 @@ func TestAGrantedPassThatWritesTheAPIServersDeploymentForAMoveTakesItUpWhateverI
 	for _, c := range []struct {
 		name   string
 		before func(*testing.T, *lodiav1alpha1.ControlPlane)
-		reader func(*testing.T, *lodiav1alpha1.ControlPlane) client.Reader
+		cached func(*testing.T, *lodiav1alpha1.ControlPlane) func(client.ObjectKey, client.Object)
 		reason string
 	}{
 		{"AuthenticationInvalid, a JWT authenticator kube-apiserver refuses", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			update(t, cp, withJWT(oidc("user.nope == 'x'")))
-		}, func(*testing.T, *lodiav1alpha1.ControlPlane) client.Reader {
-			return apiReader
+		}, func(*testing.T, *lodiav1alpha1.ControlPlane) func(client.ObjectKey, client.Object) {
+			return func(client.ObjectKey, client.Object) {}
 		}, lodiav1alpha1.ReasonAuthenticationInvalid},
-		{"WaitingForTarget, the API server's report outside the table", func(*testing.T, *lodiav1alpha1.ControlPlane) {}, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) client.Reader {
+		{"WaitingForTarget, the API server's report outside the table", func(*testing.T, *lodiav1alpha1.ControlPlane) {}, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) func(client.ObjectKey, client.Object) {
 			d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-kube-apiserver"}}
 			byHand(t, d, func() { d.Spec.Template.Spec.Containers[0].Image = "registry.k8s.io/kube-apiserver:v1.33.2" })
-			return interceptor.NewClient(k8s, interceptor.Funcs{Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if err := cl.Get(ctx, key, obj, opts...); err != nil {
-					return err
+			return func(_ client.ObjectKey, obj client.Object) {
+				if cached, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
+					cached.Status.Components.APIServer.Version = "v1.33.2"
 				}
-				if live, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-					live.Status.Components.APIServer.Version = "v1.33.2"
-				}
-				return nil
-			}})
+			}
 		}, lodiav1alpha1.ReasonWaitingForTarget},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -484,8 +480,8 @@ func TestAGrantedPassThatWritesTheAPIServersDeploymentForAMoveTakesItUpWhateverI
 			before := reportsItsEndpoint(t, cp)
 			pause(t, cp)
 			c.before(t, cp)
-			r := operatorAt(unpaused(), revision)
-			r.Reader = movedFrom(before, c.reader(t, cp))
+			r := operatorAt(unpaused(c.cached(t, cp)), revision)
+			r.Reader = movedFrom(before, apiReader)
 			if err := heldPass(t, r, cp); err != nil && !apistatus.Refused(err) {
 				t.Fatal(err)
 			}

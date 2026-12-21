@@ -190,11 +190,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
 	}
-	cp, l, err := r.lock(ctx, cp)
+	l, err := r.lock(ctx, cp)
 	if err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if cp == nil {
+	if l == nil {
 		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	result, err := r.reconcile(ctx, cp, l)
@@ -289,36 +289,42 @@ type lock struct {
 	writes *latch
 }
 
-// lock returns no copy while the cache is behind the controller's own last write.
-func (r *Reconciler) lock(ctx context.Context, cached *lodiav1alpha1.ControlPlane) (*lodiav1alpha1.ControlPlane, *lock, error) {
-	key := client.ObjectKeyFromObject(cached)
-	// The latch before the copy: a record that replaces the one in it was then written after the restore that the latch tells.
+// lock returns none while the cache is behind the controller's own last write.
+func (r *Reconciler) lock(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*lock, error) {
+	key := client.ObjectKeyFromObject(cp)
+	// The latch before the base's read: a record that replaces the one read here was then written after the restore that the latch tells.
 	taken, latched := r.Latches.take(key)
-	cp, err := r.written.Copy(ctx, r.Reader, cached)
+	usable, err := r.written.Usable(ctx, r.Reader, cp)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read ControlPlane %s: %w", key.Name, err)
+		return nil, fmt.Errorf("read ControlPlane %s: %w", cp.Name, err)
 	}
-	if cp == nil {
-		return nil, nil, nil
+	if !usable {
+		return nil, nil
 	}
 	l := &lock{key: key, version: cp.ResourceVersion, record: cp.Status.MemberRestore}
 	if !latched || taken.uid != cp.UID {
-		return cp, l, nil
+		return l, nil
 	}
 	base := taken.base
 	if !taken.based {
-		base = cp.Status.MemberRestore
+		// Live, since the leader before may have written a record that the cache does not hold yet.
+		current, err := consistency.Live(ctx, r.Reader, cp)
+		if err != nil {
+			return nil, fmt.Errorf("read ControlPlane %s: %w", cp.Name, err)
+		}
+		base = current.Status.MemberRestore
 		r.Latches.setBase(key, taken, base)
 	}
 	record := taken.record(base)
 	// Any other record stays, since the roll for it serves this restore, too.
+	// A cached one older than the base is never written back: the lock is on the cached version, so the write conflicts.
 	switch {
 	case same(cp.Status.MemberRestore, base):
 		l.record, l.writes = record, &taken
 	case same(cp.Status.MemberRestore, record):
 		r.Latches.drop(key, taken)
 	}
-	return cp, l, nil
+	return l, nil
 }
 
 // memberRestored turns Ready into MemberRestored until the record was reported once and its roll is done.

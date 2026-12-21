@@ -132,11 +132,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
 		r.deliverTunnelClient(ctx, cp)
 	}
-	cp, err := r.written.Copy(ctx, r.Reader, cp)
+	usable, err := r.written.Usable(ctx, r.Reader, cp)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if cp == nil {
+	if !usable {
 		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	applied, available := previous(cp, lodiav1alpha1.ConditionAddonsApplied), previous(cp, lodiav1alpha1.ConditionAddonsAvailable)

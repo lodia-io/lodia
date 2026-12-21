@@ -27,15 +27,16 @@ Decided 2026-10-25.
 - **An operator for each tenant:** strong isolation, for one more pod a tenant.
   [Maintenance windows](upgrades-and-maintenance-windows.md) give most of it.
 - **controller-runtime's `EnableReadYourWritesConsistency` in place of the record below:** it keeps the client's own writes of every kind, and starts an informer for each ([consistency.go](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/client/consistency.go#L346-L382)).
-  And it knows neither a previous leader's writes nor that an object of the same name is new.
+  It knows neither a previous leader's writes nor a new object under the same name.
 
 ## Consequences
 
 - A tenant can be half ready for a while, and `status` says which half.
 - **A cache can be behind a controller's own last write, and behind that of the leader before it.**
-  So a controller keeps the version its last write left in each `ControlPlane`, and waits until the cache holds it.
+  So a controller keeps the version its last write left in each `ControlPlane`, and decides from the cache once it holds that version.
   Versions of one resource compare from Kubernetes v1.35, the oldest management cluster Lodia supports ([KEP-5504](https://github.com/kubernetes/enhancements/tree/3748c7b6ccfa4bc0e23fd5240897b7f2630a104e/keps/sig-api-machinery/5504-comparable-resource-version)).
-  Without a record of its UID, as after a start, and while it is being deleted, a pass reads it live, as does an unlocked status apply.
+  Without a record of the UID, as after a start, it takes the live version.
+  While the object is being deleted or has no finalizer, it checks the UID live.
 - **Every write of `status` wakes four of the six.**
   So a message holds nothing that differs from pass to pass, such as the time, and a pass that changes nothing writes nothing.
 - **The cache holds Lodia's own kinds, Gateways and their routes, and of the rest only what carries Lodia's label**, without the data of Secrets.

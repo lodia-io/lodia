@@ -192,14 +192,14 @@ func (r *NodesReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		r.forget(req.NamespacedName)
 		return ctrl.Result{}, nil
 	}
-	cp, err := r.written.Copy(ctx, r.Reader, cp)
+	usable, err := r.written.Usable(ctx, r.Reader, cp)
 	if err != nil {
 		logf.FromContext(ctx).Error(err, "read the ControlPlane")
 		r.unread(req.NamespacedName)
 		result, _ := r.again(now, false)
 		return result, nil
 	}
-	if cp == nil {
+	if !usable {
 		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	s := r.sampling(req.NamespacedName, cp.UID)

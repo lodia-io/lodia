@@ -253,6 +253,12 @@ func TestAWaitOnAStaleReadIsDecidedFromTheServer(t *testing.T) {
 	if err := pass(stale, k8s); err != nil {
 		t.Fatal(err)
 	}
+	if refresh(t, cp); cp.ResourceVersion != written {
+		t.Errorf("a pass on a read older than the server's wrote the ControlPlane: resourceVersion %s, then %s", written, cp.ResourceVersion)
+	}
+	if err := pass(cp.DeepCopy(), k8s); err != nil {
+		t.Fatal(err)
+	}
 	expectNow(t, cp, lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 	expectNow(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 }
@@ -385,9 +391,7 @@ func TestAPassTheTenantDoesNotAnswerKeepsARefusalAndAnotherOwnersObject(t *testi
 		setAddonsApplied(t, cp, metav1.ConditionFalse, reason, cp.Generation)
 		refresh(t, cp)
 		before := *condition(t, cp, lodiav1alpha1.ConditionAddonsApplied)
-		stale := cp.DeepCopy()
-		meta.SetStatusCondition(&stale.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionAddonsApplied, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonApplying, ObservedGeneration: cp.Generation})
-		r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: stale}, Reader: k8s, Secrets: k8s, Revision: revision, ApplyPeriod: time.Hour, Dial: unreachable}
+		r := &tenant.Reconciler{Client: snapshot{Client: k8s, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Revision: revision, ApplyPeriod: time.Hour, Dial: unreachable}
 		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil {
 			t.Fatalf("%s: a pass that could not reach the tenant succeeded", reason)
 		}

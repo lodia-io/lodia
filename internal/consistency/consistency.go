@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package consistency gives a pass the copy of its ControlPlane to decide from: the cache's, once that holds the controller's own last write
+// Package consistency says whether a pass may decide from the cache's copy of its ControlPlane: once that holds the controller's own last write
 // (docs/decisions/independent-controllers.md).
 package consistency
 
@@ -38,30 +38,35 @@ type write struct {
 	past bool
 }
 
-// Copy returns the copy that a pass on cached decides from, or nil while cached is older than the controller's last write.
-// Without a record of cached's UID, as after a start, and while cached is being deleted, it reads live.
-// The leader before may have written since, and a deleted predecessor's name may have a successor.
+// Usable says whether a pass may decide from cached: not while cached is older than the controller's last write.
+// Without a record of cached's UID, as after a start, the record takes the live version, which may be the leader before's.
+// While cached is being deleted or has no finalizer, it can vanish and its name pass to a successor unseen, so its UID is checked live.
 // reader must not be a cache.
-func (w *Writes) Copy(ctx context.Context, reader client.Reader, cached *lodiav1alpha1.ControlPlane) (*lodiav1alpha1.ControlPlane, error) {
+func (w *Writes) Usable(ctx context.Context, reader client.Reader, cached *lodiav1alpha1.ControlPlane) (bool, error) {
 	key := client.ObjectKeyFromObject(cached)
 	w.mu.Lock()
 	last, ok := w.last[key]
 	w.mu.Unlock()
-	if ok && last.uid == cached.UID && cached.DeletionTimestamp.IsZero() {
-		// A version that does not compare is read live.
-		if order, err := resourceversion.CompareResourceVersion(cached.ResourceVersion, last.version); err == nil {
-			if order < 0 || order == 0 && last.past {
-				return nil, nil
-			}
-			return cached, nil
+	switch {
+	case !ok || last.uid != cached.UID:
+		current, err := Live(ctx, reader, cached)
+		if err != nil {
+			return false, err
+		}
+		last = write{uid: current.UID, version: current.ResourceVersion}
+		w.set(key, last)
+	case !cached.DeletionTimestamp.IsZero() || len(cached.Finalizers) == 0:
+		if _, err := Live(ctx, reader, cached); err != nil {
+			return false, err
 		}
 	}
-	current, err := Live(ctx, reader, cached)
+	order, err := resourceversion.CompareResourceVersion(cached.ResourceVersion, last.version)
 	if err != nil {
-		return nil, err
+		// As Kubernetes' own controllers do, so that a version that does not compare blocks no pass
+		// (https://github.com/kubernetes/kubernetes/blob/v1.36.0/pkg/controller/util/consistency/consistency.go#L180-L184).
+		return true, nil
 	}
-	w.set(key, write{uid: current.UID, version: current.ResourceVersion})
-	return current, nil
+	return order > 0 || order == 0 && !last.past, nil
 }
 
 // Wrote takes the outcome of the controller's write of obj: err, and the resourceVersion in obj, the one that the write left or the one that it was locked on.

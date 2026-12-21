@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -188,6 +189,35 @@ func staleClient(behind *lodiav1alpha1.ControlPlane, applies *int) client.WithWa
 	})
 }
 
+func keepQuiet(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	keep := func(ctx context.Context, finalizers []string) error {
+		fresh := &lodiav1alpha1.ControlPlane{}
+		if err := quiet.Get(ctx, client.ObjectKeyFromObject(cp), fresh); err != nil {
+			return err
+		}
+		fresh.Finalizers = finalizers
+		return quiet.Update(ctx, fresh)
+	}
+	if err := keep(t.Context(), []string{"test.lodia.io/keep"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := keep(context.Background(), nil); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+func earlier(t *testing.T, cp *lodiav1alpha1.ControlPlane) string {
+	t.Helper()
+	version, err := strconv.ParseUint(cp.ResourceVersion, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strconv.FormatUint(version-1, 10)
+}
+
 func TestAStaleCacheCannotUndoLifecyclesOwnWrite(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -234,6 +264,7 @@ func TestAStaleCacheCannotUndoLifecyclesOwnWrite(t *testing.T) {
 			settled := getQuiet(t, cp)
 			behind := settled.DeepCopy()
 			c.behind(behind)
+			behind.ResourceVersion = earlier(t, settled)
 			applies := 0
 			if err := reconcileQuiet(t, staleClient(behind, &applies), quiet, later.Add(time.Hour), cp); err != nil {
 				t.Fatal(err)
@@ -250,25 +281,6 @@ func TestAStaleCacheCannotUndoLifecyclesOwnWrite(t *testing.T) {
 				t.Errorf("%d Backups after a pass on a stale cache, want %d", len(list.Items), c.backups)
 			}
 		})
-	}
-}
-
-func TestTheLiveDecisionReadsTheBackupOfItsOwnMinor(t *testing.T) {
-	cp := quietControlPlane(t)
-	seedQuiet(t, cp, "v1.37.6", lodiav1alpha1.UpgradeStepBackup, all("v1.37.6"), "")
-	createBackup(t, cp, lodiav1alpha1.PreUpgradeBackupName(cp.Name, "1.37", cp.UID), metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
-	behind := getQuiet(t, cp)
-	behind.Status.Target.Version = "v1.36.10"
-	applies := 0
-	if err := reconcileQuiet(t, staleClient(behind, &applies), quiet, later, cp); err != nil {
-		t.Fatal(err)
-	}
-	fresh := getQuiet(t, cp)
-	if fresh.Status.Target.Version != "v1.37.6" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepBackup {
-		t.Errorf("target %s, upgrade %+v: the Backup of the cached minor moved the live one", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade)
-	}
-	if err := quiet.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: preUpgrade(cp)}, &lodiav1alpha1.Backup{}); err != nil {
-		t.Errorf("the Backup of the live minor: %v", err)
 	}
 }
 
@@ -290,6 +302,10 @@ func TestAWriteThatMovesAMinorOnACacheBehindLifecyclesConditionsRecordsNoTransit
 	recorded := events.NewFakeRecorder(10)
 	applies := 0
 	r := &lifecycle.Reconciler{Client: staleClient(behind, &applies), Reader: quiet, Events: recorded, Clock: clocktesting.NewFakePassiveClock(later), Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}
+	if result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil || result.RequeueAfter != consistency.Stale || applies != 0 {
+		t.Fatalf("a pass on a cache behind Lifecycle's conditions returned %+v, %v after %d applies, want a requeue after %s and none", result, err, applies, consistency.Stale)
+	}
+	r.Client = quiet
 	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 		t.Fatal(err)
 	}
@@ -310,6 +326,7 @@ func TestAWriteThatMovesAMinorOnACacheBehindLifecyclesConditionsRecordsNoTransit
 
 func TestAPassOnACacheBehindLifecyclesLastWriteSendsNoRequest(t *testing.T) {
 	cp := quietControlPlane(t)
+	keepQuiet(t, cp)
 	seedQuiet(t, cp, "v1.37.6", lodiav1alpha1.UpgradeStepBackup, all("v1.37.6"), "")
 	createBackup(t, cp, preUpgrade(cp), metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	behind := getQuiet(t, cp)
@@ -361,6 +378,7 @@ func TestAPassThatChangesNothingMakesNoLiveReadAndNoWrite(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp := quietControlPlane(t)
+			keepQuiet(t, cp)
 			c.seed(cp)
 			r := &lifecycle.Reconciler{Client: quiet, Reader: quiet, Clock: clocktesting.NewFakePassiveClock(later), Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}
 			mustPass(t, r, cp)
@@ -640,7 +658,7 @@ func TestAFailureMidPassLosesNothing(t *testing.T) {
 		expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 		defer cancel()
 		cached := synced(quiet)
-		if err := reconcileAt(expired, cached, quiet, later, cp); err == nil {
+		if err := reconcileAt(expired, cached, cached, later, cp); err == nil {
 			t.Fatal("the create on a spent deadline returned no error")
 		}
 		if u := getQuiet(t, cp).Status.Kubernetes.Upgrade; u == (lodiav1alpha1.UpgradeStatus{}) || u.Step != lodiav1alpha1.UpgradeStepBackup {
