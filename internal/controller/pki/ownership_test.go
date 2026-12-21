@@ -27,6 +27,8 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/testenv"
 )
 
 func TestAPredecessorsSecretsAreNeitherReadNorWritten(t *testing.T) {
@@ -155,43 +157,21 @@ func TestASecretAnotherOwnerKeepsBlocksEveryWrite(t *testing.T) {
 	}
 }
 
-func TestAStaleCacheWritesNoOlderCAValidityBack(t *testing.T) {
-	other := []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "restore", UID: "8f0c6f2e-0d6e-4f4e-9e44-0d6a7c1b5a21", Controller: new(true)}}
-	for i, c := range []struct {
-		name  string
-		block func(t *testing.T, cp *lodiav1alpha1.ControlPlane)
-		apply func(client.Client) client.Client
-	}{
-		{"while another owner keeps a Secret", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			holdSecret(t, cp, "dev-front-proxy-client", other)
-		}, func(c client.Client) client.Client { return c }},
-		{"while a CA cannot be read", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			for name, s := range secretsOf(t, cp) {
-				if name == "dev-cakey-front-proxy" || name == "dev-front-proxy-ca" || s.Labels[lodiav1alpha1.EtcdCertificatesLabel] != "" {
-					deleteSecrets(t, cp, name)
-				}
-			}
-		}, func(c client.Client) client.Client { return failingApply{Client: c, secret: "dev-cakey-front-proxy"} }},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			r := newReconciler(time.Hour)
-			cp := controlPlane(t, fmt.Sprintf("pki-validity-stale-%d", i))
-			publishEndpoint(t, cp)
-			reconcile(t, r, cp)
-			expectCondition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable, metav1.ConditionTrue, lodiav1alpha1.ReasonValid)
-			stale := freshControlPlane(t, cp)
-			applyCondition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable, metav1.ConditionFalse, lodiav1alpha1.ReasonCAExpiring, "the API server's", cp.Generation)
-			c.block(t, cp)
-
-			r.Client = c.apply(snapshot{Client: controller, cp: stale})
-			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil && !strings.Contains(err.Error(), "refused the apply") {
-				t.Fatal(err)
-			}
-			expectCondition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable, metav1.ConditionFalse, lodiav1alpha1.ReasonCAExpiring)
-			if got := condition(t, cp, lodiav1alpha1.ConditionCertificatesReady); got.Reason == lodiav1alpha1.ReasonIssued {
-				t.Errorf("CertificatesReady stayed %s, so the pass wrote no status", got.Reason)
-			}
-		})
+func TestAPassOnACacheBehindPKIsLastWriteSendsNoRequest(t *testing.T) {
+	r := newReconciler(time.Hour)
+	cp := controlPlane(t, "pki-cache-behind")
+	publishEndpoint(t, cp)
+	behind := freshControlPlane(t, cp)
+	reconcileOnce(t, r, cp)
+	if written := freshControlPlane(t, cp); written.ResourceVersion == behind.ResourceVersion {
+		t.Fatal("the first pass wrote no status")
+	}
+	var requests testenv.Requests
+	server := k8s.(client.WithWatch)
+	r.Client, r.Reader = requests.Cache(server, behind), requests.Server(server)
+	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	if err != nil || result.RequeueAfter != consistency.Stale || requests.Sent() != 0 {
+		t.Errorf("a pass on a cache behind PKI's last write returned %+v, %v after %d requests, want a requeue after %s and none", result, err, requests.Sent(), consistency.Stale)
 	}
 }
 

@@ -870,6 +870,10 @@ func TestAWaitAtANewGenerationLeavesAHeldPassNoTrueToWriteThere(t *testing.T) {
 
 func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
 	cp, admin := heldTenant(t, "tenant-held-stale")
+	r := runningOperator()
+	if err := passWith(t, r, cp); err != nil {
+		t.Fatal(err)
+	}
 	setTarget(t, cp, "v1.38.9", revision)
 	refresh(t, cp)
 	stale := cp.DeepCopy()
@@ -877,7 +881,6 @@ func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
 	listed := inventoryOf(t, admin)
 	editByHand(t, admin, listed)
 	before := resourceVersions(t, admin, listed)
-	r := runningOperator()
 	r.Client = snapshot{Client: k8s, cp: stale}
 	if err := passWith(t, r, cp); err != nil {
 		t.Fatal(err)

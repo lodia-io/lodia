@@ -23,8 +23,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
-	"go.lodia.io/lodia/internal/live"
 	"go.lodia.io/lodia/internal/yamlsafe"
 )
 
@@ -120,6 +120,8 @@ type Writer struct {
 	Manager string
 	// Events records nothing when nil.
 	Events events.EventRecorder
+	// Writes records nothing when nil.
+	Writes *consistency.Writes
 }
 
 // Apply writes desired, which has to hold every field and condition that the manager owns, since an apply that leaves one out removes it.
@@ -149,16 +151,6 @@ func (w Writer) ApplyInto(ctx context.Context, cp *lodiav1alpha1.ControlPlane, d
 	return err
 }
 
-// Live is live.Object with a deadline of its own, so that a pass which has used up its time can still say why.
-func Live(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPlane) (*lodiav1alpha1.ControlPlane, error) {
-	ctx, cancel, err := ownDeadline(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer cancel()
-	return live.Object(ctx, reader, cp)
-}
-
 // write returns cp's conditions after it, nil where it wrote none, and the resourceVersion that it left.
 func (w Writer) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, desired lodiav1alpha1.ControlPlaneStatus, changed bool, resourceVersion string) ([]metav1.Condition, string, error) {
 	ctx, cancel, err := ownDeadline(ctx)
@@ -173,26 +165,24 @@ func (w Writer) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, desir
 	}
 	read := cp
 	if resourceVersion == "" {
-		conditionTypes := make([]string, 0, len(desired.Conditions))
-		for _, c := range desired.Conditions {
-			conditionTypes = append(conditionTypes, c.Type)
-		}
-		read = cp.DeepCopy()
 		// This fails for another UID, as while the cache holds a deleted predecessor.
 		// A metadata.uid in the apply would not stop the write, since a custom resource's status update takes the stored metadata
 		// (k8s.io/apiextensions-apiserver@v0.37.0 pkg/registry/customresource/status_strategy.go#L81).
-		if err := live.Conditions(ctx, w.Reader, read, conditionTypes...); err != nil {
+		current, err := consistency.Live(ctx, w.Reader, cp)
+		if err != nil {
 			return nil, "", err
+		}
+		read = cp.DeepCopy()
+		for _, c := range desired.Conditions {
+			meta.RemoveStatusCondition(&read.Status.Conditions, c.Type)
+			if held := meta.FindStatusCondition(current.Status.Conditions, c.Type); held != nil {
+				read.Status.Conditions = append(read.Status.Conditions, *held)
+			}
 		}
 	}
 	conditions := slices.Clone(desired.Conditions)
 	for i, c := range conditions {
 		conditions[i] = escaped(c)
-		// A writer tells its first pass from the cache, which can be behind its own last write.
-		first := FirstPass(cp, c.Type)
-		if held := meta.FindStatusCondition(read.Status.Conditions, c.Type); held != nil && !Differs(&first, c) && held.Reason != c.Reason {
-			conditions[i] = *held
-		}
 	}
 	all, applied, conditionsChanged, err := Merge(read.Status.Conditions, conditions...)
 	if err != nil {
@@ -211,6 +201,13 @@ func (w Writer) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, desir
 		metadata["resourceVersion"] = resourceVersion
 	}
 	version, err := w.apply(ctx, "ControlPlane", metadata, fields)
+	if w.Writes != nil {
+		written := &metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name, UID: cp.UID, ResourceVersion: version}
+		if err != nil {
+			written.ResourceVersion = resourceVersion
+		}
+		w.Writes.Wrote(written, err)
+	}
 	if err != nil {
 		return nil, "", err
 	}

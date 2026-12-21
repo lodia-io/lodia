@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/statusapply"
@@ -73,7 +74,8 @@ type Reconciler struct {
 	// MaxConcurrentRehearsals at 0 means that no minor step is rehearsed.
 	MaxConcurrentRehearsals int
 
-	slots fence.Fence
+	slots   fence.Fence
+	written consistency.Writes
 }
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
@@ -117,25 +119,26 @@ func (r *Reconciler) controlPlanesOn(ctx context.Context, class client.Object) [
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	cached := &lodiav1alpha1.ControlPlane{}
 	if err := r.Get(ctx, req.NamespacedName, cached); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.written.Forget(req.NamespacedName)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	gathered, err := r.gather(ctx, cached, r.Client)
+	current, err := r.written.Copy(ctx, r.Reader, cached)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if d := decide(gathered); d.createBackup == "" && !d.differs(cached) {
-		return ctrl.Result{RequeueAfter: d.requeue}, nil
+	if current == nil {
+		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
-	// Decided again from the API server's copy: the cache may be behind Lifecycle's own last write, which the pass would undo
-	// (docs/decisions/independent-controllers.md).
-	current, err := statusapply.Live(ctx, r.Reader, cached)
+	gathered, err := r.gather(ctx, current, r.Client)
 	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if gathered, err = r.gather(ctx, current, r.Client); err != nil {
 		return ctrl.Result{}, err
 	}
 	d := decide(gathered)
+	if d.createBackup == "" && !d.differs(current) {
+		return ctrl.Result{RequeueAfter: d.requeue}, nil
+	}
 	fenced := d.takesSlot
 	if fenced {
 		// Counted again under the fence, so that two passes never take one slot.
@@ -157,7 +160,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// An edit made since makes the write conflict. The next pass decides at its generation, and has it rehearsed first.
 		lock = current.ResourceVersion
 	}
-	version, err := (statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events}).ApplyVersion(ctx, current, d.status, d.fieldsDiffer(current), lock)
+	version, err := (statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}).ApplyVersion(ctx, current, d.status, d.fieldsDiffer(current), lock)
 	if fenced && d.takesSlot {
 		written := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: current.Namespace, Name: current.Name, ResourceVersion: version}}
 		err = r.slots.Wrote(ctx, r.Client, written, err)

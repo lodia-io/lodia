@@ -100,7 +100,7 @@ func (r *NodesReconciler) holdOrRelease(ctx context.Context, cp *lodiav1alpha1.C
 	if chosen.condition == nil {
 		return nil
 	}
-	return r.report(ctx, cp, s, s.status(cp), holdStatus(chosen, lease), *chosen.condition)
+	return r.report(ctx, cp, s.status(cp), holdStatus(chosen, lease), *chosen.condition)
 }
 
 func (r *NodesReconciler) readLease(ctx context.Context, t *tenant, s *sampling) (*leaderLease, error) {

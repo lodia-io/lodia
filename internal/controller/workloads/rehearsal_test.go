@@ -44,6 +44,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/egress"
@@ -777,6 +778,31 @@ func TestAVerdictKeepsItsReasonWhileTheCacheStillShowsTheCopy(t *testing.T) {
 		if c, _ := rehearsed(t, cp); c == nil || c.Reason != lodiav1alpha1.ReasonCopyFailed || !strings.HasSuffix(c.Message, "connection refused") || deletions != want {
 			t.Errorf("after pass %d past the deadline Rehearsed is %+v and the copy was deleted %d times, want the refusal in it and a deletion each pass", want, c, deletions)
 		}
+	}
+}
+
+func TestAPassOnACacheBehindTheRehearsalsLastWriteSendsNoRequest(t *testing.T) {
+	cp := controlPlaneForRehearsal(t)
+	pause(t, cp)
+	startRehearsal(t, cp)
+	behind := get(t, cp)
+	behind.Spec.Paused = new(false)
+	r := newRehearsal()
+	r.Client = unpaused()
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+		t.Fatal(err)
+	}
+	if pod := copyOf(t, cp); pod != nil {
+		t.Cleanup(func() { _ = k8s.Delete(context.Background(), pod, client.GracePeriodSeconds(0)) })
+	}
+	if written := get(t, cp); written.ResourceVersion == behind.ResourceVersion {
+		t.Fatal("the first pass wrote no status")
+	}
+	var requests testenv.Requests
+	r.Client, r.Reader = requests.Cache(k8s, behind), requests.Server(k8s)
+	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	if err != nil || result.RequeueAfter != consistency.Stale || requests.Sent() != 0 {
+		t.Errorf("a pass on a cache behind the rehearsal's last write returned %+v, %v after %d requests, want a requeue after %s and none", result, err, requests.Sent(), consistency.Stale)
 	}
 }
 

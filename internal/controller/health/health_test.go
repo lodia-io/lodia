@@ -37,6 +37,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/health"
 	"go.lodia.io/lodia/internal/operator"
@@ -149,71 +150,6 @@ func TestReachableFollowsTheProbe(t *testing.T) {
 	}
 }
 
-type controlPlaneReads struct {
-	client.Reader
-	n atomic.Int32
-}
-
-func (r *controlPlaneReads) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if isControlPlane(obj) {
-		r.n.Add(1)
-	}
-	return r.Reader.Get(ctx, key, obj, opts...)
-}
-
-func TestReachableFollowsARecoveryAPeriodAfterAFailureTheCacheDoesNotHoldYet(t *testing.T) {
-	cp := controlPlane(t)
-	e := serve(t)
-	writeBundle(t, cp, e)
-	publish(t, cp, e)
-	testenv.Eventually(t, func() error {
-		return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered())
-	})
-	lagging, err := cache.New(healthRole, cache.Options{Scheme: k8s.Scheme(), NewInformer: testenv.Lagging(10 * time.Second), DefaultNamespaces: map[string]cache.Config{cp.Namespace: {}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- lagging.Start(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	})
-	if _, err := lagging.GetInformer(ctx, &lodiav1alpha1.ControlPlane{}); err != nil {
-		t.Fatal(err)
-	}
-	if !lagging.WaitForCacheSync(ctx) {
-		t.Fatal("the lagging cache did not sync")
-	}
-	cached, err := client.New(healthRole, client.Options{Scheme: k8s.Scheme(), Cache: &client.CacheOptions{Reader: lagging}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reads := &controlPlaneReads{Reader: k8s}
-	r := &health.Reconciler{Client: cached, Reader: reads, Secrets: k8s, FailureThreshold: 1, DialContext: dialService, Period: time.Hour, Timeout: time.Second}
-
-	e.code.Store(http.StatusServiceUnavailable)
-	reconcile(t, r, cp)
-	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "api: "+e.url+" answered 503"); err != nil {
-		t.Fatal(err)
-	}
-	e.code.Store(http.StatusOK)
-	reconcile(t, r, cp)
-	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
-		t.Fatalf("one period after the recovery: %v", err)
-	}
-
-	reconcile(t, r, cp)
-	reads.n.Store(0)
-	reconcile(t, r, cp)
-	if n := reads.n.Load(); n != 0 {
-		t.Errorf("a pass that follows one that wrote nothing read the ControlPlane live %d times", n)
-	}
-}
-
 func frozenCache(held *lodiav1alpha1.ControlPlane, lostAnswers int) client.WithWatch {
 	return interceptor.NewClient(k8s, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -233,32 +169,22 @@ func frozenCache(held *lodiav1alpha1.ControlPlane, lostAnswers int) client.WithW
 	})
 }
 
-func TestControllersLeadingFollowsARenewalAPeriodAfterALossTheCacheDoesNotHoldYet(t *testing.T) {
+func TestAPassOnACacheBehindHealthsLastWriteSendsNoRequest(t *testing.T) {
 	cp := controlPlane(t)
-	setAccess(t, cp)
-	writeKubeconfig(t, cp, tenantKubeconfig)
-	start := time.Now()
-	now := clocktesting.NewFakePassiveClock(start)
-	renew(t, contract.ControllerManagerLease, "cm_1", start)
-	renew(t, contract.SchedulerLease, "s_1", start)
-	r := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: 2 * time.Second, Clock: now}
+	pause(t, cp)
+	publish(t, cp, serve(t))
+	behind := get(t, cp)
+	behind.Spec.Paused = new(false)
+	r := &health.Reconciler{Client: unpaused(t, cp), Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: time.Second, Clock: clock.RealClock{}}
 	reconcile(t, r, cp)
-	const leadingMessage = "the leader Leases of kube-controller-manager and kube-scheduler are renewed"
-	if err := expectLeading(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonLeading, leadingMessage); err != nil {
-		t.Fatal(err)
+	if get(t, cp).ResourceVersion == behind.ResourceVersion {
+		t.Fatal("the first pass wrote no status")
 	}
-
-	r.Client = frozenCache(get(t, cp), 0)
-	removeLeases(t)
-	reconcile(t, r, cp)
-	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonControllerManagerNotLeading, "Lease kube-system/kube-controller-manager does not exist; Lease kube-system/kube-scheduler does not exist"); err != nil {
-		t.Fatal(err)
-	}
-	renew(t, contract.ControllerManagerLease, "cm_2", start)
-	renew(t, contract.SchedulerLease, "s_2", start)
-	reconcile(t, r, cp)
-	if err := expectLeading(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonLeading, leadingMessage); err != nil {
-		t.Errorf("one period after the renewal: %v", err)
+	var requests testenv.Requests
+	r.Client, r.Reader, r.Secrets = requests.Cache(k8s, behind), requests.Server(k8s), requests.Server(k8s)
+	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	if err != nil || result.RequeueAfter != consistency.Stale || requests.Sent() != 0 {
+		t.Errorf("a pass on a cache behind Health's last write returned %+v, %v after %d requests, want a requeue after %s and none", result, err, requests.Sent(), consistency.Stale)
 	}
 }
 
@@ -376,10 +302,6 @@ func TestAPassThatFailsAfterAFailedProbeCountsNoFailure(t *testing.T) {
 		read  string
 		fails func(client.ObjectKey, client.Object) bool
 	}{
-		{"the live Reachable", func(_ client.ObjectKey, obj client.Object) bool {
-			_, ok := obj.(*lodiav1alpha1.ControlPlane)
-			return ok
-		}},
 		{"Lodia's kubeconfig", func(key client.ObjectKey, _ client.Object) bool {
 			return key.Name == lodiav1alpha1.LodiaKubeconfigSecret.Name(cp.Name)
 		}},
@@ -412,6 +334,7 @@ func TestAPassThatFailsKeepsTheCountOfFailedProbes(t *testing.T) {
 	e := serve(t)
 	writeBundle(t, cp, e)
 	publish(t, cp, e)
+	setAccess(t, cp)
 	testenv.Eventually(t, func() error {
 		return expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered())
 	})
@@ -421,16 +344,17 @@ func TestAPassThatFailsKeepsTheCountOfFailedProbes(t *testing.T) {
 	injected := errors.New("injected")
 	probe.Reader = interceptor.NewClient(k8s, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
+			if key.Name == lodiav1alpha1.LodiaKubeconfigSecret.Name(cp.Name) {
 				return injected
 			}
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
+	probe.Secrets = probe.Reader
 	if _, err := probe.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !errors.Is(err, injected) {
-		t.Fatalf("a pass whose live read failed returned %v, want the read's error", err)
+		t.Fatalf("a pass whose read of Lodia's kubeconfig failed returned %v, want the read's error", err)
 	}
-	probe.Reader = k8s
+	probe.Reader, probe.Secrets = k8s, k8s
 	for range failureThreshold - 1 {
 		reconcile(t, probe, cp)
 	}
@@ -605,20 +529,6 @@ func TestAPassWhoseServiceHangsStillWaitsForAccessAndForgetsTheLeases(t *testing
 	writeKubeconfig(t, cp, tenantKubeconfig)
 	r.Client = unpaused(t, cp)
 	reconcile(t, r, cp)
-	injected := errors.New("injected: the API server did not answer")
-	r.Client = unpaused(t, cp)
-	r.Reader = interceptor.NewClient(k8s, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-				return injected
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-	})
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !errors.Is(err, injected) {
-		t.Errorf("a pass that keeps ControllersLeading while the Service hangs and cannot read it from the server returned %v, want the read's error", err)
-	}
-	r.Reader = k8s
 
 	hanging.Store(false)
 	now.SetTime(start.Add(26 * time.Second))
@@ -787,119 +697,6 @@ func TestAKeptConditionIsWrittenAtTheObjectsGeneration(t *testing.T) {
 		}
 		return expectLeading(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonLeading, leading)
 	})
-}
-
-func TestAKeptConditionIsDecidedFromTheServer(t *testing.T) {
-	cp := controlPlane(t)
-	e := serve(t)
-	writeBundle(t, cp, e)
-	publish(t, cp, e)
-	setAccess(t, cp)
-	testenv.Eventually(t, func() error {
-		return expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "waiting for PKI to write dev-lodia-kubeconfig")
-	})
-	writeKubeconfig(t, cp, tenantKubeconfig)
-	start := time.Now().Truncate(time.Second)
-	renew(t, contract.ControllerManagerLease, "dev-kube-controller-manager-7d9_1", start)
-	renew(t, contract.SchedulerLease, "dev-kube-scheduler-5c4_2", start)
-	const leading = "the leader Leases of kube-controller-manager and kube-scheduler are renewed"
-	now := clocktesting.NewFakePassiveClock(start)
-	r := &health.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: 10 * time.Second, Timeout: 2 * time.Second, Clock: now}
-	reconcile(t, r, cp)
-	if err := expectLeading(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonLeading, leading); err != nil {
-		t.Fatal(err)
-	}
-	e.code.Store(http.StatusServiceUnavailable)
-	for range failureThreshold {
-		reconcile(t, r, cp)
-	}
-	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "api: "+e.url+" answered 503"); err != nil {
-		t.Fatal(err)
-	}
-	if err := expectLeading(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonLeading, leading); err != nil {
-		t.Fatal(err)
-	}
-
-	pause(t, cp)
-	stale := get(t, cp)
-	pass := func(at *lodiav1alpha1.ControlPlane, reader client.Reader, mayWrite bool) error {
-		held := at.DeepCopy()
-		held.Spec.Paused = new(false)
-		holding := interceptor.NewClient(k8s, interceptor.Funcs{
-			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if plane, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-					held.DeepCopyInto(plane)
-					return nil
-				}
-				return c.Get(ctx, key, obj, opts...)
-			},
-		})
-		if !mayWrite {
-			holding = noControlPlaneWrite(t, holding)
-		}
-		r.Client = holding
-		r.Reader = reader
-		_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-		return err
-	}
-
-	e.code.Store(http.StatusOK)
-	now.SetTime(start.Add(26 * time.Second))
-	if err := pass(get(t, cp), k8s, true); err != nil {
-		t.Fatal(err)
-	}
-	renewed := start.UTC().Format(time.RFC3339)
-	notLeading := "Lease kube-system/kube-controller-manager of dev-kube-controller-manager-7d9_1 was last renewed " + renewed +
-		"; Lease kube-system/kube-scheduler of dev-kube-scheduler-5c4_2 was last renewed " + renewed
-	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
-		t.Fatal(err)
-	}
-	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonControllerManagerNotLeading, notLeading); err != nil {
-		t.Fatal(err)
-	}
-
-	unreachable, err := kubeconfigOf("https://127.0.0.1:1", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeKubeconfig(t, cp, unreachable)
-	injected := errors.New("injected: the API server did not answer")
-	failing := interceptor.NewClient(k8s, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-				return injected
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-	})
-	for _, kept := range []struct {
-		condition  string
-		code       int32
-		kubeconfig []byte
-	}{{lodiav1alpha1.ConditionControllersLeading, http.StatusOK, unreachable}, {lodiav1alpha1.ConditionReachable, http.StatusServiceUnavailable, tenantKubeconfig}} {
-		e.code.Store(kept.code)
-		writeKubeconfig(t, cp, kept.kubeconfig)
-		if err := pass(stale, failing, false); !errors.Is(err, injected) {
-			t.Errorf("a pass that keeps %s and cannot read it from the server returned %v, want the read's error", kept.condition, err)
-		}
-	}
-
-	hanging := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
-	t.Cleanup(hanging.Close)
-	timingOut, err := kubeconfigOf(hanging.URL, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeKubeconfig(t, cp, timingOut)
-	if err := pass(stale, k8s, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
-		t.Errorf("Reachable kept after a failed probe on a read without Health's last write: %v", err)
-	}
-	if err := expectLeading(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonControllerManagerNotLeading, notLeading); err != nil {
-		t.Errorf("ControllersLeading kept after a failed Lease read on a read without Health's last write: %v", err)
-	}
 }
 
 func TestControllersLeadingWaitsForAccessReadyAtAnyGeneration(t *testing.T) {

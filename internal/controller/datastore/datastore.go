@@ -44,10 +44,10 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/etcddruid"
-	"go.lodia.io/lodia/internal/live"
 	"go.lodia.io/lodia/internal/objectstore"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/rehearsal"
@@ -84,6 +84,8 @@ type Reconciler struct {
 	OperatorImage string
 	// Sample gives the size of the database that a rehearsal restores, if the etcd was sampled.
 	Sample func(key types.NamespacedName, uid types.UID) (EtcdSample, bool)
+
+	written consistency.Writes
 }
 
 type Store interface {
@@ -178,6 +180,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 		r.Druid.Forget(req.NamespacedName)
+		r.written.Forget(req.NamespacedName)
 		err := r.releaseCopy(ctx, req.Namespace, req.Name, r.goneController(ctx, req.Namespace, req.Name))
 		if errors.As(err, new(conflicted)) {
 			return ctrl.Result{RequeueAfter: time.Second}, nil
@@ -187,13 +190,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
 	}
-	l, err := r.lock(ctx, cp)
+	cp, l, err := r.lock(ctx, cp)
 	if err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	if cp == nil {
+		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
+	}
 	result, err := r.reconcile(ctx, cp, l)
 	if errors.As(err, new(conflicted)) {
-		return ctrl.Result{RequeueAfter: time.Second}, nil
+		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	return result, err
 }
@@ -214,7 +220,7 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		case apierrors.IsNotFound(err):
 			return ctrl.Result{}, nil
 		case apierrors.IsConflict(err):
-			return ctrl.Result{RequeueAfter: time.Second}, nil
+			return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 		case err != nil:
 			return ctrl.Result{}, err
 		}
@@ -272,10 +278,10 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 }
 
 // lock is what every status apply of a pass carries.
-// A write conflicts once another has landed since the read that decided it, a previous leader's included.
+// A write conflicts once another has landed since the copy that decided it, a previous leader's included.
 type lock struct {
 	key types.NamespacedName
-	// version is that of the pass's live read, or of its own last write.
+	// version is that of the pass's copy, or of its own last write.
 	version string
 	// record is status.memberRestore.
 	record lodiav1alpha1.MemberRestoreStatus
@@ -283,17 +289,21 @@ type lock struct {
 	writes *latch
 }
 
-func (r *Reconciler) lock(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*lock, error) {
-	key := client.ObjectKeyFromObject(cp)
-	// The latch before the read: a record that replaces the one read here was then written after the restore that the latch tells.
+// lock returns no copy while the cache is behind the controller's own last write.
+func (r *Reconciler) lock(ctx context.Context, cached *lodiav1alpha1.ControlPlane) (*lodiav1alpha1.ControlPlane, *lock, error) {
+	key := client.ObjectKeyFromObject(cached)
+	// The latch before the copy: a record that replaces the one in it was then written after the restore that the latch tells.
 	taken, latched := r.Latches.take(key)
-	version, err := live.Datastore(ctx, r.Reader, cp, lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ConditionBackupReady)
+	cp, err := r.written.Copy(ctx, r.Reader, cached)
 	if err != nil {
-		return nil, fmt.Errorf("read ControlPlane %s: %w", cp.Name, err)
+		return nil, nil, fmt.Errorf("read ControlPlane %s: %w", key.Name, err)
 	}
-	l := &lock{key: key, version: version, record: cp.Status.MemberRestore}
+	if cp == nil {
+		return nil, nil, nil
+	}
+	l := &lock{key: key, version: cp.ResourceVersion, record: cp.Status.MemberRestore}
 	if !latched || taken.uid != cp.UID {
-		return l, nil
+		return cp, l, nil
 	}
 	base := taken.base
 	if !taken.based {
@@ -308,7 +318,7 @@ func (r *Reconciler) lock(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (
 	case same(cp.Status.MemberRestore, record):
 		r.Latches.drop(key, taken)
 	}
-	return l, nil
+	return cp, l, nil
 }
 
 // memberRestored turns Ready into MemberRestored until the record was reported once and its roll is done.
@@ -327,7 +337,6 @@ func (r *Reconciler) memberRestored(cp *lodiav1alpha1.ControlPlane, l *lock, rea
 	return ready
 }
 
-// rolled needs the components as lock read them: the cache of a next leader can lack the reports of a roll that is done.
 func rolled(cp *lodiav1alpha1.ControlPlane, detectionTime metav1.Time) bool {
 	c := cp.Status.Components
 	if c == nil {
@@ -1076,7 +1085,9 @@ func (r *Reconciler) setFinalizer(ctx context.Context, cp *lodiav1alpha1.Control
 	} else {
 		controllerutil.RemoveFinalizer(cp, lodiav1alpha1.DatastoreFinalizer)
 	}
-	return r.Patch(ctx, cp, patch, client.FieldOwner(FieldManager))
+	err := r.Patch(ctx, cp, patch, client.FieldOwner(FieldManager))
+	r.written.Wrote(cp, err)
+	return err
 }
 
 func datastoreStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, rollout *etcddruid.Rollout, applied bool) lodiav1alpha1.DatastoreStatus {
@@ -1164,7 +1175,7 @@ func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlP
 	}
 	changed := !equality.Semantic.DeepEqual(cp.Status.Datastore, datastore) || cp.Status.Snapshots != snapshots || !equality.Semantic.DeepEqual(cp.Status.Restore, restore) || !equality.Semantic.DeepEqual(cp.Status.MemberRestore, l.record)
 	desired := lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{ready, backup}, Datastore: datastore, Snapshots: snapshots, Restore: restore, MemberRestore: l.record}
-	version, err := statusapply.Writer{Client: r.Client, Manager: FieldManager, Events: r.Events}.ApplyVersion(ctx, cp, desired, changed, l.version)
+	version, err := statusapply.Writer{Client: r.Client, Manager: FieldManager, Events: r.Events, Writes: &r.written}.ApplyVersion(ctx, cp, desired, changed, l.version)
 	if apierrors.IsConflict(err) {
 		return conflicted{err}
 	}

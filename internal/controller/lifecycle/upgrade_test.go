@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/lifecycle"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -307,6 +308,23 @@ func TestAWriteThatMovesAMinorOnACacheBehindLifecyclesConditionsRecordsNoTransit
 	}
 }
 
+func TestAPassOnACacheBehindLifecyclesLastWriteSendsNoRequest(t *testing.T) {
+	cp := quietControlPlane(t)
+	seedQuiet(t, cp, "v1.37.6", lodiav1alpha1.UpgradeStepBackup, all("v1.37.6"), "")
+	createBackup(t, cp, preUpgrade(cp), metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
+	behind := getQuiet(t, cp)
+	r := &lifecycle.Reconciler{Client: quiet, Reader: quiet, Clock: clocktesting.NewFakePassiveClock(later), Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}
+	mustPass(t, r, cp)
+	if written := getQuiet(t, cp); written.ResourceVersion == behind.ResourceVersion {
+		t.Fatalf("the pass that moves the minor wrote nothing: the upgrade is %+v", written.Status.Kubernetes.Upgrade)
+	}
+	var requests testenv.Requests
+	r.Client, r.Reader = requests.Cache(quiet, behind), requests.Server(quiet)
+	if result, err := passOf(t.Context(), r, cp); err != nil || result.RequeueAfter != consistency.Stale || requests.Sent() != 0 {
+		t.Errorf("a pass on a cache behind Lifecycle's last write returned %+v, %v after %d requests, want a requeue after %s and none", result, err, requests.Sent(), consistency.Stale)
+	}
+}
+
 func synced(c client.WithWatch) client.WithWatch {
 	return interceptor.NewClient(c, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -344,13 +362,12 @@ func TestAPassThatChangesNothingMakesNoLiveReadAndNoWrite(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			cp := quietControlPlane(t)
 			c.seed(cp)
-			quietPass(t, cp)
+			r := &lifecycle.Reconciler{Client: quiet, Reader: quiet, Clock: clocktesting.NewFakePassiveClock(later), Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}
+			mustPass(t, r, cp)
 			settled := getQuiet(t, cp)
 			reads, applies := 0, 0
-			written := staleClient(settled, &applies)
-			if err := reconcileQuiet(t, written, countingReader(&reads), later, cp); err != nil {
-				t.Fatal(err)
-			}
+			r.Client, r.Reader = staleClient(settled, &applies), countingReader(&reads)
+			mustPass(t, r, cp)
 			if reads != 0 || applies != 0 {
 				t.Errorf("a pass that changes nothing read live %d times and applied %d times", reads, applies)
 			}

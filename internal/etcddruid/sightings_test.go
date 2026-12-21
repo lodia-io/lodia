@@ -74,13 +74,12 @@ func TestASightingIsDroppedWithItsRunOrItsControlPlane(t *testing.T) {
 		}
 	}
 
-	unavailable := *r
-	unavailable.Client = interceptor.NewClient(withoutControlPlanes(t), interceptor.Funcs{
+	unavailable := &datastore.Reconciler{Client: interceptor.NewClient(withoutControlPlanes(t), interceptor.Funcs{
 		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
 			return apierrors.NewServiceUnavailable("the API server is unavailable")
 		},
-	})
-	if err := passOver(t, &unavailable, "prod"); !apierrors.IsServiceUnavailable(err) {
+	}), Reader: r.Reader, Druid: r.Druid, Clock: r.Clock, Latches: r.Latches}
+	if err := passOver(t, unavailable, "prod"); !apierrors.IsServiceUnavailable(err) {
 		t.Fatalf("a pass whose read fails returned %v", err)
 	}
 	if got := sighted(r); !slices.Equal(got, []string{"prod-etcd", "test-etcd"}) {

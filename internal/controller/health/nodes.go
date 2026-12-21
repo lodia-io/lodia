@@ -34,8 +34,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/jsonscan"
-	"go.lodia.io/lodia/internal/live"
 	"go.lodia.io/lodia/internal/statusapply"
 	"go.lodia.io/lodia/internal/tenantclient"
 )
@@ -89,7 +89,8 @@ type NodesReconciler struct {
 	samples map[types.NamespacedName]*sampling
 	clients *tenantclient.Clients
 	// counts is for Counts: a pass writes its sampling without mu.
-	counts map[types.NamespacedName]nodeCount
+	counts  map[types.NamespacedName]nodeCount
+	written consistency.Writes
 }
 
 type nodeCount struct {
@@ -119,8 +120,6 @@ type sampling struct {
 	count *nodeCount
 	// ranOut says that a read of this pass ran into its Timeout.
 	ranOut bool
-	// reread says that the last report had a change to write, as rereads of Reconciler does.
-	reread bool
 }
 
 // restart is for a pass without a list of the Leases, and while the last list of them or of the Nodes stopped at its bound.
@@ -180,6 +179,7 @@ func (r *NodesReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.forget(req.NamespacedName)
+			r.written.Forget(req.NamespacedName)
 			return ctrl.Result{}, nil
 		}
 		// No path returns an error, as again says.
@@ -191,6 +191,16 @@ func (r *NodesReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
 		r.forget(req.NamespacedName)
 		return ctrl.Result{}, nil
+	}
+	cp, err := r.written.Copy(ctx, r.Reader, cp)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "read the ControlPlane")
+		r.unread(req.NamespacedName)
+		result, _ := r.again(now, false)
+		return result, nil
+	}
+	if cp == nil {
+		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	s := r.sampling(req.NamespacedName, cp.UID)
 	if !s.due.IsZero() && r.SampleLag != nil {
@@ -233,13 +243,8 @@ func (r *NodesReconciler) within(ctx context.Context, s *sampling) (context.Cont
 func (r *NodesReconciler) sample(ctx context.Context, cp *lodiav1alpha1.ControlPlane, s *sampling, now time.Time) error {
 	key := client.ObjectKeyFromObject(cp)
 	if meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionControllerManagerHeld) == nil {
-		if err := live.Nodes(ctx, r.Reader, cp, lodiav1alpha1.ConditionControllerManagerHeld); err != nil {
+		if err := r.apply(ctx, cp, cp.Status.Nodes, cp.Status.Health, previous(cp, lodiav1alpha1.ConditionControllerManagerHeld)); err != nil {
 			return err
-		}
-		if meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionControllerManagerHeld) == nil {
-			if err := r.apply(ctx, cp, cp.Status.Nodes, cp.Status.Health, previous(cp, lodiav1alpha1.ConditionControllerManagerHeld)); err != nil {
-				return err
-			}
 		}
 	}
 	kubeconfig, waiting, err := lodiaKubeconfig(ctx, r.Secrets, r.Reader, cp)
@@ -250,7 +255,7 @@ func (r *NodesReconciler) sample(ctx context.Context, cp *lodiav1alpha1.ControlP
 	}
 	if waiting != "" {
 		s.restart()
-		return r.report(ctx, cp, s, s.status(cp), nil, *held(cp, lodiav1alpha1.ReasonWaitingForAccess, waiting))
+		return r.report(ctx, cp, s.status(cp), nil, *held(cp, lodiav1alpha1.ReasonWaitingForAccess, waiting))
 	}
 	tenant, err := r.tenant(key, kubeconfig)
 	if err != nil {
@@ -513,21 +518,14 @@ func kubeletVersion(reported string) *version.Version {
 	return v
 }
 
-func (r *NodesReconciler) report(ctx context.Context, cp *lodiav1alpha1.ControlPlane, s *sampling, nodes *lodiav1alpha1.NodesStatus, health *lodiav1alpha1.HealthStatus, c metav1.Condition) error {
-	if !s.reread && !changes(cp, nodes, health, c) {
+func (r *NodesReconciler) report(ctx context.Context, cp *lodiav1alpha1.ControlPlane, nodes *lodiav1alpha1.NodesStatus, health *lodiav1alpha1.HealthStatus, c metav1.Condition) error {
+	if !changes(cp, nodes, health, c) {
 		return nil
-	}
-	// The apply goes by name: from a cache that still holds a deleted ControlPlane it would put that one's nodes on its successor.
-	if err := live.Nodes(ctx, r.Reader, cp, lodiav1alpha1.ConditionControllerManagerHeld); err != nil {
-		return err
 	}
 	// Without a list of this run, what is stored: an apply that leaves it out removes it.
 	written := cp.Status.Nodes
 	if nodes != nil {
 		written = *nodes
-	}
-	if s.reread = changes(cp, &written, health, c); !s.reread {
-		return nil
 	}
 	return r.apply(ctx, cp, written, health, c)
 }
@@ -538,7 +536,7 @@ func changes(cp *lodiav1alpha1.ControlPlane, nodes *lodiav1alpha1.NodesStatus, h
 
 // apply needs every field each time: an apply that leaves one out removes it.
 func (r *NodesReconciler) apply(ctx context.Context, cp *lodiav1alpha1.ControlPlane, nodes lodiav1alpha1.NodesStatus, health *lodiav1alpha1.HealthStatus, c metav1.Condition) error {
-	if err := (statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: NodesFieldManager, Events: r.Events}).ApplyInto(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{c}, Nodes: nodes, Health: health}, true); err != nil {
+	if err := (statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: NodesFieldManager, Events: r.Events, Writes: &r.written}).ApplyInto(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{c}, Nodes: nodes, Health: health}, true); err != nil {
 		return err
 	}
 	cp.Status.Nodes, cp.Status.Health = nodes, health

@@ -205,27 +205,6 @@ func TestTheFirstPassIsNoEvent(t *testing.T) {
 	}
 }
 
-func TestAKeptFirstPassIsNoEvent(t *testing.T) {
-	cp := controlPlane(t, namespace(t))
-	if err := apply(t.Context(), cp, conditions(reported(lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable)), false); err != nil {
-		t.Fatal(err)
-	}
-	w, r := recording()
-	if err := w.Apply(t.Context(), cp, lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{statusapply.FirstPass(cp, lodiav1alpha1.ConditionAPIServerReady)}, ObservedGeneration: new(int64(1))}, true); err != nil {
-		t.Fatal(err)
-	}
-	got := stored(t, cp)
-	if ptr.Deref(got.Status.ObservedGeneration, 0) != 1 {
-		t.Fatalf("observedGeneration %d, want the apply made", ptr.Deref(got.Status.ObservedGeneration, 0))
-	}
-	if c := meta.FindStatusCondition(got.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady); c == nil || c.Reason != lodiav1alpha1.ReasonUnavailable {
-		t.Fatalf("APIServerReady is %+v, want Unavailable kept", c)
-	}
-	if len(r.events) != 0 {
-		t.Errorf("recorded %+v for a kept first pass", r.events)
-	}
-}
-
 func TestReadysReconcilingOverAnotherReasonIsAnEvent(t *testing.T) {
 	cp := controlPlane(t, namespace(t))
 	if err := apply(t.Context(), cp, conditions(reported(lodiav1alpha1.ConditionReady, metav1.ConditionUnknown, lodiav1alpha1.ReasonLatestGenerationNotObserved)), false); err != nil {

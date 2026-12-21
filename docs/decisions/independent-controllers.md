@@ -26,17 +26,16 @@ Decided 2026-10-25.
 - **One reconcile that runs every step in order:** a step that fails or hangs stops the rest, and the function grows without end.
 - **An operator for each tenant:** strong isolation, for one more pod a tenant.
   [Maintenance windows](upgrades-and-maintenance-windows.md) give most of it.
-- **controller-runtime's `EnableReadYourWritesConsistency` in place of the live reads below:** it starts an informer for every kind that is written ([consistency.go](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.2/pkg/client/consistency.go#L124-L143)).
-  And it knows only the client's own writes: not those of the leader before it, nor that an object of the same name is a new one.
+- **controller-runtime's `EnableReadYourWritesConsistency` in place of the record below:** it keeps the client's own writes of every kind, and starts an informer for each ([consistency.go](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/client/consistency.go#L346-L382)).
+  And it knows neither a previous leader's writes nor that an object of the same name is new.
 
 ## Consequences
 
 - A tenant can be half ready for a while, and `status` says which half.
 - **A cache can be behind a controller's own last write, and behind that of the leader before it.**
-  A controller that decides from its own status therefore reads it live at the start of a pass.
-  The same read shows whether the object is still the one that the cache holds, and not a new one of its name.
-  Every other write of the pass relies on that.
-  Lifecycle and Health read it live only before they write or keep something.
+  So a controller keeps the version its last write left in each `ControlPlane`, and waits until the cache holds it.
+  Versions of one resource compare from Kubernetes v1.35, the oldest management cluster Lodia supports ([KEP-5504](https://github.com/kubernetes/enhancements/tree/3748c7b6ccfa4bc0e23fd5240897b7f2630a104e/keps/sig-api-machinery/5504-comparable-resource-version)).
+  Without a record of its UID, as after a start, and while it is being deleted, a pass reads it live, as does an unlocked status apply.
 - **Every write of `status` wakes four of the six.**
   So a message holds nothing that differs from pass to pass, such as the time, and a pass that changes nothing writes nothing.
 - **The cache holds Lodia's own kinds, Gateways and their routes, and of the rest only what carries Lodia's label**, without the data of Secrets.
@@ -54,7 +53,7 @@ Decided 2026-10-25.
 
 - `internal/operator` — the manager, its cache and the controllers.
 - `api/v1alpha1/names.go`, `internal/contract` — the names that they share, those that an importer may rely on in the first.
-- `internal/live`, `internal/statusapply`, `internal/ownership` — the live reads, the writes of `status`, and whose an object is.
+- `internal/consistency`, `internal/statusapply`, `internal/ownership` — the record of each controller's writes, the writes of `status`, and whose an object is.
 - `internal/controller/writers_test.go` — one writer for each condition, and for each field that its run writes.
   Eight of the fields it never sees written, such as `nodes`.
 - `test/fleet/lag_test.go` — every controller on a cache whose `ControlPlane`s are a second behind.

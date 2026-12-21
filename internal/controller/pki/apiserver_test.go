@@ -563,28 +563,26 @@ func TestAccessReadyOnAStaleReadIsDecidedFromTheServer(t *testing.T) {
 	setAPIServerReady(t, cp)
 	read := fresh()
 	setAPIServer(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable)
-	stale := fresh()
-	pass := func(at *lodiav1alpha1.ControlPlane, reader client.Reader) error {
+	pass := func(reader client.Reader) error {
 		withRead := newReconciler(time.Hour)
-		withRead.Client, withRead.Reader, withRead.Dial = snapshot{Client: controller, cp: at}, reader, unreachable
+		withRead.Client, withRead.Reader = snapshot{Client: controller, cp: read}, reader
+		withRead.Dial = func(context.Context, string, string) (net.Conn, error) {
+			t.Error("the tenant was dialed on the cache's APIServerReady")
+			return nil, errors.New("not dialed")
+		}
 		_, err := withRead.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 		return err
 	}
 
-	if err := pass(read, apiReader); err == nil {
-		t.Fatal("a pass that could not reach the tenant succeeded")
-	}
-	expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding)
-
 	written := fresh().ResourceVersion
-	if err := pass(stale, failingRead{Reader: apiReader, read: "the ControlPlane"}); err == nil || err.Error() != "the API server is down" {
-		t.Errorf("a pass that cannot read AccessReady from the server returned %v, want the read's error", err)
+	if err := pass(failingRead{Reader: apiReader, read: "the ControlPlane"}); err == nil || err.Error() != "the API server is down" {
+		t.Errorf("a pass that cannot read the ControlPlane from the server returned %v, want the read's error", err)
 	}
 	if after := fresh().ResourceVersion; after != written {
-		t.Errorf("a pass that cannot read AccessReady from the server wrote the ControlPlane: resourceVersion %s, then %s", written, after)
+		t.Errorf("a pass that cannot read the ControlPlane from the server wrote it: resourceVersion %s, then %s", written, after)
 	}
 
-	if err := pass(stale, apiReader); err != nil {
+	if err := pass(apiReader); err != nil {
 		t.Fatal(err)
 	}
 	expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer)

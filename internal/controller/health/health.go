@@ -38,8 +38,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
-	"go.lodia.io/lodia/internal/live"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/statusapply"
@@ -80,12 +80,10 @@ type Reconciler struct {
 
 	mu       sync.Mutex
 	failures map[types.NamespacedName]int
-	// rereads holds the ControlPlanes whose last pass had a condition to write.
-	// The next reads live: a cache that lags that write still has the condition before it, and a pass that goes back to that one would write nothing.
-	rereads  map[types.NamespacedName]bool
 	renewals map[types.NamespacedName]map[string]renewal
 	clients  *tenantclient.Clients
 	restores *semaphore.Weighted
+	written  consistency.Writes
 }
 
 type prober struct {
@@ -134,18 +132,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.count(req.NamespacedName, false)
-			r.rereadNext(req.NamespacedName, false)
 			r.forget(req.NamespacedName)
+			r.written.Forget(req.NamespacedName)
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
 	}
-	if r.reread(req.NamespacedName) {
-		if err := live.Conditions(ctx, r.Reader, cp, lodiav1alpha1.ConditionReachable, lodiav1alpha1.ConditionControllersLeading); err != nil {
-			return ctrl.Result{}, err
-		}
+	cp, err := r.written.Copy(ctx, r.Reader, cp)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if cp == nil {
+		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	if meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionReachable) == nil || meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionControllersLeading) == nil {
 		if err := r.apply(ctx, cp, previous(cp, lodiav1alpha1.ConditionReachable), previous(cp, lodiav1alpha1.ConditionControllersLeading)); err != nil {
@@ -164,9 +164,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 	conditions := []metav1.Condition{ptr.Deref(reachable, previous(cp, lodiav1alpha1.ConditionReachable)), ptr.Deref(leading, previous(cp, lodiav1alpha1.ConditionControllersLeading))}
-	r.rereadNext(req.NamespacedName, slices.ContainsFunc(conditions, func(c metav1.Condition) bool {
-		return statusapply.Differs(meta.FindStatusCondition(cp.Status.Conditions, c.Type), c)
-	}))
 	if err := r.apply(ctx, cp, conditions...); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -200,9 +197,6 @@ func (r *Reconciler) reachable(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		return newCondition(cp, lodiav1alpha1.ConditionReachable, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, answer), "", nil
 	}
 	if r.failed(key)+1 < r.FailureThreshold {
-		if err := live.Conditions(ctx, r.Reader, cp, lodiav1alpha1.ConditionReachable); err != nil {
-			return nil, "", err
-		}
 		if previous := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionReachable); previous != nil && previous.Status == metav1.ConditionTrue {
 			return nil, reason, nil
 		}
@@ -367,7 +361,7 @@ func (r *Reconciler) leading(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 	}
 	// The Service that has just failed its probe is the address of every read below, and a tenant that hangs is to hold a worker for one Timeout alone.
 	if unanswered {
-		return nil, live.Conditions(ctx, r.Reader, cp, lodiav1alpha1.ConditionControllersLeading)
+		return nil, nil
 	}
 	tenant, err := r.tenant(key, kubeconfig)
 	if err != nil {
@@ -393,7 +387,7 @@ func (r *Reconciler) leading(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 		case err != nil:
 			// A tenant that does not answer is Reachable's to report.
 			logf.FromContext(ctx).Error(err, "read a leader Lease", "lease", l.name)
-			return nil, live.Conditions(ctx, r.Reader, cp, lodiav1alpha1.ConditionControllersLeading)
+			return nil, nil
 		case l.name == contract.ControllerManagerLease && ptr.Deref(lease.Spec.HolderIdentity, "") == contract.HoldHolderIdentity:
 			held = true
 		default:
@@ -900,25 +894,6 @@ func (r *Reconciler) failed(key types.NamespacedName) int {
 	return r.failures[key]
 }
 
-func (r *Reconciler) rereadNext(key types.NamespacedName, reread bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if !reread {
-		delete(r.rereads, key)
-		return
-	}
-	if r.rereads == nil {
-		r.rereads = map[types.NamespacedName]bool{}
-	}
-	r.rereads[key] = true
-}
-
-func (r *Reconciler) reread(key types.NamespacedName) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.rereads[key]
-}
-
 func endpoint(cp *lodiav1alpha1.ControlPlane) string {
 	if cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) {
 		return ""
@@ -946,5 +921,5 @@ func previous(cp *lodiav1alpha1.ControlPlane, conditionType string) metav1.Condi
 
 // apply needs both conditions each time: an apply that leaves one out removes it.
 func (r *Reconciler) apply(ctx context.Context, cp *lodiav1alpha1.ControlPlane, conditions ...metav1.Condition) error {
-	return statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events}.ApplyInto(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions}, false)
+	return statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}.ApplyInto(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions}, false)
 }

@@ -44,6 +44,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/egress"
@@ -1023,6 +1024,24 @@ func TestOutsideGatewayModeAPassReadsTheControlPlaneLiveOnceAndNothingOfTheGatew
 	}
 }
 
+func TestAPassOnACacheBehindWorkloadsLastWriteSendsNoRequest(t *testing.T) {
+	cp := running(t)
+	pause(t, cp)
+	behind := get(t, cp)
+	behind.Spec.Paused = new(false)
+	r := operatorAt(unpaused(), revision)
+	passOf(t, r, cp)
+	if written := get(t, cp); written.ResourceVersion == behind.ResourceVersion {
+		t.Fatal("the first pass wrote no status")
+	}
+	var requests testenv.Requests
+	r.Client, r.Reader = requests.Cache(k8s, behind), requests.Server(k8s)
+	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	if err != nil || result.RequeueAfter != consistency.Stale || requests.Sent() != 0 {
+		t.Errorf("a pass on a cache behind Workloads' last write returned %+v, %v after %d requests, want a requeue after %s and none", result, err, requests.Sent(), consistency.Stale)
+	}
+}
+
 func TestAnObjectAnotherControlPlaneKeepsHoldsEveryWorkload(t *testing.T) {
 	ns := namespace(t)
 	other := types.UID("8f0c6f2e-0d6e-4f4e-9e44-0d6a7c1b5a21")
@@ -1443,15 +1462,6 @@ func TestAWaitOnAStaleReadKeepsTheGenerationItsConditionNames(t *testing.T) {
 	})
 	pause(t, cp)
 	read := get(t, cp)
-	applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionDatastoreReady, map[string]any{"conditions": []any{map[string]any{
-		"type":               lodiav1alpha1.ConditionDatastoreReady,
-		"status":             string(metav1.ConditionFalse),
-		"reason":             lodiav1alpha1.ReasonUnavailable,
-		"message":            "set by the test",
-		"observedGeneration": read.Generation,
-		"lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
-	}}})
-	stale := get(t, cp)
 	pass := func(at *lodiav1alpha1.ControlPlane) {
 		t.Helper()
 		held := at.DeepCopy()
@@ -1474,6 +1484,17 @@ func TestAWaitOnAStaleReadKeepsTheGenerationItsConditionNames(t *testing.T) {
 	if err := expectAt(cp, read.Generation, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "every replica of kube-apiserver, kube-controller-manager and kube-scheduler is ready"); err != nil {
 		t.Fatal(err)
 	}
+	unavailable := metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonUnavailable, Message: "set by the test", ObservedGeneration: read.Generation, LastTransitionTime: metav1.Now()}
+	applyStatus(t, cp, "test/"+lodiav1alpha1.ConditionDatastoreReady, map[string]any{"conditions": []any{map[string]any{
+		"type":               unavailable.Type,
+		"status":             string(unavailable.Status),
+		"reason":             unavailable.Reason,
+		"message":            unavailable.Message,
+		"observedGeneration": unavailable.ObservedGeneration,
+		"lastTransitionTime": unavailable.LastTransitionTime.UTC().Format(time.RFC3339),
+	}}})
+	stale := read.DeepCopy()
+	meta.SetStatusCondition(&stale.Status.Conditions, unavailable)
 	setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 1, 1 })
 	pass(stale)
 	if err := expectAt(cp, read.Generation, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "kube-apiserver has 1 of 2 replicas ready"); err != nil {

@@ -32,7 +32,7 @@ func NewLatches() *Latches {
 type latch struct {
 	uid  types.UID
 	told lodiav1alpha1.MemberRestoreStatus
-	// based says that a pass has taken the latch. base is the record that it read live, which can be none.
+	// based says that a pass has taken the latch. base is the record in its copy of the ControlPlane, which can be none.
 	based bool
 	base  lodiav1alpha1.MemberRestoreStatus
 }

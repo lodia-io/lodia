@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/controller/tenant"
 	"go.lodia.io/lodia/internal/testenv"
@@ -72,6 +73,27 @@ func pass(t *testing.T, cp, cached *lodiav1alpha1.ControlPlane, dial dialFunc, f
 }
 
 func paused(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) }
+
+func TestAPassOnACacheBehindTenantsLastWriteSendsNoRequest(t *testing.T) {
+	cp := controlPlane(t, "tenant-cache-behind", paused)
+	refresh(t, cp)
+	behind := cp.DeepCopy()
+	behind.Spec.Paused = new(false)
+	r := &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, Revision: revision, ApplyPeriod: time.Hour, Dial: unreachable}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+		t.Fatal(err)
+	}
+	if refresh(t, cp); cp.ResourceVersion == behind.ResourceVersion {
+		t.Fatal("the first pass wrote no status")
+	}
+	var requests testenv.Requests
+	server := k8s.(client.WithWatch)
+	r.Client, r.Reader, r.Secrets = requests.Cache(server, behind), requests.Server(server), requests.Server(server)
+	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	if err != nil || result.RequeueAfter != consistency.Stale || requests.Sent() != 0 {
+		t.Errorf("a pass on a cache behind Tenant's last write returned %+v, %v after %d requests, want a requeue after %s and none", result, err, requests.Sent(), consistency.Stale)
+	}
+}
 
 func setAddons(t *testing.T, cp *lodiav1alpha1.ControlPlane, version string) {
 	t.Helper()

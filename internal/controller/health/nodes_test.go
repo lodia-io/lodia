@@ -5,7 +5,6 @@ package health_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -13,8 +12,6 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
-	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -37,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/health"
 	"go.lodia.io/lodia/internal/testenv"
@@ -208,27 +206,6 @@ func throughProxy(t *testing.T, intercept func(http.ResponseWriter, *http.Reques
 		t.Fatal(err)
 	}
 	return kubeconfig
-}
-
-func recordingApplies(c client.WithWatch) (client.WithWatch, func() []string) {
-	var mu sync.Mutex
-	var applied []string
-	return interceptor.NewClient(c, interceptor.Funcs{
-			SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-				raw, err := json.Marshal(obj)
-				if err != nil {
-					return err
-				}
-				mu.Lock()
-				applied = append(applied, string(raw))
-				mu.Unlock()
-				return c.SubResource(subResource).Apply(ctx, obj, opts...)
-			},
-		}), func() []string {
-			mu.Lock()
-			defer mu.Unlock()
-			return append([]string(nil), applied...)
-		}
 }
 
 func TestOnlyAReadyNodeOrARecentlyUnknownOneWithALeaseCounts(t *testing.T) {
@@ -521,48 +498,54 @@ func TestASamplingPassThatChangesNothingWritesNothing(t *testing.T) {
 	}
 }
 
-func TestStatusNodesFollowsANodeGoneAPeriodAfterAWriteTheCacheDoesNotHoldYet(t *testing.T) {
-	for _, c := range []struct {
-		name        string
-		lostAnswers int
-	}{{"a write the cache lags", 0}, {"a write whose answer was lost", 1}} {
-		t.Run(c.name, func(t *testing.T) {
-			cp := tenantControlPlane(t)
-			start := time.Now().Truncate(time.Second)
-			now := clocktesting.NewFakePassiveClock(start)
-			r := nodesReconciler(now)
-			joined(t, "a", corev1.ConditionTrue, start)
-			joined(t, "b", corev1.ConditionTrue, start)
-			sample(t, r, cp)
-			expectNodes(t, cp, nodesOf(2, 2, "v1.38.0"))
-			expectNotHeld(t, cp, silent(0, 2))
-
-			reads := &controlPlaneReads{Reader: k8s}
-			r.Client, r.Reader = frozenCache(get(t, cp), c.lostAnswers), reads
-			pass := func(at time.Duration) {
-				t.Helper()
-				renewNodeLease(t, "a", time.Now())
-				renewNodeLease(t, "b", time.Now())
-				now.SetTime(start.Add(at))
-				sample(t, r, cp)
-			}
-			joined(t, "c", corev1.ConditionTrue, start)
-			pass(30 * time.Second)
-			expectNodes(t, cp, nodesOf(3, 3, "v1.38.0"))
-			expectNotHeld(t, cp, silent(0, 3))
-			removeNode(t, "c")
-			pass(60 * time.Second)
-			expectNodes(t, cp, nodesOf(2, 2, "v1.38.0"))
-			expectNotHeld(t, cp, silent(0, 2))
-
-			pass(65 * time.Second)
-			reads.n.Store(0)
-			pass(70 * time.Second)
-			if n := reads.n.Load(); n != 0 {
-				t.Errorf("a pass that follows one that wrote nothing read the ControlPlane live %d times", n)
-			}
-		})
+func TestAPassOnACacheBehindTheNodesLastWriteSendsNoRequest(t *testing.T) {
+	cp := tenantControlPlane(t)
+	pause(t, cp)
+	behind := get(t, cp)
+	behind.Spec.Paused = new(false)
+	start := time.Now().Truncate(time.Second)
+	r := nodesReconciler(clocktesting.NewFakePassiveClock(start))
+	r.Client = unpaused(t, cp)
+	joined(t, "a", corev1.ConditionTrue, start)
+	sample(t, r, cp)
+	if get(t, cp).ResourceVersion == behind.ResourceVersion {
+		t.Fatal("the first pass wrote no status")
 	}
+	var requests testenv.Requests
+	r.Client, r.Reader, r.Secrets = requests.Cache(k8s, behind), requests.Server(k8s), requests.Server(k8s)
+	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	if err != nil || result.RequeueAfter != consistency.Stale || requests.Sent() != 0 {
+		t.Errorf("a pass on a cache behind the nodes' last write returned %+v, %v after %d requests, want a requeue after %s and none", result, err, requests.Sent(), consistency.Stale)
+	}
+}
+
+func TestAWriteOfStatusNodesWhoseAnswerIsLostIsReadLiveInTheNextPass(t *testing.T) {
+	cp := tenantControlPlane(t)
+	start := time.Now().Truncate(time.Second)
+	now := clocktesting.NewFakePassiveClock(start)
+	r := nodesReconciler(now)
+	joined(t, "a", corev1.ConditionTrue, start)
+	joined(t, "b", corev1.ConditionTrue, start)
+	sample(t, r, cp)
+	expectNodes(t, cp, nodesOf(2, 2, "v1.38.0"))
+	expectNotHeld(t, cp, silent(0, 2))
+
+	r.Client = frozenCache(get(t, cp), 1)
+	pass := func(at time.Duration) {
+		t.Helper()
+		renewNodeLease(t, "a", time.Now())
+		renewNodeLease(t, "b", time.Now())
+		now.SetTime(start.Add(at))
+		sample(t, r, cp)
+	}
+	joined(t, "c", corev1.ConditionTrue, start)
+	pass(30 * time.Second)
+	expectNodes(t, cp, nodesOf(3, 3, "v1.38.0"))
+	expectNotHeld(t, cp, silent(0, 3))
+	removeNode(t, "c")
+	pass(60 * time.Second)
+	expectNodes(t, cp, nodesOf(2, 2, "v1.38.0"))
+	expectNotHeld(t, cp, silent(0, 2))
 }
 
 func TestAWaitForAccessLeavesStatusNodesAndRestartsTheClock(t *testing.T) {
@@ -951,40 +934,6 @@ func TestAControlPlaneRecreatedUnderTheSameNameStartsAfresh(t *testing.T) {
 	sample(t, r, successor)
 	expectNodes(t, successor, nodesOf(3, 3, "v1.38.0"))
 	expectNotHeld(t, successor, silent(0, 3))
-}
-
-func TestAStaleCacheDoesNotPutReconcilingOverACondition(t *testing.T) {
-	cp := tenantControlPlane(t)
-	start := time.Now().Truncate(time.Second)
-	now := clocktesting.NewFakePassiveClock(start)
-	joined(t, "a", corev1.ConditionTrue, start)
-	joined(t, "b", corev1.ConditionTrue, start)
-	sample(t, nodesReconciler(now), cp)
-	expectNodes(t, cp, nodesOf(2, 2, "v1.38.0"))
-
-	stale := interceptor.NewClient(k8s, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if err := c.Get(ctx, key, obj, opts...); err != nil {
-				return err
-			}
-			if plane, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-				meta.RemoveStatusCondition(&plane.Status.Conditions, lodiav1alpha1.ConditionControllerManagerHeld)
-				plane.Status.Nodes = lodiav1alpha1.NodesStatus{}
-			}
-			return nil
-		},
-	})
-	recording, applied := recordingApplies(stale)
-	restarted := nodesReconciler(now)
-	restarted.Client = recording
-	sample(t, restarted, cp)
-	for _, a := range applied() {
-		if strings.Contains(a, lodiav1alpha1.ReasonReconciling) {
-			t.Errorf("a stale cache put %s over a condition the API server holds", a)
-		}
-	}
-	expectNotHeld(t, cp, silent(0, 2))
-	expectNodes(t, cp, nodesOf(2, 2, "v1.38.0"))
 }
 
 type kubeconfigOverride struct {

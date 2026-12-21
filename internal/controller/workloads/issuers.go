@@ -77,7 +77,7 @@ func rolledOutWhole(d *appsv1.Deployment) bool {
 }
 
 type issuerInputs struct {
-	// status is status.serviceAccount.issuers, read live.
+	// status is status.serviceAccount.issuers.
 	status []lodiav1alpha1.ServiceAccountIssuer
 	// stored is the API server's Deployment, read live, and nil while this ControlPlane controls none.
 	stored *appsv1.Deployment

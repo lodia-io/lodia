@@ -185,16 +185,20 @@ func TestAHeldTenantWhoseAPIServerReportsAMinorTheRevisionDoesNotRunRollsTheAPIS
 	})
 	setTargetAt(t, cp, version, previous)
 	recordRestore(t, cp, firstRestore)
-	r := operatorAt(unpaused(), revision)
-	r.Reader = reader
+	pass := func() {
+		t.Helper()
+		r := operatorAt(unpaused(), revision)
+		r.Reader = reader
+		passOf(t, r, cp)
+	}
 	at := firstRestore.UTC().Format(time.RFC3339)
-	passOf(t, r, cp)
+	pass()
 	if got := rollsOf(t, cp); got != at+" none none" {
 		t.Fatalf("the held pass left the templates carrying %s, want the API server's alone", got)
 	}
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
-	passOf(t, r, cp)
-	passOf(t, r, cp)
+	pass()
+	pass()
 	if got := rollsOf(t, cp); got != at+" none none" {
 		t.Errorf("once the API server rolled the templates carry %s, want the API server's alone", got)
 	}

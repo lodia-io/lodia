@@ -936,9 +936,11 @@ func TestAHeldPassDeletesThePodDisruptionBudgetsARemovedHighAvailabilityLeaves(t
 func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
 	cp := running(t)
 	grant(t, cp, next)
+	r := operatorAt(k8s, next)
+	passOf(t, r, cp)
 	settle(t, cp)
 	before := objectsOf(t, cp)
-	r := operatorAt(interceptor.NewClient(k8s, interceptor.Funcs{
+	r.Client = interceptor.NewClient(k8s, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if err := c.Get(ctx, key, obj, opts...); err != nil {
 				return err
@@ -948,7 +950,7 @@ func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
 			}
 			return nil
 		},
-	}), next)
+	})
 	r.SignerImage = "registry.example/lodia-signer:next"
 	passOf(t, r, cp)
 	expectNoWrites(t, cp, before, "a pass on a cache that holds the previous revision")

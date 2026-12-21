@@ -65,9 +65,9 @@ func operatorAt(c client.WithWatch, operatorRevision string) *datastore.Reconcil
 }
 
 func ahead(r *datastore.Reconciler, by time.Duration) *datastore.Reconciler {
-	later := *r
+	later := like(r)
 	later.Clock = clocktesting.NewFakePassiveClock(time.Now().Add(by))
-	return &later
+	return later
 }
 
 func passOf(t *testing.T, r *datastore.Reconciler, ns, name string) (ctrl.Result, error) {
@@ -1323,12 +1323,14 @@ func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
 	createClass(t, newClass("stale-revision", "Retain"))
 	heldTenant(t, ns, cp, "stale-revision", nil)
 	grant(t, getControlPlane(t, ns, cp), revision)
+	r := operatorAt(unpaused(k8s), revision)
+	mustPass(t, r, ns, cp)
 	editClass(t, "stale-revision", func(class *lodiav1alpha1.DatastoreClass) {
 		class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: new(resource.MustParse("3Gi"))}
 	})
 	grantClass(t, ns, cp, "stale-revision")
 	before := getEtcd(t, ns, cp)
-	stale := interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
+	r.Client = interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if err := c.Get(ctx, key, obj, opts...); err != nil {
 				return err
@@ -1339,7 +1341,7 @@ func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
 			return nil
 		},
 	})
-	mustPass(t, operatorAt(stale, revision), ns, cp)
+	mustPass(t, r, ns, cp)
 	if etcd := getEtcd(t, ns, cp); etcd.ResourceVersion != before.ResourceVersion {
 		t.Errorf("a pass on a cache that holds the previous grant wrote the Etcd: quota %s, stamp %s", quantity(etcd.Spec.Etcd.Quota), stamped(etcd))
 	}

@@ -46,6 +46,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/controller/datastore/datastoretest"
@@ -2614,7 +2615,7 @@ func reconcileNow(t *testing.T, ns, name string) time.Duration {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result.RequeueAfter != time.Second {
+		if result.RequeueAfter != consistency.Stale {
 			return result.RequeueAfter
 		}
 	}

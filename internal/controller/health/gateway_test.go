@@ -322,7 +322,7 @@ func (f *gatewayFixture) probeAt(t *testing.T, timeout time.Duration, tunnel, ko
 			return nil
 		},
 	})
-	return &health.Reconciler{Client: pointed, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: timeout, Clock: clock.RealClock{}}
+	return &health.Reconciler{Client: pointed, Reader: pointed, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: timeout, Clock: clock.RealClock{}}
 }
 
 func addressOf(t *testing.T, address string) lodiav1alpha1.HostPort {
