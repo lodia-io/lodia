@@ -22,7 +22,6 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -199,22 +198,6 @@ func tenantReading(t *testing.T, secrets map[string]*corev1.Secret) (*rest.Confi
 		t.Fatal(err)
 	}
 	return cfg, admin, bundle
-}
-
-func applyCondition(t *testing.T, cp *lodiav1alpha1.ControlPlane, status metav1.ConditionStatus, reason, message string, generation int64) {
-	t.Helper()
-	u := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": lodiav1alpha1.GroupVersion.String(),
-		"kind":       "ControlPlane",
-		"metadata":   map[string]any{"name": cp.Name, "namespace": cp.Namespace},
-		"status": map[string]any{"conditions": []any{map[string]any{
-			"type": lodiav1alpha1.ConditionAccessReady, "status": string(status), "reason": reason, "message": message,
-			"observedGeneration": generation, "lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
-		}}},
-	}}
-	if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner("test/access"), client.ForceOwnership); err != nil {
-		t.Fatal(err)
-	}
 }
 
 type snapshot struct {
