@@ -100,6 +100,7 @@ var (
 	testenvAdmin *rest.Config
 	apis         client.Client
 	newRehearsal func() *workloads.RehearsalReconciler
+	rehearsals   *workloads.RehearsalReconciler
 )
 
 func startCopies(env *testenv.Env) *copies {
@@ -1149,13 +1150,7 @@ func TestAPodTheAPIServerRefusesIsRefusedAndTriedAgainSooner(t *testing.T) {
 
 func poke(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	fresh := get(t, cp)
-	patch := client.MergeFrom(fresh.DeepCopy())
-	if fresh.Annotations == nil {
-		fresh.Annotations = map[string]string{}
-	}
-	fresh.Annotations["test/poke"] = time.Now().String()
-	if err := k8s.Patch(t.Context(), fresh, patch); err != nil {
+	if _, err := decide(t, rehearsals, cp); err != nil {
 		t.Fatal(err)
 	}
 }

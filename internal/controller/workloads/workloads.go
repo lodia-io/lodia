@@ -42,6 +42,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -60,6 +61,7 @@ import (
 	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/statusapply"
 	"go.lodia.io/lodia/internal/versions"
+	"go.lodia.io/lodia/internal/wake"
 )
 
 const (
@@ -137,14 +139,14 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 	b := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
-		For(&lodiav1alpha1.ControlPlane{}).
+		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(workloadsWatch)).
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.ConfigMap{}, builder.OnlyMetadata).
 		Owns(&networkingv1.NetworkPolicy{}).
 		Owns(&policyv1.PodDisruptionBudget{}).
 		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(controlPlaneOf), builder.WithPredicates(watched)).
-		Watches(&lodiav1alpha1.ControlPlane{}, handler.EnqueueRequestsFromMapFunc(r.replacements))
+		Watches(&lodiav1alpha1.ControlPlane{}, handler.EnqueueRequestsFromMapFunc(r.replacements), builder.WithPredicates(replaced))
 	if r.DiscoveryURL != "" {
 		changed := builder.WithPredicates(predicate.ResourceVersionChangedPredicate{})
 		b = b.WatchesMetadata(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.documentsOf)).
@@ -164,6 +166,58 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 		b = b.Owns(&envoygateway.BackendTrafficPolicy{})
 	}
 	return b.Complete(r)
+}
+
+var workloadsWatch = wake.On(workloadsReads, workloadsWakes)
+
+func workloadsReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	c := wake.Copy(cp)
+	if target := cp.Status.Target; target != nil {
+		c.Status.Target = &lodiav1alpha1.Target{Version: target.Version, OperatorRevision: target.OperatorRevision}
+	}
+	c.Status.Datastore.EtcdServers = slices.Clone(cp.Status.Datastore.EtcdServers)
+	c.Status.MemberRestore = *cp.Status.MemberRestore.DeepCopy()
+	c.Status.Restore = cp.Status.Restore
+	c.Status.Components = cp.Status.Components.DeepCopy()
+	c.Status.Endpoint = cp.Status.Endpoint
+	c.Status.ServiceAccount = *cp.Status.ServiceAccount.DeepCopy()
+	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{
+		lodiav1alpha1.ConditionCertificatesReady:     wake.Status | wake.ObservedGeneration,
+		lodiav1alpha1.ConditionDatastoreReady:        wake.Status | wake.ObservedGeneration,
+		lodiav1alpha1.ConditionAddonsApplied:         wake.Status | wake.ObservedGeneration,
+		lodiav1alpha1.ConditionControllerManagerHeld: wake.Status,
+		lodiav1alpha1.ConditionAPIServerReady:        wake.Whole,
+		lodiav1alpha1.ConditionRoutesReady:           wake.Whole,
+		lodiav1alpha1.ConditionLoadBalancerReady:     wake.Whole,
+	})
+	return c
+}
+
+func workloadsWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
+	wake.Clear(c)
+	// Of its own reports a pass decides by these alone (imagesOf, rollsFor, trustReduction), and writes back the rest (applyStatus).
+	var api lodiav1alpha1.APIServerStatus
+	if components := c.Status.Components; components != nil {
+		api.Version, api.MemberRestoreDetectionTime = components.APIServer.Version, components.APIServer.MemberRestoreDetectionTime
+		api.ClientTrustReductionTime = components.APIServer.ClientTrustReductionTime
+	}
+	c.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: api}
+	c.Status.Conditions = wake.Conditions(c, map[string]wake.Part{
+		lodiav1alpha1.ConditionCertificatesReady:     wake.Status | wake.ObservedGeneration,
+		lodiav1alpha1.ConditionDatastoreReady:        wake.Status | wake.ObservedGeneration,
+		lodiav1alpha1.ConditionAddonsApplied:         wake.Status | wake.ObservedGeneration,
+		lodiav1alpha1.ConditionControllerManagerHeld: wake.Status,
+		lodiav1alpha1.ConditionAPIServerReady:        wake.Status | wake.Reason | wake.ObservedGeneration,
+		lodiav1alpha1.ConditionRoutesReady:           wake.Status | wake.Reason,
+		lodiav1alpha1.ConditionLoadBalancerReady:     wake.Status | wake.Reason,
+	})
+	return c
+}
+
+// replaced lets through what may change the replacements: restore.Source finds the source by UID, also while it is being deleted.
+var replaced = predicate.Funcs{
+	CreateFunc: func(event.CreateEvent) bool { return false },
+	UpdateFunc: func(e event.UpdateEvent) bool { return e.ObjectOld.GetUID() != e.ObjectNew.GetUID() },
 }
 
 // replacements are the ControlPlanes that were restored from source, since its deletion may release them.
@@ -230,6 +284,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		r.written.Forget(req.NamespacedName)
 		return ctrl.Result{}, r.unpublish(ctx, req.NamespacedName)
 	}
+	cp = workloadsReads(cp)
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
 	}
