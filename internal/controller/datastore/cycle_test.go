@@ -973,12 +973,17 @@ func TestAnEtcdThatIsNotReadyStartsNothingAndItsJobIsJudged(t *testing.T) {
 	t.Parallel()
 	d := newDaily(t, nil)
 	d.fresh(t)
-	d.setCondition(t, lodiav1alpha1.ConditionDatastoreReady, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, 0)
-	d.after(t, 0)
-	if jobs := d.jobs(t); len(jobs) != 0 {
-		t.Fatalf("an etcd that is not ready got %v", names(jobs))
+	for _, ready := range []struct {
+		status metav1.ConditionStatus
+		reason string
+	}{{metav1.ConditionUnknown, lodiav1alpha1.ReasonReconciling}, {metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring}} {
+		d.setCondition(t, lodiav1alpha1.ConditionDatastoreReady, ready.status, ready.reason, 0)
+		d.after(t, 0)
+		if jobs := d.jobs(t); len(jobs) != 0 {
+			t.Fatalf("an etcd whose DatastoreReady is %s got %v", ready.status, names(jobs))
+		}
+		d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "the next step waits for DatastoreReady")
 	}
-	d.says(t, metav1.ConditionUnknown, lodiav1alpha1.ReasonRehearsing, "the next step waits for DatastoreReady")
 	job := d.had(t, past{marked: time.Hour, running: true})
 	startJob(t, job, d.now.Now())
 	endJob(t, job, batchv1.JobFailed, podEnd{"check", 3, "2 keys are missing"})

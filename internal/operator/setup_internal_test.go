@@ -341,7 +341,7 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 		t.Fatal(err)
 	}
 	for name, dial := range map[string]func(context.Context, *etcddruid.Store) (*clientv3.Client, error){
-		"the datastore controller": c.datastore.EtcdClient, "the backup reconciler": c.backup.EtcdClient, "the etcd sampler": c.sampler.EtcdClient,
+		"the datastore controller": c.datastore.EtcdClient, "the backup reconciler": c.backup.EtcdClient, "the backup rehearsal reconciler": c.backupRehearsal.EtcdClient, "the etcd sampler": c.sampler.EtcdClient,
 	} {
 		dialled, err := dial(t.Context(), store)
 		if err != nil {
@@ -350,7 +350,7 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 		_ = dialled.Close()
 	}
 	if got := live.reads.Load(); got != 2 {
-		t.Errorf("3 dials of the etcd sent %d reads of a Secret, want the 2 of the first, which the others did not repeat", got)
+		t.Errorf("4 dials of the etcd sent %d reads of a Secret, want the 2 of the first, which the others did not repeat", got)
 	}
 	for key := range secrets {
 		if err := c.health.Secrets.Get(t.Context(), key, &corev1.Secret{}); err != nil {
