@@ -22,7 +22,7 @@ import (
 )
 
 // etcd-druid's defaults for the ports that Lodia leaves unset in the Etcd
-// (etcd-druid@v0.39.2 internal/common/constants.go#L55-L60).
+// (etcd-druid@v0.40.1 internal/common/constants.go#L55-L60).
 // The policy names them by number, since the peer port and the sidecar's have one name, "server" (internal/component/statefulset/constants.go#L12-L15).
 const (
 	etcdPeerPort          int32 = 2380
@@ -32,7 +32,7 @@ const (
 const copyComponent = "etcd-copy"
 
 // The selector of etcd-druid's chart, and the one label that Gardener's own install gives etcd-druid's pods
-// (etcd-druid@v0.39.2 charts/templates/deployment.yaml#L12-L19, gardener@v1.155.2 pkg/component/etcd/etcd/bootstrap.go#L261-L263).
+// (etcd-druid@v0.40.1 charts/templates/deployment.yaml#L12-L19, gardener@v1.155.2 pkg/component/etcd/etcd/bootstrap.go#L261-L263).
 const (
 	druidRoleLabel = "gardener.cloud/role"
 	druidRole      = "etcd-druid"
@@ -54,7 +54,7 @@ func ClientEgress(cp *lodiav1alpha1.ControlPlane) networkingv1.NetworkPolicyEgre
 }
 
 // clientSelector is the selector of the client Service
-// (etcd-druid@v0.39.2 internal/component/clientservice/clientservice.go#L117).
+// (etcd-druid@v0.40.1 internal/component/clientservice/clientservice.go#L117).
 func clientSelector(etcd string) map[string]string {
 	labels := druidv1alpha1.GetDefaultLabels(metav1.ObjectMeta{Name: etcd})
 	labels[druidv1alpha1.LabelComponentKey] = "etcd-statefulset"
@@ -96,7 +96,7 @@ func (e *Engine) JobPolicies(cp *lodiav1alpha1.ControlPlane, network egress.Netw
 }
 
 // copyPodLabels reach a copy Job's pods as the task's podLabels
-// (etcd-druid@v0.39.2 api/core/v1alpha1/etcdcopybackupstask.go#L40-L42),
+// (etcd-druid@v0.40.1 api/core/v1alpha1/etcdcopybackupstask.go#L40-L42),
 // so that the policy of the copy Jobs selects them.
 func copyPodLabels(cp string) map[string]string {
 	return map[string]string{lodiav1alpha1.ControlPlaneLabel: cp, lodiav1alpha1.ComponentLabel: copyComponent}

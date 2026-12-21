@@ -164,7 +164,7 @@ func TestTheNetworkSectionAndTheDefaultResourcesReachEveryRender(t *testing.T) {
 }
 
 func TestTheMetricsRunOnTheFilesLimitAndTheRevisionLifecycleGrants(t *testing.T) {
-	in := Inputs{Config: DefaultConfig(), Version: "v1.0.0", SignerImage: "signer", ExecImage: "exec", EtcdDruidVersion: "v0.39.2", EtcdDruidNamespace: "druid", OperatorNamespace: "lodia"}
+	in := Inputs{Config: DefaultConfig(), Version: "v1.0.0", SignerImage: "signer", ExecImage: "exec", EtcdDruidVersion: "v0.40.1", EtcdDruidNamespace: "druid", OperatorNamespace: "lodia"}
 	in.Config.Fleet.MaxConcurrentRollouts = 2
 	revision, err := in.Revision()
 	if err != nil {
@@ -271,7 +271,7 @@ func (l *liveSecrets) List(context.Context, client.ObjectList, ...client.ListOpt
 
 func TestTheSamplerTellsTheDatastoreThroughOneStoreAndReadsTheRecordFromTheAPIServer(t *testing.T) {
 	reader := &liveSecrets{}
-	in := Inputs{Config: DefaultConfig(), Version: "v1.0.0", SignerImage: "signer", ExecImage: "exec", EtcdDruidVersion: "v0.39.2", EtcdDruidNamespace: "druid", OperatorNamespace: "lodia"}
+	in := Inputs{Config: DefaultConfig(), Version: "v1.0.0", SignerImage: "signer", ExecImage: "exec", EtcdDruidVersion: "v0.40.1", EtcdDruidNamespace: "druid", OperatorNamespace: "lodia"}
 	c := newControllers(managerOf{cache: cacheOf{}, reader: reader}, in, "v1.0.0+0")
 	if c.sampler.Latches == nil || c.sampler.Latches != c.datastore.Latches {
 		t.Errorf("the sampler tells %p and the Datastore controller takes from %p, want one store", c.sampler.Latches, c.datastore.Latches)
@@ -311,7 +311,7 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 		secrets[key] = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: name, UID: types.UID("uid-" + name), ResourceVersion: "1"}, Data: data}
 	}
 	live := &liveSecrets{secrets: secrets}
-	in := Inputs{Config: DefaultConfig(), Version: "v1.0.0", SignerImage: "signer", ExecImage: "exec", EtcdDruidVersion: "v0.39.2", EtcdDruidNamespace: "druid", OperatorNamespace: "lodia"}
+	in := Inputs{Config: DefaultConfig(), Version: "v1.0.0", SignerImage: "signer", ExecImage: "exec", EtcdDruidVersion: "v0.40.1", EtcdDruidNamespace: "druid", OperatorNamespace: "lodia"}
 	c := newControllers(managerOf{cache: cacheOf{secrets: secrets}, reader: live}, in, "v1.0.0+0")
 
 	if _, ok := c.health.Secrets.(*secretcache.Reader); !ok {

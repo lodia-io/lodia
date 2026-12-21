@@ -111,7 +111,7 @@ func (r *Reconciler) restoreFirst(ctx context.Context, cp *lodiav1alpha1.Control
 		return nil, 0, nil, err
 	}
 	// Another task completes what a failed one left, since the copier copies only what the target lacks
-	// (etcd-backup-restore@v0.45.3 pkg/snapshot/copier/copier.go#L127-L151).
+	// (etcd-backup-restore@v0.46.0 pkg/snapshot/copier/copier.go#L127-L151).
 	// The failed one stays for a minute, for a person to read its Job and its lastError.
 	if why, at, failed := task.Failed(); failed {
 		condition := restoring(fmt.Sprintf("the copy of Backup %s failed: %s; copying again", name, why))
@@ -210,7 +210,7 @@ func (c restoreCheck) reported(cp *lodiav1alpha1.ControlPlane, readiness metav1.
 
 // restoreMembers asks for one member until the restore is complete.
 // The sidecar restores that one, and the others then join it as learners and restore nothing
-// (etcd-backup-restore@v0.45.3 pkg/initializer/initializer.go#L56-L105).
+// (etcd-backup-restore@v0.46.0 pkg/initializer/initializer.go#L56-L105).
 func (r *Reconciler) restoreMembers(ctx context.Context, p *pass) error {
 	cp := p.cp
 	if cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}) && p.current != nil {

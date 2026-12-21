@@ -53,7 +53,7 @@ var acknowledgedEtcdRules = []struct {
 		`has(oldSelf.spec.etcd.bootstrapWithExistingCluster) && has(self.spec.etcd.bootstrapWithExistingCluster) && self.spec.etcd.bootstrapWithExistingCluster.members != oldSelf.spec.etcd.bootstrapWithExistingCluster.members ? (!has(self.status) || !has(self.status.conditions) || !self.status.conditions.exists(c, c.type == 'ScaleOperationComplete' && c.status == 'False' && (c.reason == 'ScalingIn' || c.reason == 'ScalingOut'))) : true`,
 		`has(oldSelf.spec.etcd.bootstrapWithExistingCluster) && !has(self.spec.etcd.bootstrapWithExistingCluster) ? (!has(self.status) || !has(self.status.conditions) || !self.status.conditions.exists(c, c.type == 'ScaleOperationComplete' && c.status == 'False' && (c.reason == 'ScalingIn' || c.reason == 'ScalingOut'))) : true`,
 	}},
-	{"spec", "they read memberNamePrefix, volumeClaimTemplate, externallyManagedMemberAddresses and volume mounts, which Lodia never sets, and whether storageClass is set, which it keeps as the Etcd was created", []string{
+	{"spec", "they read memberNamePrefix, volumeClaimTemplate, externallyManagedMemberAddresses, externallyManagedMembers and volume mounts, which Lodia never sets, and whether storageClass is set, which it keeps as the Etcd was created", []string{
 		`has(oldSelf.memberNamePrefix) == has(self.memberNamePrefix)`,
 		`has(oldSelf.storageClass) ==  has(self.storageClass)`,
 		`has(oldSelf.volumeClaimTemplate) == has(self.volumeClaimTemplate)`,
@@ -61,11 +61,13 @@ var acknowledgedEtcdRules = []struct {
 		`has(oldSelf.externallyManagedMemberAddresses) == has(self.externallyManagedMemberAddresses)`,
 		`!has(self.etcd.volumeMounts) || self.etcd.volumeMounts.all(vm, has(self.volumes) && self.volumes.exists(v, v.name == vm.name))`,
 		`!has(self.backup.volumeMounts) || self.backup.volumeMounts.all(vm, has(self.volumes) && self.volumes.exists(v, v.name == vm.name))`,
+		`!has(self.etcd.externallyManagedMembers) || !has(self.etcd.externallyManagedMembers.addresses) || self.replicas == self.etcd.externallyManagedMembers.addresses.size()`,
+		`!has(self.externallyManagedMemberAddresses) || !has(self.etcd.externallyManagedMembers)`,
 	}},
 	{"spec.backup", "Lodia never sets garbageCollectionPeriod", []string{
 		`!(has(self.deltaSnapshotPeriod) && has(self.garbageCollectionPeriod)) || duration(self.deltaSnapshotPeriod).getSeconds() < duration(self.garbageCollectionPeriod).getSeconds()`,
 	}},
-	{"spec.etcd", "Lodia never sets additionalAdvertisedURLs or bootstrapWithExistingCluster", []string{
+	{"spec.etcd", "Lodia never sets additionalAdvertisedURLs, bootstrapWithExistingCluster or externallyManagedMembers", []string{
 		`!has(self.additionalAdvertisedURLs) || !has(self.additionalAdvertisedURLs.peerURLs) || !has(self.peerUrlTls) || self.additionalAdvertisedURLs.peerURLs.members.all(m, m.urls.all(u, u.startsWith('https://')))`,
 		`!has(self.additionalAdvertisedURLs) || !has(self.additionalAdvertisedURLs.peerURLs) || has(self.peerUrlTls) || self.additionalAdvertisedURLs.peerURLs.members.all(m, m.urls.all(u, u.startsWith('http://')))`,
 		`!has(self.additionalAdvertisedURLs) || !has(self.additionalAdvertisedURLs.clientURLs) || !has(self.clientUrlTls) || self.additionalAdvertisedURLs.clientURLs.members.all(m, m.urls.all(u, u.startsWith('https://')))`,
@@ -75,6 +77,7 @@ var acknowledgedEtcdRules = []struct {
 		`!has(self.bootstrapWithExistingCluster) || !has(self.clientUrlTls) || self.bootstrapWithExistingCluster.clientEndpoints.all(u, u.startsWith('https://'))`,
 		`!has(self.bootstrapWithExistingCluster) || has(self.clientUrlTls) || self.bootstrapWithExistingCluster.clientEndpoints.all(u, u.startsWith('http://'))`,
 		`!has(self.bootstrapWithExistingCluster) || has(oldSelf.bootstrapWithExistingCluster)`,
+		`has(oldSelf.externallyManagedMembers) == has(self.externallyManagedMembers)`,
 	}},
 	{"spec.storageClass", "Lodia keeps the storage class the Etcd was created with", []string{
 		`self == oldSelf`,

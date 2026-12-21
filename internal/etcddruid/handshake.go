@@ -36,7 +36,7 @@ type sighting struct {
 
 // RequestReconcile asks etcd-druid to reconcile the spec of s.
 // With its automatic reconcile off it does so unasked only for a new Etcd
-// (etcd-druid@v0.39.2 internal/controller/etcd/reconcile_spec.go#L200-L224).
+// (etcd-druid@v0.40.1 internal/controller/etcd/reconcile_spec.go#L200-L224).
 // The string says what a request waits for. One that the API server refuses returns s beside the error.
 func (e *Engine) RequestReconcile(ctx context.Context, c client.Client, live client.Reader, clk clock.PassiveClock, manager string, s *Store) (*Store, string, error) {
 	etcd := s.etcd
@@ -88,7 +88,7 @@ func runID(etcd *druidv1alpha1.Etcd) string {
 // served asks for another run ID than the recorded one.
 // The recorded reconcile started before the request, and can remove the annotation without syncing the spec that was asked for.
 // Each spec reconcile, a new Etcd's first one too, writes a new run ID and the type Reconcile, and syncs the Etcd that this write returns
-// (etcd-druid@v0.39.2 internal/controller/etcd/reconcile_spec.go#L33-L42, #L112-L118, internal/controller/utils/etcdstatus.go#L83-L93).
+// (etcd-druid@v0.40.1 internal/controller/etcd/reconcile_spec.go#L33-L42, #L112-L118, internal/controller/utils/etcdstatus.go#L83-L93).
 func served(etcd *druidv1alpha1.Etcd) bool {
 	asked, run, ok := strings.CutLast(etcd.Annotations[lodiav1alpha1.EtcdReconcileRequestedAnnotation], "/")
 	last := etcd.Status.LastOperation
@@ -97,7 +97,7 @@ func served(etcd *druidv1alpha1.Etcd) bool {
 }
 
 // specReconcileBound outlasts one spec reconcile, which writes lastOperation at its start and at its end only
-// (etcd-druid@v0.39.2 internal/controller/etcd/reconcile_spec.go#L33-L49).
+// (etcd-druid@v0.40.1 internal/controller/etcd/reconcile_spec.go#L33-L49).
 const specReconcileBound = 3 * time.Minute
 
 // inFlight finds a spec reconcile that started after the last request.

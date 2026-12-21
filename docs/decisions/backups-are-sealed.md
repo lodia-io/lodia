@@ -20,13 +20,13 @@ Decided 2026-10-27.
 
 - A revision shows only that some etcd has no gap up to it.
   The key shows that this is the `Backup`'s own source, and that the copy reached it.
-- A finished snapshot task names no revision ([etcdopstask.go](https://github.com/gardener/etcd-druid/blob/v0.39.2/api/core/v1alpha1/etcdopstask.go#L137-L161)).
-  One asked for after the seal and that succeeded took a snapshot after it ([httpAPI.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/server/httpAPI.go#L303-L315)).
+- A finished snapshot task names no revision ([etcdopstask.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/api/core/v1alpha1/etcdopstask.go#L137-L161)).
+  One asked for after the seal and that succeeded took a snapshot after it ([httpAPI.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/server/httpAPI.go#L303-L315)).
   The snapshot Lease's holder can be of an earlier life of the etcd.
 - After a move the old leader of three members can still save to the old place, and the copy would read the new one.
 - A copy whose source moved on to the next minor may hold that minor's data, which the recorded version cannot read.
 - A `Backup` that tried for good would hold an upgrade without end.
-- Deltas alone do not count: etcd-backup-restore copies nothing then, and reports success ([copier.go](https://github.com/gardener/etcd-backup-restore/blob/v0.45.3/pkg/snapshot/copier/copier.go#L121-L125)).
+- Deltas alone do not count: etcd-backup-restore copies nothing then, and reports success ([copier.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/snapshot/copier/copier.go#L121-L125)).
 - The bucket's credentials lie in the namespace of every tenant on the class, so a key beside the copy would open it to all of them.
 
 ## Consequences
