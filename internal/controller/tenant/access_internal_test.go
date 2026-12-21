@@ -4,7 +4,6 @@
 package tenant
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -19,36 +18,23 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// A read of a refused binding that gets no answer keeps AccessReady as it was; one the tenant answers, every binding held, one missing or its read refused, decides it.
 func TestTheReadOfARefusedBindingDecidesOnlyOnAnAnswer(t *testing.T) {
 	kept := metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonBound, Message: "lodia:operator, lodia:cluster-admins and lodia:kubelet-api-admins are bound", ObservedGeneration: 1}
 	const refused = "ClusterRoleBinding lodia:operator is refused by the tenant's API server; ClusterRoleBinding lodia:kubelet-api-admins is refused by the tenant's API server; the reason is in Lodia's log"
-	status := func(code int, reason metav1.StatusReason) func(http.ResponseWriter) {
-		return func(w http.ResponseWriter) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(code)
-			_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure, Code: int32(code), Reason: reason, Message: "the test says so"})
-		}
-	}
-	held := func(w http.ResponseWriter) {
+	held := func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"kind":"ClusterRoleBinding","apiVersion":"rbac.authorization.k8s.io/v1","metadata":{"name":"refused"}}`))
-	}
-	unanswered := func(w http.ResponseWriter) {
-		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
-			_ = conn.Close()
-		}
 	}
 	missing := metav1.Condition{Type: kept.Type, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRefused, Message: refused, ObservedGeneration: 2}
 	for _, c := range []struct {
 		name             string
-		operator, second func(http.ResponseWriter)
+		operator, second http.HandlerFunc
 		want             metav1.Condition
 	}{
 		{"no answer", unanswered, held, kept},
-		{"missing", status(http.StatusNotFound, metav1.StatusReasonNotFound), held, missing},
-		{"the read refused", status(http.StatusForbidden, metav1.StatusReasonForbidden), held, missing},
-		{"the second missing", held, status(http.StatusNotFound, metav1.StatusReasonNotFound), missing},
+		{"missing", answerStatus(http.StatusNotFound, metav1.StatusReasonNotFound), held, missing},
+		{"the read refused", answerStatus(http.StatusForbidden, metav1.StatusReasonForbidden), held, missing},
+		{"the second missing", held, answerStatus(http.StatusNotFound, metav1.StatusReasonNotFound), missing},
 		{"every one held", held, held, metav1.Condition{Type: kept.Type, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: kept.Message + "; " + refused, ObservedGeneration: 1}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -56,14 +42,13 @@ func TestTheReadOfARefusedBindingDecidesOnlyOnAnAnswer(t *testing.T) {
 				refusedOne := strings.HasSuffix(r.URL.Path, "/lodia:operator") || strings.HasSuffix(r.URL.Path, "/lodia:kubelet-api-admins")
 				switch {
 				case r.Method == http.MethodPatch && refusedOne:
-					status(http.StatusUnprocessableEntity, metav1.StatusReasonInvalid)(w)
+					answerStatus(http.StatusUnprocessableEntity, metav1.StatusReasonInvalid)(w, r)
 				case r.Method == http.MethodPatch:
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = w.Write([]byte(`{}`))
+					answerEmpty(w, r)
 				case strings.HasSuffix(r.URL.Path, "/lodia:operator"):
-					c.operator(w)
+					c.operator(w, r)
 				default:
-					c.second(w)
+					c.second(w, r)
 				}
 			}))
 			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", Generation: 2}}
@@ -94,11 +79,7 @@ func TestAPassWithoutAnAnswerKeepsATrueAccessReadyAlone(t *testing.T) {
 		{"a wait", metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForAPIServer, Message: "waits", ObservedGeneration: 1}, binding},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
-					_ = conn.Close()
-				}
-			}))
+			api := standingIn(t, http.HandlerFunc(unanswered))
 			cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", Generation: 2}}
 			cp.Status.Conditions = []metav1.Condition{c.kept}
 			got, _, refusals, err := (&Reconciler{}).access(t.Context(), cp, api, nil, nil)
@@ -128,11 +109,7 @@ func TestAForbiddenOperatorIsRefusedWhileTheClientCACannotSignABootstrap(t *test
 		{"without a key pair", "secret dev-cakey-client: ", []client.Object{pair(own)}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			api := standingIn(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusForbidden)
-				_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure, Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden, Message: "forbidden"})
-			}))
+			api := standingIn(t, answerStatus(http.StatusForbidden, metav1.StatusReasonForbidden))
 			got, _, refusals, err := (&Reconciler{Reader: fake.NewClientBuilder().WithObjects(c.objects...).Build(), Clock: clock.RealClock{}}).access(t.Context(), cp, api, nil, nil)
 			if err != nil {
 				t.Fatal(err)
