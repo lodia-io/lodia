@@ -1482,7 +1482,6 @@ func TestARefusedRequestOnTheRestoresRaiseReportsTheRestore(t *testing.T) {
 	})
 
 	createLease(t, r.ns, restoredCP+"-etcd-full-snap", strconv.FormatInt(marker, 10))
-	poke(t, r.ns)
 	waitCondition(t, r.ns, restoredCP, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "has quorum, 1 of 3 members ready; the API server refuses the request that etcd-druid reconcile Etcd "+restoredCP+"-etcd")
 	if n := getEtcd(t, r.ns, restoredCP).Spec.Replicas; n != 3 {
 		t.Errorf("the pass that completes the restore applied %d members, want 3", n)

@@ -263,27 +263,34 @@ func TestTheDeletionsLastPassDropsTheFinalizerAfterItsOwnStatusWrite(t *testing.
 func TestAFinalizerPatchThatMeetsAnUnreadWriteIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
-	create(t, controlPlane(ns, "interrupted", "missing"))
-	waitCondition(t, ns, "interrupted", metav1.ConditionFalse, lodiav1alpha1.ReasonDatastoreClassNotFound, "DatastoreClass missing does not exist")
-	key := client.ObjectKey{Namespace: ns, Name: "interrupted"}
-	written := make(chan error, 1)
-	managerReads.beforePatch(t, key, func(ctx context.Context) {
-		written <- k8s.Patch(ctx, &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "interrupted"}},
-			client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"example.com/note":"between the read and the patch"}}}`)))
-	})
+	cp := controlPlane(ns, "interrupted", "missing")
+	cp.Spec.Paused = new(true)
+	create(t, cp)
+	written := false
+	r := operatorAt(interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if released, ok := obj.(*lodiav1alpha1.ControlPlane); ok && !written && !controllerutil.ContainsFinalizer(released, lodiav1alpha1.DatastoreFinalizer) {
+				written = true
+				if err := k8s.Patch(ctx, &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "interrupted"}},
+					client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"example.com/note":"between the read and the patch"}}}`))); err != nil {
+					return err
+				}
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	}), revision)
+	mustPass(t, r, ns, "interrupted")
 	if err := k8s.Delete(t.Context(), getControlPlane(t, ns, "interrupted")); err != nil {
 		t.Fatal(err)
 	}
-	testenv.Eventually(t, func() error {
-		return gone(k8s.Get(t.Context(), key, &lodiav1alpha1.ControlPlane{}))
-	})
-	select {
-	case err := <-written:
-		if err != nil {
-			t.Fatalf("the write between the read and the patch failed: %v", err)
-		}
-	default:
-		t.Fatal("no write came between the read and the patch of the finalizer")
+	result, err := passOf(t, r, ns, "interrupted")
+	if !written {
+		t.Fatalf("the pass returned %+v, %v and never came to the finalizer's removal", result, err)
+	}
+	wantConflict(t, result, err)
+	mustPass(t, r, ns, "interrupted")
+	if err := gone(k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: "interrupted"}, &lodiav1alpha1.ControlPlane{})); err != nil {
+		t.Errorf("the ControlPlane is %v after the pass that follows the conflict", err)
 	}
 }
 
@@ -399,6 +406,8 @@ func TestKeptSnapshotsWaitForNoWriter(t *testing.T) {
 			if err := k8s.Delete(t.Context(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "doomed-etcd-0", Namespace: d.ns}}); err != nil {
 				t.Fatal(err)
 			}
+			cp := getControlPlane(t, d.ns, doomedCP)
+			hold(t, cp)
 			d.delete(t)
 			r := d.reconciler(k8s)
 			d.passes(t, r, 2)
@@ -408,6 +417,7 @@ func TestKeptSnapshotsWaitForNoWriter(t *testing.T) {
 			if snapshots := getControlPlane(t, d.ns, doomedCP).Status.Snapshots; snapshots != (lodiav1alpha1.SnapshotLocation{}) {
 				t.Errorf("the pass that keeps the snapshots left status.snapshots %+v", snapshots)
 			}
+			release(t, cp)
 			d.passUntilGone(t, r)
 			d.noStoreCall(t)
 		})
@@ -679,17 +689,25 @@ func TestARunAgainAfterTheSnapshotsWentNeedsNeitherTheCopyNorTheClass(t *testing
 	t.Parallel()
 	d := newDoomed(t, true)
 	d.delete(t)
-	r := d.reconciler(k8s)
+	errRelease := errors.New("injected: the finalizer's removal failed")
+	r := d.reconciler(interceptor.NewClient(k8s, interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok && !controllerutil.ContainsFinalizer(cp, lodiav1alpha1.DatastoreFinalizer) {
+				return errRelease
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	}))
+	var err error
 	for range 4 {
-		mustPass(t, r, d.ns, doomedCP)
-		if len(managerStore.callsTo(d.location.Prefix)) > 0 {
+		if _, err = passOf(t, r, d.ns, doomedCP); err != nil {
 			break
 		}
 	}
-	d.storeCalled(t)
-	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: d.ns, Name: doomedCP}, &lodiav1alpha1.ControlPlane{}); err != nil {
-		t.Fatalf("the pass that found the prefix empty finished the deletion: %v; its finalizer patch conflicts after its status write", err)
+	if !errors.Is(err, errRelease) {
+		t.Fatalf("four passes ended with %v, want the finalizer's removal to fail", err)
 	}
+	d.storeCalled(t)
 	copied := d.copied(t)
 	if err := k8s.Delete(t.Context(), copied); err != nil {
 		t.Fatal(err)
@@ -698,7 +716,7 @@ func TestARunAgainAfterTheSnapshotsWentNeedsNeitherTheCopyNorTheClass(t *testing
 	if err := k8s.Delete(t.Context(), &lodiav1alpha1.DatastoreClass{ObjectMeta: metav1.ObjectMeta{Name: d.ns}}); err != nil {
 		t.Fatal(err)
 	}
-	d.passUntilGone(t, r)
+	d.passUntilGone(t, d.reconciler(k8s))
 	if calls := managerStore.callsTo(d.location.Prefix); len(calls) != 1 {
 		t.Errorf("the store was called %d times, want once", len(calls))
 	}
