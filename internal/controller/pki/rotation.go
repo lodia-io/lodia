@@ -734,7 +734,7 @@ func (r *Reconciler) reportRotation(ctx context.Context, t *tenant, rot *rotatio
 	return errors.Join(errs...)
 }
 
-// mark leaves o with the resourceVersion of its write, under which the status is written next.
+// mark leaves o as its write left it, which the cache may not show yet when the status is written next.
 func (r *Reconciler) mark(ctx context.Context, o *lodiav1alpha1.CredentialRotation) error {
 	if marked(o) {
 		return nil

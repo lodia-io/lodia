@@ -121,7 +121,8 @@ func (r *BackupReconciler) decideCopy(ctx context.Context, backup *lodiav1alpha1
 }
 
 // markCopy registers every ControlPlane that waits for the Backup, and writes the mark in a pass that finds none missing.
-// The mark is locked on the Backup as read before the list, so that a restore registers before it and is waited for, or conflicts with it and is refused.
+// A restore that the list lacks registers under the lock of its own read of the Backup.
+// So it comes before the mark and is waited for, or conflicts with the mark and is refused.
 func (r *BackupReconciler) markCopy(ctx context.Context, backup *lodiav1alpha1.Backup) (ctrl.Result, error) {
 	controlPlanes := &lodiav1alpha1.ControlPlaneList{}
 	if err := r.Reader.List(ctx, controlPlanes, client.InNamespace(backup.Namespace)); err != nil {
