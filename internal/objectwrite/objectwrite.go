@@ -147,7 +147,7 @@ func (w Writer) Pass(controlPlane *lodiav1alpha1.ControlPlane, held bool) *Pass 
 }
 
 // Apply writes objects in their order, but last those that the last pass did not get written, with what mounts them.
-// A webhook that hangs then holds up nothing else.
+// A webhook that hangs then holds up nothing else of the tenant.
 // It answers in the order of its arguments.
 func (p *Pass) Apply(ctx context.Context, objects ...Object) []Result {
 	results := make([]Result, len(objects))

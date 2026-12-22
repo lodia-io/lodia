@@ -48,8 +48,9 @@ These rules hold it together:
 ## Consequences
 
 - A change that needs two decisions takes two passes: the grant of a release is on record before its first object is written.
-- A webhook that hangs holds one of the builder's workers, for a minute or two at most.
-  The other workers go on with the other tenants.
+- A webhook that hangs holds each worker whose pass writes an object that it checks, for a minute or two at most.
+  At rest nothing is written.
+  A new process of Lodia sends each object once, so then all tenants wait in line behind it, and what runs goes on.
 - A failure brings the pass back after a second, then after twice as long each time, up to a minute.
 - What the builder does grows in a part, in the part's package, and not in the pass.
 - What another controller writes to the status while a pass runs stays: the write [names only what changed](independent-controllers.md), and is refused over a copy that it has not seen.

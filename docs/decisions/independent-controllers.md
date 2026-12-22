@@ -30,6 +30,9 @@ Decided 2026-10-25.
   What makes no such call can share a pass, as in [the builder](one-controller-builds-a-control-plane.md).
 - **An operator for each tenant:** strong isolation, for one more pod a tenant.
   [Maintenance windows](upgrades-and-maintenance-windows.md) give most of it.
+- **A status written without the lock:** the API server [compares no UID in a patch of a status](https://github.com/kubernetes/apiextensions-apiserver/blob/v0.37.4/pkg/registry/customresource/status_strategy.go#L67-L91).
+  So a late one, of the leader before or over a cache that is behind, could land on a new tenant of the name, or undo what is newer.
+  A live read before each patch costs a request, and something can still come between the two.
 
 ## Consequences
 
