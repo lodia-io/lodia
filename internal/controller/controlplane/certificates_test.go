@@ -77,14 +77,23 @@ func TestSecretsThatCannotBeListedLeaveTheLastAnswerAndWithoutOneTheDeploymentsW
 	for _, row := range []struct {
 		name    string
 		b       *controlplane.Reconciler
+		change  func(*testing.T, *lodiav1alpha1.ControlPlane)
 		made    bool
 		message string
 	}{
-		{"with the last answer", remembers, true, "kube-scheduler has 0 of 1 replicas ready"},
-		{"after a start", operatorAt(k8s, revisionA), false, "the Secrets of ControlPlane dev could not be read; the error is in the log"},
+		{"with the last answer", remembers, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			remove(t, cp, lodiav1alpha1.SchedulerComponent)
+		}, true, "kube-scheduler has 0 of 1 replicas ready"},
+		{"with the last answer, of the spec before an edit", remembers, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			remove(t, cp, lodiav1alpha1.SchedulerComponent)
+			edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) {
+				cp.Spec.ControllerManager = &lodiav1alpha1.Component{ExtraArgs: []lodiav1alpha1.Arg{{Name: "terminated-pod-gc-threshold", Value: new(lodiav1alpha1.FlagValue("700"))}}}
+			})
+		}, false, "CertificatesReady is not True for generation 2"},
+		{"after a start", operatorAt(k8s, revisionA), func(*testing.T, *lodiav1alpha1.ControlPlane) {}, false, "the Secrets of ControlPlane dev could not be read; the error is in the log"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			remove(t, cp, lodiav1alpha1.SchedulerComponent)
+			row.change(t, cp)
 			row.b.PKI.Reader = unlisted("SecretList")
 			buildertest.Decide(t, row.b, cp)
 			if _, err := pass(t.Context(), row.b, cp); !apierrors.IsServiceUnavailable(err) {
@@ -147,11 +156,20 @@ func TestTheRotationsOfAPausedOrDeletedTenantSayWhyAndNoSecretIsWritten(t *testi
 			}
 			row.change(t, cp)
 			buildertest.DeleteSecret(t, k8s, cp, lodiav1alpha1.FrontProxyClientSecret.Name(cp.Name))
-			var requests testenv.Requests
+			requests := testenv.Requests{Answer: func(request string) error {
+				if request == "patch status of CredentialRotation client" {
+					return apierrors.NewServiceUnavailable("injected")
+				}
+				return nil
+			}}
 			b := operatorAt(requests.Writes(k8s), revisionA)
 			for range 2 {
-				mustPass(t, b, cp)
+				if _, err := pass(t.Context(), b, cp); !apierrors.IsServiceUnavailable(err) {
+					t.Errorf("a pass that could not tell a rotation returned %v, want the injected error", err)
+				}
 			}
+			requests.Answer = nil
+			mustPass(t, b, cp)
 			if sent := requests.Take(); slices.ContainsFunc(sent, func(request string) bool { return strings.HasPrefix(request, "apply Secret") }) {
 				t.Errorf("the passes sent %q, want no Secret written", sent)
 			}
