@@ -41,6 +41,9 @@ const (
 
 	// partTimeout is for each part, so that one that hangs leaves the others their time, and the status its write.
 	partTimeout = 40 * time.Second
+	// pkiTimeout is for a run of PKI instead.
+	// A generation of etcd's certificates counts only once all five of its Secrets are written, and a webhook that hangs takes ten seconds of each write by default.
+	pkiTimeout = time.Minute
 )
 
 type Reconciler struct {
@@ -148,7 +151,7 @@ func (r *Reconciler) pass(ctx context.Context, record *lodiav1alpha1.ControlPlan
 	paused := ptr.Deref(record.Spec.Paused, false)
 	var untold error
 	if paused || !record.DeletionTimestamp.IsZero() {
-		within(ctx, func(ctx context.Context) {
+		within(ctx, partTimeout, func(ctx context.Context) {
 			untold = r.PKI.Wait(ctx, record)
 		})
 	}
@@ -260,35 +263,35 @@ func (r *Reconciler) act(ctx context.Context, record *lodiav1alpha1.ControlPlane
 	if !record.DeletionTimestamp.IsZero() {
 		ending := &workloads.Ending{}
 		if controllerutil.ContainsFinalizer(record, lodiav1alpha1.DatastoreFinalizer) {
-			within(ctx, func(ctx context.Context) {
+			within(ctx, partTimeout, func(ctx context.Context) {
 				ending = r.Parts.End(ctx, record)
 			})
 		}
-		within(ctx, func(ctx context.Context) {
+		within(ctx, partTimeout, func(ctx context.Context) {
 			out.datastore = r.Datastore.Finalize(ctx, record, out.writes, &t.datastore, ending.Ended, ending.Refused)
 		})
 		out.err, out.again = errors.Join(ending.Err, out.datastore.Err), out.datastore.Again
 		return out
 	}
-	within(ctx, func(ctx context.Context) {
+	within(ctx, partTimeout, func(ctx context.Context) {
 		out.exposed = r.Parts.Expose(ctx, record, out.writes, &t.workloads)
 	})
-	within(ctx, func(ctx context.Context) {
+	within(ctx, pkiTimeout, func(ctx context.Context) {
 		out.answered = r.PKI.Answer(ctx, record, out.exposed.Endpoint(), seen.secrets, &t.pki)
 	})
-	within(ctx, func(ctx context.Context) {
+	within(ctx, partTimeout, func(ctx context.Context) {
 		out.datastore = r.Datastore.Build(ctx, record, out.writes, &t.datastore, seen.etcd, seen.secrets, out.answered)
 	})
-	within(ctx, func(ctx context.Context) {
+	within(ctx, partTimeout, func(ctx context.Context) {
 		out.deployed = r.Parts.Deploy(ctx, record, out.writes, &t.workloads, out.exposed, out.answered.Answer, out.datastore.Serves())
 	})
 	out.err = errors.Join(out.exposed.Err, out.answered.Err, out.datastore.Err, out.deployed.Err)
 	// After the last write of every part, so that a webhook that hangs holds up none of them.
-	within(ctx, func(ctx context.Context) {
+	within(ctx, partTimeout, func(ctx context.Context) {
 		out.err = errors.Join(out.err, out.writes.Try(ctx, slices.Concat(out.exposed.Tries, out.datastore.Tries, out.deployed.Tries)...))
 	})
 	if d.CreateBackup != "" {
-		within(ctx, func(ctx context.Context) {
+		within(ctx, partTimeout, func(ctx context.Context) {
 			out.err = errors.Join(out.err, r.createBackup(ctx, record, d.CreateBackup))
 		})
 	}
@@ -300,8 +303,8 @@ func (r *Reconciler) act(ctx context.Context, record *lodiav1alpha1.ControlPlane
 	return out
 }
 
-func within(ctx context.Context, run func(context.Context)) {
-	ctx, cancel := context.WithTimeout(ctx, partTimeout)
+func within(ctx context.Context, timeout time.Duration, run func(context.Context)) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	run(ctx)
 }

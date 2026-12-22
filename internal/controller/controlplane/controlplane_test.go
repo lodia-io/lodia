@@ -519,11 +519,22 @@ func TestAPartThatFailsOrHangsLeavesTheNextItsTimeAndTheStatusItsWrite(t *testin
 				}
 				return nil
 			}), revisionA)
+			var left time.Duration
+			b.PKI.Reader = interceptor.NewClient(k8s, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*corev1.SecretList); ok {
+					deadline, _ := ctx.Deadline()
+					left = time.Until(deadline)
+				}
+				return c.List(ctx, list, opts...)
+			}})
 			if result, err := pass(t.Context(), b, cp); !errors.Is(err, row.err) || result != (ctrl.Result{}) {
 				t.Errorf("the pass returned %+v, %v, want %v without a time", result, err, row.err)
 			}
 			if exposes, stores, deploys := until["Service"], until["Etcd"], until["Deployment"]; exposes.IsZero() || !stores.After(exposes) || !deploys.After(stores) {
 				t.Errorf("the Services had time until %s, the Etcd until %s and the Deployments until %s, want each part a deadline of its own", exposes, stores, deploys)
+			}
+			if left < 50*time.Second {
+				t.Errorf("PKI had %s left when it listed the Secrets, want a minute of its own", left)
 			}
 			if flags := deployment(t, cp, lodiav1alpha1.ControllerManagerComponent).Spec.Template.Spec.Containers[0].Command; !slices.Contains(flags, "--terminated-pod-gc-threshold=700") {
 				t.Errorf("the controller manager runs %q, want the edit written", flags)
