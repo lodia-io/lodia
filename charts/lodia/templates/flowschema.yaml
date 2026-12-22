@@ -1,0 +1,24 @@
+apiVersion: flowcontrol.apiserver.k8s.io/v1
+kind: FlowSchema
+metadata:
+  name: {{ .Release.Name }}-leader-election
+  labels:
+    {{- include "lodia.labels" . | nindent 4 }}
+spec:
+  # Not leader-election: GKE's webhook flowcontrol-guardrails refuses a FlowSchema in that level. What the lease needs is a flow of its own, so that it never waits behind the operator's other requests.
+  priorityLevelConfiguration:
+    name: workload-low
+  matchingPrecedence: 200
+  distinguisherMethod:
+    type: ByUser
+  rules:
+    - subjects:
+        - kind: ServiceAccount
+          serviceAccount:
+            name: {{ .Release.Name }}
+            namespace: {{ .Release.Namespace }}
+      resourceRules:
+        - apiGroups: [coordination.k8s.io]
+          resources: [leases]
+          verbs: [get, create, update]
+          namespaces: [{{ .Release.Namespace }}]
