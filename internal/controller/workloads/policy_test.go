@@ -214,3 +214,21 @@ func TestAHeldPassTriesAnEditedPolicyByDryRunAndLeavesItAsItIs(t *testing.T) {
 		t.Errorf("RoutesReady is %+v once nothing refuses the policy, want True Accepted", c)
 	}
 }
+
+func TestNoPolicyIsWrittenWhileAnotherOwnerKeepsTheKonnectivityRoute(t *testing.T) {
+	cp := gatewayRunning(t)
+	pause(t, cp)
+	deletePolicy(t, cp)
+	route := tlsRoute(t, cp.Namespace, "dev-konnectivity")
+	route.OwnerReferences = []metav1.OwnerReference{foreignController()}
+	if err := k8s.Update(t.Context(), route); err != nil {
+		t.Fatal(err)
+	}
+	passOf(t, operatorAt(unpaused(), revision), cp)
+	if c := routesReady(t, cp); c == nil || c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonObjectsControlledElsewhere {
+		t.Errorf("RoutesReady is %+v, want False ObjectsControlledElsewhere", c)
+	}
+	if p := policyOrNil(t, cp); p != nil {
+		t.Errorf("the pass wrote the policy of a konnectivity route another owner keeps: %+v", p.ObjectMeta)
+	}
+}
