@@ -204,7 +204,7 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	kubeconfig, err := requestKubeconfig(cp.Name, &endpoint{host: cp.Status.Endpoint.APIServer.Host, port: cp.Status.Endpoint.APIServer.Port}, bundle.Data[lodiav1alpha1.CACertKey], user, cert)
+	kubeconfig, err := requestKubeconfig(cp.Name, cp.Status.Endpoint.APIServer, bundle.Data[lodiav1alpha1.CACertKey], user, cert)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -301,22 +301,13 @@ func trusts(bundle *corev1.Secret, ca *x509.Certificate) bool {
 	return err == nil && slices.ContainsFunc(list, ca.Equal)
 }
 
-type endpoint struct {
-	host string
-	port int32
-}
-
-func (e *endpoint) url() string {
-	return "https://" + net.JoinHostPort(e.host, strconv.Itoa(int(e.port)))
-}
-
 // requestKubeconfig has no key: its holder adds theirs.
-func requestKubeconfig(controlPlane string, e *endpoint, caBundle []byte, user string, cert *x509.Certificate) ([]byte, error) {
+func requestKubeconfig(controlPlane string, api lodiav1alpha1.HostPort, caBundle []byte, user string, cert *x509.Certificate) ([]byte, error) {
 	certPEM, err := certs.CertPEM(cert)
 	if err != nil {
 		return nil, err
 	}
-	return certs.Kubeconfig(controlPlane, e.url(), user, caBundle, certPEM, nil, true)
+	return certs.Kubeconfig(controlPlane, "https://"+net.JoinHostPort(api.Host, strconv.Itoa(int(api.Port))), user, caBundle, certPEM, nil, true)
 }
 
 func (r *KubeconfigRequestReconciler) applyStatus(ctx context.Context, kr *lodiav1alpha1.KubeconfigRequest, now time.Time, c metav1.Condition, kubeconfig []byte, expiration *metav1.Time) error {
