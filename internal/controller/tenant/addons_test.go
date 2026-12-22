@@ -99,9 +99,19 @@ func TestAPassOnACacheBehindTenantsLastWriteSendsNoRequest(t *testing.T) {
 func TestAPassWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T) {
 	cp := controlPlane(t, "tenant-conflict", paused)
 	refresh(t, cp)
-	r := &tenant.Reconciler{Client: snapshot{Client: testenv.Overtaken(k8s.(client.WithWatch)), cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, Dial: unreachable}
-	if result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
+	server := k8s.(client.WithWatch)
+	pass := func(c client.Client) (ctrl.Result, error) {
+		r := &tenant.Reconciler{Client: snapshot{Client: c, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, Dial: unreachable}
+		return r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	}
+	if result, err := pass(testenv.Overtaken(server)); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
 		t.Errorf("a pass whose status writes conflict returned %+v, %v, want a requeue after %s and no error", result, err, consistency.Stale)
+	}
+	if result, err := pass(testenv.OvertakenOnce(server)); err != nil || result != (ctrl.Result{}) {
+		t.Errorf("a pass whose first status write alone conflicts returned %+v, %v, want neither a requeue nor an error", result, err)
+	}
+	if err := expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -326,6 +336,7 @@ func TestAFailedStatusWriteLeavesTheAddonsVersionForTheNextPass(t *testing.T) {
 
 func TestAPassWhoseWriteOfAccessReadyFailsSendsNoAddon(t *testing.T) {
 	r, cp, s := slowSetUp(t, "tenant-access-write", direct, false, 0)
+	applyStatus(t, cp, tenant.FieldManager, map[string]any{})
 	injected := errors.New("injected: the API server did not answer")
 	var made []lodiav1alpha1.ControlPlaneStatus
 	r.Client = recorder{Client: unpaused{k8s}, made: &made, fail: injected}

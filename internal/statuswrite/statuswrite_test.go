@@ -296,11 +296,14 @@ func TestAFieldThatIsClearedIsRemoved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := statuswrite.Write(t.Context(), writer(), granted, func(next *lodiav1alpha1.ControlPlane) { next.Status.Target = nil }); err != nil {
+	left, err := statuswrite.Write(t.Context(), writer(), granted, func(next *lodiav1alpha1.ControlPlane) { next.Status.Target = nil })
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := stored(t, cp).Status; got.Target != nil || ptr.Deref(got.ObservedGeneration, 0) != 1 {
-		t.Errorf("target %+v and observedGeneration %d, want none and 1", got.Target, ptr.Deref(got.ObservedGeneration, 0))
+	for name, got := range map[string]lodiav1alpha1.ControlPlaneStatus{"stored": stored(t, cp).Status, "returned": left.Status} {
+		if got.Target != nil || ptr.Deref(got.ObservedGeneration, 0) != 1 {
+			t.Errorf("target %+v and observedGeneration %d are %s, want none and 1", got.Target, ptr.Deref(got.ObservedGeneration, 0), name)
+		}
 	}
 }
 
@@ -387,13 +390,23 @@ func TestWhatAnotherControllerHasWrittenSinceTheReadStaysAndIsStillItsOwn(t *tes
 	}
 }
 
+func comesBack(t *testing.T, err error) {
+	t.Helper()
+	result := ctrl.Result{RequeueAfter: time.Hour}
+	if consistency.ComeBack(&result, &err); err != nil || result.RequeueAfter != consistency.Stale {
+		t.Errorf("the pass ends with %+v, %v, want it back after %s", result, err, consistency.Stale)
+	}
+}
+
 func TestAWriteOverWhatSomebodyHasChangedSinceTheReadIsAConflictAndSendsNothing(t *testing.T) {
 	for _, c := range []struct {
 		name        string
+		before      []metav1.Condition
 		theirs, own func(*lodiav1alpha1.ControlPlane)
 	}{
-		{"a condition", set(condition(metav1.ConditionFalse, "theirs", later)), set(condition(metav1.ConditionTrue, "from the read", later))},
-		{"a field", func(next *lodiav1alpha1.ControlPlane) {
+		{"a condition", []metav1.Condition{condition(metav1.ConditionTrue, "before", earlier)}, set(condition(metav1.ConditionFalse, "theirs", later)), set(condition(metav1.ConditionTrue, "from the read", later))},
+		{"a condition that the read lacks", nil, set(condition(metav1.ConditionFalse, "theirs", later)), set(condition(metav1.ConditionTrue, "from the read", later))},
+		{"a field", nil, func(next *lodiav1alpha1.ControlPlane) {
 			next.Status.Target = &lodiav1alpha1.Target{Version: "v1.38.1"}
 		}, func(next *lodiav1alpha1.ControlPlane) {
 			next.Status.Target = &lodiav1alpha1.Target{Version: "v1.38.0"}
@@ -401,7 +414,7 @@ func TestAWriteOverWhatSomebodyHasChangedSinceTheReadIsAConflictAndSendsNothing(
 	} {
 		for _, lags := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, the cache behind it: %t", c.name, lags), func(t *testing.T) {
-				read := write(t, writer(), kept(t, controlPlane(t, namespace(t))), condition(metav1.ConditionTrue, "before", earlier))
+				read := write(t, writer(), kept(t, controlPlane(t, namespace(t))), c.before...)
 				theirs, err := statuswrite.Write(t.Context(), writer(), read, c.theirs)
 				if err != nil {
 					t.Fatal(err)
@@ -413,10 +426,10 @@ func TestAWriteOverWhatSomebodyHasChangedSinceTheReadIsAConflictAndSendsNothing(
 					w, sent, live = n.writer(holding(read)), 1, 1
 				}
 				w.Writes = &writes
-				if _, err := statuswrite.Write(t.Context(), w, read, c.own); !apierrors.IsConflict(err) {
+				if _, err = statuswrite.Write(t.Context(), w, read, c.own); !apierrors.IsConflict(err) {
 					t.Errorf("error %v, want a conflict", err)
 				}
-				n.were(t, sent, live)
+				comesBack(t, err)
 				if got := stored(t, read); got.ResourceVersion != theirs.ResourceVersion {
 					t.Errorf("the status became %+v", got.Status)
 				}
@@ -425,6 +438,7 @@ func TestAWriteOverWhatSomebodyHasChangedSinceTheReadIsAConflictAndSendsNothing(
 						t.Errorf("a cached copy at %s gave %t, %v, want %t: theirs is %s", cached.ResourceVersion, usable, err, want, theirs.ResourceVersion)
 					}
 				}
+				n.were(t, sent, live)
 			})
 		}
 	}
@@ -490,10 +504,7 @@ func TestAConflictIsReturnedAfterTheOnlyTryOrTheSecond(t *testing.T) {
 			if got := stored(t, cp); len(got.Status.Conditions) != 0 {
 				t.Errorf("the status became %+v", got.Status)
 			}
-			result := ctrl.Result{RequeueAfter: time.Hour}
-			if consistency.ComeBack(&result, &err); err != nil || result.RequeueAfter != consistency.Stale {
-				t.Errorf("the pass ends with %+v, %v, want it back after %s", result, err, consistency.Stale)
-			}
+			comesBack(t, err)
 		})
 	}
 }

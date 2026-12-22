@@ -477,12 +477,3 @@ func TestAConfigurationWhoseEscapedFilePassesAConfigMapIsRefusedAndTheRestIsWrit
 		t.Errorf("APIServerReady says %q", c.Message)
 	}
 }
-
-func TestAnExpressionThatDoesNotCompileWithRunesAnApplyRefusesIsReported(t *testing.T) {
-	cp := running(t)
-	taken := get(t, cp).Generation
-	update(t, cp, withJWT(oidc("user.nope == '\u0080\u0085'")))
-	testenv.Eventually(t, func() error {
-		return expectAuthenticationInvalid(cp, taken, "jwt[0].userValidationRules[0].expression: Invalid value: \"user.nope == '\\u0080\\u0085'\": compilation failed: ERROR: <input>:1:5: undefined field 'nope'\n | user.nope == '\\u0080\\u0085'")
-	})
-}

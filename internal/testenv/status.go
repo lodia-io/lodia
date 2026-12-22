@@ -20,11 +20,28 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// Overtaken is c with another write before each write of a status, so that every one conflicts.
+// Overtaken is c with every write of a status refused as a conflict.
 func Overtaken(c client.WithWatch) client.WithWatch {
 	return interceptor.NewClient(c, interceptor.Funcs{
 		SubResourcePatch: func(_ context.Context, _ client.Client, _ string, obj client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
 			return apierrors.NewConflict(schema.GroupResource{Group: lodiav1alpha1.GroupVersion.Group}, obj.GetName(), errors.New("the object has been modified"))
+		},
+	})
+}
+
+// OvertakenOnce is c with an edit of the object just before the first write of a status, which conflicts with it.
+func OvertakenOnce(c client.WithWatch) client.WithWatch {
+	edited := false
+	return interceptor.NewClient(c, interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, _ client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if !edited {
+				edited = true
+				edit := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"test.lodia.io/edited":"true"}}}`))
+				if err := c.Patch(ctx, obj.DeepCopyObject().(client.Object), edit); err != nil {
+					return err
+				}
+			}
+			return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 		},
 	})
 }

@@ -41,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid"
@@ -790,8 +791,8 @@ func TestAPassFromAStaleBackupDropsNoRecordedField(t *testing.T) {
 
 	r.Reader = staleBackup{Reader: apiReader, backup: before}
 	result, err := reconcileBackup(r, src.ns, created.Name)
-	if err != nil || result.RequeueAfter != time.Second {
-		t.Fatalf("a pass from a stale Backup returned %+v, %v; want a requeue after a second", result, err)
+	if err != nil || result.RequeueAfter != consistency.Stale {
+		t.Fatalf("a pass from a stale Backup returned %+v, %v; want a requeue after %s", result, err, consistency.Stale)
 	}
 	after := getBackup(t, src.ns, created.Name)
 	if !reflect.DeepEqual(after.Status, backup.Status) {
@@ -1879,8 +1880,8 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 		for range 5 {
 			result, err := reconcileBackup(racing, ns, b.Name)
 			if done {
-				if err != nil || result.RequeueAfter != time.Second {
-					t.Fatalf("a pass whose release of %s conflicts returned %+v, %v; want a requeue after a second", keys.Name, result, err)
+				if err != nil || result.RequeueAfter != consistency.Stale {
+					t.Fatalf("a pass whose release of %s conflicts returned %+v, %v; want a requeue after %s", keys.Name, result, err, consistency.Stale)
 				}
 				break
 			}

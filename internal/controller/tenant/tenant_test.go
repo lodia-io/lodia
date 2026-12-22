@@ -1015,12 +1015,12 @@ func TestATenantThatDoesNotAnswerAtANewGenerationKeepsWhatItDescribed(t *testing
 		}
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonRolloutPending)
 	})
+	pause(t, cp)
 	access, applied, available := *condition(t, cp, lodiav1alpha1.ConditionAccessReady), *condition(t, cp, lodiav1alpha1.ConditionAddonsApplied), *condition(t, cp, lodiav1alpha1.ConditionAddonsAvailable)
 
-	dial.Store(&unreachable)
 	setReplicas(t, cp, 2)
 	setAPIServerReady(t, cp)
-	r := &tenant.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, Dial: unreachable}
+	r := &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, Dial: unreachable}
 	if err := passWith(t, r, cp); err == nil {
 		t.Fatal("a pass that could not reach the tenant succeeded")
 	}
