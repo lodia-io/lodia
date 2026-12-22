@@ -732,7 +732,7 @@ const (
 // ControlPlaneStatus is what Lodia observed and did.
 // +kubebuilder:validation:MinProperties=1
 type ControlPlaneStatus struct {
-	// conditions are each written by the one controller that owns its type, and Progressing and Ready by the builder.
+	// conditions are what the parts of the control plane report; Ready is True while the cluster can be used.
 	// +optional
 	// +listType=map
 	// +listMapKey=type
@@ -769,7 +769,7 @@ type ControlPlaneStatus struct {
 	// +optional
 	ServiceAccount ServiceAccountStatus `json:"serviceAccount,omitzero"`
 
-	// addons is what Tenant last applied in full inside the tenant, the endpoint the tenant is rendered for, and the client trust it has lost.
+	// addons is what Lodia last applied in full inside the tenant, the endpoint the tenant is rendered for, and the client trust it has lost.
 	// +optional
 	Addons *AddonsStatus `json:"addons,omitempty"`
 
@@ -777,7 +777,7 @@ type ControlPlaneStatus struct {
 	// +optional
 	Endpoint EndpointStatus `json:"endpoint,omitzero"`
 
-	// certificatesNotAfter is the earliest expiry among the certificates PKI's Secrets hold for this ControlPlane, its CAs among them.
+	// certificatesNotAfter is the earliest expiry among the certificates that Lodia keeps in Secrets for this ControlPlane, its CAs among them.
 	// It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged client CA and kubelet signer, and a previous etcd generation.
 	// +optional
 	CertificatesNotAfter *metav1.Time `json:"certificatesNotAfter,omitempty"`
@@ -787,12 +787,12 @@ type ControlPlaneStatus struct {
 	Datastore DatastoreStatus `json:"datastore,omitzero"`
 
 	// snapshots is where this ControlPlane's continuous snapshots are.
-	// The builder writes it from the Etcd while one exists, and from the target of a restore's copy before that copy starts, keeps it while no Etcd exists, and removes it during the deletion once the prefix is found empty or kept.
+	// Lodia writes it from the Etcd while one exists, and from the target of a restore's copy before that copy starts, keeps it while no Etcd exists, and removes it during the deletion once the prefix is found empty or kept.
 	// +optional
 	Snapshots SnapshotLocation `json:"snapshots,omitzero"`
 
 	// restore is the restore this ControlPlane's data came from.
-	// The builder writes it and keeps it for the ControlPlane's life, with or without a store.
+	// Lodia writes it and keeps it for the ControlPlane's life, with or without a store.
 	// +optional
 	Restore RestoreStatus `json:"restore,omitzero"`
 
@@ -932,7 +932,7 @@ type ServiceAccountIssuer struct {
 	StoppedSigningTime *metav1.Time `json:"stoppedSigningTime,omitempty"`
 }
 
-// AddonsStatus is what Tenant last applied in full inside the tenant, the endpoint the granted operator revision has rendered the tenant for, and the client trust the tenant has lost.
+// AddonsStatus is what Lodia last applied in full inside the tenant, the endpoint the granted operator revision has rendered the tenant for, and the client trust the tenant has lost.
 // It can exist before the addons were ever applied in full, and has no version then.
 type AddonsStatus struct {
 	Rendered `json:",inline"`
@@ -983,7 +983,7 @@ type EndpointStatus struct {
 	// +required
 	Konnectivity HostPort `json:"konnectivity,omitzero"`
 
-	// inCluster is where the tenant's pods reach the API server: the endpoint of its kubernetes Service, which Tenant writes.
+	// inCluster is where the tenant's pods reach the API server: the endpoint of its kubernetes Service, which Lodia writes.
 	// +required
 	// +kubebuilder:validation:XValidation:rule="isIP(self.host)",message="must be an IP address"
 	InCluster HostPort `json:"inCluster,omitzero"`
@@ -1009,7 +1009,7 @@ type HostPort struct {
 	Port int32 `json:"port,omitempty"`
 }
 
-// DatastoreStatus is the store the API server uses. The builder writes it whole once the store exists.
+// DatastoreStatus is the store the API server uses. Lodia writes it whole once the store exists.
 type DatastoreStatus struct {
 	// classRef is the DatastoreClass that every member of a dedicated etcd last ran; a first class, and one of another name, is there as soon as the Etcd names it.
 	// +optional
@@ -1049,7 +1049,7 @@ type SnapshotLocation struct {
 	DatastoreClassName string `json:"datastoreClassName,omitempty"`
 }
 
-// RestoreStatus is a completed restore from a Backup: the builder writes it once the restored data is cleaned up and a full snapshot of it is in the store.
+// RestoreStatus is a completed restore from a Backup: Lodia writes it once the restored data is cleaned up and a full snapshot of it is in the store.
 type RestoreStatus struct {
 	// backupRef is the Backup restored.
 	// +required
@@ -1167,7 +1167,7 @@ type NodesStatus struct {
 	// +kubebuilder:validation:MaxLength=64
 	OldestKubeletVersion string `json:"oldestKubeletVersion,omitempty"`
 
-	// truncated is true when Health stopped listing the Nodes at a bound: total and ready count what it read, and outdatedKubelets and oldestKubeletVersion are absent.
+	// truncated is true when Lodia stopped listing the Nodes at a bound: total and ready count what it read, and outdatedKubelets and oldestKubeletVersion are absent.
 	// +optional
 	Truncated *bool `json:"truncated,omitempty"`
 }

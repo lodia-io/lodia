@@ -38,7 +38,7 @@ const (
 	// EtcdReconcileRequestedAnnotation, written by the builder on an Etcd together with etcd-druid's druid.gardener.cloud/operation: reconcile, records the request as "<generation>/<operator revision>/<run ID>", the run ID being that of etcd-druid's status.lastOperation when the request landed, empty when it had written none; the request is served once etcd-druid's annotation is gone and a reconcile succeeded under another run ID.
 	EtcdReconcileRequestedAnnotation = "lodia.io/etcd-reconcile-requested"
 
-	// ClientTrustReductionTimeAnnotation, written by PKI on <cp>-client-ca, is the time, RFC 3339 in UTC, of the last pass whose write dropped from the stored bundle a self-issued certificate, the client CA's or another, expired or not, or any other certificate not yet expired, but for a request CA 24 h 5 min or more after its successor's issuance, unless the time on <cp>-cakey-kubeconfig-requests has come, the end of a rotation of the request CA, when every request CA the write drops counts, or that found no stored bundle or one without the annotation, or a second past the stored time when that is later; every other write carries it on.
+	// ClientTrustReductionTimeAnnotation, written by the builder on <cp>-client-ca, is the time, RFC 3339 in UTC, of the last pass whose write dropped from the stored bundle a self-issued certificate, the client CA's or another, expired or not, or any other certificate not yet expired, but for a request CA 24 h 5 min or more after its successor's issuance, unless the time on <cp>-cakey-kubeconfig-requests has come, the end of a rotation of the request CA, when every request CA the write drops counts, or that found no stored bundle or one without the annotation, or a second past the stored time when that is later; every other write carries it on.
 	ClientTrustReductionTimeAnnotation = "lodia.io/client-trust-reduction-time"
 
 	// MaintainRequestedAtAnnotation, set by the platform on a ControlPlane, asks Lodia for the maintenance pending now, outside the window: each new value once, recorded in status.maintenance.lastHandled.
@@ -67,7 +67,7 @@ const (
 	// A Backup that carries it under another UID, or without its Completed status, is a copy that came back without the status saying where its data is, and is never sealed again.
 	SealedUIDAnnotation = "lodia.io/sealed-uid"
 
-	// DecidedUIDAnnotation, written by PKI on a CredentialRotation once it has decided the object, by starting or taking over a rotation or refusing the object, holds the object's UID.
+	// DecidedUIDAnnotation, written by the builder on a CredentialRotation once it has decided the object, by starting or taking over a rotation or refusing the object, holds the object's UID.
 	// An object that carries it asks for nothing again, whatever UID it holds, since a restore through the API gives every object a new UID and no status.
 	// Once set, the admission policy credentialrotations.lodia.io refuses to change or remove it.
 	DecidedUIDAnnotation = "lodia.io/decided-uid"
@@ -75,9 +75,9 @@ const (
 	// RestoreSourceFinalizer, held by the backup reconciler, keeps a sealed Backup and its <backup>.encryption-config until every ControlPlane that still needs it, registered on it once its copy is marked as going, has an encryption configuration of its own and a completed restore, or lacks one once those keys are gone, and until its copy in the store is deleted or kept; one deleted before it is Completed waits for its copy alone.
 	RestoreSourceFinalizer = "lodia.io/restore-source"
 
-	// TokenRenewalTimeAnnotation, written by PKI on a ComponentCredential's Secret, is when, RFC 3339 in UTC, the token in it is replaced.
+	// TokenRenewalTimeAnnotation, written by the component credential reconciler on a ComponentCredential's Secret, is when, RFC 3339 in UTC, the token in it is replaced.
 	TokenRenewalTimeAnnotation = "lodia.io/token-renewal-time"
 
-	// ComponentCredentialFinalizer, held by PKI from its first write in the tenant, keeps a ComponentCredential until its ServiceAccount and binding are deleted there and its Secret in the namespace, or until its ControlPlane is gone.
+	// ComponentCredentialFinalizer, held by the component credential reconciler from its first write in the tenant, keeps a ComponentCredential until its ServiceAccount and binding are deleted there and its Secret in the namespace, or until its ControlPlane is gone.
 	ComponentCredentialFinalizer = "lodia.io/component-credential"
 )

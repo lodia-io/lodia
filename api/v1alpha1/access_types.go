@@ -316,7 +316,7 @@ type StoreSecretFields struct {
 }
 
 // CredentialRotation asks for one credential of a ControlPlane to be replaced, and records how the replacement stands.
-// PKI replaces it from its own Secrets, which hold what was asked, so a replacement that has started runs to its end whatever becomes of the object.
+// Lodia keeps what was asked in its own Secrets, so a replacement that has started runs to its end whatever becomes of the object.
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:validation:XValidation:rule="self.spec == oldSelf.spec || !(has(oldSelf.status) && has(oldSelf.status.conditions) && oldSelf.status.conditions.exists(c, c.type == 'Ready' && (c.status == 'True' || c.reason in ['Completing', 'ControlPlaneNotFound', 'PolicyNotEnforced', 'RecordLost', 'RotationInProgress'])))",message="spec cannot change once Ready is True or its reason is Completing, ControlPlaneNotFound, PolicyNotEnforced, RecordLost or RotationInProgress",fieldPath=".spec"
@@ -417,7 +417,7 @@ const (
 	KubeletCertificatesRevoke KubeletCertificates = "Revoke"
 )
 
-// CredentialRotationStatus is where the rotation stands. PKI writes it.
+// CredentialRotationStatus is where the rotation stands.
 // +kubebuilder:validation:MinProperties=1
 type CredentialRotationStatus struct {
 	// conditions include Ready.

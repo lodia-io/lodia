@@ -5,9 +5,9 @@ package v1alpha1
 
 // Condition types, each with its one writer.
 const (
-	ConditionCertificatesReady     = "CertificatesReady"     // PKI
+	ConditionCertificatesReady     = "CertificatesReady"     // the builder
 	ConditionAccessReady           = "AccessReady"           // Tenant
-	ConditionCAValidityAcceptable  = "CAValidityAcceptable"  // PKI
+	ConditionCAValidityAcceptable  = "CAValidityAcceptable"  // the builder
 	ConditionDatastoreReady        = "DatastoreReady"        // the builder
 	ConditionAPIServerReady        = "APIServerReady"        // the builder
 	ConditionRoutesReady           = "RoutesReady"           // the builder, in gateway mode only
