@@ -73,7 +73,7 @@ func (f *Fence) Cached() bool {
 	return f.cached
 }
 
-// Lost says whether a write under the fence may have landed that the cache has not shown.
+// Lost says whether the cache may lack what the last write under the fence left.
 // It is enough for a holder whose cache had everything that stood before the first write.
 func (f *Fence) Lost() bool {
 	return f.lost
