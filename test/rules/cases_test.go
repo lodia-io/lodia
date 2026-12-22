@@ -677,7 +677,7 @@ func cacheBehind() []testCase {
 	return []testCase{
 		{
 			name:   alert + " above 300 seconds in one of two pods, and for 4 minutes after that pod is gone",
-			series: join(operator(behind, "0+30x12 stale"), operator(behind, "0x30").on(podB)),
+			series: join(operator(behind, "0+30x12 stale"), operator(behind, "10x30").on(podB)),
 			checks: []check{{300, alert, nil}, {330, alert, waiting}, {600, alert, waiting}, {630, alert, nil}},
 		},
 	}

@@ -22074,7 +22074,7 @@ tests:
       - series: 'lodia_cache_behind_seconds{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-a",instance="10.0.0.1:8443"}'
         values: '0+30x12 stale'
       - series: 'lodia_cache_behind_seconds{job="lodia",namespace="lodia-system",service="lodia-metrics",endpoint="metrics",container="lodia",pod="lodia-b",instance="10.0.0.2:8443"}'
-        values: '0x30'
+        values: '10x30'
     alert_rule_test:
       - eval_time: 5m
         alertname: LodiaCacheBehind
