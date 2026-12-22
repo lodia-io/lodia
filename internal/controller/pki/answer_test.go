@@ -145,6 +145,7 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 			}
 		}
 	}
+	var own *lodiav1alpha1.CredentialRotation
 	ofPlain, ofRestored := remembering(plain), remembering(restoredTenant)
 	for _, c := range []struct {
 		name   string
@@ -188,7 +189,13 @@ func TestAPassRunsForWhatTheLastRunWentByAndForNothingElse(t *testing.T) {
 		{"another ControlPlane's CredentialRotation", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			newRotation(t, &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "prod", Namespace: cp.Namespace}}, "of-prod", 0)
 		}, false},
-		{"its own CredentialRotation", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) { newRotation(t, cp, "rotate", 3600) }, true},
+		{"its own CredentialRotation", ofPlain, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) { own = newRotation(t, cp, "rotate", 3600, revoking) }, true},
+		{"its own CredentialRotation's grace", ofPlain, func(t *testing.T, _ *lodiav1alpha1.ControlPlane) { lowerGrace(t, own, 60) }, true},
+		{"the end of its own CredentialRotation", ofPlain, func(t *testing.T, _ *lodiav1alpha1.ControlPlane) {
+			if err := k8s.Delete(t.Context(), own); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
 		{"the Backup", ofRestored, func(t *testing.T, _ *lodiav1alpha1.ControlPlane) {
 			fresh := &lodiav1alpha1.Backup{}
 			if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(b), fresh); err != nil {
