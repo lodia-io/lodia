@@ -101,6 +101,7 @@ type Writer struct {
 // Its argument read is the whole object as the pass read it, everybody's conditions included, or as the pass's last write left it.
 // A conflict that it returns is for consistency.ComeBack.
 func Write[T client.Object](ctx context.Context, w Writer, read T, set func(T)) (T, error) {
+	defer writing.take(ctx, read.GetUID())()
 	ctx, cancel, err := ownDeadline(ctx)
 	if err != nil {
 		return read, err
