@@ -79,7 +79,8 @@ func collectorOf(reader client.Reader, elected <-chan struct{}) *metrics.Collect
 	failures := metrics.NewProbeFailures()
 	failures.WithLabelValues(lodiav1alpha1.MetricProbeAPI).Add(3)
 	failures.WithLabelValues(lodiav1alpha1.MetricProbeTunnel).Inc()
-	return &metrics.Collector{Reader: reader, Druid: &etcddruid.Engine{}, Elected: elected, Revision: running, MaxConcurrentRollouts: 3, NodeLeaseFailureFraction: 750, EtcdSample: samplesOf(nil), NodeCounts: goldenCounts, SampleLag: lag, ProbeFailures: failures}
+	return &metrics.Collector{Reader: reader, Druid: &etcddruid.Engine{}, Elected: elected, Revision: running, MaxConcurrentRollouts: 3, NodeLeaseFailureFraction: 750, EtcdSample: samplesOf(nil), NodeCounts: goldenCounts, SampleLag: lag, ProbeFailures: failures,
+		CacheBehind: func() time.Duration { return 1500 * time.Millisecond }}
 }
 
 func TestEveryShapeOfControlPlaneMatchesTheGolden(t *testing.T) {
@@ -245,8 +246,8 @@ func TestACollectionBeforeTheInformerSyncsEndsWithinTheDeadline(t *testing.T) {
 		if elapsed := time.Since(start); elapsed > 6*time.Second {
 			t.Errorf("the collection took %s, want at most the 5 s deadline", elapsed)
 		}
-		if n != 0 {
-			t.Errorf("a collection on an informer that has not synced emits %d series, want none", n)
+		if n != 1 {
+			t.Errorf("a collection on an informer that has not synced emits %d series, want one, for how long the cache has been behind", n)
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("the collection did not return in 15 s")

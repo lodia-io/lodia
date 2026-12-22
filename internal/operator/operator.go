@@ -203,12 +203,13 @@ func Cache(gatewayAPI bool, published DiscoveryConfig) (cache.Options, error) {
 }
 
 // Records gives each controller a record of its own, with the client and the reader that tell it what they see.
-func Records(mgr ctrl.Manager, kinds []consistency.Kind) (func() (*consistency.Record, client.Client, client.Reader), error) {
+// All of them go by the one Cache that it returns.
+func Records(mgr ctrl.Manager, kinds []consistency.Kind) (*consistency.Cache, func() (*consistency.Record, client.Client, client.Reader), error) {
 	seen, err := consistency.New(context.Background(), mgr.GetScheme(), mgr.GetCache(), mgr.GetAPIReader(), kinds)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return func() (*consistency.Record, client.Client, client.Reader) {
+	return seen, func() (*consistency.Record, client.Client, client.Reader) {
 		record := seen.Record()
 		recording, live := record.Client(mgr.GetClient()), record.Reader(mgr.GetAPIReader())
 		return record, recording, live
@@ -250,6 +251,7 @@ type Inputs struct {
 
 // Sources is where the metrics find what no status holds: what controllers keep in memory, and the etcds.
 type Sources struct {
+	Cache  *consistency.Cache
 	Health *health.Reconciler
 	Nodes  *health.NodesReconciler
 	Etcd   *datastore.SampleReconciler
@@ -268,6 +270,7 @@ type controllers struct {
 	health          *health.Reconciler
 	nodes           *health.NodesReconciler
 	rehearsal       *workloads.RehearsalReconciler
+	sources         *Sources
 }
 
 // storeCalls is for the builder and the backup reconciler together.
@@ -286,7 +289,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 	if err != nil {
 		return nil, err
 	}
-	recorded, err := Records(mgr, kinds)
+	seen, recorded, err := Records(mgr, kinds)
 	if err != nil {
 		return nil, err
 	}
@@ -354,6 +357,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		*each.record, *each.client, *each.reader = recorded()
 	}
 	c.sampler.Record, _, _ = recorded()
+	c.sources = &Sources{Cache: seen, Health: c.health, Nodes: c.nodes, Etcd: c.sampler, Druid: druid}
 	return c, nil
 }
 
@@ -407,7 +411,7 @@ func Setup(mgr ctrl.Manager, in Inputs) (*Sources, error) {
 	if err := c.rehearsal.SetupWithManager(mgr, workers.Rehearsal.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the rehearsal reconciler: %w", err)
 	}
-	return &Sources{Health: c.health, Nodes: c.nodes, Etcd: c.sampler, Druid: c.sampler.Druid}, nil
+	return c.sources, nil
 }
 
 // Metrics returns a collector that cmd/lodia registers, and not Setup: controller-runtime's registry is global, and tests run Setup for many managers in one process.
@@ -418,7 +422,7 @@ func Metrics(reader client.Reader, elected <-chan struct{}, in Inputs, sources *
 	}
 	return &metrics.Collector{
 		Reader: reader, Druid: sources.Druid, Elected: elected, Revision: revision, MaxConcurrentRollouts: in.Config.Fleet.MaxConcurrentRollouts, NodeLeaseFailureFraction: sources.Nodes.NodeLeaseFailureFraction,
-		EtcdSample: sources.Etcd.Sample, NodeCounts: sources.Nodes.Counts, SampleLag: sources.Nodes.SampleLag, ProbeFailures: sources.Health.ProbeFailures,
+		EtcdSample: sources.Etcd.Sample, NodeCounts: sources.Nodes.Counts, CacheBehind: sources.Cache.Behind, SampleLag: sources.Nodes.SampleLag, ProbeFailures: sources.Health.ProbeFailures,
 	}, nil
 }
 

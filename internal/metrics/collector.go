@@ -90,6 +90,8 @@ var (
 		"The nodes that count whose Lease Health has not seen change for health.silentAfter, in its last list of the node Leases. Absent while that list is missing, or a list of the Leases or of the Nodes stopped at a bound, or the tenant's hold is off, before Health's first list of the Nodes, and until Health's clock of the Leases has run health.silentAfter.")
 	nodesCounted = perControlPlane("lodia_controlplane_nodes_counted",
 		"The nodes that count towards the hold of the controller manager in Health's last list of the node Leases: those with a Lease that are Ready, or turned Unknown less than 5 minutes before the hold began. Absent while lodia_controlplane_nodes_silent is.")
+	cacheBehind = prometheus.NewDesc("lodia_cache_behind_seconds",
+		"How long the longest wait of a pass for the manager's cache has lasted, 0 while none waits. A pass waits until the cache holds everything that its controller has written and read live.", nil, nil)
 	maxConcurrentRollouts = prometheus.NewDesc("lodia_fleet_max_concurrent_rollouts",
 		"fleet.maxConcurrentRollouts: how many tenants may hold a slot of the fleet at once.", nil, nil)
 	holdThresholdRatio = prometheus.NewDesc("lodia_health_hold_threshold_ratio",
@@ -100,7 +102,7 @@ var (
 		nodes, nodesReady, nodesOutdatedKubelets, componentReplicas, componentReplicasReady,
 		datastoreReplicas, datastoreReplicasReady, datastoreReplicasUpdated,
 		datastoreQuota, datastoreDBSize, datastoreHasLeader, datastoreAlarm, datastoreMemberRestore, operatorRevisionGranted,
-		slotAcquireTime, scheduleTime, upgradeStart, maxConcurrentRollouts, holdThresholdRatio,
+		slotAcquireTime, scheduleTime, upgradeStart, cacheBehind, maxConcurrentRollouts, holdThresholdRatio,
 		certificatesExpiration, endOfSupport, nodesSilent, nodesCounted,
 	}
 
@@ -142,6 +144,7 @@ type Collector struct {
 	NodeLeaseFailureFraction int
 	EtcdSample               func(types.NamespacedName, types.UID) (datastore.EtcdSample, bool)
 	NodeCounts               func(types.NamespacedName, types.UID) (silent, counted int, ok bool)
+	CacheBehind              func() time.Duration
 	// No registry holds these two, or the standby would serve them, too.
 	SampleLag     prometheus.Histogram
 	ProbeFailures *prometheus.CounterVec
@@ -162,16 +165,18 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	default:
 		return
 	}
+	// Before the lists, which may fail: it says how far to trust the cache that they read.
+	ch <- prometheus.MustNewConstMetric(cacheBehind, prometheus.GaugeValue, c.CacheBehind().Seconds())
 	ctx, cancel := context.WithTimeout(context.Background(), listTimeout)
 	defer cancel()
 	var list lodiav1alpha1.ControlPlaneList
 	if err := c.Reader.List(ctx, &list); err != nil {
-		logf.Log.WithName("metrics").Error(err, "list the ControlPlanes: this scrape gets none of Lodia's metrics")
+		logf.Log.WithName("metrics").Error(err, "list the ControlPlanes: of Lodia's metrics this scrape gets lodia_cache_behind_seconds alone")
 		return
 	}
 	byName, err := c.Druid.List(ctx, c.Reader)
 	if err != nil {
-		logf.Log.WithName("metrics").Error(err, "list the Etcds: this scrape gets none of Lodia's metrics")
+		logf.Log.WithName("metrics").Error(err, "list the Etcds: of Lodia's metrics this scrape gets lodia_cache_behind_seconds alone")
 		return
 	}
 	ch <- prometheus.MustNewConstMetric(maxConcurrentRollouts, prometheus.GaugeValue, float64(c.MaxConcurrentRollouts))

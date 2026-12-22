@@ -489,7 +489,8 @@ func TestCollectionsDuringPassesShareNothingUnlocked(t *testing.T) {
 	collector := &metrics.Collector{Reader: reader, Elected: elected, MaxConcurrentRollouts: 1, NodeCounts: h.r.Counts, SampleLag: lag, ProbeFailures: metrics.NewProbeFailures(),
 		EtcdSample: func(types.NamespacedName, types.UID) (datastore.EtcdSample, bool) {
 			return datastore.EtcdSample{}, false
-		}}
+		},
+		CacheBehind: func() time.Duration { return 0 }}
 	stop := make(chan struct{})
 	stopped := make(chan struct{})
 	var collections atomic.Int32

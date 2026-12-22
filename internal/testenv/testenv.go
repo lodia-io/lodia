@@ -237,7 +237,8 @@ func Records(mgr ctrl.Manager, served operator.Served) (func() (*consistency.Rec
 			watched = append(watched, k)
 		}
 	}
-	return operator.Records(mgr, watched)
+	_, recorded, err := operator.Records(mgr, watched)
+	return recorded, err
 }
 
 func mayWatch(mgr ctrl.Manager, obj client.Object) (bool, error) {

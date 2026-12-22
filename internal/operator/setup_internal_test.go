@@ -234,6 +234,22 @@ func TestTheMetricsServeTheCounterAndHistogramOfTheSources(t *testing.T) {
 	}
 }
 
+func TestTheMetricsServeHowLongTheControllersWaitForTheCache(t *testing.T) {
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev"}}
+	in := Inputs{Config: DefaultConfig(), Version: "v1.0.0"}
+	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: fake.NewClientBuilder().WithScheme(Scheme()).WithObjects(cp).Build()}, in)
+	got, err := Metrics(nil, nil, in, c.sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, begins, err := c.controlPlane.Record.Begin(t.Context(), client.ObjectKeyFromObject(cp)); err != nil || begins {
+		t.Fatalf("a pass on a cache that lacks the ControlPlane begins: %t, %v, want a wait", begins, err)
+	}
+	if got.CacheBehind() == 0 {
+		t.Error("the metrics say that no pass waits for the cache, while one of the builder does")
+	}
+}
+
 type managerOf struct {
 	ctrl.Manager
 	cache  cache.Cache
