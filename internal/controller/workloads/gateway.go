@@ -485,7 +485,7 @@ func (p *Parts) holders(ctx context.Context, obj client.Object) []reconcile.Requ
 		return nil
 	}
 	list := &lodiav1alpha1.ControlPlaneList{}
-	if err := p.List(ctx, list); err != nil {
+	if err := p.List(ctx, list, client.UnsafeDisableDeepCopy); err != nil {
 		logf.FromContext(ctx).Error(err, "list the ControlPlanes whose hostname a TLSRoute may hold", "route", client.ObjectKeyFromObject(route))
 		return nil
 	}
@@ -525,7 +525,7 @@ func (p *Parts) holders(ctx context.Context, obj client.Object) []reconcile.Requ
 
 func (p *Parts) parented(ctx context.Context, gateway client.Object) []reconcile.Request {
 	list := &lodiav1alpha1.ControlPlaneList{}
-	if err := p.List(ctx, list); err != nil {
+	if err := p.List(ctx, list, client.UnsafeDisableDeepCopy); err != nil {
 		logf.FromContext(ctx).Error(err, "list the ControlPlanes on a Gateway", "gateway", client.ObjectKeyFromObject(gateway))
 		return nil
 	}
@@ -545,7 +545,7 @@ func (p *Parts) sharers(ctx context.Context, obj client.Object) []reconcile.Requ
 		return nil
 	}
 	list := &lodiav1alpha1.ControlPlaneList{}
-	if err := p.List(ctx, list); err != nil {
+	if err := p.List(ctx, list, client.UnsafeDisableDeepCopy); err != nil {
 		logf.FromContext(ctx).Error(err, "list the ControlPlanes that may share a hostname", "controlPlane", client.ObjectKeyFromObject(cp))
 		return nil
 	}
