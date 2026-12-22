@@ -76,8 +76,8 @@ func runsClass(t *testing.T, ns, cp, quota, generation string) {
 		Name:                     etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation],
 		DatastoreClassGeneration: lodiav1alpha1.DatastoreClassGeneration{UID: types.UID(etcd.Annotations[lodiav1alpha1.DatastoreClassUIDAnnotation]), Generation: g},
 	}
-	if status := getControlPlane(t, ns, cp).Status.Datastore; len(status.EtcdServers) == 0 || status.ClassRef == (lodiav1alpha1.DatastoreClassStatus{}) || status.ClassRef != want || want.UID == "" {
-		t.Errorf("status.datastore is %+v, want class %+v", status, want)
+	if got := getControlPlane(t, ns, cp).Status.Datastore.ClassRef; got != want || want.UID == "" {
+		t.Errorf("status.datastore.classRef is %+v, want %+v", got, want)
 	}
 }
 
@@ -595,16 +595,13 @@ func unrolledTenant(t *testing.T, ns, name string) *controlplane.Reconciler {
 	return r
 }
 
-func TestAnEtcdThatNeverRolledOutReportsTheClassItWasAppliedWith(t *testing.T) {
+func TestAnEtcdThatNeverRolledOutReportsTheClassItWasCreatedWith(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)
 	const cp = "never-rolled"
 	createClass(t, newClass(cp, "Retain"))
 	r := unrolledTenant(t, ns, cp)
 	runsClass(t, ns, cp, "4Gi", "1")
-	if got := reportedRevision(t, ns, cp); got != "" {
-		t.Errorf("an Etcd that never rolled out reports operator revision %q", got)
-	}
 
 	editClass(t, cp, quota("3Gi"))
 	mustPass(t, r, ns, cp)
@@ -614,6 +611,14 @@ func TestAnEtcdThatNeverRolledOutReportsTheClassItWasAppliedWith(t *testing.T) {
 	}
 
 	grantClass(t, ns, cp, cp)
+	mustPass(t, r, ns, cp)
+	appliedClass(t, ns, cp, "3Gi", "2")
+	if got := reportedClass(t, ns, cp); got != 1 {
+		t.Errorf("status.datastore.classRef is at generation %d once an edit is granted before any member ran, want 1", got)
+	}
+	answer(t, ns, cp)
+	setEtcdStatus(t, ns, cp)
+	setStatefulSetStatus(t, ns, cp, nil)
 	mustPass(t, r, ns, cp)
 	runsClass(t, ns, cp, "3Gi", "2")
 }
@@ -633,11 +638,11 @@ func TestARefusedRequestReportsTheClassOfAnEtcdThatNeverRolledOut(t *testing.T) 
 
 func reportedClass(t *testing.T, ns, cp string) int64 {
 	t.Helper()
-	status := getControlPlane(t, ns, cp).Status.Datastore
-	if len(status.EtcdServers) == 0 || status.ClassRef == (lodiav1alpha1.DatastoreClassStatus{}) {
-		t.Fatalf("status.datastore is %+v, want a class", status)
+	class := getControlPlane(t, ns, cp).Status.Datastore.ClassRef
+	if class == (lodiav1alpha1.DatastoreClassStatus{}) {
+		t.Fatal("status.datastore.classRef is empty")
 	}
-	return status.ClassRef.Generation
+	return class.Generation
 }
 
 func TestAClassReportNeverMovesBackwardsAcrossARoll(t *testing.T) {
@@ -645,38 +650,24 @@ func TestAClassReportNeverMovesBackwardsAcrossARoll(t *testing.T) {
 	ns := namespace(t)
 	const cp = "report-forward"
 	createClass(t, newClass(cp, "Retain"))
-	r := unrolledTenant(t, ns, cp)
+	r := classTenant(t, ns, cp, cp)
+	runsClass(t, ns, cp, "4Gi", "1")
+
 	editClass(t, cp, quota("3Gi"))
 	grantClass(t, ns, cp, cp)
 	mustPass(t, r, ns, cp)
-	runsClass(t, ns, cp, "3Gi", "2")
-
-	answer(t, ns, cp)
-	setEtcdStatus(t, ns, cp)
-	setStatefulSetStatus(t, ns, cp, nil)
-	mustPass(t, r, ns, cp)
-	runsClass(t, ns, cp, "3Gi", "2")
-	if got := reportedRevision(t, ns, cp); got != revision {
-		t.Fatalf("status.datastore.operatorRevision is %q once the Etcd rolled out, want %s", got, revision)
-	}
-
-	editClass(t, cp, quota("1Gi"))
-	grantClass(t, ns, cp, cp)
-	mustPass(t, r, ns, cp)
-	if etcd := getEtcd(t, ns, cp); etcd.Annotations[lodiav1alpha1.DatastoreClassGenerationAnnotation] != "3" {
-		t.Fatalf("the grant's pass left the Etcd at class generation %s", etcd.Annotations[lodiav1alpha1.DatastoreClassGenerationAnnotation])
-	}
-	if got := reportedClass(t, ns, cp); got != 2 {
-		t.Errorf("while generation 3 rolls status.datastore.classRef is at generation %d, want 2", got)
+	appliedClass(t, ns, cp, "3Gi", "2")
+	if got := reportedClass(t, ns, cp); got != 1 {
+		t.Errorf("while generation 2 rolls status.datastore.classRef is at generation %d, want 1", got)
 	}
 	setStatefulSetStatus(t, ns, cp, func(s *appsv1.StatefulSetStatus) { s.UpdatedReplicas = 0 })
 	rollOut(t, r, ns, cp)
-	if got := reportedClass(t, ns, cp); got != 2 {
-		t.Errorf("while a member is not updated status.datastore.classRef is at generation %d, want 2", got)
+	if got := reportedClass(t, ns, cp); got != 1 {
+		t.Errorf("while a member is not updated status.datastore.classRef is at generation %d, want 1", got)
 	}
 	setStatefulSetStatus(t, ns, cp, nil)
 	mustPass(t, r, ns, cp)
-	runsClass(t, ns, cp, "1Gi", "3")
+	runsClass(t, ns, cp, "3Gi", "2")
 }
 
 func defaultClass(name string) *lodiav1alpha1.DatastoreClass {
@@ -715,9 +706,6 @@ func TestAnEtcdCreatedAgainFromAnotherClassReportsItsOwnClass(t *testing.T) {
 		t.Fatalf("the Etcd created again records class %s, want the default %s", got, second.Name)
 	}
 	runsClass(t, ns, cp, "4Gi", "1")
-	if got := reportedRevision(t, ns, cp); got != revision {
-		t.Errorf("the Etcd created again reports operator revision %q, want its predecessor's %s", got, revision)
-	}
 
 	answer(t, ns, cp)
 	mustPass(t, r, ns, cp)
@@ -740,28 +728,6 @@ func TestAnEtcdCreatedAgainFromAnotherClassReportsItsOwnClass(t *testing.T) {
 	runsClass(t, ns, cp, "3Gi", "2")
 }
 
-func TestAnEtcdCreatedAgainOverAReportOfNoClassReportsItsClass(t *testing.T) {
-	t.Parallel()
-	ns := namespace(t)
-	const cp = "recreated-unreported"
-	createClass(t, newClass(cp, "Retain"))
-	r := classTenant(t, ns, cp, cp)
-	editClass(t, cp, quota("3Gi"))
-	if err := k8s.Patch(t.Context(), getEtcd(t, ns, cp), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+lodiav1alpha1.DatastoreClassUIDAnnotation+`":null}}}`)), client.FieldOwner("kubectl-annotate")); err != nil {
-		t.Fatal(err)
-	}
-	mustPass(t, r, ns, cp)
-	if status := getControlPlane(t, ns, cp).Status.Datastore; len(status.EtcdServers) == 0 || status.ClassRef != (lodiav1alpha1.DatastoreClassStatus{}) || status.OperatorRevision != revision {
-		t.Fatalf("an Etcd that rolled out without its class UID reports status.datastore %+v, want no class and operator revision %s", status, revision)
-	}
-
-	recreateEtcd(t, r, ns, cp)
-	runsClass(t, ns, cp, "3Gi", "2")
-	if got := reportedRevision(t, ns, cp); got != revision {
-		t.Errorf("the Etcd created again reports operator revision %q, want its predecessor's %s", got, revision)
-	}
-}
-
 func TestAPassThatKeepsTheClassFromAStaleCacheWritesNoOlderClassBack(t *testing.T) {
 	t.Parallel()
 	const cp = "stale-keep"
@@ -773,7 +739,7 @@ func TestAPassThatKeepsTheClassFromAStaleCacheWritesNoOlderClassBack(t *testing.
 	editClass(t, cp, quota("3Gi"))
 	grantClass(t, ns, cp, cp)
 	mustPass(t, r, ns, cp)
-	runsClass(t, ns, cp, "3Gi", "2")
+	appliedClass(t, ns, cp, "3Gi", "2")
 
 	editClass(t, cp, quota("1Gi"))
 	current := getEtcd(t, ns, cp).ResourceVersion
@@ -795,7 +761,7 @@ func TestAPassThatKeepsTheClassFromAStaleCacheWritesNoOlderClassBack(t *testing.
 	appliedClass(t, ns, cp, "3Gi", "2")
 
 	mustPass(t, r, ns, cp)
-	runsClass(t, ns, cp, "3Gi", "2")
+	appliedClass(t, ns, cp, "3Gi", "2")
 }
 
 func TestTheCapNoteStaysWhileAClassEditWaits(t *testing.T) {
@@ -832,13 +798,6 @@ func TestTheCapNoteStaysWhileAClassEditWaits(t *testing.T) {
 
 func TestAnEtcdWhoseClassAnnotationsAPersonEditedReportsNoClass(t *testing.T) {
 	t.Parallel()
-	tenants := []struct {
-		name   string
-		tenant func(t *testing.T, ns, cp string) *controlplane.Reconciler
-	}{
-		{"rolled out", func(t *testing.T, ns, cp string) *controlplane.Reconciler { return classTenant(t, ns, cp, cp) }},
-		{"never rolled out", unrolledTenant},
-	}
 	for i, edit := range []string{
 		`{"metadata":{"annotations":{"` + lodiav1alpha1.DatastoreClassAnnotation + `":null}}}`,
 		`{"metadata":{"annotations":{"` + lodiav1alpha1.DatastoreClassUIDAnnotation + `":null}}}`,
@@ -849,23 +808,21 @@ func TestAnEtcdWhoseClassAnnotationsAPersonEditedReportsNoClass(t *testing.T) {
 		`{"metadata":{"annotations":{"` + lodiav1alpha1.DatastoreClassUIDAnnotation + `":"` + strings.Repeat("u", 37) + `"}}}`,
 		`{"metadata":{"annotations":{"` + lodiav1alpha1.DatastoreClassAnnotation + `":"` + strings.Repeat("n", 254) + `"}}}`,
 	} {
-		for j, tenant := range tenants {
-			t.Run(tenant.name+" "+edit, func(t *testing.T) {
-				ns := namespace(t)
-				cp := fmt.Sprintf("annotated-%d-%d", i, j)
-				createClass(t, newClass(cp, "Retain"))
-				r := tenant.tenant(t, ns, cp)
-				runsClass(t, ns, cp, "4Gi", "1")
-				editClass(t, cp, quota("3Gi"))
-				if err := k8s.Patch(t.Context(), getEtcd(t, ns, cp), client.RawPatch(types.MergePatchType, []byte(edit)), client.FieldOwner("kubectl-annotate")); err != nil {
-					t.Fatal(err)
-				}
-				mustPass(t, r, ns, cp)
-				if status := getControlPlane(t, ns, cp).Status.Datastore; len(status.EtcdServers) == 0 || status.ClassRef != (lodiav1alpha1.DatastoreClassStatus{}) {
-					t.Errorf("an Etcd annotated %s reports status.datastore %+v, want no class", edit, status)
-				}
-			})
-		}
+		t.Run(edit, func(t *testing.T) {
+			ns := namespace(t)
+			cp := fmt.Sprintf("annotated-%d", i)
+			createClass(t, newClass(cp, "Retain"))
+			r := classTenant(t, ns, cp, cp)
+			runsClass(t, ns, cp, "4Gi", "1")
+			editClass(t, cp, quota("3Gi"))
+			if err := k8s.Patch(t.Context(), getEtcd(t, ns, cp), client.RawPatch(types.MergePatchType, []byte(edit)), client.FieldOwner("kubectl-annotate")); err != nil {
+				t.Fatal(err)
+			}
+			mustPass(t, r, ns, cp)
+			if status := getControlPlane(t, ns, cp).Status.Datastore; status.DesiredReplicas == nil || status.ClassRef != (lodiav1alpha1.DatastoreClassStatus{}) {
+				t.Errorf("an Etcd annotated %s reports status.datastore %+v, want no class", edit, status)
+			}
+		})
 	}
 }
 
@@ -886,7 +843,7 @@ func TestAnEtcdAPersonAnnotatedWhileItRollsKeepsTheClassReportedUntilItRolledOut
 	}
 	setStatefulSetStatus(t, ns, cp, nil)
 	mustPass(t, r, ns, cp)
-	if status := getControlPlane(t, ns, cp).Status.Datastore; len(status.EtcdServers) == 0 || status.ClassRef != (lodiav1alpha1.DatastoreClassStatus{}) {
+	if status := getControlPlane(t, ns, cp).Status.Datastore; status.DesiredReplicas == nil || status.ClassRef != (lodiav1alpha1.DatastoreClassStatus{}) {
 		t.Errorf("once it rolled out an Etcd annotated by hand reports status.datastore %+v, want no class", status)
 	}
 }
@@ -944,8 +901,8 @@ func TestAClassAnnotationTheSchemaTakesIsReportedAsItIs(t *testing.T) {
 				Name:                     etcd.Annotations[lodiav1alpha1.DatastoreClassAnnotation],
 				DatastoreClassGeneration: lodiav1alpha1.DatastoreClassGeneration{UID: types.UID(etcd.Annotations[lodiav1alpha1.DatastoreClassUIDAnnotation]), Generation: 1},
 			}
-			if status := getControlPlane(t, ns, cp).Status.Datastore; len(status.EtcdServers) == 0 || status.ClassRef == (lodiav1alpha1.DatastoreClassStatus{}) || status.ClassRef != want {
-				t.Errorf("an Etcd whose %s holds %d characters of two bytes reports status.datastore %+v, want class %+v", row.annotation, len([]rune(row.value)), status, want)
+			if got := getControlPlane(t, ns, cp).Status.Datastore.ClassRef; got != want {
+				t.Errorf("an Etcd whose %s holds %d characters of two bytes reports class %+v, want %+v", row.annotation, len([]rune(row.value)), got, want)
 			}
 		})
 	}

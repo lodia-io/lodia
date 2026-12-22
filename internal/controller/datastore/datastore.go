@@ -42,9 +42,6 @@ import (
 	"go.lodia.io/lodia/internal/statuswrite"
 )
 
-// maxRevision is the MaxLength of status.datastore.operatorRevision.
-const maxRevision = 128
-
 // Part is the part of the builder's pass that runs a ControlPlane's etcd, and its steps of a deletion.
 // It writes no status, and answers what the pass found.
 type Part struct {
@@ -891,20 +888,11 @@ func datastoreStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, roll
 	if etcd == nil {
 		return lodiav1alpha1.DatastoreStatus{}
 	}
-	host, port := etcddruid.Endpoint(etcd.Name())
-	status := lodiav1alpha1.DatastoreStatus{
-		EtcdServers:  []lodiav1alpha1.HostPort{{Host: host, Port: port}},
-		RolloutCount: rolloutOf(etcd, rollout).Count,
-	}
+	status := lodiav1alpha1.DatastoreStatus{ClassRef: cp.Status.Datastore.ClassRef, RolloutCount: rolloutOf(etcd, rollout).Count}
+	// A first class, or one of another name, is on record before the etcd has rolled out.
+	// The edits of a class are found by this record, and none would be granted otherwise, not even one that lets the etcd roll.
 	class := ptr.Deref(etcd.ClassStatus(), lodiav1alpha1.DatastoreClassStatus{})
-	if stamp := etcd.Revision(); etcd.RolledOut(rollout) && len(stamp) <= maxRevision {
-		status.ClassRef, status.OperatorRevision = class, stamp
-		return status
-	}
-	status.ClassRef, status.OperatorRevision = cp.Status.Datastore.ClassRef, cp.Status.Datastore.OperatorRevision
-	// A first class, or one of another name, is reported before the etcd has rolled out.
-	// The builder finds the edits of a class by this report, and would grant none otherwise, not even one that lets the etcd roll.
-	if status.OperatorRevision == "" || class != (lodiav1alpha1.DatastoreClassStatus{}) && status.ClassRef.Name != class.Name {
+	if etcd.RolledOut(rollout) || class != (lodiav1alpha1.DatastoreClassStatus{}) && status.ClassRef.Name != class.Name {
 		status.ClassRef = class
 	}
 	return status

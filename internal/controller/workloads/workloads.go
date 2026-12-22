@@ -499,6 +499,7 @@ func (p *Parts) deployments(cp *lodiav1alpha1.ControlPlane, in *inputs, plan *is
 		revision:    p.Revision,
 		endpoint:    endpoint,
 		hashes:      restartHashes(cp.Name, in.data, files.hashed),
+		restarts:    restarts(cp, in.deployments),
 		network:     p.Network,
 		defaults:    p.Resources,
 		issuers:     plan.render,
@@ -729,7 +730,7 @@ func imagesOf(cp *lodiav1alpha1.ControlPlane) (versions.Images, string, string) 
 
 // deleteAuditPolicy waits until every replica runs a template that does not mount the policy: one of an older template would not start without it.
 func deleteAuditPolicy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pass *objectwrite.Pass, d *appsv1.Deployment) error {
-	if count := rolloutCount(d); count.UpdatedReplicas == nil || *count.UpdatedReplicas != *count.DesiredReplicas {
+	if !updated(d) {
 		return nil
 	}
 	return pass.Delete(ctx, &corev1.ConfigMap{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}, ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-audit-policy"}})
@@ -1290,7 +1291,7 @@ func componentReports(cp *lodiav1alpha1.ControlPlane, controlled map[string]*app
 	out := &lodiav1alpha1.ComponentsStatus{}
 	for _, component := range components {
 		d := controlled[component]
-		*slot(out, component) = rolledOut(d, component, *slot(&previous, component), rollsFor(cp, component))
+		*slot(out, component) = rolledOut(d, component, *slot(&previous, component))
 		if component == apiServer {
 			out.APIServer.ClientTrustReductionTime = rolledOutFor(d, previous.APIServer.ClientTrustReductionTime, reduction)
 		}
@@ -1313,25 +1314,24 @@ func slot(c *lodiav1alpha1.ComponentsStatus, component string) *lodiav1alpha1.Co
 
 // rolledOut reports the version once every replica runs the template.
 // Like `kubectl rollout status` it does not wait for old pods that still terminate.
-func rolledOut(d *appsv1.Deployment, component string, previous lodiav1alpha1.ComponentStatus, rendered *metav1.Time) lodiav1alpha1.ComponentStatus {
+func rolledOut(d *appsv1.Deployment, component string, previous lodiav1alpha1.ComponentStatus) lodiav1alpha1.ComponentStatus {
 	if d == nil {
-		if previous.Version == "" && previous.MemberRestoreDetectionTime == nil {
+		if previous.Version == "" {
 			return lodiav1alpha1.ComponentStatus{}
 		}
 		none := lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(0)), ReadyReplicas: new(int32(0))}
-		return lodiav1alpha1.ComponentStatus{RolloutCount: none, Version: previous.Version, MemberRestoreDetectionTime: previous.MemberRestoreDetectionTime}
+		return lodiav1alpha1.ComponentStatus{RolloutCount: none, Version: previous.Version}
 	}
-	status := lodiav1alpha1.ComponentStatus{RolloutCount: rolloutCount(d), Version: previous.Version, MemberRestoreDetectionTime: previous.MemberRestoreDetectionTime}
-	if status.UpdatedReplicas != nil && *status.UpdatedReplicas == *status.DesiredReplicas {
-		if version := imageVersion(d, component); version != "" {
-			status.Version = version
-		}
-		// @todo: stop this roll for a member restored from snapshots once etcd-backup-restore restores with RevisionBump and MarkCompacted; a member that starts empty keeps it (todo.md).
-		if rendered != nil && d.Spec.Template.Annotations[lodiav1alpha1.MemberRestoreDetectionTimeAnnotation] == annotated(*rendered) {
-			status.MemberRestoreDetectionTime = rendered
-		}
+	status := lodiav1alpha1.ComponentStatus{RolloutCount: rolloutCount(d), Version: previous.Version}
+	if updated(d) {
+		status.Version = cmp.Or(imageVersion(d, component), previous.Version)
 	}
 	return status
+}
+
+func updated(d *appsv1.Deployment) bool {
+	count := rolloutCount(d)
+	return count.UpdatedReplicas != nil && *count.UpdatedReplicas == *count.DesiredReplicas
 }
 
 // rolledOutFor waits for the last older pod to be gone, since one that terminates still holds its connections.
@@ -1348,7 +1348,7 @@ func restarted(record lodiav1alpha1.MemberRestoreStatus, deployments map[string]
 		return nil
 	}
 	for _, component := range components {
-		if d := deployments[component]; d == nil || !rolledOutWhole(d) || d.Spec.Template.Annotations[lodiav1alpha1.MemberRestoreDetectionTimeAnnotation] != annotated(record.DetectionTime) {
+		if d := deployments[component]; d == nil || !rolledOutWhole(d) || restartedFor(d) != annotated(record.DetectionTime) {
 			return nil
 		}
 	}

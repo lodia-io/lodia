@@ -659,7 +659,6 @@ APIServerStatus is the API server's rollout and the client trust it has lost.
 | `readyReplicas` **required** | integer | readyReplicas never exceeds desiredReplicas. At least 0. |
 | `updatedReplicas` | integer | updatedReplicas run the current spec and are available, where a Deployment's counts every replica of the current spec; absent until the controllers that roll them out have taken up the last change. At least 0. |
 | `version` | string | The Kubernetes version that every replica of the component last ran. |
-| `memberRestoreDetectionTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The memberRestore.detectionTime that every replica of the component has restarted for. |
 | `clientTrustReductionTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The last loss of client trust that every replica of the API server has rolled for, such as the old client CA's leaving at the end of a CredentialRotation. |
 
 ### ComponentStatus
@@ -672,7 +671,6 @@ ComponentStatus counts one component's replicas, those its Deployment asks for, 
 | `readyReplicas` **required** | integer | readyReplicas never exceeds desiredReplicas. At least 0. |
 | `updatedReplicas` | integer | updatedReplicas run the current spec and are available, where a Deployment's counts every replica of the current spec; absent until the controllers that roll them out have taken up the last change. At least 0. |
 | `version` | string | The Kubernetes version that every replica of the component last ran. |
-| `memberRestoreDetectionTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The memberRestore.detectionTime that every replica of the component has restarted for. |
 
 ### ServiceAccountStatus
 
@@ -730,12 +728,10 @@ DatastoreStatus is the store the API server uses. The builder writes it whole on
 
 | Field | Type | |
 | --- | --- | --- |
-| `etcdServers` **required** | list of [HostPort](#hostport) | Where the API server reaches etcd, its --etcd-servers. The host is the name of a Service, which only pods of this namespace resolve. |
-| `classRef` | [DatastoreClassStatus](#datastoreclassstatus) | The DatastoreClass a dedicated etcd was built from. |
+| `classRef` | [DatastoreClassStatus](#datastoreclassstatus) | The DatastoreClass that every member of a dedicated etcd last ran; a first class, and one of another name, is there as soon as the Etcd names it. |
 | `desiredReplicas` **required** | integer | How many the spec asks for. At least 0. |
 | `readyReplicas` **required** | integer | readyReplicas never exceeds desiredReplicas. At least 0. |
 | `updatedReplicas` | integer | updatedReplicas run the current spec and are available, where a Deployment's counts every replica of the current spec; absent until the controllers that roll them out have taken up the last change. At least 0. |
-| `operatorRevision` | string | The operator revision the Etcd was rendered with. |
 
 ### DatastoreClassStatus
 

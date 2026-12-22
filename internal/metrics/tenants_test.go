@@ -103,7 +103,7 @@ func components(apiServer, controllerManager, scheduler lodiav1alpha1.RolloutCou
 }
 
 func datastore(members lodiav1alpha1.RolloutCount) lodiav1alpha1.DatastoreStatus {
-	return lodiav1alpha1.DatastoreStatus{EtcdServers: []lodiav1alpha1.HostPort{{Host: "etcd-client", Port: 2379}}, RolloutCount: members}
+	return lodiav1alpha1.DatastoreStatus{RolloutCount: members}
 }
 
 func steady(cp *lodiav1alpha1.ControlPlane, version string) {

@@ -58,7 +58,7 @@ func TestAStoreTheStatusCannotHoldIsLeftOut(t *testing.T) {
 				}
 				mustPass(t, operatorAt(k8s, revision), ns, cp)
 				status := getControlPlane(t, ns, cp).Status
-				if len(status.Datastore.EtcdServers) == 0 || status.Snapshots != (lodiav1alpha1.SnapshotLocation{}) {
+				if status.Datastore.DesiredReplicas == nil || status.Snapshots != (lodiav1alpha1.SnapshotLocation{}) {
 					t.Errorf("%s: status.datastore is %+v and status.snapshots %+v, want no snapshots", pass.name, status.Datastore, status.Snapshots)
 				}
 				if ready := meta.FindStatusCondition(status.Conditions, lodiav1alpha1.ConditionDatastoreReady); ready == nil || ready.Reason != pass.ready {

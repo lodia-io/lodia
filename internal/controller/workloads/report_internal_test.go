@@ -4,6 +4,7 @@
 package workloads
 
 import (
+	"maps"
 	"testing"
 	"time"
 
@@ -136,7 +137,7 @@ func TestAComponentReportsTheVersionOnlyOnceEveryReplicaRunsIt(t *testing.T) {
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := rolledOut(deploymentOf(controllerManager, c.image, c.replicas, c.status), controllerManager, c.previous, nil)
+			got := rolledOut(deploymentOf(controllerManager, c.image, c.replicas, c.status), controllerManager, c.previous)
 			if !equality.Semantic.DeepEqual(got, c.want) {
 				t.Errorf("the report is %+v, want %+v", got, c.want)
 			}
@@ -152,13 +153,11 @@ func TestAComponentWhoseDeploymentIsGoneKeepsItsReportWithNoReplicas(t *testing.
 	}{
 		{"a version", lodiav1alpha1.ComponentStatus{RolloutCount: counts(2, 2, new(int32(2))), Version: "v1.38.1"},
 			lodiav1alpha1.ComponentStatus{RolloutCount: counts(0, 0, nil), Version: "v1.38.1"}},
-		{"a roll after a restored member", lodiav1alpha1.ComponentStatus{MemberRestoreDetectionTime: &restoreAt},
-			lodiav1alpha1.ComponentStatus{RolloutCount: counts(0, 0, nil), MemberRestoreDetectionTime: &restoreAt}},
 		{"counts alone", lodiav1alpha1.ComponentStatus{RolloutCount: counts(2, 2, new(int32(2)))}, lodiav1alpha1.ComponentStatus{}},
 		{"none", lodiav1alpha1.ComponentStatus{}, lodiav1alpha1.ComponentStatus{}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := rolledOut(nil, apiServer, c.previous, &laterAt)
+			got := rolledOut(nil, apiServer, c.previous)
 			if !equality.Semantic.DeepEqual(got, c.want) {
 				t.Errorf("the report is %+v, want %+v", got, c.want)
 			}
@@ -166,35 +165,83 @@ func TestAComponentWhoseDeploymentIsGoneKeepsItsReportWithNoReplicas(t *testing.
 	}
 }
 
-var (
-	restoreAt = metav1.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
-	laterAt   = metav1.Date(2026, 11, 26, 11, 0, 0, 0, time.UTC)
-)
-
-func TestARollAfterARestoredMemberIsReportedOnceEveryReplicaRunsTheValueRendered(t *testing.T) {
-	rolled := appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2}
+func TestTheOthersRestartForAMemberOnceTheAPIServerHasAtTheVersionTheyFollow(t *testing.T) {
+	const at, earlier, version = "2026-11-26T11:00:00Z", "2026-11-26T10:00:00Z", "v1.38.1"
+	record := lodiav1alpha1.MemberRestoreStatus{Member: "dev-etcd-0", DetectionTime: metav1.Date(2026, 11, 26, 11, 0, 0, 0, time.UTC)}
+	whole := appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2}
+	with := func(change func(*appsv1.DeploymentStatus)) appsv1.DeploymentStatus {
+		s := whole
+		change(&s)
+		return s
+	}
+	waits := map[string]string{apiServer: at, controllerManager: earlier}
+	follow := map[string]string{apiServer: at, controllerManager: at, scheduler: at}
 	for _, c := range []struct {
-		name       string
-		annotation string
-		status     appsv1.DeploymentStatus
-		want       *metav1.Time
+		name, runs, version string
+		status              appsv1.DeploymentStatus
+		want                map[string]string
 	}{
-		{"the value rendered, rolled out", annotated(laterAt), rolled, &laterAt},
-		{"the value rendered, old pods still terminating", annotated(laterAt), appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2, TerminatingReplicas: new(int32(2))}, &laterAt},
-		{"the value rendered, one replica not updated", annotated(laterAt), appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 2, UpdatedReplicas: 1, ReadyReplicas: 2, AvailableReplicas: 2}, &restoreAt},
-		{"the value rendered, the generation not observed", annotated(laterAt), appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2}, &restoreAt},
-		{"another value, rolled out", annotated(metav1.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)), rolled, &restoreAt},
-		{"an older value, rolled out", annotated(restoreAt), rolled, &restoreAt},
-		{"no value, rolled out", "", rolled, &restoreAt},
+		{"every replica restarted", at, version, whole, follow},
+		{"an old pod still terminates", at, version, with(func(s *appsv1.DeploymentStatus) { s.TerminatingReplicas = new(int32(1)) }), follow},
+		{"one replica not updated", at, version, with(func(s *appsv1.DeploymentStatus) { s.UpdatedReplicas = 1 }), waits},
+		{"the generation not observed", at, version, with(func(s *appsv1.DeploymentStatus) { s.ObservedGeneration = 2 }), waits},
+		{"restarted for an earlier one", earlier, version, whole, waits},
+		{"never restarted", "", version, whole, waits},
+		{"at a version that is not on record yet", at, "v1.38.2", whole, waits},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			d := deploymentOf(apiServer, "registry.k8s.io/kube-apiserver:v1.38.1", 2, c.status)
-			if c.annotation != "" {
-				d.Spec.Template.Annotations = map[string]string{lodiav1alpha1.MemberRestoreDetectionTimeAnnotation: c.annotation}
+			d := deploymentOf(apiServer, "registry.k8s.io/kube-apiserver:"+c.version, 2, c.status)
+			d.Spec.Template.Annotations = map[string]string{lodiav1alpha1.MemberRestoreDetectionTimeAnnotation: c.runs}
+			manager := deploymentOf(controllerManager, "registry.k8s.io/kube-controller-manager:"+version, 1, whole)
+			manager.Spec.Template.Annotations = map[string]string{lodiav1alpha1.MemberRestoreDetectionTimeAnnotation: earlier}
+			cp := &lodiav1alpha1.ControlPlane{Status: lodiav1alpha1.ControlPlaneStatus{MemberRestore: record,
+				Components: &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{Version: version}}}}}
+			if got := restarts(cp, map[string]*appsv1.Deployment{apiServer: d, controllerManager: manager}); !maps.Equal(got, c.want) {
+				t.Errorf("the components restart for %v, want %v", got, c.want)
 			}
-			got := rolledOut(d, apiServer, lodiav1alpha1.ComponentStatus{MemberRestoreDetectionTime: &restoreAt}, &laterAt)
-			if !equality.Semantic.DeepEqual(got.MemberRestoreDetectionTime, c.want) {
-				t.Errorf("the report is %+v, want memberRestoreDetectionTime %v", got, c.want)
+		})
+	}
+}
+
+func TestAMembersRestoreIsCompleteOnceNoPodOfAnOlderTemplateIsLeft(t *testing.T) {
+	const at = "2026-11-26T11:00:00Z"
+	now := time.Date(2026, 11, 26, 11, 5, 0, 0, time.UTC)
+	record := lodiav1alpha1.MemberRestoreStatus{Member: "dev-etcd-0", DetectionTime: metav1.Date(2026, 11, 26, 11, 0, 0, 0, time.UTC)}
+	complete := record
+	complete.CompletionTime = &metav1.Time{Time: now}
+	for _, c := range []struct {
+		name     string
+		record   lodiav1alpha1.MemberRestoreStatus
+		change   func(map[string]*appsv1.Deployment)
+		complete bool
+	}{
+		{"every component whole", record, func(map[string]*appsv1.Deployment) {}, true},
+		{"a controller manager at 0 replicas", record, func(d map[string]*appsv1.Deployment) {
+			d[controllerManager].Spec.Replicas = new(int32(0))
+			d[controllerManager].Status = appsv1.DeploymentStatus{ObservedGeneration: 3}
+		}, true},
+		{"an old pod still terminates", record, func(d map[string]*appsv1.Deployment) {
+			d[scheduler].Status.TerminatingReplicas = new(int32(1))
+		}, false},
+		{"one of an earlier restore", record, func(d map[string]*appsv1.Deployment) {
+			d[scheduler].Spec.Template.Annotations[lodiav1alpha1.MemberRestoreDetectionTimeAnnotation] = "2026-11-26T10:00:00Z"
+		}, false},
+		{"one without a Deployment", record, func(d map[string]*appsv1.Deployment) { delete(d, scheduler) }, false},
+		{"complete before", complete, func(map[string]*appsv1.Deployment) {}, false},
+		{"no record", lodiav1alpha1.MemberRestoreStatus{}, func(map[string]*appsv1.Deployment) {}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			deployments := map[string]*appsv1.Deployment{}
+			for _, component := range components {
+				d := deploymentOf(component, "registry.k8s.io/"+component+":v1.38.1", 1,
+					appsv1.DeploymentStatus{ObservedGeneration: 3, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1})
+				d.Spec.Template.Annotations = map[string]string{lodiav1alpha1.MemberRestoreDetectionTimeAnnotation: at}
+				deployments[component] = d
+			}
+			c.change(deployments)
+			got := restarted(c.record, deployments, now)
+			if (got != nil) != c.complete || got != nil && !equality.Semantic.DeepEqual(*got, complete) {
+				t.Errorf("the restore is %+v, want it complete: %t", got, c.complete)
 			}
 		})
 	}

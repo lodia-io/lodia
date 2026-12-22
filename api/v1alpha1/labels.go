@@ -65,7 +65,7 @@ const (
 	// OperatorRevisionAnnotation, written by the builder on its Deployments and on the Etcd, records the operator revision they were rendered with.
 	OperatorRevisionAnnotation = "lodia.io/operator-revision"
 
-	// MemberRestoreDetectionTimeAnnotation, written by the builder in the pod templates of the API server, the controller manager and the scheduler, is the status.memberRestore.detectionTime each rolls for, which status.components.<component>.memberRestoreDetectionTime reports once every replica runs it.
+	// MemberRestoreDetectionTimeAnnotation, written by the builder in the pod templates of the API server, the controller manager and the scheduler, is the status.memberRestore.detectionTime each restarts for; status.memberRestore.completionTime comes once every replica of the three runs it.
 	MemberRestoreDetectionTimeAnnotation = "lodia.io/member-restore-detection-time"
 
 	// DatastoreFinalizer, held by the builder, keeps a ControlPlane until its etcd is deleted, its snapshots deleted or kept as its class says, and its claims reclaimed; and keeps <cp>-etcd-backup, whose keys delete the snapshots, until the ControlPlane's own goes.

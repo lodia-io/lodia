@@ -2173,11 +2173,6 @@ spec:
                         format: int32
                         minimum: 0
                         type: integer
-                      memberRestoreDetectionTime:
-                        description: memberRestoreDetectionTime is the memberRestore.detectionTime
-                          that every replica of the component has restarted for.
-                        format: date-time
-                        type: string
                       readyReplicas:
                         description: readyReplicas never exceeds desiredReplicas.
                         format: int32
@@ -2210,11 +2205,6 @@ spec:
                         format: int32
                         minimum: 0
                         type: integer
-                      memberRestoreDetectionTime:
-                        description: memberRestoreDetectionTime is the memberRestore.detectionTime
-                          that every replica of the component has restarted for.
-                        format: date-time
-                        type: string
                       readyReplicas:
                         description: readyReplicas never exceeds desiredReplicas.
                         format: int32
@@ -2246,11 +2236,6 @@ spec:
                         format: int32
                         minimum: 0
                         type: integer
-                      memberRestoreDetectionTime:
-                        description: memberRestoreDetectionTime is the memberRestore.detectionTime
-                          that every replica of the component has restarted for.
-                        format: date-time
-                        type: string
                       readyReplicas:
                         description: readyReplicas never exceeds desiredReplicas.
                         format: int32
@@ -2341,8 +2326,9 @@ spec:
                 description: datastore is the store in use.
                 properties:
                   classRef:
-                    description: classRef is the DatastoreClass a dedicated etcd was
-                      built from.
+                    description: classRef is the DatastoreClass that every member
+                      of a dedicated etcd last ran; a first class, and one of another
+                      name, is there as soon as the Etcd names it.
                     properties:
                       generation:
                         description: generation is the class's generation.
@@ -2369,44 +2355,6 @@ spec:
                     format: int32
                     minimum: 0
                     type: integer
-                  etcdServers:
-                    description: |-
-                      etcdServers are where the API server reaches etcd, its --etcd-servers.
-                      The host is the name of a Service, which only pods of this namespace resolve.
-                    items:
-                      description: HostPort is a host and a port.
-                      properties:
-                        host:
-                          description: 'host is an IP address, an IPv6 one without
-                            brackets, or a lowercase DNS name: labels of at most 63
-                            characters, and not digits and dots alone.'
-                          maxLength: 253
-                          minLength: 1
-                          type: string
-                          x-kubernetes-validations:
-                          - message: must be an IP address or a lowercase DNS name
-                            rule: isIP(self) || self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
-                              && !self.matches('^[0-9.]+$')
-                        port:
-                          description: port is a TCP port.
-                          format: int32
-                          maximum: 65535
-                          minimum: 1
-                          type: integer
-                      required:
-                      - host
-                      - port
-                      type: object
-                    maxItems: 9
-                    minItems: 1
-                    type: array
-                    x-kubernetes-list-type: atomic
-                  operatorRevision:
-                    description: operatorRevision is the operator revision the Etcd
-                      was rendered with.
-                    maxLength: 128
-                    minLength: 1
-                    type: string
                   readyReplicas:
                     description: readyReplicas never exceeds desiredReplicas.
                     format: int32
@@ -2422,7 +2370,6 @@ spec:
                     type: integer
                 required:
                 - desiredReplicas
-                - etcdServers
                 - readyReplicas
                 type: object
               endpoint:

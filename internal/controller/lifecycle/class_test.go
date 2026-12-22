@@ -55,10 +55,8 @@ func editClass(t *testing.T, c client.Client, name string) int64 {
 
 func runsClass(class *lodiav1alpha1.DatastoreClass) map[string]any {
 	return map[string]any{"datastore": map[string]any{
-		"etcdServers":     []any{map[string]any{"host": "dev-etcd-client", "port": int64(2379)}},
 		"desiredReplicas": int64(1), "readyReplicas": int64(1), "updatedReplicas": int64(1),
-		"operatorRevision": runningRevision,
-		"classRef":         map[string]any{"name": class.Name, "uid": string(class.UID), "generation": int64(1)},
+		"classRef": map[string]any{"name": class.Name, "uid": string(class.UID), "generation": int64(1)},
 	}}
 }
 
@@ -145,7 +143,6 @@ func TestAClassEditReachesAnEtcdThatNeverRolledOut(t *testing.T) {
 			seedQuiet(t, getQuiet(t, cp), "v1.38.1", "", all("v1.38.1"), "")
 			seedLifecycle(t, cp, runningRevision, lodiav1alpha1.ReasonIdle, nil)
 			applyQuiet(t, cp, "test/class", map[string]any{"datastore": map[string]any{
-				"etcdServers":     []any{map[string]any{"host": "dev-etcd-client", "port": int64(2379)}},
 				"desiredReplicas": int64(3), "readyReplicas": int64(2), "updatedReplicas": int64(2),
 				"classRef": map[string]any{"name": class.Name, "uid": string(class.UID), "generation": int64(1)},
 			}})

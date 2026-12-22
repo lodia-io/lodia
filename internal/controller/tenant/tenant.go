@@ -108,9 +108,9 @@ func tenantReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 			ControllerManager: version(components.ControllerManager),
 			Scheduler:         version(components.Scheduler),
 		}
-		// It only wakes: a member restored from an old snapshot has lost what Tenant wrote last, and may have brought an old client-ca-file back.
-		c.Status.Components.APIServer.MemberRestoreDetectionTime = components.APIServer.MemberRestoreDetectionTime.DeepCopy()
 	}
+	// It only wakes: a member restored from an old snapshot has lost what Tenant wrote last, and may have brought an old client-ca-file back.
+	c.Status.MemberRestore.CompletionTime = cp.Status.MemberRestore.CompletionTime.DeepCopy()
 	c.Status.Endpoint = cp.Status.Endpoint
 	if addons := cp.Status.Addons; addons != nil {
 		c.Status.Addons = &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: addons.Version}, Endpoint: addons.Endpoint}

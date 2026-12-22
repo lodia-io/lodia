@@ -140,7 +140,7 @@ func TestEtcdDruidUpgradeUnderAHeldTenant(t *testing.T) {
 			})
 			history.mark("the tenant is granted " + short(revisionB))
 			hold(ctx, t, time.Minute, func(ctx context.Context) error {
-				return errors.Join(druidPaused(ctx, k8s, druidAfter.tag), druidUntouched(ctx, k8s, etcdKey, history, member), datastoreAt(ctx, k8s, key, revisionA))
+				return errors.Join(druidPaused(ctx, k8s, druidAfter.tag), druidUntouched(ctx, k8s, etcdKey, history, member), hasRunWhole(ctx, k8s, key, ""))
 			})
 			return ctx
 		}).
@@ -148,7 +148,7 @@ func TestEtcdDruidUpgradeUnderAHeldTenant(t *testing.T) {
 			resumed = time.Now()
 			history.mark("etcd-druid's Deployment is resumed")
 			pauseDruid(ctx, t, k8s, false)
-			until(ctx, t, 10*time.Minute, "the tenant reports etcd at "+short(revisionB)+", Ready and Idle at one revision", func(ctx context.Context) error {
+			until(ctx, t, 10*time.Minute, "the tenant has run "+short(revisionB)+" whole, Ready and Idle at one revision", func(ctx context.Context) error {
 				cp := &lodiav1alpha1.ControlPlane{}
 				if err := controlPlaneReady(ctx, k8s, key, cp); err != nil {
 					return err
@@ -159,7 +159,7 @@ func TestEtcdDruidUpgradeUnderAHeldTenant(t *testing.T) {
 				return reportsRevision(cp, revisionB)
 			})
 			hold(ctx, t, 30*time.Second, func(ctx context.Context) error {
-				return datastoreAt(ctx, k8s, key, revisionB)
+				return hasRunWhole(ctx, k8s, key, revisionB)
 			})
 			history.stop()
 			history.verify(t, druidChange{
@@ -319,13 +319,13 @@ func heldAtRevision(ctx context.Context, k8s client.Client, key client.ObjectKey
 	return waitingForWindow(observe(cp, time.Now()), revision, opens)
 }
 
-func datastoreAt(ctx context.Context, k8s client.Client, key client.ObjectKey, revision string) error {
+func hasRunWhole(ctx context.Context, k8s client.Client, key client.ObjectKey, revision string) error {
 	cp := &lodiav1alpha1.ControlPlane{}
 	if err := k8s.Get(ctx, key, cp); err != nil {
 		return err
 	}
-	if got := revisions(cp)["etcd"]; got != revision {
-		return fmt.Errorf("status.datastore.operatorRevision is %q, want %q", got, revision)
+	if got := cp.Status.OperatorRevision; got != revision {
+		return fmt.Errorf("status.operatorRevision is %q, want %q", got, revision)
 	}
 	return nil
 }
@@ -402,7 +402,7 @@ type tenantState struct {
 	ready       metav1.ConditionStatus
 	progressing string
 	target      string
-	datastore   string
+	ran         string
 }
 
 type druidHistory struct {
@@ -536,8 +536,9 @@ func (h *druidHistory) observePod(obj client.Object, at time.Time) {
 }
 
 func (h *druidHistory) observeTenant(obj client.Object, at time.Time) {
-	o := observe(obj.(*lodiav1alpha1.ControlPlane), at)
-	s := tenantState{at: at, ready: o.ready, progressing: o.progressing, target: o.revision, datastore: o.parts["etcd"]}
+	cp := obj.(*lodiav1alpha1.ControlPlane)
+	o := observe(cp, at)
+	s := tenantState{at: at, ready: o.ready, progressing: o.progressing, target: o.revision, ran: cp.Status.OperatorRevision}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.tenant = append(h.tenant, s)
@@ -602,8 +603,8 @@ func (h *druidHistory) verify(t *testing.T, c druidChange) {
 	if !strings.HasPrefix(last.lastOp, string(druidv1alpha1.LastOperationTypeReconcile)) || !strings.HasSuffix(last.lastOp, string(druidv1alpha1.LastOperationStateSucceeded)) || last.operation {
 		t.Errorf("the Etcd ends with lastOperation %q and %s %t, want a Reconcile Succeeded and no annotation", last.lastOp, druidv1alpha1.DruidOperationAnnotation, last.operation)
 	}
-	if revisions := changes(project(h.tenant, func(s tenantState) string { return s.datastore })); !slices.Equal(revisions, []string{c.revisionA, c.revisionB}) {
-		t.Errorf("status.datastore.operatorRevision took the values %q, want %q and then %q once", revisions, short(c.revisionA), short(c.revisionB))
+	if revisions := changes(project(h.tenant, func(s tenantState) string { return s.ran })); !slices.Equal(revisions, []string{c.revisionA, "", c.revisionB}) {
+		t.Errorf("status.operatorRevision took the values %q, want %q, none from the grant on, and then %q once", revisions, short(c.revisionA), short(c.revisionB))
 	}
 	if updates := changes(project(h.statefulSet, func(s statefulSetState) string { return s.updateRevision })); len(updates) != 2 {
 		t.Errorf("the StatefulSet's updateRevision took the values %q, want one move", updates)
@@ -673,8 +674,8 @@ func (h *druidHistory) log(t *testing.T) {
 		}
 	}
 	for i, s := range h.tenant {
-		if i == 0 || s.ready != h.tenant[i-1].ready || s.progressing != h.tenant[i-1].progressing || s.target != h.tenant[i-1].target || s.datastore != h.tenant[i-1].datastore {
-			stages = append(stages, stage{at: s.at, what: fmt.Sprintf("tenant Ready=%s, Progressing %s, target %s, etcd at %s", s.ready, s.progressing, short(s.target), short(s.datastore))})
+		if i == 0 || s.ready != h.tenant[i-1].ready || s.progressing != h.tenant[i-1].progressing || s.target != h.tenant[i-1].target || s.ran != h.tenant[i-1].ran {
+			stages = append(stages, stage{at: s.at, what: fmt.Sprintf("tenant Ready=%s, Progressing %s, target %s, whole at %s", s.ready, s.progressing, short(s.target), short(s.ran))})
 		}
 	}
 	for _, line := range timeline(h.created, stages) {

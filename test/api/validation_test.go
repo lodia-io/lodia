@@ -2018,20 +2018,17 @@ func TestDatastoreStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = k8s.Delete(context.Background(), obj) })
-	servers := []any{map[string]any{"host": "datastore-status-etcd-client.team-a.svc", "port": int64(2379)}}
 	class := map[string]any{"name": "fast-ssd", "uid": "6a1f4c1e-2f47-4c58-9a40-0d2e31f6a7b1", "generation": int64(2)}
 	for _, c := range []struct {
 		name      string
 		datastore map[string]any
 		want      string
 	}{
-		{"its servers, class and counts", map[string]any{"etcdServers": servers, "classRef": class, "desiredReplicas": int64(3), "readyReplicas": int64(2), "updatedReplicas": int64(1)}, ""},
-		{"without updatedReplicas", map[string]any{"etcdServers": servers, "desiredReplicas": int64(1), "readyReplicas": int64(1)}, ""},
-		{"without its servers", map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1)}, "status.datastore.etcdServers: Required value"},
-		{"without servers in the list", map[string]any{"etcdServers": []any{}, "desiredReplicas": int64(1), "readyReplicas": int64(1)}, "status.datastore.etcdServers: Too few: 0: must have at least 1 item"},
-		{"without desiredReplicas", map[string]any{"etcdServers": servers, "readyReplicas": int64(1)}, "status.datastore.desiredReplicas: Required value"},
-		{"without readyReplicas", map[string]any{"etcdServers": servers, "desiredReplicas": int64(1)}, "status.datastore.readyReplicas: Required value"},
-		{"a negative count", map[string]any{"etcdServers": servers, "desiredReplicas": int64(1), "readyReplicas": int64(1), "updatedReplicas": int64(-1)}, "status.datastore.updatedReplicas: Invalid value"},
+		{"its class and counts", map[string]any{"classRef": class, "desiredReplicas": int64(3), "readyReplicas": int64(2), "updatedReplicas": int64(1)}, ""},
+		{"without its class and updatedReplicas", map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1)}, ""},
+		{"without desiredReplicas", map[string]any{"readyReplicas": int64(1)}, "status.datastore.desiredReplicas: Required value"},
+		{"without readyReplicas", map[string]any{"desiredReplicas": int64(1)}, "status.datastore.readyReplicas: Required value"},
+		{"a negative count", map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1), "updatedReplicas": int64(-1)}, "status.datastore.updatedReplicas: Invalid value"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			written := obj.DeepCopy()

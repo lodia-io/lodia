@@ -8,7 +8,7 @@ Decided 2026-12-21.
   A pass makes the copy right after the cached read, and decides by it alone, its checks included.
   Only what it writes of `status` goes over the whole object, as it was read.
   The copy holds the metadata that a pass reads, the whole spec, and of `status` only what the controller reads.
-  Tenant's also holds `components.apiServer.memberRestoreDetectionTime`, which only wakes it.
+  Tenant's also holds `memberRestore.completionTime`, which only wakes it.
   A field that the copy forgets reads as its zero value, so a test that sets it fails, not a tenant.
 - **Its watch wakes it for an update only where two copies differ once cleared.**
   Clearing takes out the `resourceVersion`, the `creationTimestamp`, the finalizers, and each condition's message and `lastTransitionTime`.
