@@ -25,6 +25,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/statuswrite"
 )
@@ -744,7 +745,7 @@ func (r *Reconciler) mark(ctx context.Context, o *lodiav1alpha1.CredentialRotati
 	}
 	o.Annotations[lodiav1alpha1.DecidedUIDAnnotation] = string(o.UID)
 	if err := r.Patch(ctx, o, client.MergeFromWithOptions(read, client.MergeFromWithOptimisticLock{})); err != nil {
-		return fmt.Errorf("mark CredentialRotation %s: %w", o.Name, err)
+		return fmt.Errorf("mark CredentialRotation %s: %w", o.Name, consistency.Locked(err))
 	}
 	return nil
 }

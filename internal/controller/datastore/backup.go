@@ -1058,6 +1058,10 @@ func (r *BackupReconciler) setFinalizer(ctx context.Context, obj client.Object, 
 
 func (r *BackupReconciler) applyStatus(ctx context.Context, backup *lodiav1alpha1.Backup, status *lodiav1alpha1.BackupStatus) error {
 	w := statuswrite.Writer{Client: r.Client, Manager: BackupFieldManager, Events: r.Events}
-	_, err := statuswrite.Write(ctx, w, backup, func(next *lodiav1alpha1.Backup) { next.Status = *status })
-	return err
+	written, err := statuswrite.Write(ctx, w, backup, func(next *lodiav1alpha1.Backup) { next.Status = *status })
+	if err != nil {
+		return err
+	}
+	*backup = *written
+	return nil
 }

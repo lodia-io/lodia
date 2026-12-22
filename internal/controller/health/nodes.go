@@ -213,13 +213,13 @@ func (r *NodesReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		r.SampleLag.Observe(max(now.Sub(s.due), 0).Seconds())
 	}
 	s.count, s.ranOut = nil, false
-	err = r.sample(ctx, cp, stored, s, now)
+	sampleErr := r.sample(ctx, cp, stored, s, now)
 	r.publish(req.NamespacedName, s)
 	result, due := r.again(now, s.ranOut)
 	s.due = due
-	consistency.ComeBack(&result, &err)
-	if err != nil {
-		logf.FromContext(ctx).Error(err, "sample the tenant's nodes")
+	consistency.ComeBack(&result, &sampleErr)
+	if sampleErr != nil {
+		logf.FromContext(ctx).Error(sampleErr, "sample the tenant's nodes")
 	}
 	return result, nil
 }

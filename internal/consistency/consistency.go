@@ -130,7 +130,7 @@ func Locked(err error) error {
 	return err
 }
 
-// ComeBack is deferred by every Reconcile that writes under a lock.
+// ComeBack is called by every Reconcile that writes under a lock.
 // A pass that only conflicted ends without an error, and comes back to decide again from a newer copy.
 // Beside another error the conflict is left out.
 func ComeBack(result *ctrl.Result, err *error) {

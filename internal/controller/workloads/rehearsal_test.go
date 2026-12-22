@@ -1162,6 +1162,26 @@ func TestAPodTheAPIServerRefusesIsRefusedAndTriedAgainSooner(t *testing.T) {
 	eventuallyCopy(t, cp, get(t, cp).Generation)
 }
 
+func TestARefusalWhoseStatusWriteConflictsIsStillThePassesError(t *testing.T) {
+	cp := controlPlaneForRehearsal(t)
+	pause(t, cp)
+	startRehearsal(t, cp)
+	const refusal = "this namespace takes no more Pods"
+	r := newRehearsal()
+	r.Client = testenv.Overtaken(interceptor.NewClient(unpaused(), interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*corev1.Pod); ok {
+				return apierrors.NewForbidden(corev1.Resource("pods"), "", errors.New(refusal))
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	}))
+	_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	if err == nil || !strings.Contains(err.Error(), refusal) {
+		t.Errorf("a pass that could not report a refused Pod returned %v, want the refusal", err)
+	}
+}
+
 func wakeRehearsal(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
 	fresh := get(t, cp)

@@ -594,10 +594,26 @@ func TestTheCopyTaskGoesBeforeTheCopy(t *testing.T) {
 	}
 }
 
-func TestARunAgainAfterTheCopyWentNeedsNeitherTheClassNorItsSecret(t *testing.T) {
+func TestThePassThatFindsTheCopyGoneReleasesItsBackup(t *testing.T) {
 	t.Parallel()
 	s := newSealedCopy(t, nil)
 	r := backupReconciler(cached)
+	s.delete(t)
+	s.pass(t, r)
+	s.noStoreCall(t)
+	s.pass(t, r)
+	if n := s.storeCalls(t); n != 1 {
+		t.Fatalf("the pass after the mark called the store %d times, want once", n)
+	}
+	if !s.gone(t) {
+		t.Errorf("the pass that found the copy gone left the Backup with finalizers %v and CopyDeleted %+v", s.get(t).Finalizers, s.copyDeleted(t))
+	}
+}
+
+func TestARunAgainAfterTheCopyWentNeedsNeitherTheClassNorItsSecret(t *testing.T) {
+	t.Parallel()
+	s := newSealedCopy(t, nil)
+	r := backupReconciler(conflictOnce{Client: cached, name: s.name, done: new(bool)})
 	s.delete(t)
 	for range 4 {
 		s.pass(t, r)
@@ -609,7 +625,7 @@ func TestARunAgainAfterTheCopyWentNeedsNeitherTheClassNorItsSecret(t *testing.T)
 		t.Fatalf("CopyDeleted is %+v once the store found the copy gone, want True, Deleted", c)
 	}
 	if s.gone(t) {
-		t.Fatal("the pass that wrote Deleted let the Backup go: its finalizer's patch conflicts after the status write")
+		t.Fatal("the pass that wrote Deleted let the Backup go, though the patch of its finalizer conflicted")
 	}
 	if err := k8s.Delete(t.Context(), &lodiav1alpha1.DatastoreClass{ObjectMeta: metav1.ObjectMeta{Name: s.ns}}); err != nil {
 		t.Fatal(err)
@@ -818,7 +834,7 @@ func TestAMarkThatLandsBeforeARegistrationRefusesIt(t *testing.T) {
 	})
 	reconciler := operatorAt(marking, revision)
 	for range 5 {
-		_, _ = passOf(t, reconciler, r.ns, restoredCP)
+		mustPass(t, reconciler, r.ns, restoredCP)
 	}
 	if !marked {
 		t.Fatal("no pass tried to register on the Backup")

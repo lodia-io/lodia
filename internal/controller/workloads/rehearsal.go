@@ -577,10 +577,7 @@ func (r *RehearsalReconciler) refused(ctx context.Context, stored *lodiav1alpha1
 		return err
 	}
 	message := fmt.Sprintf("the API server refuses %s %s; the reason is in Lodia's log", kind, name)
-	if reportErr := r.report(ctx, stored, version, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, message); reportErr != nil {
-		return reportErr
-	}
-	return err
+	return errors.Join(err, r.report(ctx, stored, version, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, message))
 }
 
 func (r *RehearsalReconciler) report(ctx context.Context, stored *lodiav1alpha1.ControlPlane, version string, status metav1.ConditionStatus, reason, message string) error {

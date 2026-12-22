@@ -55,7 +55,7 @@ func setRestores(backup *lodiav1alpha1.Backup, uids []types.UID) {
 func patchRestores(ctx context.Context, c client.Client, manager string, backup *lodiav1alpha1.Backup, uids []types.UID) error {
 	patch := client.MergeFromWithOptions(backup.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	setRestores(backup, uids)
-	return c.Patch(ctx, backup, patch, client.FieldOwner(manager))
+	return consistency.Locked(c.Patch(ctx, backup, patch, client.FieldOwner(manager)))
 }
 
 // copyMarked goes by CopyDeleted whatever its status, so that no restore registers on a copy that was kept after its deletion began, or on an empty prefix.
@@ -82,7 +82,7 @@ func (r *BackupReconciler) dropRestores(ctx context.Context, backup *lodiav1alph
 	if len(kept) == len(registered) {
 		return nil
 	}
-	return consistency.Locked(patchRestores(ctx, r.Client, BackupFieldManager, backup, kept))
+	return patchRestores(ctx, r.Client, BackupFieldManager, backup, kept)
 }
 
 // copyDecision is empty where there is no copy, or none any more.

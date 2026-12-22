@@ -312,7 +312,7 @@ func (r *ComponentCredentialReconciler) setFinalizer(ctx context.Context, cc *lo
 	} else {
 		controllerutil.RemoveFinalizer(cc, lodiav1alpha1.ComponentCredentialFinalizer)
 	}
-	return r.Patch(ctx, cc, patch, client.FieldOwner(componentCredentialFieldManager))
+	return consistency.Locked(r.Patch(ctx, cc, patch, client.FieldOwner(componentCredentialFieldManager)))
 }
 
 // do sends one request to the tenant, and says whether the tenant took it.
