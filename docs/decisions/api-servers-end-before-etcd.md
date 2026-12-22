@@ -51,8 +51,8 @@ Decided 2026-12-21.
 
 ## Code
 
-- `internal/controller/workloads/deletion.go` — `End`, the first step.
-- `internal/controller/datastore/deletion.go` — `Finalize`, the others.
+- `internal/controller/workloads/deletion.go` — `End`, the scale and the Services of the first step.
+- `internal/controller/datastore/deletion.go` — `Finalize`, its record and its labels, and the steps after it.
 - `internal/controller/controlplane/controlplane.go` — `gone`, what is left once there is no `ControlPlane`.
 - `internal/controller/controlplane/deletion_test.go` — the order, and what each pass sends.
   `TestPhase1Gate` and `TestHighAvailabilityGate` hold on kind how the API servers end.
