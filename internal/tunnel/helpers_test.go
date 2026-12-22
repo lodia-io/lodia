@@ -26,6 +26,7 @@ import (
 
 const (
 	tunnelHost   = "tunnel.lodia.test"
+	refusing     = "127.0.0.1:1"
 	waitFor      = 10 * time.Second
 	bindAttempts = 5
 )

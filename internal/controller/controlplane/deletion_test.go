@@ -26,6 +26,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/buildertest"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/testenv"
@@ -66,10 +67,9 @@ func TestTheEtcdOfADeletedTenantGoesOnceNoAPIServerNeedsIt(t *testing.T) {
 			if err := k8s.Delete(t.Context(), deployment(t, cp, lodiav1alpha1.APIServerComponent), client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
 				t.Fatal(err)
 			}
-			counts(func(s *appsv1.DeploymentStatus) {
-				*s = appsv1.DeploymentStatus{ObservedGeneration: s.ObservedGeneration}
-			})(t, cp)
-		}, stays, 90 * time.Second, false},
+		}, counts(func(s *appsv1.DeploymentStatus) {
+			*s = appsv1.DeploymentStatus{ObservedGeneration: s.ObservedGeneration}
+		}), 90 * time.Second, false},
 		{"each has ended", stays, counts(func(s *appsv1.DeploymentStatus) { s.TerminatingReplicas = new(int32(0)) }), 0, true},
 		{"each has ended, on a cluster that counts none that ends", stays, counts(), 0, true},
 		{"there is no Deployment", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
@@ -308,6 +308,21 @@ func TestADeletionFromAStaleCacheLeavesTheAPIServerAndTheServicesOfTheNextTenant
 	}
 }
 
+func TestAScaleThatAnotherWriteOvertakesIsNoErrorAndComesBackAtOnce(t *testing.T) {
+	cp := ran(t)
+	requests := &testenv.Requests{Answer: func(request string) error {
+		if request == scale {
+			return apierrors.NewConflict(appsv1.Resource("deployments"), "dev-kube-apiserver", errors.New("the object has been modified"))
+		}
+		return nil
+	}}
+	b, _ := operatorWithClock(requests.Writes(k8s))
+	doom(t, b, cp)
+	if result, err := pass(t.Context(), b, cp); err != nil || result.RequeueAfter != consistency.Stale {
+		t.Errorf("the pass returned %+v, %v, want the next one after %s and no error", result, err, consistency.Stale)
+	}
+}
+
 func TestADeletionFreesTheSlotOfItsTenantBeforeItActs(t *testing.T) {
 	cp := ran(t)
 	requests := &testenv.Requests{}
@@ -442,19 +457,21 @@ func TestAPassOverATenantWhoseFinalizerAPersonRemovedSendsNothing(t *testing.T) 
 
 func TestWhatATenantLeavesGoesOnceOneLiveReadFindsTheTenantGone(t *testing.T) {
 	const read, release, unpublish = "get ControlPlane dev", "patch Secret dev-etcd-backup", "delete ConfigMap published"
+	const ours, another = lodiav1alpha1.DatastoreFinalizer, "example.com/another"
 	for _, row := range []struct {
 		name           string
-		copied, public bool
-		stands         bool
+		copied         string
+		public, stands bool
 		unanswered     string
 		sent           []string
 	}{
-		{"nothing", false, false, false, "", nil},
-		{"the copy of the credentials", true, false, false, "", []string{read, release}},
-		{"a public document", false, true, false, "", []string{read, unpublish}},
-		{"both, and the first gets no answer", true, true, false, release, []string{read, release, unpublish}},
-		{"both, and the live read gets no answer", true, true, false, read, []string{read}},
-		{"both, of a tenant that only the cache misses", true, true, true, "", []string{read}},
+		{"nothing", "", false, false, "", nil},
+		{"a copy of the credentials that another's finalizer alone keeps", another, false, false, "", nil},
+		{"the copy of the credentials", ours, false, false, "", []string{read, release}},
+		{"a public document", "", true, false, "", []string{read, unpublish}},
+		{"both, and the first gets no answer", ours, true, false, release, []string{read, release, unpublish}},
+		{"both, and the live read gets no answer", ours, true, false, read, []string{read}},
+		{"both, of a tenant that only the cache misses", ours, true, true, "", []string{read}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			cp := controlPlane(t)
@@ -463,8 +480,8 @@ func TestWhatATenantLeavesGoesOnceOneLiveReadFindsTheTenantGone(t *testing.T) {
 			}
 			labels := map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name, discovery.ControlPlaneNamespaceLabel: cp.Namespace}
 			var left []client.Object
-			if row.copied {
-				left = append(left, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd-backup", Namespace: cp.Namespace, Labels: labels, Finalizers: []string{lodiav1alpha1.DatastoreFinalizer}}})
+			if row.copied != "" {
+				left = append(left, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd-backup", Namespace: cp.Namespace, Labels: labels, Finalizers: []string{row.copied}}})
 			}
 			if row.public {
 				left = append(left, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "published", Namespace: cp.Namespace, Labels: labels}})
