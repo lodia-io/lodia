@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/distribution/reference"
+	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -33,6 +34,7 @@ import (
 	"sigs.k8s.io/e2e-framework/pkg/features"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/contract"
 )
 
 type balanced struct {
@@ -568,9 +570,15 @@ func (b *balanced) close(ctx context.Context, t *testing.T, k8s client.Client) {
 			t.Error(err)
 		}
 	}
+	served := controlPlaneReady(ctx, k8s, b.key, &lodiav1alpha1.ControlPlane{}) == nil
 	if err := client.IgnoreNotFound(deleteControlPlane(ctx, k8s, b.key)); err != nil {
 		t.Error(err)
 		return
+	}
+	if served {
+		if err := b.balancersGoFirst(ctx, k8s); err != nil {
+			t.Error(err)
+		}
 	}
 	err := eventually(ctx, 4*time.Minute, "ControlPlane "+b.key.String()+" is gone", func(ctx context.Context) error {
 		return gone(k8s.Get(ctx, b.key, &lodiav1alpha1.ControlPlane{}))
@@ -579,4 +587,30 @@ func (b *balanced) close(ctx context.Context, t *testing.T, k8s client.Client) {
 		t.Error(err)
 	}
 	closeTenant(ctx, t, k8s, b.key, b.class)
+}
+
+func (b *balanced) balancersGoFirst(ctx context.Context, k8s client.Client) error {
+	err := eventually(ctx, time.Minute, "both Services of "+b.key.String()+" are being deleted", func(ctx context.Context) error {
+		for _, name := range b.services() {
+			svc, err := b.service(ctx, k8s, name)
+			if client.IgnoreNotFound(err) != nil {
+				return err
+			}
+			if err == nil && svc.DeletionTimestamp.IsZero() {
+				return fmt.Errorf("Service %s is not being deleted", name)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	etcd := &druidv1alpha1.Etcd{}
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: b.key.Namespace, Name: contract.EtcdName(b.key.Name)}, etcd); err != nil {
+		return fmt.Errorf("the Etcd of %s beside Services that are being deleted: %w", b.key, err)
+	}
+	if !etcd.DeletionTimestamp.IsZero() {
+		return fmt.Errorf("the Etcd of %s is being deleted before its Services were seen to be", b.key)
+	}
+	return nil
 }

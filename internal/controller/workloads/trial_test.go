@@ -331,7 +331,7 @@ func TestAHeldWaitWithoutARenderCountsWhatRunsUnderTheRefusalThatStands(t *testi
 		}
 		return expectAt(cp, taken, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "kube-apiserver has 0 of 1 replicas ready; "+triedScheduler)
 	})
-	setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "")
+	putBack := takeSecrets(t, cp, konnectivityCertificate...)
 	setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 1, 1 })
 	for range 2 {
 		if err := heldPass(t, held, cp); err != nil {
@@ -341,7 +341,7 @@ func TestAHeldWaitWithoutARenderCountsWhatRunsUnderTheRefusalThatStands(t *testi
 			t.Fatalf("a held wait without a render: %v", err)
 		}
 	}
-	setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "one")
+	putBack()
 	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
 		t.Fatalf("the held pass past the wait returned %v, want the refusal of its dry run", err)
 	}
@@ -404,13 +404,17 @@ func TestAHeldGatewayWaitWithoutARenderNamesARefusedService(t *testing.T) {
 		t.Fatalf("a pass whose Service is refused returned %v", err)
 	}
 	held := operatorAt(refusing, next)
-	for _, hash := range []string{"", "", "one"} {
-		setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, hash)
+	putBack := takeSecrets(t, cp, konnectivityCertificate...)
+	for _, pass := range []struct {
+		name   string
+		before func()
+	}{{"a held wait without a render", func() {}}, {"the next one", func() {}}, {"the held pass past the wait", putBack}} {
+		pass.before()
 		if err := heldPass(t, held, cp); !apistatus.Refused(err) {
-			t.Fatalf("a held pass whose Service's dry run is refused, with the data hash %q, returned %v", hash, err)
+			t.Fatalf("%s, whose Service's dry run is refused, returned %v", pass.name, err)
 		}
 		if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedService); err != nil {
-			t.Fatalf("with the data hash %q: %v", hash, err)
+			t.Fatalf("%s: %v", pass.name, err)
 		}
 	}
 	if got := get(t, cp).Status.Target.OperatorRevision; got != revision {
@@ -424,13 +428,17 @@ func TestAHeldWaitTriesTheServiceWhileLoadBalancerReadyIsNotTrue(t *testing.T) {
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: "203.0.113.99"})
 	passOf(t, operatorAt(unpaused(), revision), cp)
 	held := operatorAt(refusingApplies(t, unpaused(), "Service", corev1.Resource("services"), lodiav1alpha1.APIServerServiceName(cp.Name)), next)
-	for _, step := range []struct{ name, ingress, hash string }{
-		{"a held wait behind another address", "203.0.113.99", ""},
-		{"a held wait behind its address", lbAddress, ""},
-		{"the held pass past the wait", lbAddress, "one"},
+	putBack := takeSecrets(t, cp, konnectivityCertificate...)
+	for _, step := range []struct {
+		name, ingress string
+		before        func()
+	}{
+		{"a held wait behind another address", "203.0.113.99", func() {}},
+		{"a held wait behind its address", lbAddress, func() {}},
+		{"the held pass past the wait", lbAddress, putBack},
 	} {
 		setIngress(t, cp, corev1.LoadBalancerIngress{IP: step.ingress})
-		setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, step.hash)
+		step.before()
 		if err := heldPass(t, held, cp); !apistatus.Refused(err) {
 			t.Errorf("%s returned %v, want the Service's refusal", step.name, err)
 		}

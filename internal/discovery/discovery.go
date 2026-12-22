@@ -101,10 +101,10 @@ type configuration struct {
 	SigningAlgs   []string `json:"id_token_signing_alg_values_supported"`
 }
 
-func Render(issuer string, set *sakeys.Set) (map[string]string, error) {
-	keys := jose.JSONWebKeySet{Keys: make([]jose.JSONWebKey, len(set.Keys))}
+func Render(issuer string, public []sakeys.Key) (map[string]string, error) {
+	keys := jose.JSONWebKeySet{Keys: make([]jose.JSONWebKey, len(public))}
 	var algs []string
-	for i, k := range set.Keys {
+	for i, k := range public {
 		keys.Keys[i] = jose.JSONWebKey{Key: k.Public, KeyID: k.ID, Algorithm: string(k.Algorithm), Use: "sig"}
 		algs = append(algs, string(k.Algorithm))
 	}

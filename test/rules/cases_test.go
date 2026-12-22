@@ -15,7 +15,7 @@ func cases() []testCase {
 		memberRestore("LodiaEtcdMemberRestored", "Snapshots", "LodiaEtcdMemberStartedEmpty", "Empty"),
 		memberRestore("LodiaEtcdMemberStartedEmpty", "Empty", "LodiaEtcdMemberRestored", "Snapshots"),
 		controllerManagerHeld(), controllerManagerHoldBlocked(), upgradeFailed(), upgradeStalled(),
-		maintenanceHalted(), maintenanceSlotHeldLong(), reconcileErrors(), healthSamplingLate(), kubernetesEndOfSupport(),
+		maintenanceHalted(), maintenanceSlotHeldLong(), reconcileErrors(), cacheBehind(), healthSamplingLate(), kubernetesEndOfSupport(),
 	)
 }
 
@@ -642,7 +642,7 @@ func reconcileErrors() []testCase {
 		{
 			name: alert + " on each side of 5%, and without reconciles",
 			series: join(
-				reconciles("controlplane", 6, 94, "", 60), reconciles("pki", 4, 96, "", 60), reconciles("tenant", 0, 0, "", 60),
+				reconciles("controlplane", 6, 94, "", 60), reconciles("health", 4, 96, "", 60), reconciles("tenant", 0, 0, "", 60),
 			),
 			checks: []check{
 				{900, alert, nil}, {930, alert, []alertLabels{controlplane}}, {1500, alert, []alertLabels{controlplane}},
@@ -666,6 +666,19 @@ func reconcileErrors() []testCase {
 				reconciles("controlplane", 6, 94, "_x48 ", 40).on(podB),
 			),
 			checks: throughout(alert, controlplane, 930, 1200, 1230, 1410, 1440, 1800),
+		},
+	}
+}
+
+func cacheBehind() []testCase {
+	const alert = "LodiaCacheBehind"
+	const behind = "lodia_cache_behind_seconds"
+	waiting := []alertLabels{operatorAlert()}
+	return []testCase{
+		{
+			name:   alert + " above 300 seconds in one of two pods, and for 4 minutes after that pod is gone",
+			series: join(operator(behind, "0+30x12 stale"), operator(behind, "10x30").on(podB)),
+			checks: []check{{300, alert, nil}, {330, alert, waiting}, {600, alert, waiting}, {630, alert, nil}},
 		},
 	}
 }

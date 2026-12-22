@@ -38,8 +38,8 @@ func leftAlone(t *testing.T) string {
 
 func passOver(t *testing.T, r *controlplane.Reconciler, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	if result, err := passOf(t, r, cp.Namespace, cp.Name); err != nil || result.RequeueAfter != 0 {
-		t.Fatalf("the pass returned %+v, %v, want neither a requeue nor an error", result, err)
+	if result, err := passOf(t, r, cp.Namespace, cp.Name); err != nil || result.RequeueAfter != time.Minute {
+		t.Fatalf("the pass returned %+v, %v, want the minute of the certificates and no error", result, err)
 	}
 }
 
@@ -135,6 +135,32 @@ func TestARecordIsDecidedAgainUntilAPassFindsIt(t *testing.T) {
 			}
 			unchanged(t, cp, func() { passOver(t, r, cp) })
 			wantRecord(t, cp, told)
+		})
+	}
+}
+
+func TestARestoreToldOfAPausedOrDeletedTenantIsNotRecorded(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*testing.T, *lodiav1alpha1.ControlPlane){
+		"paused": func(t *testing.T, cp *lodiav1alpha1.ControlPlane) { setPaused(t, cp.Namespace, cp.Name, true) },
+		"deleted": func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			controllerutil.AddFinalizer(cp, "example.com/keep")
+			if err := errors.Join(k8s.Update(t.Context(), cp), k8s.Delete(t.Context(), cp)); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ns := leftAlone(t)
+			r := operatorAt(k8s, revision)
+			cp := waiting(t, ns, name, r)
+			change(t, cp)
+			tell(r.Datastore.Latches, cp, toldAt(name+"-etcd-0", restoredAt, lodiav1alpha1.MemberRestoreFromSnapshots))
+			mustPass(t, r, cp.Namespace, cp.Name)
+			if got := liveRecord(t, cp); got != (lodiav1alpha1.MemberRestoreStatus{}) {
+				t.Errorf("the pass recorded %+v, want nothing", got)
+			}
 		})
 	}
 }

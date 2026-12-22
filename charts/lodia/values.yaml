@@ -129,8 +129,6 @@ affinity: {}
 tolerations: []
 
 controllers:
-  pki:
-    concurrentSyncs: 10
   kubeconfigRequest:
     concurrentSyncs: 10
   componentCredential:

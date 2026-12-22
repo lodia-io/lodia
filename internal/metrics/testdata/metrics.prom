@@ -1,3 +1,6 @@
+# HELP lodia_cache_behind_seconds How long the longest wait of a pass for the manager's cache has lasted, 0 while none waits. A pass waits until the cache holds everything that its controller has written and read live.
+# TYPE lodia_cache_behind_seconds gauge
+lodia_cache_behind_seconds 1.5
 # HELP lodia_controlplane_certificates_expiration_timestamp_seconds status.certificatesNotAfter: the earliest expiry among the certificates PKI's Secrets hold for the ControlPlane, its CAs among them. It counts each Secret's own certificate and the newest complete etcd generation, and leaves out the replaced certificates in the CA bundles, the staged client CA and kubelet signer, and a previous etcd generation.
 # TYPE lodia_controlplane_certificates_expiration_timestamp_seconds gauge
 lodia_controlplane_certificates_expiration_timestamp_seconds{controlplane="crowded",namespace="tenants"} 1.80216e+09
@@ -988,7 +991,7 @@ lodia_fleet_max_concurrent_rollouts 3
 # HELP lodia_health_hold_threshold_ratio health.nodeLeaseFailureFraction: the share of the counted nodes that are silent at which Health holds a tenant's controller manager.
 # TYPE lodia_health_hold_threshold_ratio gauge
 lodia_health_hold_threshold_ratio 0.75
-# HELP lodia_health_nodes_sample_lag_seconds How much later than its due time, the previous pass's end plus the requeue it returned, a pass of health-nodes started: the delay in Health's queue, for which the margin of the controller manager's hold keeps 10 seconds.
+# HELP lodia_health_nodes_sample_lag_seconds How much later than its due time, the end of the last one plus the requeue it returned, a pass of health-nodes that read its ControlPlane started: the delay in Health's queue and behind the cache, for which the margin of the controller manager's hold keeps 10 seconds.
 # TYPE lodia_health_nodes_sample_lag_seconds histogram
 lodia_health_nodes_sample_lag_seconds_bucket{le="0.25"} 2
 lodia_health_nodes_sample_lag_seconds_bucket{le="0.5"} 3

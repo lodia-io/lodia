@@ -25,7 +25,7 @@ Decided 2026-12-06.
 - **The tenant's API server as the public address:** it would take anonymous requests from the internet.
 - **A bucket:** the operator would hold credentials of the cloud, and know one provider's API.
 - **The documents in the tenant's namespace:** the server that faces the internet would read ConfigMaps in every namespace.
-- **PKI as the writer of the documents, since it has the keys:** the builder chooses the issuer, and a running tenant moves to it only once its documents are served.
+- **PKI as the writer of the documents, since it has the keys:** it knows no issuer, and a running tenant moves to one only once its documents are served.
 - **TLS in the server:** a certificate to load again and a load balancer of its own, where the platform has a proxy.
 - **Metrics of the server:** only the operator writes documents, so one that stays refused is a defect of Lodia's, and the log names it.
 - **A refusal that holds releases while the documents are not served:** it matters to nobody but the clouds.

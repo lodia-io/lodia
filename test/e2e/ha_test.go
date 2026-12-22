@@ -164,6 +164,14 @@ func TestHighAvailabilityGate(t *testing.T) {
 			checkLoops(t, loops, before, after, logs, endedWithoutStatus...)
 			return ctx
 		}).
+		Assess("deleting the ControlPlane, both API servers end by themselves within "+apiServerEndsWithin.String()+" and before the Etcd is deleted", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			stopLoops(ctx, t, loops)
+			deleteInOrder(ctx, t, cfg, k8s, key, 2)
+			until(ctx, t, controlPlaneGoneIn, "the ControlPlane is gone", func(ctx context.Context) error {
+				return gone(k8s.Get(ctx, key, &lodiav1alpha1.ControlPlane{}))
+			})
+			return ctx
+		}).
 		Teardown(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			if history != nil {
 				history.stop()

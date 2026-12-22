@@ -627,16 +627,16 @@ func TestASuspendedJobIsReplacedOnceANewOneWouldBeAnother(t *testing.T) {
 			d.r.OperatorImage, d.r.Reader = operatorImage, withoutSidecars{reader}
 		}, ""},
 		{"another certificate", false, func(t *testing.T) {
-			writeGeneration(t, d.ns, sourceName, 2)
+			renewed := renewCertificates(t, d.ns, sourceName)
 			mustPass(t, operatorAt(buildertest.Unpaused{WithWatch: k8s}, revision), d.ns, sourceName)
 			if err := k8s.Delete(t.Context(), &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdName(sourceName), Namespace: d.ns}}); err != nil {
 				t.Fatal(err)
 			}
-			runStatefulSet(t, d.ns, sourceName, 2)
+			runStatefulSet(t, d.ns, sourceName, renewed)
 			setEtcdStatus(t, d.ns, sourceName)
 			run(t, "4Gi")
 			mustPass(t, operatorAt(buildertest.Unpaused{WithWatch: k8s}, revision), d.ns, sourceName)
-		}, contract.EtcdCertificateSecretName(sourceName, contract.EtcdClientRole, 2)},
+		}, contract.EtcdCertificateSecretName(sourceName, contract.EtcdClientRole, 3)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			d.r.Reader = reader
@@ -1118,7 +1118,6 @@ func TestAnEditOfTheStoreAndNewKeysEachBringAPassOfTheRehearsal(t *testing.T) {
 		t.Fatal(err)
 	}
 	create(t, controlPlane(ns, cp, cp))
-	writeGeneration(t, ns, cp, 1)
 	waitEtcd(t, ns, cp, namesGeneration(1))
 	readyOn(t, ns, cp, 1)
 	pause(t, ns, cp)
@@ -1213,17 +1212,8 @@ func TestABackupRehearsalWhoseStatusWritesConflictComesBackWithoutAnError(t *tes
 	if err := k8s.Create(t.Context(), cp); err != nil {
 		t.Fatal(err)
 	}
-	pass := func(c client.Client) (ctrl.Result, error) {
-		return passOf(t, &datastore.BackupRehearsalReconciler{Client: c, Reader: k8s, Druid: newDruid()}, ns, cp.Name)
-	}
-	result, err := pass(testenv.Overtaken(k8s))
+	result, err := passOf(t, &datastore.BackupRehearsalReconciler{Client: testenv.Overtaken(k8s), Reader: k8s, Druid: newDruid()}, ns, cp.Name)
 	wantConflict(t, result, err)
-	if result, err := pass(testenv.OvertakenOnce(k8s)); err != nil || result != (ctrl.Result{}) {
-		t.Errorf("a pass whose first status write alone conflicts returned %+v, %v, want neither a requeue nor an error", result, err)
-	}
-	if c := meta.FindStatusCondition(getControlPlane(t, ns, cp.Name).Status.Conditions, lodiav1alpha1.ConditionBackupReady); c == nil || c.Reason != lodiav1alpha1.ReasonWaitingForDatastore {
-		t.Errorf("BackupReady is %+v after that pass, want %s", c, lodiav1alpha1.ReasonWaitingForDatastore)
-	}
 }
 
 func TestAPassOnACacheBehindTheBackupRehearsalsLastWriteSendsNoRequest(t *testing.T) {

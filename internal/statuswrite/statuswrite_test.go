@@ -124,7 +124,7 @@ func stored(t *testing.T, cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.Control
 }
 
 func writer() statuswrite.Writer {
-	return statuswrite.Writer{Client: k8s, Reader: k8s, Manager: manager}
+	return statuswrite.Writer{Client: k8s, Manager: manager}
 }
 
 func TestFirstPassIsUnknownAtTheGeneration(t *testing.T) {
@@ -204,30 +204,22 @@ func holding(cp *lodiav1alpha1.ControlPlane) client.WithWatch {
 	}})
 }
 
-type traffic struct{ patches, reads int }
+type traffic int
 
-func (n *traffic) writer(cache client.WithWatch) statuswrite.Writer {
+func (patches *traffic) writer(cache client.WithWatch) statuswrite.Writer {
 	return statuswrite.Writer{
 		Client: interceptor.NewClient(cache, interceptor.Funcs{SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
-			n.patches++
+			*patches++
 			return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 		}}),
-		Reader:  n.reader(),
 		Manager: manager,
 	}
 }
 
-func (n *traffic) reader() client.Reader {
-	return interceptor.NewClient(k8s, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-		n.reads++
-		return c.Get(ctx, key, obj, opts...)
-	}})
-}
-
-func (n *traffic) were(t *testing.T, patches, reads int) {
+func (patches *traffic) were(t *testing.T, want int) {
 	t.Helper()
-	if n.patches != patches || n.reads != reads {
-		t.Errorf("%d patches and %d live reads, want %d and %d", n.patches, n.reads, patches, reads)
+	if int(*patches) != want {
+		t.Errorf("%d patches, want %d", *patches, want)
 	}
 }
 
@@ -241,7 +233,7 @@ func TestAPassThatChangesNothingSendsNothing(t *testing.T) {
 	if got := write(t, n.writer(k8s), read, held); got.ResourceVersion != read.ResourceVersion {
 		t.Errorf("Write returned resourceVersion %s, want the %s that is there", got.ResourceVersion, read.ResourceVersion)
 	}
-	n.were(t, 0, 0)
+	n.were(t, 0)
 }
 
 func TestWriteReturnsWhatItLeft(t *testing.T) {
@@ -289,8 +281,7 @@ func TestACopyOfAPredecessorWritesNothingToItsSuccessor(t *testing.T) {
 	}
 	for name, w := range map[string]statuswrite.Writer{
 		"the cache holds the successor":         writer(),
-		"the cache still holds the predecessor": {Client: holding(read), Reader: k8s, Manager: manager},
-		"without a Reader":                      {Client: k8s, Manager: manager},
+		"the cache still holds the predecessor": {Client: holding(read), Manager: manager},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := statuswrite.Write(t.Context(), w, read, set(condition(metav1.ConditionTrue, "the predecessor's", earlier))); !apierrors.IsConflict(err) {
@@ -320,26 +311,33 @@ func TestADeletedObjectIsNotWritten(t *testing.T) {
 }
 
 func TestWhatAnotherControllerHasWrittenSinceTheReadStaysAndIsStillItsOwn(t *testing.T) {
+	theirs := func(next *lodiav1alpha1.ControlPlane) {
+		meta.SetStatusCondition(&next.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionProgressing, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReconciling, ObservedGeneration: 1})
+		next.Status.Target = &lodiav1alpha1.Target{Version: "v1.38.0"}
+	}
 	for _, c := range []struct {
-		name           string
-		cache          func(read *lodiav1alpha1.ControlPlane) client.WithWatch
-		patches, reads int
+		name  string
+		write func(ctx context.Context, read *lodiav1alpha1.ControlPlane) error
+		cache func(read *lodiav1alpha1.ControlPlane) client.WithWatch
 	}{
-		{"over the cache's newer copy", func(*lodiav1alpha1.ControlPlane) client.WithWatch { return k8s }, 1, 0},
-		{"after a conflict", holding, 2, 1},
+		{"in another process, as the cache shows", func(ctx context.Context, read *lodiav1alpha1.ControlPlane) error {
+			next := read.DeepCopy()
+			theirs(next)
+			return k8s.Status().Patch(ctx, next, client.MergeFrom(read), client.FieldOwner("lodia/other"))
+		}, func(*lodiav1alpha1.ControlPlane) client.WithWatch { return k8s }},
+		{"in this process, which the cache does not show yet", func(ctx context.Context, read *lodiav1alpha1.ControlPlane) error {
+			_, err := statuswrite.Write(ctx, statuswrite.Writer{Client: k8s, Manager: "lodia/other"}, read, theirs)
+			return err
+		}, holding},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			read := write(t, writer(), controlPlane(t, namespace(t)), condition(metav1.ConditionTrue, "before", earlier))
-			progressing := metav1.Condition{Type: lodiav1alpha1.ConditionProgressing, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReconciling, ObservedGeneration: 1}
-			if _, err := statuswrite.Write(t.Context(), statuswrite.Writer{Client: k8s, Manager: "lodia/other"}, read, func(next *lodiav1alpha1.ControlPlane) {
-				meta.SetStatusCondition(&next.Status.Conditions, progressing)
-				next.Status.Target = &lodiav1alpha1.Target{Version: "v1.38.0"}
-			}); err != nil {
+			if err := c.write(t.Context(), read); err != nil {
 				t.Fatal(err)
 			}
 			var n traffic
 			write(t, n.writer(c.cache(read)), read, condition(metav1.ConditionTrue, "after", later))
-			n.were(t, c.patches, c.reads)
+			n.were(t, 1)
 			got := stored(t, read)
 			if got.Status.Target == nil || got.Status.Target.Version != "v1.38.0" || !meta.IsStatusConditionTrue(got.Status.Conditions, lodiav1alpha1.ConditionProgressing) {
 				t.Errorf("the other controller's part became %+v", got.Status)
@@ -389,24 +387,24 @@ func TestAWriteOverWhatSomebodyHasChangedSinceTheReadIsAConflictAndSendsNothing(
 					t.Fatal(err)
 				}
 				var n traffic
-				w, sent, live := n.writer(k8s), 0, 0
+				cache := k8s
 				if lags {
-					w, sent, live = n.writer(holding(read)), 1, 1
+					cache = holding(read)
 				}
-				if _, err = statuswrite.Write(t.Context(), w, read, c.own); !apierrors.IsConflict(err) {
+				if _, err = statuswrite.Write(t.Context(), n.writer(cache), read, c.own); !apierrors.IsConflict(err) {
 					t.Errorf("error %v, want a conflict", err)
 				}
 				comesBack(t, err)
 				if got := stored(t, read); got.ResourceVersion != theirs.ResourceVersion {
 					t.Errorf("the status became %+v", got.Status)
 				}
-				n.were(t, sent, live)
+				n.were(t, 0)
 			})
 		}
 	}
 }
 
-func TestAfterAConflictTheTransitionIsThatOfTheLiveCopy(t *testing.T) {
+func TestTheTransitionIsThatOfTheCopyWrittenOver(t *testing.T) {
 	read := write(t, writer(), controlPlane(t, namespace(t)), condition(metav1.ConditionFalse, "before", earlier))
 	between := metav1.Date(2026, 11, 3, 6, 0, 0, 0, time.UTC)
 	write(t, writer(), read, condition(metav1.ConditionTrue, "after", between))
@@ -421,18 +419,20 @@ func TestAfterAConflictTheTransitionIsThatOfTheLiveCopy(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	n.were(t, 2, 1)
+	n.were(t, 1)
 	got := stored(t, read)
 	if c := ready(got); ptr.Deref(got.Status.ObservedGeneration, 0) != 1 || !c.LastTransitionTime.Equal(&between) {
 		t.Errorf("observedGeneration %d and Ready %+v, want 1 and a transition at %s", ptr.Deref(got.Status.ObservedGeneration, 0), c, between)
 	}
 	if len(r.events) != 0 {
-		t.Errorf("recorded %+v for a transition that the live copy already held", r.events)
+		t.Errorf("recorded %+v for a transition that the copy written over already held", r.events)
 	}
 }
 
-func TestAConflictIsReturnedAfterTheOnlyTryOrTheSecond(t *testing.T) {
-	contended := interceptor.NewClient(k8s, interceptor.Funcs{SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+func TestAWriteThatTheServerFindsBehindIsNotTriedAgain(t *testing.T) {
+	cp := controlPlane(t, namespace(t))
+	var n traffic
+	w := n.writer(interceptor.NewClient(k8s, interceptor.Funcs{SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 		current := &lodiav1alpha1.ControlPlane{}
 		if err := k8s.Get(ctx, client.ObjectKeyFromObject(obj), current); err != nil {
 			return err
@@ -442,33 +442,31 @@ func TestAConflictIsReturnedAfterTheOnlyTryOrTheSecond(t *testing.T) {
 			return err
 		}
 		return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
-	}})
-	for _, c := range []struct {
-		name           string
-		reader         bool
-		patches, reads int
-	}{
-		{"with a Reader", true, 2, 1},
-		{"without a Reader", false, 1, 0},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			cp := controlPlane(t, namespace(t))
-			var n traffic
-			w := n.writer(contended)
-			if !c.reader {
-				w.Reader = nil
-			}
-			_, err := statuswrite.Write(t.Context(), w, cp, set(condition(metav1.ConditionTrue, "decided from the read", earlier)))
-			if !apierrors.IsConflict(err) {
-				t.Fatalf("error %v, want a conflict", err)
-			}
-			n.were(t, c.patches, c.reads)
-			if got := stored(t, cp); len(got.Status.Conditions) != 0 {
-				t.Errorf("the status became %+v", got.Status)
-			}
-			comesBack(t, err)
-		})
+	}}))
+	_, err := statuswrite.Write(t.Context(), w, cp, set(condition(metav1.ConditionTrue, "decided from the read", earlier)))
+	if !apierrors.IsConflict(err) {
+		t.Fatalf("error %v, want a conflict", err)
 	}
+	n.were(t, 1)
+	if got := stored(t, cp); len(got.Status.Conditions) != 0 {
+		t.Errorf("the status became %+v", got.Status)
+	}
+	comesBack(t, err)
+}
+
+func TestAWriterThatChangesWhatItWasGivenChangesNothingForTheNextOne(t *testing.T) {
+	read := controlPlane(t, namespace(t))
+	held := condition(metav1.ConditionTrue, "held", earlier)
+	var n traffic
+	w := n.writer(holding(read))
+	for range 3 {
+		given := write(t, w, read, held)
+		if c := ready(given); c.Message != held.Message {
+			t.Errorf("Ready is %+v, want what the first of them wrote", c)
+		}
+		given.Status.Conditions[0].Message = "the caller's own"
+	}
+	n.were(t, 1)
 }
 
 func TestAPassThatUsedItsWholeDeadlineStillWrites(t *testing.T) {
@@ -509,7 +507,7 @@ func TestACancelledPassWritesNothingAndReturnsItsError(t *testing.T) {
 			}); !errors.Is(err, context.Canceled) {
 				t.Errorf("the write returned %v, want the cancellation", err)
 			}
-			n.were(t, 0, 0)
+			n.were(t, 0)
 		})
 	}
 }
@@ -521,12 +519,11 @@ func TestAWriteThatConflictedOnAnEditIsMadeByThePassOnTheEdit(t *testing.T) {
 	if err := k8s.Update(t.Context(), edited); err != nil {
 		t.Fatal(err)
 	}
-	w := statuswrite.Writer{Client: k8s, Manager: manager}
 	decided := condition(metav1.ConditionTrue, "decided from the read", earlier)
-	if _, err := statuswrite.Write(t.Context(), w, read, set(decided)); !apierrors.IsConflict(err) {
+	if _, err := statuswrite.Write(t.Context(), statuswrite.Writer{Client: holding(read), Manager: manager}, read, set(decided)); !apierrors.IsConflict(err) {
 		t.Fatalf("error %v, want a conflict", err)
 	}
-	if got := write(t, w, edited, decided); ready(got).Message != decided.Message {
+	if got := write(t, writer(), edited, decided); ready(got).Message != decided.Message {
 		t.Errorf("Ready is %+v after a pass on the edit", ready(got))
 	}
 }
@@ -541,7 +538,7 @@ func TestAMessageOfAnyRunesIsStoredAsJSONCarriesItAndTheSamePassAgainSendsNothin
 	}
 	var n traffic
 	write(t, n.writer(k8s), got, said)
-	n.were(t, 0, 0)
+	n.were(t, 0)
 }
 
 func TestAMessagePastTheAPIsBoundIsCutBetweenRunesAndTheSamePassAgainSendsNothing(t *testing.T) {
@@ -562,7 +559,7 @@ func TestAMessagePastTheAPIsBoundIsCutBetweenRunesAndTheSamePassAgainSendsNothin
 			}
 			var n traffic
 			write(t, n.writer(k8s), got, long)
-			n.were(t, 0, 0)
+			n.were(t, 0)
 		})
 	}
 }

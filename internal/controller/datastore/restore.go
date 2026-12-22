@@ -13,19 +13,17 @@ import (
 
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	certutil "k8s.io/client-go/util/cert"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/versions"
@@ -253,7 +251,7 @@ func (r *Part) gateFirstEtcd(ctx context.Context, p *pass) (err error) {
 	}
 	switch {
 	case p.cp.Spec.RestoreFrom == (lodiav1alpha1.RestoreFrom{}):
-		p.awaited, err = r.caPredates(ctx, p.cp)
+		p.awaited = caPredates(p.cp, p.certificates.ClusterCA)
 	case restores(p.cp):
 		var again time.Duration
 		p.awaited, again, p.snapshots, err = r.restoreFirst(ctx, p.cp, p.class, p.rendered)
@@ -397,30 +395,16 @@ func (r *Part) tidyRestore(ctx context.Context, cp *lodiav1alpha1.ControlPlane) 
 
 // caPredates refuses an empty etcd under a cluster CA that is older than the ControlPlane
 // (docs/decisions/etcd-data-belongs-to-a-uid.md).
-func (r *Part) caPredates(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*metav1.Condition, error) {
-	name := lodiav1alpha1.CABundleSecret.Name(cp.Name)
-	bundle := &corev1.Secret{}
-	err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, bundle)
-	if client.IgnoreNotFound(err) != nil {
-		return nil, err
+func caPredates(cp *lodiav1alpha1.ControlPlane, ca *pki.ClusterCA) *metav1.Condition {
+	key := cp.Name + "-cakey-cluster"
+	switch {
+	case ca == nil:
+		return new(notReady(lodiav1alpha1.ReasonWaitingForCertificates,
+			"the key of the cluster CA in "+key+" is missing or cannot be read, and the first Etcd waits for it, since the age of that CA decides whether an empty etcd may start; CertificatesReady says what to restore"))
+	case ca.Issued.Add(contract.ClockSkew).Before(cp.CreationTimestamp.Time):
+		return new(notReady(lodiav1alpha1.ReasonCAPredatesControlPlane, fmt.Sprintf(
+			"the cluster CA %s in %s was issued at %s, before this ControlPlane was created at %s: its Secrets came back and its data did not, and nodes that trust it would join an empty cluster. Restore the management cluster from a backup that keeps UIDs, or, for a new identity, write a new CA into %s, which Lodia then writes into %s",
+			ca.Subject, key, ca.Issued.UTC().Format(time.RFC3339), cp.CreationTimestamp.UTC().Format(time.RFC3339), key, lodiav1alpha1.CABundleSecret.Name(cp.Name))))
 	}
-	if len(bundle.Data[lodiav1alpha1.CACertKey]) == 0 {
-		condition := notReady(lodiav1alpha1.ReasonWaitingForCertificates,
-			name+" does not exist or holds no ca.crt: it is written before every etcd generation, so it is lost, and the first Etcd waits for it, since the age of the cluster CA it holds decides whether an empty etcd may start; CertificatesReady says what is missing")
-		return &condition, nil
-	}
-	cas, err := certutil.ParseCertsPEM(bundle.Data[lodiav1alpha1.CACertKey])
-	if err != nil {
-		return nil, fmt.Errorf("read the CAs in Secret %s: %w", name, err)
-	}
-	for _, ca := range cas {
-		// PKI backdates each certificate by this much, by the operator's clock.
-		if issued := ca.NotBefore.Add(certs.Backdate); issued.Add(contract.ClockSkew).Before(cp.CreationTimestamp.Time) {
-			condition := notReady(lodiav1alpha1.ReasonCAPredatesControlPlane, fmt.Sprintf(
-				"the cluster CA %s in %s was issued at %s, before this ControlPlane was created at %s: its Secrets came back and its data did not, and nodes that trust it would join an empty cluster. Restore the management cluster from a backup that keeps UIDs, or, for a new identity, write a new CA into %s, which Lodia then writes into %s",
-				ca.Subject.String(), name, issued.UTC().Format(time.RFC3339), cp.CreationTimestamp.UTC().Format(time.RFC3339), cp.Name+"-cakey-cluster", name))
-			return &condition, nil
-		}
-	}
-	return nil, nil
+	return nil
 }

@@ -17,7 +17,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clocktesting "k8s.io/utils/clock/testing"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -55,7 +54,7 @@ func startOf(ca *x509.Certificate) time.Time {
 	return ca.NotBefore.Add(certs.Backdate)
 }
 
-func startedRequestRotation(t *testing.T, r *pki.Reconciler, clock *clocktesting.FakePassiveClock, cp *lodiav1alpha1.ControlPlane, o *lodiav1alpha1.CredentialRotation) (*x509.Certificate, *x509.Certificate) {
+func startedRequestRotation(t *testing.T, r *pki.Part, clock *clocktesting.FakePassiveClock, cp *lodiav1alpha1.ControlPlane, o *lodiav1alpha1.CredentialRotation) (*x509.Certificate, *x509.Certificate) {
 	t.Helper()
 	before := readRequestCAs(t, cp)
 	pass(t, r, clock, cp)
@@ -1246,45 +1245,6 @@ func TestTheRequestCAsSecretNeverCarriesKubeletCertificates(t *testing.T) {
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 }
 
-func TestWhereThePassReturnsEarlyTheObjectsOfTheRequestCASayWhy(t *testing.T) {
-	t.Run("paused", func(t *testing.T) {
-		cp, r, clock := rotatingTenant(t, "request-rotation-paused")
-		o := newRotation(t, cp, "rotate", 0, ofRequestCA)
-		fresh := freshControlPlane(t, cp)
-		fresh.Spec.Paused = new(true)
-		if err := k8s.Update(t.Context(), fresh); err != nil {
-			t.Fatal(err)
-		}
-		pass(t, r, clock, cp)
-		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPaused)
-	})
-	t.Run("blocked", func(t *testing.T) {
-		cp, r, clock := rotatingTenant(t, "request-rotation-blocked")
-		o := newRotation(t, cp, "rotate", 0, ofRequestCA)
-		holdSecret(t, cp)
-		pass(t, r, clock, cp)
-		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
-	})
-	t.Run("missing from the cache alone", func(t *testing.T) {
-		cp, r, _ := rotatingTenant(t, "request-rotation-cache-miss")
-		o := newRotation(t, cp, "rotate", 0, ofRequestCA)
-		r.Client = missingFromTheCache{Client: controller}
-		reconcileOnce(t, r, cp)
-		if ready := meta.FindStatusCondition(freshRotation(t, o).Status.Conditions, lodiav1alpha1.ConditionReady); ready != nil {
-			t.Fatalf("a ControlPlane missing from the cache alone wrote %s", ready.Reason)
-		}
-	})
-	t.Run("gone", func(t *testing.T) {
-		cp, r, clock := rotatingTenant(t, "request-rotation-gone")
-		o := newRotation(t, cp, "rotate", 0, ofRequestCA)
-		if err := k8s.Delete(t.Context(), cp); err != nil {
-			t.Fatal(err)
-		}
-		pass(t, r, clock, cp)
-		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound)
-	})
-}
-
 type refusingNthWrite struct {
 	refusingNth
 }
@@ -1324,7 +1284,7 @@ func rotateRequestCARefusing(t *testing.T, namespace string, nth int) int {
 		before := readRequestCAs(t, cp)
 		stamp := reductionOf(t, cp)
 		previous := writes
-		_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+		_, err := attempt(t, r, cp)
 		if err != nil && (nth <= previous || nth > writes) {
 			t.Fatalf("pass %d failed though it refused no write: %v", p, err)
 		}

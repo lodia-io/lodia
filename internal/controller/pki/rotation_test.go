@@ -37,7 +37,7 @@ const propagation = 5 * time.Minute
 
 // rotatingTenant is a tenant after its first passes, under a clock that
 // follows the API server's unless a test moves it ahead.
-func rotatingTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, *pki.Reconciler, *clocktesting.FakePassiveClock) {
+func rotatingTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, *pki.Part, *clocktesting.FakePassiveClock) {
 	t.Helper()
 	clock := clocktesting.NewFakePassiveClock(time.Now())
 	r := longLived()
@@ -49,7 +49,7 @@ func rotatingTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane
 }
 
 // pass reconciles once at the later of the clock and the API server's time.
-func pass(t *testing.T, r *pki.Reconciler, clock *clocktesting.FakePassiveClock, cp *lodiav1alpha1.ControlPlane) {
+func pass(t *testing.T, r *pki.Part, clock *clocktesting.FakePassiveClock, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
 	if now := time.Now(); now.After(clock.Now()) {
 		clock.SetTime(now)
@@ -174,7 +174,7 @@ func backdateSecret(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string, b
 	s := secretOf(t, cp, name)
 	want := appliedAt(t, s).Add(-by)
 	for i := range s.ManagedFields {
-		if f := &s.ManagedFields[i]; f.Manager == "lodia/pki" && f.Operation == metav1.ManagedFieldsOperationApply {
+		if f := &s.ManagedFields[i]; f.Manager == "lodia/controlplane" && f.Operation == metav1.ManagedFieldsOperationApply {
 			f.Time = &metav1.Time{Time: want}
 		}
 	}
@@ -186,13 +186,13 @@ func backdateSecret(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string, b
 		t.Fatal(err)
 	}
 	if got := appliedAt(t, secretOf(t, cp, name)); !got.Equal(want) {
-		t.Fatalf("the entry of lodia/pki on %s is at %s, want %s", name, got, want)
+		t.Fatalf("the entry of lodia/controlplane on %s is at %s, want %s", name, got, want)
 	}
 }
 
 // staged runs the passes that stage the new client CA and have the bundle
 // trust it, and leaves it due for its promotion.
-func staged(t *testing.T, r *pki.Reconciler, clock *clocktesting.FakePassiveClock, cp *lodiav1alpha1.ControlPlane, o *lodiav1alpha1.CredentialRotation) clientCAs {
+func staged(t *testing.T, r *pki.Part, clock *clocktesting.FakePassiveClock, cp *lodiav1alpha1.ControlPlane, o *lodiav1alpha1.CredentialRotation) clientCAs {
 	t.Helper()
 	before := readClientCAs(t, cp)
 	pass(t, r, clock, cp)
@@ -221,7 +221,7 @@ func staged(t *testing.T, r *pki.Reconciler, clock *clocktesting.FakePassiveCloc
 
 // promoted backdates the bundle past SignerPropagation and runs the pass that
 // promotes the staged CA.
-func promoted(t *testing.T, r *pki.Reconciler, clock *clocktesting.FakePassiveClock, cp *lodiav1alpha1.ControlPlane, before clientCAs) clientCAs {
+func promoted(t *testing.T, r *pki.Part, clock *clocktesting.FakePassiveClock, cp *lodiav1alpha1.ControlPlane, before clientCAs) clientCAs {
 	t.Helper()
 	backdateSecret(t, cp, "dev-client-ca", propagation+2*time.Second)
 	pass(t, r, clock, cp)
@@ -266,7 +266,7 @@ func TestAPassWhoseWriteOfARotationConflictsComesBackWithoutAnError(t *testing.T
 	} {
 		r.Client = interceptor.NewClient(server, c.funcs)
 		clock.SetTime(time.Now())
-		if result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
+		if result, err := attempt(t, r, cp); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
 			t.Errorf("a pass whose write of a rotation's %s conflicts returned %+v, %v, want a requeue after %s and no error", c.overtaken, result, err, consistency.Stale)
 		}
 	}
@@ -1135,58 +1135,14 @@ func TestASecondRotationCertifiesTheFirstsSignersNoLongerThanTheirEnd(t *testing
 	expectRotation(t, two, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 }
 
-func TestWhereThePassReturnsEarlyTheObjectsSayWhy(t *testing.T) {
-	t.Run("paused", func(t *testing.T) {
-		cp, r, clock := rotatingTenant(t, "rotation-paused")
-		o := newRotation(t, cp, "rotate", 0)
-		fresh := freshControlPlane(t, cp)
-		fresh.Spec.Paused = new(true)
-		if err := k8s.Update(t.Context(), fresh); err != nil {
-			t.Fatal(err)
-		}
-		pass(t, r, clock, cp)
-		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPaused)
-		if secretsOf(t, cp)["dev-cakey-client-next"] != nil {
-			t.Error("a paused tenant's rotation was staged")
-		}
-	})
-	t.Run("blocked", func(t *testing.T) {
-		cp, r, clock := rotatingTenant(t, "rotation-blocked")
-		o := newRotation(t, cp, "rotate", 0)
-		holdSecret(t, cp)
-		pass(t, r, clock, cp)
+func TestARunThatWritesNothingBesideAForeignSecretTellsTheRotations(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-blocked")
+	ofClientCA, ofRequests := newRotation(t, cp, "client", 0), newRotation(t, cp, "requests", 0, ofRequestCA)
+	holdSecret(t, cp)
+	pass(t, r, clock, cp)
+	for _, o := range []*lodiav1alpha1.CredentialRotation{ofClientCA, ofRequests} {
 		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
-	})
-	t.Run("being deleted", func(t *testing.T) {
-		cp, r, clock := rotatingTenant(t, "rotation-deleting")
-		o := newRotation(t, cp, "rotate", 0)
-		fresh := freshControlPlane(t, cp)
-		fresh.Finalizers = append(fresh.Finalizers, "example.com/hold")
-		if err := k8s.Update(t.Context(), fresh); err != nil {
-			t.Fatal(err)
-		}
-		if err := k8s.Delete(t.Context(), fresh); err != nil {
-			t.Fatal(err)
-		}
-		deleteSecrets(t, cp, "dev-front-proxy-client")
-		before := namespaceSecrets(t, cp.Namespace)
-		pass(t, r, clock, cp)
-		for name, version := range namespaceSecrets(t, cp.Namespace) {
-			if before[name] != version {
-				t.Errorf("a pass on a ControlPlane that is being deleted wrote %s", name)
-			}
-		}
-		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound)
-	})
-	t.Run("gone", func(t *testing.T) {
-		cp, r, clock := rotatingTenant(t, "rotation-gone")
-		o := newRotation(t, cp, "rotate", 0)
-		if err := k8s.Delete(t.Context(), cp); err != nil {
-			t.Fatal(err)
-		}
-		pass(t, r, clock, cp)
-		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound)
-	})
+	}
 }
 
 func TestARotationSurvivesEachRefusedWrite(t *testing.T) {
@@ -1275,7 +1231,7 @@ func rotateRefusing(t *testing.T, namespace string, nth int) int {
 			clock.SetTime(now)
 		}
 		previous := writes
-		_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+		_, err := attempt(t, r, cp)
 		if err != nil && (nth <= previous || nth > writes) {
 			t.Fatalf("pass %d failed though it refused no write: %v", p, err)
 		}

@@ -4,6 +4,7 @@
 package workloads_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,10 +59,13 @@ func TestAGatewayControlPlaneRunsBehindItsListener(t *testing.T) {
 	}
 
 	before := hashes(t, cp)
-	for _, s := range []lodiav1alpha1.Secret{lodiav1alpha1.TunnelServingSecret, lodiav1alpha1.TunnelCASecret} {
-		setSecret(t, cp, s, "renewed")
-	}
+	buildertest.DeleteSecret(t, k8s, cp, lodiav1alpha1.TunnelServingSecret.Name(cp.Name))
+	trusted := replaceCA(t, cp, "tunnel")
 	reconcileNow(t, cp)
+	secretOf(t, cp, lodiav1alpha1.TunnelServingSecret)
+	if got := secretOf(t, cp, lodiav1alpha1.TunnelCASecret).Data[lodiav1alpha1.CACertKey]; !bytes.Equal(got, trusted) {
+		t.Errorf("the tunnel's CA bundle is\n%s\nafter its CA was replaced, want\n%s", got, trusted)
+	}
 	if after := hashes(t, cp); fmt.Sprint(after) != fmt.Sprint(before) {
 		t.Errorf("a renewal of the tunnel's Secrets, which the sidecar reloads, changed the restart hashes %v to %v", before, after)
 	}
@@ -580,10 +584,8 @@ func TestTwoConcurrentCreationsOfOneHostnameYieldOneRoute(t *testing.T) {
 func TestAfterALostWriteTheNextWriteOfItsHostnameFindsItOnTheAPIServer(t *testing.T) {
 	ns := namespace(t)
 	createGateway(t, ns)
-	a := createNamed(t, namespace(t), "a", onGateway(ns, "lost"), pausedFromTheStart)
-	b := createNamed(t, namespace(t), "b", onGateway(ns, "lost"), pausedFromTheStart)
-	leftAlone(t, a)
-	leftAlone(t, b)
+	a := pausedOnGateway(t, namespace(t), "a", onGateway(ns, "lost"))
+	b := pausedOnGateway(t, namespace(t), "b", onGateway(ns, "lost"))
 	expectAFenceOfItsOwn(t, "api.lost."+zone, "konnectivity.lost."+zone, "tunnel.lost."+zone)
 	unanswered := errors.New("injected: the connection broke")
 	landing := interceptor.NewClient(unpaused(), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
@@ -637,10 +639,8 @@ func TestAfterALostWriteTheNextWriteOfItsHostnameFindsItOnTheAPIServer(t *testin
 func TestARoutesWriteThatHangsHoldsUpNoTenantWithOtherHostnames(t *testing.T) {
 	ns := namespace(t)
 	createGateway(t, ns)
-	a := createNamed(t, ns, "a", onGateway(ns, "hung"), pausedFromTheStart)
-	b := createNamed(t, ns, "b", onGateway(ns, "free"), pausedFromTheStart)
-	leftAlone(t, a)
-	leftAlone(t, b)
+	a := pausedOnGateway(t, ns, "a", onGateway(ns, "hung"))
+	b := pausedOnGateway(t, ns, "b", onGateway(ns, "free"))
 	expectAFenceOfItsOwn(t, "api.hung."+zone, "api.free."+zone, "konnectivity.free."+zone, "tunnel.free."+zone)
 	hangs, answered := make(chan struct{}), make(chan struct{})
 	hang, answer := sync.OnceFunc(func() { close(hangs) }), sync.OnceFunc(func() { close(answered) })
@@ -1010,6 +1010,7 @@ func TestASameHostnameRestoreWaitsForItsSource(t *testing.T) {
 		spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "prod-backup"}, Release: lodiav1alpha1.RestorePending}
 	})
 	setRestore(t, cp, lodiav1alpha1.UIDReference{Name: prod.Name, UID: prod.UID})
+	giveKeys(t, cp)
 	inputsReady(t, cp)
 	for _, component := range []string{"kube-apiserver", "kube-controller-manager", "kube-scheduler"} {
 		markAvailable(t, eventuallyDeployment(t, cp, component))
@@ -1221,22 +1222,13 @@ func setListenerStatus(t *testing.T, gw *gatewayv1.Gateway, statuses ...gatewayv
 
 func createNamed(t *testing.T, ns, name string, endpoint lodiav1alpha1.Endpoint, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane {
 	t.Helper()
-	cp := &lodiav1alpha1.ControlPlane{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
-		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version:     version,
-			Endpoint:    endpoint,
-			Maintenance: buildertest.ClosedWindow(),
-			Networking:  lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
-		},
-	}
-	for _, c := range change {
-		c(&cp.Spec)
-	}
-	if err := k8s.Create(t.Context(), cp); err != nil {
-		t.Fatal(err)
-	}
-	return cp
+	return createWith(t, metav1.ObjectMeta{Namespace: ns, Name: name}, endpoint, change...)
+}
+
+func pausedOnGateway(t *testing.T, ns, name string, endpoint lodiav1alpha1.Endpoint) *lodiav1alpha1.ControlPlane {
+	t.Helper()
+	object := metav1.ObjectMeta{Namespace: ns, Name: name, Finalizers: []string{lodiav1alpha1.DatastoreFinalizer}}
+	return createWith(t, object, endpoint, func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.Paused = new(true) })
 }
 
 func sourceOnGateway(t *testing.T, ns string) *lodiav1alpha1.ControlPlane {

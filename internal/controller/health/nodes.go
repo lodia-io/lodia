@@ -112,7 +112,7 @@ type sampling struct {
 	below time.Time
 	// leader is of the controller manager's Lease.
 	leader renewal
-	// due is zero where nothing says when this pass was due.
+	// due is zero before the first pass.
 	due time.Time
 	// count is nil where this pass counted nothing, or no node can be silent yet.
 	count *nodeCount
@@ -182,7 +182,7 @@ func (r *NodesReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	now := r.Clock.Now()
 	ctx, begins, err := r.Record.Begin(ctx, req.NamespacedName)
 	if err != nil {
-		logf.FromContext(ctx).Error(err, "read what the cache may lack")
+		logf.FromContext(ctx).Error(err, "begin the pass")
 		r.unread(req.NamespacedName)
 		result, _ := r.again(now, false)
 		return result, nil
@@ -522,7 +522,7 @@ func kubeletVersion(reported string) *version.Version {
 // report takes no nodes without a list of this run, and no condition where the pass found nothing: then what stands stays.
 // No health beside a condition means no hold: the record of one goes.
 func (r *NodesReconciler) report(ctx context.Context, stored *lodiav1alpha1.ControlPlane, nodes *lodiav1alpha1.NodesStatus, health *lodiav1alpha1.HealthStatus, c *metav1.Condition) error {
-	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: NodesFieldManager, Events: r.Events}
+	w := statuswrite.Writer{Client: r.Client, Manager: NodesFieldManager, Events: r.Events}
 	_, err := statuswrite.Write(ctx, w, stored, func(next *lodiav1alpha1.ControlPlane) {
 		if c == nil {
 			if meta.FindStatusCondition(next.Status.Conditions, lodiav1alpha1.ConditionControllerManagerHeld) == nil {
@@ -579,13 +579,11 @@ func (r *NodesReconciler) publish(key types.NamespacedName, s *sampling) {
 	r.counts[key] = *s.count
 }
 
-// unread is for a pass that could not read the ControlPlane, and so not its UID.
+// unread is for a pass that could not read the ControlPlane.
+// Its due time stays, so the next one that can tells how long nobody checked the nodes.
 func (r *NodesReconciler) unread(key types.NamespacedName) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if s := r.samples[key]; s != nil {
-		s.due = time.Time{}
-	}
 	delete(r.counts, key)
 }
 

@@ -205,7 +205,7 @@ func newCredentialTenant(t *testing.T, namespace string, change ...func(*lodiav1
 	f := &credentialTenant{cp: controlPlane(t, namespace, change...), proxy: proxyTenant(t), clock: clocktesting.NewFakePassiveClock(time.Now())}
 	f.writeInputs(t)
 	setAccessReady(t, f.cp, metav1.ConditionTrue, f.cp.Generation)
-	f.r = &pki.ComponentCredentialReconciler{Client: controller, Reader: apiReader, Secrets: apiReader, Clock: f.clock}
+	f.r = &pki.ComponentCredentialReconciler{Client: pkiClient, Reader: pkiReader, Secrets: pkiReader, Clock: f.clock}
 	return f
 }
 
@@ -563,7 +563,7 @@ func credentialManager(t *testing.T, namespace string, passes *atomic.Int64) {
 	}
 	options.DefaultNamespaces = map[string]cache.Config{namespace: {}}
 	options.ReaderFailOnMissingInformer = true
-	mgr, err := ctrl.NewManager(controllerCfg, ctrl.Options{
+	mgr, err := ctrl.NewManager(pkiCfg, ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
@@ -594,7 +594,7 @@ type countedPasses struct {
 }
 
 func (c countedPasses) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if _, ok := obj.(*lodiav1alpha1.ComponentCredential); ok {
+	if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
 		c.passes.Add(1)
 	}
 	return c.Client.Get(ctx, key, obj, opts...)
@@ -1093,14 +1093,14 @@ func TestAStaleReadPutsNoOlderTokenBack(t *testing.T) {
 	if err := k8s.Update(t.Context(), bundle); err != nil {
 		t.Fatal(err)
 	}
-	f.r.Reader = staleSecret{Reader: apiReader, secret: stale}
+	f.r.Reader = staleSecret{Reader: pkiReader, secret: stale}
 	if _, err := f.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cc)}); !apierrors.IsConflict(err) {
 		t.Errorf("a pass from a stale read of the Secret ends with %v, want a conflict", err)
 	}
 	if tokenIn(t, cc) != newer {
 		t.Error("a stale read put an older token back")
 	}
-	f.r.Reader = apiReader
+	f.r.Reader = pkiReader
 	f.pass(t, cc)
 	if s := credentialSecret(t, cc); string(s.Data[lodiav1alpha1.TokenKey]) != newer || !bytes.Equal(s.Data[lodiav1alpha1.CACertKey], bundle.Data[lodiav1alpha1.CACertKey]) {
 		t.Error("a new CA bundle is not written beside the token")
@@ -1130,7 +1130,7 @@ func TestAPassOnACacheThatLagsItsLastStatusWriteStillWrites(t *testing.T) {
 	expectCredential(t, cc, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, "")
 	f.proxy.plain()
 	updateCredential(t, cc, lodiav1alpha1.ComponentAccessClusterAdmin)
-	f.r.Client = staleCredential{Client: controller, cc: stale}
+	f.r.Client = staleCredential{Client: pkiClient, cc: stale}
 	f.pass(t, cc)
 	if c := expectCredential(t, cc, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued, ""); c.ObservedGeneration != stale.Generation {
 		t.Errorf("a pass on generation %d reports generation %d", stale.Generation, c.ObservedGeneration)
@@ -1148,7 +1148,7 @@ func TestAPassOnACopyOfACredentialThatIsGoneOrMadeAgainWritesNoStatus(t *testing
 	if err := k8s.Delete(t.Context(), cc); err != nil {
 		t.Fatal(err)
 	}
-	f.r.Client = staleCredential{Client: controller, cc: stale}
+	f.r.Client = staleCredential{Client: pkiClient, cc: stale}
 	f.pass(t, cc)
 	again := &lodiav1alpha1.ComponentCredential{ObjectMeta: metav1.ObjectMeta{Name: cc.Name, Namespace: cc.Namespace}}
 	if err := k8s.Create(t.Context(), again); err != nil {

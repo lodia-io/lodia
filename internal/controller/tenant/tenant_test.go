@@ -37,6 +37,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	rbacv1ac "k8s.io/client-go/applyconfigurations/rbac/v1"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -45,7 +46,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
-	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/controller/tenant"
 	"go.lodia.io/lodia/internal/operator"
@@ -284,7 +285,7 @@ func TestAWaitOnAStaleReadWritesNothingUntilTheCopyIsCurrent(t *testing.T) {
 func TestAPassCancelledBeforeTheTenantAnswersWritesNothing(t *testing.T) {
 	cp := controlPlane(t, "tenant-cancelled")
 	publish(t, cp)
-	reconcilePKI(t, issuer(), cp)
+	writeCertificates(t, issuer(), cp)
 	testenv.EventuallyWithin(t, 10*time.Second, func() error {
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)
 	})
@@ -478,7 +479,7 @@ func TestTheTenantGetsItsObjects(t *testing.T) {
 	ctx := t.Context()
 	cp := controlPlane(t, "tenant-objects")
 	publish(t, cp)
-	reconcilePKI(t, issuer(), cp)
+	writeCertificates(t, issuer(), cp)
 	admin := startTenant(t, cp)
 	setDial(t, admin.host)
 	setAPIServerReady(t, cp)
@@ -673,7 +674,7 @@ func TestAHeldControllerManagerLeavesTheAddonsToTheRelease(t *testing.T) {
 	})
 	publish(t, cp)
 	sealBackup(t, cp)
-	reconcilePKI(t, issuer(), cp)
+	writeCertificates(t, issuer(), cp)
 	admin := startTenant(t, cp)
 	setDial(t, admin.host)
 	held := func() {
@@ -707,7 +708,7 @@ func TestAnObjectTheTenantRefusesIsReportedAndNeverLeaks(t *testing.T) {
 	ctx := t.Context()
 	cp := controlPlane(t, "tenant-refused")
 	publish(t, cp)
-	reconcilePKI(t, issuer(), cp)
+	writeCertificates(t, issuer(), cp)
 	admin := startTenant(t, cp)
 	setDial(t, admin.host)
 	setAPIServerReady(t, cp)
@@ -961,7 +962,7 @@ func TestTheRolloutIsReadAfterAnApplyTheTenantRefuses(t *testing.T) {
 func TestATenantThatDoesNotAnswerKeepsATrueAddonsApplied(t *testing.T) {
 	cp := controlPlane(t, "tenant-unanswered")
 	publish(t, cp)
-	reconcilePKI(t, issuer(), cp)
+	writeCertificates(t, issuer(), cp)
 	admin := startTenant(t, cp)
 	setDial(t, admin.host)
 	setAPIServerReady(t, cp)
@@ -993,7 +994,7 @@ func TestATenantThatDoesNotAnswerKeepsATrueAddonsApplied(t *testing.T) {
 func TestATenantThatDoesNotAnswerAtANewGenerationKeepsWhatItDescribed(t *testing.T) {
 	cp := controlPlane(t, "tenant-unanswered-generation")
 	publish(t, cp)
-	reconcilePKI(t, issuer(), cp)
+	writeCertificates(t, issuer(), cp)
 	admin := startTenant(t, cp)
 	setDial(t, admin.host)
 	setAPIServerReady(t, cp)
@@ -1035,7 +1036,7 @@ func TestATenantThatNeverAnsweredWaitsForAccess(t *testing.T) {
 func TestASecretAnotherOwnerKeepsIsNotUsed(t *testing.T) {
 	cp := controlPlane(t, "tenant-predecessor")
 	publish(t, cp)
-	reconcilePKI(t, issuer(), cp)
+	writeCertificates(t, issuer(), cp)
 	dial.Store(&unreachable)
 	bundle := get(t, k8s, &corev1.Secret{}, cp.Namespace, "dev-ca-bundle")
 	own := bundle.OwnerReferences
@@ -1266,15 +1267,18 @@ func expectOperator(t *testing.T, admin *tenantClient, request authorizationv1.R
 	})
 }
 
-func issuer() *pki.Reconciler {
-	return &pki.Reconciler{Client: k8s, Reader: k8s, LeafLifetime: time.Hour, CALifetime: 24 * time.Hour, TrustAnchorLifetime: 48 * time.Hour, CAExpiryNotice: time.Hour, Clock: clock.RealClock{}}
+func issuer() *pki.Part {
+	return &pki.Part{
+		Client: k8s, Reader: k8s, Manager: controlplane.FieldManager, Events: &events.FakeRecorder{},
+		LeafLifetime: time.Hour, CALifetime: 24 * time.Hour, TrustAnchorLifetime: 48 * time.Hour, CAExpiryNotice: time.Hour, Clock: clock.RealClock{},
+	}
 }
 
 func servedTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, *tenantClient) {
 	t.Helper()
 	cp := controlPlane(t, namespace)
 	publish(t, cp)
-	reconcilePKI(t, issuer(), cp)
+	writeCertificates(t, issuer(), cp)
 	admin := startTenant(t, cp)
 	setDial(t, admin.host)
 	setAPIServerReady(t, cp)
@@ -1440,19 +1444,12 @@ func sealBackup(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	}
 }
 
-func reconcilePKI(t *testing.T, r *pki.Reconciler, cp *lodiav1alpha1.ControlPlane) {
+func writeCertificates(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
 	refresh(t, cp)
-	testenv.Eventually(t, func() error {
-		result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if result.RequeueAfter == consistency.Stale {
-			return errors.New("another write came before the PKI pass's")
-		}
-		return nil
-	})
+	if answered := r.Answer(t.Context(), cp, cp.Status.Endpoint, nil, &pki.Memory{}); answered.Err != nil {
+		t.Fatal(answered.Err)
+	}
 }
 
 func applyStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, manager string, status map[string]any) {

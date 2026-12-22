@@ -203,12 +203,13 @@ func Cache(gatewayAPI bool, published DiscoveryConfig) (cache.Options, error) {
 }
 
 // Records gives each controller a record of its own, with the client and the reader that tell it what they see.
-func Records(mgr ctrl.Manager, kinds []consistency.Kind) (func() (*consistency.Record, client.Client, client.Reader), error) {
+// All of them go by the one Cache that it returns.
+func Records(mgr ctrl.Manager, kinds []consistency.Kind) (*consistency.Cache, func() (*consistency.Record, client.Client, client.Reader), error) {
 	seen, err := consistency.New(context.Background(), mgr.GetScheme(), mgr.GetCache(), mgr.GetAPIReader(), kinds)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return func() (*consistency.Record, client.Client, client.Reader) {
+	return seen, func() (*consistency.Record, client.Client, client.Reader) {
 		record := seen.Record()
 		recording, live := record.Client(mgr.GetClient()), record.Reader(mgr.GetAPIReader())
 		return record, recording, live
@@ -250,6 +251,7 @@ type Inputs struct {
 
 // Sources is where the metrics find what no status holds: what controllers keep in memory, and the etcds.
 type Sources struct {
+	Cache  *consistency.Cache
 	Health *health.Reconciler
 	Nodes  *health.NodesReconciler
 	Etcd   *datastore.SampleReconciler
@@ -257,7 +259,6 @@ type Sources struct {
 }
 
 type controllers struct {
-	pki             *pki.Reconciler
 	requests        *pki.KubeconfigRequestReconciler
 	credentials     *pki.ComponentCredentialReconciler
 	backup          *datastore.BackupReconciler
@@ -268,6 +269,7 @@ type controllers struct {
 	health          *health.Reconciler
 	nodes           *health.NodesReconciler
 	rehearsal       *workloads.RehearsalReconciler
+	sources         *Sources
 }
 
 // storeCalls is for the builder and the backup reconciler together.
@@ -286,7 +288,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 	if err != nil {
 		return nil, err
 	}
-	recorded, err := Records(mgr, kinds)
+	seen, recorded, err := Records(mgr, kinds)
 	if err != nil {
 		return nil, err
 	}
@@ -298,20 +300,20 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 	latches := datastore.NewLatches()
 	store := objectstore.New(storeCalls)
 	c := &controllers{
-		pki: &pki.Reconciler{
-			LeafLifetime:        365 * 24 * time.Hour,
-			CALifetime:          5 * 365 * 24 * time.Hour,
-			TrustAnchorLifetime: 10 * 365 * 24 * time.Hour,
-			CAExpiryNotice:      365 * 24 * time.Hour,
-			SignerPropagation:   signerPropagation,
-			PolicyGrace:         10 * time.Second,
-			Clock:               clock.RealClock{},
-		},
 		requests:    &pki.KubeconfigRequestReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Clock: clock.RealClock{}, PolicyGrace: 10 * time.Second},
 		credentials: &pki.ComponentCredentialReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Secrets: secrets, Clock: clock.RealClock{}, Dial: in.Dial},
 		sampler:     &datastore.SampleReconciler{Cache: mgr.GetCache(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
 		controlPlane: &controlplane.Reconciler{
 			Decider: newDecider(in.Config, revision),
+			PKI: &pki.Part{
+				LeafLifetime:        365 * 24 * time.Hour,
+				CALifetime:          5 * 365 * 24 * time.Hour,
+				TrustAnchorLifetime: 10 * 365 * 24 * time.Hour,
+				CAExpiryNotice:      365 * 24 * time.Hour,
+				SignerPropagation:   signerPropagation,
+				PolicyGrace:         10 * time.Second,
+				Clock:               clock.RealClock{},
+			},
 			Datastore: &datastore.Part{
 				Druid: druid, Revision: revision, OperatorNamespace: in.OperatorNamespace, Network: in.Config.Network, Resources: in.Config.Defaults.Resources,
 				EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches, Store: store, RestoreLooks: restoreLooks,
@@ -319,7 +321,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 			Parts: &workloads.Parts{
 				SignerImage: in.SignerImage, ExecImage: in.ExecImage, GatewayAPI: in.Served.GatewayAPI, BackendTrafficPolicy: in.Served.BackendTrafficPolicy,
 				Revision: revision, Network: in.Config.Network, Resources: in.Config.Defaults.Resources,
-				DiscoveryURL: in.Config.Discovery.URL, DiscoveryNamespace: in.Config.Discovery.Namespace, Secrets: secrets,
+				DiscoveryURL: in.Config.Discovery.URL, DiscoveryNamespace: in.Config.Discovery.Namespace,
 			},
 		},
 		tenant:    &tenant.Reconciler{Secrets: secrets, Clock: clock.RealClock{}, ApplyPeriod: 10 * time.Minute, SignerPropagation: signerPropagation, ExecImage: in.ExecImage, Revision: revision, Dial: in.Dial},
@@ -343,7 +345,6 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		client *client.Client
 		reader *client.Reader
 	}{
-		{&c.pki.Record, &c.pki.Client, &c.pki.Reader},
 		{&c.controlPlane.Record, &c.controlPlane.Client, &c.controlPlane.Reader},
 		{&c.tenant.Record, &c.tenant.Client, &c.tenant.Reader},
 		{&c.health.Record, &c.health.Client, &c.health.Reader},
@@ -354,6 +355,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 		*each.record, *each.client, *each.reader = recorded()
 	}
 	c.sampler.Record, _, _ = recorded()
+	c.sources = &Sources{Cache: seen, Health: c.health, Nodes: c.nodes, Etcd: c.sampler, Druid: druid}
 	return c, nil
 }
 
@@ -373,9 +375,6 @@ func Setup(mgr ctrl.Manager, in Inputs) (*Sources, error) {
 	c, err := newControllers(mgr, in, revision)
 	if err != nil {
 		return nil, err
-	}
-	if err := c.pki.SetupWithManager(mgr, workers.PKI.ConcurrentSyncs); err != nil {
-		return nil, fmt.Errorf("set up the pki controller: %w", err)
 	}
 	if err := c.requests.SetupWithManager(mgr, workers.KubeconfigRequest.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the kubeconfig request reconciler: %w", err)
@@ -407,7 +406,7 @@ func Setup(mgr ctrl.Manager, in Inputs) (*Sources, error) {
 	if err := c.rehearsal.SetupWithManager(mgr, workers.Rehearsal.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the rehearsal reconciler: %w", err)
 	}
-	return &Sources{Health: c.health, Nodes: c.nodes, Etcd: c.sampler, Druid: c.sampler.Druid}, nil
+	return c.sources, nil
 }
 
 // Metrics returns a collector that cmd/lodia registers, and not Setup: controller-runtime's registry is global, and tests run Setup for many managers in one process.
@@ -418,7 +417,7 @@ func Metrics(reader client.Reader, elected <-chan struct{}, in Inputs, sources *
 	}
 	return &metrics.Collector{
 		Reader: reader, Druid: sources.Druid, Elected: elected, Revision: revision, MaxConcurrentRollouts: in.Config.Fleet.MaxConcurrentRollouts, NodeLeaseFailureFraction: sources.Nodes.NodeLeaseFailureFraction,
-		EtcdSample: sources.Etcd.Sample, NodeCounts: sources.Nodes.Counts, SampleLag: sources.Nodes.SampleLag, ProbeFailures: sources.Health.ProbeFailures,
+		EtcdSample: sources.Etcd.Sample, NodeCounts: sources.Nodes.Counts, CacheBehind: sources.Cache.Behind, SampleLag: sources.Nodes.SampleLag, ProbeFailures: sources.Health.ProbeFailures,
 	}, nil
 }
 

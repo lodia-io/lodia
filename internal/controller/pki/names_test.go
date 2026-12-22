@@ -17,7 +17,7 @@ import (
 )
 
 func TestNoSecretNameOfOneControlPlaneIsAnothers(t *testing.T) {
-	suffixes := append([]string{string(lodiav1alpha1.EtcdBackupSecret)}, names(gatewayControlPlane())...)
+	suffixes := append([]string{string(lodiav1alpha1.EtcdBackupSecret)}, names(true)...)
 	for _, role := range contract.EtcdCertificateRoles() {
 		suffixes = append(suffixes, "etcd-"+string(role)+"-1", "etcd-"+string(role)+"-12")
 	}
@@ -44,8 +44,8 @@ func TestTheTunnelsNamesAndCABelongToGatewayModeOnly(t *testing.T) {
 		"loadBalancer": {LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{}},
 	} {
 		cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev"}, Spec: lodiav1alpha1.ControlPlaneSpec{Endpoint: endpoint}}
-		if want, got := slices.Concat(names(cp), tunnel), names(gatewayControlPlane()); !slices.Equal(want, got) {
-			t.Errorf("%s has the names %v, gateway %v: they differ by more than the tunnel's", mode, names(cp), got)
+		if want, got := slices.Concat(names(false), tunnel), names(true); !slices.Equal(want, got) {
+			t.Errorf("%s has the names %v, gateway %v: they differ by more than the tunnel's", mode, names(false), got)
 		}
 		if bundles := caBundles(cp); slices.ContainsFunc(bundles, func(b caBundle) bool { return b.ca == tunnelCA }) || len(bundles) != 4 {
 			t.Errorf("%s has the CAs %v", mode, bundles)

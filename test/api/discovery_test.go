@@ -518,7 +518,7 @@ func TestTheDiscoveryServerServesUnderItsRenderedRoles(t *testing.T) {
 		t.Fatal(err)
 	}
 	uid := string(uuid.NewUUID())
-	data, err := discovery.Render(discovery.Issuer(discoveryURL, uid), set)
+	data, err := discovery.Render(discovery.Issuer(discoveryURL, uid), set.Keys)
 	if err != nil {
 		t.Fatal(err)
 	}

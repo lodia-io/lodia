@@ -39,6 +39,15 @@ rules:
   - list
   - patch
 - apiGroups:
+  - admissionregistration.k8s.io
+  resourceNames:
+  - credentialrotations.lodia.io
+  resources:
+  - validatingadmissionpolicies
+  - validatingadmissionpolicybindings
+  verbs:
+  - get
+- apiGroups:
   - apps
   resources:
   - deployments
@@ -147,6 +156,7 @@ rules:
   - lodia.io
   resources:
   - controlplanes
+  - credentialrotations
   verbs:
   - get
   - list
@@ -162,6 +172,7 @@ rules:
   - lodia.io
   resources:
   - controlplanes/status
+  - credentialrotations/status
   verbs:
   - patch
 - apiGroups:

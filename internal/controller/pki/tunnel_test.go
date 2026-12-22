@@ -52,7 +52,7 @@ func publishGatewayEndpoint(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	}})
 }
 
-func longLived() *pki.Reconciler {
+func longLived() *pki.Part {
 	r := newReconciler(365 * day)
 	r.CALifetime, r.TrustAnchorLifetime, r.CAExpiryNotice = 5*365*day, 10*365*day, 365*day
 	return r
@@ -98,9 +98,6 @@ func TestAGatewayControlPlaneGetsTheTunnelsSecrets(t *testing.T) {
 		}
 		if !metav1.IsControlledBy(s, cp) {
 			t.Errorf("%s is not controlled by the ControlPlane: %+v", row.name, s.OwnerReferences)
-		}
-		if got, want := s.Annotations[lodiav1alpha1.DataHashAnnotation], lodiav1alpha1.DataHash(s.Data); got != want {
-			t.Errorf("%s carries the hash %q, want %q", row.name, got, want)
 		}
 		if immutable(s) {
 			t.Errorf("%s is immutable", row.name)

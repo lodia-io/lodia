@@ -36,6 +36,7 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
+	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -65,7 +66,7 @@ func TestAPassOverWhatAWholePassWroteMovesNothing(t *testing.T) {
 		revision string
 		change   func(*testing.T, *lodiav1alpha1.ControlPlane)
 	}{
-		{"a tenant that waits for its certificates", func(t *testing.T) *lodiav1alpha1.ControlPlane { return controlPlane(t) }, revisionA, stays},
+		{"a tenant that waits for its etcd", func(t *testing.T) *lodiav1alpha1.ControlPlane { return controlPlane(t) }, revisionA, stays},
 		{"a tenant that runs", func(t *testing.T) *lodiav1alpha1.ControlPlane { return ran(t) }, revisionA, stays},
 		{"a release that waits for its window", func(t *testing.T) *lodiav1alpha1.ControlPlane { return ran(t, closedWindow) }, revisionB, stays},
 		{"a release in its slot", func(t *testing.T) *lodiav1alpha1.ControlPlane { return ran(t) }, revisionB, stays},
@@ -99,14 +100,10 @@ func TestNoPartActsWhereTheDecisionIsAllOfThePass(t *testing.T) {
 		change   func(*testing.T, *lodiav1alpha1.ControlPlane)
 	}{
 		{"a grant", revisionB, func(*testing.T, *lodiav1alpha1.ControlPlane) {}},
-		{"a pause", revisionA, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) })
-		}},
+		{"a pause", revisionA, pause},
 		{"a deletion during a pause", revisionA, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) })
-			if err := k8s.Delete(t.Context(), get(t, cp)); err != nil {
-				t.Fatal(err)
-			}
+			pause(t, cp)
+			startDeletion(t, cp)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -117,6 +114,57 @@ func TestNoPartActsWhereTheDecisionIsAllOfThePass(t *testing.T) {
 			mustPass(t, operatorAt(requests.Writes(k8s), row.revision), cp)
 			if sent := requests.Take(); !slices.Equal(sent, []string{"patch status of ControlPlane dev"}) {
 				t.Errorf("the pass sent %q, want one write of the status alone", sent)
+			}
+		})
+	}
+}
+
+func TestAPassEndsWhereAPauseOrADeletionHasComeOrGoneSinceItsRead(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		paused   bool
+		revision string
+		change   func(*testing.T, *lodiav1alpha1.ControlPlane)
+		acts     bool
+	}{
+		{"a pause before the first write", false, revisionB, pause, false},
+		{"a deletion before the first write", false, revisionB, startDeletion, false},
+		{"the end of a pause before the first write", true, revisionB, unpause, false},
+		{"a pause before the last write", false, revisionA, pause, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cp := ran(t)
+			remove(t, cp, lodiav1alpha1.SchedulerComponent)
+			if row.paused {
+				pause(t, cp)
+			}
+			changed := false
+			var requests testenv.Requests
+			mustPass(t, operatorAt(requests.Writes(atItsSecondRead(func() {
+				changed = true
+				row.change(t, cp)
+			})), row.revision), cp)
+			sent := requests.Take()
+			if acts := len(sent) > 0; !changed || acts != row.acts || slices.Contains(sent, "patch status of ControlPlane dev") {
+				t.Errorf("changed at its write: %t, and the pass sent %q, want no write of the status, and requests of its parts: %t", changed, sent, row.acts)
+			}
+		})
+	}
+}
+
+func TestAPassOverAPausedOrDeletedTenantKeepsTheRecordOfARestoredMember(t *testing.T) {
+	for name, change := range map[string]func(*testing.T, *lodiav1alpha1.ControlPlane){"paused": pause, "deleted": startDeletion} {
+		t.Run(name, func(t *testing.T) {
+			cp := ran(t)
+			buildertest.Report(t, k8s, cp, "test/memberRestore", map[string]any{"memberRestore": map[string]any{
+				"member": "dev-etcd-0", "detectionTime": "2026-12-01T10:00:00Z", "from": string(lodiav1alpha1.MemberRestoreFromSnapshots),
+			}})
+			change(t, cp)
+			before := get(t, cp)
+			mustPass(t, operatorAt(k8s, revisionA), cp)
+			after := get(t, cp)
+			if after.ResourceVersion == before.ResourceVersion || !equality.Semantic.DeepEqual(after.Status.MemberRestore, before.Status.MemberRestore) {
+				t.Errorf("the pass left memberRestore %+v of %+v, want it kept by a write of the status", after.Status.MemberRestore, before.Status.MemberRestore)
 			}
 		})
 	}
@@ -135,14 +183,36 @@ func TestTheFirstPassOverANewTenantSendsItsFinalizerAndItsTargetAlone(t *testing
 	}
 }
 
+func TestANewTenantPausedOrDeletedSinceItsReadGetsNoFinalizerAndThePassGoesByThat(t *testing.T) {
+	for _, row := range []struct {
+		reason string
+		change func(*testing.T, *lodiav1alpha1.ControlPlane)
+	}{
+		{lodiav1alpha1.ReasonPaused, pause},
+		{lodiav1alpha1.ReasonDeleting, startDeletion},
+	} {
+		t.Run(row.reason, func(t *testing.T) {
+			cp := controlPlane(t)
+			var requests testenv.Requests
+			mustPass(t, operatorAt(requests.Writes(atItsSecondRead(func() { row.change(t, cp) })), revisionA), cp)
+			if sent := requests.Take(); !slices.Equal(sent, []string{"patch status of ControlPlane dev"}) {
+				t.Errorf("the pass sent %q, want one write of the status alone", sent)
+			}
+			if c := condition(t, cp, lodiav1alpha1.ConditionProgressing); c.Reason != row.reason {
+				t.Errorf("Progressing is %+v, want %s", c, row.reason)
+			}
+		})
+	}
+}
+
 func TestThePassThatFindsTheFirstReadyMemberWritesTheDeployments(t *testing.T) {
 	cp := controlPlane(t)
-	buildertest.SetSecrets(t, k8s, cp, "one")
+	var requests testenv.Requests
+	b := operatorAt(requests.Writes(k8s), revisionA)
+	buildertest.Certify(t, b, cp)
 	othersAt(t, cp, revisionA)
 	buildertest.TakeUp(t, k8s, cp)
 	buildertest.SetQuorum(t, k8s, cp, false)
-	var requests testenv.Requests
-	b := operatorAt(requests.Writes(k8s), revisionA)
 	buildertest.Decide(t, b, cp)
 	mustPass(t, b, cp)
 	if d := deployment(t, cp, lodiav1alpha1.APIServerComponent); d != nil {
@@ -175,15 +245,15 @@ func TestTheDeploymentsGoOnWhileEtcdServesAndWaitWhileItDoesNot(t *testing.T) {
 		d := deployment(t, cp, lodiav1alpha1.ControllerManagerComponent)
 		return d != nil && slices.Contains(d.Spec.Template.Spec.Containers[0].Command, "--terminated-pod-gc-threshold=700")
 	}
-	etcd := func(t *testing.T, cp *lodiav1alpha1.ControlPlane) *druidv1alpha1.Etcd {
-		t.Helper()
-		etcd := &druidv1alpha1.Etcd{}
-		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: contract.EtcdName(cp.Name)}, etcd); err != nil {
-			t.Fatal(err)
-		}
-		return etcd
-	}
 	stays := func(*testing.T, *lodiav1alpha1.ControlPlane) {}
+	refusesTheEtcd := func(t *testing.T, b *controlplane.Reconciler) {
+		b.Client = applying(t, func(_ context.Context, kind, name string) error {
+			if kind == "Etcd" {
+				return apierrors.NewForbidden(druidv1alpha1.Resource("etcds"), name, errors.New("denied by a policy"))
+			}
+			return nil
+		})
+	}
 	for _, row := range []struct {
 		name    string
 		change  func(*testing.T, *lodiav1alpha1.ControlPlane)
@@ -193,36 +263,16 @@ func TestTheDeploymentsGoOnWhileEtcdServesAndWaitWhileItDoesNot(t *testing.T) {
 		status  metav1.ConditionStatus
 		message string
 	}{
-		{"a refused Etcd", stays, func(t *testing.T, b *controlplane.Reconciler) {
-			b.Client = applying(t, func(_ context.Context, kind, name string) error {
-				if kind == "Etcd" {
-					return apierrors.NewForbidden(druidv1alpha1.Resource("etcds"), name, errors.New("denied by a policy"))
-				}
-				return nil
-			})
-		}, apistatus.Refused, true, metav1.ConditionTrue, "has quorum"},
+		{"a refused Etcd", stays, refusesTheEtcd, apistatus.Refused, true, metav1.ConditionTrue, "has quorum"},
 		{"claims that cannot be listed", stays, func(_ *testing.T, b *controlplane.Reconciler) {
 			b.Datastore.Reader = unlisted("PersistentVolumeClaimList")
 		}, apierrors.IsServiceUnavailable, true, metav1.ConditionTrue, "has quorum"},
-		{"Secrets that cannot be listed, once etcd is reported as ready", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			mustPass(t, operatorAt(k8s, revisionA), cp)
-			remove(t, cp, lodiav1alpha1.ControllerManagerComponent)
-		}, func(_ *testing.T, b *controlplane.Reconciler) {
-			b.Datastore.Client = unlisted("SecretList")
-		}, apierrors.IsServiceUnavailable, true, metav1.ConditionTrue, "has quorum"},
-		{"a Secret that the Etcd mounts is missing", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdCertificateSecretName(cp.Name, contract.EtcdServerRole, 0), Namespace: cp.Namespace}}
-			if err := k8s.Delete(t.Context(), secret); err != nil {
-				t.Fatal(err)
-			}
-		}, nil, nil, false, metav1.ConditionFalse, "Secrets Etcd dev-etcd mounts do not exist"},
+		{"a Secret that the Etcd mounts is missing, and the Etcd refuses the next certificates", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			buildertest.DeleteSecret(t, k8s, cp, contract.EtcdCertificateSecretName(cp.Name, contract.EtcdServerRole, 1))
+		}, refusesTheEtcd, apistatus.Refused, false, metav1.ConditionFalse, "Secrets Etcd dev-etcd mounts do not exist"},
 		{"the Etcd is being deleted", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			held := etcd(t, cp)
-			held.Finalizers = []string{"test.lodia.io/hold"}
-			if err := k8s.Update(t.Context(), held); err != nil {
-				t.Fatal(err)
-			}
-			if err := k8s.Delete(t.Context(), held); err != nil {
+			holdEtcd(t, cp)
+			if err := k8s.Delete(t.Context(), etcdOf(t, cp)); err != nil {
 				t.Fatal(err)
 			}
 		}, nil, nil, false, metav1.ConditionFalse, "Etcd dev-etcd is being deleted"},
@@ -251,67 +301,47 @@ func TestTheDeploymentsGoOnWhileEtcdServesAndWaitWhileItDoesNot(t *testing.T) {
 	}
 }
 
-func TestASlotIsKeptWhileAnEtcdRollsThatTheCacheLacksOrThePassCannotReport(t *testing.T) {
-	for _, row := range []struct {
-		name    string
-		through func(*testing.T, *lodiav1alpha1.ControlPlane, *controlplane.Reconciler)
-		fails   bool
-	}{
-		{"its label is gone, and so the cache does not hold it", func(t *testing.T, cp *lodiav1alpha1.ControlPlane, b *controlplane.Reconciler) {
-			etcd := &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdName(cp.Name), Namespace: cp.Namespace}}
-			if err := k8s.Patch(t.Context(), etcd, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"`+lodiav1alpha1.ControlPlaneLabel+`":null}}}`)), client.FieldOwner("kubectl-label")); err != nil {
-				t.Fatal(err)
-			}
-			b.Client = interceptor.NewClient(k8s, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				err := c.Get(ctx, key, obj, opts...)
-				if etcd, ok := obj.(*druidv1alpha1.Etcd); ok && err == nil && etcd.Labels[lodiav1alpha1.ControlPlaneLabel] == "" {
-					return apierrors.NewNotFound(druidv1alpha1.Resource("etcds"), key.Name)
-				}
-				return err
-			}})
-			buildertest.Drive(b)
-		}, false},
-		{"its Secrets cannot be listed", func(_ *testing.T, _ *lodiav1alpha1.ControlPlane, b *controlplane.Reconciler) {
-			b.Datastore.Client = unlisted("SecretList")
-		}, true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			cp := ran(t)
-			slot := func() *metav1.Time {
-				t.Helper()
-				if m := get(t, cp).Status.Maintenance; m != nil {
-					return m.SlotAcquireTime
-				}
-				return nil
-			}
-			release := operatorAt(k8s, revisionB)
-			for range 2 {
-				mustPass(t, release, cp)
-			}
-			buildertest.SetAddons(t, k8s, cp, version, revisionB)
-			buildertest.RollOut(t, k8s, cp)
-			mustPass(t, release, cp)
-			if slot() == nil {
-				t.Fatal("the tenant has no slot while its etcd rolls")
-			}
+func TestASlotIsKeptWhileAnEtcdRollsThatTheCacheLacks(t *testing.T) {
+	cp := ran(t)
+	slot := func() *metav1.Time {
+		t.Helper()
+		if m := get(t, cp).Status.Maintenance; m != nil {
+			return m.SlotAcquireTime
+		}
+		return nil
+	}
+	release := operatorAt(k8s, revisionB)
+	for range 2 {
+		mustPass(t, release, cp)
+	}
+	buildertest.SetAddons(t, k8s, cp, version, revisionB)
+	buildertest.RollOut(t, k8s, cp)
+	mustPass(t, release, cp)
+	if slot() == nil {
+		t.Fatal("the tenant has no slot while its etcd rolls")
+	}
 
-			b := operatorAt(k8s, revisionB)
-			row.through(t, cp, b)
-			if _, err := pass(t.Context(), b, cp); !row.fails && err != nil || row.fails && !apierrors.IsServiceUnavailable(err) {
-				t.Errorf("the pass returned %v, want the injected error: %t", err, row.fails)
-			}
-			if slot() == nil {
-				t.Errorf("status.maintenance is %+v, want the slot kept while the etcd rolls", get(t, cp).Status.Maintenance)
-			}
+	etcd := &druidv1alpha1.Etcd{ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdName(cp.Name), Namespace: cp.Namespace}}
+	if err := k8s.Patch(t.Context(), etcd, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"`+lodiav1alpha1.ControlPlaneLabel+`":null}}}`)), client.FieldOwner("kubectl-label")); err != nil {
+		t.Fatal(err)
+	}
+	mustPass(t, operatorAt(interceptor.NewClient(k8s, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		err := c.Get(ctx, key, obj, opts...)
+		if etcd, ok := obj.(*druidv1alpha1.Etcd); ok && err == nil && etcd.Labels[lodiav1alpha1.ControlPlaneLabel] == "" {
+			return apierrors.NewNotFound(druidv1alpha1.Resource("etcds"), key.Name)
+		}
+		return err
+	}}), revisionB), cp)
+	if slot() == nil {
+		t.Errorf("status.maintenance is %+v, want the slot kept while the etcd rolls", get(t, cp).Status.Maintenance)
+	}
 
-			if err := druidtest.Serve(t.Context(), k8s, cp.Namespace, cp.Name); err != nil {
-				t.Fatal(err)
-			}
-			mustPass(t, release, cp)
-			if since := slot(); since != nil {
-				t.Errorf("the tenant keeps the slot of %s once its etcd has rolled", since)
-			}
-		})
+	if err := druidtest.Serve(t.Context(), k8s, cp.Namespace, cp.Name); err != nil {
+		t.Fatal(err)
+	}
+	mustPass(t, release, cp)
+	if since := slot(); since != nil {
+		t.Errorf("the tenant keeps the slot of %s once its etcd has rolled", since)
 	}
 }
 
@@ -357,10 +387,12 @@ func TestASlotThatTheEndOfAPassFindsGoesToOneOfTwoTenants(t *testing.T) {
 		buildertest.RollOut(t, k8s, cp)
 	}
 
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
 	ends := make(chan error, len(tenants))
 	for _, cp := range tenants {
 		go func() {
-			_, err := pass(context.WithValue(t.Context(), fleetLists{}, new(int)), b, cp)
+			_, err := pass(context.WithValue(ctx, fleetLists{}, new(int)), b, cp)
 			ends <- err
 		}()
 	}
@@ -382,29 +414,86 @@ func TestASlotThatTheEndOfAPassFindsGoesToOneOfTwoTenants(t *testing.T) {
 }
 
 func TestAFleetThatCannotBeReadStopsNoPart(t *testing.T) {
-	cp := ran(t)
-	remove(t, cp, lodiav1alpha1.SchedulerComponent)
-	b := operatorAt(interceptor.NewClient(k8s, interceptor.Funcs{
-		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-			if _, fleet := list.(*lodiav1alpha1.ControlPlaneList); fleet {
-				return apierrors.NewServiceUnavailable("injected")
+	unread := unlisted("ControlPlaneList")
+	for _, row := range []struct {
+		name   string
+		client client.WithWatch
+		reader client.Reader
+	}{
+		{"in the cache", unread, k8s},
+		{"under the fence, after the cache has shown a free slot", k8s, unread},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cp := ran(t)
+			remove(t, cp, lodiav1alpha1.SchedulerComponent)
+			b := operatorAt(row.client, revisionB)
+			b.Reader = row.reader
+			buildertest.Drive(b)
+			for range 2 {
+				if _, err := pass(t.Context(), b, cp); !apierrors.IsServiceUnavailable(err) {
+					t.Errorf("a pass that cannot read the fleet returned %v, want the injected error", err)
+				}
 			}
-			return c.List(ctx, list, opts...)
-		},
-	}), revisionB)
-	for range 2 {
-		if _, err := pass(t.Context(), b, cp); !apierrors.IsServiceUnavailable(err) {
-			t.Errorf("a pass that cannot read the fleet returned %v, want the injected error", err)
-		}
+			if deployment(t, cp, lodiav1alpha1.SchedulerComponent) == nil {
+				t.Error("the scheduler's Deployment is not made again while the fleet cannot be read")
+			}
+			if c := condition(t, cp, lodiav1alpha1.ConditionAPIServerReady); c.Status != metav1.ConditionFalse || c.Message != "kube-scheduler has 0 of 1 replicas ready" {
+				t.Errorf("APIServerReady is %+v, want the new Deployment counted", c)
+			}
+			if target := get(t, cp).Status.Target; target.OperatorRevision != revisionA {
+				t.Errorf("status.target is %+v, want no grant without the fleet", target)
+			}
+		})
 	}
-	if deployment(t, cp, lodiav1alpha1.SchedulerComponent) == nil {
-		t.Error("the scheduler's Deployment is not made again while the fleet cannot be read")
-	}
-	if c := condition(t, cp, lodiav1alpha1.ConditionAPIServerReady); c.Status != metav1.ConditionFalse || c.Message != "kube-scheduler has 0 of 1 replicas ready" {
-		t.Errorf("APIServerReady is %+v, want the new Deployment counted", c)
-	}
-	if target := get(t, cp).Status.Target; target.OperatorRevision != revisionA {
-		t.Errorf("status.target is %+v, want no grant without the fleet", target)
+}
+
+func TestAChangeThatHasToWaitAfterAllHoldsUpNoPartOnceThatIsWritten(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		answer error
+		writes int
+		acts   bool
+	}{
+		{"written, and what the parts find changes the same condition again", nil, 2, true},
+		{"refused", apierrors.NewConflict(lodiav1alpha1.GroupVersion.WithResource("controlplanes").GroupResource(), "dev", errors.New("injected")), 1, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cp := ran(t)
+			var first func() error
+			var requests testenv.Requests
+			b := operatorAt(requests.Writes(interceptor.NewClient(k8s, interceptor.Funcs{
+				SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					if first != nil {
+						err := first()
+						if first = nil; err != nil {
+							return err
+						}
+					}
+					return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+				},
+			})), revisionB)
+			b.Reader = unlisted("ControlPlaneList")
+			buildertest.Drive(b)
+			waits := func() {
+				t.Helper()
+				if _, err := pass(t.Context(), b, cp); !apierrors.IsServiceUnavailable(err) {
+					t.Errorf("a pass that cannot read the fleet under the fence returned %v, want the injected error", err)
+				}
+			}
+			waits()
+			requests.Take()
+			first = func() error {
+				remove(t, cp, lodiav1alpha1.SchedulerComponent)
+				return row.answer
+			}
+			b.Decider.MaxConcurrentRollouts++
+			waits()
+			sent := requests.Take()
+			writes := len(slices.DeleteFunc(slices.Clone(sent), func(sent string) bool { return sent != "patch status of ControlPlane dev" }))
+			if acts := deployment(t, cp, lodiav1alpha1.SchedulerComponent) != nil; writes != row.writes || acts != row.acts {
+				t.Errorf("the pass sent %q, want %d writes of the status, and the scheduler's Deployment made again: %t", sent, row.writes, row.acts)
+			}
+		})
 	}
 }
 
@@ -516,21 +605,50 @@ func TestAnErrorWhoseWordsChangeFromTryToTryIsWrittenOnce(t *testing.T) {
 }
 
 func TestAConditionThatAnotherControllerWritesDuringAPassSurvivesIt(t *testing.T) {
-	const lost = "Lease kube-system/kube-scheduler has no holder"
+	lost := metav1.Condition{Type: lodiav1alpha1.ConditionControllersLeading, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonSchedulerNotLeading, Message: "Lease kube-system/kube-scheduler has no holder"}
+	fromAnotherProcess := func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+		buildertest.SetCondition(t, k8s, cp, lost.Type, lost.Status, lost.Reason, lost.Message)
+	}
+	whileThePartsAct := func(t *testing.T, write func()) client.WithWatch {
+		return applying(t, func(_ context.Context, kind, _ string) error {
+			if kind == "Deployment" {
+				write()
+			}
+			return nil
+		})
+	}
 	for _, row := range []struct {
 		name   string
+		write  func(*testing.T, *lodiav1alpha1.ControlPlane)
 		during func(t *testing.T, write func()) client.WithWatch
 		passes int
 	}{
-		{"while the parts act", func(t *testing.T, write func()) client.WithWatch {
-			return applying(t, func(_ context.Context, kind, _ string) error {
-				if kind == "Deployment" {
-					write()
+		{"while the parts act", fromAnotherProcess, whileThePartsAct, 1},
+		{"while the parts act, unseen by the cache", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			w := statuswrite.Writer{Client: k8s, Manager: "lodia.io/health"}
+			if _, err := statuswrite.Write(t.Context(), w, get(t, cp), func(next *lodiav1alpha1.ControlPlane) {
+				seen := lost
+				seen.ObservedGeneration = next.Generation
+				meta.SetStatusCondition(&next.Status.Conditions, seen)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}, func(t *testing.T, write func()) client.WithWatch {
+			var first *lodiav1alpha1.ControlPlane
+			return interceptor.NewClient(whileThePartsAct(t, write), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				cp, ok := obj.(*lodiav1alpha1.ControlPlane)
+				if ok && first != nil {
+					first.DeepCopyInto(cp)
+					return nil
 				}
-				return nil
-			})
+				err := c.Get(ctx, key, obj, opts...)
+				if ok {
+					first = cp.DeepCopy()
+				}
+				return err
+			}})
 		}, 1},
-		{"after the pass has read the object again", func(_ *testing.T, write func()) client.WithWatch {
+		{"after the write at the end of the pass has read the object", fromAnotherProcess, func(_ *testing.T, write func()) client.WithWatch {
 			reads := 0
 			return interceptor.NewClient(k8s, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 				err := c.Get(ctx, key, obj, opts...)
@@ -548,20 +666,25 @@ func TestAConditionThatAnotherControllerWritesDuringAPassSurvivesIt(t *testing.T
 			edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Maintenance = buildertest.ClosedWindow() })
 			buildertest.TakeUp(t, k8s, cp)
 			written := false
-			b := operatorAt(row.during(t, func() {
+			var requests testenv.Requests
+			b := operatorAt(requests.Writes(row.during(t, func() {
 				if !written {
 					written = true
-					buildertest.SetCondition(t, k8s, cp, lodiav1alpha1.ConditionControllersLeading, metav1.ConditionFalse, lodiav1alpha1.ReasonSchedulerNotLeading, lost)
+					row.write(t, cp)
 				}
-			}), revisionA)
+			})), revisionA)
 			for range row.passes {
 				mustPass(t, b, cp)
 			}
-			if c := condition(t, cp, lodiav1alpha1.ConditionControllersLeading); !written || c.Status != metav1.ConditionFalse || c.Message != lost {
+			if c := condition(t, cp, lodiav1alpha1.ConditionControllersLeading); !written || c.Status != metav1.ConditionFalse || c.Message != lost.Message {
 				t.Errorf("ControllersLeading is %+v, want what the other controller wrote", c)
 			}
 			if c := condition(t, cp, lodiav1alpha1.ConditionReady); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonSchedulerNotLeading {
 				t.Errorf("Ready is %+v after %d passes, want False %s", c, row.passes, lodiav1alpha1.ReasonSchedulerNotLeading)
+			}
+			patches := slices.DeleteFunc(requests.Take(), func(sent string) bool { return sent != "patch status of ControlPlane dev" })
+			if len(patches) != row.passes {
+				t.Errorf("the builder patched the status %d times in %d passes, want once in each", len(patches), row.passes)
 			}
 		})
 	}
@@ -720,32 +843,29 @@ func TestADeploymentDeletedOnAHeldTenantIsMadeAgainAndBringsNoReleaseOutsideTheW
 
 func TestTheOperatorRevisionGoesWithAGrantAndComesOnceEveryPartIsWhole(t *testing.T) {
 	cp := ran(t)
-	release, back := operatorAt(k8s, revisionB), operatorAt(k8s, revisionA)
 
+	release := operatorAt(k8s, revisionB)
 	mustPass(t, release, cp)
 	expectRevisions(t, cp, revisionB, "")
 	buildertest.Settle(t, k8s, release, cp)
 	expectRevisions(t, cp, revisionB, "")
+	back := operatorAt(k8s, revisionA)
 	mustPass(t, back, cp)
 	expectRevisions(t, cp, revisionA, "")
 	buildertest.Settle(t, k8s, back, cp)
 	expectRevisions(t, cp, revisionA, revisionA)
 
+	release = operatorAt(k8s, revisionB)
 	mustPass(t, release, cp)
 	expectRevisions(t, cp, revisionB, "")
 	buildertest.SetAddons(t, k8s, cp, version, revisionB)
 	buildertest.Settle(t, k8s, release, cp)
 	expectRevisions(t, cp, revisionB, revisionB)
-	mustPass(t, back, cp)
+	mustPass(t, operatorAt(k8s, revisionA), cp)
 	expectRevisions(t, cp, revisionA, "")
 }
 
 func TestATenantThatWaitsForItsReleaseComesBackInTheTimeOfTheDecision(t *testing.T) {
-	balanced := func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		spec.Endpoint = lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{
-			Host: "203.0.113.10", Konnectivity: &lodiav1alpha1.KonnectivityLoadBalancer{Host: "203.0.113.10"},
-		}}
-	}
 	for _, row := range []struct {
 		name   string
 		change []func(*lodiav1alpha1.ControlPlaneSpec)
@@ -783,7 +903,7 @@ func TestATenantMadeAgainUnderItsNameInheritsNoRefusal(t *testing.T) {
 	for _, seen := range []bool{false, true} {
 		t.Run(fmt.Sprintf("a pass finds it gone: %t", seen), func(t *testing.T) {
 			cp := controlPlane(t)
-			buildertest.SetSecrets(t, k8s, cp, "one")
+			buildertest.Certify(t, operatorAt(k8s, revisionA), cp)
 			othersAt(t, cp, revisionA)
 			buildertest.TakeUp(t, k8s, cp)
 			b := operatorAt(applying(t, func(_ context.Context, kind, name string) error {
@@ -838,6 +958,20 @@ func applying(t *testing.T, answer func(ctx context.Context, kind, name string) 
 				return err
 			}
 			return c.Apply(ctx, obj, opts...)
+		},
+	})
+}
+
+func atItsSecondRead(change func()) client.WithWatch {
+	reads := 0
+	return interceptor.NewClient(k8s, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
+				if reads++; reads == 2 {
+					change()
+				}
+			}
+			return c.Get(ctx, key, obj, opts...)
 		},
 	})
 }
@@ -908,6 +1042,12 @@ func create(t *testing.T, namespace string, change ...func(*lodiav1alpha1.Contro
 	return cp
 }
 
+func balanced(spec *lodiav1alpha1.ControlPlaneSpec) {
+	spec.Endpoint = lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{
+		Host: "203.0.113.10", Konnectivity: &lodiav1alpha1.KonnectivityLoadBalancer{Host: "203.0.113.10"},
+	}}
+}
+
 func closedWindow(spec *lodiav1alpha1.ControlPlaneSpec) {
 	spec.Maintenance = buildertest.ClosedWindow()
 }
@@ -919,7 +1059,7 @@ func ran(t *testing.T, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1
 
 func ranOn(t *testing.T, cp *lodiav1alpha1.ControlPlane, class ...*lodiav1alpha1.DatastoreClass) *lodiav1alpha1.ControlPlane {
 	t.Helper()
-	buildertest.SetSecrets(t, k8s, cp, "one")
+	buildertest.Certify(t, operatorAt(k8s, revisionA), cp)
 	othersAt(t, cp, revisionA, class...)
 	buildertest.TakeUp(t, k8s, cp)
 	buildertest.Settle(t, k8s, operatorAt(k8s, revisionA), cp)
@@ -951,10 +1091,48 @@ func edit(t *testing.T, cp *lodiav1alpha1.ControlPlane, change func(*lodiav1alph
 	}
 }
 
+func pause(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) })
+}
+
+func unpause(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = nil })
+}
+
+func startDeletion(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	if err := k8s.Delete(t.Context(), get(t, cp), client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func removeTenant(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
 	edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Finalizers = nil })
 	if err := k8s.Delete(t.Context(), get(t, cp)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func etcdOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) *druidv1alpha1.Etcd {
+	t.Helper()
+	etcd := &druidv1alpha1.Etcd{}
+	switch err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: contract.EtcdName(cp.Name)}, etcd); {
+	case apierrors.IsNotFound(err):
+		return nil
+	case err != nil:
+		t.Fatal(err)
+	}
+	return etcd
+}
+
+func holdEtcd(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	etcd := etcdOf(t, cp)
+	etcd.Finalizers = []string{"test.lodia.io/hold"}
+	if err := k8s.Update(t.Context(), etcd); err != nil {
 		t.Fatal(err)
 	}
 }

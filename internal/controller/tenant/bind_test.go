@@ -159,7 +159,7 @@ func bindingOf(t *testing.T, namespace string) (*tenant.Reconciler, *lodiav1alph
 	t.Helper()
 	cp := controlPlane(t, namespace)
 	publish(t, cp)
-	reconcilePKI(t, issuer(), cp)
+	writeCertificates(t, issuer(), cp)
 	pause(t, cp)
 	setAPIServerReady(t, cp)
 	return runningOperator(), cp, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}

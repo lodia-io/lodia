@@ -5,17 +5,10 @@ package datastore_test
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"math"
-	"math/big"
 	"reflect"
 	"slices"
 	"strconv"
@@ -278,7 +271,7 @@ func newRestore(t *testing.T, setup restoreSetup) *restore {
 		setup.controlPlane(cp)
 	}
 	create(t, cp)
-	writeGeneration(t, r.ns, restoredCP, 1)
+	plantGeneration(t, r.ns, restoredCP)
 	return r
 }
 
@@ -1376,6 +1369,7 @@ func TestAnEtcdIsLookedIntoForARestoreOnlyWhereAPlaceIsFree(t *testing.T) {
 		cp := controlPlane(ns, name, ns)
 		cp.Spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: backupName}}
 		create(t, cp)
+		plantGeneration(t, ns, name)
 		buildertest.SetDatastore(t, k8s, cp, revision, class)
 		buildertest.Decide(t, r, cp)
 	}
@@ -1763,37 +1757,47 @@ func TestARestoreReadThatFailsIsNoAnswer(t *testing.T) {
 	}
 }
 
-func caBundle(t *testing.T, ns, cp string, notBefore time.Time) *corev1.Secret {
+func caKey(t *testing.T, ns, cp string, issued time.Time) *corev1.Secret {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	ca, err := certs.NewCA("cluster-ca@"+ns, issued, 10*365*24*time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
-	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "cluster-ca@" + ns},
-		NotBefore: notBefore, NotAfter: notBefore.Add(24 * time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	cert, err := certs.CertPEM(ca.Cert)
+	if err != nil {
+		t.Fatal(err)
 	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	key, err := certs.KeyPEM(ca.Key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: cp + "-ca-bundle", Namespace: ns, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: cp}},
-		Data:       map[string][]byte{lodiav1alpha1.CACertKey: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})},
+		ObjectMeta: metav1.ObjectMeta{Name: cp + "-cakey-cluster", Namespace: ns, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: cp}},
+		Type:       corev1.SecretTypeTLS,
+		Data:       map[string][]byte{lodiav1alpha1.TLSCertKey: cert, lodiav1alpha1.TLSPrivateKeyKey: key},
 	}
 }
 
 func TestACAOlderThanItsControlPlaneStartsNoEmptyEtcd(t *testing.T) {
 	t.Parallel()
-	adopted := func(t *testing.T, issuedBefore time.Duration) (string, *corev1.Secret) {
+	const old = "old"
+	adopted := func(t *testing.T, issuedBefore time.Duration, edit ...func(*lodiav1alpha1.ControlPlane)) (string, time.Time) {
 		t.Helper()
-		ns := namespace(t)
+		ns, issued := namespace(t), time.Now().Add(-issuedBefore)
 		createClass(t, newClass(ns, "Retain"))
-		create(t, controlPlane(ns, "old", ns))
-		cp := getControlPlane(t, ns, "old")
-		bundle := caBundle(t, ns, "old", cp.CreationTimestamp.Add(-certs.Backdate-issuedBefore))
-		create(t, bundle)
-		return ns, bundle
+		create(t, caKey(t, ns, old, issued))
+		cp := controlPlane(ns, old, ns)
+		for _, each := range edit {
+			each(cp)
+		}
+		create(t, cp)
+		return ns, issued
+	}
+	predates := func(t *testing.T, ns string, issued time.Time) {
+		t.Helper()
+		waitCondition(t, ns, old, metav1.ConditionFalse, lodiav1alpha1.ReasonCAPredatesControlPlane, fmt.Sprintf(
+			"the cluster CA CN=cluster-ca@%s in old-cakey-cluster was issued at %s, before this ControlPlane was created at %s: its Secrets came back and its data did not, and nodes that trust it would join an empty cluster. Restore the management cluster from a backup that keeps UIDs, or, for a new identity, write a new CA into old-cakey-cluster, which Lodia then writes into old-ca-bundle",
+			ns, issued.UTC().Format(time.RFC3339), getControlPlane(t, ns, old).CreationTimestamp.UTC().Format(time.RFC3339)))
 	}
 	noEtcd := func(t *testing.T, ns string) {
 		t.Helper()
@@ -1804,72 +1808,57 @@ func TestACAOlderThanItsControlPlaneStartsNoEmptyEtcd(t *testing.T) {
 			return nil
 		})
 	}
-	newer := func(t *testing.T, bundle *corev1.Secret) {
+	rewrite := func(t *testing.T, ns string, data map[string][]byte) {
 		t.Helper()
-		if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(bundle), bundle); err != nil {
-			t.Fatal(err)
-		}
-		bundle.Data = caBundle(t, bundle.Namespace, "old", time.Now()).Data
-		if err := k8s.Update(t.Context(), bundle); err != nil {
+		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			key := &corev1.Secret{}
+			if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: "old-cakey-cluster"}, key); err != nil {
+				return err
+			}
+			key.Data = data
+			return k8s.Update(t.Context(), key)
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Run("issued before", func(t *testing.T) {
-		ns, bundle := adopted(t, 2*time.Minute)
-		cp := getControlPlane(t, ns, "old")
-		writeGeneration(t, ns, "old", 1)
-		waitCondition(t, ns, "old", metav1.ConditionFalse, lodiav1alpha1.ReasonCAPredatesControlPlane, fmt.Sprintf(
-			"the cluster CA CN=cluster-ca@%s in old-ca-bundle was issued at %s, before this ControlPlane was created at %s: its Secrets came back and its data did not, and nodes that trust it would join an empty cluster. Restore the management cluster from a backup that keeps UIDs, or, for a new identity, write a new CA into old-cakey-cluster, which Lodia then writes into old-ca-bundle",
-			ns, cp.CreationTimestamp.Add(-2*time.Minute).UTC().Format(time.RFC3339), cp.CreationTimestamp.UTC().Format(time.RFC3339)))
+		ns, issued := adopted(t, 2*time.Minute)
+		predates(t, ns, issued)
 		noEtcd(t, ns)
-		if err := k8s.Delete(t.Context(), bundle); err != nil {
-			t.Fatal(err)
-		}
-		waitCondition(t, ns, "old", metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "old-ca-bundle does not exist or holds no ca.crt")
+		rewrite(t, ns, caKey(t, ns, old, time.Now()).Data)
+		waitEtcd(t, ns, old, nil)
+	})
+	t.Run("its key lost since", func(t *testing.T) {
+		ns, issued := adopted(t, 2*time.Minute)
+		predates(t, ns, issued)
+		const lost = "the key of the cluster CA in old-cakey-cluster is missing or cannot be read, and the first Etcd waits for it"
+		rewrite(t, ns, map[string][]byte{lodiav1alpha1.TLSCertKey: []byte("unreadable"), lodiav1alpha1.TLSPrivateKeyKey: []byte("unreadable")})
+		waitCondition(t, ns, old, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, lost)
 		noEtcd(t, ns)
-		create(t, caBundle(t, ns, "old", time.Now()))
-		waitEtcd(t, ns, "old", nil)
-	})
-	t.Run("issued before, a newer CA written in place", func(t *testing.T) {
-		ns, bundle := adopted(t, 2*time.Minute)
-		writeGeneration(t, ns, "old", 1)
-		waitCondition(t, ns, "old", metav1.ConditionFalse, lodiav1alpha1.ReasonCAPredatesControlPlane, "Restore the management cluster from a backup that keeps UIDs")
-		newer(t, bundle)
-		waitEtcd(t, ns, "old", nil)
-	})
-	t.Run("an empty ca.crt", func(t *testing.T) {
-		ns := namespace(t)
-		createClass(t, newClass(ns, "Retain"))
-		create(t, controlPlane(ns, "old", ns))
-		bundle := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "old-ca-bundle", Namespace: ns, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: "old"}}, Data: map[string][]byte{lodiav1alpha1.CACertKey: nil}}
-		create(t, bundle)
-		writeGeneration(t, ns, "old", 1)
-		waitCondition(t, ns, "old", metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "old-ca-bundle does not exist or holds no ca.crt")
+		putBack := takeSecret(t, ns, "old-cakey-cluster")
+		settle(t, ns, old)
+		waitCondition(t, ns, old, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, lost)
 		noEtcd(t, ns)
-		newer(t, bundle)
-		waitEtcd(t, ns, "old", nil)
-	})
-	t.Run("issued in the same second", func(t *testing.T) {
-		ns, _ := adopted(t, 0)
-		writeGeneration(t, ns, "old", 1)
-		waitEtcd(t, ns, "old", nil)
+		putBack()
+		rewrite(t, ns, caKey(t, ns, old, time.Now()).Data)
+		waitEtcd(t, ns, old, nil)
 	})
 	t.Run("issued by a clock that is behind the API server's", func(t *testing.T) {
 		ns, _ := adopted(t, 30*time.Second)
-		writeGeneration(t, ns, "old", 1)
-		waitEtcd(t, ns, "old", nil)
+		waitEtcd(t, ns, old, nil)
 	})
 	t.Run("over the ControlPlane's claims", func(t *testing.T) {
-		ns, _ := adopted(t, 2*time.Minute)
-		cp := getControlPlane(t, ns, "old")
-		create(t, claim(ns, "old-etcd-old-etcd-0", map[string]string{lodiav1alpha1.ControlPlaneUIDLabel: string(cp.UID)}))
-		writeGeneration(t, ns, "old", 1)
-		waitEtcd(t, ns, "old", nil)
+		ns, _ := adopted(t, 2*time.Minute, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) })
+		create(t, claim(ns, "old-etcd-old-etcd-0", map[string]string{lodiav1alpha1.ControlPlaneUIDLabel: string(getControlPlane(t, ns, old).UID)}))
+		setPaused(t, ns, old, false)
+		waitEtcd(t, ns, old, nil)
 	})
 	t.Run("restoreFrom", func(t *testing.T) {
-		r := newRestore(t, restoreSetup{before: func(r *restore) {
-			create(t, caBundle(t, r.ns, restoredCP, time.Now().Add(-time.Hour)))
-		}})
+		r := newRestore(t, restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) }})
+		key := caKey(t, r.ns, restoredCP, time.Now().Add(-time.Hour))
+		key.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(r.controlPlane(t), lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))}
+		create(t, key)
+		setPaused(t, r.ns, restoredCP, false)
 		r.waitCopyTask(t)
 	})
 }

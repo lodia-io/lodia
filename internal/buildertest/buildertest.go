@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -32,6 +33,7 @@ import (
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/controller/lifecycle"
+	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/etcddruid"
@@ -44,6 +46,8 @@ const (
 	SignerImage       = "registry.example/lodia-signer:test"
 	ExecImage         = "registry.example/lodia-exec:test"
 	OperatorNamespace = "lodia-system"
+
+	year = 365 * 24 * time.Hour
 )
 
 // Start starts an API server for a suite that runs the builder, with etcd-druid's Deployment.
@@ -74,6 +78,10 @@ func Builder(c client.Client, reader client.Reader, revision string) *controlpla
 	return &controlplane.Reconciler{
 		Client: c, Reader: reader,
 		Decider: &lifecycle.Decider{Clock: clock.RealClock{}, Revision: revision, MaxConcurrentRollouts: 1000, Settling: time.Minute},
+		PKI: &pki.Part{
+			LeafLifetime: year, CALifetime: 5 * year, TrustAnchorLifetime: 10 * year, CAExpiryNotice: year, SignerPropagation: 5 * time.Minute, PolicyGrace: 10 * time.Second,
+			Clock: clock.RealClock{},
+		},
 		Datastore: &datastore.Part{
 			Druid: Druid(), Revision: revision, OperatorNamespace: OperatorNamespace, Network: network, Resources: resources,
 			EtcdClient: silent, Clock: clock.RealClock{}, Latches: datastore.NewLatches(), RestoreLooks: 1000,
@@ -90,12 +98,13 @@ func silent(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
 
 // Druid runs etcds through the etcd-druid that druidtest.Install puts there.
 func Druid() *etcddruid.Engine {
-	return &etcddruid.Engine{Namespace: druidtest.Namespace, Deployment: druidtest.Deployment, Version: druidtest.Version, Poll: time.Hour}
+	return &etcddruid.Engine{Namespace: druidtest.Namespace, Deployment: druidtest.Deployment, Version: druidtest.Version, Poll: 50 * time.Second}
 }
 
 // Drive gives b what SetupWithManager gives it, for a test that calls its passes itself.
 func Drive(b *controlplane.Reconciler) *controlplane.Reconciler {
 	b.Decider.Client, b.Decider.Reader, b.Decider.Manager = b.Client, b.Reader, controlplane.FieldManager
+	b.PKI.Client, b.PKI.Reader, b.PKI.Manager, b.PKI.Events = b.Client, b.Reader, controlplane.FieldManager, &events.FakeRecorder{}
 	b.Datastore.Client, b.Datastore.Reader, b.Datastore.Manager = b.Client, b.Reader, controlplane.FieldManager
 	b.Parts.Client, b.Parts.Reader, b.Parts.Manager = b.Client, b.Reader, controlplane.FieldManager
 	return b
@@ -122,13 +131,11 @@ func (d *Decisions) pass(ctx context.Context, key client.ObjectKey) (again time.
 	if err != nil {
 		return 0, false, err
 	}
-	decision, unread := d.Decide(ctx, cp, cp.Status.MemberRestore, rollouts)
+	_, decision, err := d.Write(ctx, cp, rollouts, func(*lodiav1alpha1.ControlPlane) {})
 	if decision == nil {
-		return 0, false, unread
+		return 0, false, err
 	}
-	moved = decision.Moves(cp)
-	err = d.Write(ctx, cp, func(*lodiav1alpha1.ControlPlane) {}, decision)
-	return decision.Again, moved, errors.Join(unread, err)
+	return decision.Again, decision.Moves(cp), err
 }
 
 // Standing has the Deployments and the etcd of cp as its status counts them, all of the operator revision that its addons report.
@@ -230,68 +237,56 @@ func SetCondition(t *testing.T, c client.WithWatch, cp *lodiav1alpha1.ControlPla
 	}}})
 }
 
-// ReadOnce are the Secrets that a component reads once, so that their data hash rolls it.
-var ReadOnce = []lodiav1alpha1.Secret{lodiav1alpha1.CABundleSecret, lodiav1alpha1.EtcdCASecret, lodiav1alpha1.KonnectivityServerSecret}
-
-// SetSecret writes a Secret as PKI leaves it, without a data hash where hash is empty.
-func SetSecret(t *testing.T, c client.WithWatch, cp *lodiav1alpha1.ControlPlane, s lodiav1alpha1.Secret, hash string) {
+// Certify has b decide and act once, which writes the certificates of cp.
+func Certify(t *testing.T, b *controlplane.Reconciler, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: s.Name(cp.Name), Namespace: cp.Namespace}}
-	err := c.Get(t.Context(), client.ObjectKeyFromObject(secret), secret)
-	if client.IgnoreNotFound(err) != nil {
-		t.Fatal(err)
-	}
-	secret.Labels = map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name}
-	secret.Annotations = map[string]string{lodiav1alpha1.DataHashAnnotation: hash}
-	if hash == "" {
-		secret.Annotations = nil
-	}
-	secret.Data = map[string][]byte{"content": []byte("the same data at every hash")}
-	if err == nil {
-		err = c.Update(t.Context(), secret)
-	} else {
-		err = c.Create(t.Context(), secret)
-	}
-	if err != nil {
+	Decide(t, b, cp)
+	if _, err := b.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// SetSecrets writes every Secret that the Deployments wait for.
-func SetSecrets(t *testing.T, c client.WithWatch, cp *lodiav1alpha1.ControlPlane, hash string) {
+// EtcdGeneration is the newest whole one of cp's etcd certificates.
+func EtcdGeneration(ctx context.Context, c client.Client, cp *lodiav1alpha1.ControlPlane) (int, error) {
+	secrets := &metav1.PartialObjectMetadataList{}
+	secrets.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("SecretList"))
+	if err := c.List(ctx, secrets, client.InNamespace(cp.Namespace)); err != nil {
+		return 0, err
+	}
+	newest, roles := 0, map[int]int{}
+	for i := range secrets.Items {
+		_, g, ok := contract.ParseEtcdCertificateSecretName(cp.Name, secrets.Items[i].Name)
+		if !ok || !secrets.Items[i].DeletionTimestamp.IsZero() {
+			continue
+		}
+		if roles[g]++; roles[g] == len(contract.EtcdCertificateRoles()) {
+			newest = max(newest, g)
+		}
+	}
+	if newest == 0 {
+		return 0, errors.New("the builder has yet to write the etcd certificates of " + cp.Name)
+	}
+	return newest, nil
+}
+
+// DeleteSecret takes a Secret of cp's away, and the builder writes another, but for a key that it may not make anew.
+// In the place of one of the newest etcd generation it writes a whole generation more.
+func DeleteSecret(t *testing.T, c client.Client, cp *lodiav1alpha1.ControlPlane, name string) {
 	t.Helper()
-	for _, s := range append([]lodiav1alpha1.Secret{lodiav1alpha1.APIServerServingSecret, lodiav1alpha1.FrontProxyClientSecret}, ReadOnce...) {
-		SetSecret(t, c, cp, s, hash)
+	if err := c.Delete(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cp.Namespace}}); err != nil {
+		t.Fatal(err)
 	}
 }
 
 // SetDatastore has cp run an etcd as the operator at revision makes it, by a class that is gone where none is given.
-// Every member runs it, and every Secret that it mounts is there.
+// Every member runs it, on the certificates that the builder has written by then.
 func SetDatastore(t *testing.T, c client.WithWatch, cp *lodiav1alpha1.ControlPlane, revision string, class ...*lodiav1alpha1.DatastoreClass) {
 	t.Helper()
-	setEtcdSecrets(t, c, cp)
 	apply := func() error { return applyEtcd(t.Context(), c, cp, revision, class...) }
 	testenv.Eventually(t, apply)
 	testenv.Eventually(t, func() error { return druidtest.Serve(t.Context(), c, cp.Namespace, cp.Name) })
 	// The first apply that finds a member ready marks the Etcd as formed.
 	testenv.Eventually(t, apply)
-}
-
-func setEtcdSecrets(t *testing.T, c client.WithWatch, cp *lodiav1alpha1.ControlPlane) {
-	t.Helper()
-	for _, role := range contract.EtcdCertificateRoles() {
-		secret := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: contract.EtcdCertificateSecretName(cp.Name, role, 0), Namespace: cp.Namespace,
-				Labels:          map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name, lodiav1alpha1.EtcdCertificatesLabel: "0"},
-				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cp, lodiav1alpha1.GroupVersion.WithKind("ControlPlane"))},
-			},
-			Data: map[string][]byte{"content": []byte("read by no test")},
-		}
-		if err := client.IgnoreAlreadyExists(c.Create(t.Context(), secret)); err != nil {
-			t.Fatal(err)
-		}
-	}
 }
 
 func applyEtcd(ctx context.Context, c client.WithWatch, cp *lodiav1alpha1.ControlPlane, revision string, classes ...*lodiav1alpha1.DatastoreClass) error {
@@ -308,6 +303,14 @@ func applyEtcd(ctx context.Context, c client.WithWatch, cp *lodiav1alpha1.Contro
 	if err != nil {
 		return err
 	}
+	generation, err := EtcdGeneration(ctx, c, fresh)
+	if err != nil {
+		return err
+	}
+	namespace := &corev1.Namespace{}
+	if err := c.Get(ctx, client.ObjectKey{Name: cp.Namespace}, namespace); err != nil {
+		return err
+	}
 	class := &lodiav1alpha1.DatastoreClass{Spec: lodiav1alpha1.DatastoreClassSpec{Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("8Gi")}}}
 	if len(classes) > 0 {
 		class = classes[0]
@@ -316,7 +319,7 @@ func applyEtcd(ctx context.Context, c client.WithWatch, cp *lodiav1alpha1.Contro
 	if fresh.Spec.HighAvailability != (lodiav1alpha1.HighAvailability{}) {
 		members = 3
 	}
-	etcd, _ := druid.Render(fresh, class, "", 0, current, nil, rollout, members, operator.DefaultConfig().Defaults.Resources)
+	etcd, _ := druid.Render(fresh, class, namespace.UID, generation, current, nil, rollout, members, operator.DefaultConfig().Defaults.Resources)
 	etcd.Stamp(revision)
 	content, err := etcd.Content()
 	if err != nil {
@@ -389,8 +392,7 @@ func RollOut(t *testing.T, c client.WithWatch, cp *lodiav1alpha1.ControlPlane) {
 
 // Others are the conditions of Ready that other controllers write.
 var Others = []string{
-	lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ConditionAddonsApplied,
-	lodiav1alpha1.ConditionReachable, lodiav1alpha1.ConditionControllersLeading,
+	lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ConditionReachable, lodiav1alpha1.ConditionControllersLeading,
 }
 
 // TakeUp has each of the conditions of others, or of those named, True at the object's generation.
@@ -408,7 +410,6 @@ func TakeUp(t *testing.T, c client.WithWatch, cp *lodiav1alpha1.ControlPlane, co
 // The conditions of others are the test's to take up, before it.
 func Run(t *testing.T, c client.WithWatch, cp *lodiav1alpha1.ControlPlane, version, revision string) {
 	t.Helper()
-	SetSecrets(t, c, cp, "one")
 	SetDatastore(t, c, cp, revision)
 	SetAddons(t, c, cp, version, revision)
 	testenv.EventuallyWithin(t, time.Minute, func() error {

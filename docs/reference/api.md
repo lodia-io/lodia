@@ -962,7 +962,7 @@ KubeconfigAccess is what a KubeconfigRequest's certificate carries beyond the us
 
 ### KubeconfigRequestStatus
 
-KubeconfigRequestStatus is the issued kubeconfig. The kubeconfig request reconciler of the PKI controller writes it.
+KubeconfigRequestStatus is the issued kubeconfig. The kubeconfig request reconciler writes it.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -1002,7 +1002,7 @@ ComponentAccess is what Lodia binds to a component's ServiceAccount in the tenan
 
 ### ComponentCredentialStatus
 
-ComponentCredentialStatus says whether the Secret holds a token that works. The component credential reconciler of the PKI controller writes it.
+ComponentCredentialStatus says whether the Secret holds a token that works. The component credential reconciler writes it.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -1076,7 +1076,7 @@ Each is one provider's.
 ## CredentialRotation
 
 CredentialRotation asks for one credential of a ControlPlane to be replaced, and records how the replacement stands.
-The PKI controller replaces it from its own Secrets, which hold what was asked, so a replacement that has started runs to its end whatever becomes of the object.
+PKI replaces it from its own Secrets, which hold what was asked, so a replacement that has started runs to its end whatever becomes of the object.
 
 | Field | Type | |
 | --- | --- | --- |
@@ -1116,7 +1116,7 @@ KubeletCertificates says whether the kubelet signers of the old client CA are ke
 
 ### CredentialRotationStatus
 
-CredentialRotationStatus is where the rotation stands. The PKI controller writes it.
+CredentialRotationStatus is where the rotation stands. PKI writes it.
 
 | Field | Type | |
 | --- | --- | --- |

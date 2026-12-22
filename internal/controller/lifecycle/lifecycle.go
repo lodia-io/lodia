@@ -6,6 +6,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -81,57 +82,97 @@ func backupsOwner(_ context.Context, obj client.Object) []reconcile.Request {
 	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: backup.Namespace, Name: backup.Spec.ControlPlaneRef.Name}}}
 }
 
-// Decide decides over cp, with the Deployments of its components and its etcd as rollouts has them, and with what the sampler has told of a member's restore.
-// A decision that takes a slot of the fleet holds the fence until Write.
+// countWithin bounds the wait for the fence of the fleet's slots and the read of the fleet behind it.
+const countWithin = 40 * time.Second
+
+// Decide decides over cp with what lay puts into its status, and with the Deployments of its components and its etcd as rollouts has them.
 // While the fleet cannot be read a change waits as for a slot, and the error comes beside the decision.
 // Any other error comes without one.
-func (r *Decider) Decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane, told lodiav1alpha1.MemberRestoreStatus, rollouts map[string]workloads.Rollout) (*Decision, error) {
-	f := facts{cp: cp, told: told, rollouts: rollouts, now: r.Clock.Now(), revision: r.Revision, limit: r.MaxConcurrentRollouts, settling: r.Settling, rehearsals: r.MaxConcurrentRehearsals}
+func (r *Decider) Decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rollouts map[string]workloads.Rollout, lay func(next *lodiav1alpha1.ControlPlane)) (*Decision, error) {
+	laid := cp.DeepCopy()
+	lay(laid)
+	return r.decide(ctx, laid, rollouts, nil)
+}
+
+// Write decides so over the newest copy of cp, in the turn of its write, and returns the object as that left it.
+// There is no decision where its write fails, or where a pause or a deletion has come or gone since cp was read.
+// A conflict is for consistency.ComeBack.
+func (r *Decider) Write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rollouts map[string]workloads.Rollout, lay func(next *lodiav1alpha1.ControlPlane)) (*lodiav1alpha1.ControlPlane, *Decision, error) {
+	written, d, err := r.write(ctx, cp, rollouts, lay, nil)
+	if d == nil || !d.takesSlot {
+		return written, d, err
+	}
+	// Counted again under the fence, so that two passes never take one slot, and before the turn, which keeps other writers waiting.
+	waiting, cancel := context.WithTimeout(ctx, countWithin)
+	defer cancel()
+	fleet := &reading{}
+	if err := r.slots.Acquire(waiting); err != nil {
+		fleet.err = fmt.Errorf("wait for the fence of the fleet's slots: %w", err)
+	} else {
+		defer r.slots.Release()
+		from := r.Reader
+		if r.slots.Cached() {
+			from = r.Client
+		}
+		fleet = readFleet(waiting, from)
+	}
+	return r.write(ctx, cp, rollouts, lay, fleet)
+}
+
+// write writes nothing where the decision takes a slot and fleet is nil.
+func (r *Decider) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rollouts map[string]workloads.Rollout, lay func(next *lodiav1alpha1.ControlPlane), fleet *reading) (*lodiav1alpha1.ControlPlane, *Decision, error) {
+	var d *Decision
+	var unread error
+	written, err := statuswrite.Write(ctx, statuswrite.Writer{Client: r.Client, Manager: r.Manager, Events: r.Events}, cp, func(next *lodiav1alpha1.ControlPlane) {
+		// The event of either brings the pass that goes by it from its start.
+		if ptr.Deref(next.Spec.Paused, false) != ptr.Deref(cp.Spec.Paused, false) || next.DeletionTimestamp.IsZero() != cp.DeletionTimestamp.IsZero() {
+			return
+		}
+		laid := next.DeepCopy()
+		lay(laid)
+		if d, unread = r.decide(ctx, laid, rollouts, fleet); d == nil || d.takesSlot && fleet == nil {
+			return
+		}
+		d.set(laid)
+		*next = *laid
+	})
+	if d != nil && d.takesSlot && fleet != nil {
+		err = r.slots.Wrote(ctx, r.Client, written, err)
+	}
+	if err != nil {
+		d = nil
+	}
+	return written, d, errors.Join(unread, err)
+}
+
+// reading is every ControlPlane of the fleet, or why there is none.
+type reading struct {
+	cps []lodiav1alpha1.ControlPlane
+	err error
+}
+
+func readFleet(ctx context.Context, from client.Reader) *reading {
+	list := &lodiav1alpha1.ControlPlaneList{}
+	if err := from.List(ctx, list, client.UnsafeDisableDeepCopy); err != nil {
+		return &reading{err: fmt.Errorf("read the fleet's slots: %w", err)}
+	}
+	return &reading{cps: list.Items}
+}
+
+// decide goes by the cached fleet where fleet is nil.
+func (r *Decider) decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rollouts map[string]workloads.Rollout, fleet *reading) (*Decision, error) {
+	f := facts{cp: cp, rollouts: rollouts, now: r.Clock.Now(), revision: r.Revision, limit: r.MaxConcurrentRollouts, settling: r.Settling, rehearsals: r.MaxConcurrentRehearsals}
 	if err := r.gather(ctx, &f); err != nil {
 		return nil, err
 	}
-	err := r.readFleet(ctx, &f, r.Client)
-	d := decide(f)
-	if !d.takesSlot {
-		return d, err
+	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) || !f.pending(f.versionChange()).any() {
+		return decide(f), nil
 	}
-	// Counted again under the fence, so that two passes never take one slot.
-	if err := r.slots.Acquire(ctx); err != nil {
-		f.unread = true
-		return decide(f), fmt.Errorf("wait for the fence of the fleet's slots: %w", err)
+	if fleet == nil {
+		fleet = readFleet(ctx, r.Client)
 	}
-	taken := false
-	// Deferred for a panic, which controller-runtime recovers: the fence would stay taken for good.
-	defer func() {
-		if !taken {
-			r.slots.Release()
-		}
-	}()
-	fleet := r.Reader
-	if r.slots.Cached() {
-		fleet = r.Client
-	}
-	f.now = r.Clock.Now()
-	err = r.readFleet(ctx, &f, fleet)
-	d = decide(f)
-	taken = d.takesSlot
-	return d, err
-}
-
-// Write writes d over cp, the copy that it was decided on, and before it what found puts there.
-// The conflict of its lock is for consistency.ComeBack.
-func (r *Decider) Write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, found func(next *lodiav1alpha1.ControlPlane), d *Decision) error {
-	if d.takesSlot {
-		defer r.slots.Release()
-	}
-	written, err := statuswrite.Write(ctx, statuswrite.Writer{Client: r.Client, Manager: r.Manager, Events: r.Events}, cp, func(next *lodiav1alpha1.ControlPlane) {
-		found(next)
-		d.set(next)
-	})
-	if d.takesSlot {
-		err = r.slots.Wrote(ctx, r.Client, written, err)
-	}
-	return err
+	f.fleet, f.unread = fleetOf(fleet.cps, cp, f.now), fleet.err != nil
+	return decide(f), fleet.err
 }
 
 func (r *Decider) gather(ctx context.Context, f *facts) error {
@@ -154,19 +195,6 @@ func (r *Decider) gather(ctx context.Context, f *facts) error {
 			return err
 		}
 	}
-	return nil
-}
-
-func (r *Decider) readFleet(ctx context.Context, f *facts, fleet client.Reader) error {
-	if !f.cp.DeletionTimestamp.IsZero() || ptr.Deref(f.cp.Spec.Paused, false) || !f.pending(f.versionChange()).any() {
-		return nil
-	}
-	list := &lodiav1alpha1.ControlPlaneList{}
-	if err := fleet.List(ctx, list, client.UnsafeDisableDeepCopy); err != nil {
-		f.unread = true
-		return fmt.Errorf("read the fleet's slots: %w", err)
-	}
-	f.fleet = fleetOf(list.Items, f.cp, f.now)
 	return nil
 }
 

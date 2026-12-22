@@ -40,8 +40,8 @@ import (
 var managers atomic.Int32
 
 var conditionWriters = map[string]string{
-	lodiav1alpha1.ConditionCertificatesReady:     "lodia/pki",
-	lodiav1alpha1.ConditionCAValidityAcceptable:  "lodia/pki",
+	lodiav1alpha1.ConditionCertificatesReady:     "lodia/controlplane",
+	lodiav1alpha1.ConditionCAValidityAcceptable:  "lodia/controlplane",
 	lodiav1alpha1.ConditionAccessReady:           "lodia/tenant",
 	lodiav1alpha1.ConditionDatastoreReady:        "lodia/controlplane",
 	lodiav1alpha1.ConditionBackupReady:           "lodia/backup-rehearsal",
@@ -66,7 +66,7 @@ var modeConditions = map[string]func(lodiav1alpha1.Endpoint) bool{
 var fieldWriters = map[string]string{
 	"addons":                "lodia/tenant",
 	"components":            "lodia/controlplane",
-	"certificatesNotAfter":  "lodia/pki",
+	"certificatesNotAfter":  "lodia/controlplane",
 	"datastore":             "lodia/controlplane",
 	"endpoint.apiServer":    "lodia/controlplane",
 	"endpoint.konnectivity": "lodia/controlplane",

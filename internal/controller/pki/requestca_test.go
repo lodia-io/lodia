@@ -494,7 +494,7 @@ func TestARequestCAIsWrittenLateAndJoinsTheBundleOnTheNextPass(t *testing.T) {
 		t.Fatal("five passes that cannot write the request CA wrote it, or not the front-proxy client certificate")
 	}
 	for name, s := range first {
-		if strings.Contains(name, "-cakey-") || s.Labels[lodiav1alpha1.EtcdCertificatesLabel] != "" ||
+		if strings.Contains(name, "-cakey-") || etcdGeneration(name) > 0 ||
 			slices.Contains([]string{"dev-ca-bundle", "dev-client-ca", "dev-front-proxy-ca", "dev-etcd-ca", "dev-sa-keys", "dev-encryption-config"}, name) {
 			continue
 		}

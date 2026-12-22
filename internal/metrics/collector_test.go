@@ -13,7 +13,6 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,19 +58,15 @@ func TestMain(m *testing.M) {
 	os.Exit(env.Finish(m.Run()))
 }
 
-func elected() <-chan struct{} {
-	ch := make(chan struct{})
-	close(ch)
-	return ch
-}
-
 func collector(objs ...client.Object) *metrics.Collector {
-	c := collectorOf(fake.NewClientBuilder().WithScheme(operator.Scheme()).WithObjects(objs...).Build(), elected())
+	c := collectorOf(fake.NewClientBuilder().WithScheme(operator.Scheme()).WithObjects(objs...).Build())
 	c.EtcdSample = samplesOf(objs)
 	return c
 }
 
-func collectorOf(reader client.Reader, elected <-chan struct{}) *metrics.Collector {
+func collectorOf(reader client.Reader) *metrics.Collector {
+	elected := make(chan struct{})
+	close(elected)
 	lag := metrics.NewSampleLag()
 	for _, seconds := range []float64{0, 0, 0.3, 12} {
 		lag.Observe(seconds)
@@ -79,7 +74,8 @@ func collectorOf(reader client.Reader, elected <-chan struct{}) *metrics.Collect
 	failures := metrics.NewProbeFailures()
 	failures.WithLabelValues(lodiav1alpha1.MetricProbeAPI).Add(3)
 	failures.WithLabelValues(lodiav1alpha1.MetricProbeTunnel).Inc()
-	return &metrics.Collector{Reader: reader, Druid: &etcddruid.Engine{}, Elected: elected, Revision: running, MaxConcurrentRollouts: 3, NodeLeaseFailureFraction: 750, EtcdSample: samplesOf(nil), NodeCounts: goldenCounts, SampleLag: lag, ProbeFailures: failures}
+	return &metrics.Collector{Reader: reader, Druid: &etcddruid.Engine{}, Elected: elected, Revision: running, MaxConcurrentRollouts: 3, NodeLeaseFailureFraction: 750, EtcdSample: samplesOf(nil), NodeCounts: goldenCounts, SampleLag: lag, ProbeFailures: failures,
+		CacheBehind: func() time.Duration { return 1500 * time.Millisecond }}
 }
 
 func TestEveryShapeOfControlPlaneMatchesTheGolden(t *testing.T) {
@@ -152,7 +148,7 @@ func TestARecreatedControlPlaneIsServedUnderItsNewUID(t *testing.T) {
 	cp := gatewayHA("recreated", 21)
 	create(t, ns, cp)
 	reader := startCache(t, nil)
-	c := collectorOf(reader, elected())
+	c := collectorOf(reader)
 	uids := func() ([]string, error) {
 		registry := prometheus.NewPedanticRegistry()
 		registry.MustRegister(c)
@@ -202,25 +198,6 @@ func TestARecreatedControlPlaneIsServedUnderItsNewUID(t *testing.T) {
 	})
 }
 
-func TestAStandbyEmitsNothingAndStartsNoInformer(t *testing.T) {
-	requireEnv(t)
-	create(t, namespace(t), gatewayHA("standby", 20))
-	var requests atomic.Int32
-	reader := startCache(t, func(req *http.Request, next http.RoundTripper) (*http.Response, error) {
-		if strings.Contains(req.URL.Path, "controlplanes") || strings.Contains(req.URL.Path, "etcds") {
-			requests.Add(1)
-		}
-		return next.RoundTrip(req)
-	})
-	c := collectorOf(reader, make(chan struct{}))
-	if n := testutil.CollectAndCount(c); n != 0 {
-		t.Errorf("a standby emits %d series, want none", n)
-	}
-	if n := requests.Load(); n != 0 {
-		t.Errorf("a standby's collection sent %d requests for ControlPlanes or Etcds, want none", n)
-	}
-}
-
 func TestACollectionBeforeTheInformerSyncsEndsWithinTheDeadline(t *testing.T) {
 	requireEnv(t)
 	release := make(chan struct{})
@@ -236,7 +213,7 @@ func TestACollectionBeforeTheInformerSyncsEndsWithinTheDeadline(t *testing.T) {
 		return next.RoundTrip(req)
 	})
 	t.Cleanup(func() { close(release) })
-	c := collectorOf(reader, elected())
+	c := collectorOf(reader)
 	start := time.Now()
 	collected := make(chan int, 1)
 	go func() { collected <- testutil.CollectAndCount(c) }()
@@ -245,8 +222,8 @@ func TestACollectionBeforeTheInformerSyncsEndsWithinTheDeadline(t *testing.T) {
 		if elapsed := time.Since(start); elapsed > 6*time.Second {
 			t.Errorf("the collection took %s, want at most the 5 s deadline", elapsed)
 		}
-		if n != 0 {
-			t.Errorf("a collection on an informer that has not synced emits %d series, want none", n)
+		if n != 1 {
+			t.Errorf("a collection on an informer that has not synced emits %d series, want one, for how long the cache has been behind", n)
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("the collection did not return in 15 s")

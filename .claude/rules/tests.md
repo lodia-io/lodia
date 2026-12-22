@@ -15,8 +15,10 @@ paths:
   A test beside it is for a rule that nobody would see in a diff of it: a root that can be written, a policy that opens too much.
 - No test of a state that the schema refuses or that only an older Lodia left, and none of the tests' own helpers.
 - A test that asks for a pass of its own pauses the tenant first, and its client hides the pause (`unpaused`): else the suite's manager passes at the same time.
-  Then one of the two gets a conflict, and the test's pass answers with `consistency.Stale`.
+  Then one of the two may get a conflict, and the test's pass answers with `consistency.Stale`.
   A helper whose pass may run beside the manager's repeats such a pass, so that the test checks the one that decides.
 - A reconciler that a test builds as a literal has no record, so it begins every pass on whatever its cache shows (`testenv.Behind`, `testenv.Lagging` and `testenv.Records` are for tests of the record).
+- A builder tells another's apply of the fields that it applied itself only by the second ([decision](../../docs/decisions/a-pass-starts-from-the-cache.md)).
+  So a test that has two operators in turn builds each one anew, as a new leader starts.
 - Whoever waits for silence waits longer than the period of what could break it.
 - The name says what holds, the message says what is wrong, and there is no comment.

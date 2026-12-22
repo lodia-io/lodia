@@ -26,7 +26,6 @@ Labels and annotations of your own stay.
 | `lodia.io/control-plane: <cluster>` | everything that Lodia makes for a cluster, and etcd's pods |
 | `app.kubernetes.io/name` | a cluster's pods and Deployments, by component, below |
 | `lodia.io/control-plane-uid` | etcd's volumes, with the UID of the cluster they belong to |
-| `lodia.io/etcd-certificates` | etcd's certificates, with their number |
 | `app.kubernetes.io/managed-by: lodia` | everything that Lodia makes inside a cluster |
 
 | `app.kubernetes.io/name` | Constant in `api/v1alpha1` | Pods |
@@ -85,4 +84,4 @@ Leave these alone, and do not copy them to another object:
 | the Job that rehearses a restore, `backup-<UID>` of a `Backup` and `<cluster>-rehearsal-<minute>` of a cluster | `lodia.io/rehearsal-answer`, `lodia.io/rehearsal-answered`, `lodia.io/rehearsal-words`, `lodia.io/rehearsal-resumed`, and of a cluster's also `lodia.io/rehearsal-place`, `lodia.io/rehearsal-template`, `lodia.io/rehearsal-marked`, `lodia.io/rehearsal-revision`, `lodia.io/rehearsal-credentials` |
 | an `Etcd` and its volumes | `lodia.io/datastore-class`, `lodia.io/datastore-class-generation`, `lodia.io/datastore-class-uid`, `lodia.io/etcd-formed`, `lodia.io/etcd-reconcile-requested` |
 | Deployments and their pods | `lodia.io/operator-revision`, `lodia.io/member-restore-detection-time`, `lodia.io/client-trust-reduction-time` |
-| Secrets | `lodia.io/data-hash`, `lodia.io/client-trust-reduction-time`, `lodia.io/token-renewal-time` |
+| Secrets | `lodia.io/client-trust-reduction-time`, `lodia.io/token-renewal-time` |

@@ -22,7 +22,7 @@ Decided 2026-10-26.
 
 - Platforms build rules and dashboards of their own on these names, and a rename breaks them without an error.
 - What is built at the scrape cannot drift from `status`, and a new leader has it at once.
-  Only what is in the leader's memory starts anew: etcd's samples, the counts of silent nodes, the failed probes and the lag of the node checks.
+  Only what is in the leader's memory starts anew: etcd's samples, the counts of silent nodes, the failed probes, and the lag of the node checks and of the cache.
 - etcd serves its metrics behind a client certificate ([etcdconfig.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/component/configmap/etcdconfig.go#L136-L146)), and one that may scrape may also read every key.
   The backup sidecar serves its own beside the calls that start snapshots ([httpAPI.go](https://github.com/gardener/etcd-backup-restore/blob/v0.46.0/pkg/server/httpAPI.go#L137-L144)).
   So a platform that wants them [opens them itself](../operate/monitor.md#etcds-own-metrics).
@@ -31,7 +31,7 @@ Decided 2026-10-26.
 
 - **The tenant as a label on controller-runtime's metrics:** a histogram of 40 buckets for each controller is some 400 series a tenant.
   All of Lodia's own are about a hundred.
-- **Metrics from both replicas:** every series twice, and a second watch of every kind in the standby.
+- **Metrics from both replicas:** every series twice, and the standby has none of what the leader remembers.
 - **kube-state-metrics' custom resource state:** it is frozen and to be deprecated ([its docs](https://github.com/kubernetes/kube-state-metrics/blob/v2.20.0/docs/metrics/extend/customresourcestate-metrics.md#L3-L4)), and the platform configures it, not Lodia's chart.
 - **The size of etcd and its last backup in `status`:** they change all the time, and each write of `status` is a request that wakes the builder.
 - **Metrics of a `Backup` or a `KubeconfigRequest`:** whoever creates one waits for its `Ready`.

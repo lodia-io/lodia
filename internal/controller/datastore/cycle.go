@@ -92,7 +92,7 @@ func (r *BackupRehearsalReconciler) SetupWithManager(mgr ctrl.Manager, workers i
 	r.Events = mgr.GetEventRecorder("lodia.io/" + BackupRehearsalName)
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(BackupRehearsalName).
-		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
+		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute, RateLimiter: consistency.BackOff()}).
 		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(backupRehearsalWatch)).
 		Owns(r.Druid.StoreObject(), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Owns(&batchv1.Job{}).
@@ -210,7 +210,7 @@ func (r *BackupRehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 
 func (r *BackupRehearsalReconciler) report(ctx context.Context, stored *lodiav1alpha1.ControlPlane, c metav1.Condition) error {
 	c.ObservedGeneration = stored.Generation
-	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: BackupRehearsalFieldManager, Events: r.Events}
+	w := statuswrite.Writer{Client: r.Client, Manager: BackupRehearsalFieldManager, Events: r.Events}
 	_, err := statuswrite.Write(ctx, w, stored, func(next *lodiav1alpha1.ControlPlane) {
 		meta.SetStatusCondition(&next.Status.Conditions, c)
 	})

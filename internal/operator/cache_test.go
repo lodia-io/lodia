@@ -56,10 +56,10 @@ func TestTheCacheHoldsNoDataOfASecretWhicheverInformerReadsIt(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "dev-lodia-kubeconfig", Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: "dev"}},
 		Data:       map[string][]byte{"kubeconfig": []byte("key material")},
 	}
-	if err := admin.Create(t.Context(), written, client.FieldOwner("lodia/pki")); err != nil {
+	if err := admin.Create(t.Context(), written, client.FieldOwner("lodia/controlplane")); err != nil {
 		t.Fatal(err)
 	}
-	for _, manager := range []string{"lodia/pki", "kubectl"} {
+	for _, manager := range []string{"lodia/controlplane", "kubectl"} {
 		note := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Secret", "metadata": map[string]any{
 			"namespace": written.Namespace, "name": written.Name, "annotations": map[string]any{"example.com/" + path.Base(manager): "a"},
 		}}}
@@ -89,7 +89,7 @@ func TestTheCacheHoldsNoDataOfASecretWhicheverInformerReadsIt(t *testing.T) {
 	}
 	for what, held := range map[string]client.Object{"typed": typed, "metadata": metadata, "unstructured": untyped} {
 		entries := held.GetManagedFields()
-		if len(entries) != 1 || entries[0].Manager != "lodia/pki" || entries[0].Operation != metav1.ManagedFieldsOperationApply || entries[0].Time.IsZero() {
+		if len(entries) != 1 || entries[0].Manager != "lodia/controlplane" || entries[0].Operation != metav1.ManagedFieldsOperationApply || entries[0].Time.IsZero() {
 			t.Errorf("the %s informer holds the managed fields %+v, want those that Lodia applied", what, entries)
 			continue
 		}

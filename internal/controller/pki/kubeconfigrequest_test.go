@@ -530,7 +530,7 @@ func TestARequestTheAdmissionPolicyMayNotHaveCheckedIsNotEnforcedForGood(t *test
 				r.PolicyGrace = c.grace(kr)
 			}
 			if c.read != "" {
-				r.Reader = failingRead{Reader: apiReader, read: c.read}
+				r.Reader = failingRead{Reader: pkiReader, read: c.read}
 			}
 			if c.after != nil {
 				c.after(t, kr)
@@ -563,7 +563,7 @@ func TestAPassOnAStaleCacheDoesNotIssueTwice(t *testing.T) {
 
 	logs := &logLines{}
 	r := requestReconciler(now)
-	r.Client = staleRequest{Client: controller, kr: stale}
+	r.Client = staleRequest{Client: pkiClient, kr: stale}
 	if result, err := r.Reconcile(logs.into(t.Context()), requestFor(kr)); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
 		t.Fatalf("a pass on a stale request returned %+v, %v, want a requeue after %s and no error", result, err, consistency.Stale)
 	}
@@ -611,7 +611,7 @@ func TestADeadlineDeletesOnlyTheRequestItRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := requestReconciler(clocktesting.NewFakePassiveClock(stale.CreationTimestamp.Add(10 * time.Minute)))
-	r.Client = staleRequest{Client: controller, kr: stale}
+	r.Client = staleRequest{Client: pkiClient, kr: stale}
 	reconcileRequest(t, r, stale)
 
 	again := &lodiav1alpha1.KubeconfigRequest{
@@ -725,7 +725,7 @@ func startRequests(t *testing.T, namespaces ...string) *waitedReads {
 		options.DefaultNamespaces[namespace] = cache.Config{}
 	}
 	options.ReaderFailOnMissingInformer = true
-	mgr, err := ctrl.NewManager(controllerCfg, ctrl.Options{
+	mgr, err := ctrl.NewManager(pkiCfg, ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
@@ -866,7 +866,7 @@ func (l *logLines) expect(t *testing.T, message string, keysAndValues ...string)
 }
 
 func requestReconciler(clock *clocktesting.FakePassiveClock) *pki.KubeconfigRequestReconciler {
-	return &pki.KubeconfigRequestReconciler{Client: controller, Reader: apiReader, Clock: clock}
+	return &pki.KubeconfigRequestReconciler{Client: pkiClient, Reader: pkiReader, Clock: clock}
 }
 
 func requestFor(kr *lodiav1alpha1.KubeconfigRequest) ctrl.Request {
@@ -1142,7 +1142,7 @@ func TestATransientErrorAnswersNothing(t *testing.T) {
 		t.Run(read, func(t *testing.T) {
 			kr := kubeconfigRequest(t, cp, p256(t))
 			r := requestReconciler(clocktesting.NewFakePassiveClock(kr.CreationTimestamp.Time))
-			r.Client, r.Reader = failingClient{Client: controller, read: read}, failingGet{Reader: apiReader, read: read}
+			r.Client, r.Reader = failingClient{Client: pkiClient, read: read}, failingGet{Reader: pkiReader, read: read}
 			if _, err := r.Reconcile(t.Context(), requestFor(kr)); err == nil || err.Error() != "the API server is down" {
 				t.Fatalf("a pass whose read failed returned %v, want the read's error", err)
 			}
@@ -1153,7 +1153,7 @@ func TestATransientErrorAnswersNothing(t *testing.T) {
 	}
 	kr := kubeconfigRequest(t, cp, p256(t))
 	r := requestReconciler(clocktesting.NewFakePassiveClock(kr.CreationTimestamp.Time))
-	r.Client = failingStatus{Client: controller}
+	r.Client = failingStatus{Client: pkiClient}
 	logs := &logLines{}
 	if _, err := r.Reconcile(logs.into(t.Context()), requestFor(kr)); !apierrors.IsTooManyRequests(err) || strings.Contains(err.Error(), "credential-id") {
 		t.Fatalf("a pass whose status write was refused returned %v, want the refusal, naming no credential-id", err)
@@ -1165,7 +1165,7 @@ func TestATransientErrorAnswersNothing(t *testing.T) {
 	for _, after := range []error{errors.New("the connection broke before the API server answered"), apierrors.NewTimeoutError("the API server did not answer in time", 0), apierrors.NewInternalError(errors.New("etcdserver: request timed out"))} {
 		stored := kubeconfigRequest(t, cp, p256(t))
 		r = requestReconciler(clocktesting.NewFakePassiveClock(stored.CreationTimestamp.Time))
-		r.Client = failingStatus{Client: controller, stored: after}
+		r.Client = failingStatus{Client: pkiClient, stored: after}
 		logs = &logLines{}
 		_, err := r.Reconcile(logs.into(t.Context()), requestFor(stored))
 		cert, _ := issued(t, freshRequest(t, stored))
@@ -1177,7 +1177,7 @@ func TestATransientErrorAnswersNothing(t *testing.T) {
 
 	waiting := kubeconfigRequestFor(t, cp.Namespace, "absent", p256(t))
 	r = requestReconciler(clocktesting.NewFakePassiveClock(waiting.CreationTimestamp.Time))
-	r.Client = failingStatus{Client: controller}
+	r.Client = failingStatus{Client: pkiClient}
 	if result, err := r.Reconcile(t.Context(), requestFor(waiting)); err == nil || result != (ctrl.Result{}) {
 		t.Errorf("a wait whose status write failed returned %+v and %v, want no requeue and the error", result, err)
 	}

@@ -16,7 +16,6 @@ import (
 
 	certificatesv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -206,7 +205,7 @@ func predecessorIn(pem []byte, ca *x509.Certificate) bool {
 }
 
 // requestCA decides which request CA the pass writes at its end, and the request beside it.
-func (r *Reconciler) requestCA(t *tenant, s *corev1.Secret, stored *certs.Certificate) error {
+func (r *Part) requestCA(t *tenant, s *corev1.Secret, stored *certs.Certificate) error {
 	rot := &t.requestRotation
 	if stored != nil {
 		_, timed := s.Data[rotationDistrustTimeKey]
@@ -284,7 +283,7 @@ func (t *tenant) replacedBy(key *corev1.Secret, staged *x509.Certificate) []*x50
 
 // decide finds the object that drives the rotation, or else the oldest that may start one or take it over
 // (docs/decisions/rotations-run-from-secrets.md).
-func (r *Reconciler) decide(ctx context.Context, t *tenant, rot *rotation, objects []lodiav1alpha1.CredentialRotation) error {
+func (r *Part) decide(ctx context.Context, t *tenant, rot *rotation, objects []lodiav1alpha1.CredentialRotation) error {
 	rot.objects = of(objects, rot.credential)
 	candidate := func(o lodiav1alpha1.CredentialRotation) bool { return t.candidate(rot, o) }
 	if t.findDriver(rot); rot.driver != nil || !slices.ContainsFunc(rot.objects, candidate) {
@@ -364,7 +363,7 @@ func (t *tenant) readStaged(s *corev1.Secret) (*certs.Certificate, *certs.Certif
 // clientCA writes <cp>-cakey-client, and returns the client CA that the rest of the pass issues under: c, or the staged one that takes its place
 // (docs/decisions/staged-credential-rotation.md).
 // A promotion that a pass before left half done is finished first.
-func (r *Reconciler) clientCA(ctx context.Context, t *tenant, name string, key *corev1.Secret, c *certs.Certificate) (*certs.Certificate, error) {
+func (r *Part) clientCA(ctx context.Context, t *tenant, name string, key *corev1.Secret, c *certs.Certificate) (*certs.Certificate, error) {
 	rot := &t.clientRotation
 	var content map[string][]byte
 	if c != nil && t.now.Before(c.Cert.NotAfter) {
@@ -376,7 +375,7 @@ func (r *Reconciler) clientCA(ctx context.Context, t *tenant, name string, key *
 		trusted, _ := certs.ParseCerts(data(bundle, lodiav1alpha1.CACertKey))
 		if slices.ContainsFunc(trusted, staged.Cert.Equal) && slices.ContainsFunc(trusted, rot.stagedSigner.Cert.Equal) {
 			// One second more, since the API server keeps that time to the second.
-			rot.promotion = appliedAt(bundle).Add(time.Second + r.SignerPropagation)
+			rot.promotion = t.appliedAt(bundle).Add(time.Second + r.SignerPropagation)
 		}
 		var err error
 		switch {
@@ -392,8 +391,6 @@ func (r *Reconciler) clientCA(ctx context.Context, t *tenant, name string, key *
 			rot.promoting, rot.replaced, c, held = true, t.replacedBy(key, staged.Cert), staged, rot.next
 		case !rot.promotion.IsZero():
 			t.wakeAt(rot.promotion)
-		default:
-			t.wakeAt(t.now.Add(r.SignerPropagation))
 		}
 		// Only now, since what it holds of the old CA has been read.
 		if rot.promoting && key != nil && !overwritable(key) && r.remove(ctx, t, key) {
@@ -442,7 +439,7 @@ func (r *Reconciler) clientCA(ctx context.Context, t *tenant, name string, key *
 
 // trustStaged adds the staged client CA and its signer to the bundle as it is stored, where the client CA cannot sign and nothing else writes the bundle
 // (docs/decisions/lost-keys-are-put-back.md).
-func (r *Reconciler) trustStaged(ctx context.Context, t *tenant) error {
+func (r *Part) trustStaged(ctx context.Context, t *tenant) error {
 	rot := &t.clientRotation
 	stored := t.existing[t.secret(lodiav1alpha1.ClientCASecret)]
 	kept, _ := certs.ParseCerts(data(stored, lodiav1alpha1.CACertKey))
@@ -492,7 +489,7 @@ func (t *tenant) drained(ca *x509.Certificate) (time.Time, bool) {
 		if err != nil || len(leaf) != 1 || certs.Verify(leaf[0], ca, t.now) != nil {
 			return time.Time{}, false
 		}
-		end = later(end, appliedAt(s).Add(time.Second+contract.KubeconfigDrain))
+		end = later(end, t.appliedAt(s).Add(time.Second+contract.KubeconfigDrain))
 	}
 	return end, true
 }
@@ -513,7 +510,7 @@ func earlier(a, b time.Time) time.Time {
 
 // certify gives the old kubelet signers certificates of the new client CA, so that what they signed goes on.
 // These are short, since nothing could end them sooner (docs/decisions/staged-credential-rotation.md).
-func (r *Reconciler) certify(t *tenant, bundle *corev1.Secret) ([]*x509.Certificate, error) {
+func (r *Part) certify(t *tenant, bundle *corev1.Secret) ([]*x509.Certificate, error) {
 	stored := t.existing[t.secret(lodiav1alpha1.KubeletSignerSecret)]
 	var signers []*x509.Certificate
 	for _, pem := range [][]byte{data(stored, lodiav1alpha1.TLSCertKey), data(stored, replacedKey), data(bundle, lodiav1alpha1.CACertKey)} {
@@ -538,7 +535,7 @@ func (r *Reconciler) certify(t *tenant, bundle *corev1.Secret) ([]*x509.Certific
 
 // promote deletes the staged Secrets, a signer of the old CA that still waits among them.
 // After a failed write it deletes nothing (remove), and the next pass finishes the promotion.
-func (r *Reconciler) promote(ctx context.Context, t *tenant) {
+func (r *Part) promote(ctx context.Context, t *tenant) {
 	for _, name := range []string{t.name(clientCANext), t.name(kubeletSignerNext)} {
 		if r.remove(ctx, t, t.existing[name]) {
 			delete(t.existing, name)
@@ -547,7 +544,7 @@ func (r *Reconciler) promote(ctx context.Context, t *tenant) {
 }
 
 // stagedCA writes <cp>-cakey-client-next, for the next pass to trust.
-func (r *Reconciler) stagedCA(ctx context.Context, t *tenant) error {
+func (r *Part) stagedCA(ctx context.Context, t *tenant) error {
 	rot := &t.clientRotation
 	name := t.name(clientCANext)
 	s := t.existing[name]
@@ -645,7 +642,7 @@ func waiting(reason, message string, o *lodiav1alpha1.CredentialRotation) rotati
 	}
 }
 
-func (r *Reconciler) reportRotations(ctx context.Context, t *tenant) error {
+func (r *Part) reportRotations(ctx context.Context, t *tenant) error {
 	var errs []error
 	for _, rot := range t.rotations() {
 		errs = append(errs, r.reportRotation(ctx, t, rot))
@@ -653,7 +650,7 @@ func (r *Reconciler) reportRotations(ctx context.Context, t *tenant) error {
 	return errors.Join(errs...)
 }
 
-func (r *Reconciler) reportRotation(ctx context.Context, t *tenant, rot *rotation) error {
+func (r *Part) reportRotation(ctx context.Context, t *tenant, rot *rotation) error {
 	left := t.rotated(rot)
 	what, carriers := t.carriers(rot)
 	requests := rot.credential == lodiav1alpha1.RotationCredentialKubeconfigRequestCA
@@ -734,8 +731,8 @@ func (r *Reconciler) reportRotation(ctx context.Context, t *tenant, rot *rotatio
 	return errors.Join(errs...)
 }
 
-// mark leaves o with the resourceVersion of its write, under which the status is written next.
-func (r *Reconciler) mark(ctx context.Context, o *lodiav1alpha1.CredentialRotation) error {
+// mark leaves o as its write left it, which the cache may not show yet when the status is written next.
+func (r *Part) mark(ctx context.Context, o *lodiav1alpha1.CredentialRotation) error {
 	if marked(o) {
 		return nil
 	}
@@ -921,10 +918,10 @@ func (t *tenant) rotationEnd(bundle *corev1.Secret) string {
 	return "the rotation ends once every API server has restarted for the bundle's time " + bundle.Annotations[lodiav1alpha1.ClientTrustReductionTimeAnnotation] + " and Tenant has found the tenant's " + metav1.NamespaceSystem + "/extension-apiserver-authentication holding the bundle alone; until then status.addons.clientTrustReductionTime of ControlPlane " + t.cp.Name + " is another time, and its AccessReady and Reachable say what the tenant refuses or does not answer"
 }
 
-func (r *Reconciler) applyRotation(ctx context.Context, o *lodiav1alpha1.CredentialRotation, status rotationStatus) error {
+func (r *Part) applyRotation(ctx context.Context, o *lodiav1alpha1.CredentialRotation, status rotationStatus) error {
 	c := status.ready
 	c.Type, c.ObservedGeneration, c.LastTransitionTime = lodiav1alpha1.ConditionReady, o.Generation, metav1.NewTime(r.Clock.Now())
-	w := statuswrite.Writer{Client: r.Client, Manager: fieldManager, Events: r.Events}
+	w := statuswrite.Writer{Client: r.Client, Manager: r.Manager, Events: r.Events}
 	if _, err := statuswrite.Write(ctx, w, o, func(next *lodiav1alpha1.CredentialRotation) {
 		next.Status.StartTime, next.Status.DistrustTime, next.Status.CompletionTime = status.start, status.distrust, status.completion
 		meta.SetStatusCondition(&next.Status.Conditions, c)
@@ -934,8 +931,8 @@ func (r *Reconciler) applyRotation(ctx context.Context, o *lodiav1alpha1.Credent
 	return nil
 }
 
-// waitRotations is for a pass that returns before it acts on the rotations.
-func (r *Reconciler) waitRotations(ctx context.Context, cp *lodiav1alpha1.ControlPlane, objects []lodiav1alpha1.CredentialRotation, reason, message string) error {
+// waitRotations is for a pass that does not act on the rotations.
+func (r *Part) waitRotations(ctx context.Context, cp *lodiav1alpha1.ControlPlane, objects []lodiav1alpha1.CredentialRotation, reason, message string) error {
 	var errs []error
 	for i := range objects {
 		if o := &objects[i]; !final(o, cp) {
@@ -945,20 +942,18 @@ func (r *Reconciler) waitRotations(ctx context.Context, cp *lodiav1alpha1.Contro
 	return errors.Join(errs...)
 }
 
-func (r *Reconciler) controlPlaneGone(ctx context.Context, key types.NamespacedName) error {
+// Untold are the rotations of a ControlPlane that the cache lacks, but for those that have been told so.
+func (r *Part) Untold(ctx context.Context, key client.ObjectKey) ([]lodiav1alpha1.CredentialRotation, error) {
 	objects, err := rotationsIn(ctx, r.Client, key.Namespace, key.Name)
-	objects = slices.DeleteFunc(objects, func(o lodiav1alpha1.CredentialRotation) bool {
+	return slices.DeleteFunc(objects, func(o lodiav1alpha1.CredentialRotation) bool {
 		ready := meta.FindStatusCondition(o.Status.Conditions, lodiav1alpha1.ConditionReady)
 		return final(&o, nil) || ready != nil && ready.Reason == lodiav1alpha1.ReasonControlPlaneNotFound
-	})
-	if err != nil || len(objects) == 0 {
-		return err
-	}
-	// The cache may be behind, and the reason freezes an object's spec until PKI writes another.
-	if err := r.Reader.Get(ctx, key, &lodiav1alpha1.ControlPlane{}); !apierrors.IsNotFound(err) {
-		return err
-	}
-	return r.waitRotations(ctx, nil, objects, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane "+key.Name+" in this namespace")
+	}), err
+}
+
+// Tell is only for a ControlPlane that the API server lacks, too: the reason freezes an object's spec until PKI writes another.
+func (r *Part) Tell(ctx context.Context, key client.ObjectKey, untold []lodiav1alpha1.CredentialRotation) error {
+	return r.waitRotations(ctx, nil, untold, lodiav1alpha1.ReasonControlPlaneNotFound, "no ControlPlane "+key.Name+" in this namespace")
 }
 
 func (t *tenant) rotationNote() string {

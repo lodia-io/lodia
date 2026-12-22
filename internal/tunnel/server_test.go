@@ -352,8 +352,7 @@ func TestTheSessionCapCountsOnlyFinishedHandshakes(t *testing.T) {
 }
 
 func TestAFailedUpstreamDialClosesTheSession(t *testing.T) {
-	refused := freeAddr(t)
-	f := startServer(t, func(s *Server) { s.Upstream = refused })
+	f := startServer(t, func(s *Server) { s.Upstream = refusing })
 	c, err := dialTLS(t, f.Listen, f.config())
 	if err != nil {
 		t.Fatal(err)

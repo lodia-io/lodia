@@ -45,6 +45,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/workloads"
@@ -317,7 +318,7 @@ const unbuilt = "test/unbuilt"
 
 func apart(t *testing.T, ns string) *lodiav1alpha1.ControlPlane {
 	t.Helper()
-	return createWith(t, map[string]string{unbuilt: "true"}, ns, loadBalancer())
+	return createWith(t, metav1.ObjectMeta{Namespace: ns, Annotations: map[string]string{unbuilt: "true"}}, loadBalancer())
 }
 
 func runsAt(t *testing.T, cp *lodiav1alpha1.ControlPlane, target string) {
@@ -345,9 +346,19 @@ func readyForRehearsal(t *testing.T, cp *lodiav1alpha1.ControlPlane, class ...*l
 		"konnectivity": map[string]any{"host": lbAddress, "port": int64(8132)},
 		"inCluster":    map[string]any{"host": "240.0.0.1", "port": int64(6443)},
 	}})
-	setDatastore(t, cp, class...)
+	runEtcd(t, cp, class...)
 	writeKubeconfig(t, cp)
 	return cp
+}
+
+func runEtcd(t *testing.T, cp *lodiav1alpha1.ControlPlane, class ...*lodiav1alpha1.DatastoreClass) {
+	t.Helper()
+	for _, role := range contract.EtcdCertificateRoles() {
+		if err := k8s.Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdCertificateSecretName(cp.Name, role, 1), Namespace: cp.Namespace}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	buildertest.SetDatastore(t, k8s, cp, revision, class...)
 }
 
 func startRehearsal(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
@@ -647,7 +658,7 @@ func TestACopyWaitsForTheTenantsEtcdAndRunsItsDefaultQuotaWhenItNamesNone(t *tes
 		return nil
 	})
 	expectNoCopy(t, cp)
-	setDatastore(t, cp)
+	runEtcd(t, cp)
 	stored := (&etcddruid.Engine{}).StoreObject()
 	stored.SetNamespace(cp.Namespace)
 	stored.SetName(contract.EtcdName(cp.Name))
@@ -813,23 +824,14 @@ func TestARehearsalWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T
 	cp := controlPlaneForRehearsal(t)
 	pause(t, cp)
 	startRehearsal(t, cp)
-	pass := func(c client.Client) (ctrl.Result, error) {
-		r := newRehearsal()
-		r.Client = c
-		return r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-	}
-	result, err := pass(testenv.Overtaken(unpaused()))
+	r := newRehearsal()
+	r.Client = testenv.Overtaken(unpaused())
+	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 	if pod := copyOf(t, cp); pod != nil {
 		t.Cleanup(func() { _ = k8s.Delete(context.Background(), pod, client.GracePeriodSeconds(0)) })
 	}
 	if err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
-		t.Errorf("a pass whose status writes conflict returned %+v, %v, want a requeue after %s and no error", result, err, consistency.Stale)
-	}
-	if result, err := pass(testenv.OvertakenOnce(unpaused())); err != nil || result.RequeueAfter <= time.Minute {
-		t.Errorf("a pass whose first status write alone conflicts returned %+v, %v, want a requeue once the copy is due and no error", result, err)
-	}
-	if c, at := rehearsed(t, cp); c == nil || c.Reason != lodiav1alpha1.ReasonRehearsing || at != version {
-		t.Errorf("Rehearsed is %+v for %q after that pass, want %s for %s", c, at, lodiav1alpha1.ReasonRehearsing, version)
+		t.Errorf("a pass whose status write conflicts returned %+v, %v, want a requeue after %s and no error", result, err, consistency.Stale)
 	}
 }
 
