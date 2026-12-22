@@ -2,7 +2,7 @@
 
 Lodia is an open-source operator for hosted Kubernetes control planes.
 It runs each cluster's API server, controller manager, scheduler and etcd as pods on one management cluster, from one `ControlPlane` object, and worker nodes anywhere join with `kubeadm`.
-The fact that frames everything: **controllers never call each other** — each one reads `spec`, writes its own condition in `status`, and waits only on the conditions it cannot work without.
+The fact that frames everything: **controllers never call each other** — each one reads `spec`, writes its own conditions in `status`, and waits only on the conditions it cannot work without.
 
 ## Where truth lives
 

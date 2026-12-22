@@ -863,7 +863,7 @@ func taskMeta(backup *lodiav1alpha1.Backup, source *lodiav1alpha1.ControlPlane, 
 }
 
 // writeKeys copies the source's encryption keys after the copy of its data.
-// PKI keeps every key that it ever wrote there, so they open all that the copy holds.
+// The builder keeps every key that it ever wrote there, so they open all that the copy holds.
 func (r *BackupReconciler) writeKeys(ctx context.Context, backup *lodiav1alpha1.Backup, source *lodiav1alpha1.ControlPlane) (string, string, error) {
 	name := lodiav1alpha1.BackupEncryptionConfigSecretName(backup.Name)
 	existing := &metav1.PartialObjectMetadata{}

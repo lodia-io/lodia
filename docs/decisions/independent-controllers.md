@@ -4,7 +4,8 @@ Decided 2026-10-25.
 
 ## Decision
 
-- **One operator runs three controllers, and each of them watches `ControlPlane`:** [the builder](one-controller-builds-a-control-plane.md), Tenant and Health ([what each looks after](../concepts/controllers.md)).
+- **One operator runs three controllers over a `ControlPlane`:** [the builder](one-controller-builds-a-control-plane.md), Tenant and Health ([what each looks after](../concepts/controllers.md)).
+  Rehearsals, backups, credentials and samples have reconcilers of their own.
 - **A controller never calls another and never writes another's objects.**
   It reads `spec`, what the others report in `status`, and objects whose names they share.
   It writes its own with server-side apply, under its own field manager.
@@ -23,7 +24,6 @@ Decided 2026-10-25.
 
 - Each controller has a queue of its own, so a failure stays where it happened: a tenant whose API does not answer delays no renewal of a certificate.
 - Conditions are how Kubernetes says that a part is done, and a platform watches them anyway.
-- `managedFields` show who wrote what.
 
 ## Rejected
 

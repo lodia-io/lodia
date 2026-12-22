@@ -71,7 +71,7 @@ type Reconciler struct {
 	Events      events.EventRecorder
 	Clock       clock.PassiveClock
 	ApplyPeriod time.Duration
-	// SignerPropagation is how long a change of the client CA bundle may take to reach every API server, as for PKI.
+	// SignerPropagation is how long a change of the client CA bundle may take to reach every API server, as pki.Part has it.
 	SignerPropagation time.Duration
 	ExecImage         string
 	// Revision is the running operator's.
@@ -528,7 +528,7 @@ func keptApart(obj *corev1.Secret, cp *lodiav1alpha1.ControlPlane) string {
 	if ref := ownership.ControlledElsewhere(obj, cp); ref != nil {
 		return fmt.Sprintf("Secret %s is kept by %s %s with UID %s", obj.Name, ref.Kind, ref.Name, ref.UID)
 	}
-	// It is not PKI's until PKI has adopted it, and a restored ControlPlane adopts none.
+	// It is not the builder's until the builder has adopted it, and a restored ControlPlane adopts none.
 	if !metav1.IsControlledBy(obj, cp) {
 		return fmt.Sprintf("Secret %s is not controlled by this ControlPlane", obj.Name)
 	}

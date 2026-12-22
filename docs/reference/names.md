@@ -82,6 +82,6 @@ Leave these alone, and do not copy them to another object:
 | a `CredentialRotation` | `lodia.io/decided-uid` |
 | a `ComponentCredential` | the finalizer `lodia.io/component-credential` |
 | the Job that rehearses a restore, `backup-<UID>` of a `Backup` and `<cluster>-rehearsal-<minute>` of a cluster | `lodia.io/rehearsal-answer`, `lodia.io/rehearsal-answered`, `lodia.io/rehearsal-words`, `lodia.io/rehearsal-resumed`, and of a cluster's also `lodia.io/rehearsal-place`, `lodia.io/rehearsal-template`, `lodia.io/rehearsal-marked`, `lodia.io/rehearsal-revision`, `lodia.io/rehearsal-credentials` |
-| an `Etcd` and its volumes | `lodia.io/datastore-class`, `lodia.io/datastore-class-generation`, `lodia.io/datastore-class-uid`, `lodia.io/etcd-formed`, `lodia.io/etcd-reconcile-requested` |
+| an `Etcd` and its volumes | `lodia.io/datastore-class`, `lodia.io/datastore-class-generation`, `lodia.io/datastore-class-uid`, `lodia.io/etcd-formed`, `lodia.io/etcd-reconcile-requested`, `lodia.io/operator-revision` |
 | Deployments and their pods | `lodia.io/operator-revision`, `lodia.io/member-restore-detection-time`, `lodia.io/client-trust-reduction-time` |
 | Secrets | `lodia.io/client-trust-reduction-time`, `lodia.io/token-renewal-time` |

@@ -35,7 +35,7 @@ Decided 2026-12-18.
 ## Rejected
 
 - **A certificate for each component:** the API server checks only its chain, until it expires ([x509.go](https://github.com/kubernetes/apiserver/blob/v0.37.4/pkg/authentication/request/x509/x509.go#L191-L214)), so one without Lodia's binding could not be ended.
-- **PKI signs tokens itself:** it would copy the claims that the API server writes ([claims.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/serviceaccount/claims.go#L76-L140)) and checks ([claims.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/serviceaccount/claims.go#L154-L327)).
+- **Lodia signs tokens itself:** it would copy the claims that the API server writes ([claims.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/serviceaccount/claims.go#L76-L140)) and checks ([claims.go](https://github.com/kubernetes/kubernetes/blob/v1.38.0/pkg/serviceaccount/claims.go#L154-L327)).
 - **The tenant trusts the management cluster's issuer:** Cluster API reaches a cluster only through its kubeconfig Secret ([cluster_accessor_client.go](https://github.com/kubernetes-sigs/cluster-api/blob/v1.15.0/controllers/clustercache/cluster_accessor_client.go#L125-L135)), and the tenant would need the management cluster's keys.
 - **`KubeconfigRequest` for components:** a day at most, and no way to end one.
 - **An admission policy on the kind:** RBAC and the name do it.

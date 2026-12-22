@@ -105,7 +105,7 @@ func TestReadyTrueTakesTheFirstRefusalAmongItsInputs(t *testing.T) {
 	}
 }
 
-// Ready keeps the first input's status and reason and ends its message with every other input in trouble, so a restore whose Backup was replaced names DatastoreReady's RestoreFailed beside PKI's wait.
+// Ready keeps the first input's status and reason and ends its message with every other input in trouble, so a restore whose Backup was replaced names DatastoreReady's RestoreFailed beside CertificatesReady's wait.
 func TestReadyNamesEveryOtherInputInTrouble(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Generation: 3}}
 	for _, conditionType := range readiness(cp) {

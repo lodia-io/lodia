@@ -230,7 +230,7 @@ func withEtcd(rollouts map[string]workloads.Rollout, etcd *datastore.Rollout) ma
 	return out
 }
 
-// found is what the parts of a pass found, and for a tenant that is being deleted the Datastore's part alone.
+// found is what the parts of a pass found, and for a tenant that is being deleted the datastore's part alone.
 type found struct {
 	writes    *objectwrite.Pass
 	exposed   *workloads.Exposed

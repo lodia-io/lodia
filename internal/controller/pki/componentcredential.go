@@ -290,7 +290,7 @@ func accessReady(cp *lodiav1alpha1.ControlPlane) bool {
 	return c != nil && c.Status == metav1.ConditionTrue
 }
 
-// input is a Secret of PKI's that this ControlPlane controls, nil if there is none.
+// input is a Secret of the builder's that this ControlPlane controls, nil if there is none.
 func (r *ComponentCredentialReconciler) input(ctx context.Context, cp *lodiav1alpha1.ControlPlane, name string) (*corev1.Secret, error) {
 	key := client.ObjectKey{Namespace: cp.Namespace, Name: name}
 	s := &corev1.Secret{}

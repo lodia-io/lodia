@@ -15,7 +15,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
 
-// EtcdCertificateRole is a Secret of one generation of etcd certificates, which PKI writes and the builder names in the Etcd.
+// EtcdCertificateRole is a Secret of one generation of etcd certificates, which the builder writes, and names in the Etcd.
 type EtcdCertificateRole string
 
 const (
@@ -26,7 +26,7 @@ const (
 	EtcdBackupRestoreRole EtcdCertificateRole = "backup-restore"
 )
 
-// ClientCAKeySecret is the client CA with its key, a kubernetes.io/tls Secret that PKI writes.
+// ClientCAKeySecret is the client CA with its key, a kubernetes.io/tls Secret that the builder writes.
 // Tenant signs with it where the tenant forbids lodia:operator (docs/decisions/no-system-masters.md).
 const ClientCAKeySecret lodiav1alpha1.Secret = "cakey-client"
 
@@ -78,7 +78,7 @@ const (
 )
 
 // Lodia's own user in every tenant, the group of the administrators' kubeconfigs and that of the API servers' certificate for the kubelets.
-// PKI puts them into certificates, and Tenant binds them (docs/decisions/no-system-masters.md).
+// Lodia puts them into certificates, and Tenant binds them (docs/decisions/no-system-masters.md).
 const (
 	OperatorUser          = "lodia:operator"
 	ClusterAdminsGroup    = "lodia:cluster-admins"
@@ -125,9 +125,9 @@ const (
 // ClockSkew is how far the operator's clock may be from the API server's, which gives a creationTimestamp.
 const ClockSkew = time.Minute
 
-// KubeconfigDrain is how long a client of Lodia's own may go on with a kubeconfig that PKI has replaced.
-// PKI keeps a replaced client CA that long after it last wrote one.
-// A mounted kubeconfig is taken up within PKI's SignerPropagation, and five minutes more until client-go reloads it.
+// KubeconfigDrain is how long a client of Lodia's own may go on with a kubeconfig that the builder has replaced.
+// The builder keeps a replaced client CA that long after it last wrote one.
+// A mounted kubeconfig is taken up within its SignerPropagation, and five minutes more until client-go reloads it.
 // A rehearsal builds its clients once, so the rehearsal ends its copy after this time.
 const KubeconfigDrain = 15 * time.Minute
 
