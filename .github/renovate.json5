@@ -2,6 +2,7 @@
   extends: ["config:recommended", "schedule:weekly"],
   ignorePresets: [":ignoreModulesAndTests"],
   postUpdateOptions: ["gomodTidyAll"],
+  rebaseWhen: "conflicted",
   customManagers: [
     {
       customType: "regex",
