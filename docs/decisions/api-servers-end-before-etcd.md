@@ -16,7 +16,7 @@ Decided 2026-12-21.
 5. Lodia's finalizer goes from the copy of the class's credentials, and then from the `ControlPlane`.
 
 - **The two minutes hold back the `Etcd` alone.**
-  Each process of Lodia counts them from its first pass that acts on the deletion, so a pause does not use them up.
+  Each process of Lodia counts them from its first pass that acts on the deletion: a pause before that pass does not use them up, and a later one does.
 - **Nothing waits for an API server that cannot end:** while no member of etcd is ready, or once somebody else deletes the `Etcd`.
 - **A refusal to scale or to delete a Service is told in `DatastoreReady`, and is no error of the pass.**
   Beside an error a pass sets no time to come back, and the back-off would stretch the two minutes.

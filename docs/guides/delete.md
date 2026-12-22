@@ -68,9 +68,10 @@ The message of `Ready` says what it waits for.
 - **A paused cluster** is not deleted until you set `spec.paused: false`.
 - **The bucket refuses**, because of its credentials, its permissions or an object lock.
   Mend that, or annotate the cluster with `lodia.io/keep-snapshots=true`, and the deletion goes on within a minute.
-- **A pod on a lost node** does not end.
-  One of the API server holds the deletion for two minutes at most.
-  For any other, delete it with `--grace-period=0 --force` once the node is really gone.
+- **A pod on a lost node** stays `Terminating`: `kubectl -n team-a get pods -o wide` shows it with its node.
+  Once that node is really gone, delete the pod with `--grace-period=0 --force`.
+  In an ordinary deletion this is the pod that the message names, while one of the API server holds it up for two minutes at most.
+  With `--cascade=foreground` it is every such pod of the cluster, the API server's too, and with the namespace every one in it, named or not.
 - **A `ComponentCredential`** goes once the cluster's API takes the deletion of its ServiceAccount and its binding, or the cluster is gone.
 
 Never remove the finalizer `lodia.io/datastore` yourself.
