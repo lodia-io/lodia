@@ -5,14 +5,15 @@ Decided 2026-12-21.
 ## Decision
 
 - **PKI, the Datastore, the rehearsal of backups, Workloads, rehearsal, Tenant, Health and Health's nodes each read their `ControlPlane` through a copy of their own.**
-  A pass makes the copy right after the cached read, and works on it alone, its checks and its writes of `status` included.
+  A pass makes the copy right after the cached read, and decides by it alone, its checks included.
+  Only what it writes of `status` goes over the whole object, as it was read.
   The copy holds the metadata that a pass reads, the whole spec, and of `status` only what the controller reads.
   Tenant's also holds `components.apiServer.memberRestoreDetectionTime`, which only wakes it.
   A field that the copy forgets reads as its zero value, so a test that sets it fails, not a tenant.
 - **Its watch wakes it for an update only where two copies differ once cleared.**
   Clearing takes out the `resourceVersion`, the `creationTimestamp`, every finalizer but the Datastore's own in its copy, and each condition's message and `lastTransitionTime`.
   It also takes out a field whose change alone cannot change what the pass does.
-  Such is an own field that the next pass only writes back, or compares to skip a write, and in rehearsal `status.memberRestore`.
+  Such is an own field that the next pass only writes back, and in rehearsal `status.memberRestore`.
   An own field that decides the next pass wakes it, even where that pass then does nothing new: that costs less than a guard no test can hold.
 - **An update that keeps the `resourceVersion` wakes these watches:** it is the cache's resync, every 10 hours ([controller-runtime](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/cache/cache.go#L94-L128)).
 - The `KubeconfigRequest`s that name a `ControlPlane`, and the Backup reconciler, read it through such a copy too, and filter the watch that maps it by that copy.
