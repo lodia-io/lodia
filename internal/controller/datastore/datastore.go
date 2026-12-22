@@ -898,17 +898,18 @@ func (r *Part) copyCredentials(ctx context.Context, p *pass, class *lodiav1alpha
 		}
 	}
 	results, failed := p.apply(ctx, copied)
-	if results[0].Refused != nil || results[0].Owner != nil {
+	if failed != nil {
+		return nil, failed
+	}
+	if !results[0].Applied {
 		return unwritten, nil
 	}
 	if written, ok := results[0].Stored.(*metav1.PartialObjectMetadata); ok {
 		p.know(written)
 	}
-	if failed == nil {
-		look.moved = false
-		p.memory.credentials = look
-	}
-	return nil, failed
+	look.moved = false
+	p.memory.credentials = look
+	return nil, nil
 }
 
 // know adds what the cache does not list to the Secrets that missingSecrets goes by.
