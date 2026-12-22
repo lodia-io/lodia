@@ -95,8 +95,9 @@ func acceptsStoppedIssuer(t *testing.T, r *workloads.Reconciler, cp *lodiav1alph
 		t.Helper()
 		fresh := get(t, cp)
 		patch := client.MergeFrom(fresh.DeepCopy())
-		others := slices.DeleteFunc(fresh.Status.ServiceAccount.Issuers, func(e lodiav1alpha1.ServiceAccountIssuer) bool { return e.URL == issuer })
-		fresh.Status.ServiceAccount.Issuers = append(others, lodiav1alpha1.ServiceAccountIssuer{URL: issuer, StoppedSigningTime: &metav1.Time{Time: at}})
+		accepted := &fresh.Status.ServiceAccount
+		accepted.Issuers = slices.DeleteFunc(accepted.Issuers, func(e lodiav1alpha1.ServiceAccountIssuer) bool { return e.URL == issuer })
+		accepted.Issuers = append(accepted.Issuers, lodiav1alpha1.ServiceAccountIssuer{URL: issuer, StoppedSigningTime: &metav1.Time{Time: at}})
 		if err := k8s.Status().Patch(t.Context(), fresh, patch, client.FieldOwner(workloads.FieldManager)); err != nil {
 			t.Fatal(err)
 		}
