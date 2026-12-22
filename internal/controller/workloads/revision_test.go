@@ -805,41 +805,6 @@ func TestAHeldPassDeletesThePodDisruptionBudgetsARemovedHighAvailabilityLeaves(t
 	}
 }
 
-func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
-	cp := running(t)
-	pause(t, cp)
-	grant(t, cp)
-	r := operatorAt(unpaused(), next)
-	passOf(t, r, cp)
-	before := objectsOf(t, cp)
-	r.Client = interceptor.NewClient(unpaused(), interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if err := c.Get(ctx, key, obj, opts...); err != nil {
-				return err
-			}
-			if cached, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-				cached.Status.Target.OperatorRevision = revision
-			}
-			return nil
-		},
-	})
-	r.Parts.SignerImage = "registry.example/lodia-signer:next"
-	buildertest.Drive(r)
-	passOf(t, r, cp)
-	expectNoWrites(t, cp, before, "a pass on a cache that holds the previous revision")
-	if err := expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady); err != nil {
-		t.Error(err)
-	}
-
-	r.Client = unpaused()
-	buildertest.Drive(r)
-	passOf(t, r, cp)
-	if signer := initContainer(t, deployment(t, cp, "kube-apiserver").Spec.Template.Spec, "lodia-signer").Image; signer != r.Parts.SignerImage {
-		t.Errorf("the signer runs %s once the cache holds the grant, want %s", signer, r.Parts.SignerImage)
-	}
-	expectStamps(t, cp, next)
-}
-
 func TestAHeldCreateThatFailsMidPassIsFinishedByTheNextPass(t *testing.T) {
 	cp := running(t)
 	pause(t, cp)

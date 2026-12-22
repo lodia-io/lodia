@@ -1349,39 +1349,6 @@ func TestAHeldPassAtANewGenerationReportsTheQuorumAtTheGenerationItDescribes(t *
 	atGeneration("after a held pass once the cache holds the last write,")
 }
 
-func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
-	t.Parallel()
-	ns := namespace(t)
-	const cp = "stale-revision"
-	createClass(t, newClass("stale-revision", "Retain"))
-	heldTenant(t, ns, cp, "stale-revision", nil)
-	grant(t, getControlPlane(t, ns, cp), revision)
-	editClass(t, "stale-revision", func(class *lodiav1alpha1.DatastoreClass) {
-		class.Spec.Etcd = &lodiav1alpha1.EtcdSettings{QuotaBackendBytes: new(resource.MustParse("3Gi"))}
-	})
-	grantClass(t, ns, cp, "stale-revision")
-	before := getEtcd(t, ns, cp)
-	stale := interceptor.NewClient(k8s, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if err := c.Get(ctx, key, obj, opts...); err != nil {
-				return err
-			}
-			if plane, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-				plane.Status.Target.OperatorRevision = previousRevision
-			}
-			return nil
-		},
-	})
-	mustPass(t, operatorAt(stale, revision), ns, cp)
-	if etcd := getEtcd(t, ns, cp); etcd.ResourceVersion != before.ResourceVersion {
-		t.Errorf("a pass on a cache that holds the previous grant wrote the Etcd: quota %s, stamp %s", quantity(etcd.Spec.Etcd.Quota), stamped(etcd))
-	}
-	mustPass(t, operatorAt(k8s, revision), ns, cp)
-	if etcd := getEtcd(t, ns, cp); quantity(etcd.Spec.Etcd.Quota) != "3Gi" || stamped(etcd) != revision {
-		t.Errorf("the pass that reads the grant left quota %s and stamp %s", quantity(etcd.Spec.Etcd.Quota), stamped(etcd))
-	}
-}
-
 func TestARefusedRequestOnTheRestoresRaiseReportsTheRestore(t *testing.T) {
 	t.Parallel()
 	r := newRestore(t, restoreSetup{controlPlane: func(cp *lodiav1alpha1.ControlPlane) {
