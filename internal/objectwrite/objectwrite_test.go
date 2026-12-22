@@ -443,6 +443,21 @@ func TestAWriteWithoutAnAnswerIsForgotten(t *testing.T) {
 	expect(t, "the ConfigMap holds", texts(t, cp, "file"), []string{"file x"})
 }
 
+func TestAnApplyThatNamesAnObjectWhichAnotherHasReplacedFailsAndIsNotRefused(t *testing.T) {
+	cp := controlPlane(t)
+	c := started()
+	c.apply(t, cp, file(cp, "file", "a"))
+	render := file(cp, "file", "b")
+	render.UID = stored(t, render).UID
+	c.on["ConfigMap file"] = func() error {
+		return errors.Join(k8s.Delete(t.Context(), file(cp, "file", "")), k8s.Create(t.Context(), file(cp, "file", "c")))
+	}
+	ctx, pass := c.pass(t, cp, false)
+	if result := pass.Apply(ctx, rendered(render)...)[0]; !apierrors.IsInvalid(result.Failed) || result.Refused != nil {
+		t.Errorf("the apply over a ConfigMap that another has replaced failed with %v and was refused with %v, want the API server's Invalid as a failure", result.Failed, result.Refused)
+	}
+}
+
 func TestEveryCopyOfAnObjectHasTheDigestOfItsAnswer(t *testing.T) {
 	cp := controlPlane(t)
 	c := started()

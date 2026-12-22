@@ -92,29 +92,30 @@ func TestTheStatefulSetIsReadLiveOnceForEachRequestThatEtcdDruidHasServed(t *tes
 		}
 		return etcd
 	}
-	at := func(uid types.UID, generation int64) *appsv1.StatefulSet {
+	at := func(uid types.UID, generation, observed int64) *appsv1.StatefulSet {
 		owner := metav1.ObjectMeta{Name: "dev-etcd", UID: uid}
 		return &appsv1.StatefulSet{
 			ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a", Generation: generation, OwnerReferences: []metav1.OwnerReference{druidv1alpha1.GetAsOwnerReference(owner)}},
-			Status:     appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1},
+			Status:     appsv1.StatefulSetStatus{ObservedGeneration: observed, Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1},
 		}
 	}
 	e := &etcddruid.Engine{}
 	for _, c := range []struct {
 		name       string
 		etcd       *druidv1alpha1.Etcd
+		cached     int64
 		read       int
 		rolledOut  bool
 		thenForget bool
 	}{
-		{"a request that is not served", asked("a", "x", false), 0, false, false},
-		{"once it is served", asked("a", "x", true), 1, false, false},
-		{"in the next pass", asked("a", "x", true), 0, true, false},
-		{"the next request, served", asked("a", "y", true), 1, false, false},
-		{"an Etcd made again under the name", asked("b", "y", true), 1, false, true},
-		{"after the ControlPlane was gone", asked("b", "y", true), 1, false, false},
+		{"a request that is not served", asked("a", "x", false), 1, 0, false, false},
+		{"once it is served", asked("a", "x", true), 1, 1, false, false},
+		{"in the next pass", asked("a", "x", true), 2, 0, true, false},
+		{"the next request, served", asked("a", "y", true), 2, 1, false, false},
+		{"an Etcd made again under the name", asked("b", "y", true), 1, 1, false, true},
+		{"after the ControlPlane was gone", asked("b", "y", true), 1, 1, false, false},
 	} {
-		cache, live := holding(t, c.etcd, at(c.etcd.UID, 1)), &counting{Reader: holding(t, at(c.etcd.UID, 2))}
+		cache, live := holding(t, c.etcd, at(c.etcd.UID, c.cached, c.cached)), &counting{Reader: holding(t, at(c.etcd.UID, c.cached+1, c.cached))}
 		store := storeOf(t, e, cache)
 		rollout, err := e.Rollout(t.Context(), cache, live, store)
 		if err != nil {
@@ -132,9 +133,8 @@ func TestTheStatefulSetIsReadLiveOnceForEachRequestThatEtcdDruidHasServed(t *tes
 	if _, err := e.Rollout(t.Context(), holding(t), failing, store); !errors.Is(err, failing.err) {
 		t.Errorf("a live read that fails returned %v, want its error", err)
 	}
-	again := &counting{Reader: holding(t)}
-	if _, err := e.Rollout(t.Context(), holding(t), again, store); err != nil || again.reads != 1 {
-		t.Errorf("after a live read that failed the StatefulSet is read live %d times, %v; want once", again.reads, err)
+	if !e.RolloutDue(store) {
+		t.Error("a live read that failed is not made again")
 	}
 }
 
