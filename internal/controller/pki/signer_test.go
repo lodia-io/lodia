@@ -1528,8 +1528,13 @@ func leaveOneSlot(t *testing.T, cp *lodiav1alpha1.ControlPlane, quota *corev1.Re
 	if err := k8s.Status().Update(ctx, quota); err != nil {
 		t.Fatal(err)
 	}
+	waitForASlot(t, cp)
+}
+
+func waitForASlot(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
 	waitFor(t, 30*time.Second, func() bool {
 		probe := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: cp.Namespace}}
-		return k8s.Create(ctx, probe, client.DryRunAll) == nil
+		return k8s.Create(t.Context(), probe, client.DryRunAll) == nil
 	})
 }
