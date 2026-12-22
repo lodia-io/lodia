@@ -272,6 +272,9 @@ func TestTheDeploymentsGoOnWhileEtcdServesAndWaitWhileItDoesNot(t *testing.T) {
 		}, func(_ *testing.T, b *controlplane.Reconciler) {
 			b.Datastore.Client = unlisted("SecretList")
 		}, apierrors.IsServiceUnavailable, true, metav1.ConditionTrue, "has quorum"},
+		{"Secrets that cannot be listed, while etcd is reported as ready at the generation before", stays, func(_ *testing.T, b *controlplane.Reconciler) {
+			b.Datastore.Client = unlisted("SecretList")
+		}, apierrors.IsServiceUnavailable, false, metav1.ConditionTrue, "has quorum"},
 		{"a Secret that the Etcd mounts is missing", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: contract.EtcdCertificateSecretName(cp.Name, contract.EtcdServerRole, 0), Namespace: cp.Namespace}}
 			if err := k8s.Delete(t.Context(), secret); err != nil {
