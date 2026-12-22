@@ -312,14 +312,14 @@ func TestARestoreIssuesNothingBeforeItsKeys(t *testing.T) {
 		seal(t, cp.Namespace, encryptionConfiguration(t, secretboxKey()))
 		reconcileOnce(t, r, cp)
 		if got, want := len(secretsOf(t, cp)), len(secretTable(cp.Name)); got != want {
-			t.Errorf("the pass after the Backup completed wrote %d Secrets, want %d", got, want)
+			t.Errorf("the run after the Backup completed wrote %d Secrets, want %d", got, want)
 		}
 		expectGenerations(t, cp, 1)
 		expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 		expectCondition(t, cp, lodiav1alpha1.ConditionCAValidityAcceptable, metav1.ConditionTrue, lodiav1alpha1.ReasonValid)
 	})
 
-	t.Run("a generation refused in that pass", func(t *testing.T) {
+	t.Run("a generation refused in that run", func(t *testing.T) {
 		cp := controlPlane(t, "pki-restore-nothing-refused", restoring)
 		publishEndpoint(t, cp)
 		seal(t, cp.Namespace, encryptionConfiguration(t, secretboxKey()))
@@ -564,10 +564,10 @@ func TestATransientErrorReadingTheBackupWritesNothing(t *testing.T) {
 	} {
 		r.Client, r.Reader = down.client, down.reader
 		if _, err := attempt(t, r, cp); err == nil || err.Error() != "the API server is down" {
-			t.Errorf("a pass that cannot read %s returned %v, want the read's error", down.name, err)
+			t.Errorf("a run that cannot read %s returned %v, want the read's error", down.name, err)
 		}
 		if after, afterStatus := resourceVersions(t, cp); !maps.Equal(after, secrets) || afterStatus != status {
-			t.Errorf("a pass that cannot read %s wrote", down.name)
+			t.Errorf("a run that cannot read %s wrote", down.name)
 		}
 	}
 	r.Client, r.Reader = controller, apiReader
@@ -581,10 +581,10 @@ func TestATransientErrorReadingTheBackupWritesNothing(t *testing.T) {
 	secrets, status = resourceVersions(t, cp)
 	r.Client = noBackupReads{controller}
 	if _, err := attempt(t, r, cp); err == nil || err.Error() != "the API server is down" {
-		t.Errorf("a pass that cannot read the Backup after its keys were copied returned %v, want the read's error", err)
+		t.Errorf("a run that cannot read the Backup after its keys were copied returned %v, want the read's error", err)
 	}
 	if after, afterStatus := resourceVersions(t, cp); !maps.Equal(after, secrets) || afterStatus != status {
-		t.Error("a pass that cannot read the Backup after its keys were copied wrote")
+		t.Error("a run that cannot read the Backup after its keys were copied wrote")
 	}
 }
 

@@ -337,7 +337,7 @@ func TestAnUnchangedControlPlaneWritesNothing(t *testing.T) {
 	reconcile(t, r, cp)
 	before, cpBefore := resourceVersions(t, cp)
 	if len(before) != len(secretTable(cp.Name)) {
-		t.Fatalf("%d Secrets after the first pass, want %d", len(before), len(secretTable(cp.Name)))
+		t.Fatalf("%d Secrets after the first run, want %d", len(before), len(secretTable(cp.Name)))
 	}
 	reconcile(t, r, cp)
 	after, cpAfter := resourceVersions(t, cp)
@@ -347,7 +347,7 @@ func TestAnUnchangedControlPlaneWritesNothing(t *testing.T) {
 		}
 	}
 	if len(after) != len(before) {
-		t.Errorf("%d Secrets after the second pass, want %d", len(after), len(before))
+		t.Errorf("%d Secrets after the second run, want %d", len(after), len(before))
 	}
 	if cpBefore != cpAfter {
 		t.Errorf("the ControlPlane moved from resourceVersion %s to %s", cpBefore, cpAfter)
@@ -564,7 +564,7 @@ func TestALostCAIsNeverReplaced(t *testing.T) {
 	_, versionBefore := resourceVersions(t, cp)
 	reconcile(t, r, cp)
 	if _, versionAfter := resourceVersions(t, cp); versionAfter != versionBefore {
-		t.Errorf("the status was rewritten by a pass that changed nothing: %s to %s", versionBefore, versionAfter)
+		t.Errorf("the status was rewritten by a run that changed nothing: %s to %s", versionBefore, versionAfter)
 	}
 }
 
@@ -690,7 +690,7 @@ func attemptOver(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) (res
 func reconcileFails(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
 	if _, err := attempt(t, r, cp); err == nil {
-		t.Fatal("the pass succeeded although an apply failed")
+		t.Fatal("the run succeeded although an apply failed")
 	}
 }
 
@@ -828,12 +828,12 @@ func reconcile(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) ctrl.R
 	after := secretsOf(t, cp)
 	for name := range before {
 		if after[name] == nil {
-			t.Errorf("the pass after the first deleted %s", name)
+			t.Errorf("the run after the first deleted %s", name)
 		}
 	}
 	for name, s := range after {
 		if name != cp.Name+"-client-ca" && (before[name] == nil || before[name].ResourceVersion != s.ResourceVersion) {
-			t.Errorf("the pass after the first wrote %s", name)
+			t.Errorf("the run after the first wrote %s", name)
 		}
 	}
 	if b, a := before[cp.Name+"-client-ca"], after[cp.Name+"-client-ca"]; b != nil && a != nil && b.ResourceVersion != a.ResourceVersion {
@@ -849,17 +849,17 @@ func reconcile(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) ctrl.R
 		}
 		for _, c := range is {
 			if !containsCert(was, c) && !containsCert(stored, c) {
-				t.Errorf("the pass after the first added %s to the client CA bundle", c.Subject.CommonName)
+				t.Errorf("the run after the first added %s to the client CA bundle", c.Subject.CommonName)
 			}
 		}
 		for _, c := range was {
 			if !containsCert(is, c) && !strings.HasPrefix(c.Subject.CommonName, "kubeconfig-requests-ca@") && time.Now().Before(c.NotAfter) {
-				t.Errorf("the pass after the first dropped %s from the client CA bundle", c.Subject.CommonName)
+				t.Errorf("the run after the first dropped %s from the client CA bundle", c.Subject.CommonName)
 			}
 		}
 	}
 	if freshControlPlane(t, cp).ResourceVersion != status {
-		t.Error("the pass after the first wrote the ControlPlane")
+		t.Error("the run after the first wrote the ControlPlane")
 	}
 	return result
 }

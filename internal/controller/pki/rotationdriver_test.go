@@ -259,10 +259,10 @@ func TestAPassThatFinishesAPromotionKeepsTheTakeOverItsFirstWriteRecorded(t *tes
 	pass(t, r, clock, cp)
 	done := readClientCAs(t, cp)
 	if done.next != nil || !done.signer.Equal(s.stagedSigner) {
-		t.Fatal("the next pass did not finish the promotion")
+		t.Fatal("the next run did not finish the promotion")
 	}
 	if uidOn(t, done.key) != hurry.UID || !distrustOn(t, done.key).Equal(start) {
-		t.Errorf("the pass that finished the promotion left UID %s and time %s, want the taker %s, lowered to %s", uidOn(t, done.key), distrustOn(t, done.key), hurry.UID, start)
+		t.Errorf("the run that finished the promotion left UID %s and time %s, want the taker %s, lowered to %s", uidOn(t, done.key), distrustOn(t, done.key), hurry.UID, start)
 	}
 	expectRotation(t, hurry, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 	expectMarked(t, hurry)
@@ -295,10 +295,10 @@ func TestAPassThatFinishesAPromotionKeepsTheLoweringItsFirstWriteRecorded(t *tes
 	pass(t, r, clock, cp)
 	done := readClientCAs(t, cp)
 	if done.next != nil {
-		t.Fatal("the next pass did not finish the promotion")
+		t.Fatal("the next run did not finish the promotion")
 	}
 	if got := distrustOn(t, done.key); !got.Equal(start) {
-		t.Errorf("the pass that finished the promotion raised the time on dev-cakey-client from %s to %s", start, got)
+		t.Errorf("the run that finished the promotion raised the time on dev-cakey-client from %s to %s", start, got)
 	}
 }
 
@@ -457,7 +457,7 @@ func TestATakeOverWhoseWriteFailsIsNeitherMarkedNorRefusedAndTakesOverOnTheNextP
 	r.Client = controller
 	for _, waiting := range []*lodiav1alpha1.CredentialRotation{hurry, younger} {
 		if ready := meta.FindStatusCondition(freshRotation(t, waiting).Status.Conditions, lodiav1alpha1.ConditionReady); ready != nil || marked(t, waiting) {
-			t.Fatalf("%s reads %+v and is marked %t after the write of the take-over failed, want neither, for the next pass", waiting.Name, ready, marked(t, waiting))
+			t.Fatalf("%s reads %+v and is marked %t after the write of the take-over failed, want neither, for the next run", waiting.Name, ready, marked(t, waiting))
 		}
 	}
 	pass(t, r, clock, cp)
@@ -489,7 +489,7 @@ func TestATakeOverOfARotationOverALostKeyWhoseWriteFailsWaitsForTheNextPass(t *t
 	reconcileFails(t, r, cp)
 	r.Client = controller
 	if ready := meta.FindStatusCondition(freshRotation(t, hurry).Status.Conditions, lodiav1alpha1.ConditionReady); ready != nil || marked(t, hurry) {
-		t.Fatalf("hurry reads %+v and is marked %t after the write of the take-over failed, want neither, for the next pass", ready, marked(t, hurry))
+		t.Fatalf("hurry reads %+v and is marked %t after the write of the take-over failed, want neither, for the next run", ready, marked(t, hurry))
 	}
 	pass(t, r, clock, cp)
 	if got := uidOn(t, secretOf(t, cp, "dev-cakey-client-next")); got != hurry.UID {
@@ -535,7 +535,7 @@ func TestTheMarkFollowsTheSecretThatNamesTheObject(t *testing.T) {
 	expectMarked(t, o)
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
 	if uidOn(t, readClientCAs(t, cp).next) != o.UID {
-		t.Error("the pass after a refused mark staged another rotation")
+		t.Error("the run after a refused mark staged another rotation")
 	}
 }
 

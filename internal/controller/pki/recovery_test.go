@@ -105,7 +105,7 @@ func TestALeafEndingWithItsCAIsIssuedOnceAndAnExpiredCAWritesNothing(t *testing.
 	reconcile(t, r, cp)
 	again, cpAfter := resourceVersions(t, cp)
 	if !maps.Equal(after, again) || cpBefore != cpAfter {
-		t.Error("a pass after the CA expired wrote something")
+		t.Error("a run after the CA expired wrote something")
 	}
 	expectGenerations(t, cp, 1, 2)
 }
@@ -280,7 +280,7 @@ func TestAnImmutableSecretIsWrittenOnce(t *testing.T) {
 	before, cpBefore = resourceVersions(t, cp)
 	reconcile(t, r, cp)
 	if after, cpAfter := resourceVersions(t, cp); !maps.Equal(before, after) || cpBefore != cpAfter {
-		t.Error("a second pass wrote something")
+		t.Error("a second run wrote something")
 	}
 	expectGenerations(t, cp, 1)
 
@@ -483,7 +483,7 @@ func TestNoCAOrKeyIsCreatedBesideAnEtcdGeneration(t *testing.T) {
 					t.Errorf("CAValidityAcceptable is %s %s: %q, want Unknown CAMissing %q", v.Status, v.Reason, v.Message, message)
 				}
 				if after := namespaceSecrets(t, cp.Namespace); !maps.Equal(before, after) {
-					t.Errorf("a pass beside etcd generation 2 wrote: %v, then %v", before, after)
+					t.Errorf("a run beside etcd generation 2 wrote: %v, then %v", before, after)
 				}
 				expectGenerations(t, cp, 1, 2)
 

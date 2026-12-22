@@ -35,7 +35,7 @@ import (
 
 const propagation = 5 * time.Minute
 
-// rotatingTenant is a tenant after its first passes, under a clock that
+// rotatingTenant is a tenant after its first runs, under a clock that
 // follows the API server's unless a test moves it ahead.
 func rotatingTenant(t *testing.T, namespace string) (*lodiav1alpha1.ControlPlane, *pki.Part, *clocktesting.FakePassiveClock) {
 	t.Helper()
@@ -190,7 +190,7 @@ func backdateSecret(t *testing.T, cp *lodiav1alpha1.ControlPlane, name string, b
 	}
 }
 
-// staged runs the passes that stage the new client CA and have the bundle
+// staged makes the runs that stage the new client CA and have the bundle
 // trust it, and leaves it due for its promotion.
 func staged(t *testing.T, r *pki.Part, clock *clocktesting.FakePassiveClock, cp *lodiav1alpha1.ControlPlane, o *lodiav1alpha1.CredentialRotation) clientCAs {
 	t.Helper()
@@ -198,19 +198,19 @@ func staged(t *testing.T, r *pki.Part, clock *clocktesting.FakePassiveClock, cp 
 	pass(t, r, clock, cp)
 	s := readClientCAs(t, cp)
 	if s.staged == nil || s.ca.Equal(s.staged) {
-		t.Fatal("the pass staged no new client CA")
+		t.Fatal("the run staged no new client CA")
 	}
 	if string(s.next.Data["rotation-uid"]) != string(o.UID) {
 		t.Fatalf("the staged CA names %q, want %s", s.next.Data["rotation-uid"], o.UID)
 	}
 	if !slices.EqualFunc(s.bundle, before.bundle, (*x509.Certificate).Equal) {
-		t.Error("the pass that staged the new client CA changed the bundle")
+		t.Error("the run that staged the new client CA changed the bundle")
 	}
 	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
 	pass(t, r, clock, cp)
 	s = readClientCAs(t, cp)
 	if !containsCert(s.bundle, s.staged) || !containsCert(s.bundle, s.stagedSigner) || !containsCert(s.bundle, s.ca) {
-		t.Fatalf("the pass after the staging left the bundle holding %v", subjects(s.bundle))
+		t.Fatalf("the run after the staging left the bundle holding %v", subjects(s.bundle))
 	}
 	if !s.ca.Equal(before.ca) {
 		t.Fatal("the client CA changed before its successor was trusted")
@@ -219,7 +219,7 @@ func staged(t *testing.T, r *pki.Part, clock *clocktesting.FakePassiveClock, cp 
 	return s
 }
 
-// promoted backdates the bundle past SignerPropagation and runs the pass that
+// promoted backdates the bundle past SignerPropagation and makes the run that
 // promotes the staged CA.
 func promoted(t *testing.T, r *pki.Part, clock *clocktesting.FakePassiveClock, cp *lodiav1alpha1.ControlPlane, before clientCAs) clientCAs {
 	t.Helper()
@@ -332,7 +332,7 @@ func TestAClientCARotationRunsFromStagingToCompleted(t *testing.T) {
 	fresh = expectRotation(t, o, metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	keepsApproval(lodiav1alpha1.ReasonCompleted)
 	if fresh.Status.CompletionTime == nil || !fresh.Status.CompletionTime.Time.Equal(ended) {
-		t.Errorf("completionTime is %v, want the time of the pass after Tenant's report, %s", fresh.Status.CompletionTime, ended)
+		t.Errorf("completionTime is %v, want the time of the run after Tenant's report, %s", fresh.Status.CompletionTime, ended)
 	}
 }
 
@@ -374,7 +374,7 @@ func TestTheStagedClientCAIsPromotedOnceTheBundleHasHeldItForThePropagation(t *t
 		t.Fatal("the staged CA was promoted before the bundle had held it for the propagation")
 	}
 	if result.RequeueAfter > 11*time.Second {
-		t.Errorf("a pass ten seconds before the staged CA's promotion asks for the next after %s, want one at the promotion", result.RequeueAfter)
+		t.Errorf("a run ten seconds before the staged CA's promotion asks for the next after %s, want one at the promotion", result.RequeueAfter)
 	}
 	promoted(t, r, clock, cp, s)
 }
@@ -446,14 +446,14 @@ func TestAHalfDonePromotionIsFinishedBeforeAnythingIsIssuedUnderTheNewCA(t *test
 	reconcileFails(t, r, cp)
 	for _, write := range writes {
 		if write != "apply dev-cakey-client" {
-			t.Errorf("a pass that could not finish the promotion did %s", write)
+			t.Errorf("a run that could not finish the promotion did %s", write)
 		}
 	}
 	r.Client = controller
 	pass(t, r, clock, cp)
 	done := readClientCAs(t, cp)
 	if done.next != nil || !done.signer.Equal(s.stagedSigner) || !done.ca.Equal(s.staged) {
-		t.Fatal("the next pass did not finish the promotion")
+		t.Fatal("the next run did not finish the promotion")
 	}
 	if len(done.replaced) != 1 || !done.replaced[0].Equal(first.ca) {
 		t.Errorf("the old client CA is recorded as %v", subjects(done.replaced))
@@ -485,7 +485,7 @@ func TestAHalfDonePromotionThatFindsTheBundleGoneKeepsTheSignerInUse(t *testing.
 			pass(t, r, clock, cp)
 			after := readClientCAs(t, cp)
 			if after.next != nil || !after.signer.Equal(s.stagedSigner) {
-				t.Fatal("the pass did not finish the promotion")
+				t.Fatal("the run did not finish the promotion")
 			}
 			for name, list := range map[string][]*x509.Certificate{"bundle": after.bundle, "record": after.record} {
 				if !containsCert(list, first.signer) {
@@ -539,7 +539,7 @@ func TestAHalfDonePromotionWhoseNewKeyIsLostIsFinishedFromTheStagedSecret(t *tes
 	pass(t, r, clock, cp)
 	after := readClientCAs(t, cp)
 	if after.next != nil || !after.signer.Equal(s.stagedSigner) {
-		t.Fatal("the pass did not finish the promotion")
+		t.Fatal("the run did not finish the promotion")
 	}
 	if key, err := certs.Parse(after.key.Data[lodiav1alpha1.TLSCertKey], after.key.Data[lodiav1alpha1.TLSPrivateKeyKey]); err != nil || !key.Cert.Equal(s.staged) {
 		t.Errorf("dev-cakey-client holds no key of the new client CA: %v", err)
@@ -561,7 +561,7 @@ func TestAHalfDonePromotionWhoseNewKeyIsLostIsFinishedFromTheStagedSecret(t *tes
 		}
 	}
 	if got := reductionOf(t, cp); got != stamp {
-		t.Errorf("the pass that finished the promotion moved the bundle's stamp from %s to %s", stamp, got)
+		t.Errorf("the run that finished the promotion moved the bundle's stamp from %s to %s", stamp, got)
 	}
 	expectCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionTrue, lodiav1alpha1.ReasonIssued)
 }
@@ -603,7 +603,7 @@ func TestAPassThatFinishesAPromotionDeletesAKeySecretAnApplyCannotOverwriteFirst
 			pass(t, r, clock, cp)
 			after := readClientCAs(t, cp)
 			if after.next != nil || !after.signer.Equal(s.stagedSigner) {
-				t.Fatal("the pass did not finish the promotion")
+				t.Fatal("the run did not finish the promotion")
 			}
 			if after.key.UID == held.UID || after.key.Type != corev1.SecretTypeTLS || immutable(after.key) {
 				t.Errorf("dev-cakey-client is %s, type %s, immutable %t, want a new Secret", after.key.UID, after.key.Type, immutable(after.key))
@@ -644,7 +644,7 @@ func TestAStagedSecretBeingDeletedLeavesThePromotionUnfinishedUntilItIsGone(t *t
 		pass(t, r, clock, cp)
 		after := readClientCAs(t, cp)
 		if !after.ca.Equal(s.staged) || !after.signer.Equal(s.stagedSigner) || after.next == nil || after.next.UID != held.UID {
-			t.Fatal("the pass did not make the promotion's writes beside the staged Secret being deleted")
+			t.Fatal("the run did not make the promotion's writes beside the staged Secret being deleted")
 		}
 		expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
 	}
@@ -744,7 +744,7 @@ func TestASignerCertificateThatFailedToWriteIsIssuedAnewFromItsOwnPass(t *testin
 		t.Fatalf("the signer's record holds %v, want the old signer certified", subjects(p.record))
 	}
 	if want := clock.Now().Add(30*day + time.Hour + propagation).Truncate(time.Second); !certified[0].NotAfter.Equal(want) {
-		t.Errorf("the old signer is certified until %s, want %s from the pass that stored it", certified[0].NotAfter, want)
+		t.Errorf("the old signer is certified until %s, want %s from the run that stored it", certified[0].NotAfter, want)
 	}
 }
 
@@ -795,7 +795,7 @@ func TestAPreparedClientCARotationRequeuesForItsDistrustTime(t *testing.T) {
 			at := prepared.Status.DistrustTime.Time
 			clock.SetTime(at.Add(-time.Minute))
 			if result := reconcileOnce(t, r, cp); result.RequeueAfter > time.Minute {
-				t.Errorf("the Prepared pass a minute before %s requeues after %s, want at most 1m0s", at, result.RequeueAfter)
+				t.Errorf("the Prepared run a minute before %s requeues after %s, want at most 1m0s", at, result.RequeueAfter)
 			}
 			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPrepared)
 		})
@@ -983,7 +983,7 @@ func TestDeletingTheObjectAtAnyStageChangesNothing(t *testing.T) {
 			clock.SetTime(clock.Now().Add(time.Hour))
 			reconcileOnce(t, r, cp)
 			if again := readClientCAs(t, cp); !again.ca.Equal(d.ca) || len(again.replaced) != 0 || containsCert(again.bundle, first.ca) {
-				t.Error("a pass after the end changed the client CA's record")
+				t.Error("a run after the end changed the client CA's record")
 			}
 		})
 	}
@@ -1002,7 +1002,7 @@ func TestALoweredGraceAfterTheOldCALeftChangesNothing(t *testing.T) {
 	setDistrust(t, cp, "dev-cakey-client", clock.Now().Add(time.Hour))
 	reconcileOnce(t, r, cp)
 	if got := distrustOn(t, readClientCAs(t, cp).key); !got.Equal(clock.Now().Add(time.Hour).Truncate(time.Second)) {
-		t.Errorf("a pass after the old CA left moved the time on the Secret to %s", got)
+		t.Errorf("a run after the old CA left moved the time on the Secret to %s", got)
 	}
 }
 
@@ -1031,7 +1031,7 @@ func TestNoRotationIsStagedWhileTheBundleIsGone(t *testing.T) {
 		t.Fatal("a rotation was staged while the bundle was gone")
 	}
 	if message := readyMessage(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates); !strings.Contains(message, "dev-client-ca was gone") {
-		t.Errorf("the object says %q, want the bundle the pass found gone named", message)
+		t.Errorf("the object says %q, want the bundle the run found gone named", message)
 	}
 	pass(t, r, clock, cp)
 	if secretsOf(t, cp)["dev-cakey-client-next"] == nil {
@@ -1184,7 +1184,7 @@ func TestADepartureWhoseWriteFailsIsCompletedOnlyOnceTenantReportsTheBundleWitho
 			}
 			reconcileOnce(t, r, cp)
 			if containsCert(readClientCAs(t, cp).bundle, first.ca) {
-				t.Fatal("the next pass left the old client CA in the bundle")
+				t.Fatal("the next run left the old client CA in the bundle")
 			}
 			expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonCompleting)
 			reportTrustLost(t, cp)
@@ -1201,7 +1201,7 @@ func TestADepartureWhoseWriteFailsIsCompletedOnlyOnceTenantReportsTheBundleWitho
 }
 
 // rotateRefusing runs a rotation with no grace, refusing the nth write of a
-// Secret, and checks after every pass that no client of Lodia's and no node
+// Secret, and checks after every run that no client of Lodia's and no node
 // loses its trust anchor and that the promotion's order holds.
 func rotateRefusing(t *testing.T, namespace string, nth int) int {
 	t.Helper()
@@ -1217,7 +1217,7 @@ func rotateRefusing(t *testing.T, namespace string, nth int) int {
 	}
 	for p := 1; ; p++ {
 		if p > 30 {
-			t.Fatal("the rotation did not end in 30 passes")
+			t.Fatal("the rotation did not end in 30 runs")
 		}
 		before := readClientCAs(t, cp)
 		leaves := kubeconfigLeaves(t, cp)
@@ -1233,7 +1233,7 @@ func rotateRefusing(t *testing.T, namespace string, nth int) int {
 		previous := writes
 		_, err := attempt(t, r, cp)
 		if err != nil && (nth <= previous || nth > writes) {
-			t.Fatalf("pass %d failed though it refused no write: %v", p, err)
+			t.Fatalf("run %d failed though it refused no write: %v", p, err)
 		}
 		now := clock.Now()
 		after := readClientCAs(t, cp)
@@ -1241,35 +1241,35 @@ func rotateRefusing(t *testing.T, namespace string, nth int) int {
 			if !slices.ContainsFunc(after.bundle, func(root *x509.Certificate) bool {
 				return root.IsCA && !root.MaxPathLenZero && certs.Verify(leaf, root, now) == nil
 			}) {
-				t.Errorf("after pass %d %s verifies under no root of the bundle", p, name)
+				t.Errorf("after run %d %s verifies under no root of the bundle", p, name)
 			}
 		}
 		if after.next != nil && after.ca.Equal(after.staged) {
 			for name, leaf := range kubeconfigLeaves(t, cp) {
 				if certs.Verify(leaf, after.ca, now) == nil {
-					t.Errorf("after pass %d %s was issued under the new CA before its promotion ended", p, name)
+					t.Errorf("after run %d %s was issued under the new CA before its promotion ended", p, name)
 				}
 			}
 		}
 		if !anchored(after.bundle, first.signer, now) {
-			t.Errorf("after pass %d the bundle holds nothing for the first signer's key: %v", p, subjects(after.bundle))
+			t.Errorf("after run %d the bundle holds nothing for the first signer's key: %v", p, subjects(after.bundle))
 		}
 		if !containsCert(after.bundle, after.signer) {
-			t.Errorf("after pass %d the bundle lacks the signer the controller manager signs with", p)
+			t.Errorf("after run %d the bundle lacks the signer the controller manager signs with", p)
 		}
 		if containsCert(before.bundle, first.ca) && !containsCert(after.bundle, first.ca) {
 			for name, leaf := range leaves {
 				if certs.Verify(leaf, after.ca, now) != nil {
-					t.Errorf("pass %d dropped the old client CA while %s did not verify under the new one", p, name)
+					t.Errorf("run %d dropped the old client CA while %s did not verify under the new one", p, name)
 				}
 			}
 			if now.Before(drained) {
-				t.Errorf("pass %d dropped the old client CA within fifteen minutes of a kubeconfig's write", p)
+				t.Errorf("run %d dropped the old client CA within fifteen minutes of a kubeconfig's write", p)
 			}
 		}
 		for _, c := range after.record {
 			if !c.Equal(first.signer) && slices.Equal(c.SubjectKeyId, first.signer.SubjectKeyId) && c.NotAfter.After(now.Add(30*day+time.Hour+propagation)) {
-				t.Errorf("after pass %d the first signer is certified until %s", p, c.NotAfter)
+				t.Errorf("after run %d the first signer is certified until %s", p, c.NotAfter)
 			}
 		}
 		if after.next == nil && len(after.replaced) == 0 && !after.ca.Equal(first.ca) && !containsCert(after.bundle, first.ca) {
@@ -1340,7 +1340,7 @@ func TestAKeepingPromotionLeavesTheStampAndTheOldCAsDepartureMovesItOnce(t *test
 	clock.SetTime(clock.Now().Add(time.Hour))
 	reconcileOnce(t, r, cp)
 	if got := reductionOf(t, cp); got != moved {
-		t.Errorf("a pass after the old client CA left moved the stamp again, from %s to %s", moved, got)
+		t.Errorf("a run after the old client CA left moved the stamp again, from %s to %s", moved, got)
 	}
 }
 
@@ -1406,7 +1406,7 @@ func TestARevokingRotationCertifiesNothingAndTheOldSignersLeaveWithTheOldCA(t *t
 	clock.SetTime(clock.Now().Add(time.Hour))
 	reconcileOnce(t, r, cp)
 	if got := reductionOf(t, cp); got != moved {
-		t.Errorf("a pass after the old client CA left moved the stamp again, from %s to %s", moved, got)
+		t.Errorf("a run after the old client CA left moved the stamp again, from %s to %s", moved, got)
 	}
 	reportTrustLost(t, cp)
 	reconcileOnce(t, r, cp)

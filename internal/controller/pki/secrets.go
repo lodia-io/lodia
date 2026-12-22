@@ -137,7 +137,7 @@ type tenant struct {
 	backup *lodiav1alpha1.Backup
 	// labelled are the versions of the Secrets under PKI's names with the ControlPlane's label, another owner's too, as the run has read them.
 	labelled map[string]version
-	// existing are PKI's Secrets as the pass read them, with what it has written since.
+	// existing are PKI's Secrets as the run read them, with what it has written since.
 	// In foreign are another owner's, and in unadopted those that a restore finds and does not adopt.
 	existing    map[string]*corev1.Secret
 	foreign     []foreign
@@ -164,22 +164,22 @@ type tenant struct {
 	apiServerHost    string
 	konnectivityHost string
 	tunnelHost       string
-	// requests is the request CA the pass writes at its end.
+	// requests is the request CA the run writes at its end.
 	requests *certs.Certificate
-	// next is the staged signer after the pass, which promote moves into <cp>-kubelet-signer.
-	// With signerLost the one there cannot sign, and promotion is the time of the move, if the pass knows it.
+	// next is the staged signer after the run, which promote moves into <cp>-kubelet-signer.
+	// With signerLost the one there cannot sign, and promotion is the time of the move, if the run knows it.
 	next       *certs.Certificate
 	promote    bool
 	signerLost bool
 	promotion  time.Time
-	// What the pass records under replacedKey.
+	// What the run records under replacedKey.
 	replacedSigners, replacedRequestCAs []*x509.Certificate
 	// signerWithoutBundle is the etcd generation of a tenant that has lost both its kubelet signer and its client CA bundle.
 	signerWithoutBundle int
-	// bundleFound says that the pass has found the client CA bundle, and not that it wrote it again.
+	// bundleFound says that the run has found the client CA bundle, and not that it wrote it again.
 	clientRotation, requestRotation rotation
 	bundleFound                     bool
-	// After writeErr the pass writes no more Secrets. Only a late write that failed stops no other late one (issue).
+	// After writeErr the run writes no more Secrets. Only a late write that failed stops no other late one (issue).
 	// What it had to change and did not write is pending.
 	writeErr error
 	pending  []string
@@ -278,7 +278,7 @@ func (r *Part) read(ctx context.Context, t *tenant) error {
 	return nil
 }
 
-// held records what the pass may not use. A restore adopts nothing (docs/decisions/restore-replaces-the-source.md).
+// held records what the run may not use. A restore adopts nothing (docs/decisions/restore-replaces-the-source.md).
 func (t *tenant) held(obj metav1.Object) bool {
 	if owner := ownership.ControlledElsewhere(obj, t.cp); owner != nil {
 		t.foreign = append(t.foreign, foreign{name: obj.GetName(), owner: *owner})
@@ -594,7 +594,7 @@ func (r *Part) notice(t *tenant, ca *x509.Certificate) {
 	t.wakeAt(ca.NotAfter)
 }
 
-// clientCAs writes the kubelet signer and the client CA bundle, and decides which request CA is written at the end of the pass.
+// clientCAs writes the kubelet signer and the client CA bundle, and decides which request CA is written at the end of the run.
 // The bundle takes a certificate only once its key is stored (docs/decisions/staged-credential-rotation.md).
 func (r *Part) clientCAs(ctx context.Context, t *tenant) error {
 	signerName := t.secret(lodiav1alpha1.KubeletSignerSecret)
@@ -673,7 +673,7 @@ func (r *Part) writeClientBundle(ctx context.Context, t *tenant, stored *corev1.
 	return nil
 }
 
-// reduction is the time that the client CA bundle carries once the pass writes kept.
+// reduction is the time that the client CA bundle carries once the run writes kept.
 // It is a new one where kept drops a certificate that still counts, or where the stored bundle has no time, and else the stored one
 // (docs/decisions/trust-ends-with-a-restart.md).
 // A root counts, expired or not.
@@ -700,7 +700,7 @@ func (t *tenant) reduction(stored *corev1.Secret, kept, past []*x509.Certificate
 	return now.Format(time.RFC3339)
 }
 
-// record notes what the bundle keeps and no Secret of its own holds after the pass, for the case that the bundle is lost (replacedKey).
+// record notes what the bundle keeps and no Secret of its own holds after the run, for the case that the bundle is lost (replacedKey).
 func (t *tenant) record(bundle []*x509.Certificate, signer *certs.Certificate) {
 	held := []*certs.Certificate{t.next, t.requests}
 	if !t.promote {
@@ -769,13 +769,13 @@ func (t *tenant) appliedAt(s *corev1.Secret) time.Time {
 	return time.Time{}
 }
 
-// kubeletSigner makes the writes that stage has left for the end of the pass.
+// kubeletSigner makes the writes that stage has left for the end of the run.
 func (r *Part) kubeletSigner(ctx context.Context, t *tenant) error {
 	if t.promote {
 		if err := r.applyRecording(ctx, t, t.secret(lodiav1alpha1.KubeletSignerSecret), t.next, t.replacedSigners, request{}); err != nil {
 			return err
 		}
-		// Only now its staged copy may go. A restart in between leaves that for the next pass to delete.
+		// Only now its staged copy may go. A restart in between leaves that for the next run to delete.
 		t.next = nil
 	}
 	name := t.name(kubeletSignerNext)
@@ -888,7 +888,7 @@ func (r *Part) bundle(ctx context.Context, t *tenant, name string, bundle ...*x5
 	return nil
 }
 
-// clientBundle is what the API server's client bundle holds after the pass, and the replaced request CAs that signed nothing which is still valid.
+// clientBundle is what the API server's client bundle holds after the run, and the replaced request CAs that signed nothing which is still valid.
 func (t *tenant) clientBundle(old *corev1.Secret, signer, pending, stored *certs.Certificate) ([]*x509.Certificate, []*x509.Certificate) {
 	bundle := []*x509.Certificate{t.cas[clientCA].Cert}
 	rot := &t.clientRotation
@@ -1339,7 +1339,7 @@ func (r *Part) etcd(ctx context.Context, t *tenant) error {
 	return nil
 }
 
-// remove says whether s is gone: only then may the pass forget it. After a failed write it deletes nothing.
+// remove says whether s is gone: only then may the run forget it. After a failed write it deletes nothing.
 func (r *Part) remove(ctx context.Context, t *tenant, s *corev1.Secret) bool {
 	if s == nil || s.DeletionTimestamp != nil || t.writeErr != nil {
 		return false

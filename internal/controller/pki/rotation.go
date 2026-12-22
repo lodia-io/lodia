@@ -96,13 +96,13 @@ type rotation struct {
 	// open says that a rotation of the request CA is under way, and ends that its time has come, so that the old request CAs leave.
 	open, ends bool
 	// promotion is when the staged CA takes the client CA's place, once the bundle holds it.
-	// With promoting it does so in this pass, or the pass finishes what one before it began.
+	// With promoting it does so in this run, or the run finishes what one before it began.
 	promotion time.Time
 	promoting bool
 	// certified are the old kubelet signers' certificates under the new client CA.
 	certified []*x509.Certificate
 	// driver is the object that a Secret names, unless it is final, or that takes the rotation over.
-	// Without one, starter is the object that may start a rotation, and stage says that the pass starts it.
+	// Without one, starter is the object that may start a rotation, and stage says that the run starts it.
 	driver, starter *lodiav1alpha1.CredentialRotation
 	takeOver, stage bool
 	// unenforced says, by UID, why the admission policy may not have checked a candidate.
@@ -204,13 +204,13 @@ func predecessorIn(pem []byte, ca *x509.Certificate) bool {
 	})
 }
 
-// requestCA decides which request CA the pass writes at its end, and the request beside it.
+// requestCA decides which request CA the run writes at its end, and the request beside it.
 func (r *Part) requestCA(t *tenant, s *corev1.Secret, stored *certs.Certificate) error {
 	rot := &t.requestRotation
 	if stored != nil {
 		_, timed := s.Data[rotationDistrustTimeKey]
-		// By the time on the Secret as the pass found it.
-		// That is written after the bundle, so a new time, by a lowered grace or another driver, is stored first and the next pass acts on it.
+		// By the time on the Secret as the run found it.
+		// That is written after the bundle, so a new time, by a lowered grace or another driver, is stored first and the next run acts on it.
 		rot.ends = timed && rot.held.come(t.now)
 	}
 	q := rot.held
@@ -360,9 +360,9 @@ func (t *tenant) readStaged(s *corev1.Secret) (*certs.Certificate, *certs.Certif
 	return ca, signer
 }
 
-// clientCA writes <cp>-cakey-client, and returns the client CA that the rest of the pass issues under: c, or the staged one that takes its place
+// clientCA writes <cp>-cakey-client, and returns the client CA that the rest of the run issues under: c, or the staged one that takes its place
 // (docs/decisions/staged-credential-rotation.md).
-// A promotion that a pass before left half done is finished first.
+// A promotion that a run before left half done is finished first.
 func (r *Part) clientCA(ctx context.Context, t *tenant, name string, key *corev1.Secret, c *certs.Certificate) (*certs.Certificate, error) {
 	rot := &t.clientRotation
 	var content map[string][]byte
@@ -534,7 +534,7 @@ func (r *Part) certify(t *tenant, bundle *corev1.Secret) ([]*x509.Certificate, e
 }
 
 // promote deletes the staged Secrets, a signer of the old CA that still waits among them.
-// After a failed write it deletes nothing (remove), and the next pass finishes the promotion.
+// After a failed write it deletes nothing (remove), and the next run finishes the promotion.
 func (r *Part) promote(ctx context.Context, t *tenant) {
 	for _, name := range []string{t.name(clientCANext), t.name(kubeletSignerNext)} {
 		if r.remove(ctx, t, t.existing[name]) {
@@ -543,7 +543,7 @@ func (r *Part) promote(ctx context.Context, t *tenant) {
 	}
 }
 
-// stagedCA writes <cp>-cakey-client-next, for the next pass to trust.
+// stagedCA writes <cp>-cakey-client-next, for the next run to trust.
 func (r *Part) stagedCA(ctx context.Context, t *tenant) error {
 	rot := &t.clientRotation
 	name := t.name(clientCANext)
@@ -589,7 +589,7 @@ func (r *Part) stagedCA(ctx context.Context, t *tenant) error {
 	return nil
 }
 
-// rotated is the rotation read again from the Secrets as the pass leaves them, so that a write that failed does not count.
+// rotated is the rotation read again from the Secrets as the run leaves them, so that a write that failed does not count.
 type rotated struct {
 	staged, stagedSigner *certs.Certificate
 	replaced             []*x509.Certificate
@@ -654,7 +654,7 @@ func (r *Part) reportRotation(ctx context.Context, t *tenant, rot *rotation) err
 	left := t.rotated(rot)
 	what, carriers := t.carriers(rot)
 	requests := rot.credential == lodiav1alpha1.RotationCredentialKubeconfigRequestCA
-	// By the Secrets as the pass leaves them.
+	// By the Secrets as the run leaves them.
 	// An object that was marked before one names it would be lost if that write failed.
 	driver := slices.IndexFunc(rot.objects, func(o lodiav1alpha1.CredentialRotation) bool {
 		return o.UID == left.request.uid && !final(&o, t.cp)
@@ -699,7 +699,7 @@ func (r *Part) reportRotation(ctx context.Context, t *tenant, rot *rotation) err
 		case o == rot.starter && !rot.stage:
 			mark = false
 			status = waiting(lodiav1alpha1.ReasonWaitingForCertificates, t.rotationWait(), o)
-		// A take-over whose write failed is made again by the next pass.
+		// A take-over whose write failed is made again by the next run.
 		case o == rot.driver && rot.takeOver && requests:
 			if t.requests != nil {
 				continue

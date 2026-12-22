@@ -84,7 +84,7 @@ func TestANewEncryptionKeyIsNamedAfterItsNanosecond(t *testing.T) {
 	}
 	nanosecond, err := strconv.ParseInt(strings.TrimPrefix(keys[0].name, "key-"), 10, 64)
 	if !newKeyName.MatchString(keys[0].name) || err != nil || nanosecond < before || nanosecond > after {
-		t.Errorf("the new key is named %q, want key-<unix nanoseconds> of the pass, between %d and %d", keys[0].name, before, after)
+		t.Errorf("the new key is named %q, want key-<unix nanoseconds> of the run, between %d and %d", keys[0].name, before, after)
 	}
 }
 
@@ -121,7 +121,7 @@ func TestAnExistingKeyKeepsItsName(t *testing.T) {
 	}
 	reconcile(t, r, cp)
 	if got := secretsOf(t, cp)[cp.Name+"-encryption-config"].Data[lodiav1alpha1.EncryptionConfigKey]; !bytes.Equal(got, existing) {
-		t.Fatalf("a pass on the same provider rewrote the configuration:\n%s", got)
+		t.Fatalf("a run on the same provider rewrote the configuration:\n%s", got)
 	}
 
 	editEncryption(t, cp, aescbcKey())
