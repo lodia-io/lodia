@@ -2170,9 +2170,6 @@ spec:
                           CredentialRotation.
                         format: date-time
                         type: string
-                        x-kubernetes-validations:
-                        - message: clientTrustReductionTime cannot move back
-                          rule: self >= oldSelf
                       desiredReplicas:
                         description: desiredReplicas is how many the spec asks for.
                         format: int32
@@ -2300,9 +2297,6 @@ spec:
                           that every replica of the component has restarted for.
                         format: date-time
                         type: string
-                        x-kubernetes-validations:
-                        - message: memberRestoreDetectionTime cannot move back
-                          rule: self >= oldSelf
                       operatorRevision:
                         description: operatorRevision is the operator revision of
                           that render, which the annotation lodia.io/operator-revision
@@ -2346,9 +2340,6 @@ spec:
                           that every replica of the component has restarted for.
                         format: date-time
                         type: string
-                        x-kubernetes-validations:
-                        - message: memberRestoreDetectionTime cannot move back
-                          rule: self >= oldSelf
                       operatorRevision:
                         description: operatorRevision is the operator revision of
                           that render, which the annotation lodia.io/operator-revision
@@ -2391,9 +2382,6 @@ spec:
                           that every replica of the component has restarted for.
                         format: date-time
                         type: string
-                        x-kubernetes-validations:
-                        - message: memberRestoreDetectionTime cannot move back
-                          rule: self >= oldSelf
                       operatorRevision:
                         description: operatorRevision is the operator revision of
                           that render, which the annotation lodia.io/operator-revision
@@ -2780,9 +2768,6 @@ spec:
                       that is not earlier.
                     format: date-time
                     type: string
-                    x-kubernetes-validations:
-                    - message: memberRestore.detectionTime cannot move back
-                      rule: self >= oldSelf
                   from:
                     description: from is Snapshots for a member restored from the
                       store's snapshots, which lost the writes after the last delta
@@ -3036,25 +3021,6 @@ spec:
                     type: string
                 type: object
             type: object
-            x-kubernetes-validations:
-            - message: memberRestore cannot be removed once set
-              rule: '!has(oldSelf.memberRestore) || has(self.memberRestore)'
-            - message: components.apiServer.memberRestoreDetectionTime cannot be removed
-                once set
-              rule: '!oldSelf.?components.?apiServer.?memberRestoreDetectionTime.hasValue()
-                || self.?components.?apiServer.?memberRestoreDetectionTime.hasValue()'
-            - message: components.controllerManager.memberRestoreDetectionTime cannot
-                be removed once set
-              rule: '!oldSelf.?components.?controllerManager.?memberRestoreDetectionTime.hasValue()
-                || self.?components.?controllerManager.?memberRestoreDetectionTime.hasValue()'
-            - message: components.scheduler.memberRestoreDetectionTime cannot be removed
-                once set
-              rule: '!oldSelf.?components.?scheduler.?memberRestoreDetectionTime.hasValue()
-                || self.?components.?scheduler.?memberRestoreDetectionTime.hasValue()'
-            - message: components.apiServer.clientTrustReductionTime cannot be removed
-                once set
-              rule: '!oldSelf.?components.?apiServer.?clientTrustReductionTime.hasValue()
-                || self.?components.?apiServer.?clientTrustReductionTime.hasValue()'
         required:
         - spec
         type: object
