@@ -871,23 +871,25 @@ func TestADeploymentDeletedOnAHeldTenantIsMadeAgainAndBringsNoReleaseOutsideTheW
 
 func TestTheOperatorRevisionGoesWithAGrantAndComesOnceEveryPartIsWhole(t *testing.T) {
 	cp := ran(t)
-	release, back := operatorAt(k8s, revisionB), operatorAt(k8s, revisionA)
 
+	release := operatorAt(k8s, revisionB)
 	mustPass(t, release, cp)
 	expectRevisions(t, cp, revisionB, "")
 	buildertest.Settle(t, k8s, release, cp)
 	expectRevisions(t, cp, revisionB, "")
+	back := operatorAt(k8s, revisionA)
 	mustPass(t, back, cp)
 	expectRevisions(t, cp, revisionA, "")
 	buildertest.Settle(t, k8s, back, cp)
 	expectRevisions(t, cp, revisionA, revisionA)
 
+	release = operatorAt(k8s, revisionB)
 	mustPass(t, release, cp)
 	expectRevisions(t, cp, revisionB, "")
 	buildertest.SetAddons(t, k8s, cp, version, revisionB)
 	buildertest.Settle(t, k8s, release, cp)
 	expectRevisions(t, cp, revisionB, revisionB)
-	mustPass(t, back, cp)
+	mustPass(t, operatorAt(k8s, revisionA), cp)
 	expectRevisions(t, cp, revisionA, "")
 }
 
