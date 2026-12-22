@@ -33,7 +33,7 @@ Critical, after 5 minutes.
 Lodia sees its own changes too late, so clusters wait.
 Its log names the kind: search for `the cache has been behind`.
 Delete the pod that logs it: the other has its own watches.
-If the error stays, look at the management cluster's API server.
+If the error stays, every cluster waits: look at the management cluster's API server.
 
 ### LodiaHealthSamplingLate
 
@@ -70,7 +70,7 @@ Look at its pods and their nodes.
 ### LodiaControlPlaneDeletionStuck
 
 Warning, after 30 minutes.
-A deletion waits for the step that the message of `Ready` names.
+A deletion waits for the step that `Ready` names.
 
 ## etcd and backups
 
