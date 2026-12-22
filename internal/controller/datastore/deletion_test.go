@@ -18,6 +18,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -677,7 +678,12 @@ func TestTheSnapshotsGoBeforeTheClaimsAndTheCopyLast(t *testing.T) {
 	if !controllerutil.ContainsFinalizer(d.copied(t), lodiav1alpha1.DatastoreFinalizer) {
 		t.Error("the copy was let go before the claims")
 	}
-	d.passUntilGone(t, d.reconciler(k8s))
+	racing := conflictOnce{Client: k8s, name: d.copied(t).Name, done: new(bool)}
+	d.passUntilGone(t, d.reconciler(interceptor.NewClient(k8s, interceptor.Funcs{
+		Patch: func(ctx context.Context, _ client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			return racing.Patch(ctx, obj, patch, opts...)
+		},
+	})))
 }
 
 func TestARunAgainAfterTheSnapshotsWentNeedsNeitherTheCopyNorTheClass(t *testing.T) {
@@ -782,20 +788,24 @@ func TestAKeyRotationDuringAHeldDeletionReachesTheCopy(t *testing.T) {
 		d.passUntilGone(t, r)
 		d.storeCalled(t)
 	})
-	t.Run("not into a copy that is gone", func(t *testing.T) {
+	t.Run("not into a copy that goes meanwhile", func(t *testing.T) {
 		t.Parallel()
 		d := newDoomed(t, true)
 		managerStore.answer(d.location.Prefix, refused)
 		d.delete(t)
-		r := d.reconciler(k8s)
-		d.passes(t, r, 2)
+		d.passes(t, d.reconciler(k8s), 2)
 		copied := d.copied(t)
-		if err := k8s.Delete(t.Context(), copied); err != nil {
-			t.Fatal(err)
-		}
-		releaseByHand(t, copied)
 		rotate(t, d, map[string]string{"accessKeyID": "rotated-access"})
-		d.passes(t, r, 2)
+		racing := interceptor.NewClient(k8s, interceptor.Funcs{
+			Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+				if err := k8s.Delete(ctx, copied); err != nil {
+					return err
+				}
+				releaseByHand(t, copied)
+				return c.Apply(ctx, obj, opts...)
+			},
+		})
+		d.passes(t, d.reconciler(racing), 2)
 		if err := gone(k8s.Get(t.Context(), client.ObjectKeyFromObject(copied), &corev1.Secret{})); err != nil {
 			t.Errorf("the copy: %v; a deletion never creates it", err)
 		}

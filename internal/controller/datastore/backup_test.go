@@ -1937,7 +1937,8 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 			t.Fatalf("the refused mark is there: %q", mark)
 		}
 		held(t, b.Name)
-		pass(t, r, b.Name)
+		racing := &datastore.BackupReconciler{Druid: newDruid(), Client: conflictOnce{Client: cached, name: b.Name, done: new(bool)}, Reader: apiReader, Clock: clock.RealClock{}, Store: managerStore}
+		pass(t, racing, b.Name)
 		heldBy(t, b.Name, "unmarked")
 		if !keysHeld(t, keys) {
 			t.Fatalf("the pass that marked Backup %s let %s go while a restore lacks it", b.Name, keys.Name)
