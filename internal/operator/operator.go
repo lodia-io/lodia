@@ -134,7 +134,7 @@ func Kinds(served Served) ([]consistency.Kind, error) {
 		{Object: druid.StoreObject(), Selector: labelled},
 		{Object: druid.CopyTaskObject(), Selector: labelled},
 		{Object: druid.SnapshotTaskObject(), Selector: labelled},
-		{Object: metadataOf(appsv1.SchemeGroupVersion.WithKind("StatefulSet")), Selector: etcddruid.Labelled()},
+		{Object: druid.RolloutObject(), Selector: etcddruid.Labelled()},
 		// The pods of rehearsals alone. A cached list of a control plane's other Pods is empty, without an error.
 		{Object: &corev1.Pod{}, Selector: labelled.Add(*rehearsals)},
 	}
@@ -222,6 +222,9 @@ func transform(obj any) (any, error) {
 		if o.GetAPIVersion() == "v1" && o.GetKind() == "Secret" {
 			unstructured.RemoveNestedField(o.Object, "data")
 		}
+	// Only the Jobs of the rehearsals read the spec of etcd's, live.
+	case *appsv1.StatefulSet:
+		o.Spec = appsv1.StatefulSetSpec{}
 	}
 	return stripManagedFields(obj)
 }

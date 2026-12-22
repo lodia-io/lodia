@@ -119,22 +119,23 @@ func (e *Engine) List(ctx context.Context, reader client.Reader) (map[types.Name
 }
 
 // Rollout is nil without an Etcd, or a StatefulSet of it.
-// It has to be read after the Etcd that shows a request as served.
-// The StatefulSet is synced before etcd-druid removes its annotation
-// (etcd-druid@v0.40.1 internal/controller/etcd/reconciler.go#L119-L142),
-// so one that was read earlier can be older than the request.
-func (e *Engine) Rollout(ctx context.Context, reader client.Reader, s *Store) (*Rollout, error) {
+func (e *Engine) Rollout(ctx context.Context, cache, live client.Reader, s *Store) (*Rollout, error) {
 	if s == nil {
 		return nil, nil
 	}
+	reader, due := cache, e.RolloutDue(s)
+	if due {
+		reader = live
+	}
 	sts := &appsv1.StatefulSet{}
-	if err := reader.Get(ctx, client.ObjectKeyFromObject(s.etcd), sts); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, nil
-		}
+	err := reader.Get(ctx, client.ObjectKeyFromObject(s.etcd), sts)
+	if client.IgnoreNotFound(err) != nil {
 		return nil, fmt.Errorf("read StatefulSet %s: %w", s.etcd.Name, err)
 	}
-	// One of a deleted Etcd of the same name can still count its members as ready.
+	if due {
+		e.looked(s.etcd)
+	}
+	// None, or one of a deleted Etcd of the same name, which can still count its members as ready.
 	if !metav1.IsControlledBy(sts, s.etcd) {
 		return nil, nil
 	}
@@ -408,6 +409,33 @@ func etcdChanged() predicate.Funcs {
 		after, ok2 := e.ObjectNew.(*druidv1alpha1.Etcd)
 		return !ok || !ok2 || readinessInput(before) != readinessInput(after)
 	}}
+}
+
+// rolloutChanged keeps out what no pass reads of the StatefulSet, the revisions and the conditions among it.
+func rolloutChanged() predicate.Funcs {
+	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+		before, ok := e.ObjectOld.(*appsv1.StatefulSet)
+		after, ok2 := e.ObjectNew.(*appsv1.StatefulSet)
+		return !ok || !ok2 || rolloutInput(before) != rolloutInput(after)
+	}}
+}
+
+type rolloutInputs struct {
+	generation, observed                int64
+	owner                               types.UID
+	deleting                            bool
+	replicas, ready, updated, available int32
+}
+
+func rolloutInput(sts *appsv1.StatefulSet) rolloutInputs {
+	input := rolloutInputs{
+		generation: sts.Generation, observed: sts.Status.ObservedGeneration, deleting: !sts.DeletionTimestamp.IsZero(),
+		replicas: sts.Status.Replicas, ready: sts.Status.ReadyReplicas, updated: sts.Status.UpdatedReplicas, available: sts.Status.AvailableReplicas,
+	}
+	if owner := metav1.GetControllerOfNoCopy(sts); owner != nil {
+		input.owner = owner.UID
+	}
+	return input
 }
 
 // readinessInput has to hold what readiness, status.datastore, membersHeld, a restore's snapshot and a request read of an Etcd's status, since a change of anything else brings no pass.

@@ -18,8 +18,8 @@ func (e *Engine) InFlight(clk clock.PassiveClock, etcd *druidv1alpha1.Etcd) bool
 }
 
 func (e *Engine) Sighted() []string {
-	sightingsMu.Lock()
-	defer sightingsMu.Unlock()
+	memoryMu.Lock()
+	defer memoryMu.Unlock()
 	var names []string
 	for key := range maps.Keys(e.sightings) {
 		names = append(names, key.Name)

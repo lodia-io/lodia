@@ -106,7 +106,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
 		For(&lodiav1alpha1.ControlPlane{}, builder.WithPredicates(datastoreWatch)).
 		Owns(r.Druid.StoreObject(), builder.WithPredicates(r.Druid.StoreChanged())).
-		Watches(r.Druid.RolloutObject(), handler.EnqueueRequestsFromMapFunc(r.Druid.ControlPlaneOf), builder.OnlyMetadata).
+		Watches(r.Druid.RolloutObject(), handler.EnqueueRequestsFromMapFunc(r.Druid.ControlPlaneOf), builder.WithPredicates(r.Druid.RolloutChanged())).
 		Owns(&networkingv1.NetworkPolicy{}, builder.WithPredicates(etcdPolicy)).
 		Owns(r.Druid.CopyTaskObject()).
 		Owns(r.Druid.SnapshotTaskObject()).
@@ -271,7 +271,7 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 	if out.snapshots != nil {
 		snapshots = *out.snapshots
 	}
-	if statusErr := r.applyStatus(ctx, l, datastoreStatus(cp, out.etcd, out.rollout, out.applied), snapshots, out.restore, ready); statusErr != nil || err != nil {
+	if statusErr := r.applyStatus(ctx, l, datastoreStatus(cp, out.etcd, out.rollout), snapshots, out.restore, ready); statusErr != nil || err != nil {
 		return ctrl.Result{}, errors.Join(err, statusErr)
 	}
 	return ctrl.Result{RequeueAfter: out.requeueAfter}, nil
@@ -378,9 +378,6 @@ func (r *Reconciler) waitForTarget(ctx context.Context, cp *lodiav1alpha1.Contro
 type outcome struct {
 	etcd    *etcddruid.Store
 	rollout *etcddruid.Rollout
-	// applied says that etcd is the answer to this pass's apply.
-	// The cache's can be older than the class that the last pass reported.
-	applied bool
 	tried   *trial
 	restore lodiav1alpha1.RestoreStatus
 	// snapshots, when set, is recorded in place of what snapshotsStatus gives.
@@ -475,7 +472,7 @@ func (r *Reconciler) readInputs(ctx context.Context, p *pass) (*outcome, error) 
 		return &outcome{condition: notReady(lodiav1alpha1.ReasonVolumesExist, current.Foreign()), requeueAfter: time.Minute}, nil
 	}
 	p.current = current
-	if p.rollout, err = r.Druid.Rollout(ctx, r.Reader, current); err != nil {
+	if p.rollout, err = r.Druid.Rollout(ctx, r.Client, r.Reader, current); err != nil {
 		return nil, err
 	}
 	if current == nil {
@@ -670,16 +667,18 @@ func (r *Reconciler) applyEtcd(ctx context.Context, p *pass) (*outcome, error) {
 		return nil, requestErr
 	}
 	p.held = note(p.held, waiting)
-	// The rollout read before the apply can be older than a request that the answer shows as served.
-	if p.rollout, err = r.Druid.Rollout(ctx, r.Reader, requested); err != nil {
-		return nil, errors.Join(requestErr, err)
+	// The answer can show a request as served that the cached Etcd did not.
+	if r.Druid.RolloutDue(requested) {
+		if p.rollout, err = r.Druid.Rollout(ctx, r.Client, r.Reader, requested); err != nil {
+			return nil, errors.Join(requestErr, err)
+		}
 	}
 	if requestErr != nil {
 		condition, readErr := r.refusing(ctx, p, etcd, notReady(lodiav1alpha1.ReasonRefused, etcd.RequestRefused()))
 		if readErr != nil {
 			return nil, errors.Join(requestErr, readErr)
 		}
-		return &outcome{etcd: etcd, rollout: p.rollout, applied: true, restore: p.check.restored, condition: condition}, requestErr
+		return &outcome{etcd: etcd, rollout: p.rollout, restore: p.check.restored, condition: condition}, requestErr
 	}
 	etcd = requested
 	absent, err := r.missingSecrets(ctx, cp, etcd, p.secrets)
@@ -697,7 +696,7 @@ func (r *Reconciler) applyEtcd(ctx context.Context, p *pass) (*outcome, error) {
 	if !etcd.Served() {
 		requeueAfter = r.Druid.Poll
 	}
-	return &outcome{etcd: etcd, rollout: p.rollout, applied: true, restore: p.check.restored, condition: condition, requeueAfter: sooner(requeueAfter, p.check.requeueAfter)}, nil
+	return &outcome{etcd: etcd, rollout: p.rollout, restore: p.check.restored, condition: condition, requeueAfter: sooner(requeueAfter, p.check.requeueAfter)}, nil
 }
 
 func sent(p *pass, rendered *etcddruid.Store) string {
@@ -1090,27 +1089,24 @@ func (r *Reconciler) setFinalizer(ctx context.Context, l *lock, held bool) error
 	return nil
 }
 
-func datastoreStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, rollout *etcddruid.Rollout, applied bool) lodiav1alpha1.DatastoreStatus {
+func datastoreStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, rollout *etcddruid.Rollout) lodiav1alpha1.DatastoreStatus {
 	if etcd == nil {
 		return lodiav1alpha1.DatastoreStatus{}
 	}
 	host, port := etcd.Endpoint()
 	status := lodiav1alpha1.DatastoreStatus{
 		EtcdServers:  []lodiav1alpha1.HostPort{{Host: host, Port: port}},
-		RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(etcd.Members()), ReadyReplicas: new(etcd.ReadyMembers(rollout))},
-	}
-	if applied {
-		status.UpdatedReplicas = etcd.UpdatedMembers(rollout)
+		RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(etcd.Members()), ReadyReplicas: new(etcd.ReadyMembers(rollout)), UpdatedReplicas: etcd.UpdatedMembers(rollout)},
 	}
 	class := ptr.Deref(etcd.ClassStatus(), lodiav1alpha1.DatastoreClassStatus{})
-	if stamp := etcd.Revision(); applied && etcd.RolledOut(rollout) && len(stamp) <= maxRevision {
+	if stamp := etcd.Revision(); etcd.RolledOut(rollout) && len(stamp) <= maxRevision {
 		status.ClassRef, status.OperatorRevision = class, stamp
 		return status
 	}
 	status.ClassRef, status.OperatorRevision = cp.Status.Datastore.ClassRef, cp.Status.Datastore.OperatorRevision
 	// A first class, or one of another name, is reported before the etcd has rolled out.
 	// Lifecycle finds the edits of a class by this report, and would grant none otherwise, not even one that lets the etcd roll.
-	if applied && (status.OperatorRevision == "" || class != (lodiav1alpha1.DatastoreClassStatus{}) && status.ClassRef.Name != class.Name) {
+	if status.OperatorRevision == "" || class != (lodiav1alpha1.DatastoreClassStatus{}) && status.ClassRef.Name != class.Name {
 		status.ClassRef = class
 	}
 	return status

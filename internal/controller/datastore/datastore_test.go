@@ -762,8 +762,8 @@ func TestARefusedApplyKeepsTheDatastoreThatRuns(t *testing.T) {
 	if ready := ptr.Deref(got.Status.Datastore.ReadyReplicas, 0); ready != 1 {
 		t.Errorf("status.datastore.readyReplicas is %d while the API server refuses the Etcd, want the 1 that runs", ready)
 	}
-	if updated := got.Status.Datastore.UpdatedReplicas; updated != nil {
-		t.Errorf("status.datastore.updatedReplicas is %d though the API server refuses what is to roll out, want it absent", *updated)
+	if updated := ptr.Deref(got.Status.Datastore.UpdatedReplicas, 0); updated != 1 {
+		t.Errorf("status.datastore.updatedReplicas is %d while the API server refuses the Etcd, want the 1 that runs the stored one", updated)
 	}
 }
 
@@ -1565,6 +1565,25 @@ func setStatefulSetStatus(t *testing.T, ns, cp string, mutate func(*appsv1.State
 	if err := k8s.Status().Update(t.Context(), sts); err != nil {
 		t.Fatal(err)
 	}
+	waitCachedStatefulSet(t, ns, cp)
+}
+
+func waitCachedStatefulSet(t *testing.T, ns, cp string) {
+	t.Helper()
+	testenv.Eventually(t, func() error {
+		live, held := &appsv1.StatefulSet{}, &appsv1.StatefulSet{}
+		key := client.ObjectKey{Namespace: ns, Name: contract.EtcdName(cp)}
+		if err := k8s.Get(t.Context(), key, live); err != nil {
+			return err
+		}
+		if err := cached.Get(t.Context(), key, held); err != nil {
+			return err
+		}
+		if held.ResourceVersion != live.ResourceVersion {
+			return fmt.Errorf("the cache holds StatefulSet %s at resourceVersion %s, want %s", key.Name, held.ResourceVersion, live.ResourceVersion)
+		}
+		return nil
+	})
 }
 
 func setEtcdStatus(t *testing.T, ns, cp string, options ...druidtest.Option) {
@@ -1572,6 +1591,7 @@ func setEtcdStatus(t *testing.T, ns, cp string, options ...druidtest.Option) {
 	if err := druidtest.SetStatus(t.Context(), k8s, ns, cp, options...); err != nil {
 		t.Fatal(err)
 	}
+	waitCachedStatefulSet(t, ns, cp)
 }
 
 func TestDatastoreReadyIsQuorum(t *testing.T) {

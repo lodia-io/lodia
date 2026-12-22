@@ -29,6 +29,7 @@ type Engine struct {
 	// Poll is how often a request that etcd-druid has not served yet is looked at again, since its Deployment brings no event.
 	Poll      time.Duration
 	sightings map[client.ObjectKey]sighting
+	looks     map[client.ObjectKey]look
 }
 
 func AddToScheme(scheme *runtime.Scheme) error {
@@ -40,6 +41,8 @@ func (e *Engine) StoreObject() client.Object { return &druidv1alpha1.Etcd{} }
 func (e *Engine) StoreChanged() predicate.Funcs { return etcdChanged() }
 
 func (e *Engine) RolloutObject() client.Object { return &appsv1.StatefulSet{} }
+
+func (e *Engine) RolloutChanged() predicate.Funcs { return rolloutChanged() }
 
 // ControlPlaneOf goes by the name of an Etcd or of its StatefulSet, whose owner is the Etcd and which carries no label of Lodia's
 // (etcd-druid@v0.40.1 internal/component/statefulset/builder.go#L125-L140).

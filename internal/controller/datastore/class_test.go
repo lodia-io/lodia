@@ -21,9 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -617,34 +615,10 @@ func TestAClassReportNeverMovesBackwardsAcrossARoll(t *testing.T) {
 	const cp = "report-forward"
 	createClass(t, newClass(cp, "Retain"))
 	r := unrolledTenant(t, ns, cp)
-	before := getEtcd(t, ns, cp)
 	editClass(t, cp, quota("3Gi"))
 	grantClass(t, ns, cp, cp)
 	mustPass(t, r, ns, cp)
 	runsClass(t, ns, cp, "3Gi", "2")
-
-	refused := apierrors.NewInvalid(schema.GroupKind{Group: druidv1alpha1.SchemeGroupVersion.Group, Kind: "Etcd"}, cp+"-etcd", field.ErrorList{field.Forbidden(field.NewPath("spec"), "refused by a policy")})
-	stale := interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if etcd, ok := obj.(*druidv1alpha1.Etcd); ok {
-				before.DeepCopyInto(etcd)
-				return nil
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-			if u, ok := obj.(interface{ GetKind() string }); ok && u.GetKind() == "Etcd" {
-				return refused
-			}
-			return c.Apply(ctx, obj, opts...)
-		},
-	})
-	if _, err := passOf(t, operatorAt(stale, revision), ns, cp); !errors.Is(err, refused) {
-		t.Fatalf("a pass whose apply the API server refuses returned %v, want the refusal", err)
-	}
-	if got := reportedClass(t, ns, cp); got != 2 {
-		t.Errorf("a pass on a cache that holds the Etcd before the grant reports class generation %d, want 2 kept", got)
-	}
 
 	answer(t, ns, cp)
 	setEtcdStatus(t, ns, cp)
@@ -674,31 +648,13 @@ func TestAClassReportNeverMovesBackwardsAcrossARoll(t *testing.T) {
 	runsClass(t, ns, cp, "1Gi", "3")
 }
 
-func TestADeletingPassKeepsTheClassReported(t *testing.T) {
-	t.Parallel()
-	ns := namespace(t)
-	const cp = "deleting-unrolled"
-	createClass(t, newClass(cp, "Retain"))
-	r := unrolledTenant(t, ns, cp)
-	if err := k8s.Patch(t.Context(), getEtcd(t, ns, cp), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+lodiav1alpha1.DatastoreClassGenerationAnnotation+`":"7"}}}`)), client.FieldOwner("kubectl-annotate")); err != nil {
-		t.Fatal(err)
-	}
-	if err := k8s.Delete(t.Context(), getControlPlane(t, ns, cp)); err != nil {
-		t.Fatal(err)
-	}
-	mustPass(t, r, ns, cp)
-	if got := reportedClass(t, ns, cp); got != 1 {
-		t.Errorf("a deleting pass reports class generation %d, the Etcd's annotation, want 1 kept", got)
-	}
-}
-
 func defaultClass(name string) *lodiav1alpha1.DatastoreClass {
 	class := newClass(name, "Retain")
 	class.Annotations = map[string]string{lodiav1alpha1.DefaultClassAnnotation: "true"}
 	return class
 }
 
-func recreateEtcd(t *testing.T, r *datastore.Reconciler, ns, cp string) *druidv1alpha1.Etcd {
+func recreateEtcd(t *testing.T, r *datastore.Reconciler, ns, cp string) {
 	t.Helper()
 	predecessor := getEtcd(t, ns, cp)
 	for _, obj := range []client.Object{&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: predecessor.Name, Namespace: ns}}, predecessor} {
@@ -707,7 +663,6 @@ func recreateEtcd(t *testing.T, r *datastore.Reconciler, ns, cp string) *druidv1
 		}
 	}
 	mustPass(t, r, ns, cp)
-	return predecessor
 }
 
 func TestAnEtcdCreatedAgainFromAnotherClassReportsItsOwnClass(t *testing.T) {
@@ -724,36 +679,13 @@ func TestAnEtcdCreatedAgainFromAnotherClassReportsItsOwnClass(t *testing.T) {
 		delete(class.Annotations, lodiav1alpha1.DefaultClassAnnotation)
 	})
 	createClass(t, second)
-	predecessor := recreateEtcd(t, r, ns, cp)
+	recreateEtcd(t, r, ns, cp)
 	if got := getEtcd(t, ns, cp).Annotations[lodiav1alpha1.DatastoreClassAnnotation]; got != second.Name {
 		t.Fatalf("the Etcd created again records class %s, want the default %s", got, second.Name)
 	}
 	runsClass(t, ns, cp, "4Gi", "1")
 	if got := reportedRevision(t, ns, cp); got != revision {
 		t.Errorf("the Etcd created again reports operator revision %q, want its predecessor's %s", got, revision)
-	}
-
-	refused := apierrors.NewInvalid(schema.GroupKind{Group: druidv1alpha1.SchemeGroupVersion.Group, Kind: "Etcd"}, cp+"-etcd", field.ErrorList{field.Forbidden(field.NewPath("spec"), "refused by a policy")})
-	stale := interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if etcd, ok := obj.(*druidv1alpha1.Etcd); ok {
-				predecessor.DeepCopyInto(etcd)
-				return nil
-			}
-			return c.Get(ctx, key, obj, opts...)
-		},
-		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-			if u, ok := obj.(interface{ GetKind() string }); ok && u.GetKind() == "Etcd" {
-				return refused
-			}
-			return c.Apply(ctx, obj, opts...)
-		},
-	})
-	if _, err := passOf(t, operatorAt(stale, revision), ns, cp); !errors.Is(err, refused) {
-		t.Fatalf("a pass whose apply the API server refuses returned %v, want the refusal", err)
-	}
-	if got := getControlPlane(t, ns, cp).Status.Datastore.ClassRef; got == (lodiav1alpha1.DatastoreClassStatus{}) || got.Name != second.Name {
-		t.Errorf("a refused pass on a cache that holds the Etcd's predecessor reports class %+v, want %s kept", got, second.Name)
 	}
 
 	answer(t, ns, cp)

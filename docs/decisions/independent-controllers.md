@@ -39,7 +39,7 @@ Decided 2026-10-25.
 - **A write of `status` wakes Lifecycle, the others [only for what they read](a-controller-wakes-for-what-it-reads.md).**
   So a message holds nothing that differs from pass to pass.
 - **The cache holds Lodia's own kinds, Gateways and their routes, and of the rest only what carries Lodia's label**, without the data of Secrets.
-  It also holds etcd-druid's StatefulSets, by metadata, and with a `discovery.url` the policy on the public documents.
+  It also holds etcd-druid's StatefulSets, with their status and without their spec, and with a `discovery.url` the policy on the public documents.
   Of anything else it says that there is none, so a controller reads that uncached.
   Of Pods it holds only those of rehearsals, so a cached list of a component's Pods is empty, without an error.
   A cached read of one more kind starts an informer, which the suites refuse (`ReaderFailOnMissingInformer`).

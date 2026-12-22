@@ -42,13 +42,13 @@ func (r *Reconciler) finalize(ctx context.Context, cp *lodiav1alpha1.ControlPlan
 	if foreign {
 		etcd = nil
 	}
-	rollout, err := r.Druid.Rollout(ctx, r.Reader, etcd)
+	rollout, err := r.Druid.Rollout(ctx, r.Reader, r.Reader, etcd)
 	if err != nil {
 		return 0, err
 	}
 	report := func(message string, snapshots lodiav1alpha1.SnapshotLocation) error {
 		deleting := notReady(lodiav1alpha1.ReasonDeleting, "the ControlPlane is being deleted: "+message)
-		return r.applyStatus(ctx, l, datastoreStatus(cp, etcd, rollout, false), snapshots, cp.Status.Restore, deleting)
+		return r.applyStatus(ctx, l, datastoreStatus(cp, etcd, rollout), snapshots, cp.Status.Restore, deleting)
 	}
 	snapshots := snapshotsStatus(cp, etcd)
 	switch {
