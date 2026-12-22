@@ -117,8 +117,10 @@ func (r *SampleReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error
 // (https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.2/pkg/internal/controller/controller.go#L486-L497, https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.2/pkg/controller/controller.go#L270-L273).
 func (r *SampleReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	start := r.Clock.Now()
+	// Begin can outlast sampleEvery, and for a RequeueAfter that is not positive controller-runtime would not come back
+	// (https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/internal/controller/controller.go#L498-L515).
 	again := func() (ctrl.Result, error) {
-		return ctrl.Result{RequeueAfter: sampleEvery - r.Clock.Since(start)}, nil
+		return ctrl.Result{RequeueAfter: max(sampleEvery-r.Clock.Since(start), time.Second)}, nil
 	}
 	ctx, begins, err := r.Record.Begin(ctx, req.NamespacedName)
 	if err != nil {

@@ -613,17 +613,26 @@ func TestADialThatFailsForgetsTheSample(t *testing.T) {
 func TestThePassBeginsOnceTheCacheHoldsWhatTheOperatorFoundAtItsStart(t *testing.T) {
 	t.Parallel()
 	cp, etcd := sampledControlPlane("lagged", "uid-lagged")
+	fails := func(after time.Duration) func(*testing.T, *clocktesting.FakeClock) *consistency.Record {
+		return func(t *testing.T, clk *clocktesting.FakeClock) *consistency.Record {
+			return testenv.Unlisted(t, func() error {
+				clk.Step(after)
+				return errors.New("injected: the API server does not answer")
+			})
+		}
+	}
 	for _, c := range []struct {
 		name         string
-		record       *consistency.Record
+		record       func(*testing.T, *clocktesting.FakeClock) *consistency.Record
 		requeueAfter time.Duration
 	}{
-		{"a cache that is behind", testenv.Behind(t, cp), consistency.Stale},
-		{"a list that fails", testenv.Unlisted(t, errors.New("injected: the API server does not answer")), time.Minute},
+		{"a cache that is behind", func(t *testing.T, _ *clocktesting.FakeClock) *consistency.Record { return testenv.Behind(t, cp) }, consistency.Stale},
+		{"a list that fails", fails(0), time.Minute},
+		{"a list that fails after more than a minute", fails(61 * time.Second), time.Second},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r, _ := sampler(cp, etcd)
-			r.Record = c.record
+			r, clk := sampler(cp, etcd)
+			r.Record = c.record(t, clk)
 			r.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
 				t.Error("the pass went to the etcd, want nothing done")
 				return nil, errors.New("not to be dialled")
