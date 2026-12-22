@@ -1624,9 +1624,10 @@ func TestDatastoreReadyIsQuorum(t *testing.T) {
 		return nil
 	})
 	if got, want := getControlPlane(t, ns, cp).Status.Datastore, (lodiav1alpha1.DatastoreStatus{
-		EtcdServers:  []lodiav1alpha1.HostPort{{Host: "reported-etcd-client", Port: 2379}},
-		ClassRef:     lodiav1alpha1.DatastoreClassStatus{Name: "reported", DatastoreClassGeneration: lodiav1alpha1.DatastoreClassGeneration{UID: class.UID, Generation: 1}},
-		RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(1)), ReadyReplicas: new(int32(1)), UpdatedReplicas: new(int32(1))},
+		EtcdServers:      []lodiav1alpha1.HostPort{{Host: "reported-etcd-client", Port: 2379}},
+		ClassRef:         lodiav1alpha1.DatastoreClassStatus{Name: "reported", DatastoreClassGeneration: lodiav1alpha1.DatastoreClassGeneration{UID: class.UID, Generation: 1}},
+		RolloutCount:     lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(1)), ReadyReplicas: new(int32(1)), UpdatedReplicas: new(int32(1))},
+		OperatorRevision: revision,
 	}); !reflect.DeepEqual(got, want) {
 		t.Errorf("status.datastore %+v, want %+v", got, want)
 	}
