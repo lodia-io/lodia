@@ -4,7 +4,7 @@ Decided 2026-10-25.
 
 ## Decision
 
-Lifecycle writes one version, `status.target.version`: the one that the API server rolls to now.
+[The builder](one-controller-builds-a-control-plane.md) writes one version, `status.target.version`: the one that the API server rolls to now.
 Every other part takes its version from what runs, not from the target:
 
 - the controller manager and the scheduler, from what every replica of the API server runs;
@@ -26,7 +26,7 @@ A failed `Backup` stays failed, though: somebody has to delete it, and Lodia the
 ## Why
 
 - The [version skew policy](https://kubernetes.io/releases/version-skew-policy/) lets the controller manager and the scheduler trail the API server by one minor and kubelets by three, and lets nothing run ahead of it.
-- Parts that follow what runs keep to that even if Lifecycle has a bug.
+- Parts that follow what runs keep to that even if the decision has a bug.
   kubeadm [holds its addons back](https://github.com/kubernetes/kubernetes/blob/v1.37.1/cmd/kubeadm/app/cmd/phases/upgrade/addons.go#L62-L73) in the same way.
 - Lodia takes no minor back, so the `Backup` from before the step is the only way back.
 

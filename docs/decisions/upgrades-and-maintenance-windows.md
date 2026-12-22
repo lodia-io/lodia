@@ -53,7 +53,7 @@ Lodia never writes `spec`: an automatic patch moves `status.target.version`.
 ## Consequences
 
 - A repair reaches a tenant that waits for a release, too, unless its version is one that the release does not know.
-  Workloads then writes only the repair's annotation into the stored Deployment, so the pods restart as they were.
+  The builder then writes only the repair's annotation into the stored Deployment, so the pods restart as they were.
 - A renewal restarts etcd and the API server outside the window, [about every eight months](../guides/rotate-credentials.md).
 
 ## Code
