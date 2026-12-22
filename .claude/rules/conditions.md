@@ -21,7 +21,10 @@ paths:
   A dry run refused is `Refused`, which holds every grant, and one that a webhook of the management cluster does not support (`apistatus.DryRunUnsupported`) is `RefusedBeforeHold`, which is granted in the window.
   A refusal that the pass meets itself, of a creation or of another owner's object, keeps its own reason and comes first.
 - `internal/objectwrite` keeps the last verdict on each object, by the write or the dry run, until the object is answered otherwise or rendered no more (`Pass.Refusals`).
-  A new process has none, so it leaves a refusal on record until it has a verdict on every object of that condition (`Found.Untold`).
+  A new process has none, so it leaves a refusal on record until it has a verdict on every object of that condition.
+  A pass that could not look for the credentials of a class leaves theirs, too.
+  `Found.Untold` names the reasons that stand so.
+  A held pass's own write of other content says nothing of the grant's, and the request to etcd-druid has a verdict of its own (`Object.Apart`).
 - Every wait of Tenant, held or not, keeps a condition that describes an earlier generation, as the second rule says, and an `AddonsApplied` that is `Refused`, `ObjectsControlledElsewhere` or `Applying`: a lost access undoes no observation, and a held pass writes True over a wait at the generation it names.
 - Every pass over a `ControlPlane` starts with the `Begin` of its controller's record, before it reads anything, and comes back after `consistency.Stale` while that says no; from then on it decides from its cached copy alone, its checks for a pause and a deletion included ([decision](../../docs/decisions/a-pass-starts-from-the-cache.md)).
   A reconciler writes with the `Client` and reads live with the `Reader` of its record, which `newControllers` gives it, sends an apply as unstructured content (`consistency.Content`), and names each kind that it watches, and writes or reads live, in `operator.Kinds`; its ClusterRole needs `get` on each, for a write that got no answer; one that is built as a literal has no record, and begins every pass at once.

@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -498,41 +499,106 @@ func TestAPassWhoseObjectIsReplacedMeanwhileWritesNothingToTheOther(t *testing.T
 }
 
 func TestANewLeaderKeepsARefusalThatItHasNotTriedAndNoReleasePassesOverIt(t *testing.T) {
-	cp := ran(t)
-	scheduler := func(err error) client.WithWatch {
-		return applying(t, func(_ context.Context, kind, name string) error {
-			if kind == "Deployment" && name == "dev-kube-scheduler" {
-				return err
+	scheduler := func(err error) func(*testing.T, *controlplane.Reconciler) {
+		return func(t *testing.T, b *controlplane.Reconciler) {
+			b.Client = applying(t, func(_ context.Context, kind, name string) error {
+				if kind == "Deployment" && name == "dev-kube-scheduler" {
+					return err
+				}
+				return nil
+			})
+		}
+	}
+	unavailable := apierrors.NewServiceUnavailable("injected")
+	credentials := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "builder-store", Namespace: metav1.NamespaceDefault}, Data: map[string][]byte{"accessKeyID": []byte("key"), "secretAccessKey": []byte("secret")}}
+	for _, row := range []struct {
+		name, conditionType, reason string
+		start                       func(*testing.T) *lodiav1alpha1.ControlPlane
+		refuse, unanswered          func(*testing.T, *controlplane.Reconciler)
+		mend                        func(*testing.T)
+	}{
+		{
+			"a refused Deployment", lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonRefused,
+			func(t *testing.T) *lodiav1alpha1.ControlPlane { return ran(t) },
+			scheduler(apierrors.NewForbidden(appsv1.Resource("deployments"), "dev-kube-scheduler", errors.New("denied by a policy"))), scheduler(unavailable),
+			func(*testing.T) {},
+		},
+		{
+			"missing credentials of the class", lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ReasonSecretNotFound,
+			func(t *testing.T) *lodiav1alpha1.ControlPlane { return ranOnStoreOf(t, credentials) },
+			func(t *testing.T, _ *controlplane.Reconciler) {
+				if err := k8s.Delete(t.Context(), credentials.DeepCopy()); err != nil {
+					t.Fatal(err)
+				}
+			},
+			func(_ *testing.T, b *controlplane.Reconciler) {
+				b.Reader = interceptor.NewClient(k8s, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*corev1.Secret); ok && key == client.ObjectKeyFromObject(credentials) {
+						return unavailable
+					}
+					return c.Get(ctx, key, obj, opts...)
+				}})
+			},
+			func(t *testing.T) {
+				if err := k8s.Create(t.Context(), credentials.DeepCopy()); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cp := row.start(t)
+			before := operatorAt(k8s, revisionA)
+			row.refuse(t, before)
+			if _, err := pass(t.Context(), buildertest.Drive(before), cp); err != nil && !apistatus.Refused(err) {
+				t.Fatal(err)
 			}
-			return nil
+			refused := condition(t, cp, row.conditionType)
+			if refused.Status != metav1.ConditionTrue || refused.Reason != row.reason {
+				t.Fatalf("%s is %+v, want True %s", row.conditionType, refused, row.reason)
+			}
+
+			leader := operatorAt(k8s, revisionB)
+			row.unanswered(t, leader)
+			buildertest.Drive(leader)
+			for range 2 {
+				if _, err := pass(t.Context(), leader, cp); !apierrors.IsServiceUnavailable(err) {
+					t.Errorf("a pass that gets no answer returned %v, want the injected error", err)
+				}
+				if c := condition(t, cp, row.conditionType); !equality.Semantic.DeepEqual(c, refused) {
+					t.Errorf("%s is %+v, want it kept as %+v", row.conditionType, c, refused)
+				}
+				if target := get(t, cp).Status.Target; target.OperatorRevision != revisionA {
+					t.Fatalf("status.target is %+v, a release over a refusal that stands", target)
+				}
+			}
+
+			row.mend(t)
+			mustPass(t, operatorAt(k8s, revisionB), cp)
+			if err := expectProgressing(t, cp, revisionB, lodiav1alpha1.ReasonMaintaining); err != nil {
+				t.Errorf("after a pass that finds the refusal gone: %v", err)
+			}
 		})
 	}
-	denied := apierrors.NewForbidden(appsv1.Resource("deployments"), "dev-kube-scheduler", errors.New("denied by a policy"))
-	if _, err := pass(t.Context(), operatorAt(scheduler(denied), revisionA), cp); !apistatus.Refused(err) {
-		t.Fatalf("a pass whose Deployment is refused returned %v", err)
-	}
-	refused := condition(t, cp, lodiav1alpha1.ConditionAPIServerReady)
-	if refused.Status != metav1.ConditionTrue || refused.Reason != lodiav1alpha1.ReasonRefused {
-		t.Fatalf("APIServerReady is %+v, want True Refused", refused)
-	}
+}
 
-	leader := operatorAt(scheduler(apierrors.NewServiceUnavailable("injected")), revisionB)
-	for range 2 {
-		if _, err := pass(t.Context(), leader, cp); !apierrors.IsServiceUnavailable(err) {
-			t.Errorf("a pass whose dry run gets no answer returned %v, want the injected error", err)
-		}
-		if c := condition(t, cp, lodiav1alpha1.ConditionAPIServerReady); !equality.Semantic.DeepEqual(c, refused) {
-			t.Errorf("APIServerReady is %+v, want it kept as %+v", c, refused)
-		}
-		if target := get(t, cp).Status.Target; target.OperatorRevision != revisionA {
-			t.Fatalf("status.target is %+v, a release over a refusal that stands", target)
+func ranOnStoreOf(t *testing.T, credentials *corev1.Secret) *lodiav1alpha1.ControlPlane {
+	t.Helper()
+	class := &lodiav1alpha1.DatastoreClass{
+		ObjectMeta: metav1.ObjectMeta{Name: credentials.Name},
+		Spec: lodiav1alpha1.DatastoreClassSpec{
+			Storage: lodiav1alpha1.EtcdStorage{Size: resource.MustParse("8Gi")},
+			Backup: lodiav1alpha1.EtcdBackup{Store: lodiav1alpha1.BackupStore{
+				Provider: "S3", Bucket: "lodia-backups", SecretRef: lodiav1alpha1.SecretReference{Name: credentials.Name, Namespace: credentials.Namespace},
+			}},
+		},
+	}
+	for _, obj := range []client.Object{credentials.DeepCopy(), class} {
+		if err := k8s.Create(t.Context(), obj); err != nil {
+			t.Fatal(err)
 		}
 	}
-
-	mustPass(t, operatorAt(k8s, revisionB), cp)
-	if err := expectProgressing(t, cp, revisionB, lodiav1alpha1.ReasonMaintaining); err != nil {
-		t.Errorf("after a pass that finds the refusal gone: %v", err)
-	}
+	return ranOn(t, controlPlane(t, func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.DatastoreClassName = class.Name }), class)
 }
 
 func TestADeploymentDeletedOnAHeldTenantIsMadeAgainAndBringsNoReleaseOutsideTheWindow(t *testing.T) {
@@ -739,18 +805,22 @@ func closedWindow(spec *lodiav1alpha1.ControlPlaneSpec) {
 
 func ran(t *testing.T, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane {
 	t.Helper()
-	cp := controlPlane(t, change...)
+	return ranOn(t, controlPlane(t, change...))
+}
+
+func ranOn(t *testing.T, cp *lodiav1alpha1.ControlPlane, class ...*lodiav1alpha1.DatastoreClass) *lodiav1alpha1.ControlPlane {
+	t.Helper()
 	buildertest.SetSecrets(t, k8s, cp, "one")
-	othersAt(t, cp, revisionA)
+	othersAt(t, cp, revisionA, class...)
 	buildertest.TakeUp(t, k8s, cp)
 	buildertest.Settle(t, k8s, operatorAt(k8s, revisionA), cp)
 	expectRevisions(t, cp, revisionA, revisionA)
 	return cp
 }
 
-func othersAt(t *testing.T, cp *lodiav1alpha1.ControlPlane, revision string) {
+func othersAt(t *testing.T, cp *lodiav1alpha1.ControlPlane, revision string, class ...*lodiav1alpha1.DatastoreClass) {
 	t.Helper()
-	buildertest.SetDatastore(t, k8s, cp, revision)
+	buildertest.SetDatastore(t, k8s, cp, revision, class...)
 	buildertest.SetAddons(t, k8s, cp, version, revision)
 }
 

@@ -136,8 +136,8 @@ func (f *finding) report(next *lodiav1alpha1.ControlPlane, generation int64, wri
 		return
 	}
 	found := f.found
-	standing, complete := writes.Refusals(f.conditionType)
-	found.Refused, found.Untold = append(standing, found.Refused...), !complete
+	standing, untold := writes.Refusals(f.conditionType)
+	found.Refused, found.Untold = append(standing, found.Refused...), untold
 	place := func(c metav1.Condition) int {
 		if c.Reason == f.first {
 			return -2

@@ -668,14 +668,18 @@ func TestARequestThatConflictsIsMadeByTheNextPass(t *testing.T) {
 
 func refusingRequests(cp string) (client.WithWatch, error) {
 	refused := apierrors.NewForbidden(schema.GroupResource{Group: druidv1alpha1.SchemeGroupVersion.Group, Resource: "etcds"}, cp+"-etcd", errors.New("denied by a policy on "+druidv1alpha1.DruidOperationAnnotation))
+	return answeringRequests(refused), refused
+}
+
+func answeringRequests(answer error) client.WithWatch {
 	return interceptor.NewClient(k8s, interceptor.Funcs{
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 			if _, ok := obj.(*druidv1alpha1.Etcd); ok {
-				return refused
+				return answer
 			}
 			return c.Patch(ctx, obj, patch, opts...)
 		},
-	}), refused
+	})
 }
 
 func TestARequestTheAPIServerRefusesIsRefused(t *testing.T) {
@@ -686,7 +690,8 @@ func TestARequestTheAPIServerRefusesIsRefused(t *testing.T) {
 	heldTenant(t, ns, cp, cp, nil)
 	grant(t, getControlPlane(t, ns, cp), revision)
 	refusing, refused := refusingRequests(cp)
-	if _, err := passOf(t, operatorAt(refusing, revision), ns, cp); !errors.Is(err, refused) {
+	r := operatorAt(refusing, revision)
+	if _, err := passOf(t, r, ns, cp); !errors.Is(err, refused) {
 		t.Fatalf("a pass whose request the API server refuses returned %v, want the refusal", err)
 	}
 	plane := getControlPlane(t, ns, cp)
@@ -700,6 +705,15 @@ func TestARequestTheAPIServerRefusesIsRefused(t *testing.T) {
 	}
 	if etcd := getEtcd(t, ns, cp); stamped(etcd) != revision {
 		t.Errorf("the pass whose request is refused applied the Etcd stamped %s, want %s", stamped(etcd), revision)
+	}
+
+	unanswered := apierrors.NewServiceUnavailable("injected")
+	r.Client = answeringRequests(unanswered)
+	if _, err := passOf(t, buildertest.Drive(r), ns, cp); !errors.Is(err, unanswered) {
+		t.Errorf("a pass whose request gets no answer returned %v, want the injected error", err)
+	}
+	if after := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); !reflect.DeepEqual(after, ready) {
+		t.Errorf("a request without an answer after the refused one leaves DatastoreReady %+v, want it kept as %+v", after, ready)
 	}
 
 	mustPass(t, operatorAt(k8s, revision), ns, cp)
