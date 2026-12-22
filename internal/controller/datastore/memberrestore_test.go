@@ -94,9 +94,12 @@ func TestARestoredMemberIsReportedUntilItsRollIsDone(t *testing.T) {
 			if reportTime(t, cp) == nil {
 				t.Error("MemberRestored is reported and status.memberRestore.reportTime absent")
 			}
-			if got := datastore.Latched(managerLatches, client.ObjectKeyFromObject(cp)); got != nil {
-				t.Errorf("the latch %+v stays once its record has landed", got)
-			}
+			testenv.Eventually(t, func() error {
+				if got := datastore.Latched(managerLatches, client.ObjectKeyFromObject(cp)); got != nil {
+					return fmt.Errorf("the latch %+v stays once its record has landed", got)
+				}
+				return nil
+			})
 			reportRoll(t, cp, told.DetectionTime, slices.DeleteFunc(slices.Clone(rolledComponents), func(c string) bool { return c == last })...)
 			settle(t, ns, cp.Name)
 			waitCondition(t, ns, cp.Name, metav1.ConditionTrue, lodiav1alpha1.ReasonMemberRestored, "member rolling-etcd-0")

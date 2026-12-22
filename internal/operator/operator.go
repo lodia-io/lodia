@@ -318,7 +318,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 			Latches:           latches,
 			Store:             store,
 		},
-		sampler: &datastore.SampleReconciler{Cache: mgr.GetCache(), Reader: mgr.GetAPIReader(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
+		sampler: &datastore.SampleReconciler{Cache: mgr.GetCache(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
 		controlPlane: &controlplane.Reconciler{Decider: newDecider(in.Config, revision), Parts: &workloads.Parts{
 			SignerImage: in.SignerImage, ExecImage: in.ExecImage, GatewayAPI: in.Served.GatewayAPI, BackendTrafficPolicy: in.Served.BackendTrafficPolicy,
 			Revision: revision, Network: in.Config.Network, Resources: in.Config.Defaults.Resources,
@@ -356,6 +356,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 	} {
 		*each.record, *each.client, *each.reader = recorded()
 	}
+	c.sampler.Record, _, _ = recorded()
 	return c, nil
 }
 

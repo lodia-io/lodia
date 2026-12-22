@@ -350,15 +350,14 @@ func TestEachControllerPutsWhatItWritesAndReadsLiveOnARecordOfItsOwn(t *testing.
 	}
 }
 
-func TestTheSamplerTellsTheDatastoreThroughOneStoreAndReadsTheRecordFromTheAPIServer(t *testing.T) {
-	reader := &liveSecrets{}
+func TestTheSamplerTellsTheDatastoreThroughOneStoreAndBeginsByARecordOfItsOwn(t *testing.T) {
 	in := Inputs{Config: DefaultConfig(), Version: "v1.0.0", SignerImage: "signer", ExecImage: "exec", EtcdDruidVersion: "v0.40.1", EtcdDruidNamespace: "druid", OperatorNamespace: "lodia"}
-	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: reader}, in)
+	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, in)
 	if c.sampler.Latches == nil || c.sampler.Latches != c.datastore.Latches {
 		t.Errorf("the sampler tells %p and the Datastore controller takes from %p, want one store", c.sampler.Latches, c.datastore.Latches)
 	}
-	if c.sampler.Reader != client.Reader(reader) {
-		t.Errorf("the sampler reads the record through %T, want the manager's API reader", c.sampler.Reader)
+	if c.sampler.Record == nil || c.sampler.Record == c.datastore.Record {
+		t.Errorf("the sampler begins by the record %p and the Datastore controller by %p, want one of its own", c.sampler.Record, c.datastore.Record)
 	}
 }
 

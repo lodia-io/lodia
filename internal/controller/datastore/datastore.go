@@ -221,11 +221,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	if ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
 	}
-	l, err := r.lock(ctx, stored)
-	if err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
-	}
-	return r.reconcile(ctx, cp, l)
+	return r.reconcile(ctx, cp, &lock{stored: stored, record: r.Latches.Record(stored)})
 }
 
 func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock) (ctrl.Result, error) {
@@ -290,38 +286,6 @@ type lock struct {
 	stored *lodiav1alpha1.ControlPlane
 	// record is status.memberRestore.
 	record lodiav1alpha1.MemberRestoreStatus
-	// writes is the latch of the record, dropped once that has landed.
-	writes *latch
-}
-
-func (r *Reconciler) lock(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*lock, error) {
-	key := client.ObjectKeyFromObject(cp)
-	// The latch before the base's read: a record that replaces the one read here was then written after the restore that the latch tells.
-	taken, latched := r.Latches.take(key)
-	l := &lock{stored: cp, record: cp.Status.MemberRestore}
-	if !latched || taken.uid != cp.UID {
-		return l, nil
-	}
-	base := taken.base
-	if !taken.based {
-		// Live, since the leader before may have written a record that the cache does not hold yet.
-		current, err := consistency.Live(ctx, r.Reader, cp)
-		if err != nil {
-			return nil, fmt.Errorf("read ControlPlane %s: %w", cp.Name, err)
-		}
-		base = current.Status.MemberRestore
-		r.Latches.setBase(key, taken, base)
-	}
-	record := taken.record(base)
-	// Any other record stays, since the roll for it serves this restore, too.
-	// A cached one older than the base is never written back: the lock is on the cached version, so the write conflicts.
-	switch {
-	case same(cp.Status.MemberRestore, base):
-		l.record, l.writes = record, &taken
-	case same(cp.Status.MemberRestore, record):
-		r.Latches.drop(key, taken)
-	}
-	return l, nil
 }
 
 // memberRestored turns Ready into MemberRestored until the record was reported once and its roll is done.
@@ -1159,10 +1123,6 @@ func (r *Reconciler) applyStatus(ctx context.Context, l *lock, datastore lodiav1
 		return err
 	}
 	l.stored = written
-	if l.writes != nil {
-		r.Latches.drop(client.ObjectKeyFromObject(written), *l.writes)
-		l.writes = nil
-	}
 	return nil
 }
 

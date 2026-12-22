@@ -38,6 +38,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/operator"
@@ -113,7 +114,7 @@ func dbSize(t *testing.T, c *clientv3.Client, endpoint string) int64 {
 func sampler(objs ...client.Object) (*datastore.SampleReconciler, *clocktesting.FakeClock) {
 	clk := clocktesting.NewFakeClock(sampledAt)
 	c := fakeCache(objs...)
-	return &datastore.SampleReconciler{Druid: newDruid(), Cache: c, Reader: c, Clock: clk, Latches: datastore.NewLatches()}, clk
+	return &datastore.SampleReconciler{Druid: newDruid(), Cache: c, Clock: clk, Latches: datastore.NewLatches()}, clk
 }
 
 func TestOneMemberGivesItsLeaderAndItsSize(t *testing.T) {
@@ -538,7 +539,6 @@ func TestTheRulesAnswersAndTheLatchGoWithTheControlPlaneAloneNotWithAPassThatRea
 				cp, etcd = sampledControlPlane("restored", "uid-created-again")
 				cp.Status.MemberRestore = recorded
 				r.Cache = fakeCache(cp, etcd)
-				r.Reader = r.Cache
 			} else {
 				r.Cache = fakeCache(c.between(cp.DeepCopy(), etcd.DeepCopy())...)
 				if c.listFails {
@@ -607,6 +607,31 @@ func TestADialThatFailsForgetsTheSample(t *testing.T) {
 	}
 	if got, ok := r.Sample(client.ObjectKeyFromObject(cp), cp.UID); ok {
 		t.Errorf("a pass whose dial fails leaves the sample %+v", got)
+	}
+}
+
+func TestThePassBeginsOnceTheCacheHoldsWhatTheOperatorFoundAtItsStart(t *testing.T) {
+	t.Parallel()
+	cp, etcd := sampledControlPlane("lagged", "uid-lagged")
+	for _, c := range []struct {
+		name         string
+		record       *consistency.Record
+		requeueAfter time.Duration
+	}{
+		{"a cache that is behind", testenv.Behind(t, cp), consistency.Stale},
+		{"a list that fails", testenv.Unlisted(t, errors.New("injected: the API server does not answer")), time.Minute},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, _ := sampler(cp, etcd)
+			r.Record = c.record
+			r.EtcdClient = func(context.Context, *etcddruid.Store) (*clientv3.Client, error) {
+				t.Error("the pass went to the etcd, want nothing done")
+				return nil, errors.New("not to be dialled")
+			}
+			if got := samplePass(t, r, client.ObjectKeyFromObject(cp)); got.RequeueAfter != c.requeueAfter {
+				t.Errorf("the pass requeues after %s, want %s", got.RequeueAfter, c.requeueAfter)
+			}
+		})
 	}
 }
 
@@ -748,7 +773,7 @@ func runSampler(t *testing.T, ns string, dial func(context.Context, *etcddruid.S
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &datastore.SampleReconciler{Druid: newDruid(), Cache: mgr.GetCache(), Reader: mgr.GetAPIReader(), EtcdClient: dial, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
+	r := &datastore.SampleReconciler{Druid: newDruid(), Cache: mgr.GetCache(), EtcdClient: dial, Clock: clock.RealClock{}, Latches: datastore.NewLatches()}
 	if err := r.SetupWithManager(mgr, 1); err != nil {
 		t.Fatal(err)
 	}
