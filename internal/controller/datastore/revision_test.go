@@ -1030,6 +1030,51 @@ func TestTheRevisionIsReportedFromTheStatefulSetReadAfterTheRequest(t *testing.T
 	}
 }
 
+func TestAPassThatReadTheStatefulSetLiveReportsNothingByAnOlderCachedOne(t *testing.T) {
+	t.Parallel()
+	ns := namespace(t)
+	const cp = "sts-cache-behind"
+	createClass(t, newClass(cp, "Retain"))
+	heldTenant(t, ns, cp, cp, nil)
+	editClass(t, cp, quota("3Gi"))
+	grant(t, getControlPlane(t, ns, cp), revision)
+	grantClass(t, ns, cp, cp)
+	mustPass(t, operatorAt(unpaused(k8s), revision), ns, cp)
+
+	sts := &appsv1.StatefulSet{}
+	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: cp + "-etcd"}, sts); err != nil {
+		t.Fatal(err)
+	}
+	before, behind := sts.DeepCopy(), true
+	sts.Spec.Template.Annotations = map[string]string{"etcd-druid": "the render of " + druidVersion}
+	if err := k8s.Update(t.Context(), sts); err != nil {
+		t.Fatal(err)
+	}
+	setEtcdStatus(t, ns, cp)
+	answer(t, ns, cp)
+	r := operatorAt(interceptor.NewClient(unpaused(k8s), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if held, ok := obj.(*appsv1.StatefulSet); ok && behind {
+				before.DeepCopyInto(held)
+				return nil
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	}), revision)
+	mustPass(t, r, ns, cp)
+	if got := getControlPlane(t, ns, cp).Status.Datastore; got.OperatorRevision != previousRevision || got.ClassRef.Generation != 1 || got.UpdatedReplicas != nil {
+		t.Errorf("while the cache holds the StatefulSet from before etcd-druid's sync, status.datastore has revision %q, class generation %d and %d members updated, want %s, 1 and no count",
+			got.OperatorRevision, got.ClassRef.Generation, ptr.Deref(got.UpdatedReplicas, -1), previousRevision)
+	}
+
+	setStatefulSetStatus(t, ns, cp, nil)
+	behind = false
+	mustPass(t, r, ns, cp)
+	if got := getControlPlane(t, ns, cp).Status.Datastore; got.OperatorRevision != revision || got.ClassRef.Generation != 2 {
+		t.Errorf("once the cache holds the present StatefulSet, which has rolled, status.datastore has revision %q and class generation %d, want %s and 2", got.OperatorRevision, got.ClassRef.Generation, revision)
+	}
+}
+
 func TestAStampLongerThanTheFieldIsNotReported(t *testing.T) {
 	t.Parallel()
 	ns := namespace(t)

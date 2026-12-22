@@ -103,7 +103,7 @@ func (e *Engine) Rollout(ctx context.Context, cache, live client.Reader, s *Stor
 	if s == nil {
 		return nil, nil
 	}
-	reader, due := cache, e.rolloutDue(s)
+	reader, due := cache, e.RolloutDue(s)
 	if due {
 		reader = live
 	}

@@ -138,11 +138,11 @@ func (e *Engine) sighted(clk clock.PassiveClock, etcd *druidv1alpha1.Etcd) (time
 	return e.sightings[key].at, true
 }
 
-// rolloutDue says that s shows a request as served for which the StatefulSet was not read live yet.
+// RolloutDue says that s shows a request as served for which the StatefulSet was not read live yet.
 // etcd-druid syncs the StatefulSet before it removes its annotation
 // (etcd-druid@v0.40.1 internal/controller/etcd/reconciler.go#L119-L142).
 // Two watches have no order, so the cached one can still be from before that.
-func (e *Engine) rolloutDue(s *Store) bool {
+func (e *Engine) RolloutDue(s *Store) bool {
 	memoryMu.Lock()
 	defer memoryMu.Unlock()
 	return served(s.etcd) && e.looks[client.ObjectKeyFromObject(s.etcd)] != lookFor(s.etcd)
