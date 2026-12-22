@@ -118,7 +118,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 }
 
 // pass decides, and where the decision moves nothing that the parts go by, has them act and decides again by what they found.
-// Each way ends with one write of the status.
+// It ends with one write of the status, unless a read of the cache fails or the object is gone by then.
 func (r *Reconciler) pass(ctx context.Context, record *lodiav1alpha1.ControlPlane) (ctrl.Result, error) {
 	rollouts, err := r.Parts.Rollouts(ctx, record)
 	if err != nil {
@@ -129,8 +129,7 @@ func (r *Reconciler) pass(ctx context.Context, record *lodiav1alpha1.ControlPlan
 		return ctrl.Result{}, unread
 	}
 	if idle := ptr.Deref(record.Spec.Paused, false) || !record.DeletionTimestamp.IsZero(); idle || d.Moves(record) {
-		err := r.Decider.Write(ctx, record, func(*lodiav1alpha1.ControlPlane) {}, d)
-		return ctrl.Result{RequeueAfter: d.Again}, errors.Join(unread, err)
+		return ctrl.Result{}, errors.Join(unread, r.Decider.Write(ctx, record, func(*lodiav1alpha1.ControlPlane) {}, d))
 	}
 	found := r.act(ctx, record, d)
 	newest := &lodiav1alpha1.ControlPlane{}
@@ -147,12 +146,14 @@ func (r *Reconciler) pass(ctx context.Context, record *lodiav1alpha1.ControlPlan
 	if d == nil {
 		return ctrl.Result{}, errors.Join(unread, found.err, again)
 	}
-	err = errors.Join(unread, found.err, again, r.Decider.Write(ctx, newest, found.lay, d))
+	if err := errors.Join(unread, found.err, again, r.Decider.Write(ctx, newest, found.lay, d)); err != nil {
+		return ctrl.Result{}, err
+	}
 	next := found.deployed.Again
 	if next == 0 || d.Again > 0 && d.Again < next {
 		next = d.Again
 	}
-	return ctrl.Result{RequeueAfter: next}, err
+	return ctrl.Result{RequeueAfter: next}, nil
 }
 
 func (r *Reconciler) decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rollouts map[string]workloads.Rollout) (*lifecycle.Decision, error) {

@@ -118,15 +118,21 @@ func (r *Decider) Decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane, ro
 		f.unread = true
 		return decide(f), fmt.Errorf("wait for the fence of the fleet's slots: %w", err)
 	}
+	taken := false
+	// Deferred for a panic, which controller-runtime recovers: the fence would stay taken for good.
+	defer func() {
+		if !taken {
+			r.slots.Release()
+		}
+	}()
 	fleet := r.Reader
 	if r.slots.Cached() {
 		fleet = r.Client
 	}
 	f.now = r.Clock.Now()
 	err = r.readFleet(ctx, &f, fleet)
-	if d = decide(f); !d.takesSlot {
-		r.slots.Release()
-	}
+	d = decide(f)
+	taken = d.takesSlot
 	return d, err
 }
 

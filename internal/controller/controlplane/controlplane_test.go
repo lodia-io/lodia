@@ -230,8 +230,8 @@ func TestAPartThatFailsOrHangsLeavesTheNextItsTimeAndTheStatusItsWrite(t *testin
 				}
 				return nil
 			}), revisionA)
-			if _, err := pass(t.Context(), b, cp); !errors.Is(err, row.err) {
-				t.Errorf("the pass returned %v, want %v", err, row.err)
+			if result, err := pass(t.Context(), b, cp); !errors.Is(err, row.err) || result != (ctrl.Result{}) {
+				t.Errorf("the pass returned %+v, %v, want %v without a time", result, err, row.err)
 			}
 			if exposes, deploys := until["Service"], until["Deployment"]; exposes.IsZero() || !deploys.After(exposes) {
 				t.Errorf("the Services had time until %s and the Deployments until %s, want each part a deadline of its own", exposes, deploys)

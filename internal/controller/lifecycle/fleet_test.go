@@ -355,6 +355,15 @@ func TestARestartedOperatorReadsTheSlotWhateverProgressingSays(t *testing.T) {
 	expectMaintenance(t, y, lodiav1alpha1.ReasonMaintaining, runningRevision)
 }
 
+func recovered(run func() error) (err error) {
+	defer func() {
+		if caught, ok := recover().(error); ok {
+			err = caught
+		}
+	}()
+	return run()
+}
+
 func TestASlotPassThatCannotFinishTakesNoSlotAndFreesTheFence(t *testing.T) {
 	injected := errors.New("injected: the API server did not answer")
 	cp := fleetTenant(t, "edges")
@@ -376,6 +385,11 @@ func TestASlotPassThatCannotFinishTakesNoSlotAndFreesTheFence(t *testing.T) {
 				return injected
 			},
 		}), injected, lodiav1alpha1.ReasonFleetLimit},
+		{"a recount that panics", whole, synced(quiet), interceptor.NewClient(quiet, interceptor.Funcs{
+			List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+				panic(injected)
+			},
+		}), injected, lodiav1alpha1.ReasonIdle},
 		{"a write that fails", whole, interceptor.NewClient(synced(quiet), interceptor.Funcs{
 			SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
 				return injected
@@ -384,7 +398,7 @@ func TestASlotPassThatCannotFinishTakesNoSlotAndFreesTheFence(t *testing.T) {
 	} {
 		r := deciding(broken.writer, broken.reader, later, 1)
 		ctx, cancel := broken.ctx()
-		if _, err := passOf(ctx, r, cp); !errors.Is(err, broken.err) {
+		if err := recovered(func() error { _, err := passOf(ctx, r, cp); return err }); !errors.Is(err, broken.err) {
 			t.Errorf("%s: the pass returned %v, want %v", broken.name, err, broken.err)
 		}
 		cancel()
