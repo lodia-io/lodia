@@ -672,10 +672,8 @@ func (r *Reconciler) applyEtcd(ctx context.Context, p *pass) (*outcome, error) {
 	}
 	p.held = note(p.held, waiting)
 	// The answer can show a request as served that the cached Etcd did not.
-	if r.Druid.RolloutDue(requested) {
-		if p.rollout, err = r.Druid.Rollout(ctx, r.Client, r.Reader, requested); err != nil {
-			return nil, errors.Join(requestErr, err)
-		}
+	if p.rollout, err = r.Druid.Rollout(ctx, r.Client, r.Reader, requested); err != nil {
+		return nil, errors.Join(requestErr, err)
 	}
 	if requestErr != nil {
 		condition := refusing(p, etcd, notReady(lodiav1alpha1.ReasonRefused, etcd.RequestRefused()))

@@ -43,7 +43,7 @@ func TestAStatefulSetBringsAPassOnlyForWhatAPassReads(t *testing.T) {
 	}{
 		"its generation":           {func(s *appsv1.StatefulSet) { s.Generation = 2 }, true},
 		"its owner":                {func(s *appsv1.StatefulSet) { s.OwnerReferences[0].UID = "b" }, true},
-		"its deletion":             {func(s *appsv1.StatefulSet) { s.DeletionTimestamp = &now }, true},
+		"its deletion":             {func(s *appsv1.StatefulSet) { s.DeletionTimestamp = &now }, false},
 		"its members":              {func(s *appsv1.StatefulSet) { s.Status.Replicas = 1 }, true},
 		"its ready members":        {func(s *appsv1.StatefulSet) { s.Status.ReadyReplicas = 1 }, true},
 		"its updated members":      {func(s *appsv1.StatefulSet) { s.Status.UpdatedReplicas = 1 }, true},

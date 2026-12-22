@@ -103,7 +103,7 @@ func (e *Engine) Rollout(ctx context.Context, cache, live client.Reader, s *Stor
 	if s == nil {
 		return nil, nil
 	}
-	reader, due := cache, e.RolloutDue(s)
+	reader, due := cache, e.rolloutDue(s)
 	if due {
 		reader = live
 	}
@@ -403,13 +403,12 @@ func rolloutChanged() predicate.Funcs {
 type rolloutInputs struct {
 	generation, observed                int64
 	owner                               types.UID
-	deleting                            bool
 	replicas, ready, updated, available int32
 }
 
 func rolloutInput(sts *appsv1.StatefulSet) rolloutInputs {
 	input := rolloutInputs{
-		generation: sts.Generation, observed: sts.Status.ObservedGeneration, deleting: !sts.DeletionTimestamp.IsZero(),
+		generation: sts.Generation, observed: sts.Status.ObservedGeneration,
 		replicas: sts.Status.Replicas, ready: sts.Status.ReadyReplicas, updated: sts.Status.UpdatedReplicas, available: sts.Status.AvailableReplicas,
 	}
 	if owner := metav1.GetControllerOfNoCopy(sts); owner != nil {

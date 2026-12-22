@@ -131,8 +131,9 @@ func TestTheStatefulSetIsReadLiveOnceForEachRequestThatEtcdDruidHasServed(t *tes
 	if _, err := e.Rollout(t.Context(), holding(t), failing, store); !errors.Is(err, failing.err) {
 		t.Errorf("a live read that fails returned %v, want its error", err)
 	}
-	if !e.RolloutDue(store) {
-		t.Error("a live read that failed is not made again")
+	again := &counting{Reader: holding(t)}
+	if _, err := e.Rollout(t.Context(), holding(t), again, store); err != nil || again.reads != 1 {
+		t.Errorf("after a live read that failed the StatefulSet is read live %d times, %v; want once", again.reads, err)
 	}
 }
 
