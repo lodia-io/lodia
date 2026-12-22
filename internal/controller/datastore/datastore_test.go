@@ -802,7 +802,7 @@ func TestACredentialsCopyTheAPIServerRefusesIsThePasssError(t *testing.T) {
 	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "DatastoreClass refused-copy is held: the API server refuses "+cp+"-etcd-backup; the reason is in Lodia's log")
 }
 
-func TestARefusalWhoseStatusApplyMeetsAnotherWriteIsStillThePasssError(t *testing.T) {
+func TestARefusalWhoseStatusWriteMeetsAnotherIsStillThePasssError(t *testing.T) {
 	t.Parallel()
 	ns, credentialsNamespace := namespace(t), namespace(t)
 	const cp = "copy-conflicted"
@@ -820,7 +820,7 @@ func TestARefusalWhoseStatusApplyMeetsAnotherWriteIsStillThePasssError(t *testin
 	plane := getControlPlane(t, ns, cp)
 	reconciler := &datastore.Reconciler{Client: k8s, Reader: afterRead(func() { rewrite(t, plane) }), Druid: newDruid(), Clock: clock.RealClock{}, OperatorNamespace: operatorNamespace, Network: network, Resources: defaultResources, Revision: revision, Latches: datastore.NewLatches()}
 	if result, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: cp}}); !apistatus.Refused(err) {
-		t.Fatalf("a pass whose credentials copy is refused and whose status apply met another write returned %+v, %v, want the refusal", result, err)
+		t.Fatalf("a pass whose credentials copy is refused and whose status write met another returned %+v, %v, want the refusal", result, err)
 	}
 	if c := meta.FindStatusCondition(getControlPlane(t, ns, cp).Status.Conditions, lodiav1alpha1.ConditionDatastoreReady); c == nil || c.Message != "another manager's" {
 		t.Errorf("DatastoreReady is %+v, want the other manager's write left as it is", c)

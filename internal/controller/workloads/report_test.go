@@ -12,7 +12,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -104,21 +103,6 @@ func pause(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 		}
 		return nil
 	})
-}
-
-func appliedStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, c client.WithWatch) lodiav1alpha1.ControlPlaneStatus {
-	t.Helper()
-	var applied *lodiav1alpha1.ControlPlane
-	reconcileThrough(t, cp, interceptor.NewClient(c, interceptor.Funcs{
-		SubResourceApply: func(_ context.Context, _ client.Client, _ string, obj runtime.ApplyConfiguration, _ ...client.SubResourceApplyOption) error {
-			applied = decoded(t, obj)
-			return nil
-		},
-	}))
-	if applied == nil {
-		t.Fatal("the pass applied no status")
-	}
-	return applied.Status
 }
 
 func TestAComponentReportsTheVersionOfItsImageOnceEveryReplicaRunsIt(t *testing.T) {

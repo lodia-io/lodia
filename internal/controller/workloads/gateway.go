@@ -27,7 +27,7 @@ import (
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/ownership"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 )
 
 func (r *Reconciler) gateway(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*lodiav1alpha1.EndpointStatus, *metav1.Condition, *metav1.Condition, error) {
@@ -230,10 +230,10 @@ func (r *Reconciler) attach(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		condition := routesCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonAccepted,
 			fmt.Sprintf("every route is Accepted by Gateway %s/%s", gw.Namespace, gw.Name))
 		if len(served) > 0 {
-			condition = new(statusapply.Refusing(*condition, metav1.Condition{Reason: lodiav1alpha1.ReasonRefused, Message: messages(served)}))
+			condition = new(statuswrite.Refusing(*condition, metav1.Condition{Reason: lodiav1alpha1.ReasonRefused, Message: messages(served)}))
 		}
 		condition = new(tried.on(*condition))
-		condition.ObservedGeneration = statusapply.Described(cp, condition.Type)
+		condition.ObservedGeneration = statuswrite.Described(cp, condition.Type)
 		return condition, refusals
 	}
 	problems = append(problems, served...)

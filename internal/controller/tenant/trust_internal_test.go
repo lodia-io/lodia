@@ -19,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/cert"
 	clocktesting "k8s.io/utils/clock/testing"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -34,6 +35,10 @@ const (
 
 func accessReady(status metav1.ConditionStatus, reason, message string, generation int64) metav1.Condition {
 	return metav1.Condition{Type: lodiav1alpha1.ConditionAccessReady, Status: status, Reason: reason, Message: message, ObservedGeneration: generation}
+}
+
+func accessAfter(cp *lodiav1alpha1.ControlPlane, found *metav1.Condition) metav1.Condition {
+	return ptr.Deref(found, previous(cp, lodiav1alpha1.ConditionAccessReady))
 }
 
 func unanswered(w http.ResponseWriter, _ *http.Request) {
@@ -213,11 +218,11 @@ func TestTheLookDecidesAccessReadyOnlyOnAnAnswer(t *testing.T) {
 			cp := rolledFor(stamp, c.kept...)
 			secrets := secretsHolding(ownBundle(cp, stamp, file+string(key)))
 			r := looker(stamp.Add(time.Hour), secrets, secrets)
-			got, look, refused, err := r.access(t.Context(), cp, api.tenantAPI, nil, trustIn(t, r, cp))
+			found, look, refused, err := r.access(t.Context(), cp, api.tenantAPI, nil, trustIn(t, r, cp))
 			if (err != nil) != c.fails {
 				t.Errorf("the pass returned %v", err)
 			}
-			if !equality.Semantic.DeepEqual(got, c.want) {
+			if got := accessAfter(cp, found); !equality.Semantic.DeepEqual(got, c.want) {
 				t.Errorf("AccessReady is %+v, want %+v", got, c.want)
 			}
 			if wants := equality.Semantic.DeepEqual(c.want, refusedNow); (len(refused) == 1) != wants {
@@ -264,11 +269,11 @@ func TestWhileTheLookWaitsTheBindingsAloneDecideAccessReady(t *testing.T) {
 				cp := rolledFor(pass.report, c.kept)
 				secrets := secretsHolding(ownBundle(cp, stamp, file))
 				r := looker(pass.now, secrets, secrets)
-				got, look, refused, err := r.access(t.Context(), cp, api.tenantAPI, nil, trustIn(t, r, cp))
+				found, look, refused, err := r.access(t.Context(), cp, api.tenantAPI, nil, trustIn(t, r, cp))
 				if err != nil || len(refused) != 0 {
 					t.Errorf("%s: the pass returned %v, %v", pass.name, joined(refused), err)
 				}
-				if !equality.Semantic.DeepEqual(got, want) {
+				if got := accessAfter(cp, found); !equality.Semantic.DeepEqual(got, want) {
 					t.Errorf("%s: AccessReady is %+v, want %+v", pass.name, got, want)
 				}
 				if look.after != pass.after || (look.stamp != nil) != pass.asks {
@@ -320,11 +325,11 @@ func TestABundleThatCannotBeUsedStopsTheLookAlone(t *testing.T) {
 			api := standInWithFile(t, answerEmpty, nil, nil)
 			unusable := secretsHolding(c.bundle(good.DeepCopy()))
 			r := looker(stamp.Add(time.Hour), unusable, unusable)
-			got, look, refusals, err := r.access(t.Context(), cp, api.tenantAPI, nil, trustIn(t, r, cp))
+			found, look, refusals, err := r.access(t.Context(), cp, api.tenantAPI, nil, trustIn(t, r, cp))
 			if err != nil || len(refusals) != 0 || look != (trustLook{}) {
 				t.Errorf("the pass returned %+v, %v, %v, want no look", look, joined(refusals), err)
 			}
-			if !equality.Semantic.DeepEqual(got, want) {
+			if got := accessAfter(cp, found); !equality.Semantic.DeepEqual(got, want) {
 				t.Errorf("AccessReady is %+v, want %+v", got, want)
 			}
 			r = looker(stamp.Add(time.Hour), unusable, secretsHolding(good))
@@ -421,11 +426,11 @@ func TestTheLookIsMadeWhileABindingIsRefused(t *testing.T) {
 			cp := rolledFor(stamp, c.kept)
 			secrets := secretsHolding(ownBundle(cp, stamp, file))
 			r := looker(stamp.Add(time.Hour), secrets, secrets)
-			got, look, refused, err := r.access(t.Context(), cp, api.tenantAPI, nil, trustIn(t, r, cp))
+			found, look, refused, err := r.access(t.Context(), cp, api.tenantAPI, nil, trustIn(t, r, cp))
 			if err != nil || len(refused) == 0 {
 				t.Errorf("the pass returned %v, %v, want the refusals", joined(refused), err)
 			}
-			if !equality.Semantic.DeepEqual(got, c.want) {
+			if got := accessAfter(cp, found); !equality.Semantic.DeepEqual(got, c.want) {
 				t.Errorf("AccessReady is %+v, want %+v", got, c.want)
 			}
 			if (look.stamp != nil) != c.reported {
@@ -442,11 +447,11 @@ func TestABindingRefusedAndALookWithoutAnAnswerKeepATrueAccessReady(t *testing.T
 	cp := rolledFor(stamp, kept)
 	secrets := secretsHolding(ownBundle(cp, stamp, pemOf(t, newTestCA(t, "client-ca@2", stamp, 24*time.Hour).Cert)))
 	r := looker(stamp.Add(time.Hour), secrets, secrets)
-	got, look, _, err := r.access(t.Context(), cp, api.tenantAPI, nil, trustIn(t, r, cp))
+	found, look, _, err := r.access(t.Context(), cp, api.tenantAPI, nil, trustIn(t, r, cp))
 	if err == nil || look.stamp != nil {
 		t.Errorf("the pass reports %v, %v, want an error and no stamp", look.stamp, err)
 	}
-	if !equality.Semantic.DeepEqual(got, kept) {
+	if got := accessAfter(cp, found); !equality.Semantic.DeepEqual(got, kept) {
 		t.Errorf("AccessReady is %+v, want it kept as %+v", got, kept)
 	}
 }

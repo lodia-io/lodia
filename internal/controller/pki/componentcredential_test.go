@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -29,6 +30,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -39,10 +41,12 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/pki"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/secretcache"
@@ -1045,6 +1049,28 @@ func (r staleSecret) Get(ctx context.Context, key client.ObjectKey, obj client.O
 		return nil
 	}
 	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+func TestACredentialWhoseWriteConflictsComesBackWithoutAnError(t *testing.T) {
+	f := newCredentialTenant(t, "cc-overtaken")
+	server := k8s.(client.WithWatch)
+	for overtaken, c := range map[string]client.Client{
+		"status": testenv.Overtaken(server),
+		"finalizer": interceptor.NewClient(server, interceptor.Funcs{
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if _, ok := obj.(*lodiav1alpha1.ComponentCredential); ok {
+					return apierrors.NewConflict(schema.GroupResource{}, obj.GetName(), errors.New("injected: the object changed"))
+				}
+				return c.Patch(ctx, obj, patch, opts...)
+			},
+		}),
+	} {
+		cc := newCredential(t, f.cp, overtaken, "")
+		f.r.Client = c
+		if result := f.pass(t, cc); result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
+			t.Errorf("a pass whose write of the %s conflicts returned %+v, want a requeue after %s", overtaken, result, consistency.Stale)
+		}
+	}
 }
 
 func TestAStaleReadPutsNoOlderTokenBack(t *testing.T) {

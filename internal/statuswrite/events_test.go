@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-package statusapply_test
+package statuswrite_test
 
 import (
 	"context"
@@ -25,7 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 )
 
 type recorded struct {
@@ -41,14 +41,14 @@ func (r *recorder) Eventf(regarding, _ runtime.Object, eventType, reason, action
 	r.events = append(r.events, recorded{regarding, eventType, reason, action, fmt.Sprintf(note, args...)})
 }
 
-func recording() (statusapply.Writer, *recorder) {
+func recording() (statuswrite.Writer, *recorder) {
 	r := &recorder{}
 	w := writer()
 	w.Events = r
 	return w, r
 }
 
-func broadcasting(t *testing.T) statusapply.Writer {
+func broadcasting(t *testing.T) statuswrite.Writer {
 	t.Helper()
 	clientset, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
@@ -68,10 +68,6 @@ func reported(conditionType string, status metav1.ConditionStatus, reason string
 	return metav1.Condition{Type: conditionType, Status: status, Reason: reason, Message: reason + " as the writer saw it", ObservedGeneration: 1, LastTransitionTime: earlier}
 }
 
-func conditions(c ...metav1.Condition) lodiav1alpha1.ControlPlaneStatus {
-	return lodiav1alpha1.ControlPlaneStatus{Conditions: c}
-}
-
 func regarding(kind string, obj metav1.Object) *corev1.ObjectReference {
 	return &corev1.ObjectReference{APIVersion: "lodia.io/v1alpha1", Kind: kind, Namespace: obj.GetNamespace(), Name: obj.GetName(), UID: obj.GetUID()}
 }
@@ -81,9 +77,7 @@ func TestOneTransitionIsOneEvent(t *testing.T) {
 	w, r := recording()
 	unavailable := reported(lodiav1alpha1.ConditionReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable)
 	for range 2 {
-		if err := w.Apply(t.Context(), stored(t, cp), conditions(unavailable), false); err != nil {
-			t.Fatal(err)
-		}
+		write(t, w, stored(t, cp), unavailable)
 	}
 	want := []recorded{{regarding("ControlPlane", cp), corev1.EventTypeNormal, lodiav1alpha1.ReasonUnavailable, lodiav1alpha1.ConditionReady, unavailable.Message}}
 	if !reflect.DeepEqual(r.events, want) {
@@ -95,9 +89,7 @@ func TestAReasonChangeAtOneStatusIsOneEvent(t *testing.T) {
 	cp := controlPlane(t, namespace(t))
 	w, r := recording()
 	for _, reason := range []string{lodiav1alpha1.ReasonUnavailable, lodiav1alpha1.ReasonControllerManagerNotLeading} {
-		if err := w.Apply(t.Context(), stored(t, cp), conditions(reported(lodiav1alpha1.ConditionReady, metav1.ConditionFalse, reason)), false); err != nil {
-			t.Fatal(err)
-		}
+		write(t, w, stored(t, cp), reported(lodiav1alpha1.ConditionReady, metav1.ConditionFalse, reason))
 	}
 	if len(r.events) != 2 || r.events[1].reason != lodiav1alpha1.ReasonControllerManagerNotLeading {
 		t.Errorf("recorded %+v, want Unavailable, then ControllerManagerNotLeading", r.events)
@@ -106,13 +98,9 @@ func TestAReasonChangeAtOneStatusIsOneEvent(t *testing.T) {
 
 func TestAStatusChangeAtOneReasonIsOneEvent(t *testing.T) {
 	cp := controlPlane(t, namespace(t))
-	if err := apply(t.Context(), cp, conditions(reported(lodiav1alpha1.ConditionDatastoreReady, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused)), false); err != nil {
-		t.Fatal(err)
-	}
+	write(t, writer(), cp, reported(lodiav1alpha1.ConditionDatastoreReady, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused))
 	w, r := recording()
-	if err := w.Apply(t.Context(), stored(t, cp), conditions(reported(lodiav1alpha1.ConditionDatastoreReady, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused)), false); err != nil {
-		t.Fatal(err)
-	}
+	write(t, w, stored(t, cp), reported(lodiav1alpha1.ConditionDatastoreReady, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused))
 	if len(r.events) != 1 || r.events[0].eventType != corev1.EventTypeWarning || r.events[0].reason != lodiav1alpha1.ReasonRefused {
 		t.Errorf("recorded %+v, want one Warning Refused", r.events)
 	}
@@ -122,34 +110,10 @@ func TestAMessageChangeIsNoEvent(t *testing.T) {
 	cp := controlPlane(t, namespace(t))
 	w, r := recording()
 	unavailable := reported(lodiav1alpha1.ConditionReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable)
-	if err := w.Apply(t.Context(), cp, conditions(unavailable), false); err != nil {
-		t.Fatal(err)
-	}
+	write(t, w, cp, unavailable)
 	unavailable.Message = "another replica is not ready"
-	if err := w.Apply(t.Context(), stored(t, cp), conditions(unavailable), false); err != nil {
-		t.Fatal(err)
-	}
+	write(t, w, stored(t, cp), unavailable)
 	if c := meta.FindStatusCondition(stored(t, cp).Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Message != unavailable.Message {
-		t.Fatalf("Ready is %+v, want the new message written", c)
-	}
-	if len(r.events) != 1 {
-		t.Errorf("recorded %+v, want the first transition alone", r.events)
-	}
-}
-
-func TestALockedMessageChangeIsNoEvent(t *testing.T) {
-	backup := newBackup(t, namespace(t))
-	w, r := recording()
-	snapshotting := reported(lodiav1alpha1.ConditionReady, metav1.ConditionUnknown, lodiav1alpha1.ReasonSnapshotting)
-	if err := w.ApplyLocked(t.Context(), "Backup", backup, backup.Status.Conditions, map[string]any{}, snapshotting); err != nil {
-		t.Fatal(err)
-	}
-	got := storedBackup(t, backup)
-	snapshotting.Message = "the seal is at revision 7 in dev's etcd"
-	if err := w.ApplyLocked(t.Context(), "Backup", got, got.Status.Conditions, map[string]any{}, snapshotting); err != nil {
-		t.Fatal(err)
-	}
-	if c := meta.FindStatusCondition(storedBackup(t, backup).Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Message != snapshotting.Message {
 		t.Fatalf("Ready is %+v, want the new message written", c)
 	}
 	if len(r.events) != 1 {
@@ -160,7 +124,7 @@ func TestALockedMessageChangeIsNoEvent(t *testing.T) {
 func TestAWriteTheServerRefusesIsNoEvent(t *testing.T) {
 	cp := controlPlane(t, namespace(t))
 	w, r := recording()
-	err := w.Apply(t.Context(), cp, conditions(reported(lodiav1alpha1.ConditionReady, metav1.ConditionFalse, "Not A Reason")), false)
+	_, err := statuswrite.Write(t.Context(), w, cp, set(reported(lodiav1alpha1.ConditionReady, metav1.ConditionFalse, "Not A Reason")))
 	if !apierrors.IsInvalid(err) {
 		t.Fatalf("error %v, want the API server's refusal", err)
 	}
@@ -172,15 +136,14 @@ func TestAWriteTheServerRefusesIsNoEvent(t *testing.T) {
 func TestAPassOnACacheHoldingThePreviousConditionIsNoEvent(t *testing.T) {
 	cp := controlPlane(t, namespace(t))
 	w, r := recording()
-	if err := w.Apply(t.Context(), cp, conditions(reported(lodiav1alpha1.ConditionReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable)), false); err != nil {
-		t.Fatal(err)
-	}
+	write(t, w, cp, reported(lodiav1alpha1.ConditionReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable))
 	cached := stored(t, cp)
 	ready := reported(lodiav1alpha1.ConditionReady, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
-	if err := w.Apply(t.Context(), cached, conditions(ready), false); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.Apply(t.Context(), cached, lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{ready}, ObservedGeneration: new(int64(1))}, true); err != nil {
+	write(t, w, cached, ready)
+	if _, err := statuswrite.Write(t.Context(), w, cached, func(next *lodiav1alpha1.ControlPlane) {
+		set(ready)(next)
+		next.Status.ObservedGeneration = new(int64(1))
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if got := stored(t, cp); ptr.Deref(got.Status.ObservedGeneration, 0) != 1 {
@@ -194,9 +157,7 @@ func TestAPassOnACacheHoldingThePreviousConditionIsNoEvent(t *testing.T) {
 func TestTheFirstPassIsNoEvent(t *testing.T) {
 	cp := controlPlane(t, namespace(t))
 	w, r := recording()
-	if err := w.Apply(t.Context(), cp, conditions(statusapply.FirstPass(cp, lodiav1alpha1.ConditionReady)), false); err != nil {
-		t.Fatal(err)
-	}
+	write(t, w, cp, statuswrite.FirstPass(cp, lodiav1alpha1.ConditionReady))
 	if c := meta.FindStatusCondition(stored(t, cp).Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Reason != lodiav1alpha1.ReasonReconciling {
 		t.Fatalf("Ready is %+v, want the first pass written", c)
 	}
@@ -207,15 +168,11 @@ func TestTheFirstPassIsNoEvent(t *testing.T) {
 
 func TestReadysReconcilingOverAnotherReasonIsAnEvent(t *testing.T) {
 	cp := controlPlane(t, namespace(t))
-	if err := apply(t.Context(), cp, conditions(reported(lodiav1alpha1.ConditionReady, metav1.ConditionUnknown, lodiav1alpha1.ReasonLatestGenerationNotObserved)), false); err != nil {
-		t.Fatal(err)
-	}
+	write(t, writer(), cp, reported(lodiav1alpha1.ConditionReady, metav1.ConditionUnknown, lodiav1alpha1.ReasonLatestGenerationNotObserved))
 	w, r := recording()
 	reconciling := reported(lodiav1alpha1.ConditionReady, metav1.ConditionUnknown, lodiav1alpha1.ReasonReconciling)
 	reconciling.Message = "RoutesReady: the first pass has not finished"
-	if err := w.Apply(t.Context(), stored(t, cp), conditions(reconciling), false); err != nil {
-		t.Fatal(err)
-	}
+	write(t, w, stored(t, cp), reconciling)
 	if len(r.events) != 1 || r.events[0].eventType != corev1.EventTypeNormal || r.events[0].reason != lodiav1alpha1.ReasonReconciling {
 		t.Errorf("recorded %+v, want one Normal Reconciling", r.events)
 	}
@@ -231,9 +188,7 @@ func TestTheNoteIsTheMessageCutBeforeTheRuneAcrossItsLimit(t *testing.T) {
 	}
 	unavailable := reported(lodiav1alpha1.ConditionReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable)
 	unavailable.Message = message
-	if err := broadcasting(t).Apply(t.Context(), cp, conditions(unavailable), false); err != nil {
-		t.Fatal(err)
-	}
+	write(t, broadcasting(t), cp, unavailable)
 	if c := meta.FindStatusCondition(stored(t, cp).Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Message != message {
 		t.Fatal("Ready does not hold the whole message")
 	}
@@ -254,9 +209,7 @@ func TestAnASCIINoteIsCutAtItsLimit(t *testing.T) {
 	message := strings.Repeat("a", 1025)
 	unavailable := reported(lodiav1alpha1.ConditionReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable)
 	unavailable.Message = message
-	if err := broadcasting(t).Apply(t.Context(), cp, conditions(unavailable), false); err != nil {
-		t.Fatal(err)
-	}
+	write(t, broadcasting(t), cp, unavailable)
 	got := eventually(t, ns, func(list []eventsv1.Event) error {
 		if len(list) != 1 {
 			return fmt.Errorf("%d events", len(list))
@@ -275,9 +228,7 @@ func TestAConditionThatFlapsTwiceIsOneEventWithASeries(t *testing.T) {
 	ready := reported(lodiav1alpha1.ConditionReady, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
 	unavailable := reported(lodiav1alpha1.ConditionReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable)
 	for _, c := range []metav1.Condition{ready, unavailable, ready, unavailable} {
-		if err := w.Apply(t.Context(), stored(t, cp), conditions(c), false); err != nil {
-			t.Fatal(err)
-		}
+		write(t, w, stored(t, cp), c)
 	}
 	eventually(t, ns, func(list []eventsv1.Event) error {
 		var flaps []eventsv1.Event
@@ -296,15 +247,19 @@ func TestAConditionThatFlapsTwiceIsOneEventWithASeries(t *testing.T) {
 	})
 }
 
-func TestALockedWriteThatConflictsIsNoEvent(t *testing.T) {
+func TestAWriteThatConflictsIsNoEvent(t *testing.T) {
 	backup := newBackup(t, namespace(t))
 	w, r := recording()
+	w.Reader = nil
+	report := func(c metav1.Condition) error {
+		_, err := statuswrite.Write(t.Context(), w, backup, func(next *lodiav1alpha1.Backup) { meta.SetStatusCondition(&next.Status.Conditions, c) })
+		return err
+	}
 	sealLost := reported(lodiav1alpha1.ConditionReady, metav1.ConditionFalse, lodiav1alpha1.ReasonSealLost)
-	if err := w.ApplyLocked(t.Context(), "Backup", backup, backup.Status.Conditions, map[string]any{}, sealLost); err != nil {
+	if err := report(sealLost); err != nil {
 		t.Fatal(err)
 	}
-	err := w.ApplyLocked(t.Context(), "Backup", backup, backup.Status.Conditions, map[string]any{}, reported(lodiav1alpha1.ConditionReady, metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound))
-	if !apierrors.IsConflict(err) {
+	if err := report(reported(lodiav1alpha1.ConditionReady, metav1.ConditionFalse, lodiav1alpha1.ReasonControlPlaneNotFound)); !apierrors.IsConflict(err) {
 		t.Fatalf("error %v, want a conflict", err)
 	}
 	want := []recorded{{regarding("Backup", backup), corev1.EventTypeWarning, lodiav1alpha1.ReasonSealLost, lodiav1alpha1.ConditionReady, sealLost.Message}}
@@ -327,7 +282,9 @@ func TestAKubeconfigRequestsFailureIsAWarning(t *testing.T) {
 	}
 	w, r := recording()
 	invalid := reported(lodiav1alpha1.ConditionReady, metav1.ConditionFalse, lodiav1alpha1.ReasonRequestInvalid)
-	if err := w.ApplyLocked(t.Context(), "KubeconfigRequest", kr, kr.Status.Conditions, map[string]any{}, invalid); err != nil {
+	if _, err := statuswrite.Write(t.Context(), w, kr, func(next *lodiav1alpha1.KubeconfigRequest) {
+		meta.SetStatusCondition(&next.Status.Conditions, invalid)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	want := []recorded{{regarding("KubeconfigRequest", kr), corev1.EventTypeWarning, lodiav1alpha1.ReasonRequestInvalid, lodiav1alpha1.ConditionReady, invalid.Message}}
@@ -341,12 +298,12 @@ func TestAPassPastItsDeadlineRecordsAndACancelledOneDoesNot(t *testing.T) {
 	w, r := recording()
 	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
-	if err := w.Apply(expired, cp, conditions(reported(lodiav1alpha1.ConditionReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable)), false); err != nil {
+	if _, err := statuswrite.Write(expired, w, cp, set(reported(lodiav1alpha1.ConditionReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable))); err != nil {
 		t.Fatal(err)
 	}
 	cancelled, stop := context.WithCancel(t.Context())
 	stop()
-	if err := w.Apply(cancelled, stored(t, cp), conditions(reported(lodiav1alpha1.ConditionReady, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)), false); !errors.Is(err, context.Canceled) {
+	if _, err := statuswrite.Write(cancelled, w, stored(t, cp), set(reported(lodiav1alpha1.ConditionReady, metav1.ConditionTrue, lodiav1alpha1.ReasonReady))); !errors.Is(err, context.Canceled) {
 		t.Fatalf("error %v, want the cancellation", err)
 	}
 	if len(r.events) != 1 || r.events[0].reason != lodiav1alpha1.ReasonUnavailable {
@@ -392,14 +349,10 @@ func TestTheTypeFollowsTheReasonAndWhatItReplaces(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cp := controlPlane(t, namespace(t))
 			if tc.replaced != nil {
-				if err := apply(t.Context(), cp, conditions(*tc.replaced), false); err != nil {
-					t.Fatal(err)
-				}
+				write(t, writer(), cp, *tc.replaced)
 			}
 			w, r := recording()
-			if err := w.Apply(t.Context(), stored(t, cp), conditions(tc.written), false); err != nil {
-				t.Fatal(err)
-			}
+			write(t, w, stored(t, cp), tc.written)
 			if len(r.events) != 1 || r.events[0].eventType != tc.want || r.events[0].reason != tc.written.Reason || r.events[0].action != tc.written.Type {
 				t.Errorf("recorded %+v, want one %s %s of %s", r.events, tc.want, tc.written.Reason, tc.written.Type)
 			}
@@ -428,9 +381,7 @@ func TestANoteOfExactlyItsLimitIsTheWholeMessage(t *testing.T) {
 	w, r := recording()
 	unavailable := reported(lodiav1alpha1.ConditionReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable)
 	unavailable.Message = strings.Repeat("a", 1024)
-	if err := w.Apply(t.Context(), cp, conditions(unavailable), false); err != nil {
-		t.Fatal(err)
-	}
+	write(t, w, cp, unavailable)
 	if len(r.events) != 1 || r.events[0].note != unavailable.Message {
 		t.Errorf("recorded %d events, want one whose note is the whole 1024-byte message", len(r.events))
 	}

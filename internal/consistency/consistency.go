@@ -1,8 +1,8 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package consistency says whether a pass may decide from the cache's copy of its ControlPlane: once that holds the controller's own last write
-// (docs/decisions/independent-controllers.md).
+// Package consistency says whether a pass may decide from the cache's copy of its ControlPlane: once that holds the controller's own last write.
+// It also ends a pass whose write another one came before (docs/decisions/independent-controllers.md).
 package consistency
 
 import (
@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/resourceversion"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -68,14 +69,14 @@ func (w *Writes) Usable(ctx context.Context, reader client.Reader, cached *lodia
 	return true, nil
 }
 
-// Wrote takes the outcome of the controller's write of obj: err, and the resourceVersion in obj, the one that the write left or the one that it was locked on.
+// Wrote takes the outcome of the controller's locked write of obj: err, and the resourceVersion in obj, which the write left or was locked on.
 func (w *Writes) Wrote(obj metav1.Object, err error) {
 	key := types.NamespacedName{Namespace: obj.GetNamespace(), Name: obj.GetName()}
 	var status apierrors.APIStatus
 	switch {
 	case err == nil:
 		w.set(key, write{uid: obj.GetUID(), version: obj.GetResourceVersion()})
-	case apierrors.IsConflict(err) && obj.GetResourceVersion() != "":
+	case apierrors.IsConflict(err):
 		w.set(key, write{uid: obj.GetUID(), version: obj.GetResourceVersion(), past: true})
 	// Refused, so nothing was written.
 	case errors.As(err, &status) && status.Status().Code >= 400 && status.Status().Code < 500:
@@ -112,4 +113,50 @@ func Live(ctx context.Context, reader client.Reader, cp *lodiav1alpha1.ControlPl
 		return nil, fmt.Errorf("ControlPlane %s/%s has UID %s, not %s", cp.Namespace, cp.Name, current.UID, cp.UID)
 	}
 	return current, nil
+}
+
+type conflict struct{ error }
+
+func (c conflict) Unwrap() error {
+	return c.error
+}
+
+// Locked marks the conflict of a write that was locked on the copy which decided it: another write came before.
+// That is no failure, as ComeBack says, while the conflict of a server-side apply over a field is one.
+func Locked(err error) error {
+	if apierrors.IsConflict(err) {
+		return conflict{err}
+	}
+	return err
+}
+
+// ComeBack is called by every Reconcile that writes under a lock.
+// A pass that only conflicted ends without an error, and comes back to decide again from a newer copy.
+// Beside another error the conflict is left out.
+func ComeBack(result *ctrl.Result, err *error) {
+	if _, ok := errors.AsType[conflict](*err); !ok {
+		return
+	}
+	if *err = without(*err); *err == nil {
+		*result = ctrl.Result{RequeueAfter: Stale}
+	}
+}
+
+// without is err but for the conflicts in it.
+func without(err error) error {
+	if _, ok := errors.AsType[conflict](err); !ok {
+		return err
+	}
+	joined, ok := errors.AsType[interface {
+		error
+		Unwrap() []error
+	}](err)
+	if !ok {
+		return nil
+	}
+	var others []error
+	for _, each := range joined.Unwrap() {
+		others = append(others, without(each))
+	}
+	return errors.Join(others...)
 }

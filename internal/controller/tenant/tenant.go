@@ -16,7 +16,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -35,7 +34,7 @@ import (
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/ownership"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/tenantclient"
 	"go.lodia.io/lodia/internal/wake"
 )
@@ -113,19 +112,22 @@ func tenantReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 		c.Status.Components.APIServer.MemberRestoreDetectionTime = components.APIServer.MemberRestoreDetectionTime.DeepCopy()
 	}
 	c.Status.Endpoint = cp.Status.Endpoint
-	c.Status.Addons = cp.Status.Addons.DeepCopy()
+	if addons := cp.Status.Addons; addons != nil {
+		c.Status.Addons = &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: addons.Version}, Endpoint: addons.Endpoint}
+	}
 	c.Status.Conditions = wake.Conditions(cp, map[string]wake.Part{
 		lodiav1alpha1.ConditionAPIServerReady:  wake.Status | wake.ObservedGeneration,
-		lodiav1alpha1.ConditionAccessReady:     wake.Whole,
-		lodiav1alpha1.ConditionAddonsApplied:   wake.Whole,
-		lodiav1alpha1.ConditionAddonsAvailable: wake.Whole,
+		lodiav1alpha1.ConditionAccessReady:     wake.Status | wake.ObservedGeneration,
+		lodiav1alpha1.ConditionAddonsApplied:   wake.Status | wake.Reason | wake.ObservedGeneration,
+		lodiav1alpha1.ConditionAddonsAvailable: wake.Status | wake.Reason | wake.ObservedGeneration,
 	})
 	return c
 }
 
 func tenantWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	wake.Clear(c)
-	// Of its own conditions a pass decides by the status of AccessReady and the status and reason of AddonsApplied alone, and keeps or writes back the rest.
+	// Of its own conditions a pass acts by the status of AccessReady and the status and reason of AddonsApplied alone.
+	// The rest decides what it reports, and when it looks again.
 	c.Status.Conditions = wake.Conditions(c, map[string]wake.Part{
 		lodiav1alpha1.ConditionAPIServerReady: wake.Status | wake.ObservedGeneration,
 		lodiav1alpha1.ConditionAccessReady:    wake.Status,
@@ -139,16 +141,17 @@ func tenantWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
-func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	cp := &lodiav1alpha1.ControlPlane{}
-	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
+func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
+	defer consistency.ComeBack(&result, &err)
+	stored := &lodiav1alpha1.ControlPlane{}
+	if err := r.Get(ctx, req.NamespacedName, stored); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.forget(req.NamespacedName)
 			r.written.Forget(req.NamespacedName)
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	cp = tenantReads(cp)
+	cp := tenantReads(stored)
 	if !cp.DeletionTimestamp.IsZero() || ptr.Deref(cp.Spec.Paused, false) {
 		return ctrl.Result{}, nil
 	}
@@ -162,14 +165,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if !usable {
 		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
-	if slices.ContainsFunc(owned, func(c string) bool { return meta.FindStatusCondition(cp.Status.Conditions, c) == nil }) {
-		if err := r.applyStatus(ctx, cp, cp.Status.Addons); err != nil {
-			return ctrl.Result{}, err
-		}
-	}
-	if !statusapply.TrueAt(cp, lodiav1alpha1.ConditionAPIServerReady) {
-		access := accessWaits(cp, lodiav1alpha1.ReasonWaitingForAPIServer, "APIServerReady is not True for this generation")
-		if err := r.wait(ctx, cp, lodiav1alpha1.ReasonWaitingForAccess, noAccess, access); err != nil {
+	if !statuswrite.TrueAt(cp, lodiav1alpha1.ConditionAPIServerReady) {
+		access := waiting(cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonWaitingForAPIServer, "APIServerReady is not True for this generation")
+		if err := r.wait(ctx, cp, stored, lodiav1alpha1.ReasonWaitingForAccess, noAccess, access); err != nil {
 			return ctrl.Result{}, err
 		}
 		if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
@@ -182,11 +180,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 	if unusable != "" {
-		access := previous(cp, lodiav1alpha1.ConditionAccessReady)
-		if access.Status != metav1.ConditionTrue {
-			access = accessWaits(cp, lodiav1alpha1.ReasonWaitingForCertificates, unusable)
+		var access *metav1.Condition
+		if previous(cp, lodiav1alpha1.ConditionAccessReady).Status != metav1.ConditionTrue {
+			access = waiting(cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonWaitingForCertificates, unusable)
 		}
-		if err := r.wait(ctx, cp, lodiav1alpha1.ReasonWaitingForAccess, unusable, access); err != nil {
+		if err := r.wait(ctx, cp, stored, lodiav1alpha1.ReasonWaitingForAccess, unusable, access); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{RequeueAfter: min(waitPeriod, r.ApplyPeriod)}, nil
@@ -200,22 +198,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 	access, look, refused, unanswered := r.access(ctx, cp, tenant, kubeconfig, trust)
-	addons := cp.Status.Addons
-	if look.stamp != nil {
-		addons = cmp.Or(addons.DeepCopy(), &lodiav1alpha1.AddonsStatus{})
-		addons.ClientTrustReductionTime = look.stamp
-	}
 	// Before the addons, since Health and the components' credentials wait for AccessReady, and a rotation for the stamp.
-	err = r.applyStatus(ctx, cp, addons, access)
-	var result ctrl.Result
+	err = r.applyStatus(ctx, cp, stored, lodiav1alpha1.AddonsStatus{ClientTrustReductionTime: look.stamp}, access)
 	// The addons are not Applying where the access got no answer, since that says that an apply of theirs has stopped half-way.
 	// Lifecycle ends it with a release at once, outside the window and without a slot.
 	switch {
 	case err != nil:
-	case !statusapply.TrueAt(cp, lodiav1alpha1.ConditionAccessReady):
-		err = r.wait(ctx, cp, lodiav1alpha1.ReasonWaitingForAccess, noAccess)
+	case !statuswrite.TrueAt(cp, lodiav1alpha1.ConditionAccessReady):
+		err = r.wait(ctx, cp, stored, lodiav1alpha1.ReasonWaitingForAccess, noAccess, nil)
 	case unanswered == nil:
-		result, err = r.addons(ctx, cp, tenant, clusterCA, tunnelClient)
+		result, err = r.addons(ctx, cp, stored, tenant, clusterCA, tunnelClient)
 	}
 	if err := errors.Join(joined(refused), unanswered, err); err != nil {
 		return ctrl.Result{}, err
@@ -226,10 +218,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return result, nil
 }
 
-func (r *Reconciler) addons(ctx context.Context, cp *lodiav1alpha1.ControlPlane, tenant tenantAPI, clusterCA []byte, tunnelClient *corev1.Secret) (ctrl.Result, error) {
+func (r *Reconciler) addons(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, tenant tenantAPI, clusterCA []byte, tunnelClient *corev1.Secret) (ctrl.Result, error) {
 	applied, available := previous(cp, lodiav1alpha1.ConditionAddonsApplied), previous(cp, lodiav1alpha1.ConditionAddonsAvailable)
 	if reason, message := waitsFor(cp); message != "" {
-		return ctrl.Result{}, r.wait(ctx, cp, reason, message)
+		return ctrl.Result{}, r.wait(ctx, cp, stored, reason, message, nil)
 	}
 	held := cp.Status.Target.OperatorRevision != r.Revision
 	v, outside, err := newValues(cp, clusterCA)
@@ -237,7 +229,7 @@ func (r *Reconciler) addons(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		return ctrl.Result{}, err
 	}
 	if outside != "" && !held {
-		return ctrl.Result{}, r.wait(ctx, cp, lodiav1alpha1.ReasonWaitingForTarget, outside)
+		return ctrl.Result{}, r.wait(ctx, cp, stored, lodiav1alpha1.ReasonWaitingForTarget, outside, nil)
 	}
 	var objects []*unstructured.Unstructured
 	if outside == "" {
@@ -247,7 +239,7 @@ func (r *Reconciler) addons(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		}
 	}
 	if held {
-		return r.hold(ctx, cp, tenant, objects, applied, available)
+		return r.hold(ctx, cp, stored, tenant, objects, applied, available)
 	}
 
 	others, refused, written, applyErr := applyInventory(ctx, tenant, objects)
@@ -259,30 +251,32 @@ func (r *Reconciler) addons(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		rolled, rolloutErr = rollout(ctx, tenant, cp, entriesOf(objects), others)
 	}
 	syncErr := errors.Join(joined(refused), applyErr, rolloutErr)
+	var found *metav1.Condition
 	switch reason, message, answered := outcome(applyErr); {
 	case len(refused) > 0:
 		var readErr error
-		applied, readErr = refusing(ctx, tenant, applied, refusal(cp, applied.Type, refused, others, nil), refused)
+		found, readErr = refusing(ctx, tenant, applied, refusal(cp, applied.Type, refused, others, nil), refused)
 		syncErr = errors.Join(syncErr, readErr)
 	case applyErr == nil && len(others) > 0:
-		applied = standing(applied, refusal(cp, applied.Type, nil, others, nil))
+		found = new(standing(applied, refusal(cp, applied.Type, nil, others, nil)))
 	case applyErr == nil:
-		applied = newCondition(cp, applied.Type, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, fmt.Sprintf("%d objects are applied and the inventory is pruned", len(objects)))
+		found = new(newCondition(cp, applied.Type, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, fmt.Sprintf("%d objects are applied and the inventory is pruned", len(objects))))
 	case answered || applied.Status != metav1.ConditionTrue && !slices.Contains([]string{lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere}, applied.Reason):
 		// Without an answer a True stays, and so do a refused object and another owner's: nothing says that they are gone.
-		applied = newCondition(cp, applied.Type, metav1.ConditionFalse, reason, message)
+		found = new(newCondition(cp, applied.Type, metav1.ConditionFalse, reason, message))
 	}
-	addons := cp.Status.Addons.DeepCopy()
+	reported := ptr.Deref(cp.Status.Addons, lodiav1alpha1.AddonsStatus{})
+	var addons lodiav1alpha1.AddonsStatus
 	if applyErr == nil && len(refused) == 0 && len(others) == 0 {
-		addons = cmp.Or(addons, &lodiav1alpha1.AddonsStatus{})
 		addons.Rendered = lodiav1alpha1.Rendered{Version: v.Version, OperatorRevision: r.Revision}
 	}
-	if addons != nil && addons.Version != "" && rendersEndpoint(objects, written, addons.Endpoint, cp.Status.Endpoint) {
+	if (addons.Version != "" || reported.Version != "") && rendersEndpoint(objects, written, reported.Endpoint, cp.Status.Endpoint) {
 		addons.Endpoint = cp.Status.Endpoint
 	}
+	var rollsOut *metav1.Condition
 	switch {
 	case read && rolloutErr == nil:
-		available = rolled
+		rollsOut = &rolled
 	case available.Reason != lodiav1alpha1.ReasonAvailable && available.Reason != lodiav1alpha1.ReasonRolloutPending:
 		// The last rollout that was read stays. Before the first, the condition says what stopped the read.
 		stopped := applyErr
@@ -290,19 +284,19 @@ func (r *Reconciler) addons(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 			stopped = rolloutErr
 		}
 		reason, message, _ := outcome(stopped)
-		available = newCondition(cp, available.Type, metav1.ConditionFalse, reason, message)
+		rollsOut = new(newCondition(cp, available.Type, metav1.ConditionFalse, reason, message))
 	}
-	if err := r.applyStatus(ctx, cp, addons, applied, available); err != nil || syncErr != nil {
+	if err := r.applyStatus(ctx, cp, stored, addons, found, rollsOut); err != nil || syncErr != nil {
 		return ctrl.Result{}, errors.Join(syncErr, err)
 	}
-	return r.next(available), nil
+	return r.next(previous(cp, available.Type)), nil
 }
 
 // hold is a pass before Lifecycle grants the running revision (docs/decisions/release-by-grant.md).
 // It makes again what is missing, and tries the writes of the grant while something is wrong
 // (docs/decisions/held-writes-by-dry-run.md).
 // objects is nil where the running operator cannot render them.
-func (r *Reconciler) hold(ctx context.Context, cp *lodiav1alpha1.ControlPlane, tenant tenantAPI, objects []*unstructured.Unstructured, applied, available metav1.Condition) (ctrl.Result, error) {
+func (r *Reconciler) hold(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, tenant tenantAPI, objects []*unstructured.Unstructured, applied, available metav1.Condition) (ctrl.Result, error) {
 	listed, missing, others, inventoried, err := heldInventory(ctx, tenant, objects)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -331,23 +325,24 @@ func (r *Reconciler) hold(ctx context.Context, cp *lodiav1alpha1.ControlPlane, t
 		tried = refused
 	}
 	whole := inventoried && cp.Status.Addons != nil && cp.Status.Addons.Version != ""
+	var found, rollsOut *metav1.Condition
 	switch {
 	case len(failures) > 0 || len(others) > 0 || len(tried) > 0:
 		met := at(refusal(cp, applied.Type, failures, others, tried), applied.ObservedGeneration)
 		if len(failures) == 0 && (applied.Status == metav1.ConditionTrue || whole) {
 			met.Status = metav1.ConditionTrue
 		}
-		applied = met
+		found = &met
 	// Else a wait over a healthy render, as a restart of the API server leaves, would last until the grant, and so would a refusal that no dry run finds.
 	case whole && (refusing || applied.Status == metav1.ConditionFalse && strings.HasPrefix(applied.Reason, "WaitingFor")):
-		applied = at(newCondition(cp, applied.Type, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied,
-			fmt.Sprintf("the %d objects the inventory lists are applied; waiting for Lifecycle to grant the running operator revision %s", len(listed), r.Revision)), applied.ObservedGeneration)
+		found = new(at(newCondition(cp, applied.Type, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied,
+			fmt.Sprintf("the %d objects the inventory lists are applied; waiting for Lifecycle to grant the running operator revision %s", len(listed), r.Revision)), applied.ObservedGeneration))
 	case trying && refusing:
 		accepted := "the tenant accepts by dry run every write of the running operator revision " + r.Revision + "; waiting for Lifecycle to grant it"
 		if applied.Status == metav1.ConditionTrue {
-			applied = at(newCondition(cp, applied.Type, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, accepted), applied.ObservedGeneration)
+			found = new(at(newCondition(cp, applied.Type, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, accepted), applied.ObservedGeneration))
 		} else {
-			applied = at(newCondition(cp, applied.Type, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, accepted), applied.ObservedGeneration)
+			found = new(at(newCondition(cp, applied.Type, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, accepted), applied.ObservedGeneration))
 		}
 	}
 	refused := errors.Join(joined(failures), joined(tried))
@@ -355,16 +350,16 @@ func (r *Reconciler) hold(ctx context.Context, cp *lodiav1alpha1.ControlPlane, t
 		rolled, err := rollout(ctx, tenant, cp, listed, nil)
 		switch {
 		case err == nil:
-			available = at(rolled, available.ObservedGeneration)
+			rollsOut = new(at(rolled, available.ObservedGeneration))
 		case refused == nil:
 			return ctrl.Result{}, err
 		}
 		refused = errors.Join(refused, err)
 	}
-	if err := r.applyStatus(ctx, cp, cp.Status.Addons, applied, available); err != nil || refused != nil {
+	if err := r.applyStatus(ctx, cp, stored, lodiav1alpha1.AddonsStatus{}, found, rollsOut); err != nil || refused != nil {
 		return ctrl.Result{}, errors.Join(refused, err)
 	}
-	return r.next(available), nil
+	return r.next(previous(cp, available.Type)), nil
 }
 
 func (r *Reconciler) next(available metav1.Condition) ctrl.Result {
@@ -390,17 +385,18 @@ func standing(previous, refused metav1.Condition) metav1.Condition {
 }
 
 // refusing looks whether the objects refused exist: a refused creation leaves none, and then refused is the whole condition.
-func refusing(ctx context.Context, a tenantAPI, previous, refused metav1.Condition, failures []*failure) (metav1.Condition, error) {
+// It returns none where the tenant does not answer.
+func refusing(ctx context.Context, a tenantAPI, previous, refused metav1.Condition, failures []*failure) (*metav1.Condition, error) {
 	for _, f := range failures {
 		existing, err := readEntry(ctx, a, f.entry)
 		switch _, _, answered := outcome(err); {
 		case err != nil && !answered:
-			return previous, err
+			return nil, err
 		case existing == nil:
-			return refused, err
+			return &refused, err
 		}
 	}
-	return standing(previous, refused), nil
+	return new(standing(previous, refused)), nil
 }
 
 // maxRefused bounds what a message names of each kind.
@@ -468,29 +464,22 @@ func outcome(err error) (string, string, bool) {
 	return lodiav1alpha1.ReasonApplying, "the tenant's API server does not answer; the error is in Lodia's log", false
 }
 
-// wait is the addons'. It leaves a condition alone that describes an earlier generation.
+// wait is the addons'. It writes access with them, where that waits, too.
+func (r *Reconciler) wait(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, reason, message string, access *metav1.Condition) error {
+	return r.applyStatus(ctx, cp, stored, lodiav1alpha1.AddonsStatus{}, access,
+		waiting(cp, lodiav1alpha1.ConditionAddonsApplied, reason, message),
+		waiting(cp, lodiav1alpha1.ConditionAddonsAvailable, reason, message))
+}
+
+// waiting is nil over a condition that describes an earlier generation.
 // Tenant has not acted on this one, and a held pass writes True over a wait, at the generation that the wait names.
-// It writes access with them, where that waits, too.
-func (r *Reconciler) wait(ctx context.Context, cp *lodiav1alpha1.ControlPlane, reason, message string, access ...metav1.Condition) error {
-	conditions := access
-	for _, conditionType := range []string{lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ConditionAddonsAvailable} {
-		c := previous(cp, conditionType)
-		conditions = append(conditions, statusapply.Wait(cp, &c, waiting(c, newCondition(cp, conditionType, metav1.ConditionFalse, reason, message))))
+// It is nil, too, over an AddonsApplied that reports a refusal or an unfinished apply, since a lost access undoes neither.
+func waiting(cp *lodiav1alpha1.ControlPlane, conditionType, reason, message string) *metav1.Condition {
+	c := previous(cp, conditionType)
+	if c.ObservedGeneration < cp.Generation || conditionType == lodiav1alpha1.ConditionAddonsApplied && slices.Contains([]string{lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere, lodiav1alpha1.ReasonApplying}, c.Reason) {
+		return nil
 	}
-	return r.applyStatus(ctx, cp, cp.Status.Addons, conditions...)
-}
-
-func accessWaits(cp *lodiav1alpha1.ControlPlane, reason, message string) metav1.Condition {
-	c := previous(cp, lodiav1alpha1.ConditionAccessReady)
-	return statusapply.Wait(cp, &c, newCondition(cp, c.Type, metav1.ConditionFalse, reason, message))
-}
-
-// waiting keeps an AddonsApplied that reports a refusal or an unfinished apply: a lost access undoes neither, and a held pass would write True over a wait.
-func waiting(c, wait metav1.Condition) metav1.Condition {
-	if c.Type == lodiav1alpha1.ConditionAddonsApplied && slices.Contains([]string{lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere, lodiav1alpha1.ReasonApplying}, c.Reason) {
-		return c
-	}
-	return wait
+	return new(newCondition(cp, conditionType, metav1.ConditionFalse, reason, message))
 }
 
 type secretRead struct {
@@ -655,24 +644,45 @@ func previous(cp *lodiav1alpha1.ControlPlane, conditionType string) metav1.Condi
 	if c := meta.FindStatusCondition(cp.Status.Conditions, conditionType); c != nil {
 		return *c
 	}
-	return statusapply.FirstPass(cp, conditionType)
+	return statuswrite.FirstPass(cp, conditionType)
 }
 
 func newCondition(cp *lodiav1alpha1.ControlPlane, conditionType string, status metav1.ConditionStatus, reason, message string) metav1.Condition {
 	return metav1.Condition{Type: conditionType, Status: status, Reason: reason, Message: message, ObservedGeneration: cp.Generation}
 }
 
-// applyStatus writes back each condition of Tenant's that the caller leaves out, since an apply that leaves one out removes it.
-// A path that changes no addons passes cp's, which are those of the last write.
-func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlPlane, addons *lodiav1alpha1.AddonsStatus, conditions ...metav1.Condition) error {
-	for _, conditionType := range owned {
-		if meta.FindStatusCondition(conditions, conditionType) == nil {
-			conditions = append(conditions, previous(cp, conditionType))
+// applyStatus writes what the pass found, and has it go on from there: no condition that is nil, and of the addons no field that is empty.
+// A condition that no pass has looked at yet says so.
+func (r *Reconciler) applyStatus(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, addons lodiav1alpha1.AddonsStatus, found ...*metav1.Condition) error {
+	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}
+	written, err := statuswrite.Write(ctx, w, stored, func(next *lodiav1alpha1.ControlPlane) {
+		for _, conditionType := range owned {
+			if meta.FindStatusCondition(next.Status.Conditions, conditionType) == nil {
+				meta.SetStatusCondition(&next.Status.Conditions, statuswrite.FirstPass(cp, conditionType))
+			}
 		}
+		for _, c := range found {
+			if c != nil {
+				meta.SetStatusCondition(&next.Status.Conditions, *c)
+			}
+		}
+		if addons == (lodiav1alpha1.AddonsStatus{}) {
+			return
+		}
+		next.Status.Addons = cmp.Or(next.Status.Addons, &lodiav1alpha1.AddonsStatus{})
+		if addons.Version != "" {
+			next.Status.Addons.Rendered = addons.Rendered
+		}
+		if addons.Endpoint != (lodiav1alpha1.EndpointStatus{}) {
+			next.Status.Addons.Endpoint = addons.Endpoint
+		}
+		if addons.ClientTrustReductionTime != nil {
+			next.Status.Addons.ClientTrustReductionTime = addons.ClientTrustReductionTime
+		}
+	})
+	if err != nil {
+		return err
 	}
-	err := statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}.ApplyInto(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions, Addons: addons}, !equality.Semantic.DeepEqual(cp.Status.Addons, addons))
-	if err == nil {
-		cp.Status.Addons = addons
-	}
-	return err
+	*stored, *cp = *written, *tenantReads(written)
+	return nil
 }

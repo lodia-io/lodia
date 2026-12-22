@@ -1,0 +1,139 @@
+// Copyright 2026 The Lodia Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package statuswrite_test
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
+
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/statuswrite"
+)
+
+type request struct {
+	method, path, contentType string
+	query                     url.Values
+	body                      []byte
+}
+
+func bodyScheme(t *testing.T) *runtime.Scheme {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := lodiav1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	return scheme
+}
+
+// sent is the request of one Write to a server that answers with obj at resourceVersion 42.
+func sent[T client.Object](t *testing.T, obj T, set func(T)) request {
+	t.Helper()
+	scheme := bodyScheme(t)
+	gvk, err := apiutil.GVKForObject(obj, scheme)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := make(chan request, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		requests <- request{method: r.Method, path: r.URL.Path, contentType: r.Header.Get("Content-Type"), query: r.URL.Query(), body: body}
+		stored := obj.DeepCopyObject().(client.Object)
+		stored.GetObjectKind().SetGroupVersionKind(gvk)
+		stored.SetResourceVersion("42")
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(stored); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	mapper := meta.NewDefaultRESTMapper(nil)
+	mapper.Add(gvk, meta.RESTScopeNamespace)
+	c, err := client.New(&rest.Config{Host: server.URL}, client.Options{Scheme: scheme, Mapper: mapper})
+	if err != nil {
+		t.Fatal(err)
+	}
+	written, err := statuswrite.Write(t.Context(), statuswrite.Writer{Client: c, Manager: manager}, obj, set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if written.GetResourceVersion() != "42" {
+		t.Errorf("Write returned resourceVersion %q, want the answer's 42", written.GetResourceVersion())
+	}
+	got := <-requests
+	resource := strings.ToLower(gvk.Kind) + "s"
+	if path := "/apis/lodia.io/v1alpha1/namespaces/" + obj.GetNamespace() + "/" + resource + "/" + obj.GetName() + "/status"; got.method != http.MethodPatch || got.path != path || got.contentType != "application/merge-patch+json" {
+		t.Errorf("%s %s as %s, want PATCH %s as application/merge-patch+json", got.method, got.path, got.contentType, path)
+	}
+	if want := (url.Values{"fieldManager": {manager}}); !reflect.DeepEqual(got.query, want) {
+		t.Errorf("query %v, want %v", got.query, want)
+	}
+	return got
+}
+
+func bodyIs(t *testing.T, got request, golden string) {
+	t.Helper()
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatalf("%v; the body sent is %s", err, got.body)
+	}
+	var sentBody, wantBody any
+	if err := json.Unmarshal(got.body, &sentBody); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(want, &wantBody); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(sentBody, wantBody) {
+		t.Errorf("the body sent is %s, want %s", got.body, golden)
+	}
+}
+
+func TestTheRequestOfAWriteIsTheOneInTestdata(t *testing.T) {
+	cp := &lodiav1alpha1.ControlPlane{
+		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001", Generation: 3, ResourceVersion: "41"},
+		Status: lodiav1alpha1.ControlPlaneStatus{
+			Conditions: []metav1.Condition{
+				{Type: lodiav1alpha1.ConditionCertificatesReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonIssued, Message: "issued", ObservedGeneration: 3, LastTransitionTime: earlier},
+				{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, Message: "ready", ObservedGeneration: 2, LastTransitionTime: earlier},
+			},
+			Endpoint:             lodiav1alpha1.EndpointStatus{APIServer: lodiav1alpha1.HostPort{Host: "dev.example.com", Port: 6443}},
+			CertificatesNotAfter: &later,
+		},
+	}
+	bodyIs(t, sent(t, cp, func(next *lodiav1alpha1.ControlPlane) {
+		meta.SetStatusCondition(&next.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonUnavailable, ObservedGeneration: 3, LastTransitionTime: later})
+		next.Status.Endpoint = lodiav1alpha1.EndpointStatus{}
+		next.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{
+			RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(0)), ReadyReplicas: new(int32(0))},
+			Rendered:     lodiav1alpha1.Rendered{Version: "v1.38.0"},
+		}}}
+	}), "testdata/controlplane.json")
+
+	backup := &lodiav1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "dev-1", Namespace: "team-a", ResourceVersion: "41"}}
+	bodyIs(t, sent(t, backup, func(next *lodiav1alpha1.Backup) {
+		next.Status.SourceRef = lodiav1alpha1.UIDReference{Name: "dev", UID: "5e1f7c3a-0000-4000-8000-000000000001"}
+		next.Status.KubernetesVersion = "v1.38.0"
+		next.Status.QuotaBackendBytes = new(resource.MustParse("8Gi"))
+		next.Status.StartTime = &earlier
+		meta.SetStatusCondition(&next.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, Message: "ready", ObservedGeneration: 1, LastTransitionTime: earlier})
+	}), "testdata/backup.json")
+}

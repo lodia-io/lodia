@@ -26,7 +26,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
@@ -42,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid"
@@ -657,11 +657,11 @@ type refusingStatus struct {
 	c refusingNth
 }
 
-func (s refusingStatus) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
+func (s refusingStatus) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 	if s.c.refused() {
 		return errRefused
 	}
-	return s.SubResourceWriter.Apply(ctx, obj, opts...)
+	return s.SubResourceWriter.Patch(ctx, obj, patch, opts...)
 }
 
 func TestAWriteRefusedAtAnyStep(t *testing.T) {
@@ -791,8 +791,8 @@ func TestAPassFromAStaleBackupDropsNoRecordedField(t *testing.T) {
 
 	r.Reader = staleBackup{Reader: apiReader, backup: before}
 	result, err := reconcileBackup(r, src.ns, created.Name)
-	if err != nil || result.RequeueAfter != time.Second {
-		t.Fatalf("a pass from a stale Backup returned %+v, %v; want a requeue after a second", result, err)
+	if err != nil || result.RequeueAfter != consistency.Stale {
+		t.Fatalf("a pass from a stale Backup returned %+v, %v; want a requeue after %s", result, err, consistency.Stale)
 	}
 	after := getBackup(t, src.ns, created.Name)
 	if !reflect.DeepEqual(after.Status, backup.Status) {
@@ -1880,8 +1880,8 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 		for range 5 {
 			result, err := reconcileBackup(racing, ns, b.Name)
 			if done {
-				if err != nil || result.RequeueAfter != time.Second {
-					t.Fatalf("a pass whose release of %s conflicts returned %+v, %v; want a requeue after a second", keys.Name, result, err)
+				if err != nil || result.RequeueAfter != consistency.Stale {
+					t.Fatalf("a pass whose release of %s conflicts returned %+v, %v; want a requeue after %s", keys.Name, result, err, consistency.Stale)
 				}
 				break
 			}
@@ -1937,7 +1937,8 @@ func TestTheRestoreSourceFinalizer(t *testing.T) {
 			t.Fatalf("the refused mark is there: %q", mark)
 		}
 		held(t, b.Name)
-		pass(t, r, b.Name)
+		racing := &datastore.BackupReconciler{Druid: newDruid(), Client: conflictOnce{Client: cached, name: b.Name, done: new(bool)}, Reader: apiReader, Clock: clock.RealClock{}, Store: managerStore}
+		pass(t, racing, b.Name)
 		heldBy(t, b.Name, "unmarked")
 		if !keysHeld(t, keys) {
 			t.Fatalf("the pass that marked Backup %s let %s go while a restore lacks it", b.Name, keys.Name)

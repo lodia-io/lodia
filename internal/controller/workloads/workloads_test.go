@@ -949,36 +949,32 @@ func TestOutsideGatewayModeAHeldOrRefusedServiceKeepsThePublishedEndpoint(t *tes
 			}}, lodiav1alpha1.ReasonRefused},
 		} {
 			t.Run(mode+"/"+exit, func(t *testing.T) {
-				var applied *lodiav1alpha1.ControlPlane
-				c.funcs.SubResourceApply = func(ctx context.Context, _ client.Client, _ string, obj runtime.ApplyConfiguration, _ ...client.SubResourceApplyOption) error {
-					applied = decoded(t, obj)
-					return nil
-				}
+				var left *lodiav1alpha1.ControlPlane
 				exits := interceptor.NewClient(k8s, c.funcs)
-				r := &workloads.Reconciler{Client: exits, Reader: exits, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
+				r := &workloads.Reconciler{Client: leaving(exits, &left), Reader: exits, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
 				if _, err := decide(t, r, cp); err != nil && !apistatus.Refused(err) {
 					t.Fatal(err)
 				}
-				if applied == nil {
-					t.Fatal("the pass applied no status")
+				if left == nil {
+					t.Fatal("the pass wrote no status")
 				}
-				a := meta.FindStatusCondition(applied.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady)
+				a := meta.FindStatusCondition(left.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady)
 				if a == nil || a.Status != metav1.ConditionTrue || a.Reason != c.reason || !strings.HasPrefix(a.Message, allReady) {
 					t.Fatalf("APIServerReady is %+v, want True %s over the count", a, c.reason)
 				}
 				refusal := strings.TrimPrefix(a.Message, allReady)
-				b := meta.FindStatusCondition(applied.Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady)
+				b := meta.FindStatusCondition(left.Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady)
 				switch {
 				case cp.Spec.Endpoint.LoadBalancer == nil && b != nil:
-					t.Errorf("a nodePort pass applied LoadBalancerReady %+v", b)
+					t.Errorf("a nodePort pass left LoadBalancerReady %+v", b)
 				case cp.Spec.Endpoint.LoadBalancer == nil:
 				case c.reason == lodiav1alpha1.ReasonObjectsControlledElsewhere && (b == nil || b.Status != metav1.ConditionFalse || b.Reason != c.reason || b.Message != refusal):
 					t.Errorf("LoadBalancerReady is %+v, want False %s %q: another owner's load balancer is not this ControlPlane's", b, c.reason, refusal)
 				case c.reason == lodiav1alpha1.ReasonRefused && (b == nil || b.Status != metav1.ConditionTrue || b.Reason != c.reason || !strings.HasSuffix(b.Message, "; "+refusal)):
 					t.Errorf("LoadBalancerReady is %+v, want True %s over the stored Service's load balancer, ending with %q", b, c.reason, refusal)
 				}
-				if !equality.Semantic.DeepEqual(applied.Status.Endpoint, published) {
-					t.Errorf("the pass applied the endpoint %+v, want the published %+v", applied.Status.Endpoint, published)
+				if !equality.Semantic.DeepEqual(left.Status.Endpoint, published) {
+					t.Errorf("the pass left the endpoint %+v, want the published %+v", left.Status.Endpoint, published)
 				}
 			})
 		}
@@ -1021,6 +1017,15 @@ func TestOutsideGatewayModeAPassReadsTheControlPlaneLiveOnceAndNothingOfTheGatew
 				t.Error(err)
 			}
 		})
+	}
+}
+
+func TestAPassWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T) {
+	cp := running(t)
+	pause(t, cp)
+	r := operatorAt(testenv.Overtaken(unpaused()), revision)
+	if result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
+		t.Errorf("a pass whose status writes conflict returned %+v, %v, want a requeue after %s and no error", result, err, consistency.Stale)
 	}
 }
 
@@ -1724,6 +1729,7 @@ func applyStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, owner string, sta
 		"metadata":   map[string]any{"name": cp.Name, "namespace": cp.Namespace},
 		"status":     status,
 	}}
+	testenv.Adopt(t, k8s, cp, owner)
 	if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner(owner), client.ForceOwnership); err != nil {
 		t.Fatal(err)
 	}

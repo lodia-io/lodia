@@ -319,9 +319,9 @@ func TestAHeldWaitTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 			write()
 			return c.Delete(ctx, obj, opts...)
 		},
-		SubResourceApply: func(ctx context.Context, c client.Client, name string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
+		SubResourcePatch: func(ctx context.Context, c client.Client, name string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 			write()
-			return c.SubResource(name).Apply(ctx, obj, opts...)
+			return c.SubResource(name).Patch(ctx, obj, patch, opts...)
 		},
 	})
 	setFalse(t, cp, lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ReasonQuorumLost)

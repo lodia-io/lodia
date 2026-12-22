@@ -434,9 +434,12 @@ func TestTenantReportsTheEndpointItsWritesOfTheObjectsThatNameItRendered(t *test
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			cp, a, r := answeredTenant(t, c.namespace)
+			_, stamp, _ := bundleOf(t, cp)
+			reportRolledFor(t, cp, stamp)
 			if err := passWith(t, r, cp); err != nil {
 				t.Fatal(err)
 			}
+			expectReported(t, cp, "after the first pass", stamp)
 			before := reportedEndpoint(t, cp)
 			if before != cp.Status.Endpoint {
 				t.Fatalf("status.addons.endpoint is %+v after the first pass, want status.endpoint %+v", before, cp.Status.Endpoint)

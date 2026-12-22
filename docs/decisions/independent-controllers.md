@@ -7,8 +7,11 @@ Decided 2026-10-25.
 - **One operator runs six controllers, and each of them watches `ControlPlane`:** PKI, Datastore, Workloads, Tenant, Health and Lifecycle ([what each looks after](../concepts/controllers.md)).
 - **A controller never calls another and never writes another's objects.**
   It reads `spec`, what the others report in `status`, and objects whose names they share.
-  It writes its own with server-side apply, under a field manager of its own.
+  It writes its own with server-side apply, under its own field manager.
 - **Every condition and every field of `status` has one writer.**
+  It patches what differs, locked on the version of the copy that it read.
+  An apply would [remove what it leaves out](https://kubernetes.io/docs/reference/using-api/server-side-apply/#field-management).
+  The writers of one object take turns: an event wakes several, and the lock would refuse all but the first.
 - **A controller that cannot go on says so in a condition, with a reason.**
   It takes up an edit only once the conditions it waits for are True for that edit.
   Until then its own condition goes on describing the generation before ([what a condition says](conditions-report-availability.md)).
@@ -19,7 +22,7 @@ Decided 2026-10-25.
 
 - Each controller has a queue of its own, so a failure stays where it happened: an etcd that is down delays no renewal of a certificate.
 - Conditions are how Kubernetes says that a part is done, and a platform watches them anyway.
-- Each has a field manager of its own, so `managedFields` show who wrote what, and six writers never conflict over a field.
+- `managedFields` show who wrote what.
 
 ## Rejected
 
@@ -37,9 +40,9 @@ Decided 2026-10-25.
   Versions of one resource compare from Kubernetes v1.35, the oldest management cluster Lodia supports ([KEP-5504](https://github.com/kubernetes/enhancements/tree/3748c7b6ccfa4bc0e23fd5240897b7f2630a104e/keps/sig-api-machinery/5504-comparable-resource-version)).
   Without a record of the UID, as after a start, it takes the live version.
   While the object is being deleted or has no finalizer, it checks the UID live.
-  The Datastore's sampler and its latch's first take read `status.memberRestore` live.
+  A write that conflicts is no failure: the pass comes back.
 - **A write of `status` wakes Lifecycle, the others [only for what they read](a-controller-wakes-for-what-it-reads.md).**
-  So a message holds nothing that differs from pass to pass, and a pass that changes nothing writes nothing.
+  So a message holds nothing that differs from pass to pass.
 - **The cache holds Lodia's own kinds, Gateways and their routes, and of the rest only what carries Lodia's label**, without the data of Secrets.
   It also holds etcd-druid's StatefulSets, by metadata, and with a `discovery.url` the policy on the public documents.
   Of anything else it says that there is none, so a controller reads that uncached.
@@ -54,8 +57,7 @@ Decided 2026-10-25.
 ## Code
 
 - `internal/operator` — the manager, its cache and the controllers.
-- `api/v1alpha1/names.go`, `internal/contract` — the names that they share, those that an importer may rely on in the first.
-- `internal/consistency`, `internal/statusapply`, `internal/ownership` — the record of each controller's writes, the writes of `status`, and whose an object is.
+- `api/v1alpha1/names.go`, `internal/contract` — the names they share.
+- `internal/consistency`, `internal/statuswrite`, `internal/ownership` — the record of each controller's writes, the writes of `status`, and whose an object is.
 - `internal/controller/writers_test.go` — one writer for each condition, and for each field that its run writes.
-  Eight of the fields it never sees written, such as `nodes`.
 - `test/fleet/lag_test.go` — every controller on a cache whose `ControlPlane`s are a second behind.

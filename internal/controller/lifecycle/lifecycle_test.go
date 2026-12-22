@@ -14,7 +14,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -277,18 +276,18 @@ func expectNoWrite(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType, 
 		}
 		return nil
 	})
-	applies := 0
+	writes := 0
 	counting := interceptor.NewClient(k8s, interceptor.Funcs{
-		SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-			applies++
-			return c.SubResource(subResource).Apply(ctx, obj, opts...)
+		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			writes++
+			return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 		},
 	})
 	if _, err := (&lifecycle.Reconciler{Client: counting, Reader: k8s, Clock: wall, Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 		t.Fatal(err)
 	}
-	if after := get(t, cp).ResourceVersion; applies > 0 || after != settled {
-		t.Errorf("a pass over an unchanged ControlPlane sent %d applies; resourceVersion %s, then %s", applies, settled, after)
+	if after := get(t, cp).ResourceVersion; writes > 0 || after != settled {
+		t.Errorf("a pass over an unchanged ControlPlane sent %d writes; resourceVersion %s, then %s", writes, settled, after)
 	}
 }
 
@@ -408,6 +407,7 @@ func applyStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, manager string, s
 		"metadata":   map[string]any{"name": cp.Name, "namespace": cp.Namespace},
 		"status":     status,
 	}}
+	testenv.Adopt(t, k8s, cp, manager)
 	if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner(manager), client.ForceOwnership); err != nil {
 		t.Fatal(err)
 	}

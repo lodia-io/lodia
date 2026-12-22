@@ -295,7 +295,7 @@ func TestRoutesWithoutReadyEndpointsAreResolvedWhileTheAPIServerIsUnavailable(t 
 func TestWithoutTheGatewayAPIServedAGatewayControlPlaneIsUnsupported(t *testing.T) {
 	pass := func(t *testing.T, cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 		t.Helper()
-		var applied *lodiav1alpha1.ControlPlane
+		var left *lodiav1alpha1.ControlPlane
 		notServed := errors.New("the Gateway API is not served")
 		blind := interceptor.NewClient(k8s, interceptor.Funcs{
 			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -312,45 +312,41 @@ func TestWithoutTheGatewayAPIServedAGatewayControlPlaneIsUnsupported(t *testing.
 				}
 				return c.List(ctx, list, opts...)
 			},
-			SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-				applied = decoded(t, obj)
-				return nil
-			},
 		})
-		r := &workloads.Reconciler{Client: blind, Reader: blind, SignerImage: signerImage, ExecImage: execImage, Network: network, Resources: resources, Revision: revision}
+		r := &workloads.Reconciler{Client: leaving(blind, &left), Reader: blind, SignerImage: signerImage, ExecImage: execImage, Network: network, Resources: resources, Revision: revision}
 		if _, err := decide(t, r, cp); err != nil {
 			t.Fatal(err)
 		}
-		if applied == nil {
-			t.Fatal("the pass applied no status")
+		if left == nil {
+			t.Fatal("the pass wrote no status")
 		}
-		c := meta.FindStatusCondition(applied.Status.Conditions, lodiav1alpha1.ConditionRoutesReady)
+		c := meta.FindStatusCondition(left.Status.Conditions, lodiav1alpha1.ConditionRoutesReady)
 		want := "the management cluster did not serve TLSRoute and Gateway at gateway.networking.k8s.io/v1 when the operator started, the only time it looks: restart the operator once they are served"
 		if c == nil || c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonGatewayUnsupported || c.Message != want {
 			t.Errorf("RoutesReady is %+v", c)
 		}
-		return applied
+		return left
 	}
 	t.Run("a new ControlPlane", func(t *testing.T) {
 		ns := namespace(t)
 		cp := createNamed(t, ns, "dev", onGateway(ns, "dev"))
 		testenv.Eventually(t, func() error { return expectRoutes(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonGatewayNotFound) })
-		applied := pass(t, cp)
-		if c := meta.FindStatusCondition(applied.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady); c == nil || c.Reason != lodiav1alpha1.ReasonWaitingForEndpoint {
+		left := pass(t, cp)
+		if c := meta.FindStatusCondition(left.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady); c == nil || c.Reason != lodiav1alpha1.ReasonWaitingForEndpoint {
 			t.Errorf("APIServerReady is %+v", c)
 		}
-		if applied.Status.Endpoint != (lodiav1alpha1.EndpointStatus{}) {
-			t.Errorf("status.endpoint is %+v", applied.Status.Endpoint)
+		if left.Status.Endpoint != (lodiav1alpha1.EndpointStatus{}) {
+			t.Errorf("status.endpoint is %+v", left.Status.Endpoint)
 		}
 	})
 	t.Run("a published endpoint after a restart", func(t *testing.T) {
 		cp := gatewayRunning(t)
 		published := get(t, cp).Status.Endpoint
-		applied := pass(t, cp)
-		if !equality.Semantic.DeepEqual(applied.Status.Endpoint, published) {
-			t.Errorf("status.endpoint is %+v, want the published %+v", applied.Status.Endpoint, published)
+		left := pass(t, cp)
+		if !equality.Semantic.DeepEqual(left.Status.Endpoint, published) {
+			t.Errorf("status.endpoint is %+v, want the published %+v", left.Status.Endpoint, published)
 		}
-		if c := meta.FindStatusCondition(applied.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady); c == nil || c.Reason != lodiav1alpha1.ReasonReady {
+		if c := meta.FindStatusCondition(left.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady); c == nil || c.Reason != lodiav1alpha1.ReasonReady {
 			t.Errorf("APIServerReady is %+v", c)
 		}
 	})
@@ -365,7 +361,7 @@ func TestAStaleCacheNeverDropsThePublishedEndpoint(t *testing.T) {
 	}
 	behind.ResourceVersion = strconv.FormatUint(version-1, 10)
 	behind.Status = lodiav1alpha1.ControlPlaneStatus{}
-	applies := 0
+	writes := 0
 	stale := interceptor.NewClient(k8s, interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if cached, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
@@ -374,15 +370,15 @@ func TestAStaleCacheNeverDropsThePublishedEndpoint(t *testing.T) {
 			}
 			return c.Get(ctx, key, obj, opts...)
 		},
-		SubResourceApply: func(context.Context, client.Client, string, runtime.ApplyConfiguration, ...client.SubResourceApplyOption) error {
-			applies++
+		SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+			writes++
 			return nil
 		},
 	})
 	r := &workloads.Reconciler{Client: stale, Reader: k8s, SignerImage: signerImage, ExecImage: execImage, Network: network, Resources: resources, Revision: revision}
 	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-	if err != nil || result.RequeueAfter != consistency.Stale || applies != 0 {
-		t.Errorf("a pass on a cache older than the server's returned %+v, %v after %d status applies, want a requeue after %s and none", result, err, applies, consistency.Stale)
+	if err != nil || result.RequeueAfter != consistency.Stale || writes != 0 {
+		t.Errorf("a pass on a cache older than the server's returned %+v, %v after %d status writes, want a requeue after %s and none", result, err, writes, consistency.Stale)
 	}
 }
 
@@ -1518,9 +1514,9 @@ func expectNoRouteWrites(t *testing.T, cp *lodiav1alpha1.ControlPlane, what stri
 			}
 			return c.List(ctx, list, opts...)
 		},
-		SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
+		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 			statuses.Add(1)
-			return c.SubResource(subResource).Apply(ctx, obj, opts...)
+			return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 		},
 	})
 	r := &workloads.Reconciler{Client: noControlPlaneWrite(t, counting), Reader: counting, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
@@ -1528,7 +1524,7 @@ func expectNoRouteWrites(t *testing.T, cp *lodiav1alpha1.ControlPlane, what stri
 		t.Fatal(err)
 	}
 	if writes.Load() > 0 || lists.Load() > 0 || statuses.Load() > 0 {
-		t.Errorf("a pass over %s wrote %d routes, read them without the cache %d times and applied %d statuses", what, writes.Load(), lists.Load(), statuses.Load())
+		t.Errorf("a pass over %s wrote %d routes, read them without the cache %d times and wrote %d statuses", what, writes.Load(), lists.Load(), statuses.Load())
 	}
 }
 
@@ -1581,19 +1577,6 @@ func refuse(t *testing.T, ns, group, resource, name string, probe client.Object)
 		return nil
 	})
 	return binding
-}
-
-func decoded(t *testing.T, obj runtime.ApplyConfiguration) *lodiav1alpha1.ControlPlane {
-	t.Helper()
-	raw, err := json.Marshal(obj)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cp := &lodiav1alpha1.ControlPlane{}
-	if err := json.Unmarshal(raw, cp); err != nil {
-		t.Fatal(err)
-	}
-	return cp
 }
 
 func kindOf(t *testing.T, obj runtime.ApplyConfiguration) string {

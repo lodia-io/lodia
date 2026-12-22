@@ -261,7 +261,10 @@ func statusOwners(obj metav1.Object) (map[string][]string, error) {
 			return nil, err
 		}
 		for field, raw := range fields["f:status"] {
-			name := strings.TrimPrefix(field, "f:")
+			name, ok := strings.CutPrefix(field, "f:")
+			if !ok {
+				continue
+			}
 			switch name {
 			case "conditions":
 				var conditions map[string]json.RawMessage

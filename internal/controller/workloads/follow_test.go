@@ -95,8 +95,12 @@ func TestAReportOutsideTheTableRollsOnlyTheAPIServer(t *testing.T) {
 	setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
 	generation := get(t, cp).Generation
 
-	status := appliedStatus(t, cp, unpaused())
-	waiting := meta.FindStatusCondition(status.Conditions, lodiav1alpha1.ConditionAPIServerReady)
+	var left *lodiav1alpha1.ControlPlane
+	reconcileThrough(t, cp, leaving(unpaused(), &left))
+	if left == nil {
+		t.Fatal("the pass wrote no status")
+	}
+	waiting := meta.FindStatusCondition(left.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady)
 	if waiting == nil || waiting.ObservedGeneration != generation {
 		t.Errorf("APIServerReady is %+v, want it at generation %d, which the pass rendered", waiting, generation)
 	}

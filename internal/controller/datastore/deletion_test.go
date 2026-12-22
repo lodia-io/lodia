@@ -572,18 +572,18 @@ func TestTheMessageOfTheStoresDeletionChangesOnlyWithItsStepOrCause(t *testing.T
 			if message := d.deleting(t); message != want {
 				t.Fatalf("DatastoreReady says %q, want %q", message, want)
 			}
-			applies := 0
+			writes := 0
 			pass(d.reconciler(interceptor.NewClient(k8s, interceptor.Funcs{
-				SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-					applies++
-					return c.SubResource(subResource).Apply(ctx, obj, opts...)
+				SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					writes++
+					return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 				},
 			})))
 			if n := len(managerStore.callsTo(d.location.Prefix)); n != 2 {
 				t.Fatalf("the store was called %d times, want twice", n)
 			}
-			if message := d.deleting(t); message != want || applies > 0 {
-				t.Errorf("a second call sent %d status applies and left %q, want none and %q", applies, message, want)
+			if message := d.deleting(t); message != want || writes > 0 {
+				t.Errorf("a second call sent %d status writes and left %q, want none and %q", writes, message, want)
 			}
 		})
 	}
@@ -678,7 +678,12 @@ func TestTheSnapshotsGoBeforeTheClaimsAndTheCopyLast(t *testing.T) {
 	if !controllerutil.ContainsFinalizer(d.copied(t), lodiav1alpha1.DatastoreFinalizer) {
 		t.Error("the copy was let go before the claims")
 	}
-	d.passUntilGone(t, d.reconciler(k8s))
+	racing := conflictOnce{Client: k8s, name: d.copied(t).Name, done: new(bool)}
+	d.passUntilGone(t, d.reconciler(interceptor.NewClient(k8s, interceptor.Funcs{
+		Patch: func(ctx context.Context, _ client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			return racing.Patch(ctx, obj, patch, opts...)
+		},
+	})))
 }
 
 func TestARunAgainAfterTheSnapshotsWentNeedsNeitherTheCopyNorTheClass(t *testing.T) {
@@ -783,20 +788,24 @@ func TestAKeyRotationDuringAHeldDeletionReachesTheCopy(t *testing.T) {
 		d.passUntilGone(t, r)
 		d.storeCalled(t)
 	})
-	t.Run("not into a copy that is gone", func(t *testing.T) {
+	t.Run("not into a copy that goes meanwhile", func(t *testing.T) {
 		t.Parallel()
 		d := newDoomed(t, true)
 		managerStore.answer(d.location.Prefix, refused)
 		d.delete(t)
-		r := d.reconciler(k8s)
-		d.passes(t, r, 2)
+		d.passes(t, d.reconciler(k8s), 2)
 		copied := d.copied(t)
-		if err := k8s.Delete(t.Context(), copied); err != nil {
-			t.Fatal(err)
-		}
-		releaseByHand(t, copied)
 		rotate(t, d, map[string]string{"accessKeyID": "rotated-access"})
-		d.passes(t, r, 2)
+		racing := interceptor.NewClient(k8s, interceptor.Funcs{
+			Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+				if err := k8s.Delete(ctx, copied); err != nil {
+					return err
+				}
+				releaseByHand(t, copied)
+				return c.Apply(ctx, obj, opts...)
+			},
+		})
+		d.passes(t, d.reconciler(racing), 2)
 		if err := gone(k8s.Get(t.Context(), client.ObjectKeyFromObject(copied), &corev1.Secret{})); err != nil {
 			t.Errorf("the copy: %v; a deletion never creates it", err)
 		}

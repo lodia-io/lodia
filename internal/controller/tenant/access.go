@@ -24,7 +24,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/tenantclient"
 )
 
@@ -48,8 +48,8 @@ var bindings = []struct {
 // access gives lodia:operator and the administrators their rights in the tenant, and then makes its own copy of the client CAs hold trust.
 // It returns AccessReady, what it found of that copy, and what the tenant refused.
 // The error is of a request without an answer, which ends what the pass asks of the tenant.
-// A True stays then: whether the tenant can be reached is Health's to report.
-func (r *Reconciler) access(ctx context.Context, cp *lodiav1alpha1.ControlPlane, tenant tenantAPI, kubeconfig []byte, trust *clientTrust) (metav1.Condition, trustLook, []*failure, error) {
+// AccessReady is nil then where it is True, and so stays: whether the tenant can be reached is Health's to report.
+func (r *Reconciler) access(ctx context.Context, cp *lodiav1alpha1.ControlPlane, tenant tenantAPI, kubeconfig []byte, trust *clientTrust) (*metav1.Condition, trustLook, []*failure, error) {
 	kept := previous(cp, lodiav1alpha1.ConditionAccessReady)
 	stands := kept.Status == metav1.ConditionTrue
 	unbound, err := r.bind(ctx, cp, tenant, kubeconfig)
@@ -64,29 +64,29 @@ func (r *Reconciler) access(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	bound := newCondition(cp, kept.Type, metav1.ConditionTrue, lodiav1alpha1.ReasonBound, contract.OperatorUser+", "+contract.ClusterAdminsGroup+" and "+contract.KubeletAPIAdminsGroup+" are bound")
 	switch {
 	case err != nil && stands:
-		return kept, look, refused, err
+		return nil, look, refused, err
 	case !confirmed && len(refused) == 0:
-		return newCondition(cp, kept.Type, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, "the tenant has not confirmed the bindings since its API server became ready; the error is in the log"), look, nil, err
+		return new(newCondition(cp, kept.Type, metav1.ConditionFalse, lodiav1alpha1.ReasonBinding, "the tenant has not confirmed the bindings since its API server became ready; the error is in the log")), look, nil, err
 	case len(refused) == 0:
-		return bound, look, nil, err
+		return &bound, look, nil, err
 	}
 	c := refusal(cp, kept.Type, refused, nil, nil)
 	switch {
 	case len(unbound) == 0:
-		return statusapply.Refusing(bound, c), look, refused, nil
+		return new(statuswrite.Refusing(bound, c)), look, refused, nil
 	case !stands:
-		return c, look, refused, err
+		return &c, look, refused, err
 	}
 	// True only while lodia:operator can read each binding that was refused.
 	for _, f := range unbound {
 		switch held, err := bindingHeld(ctx, tenant, f.entry); {
 		case err != nil:
-			return kept, look, refused, err
+			return nil, look, refused, err
 		case !held:
-			return c, look, refused, nil
+			return &c, look, refused, nil
 		}
 	}
-	return at(statusapply.Refusing(bound, c), kept.ObservedGeneration), look, refused, nil
+	return new(at(statuswrite.Refusing(bound, c), kept.ObservedGeneration)), look, refused, nil
 }
 
 // bind applies the bindings as lodia:operator and, where that is forbidden, with a certificate that is never stored

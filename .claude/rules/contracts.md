@@ -12,4 +12,4 @@ paths:
 - A name only its writer uses stays in the writer's package.
 - Workloads and Services are named `<cp>-<component>`, Secrets `<cp>-<purpose>`, or `<object>.<purpose>` for a `Backup`'s and a `ComponentCredential`'s, and labels, annotations and finalizers `lodia.io/*`.
 - A field that refers to another object is named `<x>Ref`: by name in the namespace, which its reader follows (`backupRef`, `secretRef`, `parentRef`), or by name and UID, which says which object a fact is about and is not followed, since the object may be gone (`sourceRef`, `classRef`).
-- Every reconcile is idempotent and uses server-side apply, and no controller reads an object it did not render except through status, or by a name in `api/v1alpha1/names.go` or `internal/contract`.
+- Every reconcile is idempotent, objects are applied server-side and a status is patched (`statuswrite.Write`), and no controller reads an object it did not render except through status, or by a name in `api/v1alpha1/names.go` or `internal/contract`.

@@ -5,6 +5,7 @@
 package pki
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -32,7 +33,7 @@ import (
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/restore"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/wake"
 )
 
@@ -100,7 +101,7 @@ func pkiReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 
 func pkiWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	wake.Clear(c)
-	// A pass only writes back what it read of these, or compares it to skip a write (applyStatus, previous).
+	// A pass only writes back what it read of these.
 	c.Status.CertificatesNotAfter, c.Status.Conditions = nil, nil
 	return c
 }
@@ -115,16 +116,17 @@ func pkiWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
-func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	cp := &lodiav1alpha1.ControlPlane{}
-	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
+func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
+	defer consistency.ComeBack(&result, &err)
+	stored := &lodiav1alpha1.ControlPlane{}
+	if err := r.Get(ctx, req.NamespacedName, stored); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.written.Forget(req.NamespacedName)
 			return ctrl.Result{}, r.controlPlaneGone(ctx, req.NamespacedName)
 		}
 		return ctrl.Result{}, err
 	}
-	cp = pkiReads(cp)
+	cp := pkiReads(stored)
 	objects, err := rotationsIn(ctx, r.Client, cp.Namespace, cp.Name)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -150,7 +152,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		for _, c := range owned {
 			conditions = append(conditions, previous(cp, c))
 		}
-		if err := r.applyStatus(ctx, cp, now, cp.Status.CertificatesNotAfter, conditions...); err != nil {
+		if err := r.applyStatus(ctx, cp, stored, now, cp.Status.CertificatesNotAfter, conditions...); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -163,7 +165,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if len(t.foreign) == 0 {
 			blocked = t.secretsExist()
 		}
-		if err := r.applyStatus(ctx, cp, now, cp.Status.CertificatesNotAfter, blocked, previous(cp, lodiav1alpha1.ConditionCAValidityAcceptable)); err != nil {
+		if err := r.applyStatus(ctx, cp, stored, now, cp.Status.CertificatesNotAfter, blocked, previous(cp, lodiav1alpha1.ConditionCAValidityAcceptable)); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{RequeueAfter: t.foreignRequeue()}, r.waitRotations(ctx, cp, objects, lodiav1alpha1.ReasonWaitingForCertificates, "PKI writes none of ControlPlane "+cp.Name+"'s Secrets: CertificatesReady is "+blocked.Reason)
@@ -186,7 +188,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if !read {
 		validity = previous(cp, lodiav1alpha1.ConditionCAValidityAcceptable)
 	}
-	if err := r.applyStatus(ctx, cp, now, t.notAfter(), certificates, validity); err != nil {
+	if err := r.applyStatus(ctx, cp, stored, now, t.notAfter(), certificates, validity); err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := errors.Join(t.writeErr, r.reportRotations(ctx, t)); err != nil {
@@ -203,7 +205,7 @@ func previous(cp *lodiav1alpha1.ControlPlane, conditionType string) metav1.Condi
 	if c := meta.FindStatusCondition(cp.Status.Conditions, conditionType); c != nil {
 		return *c
 	}
-	return statusapply.FirstPass(cp, conditionType)
+	return statuswrite.FirstPass(cp, conditionType)
 }
 
 var trustedBy = map[string]string{
@@ -380,17 +382,21 @@ func listed(items []string) string {
 	return strings.Join(items[:5], ", ") + " and " + strconv.Itoa(len(items)-5) + " more"
 }
 
-func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlPlane, now time.Time, certificatesNotAfter *metav1.Time, conditions ...metav1.Condition) error {
-	for i := range conditions {
-		// One that is kept from an earlier pass has its own.
-		if conditions[i].ObservedGeneration == 0 {
-			conditions[i].ObservedGeneration = cp.Generation
+// applyStatus leaves in stored what it wrote, which the pass's next write starts from.
+func (r *Reconciler) applyStatus(ctx context.Context, cp, stored *lodiav1alpha1.ControlPlane, now time.Time, certificatesNotAfter *metav1.Time, conditions ...metav1.Condition) error {
+	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: fieldManager, Events: r.Events, Writes: &r.written}
+	written, err := statuswrite.Write(ctx, w, stored, func(next *lodiav1alpha1.ControlPlane) {
+		next.Status.CertificatesNotAfter = certificatesNotAfter
+		for _, c := range conditions {
+			// One that is kept from an earlier pass has its own.
+			c.ObservedGeneration = cmp.Or(c.ObservedGeneration, cp.Generation)
+			c.LastTransitionTime = metav1.NewTime(now)
+			meta.SetStatusCondition(&next.Status.Conditions, c)
 		}
-		conditions[i].LastTransitionTime = metav1.NewTime(now)
+	})
+	if err != nil {
+		return fmt.Errorf("write the status of %s: %w", cp.Name, err)
 	}
-	changed := !cp.Status.CertificatesNotAfter.Equal(certificatesNotAfter)
-	if err := (statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: fieldManager, Events: r.Events, Writes: &r.written}).Apply(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions, CertificatesNotAfter: certificatesNotAfter}, changed); err != nil {
-		return fmt.Errorf("apply the status of %s: %w", cp.Name, err)
-	}
+	*stored = *written
 	return nil
 }

@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 )
 
 func JSON(v any) ([]byte, error) {
@@ -33,31 +32,6 @@ func String(s string) string {
 	}
 	var b strings.Builder
 	for _, r := range s {
-		if unsafe(r) {
-			fmt.Fprintf(&b, `\u%04x`, r)
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
-}
-
-// Within is String cut to n characters, before an escape that would cross them.
-func Within(s string, n int) string {
-	escaped := String(s)
-	if utf8.RuneCountInString(escaped) <= n {
-		return escaped
-	}
-	var b strings.Builder
-	for _, r := range s {
-		width := 1
-		if unsafe(r) {
-			width = len(`\u0000`)
-		}
-		if width > n {
-			break
-		}
-		n -= width
 		if unsafe(r) {
 			fmt.Fprintf(&b, `\u%04x`, r)
 			continue

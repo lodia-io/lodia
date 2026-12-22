@@ -25,8 +25,9 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 )
 
 // clientCANext holds a staged client CA and the kubelet signer that it signed, which no component mounts.
@@ -744,7 +745,7 @@ func (r *Reconciler) mark(ctx context.Context, o *lodiav1alpha1.CredentialRotati
 	}
 	o.Annotations[lodiav1alpha1.DecidedUIDAnnotation] = string(o.UID)
 	if err := r.Patch(ctx, o, client.MergeFromWithOptions(read, client.MergeFromWithOptimisticLock{})); err != nil {
-		return fmt.Errorf("mark CredentialRotation %s: %w", o.Name, err)
+		return fmt.Errorf("mark CredentialRotation %s: %w", o.Name, consistency.Locked(err))
 	}
 	return nil
 }
@@ -923,30 +924,14 @@ func (t *tenant) rotationEnd(bundle *corev1.Secret) string {
 func (r *Reconciler) applyRotation(ctx context.Context, o *lodiav1alpha1.CredentialRotation, status rotationStatus) error {
 	c := status.ready
 	c.Type, c.ObservedGeneration, c.LastTransitionTime = lodiav1alpha1.ConditionReady, o.Generation, metav1.NewTime(r.Clock.Now())
-	all, _, changed, err := statusapply.Merge(o.Status.Conditions, c)
-	if err != nil {
-		return err
-	}
-	if !changed && sameTime(o.Status.StartTime, status.start) && sameTime(o.Status.DistrustTime, status.distrust) && sameTime(o.Status.CompletionTime, status.completion) {
-		return nil
-	}
-	fields := map[string]any{}
-	for field, at := range map[string]*metav1.Time{"startTime": status.start, "distrustTime": status.distrust, "completionTime": status.completion} {
-		if at != nil {
-			fields[field] = at.UTC().Format(time.RFC3339)
-		}
-	}
-	if err := (statusapply.Writer{Client: r.Client, Manager: fieldManager, Events: r.Events}).ApplyLocked(ctx, "CredentialRotation", o, o.Status.Conditions, fields, *meta.FindStatusCondition(all, c.Type)); err != nil {
-		return fmt.Errorf("apply the status of CredentialRotation %s: %w", o.Name, err)
+	w := statuswrite.Writer{Client: r.Client, Manager: fieldManager, Events: r.Events}
+	if _, err := statuswrite.Write(ctx, w, o, func(next *lodiav1alpha1.CredentialRotation) {
+		next.Status.StartTime, next.Status.DistrustTime, next.Status.CompletionTime = status.start, status.distrust, status.completion
+		meta.SetStatusCondition(&next.Status.Conditions, c)
+	}); err != nil {
+		return fmt.Errorf("write the status of CredentialRotation %s: %w", o.Name, err)
 	}
 	return nil
-}
-
-func sameTime(a, b *metav1.Time) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return a.UTC().Truncate(time.Second).Equal(b.UTC().Truncate(time.Second))
 }
 
 // waitRotations is for a pass that returns before it acts on the rotations.

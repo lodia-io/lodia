@@ -43,7 +43,7 @@ Decided 2026-10-30.
 
 ## Code
 
-- `internal/statusapply` — `Refusing` and `Described`, with which the writers report a refusal.
+- `internal/statuswrite` — `Refusing` and `Described`, with which the writers report a refusal.
   Tenant does it with `Refusing` for `AccessReady`, and with `standing`, in its own `tenant.go`, for the addons.
 - `internal/contract/names.go` — `Refusals`, the reasons that stand for one.
 - `internal/controller/lifecycle/lifecycle.go` — what `Ready` is made of, and in which order.

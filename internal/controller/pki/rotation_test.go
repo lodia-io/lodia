@@ -16,17 +16,22 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	clocktesting "k8s.io/utils/clock/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/controller/pki"
+	"go.lodia.io/lodia/internal/testenv"
 )
 
 const propagation = 5 * time.Minute
@@ -233,6 +238,42 @@ func promoted(t *testing.T, r *pki.Reconciler, clock *clocktesting.FakePassiveCl
 	}
 	expectKubeconfigsUnder(t, cp, s.ca, clock.Now())
 	return s
+}
+
+func TestAPassWhoseWriteOfARotationConflictsComesBackWithoutAnError(t *testing.T) {
+	cp, r, clock := rotatingTenant(t, "rotation-overtaken")
+	o := newRotation(t, cp, "overtaken", 0)
+	server := k8s.(client.WithWatch)
+	for _, c := range []struct {
+		overtaken string
+		funcs     interceptor.Funcs
+	}{
+		{"mark", interceptor.Funcs{
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if _, ok := obj.(*lodiav1alpha1.CredentialRotation); ok {
+					return apierrors.NewConflict(schema.GroupResource{}, obj.GetName(), errors.New("injected: the object changed"))
+				}
+				return c.Patch(ctx, obj, patch, opts...)
+			},
+		}},
+		{"status", interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if _, ok := obj.(*lodiav1alpha1.CredentialRotation); ok {
+					c = testenv.Overtaken(server)
+				}
+				return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+			},
+		}},
+	} {
+		r.Client = interceptor.NewClient(server, c.funcs)
+		clock.SetTime(time.Now())
+		if result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
+			t.Errorf("a pass whose write of a rotation's %s conflicts returned %+v, %v, want a requeue after %s and no error", c.overtaken, result, err, consistency.Stale)
+		}
+	}
+	r.Client = server
+	pass(t, r, clock, cp)
+	expectRotation(t, o, metav1.ConditionFalse, lodiav1alpha1.ReasonPreparing)
 }
 
 func TestAClientCARotationRunsFromStagingToCompleted(t *testing.T) {

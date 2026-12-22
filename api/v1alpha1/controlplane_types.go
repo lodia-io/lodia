@@ -731,11 +731,6 @@ const (
 
 // ControlPlaneStatus is what Lodia observed and did.
 // +kubebuilder:validation:MinProperties=1
-// +kubebuilder:validation:XValidation:rule="!has(oldSelf.memberRestore) || has(self.memberRestore)",message="memberRestore cannot be removed once set"
-// +kubebuilder:validation:XValidation:rule="!oldSelf.?components.?apiServer.?memberRestoreDetectionTime.hasValue() || self.?components.?apiServer.?memberRestoreDetectionTime.hasValue()",message="components.apiServer.memberRestoreDetectionTime cannot be removed once set"
-// +kubebuilder:validation:XValidation:rule="!oldSelf.?components.?controllerManager.?memberRestoreDetectionTime.hasValue() || self.?components.?controllerManager.?memberRestoreDetectionTime.hasValue()",message="components.controllerManager.memberRestoreDetectionTime cannot be removed once set"
-// +kubebuilder:validation:XValidation:rule="!oldSelf.?components.?scheduler.?memberRestoreDetectionTime.hasValue() || self.?components.?scheduler.?memberRestoreDetectionTime.hasValue()",message="components.scheduler.memberRestoreDetectionTime cannot be removed once set"
-// +kubebuilder:validation:XValidation:rule="!oldSelf.?components.?apiServer.?clientTrustReductionTime.hasValue() || self.?components.?apiServer.?clientTrustReductionTime.hasValue()",message="components.apiServer.clientTrustReductionTime cannot be removed once set"
 type ControlPlaneStatus struct {
 	// conditions are each written by the one controller that owns its type, and Progressing and Ready by Lifecycle.
 	// +optional
@@ -905,7 +900,6 @@ type APIServerStatus struct {
 
 	// clientTrustReductionTime is the last loss of client trust that every replica of the API server has rolled for, such as the old client CA's leaving at the end of a CredentialRotation.
 	// +optional
-	// +kubebuilder:validation:XValidation:rule="self >= oldSelf",message="clientTrustReductionTime cannot move back"
 	ClientTrustReductionTime *metav1.Time `json:"clientTrustReductionTime,omitempty"`
 }
 
@@ -958,7 +952,6 @@ type ComponentStatus struct {
 
 	// memberRestoreDetectionTime is the memberRestore.detectionTime that every replica of the component has restarted for.
 	// +optional
-	// +kubebuilder:validation:XValidation:rule="self >= oldSelf",message="memberRestoreDetectionTime cannot move back"
 	MemberRestoreDetectionTime *metav1.Time `json:"memberRestoreDetectionTime,omitempty"`
 }
 
@@ -1093,7 +1086,6 @@ type MemberRestoreStatus struct {
 
 	// detectionTime is when an operator replica found the new data life, up to about two minutes after it began, or one second after the detectionTime of the record it replaced when that is not earlier.
 	// +required
-	// +kubebuilder:validation:XValidation:rule="self >= oldSelf",message="memberRestore.detectionTime cannot move back"
 	DetectionTime metav1.Time `json:"detectionTime,omitzero"`
 
 	// from is Snapshots for a member restored from the store's snapshots, which lost the writes after the last delta snapshot, and Empty for one that started empty, which lost every write.

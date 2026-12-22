@@ -663,8 +663,8 @@ func TestTheOriginIsKeptAcrossPassesAtOneGeneration(t *testing.T) {
 	f.now = present.Add(settling)
 	d = expectGrant(t, f, granted{revision: revisionB, reason: lodiav1alpha1.ReasonIdle})
 	adopt(f.cp, d)
-	if again := decide(f); again.differs(f.cp) || again.requeue != 0 {
-		t.Errorf("a pass after the slot was freed still differs or requeues: %+v", again)
+	if again := decide(f); changes(again, f.cp) || again.requeue != 0 {
+		t.Errorf("a pass after the slot was freed still changes something or requeues: %+v", again)
 	}
 }
 

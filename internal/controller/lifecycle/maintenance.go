@@ -16,7 +16,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -311,14 +311,14 @@ func issuerStepDue(cp *lodiav1alpha1.ControlPlane) bool {
 
 // apiServerRenders says whether Workloads is past what its render of the API server waits for.
 func apiServerRenders(cp *lodiav1alpha1.ControlPlane) bool {
-	return statusapply.TrueAt(cp, lodiav1alpha1.ConditionCertificatesReady) && statusapply.TrueAt(cp, lodiav1alpha1.ConditionDatastoreReady) && len(cp.Status.Datastore.EtcdServers) > 0
+	return statuswrite.TrueAt(cp, lodiav1alpha1.ConditionCertificatesReady) && statuswrite.TrueAt(cp, lodiav1alpha1.ConditionDatastoreReady) && len(cp.Status.Datastore.EtcdServers) > 0
 }
 
 // tenantRenders says the same of Tenant. WaitingForAccess is its wait for the Secrets that it reads.
 // It writes through the tenant's API server, which serves only while etcd has its quorum, so DatastoreReady counts at any generation.
 func tenantRenders(cp *lodiav1alpha1.ControlPlane) bool {
 	applied := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionAddonsApplied)
-	return statusapply.TrueAt(cp, lodiav1alpha1.ConditionAccessReady) && (applied == nil || applied.Reason != lodiav1alpha1.ReasonWaitingForAccess) &&
+	return statuswrite.TrueAt(cp, lodiav1alpha1.ConditionAccessReady) && (applied == nil || applied.Reason != lodiav1alpha1.ReasonWaitingForAccess) &&
 		meta.IsStatusConditionTrue(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady)
 }
 

@@ -64,34 +64,39 @@ func TestAHeldRefusedCreateIsWrittenThoughTheRolloutReadFails(t *testing.T) {
 	available := metav1.Condition{Type: lodiav1alpha1.ConditionAddonsAvailable, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonAvailable, Message: "coredns are rolled out", ObservedGeneration: 1}
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", Generation: 2}}
 	cp.Status.Conditions = []metav1.Condition{applied, available}
-	scheme := runtime.NewScheme()
-	if err := lodiav1alpha1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	management := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cp.DeepCopy()).WithStatusSubresource(cp).Build()
-	var written *lodiav1alpha1.ControlPlane
-	r := &Reconciler{Reader: management, Revision: "next", Client: interceptor.NewClient(management, interceptor.Funcs{
-		SubResourceApply: func(_ context.Context, _ client.Client, _ string, obj runtime.ApplyConfiguration, _ ...client.SubResourceApplyOption) error {
-			raw, err := json.Marshal(obj)
-			if err != nil {
-				return err
-			}
-			written = &lodiav1alpha1.ControlPlane{}
-			return json.Unmarshal(raw, written)
-		},
-	})}
+	r, stored, written := heldReconciler(t, cp)
 
-	if _, err := r.hold(t.Context(), cp, api, objects, applied, available); err == nil {
+	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, objects, applied, available); err == nil {
 		t.Error("a held pass whose create the tenant refused returned no error")
 	}
-	if written == nil {
+	if *written == nil {
 		t.Fatal("a held pass whose create the tenant refused wrote nothing")
 	}
-	got := meta.FindStatusCondition(written.Status.Conditions, lodiav1alpha1.ConditionAddonsApplied)
+	got := meta.FindStatusCondition((*written).Status.Conditions, lodiav1alpha1.ConditionAddonsApplied)
 	const refused = "ConfigMap kube-system/coredns is refused by the tenant's API server; the reason is in Lodia's log"
 	if got == nil || got.Status != metav1.ConditionFalse || got.Reason != lodiav1alpha1.ReasonRefused || got.Message != refused || got.ObservedGeneration != 1 {
 		t.Errorf("AddonsApplied is %+v, want False Refused %q at generation 1", got, refused)
 	}
+}
+
+func heldReconciler(t *testing.T, cp *lodiav1alpha1.ControlPlane) (*Reconciler, *lodiav1alpha1.ControlPlane, **lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := lodiav1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	management := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cp).WithStatusSubresource(cp).Build()
+	stored := &lodiav1alpha1.ControlPlane{}
+	if err := management.Get(t.Context(), client.ObjectKeyFromObject(cp), stored); err != nil {
+		t.Fatal(err)
+	}
+	written := new(*lodiav1alpha1.ControlPlane)
+	return &Reconciler{Reader: management, Revision: "next", Client: interceptor.NewClient(management, interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			*written = obj.(*lodiav1alpha1.ControlPlane)
+			return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+		},
+	})}, stored, written
 }
 
 func heldTrial(t *testing.T, applied metav1.Condition, entries []entry, manager string, dryRun http.HandlerFunc) (*Reconciler, *lodiav1alpha1.ControlPlane, tenantAPI, *atomic.Int32, *atomic.Int32, **lodiav1alpha1.ControlPlane) {
@@ -124,23 +129,8 @@ func heldTrial(t *testing.T, applied metav1.Condition, entries []entry, manager 
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", Generation: 2}}
 	cp.Status.Conditions = []metav1.Condition{applied, available}
 	cp.Status.Addons = &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: "v1.38.1", OperatorRevision: "previous"}}
-	scheme := runtime.NewScheme()
-	if err := lodiav1alpha1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	management := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cp.DeepCopy()).WithStatusSubresource(cp).Build()
-	written := new(*lodiav1alpha1.ControlPlane)
-	r := &Reconciler{Reader: management, Revision: "next", Client: interceptor.NewClient(management, interceptor.Funcs{
-		SubResourceApply: func(_ context.Context, _ client.Client, _ string, obj runtime.ApplyConfiguration, _ ...client.SubResourceApplyOption) error {
-			raw, err := json.Marshal(obj)
-			if err != nil {
-				return err
-			}
-			*written = &lodiav1alpha1.ControlPlane{}
-			return json.Unmarshal(raw, *written)
-		},
-	})}
-	return r, cp, api, &requests, &dryRuns, written
+	r, stored, written := heldReconciler(t, cp)
+	return r, stored, api, &requests, &dryRuns, written
 }
 
 func heldObjects() []*unstructured.Unstructured {
@@ -155,7 +145,7 @@ func heldApplied(status metav1.ConditionStatus, reason string) metav1.Condition 
 }
 
 func TestAHeldPassWithoutAnAnswerReturnsTheErrorAndWritesNothing(t *testing.T) {
-	r, cp, noDryRun, _, _, written := heldTrial(t, heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), []entry{configMap, dns}, FieldManager, func(w http.ResponseWriter, _ *http.Request) {
+	r, stored, noDryRun, _, _, written := heldTrial(t, heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), []entry{configMap, dns}, FieldManager, func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "no Status", http.StatusInternalServerError)
 	})
 	for _, c := range []struct {
@@ -167,7 +157,7 @@ func TestAHeldPassWithoutAnAnswerReturnsTheErrorAndWritesNothing(t *testing.T) {
 		{"to the dry run", noDryRun, heldObjects()},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if _, err := r.hold(t.Context(), cp, c.api, c.objects, cp.Status.Conditions[0], cp.Status.Conditions[1]); err == nil {
+			if _, err := r.hold(t.Context(), tenantReads(stored), stored, c.api, c.objects, stored.Status.Conditions[0], stored.Status.Conditions[1]); err == nil {
 				t.Error("the pass returned no error")
 			}
 			if *written != nil {
@@ -188,8 +178,8 @@ func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 		{lodiav1alpha1.ReasonRefused, 7, 2},
 	} {
 		t.Run(c.reason, func(t *testing.T) {
-			r, cp, api, requests, dryRuns, written := heldTrial(t, heldApplied(metav1.ConditionTrue, c.reason), []entry{configMap, dns}, FieldManager, accept)
-			if _, err := r.hold(t.Context(), cp, api, heldObjects(), cp.Status.Conditions[0], cp.Status.Conditions[1]); err != nil {
+			r, stored, api, requests, dryRuns, written := heldTrial(t, heldApplied(metav1.ConditionTrue, c.reason), []entry{configMap, dns}, FieldManager, accept)
+			if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1]); err != nil {
 				t.Fatal(err)
 			}
 			if requests.Load() != c.requests || dryRuns.Load() != c.dryRuns {
@@ -214,8 +204,8 @@ func TestAHeldPassReportsARefusedFirstWriteOfTheInventory(t *testing.T) {
 		w.WriteHeader(http.StatusForbidden)
 		_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure, Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden, Message: "kept out"})
 	}
-	r, cp, api, _, _, written := heldTrial(t, heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), []entry{configMap}, FieldManager, refuse)
-	if _, err := r.hold(t.Context(), cp, api, heldObjects(), cp.Status.Conditions[0], cp.Status.Conditions[1]); err == nil {
+	r, stored, api, _, _, written := heldTrial(t, heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), []entry{configMap}, FieldManager, refuse)
+	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1]); err == nil {
 		t.Error("a held pass whose dry run is refused returned no error")
 	}
 	const want = "the grant's write of ConfigMap kube-system/lodia-inventory would be refused: the dry run is refused by the tenant's API server; the reason is in Lodia's log"
@@ -238,8 +228,8 @@ func TestAHeldPassWhoseDryRunPassesKeepsTheStatusItFound(t *testing.T) {
 		{metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget},
 	} {
 		t.Run(string(c.status), func(t *testing.T) {
-			r, cp, api, _, _, written := heldTrial(t, heldApplied(c.status, lodiav1alpha1.ReasonRefused), []entry{configMap, dns}, "kubectl", accept)
-			if _, err := r.hold(t.Context(), cp, api, heldObjects(), cp.Status.Conditions[0], cp.Status.Conditions[1]); err != nil {
+			r, stored, api, _, _, written := heldTrial(t, heldApplied(c.status, lodiav1alpha1.ReasonRefused), []entry{configMap, dns}, "kubectl", accept)
+			if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1]); err != nil {
 				t.Fatal(err)
 			}
 			const want = "the tenant accepts by dry run every write of the running operator revision next; waiting for Lifecycle to grant it"
@@ -254,7 +244,7 @@ func TestAHeldPassWhoseDryRunPassesKeepsTheStatusItFound(t *testing.T) {
 func TestAHeldPassTriesAPruneByDryRun(t *testing.T) {
 	left := entry{Version: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "left-the-render"}
 	var deletes []metav1.DeleteOptions
-	r, cp, api, _, _, _ := heldTrial(t, heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), []entry{configMap, dns, left}, FieldManager, func(w http.ResponseWriter, req *http.Request) {
+	r, stored, api, _, _, _ := heldTrial(t, heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), []entry{configMap, dns, left}, FieldManager, func(w http.ResponseWriter, req *http.Request) {
 		if req.Method == http.MethodDelete {
 			options := metav1.DeleteOptions{}
 			if err := json.NewDecoder(req.Body).Decode(&options); err != nil {
@@ -266,7 +256,7 @@ func TestAHeldPassTriesAPruneByDryRun(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{}`))
 	})
-	if _, err := r.hold(t.Context(), cp, api, heldObjects(), cp.Status.Conditions[0], cp.Status.Conditions[1]); err != nil {
+	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1]); err != nil {
 		t.Fatal(err)
 	}
 	if len(deletes) != 1 || len(deletes[0].DryRun) != 1 || deletes[0].DryRun[0] != metav1.DryRunAll {
@@ -323,35 +313,20 @@ func TestAHeldPassThatCreatesEveryRefusedObjectEndsTheRefusal(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", Generation: 2}}
 	cp.Status.Conditions = []metav1.Condition{applied, available}
 	cp.Status.Addons = &lodiav1alpha1.AddonsStatus{Rendered: lodiav1alpha1.Rendered{Version: "v1.38.1", OperatorRevision: "previous"}}
-	scheme := runtime.NewScheme()
-	if err := lodiav1alpha1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	management := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cp.DeepCopy()).WithStatusSubresource(cp).Build()
-	var written *lodiav1alpha1.ControlPlane
-	r := &Reconciler{Reader: management, Revision: "next", Client: interceptor.NewClient(management, interceptor.Funcs{
-		SubResourceApply: func(_ context.Context, _ client.Client, _ string, obj runtime.ApplyConfiguration, _ ...client.SubResourceApplyOption) error {
-			raw, err := json.Marshal(obj)
-			if err != nil {
-				return err
-			}
-			written = &lodiav1alpha1.ControlPlane{}
-			return json.Unmarshal(raw, written)
-		},
-	})}
-	if _, err := r.hold(t.Context(), cp, api, objects, applied, available); err == nil {
+	r, stored, written := heldReconciler(t, cp)
+	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, objects, applied, available); err == nil {
 		t.Fatal("a held pass whose creations are refused returned no error")
 	}
-	refused := *meta.FindStatusCondition(written.Status.Conditions, lodiav1alpha1.ConditionAddonsApplied)
+	refused := *meta.FindStatusCondition((*written).Status.Conditions, lodiav1alpha1.ConditionAddonsApplied)
 	if refused.Status != metav1.ConditionFalse || refused.Reason != lodiav1alpha1.ReasonRefused || !strings.HasSuffix(refused.Message, "; 2 more objects are refused; the reason is in Lodia's log") {
 		t.Fatalf("AddonsApplied is %+v, want False Refused naming ten and counting two", refused)
 	}
 	refusing.Store(false)
-	if _, err := r.hold(t.Context(), cp, api, objects, refused, available); err != nil {
+	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, objects, refused, available); err != nil {
 		t.Fatal(err)
 	}
 	const want = "the 12 objects the inventory lists are applied; waiting for Lifecycle to grant the running operator revision next"
-	if got := meta.FindStatusCondition(written.Status.Conditions, lodiav1alpha1.ConditionAddonsApplied); got.Status != metav1.ConditionTrue || got.Reason != lodiav1alpha1.ReasonApplied || got.Message != want {
+	if got := meta.FindStatusCondition((*written).Status.Conditions, lodiav1alpha1.ConditionAddonsApplied); got.Status != metav1.ConditionTrue || got.Reason != lodiav1alpha1.ReasonApplied || got.Message != want {
 		t.Errorf("AddonsApplied is %+v, want True Applied %q", got, want)
 	}
 }
@@ -361,8 +336,8 @@ func TestAHeldPassWithoutARenderTriesNothing(t *testing.T) {
 	accept := func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }
 	for _, applied := range []metav1.Condition{heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), heldApplied(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess)} {
 		t.Run(applied.Reason, func(t *testing.T) {
-			r, cp, api, _, dryRuns, written := heldTrial(t, applied, []entry{configMap, dns}, FieldManager, accept)
-			if _, err := r.hold(t.Context(), cp, api, nil, cp.Status.Conditions[0], cp.Status.Conditions[1]); err != nil {
+			r, stored, api, _, dryRuns, written := heldTrial(t, applied, []entry{configMap, dns}, FieldManager, accept)
+			if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, nil, stored.Status.Conditions[0], stored.Status.Conditions[1]); err != nil {
 				t.Fatal(err)
 			}
 			if n := dryRuns.Load(); n != 0 {
@@ -399,11 +374,11 @@ func TestAHeldPassTriesTheGrantOverAConditionNotTrue(t *testing.T) {
 		{"addons no pass applied in full", lodiav1alpha1.ReasonWaitingForAccess, FieldManager, true, metav1.ConditionFalse},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r, cp, api, _, dryRuns, written := heldTrial(t, heldApplied(metav1.ConditionFalse, c.reason), []entry{configMap, dns}, c.manager, refuse)
+			r, stored, api, _, dryRuns, written := heldTrial(t, heldApplied(metav1.ConditionFalse, c.reason), []entry{configMap, dns}, c.manager, refuse)
 			if c.unreported {
-				cp.Status.Addons = nil
+				stored.Status.Addons = nil
 			}
-			if _, err := r.hold(t.Context(), cp, api, heldObjects(), cp.Status.Conditions[0], cp.Status.Conditions[1]); err == nil {
+			if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1]); err == nil {
 				t.Error("a held pass whose dry run is refused returned no error")
 			}
 			if n := dryRuns.Load(); n != 2 {
@@ -431,12 +406,12 @@ func TestAHeldPassWhoseTrialFindsNothingReportsAsAtRest(t *testing.T) {
 		{lodiav1alpha1.ReasonApplying, nil},
 	} {
 		t.Run(c.reason, func(t *testing.T) {
-			r, cp, api, _, dryRuns, written := heldTrial(t, heldApplied(metav1.ConditionFalse, c.reason), []entry{configMap, dns}, FieldManager, accept)
+			r, stored, api, _, dryRuns, written := heldTrial(t, heldApplied(metav1.ConditionFalse, c.reason), []entry{configMap, dns}, FieldManager, accept)
 			want := c.want
 			if want == nil {
-				want = new(cp.Status.Conditions[0])
+				want = new(stored.Status.Conditions[0])
 			}
-			if _, err := r.hold(t.Context(), cp, api, heldObjects(), cp.Status.Conditions[0], cp.Status.Conditions[1]); err != nil {
+			if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1]); err != nil {
 				t.Fatal(err)
 			}
 			if n := dryRuns.Load(); n != 2 {
@@ -455,7 +430,7 @@ func TestAHeldPassWhoseTrialFindsNothingReportsAsAtRest(t *testing.T) {
 
 // A held pass whose trial reads back an inventory it cannot decode, one changed since the pass read it, stops with the error and writes no status.
 func TestAHeldPassWhoseTrialCannotReadTheInventoryWritesNoStatus(t *testing.T) {
-	r, cp, _, _, _, written := heldTrial(t, heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), []entry{configMap, dns}, FieldManager, nil)
+	r, stored, _, _, _, written := heldTrial(t, heldApplied(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused), []entry{configMap, dns}, FieldManager, nil)
 	listed, err := json.Marshal([]entry{configMap, dns})
 	if err != nil {
 		t.Fatal(err)
@@ -476,7 +451,7 @@ func TestAHeldPassWhoseTrialCannotReadTheInventoryWritesNoStatus(t *testing.T) {
 			_, _ = w.Write([]byte(`{"metadata":{"uid":"7a3c","resourceVersion":"42","generation":1,"managedFields":[{"manager":"` + FieldManager + `","operation":"Apply"}]},"spec":{"replicas":1},"status":{"observedGeneration":1,"updatedReplicas":1,"availableReplicas":1}}`))
 		}
 	}))
-	if _, err := r.hold(t.Context(), cp, api, heldObjects(), cp.Status.Conditions[0], cp.Status.Conditions[1]); err == nil {
+	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1]); err == nil {
 		t.Error("a held pass whose trial cannot read the inventory returned no error")
 	}
 	if *written != nil {

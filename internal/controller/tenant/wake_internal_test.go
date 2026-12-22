@@ -17,6 +17,6 @@ func TestTenantWakesForWhatItReads(t *testing.T) {
 		"status.components.apiServer.clientTrustReductionTime", "status.components.apiServer.memberRestoreDetectionTime",
 		"status.endpoint", "status.conditions[APIServerReady].status", "status.conditions[APIServerReady].observedGeneration",
 		"status.conditions[AccessReady].status",
-		"status.addons", "status.conditions[AddonsApplied].status", "status.conditions[AddonsApplied].reason",
+		"status.addons.version", "status.addons.endpoint", "status.conditions[AddonsApplied].status", "status.conditions[AddonsApplied].reason",
 	)
 }

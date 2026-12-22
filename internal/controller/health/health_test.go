@@ -187,12 +187,12 @@ func frozenCache(held *lodiav1alpha1.ControlPlane, lostAnswers int) client.WithW
 			}
 			return c.Get(ctx, key, obj, opts...)
 		},
-		SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-			if err := c.SubResource(subResource).Apply(ctx, obj, opts...); err != nil || lostAnswers == 0 {
+		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if err := c.SubResource(subResource).Patch(ctx, obj, patch, opts...); err != nil || lostAnswers == 0 {
 				return err
 			}
 			lostAnswers--
-			return errors.New("the answer to the apply was lost")
+			return errors.New("the answer to the write was lost")
 		},
 	})
 }
@@ -217,6 +217,28 @@ func TestAPassOnACacheBehindHealthsLastWriteSendsNoRequest(t *testing.T) {
 	}
 }
 
+func TestAPassWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T) {
+	cp := controlPlane(t)
+	testenv.Eventually(t, func() error {
+		return expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint, "waiting for Workloads to publish status.endpoint")
+	})
+	pause(t, cp)
+	publish(t, cp, serve(t))
+	pass := func(c client.Client) (ctrl.Result, error) {
+		r := &health.Reconciler{Client: c, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: time.Second, Clock: clock.RealClock{}}
+		return r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	}
+	if result, err := pass(testenv.Overtaken(unpaused(t, cp))); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
+		t.Errorf("a pass whose status writes conflict returned %+v, %v, want a requeue after %s and no error", result, err, consistency.Stale)
+	}
+	if result, err := pass(testenv.OvertakenOnce(unpaused(t, cp))); err != nil || result != (ctrl.Result{RequeueAfter: time.Hour}) {
+		t.Errorf("a pass whose first status write alone conflicts returned %+v, %v, want the period and no error", result, err)
+	}
+	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "waiting for PKI to write the CA bundle dev-ca-bundle"); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestAWriteWhoseAnswerIsLostIsReadLiveInTheNextPass(t *testing.T) {
 	cp := controlPlane(t)
 	e := serve(t)
@@ -232,7 +254,7 @@ func TestAWriteWhoseAnswerIsLostIsReadLiveInTheNextPass(t *testing.T) {
 
 	e.code.Store(http.StatusServiceUnavailable)
 	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil {
-		t.Fatal("a pass whose apply answered an error returned none")
+		t.Fatal("a pass whose status write answered an error returned none")
 	}
 	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonExternalProbeFailed, "api: "+e.url+" answered 503"); err != nil {
 		t.Fatal(err)
@@ -400,7 +422,7 @@ func TestAPassThatFailsKeepsTheCountOfFailedProbes(t *testing.T) {
 	}
 }
 
-func TestAFailedApplyAfterAFailedProbeCountsNoFailure(t *testing.T) {
+func TestAFailedStatusWriteAfterAFailedProbeCountsNoFailure(t *testing.T) {
 	cp := controlPlane(t)
 	e := serve(t)
 	writeBundle(t, cp, e)
@@ -416,22 +438,22 @@ func TestAFailedApplyAfterAFailedProbeCountsNoFailure(t *testing.T) {
 	writeKubeconfig(t, cp, tenantKubeconfig)
 
 	e.code.Store(http.StatusServiceUnavailable)
-	injected := errors.New("injected: the status apply failed")
+	injected := errors.New("injected: the status write failed")
 	probe := &health.Reconciler{Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: time.Second, Clock: clock.RealClock{}}
 	probe.Client = interceptor.NewClient(unpaused(t, cp), interceptor.Funcs{
-		SubResourceApply: func(context.Context, client.Client, string, runtime.ApplyConfiguration, ...client.SubResourceApplyOption) error {
+		SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
 			return injected
 		},
 	})
 	for range failureThreshold - 1 {
 		if _, err := decide(t.Context(), t, probe, cp); !errors.Is(err, injected) {
-			t.Fatalf("a pass whose status apply failed returned %v, want the apply's error", err)
+			t.Fatalf("a pass whose status write failed returned %v, want the write's error", err)
 		}
 	}
 	probe.Client = unpaused(t, cp)
 	reconcile(t, probe, cp)
 	if err := expect(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReachable, e.answered()); err != nil {
-		t.Errorf("one failed probe after passes whose apply failed: %v", err)
+		t.Errorf("one failed probe after passes whose status write failed: %v", err)
 	}
 }
 

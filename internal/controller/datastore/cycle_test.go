@@ -1203,6 +1203,27 @@ func TestAnEtcdOfAnotherControlPlaneCountsAsNone(t *testing.T) {
 	}
 }
 
+func TestABackupRehearsalWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T) {
+	t.Parallel()
+	ns := leftAlone(t)
+	cp := controlPlane(ns, "overtaken", "")
+	cp.Finalizers = []string{lodiav1alpha1.DatastoreFinalizer}
+	if err := k8s.Create(t.Context(), cp); err != nil {
+		t.Fatal(err)
+	}
+	pass := func(c client.Client) (ctrl.Result, error) {
+		return passOf(t, &datastore.BackupRehearsalReconciler{Client: c, Reader: k8s, Druid: newDruid()}, ns, cp.Name)
+	}
+	result, err := pass(testenv.Overtaken(k8s))
+	wantConflict(t, result, err)
+	if result, err := pass(testenv.OvertakenOnce(k8s)); err != nil || result != (ctrl.Result{}) {
+		t.Errorf("a pass whose first status write alone conflicts returned %+v, %v, want neither a requeue nor an error", result, err)
+	}
+	if c := meta.FindStatusCondition(getControlPlane(t, ns, cp.Name).Status.Conditions, lodiav1alpha1.ConditionBackupReady); c == nil || c.Reason != lodiav1alpha1.ReasonWaitingForDatastore {
+		t.Errorf("BackupReady is %+v after that pass, want %s", c, lodiav1alpha1.ReasonWaitingForDatastore)
+	}
+}
+
 func TestAPassOnACacheBehindTheBackupRehearsalsLastWriteSendsNoRequest(t *testing.T) {
 	t.Parallel()
 	ns := leftAlone(t)

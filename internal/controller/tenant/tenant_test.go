@@ -454,6 +454,25 @@ func (c snapshot) Get(ctx context.Context, key client.ObjectKey, obj client.Obje
 	return c.Client.Get(ctx, key, obj, opts...)
 }
 
+func (c snapshot) Status() client.SubResourceWriter {
+	return shaped{SubResourceWriter: c.Client.Status(), cp: c.cp}
+}
+
+type shaped struct {
+	client.SubResourceWriter
+	cp *lodiav1alpha1.ControlPlane
+}
+
+func (w shaped) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+	if err := w.SubResourceWriter.Patch(ctx, obj, patch, opts...); err != nil {
+		return err
+	}
+	written, held := obj.(*lodiav1alpha1.ControlPlane), w.cp.DeepCopy()
+	held.Status.Conditions, held.Status.Addons = written.Status.Conditions, written.Status.Addons
+	written.Spec, written.Status = held.Spec, held.Status
+	return nil
+}
+
 var errReadFailed = errors.New("injected: the API server did not answer")
 
 type failingRead struct {
@@ -996,12 +1015,12 @@ func TestATenantThatDoesNotAnswerAtANewGenerationKeepsWhatItDescribed(t *testing
 		}
 		return expectCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonRolloutPending)
 	})
+	pause(t, cp)
 	access, applied, available := *condition(t, cp, lodiav1alpha1.ConditionAccessReady), *condition(t, cp, lodiav1alpha1.ConditionAddonsApplied), *condition(t, cp, lodiav1alpha1.ConditionAddonsAvailable)
 
-	dial.Store(&unreachable)
 	setReplicas(t, cp, 2)
 	setAPIServerReady(t, cp)
-	r := &tenant.Reconciler{Client: k8s, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, Dial: unreachable}
+	r := &tenant.Reconciler{Client: unpaused{k8s}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, Dial: unreachable}
 	if err := passWith(t, r, cp); err == nil {
 		t.Fatal("a pass that could not reach the tenant succeeded")
 	}
@@ -1456,6 +1475,7 @@ func applyStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, manager string, s
 		"metadata":   map[string]any{"name": cp.Name, "namespace": cp.Namespace},
 		"status":     status,
 	}}
+	testenv.Adopt(t, k8s, cp, manager)
 	if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner(manager), client.ForceOwnership); err != nil {
 		t.Fatal(err)
 	}

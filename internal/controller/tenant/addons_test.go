@@ -18,7 +18,6 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -48,8 +47,8 @@ type recording struct {
 	fail error
 }
 
-func (w recording) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-	raw, err := json.Marshal(obj)
+func (w recording) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+	raw, err := patch.Data(obj)
 	if err != nil {
 		return err
 	}
@@ -61,7 +60,7 @@ func (w recording) Apply(ctx context.Context, obj runtime.ApplyConfiguration, op
 	if w.fail != nil {
 		return w.fail
 	}
-	return w.SubResourceWriter.Apply(ctx, obj, opts...)
+	return w.SubResourceWriter.Patch(ctx, obj, patch, opts...)
 }
 
 func pass(t *testing.T, cp, cached *lodiav1alpha1.ControlPlane, dial dialFunc, fail error) ([]lodiav1alpha1.ControlPlaneStatus, error) {
@@ -97,6 +96,25 @@ func TestAPassOnACacheBehindTenantsLastWriteSendsNoRequest(t *testing.T) {
 	}
 }
 
+func TestAPassWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T) {
+	cp := controlPlane(t, "tenant-conflict", paused)
+	refresh(t, cp)
+	server := k8s.(client.WithWatch)
+	pass := func(c client.Client) (ctrl.Result, error) {
+		r := &tenant.Reconciler{Client: snapshot{Client: c, cp: cp.DeepCopy()}, Reader: k8s, Secrets: k8s, Clock: clock.RealClock{}, Revision: revision, ApplyPeriod: time.Hour, Dial: unreachable}
+		return r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	}
+	if result, err := pass(testenv.Overtaken(server)); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
+		t.Errorf("a pass whose status writes conflict returned %+v, %v, want a requeue after %s and no error", result, err, consistency.Stale)
+	}
+	if result, err := pass(testenv.OvertakenOnce(server)); err != nil || result != (ctrl.Result{}) {
+		t.Errorf("a pass whose first status write alone conflicts returned %+v, %v, want neither a requeue nor an error", result, err)
+	}
+	if err := expectCondition(t, cp, lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer); err != nil {
+		t.Error(err)
+	}
+}
+
 func setAddons(t *testing.T, cp *lodiav1alpha1.ControlPlane, version string) {
 	t.Helper()
 	applyStatus(t, cp, "test/addons", map[string]any{"addons": map[string]any{"version": version, "operatorRevision": previous}})
@@ -111,16 +129,23 @@ func storedAddons(t *testing.T, cp *lodiav1alpha1.ControlPlane) string {
 	return cp.Status.Addons.Version
 }
 
-func expectAddons(t *testing.T, made []lodiav1alpha1.ControlPlaneStatus, version, rev string) {
+func expectStored(t *testing.T, cp *lodiav1alpha1.ControlPlane, version string) {
+	t.Helper()
+	if got := storedAddons(t, cp); got != version || cp.Status.Addons.OperatorRevision != previous {
+		t.Errorf("status.addons is %+v, want version %s and operator revision %s", cp.Status.Addons, version, previous)
+	}
+}
+
+func expectNoVersion(t *testing.T, made []lodiav1alpha1.ControlPlaneStatus) {
 	t.Helper()
 	for i, s := range made {
-		if s.Addons == nil || s.Addons.Version != version || s.Addons.OperatorRevision != rev {
-			t.Errorf("status apply %d of the pass carries the addons %+v, want version %s and operator revision %s", i+1, s.Addons, version, rev)
+		if s.Addons != nil && s.Addons.Version != "" {
+			t.Errorf("status write %d of the pass carries the addons %+v, want no version", i+1, s.Addons)
 		}
 	}
 }
 
-func appliedWith(made []lodiav1alpha1.ControlPlaneStatus, reason, message string) bool {
+func wroteApplied(made []lodiav1alpha1.ControlPlaneStatus, reason, message string) bool {
 	for _, s := range made {
 		if c := meta.FindStatusCondition(s.Conditions, lodiav1alpha1.ConditionAddonsApplied); c != nil && c.Reason == reason && strings.Contains(c.Message, message) {
 			return true
@@ -188,10 +213,12 @@ func TestAPassThatAppliedInFullReportsEvenWhenTheRolloutCannotBeRead(t *testing.
 		t.Error(err)
 	}
 	if len(made) != 2 {
-		t.Fatalf("the pass applied %+v, want AccessReady first and the addons after it", made)
+		t.Fatalf("the pass wrote %+v, want AccessReady first and the addons after it", made)
 	}
-	expectAddons(t, made[:1], older, previous)
-	expectAddons(t, made[1:], version, revision)
+	expectNoVersion(t, made[:1])
+	if sent := made[1].Addons; sent == nil || sent.Version != version || sent.OperatorRevision != revision {
+		t.Errorf("the write of the addons carries %+v, want version %s and operator revision %s", sent, version, revision)
+	}
 	if got := storedAddons(t, cp); got != version {
 		t.Errorf("status.addons.version is %s after a full apply, want %s", got, version)
 	}
@@ -217,7 +244,7 @@ func TestAPassThatDidNotApplyInFullKeepsTheAddonsVersion(t *testing.T) {
 		if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, refusedConfigMaps("is refused by the tenant's API server"), taken); err != nil {
 			t.Error(err)
 		}
-		expectAddons(t, made, older, previous)
+		expectNoVersion(t, made)
 		if got := storedAddons(t, cp); got != older {
 			t.Errorf("status.addons.version is %s after a refused apply, want %s", got, older)
 		}
@@ -255,10 +282,10 @@ func TestAPassThatDidNotApplyInFullKeepsTheAddonsVersion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !appliedWith(made, lodiav1alpha1.ReasonObjectsControlledElsewhere, "ConfigMap kube-system/coredns exists and is not Lodia's: its field managers are helm, kubectl; delete it or disable the addon") {
-			t.Fatalf("the pass applied %+v, want AddonsApplied ObjectsControlledElsewhere naming the object and its field managers", made)
+		if !wroteApplied(made, lodiav1alpha1.ReasonObjectsControlledElsewhere, "ConfigMap kube-system/coredns exists and is not Lodia's: its field managers are helm, kubectl; delete it or disable the addon") {
+			t.Fatalf("the pass wrote %+v, want AddonsApplied ObjectsControlledElsewhere naming the object and its field managers", made)
 		}
-		expectAddons(t, made, older, previous)
+		expectNoVersion(t, made)
 		if got := storedAddons(t, cp); got != older {
 			t.Errorf("status.addons.version is %s beside another owner's object, want %s", got, older)
 		}
@@ -309,11 +336,7 @@ func TestAFailedStatusWriteLeavesTheAddonsVersionForTheNextPass(t *testing.T) {
 
 func TestAPassWhoseWriteOfAccessReadyFailsSendsNoAddon(t *testing.T) {
 	r, cp, s := slowSetUp(t, "tenant-access-write", direct, false, 0)
-	applyStatus(t, cp, tenant.FieldManager, map[string]any{"conditions": []any{
-		conditionAt(lodiav1alpha1.ConditionAccessReady, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAPIServer, cp.Generation),
-		conditionAt(lodiav1alpha1.ConditionAddonsApplied, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, cp.Generation),
-		conditionAt(lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForAccess, cp.Generation),
-	}})
+	applyStatus(t, cp, tenant.FieldManager, map[string]any{})
 	injected := errors.New("injected: the API server did not answer")
 	var made []lodiav1alpha1.ControlPlaneStatus
 	r.Client = recorder{Client: unpaused{k8s}, made: &made, fail: injected}
@@ -322,7 +345,12 @@ func TestAPassWhoseWriteOfAccessReadyFailsSendsNoAddon(t *testing.T) {
 		t.Fatalf("a pass whose status write fails returned %v, want the write's error", err)
 	}
 	if len(made) != 1 || !meta.IsStatusConditionTrue(made[0].Conditions, lodiav1alpha1.ConditionAccessReady) || made[0].Addons == nil || made[0].Addons.ClientTrustReductionTime == nil {
-		t.Errorf("the pass applied %+v, want AccessReady True with the stamp alone", made)
+		t.Fatalf("the pass wrote %+v, want AccessReady True with the stamp alone", made)
+	}
+	for _, conditionType := range []string{lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ConditionAddonsAvailable} {
+		if c := meta.FindStatusCondition(made[0].Conditions, conditionType); c == nil || c.Status != metav1.ConditionUnknown || c.Reason != lodiav1alpha1.ReasonReconciling {
+			t.Errorf("%s is %+v beside the first AccessReady, want Unknown Reconciling", conditionType, c)
+		}
 	}
 	if len(sent) != 5 || slices.ContainsFunc(sent, func(request string) bool {
 		return !strings.Contains(request, "/clusterrolebindings/lodia:") && !strings.HasSuffix(request, "/"+trustConfigMap)
@@ -331,7 +359,7 @@ func TestAPassWhoseWriteOfAccessReadyFailsSendsNoAddon(t *testing.T) {
 	}
 }
 
-func TestEveryPathThatAppliesStatusKeepsTheAddons(t *testing.T) {
+func TestAPassThatWaitsSaysForWhatInOneWriteAndLeavesTheAddons(t *testing.T) {
 	t.Run("the first pass", func(t *testing.T) {
 		cp := controlPlane(t, "tenant-addons-first", paused)
 		setAddons(t, cp, older)
@@ -340,10 +368,19 @@ func TestEveryPathThatAppliesStatusKeepsTheAddons(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(made) == 0 || made[0].Conditions[0].Reason != lodiav1alpha1.ReasonReconciling {
-			t.Fatalf("the pass applied %+v first, want Reconciling", made)
+		if len(made) != 1 {
+			t.Fatalf("the pass wrote %+v, want one write of what it found", made)
 		}
-		expectAddons(t, made, older, previous)
+		for conditionType, reason := range map[string]string{
+			lodiav1alpha1.ConditionAccessReady:     lodiav1alpha1.ReasonWaitingForAPIServer,
+			lodiav1alpha1.ConditionAddonsApplied:   lodiav1alpha1.ReasonWaitingForAccess,
+			lodiav1alpha1.ConditionAddonsAvailable: lodiav1alpha1.ReasonWaitingForAccess,
+		} {
+			if err := expectCondition(t, cp, conditionType, metav1.ConditionFalse, reason); err != nil {
+				t.Error(err)
+			}
+		}
+		expectStored(t, cp, older)
 	})
 
 	t.Run("APIServerReady is not True, and the cache is older than the API server", func(t *testing.T) {
@@ -363,17 +400,17 @@ func TestEveryPathThatAppliesStatusKeepsTheAddons(t *testing.T) {
 		}})
 		made, err := pass(t, cp, stale, unreachable, nil)
 		if err != nil || len(made) != 0 {
-			t.Fatalf("a pass on the older cache returned %v after applying %+v, want nothing applied", err, made)
+			t.Fatalf("a pass on the older cache returned %v after writing %+v, want nothing written", err, made)
 		}
 		refresh(t, cp)
 		made, err = pass(t, cp, cp.DeepCopy(), unreachable, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(made) != 1 || !appliedWith(made, lodiav1alpha1.ReasonWaitingForAccess, "AccessReady is not True for this generation") {
-			t.Fatalf("the pass applied %+v, want one apply that waits for access", made)
+		if len(made) != 1 || !wroteApplied(made, lodiav1alpha1.ReasonWaitingForAccess, "AccessReady is not True for this generation") {
+			t.Fatalf("the pass wrote %+v, want one write that waits for access", made)
 		}
-		expectAddons(t, made, version, previous)
+		expectStored(t, cp, version)
 	})
 
 	t.Run("a Secret is missing", func(t *testing.T) {
@@ -385,10 +422,10 @@ func TestEveryPathThatAppliesStatusKeepsTheAddons(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !appliedWith(made, lodiav1alpha1.ReasonWaitingForAccess, "Secret dev-ca-bundle does not exist") {
-			t.Fatalf("the pass applied %+v, want a wait for the missing CA bundle", made)
+		if !wroteApplied(made, lodiav1alpha1.ReasonWaitingForAccess, "Secret dev-ca-bundle does not exist") {
+			t.Fatalf("the pass wrote %+v, want a wait for the missing CA bundle", made)
 		}
-		expectAddons(t, made, older, previous)
+		expectStored(t, cp, older)
 	})
 
 	t.Run("the render waits", func(t *testing.T) {
@@ -410,10 +447,10 @@ func TestEveryPathThatAppliesStatusKeepsTheAddons(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !appliedWith(made, lodiav1alpha1.ReasonWaitingForTarget, "status.target has no version") {
-			t.Fatalf("the pass applied %+v, want a wait for the target", made)
+		if !wroteApplied(made, lodiav1alpha1.ReasonWaitingForTarget, "status.target has no version") {
+			t.Fatalf("the pass wrote %+v, want a wait for the target", made)
 		}
-		expectAddons(t, made, older, previous)
+		expectStored(t, cp, older)
 	})
 
 	t.Run("a component runs a version outside the table", func(t *testing.T) {
@@ -432,9 +469,9 @@ func TestEveryPathThatAppliesStatusKeepsTheAddons(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !appliedWith(made, lodiav1alpha1.ReasonWaitingForTarget, `"v1.34.2", is not a version Lodia runs`) {
-			t.Fatalf("the pass applied %+v, want a wait that names v1.34.2", made)
+		if !wroteApplied(made, lodiav1alpha1.ReasonWaitingForTarget, `"v1.34.2", is not a version Lodia runs`) {
+			t.Fatalf("the pass wrote %+v, want a wait that names v1.34.2", made)
 		}
-		expectAddons(t, made, older, previous)
+		expectStored(t, cp, older)
 	})
 }

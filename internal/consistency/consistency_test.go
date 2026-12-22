@@ -6,13 +6,16 @@ package consistency_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -76,15 +79,14 @@ func TestTheCachedCopyIsUsableOnceItHoldsTheControllersLastWrite(t *testing.T) {
 		{"a write that the cache holds", func(w *consistency.Writes) { w.Wrote(at("11"), nil) }, at("11"), 0, true},
 		{"a write that the cache holds with a later one", func(w *consistency.Writes) { w.Wrote(at("10"), nil) }, at("11"), 0, true},
 		{"a write that the cache is behind", func(w *consistency.Writes) { w.Wrote(at("11"), nil) }, at("10"), 0, false},
-		{"a locked write that conflicted on the cached version", func(w *consistency.Writes) { w.Wrote(at("11"), conflict) }, at("11"), 0, false},
-		{"a locked write that conflicted on an earlier version", func(w *consistency.Writes) { w.Wrote(at("11"), conflict) }, at("12"), 0, true},
-		{"an unlocked write that conflicted", func(w *consistency.Writes) { w.Wrote(at("11"), nil); w.Wrote(at(""), conflict) }, at("11"), 0, true},
-		{"a refused write", func(w *consistency.Writes) { w.Wrote(at("11"), nil); w.Wrote(at(""), invalid) }, at("11"), 0, true},
+		{"a write that conflicted on the cached version", func(w *consistency.Writes) { w.Wrote(at("11"), conflict) }, at("11"), 0, false},
+		{"a write that conflicted on an earlier version", func(w *consistency.Writes) { w.Wrote(at("11"), conflict) }, at("12"), 0, true},
+		{"a refused write", func(w *consistency.Writes) { w.Wrote(at("11"), nil); w.Wrote(at("11"), invalid) }, at("11"), 0, true},
 		{"a write that the API server failed", func(w *consistency.Writes) {
 			w.Wrote(at("11"), nil)
-			w.Wrote(at(""), apierrors.NewServiceUnavailable("etcdserver: request timed out"))
+			w.Wrote(at("11"), apierrors.NewServiceUnavailable("etcdserver: request timed out"))
 		}, at("11"), 1, false},
-		{"a write whose answer is lost", func(w *consistency.Writes) { w.Wrote(at("11"), nil); w.Wrote(at(""), context.DeadlineExceeded) }, at("11"), 1, false},
+		{"a write whose answer is lost", func(w *consistency.Writes) { w.Wrote(at("11"), nil); w.Wrote(at("11"), context.DeadlineExceeded) }, at("11"), 1, false},
 		{"a name that the cache no longer held", func(w *consistency.Writes) {
 			w.Wrote(at("11"), nil)
 			w.Forget(types.NamespacedName{Namespace: "team-a", Name: "dev"})
@@ -144,5 +146,36 @@ func TestANameTheAPIServerNoLongerHasFails(t *testing.T) {
 	w := &consistency.Writes{}
 	if usable, err := w.Usable(t.Context(), &server{}, at("10")); !apierrors.IsNotFound(err) || usable {
 		t.Errorf("a deleted ControlPlane gave %t, %v, want NotFound", usable, err)
+	}
+}
+
+func TestAPassThatOnlyConflictedComesBackWithoutAnErrorAndAnyOtherErrorStays(t *testing.T) {
+	refused, gone := apierrors.NewConflict(controlPlanes, "dev", errors.New("the object has been modified")), apierrors.NewNotFound(controlPlanes, "dev")
+	conflict := consistency.Locked(refused)
+	if !apierrors.IsConflict(conflict) {
+		t.Errorf("a marked conflict is %v to its caller", conflict)
+	}
+	found, back := ctrl.Result{RequeueAfter: time.Minute}, ctrl.Result{RequeueAfter: consistency.Stale}
+	for _, c := range []struct {
+		name   string
+		err    error
+		result ctrl.Result
+		want   error
+	}{
+		{"no error", consistency.Locked(nil), found, nil},
+		{"a conflict", conflict, back, nil},
+		{"a conflict with a context", fmt.Errorf("write the status: %w", conflict), back, nil},
+		{"two conflicts", errors.Join(conflict, fmt.Errorf("remove the finalizer: %w", conflict)), back, nil},
+		{"another error", consistency.Locked(gone), found, gone},
+		{"another error beside a conflict", errors.Join(gone, conflict), found, gone},
+		{"the conflict of a server-side apply over a field", refused, found, refused},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			result, err := found, c.err
+			consistency.ComeBack(&result, &err)
+			if result != c.result || !errors.Is(err, c.want) || errors.Is(err, conflict) {
+				t.Errorf("the pass ends with %+v, %v, want %+v, %v", result, err, c.result, c.want)
+			}
+		})
 	}
 }

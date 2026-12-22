@@ -21,6 +21,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -88,23 +89,33 @@ func TestAnIssuerChangeTakesTwoRolloutsAndKeepsTheIssuerItReplaces(t *testing.T)
 	}
 }
 
-func TestAJWTAuthenticatorNamingAnIssuerAReplicaAcceptsIsWrittenOnceThatIssuerLeaves(t *testing.T) {
-	const kept = "https://kept.example.com/dev"
-	cp := running(t, withJWT(oidc()))
-	pause(t, cp)
-	r := operatorAt(unpaused(), revision)
+func acceptsStoppedIssuer(t *testing.T, r *workloads.Reconciler, cp *lodiav1alpha1.ControlPlane, issuer string) {
+	t.Helper()
 	stopped := func(at time.Time) {
 		t.Helper()
-		applyStatus(t, cp, "test/issuers", map[string]any{"serviceAccount": map[string]any{"issuers": []any{
-			map[string]any{"url": kept, "stoppedSigningTime": at.UTC().Format(time.RFC3339)},
-		}}})
+		fresh := get(t, cp)
+		patch := client.MergeFrom(fresh.DeepCopy())
+		accepted := &fresh.Status.ServiceAccount
+		accepted.Issuers = slices.DeleteFunc(accepted.Issuers, func(e lodiav1alpha1.ServiceAccountIssuer) bool { return e.URL == issuer })
+		accepted.Issuers = append(accepted.Issuers, lodiav1alpha1.ServiceAccountIssuer{URL: issuer, StoppedSigningTime: &metav1.Time{Time: at}})
+		if err := k8s.Status().Patch(t.Context(), fresh, patch, client.FieldOwner(workloads.FieldManager)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	stopped(time.Now().Add(-time.Hour))
 	passOf(t, r, cp)
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
 	passOf(t, r, cp)
-	expectIssuers(t, cp, []string{defaultIssuer, kept}, defaultIssuer+", "+kept+" stopped")
+	expectIssuers(t, cp, []string{defaultIssuer, issuer}, defaultIssuer+", "+issuer+" stopped")
 	stopped(time.Now().Add(-8784*time.Hour - time.Hour))
+}
+
+func TestAJWTAuthenticatorNamingAnIssuerAReplicaAcceptsIsWrittenOnceThatIssuerLeaves(t *testing.T) {
+	const kept = "https://kept.example.com/dev"
+	cp := running(t, withJWT(oidc()))
+	pause(t, cp)
+	r := operatorAt(unpaused(), revision)
+	acceptsStoppedIssuer(t, r, cp, kept)
 
 	jwt := append(oidc(), oidc()[0])
 	jwt[1].Issuer.URL = kept
@@ -132,7 +143,6 @@ func TestAJWTAuthenticatorNamingAnIssuerAReplicaAcceptsIsWrittenOnceThatIssuerLe
 	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, pending); err != nil {
 		t.Error(err)
 	}
-	applyStatus(t, cp, "test/issuers", map[string]any{})
 	expectIssuers(t, cp, []string{defaultIssuer}, defaultIssuer+", "+kept+" stopped")
 
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
@@ -158,18 +168,7 @@ func TestAHeldWaitKeepsTheNoteOfJWTAuthenticatorsKeptOut(t *testing.T) {
 	cp := running(t, withJWT(oidc()))
 	pause(t, cp)
 	r := operatorAt(unpaused(), revision)
-	stopped := func(at time.Time) {
-		t.Helper()
-		applyStatus(t, cp, "test/issuers", map[string]any{"serviceAccount": map[string]any{"issuers": []any{
-			map[string]any{"url": kept, "stoppedSigningTime": at.UTC().Format(time.RFC3339)},
-		}}})
-	}
-	stopped(time.Now().Add(-time.Hour))
-	passOf(t, r, cp)
-	markAvailable(t, deployment(t, cp, "kube-apiserver"))
-	passOf(t, r, cp)
-	expectIssuers(t, cp, []string{defaultIssuer, kept}, defaultIssuer+", "+kept+" stopped")
-	stopped(time.Now().Add(-8784*time.Hour - time.Hour))
+	acceptsStoppedIssuer(t, r, cp, kept)
 	jwt := append(oidc(), oidc()[0])
 	jwt[1].Issuer.URL = kept
 	update(t, cp, withJWT(jwt))

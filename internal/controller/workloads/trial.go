@@ -17,7 +17,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/contract"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 )
 
 // trial is what a held pass learns by dry run of the writes that its grant would send
@@ -81,7 +81,7 @@ func (t *trial) on(c metav1.Condition) metav1.Condition {
 	if len(t.untried) > 0 {
 		untried = "the grant's write of " + strings.Join(t.untried, ", ") + " cannot be tried: " + unsupported(t.webhooks)
 	}
-	return statusapply.Tried(c, refused, untried)
+	return statuswrite.Tried(c, refused, untried)
 }
 
 func (t *trial) over(c metav1.Condition, refused string) metav1.Condition {

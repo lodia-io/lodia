@@ -16,7 +16,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -377,8 +376,8 @@ func TestAHeldPassValidatesTheFieldWithWhatTheFileItKeepsServes(t *testing.T) {
 			served, notes := "", unserved(issuer, jwt[0].Issuer.URL)
 			if lost {
 				stopped := interceptor.NewClient(unpaused(), interceptor.Funcs{
-					SubResourceApply: func(context.Context, client.Client, string, runtime.ApplyConfiguration, ...client.SubResourceApplyOption) error {
-						return errors.New("the operator stopped before its status apply")
+					SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+						return errors.New("the operator stopped before its status write")
 					},
 				})
 				granted := &workloads.Reconciler{
@@ -477,13 +476,4 @@ func TestAConfigurationWhoseEscapedFilePassesAConfigMapIsRefusedAndTheRestIsWrit
 	if !strings.Contains(c.Message, " bytes does not fit the 1048576 a ConfigMap holds"+servesLast) {
 		t.Errorf("APIServerReady says %q", c.Message)
 	}
-}
-
-func TestAnExpressionThatDoesNotCompileWithRunesAnApplyRefusesIsReported(t *testing.T) {
-	cp := running(t)
-	taken := get(t, cp).Generation
-	update(t, cp, withJWT(oidc("user.nope == '\u0080\u0085'")))
-	testenv.Eventually(t, func() error {
-		return expectAuthenticationInvalid(cp, taken, "jwt[0].userValidationRules[0].expression: Invalid value: \"user.nope == '\\u0080\\u0085'\": compilation failed: ERROR: <input>:1:5: undefined field 'nope'\n | user.nope == '\\u0080\\u0085'")
-	})
 }

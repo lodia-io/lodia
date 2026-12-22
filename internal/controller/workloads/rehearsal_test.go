@@ -781,6 +781,30 @@ func TestAVerdictKeepsItsReasonWhileTheCacheStillShowsTheCopy(t *testing.T) {
 	}
 }
 
+func TestARehearsalWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T) {
+	cp := controlPlaneForRehearsal(t)
+	pause(t, cp)
+	startRehearsal(t, cp)
+	pass := func(c client.Client) (ctrl.Result, error) {
+		r := newRehearsal()
+		r.Client = c
+		return r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	}
+	result, err := pass(testenv.Overtaken(unpaused()))
+	if pod := copyOf(t, cp); pod != nil {
+		t.Cleanup(func() { _ = k8s.Delete(context.Background(), pod, client.GracePeriodSeconds(0)) })
+	}
+	if err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
+		t.Errorf("a pass whose status writes conflict returned %+v, %v, want a requeue after %s and no error", result, err, consistency.Stale)
+	}
+	if result, err := pass(testenv.OvertakenOnce(unpaused())); err != nil || result.RequeueAfter <= time.Minute {
+		t.Errorf("a pass whose first status write alone conflicts returned %+v, %v, want a requeue once the copy is due and no error", result, err)
+	}
+	if c, at := rehearsed(t, cp); c == nil || c.Reason != lodiav1alpha1.ReasonRehearsing || at != version {
+		t.Errorf("Rehearsed is %+v for %q after that pass, want %s for %s", c, at, lodiav1alpha1.ReasonRehearsing, version)
+	}
+}
+
 func TestAPassOnACacheBehindTheRehearsalsLastWriteSendsNoRequest(t *testing.T) {
 	cp := controlPlaneForRehearsal(t)
 	pause(t, cp)
@@ -1145,6 +1169,26 @@ func TestAPodTheAPIServerRefusesIsRefusedAndTriedAgainSooner(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventuallyCopy(t, cp, get(t, cp).Generation)
+}
+
+func TestARefusalWhoseStatusWriteConflictsIsStillThePassesError(t *testing.T) {
+	cp := controlPlaneForRehearsal(t)
+	pause(t, cp)
+	startRehearsal(t, cp)
+	const refusal = "this namespace takes no more Pods"
+	r := newRehearsal()
+	r.Client = testenv.Overtaken(interceptor.NewClient(unpaused(), interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*corev1.Pod); ok {
+				return apierrors.NewForbidden(corev1.Resource("pods"), "", errors.New(refusal))
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	}))
+	_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	if err == nil || !strings.Contains(err.Error(), refusal) {
+		t.Errorf("a pass that could not report a refused Pod returned %v, want the refusal", err)
+	}
 }
 
 func wakeRehearsal(t *testing.T, cp *lodiav1alpha1.ControlPlane) {

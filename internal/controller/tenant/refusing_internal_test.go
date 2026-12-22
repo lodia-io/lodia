@@ -11,6 +11,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
@@ -52,8 +53,8 @@ func TestTheReadBackOfRefusedObjectsDecidesOnlyOnAnAnswer(t *testing.T) {
 				}
 				c.deployment(w, r)
 			}))
-			got, _ := refusing(t.Context(), api, previous, refused, failures)
-			if !equality.Semantic.DeepEqual(got, c.want) {
+			found, _ := refusing(t.Context(), api, previous, refused, failures)
+			if got := ptr.Deref(found, previous); !equality.Semantic.DeepEqual(got, c.want) {
 				t.Errorf("AddonsApplied is %+v, want %+v", got, c.want)
 			}
 		})

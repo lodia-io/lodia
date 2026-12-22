@@ -22,6 +22,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/objectstore"
 )
@@ -47,7 +48,7 @@ func (r *Reconciler) finalize(ctx context.Context, cp *lodiav1alpha1.ControlPlan
 	}
 	report := func(message string, snapshots lodiav1alpha1.SnapshotLocation) error {
 		deleting := notReady(lodiav1alpha1.ReasonDeleting, "the ControlPlane is being deleted: "+message)
-		return r.applyStatus(ctx, cp, l, datastoreStatus(cp, etcd, rollout, false), snapshots, cp.Status.Restore, deleting)
+		return r.applyStatus(ctx, l, datastoreStatus(cp, etcd, rollout, false), snapshots, cp.Status.Restore, deleting)
 	}
 	snapshots := snapshotsStatus(cp, etcd)
 	switch {
@@ -101,11 +102,7 @@ func (r *Reconciler) release(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 	if err := r.releaseCopy(ctx, cp.Namespace, cp.Name, controlledBy(cp)); err != nil {
 		return err
 	}
-	err := r.setFinalizer(ctx, cp, l, false)
-	if apierrors.IsConflict(err) {
-		return conflicted{err}
-	}
-	return client.IgnoreNotFound(err)
+	return client.IgnoreNotFound(r.setFinalizer(ctx, l, false))
 }
 
 // decision lets the snapshots go where keep is empty.
@@ -194,10 +191,7 @@ func (r *Reconciler) deleteSnapshots(ctx context.Context, cp *lodiav1alpha1.Cont
 		message := fmt.Sprintf("deleting its snapshots at %s failed and is retried: %s", at, objectstore.Quote(err))
 		logf.FromContext(ctx).Info("deleting the snapshots failed", "location", at, "deleted", progress.Deleted)
 		err = fmt.Errorf("delete the snapshots at %s: %w", at, err)
-		if reportErr := report(message, location); reportErr != nil && !errors.As(reportErr, new(conflicted)) {
-			err = errors.Join(err, reportErr)
-		}
-		return 0, err
+		return 0, errors.Join(err, report(message, location))
 	case !progress.Empty:
 		logf.FromContext(ctx).Info("deleting the snapshots", "location", at, "deleted", progress.Deleted)
 		return time.Second, report("deleting its snapshots at "+at, location)
@@ -238,11 +232,7 @@ func (r *Reconciler) refreshCopy(ctx context.Context, cp *lodiav1alpha1.ControlP
 		logf.FromContext(ctx).Info("leaving the credentials copy as it is: the class's Secret names another store", "secret", existing.Name)
 		return nil
 	}
-	err := r.Apply(ctx, copyApply(cp, data, held(existing)).WithUID(existing.UID), client.FieldOwner(FieldManager), client.ForceOwnership)
-	if apierrors.IsConflict(err) {
-		return conflicted{err}
-	}
-	return err
+	return consistency.Locked(r.Apply(ctx, copyApply(cp, data, held(existing)).WithUID(existing.UID), client.FieldOwner(FieldManager), client.ForceOwnership))
 }
 
 func sameStore(provider lodiav1alpha1.StoreProvider, a, b map[string][]byte) bool {
@@ -265,11 +255,7 @@ func (r *Reconciler) releaseCopy(ctx context.Context, namespace, name string, re
 	}
 	patch := client.MergeFromWithOptions(copied.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	controllerutil.RemoveFinalizer(copied, lodiav1alpha1.DatastoreFinalizer)
-	err := client.IgnoreNotFound(r.Patch(ctx, copied, patch, client.FieldOwner(FieldManager)))
-	if apierrors.IsConflict(err) {
-		return conflicted{err}
-	}
-	return err
+	return consistency.Locked(client.IgnoreNotFound(r.Patch(ctx, copied, patch, client.FieldOwner(FieldManager))))
 }
 
 func controlledBy(cp *lodiav1alpha1.ControlPlane) func(*metav1.OwnerReference) (bool, error) {

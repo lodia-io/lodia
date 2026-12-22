@@ -12,7 +12,6 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -119,12 +118,12 @@ func TestAPassWritesTheKubernetesVersionThroughAFailureAndADeadlineThatIsSpent(t
 		},
 	})
 
-	var applied []*lodiav1alpha1.KubernetesStatus
-	pass := func(ctx context.Context, reader client.Reader, apply error) error {
-		applied = nil
+	var sent []*lodiav1alpha1.KubernetesStatus
+	pass := func(ctx context.Context, reader client.Reader, failure error) error {
+		sent = nil
 		c := interceptor.NewClient(stale, interceptor.Funcs{
-			SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-				raw, err := json.Marshal(obj)
+			SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				raw, err := patch.Data(obj)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -132,21 +131,21 @@ func TestAPassWritesTheKubernetesVersionThroughAFailureAndADeadlineThatIsSpent(t
 				if err := json.Unmarshal(raw, written); err != nil {
 					t.Fatal(err)
 				}
-				applied = append(applied, written.Status.Kubernetes)
-				if apply != nil {
-					return apply
+				sent = append(sent, written.Status.Kubernetes)
+				if failure != nil {
+					return failure
 				}
-				return c.SubResource(subResource).Apply(ctx, obj, opts...)
+				return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 			},
 		})
 		_, err := (&lifecycle.Reconciler{Client: c, Reader: reader, Clock: wall, Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}).Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 		return err
 	}
-	wrote := func() bool { return len(applied) == 1 && applied[0] != nil && applied[0].Version == "v1.38.1" }
+	wrote := func() bool { return len(sent) == 1 && sent[0] != nil && sent[0].Version == "v1.38.1" }
 
 	injected := errors.New("injected: the API server did not answer")
 	if err := pass(t.Context(), stale, injected); !errors.Is(err, injected) || !wrote() {
-		t.Errorf("a pass whose write fails returned %v after applying %+v, want the write's error", err, applied)
+		t.Errorf("a pass whose write fails returned %v after sending %+v, want the write's error", err, sent)
 	}
 
 	unavailable := interceptor.NewClient(k8s, interceptor.Funcs{
@@ -154,13 +153,13 @@ func TestAPassWritesTheKubernetesVersionThroughAFailureAndADeadlineThatIsSpent(t
 			return injected
 		},
 	})
-	if err := pass(t.Context(), unavailable, nil); !errors.Is(err, injected) || len(applied) != 0 {
-		t.Errorf("a pass that cannot read the ControlPlane live returned %v after applying %+v, want the read's error and no write", err, applied)
+	if err := pass(t.Context(), unavailable, nil); !errors.Is(err, injected) || len(sent) != 0 {
+		t.Errorf("a pass that cannot read the ControlPlane live returned %v after sending %+v, want the read's error and no write", err, sent)
 	}
 
 	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
 	if err := pass(expired, stale, nil); err != nil || !wrote() {
-		t.Errorf("a pass whose deadline is spent returned %v after applying %+v, want it to write the version", err, applied)
+		t.Errorf("a pass whose deadline is spent returned %v after sending %+v, want it to write the version", err, sent)
 	}
 }
