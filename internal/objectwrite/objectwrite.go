@@ -101,14 +101,14 @@ type Object struct {
 	// Named is what a message calls the object where its kind and name do not say enough.
 	Named string
 	// Explain says why a write or a dry run was refused, as the end of the message.
-	Explain func(refused error) (string, error)
+	Explain func(ctx context.Context, refused error) (string, error)
 }
 
-func (o Object) explain(refused error) (string, error) {
+func (o Object) explain(ctx context.Context, refused error) (string, error) {
 	if o.Explain == nil {
 		return inTheLog, nil
 	}
-	return o.Explain(refused)
+	return o.Explain(ctx, refused)
 }
 
 type Result struct {
@@ -284,7 +284,7 @@ func (p *Pass) write(ctx context.Context, o Object, result *Result) {
 		return
 	}
 	var unexplained error
-	result.Why, unexplained = o.explain(err)
+	result.Why, unexplained = o.explain(ctx, err)
 	result.Refused = errors.Join(err, unexplained)
 }
 

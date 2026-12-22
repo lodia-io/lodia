@@ -79,6 +79,6 @@ func (p *Pass) try(ctx context.Context, o Object, granted client.Object) (*verdi
 	}
 	var unexplained error
 	v.reason = lodiav1alpha1.ReasonRefused
-	v.why, unexplained = o.explain(found)
+	v.why, unexplained = o.explain(ctx, found)
 	return v, errors.Join(err, unexplained)
 }

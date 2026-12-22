@@ -524,14 +524,14 @@ func (r *Part) render(p *pass) (*etcddruid.Store, string) {
 }
 
 func (r *Part) applyEtcd(ctx context.Context, p *pass) error {
-	applied, err := r.object(ctx, p, p.rendered)
+	applied, err := r.object(p, p.rendered)
 	if err != nil {
 		return err
 	}
 	applied.Always = true
 	if p.copied {
 		granted, _ := r.render(p)
-		grant, err := r.object(ctx, p, granted)
+		grant, err := r.object(p, granted)
 		if err != nil {
 			return err
 		}
@@ -578,11 +578,11 @@ func (r *Part) applyEtcd(ctx context.Context, p *pass) error {
 }
 
 // object is an Etcd with the words for its refusal.
-func (r *Part) object(ctx context.Context, p *pass, etcd *etcddruid.Store) (objectwrite.Object, error) {
+func (r *Part) object(p *pass, etcd *etcddruid.Store) (objectwrite.Object, error) {
 	content, err := etcd.Content()
 	return objectwrite.Object{
 		Render: content, Condition: lodiav1alpha1.ConditionDatastoreReady, Named: sent(p, etcd),
-		Explain: func(refused error) (string, error) { return r.whyRefused(ctx, etcd, refused) },
+		Explain: func(ctx context.Context, refused error) (string, error) { return r.whyRefused(ctx, etcd, refused) },
 	}, err
 }
 

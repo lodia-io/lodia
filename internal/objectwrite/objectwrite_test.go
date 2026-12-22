@@ -752,8 +752,8 @@ func TestATrialLeavesOneRefusalForEachReason(t *testing.T) {
 	}
 }
 
-func emptyField(t *testing.T) func(error) (string, error) {
-	return func(refused error) (string, error) {
+func emptyField(t *testing.T) func(context.Context, error) (string, error) {
+	return func(_ context.Context, refused error) (string, error) {
 		if !errors.Is(refused, denied) {
 			t.Errorf("asked why %v is refused, want %v", refused, denied)
 		}
