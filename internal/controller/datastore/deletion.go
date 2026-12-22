@@ -187,7 +187,9 @@ func (r *Part) release(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (boo
 	if err := r.ReleaseCopy(ctx, copied); err != nil {
 		return false, err
 	}
-	_, err = r.setFinalizer(ctx, cp, controllerutil.RemoveFinalizer)
+	_, err = r.setFinalizer(ctx, cp, func(next *lodiav1alpha1.ControlPlane) {
+		controllerutil.RemoveFinalizer(next, lodiav1alpha1.DatastoreFinalizer)
+	})
 	err = client.IgnoreNotFound(err)
 	return err == nil, writeOf("ControlPlane "+cp.Name, err)
 }

@@ -250,7 +250,6 @@ func TestAConditionThatFlapsTwiceIsOneEventWithASeries(t *testing.T) {
 func TestAWriteThatConflictsIsNoEvent(t *testing.T) {
 	backup := newBackup(t, namespace(t))
 	w, r := recording()
-	w.Reader = nil
 	report := func(c metav1.Condition) error {
 		_, err := statuswrite.Write(t.Context(), w, backup, func(next *lodiav1alpha1.Backup) { meta.SetStatusCondition(&next.Status.Conditions, c) })
 		return err

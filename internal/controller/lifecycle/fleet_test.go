@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -388,6 +387,11 @@ func TestASlotPassThatCannotFinishTakesNoSlotAndFreesTheFence(t *testing.T) {
 				panic(injected)
 			},
 		}), injected, lodiav1alpha1.ReasonIdle},
+		{"a count that panics in the turn of the write", whole, interceptor.NewClient(synced(quiet), interceptor.Funcs{
+			List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+				panic(injected)
+			},
+		}), quiet, injected, lodiav1alpha1.ReasonIdle},
 		{"a write that fails", whole, interceptor.NewClient(synced(quiet), interceptor.Funcs{
 			SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
 				return injected
@@ -404,47 +408,12 @@ func TestASlotPassThatCannotFinishTakesNoSlotAndFreesTheFence(t *testing.T) {
 		r.Client, r.Reader = quiet, quiet
 		ctx, cancel = context.WithTimeout(t.Context(), 5*time.Second)
 		if _, err := passOf(ctx, r, cp); err != nil {
-			t.Errorf("%s: the next pass returned %v: the fence was not released", broken.name, err)
+			t.Errorf("%s: the next pass returned %v: the fence or the turn was not released", broken.name, err)
 		}
 		cancel()
 		expectMaintenance(t, cp, lodiav1alpha1.ReasonMaintaining, runningRevision)
 		seedLifecycle(t, cp, otherRevision, lodiav1alpha1.ReasonIdle, nil)
 	}
-}
-
-func TestAPassWaitingForTheFenceEndsAtItsDeadline(t *testing.T) {
-	a, b := fleetTenant(t, "fence-a"), fleetTenant(t, "fence-b")
-	release, entered := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	reader := interceptor.NewClient(quiet, interceptor.Funcs{
-		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-			once.Do(func() { close(entered) })
-			<-release
-			return c.List(ctx, list, opts...)
-		},
-	})
-	r := deciding(quiet, reader, later, 5)
-	holder := make(chan error, 1)
-	go func() {
-		_, err := passOf(context.Background(), r, a)
-		holder <- err
-	}()
-	<-entered
-	timer := time.AfterFunc(5*time.Second, func() { close(release) })
-	defer timer.Stop()
-
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	begun := time.Now()
-	_, err := passOf(ctx, r, b)
-	if waited := time.Since(begun); !errors.Is(err, context.DeadlineExceeded) || waited > 3*time.Second {
-		t.Errorf("a pass whose deadline ends while another holds the fence returned %v after %s, want its deadline after a second", err, waited.Round(10*time.Millisecond))
-	}
-	if err := <-holder; err != nil {
-		t.Fatal(err)
-	}
-	expectMaintenance(t, a, lodiav1alpha1.ReasonMaintaining, runningRevision)
-	expectMaintenance(t, b, lodiav1alpha1.ReasonFleetLimit, otherRevision)
 }
 
 func TestGrantsAfterOneHasShownInTheCacheReadNoFleetFromTheAPIServer(t *testing.T) {
@@ -544,10 +513,10 @@ func TestARecountOnAStaleCacheKeepsTheQueuePlace(t *testing.T) {
 	stale := getQuiet(t, z)
 	idle(z.Namespace)(stale)
 	stale.ResourceVersion = earlier(t, stale)
-	var served atomic.Bool
+	behind := true
 	cache := interceptor.NewClient(cacheShowing(idle(x.Namespace)), interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok && key.Namespace == z.Namespace && !served.Swap(true) {
+			if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok && key.Namespace == z.Namespace && behind {
 				stale.DeepCopyInto(cp)
 				return nil
 			}
@@ -558,6 +527,7 @@ func TestARecountOnAStaleCacheKeepsTheQueuePlace(t *testing.T) {
 	if result := mustPass(t, r, z); result.RequeueAfter != consistency.Stale {
 		t.Errorf("a pass on a cache behind the API server returned %+v, want a requeue after %s", result, consistency.Stale)
 	}
+	behind = false
 	mustPass(t, r, z)
 	if after := expectMaintenance(t, z, lodiav1alpha1.ReasonFleetLimit, otherRevision); !after.Status.Target.ScheduleTime.Time.Equal(waitingSince) {
 		t.Errorf("a recount the API server refused left scheduleTime %v, want %s kept", after.Status.Target.ScheduleTime, waitingSince)

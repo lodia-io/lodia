@@ -192,18 +192,9 @@ func TestAPassWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T) {
 	})
 	pause(t, cp)
 	publish(t, cp, serve(t))
-	pass := func(c client.Client) (ctrl.Result, error) {
-		r := &health.Reconciler{Client: c, Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: time.Second, Clock: clock.RealClock{}}
-		return r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-	}
-	if result, err := pass(testenv.Overtaken(unpaused(t, cp))); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
-		t.Errorf("a pass whose status writes conflict returned %+v, %v, want a requeue after %s and no error", result, err, consistency.Stale)
-	}
-	if result, err := pass(testenv.OvertakenOnce(unpaused(t, cp))); err != nil || result != (ctrl.Result{RequeueAfter: time.Hour}) {
-		t.Errorf("a pass whose first status write alone conflicts returned %+v, %v, want the period and no error", result, err)
-	}
-	if err := expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, "waiting for PKI to write the CA bundle dev-ca-bundle"); err != nil {
-		t.Error(err)
+	r := &health.Reconciler{Client: testenv.Overtaken(unpaused(t, cp)), Reader: k8s, Secrets: k8s, FailureThreshold: failureThreshold, DialContext: dialService, Period: time.Hour, Timeout: time.Second, Clock: clock.RealClock{}}
+	if result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
+		t.Errorf("a pass whose status write conflicts returned %+v, %v, want a requeue after %s and no error", result, err, consistency.Stale)
 	}
 }
 

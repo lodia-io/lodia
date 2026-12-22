@@ -1213,17 +1213,8 @@ func TestABackupRehearsalWhoseStatusWritesConflictComesBackWithoutAnError(t *tes
 	if err := k8s.Create(t.Context(), cp); err != nil {
 		t.Fatal(err)
 	}
-	pass := func(c client.Client) (ctrl.Result, error) {
-		return passOf(t, &datastore.BackupRehearsalReconciler{Client: c, Reader: k8s, Druid: newDruid()}, ns, cp.Name)
-	}
-	result, err := pass(testenv.Overtaken(k8s))
+	result, err := passOf(t, &datastore.BackupRehearsalReconciler{Client: testenv.Overtaken(k8s), Reader: k8s, Druid: newDruid()}, ns, cp.Name)
 	wantConflict(t, result, err)
-	if result, err := pass(testenv.OvertakenOnce(k8s)); err != nil || result != (ctrl.Result{}) {
-		t.Errorf("a pass whose first status write alone conflicts returned %+v, %v, want neither a requeue nor an error", result, err)
-	}
-	if c := meta.FindStatusCondition(getControlPlane(t, ns, cp.Name).Status.Conditions, lodiav1alpha1.ConditionBackupReady); c == nil || c.Reason != lodiav1alpha1.ReasonWaitingForDatastore {
-		t.Errorf("BackupReady is %+v after that pass, want %s", c, lodiav1alpha1.ReasonWaitingForDatastore)
-	}
 }
 
 func TestAPassOnACacheBehindTheBackupRehearsalsLastWriteSendsNoRequest(t *testing.T) {

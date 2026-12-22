@@ -532,7 +532,7 @@ func (r *RehearsalReconciler) refused(ctx context.Context, stored *lodiav1alpha1
 }
 
 func (r *RehearsalReconciler) report(ctx context.Context, stored *lodiav1alpha1.ControlPlane, version string, status metav1.ConditionStatus, reason, message string) error {
-	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: RehearsalFieldManager, Events: r.Events}
+	w := statuswrite.Writer{Client: r.Client, Manager: RehearsalFieldManager, Events: r.Events}
 	_, err := statuswrite.Write(ctx, w, stored, func(next *lodiav1alpha1.ControlPlane) {
 		next.Status.Rehearsal = lodiav1alpha1.RehearsalStatus{Version: version}
 		meta.SetStatusCondition(&next.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionRehearsed, Status: status, Reason: reason, Message: message, ObservedGeneration: stored.Generation})
