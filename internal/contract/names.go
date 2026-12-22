@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package contract holds the names and values that Lodia's controllers share and that no importer relies on
+// Package contract holds the names and values that several of Lodia's packages share and that no importer relies on
 // (docs/decisions/independent-controllers.md).
 package contract
 
@@ -137,11 +137,3 @@ const (
 	EtcdResources          = "etcd"
 	BackupRestoreResources = "etcd-backup-restore"
 )
-
-// ResourceContainers are the keys of the operator's defaults.resources.
-func ResourceContainers() []string {
-	return []string{
-		lodiav1alpha1.APIServerComponent, lodiav1alpha1.ControllerManagerComponent, lodiav1alpha1.SchedulerComponent, "konnectivity-server", "tunnel", "lodia-signer", "konnectivity-gate", lodiav1alpha1.AuditContainer,
-		EtcdResources, BackupRestoreResources,
-	}
-}

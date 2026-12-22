@@ -337,7 +337,7 @@ func applyEtcd(ctx context.Context, c client.WithWatch, cp *lodiav1alpha1.Contro
 	if err != nil {
 		return err
 	}
-	_, waiting, err := druid.RequestReconcile(ctx, c, c, clock.RealClock{}, memory, contract.BuilderFieldManager, applied)
+	_, waiting, err := druid.RequestReconcile(ctx, c, c, clock.RealClock{}, memory, applied)
 	if err == nil && waiting != "" {
 		err = errors.New(waiting)
 	}

@@ -16,6 +16,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"go.lodia.io/lodia/internal/contract"
 )
 
 type etcdReader struct {
@@ -45,13 +47,12 @@ func required(path ...string) *field.Error {
 }
 
 func TestHeldEmptyNamesTheManagersThatHoldAnObjectTheRefusalFindsNull(t *testing.T) {
-	const ours = "lodia/controlplane"
 	entry := func(manager string, operation metav1.ManagedFieldsOperationType, fields string) metav1.ManagedFieldsEntry {
 		return metav1.ManagedFieldsEntry{Manager: manager, Operation: operation, FieldsType: "FieldsV1", FieldsV1: metav1.NewFieldsV1(fields)}
 	}
-	lodia := entry(ours, metav1.ManagedFieldsOperationApply, `{"f:spec":{"f:sharedConfig":{"f:autoCompactionMode":{}},"f:etcd":{"f:resources":{"f:requests":{"f:cpu":{}},"f:limits":{"f:cpu":{}}}}}}`)
+	lodia := entry(contract.BuilderFieldManager, metav1.ManagedFieldsOperationApply, `{"f:spec":{"f:sharedConfig":{"f:autoCompactionMode":{}},"f:etcd":{"f:resources":{"f:requests":{"f:cpu":{}},"f:limits":{"f:cpu":{}}}}}}`)
 	applied := entry("kubectl", metav1.ManagedFieldsOperationApply, `{"f:spec":{"f:sharedConfig":{}}}`)
-	storeOfLodia := entry(ours, metav1.ManagedFieldsOperationApply, `{"f:spec":{"f:backup":{"f:store":{"f:prefix":{},"f:provider":{}}}}}`)
+	storeOfLodia := entry(contract.BuilderFieldManager, metav1.ManagedFieldsOperationApply, `{"f:spec":{"f:backup":{"f:store":{"f:prefix":{},"f:provider":{}}}}}`)
 	sharedConfig := refusal(null("spec", "sharedConfig"))
 	schedule := field.Invalid(field.NewPath("spec", "etcd", "defragmentationSchedule"), "0 3 * * 9", "does not match")
 	const patch = `the JSON patch [{"op":"remove","path":"/spec/sharedConfig"}] removes it`
@@ -87,7 +88,7 @@ func TestHeldEmptyNamesTheManagersThatHoldAnObjectTheRefusalFindsNull(t *testing
 		{"a refusal of another type at the object", []metav1.ManagedFieldsEntry{lodia, applied}, refusal(field.TypeInvalid(field.NewPath("spec", "sharedConfig"), "x", `spec.sharedConfig in body must be of type object: "string"`)), nil, false},
 		{"a refusal without causes", []metav1.ManagedFieldsEntry{lodia, applied}, apierrors.NewForbidden(schema.GroupResource{Group: druidv1alpha1.SchemeGroupVersion.Group, Resource: "etcds"}, "dev-etcd", errors.New("denied by a policy")), nil, false},
 		{"Lodia's apply holds nothing in it", []metav1.ManagedFieldsEntry{applied}, sharedConfig, nil, false},
-		{"only Lodia's update holds fields in it", []metav1.ManagedFieldsEntry{entry(ours, metav1.ManagedFieldsOperationUpdate, `{"f:spec":{"f:sharedConfig":{"f:autoCompactionMode":{}}}}`), applied}, sharedConfig, nil, false},
+		{"only Lodia's update holds fields in it", []metav1.ManagedFieldsEntry{entry(contract.BuilderFieldManager, metav1.ManagedFieldsOperationUpdate, `{"f:spec":{"f:sharedConfig":{"f:autoCompactionMode":{}}}}`), applied}, sharedConfig, nil, false},
 		{"another manager holds a field in it", []metav1.ManagedFieldsEntry{lodia, applied, entry("gitops", metav1.ManagedFieldsOperationApply, `{"f:spec":{"f:sharedConfig":{"f:autoCompactionRetention":{}}}}`)}, sharedConfig, nil, false},
 		{"no other manager holds it", []metav1.ManagedFieldsEntry{lodia}, sharedConfig, nil, false},
 		{"no Etcd", nil, sharedConfig, nil, false},
@@ -99,7 +100,7 @@ func TestHeldEmptyNamesTheManagersThatHoldAnObjectTheRefusalFindsNull(t *testing
 				reader.etcd = rendered.DeepCopy()
 				reader.etcd.ManagedFields = c.entries
 			}
-			got, explained, err := (&Engine{}).HeldEmpty(t.Context(), reader, ours, &Store{etcd: rendered}, c.refused)
+			got, explained, err := (&Engine{}).HeldEmpty(t.Context(), reader, &Store{etcd: rendered}, c.refused)
 			if err != nil {
 				t.Fatal(err)
 			}

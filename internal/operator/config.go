@@ -207,9 +207,10 @@ func (d DiscoveryConfig) validate() error {
 }
 
 func validateResources(defaults map[string]lodiav1alpha1.Resources) error {
+	known := slices.Sorted(maps.Keys(DefaultConfig().Defaults.Resources))
 	for _, container := range slices.Sorted(maps.Keys(defaults)) {
-		if !slices.Contains(contract.ResourceContainers(), container) {
-			return fmt.Errorf("defaults.resources.%s names no container, want one of %s", container, strings.Join(contract.ResourceContainers(), ", "))
+		if !slices.Contains(known, container) {
+			return fmt.Errorf("defaults.resources.%s names no container, want one of %s", container, strings.Join(known, ", "))
 		}
 		figures := defaults[container]
 		for _, list := range []struct {

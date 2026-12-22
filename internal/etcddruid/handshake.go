@@ -22,6 +22,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/contract"
 )
 
 // Memory is what the passes over one ControlPlane remember of its Etcd.
@@ -58,7 +59,7 @@ func (l look) settled(etcd *druidv1alpha1.Etcd) bool {
 // With its automatic reconcile off it does so unasked only for a new Etcd
 // (etcd-druid@v0.40.1 internal/controller/etcd/reconcile_spec.go#L200-L224).
 // The string says what a request waits for. One that the API server refuses, or that conflicts, returns s beside the error.
-func (e *Engine) RequestReconcile(ctx context.Context, c client.Client, live client.Reader, clk clock.PassiveClock, memory *Memory, manager string, s *Store) (*Store, string, error) {
+func (e *Engine) RequestReconcile(ctx context.Context, c client.Client, live client.Reader, clk clock.PassiveClock, memory *Memory, s *Store) (*Store, string, error) {
 	etcd := s.etcd
 	// inFlight goes first: it records and drops the sighting.
 	if memory.inFlight(clk, etcd) || druidv1alpha1.HasReconcileOperationAnnotation(etcd.ObjectMeta) || served(etcd) {
@@ -81,7 +82,7 @@ func (e *Engine) RequestReconcile(ctx context.Context, c client.Client, live cli
 	metav1.SetMetaDataAnnotation(&requested.ObjectMeta, druidv1alpha1.DruidOperationAnnotation, druidv1alpha1.DruidOperationReconcile)
 	metav1.SetMetaDataAnnotation(&requested.ObjectMeta, lodiav1alpha1.EtcdReconcileRequestedAnnotation, requestOf(etcd)+"/"+runID(etcd))
 	// The lock makes the recorded run ID the last one before the request.
-	err := c.Patch(ctx, requested, client.MergeFromWithOptions(etcd, client.MergeFromWithOptimisticLock{}), client.FieldOwner(manager))
+	err := c.Patch(ctx, requested, client.MergeFromWithOptions(etcd, client.MergeFromWithOptimisticLock{}), client.FieldOwner(contract.BuilderFieldManager))
 	switch {
 	case apistatus.Refused(err), apierrors.IsConflict(err):
 		return s, "", fmt.Errorf("ask etcd-druid to reconcile Etcd %s: %w", etcd.Name, err)

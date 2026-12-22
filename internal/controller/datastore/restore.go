@@ -102,7 +102,7 @@ func (r *Part) restoreFirst(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		if target := *rendered.Snapshots(); cp.Status.Snapshots != target {
 			return restoring(fmt.Sprintf("recording status.snapshots, where the copy of Backup %s goes, before the copy", name)), 0, &target, nil
 		}
-		if err := r.Druid.CopyFrom(ctx, r.Client, contract.BuilderFieldManager, restoreTaskMeta(cp), recorded.SnapshotLocation, lodiav1alpha1.EtcdBackupSecret.Name(cp.Name), rendered); err != nil {
+		if err := r.Druid.CopyFrom(ctx, r.Client, restoreTaskMeta(cp), recorded.SnapshotLocation, lodiav1alpha1.EtcdBackupSecret.Name(cp.Name), rendered); err != nil {
 			return nil, 0, nil, err
 		}
 		return restoring(copying), 0, nil, nil
@@ -305,7 +305,7 @@ func (r *Part) checkRestore(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	if held >= revision {
 		return restoreCheck{restored: lodiav1alpha1.RestoreStatus{BackupRef: value.Backup, SourceRef: value.Source, CompletionTime: metav1.Now()}}, nil
 	}
-	state, wait, err := r.Druid.RestoredSnapshot(ctx, r.Client, r.Clock, contract.BuilderFieldManager, restoreTaskMeta(cp), etcd)
+	state, wait, err := r.Druid.RestoredSnapshot(ctx, r.Client, r.Clock, restoreTaskMeta(cp), etcd)
 	if err != nil {
 		return restoreCheck{}, err
 	}

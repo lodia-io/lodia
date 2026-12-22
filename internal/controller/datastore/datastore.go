@@ -556,7 +556,7 @@ func (r *Part) applyEtcd(ctx context.Context, p *pass) error {
 	}
 	p.failed = errors.Join(p.failed, r.labelMembersClaims(ctx, p))
 
-	requested, waiting, err := r.Druid.RequestReconcile(ctx, r.Client, r.Reader, r.Clock, &p.memory.engine, contract.BuilderFieldManager, p.etcd)
+	requested, waiting, err := r.Druid.RequestReconcile(ctx, r.Client, r.Reader, r.Clock, &p.memory.engine, p.etcd)
 	p.note("", waiting)
 	if requested == nil {
 		return err
@@ -606,7 +606,7 @@ func sent(p *pass, rendered *etcddruid.Store) string {
 }
 
 func (r *Part) whyRefused(ctx context.Context, rendered *etcddruid.Store, refused error) (string, error) {
-	held, explained, err := r.Druid.HeldEmpty(ctx, r.Reader, contract.BuilderFieldManager, rendered, refused)
+	held, explained, err := r.Druid.HeldEmpty(ctx, r.Reader, rendered, refused)
 	var why string
 	if len(held) > 0 {
 		why = ": the apply empties " + strings.Join(held, ", and ") + "; the API server leaves an object emptied while another manager holds it null, or empty without the fields it requires, and the Etcd's schema refuses either"
