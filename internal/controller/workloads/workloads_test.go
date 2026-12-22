@@ -1246,6 +1246,9 @@ func TestAWaitOverWhatIsNotThereSaysSoAtTheObjectsGeneration(t *testing.T) {
 		change                func()
 	}{
 		{"the spec change", lodiav1alpha1.ReasonWaitingForCertificates, "CertificatesReady is not True for generation 2", func() {}},
+		{"a target that this Lodia does not run", lodiav1alpha1.ReasonWaitingForTarget, "status.target.version v1.34.1 is not a version Lodia runs",
+			func() { setTargetVersion(t, cp, "v1.34.1") }},
+		{"a target that this Lodia runs", lodiav1alpha1.ReasonWaitingForCertificates, "CertificatesReady is not True for generation 2", func() { setTargetVersion(t, cp, version) }},
 		{"CertificatesReady at the new generation", lodiav1alpha1.ReasonWaitingForDatastore, "DatastoreReady is not True for generation 2",
 			func() { setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued") }},
 		{"DatastoreReady at the new generation", lodiav1alpha1.ReasonWaitingForDatastore, servers, func() { setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready") }},
@@ -1366,8 +1369,15 @@ func TestAPassWhoseObjectGetsNoAnswerWritesTheOthersReportsThemAndReturnsTheErro
 		}
 		return c.Delete(ctx, obj, opts...)
 	}})
-	failsAt := func(limit string, failing client.WithWatch) {
+	unsent := interceptor.NewClient(unpaused(), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+		if kindOf(t, obj) == "Service" {
+			return unavailable
+		}
+		return c.Apply(ctx, obj, opts...)
+	}})
+	failsAt := func(limit string, failing client.WithWatch, reportedBy string) {
 		t.Helper()
+		before := meta.FindStatusCondition(get(t, cp).Status.Conditions, reportedBy).ObservedGeneration
 		update(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 			spec.ControllerManager = &lodiav1alpha1.Component{ExtraArgs: []lodiav1alpha1.Arg{{Name: "terminated-pod-gc-threshold", Value: new(lodiav1alpha1.FlagValue(limit))}}}
 		})
@@ -1375,12 +1385,19 @@ func TestAPassWhoseObjectGetsNoAnswerWritesTheOthersReportsThemAndReturnsTheErro
 			t.Errorf("the pass returned %v, want the injected error", err)
 		}
 		expectFlags(t, deployment(t, cp, "kube-controller-manager").Spec.Template.Spec.Containers[0].Command, "--terminated-pod-gc-threshold="+limit)
-		if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, all); err != nil {
-			t.Errorf("the pass does not keep the generation before the one that it could not take up whole: %v", err)
+		generation := get(t, cp).Generation
+		for conditionType, message := range map[string]string{lodiav1alpha1.ConditionAPIServerReady: all, lodiav1alpha1.ConditionLoadBalancerReady: bothReport} {
+			want := generation
+			if conditionType == reportedBy {
+				want = before
+			}
+			if err := expectConditionAt(cp, conditionType, want, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, message); err != nil {
+				t.Errorf("a pass whose object of %s got no answer: %v", reportedBy, err)
+			}
 		}
 	}
 
-	failsAt("700", unread)
+	failsAt("700", unread, lodiav1alpha1.ConditionAPIServerReady)
 	budget := &policyv1.PodDisruptionBudget{
 		ObjectMeta: metav1.ObjectMeta{Name: cp.Name + "-kube-apiserver", Namespace: cp.Namespace, OwnerReferences: []metav1.OwnerReference{
 			*metav1.NewControllerRef(get(t, cp), lodiav1alpha1.GroupVersion.WithKind("ControlPlane")),
@@ -1390,10 +1407,11 @@ func TestAPassWhoseObjectGetsNoAnswerWritesTheOthersReportsThemAndReturnsTheErro
 	if err := k8s.Create(t.Context(), budget); err != nil {
 		t.Fatal(err)
 	}
-	failsAt("701", undeleted)
+	failsAt("701", undeleted, lodiav1alpha1.ConditionAPIServerReady)
 	if b := budgetOrNil(t, cp, "kube-apiserver"); b == nil {
 		t.Error("the PodDisruptionBudget that could not be deleted is gone")
 	}
+	failsAt("702", unsent, lodiav1alpha1.ConditionLoadBalancerReady)
 }
 
 func refuseScheduler(t *testing.T, ns string) *admissionregistrationv1.ValidatingAdmissionPolicyBinding {
