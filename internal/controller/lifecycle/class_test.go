@@ -19,7 +19,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/buildertest"
-	"go.lodia.io/lodia/internal/controller/controlplane"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -114,7 +114,7 @@ func seedSlot(t *testing.T, cp *lodiav1alpha1.ControlPlane, target map[string]an
 	condition := func(conditionType, status, reason string) map[string]any {
 		return map[string]any{"type": conditionType, "status": status, "reason": reason, "message": "seeded", "observedGeneration": fresh.Generation, "lastTransitionTime": startedAt.Format(time.RFC3339)}
 	}
-	applyQuiet(t, cp, controlplane.FieldManager, map[string]any{
+	applyQuiet(t, cp, contract.BuilderFieldManager, map[string]any{
 		"observedGeneration": fresh.Generation,
 		"target":             target,
 		"conditions":         []any{condition(lodiav1alpha1.ConditionProgressing, "True", lodiav1alpha1.ReasonMaintaining), condition(lodiav1alpha1.ConditionReady, "True", lodiav1alpha1.ReasonReady)},

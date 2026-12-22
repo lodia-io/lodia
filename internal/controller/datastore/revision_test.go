@@ -41,6 +41,7 @@ import (
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
 	"go.lodia.io/lodia/internal/testenv"
@@ -189,7 +190,7 @@ func managedBy(t *testing.T, obj client.Object, operation metav1.ManagedFieldsOp
 		}
 	}
 	for _, entry := range obj.GetManagedFields() {
-		if entry.Manager != controlplane.FieldManager || entry.Operation != operation || entry.FieldsV1 == nil {
+		if entry.Manager != contract.BuilderFieldManager || entry.Operation != operation || entry.FieldsV1 == nil {
 			continue
 		}
 		fields := map[string]any{}
@@ -268,9 +269,9 @@ func TestAHeldPassChangesNothingButTheCertificateReferences(t *testing.T) {
 			gained = append(gained, path)
 		}
 	}
-	t.Logf("the copy made %s's apply own %v", controlplane.FieldManager, gained)
+	t.Logf("the copy made %s's apply own %v", contract.BuilderFieldManager, gained)
 	if !slices.Equal(gained, []string{"f:spec f:etcd f:metrics"}) {
-		t.Errorf("the copy made %s's apply own %v, want the person's spec.etcd.metrics alone", controlplane.FieldManager, gained)
+		t.Errorf("the copy made %s's apply own %v, want the person's spec.etcd.metrics alone", contract.BuilderFieldManager, gained)
 	}
 	noRequestApplied(t, after)
 	settled := after.ResourceVersion

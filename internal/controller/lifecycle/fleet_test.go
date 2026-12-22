@@ -24,7 +24,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/consistency"
-	"go.lodia.io/lodia/internal/controller/controlplane"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/lifecycle"
 	"go.lodia.io/lodia/internal/testenv"
 	"go.lodia.io/lodia/internal/versions"
@@ -107,12 +107,12 @@ func seedStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, granted, reason st
 	if len(maintenance) > 0 {
 		fields["maintenance"] = maintenance
 	}
-	applyQuiet(t, cp, controlplane.FieldManager, fields)
+	applyQuiet(t, cp, contract.BuilderFieldManager, fields)
 }
 
 func deciding(c client.Client, reader client.Reader, now time.Time, limit int) *buildertest.Decisions {
 	return &buildertest.Decisions{Decider: &lifecycle.Decider{
-		Client: c, Reader: reader, Clock: clocktesting.NewFakePassiveClock(now), Manager: controlplane.FieldManager,
+		Client: c, Reader: reader, Clock: clocktesting.NewFakePassiveClock(now),
 		Revision: runningRevision, MaxConcurrentRollouts: limit, Settling: settlingTime,
 	}, Rollouts: buildertest.Standing}
 }

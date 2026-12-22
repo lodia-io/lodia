@@ -103,10 +103,10 @@ func Druid() *etcddruid.Engine {
 
 // Drive gives b what SetupWithManager gives it, for a test that calls its passes itself.
 func Drive(b *controlplane.Reconciler) *controlplane.Reconciler {
-	b.Decider.Client, b.Decider.Reader, b.Decider.Manager = b.Client, b.Reader, controlplane.FieldManager
-	b.PKI.Client, b.PKI.Reader, b.PKI.Manager, b.PKI.Events = b.Client, b.Reader, controlplane.FieldManager, &events.FakeRecorder{}
-	b.Datastore.Client, b.Datastore.Reader, b.Datastore.Manager = b.Client, b.Reader, controlplane.FieldManager
-	b.Parts.Client, b.Parts.Reader, b.Parts.Manager = b.Client, b.Reader, controlplane.FieldManager
+	b.Decider.Client, b.Decider.Reader = b.Client, b.Reader
+	b.PKI.Client, b.PKI.Reader, b.PKI.Events = b.Client, b.Reader, &events.FakeRecorder{}
+	b.Datastore.Client, b.Datastore.Reader = b.Client, b.Reader
+	b.Parts.Client, b.Parts.Reader = b.Client, b.Reader
 	return b
 }
 
@@ -330,14 +330,14 @@ func applyEtcd(ctx context.Context, c client.WithWatch, cp *lodiav1alpha1.Contro
 			unstructured.RemoveNestedField(content.Object, "metadata", "annotations", annotation)
 		}
 	}
-	if err := c.Apply(ctx, client.ApplyConfigurationFromUnstructured(content), client.FieldOwner(controlplane.FieldManager), client.ForceOwnership); err != nil {
+	if err := c.Apply(ctx, client.ApplyConfigurationFromUnstructured(content), client.FieldOwner(contract.BuilderFieldManager), client.ForceOwnership); err != nil {
 		return err
 	}
 	applied, err := druid.Get(ctx, c, fresh)
 	if err != nil {
 		return err
 	}
-	_, waiting, err := druid.RequestReconcile(ctx, c, c, clock.RealClock{}, memory, controlplane.FieldManager, applied)
+	_, waiting, err := druid.RequestReconcile(ctx, c, c, clock.RealClock{}, memory, contract.BuilderFieldManager, applied)
 	if err == nil && waiting != "" {
 		err = errors.New(waiting)
 	}

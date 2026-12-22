@@ -28,6 +28,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/controller/lifecycle"
 	"go.lodia.io/lodia/internal/controller/pki"
@@ -37,8 +38,7 @@ import (
 )
 
 const (
-	Name         = "controlplane"
-	FieldManager = "lodia/" + Name
+	Name = "controlplane"
 
 	// partTimeout is for each part, so that one that hangs leaves the others their time, and the status its write.
 	partTimeout = 40 * time.Second
@@ -52,7 +52,7 @@ type Reconciler struct {
 	// Reader must not be a cache.
 	Reader client.Reader
 	Record *consistency.Record
-	// Decider, PKI, Datastore and Parts get the fields above from SetupWithManager, and the field manager.
+	// Decider, PKI, Datastore and Parts get the fields above from SetupWithManager.
 	Decider   *lifecycle.Decider
 	PKI       *pki.Part
 	Datastore *datastore.Part
@@ -102,11 +102,11 @@ type tenant struct {
 // The chart writes the get on etcd-druid's Deployment as a Role in its namespace, which no marker can name.
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
-	r.Decider.Client, r.Decider.Reader, r.Decider.Manager = r.Client, r.Reader, FieldManager
+	r.Decider.Client, r.Decider.Reader = r.Client, r.Reader
 	r.Decider.Events = mgr.GetEventRecorder("lodia.io/" + Name)
-	r.PKI.Client, r.PKI.Reader, r.PKI.Manager, r.PKI.Events = r.Client, r.Reader, FieldManager, r.Decider.Events
-	r.Datastore.Client, r.Datastore.Reader, r.Datastore.Manager = r.Client, r.Reader, FieldManager
-	r.Parts.Client, r.Parts.Reader, r.Parts.Manager = r.Client, r.Reader, FieldManager
+	r.PKI.Client, r.PKI.Reader, r.PKI.Events = r.Client, r.Reader, r.Decider.Events
+	r.Datastore.Client, r.Datastore.Reader = r.Client, r.Reader
+	r.Parts.Client, r.Parts.Reader = r.Client, r.Reader
 	b := ctrl.NewControllerManagedBy(mgr).
 		Named(Name).
 		WithOptions(controller.Options{MaxConcurrentReconciles: workers, RateLimiter: consistency.BackOff()}).
@@ -259,7 +259,7 @@ func (f *found) rollouts(before map[string]workloads.Rollout) map[string]workloa
 }
 
 func (r *Reconciler) act(ctx context.Context, record *lodiav1alpha1.ControlPlane, d *lifecycle.Decision, t *tenant, seen *seen) *found {
-	writer := objectwrite.Writer{Client: r.Client, Live: r.Reader, Manager: FieldManager, Memory: &r.written}
+	writer := objectwrite.Writer{Client: r.Client, Live: r.Reader, Manager: contract.BuilderFieldManager, Memory: &r.written}
 	out := &found{writes: writer.Pass(record, r.Parts.Held(record))}
 	if !record.DeletionTimestamp.IsZero() {
 		ending := &workloads.Ending{}

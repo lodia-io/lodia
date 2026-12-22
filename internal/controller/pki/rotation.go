@@ -921,7 +921,7 @@ func (t *tenant) rotationEnd(bundle *corev1.Secret) string {
 func (r *Part) applyRotation(ctx context.Context, o *lodiav1alpha1.CredentialRotation, status rotationStatus) error {
 	c := status.ready
 	c.Type, c.ObservedGeneration, c.LastTransitionTime = lodiav1alpha1.ConditionReady, o.Generation, metav1.NewTime(r.Clock.Now())
-	w := statuswrite.Writer{Client: r.Client, Manager: r.Manager, Events: r.Events}
+	w := statuswrite.Writer{Client: r.Client, Manager: contract.BuilderFieldManager, Events: r.Events}
 	if _, err := statuswrite.Write(ctx, w, o, func(next *lodiav1alpha1.CredentialRotation) {
 		next.Status.StartTime, next.Status.DistrustTime, next.Status.CompletionTime = status.start, status.distrust, status.completion
 		meta.SetStatusCondition(&next.Status.Conditions, c)

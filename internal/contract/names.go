@@ -30,6 +30,9 @@ const (
 // Tenant signs with it where the tenant forbids lodia:operator (docs/decisions/no-system-masters.md).
 const ClientCAKeySecret lodiav1alpha1.Secret = "cakey-client"
 
+// BuilderFieldManager is the field manager of every write of the controller controlplane.
+const BuilderFieldManager = "lodia/controlplane"
+
 const etcdSuffix = "-etcd"
 
 func EtcdCertificateRoles() []EtcdCertificateRole {

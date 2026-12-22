@@ -27,6 +27,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -95,7 +96,7 @@ func quietConditions(cp *lodiav1alpha1.ControlPlane, overrides ...metav1.Conditi
 
 func seedQuiet(t *testing.T, cp *lodiav1alpha1.ControlPlane, target string, step lodiav1alpha1.UpgradeStep, reports [4]string, oldestKubeletVersion string) {
 	t.Helper()
-	applyQuiet(t, cp, controlplane.FieldManager, lifecycleStatus(target, step, startedAt))
+	applyQuiet(t, cp, contract.BuilderFieldManager, lifecycleStatus(target, step, startedAt))
 	components := map[string]any{}
 	for i, key := range []string{"apiServer", "controllerManager", "scheduler"} {
 		components[key] = map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1), "updatedReplicas": int64(1), "version": reports[i]}
@@ -387,7 +388,7 @@ func TestAnEditThatOvertakesTheWriteMovingTheTargetIsRehearsedFirst(t *testing.T
 			if tc.takesSlot {
 				class := datastoreClass(t, quiet, "overtaken-"+cp.Namespace)
 				applyQuiet(t, cp, "test/datastore", runsClass(class))
-				applyQuiet(t, cp, controlplane.FieldManager, map[string]any{
+				applyQuiet(t, cp, contract.BuilderFieldManager, map[string]any{
 					"target":     map[string]any{"version": "v1.37.6", "operatorRevision": runningRevision, "datastoreClass": map[string]any{"uid": string(class.UID), "generation": int64(1)}},
 					"kubernetes": map[string]any{"upgrade": map[string]any{"step": string(lodiav1alpha1.UpgradeStepBackup), "startTime": startedAt.Format(time.RFC3339)}},
 				})

@@ -328,7 +328,7 @@ func (r *Part) refreshCopy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, 
 		return err
 	}
 	secret.SetUID(existing.UID)
-	return writeOf("Secret "+existing.Name, consistency.Locked(r.Apply(ctx, client.ApplyConfigurationFromUnstructured(secret), client.FieldOwner(r.Manager), client.ForceOwnership)))
+	return writeOf("Secret "+existing.Name, consistency.Locked(r.Apply(ctx, client.ApplyConfigurationFromUnstructured(secret), client.FieldOwner(contract.BuilderFieldManager), client.ForceOwnership)))
 }
 
 func sameStore(provider lodiav1alpha1.StoreProvider, a, b map[string][]byte) bool {
@@ -358,7 +358,7 @@ func (r *Part) ReleaseCopy(ctx context.Context, copied *metav1.PartialObjectMeta
 	released := copied.DeepCopy()
 	controllerutil.RemoveFinalizer(released, lodiav1alpha1.DatastoreFinalizer)
 	patch := client.MergeFromWithOptions(copied, client.MergeFromWithOptimisticLock{})
-	return writeOf("Secret "+copied.Name, consistency.Locked(client.IgnoreNotFound(r.Patch(ctx, released, patch, client.FieldOwner(r.Manager)))))
+	return writeOf("Secret "+copied.Name, consistency.Locked(client.IgnoreNotFound(r.Patch(ctx, released, patch, client.FieldOwner(contract.BuilderFieldManager)))))
 }
 
 func where(location lodiav1alpha1.SnapshotLocation) string {

@@ -21,6 +21,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/buildertest"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -98,7 +99,7 @@ func acceptsStoppedIssuer(t *testing.T, r *controlplane.Reconciler, cp *lodiav1a
 		accepted := &fresh.Status.ServiceAccount
 		accepted.Issuers = slices.DeleteFunc(accepted.Issuers, func(e lodiav1alpha1.ServiceAccountIssuer) bool { return e.URL == issuer })
 		accepted.Issuers = append(accepted.Issuers, lodiav1alpha1.ServiceAccountIssuer{URL: issuer, StoppedSigningTime: &metav1.Time{Time: at}})
-		if err := k8s.Status().Patch(t.Context(), fresh, patch, client.FieldOwner(controlplane.FieldManager)); err != nil {
+		if err := k8s.Status().Patch(t.Context(), fresh, patch, client.FieldOwner(contract.BuilderFieldManager)); err != nil {
 			t.Fatal(err)
 		}
 	}

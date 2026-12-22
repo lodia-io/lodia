@@ -28,9 +28,8 @@ const kind = "ControlPlane"
 type Part struct {
 	client.Client
 	// Reader must not be a cache: the manager's has no data of a Secret.
-	Reader  client.Reader
-	Manager string
-	Events  events.EventRecorder
+	Reader client.Reader
+	Events events.EventRecorder
 	// LeafLifetime is the kubelet signer's and the request CA's as well, and TrustAnchorLifetime the cluster CA's.
 	LeafLifetime        time.Duration
 	CALifetime          time.Duration

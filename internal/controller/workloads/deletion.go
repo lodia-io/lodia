@@ -18,6 +18,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/contract"
 )
 
 // Ending is what a pass over a deletion finds of the API servers.
@@ -63,7 +64,7 @@ func (p *Parts) endAPIServers(ctx context.Context, cp *lodiav1alpha1.ControlPlan
 	if d.DeletionTimestamp.IsZero() && ptr.Deref(d.Spec.Replicas, 1) != 0 {
 		scaled := d.DeepCopy()
 		scaled.Spec.Replicas = new(int32(0))
-		if err := p.Patch(ctx, scaled, client.MergeFromWithOptions(d, client.MergeFromWithOptimisticLock{}), client.FieldOwner(p.Manager)); err != nil {
+		if err := p.Patch(ctx, scaled, client.MergeFromWithOptions(d, client.MergeFromWithOptimisticLock{}), client.FieldOwner(contract.BuilderFieldManager)); err != nil {
 			return false, consistency.Locked(client.IgnoreNotFound(err))
 		}
 		d = scaled

@@ -97,8 +97,6 @@ type Parts struct {
 	Resources          map[string]lodiav1alpha1.Resources
 	DiscoveryURL       string
 	DiscoveryNamespace string
-	// Manager is the field manager of every write.
-	Manager string
 
 	fences fence.ByName
 }

@@ -26,7 +26,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/buildertest"
-	"go.lodia.io/lodia/internal/controller/controlplane"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/lifecycle"
 	"go.lodia.io/lodia/internal/controller/tenant"
 )
@@ -120,13 +120,13 @@ func TestAHeldTenantWhoseEndpointMovesIsGrantedAtOnceAndRendersIt(t *testing.T) 
 func decide(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
 	refresh(t, cp)
-	applyStatus(t, cp, controlplane.FieldManager, map[string]any{"conditions": []any{conditionAt(lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, lodiav1alpha1.ReasonIdle, cp.Generation)}})
+	applyStatus(t, cp, contract.BuilderFieldManager, map[string]any{"conditions": []any{conditionAt(lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, lodiav1alpha1.ReasonIdle, cp.Generation)}})
 	var others []any
 	for _, conditionType := range []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ConditionLoadBalancerReady, lodiav1alpha1.ConditionReachable, lodiav1alpha1.ConditionControllersLeading} {
 		others = append(others, conditionAt(conditionType, metav1.ConditionTrue, "Fine", cp.Generation))
 	}
 	applyStatus(t, cp, "test/others", map[string]any{"conditions": others})
-	d := &lifecycle.Decider{Client: unpaused{k8s}, Reader: unpaused{k8s}, Clock: clock.RealClock{}, Manager: controlplane.FieldManager, Revision: revision, MaxConcurrentRollouts: 1000, Settling: time.Minute}
+	d := &lifecycle.Decider{Client: unpaused{k8s}, Reader: unpaused{k8s}, Clock: clock.RealClock{}, Revision: revision, MaxConcurrentRollouts: 1000, Settling: time.Minute}
 	if _, err := (&buildertest.Decisions{Decider: d, Rollouts: buildertest.Standing}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 		t.Fatal(err)
 	}

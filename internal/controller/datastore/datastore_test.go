@@ -2618,7 +2618,7 @@ func datastoreAsks(t *testing.T, ns, name string) (after time.Duration) {
 		if err := k8s.List(t.Context(), secrets, client.InNamespace(ns), client.MatchingLabels{lodiav1alpha1.ControlPlaneLabel: name}); err != nil {
 			return err
 		}
-		writes := objectwrite.Writer{Client: k8s, Live: k8s, Manager: controlplane.FieldManager, Memory: &objectwrite.Memory{}}.Pass(cp, false)
+		writes := objectwrite.Writer{Client: k8s, Live: k8s, Manager: contract.BuilderFieldManager, Memory: &objectwrite.Memory{}}.Pass(cp, false)
 		certificates := r.PKI.Answer(t.Context(), cp, cp.Status.Endpoint, secrets.Items, &pki.Memory{})
 		built := r.Datastore.Build(t.Context(), cp, writes, memory, look, secrets.Items, certificates)
 		after = built.Again

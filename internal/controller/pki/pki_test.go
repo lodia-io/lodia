@@ -680,7 +680,7 @@ func attemptOver(t *testing.T, r *pki.Part, cp *lodiav1alpha1.ControlPlane) (res
 	t.Helper()
 	defer consistency.ComeBack(&result, &err)
 	answered := run(t, r, cp)
-	_, unwritten := statuswrite.Write(t.Context(), statuswrite.Writer{Client: controller, Manager: r.Manager, Events: r.Events}, cp, answered.Lay)
+	_, unwritten := statuswrite.Write(t.Context(), statuswrite.Writer{Client: controller, Manager: contract.BuilderFieldManager, Events: r.Events}, cp, answered.Lay)
 	if err := errors.Join(answered.Err, client.IgnoreNotFound(unwritten)); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -769,7 +769,7 @@ func immutable(s *corev1.Secret) bool {
 }
 
 func newReconciler(leafLifetime time.Duration) *pki.Part {
-	return &pki.Part{Client: controller, Reader: apiReader, Manager: controlplane.FieldManager, LeafLifetime: leafLifetime, CALifetime: 24 * time.Hour, TrustAnchorLifetime: 48 * time.Hour, CAExpiryNotice: time.Hour, Clock: clock.RealClock{}}
+	return &pki.Part{Client: controller, Reader: apiReader, LeafLifetime: leafLifetime, CALifetime: 24 * time.Hour, TrustAnchorLifetime: 48 * time.Hour, CAExpiryNotice: time.Hour, Clock: clock.RealClock{}}
 }
 
 func controlPlane(t *testing.T, namespace string, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane {
@@ -881,7 +881,7 @@ func applyStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, status map[string
 		"metadata":   map[string]any{"name": cp.Name, "namespace": cp.Namespace},
 		"status":     status,
 	}}
-	if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner(controlplane.FieldManager), client.ForceOwnership); err != nil {
+	if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner(contract.BuilderFieldManager), client.ForceOwnership); err != nil {
 		t.Fatal(err)
 	}
 }

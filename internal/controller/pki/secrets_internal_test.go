@@ -33,7 +33,7 @@ func TestTheControlledEtcdGenerationIsTheNewestWhateverTheOrder(t *testing.T) {
 		{"nobody's", metav1.ObjectMeta{Labels: labels}, 11, 11},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			tn := newTenant(cp, now.Time, "lodia/controlplane")
+			tn := newTenant(cp, now.Time)
 			for _, g := range []int{2, 9, 11, 12} {
 				for _, role := range contract.EtcdCertificateRoles() {
 					s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Labels: labels, OwnerReferences: mine}}

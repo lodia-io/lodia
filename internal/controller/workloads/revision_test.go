@@ -32,6 +32,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/buildertest"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/envoygateway"
 	"go.lodia.io/lodia/internal/etcddruid"
@@ -374,7 +375,7 @@ func setTargetVersion(t *testing.T, cp *lodiav1alpha1.ControlPlane, to string) {
 	fresh := get(t, cp)
 	patch := client.MergeFrom(fresh.DeepCopy())
 	fresh.Status.Target.Version = to
-	if err := k8s.Status().Patch(t.Context(), fresh, patch, client.FieldOwner(controlplane.FieldManager)); err != nil {
+	if err := k8s.Status().Patch(t.Context(), fresh, patch, client.FieldOwner(contract.BuilderFieldManager)); err != nil {
 		t.Fatal(err)
 	}
 }
