@@ -431,7 +431,7 @@ func (d druid) claims(ctx context.Context, etcd *druidv1alpha1.Etcd, labels map[
 				Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: *etcd.Spec.StorageCapacity}},
 			},
 		}
-		if err := d.Create(ctx, claim); client.IgnoreAlreadyExists(err) != nil {
+		if err := client.IgnoreAlreadyExists(d.Create(ctx, claim)); err != nil {
 			return err
 		}
 	}
