@@ -360,7 +360,6 @@ type rendering struct {
 	hashes      map[string]string
 	// restarts are the times of the etcd member's restore that the components restart for, by component.
 	restarts map[string]string
-	network  egress.Network
 	defaults map[string]lodiav1alpha1.Resources
 	// issuers begin with the one that signs.
 	issuers []string

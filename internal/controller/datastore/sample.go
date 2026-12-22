@@ -56,7 +56,7 @@ type EtcdSample struct {
 	Alarms []string
 }
 
-// SampleReconciler samples each etcd for Lodia's metrics, and tells the reconciler of a member that came back with other data.
+// SampleReconciler samples each etcd for Lodia's metrics, and tells the builder of a member that came back with other data.
 // It writes nothing.
 type SampleReconciler struct {
 	Record     *consistency.Record

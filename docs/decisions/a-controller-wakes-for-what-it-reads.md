@@ -13,7 +13,7 @@ Decided 2026-12-21.
 - **Its watch wakes it for an update only where two copies differ once cleared.**
   Clearing takes out the `resourceVersion`, the `creationTimestamp`, the finalizers, and each condition's message and `lastTransitionTime`.
   It also takes out a field whose change alone cannot change what the pass does.
-  Such is an own field that the next pass only writes back, and in rehearsal `status.memberRestore`.
+  Such is an own field that the next pass only writes back.
   An own field that decides the next pass wakes it, even where that pass then does nothing new: that costs less than a guard no test can hold.
 - **An update that keeps the `resourceVersion` wakes these watches:** it is the cache's resync, every 10 hours ([controller-runtime](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/cache/cache.go#L94-L128)).
 - The `KubeconfigRequest`s that name a `ControlPlane`, and the Backup reconciler, read it through such a copy too, and filter the watch that maps it by that copy.

@@ -154,14 +154,13 @@ func TestThePassThatFindsTheFirstReadyMemberWritesTheDeployments(t *testing.T) {
 	requests.Take()
 	mustPass(t, b, cp)
 	sent := requests.Take()
-	const status = "patch status of ControlPlane dev"
-	written := slices.Index(sent, status)
+	written := slices.Index(sent, "patch status of ControlPlane dev")
 	for _, component := range buildertest.Components {
 		if applied := slices.Index(sent, "apply Deployment dev-"+component); applied < 0 || applied > written {
 			t.Errorf("the pass sent %q, want the Deployment of %s before its one write of the status", sent, component)
 		}
 	}
-	if written != len(sent)-1 || slices.Index(sent, status) != written {
+	if written != len(sent)-1 {
 		t.Errorf("the pass sent %q, want one write of the status, at its end", sent)
 	}
 	if c := condition(t, cp, lodiav1alpha1.ConditionDatastoreReady); c.Status != metav1.ConditionTrue {

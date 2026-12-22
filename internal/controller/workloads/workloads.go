@@ -500,7 +500,6 @@ func (p *Parts) deployments(cp *lodiav1alpha1.ControlPlane, in *inputs, plan *is
 		endpoint:    endpoint,
 		hashes:      restartHashes(cp.Name, in.data, files.hashed),
 		restarts:    restarts(cp, in.deployments),
-		network:     p.Network,
 		defaults:    p.Resources,
 		issuers:     plan.render,
 		held:        !released,
