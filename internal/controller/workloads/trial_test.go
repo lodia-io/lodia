@@ -36,6 +36,12 @@ func dryRun(opts []client.ApplyOption) bool {
 	return len((&client.ApplyOptions{}).ApplyOptions(opts).DryRun) > 0
 }
 
+func unlabelledTunnel(_ client.ObjectKey, obj client.Object) {
+	if route, ok := obj.(*gatewayv1.TLSRoute); ok && route.Name == "dev-tunnel" {
+		delete(route.Labels, lodiav1alpha1.ControlPlaneLabel)
+	}
+}
+
 func TestAHeldDryRunWithoutAnAnswerKeepsTheRefusalOnRecordUntilTheCountTurns(t *testing.T) {
 	for _, c := range []struct {
 		name, kind, object, conditionType string
@@ -50,14 +56,14 @@ func TestAHeldDryRunWithoutAnAnswerKeepsTheRefusalOnRecordUntilTheCountTurns(t *
 			cp := c.start(t)
 			taken := get(t, cp).Generation
 			pause(t, cp)
-			if err := heldPass(t, operatorAt(refusingApplies(t, unpaused(), c.kind, c.resource, c.object), revision), cp); !apistatus.Refused(err) {
+			if err := heldPass(t, operatorAt(refusingApplies(t, unpaused(unlabelledTunnel), c.kind, c.resource, c.object), revision), cp); !apistatus.Refused(err) {
 				t.Fatalf("a pass whose %s is refused returned %v", c.kind, err)
 			}
 			refused := meta.FindStatusCondition(get(t, cp).Status.Conditions, c.conditionType)
 			if refused.Status != metav1.ConditionTrue || refused.Reason != lodiav1alpha1.ReasonRefused {
 				t.Fatalf("%s is %+v, want True Refused", c.conditionType, refused)
 			}
-			held := operatorAt(interceptor.NewClient(unpaused(), interceptor.Funcs{Apply: func(ctx context.Context, cl client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+			held := operatorAt(interceptor.NewClient(unpaused(unlabelledTunnel), interceptor.Funcs{Apply: func(ctx context.Context, cl client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 				if dryRun(opts) && kindOf(t, obj) == c.kind {
 					return apierrors.NewServiceUnavailable("the API server is starting")
 				}
@@ -120,11 +126,7 @@ func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 func TestAHeldPassNamesARefusedRouteBesideARouteNotAccepted(t *testing.T) {
 	cp := gatewayRunning(t)
 	pause(t, cp)
-	refusing := interceptor.NewClient(unpaused(func(_ client.ObjectKey, obj client.Object) {
-		if route, ok := obj.(*gatewayv1.TLSRoute); ok && route.Name == "dev-tunnel" {
-			delete(route.Labels, lodiav1alpha1.ControlPlaneLabel)
-		}
-	}), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+	refusing := interceptor.NewClient(unpaused(unlabelledTunnel), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 		if kindOf(t, obj) == "TLSRoute" && keyOf(t, obj).Name == "dev-tunnel" {
 			return apierrors.NewForbidden(gatewayv1.Resource("tlsroutes"), "dev-tunnel", errors.New("denied by a policy"))
 		}

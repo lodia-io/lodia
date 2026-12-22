@@ -1170,7 +1170,7 @@ func TestAWebhookOfTheManagementClusterThatFailsOrDeniesRefusesTheService(t *tes
 				return fmt.Errorf("a pass whose Service the webhook refuses returned %w", err)
 			}
 			return expectConditionAt(cp, lodiav1alpha1.ConditionLoadBalancerReady, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused,
-				bothReport+"; the API server refuses Service dev-kube-apiserver, Service dev-konnectivity; the reason is in Lodia's log")
+				bothReport+"; the API server refuses Service dev-konnectivity, Service dev-kube-apiserver; the reason is in Lodia's log")
 		})
 	}
 }

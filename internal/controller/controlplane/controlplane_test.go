@@ -66,6 +66,7 @@ func TestAPassOverWhatAWholePassWroteMovesNothing(t *testing.T) {
 		{"a release in its slot", func(t *testing.T) *lodiav1alpha1.ControlPlane { return ran(t) }, revisionB, stays},
 		{"a new patch version", func(t *testing.T) *lodiav1alpha1.ControlPlane { return ran(t) }, revisionA, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Version = "v1.38.2" })
+			buildertest.TakeUp(t, k8s, cp)
 		}},
 		{"a Deployment that is gone", func(t *testing.T) *lodiav1alpha1.ControlPlane { return ran(t) }, revisionA, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			remove(t, cp, lodiav1alpha1.SchedulerComponent)
@@ -222,6 +223,7 @@ func TestAPartThatFailsOrHangsLeavesTheNextItsTimeAndTheStatusItsWrite(t *testin
 			edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) {
 				cp.Spec.ControllerManager = &lodiav1alpha1.Component{ExtraArgs: []lodiav1alpha1.Arg{{Name: "terminated-pod-gc-threshold", Value: new(lodiav1alpha1.FlagValue("700"))}}}
 			})
+			buildertest.TakeUp(t, k8s, cp)
 			until := map[string]time.Time{}
 			b := operatorAt(applying(t, func(ctx context.Context, kind, _ string) error {
 				until[kind], _ = ctx.Deadline()
@@ -316,6 +318,7 @@ func TestAConditionThatAnotherControllerWritesDuringAPassSurvivesIt(t *testing.T
 		t.Run(row.name, func(t *testing.T) {
 			cp := ran(t)
 			edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Maintenance = buildertest.ClosedWindow() })
+			buildertest.TakeUp(t, k8s, cp)
 			written := false
 			b := operatorAt(row.during(t, func() {
 				if !written {
@@ -444,6 +447,33 @@ func TestTheOperatorRevisionGoesWithAGrantAndComesOnceEveryPartIsWhole(t *testin
 	expectRevisions(t, cp, revisionB, revisionB)
 	mustPass(t, back, cp)
 	expectRevisions(t, cp, revisionA, "")
+}
+
+func TestATenantThatWaitsForItsReleaseComesBackInTheTimeOfTheDecision(t *testing.T) {
+	balanced := func(spec *lodiav1alpha1.ControlPlaneSpec) {
+		spec.Endpoint = lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{
+			Host: "203.0.113.10", Konnectivity: &lodiav1alpha1.KonnectivityLoadBalancer{Host: "203.0.113.10"},
+		}}
+	}
+	for _, row := range []struct {
+		name   string
+		change []func(*lodiav1alpha1.ControlPlaneSpec)
+		slots  int
+		after  time.Duration
+	}{
+		{"for its window, beside parts without a time", []func(*lodiav1alpha1.ControlPlaneSpec){balanced, closedWindow}, 1, time.Hour},
+		{"for a slot of the fleet, beside a part that comes back in a minute", nil, 0, 30 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cp := ran(t, row.change...)
+			b := operatorAt(k8s, revisionB)
+			b.Decider.MaxConcurrentRollouts = row.slots
+			buildertest.Decide(t, b, cp)
+			if result, err := pass(t.Context(), b, cp); err != nil || result.RequeueAfter != row.after {
+				t.Errorf("the pass returned %+v, %v, want the next one after %s", result, err, row.after)
+			}
+		})
+	}
 }
 
 func TestAPassOnACacheBehindTheBuildersLastWriteSendsNoRequest(t *testing.T) {

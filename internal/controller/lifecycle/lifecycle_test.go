@@ -101,16 +101,7 @@ func ran(t *testing.T, version string, change ...func(*lodiav1alpha1.ControlPlan
 
 func apiServerCounts(t *testing.T, cp *lodiav1alpha1.ControlPlane, change func(*appsv1.DeploymentStatus)) {
 	t.Helper()
-	key := client.ObjectKey{Namespace: cp.Namespace, Name: cp.Name + "-" + lodiav1alpha1.APIServerComponent}
-	buildertest.Available(t, k8s, key)
-	testenv.Eventually(t, func() error {
-		d := &appsv1.Deployment{}
-		if err := k8s.Get(t.Context(), key, d); err != nil {
-			return err
-		}
-		change(&d.Status)
-		return k8s.Status().Update(t.Context(), d)
-	})
+	buildertest.Available(t, k8s, client.ObjectKey{Namespace: cp.Namespace, Name: cp.Name + "-" + lodiav1alpha1.APIServerComponent}, change)
 }
 
 func unready(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 0, 0 }

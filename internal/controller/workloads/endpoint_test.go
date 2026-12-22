@@ -127,10 +127,11 @@ func TestOutsideNodePortModeAMoveKeepsTheAPIServersFlagsAndBringsNoReleaseOutsid
 	if endpoint := get(t, cp).Status.Endpoint; endpoint.APIServer.Host != "203.0.113.20" {
 		t.Fatalf("a held pass published %+v, want the load balancer's new address", endpoint)
 	}
+	expectWaitsForWindow(t, cp)
+	passOf(t, operatorAt(unpaused(), revision), cp)
 	if got := endpointFlags(t, cp); got != "--advertise-address=240.0.0.1 --service-account-issuer="+defaultIssuer+" --service-account-jwks-uri="+defaultIssuer+"/openid/v1/jwks" {
 		t.Errorf("the API server's template follows the load balancer: %s", got)
 	}
-	expectWaitsForWindow(t, cp)
 }
 
 func TestAnAPIServerDeploymentMadeAgainAtAMovedEndpointBringsNoReleaseOutsideTheWindow(t *testing.T) {

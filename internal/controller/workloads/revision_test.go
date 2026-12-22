@@ -222,10 +222,8 @@ func TestAHeldPassWritesNothingThatExistsAndReportsWhatRuns(t *testing.T) {
 			if e := get(t, cp).Status.Endpoint; published == (lodiav1alpha1.EndpointStatus{}) || !equality.Semantic.DeepEqual(e, published) {
 				t.Errorf("status.endpoint is %+v, want the published %+v", e, published)
 			}
-			if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
-				if err := expectRoutes(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonAccepted); err != nil {
-					t.Error(err)
-				}
+			if routes := routesReady(t, cp); mode == "gateway" && (routes.Status != metav1.ConditionTrue || routes.Reason != lodiav1alpha1.ReasonAccepted || routes.ObservedGeneration != ready.ObservedGeneration) {
+				t.Errorf("RoutesReady is %+v, want True Accepted at generation %d", routes, ready.ObservedGeneration)
 			}
 
 			grant(t, cp)
@@ -672,11 +670,7 @@ func TestAHeldPassTriesARefusedRouteUpdate(t *testing.T) {
 	taken := routesReady(t, cp).ObservedGeneration
 	pause(t, cp)
 	refusing := func() client.WithWatch {
-		return interceptor.NewClient(unpaused(func(_ client.ObjectKey, obj client.Object) {
-			if route, ok := obj.(*gatewayv1.TLSRoute); ok && route.Name == "dev-tunnel" {
-				delete(route.Labels, lodiav1alpha1.ControlPlaneLabel)
-			}
-		}), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+		return interceptor.NewClient(unpaused(unlabelledTunnel), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 			if kindOf(t, obj) == "TLSRoute" {
 				return apierrors.NewForbidden(gatewayv1.Resource("tlsroutes"), "dev-tunnel", errors.New("denied by a policy"))
 			}
@@ -716,6 +710,7 @@ func TestAHeldPassTriesARefusedRouteUpdate(t *testing.T) {
 
 func TestAHeldPassReadsTheStoredRoutes(t *testing.T) {
 	cp := gatewayRunning(t)
+	taken := routesReady(t, cp).ObservedGeneration
 	pause(t, cp)
 	for _, name := range routeNames(cp) {
 		route := &gatewayv1.TLSRoute{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: name}}
@@ -757,8 +752,8 @@ func TestAHeldPassReadsTheStoredRoutes(t *testing.T) {
 	}
 	accept(t, cp)
 	passOf(t, held, cp)
-	if err := expectRoutes(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonAccepted); err != nil {
-		t.Error(err)
+	if c := routesReady(t, cp); c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonAccepted || c.ObservedGeneration != taken {
+		t.Errorf("RoutesReady is %+v, want True Accepted at generation %d", c, taken)
 	}
 }
 

@@ -96,6 +96,7 @@ func TestARefusalOnRecordStandsUntilItsObjectWasTried(t *testing.T) {
 		{"RefusedBeforeHold", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonRefusedBeforeHold, "", 1), statuswrite.Found{Untold: true, Counted: serves}, true},
 		{"Refused over what is not there", conditionAt(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "", 1), statuswrite.Found{Untold: true, Awaited: conditionAt(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint, "", 0)}, true},
 		{"a refusal of a higher rank than the one found", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "", 1), statuswrite.Found{Untold: true, Counted: serves, Refused: foreign}, true},
+		{"a refusal of the rank of the one found", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "", 1), statuswrite.Found{Untold: true, Counted: serves, Refused: refused}, false},
 		{"a refusal of a lower rank than the one found", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonObjectsControlledElsewhere, "", 1), statuswrite.Found{Untold: true, Counted: serves, Refused: refused}, false},
 		{"every object was tried", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "", 1), statuswrite.Found{Counted: serves}, false},
 		{"the count no longer agrees", conditionAt(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "", 1), statuswrite.Found{Untold: true, Counted: fails}, false},

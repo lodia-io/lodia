@@ -826,6 +826,31 @@ func TestARefusalStandsUntilItsObjectIsAnsweredOtherwiseOrRenderedNoMore(t *test
 	expect(t, "once the tenant is forgotten there is", standing(pass, condition), []string{"complete: false"})
 }
 
+func TestAPassThatOnlyLooksEndsARefusalOnceTheOtherOwnerHasLetGo(t *testing.T) {
+	const condition = lodiav1alpha1.ConditionAPIServerReady
+	cp := controlPlane(t)
+	c := started()
+	kept := create(t, file(another(cp.Namespace), "file", "theirs"))
+	reasons := func() []string {
+		t.Helper()
+		c.sees(t, kept, kept.ResourceVersion)
+		ctx, pass := c.pass(t, cp, true)
+		pass.Look(ctx, judged(condition, file(cp, "file", "ours"))...)
+		refusals, _ := pass.Refusals(condition)
+		var out []string
+		for _, r := range refusals {
+			out = append(out, r.Reason)
+		}
+		return out
+	}
+	expect(t, "while another owner keeps the object there is", reasons(), []string{lodiav1alpha1.ReasonObjectsControlledElsewhere})
+	kept.OwnerReferences = nil
+	if err := k8s.Update(t.Context(), kept); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, "once it has let go there is", reasons(), nil)
+}
+
 func TestADeploymentThatIsLeftOutWaitsForNoVerdictOfItsOwnAndLosesNone(t *testing.T) {
 	const (
 		condition = lodiav1alpha1.ConditionAPIServerReady

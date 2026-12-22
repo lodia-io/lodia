@@ -594,6 +594,7 @@ func TestAFailedWriteOfTheDocumentsIsDiscoveryUnsupportedAndTriedAgain(t *testin
 		t.Error(err)
 	}
 
+	update(t, cp, atAnyTime)
 	unanswered := through(publishing(discoveryURL), written(func() error { return apierrors.NewServiceUnavailable("the API server is starting") }))
 	if err := heldPass(t, unanswered, cp); err == nil || apistatus.Refused(err) {
 		t.Fatalf("a pass whose write of the documents gets no answer returned %v", err)
@@ -602,6 +603,7 @@ func TestAFailedWriteOfTheDocumentsIsDiscoveryUnsupportedAndTriedAgain(t *testin
 		t.Error(err)
 	}
 
+	g = get(t, cp).Generation
 	absent := "absent-" + strings.ToLower(rand.Text()[:8])
 	enforcedIn(t, absent)
 	missing := publishingIn(absent)

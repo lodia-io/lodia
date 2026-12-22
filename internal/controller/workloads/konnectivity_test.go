@@ -183,6 +183,7 @@ func TestAHeldTenantWhoseKonnectivityAloneMovesIsGrantedAtOnceOnTheAddonsReport(
 		"inCluster":    map[string]any{"host": before.InCluster.Host, "port": int64(before.InCluster.Port)},
 	}}})
 	pause(t, cp)
+	setTrue(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
 	held := operatorAt(unpaused(), next)
 	passOf(t, held, cp)
 	if target := get(t, cp).Status.Target; target.OperatorRevision != revision || target.ScheduleTime == nil {

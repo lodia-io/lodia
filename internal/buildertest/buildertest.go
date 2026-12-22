@@ -223,19 +223,22 @@ func SetAddons(t *testing.T, c client.WithWatch, cp *lodiav1alpha1.ControlPlane,
 	Report(t, c, cp, "test/addons", map[string]any{"addons": map[string]any{"version": version, "operatorRevision": revision}})
 }
 
-// Available marks a Deployment rolled out as it stands.
-func Available(t *testing.T, c client.WithWatch, key client.ObjectKey) {
+// Available marks a Deployment rolled out as it stands, but for what change makes of its status in the same write.
+func Available(t *testing.T, c client.WithWatch, key client.ObjectKey, change ...func(*appsv1.DeploymentStatus)) {
 	t.Helper()
-	testenv.Eventually(t, func() error { return available(t.Context(), c, key) })
+	testenv.Eventually(t, func() error { return available(t.Context(), c, key, change...) })
 }
 
-func available(ctx context.Context, c client.WithWatch, key client.ObjectKey) error {
+func available(ctx context.Context, c client.WithWatch, key client.ObjectKey, change ...func(*appsv1.DeploymentStatus)) error {
 	d := &appsv1.Deployment{}
 	if err := c.Get(ctx, key, d); err != nil {
 		return err
 	}
 	replicas := ptr.Deref(d.Spec.Replicas, 1)
 	d.Status = appsv1.DeploymentStatus{ObservedGeneration: d.Generation, Replicas: replicas, UpdatedReplicas: replicas, ReadyReplicas: replicas, AvailableReplicas: replicas}
+	for _, each := range change {
+		each(&d.Status)
+	}
 	return c.Status().Update(ctx, d)
 }
 

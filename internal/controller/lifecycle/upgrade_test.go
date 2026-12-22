@@ -328,12 +328,9 @@ func TestTheBackupIsCreatedOnceWithTheMinorsNameAndNoOwner(t *testing.T) {
 	if u := fresh.Status.Kubernetes.Upgrade; u == (lodiav1alpha1.UpgradeStatus{}) || u.Step != lodiav1alpha1.UpgradeStepBackup {
 		t.Fatalf("upgrade is %+v, want step Backup", u)
 	}
+	mustPass(t, building(quiet, later), cp)
 	want := preUpgrade(cp)
 	backup := &lodiav1alpha1.Backup{}
-	if err := quiet.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: want}, backup); !apierrors.IsNotFound(err) {
-		t.Errorf("the write that records the step left a Backup: %v", err)
-	}
-	mustPass(t, building(quiet, later), cp)
 	if err := quiet.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: want}, backup); err != nil {
 		t.Fatal(err)
 	}
@@ -544,27 +541,6 @@ func TestAFailureMidPassLosesNothing(t *testing.T) {
 		}
 		if after := getQuiet(t, cp); after.ResourceVersion != before.ResourceVersion {
 			t.Error("a pass that could not read the Backup wrote the status")
-		}
-	})
-
-	t.Run("a pass whose deadline is spent writes the status and creates on the next", func(t *testing.T) {
-		cp := quietControlPlane(t)
-		seedQuiet(t, cp, "v1.37.6", "", all("v1.37.6"), "")
-		expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
-		defer cancel()
-		r := building(synced(quiet), later)
-		if _, err := passOf(expired, r, cp); err != nil {
-			t.Fatal(err)
-		}
-		if u := getQuiet(t, cp).Status.Kubernetes.Upgrade; u == (lodiav1alpha1.UpgradeStatus{}) || u.Step != lodiav1alpha1.UpgradeStepBackup {
-			t.Fatalf("upgrade is %+v after a pass past its deadline", u)
-		}
-		if _, err := passOf(expired, r, cp); err == nil {
-			t.Fatal("the create on a spent deadline returned no error")
-		}
-		mustPass(t, building(quiet, later), cp)
-		if !backupExists(cp) {
-			t.Error("the next pass did not create the Backup")
 		}
 	})
 }

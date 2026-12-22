@@ -835,11 +835,7 @@ func TestARefusedRouteThatIsAcceptedKeepsRoutesReady(t *testing.T) {
 	cp := gatewayRunning(t)
 	taken := routesReady(t, cp).ObservedGeneration
 	pause(t, cp)
-	refusing := interceptor.NewClient(unpaused(func(_ client.ObjectKey, obj client.Object) {
-		if route, ok := obj.(*gatewayv1.TLSRoute); ok && route.Name == "dev-tunnel" {
-			delete(route.Labels, lodiav1alpha1.ControlPlaneLabel)
-		}
-	}), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+	refusing := interceptor.NewClient(unpaused(unlabelledTunnel), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 		if kindOf(t, obj) == "TLSRoute" {
 			return apierrors.NewForbidden(gatewayv1.Resource("tlsroutes"), "dev-tunnel", errors.New("denied by a policy"))
 		}
@@ -883,12 +879,8 @@ func TestARoutingProblemLeavesTheAPIServerReady(t *testing.T) {
 	if err := k8s.Delete(t.Context(), binding); err != nil {
 		t.Fatal(err)
 	}
-	testenv.Eventually(t, func() error {
-		if tlsRouteOrNil(t, ns, "dev-tunnel") == nil {
-			return errors.New("no dev-tunnel yet")
-		}
-		return nil
-	})
+	admits := operatorAt(k8s, revision)
+	testenv.Eventually(t, func() error { return heldPass(t, admits, cp) })
 	accept(t, cp)
 	testenv.Eventually(t, func() error { return expectRoutes(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonAccepted) })
 
