@@ -28,6 +28,7 @@ paths:
   `ComponentCredential`'s writer reads its object with its own live `Reader` and `get` on `componentcredentials`, since its watch drops changes of status, and its `Ready` keeps its status under `WaitingForAccess`.
 - Every status is written by `statuswrite.Write`, a patch of what the pass has found to differ, locked on the version of the copy that it goes over, and one writer of an object at a time ([decision](../../docs/decisions/independent-controllers.md)).
   That copy is the newest of three: the one that the pass read, the cached one, and what the last write of the object by this process left.
+  A status that holds a decision, as the builder's does, is decided inside the function that `Write` takes, so by the copy that it goes over.
   It goes through the client of the controller's record, so the next pass over that object finds it in the cache.
   A condition that a pass could not look at yet is `statuswrite.FirstPass`, and only while that copy holds none of its type; the builder has none, since its first pass looks at each.
 - A conflict of such a write is no failure: each `Reconcile` that sends one calls `consistency.ComeBack`.

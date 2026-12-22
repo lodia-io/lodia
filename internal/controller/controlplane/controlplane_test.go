@@ -33,6 +33,7 @@ import (
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
+	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -290,10 +291,12 @@ func TestASlotThatTheEndOfAPassFindsGoesToOneOfTwoTenants(t *testing.T) {
 		buildertest.RollOut(t, k8s, cp)
 	}
 
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
 	ends := make(chan error, len(tenants))
 	for _, cp := range tenants {
 		go func() {
-			_, err := pass(context.WithValue(t.Context(), fleetLists{}, new(int)), b, cp)
+			_, err := pass(context.WithValue(ctx, fleetLists{}, new(int)), b, cp)
 			ends <- err
 		}()
 	}
@@ -315,29 +318,43 @@ func TestASlotThatTheEndOfAPassFindsGoesToOneOfTwoTenants(t *testing.T) {
 }
 
 func TestAFleetThatCannotBeReadStopsNoPart(t *testing.T) {
-	cp := ran(t)
-	remove(t, cp, lodiav1alpha1.SchedulerComponent)
-	b := operatorAt(interceptor.NewClient(k8s, interceptor.Funcs{
+	unread := interceptor.NewClient(k8s, interceptor.Funcs{
 		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			if _, fleet := list.(*lodiav1alpha1.ControlPlaneList); fleet {
 				return apierrors.NewServiceUnavailable("injected")
 			}
 			return c.List(ctx, list, opts...)
 		},
-	}), revisionB)
-	for range 2 {
-		if _, err := pass(t.Context(), b, cp); !apierrors.IsServiceUnavailable(err) {
-			t.Errorf("a pass that cannot read the fleet returned %v, want the injected error", err)
-		}
-	}
-	if deployment(t, cp, lodiav1alpha1.SchedulerComponent) == nil {
-		t.Error("the scheduler's Deployment is not made again while the fleet cannot be read")
-	}
-	if c := condition(t, cp, lodiav1alpha1.ConditionAPIServerReady); c.Status != metav1.ConditionFalse || c.Message != "kube-scheduler has 0 of 1 replicas ready" {
-		t.Errorf("APIServerReady is %+v, want the new Deployment counted", c)
-	}
-	if target := get(t, cp).Status.Target; target.OperatorRevision != revisionA {
-		t.Errorf("status.target is %+v, want no grant without the fleet", target)
+	})
+	for _, row := range []struct {
+		name   string
+		client client.WithWatch
+		reader client.Reader
+	}{
+		{"in the cache", unread, k8s},
+		{"under the fence, after the cache has shown a free slot", k8s, unread},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cp := ran(t)
+			remove(t, cp, lodiav1alpha1.SchedulerComponent)
+			b := operatorAt(row.client, revisionB)
+			b.Reader = row.reader
+			buildertest.Drive(b)
+			for range 2 {
+				if _, err := pass(t.Context(), b, cp); !apierrors.IsServiceUnavailable(err) {
+					t.Errorf("a pass that cannot read the fleet returned %v, want the injected error", err)
+				}
+			}
+			if deployment(t, cp, lodiav1alpha1.SchedulerComponent) == nil {
+				t.Error("the scheduler's Deployment is not made again while the fleet cannot be read")
+			}
+			if c := condition(t, cp, lodiav1alpha1.ConditionAPIServerReady); c.Status != metav1.ConditionFalse || c.Message != "kube-scheduler has 0 of 1 replicas ready" {
+				t.Errorf("APIServerReady is %+v, want the new Deployment counted", c)
+			}
+			if target := get(t, cp).Status.Target; target.OperatorRevision != revisionA {
+				t.Errorf("status.target is %+v, want no grant without the fleet", target)
+			}
+		})
 	}
 }
 
@@ -419,21 +436,50 @@ func TestAnErrorWhoseWordsChangeFromTryToTryIsWrittenOnce(t *testing.T) {
 }
 
 func TestAConditionThatAnotherControllerWritesDuringAPassSurvivesIt(t *testing.T) {
-	const lost = "Lease kube-system/kube-scheduler has no holder"
+	lost := metav1.Condition{Type: lodiav1alpha1.ConditionControllersLeading, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonSchedulerNotLeading, Message: "Lease kube-system/kube-scheduler has no holder"}
+	fromAnotherProcess := func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+		buildertest.SetCondition(t, k8s, cp, lost.Type, lost.Status, lost.Reason, lost.Message)
+	}
+	whileThePartsAct := func(t *testing.T, write func()) client.WithWatch {
+		return applying(t, func(_ context.Context, kind, _ string) error {
+			if kind == "Deployment" {
+				write()
+			}
+			return nil
+		})
+	}
 	for _, row := range []struct {
 		name   string
+		write  func(*testing.T, *lodiav1alpha1.ControlPlane)
 		during func(t *testing.T, write func()) client.WithWatch
 		passes int
 	}{
-		{"while the parts act", func(t *testing.T, write func()) client.WithWatch {
-			return applying(t, func(_ context.Context, kind, _ string) error {
-				if kind == "Deployment" {
-					write()
+		{"while the parts act", fromAnotherProcess, whileThePartsAct, 1},
+		{"while the parts act, unseen by the cache", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			w := statuswrite.Writer{Client: k8s, Manager: "lodia.io/health"}
+			if _, err := statuswrite.Write(t.Context(), w, get(t, cp), func(next *lodiav1alpha1.ControlPlane) {
+				seen := lost
+				seen.ObservedGeneration = next.Generation
+				meta.SetStatusCondition(&next.Status.Conditions, seen)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}, func(t *testing.T, write func()) client.WithWatch {
+			var first *lodiav1alpha1.ControlPlane
+			return interceptor.NewClient(whileThePartsAct(t, write), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				cp, ok := obj.(*lodiav1alpha1.ControlPlane)
+				if ok && first != nil {
+					first.DeepCopyInto(cp)
+					return nil
 				}
-				return nil
-			})
+				err := c.Get(ctx, key, obj, opts...)
+				if ok {
+					first = cp.DeepCopy()
+				}
+				return err
+			}})
 		}, 1},
-		{"after the pass has read the object again", func(_ *testing.T, write func()) client.WithWatch {
+		{"after the write at the end of the pass has read the object", fromAnotherProcess, func(_ *testing.T, write func()) client.WithWatch {
 			reads := 0
 			return interceptor.NewClient(k8s, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 				err := c.Get(ctx, key, obj, opts...)
@@ -451,20 +497,25 @@ func TestAConditionThatAnotherControllerWritesDuringAPassSurvivesIt(t *testing.T
 			edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Maintenance = buildertest.ClosedWindow() })
 			buildertest.TakeUp(t, k8s, cp)
 			written := false
-			b := operatorAt(row.during(t, func() {
+			var requests testenv.Requests
+			b := operatorAt(requests.Writes(row.during(t, func() {
 				if !written {
 					written = true
-					buildertest.SetCondition(t, k8s, cp, lodiav1alpha1.ConditionControllersLeading, metav1.ConditionFalse, lodiav1alpha1.ReasonSchedulerNotLeading, lost)
+					row.write(t, cp)
 				}
-			}), revisionA)
+			})), revisionA)
 			for range row.passes {
 				mustPass(t, b, cp)
 			}
-			if c := condition(t, cp, lodiav1alpha1.ConditionControllersLeading); !written || c.Status != metav1.ConditionFalse || c.Message != lost {
+			if c := condition(t, cp, lodiav1alpha1.ConditionControllersLeading); !written || c.Status != metav1.ConditionFalse || c.Message != lost.Message {
 				t.Errorf("ControllersLeading is %+v, want what the other controller wrote", c)
 			}
 			if c := condition(t, cp, lodiav1alpha1.ConditionReady); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonSchedulerNotLeading {
 				t.Errorf("Ready is %+v after %d passes, want False %s", c, row.passes, lodiav1alpha1.ReasonSchedulerNotLeading)
+			}
+			patches := slices.DeleteFunc(requests.Take(), func(sent string) bool { return sent != "patch status of ControlPlane dev" })
+			if len(patches) != row.passes {
+				t.Errorf("the builder patched the status %d times in %d passes, want once in each", len(patches), row.passes)
 			}
 		})
 	}

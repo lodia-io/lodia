@@ -25,8 +25,6 @@ import (
 // facts is all that a pass decides from.
 type facts struct {
 	cp *lodiav1alpha1.ControlPlane
-	// told is the record of a member's restore to write, the one of cp where the sampler has told nothing new.
-	told lodiav1alpha1.MemberRestoreStatus
 	// rollouts are the Deployments of the components, by component, and the etcd by Etcd.
 	rollouts map[string]workloads.Rollout
 	// backup is the one of the minor that backupMinor names, nil while it does not exist.
@@ -119,7 +117,7 @@ func decide(f facts) *Decision {
 			status.ObservedGeneration = new(cp.Generation)
 		}
 		status.Target, status.OperatorRevision = newTarget(c.target, m.revision, c.class, m.scheduleTime), f.ran(m.revision)
-		status.Maintenance, status.MemberRestore = newMaintenance(m.lastHandled, m.settlingStartTime, m.slotAcquireTime), f.told
+		status.Maintenance = newMaintenance(m.lastHandled, m.settlingStartTime, m.slotAcquireTime)
 		upgrade = c.upgrade
 		d.CreateBackup, d.Again, d.takesSlot = c.createBackup, m.requeue, m.takesSlot
 	}

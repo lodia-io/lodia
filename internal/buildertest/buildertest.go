@@ -122,13 +122,11 @@ func (d *Decisions) pass(ctx context.Context, key client.ObjectKey) (again time.
 	if err != nil {
 		return 0, false, err
 	}
-	decision, unread := d.Decide(ctx, cp, cp.Status.MemberRestore, rollouts)
+	decision, err := d.Write(ctx, cp, rollouts, func(*lodiav1alpha1.ControlPlane) {})
 	if decision == nil {
-		return 0, false, unread
+		return 0, false, err
 	}
-	moved = decision.Moves(cp)
-	err = d.Write(ctx, cp, func(*lodiav1alpha1.ControlPlane) {}, decision)
-	return decision.Again, moved, errors.Join(unread, err)
+	return decision.Again, decision.Moves(cp), err
 }
 
 // Standing has the Deployments and the etcd of cp as its status counts them, all of the operator revision that its addons report.

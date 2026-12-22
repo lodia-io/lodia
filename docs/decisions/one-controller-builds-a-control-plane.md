@@ -7,25 +7,26 @@ Decided 2026-12-21.
 **The builder**, the controller `controlplane`, decides what a tenant may run, and writes its Services, its routes, its etcd and its Deployments.
 The other controllers [stay apart](independent-controllers.md).
 
-A pass of it takes these steps:
+A pass takes these steps:
 
 1. It decides by what is on record: the target, the slot in the fleet, the step of an upgrade, the last member of etcd that lost writes.
 2. If that moves one of the four, it writes the status and ends.
    The next pass acts on it.
 3. Otherwise its parts act, and each says what it found: the Services and routes first, then etcd, then the Deployments.
    The pass that finds a first ready member writes those too.
-4. It decides again, by the newest copy with what was found laid over it, and writes the status once.
+4. It writes the status once, and in [its turn](independent-controllers.md) decides again, by the newest copy with what was found laid over it.
 
-These rules hold it together:
+Its rules:
 
 - **Nothing acts on a decision that is not on record**, so a new process goes on where the last one stopped.
 - **To decide again on what was just written moves nothing.**
   Otherwise two passes would write in turns for ever.
 - **A part writes no status and stops no other part.**
   It returns what exists, what it waits for, what was refused and its error, and one function [makes a condition of that](conditions-report-availability.md).
-- **Each part has 40 seconds, and so has each decision.**
+- **Each part has 40 seconds.**
   A webhook may take [30 at most](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/admissionregistration/validation/validation.go#L443-L445), so the API server's verdict comes first.
-- **A slot is taken under a fence** that is held from the decision to its write, and never while a part acts.
+- **A slot is taken under a fence**, held from a second count of the fleet to the write.
+  A pass waits for it 40 seconds at most, before its turn and never while a part acts.
 - **A fleet that cannot be read stops only the change that needs a slot.**
 - **What etcd's sampler tells is decided again until a pass finds it on record.**
   It dials etcd, so it stays a controller.
@@ -55,7 +56,7 @@ These rules hold it together:
   A new process of Lodia sends each object once, so then all tenants wait behind it, and what runs goes on.
 - A failure brings the pass back after a second, then after twice as long each time, up to a minute.
 - What the builder does grows in a part's package, and not in the pass.
-- What another controller writes to the status while a pass runs stays: the write [names only what changed](independent-controllers.md), and is refused over a copy that it has not seen.
+- What another controller writes to the status while a pass runs stays: the write [names only what changed](independent-controllers.md), and the last decision goes by it.
 
 ## Code
 
