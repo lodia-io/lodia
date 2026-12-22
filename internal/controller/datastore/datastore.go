@@ -671,16 +671,16 @@ func (r *Reconciler) applyEtcd(ctx context.Context, p *pass) (*outcome, error) {
 		return nil, requestErr
 	}
 	p.held = note(p.held, waiting)
+	if requestErr != nil {
+		condition := refusing(p, etcd, notReady(lodiav1alpha1.ReasonRefused, etcd.RequestRefused()))
+		return &outcome{etcd: etcd, rollout: p.rollout, restore: p.check.restored, condition: condition}, requestErr
+	}
 	// The answer can show a request as served that the cached Etcd did not.
 	// Otherwise the first read stands, since the cache can be behind it.
 	if r.Druid.RolloutDue(requested) {
 		if p.rollout, err = r.Druid.Rollout(ctx, r.Client, r.Reader, requested); err != nil {
-			return nil, errors.Join(requestErr, err)
+			return nil, err
 		}
-	}
-	if requestErr != nil {
-		condition := refusing(p, etcd, notReady(lodiav1alpha1.ReasonRefused, etcd.RequestRefused()))
-		return &outcome{etcd: etcd, rollout: p.rollout, restore: p.check.restored, condition: condition}, requestErr
 	}
 	etcd = requested
 	condition := p.check.reported(cp, etcd.Readiness(p.rollout, missingSecrets(etcd, p.secrets)))
