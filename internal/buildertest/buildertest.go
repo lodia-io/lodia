@@ -304,15 +304,3 @@ func Node(ctx context.Context, c client.WithWatch, name, address string) error {
 	node.Status.Addresses = []corev1.NodeAddress{{Type: corev1.NodeHostName, Address: name}, {Type: corev1.NodeInternalIP, Address: address}}
 	return c.Status().Update(ctx, node)
 }
-
-// Unpaused reads ControlPlanes as if none were paused.
-// So a test drives a builder over one that the builder of the suite's manager leaves alone.
-type Unpaused struct{ client.WithWatch }
-
-func (u Unpaused) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	err := u.WithWatch.Get(ctx, key, obj, opts...)
-	if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-		cp.Spec.Paused = nil
-	}
-	return err
-}
