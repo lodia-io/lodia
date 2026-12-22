@@ -338,7 +338,7 @@ func TestAPassThatFailedComesBackAfterASecondDoublingToAMinute(t *testing.T) {
 	c := controllersOf(t, mgr, Inputs{Config: DefaultConfig()})
 	for _, r := range []interface {
 		SetupWithManager(ctrl.Manager, int) error
-	}{c.controlPlane, c.tenant, c.health, c.rehearsal, c.backupRehearsal} {
+	}{c.controlPlane, c.pki, c.tenant, c.health, c.rehearsal, c.backupRehearsal} {
 		if err := r.SetupWithManager(mgr, 1); err != nil {
 			t.Fatal(err)
 		}
