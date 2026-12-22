@@ -294,7 +294,6 @@ func (p *Parts) Deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	var tried objectwrite.Trial
 	unanswered := writes.Try(ctx, &tried, append(slices.Clone(exposed.tries), tries...)...)
 	out.Err = errors.Join(err, unanswered, tried.Refusals)
-	out.apiServer.found.Behind = out.apiServer.found.Behind || p.Held(cp) || unanswered != nil
 	out.Again = soonest(out.Again, exposed.Again)
 	if out.apiServer.refused(writes) || exposed.balancer.refused(writes) || exposed.routes.refused(writes) {
 		out.Again = soonest(out.Again, time.Minute)
@@ -498,7 +497,7 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	found.Notes = plan.notes(cp, out.issuers, stored, files.pending)
 	unpublished := pubErr != nil && pub.unserved == ""
 	// Until its last step an edit of the issuers must not read as taken up.
-	found.Behind = failed != nil || exposed.failed || unpublished || stepping || len(files.pending) > 0
+	found.Behind = held || failed != nil || exposed.failed || unpublished || stepping || len(files.pending) > 0
 	return tries, errors.Join(pubErr, refusals, failed)
 }
 
@@ -622,7 +621,6 @@ const (
 	notWritten = "the authentication configuration of spec.apiServer.authentication is not written: "
 	servesLast = "; the API server serves its last valid configuration"
 	servesNone = "; the API server serves no JWT authenticator"
-	keeps      = "another owner keeps "
 )
 
 // validated is config with the authentication file that the pass writes.
