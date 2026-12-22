@@ -1301,7 +1301,7 @@ func TestEveryPathThatDoesNotWaitRemovesScheduleTime(t *testing.T) {
 			adopt(x.cp, expectGrant(t, x, c.want))
 			y := tenantIn("y")
 			if x.revision == revisionA {
-				y = tenantIn("y", running(revisionA), func(f *facts) { f.cp.Status.Target.OperatorRevision = revisionB })
+				y = tenantIn("y", running(revisionA), grantedB, reportsAll(revisionB), ranAt(revisionB))
 			}
 			among(&y, x)
 			expectGrant(t, y, granted{revision: y.revision, reason: lodiav1alpha1.ReasonMaintaining, takesSlot: true, slot: true})

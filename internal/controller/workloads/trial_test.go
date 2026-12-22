@@ -54,7 +54,6 @@ func TestAHeldDryRunWithoutAnAnswerKeepsTheRefusalOnRecordUntilTheCountTurns(t *
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp := c.start(t)
-			taken := get(t, cp).Generation
 			pause(t, cp)
 			if err := heldPass(t, operatorAt(refusingApplies(t, unpaused(unlabelledTunnel), c.kind, c.resource, c.object), revision), cp); !apistatus.Refused(err) {
 				t.Fatalf("a pass whose %s is refused returned %v", c.kind, err)
@@ -63,6 +62,7 @@ func TestAHeldDryRunWithoutAnAnswerKeepsTheRefusalOnRecordUntilTheCountTurns(t *
 			if refused.Status != metav1.ConditionTrue || refused.Reason != lodiav1alpha1.ReasonRefused {
 				t.Fatalf("%s is %+v, want True Refused", c.conditionType, refused)
 			}
+			taken := condition(t, cp).ObservedGeneration
 			held := operatorAt(interceptor.NewClient(unpaused(unlabelledTunnel), interceptor.Funcs{Apply: func(ctx context.Context, cl client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 				if dryRun(opts) && kindOf(t, obj) == c.kind {
 					return apierrors.NewServiceUnavailable("the API server is starting")

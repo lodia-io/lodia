@@ -239,7 +239,7 @@ func TestThePolicyGoesInAPassThatSendsNoDeploymentOnceEveryReplicaRunsWithoutIt(
 	}
 }
 
-func TestAHeldPassNeverDeletesThePolicyWhichTheGrantsPassDeletes(t *testing.T) {
+func TestAHeldPassNeverDeletesThePolicyWhichAPassAfterTheGrantDeletes(t *testing.T) {
 	cp := running(t, withAudit(policyOf("Metadata")))
 	pause(t, cp)
 	update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) { s.APIServer.Audit = lodiav1alpha1.Audit{} })
@@ -254,8 +254,10 @@ func TestAHeldPassNeverDeletesThePolicyWhichTheGrantsPassDeletes(t *testing.T) {
 
 	grant(t, cp)
 	passOf(t, operator, cp)
+	markAvailable(t, deployment(t, cp, "kube-apiserver"))
+	passOf(t, operator, cp)
 	if _, err := storedPolicy(t, cp); !apierrors.IsNotFound(err) {
-		t.Errorf("the grant's pass over a rollout without the policy left it: %v", err)
+		t.Errorf("the pass once the grant has rolled out without the policy left it: %v", err)
 	}
 }
 
