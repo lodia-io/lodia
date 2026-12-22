@@ -46,6 +46,12 @@ rules:
 - apiGroups:
   - lodia.io
   resources:
+  - controlplanes/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - lodia.io
+  resources:
   - controlplanes/status
   verbs:
   - patch
