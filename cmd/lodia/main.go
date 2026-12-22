@@ -27,10 +27,11 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "rehearse" {
 		os.Exit(rehearsal.Command(os.Args[2:]))
 	}
-	var metricsAddr, probeAddr, configPath, operatorImage, signerImage, execImage, etcdDruidVersion, etcdDruidNamespace, etcdDruidDeployment, operatorNamespace string
+	var metricsAddr, probeAddr, profilerAddr, configPath, operatorImage, signerImage, execImage, etcdDruidVersion, etcdDruidNamespace, etcdDruidDeployment, operatorNamespace string
 	var leaderElect bool
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8443", "Address of the metrics endpoint, served over HTTPS behind authentication and authorization.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "Address of the health and readiness probes.")
+	flag.StringVar(&profilerAddr, "profiler-address", "", "Address of the pprof profiler, such as localhost:6060, served over HTTP with no authentication; without it the profiler is off.")
 	flag.BoolVar(&leaderElect, "leader-elect", true, "Run controllers only in the replica that holds the leader lease.")
 	flag.StringVar(&configPath, "config", "", "Path to the operator's configuration file, YAML; without it the defaults apply.")
 	flag.StringVar(&operatorImage, "operator-image", "", "Image of the operator itself, which a rehearsal of a restore runs; required.")
@@ -117,6 +118,7 @@ func main() {
 			FilterProvider: filters.WithAuthenticationAndAuthorization,
 		},
 		HealthProbeBindAddress: probeAddr,
+		PprofBindAddress:       profilerAddr,
 		LeaderElection:         leaderElect,
 		LeaderElectionID:       "lodia.io",
 		Cache:                  cache,
