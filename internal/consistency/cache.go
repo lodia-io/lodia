@@ -48,7 +48,7 @@ type Cache struct {
 	lag   lag
 }
 
-// A Kind is one that Lodia's controllers write, as the manager's cache holds it.
+// A Kind is one that Lodia's controllers write or read live, as the manager's cache holds it.
 type Kind struct {
 	Object   client.Object
 	Selector labels.Selector

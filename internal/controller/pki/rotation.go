@@ -290,7 +290,7 @@ func (r *Reconciler) decide(ctx context.Context, t *tenant, rot *rotation, objec
 	if t.findDriver(rot); rot.driver != nil || !slices.ContainsFunc(rot.objects, candidate) {
 		return nil
 	}
-	// Listed live, since the cache may not show yet that an object is decided.
+	// Listed live, since a rotation that has started cannot be undone.
 	live, err := rotationsIn(ctx, r.Reader, t.cp.Namespace, t.cp.Name)
 	if err != nil {
 		return err

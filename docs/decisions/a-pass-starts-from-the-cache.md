@@ -49,7 +49,7 @@ Decided 2026-12-22.
   What was remembered of the object goes with it, since the cache can still show it to the next pass.
 - A kind whose watch is stuck holds up the tenants whose objects of it have changed, and at a start all.
 - A policy that would refuse an object as it stands is met only with the next change.
-- An entry's time is in seconds, so a former leader's write in the same second stays unseen where a kind has no generation.
+- An entry's time is in seconds, so a former leader's write in the same second stays unseen where it moves no generation, as that of a label.
 
 ## Code
 

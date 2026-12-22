@@ -110,7 +110,7 @@ func Discover(cfg *rest.Config) (Served, error) {
 	return s, nil
 }
 
-// Kinds are those that Lodia's controllers write, as Cache holds them.
+// Kinds are those that Lodia's controllers write or read live, as Cache holds them.
 func Kinds(served Served) ([]consistency.Kind, error) {
 	labelled, err := ofControlPlanes()
 	if err != nil {

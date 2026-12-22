@@ -192,7 +192,7 @@ func heldAs(obj client.Object) (string, error) {
 	return gvk.String(), err
 }
 
-func TestTheKindsOnRecordAreThoseThatControllersWatchAndWrite(t *testing.T) {
+func TestTheKindsOnRecordAreThoseThatControllersWatchAndWriteOrReadLive(t *testing.T) {
 	cfg := start(t, append(gatewayAPI(t), backendTrafficPolicy(t))...)
 	in := testInputs
 	in.Served = operator.Served{GatewayAPI: true, BackendTrafficPolicy: true}
@@ -258,7 +258,7 @@ func TestTheKindsOnRecordAreThoseThatControllersWatchAndWrite(t *testing.T) {
 			}
 		}
 		if !slices.Equal(watches, recorded) {
-			return fmt.Errorf("the controllers watch and write %q, and on record are %q", watches, recorded)
+			return fmt.Errorf("the controllers watch, and write or read live, %q, and on record are %q", watches, recorded)
 		}
 		return nil
 	})
