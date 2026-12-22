@@ -61,6 +61,7 @@ const (
 	thirdVersion = "v0.0.2-fleet"
 	defaultWave  = 10 * time.Minute
 
+	createRequestsPerTenant    = 210
 	restRequestsPerTenant      = 3
 	healthPassP99              = 10 * time.Second
 	liveHeap                   = 32 << 20
@@ -217,6 +218,9 @@ func (f *fleet) create(from, to int) {
 		took.Round(time.Second), total(d.requests), float64(total(d.requests))/float64(n), counts(d.requests, 0))
 	f.report("the creation: passes %s; status writes %d, %.1f a tenant, %.1f/s, at most %d in a second; the status writes that conflicted: %s",
 		counts(d.reconciles, 0), d.requests[statusWrites], float64(d.requests[statusWrites])/float64(n), float64(d.requests[statusWrites])/took.Seconds(), busiest, counts(d.conflicts, 0))
+	if most := int64(createRequestsPerTenant * n); total(d.requests) > most {
+		f.t.Errorf("the creation took %d requests, want at most %d, %d a tenant: %s", total(d.requests), most, createRequestsPerTenant, counts(d.requests, 0))
+	}
 }
 
 func since(times map[string]time.Duration, from int) []time.Duration {
