@@ -13,7 +13,7 @@ func TestTwoProxiesOnOneAddressEachAnswerTheReadyQuestionByTheirOwnUpstream(t *t
 	const asks = 20
 	ca := newCA(t, "cluster")
 	working := startCheckedProxy(t, startAPIServer(t, issue(t, ca, advertiseProfile, time.Now())).addr, caFiles(t, ca), nil)
-	broken := startCheckedProxy(t, freeAddr(t), caFiles(t, ca), func(p *Proxy) { p.Listen = working.Listen })
+	broken := startCheckedProxy(t, refusing, caFiles(t, ca), func(p *Proxy) { p.Listen = working.Listen })
 	if broken.Listen != working.Listen {
 		t.Fatalf("the second proxy listens on %s, want the first's %s", broken.Listen, working.Listen)
 	}

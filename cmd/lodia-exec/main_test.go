@@ -425,7 +425,7 @@ func TestProbeReadyAnswersByTheProxysUpstreamAndPrintsTheCause(t *testing.T) {
 		t.Fatalf("probe --ready of a proxy with a working upstream: %v, %s", err, out)
 	}
 
-	refused := freeAddr(t)
+	const refused = "127.0.0.1:1"
 	broken := startProxyTo(t, refused, cluster)
 	cmd := command(t, "probe", "--socket="+broken, "--ready")
 	out, err := cmd.CombinedOutput()
