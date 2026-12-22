@@ -16,6 +16,7 @@ import (
 
 	druidv1alpha1 "github.com/gardener/etcd-druid/api/core/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -61,6 +62,10 @@ func TestHighAvailabilityRemovedAndRestored(t *testing.T) {
 			setHighAvailability(ctx, t, k8s, key, lodiav1alpha1.HighAvailability{})
 			until(ctx, t, 10*time.Minute, "one member and one replica each, Ready", func(ctx context.Context) error {
 				return shaped(ctx, k8s, key, 1, 1)
+			})
+			access := openTenant(ctx, t, k8s, key)
+			until(ctx, t, 2*time.Minute, "both Leases renewed since etcd's pod was created", func(ctx context.Context) error {
+				return leasesRenewed(ctx, k8s, access.client, key)
 			})
 			stop()
 			explainEtcd(ctx, t, k8s, key, start)
@@ -141,6 +146,23 @@ func shaped(ctx context.Context, k8s client.Client, key client.ObjectKey, member
 			return fmt.Errorf("PodDisruptionBudget %s: %w", name, err)
 		case replicas == 1 && !apierrors.IsNotFound(err):
 			return fmt.Errorf("PodDisruptionBudget %s: %w", name, gone(err))
+		}
+	}
+	return nil
+}
+
+func leasesRenewed(ctx context.Context, k8s, tenant client.Client, key client.ObjectKey) error {
+	member := &corev1.Pod{}
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: contract.EtcdName(key.Name) + "-0"}, member); err != nil {
+		return err
+	}
+	for _, name := range []string{contract.ControllerManagerLease, contract.SchedulerLease} {
+		lease := &coordinationv1.Lease{}
+		if err := tenant.Get(ctx, client.ObjectKey{Namespace: metav1.NamespaceSystem, Name: name}, lease); err != nil {
+			return err
+		}
+		if renewed := ptr.Deref(lease.Spec.RenewTime, metav1.MicroTime{}); !renewed.After(member.CreationTimestamp.Time) {
+			return fmt.Errorf("Lease %s was last renewed at %s, and pod %s was created at %s", name, renewed, member.Name, member.CreationTimestamp)
 		}
 	}
 	return nil
