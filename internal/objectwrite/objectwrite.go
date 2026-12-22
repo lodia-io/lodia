@@ -44,7 +44,7 @@ type Memory struct {
 }
 
 type memory struct {
-	// applied is what the last apply of each object left, but for one that was refused or failed.
+	// applied is what the last apply of each object left, but for one that was refused, failed or deleted since.
 	applied map[object]applied
 	// unwritten are the objects whose last write was refused or failed, that of the latest last.
 	unwritten []object
@@ -317,6 +317,8 @@ func (p *Pass) Delete(ctx context.Context, obj client.Object) error {
 	if found.Failed != nil || found.Stored == nil || !metav1.IsControlledBy(found.Stored, p.controlPlane) {
 		return found.Failed
 	}
+	// The cache can still show it to the next pass, whose apply would be taken for one that changes nothing.
+	p.Memory.of(client.ObjectKeyFromObject(p.controlPlane), func(m *memory) { delete(m.applied, objectOf(obj)) })
 	if err := client.IgnoreNotFound(p.Client.Delete(ctx, found.Stored, client.Preconditions{UID: new(found.Stored.GetUID())})); err != nil {
 		return fmt.Errorf("delete %s: %w", found.Name, err)
 	}

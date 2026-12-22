@@ -593,6 +593,21 @@ func TestOnlyWhatTheTenantControlsIsDeleted(t *testing.T) {
 	}
 }
 
+func TestAnObjectIsSentAgainAfterItsDeletionWhileTheCacheStillShowsIt(t *testing.T) {
+	cp := controlPlane(t)
+	c := started()
+	for _, answer := range []error{apierrors.NewNotFound(schema.GroupResource{}, "file"), starting} {
+		c.apply(t, cp, file(cp, "file", "a"))
+		c.on["deletion of ConfigMap file"] = func() error { return answer }
+		ctx, pass := c.pass(t, cp, false)
+		if err := pass.Delete(ctx, file(cp, "file", "")); err != nil && !errors.Is(err, starting) {
+			t.Fatal(err)
+		}
+		expect(t, "after a deletion answered with "+answer.Error()+" the pass left", c.apply(t, cp, file(cp, "file", "a")), []string{"ConfigMap file applied"})
+		expect(t, "after a deletion answered with "+answer.Error()+" the pass sent", c.sent, []string{"ConfigMap file"})
+	}
+}
+
 func (c *controller) try(t *testing.T, cp *lodiav1alpha1.ControlPlane, objects ...objectwrite.Object) *objectwrite.Trial {
 	t.Helper()
 	ctx, pass := c.pass(t, cp, true)

@@ -28,7 +28,7 @@ Decided 2026-12-22.
 
 - An event of one object wakes a pass while the watch of another is still behind.
   Such a pass would take back what the one before has written.
-- A live look at each object costs a request for each, in every pass of every tenant.
+- A live look at each object costs a request for each, in every pass.
 - Kubernetes' own controllers of StatefulSets, DaemonSets, Jobs and ReplicaSets wait for their cache too ([KEP-5647](https://kep.k8s.io/5647)).
 - A field whose value another manager changes [leaves Lodia's entry](https://github.com/kubernetes-sigs/structured-merge-diff/blob/v6.4.2/merge/update.go#L131-L147), and an apply that changes something [moves its time](https://github.com/kubernetes/apimachinery/blob/v0.37.4/pkg/util/managedfields/internal/managedfieldsupdater.go#L75-L80).
   So the next pass writes over an edit by hand.
@@ -45,7 +45,8 @@ Decided 2026-12-22.
 
 ## Consequences
 
-- A delete names the UID, so a second one finds nothing, and there is nothing to wait for.
+- A delete names the UID, so nothing waits for it.
+  What was remembered of the object goes with it, since the cache can still show it to the next pass.
 - A kind whose watch is stuck holds up the tenants whose objects of it have changed, and at a start all.
 - A policy that would refuse an object as it stands is met only with the next change.
 - An entry's time is in seconds, so a former leader's write in the same second stays unseen where a kind has no generation.
@@ -55,5 +56,4 @@ Decided 2026-12-22.
 - `internal/consistency` — the record, and the client and the reader that keep it.
 - `internal/objectwrite` — what is remembered of an apply.
 - `internal/operator` — `Kinds`, each controller's record, and what the cache keeps.
-- `internal/testenv` — caches that are behind, for the tests.
 - `test/fleet/lag_test.go` — every controller on a cache that is a second behind.
