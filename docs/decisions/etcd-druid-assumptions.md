@@ -28,11 +28,11 @@ A test may run on them, but on what Lodia takes them to be.
 
 | What they do | What relies on it |
 |---|---|
-| A spec reconcile sets `observedGeneration` only once it has synced a spec, which may be an older one ([reconcile_complete.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/reconcile_complete.go#L33-L41)). | `status.datastore.updatedReplicas` |
+| A spec reconcile sets `observedGeneration` only once it has synced a spec, maybe an older one ([reconcile_complete.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/reconcile_complete.go#L33-L41)). | `status.datastore.updatedReplicas` |
 | A spec reconcile writes `lastOperation` at its start and at its end only ([reconcile_spec.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/reconcile_spec.go#L33-L49)), and a request in between waits for the next periodic pass ([register.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/register.go#L61-L64)). | `inFlight`, which asks for nothing meanwhile, for three minutes at most |
 | A spec reconcile that runs when a request lands removes that request's annotation at its end ([reconcile_complete.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/reconcile_complete.go#L44-L55)). | `inFlight`, the same |
 | A spec reconcile leaves `Processing` before it removes the annotation ([reconciler.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/reconciler.go#L118-L145)). | `inFlight`: a request in between costs one more reconcile at most |
-| A spec reconcile syncs the StatefulSet before it removes the annotation ([reconciler.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/reconciler.go#L119-L142)). | `Engine.Rollout`, which reads it live once for each request served |
+| A spec reconcile syncs the StatefulSet ([reconciler.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/reconciler.go#L119-L142)), then sets `observedGeneration`, then removes the annotation ([reconcile_complete.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/reconcile_complete.go#L19-L22)). | `Engine.Rollout`, one live read for each request, and `updatedReplicas` |
 | The first reconcile of a new `Etcd` has a run ID and the type `Reconcile`, as any other ([reconcile_spec.go](https://github.com/gardener/etcd-druid/blob/v0.40.1/internal/controller/etcd/reconcile_spec.go#L112-L118)). | `served` |
 
 ### Pods, Jobs and Secrets

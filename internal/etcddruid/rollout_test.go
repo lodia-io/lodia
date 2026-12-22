@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -134,6 +135,35 @@ func TestTheStatefulSetIsReadLiveOnceForEachRequestThatEtcdDruidHasServed(t *tes
 	again := &counting{Reader: holding(t)}
 	if _, err := e.Rollout(t.Context(), holding(t), again, store); err != nil || again.reads != 1 {
 		t.Errorf("after a live read that failed the StatefulSet is read live %d times, %v; want once", again.reads, err)
+	}
+}
+
+func TestHowManyMembersAreUpdatedIsUnknownWhileEtcdDruidsAnnotationStands(t *testing.T) {
+	for _, c := range []struct {
+		stands bool
+		want   *int32
+	}{{true, nil}, {false, new(int32(1))}} {
+		etcd := &druidv1alpha1.Etcd{
+			ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a", UID: "a", Generation: 2},
+			Spec:       druidv1alpha1.EtcdSpec{Replicas: 1},
+			Status:     druidv1alpha1.EtcdStatus{ObservedGeneration: new(int64(2))},
+		}
+		if c.stands {
+			metav1.SetMetaDataAnnotation(&etcd.ObjectMeta, druidv1alpha1.DruidOperationAnnotation, druidv1alpha1.DruidOperationReconcile)
+		}
+		reader := holding(t, etcd, &appsv1.StatefulSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd", Namespace: "team-a", Generation: 1, OwnerReferences: []metav1.OwnerReference{druidv1alpha1.GetAsOwnerReference(etcd.ObjectMeta)}},
+			Status:     appsv1.StatefulSetStatus{ObservedGeneration: 1, Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1},
+		})
+		e := &etcddruid.Engine{}
+		store := storeOf(t, e, reader)
+		rollout, err := e.Rollout(t.Context(), reader, reader, store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := store.UpdatedMembers(rollout); !ptr.Equal(got, c.want) {
+			t.Errorf("once etcd-druid has observed the Etcd, with its annotation there: %t, %v members are counted as updated, want %v", c.stands, ptr.Deref(got, -1), ptr.Deref(c.want, -1))
+		}
 	}
 }
 

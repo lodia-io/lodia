@@ -210,8 +210,11 @@ func (s *Store) UpdatedMembers(rollout *Rollout) *int32 {
 	return updatedMembers(s.etcd, rollout.statefulSet())
 }
 
+// updatedMembers is nil while etcd-druid's annotation stands, which goes last, after observedGeneration
+// (etcd-druid@v0.40.1 internal/controller/etcd/reconcile_complete.go#L19-L22).
+// Until then the cached StatefulSet can be from before the sync.
 func updatedMembers(etcd *druidv1alpha1.Etcd, sts *appsv1.StatefulSet) *int32 {
-	if sts == nil || ptr.Deref(etcd.Status.ObservedGeneration, 0) != etcd.Generation || sts.Status.ObservedGeneration != sts.Generation {
+	if sts == nil || druidv1alpha1.HasReconcileOperationAnnotation(etcd.ObjectMeta) || ptr.Deref(etcd.Status.ObservedGeneration, 0) != etcd.Generation || sts.Status.ObservedGeneration != sts.Generation {
 		return nil
 	}
 	s := sts.Status

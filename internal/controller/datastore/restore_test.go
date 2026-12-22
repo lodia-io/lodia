@@ -512,6 +512,7 @@ func TestARestoreCopiesChecksCleansUpAndSnapshots(t *testing.T) {
 	if etcd.Spec.Replicas != 1 || etcd.Spec.Backup.Store == nil || etcd.Spec.Backup.Store.Prefix != target {
 		t.Fatalf("the restoring Etcd asks for %d members with store %+v, want 1 with prefix %s", etcd.Spec.Replicas, etcd.Spec.Backup.Store, target)
 	}
+	reconciled(t, r.ns, restoredCP)
 	marker := r.cleanedUp(t)
 	r.etcd.absent(t, cleanedKeys...)
 	r.etcd.present(t, keptKeys...)
@@ -1250,6 +1251,7 @@ func TestARestoreSurvivesAFailureAtEachStep(t *testing.T) {
 			cp.Spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
 		}})
 		r.copied(t)
+		reconciled(t, r.ns, restoredCP)
 		marker := r.cleanedUp(t)
 		binding := refuseEtcds(t, r.ns)
 		createLease(t, r.ns, restoredCP+"-etcd-full-snap", strconv.FormatInt(marker, 10))
@@ -1359,6 +1361,7 @@ func TestACompletedRestoreNeedsItsBackupNoMore(t *testing.T) {
 				cp.Spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
 			}})
 			r.copied(t)
+			reconciled(t, r.ns, restoredCP)
 			marker := r.cleanedUp(t)
 			completed := r.complete(t, marker).Status.Restore
 			if c.gone {
@@ -1647,6 +1650,7 @@ func TestACompletedRestoreComesBackOverItsClaimsWithTheirMembers(t *testing.T) {
 				cp.Spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
 			}})
 			r.copied(t)
+			reconciled(t, r.ns, restoredCP)
 			r.complete(t, r.cleanedUp(t))
 			first := waitEtcd(t, r.ns, restoredCP, func(etcd *druidv1alpha1.Etcd) error {
 				if etcd.Spec.Replicas != 3 {

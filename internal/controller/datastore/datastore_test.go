@@ -731,6 +731,7 @@ func TestARefusedApplyKeepsTheDatastoreThatRuns(t *testing.T) {
 	writeGeneration(t, ns, cp, 1)
 	waitEtcd(t, ns, cp, namesGeneration(1))
 	readyOn(t, ns, cp, 1)
+	reconciled(t, ns, cp)
 	running := getControlPlane(t, ns, cp).Status.Datastore
 	if len(running.EtcdServers) == 0 || len(running.EtcdServers) != 1 {
 		t.Fatalf("a running Etcd left status.datastore %+v", running)
@@ -1611,6 +1612,7 @@ func TestDatastoreReadyIsQuorum(t *testing.T) {
 	if etcd := getEtcd(t, ns, cp); metav1.HasAnnotation(etcd.ObjectMeta, lodiav1alpha1.EtcdFormedAnnotation) {
 		t.Errorf("an etcd that never had a ready member is annotated %v", etcd.Annotations)
 	}
+	reconciled(t, ns, cp)
 
 	runStatefulSet(t, ns, cp, 1)
 	setEtcdStatus(t, ns, cp)
@@ -1966,6 +1968,7 @@ func TestHighAvailabilityOnAFormedEtcd(t *testing.T) {
 		setEtcdStatus(t, ns, cp, append(options, druidtest.Scale(scaling))...)
 	}
 	druid(1, 1, 1, "")
+	reconciled(t, ns, cp)
 	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "Etcd growing-etcd has quorum, 1 of 1 members ready")
 	highAvailability := func(ha lodiav1alpha1.HighAvailability) {
 		t.Helper()
@@ -2077,6 +2080,7 @@ func TestAddingHighAvailabilityWaitsForASettledEtcd(t *testing.T) {
 	waitEtcd(t, ns, cp, nil)
 	runStatefulSet(t, ns, cp, 1)
 	setEtcdStatus(t, ns, cp)
+	reconciled(t, ns, cp)
 	waitCondition(t, ns, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "has quorum, 1 of 1 members ready")
 
 	t.Run("the lone member restarting on the current spec holds it", func(t *testing.T) {
@@ -2095,9 +2099,14 @@ func TestAddingHighAvailabilityWaitsForASettledEtcd(t *testing.T) {
 		setStatefulSetStatus(t, ns, cp, nil)
 		expectMembers(t, ns, cp, 1, false)
 	})
+	t.Run("etcd-druid's annotation that is still there holds it", func(t *testing.T) {
+		waitEtcd(t, ns, cp, requestedAs("2/"+revision, true))
+		setEtcdStatus(t, ns, cp)
+		expectMembers(t, ns, cp, 1, false)
+	})
 	t.Run("a StatefulSet its controller has not observed holds it", func(t *testing.T) {
 		setStatefulSetStatus(t, ns, cp, func(s *appsv1.StatefulSetStatus) { s.ObservedGeneration-- })
-		setEtcdStatus(t, ns, cp)
+		answer(t, ns, cp)
 		expectMembers(t, ns, cp, 1, false)
 	})
 	t.Run("a settled etcd takes it", func(t *testing.T) {
