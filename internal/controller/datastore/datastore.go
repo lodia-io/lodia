@@ -33,6 +33,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/egress"
@@ -561,10 +562,14 @@ func (r *Part) applyEtcd(ctx context.Context, p *pass) error {
 	if requested == nil {
 		return err
 	}
-	if err != nil {
+	applied.Named, applied.Apart = p.etcd.RequestName(), true
+	switch {
+	case apistatus.Refused(err):
 		p.refused = errors.Join(p.refused, err)
-		applied.Named, applied.Apart = p.etcd.RequestName(), true
 		p.writes.Judge(applied, objectwrite.Result{Refused: err})
+	case err != nil:
+		// It conflicted: the next pass asks again, and a refusal stands until that has its answer.
+		p.writes.Judge(applied, objectwrite.Result{Failed: err})
 	}
 	p.etcd = requested
 	if !requested.Served() {
