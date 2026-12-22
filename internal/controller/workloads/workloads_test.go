@@ -1508,6 +1508,7 @@ func createWith(t *testing.T, annotations map[string]string, ns string, endpoint
 	if err := k8s.Create(t.Context(), cp); err != nil {
 		t.Fatal(err)
 	}
+	leftWhilePaused(t, cp)
 	return cp
 }
 
@@ -1874,6 +1875,11 @@ func changeSpec(t *testing.T, cp *lodiav1alpha1.ControlPlane, change func(*lodia
 		change(&fresh.Spec)
 		return k8s.Update(t.Context(), fresh)
 	})
+	leftWhilePaused(t, cp)
+}
+
+func leftWhilePaused(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
 	testenv.Eventually(t, func() error {
 		if fresh := get(t, cp); ptr.Deref(fresh.Spec.Paused, false) && !managerReads.leaves(fresh) {
 			return fmt.Errorf("the suite's manager has yet to say that the ControlPlane is paused at generation %d", fresh.Generation)
