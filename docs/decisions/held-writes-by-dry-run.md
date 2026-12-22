@@ -12,6 +12,7 @@ So they would not notice that a quota, a policy or a webhook no longer refuses a
 - A webhook that takes no dry run gives no verdict.
   That is `RefusedBeforeHold`: the release still comes, in the window and in a slot, since only the real write can tell.
 - No answer at all is no verdict: the refusal that was there stands.
+  A new process knows it from the condition alone, and keeps it there until the status turns.
 - The dry runs come after the last write of the pass.
   A webhook that hangs takes its time on each of them, in every pass, and must not hold up what is written.
 

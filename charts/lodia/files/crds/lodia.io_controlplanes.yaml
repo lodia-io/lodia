@@ -2137,8 +2137,7 @@ spec:
                     type: object
                   operatorRevision:
                     description: operatorRevision is the operator revision of that
-                      render, which the annotation lodia.io/operator-revision on its
-                      objects records.
+                      render.
                     maxLength: 128
                     minLength: 1
                     type: string

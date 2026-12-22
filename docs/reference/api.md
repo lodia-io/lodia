@@ -699,7 +699,7 @@ It can exist before the addons were ever applied in full, and has no version the
 | Field | Type | |
 | --- | --- | --- |
 | `version` | string | The Kubernetes version of that render. |
-| `operatorRevision` | string | The operator revision of that render, which the annotation lodia.io/operator-revision on its objects records. |
+| `operatorRevision` | string | The operator revision of that render. |
 | `endpoint` | [EndpointStatus](#endpointstatus) | The status.endpoint that the objects inside the tenant name, cluster-info and kube-proxy's kubeconfig among them; after a move it follows status.endpoint once they are written. |
 | `clientTrustReductionTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The last loss of client trust that the tenant's own copy of the client CAs, client-ca-file of kube-system/extension-apiserver-authentication, has taken over; a CredentialRotation of the client CA or of the request CA ends with it. |
 

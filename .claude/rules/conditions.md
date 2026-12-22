@@ -21,7 +21,7 @@ paths:
   A dry run refused is `Refused`, which holds every grant, and one that a webhook of the management cluster does not support (`apistatus.DryRunUnsupported`) is `RefusedBeforeHold`, which is granted in the window.
   A refusal that the pass meets itself, of a creation or of another owner's object, keeps its own reason and comes first.
 - `internal/objectwrite` keeps the last verdict on each object, by the write or the dry run, until the object is answered otherwise or rendered no more (`Pass.Refusals`).
-  A new process has none, so it leaves a refusal on record until it has a verdict on every object of that condition (`Found.Untold`).
+  A new process has none, so it leaves a refusal on record until it has a verdict on every object of that condition (`Found.Untold`), or until the count turns the status.
   The Datastore controller goes by the trial of the pass alone, and one without an answer writes no status.
 - Every wait of Tenant, held or not, keeps a condition that describes an earlier generation, as the second rule says, and an `AddonsApplied` that is `Refused`, `ObjectsControlledElsewhere` or `Applying`: a lost access undoes no observation, and a held pass writes True over a wait at the generation it names.
 - Every pass over a `ControlPlane` starts with the `Begin` of its controller's record, before it reads anything, and comes back after `consistency.Stale` while that says no; from then on it decides from its cached copy alone, its checks for a pause and a deletion included ([decision](../../docs/decisions/a-pass-starts-from-the-cache.md)).
