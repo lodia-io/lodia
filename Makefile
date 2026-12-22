@@ -6,7 +6,7 @@
 
 ENVTEST_K8S_VERSION ?= 1.38.0
 ENVTEST_OLDEST_K8S_VERSION ?= 1.35.0
-VERIFY_TESTS ?= test
+VERIFY_SKIP ?=
 E2E_CLUSTER ?= lodia-e2e-local
 E2E_DIR ?= $(CURDIR)/work/e2e/$(E2E_CLUSTER)
 E2E_LABEL = io.lodia.e2e.cluster
@@ -324,7 +324,7 @@ verify: ## the check that says a change is done
 	cd test/monitoring && go mod tidy -diff
 	for module in $(AUDIT_POLICY_MODULES); do (cd $$module && go mod tidy -diff) || exit 1; done
 	$(MAKE) --no-print-directory kube-api-linter
-	$(MAKE) --no-print-directory chart verify-release lint monitoring $(VERIFY_TESTS) restore-keys
+	$(MAKE) --no-print-directory $(filter-out $(VERIFY_SKIP),chart verify-release lint monitoring test-suites test-rest restore-keys)
 
 define e2e-needs
 @docker info > /dev/null 2>&1 || { echo "Docker is not installed or its daemon is not running: the suite starts containers and ko builds into the kind cluster through it"; exit 1; }
