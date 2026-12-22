@@ -25,7 +25,7 @@ Decided 2026-10-30.
   Over a Secret of PKI's that they read, `Reachable`, `ControllersLeading` and `AddonsApplied` do as well.
 - `CertificatesReady` is False, too, as soon as one Secret cannot be written.
 - **A refusal stands until the object is taken**, by a write or [a dry run](held-writes-by-dry-run.md), or is wanted no more.
-  A new process keeps the one that it finds until it has tried the object itself, or until the status turns.
+  A new process of the builder keeps the one that it finds until it has tried the object itself, or until the status turns.
 - **The builder computes `Ready` from the others**, and nothing in it waits for a node.
 
 ## Why
