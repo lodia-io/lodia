@@ -74,6 +74,9 @@ func TestAPassOverWhatAWholePassWroteMovesNothing(t *testing.T) {
 			edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Version = "v1.38.2" })
 			buildertest.TakeUp(t, k8s, cp)
 		}},
+		{"an edit that Tenant and Health have not taken up", func(t *testing.T) *lodiav1alpha1.ControlPlane { return ran(t) }, revisionA, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+			edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Version = "v1.38.2" })
+		}},
 		{"a Deployment that is gone", func(t *testing.T) *lodiav1alpha1.ControlPlane { return ran(t) }, revisionA, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			remove(t, cp, lodiav1alpha1.SchedulerComponent)
 		}},
