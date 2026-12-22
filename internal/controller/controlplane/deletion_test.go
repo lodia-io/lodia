@@ -5,6 +5,7 @@ package controlplane_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -31,12 +33,11 @@ import (
 
 const (
 	apiServersFirst = "the ControlPlane is being deleted: the API servers end first, within two minutes, and the Etcd goes after them"
-	membersClaim    = "dev-etcd-dev-etcd-0"
 
 	scale        = "patch Deployment dev-kube-apiserver"
 	balancer     = "delete Service dev-kube-apiserver"
 	konnectivity = "delete Service dev-konnectivity"
-	label        = "patch PersistentVolumeClaim " + membersClaim
+	label        = "patch PersistentVolumeClaim dev-etcd-dev-etcd-0"
 	statusWrite  = "patch status of ControlPlane dev"
 )
 
@@ -108,10 +109,14 @@ func TestTheEtcdOfADeletedTenantGoesOnceNoAPIServerNeedsIt(t *testing.T) {
 
 func TestTheFirstPassThatActsOnADeletionDoesAllThatWaitsForNothing(t *testing.T) {
 	onNodePorts := func(*lodiav1alpha1.ControlPlaneSpec) {}
+	highlyAvailable := func(spec *lodiav1alpha1.ControlPlaneSpec) {
+		balanced(spec)
+		spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
+	}
 	all := []string{scale, balancer, konnectivity, label, statusWrite}
 	for _, row := range []struct {
 		name          string
-		endpoint      func(*lodiav1alpha1.ControlPlaneSpec)
+		spec          func(*lodiav1alpha1.ControlPlaneSpec)
 		foreign       bool
 		unanswered    string
 		first, second []string
@@ -120,13 +125,17 @@ func TestTheFirstPassThatActsOnADeletionDoesAllThatWaitsForNothing(t *testing.T)
 		{"on node ports", onNodePorts, false, "", []string{scale, label, statusWrite}, nil},
 		{"the scale gets no answer", balanced, false, scale, all, []string{scale}},
 		{"a Service gets no answer", balanced, false, balancer, all, []string{balancer}},
-		{"a label gets no answer", balanced, false, label, all, []string{label}},
+		{"the first label of three gets no answer", highlyAvailable, false, label, []string{
+			scale, balancer, konnectivity, label, "patch PersistentVolumeClaim dev-etcd-dev-etcd-1", "patch PersistentVolumeClaim dev-etcd-dev-etcd-2", statusWrite,
+		}, []string{label}},
 		{"the Deployment and the Services are another owner's", balanced, true, "", []string{label, "delete Etcd dev-etcd", statusWrite}, []string{"patch ControlPlane dev"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			cp := ran(t, row.endpoint)
-			if err := k8s.Create(t.Context(), memberClaim(cp)); err != nil {
-				t.Fatal(err)
+			cp := ran(t, row.spec)
+			for ordinal := range etcdOf(t, cp).Spec.Replicas {
+				if err := k8s.Create(t.Context(), memberClaim(cp, ordinal)); err != nil {
+					t.Fatal(err)
+				}
 			}
 			services := &corev1.ServiceList{}
 			if err := k8s.List(t.Context(), services, client.InNamespace(cp.Namespace)); err != nil {
@@ -165,6 +174,137 @@ func TestTheFirstPassThatActsOnADeletionDoesAllThatWaitsForNothing(t *testing.T)
 				}
 			}
 		})
+	}
+}
+
+func TestAServiceThatHangsInADeletionLeavesTheEtcdsPartItsTime(t *testing.T) {
+	cp := ran(t, balanced)
+	if err := k8s.Create(t.Context(), memberClaim(cp, 0)); err != nil {
+		t.Fatal(err)
+	}
+	var services, claims time.Time
+	b := operatorAt(interceptor.NewClient(k8s, interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if _, ok := obj.(*corev1.Service); ok {
+				services, _ = ctx.Deadline()
+				return context.DeadlineExceeded
+			}
+			return c.Delete(ctx, obj, opts...)
+		},
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if _, ok := obj.(*corev1.PersistentVolumeClaim); ok {
+				claims, _ = ctx.Deadline()
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	}), revisionA)
+	doom(t, b, cp)
+	if _, err := pass(t.Context(), b, cp); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("the pass returned %v, want the Services' deadline", err)
+	}
+	if services.IsZero() || !claims.After(services) {
+		t.Errorf("the Services had time until %s and the claims until %s, want the etcd's part a deadline of its own", services, claims)
+	}
+}
+
+func TestAStatefulSetThatCannotBeReadKeepsTheEtcdOfRunningAPIServersAndItsCounts(t *testing.T) {
+	cp := ran(t)
+	b, _ := operatorWithClock(interceptor.NewClient(k8s, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*appsv1.StatefulSet); ok {
+				return apierrors.NewServiceUnavailable("injected")
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	}))
+	b.Reader = b.Client
+	buildertest.Drive(b)
+	doom(t, operatorAt(k8s, revisionA), cp)
+	counted := get(t, cp).Status.Datastore
+	if counted.ReadyReplicas == nil || *counted.ReadyReplicas != 1 {
+		t.Fatalf("status.datastore is %+v, want one ready member", counted)
+	}
+	if _, err := pass(t.Context(), b, cp); !apierrors.IsServiceUnavailable(err) {
+		t.Errorf("the pass returned %v, want the injected error", err)
+	}
+	if etcdOf(t, cp) == nil {
+		t.Error("the Etcd went while an API server runs and nobody knows whether a member is ready")
+	}
+	if after := get(t, cp).Status.Datastore; !equality.Semantic.DeepEqual(after, counted) {
+		t.Errorf("status.datastore is %+v, want what it was before, %+v", after, counted)
+	}
+}
+
+func TestAPassOverAnEtcdThatSomebodyElseDeletedNeitherWaitsForTheAPIServersNorDeletesItAgain(t *testing.T) {
+	cp := ran(t)
+	holdEtcd(t, cp)
+	requests := &testenv.Requests{}
+	b, _ := operatorWithClock(requests.Writes(k8s))
+	doom(t, b, cp)
+	if err := k8s.Delete(t.Context(), etcdOf(t, cp)); err != nil {
+		t.Fatal(err)
+	}
+	requests.Take()
+	for _, want := range [][]string{{scale, statusWrite}, nil} {
+		if result, err := pass(t.Context(), b, cp); err != nil || result.RequeueAfter != 0 {
+			t.Errorf("the pass returned %+v, %v, want no time: the end of the Etcd brings the next one", result, err)
+		}
+		if sent := requests.Take(); !slices.Equal(sent, want) {
+			t.Errorf("the pass sent %q, want %q", sent, want)
+		}
+	}
+	const goes = "the ControlPlane is being deleted: the Etcd goes, then its snapshots and its claims as the class says"
+	if c := condition(t, cp, lodiav1alpha1.ConditionDatastoreReady); c.Reason != lodiav1alpha1.ReasonDeleting || c.Message != goes {
+		t.Errorf("DatastoreReady is %+v, want Deleting: %s", c, goes)
+	}
+}
+
+func TestADeletionFromAStaleCacheLeavesTheAPIServerAndTheServicesOfTheNextTenantAlone(t *testing.T) {
+	const next = "11111111-2222-3333-4444-555555555555"
+	cp := ran(t, balanced)
+	madeAnew := func(ctx context.Context, object client.Object) error {
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(object), object); err != nil {
+			return err
+		}
+		if err := k8s.Delete(ctx, object); err != nil {
+			return err
+		}
+		owners := object.GetOwnerReferences()
+		owners[0].UID = next
+		object.SetOwnerReferences(owners)
+		object.SetResourceVersion("")
+		return k8s.Create(ctx, object)
+	}
+	b := operatorAt(interceptor.NewClient(k8s, interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if d, ok := obj.(*appsv1.Deployment); ok {
+				if err := madeAnew(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: d.Namespace, Name: d.Name}}); err != nil {
+					return err
+				}
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if service, ok := obj.(*corev1.Service); ok {
+				if err := madeAnew(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: service.Namespace, Name: service.Name}}); err != nil {
+					return err
+				}
+			}
+			return c.Delete(ctx, obj, opts...)
+		},
+	}), revisionA)
+	doom(t, b, cp)
+	if _, err := pass(t.Context(), b, cp); !apierrors.IsConflict(err) {
+		t.Errorf("the pass returned %v, want a conflict", err)
+	}
+	if d := deployment(t, cp, lodiav1alpha1.APIServerComponent); d == nil || d.OwnerReferences[0].UID != next || *d.Spec.Replicas != 1 {
+		t.Errorf("the API server's Deployment is %+v, want the next tenant's with its one replica", d)
+	}
+	for _, name := range []string{"dev-kube-apiserver", "dev-konnectivity"} {
+		service := &corev1.Service{}
+		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: name}, service); err != nil || service.OwnerReferences[0].UID != next {
+			t.Errorf("Service %s is %+v, %v, want the next tenant's", name, service.ObjectMeta, err)
+		}
 	}
 }
 
@@ -250,7 +390,7 @@ func TestAClaimMadeDuringADeletionIsLabelled(t *testing.T) {
 			b, _ := operatorWithClock(k8s)
 			doom(t, b, cp)
 			mustPass(t, b, cp)
-			claim := memberClaim(cp)
+			claim := memberClaim(cp, 0)
 			if err := k8s.Create(t.Context(), claim); err != nil {
 				t.Fatal(err)
 			}
@@ -374,9 +514,9 @@ func doom(t *testing.T, b *controlplane.Reconciler, cp *lodiav1alpha1.ControlPla
 	buildertest.Decide(t, b, cp)
 }
 
-func memberClaim(cp *lodiav1alpha1.ControlPlane) *corev1.PersistentVolumeClaim {
+func memberClaim(cp *lodiav1alpha1.ControlPlane, ordinal int32) *corev1.PersistentVolumeClaim {
 	return &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{Name: membersClaim, Namespace: cp.Namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("dev-etcd-dev-etcd-%d", ordinal), Namespace: cp.Namespace},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 			Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}},
