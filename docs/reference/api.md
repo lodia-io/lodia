@@ -561,12 +561,13 @@ ControlPlaneStatus is what Lodia observed and did.
 
 | Field | Type | |
 | --- | --- | --- |
-| `conditions` | list of [Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) | Each written by the one controller that owns its type, and Progressing and Ready by Lifecycle. |
+| `conditions` | list of [Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#condition-v1-meta) | Each written by the one controller that owns its type, and Progressing and Ready by the builder. |
 | `observedGeneration` | integer | The newest generation every readiness condition has been reported for. |
-| `target` | [Target](#target) | What Lifecycle rolls now. |
+| `target` | [Target](#target) | What Lodia rolls now. |
+| `operatorRevision` | string | Target.operatorRevision once every part of the control plane has run it whole; absent from the grant of another revision until then. |
 | `kubernetes` | [KubernetesStatus](#kubernetesstatus) | The version every component runs and the upgrade in progress. |
 | `rehearsal` | [RehearsalStatus](#rehearsalstatus) | The minor step the condition Rehearsed is about. |
-| `components` | [ComponentsStatus](#componentsstatus) | The rollouts of the API server, the controller manager and the scheduler, and the endpoint the API server is rendered for. |
+| `components` | [ComponentsStatus](#componentsstatus) | The rollouts of the API server, the controller manager and the scheduler. |
 | `serviceAccount` | [ServiceAccountStatus](#serviceaccountstatus) | The ServiceAccount issuers the API server accepts. |
 | `addons` | [AddonsStatus](#addonsstatus) | What Tenant last applied in full inside the tenant, the endpoint the tenant is rendered for, and the client trust it has lost. |
 | `endpoint` | [EndpointStatus](#endpointstatus) | Where the control plane is reachable. |
@@ -581,13 +582,13 @@ ControlPlaneStatus is what Lodia observed and did.
 
 ### Target
 
-Target is the state Lifecycle rolls towards now.
+Target is the state Lodia rolls towards now.
 
 | Field | Type | |
 | --- | --- | --- |
 | `version` | string | The Kubernetes version the API server rolls to now: one minor at a time towards spec.version, and with maintenance.autoUpdate.kubernetesVersion the newest patch of that minor, moved in the window. |
 | `operatorRevision` | string | The operator revision this tenant may be rendered with: the operator's build version and a digest of its rendering configuration, compared for equality only. |
-| `datastoreClass` | [DatastoreClassGeneration](#datastoreclassgeneration) | The UID and generation of the DatastoreClass that status.datastore.classRef names which the Etcd may run: an edit of the class, or a class created again under its name, reaches the Etcd once Lifecycle grants it, in the window. |
+| `datastoreClass` | [DatastoreClassGeneration](#datastoreclassgeneration) | The UID and generation of the DatastoreClass that status.datastore.classRef names which the Etcd may run: an edit of the class, or a class created again under its name, reaches the Etcd once it is granted, in the window. |
 | `scheduleTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When a change Lodia initiates may roll: while it waits for the window, the window's next start; while it waits for a slot of the fleet, when it became eligible, in its window and Ready, which orders the queue. |
 
 ### DatastoreClassGeneration
@@ -640,49 +641,26 @@ RehearsalStatus names the minor step a rehearsal ran for.
 
 ### ComponentsStatus
 
-ComponentsStatus is the rollout of each control plane component, and the endpoint the API server is rendered for.
+ComponentsStatus is the rollout of each control plane component.
 
 | Field | Type | |
 | --- | --- | --- |
-| `apiServer` | [APIServerStatus](#apiserverstatus) | The rollout of the API server and the endpoint the granted operator revision has rendered it for. |
+| `apiServer` | [APIServerStatus](#apiserverstatus) | The rollout of the API server. |
 | `controllerManager` | [ComponentStatus](#componentstatus) | The rollout of the controller manager. |
 | `scheduler` | [ComponentStatus](#componentstatus) | The rollout of the scheduler. |
 
 ### APIServerStatus
 
-APIServerStatus is the API server's rollout and the endpoint the granted operator revision has rendered it for.
+APIServerStatus is the API server's rollout and the client trust it has lost.
 
 | Field | Type | |
 | --- | --- | --- |
 | `desiredReplicas` **required** | integer | How many the spec asks for. At least 0. |
 | `readyReplicas` **required** | integer | readyReplicas never exceeds desiredReplicas. At least 0. |
 | `updatedReplicas` | integer | updatedReplicas run the current spec and are available, where a Deployment's counts every replica of the current spec; absent until the controllers that roll them out have taken up the last change. At least 0. |
-| `version` | string | The Kubernetes version of that render. |
-| `operatorRevision` | string | The operator revision of that render, which the annotation lodia.io/operator-revision on its objects records. |
+| `version` | string | The Kubernetes version that every replica of the component last ran. |
 | `memberRestoreDetectionTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The memberRestore.detectionTime that every replica of the component has restarted for. |
-| `endpoint` | [EndpointStatus](#endpointstatus) | The status.endpoint the API server runs with, in nodePort mode alone; after a move it follows status.endpoint once the API server is rendered for it. |
 | `clientTrustReductionTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The last loss of client trust that every replica of the API server has rolled for, such as the old client CA's leaving at the end of a CredentialRotation. |
-
-### EndpointStatus
-
-EndpointStatus is where the control plane is reachable from outside the management cluster and from the tenant's pods.
-Workloads writes it whole once the API server's and konnectivity's public addresses exist; until then it is absent.
-
-| Field | Type | |
-| --- | --- | --- |
-| `apiServer` **required** | [HostPort](#hostport) | The API server's public endpoint. |
-| `konnectivity` **required** | [HostPort](#hostport) | Where konnectivity agents reach the konnectivity server. |
-| `inCluster` **required** | [HostPort](#hostport) | Where the tenant's pods reach the API server: the endpoint of its kubernetes Service, which Tenant writes. |
-| `tunnel` | [HostPort](#hostport) | Where apiserver-proxy reaches the API server for the tenant's pods; in gateway mode only. |
-
-### HostPort
-
-HostPort is a host and a port.
-
-| Field | Type | |
-| --- | --- | --- |
-| `host` **required** | string | An IP address, an IPv6 one without brackets, or a lowercase DNS name: labels of at most 63 characters, and not digits and dots alone. |
-| `port` **required** | integer | A TCP port. At least 1. At most 65535. |
 
 ### ComponentStatus
 
@@ -693,8 +671,7 @@ ComponentStatus counts one component's replicas, those its Deployment asks for, 
 | `desiredReplicas` **required** | integer | How many the spec asks for. At least 0. |
 | `readyReplicas` **required** | integer | readyReplicas never exceeds desiredReplicas. At least 0. |
 | `updatedReplicas` | integer | updatedReplicas run the current spec and are available, where a Deployment's counts every replica of the current spec; absent until the controllers that roll them out have taken up the last change. At least 0. |
-| `version` | string | The Kubernetes version of that render. |
-| `operatorRevision` | string | The operator revision of that render, which the annotation lodia.io/operator-revision on its objects records. |
+| `version` | string | The Kubernetes version that every replica of the component last ran. |
 | `memberRestoreDetectionTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The memberRestore.detectionTime that every replica of the component has restarted for. |
 
 ### ServiceAccountStatus
@@ -712,7 +689,7 @@ ServiceAccountIssuer is a ServiceAccount issuer the API server accepts.
 | Field | Type | |
 | --- | --- | --- |
 | `url` **required** | string | The issuer, the iss claim of the tokens it signs. |
-| `stoppedSigningTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When Workloads found that no replica of the API server signs with url any more; absent on the issuer that signs and on one a change brings in. |
+| `stoppedSigningTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When Lodia found that no replica of the API server signs with url any more; absent on the issuer that signs and on one a change brings in. |
 
 ### AddonsStatus
 
@@ -722,9 +699,30 @@ It can exist before the addons were ever applied in full, and has no version the
 | Field | Type | |
 | --- | --- | --- |
 | `version` | string | The Kubernetes version of that render. |
-| `operatorRevision` | string | The operator revision of that render, which the annotation lodia.io/operator-revision on its objects records. |
+| `operatorRevision` | string | The operator revision of that render. |
 | `endpoint` | [EndpointStatus](#endpointstatus) | The status.endpoint that the objects inside the tenant name, cluster-info and kube-proxy's kubeconfig among them; after a move it follows status.endpoint once they are written. |
 | `clientTrustReductionTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | The last loss of client trust that the tenant's own copy of the client CAs, client-ca-file of kube-system/extension-apiserver-authentication, has taken over; a CredentialRotation of the client CA or of the request CA ends with it. |
+
+### EndpointStatus
+
+EndpointStatus is where the control plane is reachable from outside the management cluster and from the tenant's pods.
+It is written whole once the API server's and konnectivity's public addresses exist; until then it is absent.
+
+| Field | Type | |
+| --- | --- | --- |
+| `apiServer` **required** | [HostPort](#hostport) | The API server's public endpoint. |
+| `konnectivity` **required** | [HostPort](#hostport) | Where konnectivity agents reach the konnectivity server. |
+| `inCluster` **required** | [HostPort](#hostport) | Where the tenant's pods reach the API server: the endpoint of its kubernetes Service, which Tenant writes. |
+| `tunnel` | [HostPort](#hostport) | Where apiserver-proxy reaches the API server for the tenant's pods; in gateway mode only. |
+
+### HostPort
+
+HostPort is a host and a port.
+
+| Field | Type | |
+| --- | --- | --- |
+| `host` **required** | string | An IP address, an IPv6 one without brackets, or a lowercase DNS name: labels of at most 63 characters, and not digits and dots alone. |
+| `port` **required** | integer | A TCP port. At least 1. At most 65535. |
 
 ### DatastoreStatus
 
@@ -841,9 +839,9 @@ MaintenanceStatus is the maintenance Lodia was asked for and did.
 
 | Field | Type | |
 | --- | --- | --- |
-| `lastHandled` | string | The value of the annotation lodia.io/maintain-requested-at that Lifecycle acted on last; a value longer than this field holds is not handled. |
-| `settlingStartTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When Lifecycle first found the change it started in the tenant's slot of the fleet no longer rolling; the slot is kept for a settling time after it. |
-| `slotAcquireTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When the change Lifecycle started took a slot of the fleet: the tenant holds the slot while this is present, until the change settles or the ControlPlane is deleted. |
+| `lastHandled` | string | The value of the annotation lodia.io/maintain-requested-at that Lodia acted on last; a value longer than this field holds is not handled. |
+| `settlingStartTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When Lodia first found the change it started in the tenant's slot of the fleet no longer rolling; the slot is kept for a settling time after it. |
+| `slotAcquireTime` | [Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#time-v1-meta) | When the change Lodia started took a slot of the fleet: the tenant holds the slot while this is present, until the change settles or the ControlPlane is deleted. |
 
 ## DatastoreClass
 

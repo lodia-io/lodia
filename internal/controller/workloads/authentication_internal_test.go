@@ -5,7 +5,6 @@ package workloads
 
 import (
 	"bytes"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,12 +12,10 @@ import (
 	"testing"
 	"time"
 
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/yaml"
@@ -94,12 +91,12 @@ func TestTheRestartHashIsTheSameWhateverTheJWTAuthenticators(t *testing.T) {
 			t.Errorf("with %d JWT authenticators the restart hashes are %v, want %s, %s and %s", len(jwt), got, anonymousAPIServerHash, anonymousControllerManagerHash, anonymousSchedulerHash)
 		}
 		if authn := written[1].Data[authenticationFile]; (len(jwt) == 0) != (authn == anonymousAuthentication) {
-			t.Errorf("with %d JWT authenticators Workloads writes\n%s", len(jwt), authn)
+			t.Errorf("with %d JWT authenticators Lodia writes\n%s", len(jwt), authn)
 		}
 	}
 	cp.Spec.APIServer = nil
 	if written, _, err := configMaps(cp); err != nil || written[1].Data[authenticationFile] != anonymousAuthentication {
-		t.Errorf("without apiServer Workloads writes %v, %v", written, err)
+		t.Errorf("without apiServer Lodia writes %v, %v", written, err)
 	}
 }
 
@@ -112,7 +109,7 @@ func TestAJWTAuthenticatorOnControlplaneIsRenderedWithoutATypeAndEveryOtherOnClu
 	}
 	authn := decodeAuthentication(t, written[1])
 	if len(authn.JWT) != 3 {
-		t.Fatalf("Workloads renders %d JWT authenticators, want the spec's 3", len(authn.JWT))
+		t.Fatalf("Lodia renders %d JWT authenticators, want the spec's 3", len(authn.JWT))
 	}
 	for i, want := range []apiserverv1.EgressSelectorType{apiserverv1.EgressSelectorCluster, apiserverv1.EgressSelectorCluster, ""} {
 		if got := authn.JWT[i].Issuer.EgressSelectorType; got != want {
@@ -161,82 +158,6 @@ func equalAnonymous(a, b *apiserverv1.AnonymousAuthConfig) bool {
 	return a != nil && b != nil && a.Enabled == b.Enabled && slices.Equal(a.Conditions, b.Conditions)
 }
 
-func TestAnInvalidConfigurationComesBeforeEveryTrueReasonAndAfterTheFalseOnes(t *testing.T) {
-	const refused = "the authentication configuration of spec.apiServer.authentication is not written: kube-apiserver 1.37 refuses it: jwt[0].userValidationRules[0].expression: Invalid value: \"'; the authentication configuration of spec.apiServer.authentication is not written: ' == user.username\""
-	ready := func(d *appsv1.Deployment) { d.Status.ReadyReplicas = 1 }
-	stalled := func(d *appsv1.Deployment) {
-		d.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: timedOutReason}}
-	}
-	for _, c := range []struct {
-		name      string
-		apiServer []func(*appsv1.Deployment)
-		status    metav1.ConditionStatus
-		reason    string
-	}{
-		{"every component ready", []func(*appsv1.Deployment){ready}, metav1.ConditionTrue, lodiav1alpha1.ReasonAuthenticationInvalid},
-		{"a rollout past its deadline that still serves", []func(*appsv1.Deployment){ready, stalled}, metav1.ConditionTrue, lodiav1alpha1.ReasonAuthenticationInvalid},
-		{"a rollout past its deadline with no ready replica", []func(*appsv1.Deployment){stalled}, metav1.ConditionFalse, lodiav1alpha1.ReasonProgressDeadlineExceeded},
-		{"no ready replica", nil, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			var deployments []*appsv1.Deployment
-			for _, component := range components {
-				d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: component, Generation: 2, Labels: map[string]string{lodiav1alpha1.ComponentLabel: component}}}
-				d.Status.ObservedGeneration = 2
-				ready(d)
-				if component == apiServer {
-					d.Status.ReadyReplicas = 0
-					for _, change := range c.apiServer {
-						change(d)
-					}
-				}
-				deployments = append(deployments, d)
-			}
-			count := availability(deployments, "", false, nil)
-			for _, refusal := range []string{refused, refused + servesNone, refused + servesLast} {
-				for _, served := range []string{servesLast, servesNone} {
-					got := authenticated(count, refusal+served)
-					if got.Status != c.status || got.Reason != c.reason {
-						t.Errorf("APIServerReady is %s %s %q, want %s %s", got.Status, got.Reason, got.Message, c.status, c.reason)
-					}
-					if got.Message != count.Message+"; "+refusal+served {
-						t.Errorf("APIServerReady %s says %q, want its count's message and the refusal", got.Reason, got.Message)
-					}
-				}
-			}
-			valid := authenticated(count, "")
-			if valid.Reason == lodiav1alpha1.ReasonAuthenticationInvalid || valid.Message != count.Message {
-				t.Errorf("a valid configuration gives %s %q", valid.Reason, valid.Message)
-			}
-		})
-	}
-}
-
-func TestAControlPlaneGoneTakesItsValidationAlong(t *testing.T) {
-	scheme := runtime.NewScheme()
-	if err := lodiav1alpha1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	r := &Reconciler{Client: fake.NewClientBuilder().WithScheme(scheme).Build()}
-	gone := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a"}}
-	kept := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-b"}}
-	written, _, err := configMaps(gone)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, cp := range []*lodiav1alpha1.ControlPlane{gone, kept} {
-		if err := r.validate(cp, written[1].Data[authenticationFile], []string{"https://203.0.113.10"}, written[0].Data[egressFile]); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(gone)}); err != nil {
-		t.Fatal(err)
-	}
-	if _, found := r.validations[client.ObjectKeyFromObject(gone)]; found || len(r.validations) != 1 {
-		t.Errorf("after a pass that finds no ControlPlane team-a/dev Workloads keeps the validations of %v", slices.Collect(maps.Keys(r.validations)))
-	}
-}
-
 func TestARefusedPassKeepsOnlyThisControlPlanesFileThatLoadsAndSaysWhatTheAPIServerServes(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
@@ -270,10 +191,10 @@ func TestARefusedPassKeepsOnlyThisControlPlanesFileThatLoadsAndSaysWhatTheAPISer
 	}
 	escaped := strings.Replace(strings.ReplaceAll(string(compact), "https://", `https:\/\/`), `"message":"`, `"message":"\ud83d\ude00 `, 1)
 	for _, c := range []struct {
-		name         string
-		stored       []client.Object
-		kept         bool
-		served, held string
+		name              string
+		stored            []client.Object
+		kept              bool
+		served, unwritten string
 	}{
 		{"none stored", nil, false, servesNone, servesNone},
 		{"a predecessor's orphan", []client.Object{stored(valid[1].Data[authenticationFile])}, false, servesNone, ""},
@@ -286,33 +207,24 @@ func TestARefusedPassKeepsOnlyThisControlPlanesFileThatLoadsAndSaysWhatTheAPISer
 		{"this ControlPlane's in JSON with escapes go-yaml lacks", []client.Object{stored(escaped, own)}, true, servesLast, servesLast},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			for _, revision := range []string{"", "held"} {
-				fake := fake.NewClientBuilder().WithScheme(scheme).WithObjects(c.stored...).Build()
-				r := &Reconciler{Client: fake, Reader: fake, Revision: revision}
-				refusal, err := r.refusal(cp, plan.checked, config)
+			for writes, served := range map[bool]string{true: c.served, false: c.unwritten} {
+				p := &Parts{Reader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(c.stored...).Build()}
+				files, err := p.files(t.Context(), cp, plan, &Memory{}, writes)
 				if err != nil {
 					t.Fatal(err)
 				}
-				written, served, err := r.validated(t.Context(), cp, plan, refusal, nil, config, hashed)
-				if err != nil {
-					t.Fatal(err)
-				}
-				want := c.served
-				if r.held(cp) {
-					want = c.held
-				}
-				if refusal != refused || served != want {
-					t.Errorf("a pass held %v says\n%s%s\nwant\n%s%s", r.held(cp), refusal, served, refused, want)
+				if files.refused != refused+served {
+					t.Errorf("a pass that writes %t says\n%s\nwant\n%s%s", writes, files.refused, refused, served)
 				}
 				var names []string
-				for _, w := range written {
+				for _, w := range files.written {
 					names = append(names, w.Name)
 				}
 				switch {
 				case c.kept && !slices.Equal(names, []string{"dev-egress-selector", "dev-scheduler-config"}):
-					t.Errorf("Workloads writes %v, want every ConfigMap but the authentication configuration", names)
-				case !c.kept && (!slices.Equal(names, []string{"dev-egress-selector", "dev-authentication-config", "dev-scheduler-config"}) || written[1].Data[authenticationFile] != anonymousAuthentication):
-					t.Errorf("Workloads writes %v, want every ConfigMap, the authentication configuration without JWT authenticators", written)
+					t.Errorf("the pass writes %v, want every ConfigMap but the authentication configuration", names)
+				case !c.kept && (!slices.Equal(names, []string{"dev-egress-selector", "dev-authentication-config", "dev-scheduler-config"}) || files.written[1].Data[authenticationFile] != anonymousAuthentication):
+					t.Errorf("the pass writes %v, want every ConfigMap, the authentication configuration without JWT authenticators", files.written)
 				}
 			}
 		})

@@ -7,7 +7,7 @@ Decided 2026-12-10.
 When PKI takes a certificate that still counts out of `<cp>-client-ca`, three things happen, in this order:
 
 1. The write that takes it out also puts its time on that Secret, as the annotation `lodia.io/client-trust-reduction-time`.
-2. Workloads copies that time into the API server's pod template, which restarts every replica: at once, [outside the window](upgrades-and-maintenance-windows.md), and also on a tenant that waits for a release.
+2. [The builder](one-controller-builds-a-control-plane.md) copies that time into the API server's pod template, which restarts every replica: at once, [outside the window](upgrades-and-maintenance-windows.md), and also on a tenant that waits for a release.
    It comes later while `CertificatesReady` or `DatastoreReady` is not True, or the waiting release does not run the tenant's version.
    Another owner delays it only by keeping a Service, the API server's Deployment or a file that this one mounts.
 3. Once no older pod is left and five minutes have passed since that time, Tenant writes the bundle into the tenant's copy of it.

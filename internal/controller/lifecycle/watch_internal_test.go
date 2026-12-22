@@ -36,7 +36,7 @@ func TestAClassMapsToTheControlPlanesWhoseEtcdRunsIt(t *testing.T) {
 		tenant("names-it-with-no-etcd", "shared", ""),
 		tenant("runs-another", "other", "other"),
 	).Build()
-	r := &Reconciler{Client: c}
+	r := &Decider{Client: c}
 	var got []string
 	for _, request := range r.controlPlanesOn(t.Context(), &lodiav1alpha1.DatastoreClass{ObjectMeta: metav1.ObjectMeta{Name: "shared"}}) {
 		got = append(got, request.Namespace)

@@ -2137,8 +2137,7 @@ spec:
                     type: object
                   operatorRevision:
                     description: operatorRevision is the operator revision of that
-                      render, which the annotation lodia.io/operator-revision on its
-                      objects records.
+                      render.
                     maxLength: 128
                     minLength: 1
                     type: string
@@ -2156,12 +2155,10 @@ spec:
                 type: string
               components:
                 description: components are the rollouts of the API server, the controller
-                  manager and the scheduler, and the endpoint the API server is rendered
-                  for.
+                  manager and the scheduler.
                 properties:
                   apiServer:
-                    description: apiServer is the rollout of the API server and the
-                      endpoint the granted operator revision has rendered it for.
+                    description: apiServer is the rollout of the API server.
                     properties:
                       clientTrustReductionTime:
                         description: clientTrustReductionTime is the last loss of
@@ -2175,134 +2172,10 @@ spec:
                         format: int32
                         minimum: 0
                         type: integer
-                      endpoint:
-                        description: endpoint is the status.endpoint the API server
-                          runs with, in nodePort mode alone; after a move it follows
-                          status.endpoint once the API server is rendered for it.
-                        properties:
-                          apiServer:
-                            description: apiServer is the API server's public endpoint.
-                            properties:
-                              host:
-                                description: 'host is an IP address, an IPv6 one without
-                                  brackets, or a lowercase DNS name: labels of at
-                                  most 63 characters, and not digits and dots alone.'
-                                maxLength: 253
-                                minLength: 1
-                                type: string
-                                x-kubernetes-validations:
-                                - message: must be an IP address or a lowercase DNS
-                                    name
-                                  rule: isIP(self) || self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
-                                    && !self.matches('^[0-9.]+$')
-                              port:
-                                description: port is a TCP port.
-                                format: int32
-                                maximum: 65535
-                                minimum: 1
-                                type: integer
-                            required:
-                            - host
-                            - port
-                            type: object
-                          inCluster:
-                            description: 'inCluster is where the tenant''s pods reach
-                              the API server: the endpoint of its kubernetes Service,
-                              which Tenant writes.'
-                            properties:
-                              host:
-                                description: 'host is an IP address, an IPv6 one without
-                                  brackets, or a lowercase DNS name: labels of at
-                                  most 63 characters, and not digits and dots alone.'
-                                maxLength: 253
-                                minLength: 1
-                                type: string
-                                x-kubernetes-validations:
-                                - message: must be an IP address or a lowercase DNS
-                                    name
-                                  rule: isIP(self) || self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
-                                    && !self.matches('^[0-9.]+$')
-                              port:
-                                description: port is a TCP port.
-                                format: int32
-                                maximum: 65535
-                                minimum: 1
-                                type: integer
-                            required:
-                            - host
-                            - port
-                            type: object
-                            x-kubernetes-validations:
-                            - message: must be an IP address
-                              rule: isIP(self.host)
-                          konnectivity:
-                            description: konnectivity is where konnectivity agents
-                              reach the konnectivity server.
-                            properties:
-                              host:
-                                description: 'host is an IP address, an IPv6 one without
-                                  brackets, or a lowercase DNS name: labels of at
-                                  most 63 characters, and not digits and dots alone.'
-                                maxLength: 253
-                                minLength: 1
-                                type: string
-                                x-kubernetes-validations:
-                                - message: must be an IP address or a lowercase DNS
-                                    name
-                                  rule: isIP(self) || self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
-                                    && !self.matches('^[0-9.]+$')
-                              port:
-                                description: port is a TCP port.
-                                format: int32
-                                maximum: 65535
-                                minimum: 1
-                                type: integer
-                            required:
-                            - host
-                            - port
-                            type: object
-                          tunnel:
-                            description: tunnel is where apiserver-proxy reaches the
-                              API server for the tenant's pods; in gateway mode only.
-                            properties:
-                              host:
-                                description: 'host is an IP address, an IPv6 one without
-                                  brackets, or a lowercase DNS name: labels of at
-                                  most 63 characters, and not digits and dots alone.'
-                                maxLength: 253
-                                minLength: 1
-                                type: string
-                                x-kubernetes-validations:
-                                - message: must be an IP address or a lowercase DNS
-                                    name
-                                  rule: isIP(self) || self.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$')
-                                    && !self.matches('^[0-9.]+$')
-                              port:
-                                description: port is a TCP port.
-                                format: int32
-                                maximum: 65535
-                                minimum: 1
-                                type: integer
-                            required:
-                            - host
-                            - port
-                            type: object
-                        required:
-                        - apiServer
-                        - inCluster
-                        - konnectivity
-                        type: object
                       memberRestoreDetectionTime:
                         description: memberRestoreDetectionTime is the memberRestore.detectionTime
                           that every replica of the component has restarted for.
                         format: date-time
-                        type: string
-                      operatorRevision:
-                        description: operatorRevision is the operator revision of
-                          that render, which the annotation lodia.io/operator-revision
-                          on its objects records.
-                        maxLength: 128
-                        minLength: 1
                         type: string
                       readyReplicas:
                         description: readyReplicas never exceeds desiredReplicas.
@@ -2318,7 +2191,8 @@ spec:
                         minimum: 0
                         type: integer
                       version:
-                        description: version is the Kubernetes version of that render.
+                        description: version is the Kubernetes version that every
+                          replica of the component last ran.
                         maxLength: 16
                         minLength: 1
                         type: string
@@ -2340,13 +2214,6 @@ spec:
                           that every replica of the component has restarted for.
                         format: date-time
                         type: string
-                      operatorRevision:
-                        description: operatorRevision is the operator revision of
-                          that render, which the annotation lodia.io/operator-revision
-                          on its objects records.
-                        maxLength: 128
-                        minLength: 1
-                        type: string
                       readyReplicas:
                         description: readyReplicas never exceeds desiredReplicas.
                         format: int32
@@ -2361,7 +2228,8 @@ spec:
                         minimum: 0
                         type: integer
                       version:
-                        description: version is the Kubernetes version of that render.
+                        description: version is the Kubernetes version that every
+                          replica of the component last ran.
                         maxLength: 16
                         minLength: 1
                         type: string
@@ -2382,13 +2250,6 @@ spec:
                           that every replica of the component has restarted for.
                         format: date-time
                         type: string
-                      operatorRevision:
-                        description: operatorRevision is the operator revision of
-                          that render, which the annotation lodia.io/operator-revision
-                          on its objects records.
-                        maxLength: 128
-                        minLength: 1
-                        type: string
                       readyReplicas:
                         description: readyReplicas never exceeds desiredReplicas.
                         format: int32
@@ -2403,7 +2264,8 @@ spec:
                         minimum: 0
                         type: integer
                       version:
-                        description: version is the Kubernetes version of that render.
+                        description: version is the Kubernetes version that every
+                          replica of the component last ran.
                         maxLength: 16
                         minLength: 1
                         type: string
@@ -2414,7 +2276,7 @@ spec:
                 type: object
               conditions:
                 description: conditions are each written by the one controller that
-                  owns its type, and Progressing and Ready by Lifecycle.
+                  owns its type, and Progressing and Ready by the builder.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -2737,19 +2599,19 @@ spec:
                 properties:
                   lastHandled:
                     description: lastHandled is the value of the annotation lodia.io/maintain-requested-at
-                      that Lifecycle acted on last; a value longer than this field
-                      holds is not handled.
+                      that Lodia acted on last; a value longer than this field holds
+                      is not handled.
                     maxLength: 256
                     minLength: 1
                     type: string
                   settlingStartTime:
-                    description: settlingStartTime is when Lifecycle first found the
-                      change it started in the tenant's slot of the fleet no longer
-                      rolling; the slot is kept for a settling time after it.
+                    description: settlingStartTime is when Lodia first found the change
+                      it started in the tenant's slot of the fleet no longer rolling;
+                      the slot is kept for a settling time after it.
                     format: date-time
                     type: string
                   slotAcquireTime:
-                    description: 'slotAcquireTime is when the change Lifecycle started
+                    description: 'slotAcquireTime is when the change Lodia started
                       took a slot of the fleet: the tenant holds the slot while this
                       is present, until the change settles or the ControlPlane is
                       deleted.'
@@ -2830,6 +2692,13 @@ spec:
                   condition has been reported for.
                 format: int64
                 type: integer
+              operatorRevision:
+                description: operatorRevision is target.operatorRevision once every
+                  part of the control plane has run it whole; absent from the grant
+                  of another revision until then.
+                maxLength: 128
+                minLength: 1
+                type: string
               rehearsal:
                 description: rehearsal is the minor step the condition Rehearsed is
                   about.
@@ -2909,8 +2778,8 @@ spec:
                         the API server accepts.
                       properties:
                         stoppedSigningTime:
-                          description: stoppedSigningTime is when Workloads found
-                            that no replica of the API server signs with url any more;
+                          description: stoppedSigningTime is when Lodia found that
+                            no replica of the API server signs with url any more;
                             absent on the issuer that signs and on one a change brings
                             in.
                           format: date-time
@@ -2974,14 +2843,14 @@ spec:
                 - provider
                 type: object
               target:
-                description: target is what Lifecycle rolls now.
+                description: target is what Lodia rolls now.
                 properties:
                   datastoreClass:
                     description: 'datastoreClass is the UID and generation of the
                       DatastoreClass that status.datastore.classRef names which the
                       Etcd may run: an edit of the class, or a class created again
-                      under its name, reaches the Etcd once Lifecycle grants it, in
-                      the window.'
+                      under its name, reaches the Etcd once it is granted, in the
+                      window.'
                     properties:
                       generation:
                         description: generation is the class's generation.

@@ -53,7 +53,7 @@ type versioned struct {
 	since   time.Time
 }
 
-func expectVersion(t *testing.T, d decision, want versioned) {
+func expectVersion(t *testing.T, d *Decision, want versioned) {
 	t.Helper()
 	if got := d.status.Target; got == nil || got.Version != want.version {
 		t.Errorf("target is %+v, want version %s", got, want.version)
@@ -99,8 +99,6 @@ func TestAPatchUpdateIsGrantedByItsOwnRules(t *testing.T) {
 		{"not at once on addons never applied", held(running(revisionA), closedWindow, patches, func(f *facts) { f.cp.Status.Addons = nil },
 			condition(metav1.Condition{Type: lodiav1alpha1.ConditionAddonsApplied, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForAccess})),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, scheduleTime: &nextStart, requeue: 30 * time.Minute}, stays},
-		{"not at once on APIServerReady WaitingForTarget", held(running(revisionA), closedWindow, patches,
-			condition(metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForTarget})), waitsForTheWindow, stays},
 		{"not at once on a restored tenant whose controller manager is not released", held(running(revisionA), closedWindow, patches, func(f *facts) {
 			f.cp.Spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "a-1"}}
 			f.cp.Status.Components.ControllerManager.DesiredReplicas = new(int32(0))
@@ -205,7 +203,7 @@ func onClasses(running, target, class lodiav1alpha1.DatastoreClassGeneration) fu
 	}
 }
 
-func expectClass(t *testing.T, d decision, want lodiav1alpha1.DatastoreClassGeneration) {
+func expectClass(t *testing.T, d *Decision, want lodiav1alpha1.DatastoreClassGeneration) {
 	t.Helper()
 	if got := classTargetOf(&lodiav1alpha1.ControlPlane{Status: d.status}); got != want {
 		t.Errorf("target is %+v, want datastoreClass %+v", d.status.Target, want)
@@ -235,8 +233,6 @@ func TestAClassEditIsGrantedByItsOwnRules(t *testing.T) {
 		{"not at once on addons never applied", held(running(revisionA), closedWindow, onClass(4, 4, 5), func(f *facts) { f.cp.Status.Addons = nil },
 			condition(metav1.Condition{Type: lodiav1alpha1.ConditionAddonsApplied, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForAccess})),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, scheduleTime: &nextStart, requeue: 30 * time.Minute}, 4},
-		{"not at once on APIServerReady WaitingForTarget", held(running(revisionA), closedWindow, onClass(4, 4, 5),
-			condition(metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForTarget})), waitsForTheWindow, 4},
 		{"not at once on a restored tenant whose controller manager is not released", held(running(revisionA), closedWindow, onClass(4, 4, 5), func(f *facts) {
 			f.cp.Spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "a-1"}}
 			f.cp.Status.Components.ControllerManager.DesiredReplicas = new(int32(0))

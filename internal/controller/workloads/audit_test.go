@@ -27,6 +27,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/auditcopy"
 	"go.lodia.io/lodia/internal/auditpolicy"
+	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -161,7 +162,6 @@ func TestAHeldPassCreatesTheAPIServerOnTheStoredPolicyWhichTheGrantRolls(t *test
 			cp := running(t, withAudit(policyOf("Metadata")))
 			stored := hashes(t, cp)["kube-apiserver"]
 			pause(t, cp)
-			grant(t, cp, previous)
 			update(t, cp, withAudit(policyOf("RequestResponse")))
 			policy := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-audit-policy"}}
 			byHand(t, policy, func() { c.strip(policy) })
@@ -181,7 +181,7 @@ func TestAHeldPassCreatesTheAPIServerOnTheStoredPolicyWhichTheGrantRolls(t *test
 				t.Errorf("a held pass wrote the policy\n%s", written.Data["audit-policy.json"])
 			}
 
-			grant(t, cp, next)
+			grant(t, cp)
 			passOf(t, held, cp)
 			if written, err = storedPolicy(t, cp); err != nil || !strings.Contains(written.Data["audit-policy.json"], `"level":"RequestResponse","resources"`) {
 				t.Errorf("the grant's pass wrote the policy %v, %v", written.Data, err)
@@ -232,31 +232,32 @@ func TestThePolicyGoesInAPassThatSendsNoDeploymentOnceEveryReplicaRunsWithoutIt(
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
 	var writes testenv.Requests
 	r.Client = writes.Writes(unpaused())
+	buildertest.Drive(r)
 	passOf(t, r, cp)
 	if sent := objectsIn(writes.Take()); !slices.Equal(sent, []string{"delete ConfigMap dev-audit-policy"}) {
 		t.Errorf("the pass once every replica runs without the policy sent %q, want its deletion alone", sent)
 	}
 }
 
-func TestAHeldPassNeverDeletesThePolicyWhichTheGrantsPassDeletes(t *testing.T) {
+func TestAHeldPassNeverDeletesThePolicyWhichAPassAfterTheGrantDeletes(t *testing.T) {
 	cp := running(t, withAudit(policyOf("Metadata")))
 	pause(t, cp)
 	update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) { s.APIServer.Audit = lodiav1alpha1.Audit{} })
-	operator := operatorAt(unpaused(), next)
-	grant(t, cp, next)
-	passOf(t, operator, cp)
+	passOf(t, operatorAt(unpaused(), revision), cp)
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
 
-	grant(t, cp, previous)
+	operator := operatorAt(unpaused(), next)
 	passOf(t, operator, cp)
 	if _, err := storedPolicy(t, cp); err != nil {
 		t.Fatalf("a held pass over a rollout without the policy deleted it: %v", err)
 	}
 
-	grant(t, cp, next)
+	grant(t, cp)
+	passOf(t, operator, cp)
+	markAvailable(t, deployment(t, cp, "kube-apiserver"))
 	passOf(t, operator, cp)
 	if _, err := storedPolicy(t, cp); !apierrors.IsNotFound(err) {
-		t.Errorf("the grant's pass over a rollout without the policy left it: %v", err)
+		t.Errorf("the pass once the grant has rolled out without the policy left it: %v", err)
 	}
 }
 

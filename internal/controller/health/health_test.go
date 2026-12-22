@@ -130,7 +130,7 @@ func newManager(scheme *runtime.Scheme, skipNameValidation bool, namespaces ...s
 func TestReachableFollowsTheProbe(t *testing.T) {
 	cp := controlPlane(t)
 	testenv.Eventually(t, func() error {
-		return expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint, "waiting for Workloads to publish status.endpoint")
+		return expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint, "status.endpoint is not published yet")
 	})
 
 	e := serve(t)
@@ -188,7 +188,7 @@ func TestAPassOnACacheBehindHealthsLastWriteSendsNoRequest(t *testing.T) {
 func TestAPassWhoseStatusWritesConflictComesBackWithoutAnError(t *testing.T) {
 	cp := controlPlane(t)
 	testenv.Eventually(t, func() error {
-		return expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint, "waiting for Workloads to publish status.endpoint")
+		return expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint, "status.endpoint is not published yet")
 	})
 	pause(t, cp)
 	publish(t, cp, serve(t))

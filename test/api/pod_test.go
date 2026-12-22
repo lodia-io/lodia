@@ -187,7 +187,7 @@ func TestResourcesHaveNoClaims(t *testing.T) {
 	}
 }
 
-// TestEveryAcceptedPlacementAndResourcesPassPodValidation converts every accepted row as Workloads and the engine do, requires the pod it asks for, and creates a Deployment of it.
+// TestEveryAcceptedPlacementAndResourcesPassPodValidation converts every accepted row as the builder and the engine do, requires the pod it asks for, and creates a Deployment of it.
 func TestEveryAcceptedPlacementAndResourcesPassPodValidation(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")

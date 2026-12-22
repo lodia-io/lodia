@@ -16,7 +16,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -265,11 +264,11 @@ func TestADeploymentGoneRendersFromTheStampAndTheReportAlone(t *testing.T) {
 func TestAHeldTenantWhoseTargetTheRevisionDoesNotRunIsNotPatched(t *testing.T) {
 	cp := running(t)
 	pause(t, cp)
-	setTargetAt(t, cp, "v1.34.1", previous)
+	setTargetVersion(t, cp, "v1.34.1")
 	stampBundle(t, cp, firstReduction)
 	before := generationsOf(t, cp)
 	var patched []string
-	passOf(t, operatorAt(countingPatches(&patched), revision), cp)
+	passOf(t, operatorAt(countingPatches(&patched), next), cp)
 	if len(patched) > 0 {
 		t.Errorf("a held pass on a target the revision does not run patched the Deployments %v, want none", patched)
 	}
@@ -283,40 +282,42 @@ func TestAHeldTenantWhoseTargetTheRevisionDoesNotRunIsNotPatched(t *testing.T) {
 
 func TestAHeldTenantRestoredOnceRollsForAReduction(t *testing.T) {
 	cp := running(t)
-	grant(t, cp, previous)
+	pause(t, cp)
 	for _, component := range componentNames {
 		d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-" + component}}
-		byHand(t, d, func() {
-			d.Annotations[lodiav1alpha1.OperatorRevisionAnnotation] = previous
-			d.Spec.Template.Spec.Containers[0].Image = "registry.example/edited:" + version
-		})
+		byHand(t, d, func() { d.Spec.Template.Spec.Containers[0].Image = "registry.example/edited:" + version })
 	}
-	settle(t, cp)
+	held := operatorAt(unpaused(), next)
 	at := firstRestore.UTC().Format(time.RFC3339)
 	recordRestore(t, cp, firstRestore)
-	eventuallyRolls(t, cp, at+" none none")
+	rollsUnder(t, held, cp, at+" none none")
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
-	eventuallyRolls(t, cp, at+" "+at+" "+at)
+	rollsUnder(t, held, cp, at+" "+at+" "+at)
 	markAvailable(t, deployment(t, cp, "kube-controller-manager"))
 	markAvailable(t, deployment(t, cp, "kube-scheduler"))
+	passOf(t, held, cp)
 	eventuallyRolled(t, cp, at+" "+at+" "+at)
 	stampBundle(t, cp, firstReduction)
-	eventuallyReduces(t, cp, firstReduction+" none none")
+	passOf(t, held, cp)
+	if got := reductionsOf(t, cp); got != firstReduction+" none none" {
+		t.Fatalf("a held pass over a reduction left the templates carrying %s", got)
+	}
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
+	passOf(t, held, cp)
 	eventuallyReported(t, cp, firstReduction)
 	if got := rollsOf(t, cp); got != at+" "+at+" "+at {
 		t.Errorf("the roll for the reduction left templates carrying the restore's %s, want %s", got, at+" "+at+" "+at)
 	}
-	expectStamps(t, cp, previous)
+	expectStamps(t, cp, revision)
 }
 
 func TestAFailedWriteOfTheRollIsMadeByTheNextPass(t *testing.T) {
 	lost := errors.New("the API server did not answer")
 	for name, c := range map[string]struct {
-		held  bool
+		rev   string
 		funcs func(*testing.T, *bool) interceptor.Funcs
 	}{
-		"the Deployment's apply": {false, func(t *testing.T, failed *bool) interceptor.Funcs {
+		"the Deployment's apply": {revision, func(t *testing.T, failed *bool) interceptor.Funcs {
 			return interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 				if !*failed && kindOf(t, obj) == "Deployment" && keyOf(t, obj).Name == "dev-kube-apiserver" {
 					*failed = true
@@ -325,7 +326,7 @@ func TestAFailedWriteOfTheRollIsMadeByTheNextPass(t *testing.T) {
 				return c.Apply(ctx, obj, opts...)
 			}}
 		}},
-		"the held tenant's patch": {true, func(_ *testing.T, failed *bool) interceptor.Funcs {
+		"the held tenant's patch": {next, func(_ *testing.T, failed *bool) interceptor.Funcs {
 			return interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 				if !*failed {
 					*failed = true
@@ -338,13 +339,10 @@ func TestAFailedWriteOfTheRollIsMadeByTheNextPass(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cp := running(t)
 			pause(t, cp)
-			if c.held {
-				grant(t, cp, previous)
-			}
 			stampBundle(t, cp, firstReduction)
 			failed := false
-			r := operatorAt(interceptor.NewClient(unpaused(), c.funcs(t, &failed)), revision)
-			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !errors.Is(err, lost) {
+			r := operatorAt(interceptor.NewClient(unpaused(), c.funcs(t, &failed)), c.rev)
+			if _, err := reconcile(t, r, cp); !errors.Is(err, lost) {
 				t.Fatalf("the pass whose write failed returned %v", err)
 			}
 			if got := reductionsOf(t, cp); got != "none none none" {

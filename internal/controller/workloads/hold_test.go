@@ -15,7 +15,7 @@ import (
 	"go.lodia.io/lodia/internal/testenv"
 )
 
-const heldByHealth = "kube-controller-manager has 0 of 1 replicas ready while Health holds its leader Lease"
+const leaseHeld = "kube-controller-manager has 0 of 1 replicas ready while Lodia holds its leader Lease"
 
 func setManagerHeld(t *testing.T, cp *lodiav1alpha1.ControlPlane, status metav1.ConditionStatus, reason string) {
 	t.Helper()
@@ -52,7 +52,7 @@ func TestAHeldControllerManagerWithNoReadyReplicaLeavesAPIServerReadyThroughARol
 	generation := get(t, cp).Generation
 	setManagerHeld(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonNodesSilent)
 	stopReplicas(t, cp, "kube-controller-manager")
-	expectAPIServerReady(t, cp, generation, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, heldByHealth)
+	expectAPIServerReady(t, cp, generation, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, leaseHeld)
 
 	setManagerHeld(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonNotHeld)
 	expectAPIServerReady(t, cp, generation, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "kube-controller-manager has 0 of 1 replicas ready")
@@ -63,13 +63,13 @@ func TestAHeldControllerManagerWithNoReadyReplicaLeavesAPIServerReadyThroughAWai
 	setManagerHeld(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonNodesSilent)
 	stopReplicas(t, cp, "kube-controller-manager")
 	generation := get(t, cp).Generation
-	expectAPIServerReady(t, cp, generation, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, heldByHealth)
+	expectAPIServerReady(t, cp, generation, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, leaseHeld)
 
 	changeSpec(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{{Name: "max-requests-inflight", Value: new(lodiav1alpha1.FlagValue("700"))}}}
 	})
 	reconcileNow(t, cp)
-	if err := expectAt(cp, generation, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, heldByHealth); err != nil {
+	if err := expectAt(cp, generation, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, leaseHeld); err != nil {
 		t.Fatal(err)
 	}
 

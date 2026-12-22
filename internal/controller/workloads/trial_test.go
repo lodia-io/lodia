@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -20,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -27,7 +27,8 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
-	"go.lodia.io/lodia/internal/controller/workloads"
+	"go.lodia.io/lodia/internal/buildertest"
+	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -35,45 +36,58 @@ func dryRun(opts []client.ApplyOption) bool {
 	return len((&client.ApplyOptions{}).ApplyOptions(opts).DryRun) > 0
 }
 
-// A held pass whose dry run of the Service, of another object or of a route gets no answer stops there and writes no status: no answer is no observation.
-func TestAHeldDryRunWithoutAnAnswerChangesNothing(t *testing.T) {
+func unlabelledTunnel(_ client.ObjectKey, obj client.Object) {
+	if route, ok := obj.(*gatewayv1.TLSRoute); ok && route.Name == "dev-tunnel" {
+		delete(route.Labels, lodiav1alpha1.ControlPlaneLabel)
+	}
+}
+
+func TestAHeldDryRunWithoutAnAnswerKeepsTheRefusalOnRecordUntilTheCountTurns(t *testing.T) {
 	for _, c := range []struct {
-		name, kind string
-		start      func(*testing.T, ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane
+		name, kind, object, conditionType string
+		resource                          schema.GroupResource
+		start                             func(*testing.T, ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane
 	}{
-		{"the Service", "Service", running},
-		{"a ConfigMap", "ConfigMap", running},
-		{"a route", "TLSRoute", gatewayRunning},
+		{"the Service", "Service", "dev-kube-apiserver", lodiav1alpha1.ConditionAPIServerReady, corev1.Resource("services"), runningOnNodePort},
+		{"a ConfigMap", "ConfigMap", "dev-egress-selector", lodiav1alpha1.ConditionAPIServerReady, corev1.Resource("configmaps"), running},
+		{"a route", "TLSRoute", "dev-tunnel", lodiav1alpha1.ConditionRoutesReady, gatewayv1.Resource("tlsroutes"), gatewayRunning},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp := c.start(t)
 			pause(t, cp)
-			refuseScheduler(t, cp.Namespace)
-			if err := heldPass(t, operatorAt(unpaused(), revision), cp); !apistatus.Refused(err) {
-				t.Fatalf("a pass whose Deployment is refused returned %v", err)
+			if err := heldPass(t, operatorAt(refusingApplies(t, unpaused(unlabelledTunnel), c.kind, c.resource, c.object), revision), cp); !apistatus.Refused(err) {
+				t.Fatalf("a pass whose %s is refused returned %v", c.kind, err)
 			}
-			before := get(t, cp)
-			unanswered := interceptor.NewClient(unpaused(func(_ client.ObjectKey, obj client.Object) {
-				if route, ok := obj.(*gatewayv1.TLSRoute); ok && route.Name == "dev-tunnel" {
-					delete(route.Labels, lodiav1alpha1.ControlPlaneLabel)
-				}
-			}), interceptor.Funcs{Apply: func(ctx context.Context, cl client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+			refused := meta.FindStatusCondition(get(t, cp).Status.Conditions, c.conditionType)
+			if refused.Status != metav1.ConditionTrue || refused.Reason != lodiav1alpha1.ReasonRefused {
+				t.Fatalf("%s is %+v, want True Refused", c.conditionType, refused)
+			}
+			taken := condition(t, cp).ObservedGeneration
+			held := operatorAt(interceptor.NewClient(unpaused(unlabelledTunnel), interceptor.Funcs{Apply: func(ctx context.Context, cl client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 				if dryRun(opts) && kindOf(t, obj) == c.kind {
 					return apierrors.NewServiceUnavailable("the API server is starting")
 				}
 				return cl.Apply(ctx, obj, opts...)
-			}})
-			if err := heldPass(t, operatorAt(unanswered, next), cp); err == nil || apistatus.Refused(err) {
-				t.Fatalf("a held pass whose dry run gets no answer returned %v", err)
+			}}), next)
+			unanswered := func() {
+				t.Helper()
+				if err := heldPass(t, held, cp); err == nil || apistatus.Refused(err) {
+					t.Fatalf("a held pass whose dry run gets no answer returned %v", err)
+				}
 			}
-			if after := get(t, cp); after.ResourceVersion != before.ResourceVersion {
-				t.Errorf("a held pass whose dry run got no answer wrote the ControlPlane: resourceVersion %s, then %s", before.ResourceVersion, after.ResourceVersion)
+			unanswered()
+			if err := expectConditionAt(cp, c.conditionType, refused.ObservedGeneration, refused.Status, refused.Reason, refused.Message); err != nil {
+				t.Error(err)
+			}
+			setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 0, 0 })
+			unanswered()
+			if err := expectAt(cp, taken, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "kube-apiserver has 0 of 1 replicas ready"); err != nil {
+				t.Error(err)
 			}
 		})
 	}
 }
 
-// A held pass sends no dry run while no condition of Workloads holds a refusal, nor a pass at the granted revision under one, and a held pass under one sends one of every object Workloads writes, after its last write.
 func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	cp := running(t)
 	pause(t, cp)
@@ -104,20 +118,15 @@ func TestAHeldPassTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	if err := heldPass(t, operatorAt(counting, next), cp); !apistatus.Refused(err) {
 		t.Fatalf("a held pass under the refusal returned %v", err)
 	}
-	if n, want := dryRuns.Load(), int32(len(objectsOf(t, cp))); n != want {
-		t.Errorf("a held pass under a refusal sent %d dry runs, want %d, one of each object Workloads writes", n, want)
+	if n, want := dryRuns.Load(), int32(len(objectsOf(t, cp))-2); n != want {
+		t.Errorf("a held pass under a refusal sent %d dry runs, want %d, one of each object but the two Services, which LoadBalancerReady reports", n, want)
 	}
 }
 
-// A held pass names the refused dry run of one route after another route's problem, under the problem's reason, False.
 func TestAHeldPassNamesARefusedRouteBesideARouteNotAccepted(t *testing.T) {
 	cp := gatewayRunning(t)
 	pause(t, cp)
-	refusing := interceptor.NewClient(unpaused(func(_ client.ObjectKey, obj client.Object) {
-		if route, ok := obj.(*gatewayv1.TLSRoute); ok && route.Name == "dev-tunnel" {
-			delete(route.Labels, lodiav1alpha1.ControlPlaneLabel)
-		}
-	}), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+	refusing := interceptor.NewClient(unpaused(unlabelledTunnel), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 		if kindOf(t, obj) == "TLSRoute" && keyOf(t, obj).Name == "dev-tunnel" {
 			return apierrors.NewForbidden(gatewayv1.Resource("tlsroutes"), "dev-tunnel", errors.New("denied by a policy"))
 		}
@@ -138,9 +147,8 @@ func TestAHeldPassNamesARefusedRouteBesideARouteNotAccepted(t *testing.T) {
 	})
 }
 
-// A held wait under a refusal tries the grant's writes as a held pass does, so a count that dips and recovers inside the wait names the refusal again, False and then True under it, writing nothing, and Lifecycle grants no slot past the wait.
 func TestAHeldWaitTriesTheGrantThroughADipOfItsCount(t *testing.T) {
-	cp := running(t)
+	cp := running(t, atAnyTime)
 	taken := get(t, cp).Generation
 	pause(t, cp)
 	refuseScheduler(t, cp.Namespace)
@@ -173,23 +181,19 @@ func TestAHeldWaitTriesTheGrantThroughADipOfItsCount(t *testing.T) {
 		expectNoWrites(t, cp, before, "a held wait")
 	}
 	setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
-	if got := lifecyclePassThrough(t, unpaused(), cp, next).Status.Target.OperatorRevision; got != revision {
-		t.Fatalf("Lifecycle granted %s over the refusal the wait named", got)
-	}
 	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
 		t.Fatalf("the held pass past the wait returned %v, want the refusal of its dry run", err)
 	}
 	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedScheduler); err != nil {
 		t.Error(err)
 	}
-	if got := lifecyclePassThrough(t, unpaused(), cp, next).Status.Target.OperatorRevision; got != revision {
-		t.Errorf("Lifecycle granted %s over the refusal", got)
+	if got := get(t, cp).Status.Target.OperatorRevision; got != revision {
+		t.Errorf("%s was granted over the refusal", got)
 	}
 }
 
-// A held wait under a refusal whose cause is removed finds every dry run accepted and reports what runs, as at rest, so Lifecycle grants the revision in the window.
 func TestAHeldWaitEndsARefusalWhoseCauseIsGone(t *testing.T) {
-	cp := running(t)
+	cp := running(t, atAnyTime)
 	taken := get(t, cp).Generation
 	pause(t, cp)
 	binding := refuseScheduler(t, cp.Namespace)
@@ -216,13 +220,15 @@ func TestAHeldWaitEndsARefusalWhoseCauseIsGone(t *testing.T) {
 		}
 		return expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, strings.TrimSuffix(allReady, "; "))
 	})
+	if got := get(t, cp).Status.Target.OperatorRevision; got != revision {
+		t.Fatalf("%s was granted while DatastoreReady is not True", got)
+	}
 	setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
-	if got := lifecyclePassThrough(t, unpaused(), cp, next).Status.Target.OperatorRevision; got != next {
-		t.Errorf("Lifecycle left status.target.operatorRevision at %s once the wait found the refusal gone, want %s", got, next)
+	if got := buildertest.Decide(t, held, cp).Status.Target.OperatorRevision; got != next {
+		t.Errorf("status.target.operatorRevision is %s once the wait found the refusal gone, want %s", got, next)
 	}
 }
 
-// A held wait sends no dry run and writes nothing while no condition of Workloads holds a refusal or is not True, and under one sends one dry run of each object Workloads writes, a missing one's included, and writes nothing, neither that object nor the deletion of a PodDisruptionBudget a held pass deletes.
 func TestAHeldWaitTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	cp := running(t)
 	pause(t, cp)
@@ -253,10 +259,6 @@ func TestAHeldWaitTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 			write()
 			return c.Delete(ctx, obj, opts...)
 		},
-		SubResourcePatch: func(ctx context.Context, c client.Client, name string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
-			write()
-			return c.SubResource(name).Patch(ctx, obj, patch, opts...)
-		},
 	})
 	setFalse(t, cp, lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ReasonQuorumLost)
 	if err := heldPass(t, operatorAt(counting, next), cp); err != nil {
@@ -273,10 +275,14 @@ func TestAHeldWaitTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	if err := heldPass(t, operatorAt(unpaused(), next), cp); !apistatus.Refused(err) {
 		t.Fatalf("a held pass whose dry run is refused returned %v", err)
 	}
-	want := int32(len(objectsOf(t, cp)))
-	missing := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: "dev-kube-controller-manager"}}
-	if err := k8s.Delete(t.Context(), missing); err != nil {
-		t.Fatal(err)
+	const servicesAndThePolicy = 3
+	want := int32(len(objectsOf(t, cp)) - servicesAndThePolicy)
+	policy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: "dev-kube-controller-manager"}}
+	file := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: "dev-egress-selector"}}
+	for _, missing := range []client.Object{policy, file} {
+		if err := k8s.Delete(t.Context(), missing); err != nil {
+			t.Fatal(err)
+		}
 	}
 	budget := &policyv1.PodDisruptionBudget{
 		ObjectMeta: metav1.ObjectMeta{
@@ -292,112 +298,21 @@ func TestAHeldWaitTriesTheGrantOnlyUnderARefusal(t *testing.T) {
 	if err := heldPass(t, operatorAt(counting, next), cp); !apistatus.Refused(err) {
 		t.Fatalf("a held wait under the refusal returned %v", err)
 	}
-	if d, w := dryRuns.Load(), writes.Load(); d != want || w != 0 {
-		t.Errorf("a held wait under a refusal sent %d dry runs and %d writes, want %d dry runs, one of each object Workloads writes, and no write", d, w, want)
+	if d, w := dryRuns.Load(), writes.Load(); d != want || w != 1 {
+		t.Errorf("a held wait under a refusal sent %d dry runs and %d writes, want %d dry runs and the missing NetworkPolicy's creation", d, w, want)
 	}
-	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(missing), &networkingv1.NetworkPolicy{}); !apierrors.IsNotFound(err) {
-		t.Errorf("after a held wait NetworkPolicy %s, which was missing, is there: %v", missing.Name, err)
+	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(policy), &networkingv1.NetworkPolicy{}); err != nil {
+		t.Errorf("after a held wait NetworkPolicy %s, which was missing: %v", policy.Name, err)
+	}
+	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(file), &corev1.ConfigMap{}); !apierrors.IsNotFound(err) {
+		t.Errorf("after a held wait ConfigMap %s, which was missing, is there: %v", file.Name, err)
 	}
 	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(budget), &policyv1.PodDisruptionBudget{}); err != nil {
 		t.Errorf("after a held wait PodDisruptionBudget %s: %v", budget.Name, err)
 	}
 }
 
-// A held wait over a condition it does not count, a wait of an older generation, keeps it as it is and tries nothing past what it waits for, the refused authentication configuration of the spec unnamed.
-func TestAHeldWaitOverAConditionItDoesNotCountKeepsIt(t *testing.T) {
-	cp := controlPlane(t, loadBalancer(), withJWT(oidc("user.nope == 'x'")))
-	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
-	setTarget(t, cp)
-	testenv.Eventually(t, func() error {
-		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
-	})
-	waiting := *condition(t, cp)
-	pause(t, cp)
-	inputsReadyBesidesTheTarget(t, cp)
-	setFalse(t, cp, lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ReasonQuorumLost)
-	held := operatorAt(unpaused(), next)
-	for range 2 {
-		if err := heldPass(t, held, cp); err != nil {
-			t.Fatal(err)
-		}
-		if got := *condition(t, cp); got.Status != waiting.Status || got.Reason != waiting.Reason || got.Message != waiting.Message || got.ObservedGeneration != waiting.ObservedGeneration {
-			t.Fatalf("APIServerReady is %+v, want %+v as it was", got, waiting)
-		}
-	}
-}
-
-// A held wait that cannot build the render, for a Secret not hashed yet or for no Ready node at a nodePort endpoint, keeps a condition that is not True as it is while what runs recovers, and the first held pass past it tries the grant's writes and names the refusal.
-func TestAHeldWaitWithoutARenderKeepsAConditionNotTrue(t *testing.T) {
-	const down = "kube-apiserver has 0 of 1 replicas ready; " + triedScheduler
-	for name, c := range map[string]struct {
-		start        func(*testing.T, ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane
-		stop, resume func(*testing.T, *lodiav1alpha1.ControlPlane, *workloads.Reconciler)
-	}{
-		"a Secret not hashed yet": {
-			running,
-			func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *workloads.Reconciler) {
-				setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "")
-			},
-			func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *workloads.Reconciler) {
-				setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "one")
-			},
-		},
-		"no Ready node at a nodePort endpoint": {
-			runningOnNodePort,
-			func(_ *testing.T, _ *lodiav1alpha1.ControlPlane, r *workloads.Reconciler) {
-				r.Reader = nodeless{apiReader}
-			},
-			func(_ *testing.T, _ *lodiav1alpha1.ControlPlane, r *workloads.Reconciler) { r.Reader = apiReader },
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			cp := c.start(t)
-			taken := get(t, cp).Generation
-			pause(t, cp)
-			refuseScheduler(t, cp.Namespace)
-			if err := heldPass(t, operatorAt(unpaused(), revision), cp); !apistatus.Refused(err) {
-				t.Fatalf("a pass whose Deployment is refused returned %v", err)
-			}
-			held := operatorAt(unpaused(), next)
-			setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 0, 0 })
-			testenv.Eventually(t, func() error {
-				if err := heldPass(t, held, cp); !apistatus.Refused(err) {
-					return fmt.Errorf("a held pass whose dry run is refused returned %w", err)
-				}
-				return expectAt(cp, taken, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, down)
-			})
-			c.stop(t, cp, held)
-			setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 1, 1 })
-			for range 2 {
-				if err := heldPass(t, held, cp); err != nil {
-					t.Fatal(err)
-				}
-				if err := expectAt(cp, taken, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, down); err != nil {
-					t.Fatalf("a held wait without a render: %v", err)
-				}
-			}
-			c.resume(t, cp, held)
-			if err := heldPass(t, held, cp); !apistatus.Refused(err) {
-				t.Fatalf("the held pass past the wait returned %v, want the refusal of its dry run", err)
-			}
-			if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedScheduler); err != nil {
-				t.Error(err)
-			}
-		})
-	}
-}
-
-type nodeless struct{ client.Reader }
-
-func (r nodeless) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
-	if _, nodes := list.(*corev1.NodeList); nodes {
-		return nil
-	}
-	return r.Reader.List(ctx, list, opts...)
-}
-
-// A held wait on a target the running operator's table does not hold, which no pass under this revision passes, counts what runs as at the granted revision, so a tenant that serves is True again once what dipped recovers, though Lifecycle grants nothing over the target.
-func TestAHeldWaitOnATargetTheTableDoesNotHoldCountsWhatRuns(t *testing.T) {
+func TestAHeldWaitWithoutARenderCountsWhatRunsUnderTheRefusalThatStands(t *testing.T) {
 	cp := running(t)
 	taken := get(t, cp).Generation
 	pause(t, cp)
@@ -413,160 +328,123 @@ func TestAHeldWaitOnATargetTheTableDoesNotHoldCountsWhatRuns(t *testing.T) {
 		}
 		return expectAt(cp, taken, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "kube-apiserver has 0 of 1 replicas ready; "+triedScheduler)
 	})
-	setTargetAt(t, cp, "v1.34.1", revision)
+	setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "")
 	setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 1, 1 })
 	for range 2 {
 		if err := heldPass(t, held, cp); err != nil {
 			t.Fatal(err)
 		}
-		if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, strings.TrimSuffix(allReady, "; ")); err != nil {
+		if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedScheduler); err != nil {
+			t.Fatalf("a held wait without a render: %v", err)
+		}
+	}
+	setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "one")
+	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
+		t.Fatalf("the held pass past the wait returned %v, want the refusal of its dry run", err)
+	}
+	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedScheduler); err != nil {
+		t.Error(err)
+	}
+}
+
+type nodeless struct{ client.Reader }
+
+func operatorReading(reader client.Reader, rev string) *controlplane.Reconciler {
+	b := operatorAt(unpaused(), rev)
+	b.Reader = reader
+	return buildertest.Drive(b)
+}
+
+func (r nodeless) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, nodes := list.(*corev1.NodeList); nodes {
+		return nil
+	}
+	return r.Reader.List(ctx, list, opts...)
+}
+
+func TestAHeldWaitOnATargetTheTableDoesNotHoldCountsWhatRuns(t *testing.T) {
+	cp := running(t, atAnyTime)
+	taken := get(t, cp).Generation
+	pause(t, cp)
+	setTargetVersion(t, cp, "v1.34.1")
+	held := operatorAt(unpaused(), next)
+	for _, step := range []struct {
+		ready           int32
+		status          metav1.ConditionStatus
+		reason, message string
+	}{
+		{0, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "kube-apiserver has 0 of 1 replicas ready"},
+		{1, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, strings.TrimSuffix(allReady, "; ")},
+	} {
+		setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = step.ready, step.ready })
+		passOf(t, held, cp)
+		if err := expectAt(cp, taken, step.status, step.reason, step.message); err != nil {
 			t.Fatalf("a held wait on a target outside the table: %v", err)
 		}
 	}
-	after := lifecyclePassThrough(t, unpaused(), cp, next)
+	after := get(t, cp)
 	if p := meta.FindStatusCondition(after.Status.Conditions, lodiav1alpha1.ConditionProgressing); after.Status.Target.OperatorRevision != revision || p == nil || p.Reason != lodiav1alpha1.ReasonUnsupported {
-		t.Errorf("Lifecycle left status.target.operatorRevision at %s with Progressing %+v, want %s and Unsupported", after.Status.Target.OperatorRevision, p, revision)
+		t.Errorf("status.target.operatorRevision is %s with Progressing %+v, want %s and Unsupported", after.Status.Target.OperatorRevision, p, revision)
 	}
 	if ready := meta.FindStatusCondition(after.Status.Conditions, lodiav1alpha1.ConditionReady); ready == nil || ready.Status != metav1.ConditionTrue {
 		t.Errorf("Ready is %+v over a tenant that serves", ready)
 	}
 }
 
-// Under the suite's manager a held pass over a wait kept from an older generation keeps it as it is, with nothing of what its check and its trial find appended, so its message stays as it was and no status write brings another pass.
-func TestAHeldPassOverAKeptWaitAppendsNothingUnderTheManager(t *testing.T) {
-	cp := controlPlane(t, loadBalancer(), withJWT(oidc("user.nope == 'x'")))
-	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
-	setTarget(t, cp)
-	testenv.Eventually(t, func() error {
-		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
-	})
-	kept := *condition(t, cp)
-	changeSpec(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) {
-		s.APIServer.ExtraArgs = []lodiav1alpha1.Arg{{Name: "event-ttl", Value: new(lodiav1alpha1.FlagValue("2h"))}}
-	})
-	setTargetAt(t, cp, version, previous)
-	inputsReadyBesidesTheTarget(t, cp)
-	deadline := time.Now().Add(time.Minute)
-	last, quiet := "", time.Now()
-	for time.Since(quiet) < 3*time.Second {
-		if time.Now().After(deadline) {
-			t.Fatal("the ControlPlane was still written a minute after its inputs were ready")
-		}
-		fresh := get(t, cp)
-		c := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady)
-		if c.Status != kept.Status || c.Reason != kept.Reason || c.Message != kept.Message || c.ObservedGeneration != kept.ObservedGeneration {
-			t.Fatalf("APIServerReady is %s %s at generation %d, %d bytes, resourceVersion %s: %q, want %+v as it was", c.Status, c.Reason, c.ObservedGeneration, len(c.Message), fresh.ResourceVersion, c.Message, kept)
-		}
-		if fresh.ResourceVersion != last {
-			last, quiet = fresh.ResourceVersion, time.Now()
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	pause(t, cp)
-}
-
-// In gateway mode a held wait that cannot build the render names the Service's refused dry run in the APIServerReady it counts anew, through the wait and past it, so Lifecycle grants nothing over it.
 func TestAHeldGatewayWaitWithoutARenderNamesARefusedService(t *testing.T) {
 	const triedService = "the grant's write of Service dev-kube-apiserver would be refused: the API server refuses the dry run; the reason is in Lodia's log"
-	cp := gatewayRunning(t)
+	cp := gatewayRunning(t, atAnyTime)
 	taken := get(t, cp).Generation
 	pause(t, cp)
-	held := operatorAt(refusingApplies(t, unpaused(), "Service", corev1.Resource("services"), lodiav1alpha1.APIServerServiceName(cp.Name)), next)
-	if err := heldPass(t, held, cp); err != nil {
-		t.Fatalf("a held pass at rest returned %v", err)
+	refusing := refusingApplies(t, unpaused(), "Service", corev1.Resource("services"), lodiav1alpha1.APIServerServiceName(cp.Name))
+	if err := heldPass(t, operatorAt(refusing, revision), cp); !apistatus.Refused(err) {
+		t.Fatalf("a pass whose Service is refused returned %v", err)
 	}
-	route := tlsRoute(t, cp.Namespace, cp.Name+"-tunnel")
-	setRouteStatus(t, route, metav1.ConditionFalse, metav1.ConditionFalse, "NotAllowedByListeners", route.Generation)
-	setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "")
-	if err := heldPass(t, held, cp); err != nil {
-		t.Fatalf("a held wait at rest returned %v", err)
-	}
-	for _, accepted := range []bool{false, true, true} {
-		if accepted {
-			accept(t, cp)
-		}
+	held := operatorAt(refusing, next)
+	for _, hash := range []string{"", "", "one"} {
+		setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, hash)
 		if err := heldPass(t, held, cp); !apistatus.Refused(err) {
-			t.Fatalf("a held wait whose Service's dry run is refused returned %v", err)
+			t.Fatalf("a held pass whose Service's dry run is refused, with the data hash %q, returned %v", hash, err)
 		}
 		if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedService); err != nil {
-			t.Fatalf("a held wait, routes accepted %t: %v", accepted, err)
+			t.Fatalf("with the data hash %q: %v", hash, err)
 		}
 	}
-	setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "one")
-	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
-		t.Fatalf("the held pass past the wait returned %v", err)
-	}
-	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+triedService); err != nil {
-		t.Fatal(err)
-	}
-	if got := lifecyclePassThrough(t, unpaused(), cp, next).Status.Target.OperatorRevision; got != revision {
-		t.Errorf("Lifecycle granted %s over the Service's refusal", got)
+	if got := get(t, cp).Status.Target.OperatorRevision; got != revision {
+		t.Errorf("%s was granted over the Service's refusal", got)
 	}
 }
 
-// In loadBalancer mode LoadBalancerReady not True fires the trial on its own: a held wait that cannot build the render tries the Service then, and the refusal it finds holds the grant past the wait.
 func TestAHeldWaitTriesTheServiceWhileLoadBalancerReadyIsNotTrue(t *testing.T) {
-	cp := running(t, atLBAddress)
+	cp := running(t, atLBAddress, atAnyTime)
 	pause(t, cp)
-	held := operatorAt(refusingApplies(t, unpaused(), "Service", corev1.Resource("services"), lodiav1alpha1.APIServerServiceName(cp.Name)), next)
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: "203.0.113.99"})
-	setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "")
-	for range 2 {
-		_ = heldPass(t, held, cp)
+	passOf(t, operatorAt(unpaused(), revision), cp)
+	held := operatorAt(refusingApplies(t, unpaused(), "Service", corev1.Resource("services"), lodiav1alpha1.APIServerServiceName(cp.Name)), next)
+	for _, step := range []struct{ name, ingress, hash string }{
+		{"a held wait behind another address", "203.0.113.99", ""},
+		{"a held wait behind its address", lbAddress, ""},
+		{"the held pass past the wait", lbAddress, "one"},
+	} {
+		setIngress(t, cp, corev1.LoadBalancerIngress{IP: step.ingress})
+		setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, step.hash)
+		if err := heldPass(t, held, cp); !apistatus.Refused(err) {
+			t.Errorf("%s returned %v, want the Service's refusal", step.name, err)
+		}
 	}
-	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
-	for range 2 {
-		_ = heldPass(t, held, cp)
-	}
-	setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "one")
-	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
-		t.Errorf("the held pass past the wait returned %v, want the Service's refusal", err)
-	}
-	if c := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady); c == nil || c.Reason != lodiav1alpha1.ReasonRefused {
+	after := get(t, cp)
+	if c := meta.FindStatusCondition(after.Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady); c == nil || c.Reason != lodiav1alpha1.ReasonRefused {
 		t.Errorf("LoadBalancerReady is %+v past the wait, want the Service's refusal", c)
 	}
-	if got := lifecyclePassThrough(t, unpaused(), cp, next).Status.Target.OperatorRevision; got != revision {
-		t.Errorf("Lifecycle granted %s over the Service's refusal", got)
+	if after.Status.Target.OperatorRevision != revision {
+		t.Errorf("%s was granted over the Service's refusal", after.Status.Target.OperatorRevision)
 	}
 }
 
-// A held wait over a wait at the object's generation, which counts nothing, reports that wait and counts no Deployment.
-func TestAHeldWaitOverAWaitAtTheObjectsGenerationReportsThatWait(t *testing.T) {
-	cp := controlPlane(t, loadBalancer(), withJWT(oidc("user.nope == 'x'")))
-	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
-	setTarget(t, cp)
-	testenv.Eventually(t, func() error {
-		return expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates)
-	})
-	pause(t, cp)
-	inputsReadyBesidesTheTarget(t, cp)
-	setFalse(t, cp, lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ReasonQuorumLost)
-	g := get(t, cp).Generation
-	applyStatus(t, cp, workloads.FieldManager, map[string]any{"conditions": []any{map[string]any{
-		"type": lodiav1alpha1.ConditionAPIServerReady, "status": "False", "reason": lodiav1alpha1.ReasonWaitingForDatastore,
-		"message": "DatastoreReady is not True for generation 2", "observedGeneration": g, "lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
-	}}})
-	held := operatorAt(unpaused(), next)
-	for range 2 {
-		if err := heldPass(t, held, cp); err != nil {
-			t.Fatal(err)
-		}
-		if c := condition(t, cp); c.Status != metav1.ConditionFalse || c.Reason != lodiav1alpha1.ReasonWaitingForDatastore || c.ObservedGeneration != g {
-			t.Fatalf("APIServerReady is %+v, want False WaitingForDatastore at generation %d", c, g)
-		}
-	}
-}
-
-func closedWindow(spec *lodiav1alpha1.ControlPlaneSpec) {
-	now := time.Now().UTC()
-	spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
-}
-
-// A held nodePort pass without a Ready node at the endpoint waits as the other waits do, so over a tenant that serves it keeps the availability it reports and the next pass, with the node back, counts again: Lifecycle grants nothing at once outside the window, and the release is scheduled for its window at rest and waits for its cause under a refusal.
 func TestAHeldNodePortPassWithoutANodeAtItsEndpointKeepsWhatServes(t *testing.T) {
 	for _, refused := range []bool{false, true} {
 		t.Run(fmt.Sprintf("refused %t", refused), func(t *testing.T) {
-			cp := runningOnNodePort(t, closedWindow)
+			cp := runningOnNodePort(t)
 			taken := get(t, cp).Generation
 			pause(t, cp)
 			reason, message := lodiav1alpha1.ReasonReady, strings.TrimSuffix(allReady, "; ")
@@ -578,24 +456,22 @@ func TestAHeldNodePortPassWithoutANodeAtItsEndpointKeepsWhatServes(t *testing.T)
 				reason, message = lodiav1alpha1.ReasonRefused, allReady+triedScheduler
 			}
 			held := operatorAt(unpaused(), next)
-			lost := operatorAt(unpaused(), next)
-			lost.Reader = nodeless{apiReader}
+			lost := operatorReading(nodeless{apiReader}, next)
 			for _, step := range []struct {
-				name    string
-				r       *workloads.Reconciler
-				refuses bool
-			}{{"a held pass", held, refused}, {"a held pass without a Ready node", lost, false}, {"a held pass with the node back", held, refused}} {
-				if err := heldPass(t, step.r, cp); step.refuses && !apistatus.Refused(err) || !step.refuses && err != nil {
+				name string
+				r    *controlplane.Reconciler
+			}{{"a held pass", held}, {"a held pass without a Ready node", lost}, {"a held pass with the node back", held}} {
+				if err := heldPass(t, step.r, cp); refused && !apistatus.Refused(err) || !refused && err != nil {
 					t.Fatalf("%s returned %v", step.name, err)
 				}
 				if err := expectAt(cp, taken, metav1.ConditionTrue, reason, message); err != nil {
 					t.Fatalf("%s: %v", step.name, err)
 				}
 			}
-			after := lifecyclePassThrough(t, unpaused(), cp, next)
+			after := get(t, cp)
 			p := meta.FindStatusCondition(after.Status.Conditions, lodiav1alpha1.ConditionProgressing)
 			if after.Status.Target.OperatorRevision != revision || refused != (p.Reason == lodiav1alpha1.ReasonFailed) || refused == (after.Status.Target.ScheduleTime != nil) {
-				t.Errorf("Lifecycle left status.target.operatorRevision at %s, scheduleTime %v, with Progressing %+v, want %s, scheduled for the window unless refused", after.Status.Target.OperatorRevision, after.Status.Target.ScheduleTime, p, revision)
+				t.Errorf("status.target.operatorRevision is %s, scheduleTime %v, with Progressing %+v, want %s, scheduled for the window unless refused", after.Status.Target.OperatorRevision, after.Status.Target.ScheduleTime, p, revision)
 			}
 		})
 	}
@@ -625,13 +501,10 @@ func TestANodePortPassWithoutAReadyNodeKeepsTheEndpointForItsNodeToComeBack(t *t
 			cp := runningOnNodePort(t)
 			published := get(t, cp).Status.Endpoint
 			pause(t, cp)
-			lost := operatorAt(unpaused(), rev)
-			lost.Reader = nodeless{apiReader}
-			back := operatorAt(unpaused(), rev)
-			back.Reader = sortsFirst{apiReader}
+			lost, back := operatorReading(nodeless{apiReader}, rev), operatorReading(sortsFirst{apiReader}, rev)
 			for _, step := range []struct {
 				name string
-				r    *workloads.Reconciler
+				r    *controlplane.Reconciler
 			}{{"a pass without a Ready node", lost}, {"a pass with the node back and another Ready node sorting first", back}} {
 				passOf(t, step.r, cp)
 				if e := get(t, cp).Status.Endpoint; e != published {
@@ -653,128 +526,12 @@ func TestAGrantedNodePortPassWithoutAReadyNodeCountsWhatRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 1, 1 })
-	lost := operatorAt(unpaused(), revision)
-	lost.Reader = nodeless{apiReader}
-	passOf(t, lost, cp)
+	passOf(t, operatorReading(nodeless{apiReader}, revision), cp)
 	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, strings.TrimSuffix(allReady, "; ")); err != nil {
 		t.Error(err)
 	}
 }
 
-const (
-	heldFirst = "https://first.example.com/lodia"
-	heldMoved = "https://oidc.example.com/lodia"
-)
-
-func heldAt(url string) *workloads.Reconciler {
-	r := operatorAt(unpaused(), next)
-	r.DiscoveryURL = url
-	return r
-}
-
-func publishedHeld(t *testing.T, spec func(*lodiav1alpha1.ControlPlaneSpec), named bool) *lodiav1alpha1.ControlPlane {
-	t.Helper()
-	cp := controlPlane(t, loadBalancer(), func(s *lodiav1alpha1.ControlPlaneSpec) {
-		s.Paused = new(true)
-		spec(s)
-	}, closedWindow)
-	if named {
-		jwt := oidc()
-		jwt[0].Issuer.URL = heldMoved + "/" + string(cp.UID)
-		changeSpec(t, cp, withJWT(jwt))
-	}
-	setTargetAt(t, cp, version, previous)
-	setSigningKey(t, cp, p256(t))
-	passOf(t, heldAt(heldFirst), cp)
-	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
-	inputsReadyBesidesTheTarget(t, cp)
-	passOf(t, heldAt(heldFirst), cp)
-	for _, component := range componentNames {
-		markAvailable(t, deployment(t, cp, component))
-	}
-	return cp
-}
-
 func public(s *lodiav1alpha1.ControlPlaneSpec) {
 	s.ServiceAccount = &lodiav1alpha1.ServiceAccount{Discovery: lodiav1alpha1.ServiceAccountDiscoveryPublic}
-}
-
-func movedIssuerRefused(cp *lodiav1alpha1.ControlPlane) string {
-	moved := heldMoved + "/" + string(cp.UID)
-	return notWritten + overlapErrors(moved, heldFirst+"/"+string(cp.UID)) + unserved(heldFirst+"/"+string(cp.UID), moved)
-}
-
-func TestAHeldWaitOverTheGrantsWaitUnderARefusalKeepsThatWait(t *testing.T) {
-	for _, c := range []struct {
-		name                  string
-		spec                  func(*lodiav1alpha1.ControlPlaneSpec)
-		named                 bool
-		refuse                func(t *testing.T, cp *lodiav1alpha1.ControlPlane, held *workloads.Reconciler) (refusal string, end func())
-		refuses               bool
-		input, lost, restored string
-		reason                string
-	}{
-		{
-			name:  "the authentication configuration",
-			spec:  public,
-			named: true,
-			refuse: func(_ *testing.T, cp *lodiav1alpha1.ControlPlane, held *workloads.Reconciler) (string, func()) {
-				held.DiscoveryURL = heldMoved
-				return movedIssuerRefused(cp), func() { held.DiscoveryURL = heldFirst }
-			},
-			input: lodiav1alpha1.ConditionCertificatesReady, lost: "Issuing", restored: "Issued",
-			reason: lodiav1alpha1.ReasonAuthenticationInvalid,
-		},
-		{
-			name: "a refused dry run",
-			spec: func(*lodiav1alpha1.ControlPlaneSpec) {},
-			refuse: func(t *testing.T, cp *lodiav1alpha1.ControlPlane, _ *workloads.Reconciler) (string, func()) {
-				binding := refuseScheduler(t, cp.Namespace)
-				return triedScheduler, func() {
-					if err := k8s.Delete(t.Context(), binding); err != nil {
-						t.Fatal(err)
-					}
-				}
-			},
-			refuses: true,
-			input:   lodiav1alpha1.ConditionDatastoreReady, lost: lodiav1alpha1.ReasonQuorumLost, restored: "Ready",
-			reason: lodiav1alpha1.ReasonRefused,
-		},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			cp := publishedHeld(t, c.spec, c.named)
-			held := heldAt(heldFirst)
-			refusal, end := c.refuse(t, cp, held)
-			g := get(t, cp).Generation
-			for _, step := range []struct {
-				name string
-				set  func()
-			}{
-				{"a held pass", func() {}},
-				{"a held wait for " + c.input, func() { setFalse(t, cp, c.input, c.lost) }},
-				{"the held pass past the wait", func() { setTrue(t, cp, c.input, c.restored) }},
-			} {
-				step.set()
-				if err := heldPass(t, held, cp); c.refuses != apistatus.Refused(err) || !c.refuses && err != nil {
-					t.Fatalf("%s returned %v", step.name, err)
-				}
-				if err := expectAt(cp, g, metav1.ConditionFalse, c.reason, waitingForTheGrant(previous)+"; "+refusal); err != nil {
-					t.Fatalf("%s: %v", step.name, err)
-				}
-			}
-			if got := lifecyclePassThrough(t, unpaused(), cp, next).Status.Target.OperatorRevision; got != previous {
-				t.Errorf("Lifecycle granted %s over the refusal", got)
-			}
-			end()
-			testenv.Eventually(t, func() error {
-				if err := heldPass(t, held, cp); err != nil {
-					return err
-				}
-				return expectAt(cp, g, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, waitingForTheGrant(previous))
-			})
-			if got := lifecyclePassThrough(t, unpaused(), cp, next).Status.Target.OperatorRevision; got != next {
-				t.Errorf("Lifecycle left status.target.operatorRevision at %s once the refusal ended, want %s at once", got, next)
-			}
-		})
-	}
 }

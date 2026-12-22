@@ -170,7 +170,7 @@ func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	}
 	cp = requestReads(cp)
 	if cp.Status.Endpoint == (lodiav1alpha1.EndpointStatus{}) {
-		return notReady(lodiav1alpha1.ReasonWaitingForEndpoint, "waiting for Workloads to publish status.endpoint of ControlPlane "+cp.Name)
+		return notReady(lodiav1alpha1.ReasonWaitingForEndpoint, "status.endpoint of ControlPlane "+cp.Name+" is not published yet")
 	}
 	ca, err := r.input(ctx, cp, cp.Name+"-cakey-"+requestCA)
 	if err != nil {

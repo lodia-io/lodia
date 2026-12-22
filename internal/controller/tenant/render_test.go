@@ -432,7 +432,7 @@ func TestAGatewayEndpointWithoutATunnelWaits(t *testing.T) {
 
 func reporting(target, apiServer, controllerManager, scheduler string) *lodiav1alpha1.ControlPlane {
 	component := func(version string) lodiav1alpha1.ComponentStatus {
-		return lodiav1alpha1.ComponentStatus{Rendered: lodiav1alpha1.Rendered{Version: version}}
+		return lodiav1alpha1.ComponentStatus{Version: version}
 	}
 	return &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "dev"},

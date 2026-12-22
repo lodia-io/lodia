@@ -67,7 +67,6 @@ func (in *APIServer) DeepCopy() *APIServer {
 func (in *APIServerStatus) DeepCopyInto(out *APIServerStatus) {
 	*out = *in
 	in.ComponentStatus.DeepCopyInto(&out.ComponentStatus)
-	out.Endpoint = in.Endpoint
 	if in.ClientTrustReductionTime != nil {
 		in, out := &in.ClientTrustReductionTime, &out.ClientTrustReductionTime
 		*out = (*in).DeepCopy()
@@ -678,7 +677,6 @@ func (in *ComponentCredentialStatus) DeepCopy() *ComponentCredentialStatus {
 func (in *ComponentStatus) DeepCopyInto(out *ComponentStatus) {
 	*out = *in
 	in.RolloutCount.DeepCopyInto(&out.RolloutCount)
-	out.Rendered = in.Rendered
 	if in.MemberRestoreDetectionTime != nil {
 		in, out := &in.MemberRestoreDetectionTime, &out.MemberRestoreDetectionTime
 		*out = (*in).DeepCopy()

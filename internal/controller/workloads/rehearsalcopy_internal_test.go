@@ -123,7 +123,7 @@ func TestTheCopyIsPinned(t *testing.T) {
 	}
 }
 
-func flagsOf(command []string) map[string]string {
+func flagsByName(command []string) map[string]string {
 	flags := map[string]string{}
 	for _, arg := range command[1:] {
 		name, value, _ := strings.Cut(strings.TrimPrefix(arg, "--"), "=")
@@ -173,7 +173,7 @@ func TestTheCopyChangesOnlyWhatTheDecisionLists(t *testing.T) {
 	render := r.apiServer().Spec.Template.Spec
 	pod := r.rehearsalCopy("v1.38.1", 7, resource.MustParse("8Gi"), etcd)
 
-	want := flagsOf(render.Containers[0].Command)
+	want := flagsByName(render.Containers[0].Command)
 	for _, name := range []string{"etcd-cafile", "etcd-certfile", "etcd-keyfile"} {
 		delete(want, name)
 	}
@@ -184,7 +184,7 @@ func TestTheCopyChangesOnlyWhatTheDecisionLists(t *testing.T) {
 		"disable-admission-plugins": "DefaultStorageClass,MutatingAdmissionWebhook,ValidatingAdmissionWebhook",
 	})
 	api := pod.Spec.Containers[0]
-	if got := flagsOf(api.Command); !maps.Equal(got, want) {
+	if got := flagsByName(api.Command); !maps.Equal(got, want) {
 		t.Errorf("the copy's flags are %v, want %v", got, want)
 	}
 	if want := withoutEphemeralLimit(resources.Requirements(r.defaults[apiServer])); api.Image != "registry.k8s.io/kube-apiserver:v1.38.1" || !equality.Semantic.DeepEqual(api.Resources, want) {

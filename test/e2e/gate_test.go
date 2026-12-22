@@ -156,7 +156,7 @@ func TestPhase1Gate(t *testing.T) {
 			leaderServesMetrics(ctx, t, cfg, k8s, key)
 			return ctx
 		}).
-		Assess("G7: an event regarding the tenant records its Ready, Normal, from lodia.io/lifecycle", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+		Assess("G7: an event regarding the tenant records its Ready, Normal, from lodia.io/controlplane", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			readyRecorded(ctx, t, k8s, key)
 			return ctx
 		}).

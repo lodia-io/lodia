@@ -34,7 +34,7 @@ A node is silent once its lease has not changed for 20 seconds by the operator's
 
 ## Rejected
 
-- **Scaling the controller manager to zero**, as Gardener's [dependency-watchdog](https://github.com/gardener/dependency-watchdog/blob/v1.8.0/internal/prober/scaler/scale.go#L22-L31) does: it would fight Workloads over the replicas.
+- **Scaling the controller manager to zero**, as Gardener's [dependency-watchdog](https://github.com/gardener/dependency-watchdog/blob/v1.8.0/internal/prober/scaler/scale.go#L22-L31) does: it would fight the builder over the replicas.
 - **Longer tolerations:** the pods of a machine that really died would wait as long.
 - **A longer grace period alone:** the eviction comes later, but it comes.
 - **Upstream's 50 seconds with a sample every two:** a margin of 5.6 seconds, for two and a half times the reads.

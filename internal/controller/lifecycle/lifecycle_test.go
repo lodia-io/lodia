@@ -7,21 +7,25 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/controller/lifecycle"
+	"go.lodia.io/lodia/internal/buildertest"
+	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -54,16 +58,21 @@ func (a anchored) Now() time.Time { return later.Add(time.Since(a.began)) }
 func (a anchored) Since(t time.Time) time.Duration { return a.Now().Sub(t) }
 
 func TestMain(m *testing.M) {
-	testenv.SkipUnlessAvailable("the lifecycle controller tests")
+	testenv.SkipUnlessAvailable("the tests of the decision")
 	env := testenv.Start(testenv.Options{})
 	k8s = env.Client
-	mgr := env.Manager(env.AsController("lifecycle"), false, operator.DiscoveryConfig{})
+	if err := buildertest.Node(context.Background(), k8s, "node", "192.0.2.10"); err != nil {
+		env.Fatal("node", err)
+	}
+	mgr := env.Manager(env.AsController(controlplane.Name), false, operator.DiscoveryConfig{})
 	recorded, err := testenv.Records(mgr, operator.Served{})
 	if err != nil {
 		env.Fatal("records", err)
 	}
 	record, recording, reader := recorded()
-	if err := (&lifecycle.Reconciler{Client: recording, Reader: reader, Record: record, Clock: wall, Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}).SetupWithManager(mgr, 1); err != nil {
+	b := builder(recording, reader, wall)
+	b.Record = record
+	if err := b.SetupWithManager(mgr, 1); err != nil {
 		env.Fatal("controller", err)
 	}
 	env.StartManager(mgr)
@@ -74,19 +83,41 @@ func TestMain(m *testing.M) {
 	os.Exit(env.Finish(code))
 }
 
+func builder(c client.Client, reader client.Reader, now clock.PassiveClock) *controlplane.Reconciler {
+	b := buildertest.Builder(c, reader, runningRevision)
+	b.Decider.Clock, b.Decider.MaxConcurrentRollouts, b.Decider.Settling = now, 5, settlingTime
+	b.Parts.GatewayAPI = false
+	return b
+}
+
+func ran(t *testing.T, version string, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane {
+	t.Helper()
+	cp := controlPlane(t, version, change...)
+	buildertest.TakeUp(t, k8s, cp)
+	buildertest.Run(t, k8s, cp, version, runningRevision)
+	testenv.Eventually(t, func() error { return expect(t, cp, version, lodiav1alpha1.ReasonIdle) })
+	return cp
+}
+
+func apiServerCounts(t *testing.T, cp *lodiav1alpha1.ControlPlane, change func(*appsv1.DeploymentStatus)) {
+	t.Helper()
+	buildertest.Available(t, k8s, client.ObjectKey{Namespace: cp.Namespace, Name: cp.Name + "-" + lodiav1alpha1.APIServerComponent}, change)
+}
+
+func unready(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 0, 0 }
+
 func TestTheTargetFollowsTheVersionWithinAMinorThroughAnUpgrade(t *testing.T) {
-	cp := controlPlane(t, "v1.38.0")
-	reportAll(t, cp, "v1.38.0")
-	testenv.Eventually(t, func() error { return expect(t, cp, "v1.38.0", lodiav1alpha1.ReasonIdle) })
+	cp := ran(t, "v1.38.0")
 
 	setVersion(t, cp, "v1.38.1")
+	buildertest.TakeUp(t, k8s, cp)
 	testenv.Eventually(t, func() error {
-		return expectProgressing(t, cp, lodiav1alpha1.ReasonUpgrading, "upgrading to v1.38.1, step APIServer: kube-apiserver: reports v1.38.0, not v1.38.1; kube-controller-manager: reports v1.38.0, not v1.38.1; kube-scheduler: reports v1.38.0, not v1.38.1; the addons: reports v1.38.0, not v1.38.1")
+		return expectProgressing(t, cp, lodiav1alpha1.ReasonUpgrading, "upgrading to v1.38.1, step APIServer: kube-apiserver: its updated replicas are not reported yet; kube-apiserver: reports v1.38.0, not v1.38.1; kube-controller-manager: reports v1.38.0, not v1.38.1; kube-scheduler: reports v1.38.0, not v1.38.1; the addons: reports v1.38.0, not v1.38.1")
 	})
 	if u := get(t, cp).Status.Kubernetes.Upgrade; u == (lodiav1alpha1.UpgradeStatus{}) || u.Step != lodiav1alpha1.UpgradeStepAPIServer {
 		t.Errorf("upgrade is %+v, want step APIServer", u)
 	}
-	reportAll(t, cp, "v1.38.1")
+	buildertest.Run(t, k8s, cp, "v1.38.1", runningRevision)
 	testenv.Eventually(t, func() error {
 		if k := get(t, cp).Status.Kubernetes; k == nil || k.Upgrade != (lodiav1alpha1.UpgradeStatus{}) {
 			return fmt.Errorf("status.kubernetes is %+v, want no upgrade", k)
@@ -106,28 +137,27 @@ func TestTheTargetFollowsTheVersionWithinAMinorThroughAnUpgrade(t *testing.T) {
 func TestReadyFollowsTheReadinessConditions(t *testing.T) {
 	cp := controlPlane(t, "v1.38.1")
 	testenv.Eventually(t, func() error {
-		return expectReady(t, cp, metav1.ConditionUnknown, lodiav1alpha1.ReasonLatestGenerationNotObserved, "CertificatesReady is not reported for generation 1", 1, 0)
+		return expectReady(t, cp, metav1.ConditionUnknown, lodiav1alpha1.ReasonLatestGenerationNotObserved, "CertificatesReady is not reported for generation 1; also APIServerReady (WaitingForCertificates)", 1, 0)
 	})
 
-	for _, conditionType := range readiness {
-		setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
-	}
+	buildertest.TakeUp(t, k8s, cp)
+	buildertest.Run(t, k8s, cp, "v1.38.1", runningRevision)
 	testenv.Eventually(t, func() error {
 		return expectReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady,
 			"CertificatesReady, DatastoreReady, APIServerReady, AccessReady, AddonsApplied, Reachable and ControllersLeading are True", 1, 1)
 	})
 
-	setCondition(t, cp, lodiav1alpha1.ConditionControllersLeading, metav1.ConditionFalse, lodiav1alpha1.ReasonSchedulerNotLeading, "Lease kube-system/kube-scheduler has no holder")
+	buildertest.SetCondition(t, k8s, cp, lodiav1alpha1.ConditionControllersLeading, metav1.ConditionFalse, lodiav1alpha1.ReasonSchedulerNotLeading, "Lease kube-system/kube-scheduler has no holder")
 	testenv.Eventually(t, func() error {
 		return expectReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonSchedulerNotLeading, "ControllersLeading: Lease kube-system/kube-scheduler has no holder", 1, 1)
 	})
 
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "kube-apiserver has 0 of 1 replicas ready")
+	apiServerCounts(t, cp, unready)
 	testenv.Eventually(t, func() error {
 		return expectReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "APIServerReady: kube-apiserver has 0 of 1 replicas ready; also ControllersLeading (SchedulerNotLeading)", 1, 1)
 	})
 
-	setCondition(t, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing, "dev-ca-bundle is not written yet")
+	buildertest.SetCondition(t, k8s, cp, lodiav1alpha1.ConditionCertificatesReady, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing, "dev-ca-bundle is not written yet")
 	testenv.Eventually(t, func() error {
 		return expectReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonIssuing, "CertificatesReady: dev-ca-bundle is not written yet; also APIServerReady (Unavailable), ControllersLeading (SchedulerNotLeading)", 1, 1)
 	})
@@ -144,9 +174,8 @@ func TestReadyFollowsTheReadinessConditions(t *testing.T) {
 
 func TestAMissingInputLeavesReadyAtTheObjectsGeneration(t *testing.T) {
 	cp := controlPlane(t, "v1.38.1")
-	for _, conditionType := range readiness[:len(readiness)-1] {
-		setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
-	}
+	buildertest.TakeUp(t, k8s, cp, buildertest.Others[:len(buildertest.Others)-1]...)
+	buildertest.Run(t, k8s, cp, "v1.38.1", runningRevision)
 	testenv.Eventually(t, func() error {
 		return expectReady(t, cp, metav1.ConditionUnknown, lodiav1alpha1.ReasonLatestGenerationNotObserved, "ControllersLeading is not reported for generation 1", 1, 0)
 	})
@@ -160,7 +189,7 @@ func TestAMissingInputLeavesReadyAtTheObjectsGeneration(t *testing.T) {
 			"generation 2 is not taken up yet: CertificatesReady at 1, DatastoreReady at 1, APIServerReady at 1, AccessReady at 1, AddonsApplied at 1, Reachable at 1")
 	})
 
-	setCondition(t, cp, lodiav1alpha1.ConditionAPIServerReady, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "kube-apiserver has 0 of 1 replicas ready")
+	apiServerCounts(t, cp, unready)
 	testenv.Eventually(t, func() error {
 		return expectReady(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "APIServerReady: kube-apiserver has 0 of 1 replicas ready", 2, 0)
 	})
@@ -168,18 +197,11 @@ func TestAMissingInputLeavesReadyAtTheObjectsGeneration(t *testing.T) {
 
 func TestProgressingNamesTheLagAfterUnsupportedAndBeforeTheRollout(t *testing.T) {
 	const generationTwo = "generation 2 is not taken up yet: CertificatesReady at 1, DatastoreReady at 1, APIServerReady at 1, AccessReady at 1, AddonsApplied at 1, Reachable at 1, ControllersLeading at 1"
-	cp := controlPlane(t, "v1.38.0")
-	for _, conditionType := range readiness {
-		setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
-	}
-	applyStatus(t, cp, "test/components", map[string]any{
-		"components": map[string]any{
-			"apiServer":         versioned("v1.38.0", 2, 2, 1),
-			"controllerManager": versioned("v1.38.0", 1, 1, 1),
-			"scheduler":         versioned("v1.38.0", 1, 1, 1),
-		},
-		"addons": map[string]any{"version": "v1.38.0", "operatorRevision": runningRevision},
+	cp := ran(t, "v1.38.0", func(spec *lodiav1alpha1.ControlPlaneSpec) {
+		spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
 	})
+	half := func(s *appsv1.DeploymentStatus) { s.UpdatedReplicas = 1 }
+	apiServerCounts(t, cp, half)
 	testenv.Eventually(t, func() error {
 		return expectProgressing(t, cp, lodiav1alpha1.ReasonRollingOut, "kube-apiserver: 1 of 2 replicas updated")
 	})
@@ -189,9 +211,9 @@ func TestProgressingNamesTheLagAfterUnsupportedAndBeforeTheRollout(t *testing.T)
 		return expectProgressing(t, cp, lodiav1alpha1.ReasonLatestGenerationNotObserved, generationTwo)
 	})
 
-	for _, conditionType := range readiness {
-		setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
-	}
+	buildertest.TakeUp(t, k8s, cp)
+	testenv.Eventually(t, func() error { return apiServerRuns(t, cp, "v1.38.1") })
+	apiServerCounts(t, cp, half)
 	testenv.Eventually(t, func() error {
 		return expectProgressing(t, cp, lodiav1alpha1.ReasonUpgrading,
 			"upgrading to v1.38.1, step APIServer: kube-apiserver: 1 of 2 replicas updated; kube-apiserver: reports v1.38.0, not v1.38.1; kube-controller-manager: reports v1.38.0, not v1.38.1; kube-scheduler: reports v1.38.0, not v1.38.1; the addons: reports v1.38.0, not v1.38.1")
@@ -201,21 +223,26 @@ func TestProgressingNamesTheLagAfterUnsupportedAndBeforeTheRollout(t *testing.T)
 	testenv.Eventually(t, func() error { return expect(t, cp, "v1.38.1", lodiav1alpha1.ReasonUnsupported) })
 }
 
+func apiServerRuns(t *testing.T, cp *lodiav1alpha1.ControlPlane, version string) error {
+	t.Helper()
+	d := &appsv1.Deployment{}
+	if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: cp.Name + "-" + lodiav1alpha1.APIServerComponent}, d); err != nil {
+		return err
+	}
+	if image := d.Spec.Template.Spec.Containers[0].Image; !strings.Contains(image, ":"+version) {
+		return fmt.Errorf("the API server's image is %s, want %s", image, version)
+	}
+	return nil
+}
+
 func TestTheTargetFollowsTheSpecWhileAnInputLags(t *testing.T) {
 	const allTrue = "CertificatesReady, DatastoreReady, APIServerReady, AccessReady, AddonsApplied, Reachable and ControllersLeading are True"
-	cp := controlPlane(t, "v1.38.1")
-	for _, conditionType := range readiness {
-		setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
-	}
+	cp := ran(t, "v1.38.1")
 	testenv.Eventually(t, func() error {
 		return expectReady(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, allTrue, 1, 1)
 	})
 	setVersion(t, cp, "v1.38.2")
-	for _, conditionType := range readiness {
-		if conditionType != lodiav1alpha1.ConditionAccessReady {
-			setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
-		}
-	}
+	buildertest.TakeUp(t, k8s, cp, slices.DeleteFunc(slices.Clone(buildertest.Others), func(conditionType string) bool { return conditionType == lodiav1alpha1.ConditionAccessReady })...)
 	testenv.Eventually(t, func() error {
 		if err := expectProgressing(t, cp, lodiav1alpha1.ReasonLatestGenerationNotObserved, "generation 2 is not taken up yet: AccessReady at 1"); err != nil {
 			return err
@@ -230,12 +257,10 @@ func TestTheTargetFollowsTheSpecWhileAnInputLags(t *testing.T) {
 func TestAConditionOutsideReadyHoldsNoChange(t *testing.T) {
 	const allTrue = "CertificatesReady, DatastoreReady, APIServerReady, AccessReady, AddonsApplied, Reachable and ControllersLeading are True"
 	cp := controlPlane(t, "v1.38.1")
-	setCondition(t, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable, "")
+	buildertest.SetCondition(t, k8s, cp, lodiav1alpha1.ConditionAddonsAvailable, metav1.ConditionTrue, lodiav1alpha1.ReasonAvailable, "")
 	setVersion(t, cp, "v1.38.2")
-	for _, conditionType := range readiness {
-		setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
-	}
-	reportAll(t, cp, "v1.38.2")
+	buildertest.TakeUp(t, k8s, cp)
+	buildertest.Run(t, k8s, cp, "v1.38.2", runningRevision)
 	testenv.Eventually(t, func() error {
 		if err := expect(t, cp, "v1.38.2", lodiav1alpha1.ReasonIdle); err != nil {
 			return err
@@ -244,24 +269,10 @@ func TestAConditionOutsideReadyHoldsNoChange(t *testing.T) {
 	})
 }
 
-func versioned(version string, total, ready, updated int64) map[string]any {
-	return map[string]any{"desiredReplicas": total, "readyReplicas": ready, "updatedReplicas": updated, "version": version, "operatorRevision": runningRevision}
-}
-
-func setFinalizers(t *testing.T, cp *lodiav1alpha1.ControlPlane, finalizers ...string) {
-	t.Helper()
-	fresh := get(t, cp)
-	patch := client.MergeFrom(fresh.DeepCopy())
-	fresh.Finalizers = finalizers
-	if err := k8s.Patch(t.Context(), fresh, patch); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestAPassThatChangesNothingWritesNothing(t *testing.T) {
-	cp := controlPlane(t, "v1.38.0")
-	for _, conditionType := range readiness {
-		setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
+	cp := ran(t, "v1.38.0")
+	if k := get(t, cp).Status.Kubernetes; k == nil || k.Version != "v1.38.0" {
+		t.Errorf("status.kubernetes is %+v, want version v1.38.0", k)
 	}
 	expectNoWrite(t, cp, lodiav1alpha1.ConditionReady, lodiav1alpha1.ReasonReady)
 
@@ -288,7 +299,7 @@ func expectNoWrite(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType, 
 			return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 		},
 	})
-	if _, err := (&lifecycle.Reconciler{Client: counting, Reader: k8s, Clock: wall, Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+	if _, err := buildertest.Drive(builder(counting, k8s, wall)).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 		t.Fatal(err)
 	}
 	if after := get(t, cp).ResourceVersion; writes > 0 || after != settled {
@@ -296,12 +307,7 @@ func expectNoWrite(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType, 
 	}
 }
 
-func controlPlane(t *testing.T, version string) *lodiav1alpha1.ControlPlane {
-	t.Helper()
-	return controlPlaneBehind(t, version, lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}})
-}
-
-func controlPlaneBehind(t *testing.T, version string, endpoint lodiav1alpha1.Endpoint) *lodiav1alpha1.ControlPlane {
+func controlPlane(t *testing.T, version string, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane {
 	t.Helper()
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "lifecycle-"}}
 	if err := k8s.Create(t.Context(), ns); err != nil {
@@ -311,9 +317,12 @@ func controlPlaneBehind(t *testing.T, version string, endpoint lodiav1alpha1.End
 		ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: ns.Name},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
 			Version:    version,
-			Endpoint:   endpoint,
+			Endpoint:   lodiav1alpha1.Endpoint{NodePort: &lodiav1alpha1.NodePortEndpoint{}},
 			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 		},
+	}
+	for _, c := range change {
+		c(&cp.Spec)
 	}
 	if err := k8s.Create(t.Context(), cp); err != nil {
 		t.Fatal(err)
@@ -349,26 +358,6 @@ func setVersion(t *testing.T, cp *lodiav1alpha1.ControlPlane, version string) {
 	update(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Version = version })
 }
 
-func setCondition(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType string, status metav1.ConditionStatus, reason, message string) {
-	t.Helper()
-	u := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": lodiav1alpha1.GroupVersion.String(),
-		"kind":       "ControlPlane",
-		"metadata":   map[string]any{"name": cp.Name, "namespace": cp.Namespace},
-		"status": map[string]any{"conditions": []any{map[string]any{
-			"type":               conditionType,
-			"status":             string(status),
-			"reason":             reason,
-			"message":            message,
-			"observedGeneration": get(t, cp).Generation,
-			"lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
-		}}},
-	}}
-	if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner("test/"+conditionType), client.ForceOwnership); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func condition(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType string) *metav1.Condition {
 	t.Helper()
 	return meta.FindStatusCondition(get(t, cp).Status.Conditions, conditionType)
@@ -402,20 +391,6 @@ func expectReady(t *testing.T, cp *lodiav1alpha1.ControlPlane, status metav1.Con
 		return fmt.Errorf("status.observedGeneration is %d, want %d", ptr.Deref(fresh.Status.ObservedGeneration, -1), observedGeneration)
 	}
 	return nil
-}
-
-func applyStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, manager string, status map[string]any) {
-	t.Helper()
-	u := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": lodiav1alpha1.GroupVersion.String(),
-		"kind":       "ControlPlane",
-		"metadata":   map[string]any{"name": cp.Name, "namespace": cp.Namespace},
-		"status":     status,
-	}}
-	testenv.Adopt(t, k8s, cp, manager)
-	if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner(manager), client.ForceOwnership); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func expectProgressing(t *testing.T, cp *lodiav1alpha1.ControlPlane, reason, message string) error {

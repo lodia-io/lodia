@@ -25,6 +25,8 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/buildertest"
+	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/controller/lifecycle"
 	"go.lodia.io/lodia/internal/controller/tenant"
 )
@@ -83,12 +85,6 @@ func TestAHeldTenantWhoseEndpointMovesIsGrantedAtOnceAndRendersIt(t *testing.T) 
 		t.Fatalf("before the move kube-proxy's pod template carries no lodia.io/config-hash")
 	}
 	refresh(t, cp)
-	published := map[string]any{
-		"apiServer":    map[string]any{"host": endpointHost, "port": int64(apiServerPort)},
-		"konnectivity": map[string]any{"host": endpointHost, "port": int64(konnectivityPort)},
-		"inCluster":    map[string]any{"host": endpointHost, "port": int64(inClusterPort)},
-	}
-	applyStatus(t, cp, "test/components", map[string]any{"components": map[string]any{"apiServer": map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1), "endpoint": published}}})
 	applyStatus(t, cp, "test/endpoint", map[string]any{"endpoint": map[string]any{
 		"apiServer":    map[string]any{"host": "203.0.113.77", "port": int64(31443)},
 		"konnectivity": map[string]any{"host": "203.0.113.77", "port": int64(31132)},
@@ -106,9 +102,9 @@ func TestAHeldTenantWhoseEndpointMovesIsGrantedAtOnceAndRendersIt(t *testing.T) 
 		t.Fatalf("AddonsApplied is %s %s after the held passes (%s), want True Applied", c.Status, c.Reason, c.Message)
 	}
 
-	lifecyclePass(t, cp)
+	decide(t, cp)
 	if cp.Status.Target.OperatorRevision != revision || cp.Status.Target.ScheduleTime != nil {
-		t.Fatalf("Lifecycle left status.target at %+v outside the window, want %s at once", cp.Status.Target, revision)
+		t.Fatalf("the decision left status.target at %+v outside the window, want %s at once", cp.Status.Target, revision)
 	}
 	if err := passWith(t, runningOperator(), cp); err != nil {
 		t.Fatal(err)
@@ -121,58 +117,20 @@ func TestAHeldTenantWhoseEndpointMovesIsGrantedAtOnceAndRendersIt(t *testing.T) 
 	}
 }
 
-func lifecyclePass(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+func decide(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
 	refresh(t, cp)
-	applyStatus(t, cp, lifecycle.FieldManager, map[string]any{"conditions": []any{conditionAt(lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, lodiav1alpha1.ReasonIdle, cp.Generation)}})
+	applyStatus(t, cp, controlplane.FieldManager, map[string]any{"conditions": []any{conditionAt(lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, lodiav1alpha1.ReasonIdle, cp.Generation)}})
 	var others []any
 	for _, conditionType := range []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ConditionLoadBalancerReady, lodiav1alpha1.ConditionReachable, lodiav1alpha1.ConditionControllersLeading} {
 		others = append(others, conditionAt(conditionType, metav1.ConditionTrue, "Fine", cp.Generation))
 	}
 	applyStatus(t, cp, "test/others", map[string]any{"conditions": others})
-	r := &lifecycle.Reconciler{Client: unpaused{k8s}, Reader: unpaused{k8s}, Clock: clock.RealClock{}, Revision: revision, MaxConcurrentRollouts: 1000, Settling: time.Minute}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+	d := &lifecycle.Decider{Client: unpaused{k8s}, Reader: unpaused{k8s}, Clock: clock.RealClock{}, Manager: controlplane.FieldManager, Revision: revision, MaxConcurrentRollouts: 1000, Settling: time.Minute}
+	if _, err := (&buildertest.Decisions{Decider: d, Rollouts: buildertest.Standing}).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
 		t.Fatal(err)
 	}
 	refresh(t, cp)
-}
-
-func TestAMoveWorkloadsRenderedBeforeAReleaseIsStillRenderedByTenantAtOnce(t *testing.T) {
-	const at, moved = "cluster-info [https://203.0.113.10:443], kube-proxy [https://203.0.113.10:443], EndpointSlice default/kubernetes [203.0.113.10] [443]",
-		"cluster-info [https://203.0.113.77:31443], kube-proxy [https://203.0.113.77:31443], EndpointSlice default/kubernetes [203.0.113.77] [31443]"
-	cp, admin := heldTenant(t, "tenant-rendered-move")
-	update(t, cp, func(cp *lodiav1alpha1.ControlPlane) {
-		now := time.Now().UTC()
-		cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: now.Add(2 * time.Hour).Format("15:04"), End: now.Add(3 * time.Hour).Format("15:04")}}
-	})
-	setAPIServerReady(t, cp)
-	heldPass(t, cp)
-	if got := wiring(t, admin); got != at {
-		t.Fatalf("before the move the tenant has %s, want %s", got, at)
-	}
-	refresh(t, cp)
-	published := map[string]any{
-		"apiServer":    map[string]any{"host": "203.0.113.77", "port": int64(31443)},
-		"konnectivity": map[string]any{"host": "203.0.113.77", "port": int64(31132)},
-		"inCluster":    map[string]any{"host": "203.0.113.77", "port": int64(31443)},
-	}
-	applyStatus(t, cp, "test/components", map[string]any{"components": map[string]any{"apiServer": map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1), "endpoint": published}}})
-	applyStatus(t, cp, "test/endpoint", map[string]any{"endpoint": published})
-	heldPass(t, cp)
-	heldPass(t, cp)
-	if c := condition(t, cp, lodiav1alpha1.ConditionAddonsApplied); c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonApplied {
-		t.Fatalf("AddonsApplied is %s %s after the held passes (%s), want True Applied", c.Status, c.Reason, c.Message)
-	}
-	lifecyclePass(t, cp)
-	if cp.Status.Target.OperatorRevision != revision || cp.Status.Target.ScheduleTime != nil {
-		t.Fatalf("Lifecycle left status.target at %+v outside the window, with the tenant at %s, want %s at once", cp.Status.Target, wiring(t, admin), revision)
-	}
-	if err := passWith(t, runningOperator(), cp); err != nil {
-		t.Fatal(err)
-	}
-	if got := wiring(t, admin); got != moved {
-		t.Errorf("the granted pass left the tenant with %s, want %s", got, moved)
-	}
 }
 
 func TestAReleaseWhileTenantWaitsAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t *testing.T) {
@@ -218,7 +176,6 @@ func TestAReleaseWhileTenantWaitsAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t 
 				"konnectivity": map[string]any{"host": "203.0.113.77", "port": int64(31132)},
 				"inCluster":    map[string]any{"host": "203.0.113.77", "port": int64(31443)},
 			}
-			applyStatus(t, cp, "test/components", map[string]any{"components": map[string]any{"apiServer": map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1), "endpoint": published}}})
 			applyStatus(t, cp, "test/endpoint", map[string]any{"endpoint": published})
 			refresh(t, cp)
 			granted := operator()
@@ -232,14 +189,14 @@ func TestAReleaseWhileTenantWaitsAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t 
 			if got := wiring(t, admin); got != at {
 				t.Fatalf("the granted pass's wait left the tenant with %s, want %s", got, at)
 			}
-			lifecyclePass(t, cp)
+			decide(t, cp)
 			if cp.Status.Target.OperatorRevision != previous || cp.Status.Target.ScheduleTime == nil {
-				t.Fatalf("Lifecycle left status.target at %+v while Tenant waits for %s, want %s scheduled for the window", cp.Status.Target, c.name, previous)
+				t.Fatalf("the decision left status.target at %+v while Tenant waits for %s, want %s scheduled for the window", cp.Status.Target, c.name, previous)
 			}
 			heldPass(t, cp)
-			lifecyclePass(t, cp)
+			decide(t, cp)
 			if cp.Status.Target.OperatorRevision != revision || cp.Status.Target.ScheduleTime != nil {
-				t.Fatalf("Lifecycle left status.target at %+v once the wait ended, want %s at once", cp.Status.Target, revision)
+				t.Fatalf("the decision left status.target at %+v once the wait ended, want %s at once", cp.Status.Target, revision)
 			}
 			if err := passWith(t, runningOperator(), cp); err != nil {
 				t.Fatal(err)

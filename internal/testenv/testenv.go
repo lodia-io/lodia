@@ -145,25 +145,29 @@ func (e *Env) stopServers() error {
 	return errors.Join(second, e.env.Stop())
 }
 
-// AsController acts as a user with the chart's ClusterRole of the controller, and with no other right.
-func (e *Env) AsController(name string) *rest.Config {
-	cfg, err := e.impersonate(name)
+// AsController acts as a user with the chart's ClusterRole of the controller, with those of others that run beside it, and with no other right.
+func (e *Env) AsController(name string, others ...string) *rest.Config {
+	cfg, err := e.impersonate(name, others)
 	if err != nil {
 		e.Fatal("the controller's ClusterRole", err)
 	}
 	return cfg
 }
 
-func (e *Env) impersonate(name string) (*rest.Config, error) {
-	manifest, err := os.ReadFile(filepath.Join(e.root, "charts", "lodia", "files", "rbac", name+".yaml"))
-	if err != nil {
-		return nil, err
+func (e *Env) impersonate(name string, others []string) (*rest.Config, error) {
+	var roles []*rbacv1.ClusterRole
+	for _, of := range append([]string{name}, others...) {
+		manifest, err := os.ReadFile(filepath.Join(e.root, "charts", "lodia", "files", "rbac", of+".yaml"))
+		if err != nil {
+			return nil, err
+		}
+		role := &rbacv1.ClusterRole{}
+		if err := yaml.UnmarshalStrict(manifest, role); err != nil {
+			return nil, err
+		}
+		roles = append(roles, role)
 	}
-	role := &rbacv1.ClusterRole{}
-	if err := yaml.UnmarshalStrict(manifest, role); err != nil {
-		return nil, err
-	}
-	return Impersonate(context.Background(), e.cfg, "lodia-"+name, role)
+	return Impersonate(context.Background(), e.cfg, "lodia-"+name, roles...)
 }
 
 // Impersonate returns a configuration that acts as user, once user may watch ControlPlanes.

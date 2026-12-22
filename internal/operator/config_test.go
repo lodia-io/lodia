@@ -30,9 +30,7 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/controller/health"
-	"go.lodia.io/lodia/internal/controller/lifecycle"
 	"go.lodia.io/lodia/internal/controller/tenant"
-	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/egress"
 	"go.lodia.io/lodia/internal/operator"
 )
@@ -108,7 +106,7 @@ func TestTheChartsValuesAreTheDefaults(t *testing.T) {
 }
 
 func TestEachControllersConcurrentSyncsComeFromItsKey(t *testing.T) {
-	names := []string{"pki", "kubeconfigRequest", "componentCredential", datastore.Name, datastore.BackupName, "backupRehearsal", "datastoreSample", lifecycle.Name, tenant.Name, health.Name, "healthNodes", workloads.Name}
+	names := []string{"pki", "kubeconfigRequest", "componentCredential", datastore.Name, datastore.BackupName, "backupRehearsal", "datastoreSample", "controlPlane", tenant.Name, health.Name, "healthNodes"}
 	var content strings.Builder
 	content.WriteString("controllers:\n")
 	for i, name := range names {
@@ -119,12 +117,12 @@ func TestEachControllersConcurrentSyncsComeFromItsKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := got.Controllers
-	for i, field := range []operator.ControllerConfig{c.PKI, c.KubeconfigRequest, c.ComponentCredential, c.Datastore, c.Backup, c.BackupRehearsal, c.DatastoreSample, c.Lifecycle, c.Tenant, c.Health, c.HealthNodes, c.Workloads} {
+	for i, field := range []operator.ControllerConfig{c.PKI, c.KubeconfigRequest, c.ComponentCredential, c.Datastore, c.Backup, c.BackupRehearsal, c.DatastoreSample, c.ControlPlane, c.Tenant, c.Health, c.HealthNodes} {
 		if field.ConcurrentSyncs != 11+i {
 			t.Errorf("controllers.%s.concurrentSyncs is %d, want %d", names[i], field.ConcurrentSyncs, 11+i)
 		}
 	}
-	got, err = load(t, "controllers:\n  health:\n    concurrentSyncs: 30\n  workloads: {}\n")
+	got, err = load(t, "controllers:\n  health:\n    concurrentSyncs: 30\n  controlPlane: {}\n")
 	want := operator.DefaultConfig()
 	want.Controllers.Health.ConcurrentSyncs = 30
 	if err != nil || !semantic.DeepEqual(got, want) {

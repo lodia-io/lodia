@@ -35,6 +35,8 @@ const (
 	toldAgain = time.Minute
 	// listPage is the page of a reflector (k8s.io/client-go@v0.37.4 tools/pager/pager.go).
 	listPage = 500
+	// beginsWithin bounds the live reads of Begin, since a list that hangs at the start holds up the passes of every controller.
+	beginsWithin = time.Minute
 )
 
 // Cache compares what this process has seen live with what the informers have come to.
@@ -172,11 +174,13 @@ func (r *Record) Begin(ctx context.Context, controlPlane types.NamespacedName) (
 	if r == nil {
 		return ctx, true, nil
 	}
-	if ok, err := r.cache.caughtUp(ctx); err != nil || !ok {
+	ctx = context.WithValue(ctx, tenant{}, controlPlane)
+	reading, cancel := context.WithTimeout(ctx, beginsWithin)
+	defer cancel()
+	if ok, err := r.cache.caughtUp(reading); err != nil || !ok {
 		return ctx, false, err
 	}
-	ctx = context.WithValue(ctx, tenant{}, controlPlane)
-	if err := r.readUnanswered(ctx, controlPlane); err != nil {
+	if err := r.readUnanswered(reading, controlPlane); err != nil {
 		return ctx, false, err
 	}
 	return ctx, r.reached(ctx, controlPlane), nil

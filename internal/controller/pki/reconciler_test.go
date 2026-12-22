@@ -964,7 +964,7 @@ func applyStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, status map[string
 		"metadata":   map[string]any{"name": cp.Name, "namespace": cp.Namespace},
 		"status":     status,
 	}}
-	if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner("lodia/workloads"), client.ForceOwnership); err != nil {
+	if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner("lodia/controlplane"), client.ForceOwnership); err != nil {
 		t.Fatal(err)
 	}
 }

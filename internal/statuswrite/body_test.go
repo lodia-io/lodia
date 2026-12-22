@@ -124,7 +124,7 @@ func TestTheRequestOfAWriteIsTheOneInTestdata(t *testing.T) {
 		next.Status.Endpoint = lodiav1alpha1.EndpointStatus{}
 		next.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{
 			RolloutCount: lodiav1alpha1.RolloutCount{DesiredReplicas: new(int32(0)), ReadyReplicas: new(int32(0))},
-			Rendered:     lodiav1alpha1.Rendered{Version: "v1.38.0"},
+			Version:      "v1.38.0",
 		}}}
 	}), "testdata/controlplane.json")
 

@@ -5,17 +5,23 @@ package workloads
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/objectwrite"
 )
 
 func balancerPlane(host lodiav1alpha1.EndpointHost, published string, serviceCIDR lodiav1alpha1.CIDR) *lodiav1alpha1.ControlPlane {
@@ -97,22 +103,22 @@ func TestADiscoveredHostIsKeptWhileTheLoadBalancerReportsIt(t *testing.T) {
 	t.Run("the API server's discovered address kept while an entry still reports it", func(t *testing.T) {
 		cp := withKonnectivityHost(balancerPlane("", "", "10.96.0.0/16"), "198.51.100.200")
 		cp.Status.Endpoint = *atHosts(cp, "203.0.113.10", "198.51.100.200")
-		endpoint, _, unknown := loadBalancer(cp, balancedOf(cp, ingresses("203.0.113.11", "203.0.113.10"), konnectivityIngresses()))
-		if want := atHosts(cp, "203.0.113.10", "198.51.100.200"); endpoint == nil || *endpoint != *want || unknown != nil {
-			t.Errorf("the endpoint is %+v and the Services unknown %q, want %+v", endpoint, unknown, *want)
+		endpoint, _, awaited := loadBalancer(cp, balancedOf(cp, ingresses("203.0.113.11", "203.0.113.10"), konnectivityIngresses()))
+		if want := atHosts(cp, "203.0.113.10", "198.51.100.200"); endpoint == nil || *endpoint != *want || awaited != nil {
+			t.Errorf("the endpoint is %+v and the Deployments wait for %+v, want %+v", endpoint, awaited, *want)
 		}
 	})
 	t.Run("konnectivity's discovered address kept while an entry still reports it", func(t *testing.T) {
 		cp := balancerPlane("198.51.100.100", "", "10.96.0.0/16")
 		cp.Status.Endpoint = *atHosts(cp, "198.51.100.100", "203.0.113.10")
-		endpoint, _, unknown := loadBalancer(cp, balancedOf(cp, ingresses("198.51.100.100"), konnectivityIngresses("203.0.113.11", "203.0.113.10")))
-		if want := atHosts(cp, "198.51.100.100", "203.0.113.10"); endpoint == nil || *endpoint != *want || unknown != nil {
-			t.Errorf("the endpoint is %+v and the Services unknown %q, want %+v", endpoint, unknown, *want)
+		endpoint, _, awaited := loadBalancer(cp, balancedOf(cp, ingresses("198.51.100.100"), konnectivityIngresses("203.0.113.11", "203.0.113.10")))
+		if want := atHosts(cp, "198.51.100.100", "203.0.113.10"); endpoint == nil || *endpoint != *want || awaited != nil {
+			t.Errorf("the endpoint is %+v and the Deployments wait for %+v, want %+v", endpoint, awaited, *want)
 		}
 	})
 	cp := balancerPlane("", "", "10.96.0.0/16")
-	if endpoint, _, unknown := loadBalancer(cp, balancedOf(cp, ingresses(), konnectivityIngresses())); endpoint != nil || !slices.Equal(unknown, []string{"dev-kube-apiserver", "dev-konnectivity"}) {
-		t.Errorf("neither load balancer with an address gives the endpoint %+v and the Services unknown %q", endpoint, unknown)
+	if endpoint, _, awaited := loadBalancer(cp, balancedOf(cp, ingresses(), konnectivityIngresses())); endpoint != nil || awaited == nil || awaited.Message != "waiting for addresses of the load balancers of Services dev-kube-apiserver, dev-konnectivity, which LoadBalancerReady says" {
+		t.Errorf("neither load balancer with an address gives the endpoint %+v and the Deployments wait for %+v", endpoint, awaited)
 	}
 	if endpoint, _, _ := loadBalancer(cp, balancedOf(cp, ingresses("203.0.113.10"), konnectivityIngresses("203.0.113.11"))); endpoint == nil || endpoint.Konnectivity != (lodiav1alpha1.HostPort{Host: "203.0.113.11", Port: 8132}) {
 		t.Errorf("konnectivity's own load balancer at another address gives the endpoint %+v", endpoint)
@@ -127,23 +133,20 @@ func TestTheEndpointAtAHostIsTheSpecsWhateverTheLoadBalancerReports(t *testing.T
 		for _, konnectivity := range []lodiav1alpha1.EndpointHost{host, "203.0.113.11", "konnectivity.dev.example.com"} {
 			for _, ingress := range [][]string{nil, {"198.51.100.7"}, {"lb.example.com"}} {
 				cp := withKonnectivityHost(balancerPlane(host, "198.51.100.7", "10.96.0.0/16"), konnectivity)
-				endpoint, _, unknown := loadBalancer(cp, balancedOf(cp, ingresses(ingress...), konnectivityIngresses(ingress...)))
+				endpoint, _, awaited := loadBalancer(cp, balancedOf(cp, ingresses(ingress...), konnectivityIngresses(ingress...)))
 				want := lodiav1alpha1.EndpointStatus{
 					APIServer:    lodiav1alpha1.HostPort{Host: string(host), Port: 443},
 					Konnectivity: lodiav1alpha1.HostPort{Host: string(konnectivity), Port: 8132},
 					InCluster:    inCluster,
 				}
-				if endpoint == nil || *endpoint != want || unknown != nil {
-					t.Errorf("host %s, konnectivity.host %s, ingress %v: the endpoint is %+v and the Services unknown %q, want %+v", host, konnectivity, ingress, endpoint, unknown, want)
+				if endpoint == nil || *endpoint != want || awaited != nil {
+					t.Errorf("host %s, konnectivity.host %s, ingress %v: the endpoint is %+v and the Deployments wait for %+v, want %+v", host, konnectivity, ingress, endpoint, awaited, want)
 				}
 			}
 		}
 		cp := balancerPlane(host, "", "10.96.0.0/16")
-		if endpoint, _, unknown := loadBalancer(cp, balancedOf(cp, ingresses("198.51.100.7"), konnectivityIngresses())); endpoint != nil || !slices.Equal(unknown, []string{"dev-konnectivity"}) {
-			t.Errorf("host %s without konnectivity.host, and konnectivity's load balancer without an address: the endpoint is %+v and the Services unknown %q", host, endpoint, unknown)
-		}
-		if endpoint := published(cp); endpoint != nil {
-			t.Errorf("host %s without konnectivity.host publishes %+v before konnectivity's address is known", host, endpoint)
+		if endpoint, _, awaited := loadBalancer(cp, balancedOf(cp, ingresses("198.51.100.7"), konnectivityIngresses())); endpoint != nil || awaited == nil || awaited.Message != "waiting for an address of the load balancer of Service dev-konnectivity, which LoadBalancerReady says" {
+			t.Errorf("host %s without konnectivity.host, and konnectivity's load balancer without an address: the endpoint is %+v and the Deployments wait for %+v", host, endpoint, awaited)
 		}
 	}
 	cp := withKonnectivityHost(balancerPlane("api.dev.example.com", "", "fd00:10:96::/108"), "2001:db8::11")
@@ -266,7 +269,7 @@ func TestANodePortHostIsOfTheFamilyOfTheFirstServiceRange(t *testing.T) {
 		node("b", false, internal("192.0.2.11"), internal("2001:db8::b")),
 		node("c", true, internal("2001:db8::c")),
 	).Build()
-	r := &Reconciler{Reader: nodes}
+	p := &Parts{Reader: nodes}
 	for _, c := range []struct {
 		name, published string
 		ipv6            bool
@@ -281,7 +284,7 @@ func TestANodePortHostIsOfTheFamilyOfTheFirstServiceRange(t *testing.T) {
 		{"IPv4, an external address", "198.51.100.10", false, "192.0.2.10"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := r.nodeAddress(context.Background(), c.published, c.ipv6)
+			got, err := p.nodeAddress(context.Background(), c.published, c.ipv6)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -290,8 +293,34 @@ func TestANodePortHostIsOfTheFamilyOfTheFirstServiceRange(t *testing.T) {
 			}
 		})
 	}
-	only6 := &Reconciler{Reader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(node("c", true, internal("2001:db8::c"))).Build()}
+	only6 := &Parts{Reader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(node("c", true, internal("2001:db8::c"))).Build()}
 	if got, err := only6.nodeAddress(context.Background(), "", false); err != nil || got != "" {
 		t.Errorf("an IPv4 tenant beside IPv6 nodes alone gets %q, %v", got, err)
+	}
+}
+
+func TestAServiceOfNobodysWhoseAdoptionIsRefusedIsNotThere(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	cp := balancerPlane("", "", "10.96.0.0/16")
+	cp.Namespace, cp.UID = "team-a", "dev-uid"
+	api, konnectivity := ingresses("203.0.113.10"), konnectivityIngresses("203.0.113.11")
+	api.Namespace, konnectivity.Namespace = cp.Namespace, cp.Namespace
+	c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme).WithObjects(api, konnectivity).Build(), interceptor.Funcs{
+		Apply: func(context.Context, client.WithWatch, runtime.ApplyConfiguration, ...client.ApplyOption) error {
+			return apierrors.NewForbidden(corev1.Resource("services"), "", errors.New("denied by a policy"))
+		},
+	})
+	writes := (objectwrite.Writer{Client: c, Memory: &objectwrite.Memory{}}).Pass(cp, false)
+	next := cp.DeepCopy()
+	(&Parts{Client: c}).Expose(t.Context(), cp, writes, &Memory{}).Lay(next, writes)
+	if next.Status.Endpoint != (lodiav1alpha1.EndpointStatus{}) {
+		t.Errorf("status.endpoint is %+v by the address of a Service that is not this ControlPlane's", next.Status.Endpoint)
+	}
+	const refused = "the API server refuses Service dev-konnectivity, Service dev-kube-apiserver; the reason is in Lodia's log"
+	if ready := meta.FindStatusCondition(next.Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady); ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != lodiav1alpha1.ReasonRefused || ready.Message != refused {
+		t.Errorf("LoadBalancerReady is %+v, want False Refused %q", ready, refused)
 	}
 }

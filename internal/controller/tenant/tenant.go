@@ -101,7 +101,7 @@ func tenantReads(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	}
 	if components := cp.Status.Components; components != nil {
 		version := func(component lodiav1alpha1.ComponentStatus) lodiav1alpha1.ComponentStatus {
-			return lodiav1alpha1.ComponentStatus{Rendered: lodiav1alpha1.Rendered{Version: component.Version}}
+			return lodiav1alpha1.ComponentStatus{Version: component.Version}
 		}
 		c.Status.Components = &lodiav1alpha1.ComponentsStatus{
 			APIServer:         lodiav1alpha1.APIServerStatus{ComponentStatus: version(components.APIServer.ComponentStatus), ClientTrustReductionTime: components.APIServer.ClientTrustReductionTime.DeepCopy()},
@@ -200,7 +200,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	// Before the addons, since Health and the components' credentials wait for AccessReady, and a rotation for the stamp.
 	err = r.applyStatus(ctx, cp, stored, lodiav1alpha1.AddonsStatus{ClientTrustReductionTime: look.stamp}, access)
 	// The addons are not Applying where the access got no answer, since that says that an apply of theirs has stopped half-way.
-	// Lifecycle ends it with a release at once, outside the window and without a slot.
+	// The builder ends it with a release at once, outside the window and without a slot.
 	switch {
 	case err != nil:
 	case !statuswrite.TrueAt(cp, lodiav1alpha1.ConditionAccessReady):
@@ -291,7 +291,7 @@ func (r *Reconciler) addons(ctx context.Context, cp, stored *lodiav1alpha1.Contr
 	return r.next(previous(cp, available.Type)), nil
 }
 
-// hold is a pass before Lifecycle grants the running revision (docs/decisions/release-by-grant.md).
+// hold is a pass before the running revision is granted (docs/decisions/release-by-grant.md).
 // It makes again what is missing, and tries the writes of the grant while something is wrong
 // (docs/decisions/held-writes-by-dry-run.md).
 // objects is nil where the running operator cannot render them.
@@ -335,9 +335,9 @@ func (r *Reconciler) hold(ctx context.Context, cp, stored *lodiav1alpha1.Control
 	// Else a wait over a healthy render, as a restart of the API server leaves, would last until the grant, and so would a refusal that no dry run finds.
 	case whole && (refusing || applied.Status == metav1.ConditionFalse && strings.HasPrefix(applied.Reason, "WaitingFor")):
 		found = new(at(newCondition(cp, applied.Type, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied,
-			fmt.Sprintf("the %d objects the inventory lists are applied; waiting for Lifecycle to grant the running operator revision %s", len(listed), r.Revision)), applied.ObservedGeneration))
+			fmt.Sprintf("the %d objects the inventory lists are applied; the running operator revision %s is not granted yet", len(listed), r.Revision)), applied.ObservedGeneration))
 	case trying && refusing:
-		accepted := "the tenant accepts by dry run every write of the running operator revision " + r.Revision + "; waiting for Lifecycle to grant it"
+		accepted := "the tenant accepts by dry run every write of the running operator revision " + r.Revision + ", which is not granted yet"
 		if applied.Status == metav1.ConditionTrue {
 			found = new(at(newCondition(cp, applied.Type, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, accepted), applied.ObservedGeneration))
 		} else {

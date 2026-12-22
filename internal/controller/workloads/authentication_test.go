@@ -11,20 +11,19 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/authnconfig"
-	"go.lodia.io/lodia/internal/controller/lifecycle"
-	"go.lodia.io/lodia/internal/controller/workloads"
+	"go.lodia.io/lodia/internal/buildertest"
+	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/testenv"
 	"go.lodia.io/lodia/internal/versions"
 )
@@ -103,7 +102,7 @@ func TestAJWTEditReloadsAndAnInvalidOneIsNeverWritten(t *testing.T) {
 		}
 	}
 	if authn := authenticationConfig(t, cp).Data["authentication-config.yaml"]; !strings.Contains(authn, `"jwt":[]`) {
-		t.Fatalf("without JWT authenticators Workloads writes\n%s", authn)
+		t.Fatalf("without JWT authenticators Lodia writes\n%s", authn)
 	}
 
 	update(t, cp, withJWT(oidc("!user.groups.includes('oidc:suspended')")))
@@ -171,16 +170,16 @@ func expectAReplicaLoads(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	file := authenticationConfig(t, cp).Data["authentication-config.yaml"]
 	egress := egressData(t, cp)
 	if err := authnconfig.Validate([]byte(file), issuers, egress); err != nil {
-		t.Errorf("with --service-account-issuer %v Validate refuses the file Workloads keeps: %v\n%s", issuers, err, file)
+		t.Errorf("with --service-account-issuer %v Validate refuses the file that Lodia keeps: %v\n%s", issuers, err, file)
 	}
 	if minor != envtestMinor(t) {
 		return
 	}
 	if s, err := startTenantAPIServer(t, egress, []byte(file), issuers...); err != nil {
-		t.Errorf("kube-apiserver %s with --service-account-issuer %v does not start on the file Workloads keeps: %v; %s", minor, issuers, err, s.failure())
+		t.Errorf("kube-apiserver %s with --service-account-issuer %v does not start on the file that Lodia keeps: %v; %s", minor, issuers, err, s.failure())
 		return
 	}
-	t.Logf("kube-apiserver %s with --service-account-issuer %v starts on the file Workloads keeps", minor, issuers)
+	t.Logf("kube-apiserver %s with --service-account-issuer %v starts on the file that Lodia keeps", minor, issuers)
 }
 
 func overlapErrors(issuer string, accepted ...string) string {
@@ -200,10 +199,12 @@ func stepping(issuer string) string {
 	return "; the ServiceAccount issuer " + issuer + " signs after two rollouts of kube-apiserver, the first to accept it on every replica"
 }
 
-func publishing(url string) *workloads.Reconciler {
-	r := operatorAt(unpaused(), revision)
-	r.DiscoveryURL = url
-	return r
+func publishing(url string) *controlplane.Reconciler { return publishingAt(url, revision) }
+
+func publishingAt(url, rev string) *controlplane.Reconciler {
+	b := operatorAt(unpaused(), rev)
+	b.Parts.DiscoveryURL = url
+	return b
 }
 
 func publishedAt(t *testing.T, cp *lodiav1alpha1.ControlPlane, url string, change ...func(*lodiav1alpha1.ControlPlaneSpec)) string {
@@ -262,49 +263,21 @@ func TestADiscoveryURLMovedOntoAJWTIssuerRemovesTheJWTAuthenticators(t *testing.
 	}
 }
 
-func lifecyclePassThrough(t *testing.T, c client.WithWatch, cp *lodiav1alpha1.ControlPlane, running string) *lodiav1alpha1.ControlPlane {
-	t.Helper()
-	generation := get(t, cp).Generation
-	condition := func(conditionType, status, reason string) map[string]any {
-		return map[string]any{
-			"type": conditionType, "status": status, "reason": reason, "message": "set by the test",
-			"observedGeneration": generation, "lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
-		}
-	}
-	applyStatus(t, cp, lifecycle.FieldManager, map[string]any{"conditions": []any{condition(lodiav1alpha1.ConditionProgressing, "False", lodiav1alpha1.ReasonIdle)}})
-	var others []any
-	for _, conditionType := range []string{lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ConditionReachable, lodiav1alpha1.ConditionControllersLeading} {
-		others = append(others, condition(conditionType, "True", "Fine"))
-	}
-	applyStatus(t, cp, "test/others", map[string]any{"conditions": others})
-	r := &lifecycle.Reconciler{Client: c, Reader: c, Clock: clock.RealClock{}, Revision: running, MaxConcurrentRollouts: 1000, Settling: time.Minute}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-		t.Fatal(err)
-	}
-	return get(t, cp)
-}
-
-func expectLifecycle(t *testing.T, cp *lodiav1alpha1.ControlPlane, generation int64, status metav1.ConditionStatus, reason, message, revision string) {
-	t.Helper()
-	if c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Status != status || c.Reason != reason || c.Message != message || c.ObservedGeneration != generation {
-		t.Errorf("Ready is %+v, want %s %s %q at generation %d", c, status, reason, message, generation)
-	}
-	if got := cp.Status.Target.OperatorRevision; got != revision {
-		t.Errorf("status.target.operatorRevision is %s after Lifecycle's pass, want %s; Progressing is %+v", got, revision, meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionProgressing))
-	}
-}
-
-func TestAHeldPassOrAWaitCountsTheServedFileOnceTheIssuerMoves(t *testing.T) {
+func TestAHeldPassOrAWaitCountsWhatServesOnceTheIssuerMovesOntoAJWTIssuer(t *testing.T) {
 	const first, moved = "https://first.example.com/lodia", "https://oidc.example.com/lodia"
 	for name, c := range map[string]struct {
-		stop    func(*testing.T, *lodiav1alpha1.ControlPlane)
-		running string
+		stop func(*testing.T, *lodiav1alpha1.ControlPlane)
+		end  func(*testing.T, *lodiav1alpha1.ControlPlane)
+		rev  string
 	}{
-		"a held pass": {func(t *testing.T, cp *lodiav1alpha1.ControlPlane) { setTargetAt(t, cp, version, next) }, revision},
+		"a held pass": {func(*testing.T, *lodiav1alpha1.ControlPlane) {}, grant, next},
 		"a wait on a Secret's data hash": {
 			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 				setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "")
-			}, next,
+			},
+			func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+				setSecret(t, cp, lodiav1alpha1.KonnectivityServerSecret, "one")
+			}, revision,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -316,30 +289,39 @@ func TestAHeldPassOrAWaitCountsTheServedFileOnceTheIssuerMoves(t *testing.T) {
 			ready := *condition(t, cp)
 			stored := authenticationConfig(t, cp)
 			c.stop(t, cp)
-			passOf(t, publishing(first), cp)
+			passOf(t, publishingAt(first, c.rev), cp)
+			if err := expectAt(cp, ready.ObservedGeneration, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, ready.Message); err != nil {
+				t.Fatal(err)
+			}
 
-			passOf(t, publishing(moved), cp)
-			if err := expectAt(cp, ready.ObservedGeneration, metav1.ConditionTrue, lodiav1alpha1.ReasonDiscoveryUnsupported, ready.Message+unserved(issuer, jwt[0].Issuer.URL)); err != nil {
+			stopped := publishingAt(moved, c.rev)
+			passOf(t, stopped, cp)
+			refusal := notWritten + overlapErrors(jwt[0].Issuer.URL, issuer, defaultIssuer)
+			if err := expectAt(cp, ready.ObservedGeneration, metav1.ConditionTrue, lodiav1alpha1.ReasonAuthenticationInvalid, allReady+refusal+unserved(issuer, jwt[0].Issuer.URL)); err != nil {
 				t.Error(err)
 			}
 			if after := authenticationConfig(t, cp); after.ResourceVersion != stored.ResourceVersion {
 				t.Errorf("the ConfigMap was written:\n%s", after.Data["authentication-config.yaml"])
 			}
 			expectAReplicaLoads(t, cp)
-			expectLifecycle(t, lifecyclePassThrough(t, unpaused(), cp, c.running), ready.ObservedGeneration, metav1.ConditionTrue, lodiav1alpha1.ReasonReady,
-				"LoadBalancerReady, CertificatesReady, DatastoreReady, APIServerReady, AccessReady, AddonsApplied, Reachable and ControllersLeading are True", c.running)
-			if c.running != revision {
-				return
+			fresh := get(t, cp)
+			if c := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+				t.Errorf("Ready is %+v over a tenant that serves", c)
+			}
+			if got := fresh.Status.Target.OperatorRevision; got != revision {
+				t.Errorf("%s was granted over the refusal", got)
 			}
 
-			passOf(t, publishing(moved), cp)
+			c.end(t, cp)
+			passOf(t, stopped, cp)
 			if issuers := apiServerIssuers(t, cp); !slices.Equal(issuers, []string{issuer, jwt[0].Issuer.URL, defaultIssuer}) {
 				t.Errorf("the API server's Deployment accepts %v", issuers)
 			}
 			if authn := authenticationConfig(t, cp).Data["authentication-config.yaml"]; !strings.Contains(authn, `"jwt":[]`) {
 				t.Errorf("the authentication configuration is\n%s", authn)
 			}
-			if err := expectAuthenticationInvalid(cp, ready.ObservedGeneration, overlapError(jwt[0].Issuer.URL, issuer, defaultIssuer)); err != nil {
+			if err := expectAt(cp, ready.ObservedGeneration, metav1.ConditionTrue, lodiav1alpha1.ReasonAuthenticationInvalid,
+				allReady+refusal+servesNone+stepping(jwt[0].Issuer.URL)+unserved(issuer, jwt[0].Issuer.URL)); err != nil {
 				t.Error(err)
 			}
 			expectAReplicaLoads(t, cp)
@@ -347,7 +329,6 @@ func TestAHeldPassOrAWaitCountsTheServedFileOnceTheIssuerMoves(t *testing.T) {
 	}
 }
 
-// A held pass over a refused configuration validates the field again on every pass and says what the file it keeps serves, nothing when it cannot tell, under AuthenticationInvalid, which blocks.
 func TestAHeldPassValidatesTheFieldWithWhatTheFileItKeepsServes(t *testing.T) {
 	const first, moved = "https://first.example.com/lodia", "https://oidc.example.com/lodia"
 	for name, lost := range map[string]bool{
@@ -370,20 +351,23 @@ func TestAHeldPassValidatesTheFieldWithWhatTheFileItKeepsServes(t *testing.T) {
 			}
 			stored := authenticationConfig(t, cp)
 
-			setTargetAt(t, cp, version, next)
-			passOf(t, publishing(first), cp)
+			passOf(t, publishingAt(first, next), cp)
+			if err := expectAt(cp, g, metav1.ConditionTrue, lodiav1alpha1.ReasonAuthenticationInvalid, allReady+nopeRefusal+servesLast); err != nil {
+				t.Fatal(err)
+			}
 			accepted := []string{issuer, jwt[0].Issuer.URL, defaultIssuer}
 			served, notes := "", unserved(issuer, jwt[0].Issuer.URL)
 			if lost {
-				stopped := interceptor.NewClient(unpaused(), interceptor.Funcs{
+				grant(t, cp)
+				if got := buildertest.Decide(t, publishingAt(moved, next), cp).Status.Target.OperatorRevision; got != next {
+					t.Fatalf("status.target.operatorRevision is %s after the request, want %s", got, next)
+				}
+				granted := operatorAt(interceptor.NewClient(unpaused(), interceptor.Funcs{
 					SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
 						return errors.New("the operator stopped before its status write")
 					},
-				})
-				granted := &workloads.Reconciler{
-					Client: stopped, Reader: k8s, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: next,
-					DiscoveryURL: moved, DiscoveryNamespace: discoveryNamespace, Secrets: k8s,
-				}
+				}), next)
+				granted.Parts.DiscoveryURL = moved
 				if _, err := granted.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err == nil {
 					t.Fatal("the granted revision's pass wrote its status")
 				}
@@ -396,7 +380,7 @@ func TestAHeldPassValidatesTheFieldWithWhatTheFileItKeepsServes(t *testing.T) {
 				served, notes = servesNone, stepping(jwt[0].Issuer.URL)+notes
 			}
 
-			passOf(t, publishing(moved), cp)
+			passOf(t, publishingAt(moved, next), cp)
 			const refuses = "kube-apiserver 1.37 refuses it: "
 			refusal := notWritten + refuses + overlapError(jwt[0].Issuer.URL, issuer, defaultIssuer) + "; " + strings.TrimPrefix(nopeRefusal, notWritten+refuses)
 			if err := expectAt(cp, g, metav1.ConditionTrue, lodiav1alpha1.ReasonAuthenticationInvalid, allReady+refusal+served+notes); err != nil {
@@ -410,6 +394,32 @@ func TestAHeldPassValidatesTheFieldWithWhatTheFileItKeepsServes(t *testing.T) {
 			}
 			expectAReplicaLoads(t, cp)
 		})
+	}
+}
+
+func TestAPassThatCannotReadTheStoredFileStillWritesItsStatusBesideAVersionOutsideTheTable(t *testing.T) {
+	cp := running(t)
+	taken := get(t, cp).Generation
+	pause(t, cp)
+	update(t, cp, withJWT(oidc("user.nope == 'x'")))
+	b := operatorAt(unpaused(func(_ client.ObjectKey, obj client.Object) {
+		if cached, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
+			cached.Status.Components.APIServer.Version = "v1.33.2"
+		}
+	}), revision)
+	b.Reader = interceptor.NewClient(k8s, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if key.Name == cp.Name+"-authentication-config" {
+				return apierrors.NewServiceUnavailable("injected")
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	if err := heldPass(t, buildertest.Drive(b), cp); !apierrors.IsServiceUnavailable(err) {
+		t.Errorf("the pass returned %v, want the injected error", err)
+	}
+	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonAuthenticationInvalid, allReady+nopeRefusal); err != nil {
+		t.Error(err)
 	}
 }
 

@@ -48,6 +48,10 @@ type memory struct {
 	applied map[object]applied
 	// unwritten are the objects whose last write was refused or failed, that of the latest last.
 	unwritten []object
+	// verdicts are of the objects that a condition reports.
+	verdicts map[object]verdict
+	// whole are, by condition, the objects of its last whole render.
+	whole map[string][]object
 }
 
 type object struct {
@@ -74,7 +78,7 @@ func (m *Memory) of(controlPlane types.NamespacedName, change func(*memory)) {
 		m.tenants = map[types.NamespacedName]*memory{}
 	}
 	if m.tenants[controlPlane] == nil {
-		m.tenants[controlPlane] = &memory{applied: map[object]applied{}}
+		m.tenants[controlPlane] = &memory{applied: map[object]applied{}, verdicts: map[object]verdict{}, whole: map[string][]object{}}
 	}
 	change(m.tenants[controlPlane])
 }
@@ -84,6 +88,10 @@ type Object struct {
 	// Render is what the running revision makes of it, and what creates one that is missing, on a held tenant, too.
 	// It is typed, or unstructured as an apply sends it.
 	Render client.Object
+	// Condition is the type of the condition that carries the object's refusal (Refusals), and empty where the caller reports that itself.
+	Condition string
+	// Held makes what a held pass creates in the place of a missing one, where that is not Render.
+	Held func(context.Context) (client.Object, error)
 	// Always has a held pass send Render over a stored one, too.
 	Always bool
 	// Repair is the merge patch that a held pass sends over a stored one, and nil where there is nothing to repair.
@@ -130,24 +138,26 @@ type Pass struct {
 	unwritten map[object]bool
 	// settled are the objects whose dry run would say nothing more, made those that the pass has created.
 	settled, made map[object]bool
+	// rendered is what the pass was handed, with the condition of each.
+	rendered map[object]string
 }
 
 func (w Writer) Pass(controlPlane *lodiav1alpha1.ControlPlane, held bool) *Pass {
-	return &Pass{Writer: w, controlPlane: controlPlane, held: held, unwritten: map[object]bool{}, settled: map[object]bool{}, made: map[object]bool{}}
+	return &Pass{Writer: w, controlPlane: controlPlane, held: held, unwritten: map[object]bool{}, settled: map[object]bool{}, made: map[object]bool{}, rendered: map[object]string{}}
 }
 
 // Apply writes objects in their order, but last those that the last pass did not get written, with what mounts them.
-// A webhook that hangs then holds up nothing else.
+// A webhook that hangs then holds up nothing else of the tenant.
 // It answers in the order of its arguments.
 func (p *Pass) Apply(ctx context.Context, objects ...Object) []Result {
 	results := make([]Result, len(objects))
 	for _, i := range p.order(objects) {
-		o, id := objects[i], objectOf(objects[i].Render)
+		o := objects[i]
 		result := p.look(ctx, o.Render)
 		if result.Failed == nil && result.Owner == nil && !result.LeftOut {
 			p.write(ctx, o, &result)
 		}
-		p.note(id, result)
+		p.Judge(o, result)
 		results[i] = result
 	}
 	return results
@@ -158,13 +168,17 @@ func (p *Pass) Look(ctx context.Context, objects ...Object) []Result {
 	results := make([]Result, 0, len(objects))
 	for _, o := range objects {
 		result := p.look(ctx, o.Render)
-		p.note(objectOf(o.Render), result)
+		p.Judge(o, result)
 		results = append(results, result)
 	}
 	return results
 }
 
-func (p *Pass) note(id object, result Result) {
+// Judge takes how a write of o ended that the caller made by itself.
+func (p *Pass) Judge(o Object, result Result) {
+	id := objectOf(o.Render)
+	p.rendered[id] = o.Condition
+	p.judge(o, result)
 	unwritten := result.Err() != nil || result.Owner != nil
 	if unwritten {
 		p.unwritten[id] = true
@@ -210,10 +224,16 @@ func (p *Pass) look(ctx context.Context, obj client.Object) Result {
 func (p *Pass) write(ctx context.Context, o Object, result *Result) {
 	id := objectOf(o.Render)
 	missing, expired := result.Stored == nil, ctx.Err() != nil
-	stored, err := result.Stored, error(nil)
+	render, stored, err := o.Render, result.Stored, error(nil)
+	if missing && p.held && o.Held != nil {
+		if render, err = o.Held(ctx); err != nil {
+			result.Failed = err
+			return
+		}
+	}
 	switch {
 	case missing || !p.held || o.Always:
-		stored, err = p.apply(ctx, id, o.Render, stored)
+		stored, err = p.apply(ctx, id, render, stored)
 		result.Applied = err == nil
 		p.made[id] = missing && err == nil
 	case o.Repair != nil:
@@ -313,6 +333,7 @@ func (p *Pass) repair(ctx context.Context, o Object, stored client.Object) (clie
 
 // Delete deletes what the cache shows of this tenant's under obj's name.
 func (p *Pass) Delete(ctx context.Context, obj client.Object) error {
+	p.Memory.of(client.ObjectKeyFromObject(p.controlPlane), func(m *memory) { delete(m.verdicts, objectOf(obj)) })
 	found := p.look(ctx, obj)
 	if found.Failed != nil || found.Stored == nil || !metav1.IsControlledBy(found.Stored, p.controlPlane) {
 		return found.Failed
@@ -404,23 +425,21 @@ func kindAndName(obj client.Object) string {
 	return obj.GetObjectKind().GroupVersionKind().Kind + " " + obj.GetName()
 }
 
-// Foreign says which owners keep the objects that writer leaves alone, and is empty where none does.
-func Foreign(writer string, results ...Result) string {
-	var kept []string
-	for _, r := range results {
-		if r.Owner != nil {
-			kept = append(kept, fmt.Sprintf("%s by %s %s (UID %s)", r.Name, r.Owner.Kind, r.Owner.Name, r.Owner.UID))
-		}
-	}
-	if len(kept) == 0 {
-		return ""
-	}
-	slices.Sort(kept)
+// Foreign says who keeps the object of result, which has an Owner.
+func Foreign(result Result) string {
+	return foreign([]string{keptBy(result)})
+}
+
+func keptBy(r Result) string {
+	return fmt.Sprintf("%s by %s %s (UID %s)", r.Name, r.Owner.Kind, r.Owner.Name, r.Owner.UID)
+}
+
+func foreign(kept []string) string {
 	it := "it"
 	if len(kept) > 1 {
 		it = "each"
 	}
-	return "another owner keeps " + strings.Join(kept, ", ") + "; " + writer + " writes " + it +
+	return "another owner keeps " + strings.Join(kept, ", ") + "; Lodia writes " + it +
 		" once it is gone: the garbage collector deletes a previous ControlPlane's, any other owner's needs a person"
 }
 

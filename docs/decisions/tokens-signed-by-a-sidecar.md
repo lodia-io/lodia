@@ -33,4 +33,4 @@ Decided 2026-10-25.
 - `cmd/lodia-signer`, `internal/signer` — the sidecar.
   `TestRotationUnderARunningAPIServer` takes one kube-apiserver through all three steps.
 - `internal/sakeys` — what the Secret may hold.
-  Workloads reads it there, too, for the public documents.
+  The builder reads it there, too, for the public documents.

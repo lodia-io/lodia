@@ -8,15 +8,25 @@ Decided 2026-10-30.
   `APIServerReady` needs a ready pod of each component, and `DatastoreReady` etcd's quorum.
   `ControllersLeading` needs a controller manager and a scheduler that lead, and is True as well while Health [holds the controller manager](controller-manager-hold.md).
 - **A rollout shows elsewhere:** in the counts in `status`, in the condition's message, and in `Progressing`.
-- **A refused change takes no availability away.**
-  While an API server refuses an object, the condition keeps its status.
-  A True one takes the refusal's reason, and its message ends with the refusal.
-  It goes on describing the generation it had, so the edit does not read as taken up.
-  If what it reports does not exist yet, the refusal is the whole condition, and it is False.
-- **Four conditions do turn False over an object of their own controller's that another owner keeps:** `CertificatesReady` over a Secret, `DatastoreReady` over the `Etcd`, `RoutesReady` over a route or its policy, and `LoadBalancerReady` over a Service.
+- **What exists gives the status, and what stops the writer gives the reason.**
+  A refused change, or one that has to wait, takes no availability away:
+
+| What the condition reports | Nothing stops it | It waits, or it failed | It was refused |
+|---|---|---|---|
+| is not there | False: what is awaited | False: what is awaited; after a failure it stays as it was | False: the refusal |
+| serves | True | True | True, by the refusal's reason |
+| does not serve | False | False | False, and the refusal ends the message |
+
+- **Where nothing stops the writer, or nothing is there, the condition describes the spec as it is now.**
+  Elsewhere it keeps the generation that it had, so an edit does not read as taken up.
+- **While a tenant waits for a release the same table holds**, and `Progressing` says what it waits for.
+- **What another owner keeps is not there.**
+  So `CertificatesReady` turns False over a Secret, `DatastoreReady` over the `Etcd`, `APIServerReady` over a Deployment, `RoutesReady` over a route or its policy, and `LoadBalancerReady` over a Service.
   Over a Secret of PKI's that they read, `Reachable`, `ControllersLeading` and `AddonsApplied` do as well.
-  `CertificatesReady` is False, too, as soon as one Secret cannot be written.
-- **Lifecycle computes `Ready` from the others**, and nothing in it waits for a node.
+- `CertificatesReady` is False, too, as soon as one Secret cannot be written.
+- **A refusal stands until the object is taken**, by a write or [a dry run](held-writes-by-dry-run.md), or is wanted no more.
+  A new process of the builder keeps the one that it finds until it has tried the object itself, or until the status turns.
+- **The builder computes `Ready` from the others**, and nothing in it waits for a node.
 
 ## Why
 
@@ -38,12 +48,13 @@ Decided 2026-10-30.
 - In `APIServerReady` what Lodia stops on purpose counts as available: the controller manager of a tenant that is [restored and not yet released](restore-replaces-the-source.md), or [held](controller-manager-hold.md).
   `ControllersLeading`, and with it `Ready`, stays False until the restored tenant is released.
 - No controller reads another's message to decide something: the reason and the status say it all.
-  Workloads reads one of its own, its note of a JWT authenticator that is left out (`notes` in `issuers.go`).
-  So a new refusal needs a reason of its own, and a place in `contract.Refusals`, or Lifecycle does not stop for it.
+  So a new refusal needs a reason of its own, and a place in `contract.Refusals`, or no upgrade and no release stops for it.
 
 ## Code
 
-- `internal/statuswrite` — `Refusing` and `Described`, with which the writers report a refusal.
+- `Report` in `internal/statuswrite/report.go` — the table, for the builder.
+  `TestAConditionIsMadeOfWhatAPassFoundByOneTable` holds each cell.
+- `internal/statuswrite/statuswrite.go` — `Refusing` and `Described`, with which the others report a refusal.
   Tenant does it with `Refusing` for `AccessReady`, and with `standing`, in its own `tenant.go`, for the addons.
 - `internal/contract/names.go` — `Refusals`, the reasons that stand for one.
 - `internal/controller/lifecycle/lifecycle.go` — what `Ready` is made of, and in which order.

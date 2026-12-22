@@ -68,6 +68,13 @@ type server struct {
 	writes  int
 	gets    int
 	lists   []schema.GroupVersionKind
+	endless int
+}
+
+func (s *server) reads(ctx context.Context) {
+	if _, bounded := ctx.Deadline(); !bounded {
+		s.endless++
+	}
 }
 
 func (s *server) write(obj client.Object) error {
@@ -101,7 +108,8 @@ func (s statusOf) Patch(_ context.Context, obj client.Object, _ client.Patch, _ 
 	return s.server.write(obj)
 }
 
-func (s *server) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+func (s *server) Get(ctx context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	s.reads(ctx)
 	s.gets++
 	if s.unread != nil {
 		return s.unread
@@ -120,7 +128,8 @@ func (s *server) Get(_ context.Context, key client.ObjectKey, obj client.Object,
 	return apierrors.NewNotFound(schema.GroupResource{Group: gvk.Group, Resource: gvk.Kind}, key.Name)
 }
 
-func (s *server) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
+func (s *server) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	s.reads(ctx)
 	found := list.(*metav1.PartialObjectMetadataList)
 	gvk := found.GroupVersionKind()
 	gvk.Kind = strings.TrimSuffix(gvk.Kind, "List")
@@ -386,6 +395,22 @@ func TestAWriteWithoutAnAnswerIsReadLiveOnceBeforeTheNextPass(t *testing.T) {
 		}
 		expect(t, r, dev, true, "after a create that made nothing")
 	})
+}
+
+func TestWhatBeginReadsLiveHasADeadlineAndThePassHasNone(t *testing.T) {
+	w := newWorld(t)
+	r := w.cache.Record()
+	w.server.err = context.DeadlineExceeded
+	if err := r.Client(w.server).Create(pass(t, r), deployment("")); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	ctx := pass(t, r)
+	if len(w.server.lists) == 0 || w.server.gets != 1 || w.server.endless != 0 {
+		t.Errorf("of %d lists and %d gets %d had no deadline, want some lists, one get and none", len(w.server.lists), w.server.gets, w.server.endless)
+	}
+	if until, bounded := ctx.Deadline(); bounded {
+		t.Errorf("the pass has to end at %s, want no deadline", until)
+	}
 }
 
 func TestAWriteThatConflictedHoldsTheNextPassWhileTheCachedCopyIsNotPastItsLock(t *testing.T) {

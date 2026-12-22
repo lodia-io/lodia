@@ -192,21 +192,6 @@ func TestARefusalKeepsTheStatusOfWhatServes(t *testing.T) {
 	}
 }
 
-// A dry run refused beside a refusal the held pass met itself keeps that refusal's reason, and is named after it.
-func TestATrialKeepsTheReasonOfARefusalThePassMet(t *testing.T) {
-	const wouldBe = "the grant's write of NetworkPolicy dev-etcd would be refused: the API server refuses the dry run"
-	for _, met := range []string{lodiav1alpha1.ReasonObjectsControlledElsewhere, lodiav1alpha1.ReasonSecretNotFound, lodiav1alpha1.ReasonAuthenticationInvalid} {
-		t.Run(met, func(t *testing.T) {
-			c := metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionTrue, Reason: met, Message: "what serves; the refusal the pass met", ObservedGeneration: 3}
-			want := c
-			want.Message += "; " + wouldBe
-			if got := statuswrite.Tried(c, wouldBe, ""); got != want {
-				t.Errorf("Tried(%+v) = %+v, want %+v", c, got, want)
-			}
-		})
-	}
-}
-
 func set(c ...metav1.Condition) func(*lodiav1alpha1.ControlPlane) {
 	return func(next *lodiav1alpha1.ControlPlane) {
 		for _, each := range c {

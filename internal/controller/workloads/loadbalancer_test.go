@@ -14,7 +14,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -27,6 +26,8 @@ const (
 	other  = "198.51.100.7"
 	repair = "the annotation of endpoint.loadBalancer.annotations that asks the load balancer for it is missing or was ignored"
 )
+
+const bothReport = of + " reports " + lbAddress + "; " + ofKonnectivity + " reports " + lbAddress
 
 const atHostReady = of + " reports endpoint.loadBalancer.host " + lbAddress + "; " + ofKonnectivity + " reports " + lbAddress
 
@@ -85,9 +86,9 @@ func TestAnAddressMismatchBuildsTheTenantMovesNothingAndIsRepairedInPlace(t *tes
 			return err
 		}
 		if !slices.ContainsFunc(list.Items, func(e eventsv1.Event) bool {
-			return e.ReportingController == "lodia.io/workloads" && e.Reason == lodiav1alpha1.ReasonAddressMismatch && e.Type == corev1.EventTypeWarning && e.Action == lodiav1alpha1.ConditionLoadBalancerReady
+			return e.ReportingController == "lodia.io/controlplane" && e.Reason == lodiav1alpha1.ReasonAddressMismatch && e.Type == corev1.EventTypeWarning && e.Action == lodiav1alpha1.ConditionLoadBalancerReady
 		}) {
-			return fmt.Errorf("no Warning event of lodia.io/workloads says AddressMismatch: %d events", len(list.Items))
+			return fmt.Errorf("no Warning event of lodia.io/controlplane says AddressMismatch: %d events", len(list.Items))
 		}
 		return nil
 	})
@@ -136,7 +137,6 @@ func TestADiscoveredAddressStaysThroughWhatTheLoadBalancerReportsUntilAnotherRep
 	}
 }
 
-// A held pass leaves a Service whose update is refused as stored, tries it by dry run and reports the refusal on LoadBalancerReady over the stored Service's load balancer, at the generation it describes, and once the cause is gone reports that load balancer alone.
 func TestAHeldPassTriesARefusedServiceItLeavesAsStored(t *testing.T) {
 	cp := running(t, atLBAddress)
 	testenv.Eventually(t, func() error {
@@ -148,7 +148,7 @@ func TestAHeldPassTriesARefusedServiceItLeavesAsStored(t *testing.T) {
 		spec.Endpoint.LoadBalancer.LoadBalancerSourceRanges = []lodiav1alpha1.CIDR{"198.51.100.0/24"}
 	})
 	refusing := refusingApplies(t, unpaused(), "Service", corev1.Resource("services"), "dev-kube-apiserver")
-	if _, err := operatorAt(refusing, revision).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
+	if err := heldPass(t, operatorAt(refusing, revision), cp); !apistatus.Refused(err) {
 		t.Fatalf("the refused pass returned %v", err)
 	}
 	refused := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady)
@@ -156,7 +156,7 @@ func TestAHeldPassTriesARefusedServiceItLeavesAsStored(t *testing.T) {
 		refused.Message != atHostReady+"; the API server refuses Service dev-kube-apiserver; the reason is in Lodia's log" {
 		t.Fatalf("after the refused pass LoadBalancerReady is %+v, want True Refused over the stored Service's load balancer at generation %d", refused, taken)
 	}
-	if _, err := operatorAt(refusing, next).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
+	if err := heldPass(t, operatorAt(refusing, next), cp); !apistatus.Refused(err) {
 		t.Fatalf("a held pass whose dry run is refused returned %v", err)
 	}
 	if svc := getService(t, cp); len(svc.Spec.LoadBalancerSourceRanges) != 0 {
@@ -231,7 +231,7 @@ func TestAHeldPassLeavesLoadBalancerReadyAtTheGenerationItDescribes(t *testing.T
 	if svc := getService(t, cp); !slices.Equal(svc.Spec.LoadBalancerSourceRanges, []string{"198.51.100.0/24"}) {
 		t.Fatalf("a held pass wrote the missing Service with the source ranges %v", svc.Spec.LoadBalancerSourceRanges)
 	}
-	if err := expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForLoadBalancer, of+" reports no address yet"); err != nil {
+	if err := expectConditionAt(cp, lodiav1alpha1.ConditionLoadBalancerReady, described, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForLoadBalancer, of+" reports no address yet"); err != nil {
 		t.Errorf("a held pass that wrote the missing Service: %v", err)
 	}
 }

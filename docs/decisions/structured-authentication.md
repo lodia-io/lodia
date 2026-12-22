@@ -7,8 +7,9 @@ Decided 2026-11-19.
 - `spec.apiServer.authentication.jwt` is kube-apiserver's `JWTAuthenticator`, field for field, with bounds on its lists and strings.
 - The API server reaches an issuer [through the tenant's nodes](konnectivity.md), or, with `egressSelectorType: controlplane`, from its own pod.
 - Lodia adds a rule to each authenticator: a token that maps to a user or a group whose name starts with `system:` or `lodia:` is refused.
-- Workloads writes the file only if kube-apiserver of the newest minor that Lodia runs would load it.
+- [The builder](one-controller-builds-a-control-plane.md) writes the file only if kube-apiserver of the newest minor that Lodia runs would load it.
   Otherwise `APIServerReady` says `AuthenticationInvalid`, and the file stays as it was.
+  It is checked on every pass, so a tenant that waits for a release says so, too, and the release waits.
   If that one would not load either, the API server gets one without any authenticator.
 - An edit restarts nothing, since kube-apiserver loads the file again by itself.
   Only an authenticator that names [an issuer left more than a year ago](service-account-issuer.md) restarts the API server, which has to drop that issuer first.

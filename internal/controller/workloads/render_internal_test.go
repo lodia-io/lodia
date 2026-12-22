@@ -321,15 +321,15 @@ func TestTheWatchAdmitsTheSecretsAPassReadsAndNoOther(t *testing.T) {
 		"":                           {"dev-ca-bundle", "dev-client-ca", "dev-etcd-ca", "dev-konnectivity-server"},
 		"https://issuer.example.com": {"dev-ca-bundle", "dev-client-ca", "dev-etcd-ca", "dev-konnectivity-server", "dev-sa-keys"},
 	} {
-		r := &Reconciler{DiscoveryURL: discovery}
+		p := &Parts{DiscoveryURL: discovery}
 		var admitted []string
 		for _, s := range all {
 			secret := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: s.Name("dev"), Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: "dev"}}}
-			if r.watches(secret) {
+			if p.watches(secret) {
 				admitted = append(admitted, secret.Name)
 			}
 			secret.Labels = nil
-			if r.watches(secret) {
+			if p.watches(secret) {
 				t.Errorf("the watch admits %s without its label", secret.Name)
 			}
 		}
@@ -543,6 +543,13 @@ func TestAvailabilityIsAReadyReplicaOfEachComponent(t *testing.T) {
 		}
 		return d
 	}
+	made := func(deployments ...*appsv1.Deployment) map[string]*appsv1.Deployment {
+		out := map[string]*appsv1.Deployment{}
+		for _, d := range deployments {
+			out[d.Labels[lodiav1alpha1.ComponentLabel]] = d
+		}
+		return out
+	}
 	stale := deployment(apiServer, 2, 2, true)
 	stale.Status.ObservedGeneration = 1
 	stale0 := deployment(apiServer, 2, 0, true)
@@ -550,35 +557,33 @@ func TestAvailabilityIsAReadyReplicaOfEachComponent(t *testing.T) {
 	const held = "kube-controller-manager is held at 0 replicas until the restore is released: spec.restoreFrom.release is Pending"
 	for _, row := range []struct {
 		name        string
-		deployments []*appsv1.Deployment
+		deployments map[string]*appsv1.Deployment
 		held, want  string
 	}{
-		{"every replica ready", []*appsv1.Deployment{deployment(apiServer, 2, 2, false), deployment(controllerManager, 2, 2, false), deployment(scheduler, 2, 2, false)}, "",
+		{"every replica ready", made(deployment(apiServer, 2, 2, false), deployment(controllerManager, 2, 2, false), deployment(scheduler, 2, 2, false)), "",
 			"True Ready every replica of kube-apiserver, kube-controller-manager and kube-scheduler is ready"},
-		{"a held controller manager", []*appsv1.Deployment{deployment(apiServer, 2, 1, false), deployment(controllerManager, 0, 0, false), deployment(scheduler, 2, 2, false)}, held,
+		{"a held controller manager", made(deployment(apiServer, 2, 1, false), deployment(controllerManager, 0, 0, false), deployment(scheduler, 2, 2, false)), held,
 			"True Ready kube-apiserver has 1 of 2 replicas ready; " + held},
-		{"a held controller manager beside an unavailable scheduler", []*appsv1.Deployment{deployment(apiServer, 2, 2, false), deployment(controllerManager, 0, 0, false), deployment(scheduler, 2, 0, false)}, held,
+		{"a held controller manager beside an unavailable scheduler", made(deployment(apiServer, 2, 2, false), deployment(controllerManager, 0, 0, false), deployment(scheduler, 2, 0, false)), held,
 			"False Unavailable " + held + "; kube-scheduler has 0 of 2 replicas ready"},
-		{"a scheduler at 0 beside a held controller manager", []*appsv1.Deployment{deployment(apiServer, 2, 2, false), deployment(controllerManager, 0, 0, false), deployment(scheduler, 0, 0, false)}, held,
+		{"a scheduler at 0 beside a held controller manager", made(deployment(apiServer, 2, 2, false), deployment(controllerManager, 0, 0, false), deployment(scheduler, 0, 0, false)), held,
 			"False Unavailable " + held},
-		{"a released controller manager", []*appsv1.Deployment{deployment(apiServer, 2, 2, false), deployment(controllerManager, 2, 2, false), deployment(scheduler, 2, 2, false)}, held,
+		{"a released controller manager", made(deployment(apiServer, 2, 2, false), deployment(controllerManager, 2, 2, false), deployment(scheduler, 2, 2, false)), held,
 			"True Ready every replica of kube-apiserver, kube-controller-manager and kube-scheduler is ready"},
-		{"one API server of two ready", []*appsv1.Deployment{deployment(apiServer, 2, 1, false), deployment(controllerManager, 2, 2, false), deployment(scheduler, 2, 2, false)}, "",
+		{"one API server of two ready", made(deployment(apiServer, 2, 1, false), deployment(controllerManager, 2, 2, false), deployment(scheduler, 2, 2, false)), "",
 			"True Ready kube-apiserver has 1 of 2 replicas ready"},
-		{"a surge", []*appsv1.Deployment{deployment(apiServer, 2, 4, false), deployment(controllerManager, 1, 1, false), deployment(scheduler, 1, 2, false)}, "",
+		{"a surge", made(deployment(apiServer, 2, 4, false), deployment(controllerManager, 1, 1, false), deployment(scheduler, 1, 2, false)), "",
 			"True Ready every replica of kube-apiserver, kube-controller-manager and kube-scheduler is ready"},
-		{"a scheduler without a ready replica", []*appsv1.Deployment{deployment(apiServer, 2, 1, false), deployment(controllerManager, 2, 2, false), deployment(scheduler, 2, 0, false)}, "",
+		{"a scheduler without a ready replica", made(deployment(apiServer, 2, 1, false), deployment(controllerManager, 2, 2, false), deployment(scheduler, 2, 0, false)), "",
 			"False Unavailable kube-apiserver has 1 of 2 replicas ready; kube-scheduler has 0 of 2 replicas ready"},
-		{"a rollout past its deadline", []*appsv1.Deployment{deployment(apiServer, 2, 2, true), deployment(controllerManager, 2, 1, false), deployment(scheduler, 2, 2, false)}, "",
+		{"a rollout past its deadline", made(deployment(apiServer, 2, 2, true), deployment(controllerManager, 2, 1, false), deployment(scheduler, 2, 2, false)), "",
 			"True ProgressDeadlineExceeded the rollout of Deployment dev-kube-apiserver passed its progress deadline; kube-controller-manager has 1 of 2 replicas ready"},
-		{"a deadline of a generation not observed", []*appsv1.Deployment{stale, deployment(controllerManager, 2, 2, false), deployment(scheduler, 2, 2, false)}, "",
+		{"a deadline of a generation not observed", made(stale, deployment(controllerManager, 2, 2, false), deployment(scheduler, 2, 2, false)), "",
 			"True Ready every replica of kube-apiserver, kube-controller-manager and kube-scheduler is ready"},
-		{"a deadline and no ready replica", []*appsv1.Deployment{deployment(apiServer, 2, 0, true), deployment(controllerManager, 2, 2, false), deployment(scheduler, 2, 2, false)}, "",
+		{"a deadline and no ready replica", made(deployment(apiServer, 2, 0, true), deployment(controllerManager, 2, 2, false), deployment(scheduler, 2, 2, false)), "",
 			"False ProgressDeadlineExceeded the rollout of Deployment dev-kube-apiserver passed its progress deadline; kube-apiserver has 0 of 2 replicas ready"},
-		{"a deadline of a generation not observed with no ready replica", []*appsv1.Deployment{stale0, deployment(controllerManager, 2, 2, false), deployment(scheduler, 2, 2, false)}, "",
+		{"a deadline of a generation not observed with no ready replica", made(stale0, deployment(controllerManager, 2, 2, false), deployment(scheduler, 2, 2, false)), "",
 			"False Unavailable kube-apiserver has 0 of 2 replicas ready"},
-		{"a scheduler without a Deployment", []*appsv1.Deployment{deployment(apiServer, 2, 1, false), deployment(controllerManager, 2, 2, false)}, "",
-			"False Unavailable kube-apiserver has 1 of 2 replicas ready; kube-scheduler has no Deployment"},
 	} {
 		c := availability(row.deployments, row.held, false, nil)
 		if got := fmt.Sprintf("%s %s %s", c.Status, c.Reason, c.Message); got != row.want {
@@ -587,20 +592,20 @@ func TestAvailabilityIsAReadyReplicaOfEachComponent(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name        string
-		deployments []*appsv1.Deployment
+		deployments map[string]*appsv1.Deployment
 		held        bool
 		want        string
 	}{
-		{name: "a controller manager with no ready replica under a hold", deployments: []*appsv1.Deployment{deployment(apiServer, 2, 2, false), deployment(controllerManager, 1, 0, false), deployment(scheduler, 2, 2, false)}, held: true,
-			want: "True Ready kube-controller-manager has 0 of 1 replicas ready while Health holds its leader Lease"},
-		{name: "the same without the hold", deployments: []*appsv1.Deployment{deployment(apiServer, 2, 2, false), deployment(controllerManager, 1, 0, false), deployment(scheduler, 2, 2, false)},
+		{name: "a controller manager with no ready replica under a hold", deployments: made(deployment(apiServer, 2, 2, false), deployment(controllerManager, 1, 0, false), deployment(scheduler, 2, 2, false)), held: true,
+			want: "True Ready kube-controller-manager has 0 of 1 replicas ready while Lodia holds its leader Lease"},
+		{name: "the same without the hold", deployments: made(deployment(apiServer, 2, 2, false), deployment(controllerManager, 1, 0, false), deployment(scheduler, 2, 2, false)),
 			want: "False Unavailable kube-controller-manager has 0 of 1 replicas ready"},
-		{name: "a controller manager with a ready replica under a hold is counted as usual", deployments: []*appsv1.Deployment{deployment(apiServer, 2, 2, false), deployment(controllerManager, 2, 1, false), deployment(scheduler, 2, 2, false)}, held: true,
+		{name: "a controller manager with a ready replica under a hold is counted as usual", deployments: made(deployment(apiServer, 2, 2, false), deployment(controllerManager, 2, 1, false), deployment(scheduler, 2, 2, false)), held: true,
 			want: "True Ready kube-controller-manager has 1 of 2 replicas ready"},
-		{name: "an API server with no ready replica under a hold", deployments: []*appsv1.Deployment{deployment(apiServer, 2, 0, false), deployment(controllerManager, 1, 0, false), deployment(scheduler, 2, 2, false)}, held: true,
-			want: "False Unavailable kube-apiserver has 0 of 2 replicas ready; kube-controller-manager has 0 of 1 replicas ready while Health holds its leader Lease"},
-		{name: "a scheduler with no ready replica under a hold", deployments: []*appsv1.Deployment{deployment(apiServer, 2, 2, false), deployment(controllerManager, 1, 0, false), deployment(scheduler, 2, 0, false)}, held: true,
-			want: "False Unavailable kube-controller-manager has 0 of 1 replicas ready while Health holds its leader Lease; kube-scheduler has 0 of 2 replicas ready"},
+		{name: "an API server with no ready replica under a hold", deployments: made(deployment(apiServer, 2, 0, false), deployment(controllerManager, 1, 0, false), deployment(scheduler, 2, 2, false)), held: true,
+			want: "False Unavailable kube-apiserver has 0 of 2 replicas ready; kube-controller-manager has 0 of 1 replicas ready while Lodia holds its leader Lease"},
+		{name: "a scheduler with no ready replica under a hold", deployments: made(deployment(apiServer, 2, 2, false), deployment(controllerManager, 1, 0, false), deployment(scheduler, 2, 0, false)), held: true,
+			want: "False Unavailable kube-controller-manager has 0 of 1 replicas ready while Lodia holds its leader Lease; kube-scheduler has 0 of 2 replicas ready"},
 	} {
 		c := availability(row.deployments, "", row.held, nil)
 		if got := fmt.Sprintf("%s %s %s", c.Status, c.Reason, c.Message); got != row.want {

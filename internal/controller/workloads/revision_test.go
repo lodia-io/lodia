@@ -25,44 +25,47 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
-	"go.lodia.io/lodia/internal/controller/workloads"
+	"go.lodia.io/lodia/internal/buildertest"
+	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/envoygateway"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
-const (
-	previous = "v0.0.0-test+previous"
-	next     = "v0.0.1-test+next"
-)
+const next = "v0.0.1-test+next"
 
 func highAvailability(spec *lodiav1alpha1.ControlPlaneSpec) {
 	spec.HighAvailability = lodiav1alpha1.HighAvailability{FailureTolerance: "Node"}
 }
 
-func operatorAt(c client.WithWatch, rev string) *workloads.Reconciler {
-	return &workloads.Reconciler{
-		Client: c, Reader: apiReader, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, BackendTrafficPolicy: true, Network: network, Resources: resources, Revision: rev,
-		DiscoveryNamespace: discoveryNamespace, Secrets: k8s,
-	}
+func operatorAt(c client.WithWatch, rev string) *controlplane.Reconciler {
+	b := buildertest.Builder(c, apiReader, rev)
+	b.Parts.BackendTrafficPolicy, b.Parts.DiscoveryNamespace, b.Parts.Secrets = true, discoveryNamespace, k8s
+	return buildertest.Drive(b)
 }
 
-func passOf(t *testing.T, r *workloads.Reconciler, cp *lodiav1alpha1.ControlPlane) {
+func passOf(t *testing.T, b *controlplane.Reconciler, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	if _, err := decide(t, r, cp); err != nil {
+	if _, err := reconcile(t, b, cp); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func grant(t *testing.T, cp *lodiav1alpha1.ControlPlane, rev string) {
+func grant(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	setTargetAt(t, cp, get(t, cp).Status.Target.Version, rev)
+	testenv.Eventually(t, func() error {
+		fresh := get(t, cp)
+		if fresh.Annotations == nil {
+			fresh.Annotations = map[string]string{}
+		}
+		fresh.Annotations[lodiav1alpha1.MaintainRequestedAtAnnotation] = time.Now().Format(time.RFC3339Nano)
+		return k8s.Update(t.Context(), fresh)
+	})
 }
 
 func objectsOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) map[string]string {
@@ -103,7 +106,7 @@ func settle(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 			last, since = now, time.Now()
 		}
 		if time.Since(since) < 2*time.Second {
-			return errors.New("the ControlPlane or an object Workloads writes changed in the last two seconds")
+			return errors.New("the ControlPlane or an object of its own changed in the last two seconds")
 		}
 		return nil
 	})
@@ -155,32 +158,11 @@ func editEveryObject(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	accept(t, cp)
 }
 
-func revisions(c *lodiav1alpha1.ComponentsStatus) string {
-	if c == nil {
-		return "absent"
-	}
-	var got []string
-	for _, s := range []lodiav1alpha1.ComponentStatus{c.APIServer.ComponentStatus, c.ControllerManager, c.Scheduler} {
-		switch {
-		case s == (lodiav1alpha1.ComponentStatus{}):
-			got = append(got, "absent")
-		case s.OperatorRevision == "":
-			got = append(got, "none")
-		default:
-			got = append(got, s.OperatorRevision)
-		}
-	}
-	return strings.Join(got, " ")
-}
-
-func expectRevisions(t *testing.T, cp *lodiav1alpha1.ControlPlane, want ...string) {
+func expectRan(t *testing.T, cp *lodiav1alpha1.ControlPlane, want string) {
 	t.Helper()
-	testenv.Eventually(t, func() error {
-		if got := revisions(get(t, cp).Status.Components); got != strings.Join(want, " ") {
-			return fmt.Errorf("status.components reports the revisions %s, want %s", got, strings.Join(want, " "))
-		}
-		return nil
-	})
+	if ran := get(t, cp).Status.OperatorRevision; ran != want {
+		t.Errorf("status.operatorRevision is %q, want %q", ran, want)
+	}
 }
 
 func expectStamps(t *testing.T, cp *lodiav1alpha1.ControlPlane, want string) {
@@ -219,31 +201,32 @@ func TestAHeldPassWritesNothingThatExistsAndReportsWhatRuns(t *testing.T) {
 	} {
 		t.Run(mode, func(t *testing.T) {
 			cp := start(t, highAvailability)
-			grant(t, cp, previous)
 			settle(t, cp)
+			pause(t, cp)
 			published := get(t, cp).Status.Endpoint
 			ready := *condition(t, cp)
 			editEveryObject(t, cp)
 			settle(t, cp)
 			before := objectsOf(t, cp)
 
-			held := operatorAt(indexed(k8s), next)
+			held := operatorAt(indexed(unpaused()), next)
 			passOf(t, held, cp)
 			passOf(t, held, cp)
 			expectNoWrites(t, cp, before, "a held pass over objects its render changes")
 			if err := expectAt(cp, ready.ObservedGeneration, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, ready.Message); err != nil {
 				t.Error(err)
 			}
+			if target := get(t, cp).Status.Target; target.OperatorRevision != revision || target.ScheduleTime == nil {
+				t.Errorf("status.target is %+v outside the window, want %s and the time the window opens", target, revision)
+			}
 			if e := get(t, cp).Status.Endpoint; published == (lodiav1alpha1.EndpointStatus{}) || !equality.Semantic.DeepEqual(e, published) {
 				t.Errorf("status.endpoint is %+v, want the published %+v", e, published)
 			}
-			if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
-				if err := expectRoutes(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonAccepted); err != nil {
-					t.Error(err)
-				}
+			if routes := routesReady(t, cp); mode == "gateway" && (routes.Status != metav1.ConditionTrue || routes.Reason != lodiav1alpha1.ReasonAccepted || routes.ObservedGeneration != ready.ObservedGeneration) {
+				t.Errorf("RoutesReady is %+v, want True Accepted at generation %d", routes, ready.ObservedGeneration)
 			}
 
-			grant(t, cp, next)
+			grant(t, cp)
 			passOf(t, held, cp)
 			after := objectsOf(t, cp)
 			for name, was := range before {
@@ -256,14 +239,14 @@ func TestAHeldPassWritesNothingThatExistsAndReportsWhatRuns(t *testing.T) {
 	}
 }
 
-func TestAGrantThatChangesNoTemplateRollsNoPod(t *testing.T) {
+func TestARevisionHasRunOnceEveryPartIsWholeAndAlsoWhereItRollsNoPod(t *testing.T) {
 	cp := running(t)
-	expectRevisions(t, cp, revision, revision, revision)
 	expectStamps(t, cp, revision)
+	pause(t, cp)
 	templates := templatesOf(t, cp)
 
-	grant(t, cp, next)
-	granted := operatorAt(k8s, next)
+	grant(t, cp)
+	granted := operatorAt(unpaused(), next)
 	passOf(t, granted, cp)
 	expectStamps(t, cp, next)
 	for component, template := range templatesOf(t, cp) {
@@ -271,22 +254,30 @@ func TestAGrantThatChangesNoTemplateRollsNoPod(t *testing.T) {
 			t.Errorf("a grant that renders nothing new changed the pod template of %s", component)
 		}
 	}
-	passOf(t, granted, cp)
-	if got := revisions(get(t, cp).Status.Components); got != strings.Join([]string{revision, revision, revision}, " ") {
-		t.Errorf("status.components reports the revisions %s before the Deployment controller observed the stamps", got)
-	}
-	for _, component := range componentNames {
+	expectRan(t, cp, "")
+	for i, component := range componentNames {
 		markAvailable(t, deployment(t, cp, component))
+		passOf(t, granted, cp)
+		if i < len(componentNames)-1 {
+			expectRan(t, cp, "")
+		}
 	}
-	expectRevisions(t, cp, next, next, next)
+	expectRan(t, cp, "")
+	buildertest.SetDatastore(t, k8s, cp, next, lodiav1alpha1.HostPort{Host: "dev-etcd-client", Port: 2379})
+	passOf(t, granted, cp)
+	expectRan(t, cp, "")
+	buildertest.SetAddons(t, k8s, cp, version, next)
+	passOf(t, granted, cp)
+	expectRan(t, cp, next)
 }
 
-func TestARevisionIsReportedOnceItsTemplateHasRolledOut(t *testing.T) {
+func TestARevisionHasNotRunWhileAReplicaOfThePreviousOneIsLeft(t *testing.T) {
 	cp := running(t)
+	pause(t, cp)
 	templates := templatesOf(t, cp)
-	grant(t, cp, next)
-	r := operatorAt(k8s, next)
-	r.SignerImage = "registry.example/lodia-signer:next"
+	grant(t, cp)
+	r := operatorAt(unpaused(), next)
+	r.Parts.SignerImage = "registry.example/lodia-signer:next"
 	passOf(t, r, cp)
 	after := templatesOf(t, cp)
 	for component, template := range templates {
@@ -295,20 +286,23 @@ func TestARevisionIsReportedOnceItsTemplateHasRolledOut(t *testing.T) {
 		}
 	}
 	expectStamps(t, cp, next)
+	buildertest.SetDatastore(t, k8s, cp, next, lodiav1alpha1.HostPort{Host: "dev-etcd-client", Port: 2379})
+	buildertest.SetAddons(t, k8s, cp, version, next)
 	markAvailable(t, deployment(t, cp, "kube-controller-manager"))
 	markAvailable(t, deployment(t, cp, "kube-scheduler"))
 	setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) {
 		*s = appsv1.DeploymentStatus{ObservedGeneration: deployment(t, cp, "kube-apiserver").Generation, Replicas: 2, UpdatedReplicas: 1, ReadyReplicas: 2, AvailableReplicas: 1}
 	})
-	expectRevisions(t, cp, revision, next, next)
+	passOf(t, r, cp)
+	expectRan(t, cp, "")
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
-	expectRevisions(t, cp, next, next, next)
+	passOf(t, r, cp)
+	expectRan(t, cp, next)
 }
 
 func TestAHeldPassCreatesWhatIsMissing(t *testing.T) {
 	cp := gatewayRunning(t, highAvailability)
 	pause(t, cp)
-	grant(t, cp, previous)
 	named := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Namespace: cp.Namespace, Name: name} }
 	missing := []client.Object{
 		&corev1.ConfigMap{ObjectMeta: named("dev-egress-selector")},
@@ -346,8 +340,6 @@ func TestAHeldPassAtANewGenerationKeepsTheGenerationItDescribes(t *testing.T) {
 	ready := *condition(t, cp)
 	generations := generationsOf(t, cp)
 	pause(t, cp)
-	grant(t, cp, previous)
-	settle(t, cp)
 	update(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
 		spec.APIServer = &lodiav1alpha1.APIServer{ExtraArgs: []lodiav1alpha1.Arg{{Name: "max-requests-inflight", Value: new(lodiav1alpha1.FlagValue("700"))}}}
 	})
@@ -364,7 +356,7 @@ func TestAHeldPassAtANewGenerationKeepsTheGenerationItDescribes(t *testing.T) {
 		t.Errorf("a held pass rendered the new generation: generations %v, then %v", generations, after)
 	}
 
-	grant(t, cp, next)
+	grant(t, cp)
 	passOf(t, held, cp)
 	expectFlags(t, deployment(t, cp, "kube-apiserver").Spec.Template.Spec.Containers[0].Command, "--max-requests-inflight=700")
 	if err := expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady); err != nil {
@@ -372,17 +364,28 @@ func TestAHeldPassAtANewGenerationKeepsTheGenerationItDescribes(t *testing.T) {
 	}
 }
 
-func TestAHeldPassOutsideTheRunningTableReportsWhatRuns(t *testing.T) {
-	for name, c := range map[string]struct {
-		target, report, unheld string
-	}{
-		"a target":   {target: "v1.34.1", unheld: "status.target.version v1.34.1 is not a version Lodia runs"},
-		"a reported": {target: version, report: "v1.33.2", unheld: "status.components.apiServer.version v1.33.2 is not a version Lodia runs"},
+func setTargetVersion(t *testing.T, cp *lodiav1alpha1.ControlPlane, to string) {
+	t.Helper()
+	fresh := get(t, cp)
+	patch := client.MergeFrom(fresh.DeepCopy())
+	fresh.Status.Target.Version = to
+	if err := k8s.Status().Patch(t.Context(), fresh, patch, client.FieldOwner(controlplane.FieldManager)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAPassOutsideTheRunningTableReportsWhatRuns(t *testing.T) {
+	for name, c := range map[string]struct{ target, report string }{
+		"a target":   {target: "v1.34.1"},
+		"a reported": {report: "v1.33.2"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cp := running(t)
 			ready := *condition(t, cp)
 			pause(t, cp)
+			if c.target != "" {
+				setTargetVersion(t, cp, c.target)
+			}
 			if c.report != "" {
 				d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-kube-apiserver"}}
 				byHand(t, d, func() { d.Spec.Template.Spec.Containers[0].Image = "registry.k8s.io/kube-apiserver:" + c.report })
@@ -392,54 +395,29 @@ func TestAHeldPassOutsideTheRunningTableReportsWhatRuns(t *testing.T) {
 					cached.Status.Components.APIServer.Version = c.report
 				}
 			}
-			pass := func(rev string) {
-				t.Helper()
-				setTargetAt(t, cp, c.target, rev)
-				passOf(t, operatorAt(unpaused(reported), revision), cp)
-			}
 			before := objectsOf(t, cp)
-			pass(previous)
-			if err := expectAt(cp, ready.ObservedGeneration, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, ready.Message); err != nil {
-				t.Errorf("a held pass does not report what runs: %v", err)
-			}
-			expectNoWrites(t, cp, before, "a held pass outside the running table")
-			pass(revision)
-			if err := expectAt(cp, get(t, cp).Generation, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, c.unheld); err != nil {
-				t.Errorf("a pass that is not held: %v", err)
+			for _, rev := range []string{next, revision} {
+				passOf(t, operatorAt(unpaused(reported), rev), cp)
+				if err := expectAt(cp, ready.ObservedGeneration, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, ready.Message); err != nil {
+					t.Errorf("the pass of an operator at %s: %v", rev, err)
+				}
+				if granted := get(t, cp).Status.Target.OperatorRevision; granted != revision {
+					t.Errorf("the pass of an operator at %s granted %s", rev, granted)
+				}
+				if rev == next {
+					expectNoWrites(t, cp, before, "a held pass outside the running table")
+				}
 			}
 		})
 	}
 }
 
-func waitingForTheGrant(granted string) string {
-	return fmt.Sprintf("waiting for Lifecycle to grant the running operator revision %s; status.target.operatorRevision is %s", next, granted)
-}
-
-func TestAHeldPassOverAConditionThatReportsNoAvailabilityWaitsForTheGrant(t *testing.T) {
-	cp := controlPlane(t, loadBalancer(), func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.Paused = new(true) })
-	setTargetAt(t, cp, version, previous)
-	held := operatorAt(unpaused(), next)
-	passOf(t, held, cp)
-	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
-	inputsReadyBesidesTheTarget(t, cp)
-	passOf(t, held, cp)
-	for _, component := range componentNames {
-		markAvailable(t, deployment(t, cp, component))
-	}
-	passOf(t, held, cp)
-	if err := expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, waitingForTheGrant(previous)); err != nil {
-		t.Error(err)
-	}
-}
-
-// A held pass with a target outside the table counts the Deployments under a refusal over a tenant that serves, at the generation the refusal kept.
 func TestAHeldPassWithATargetOutsideTheTableCountsUnderARefusal(t *testing.T) {
 	cp := running(t)
 	taken := get(t, cp).Generation
 	pause(t, cp)
 	refuseScheduler(t, cp.Namespace)
-	unheld := operatorAt(unpaused(), revision)
-	if _, err := unheld.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
+	if err := heldPass(t, operatorAt(unpaused(), revision), cp); !apistatus.Refused(err) {
 		t.Fatalf("a pass whose Deployment is refused returned %v", err)
 	}
 	const refused = allReady + "the API server refuses Deployment dev-kube-scheduler; the reason is in Lodia's log"
@@ -447,7 +425,7 @@ func TestAHeldPassWithATargetOutsideTheTableCountsUnderARefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	setTargetAt(t, cp, "v1.34.1", previous)
+	setTargetVersion(t, cp, "v1.34.1")
 	passOf(t, operatorAt(unpaused(), next), cp)
 	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, refused); err != nil {
 		t.Error(err)
@@ -456,11 +434,10 @@ func TestAHeldPassWithATargetOutsideTheTableCountsUnderARefusal(t *testing.T) {
 
 const triedScheduler = "the grant's write of Deployment dev-kube-scheduler would be refused: the API server refuses the dry run; the reason is in Lodia's log"
 
-// A held pass over a refusal at the running revision tries the grant's writes by dry run on every pass and reports the refusal, which keeps Lifecycle from the grant, writing nothing; once the cause is gone the next held pass reports what serves and Lifecycle grants the revision.
 func TestAHeldPassTriesTheGrantUntilTheRefusalsCauseIsGone(t *testing.T) {
 	for _, gone := range []bool{false, true} {
 		t.Run(fmt.Sprintf("cause gone %t", gone), func(t *testing.T) {
-			cp := running(t)
+			cp := running(t, atAnyTime)
 			taken := get(t, cp).Generation
 			pause(t, cp)
 			binding := refuseScheduler(t, cp.Namespace)
@@ -479,8 +456,8 @@ func TestAHeldPassTriesTheGrantUntilTheRefusalsCauseIsGone(t *testing.T) {
 			}
 			expectNoWrites(t, cp, before, "a held pass that tries the grant")
 			if !gone {
-				if got := lifecyclePassThrough(t, unpaused(), cp, next).Status.Target.OperatorRevision; got != revision {
-					t.Errorf("Lifecycle granted %s over the refusal", got)
+				if got := get(t, cp).Status.Target.OperatorRevision; got != revision {
+					t.Errorf("%s is granted over the refusal", got)
 				}
 				return
 			}
@@ -493,8 +470,8 @@ func TestAHeldPassTriesTheGrantUntilTheRefusalsCauseIsGone(t *testing.T) {
 				}
 				return expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, strings.TrimSuffix(allReady, "; "))
 			})
-			if got := lifecyclePassThrough(t, unpaused(), cp, next).Status.Target.OperatorRevision; got != next {
-				t.Errorf("Lifecycle left status.target.operatorRevision at %s once the held pass found no refusal, want %s", got, next)
+			if after := get(t, cp).Status; after.Target.OperatorRevision != next || after.Maintenance == nil || after.Maintenance.SlotAcquireTime == nil {
+				t.Errorf("the held pass that found no refusal left status.target at %+v and status.maintenance at %+v, want %s in a slot", after.Target, after.Maintenance, next)
 			}
 		})
 	}
@@ -545,13 +522,12 @@ func admitted(t *testing.T, binding *admissionregistrationv1.ValidatingAdmission
 	})
 }
 
-func heldPass(t *testing.T, r *workloads.Reconciler, cp *lodiav1alpha1.ControlPlane) error {
+func heldPass(t *testing.T, b *controlplane.Reconciler, cp *lodiav1alpha1.ControlPlane) error {
 	t.Helper()
-	_, err := decide(t, r, cp)
+	_, err := reconcile(t, b, cp)
 	return err
 }
 
-// A held pass meets its refused creation beside the refusal its dry run of the grant finds and names both, and once the creation succeeds only the dry run's refusal stays.
 func TestAHeldPassMeetsItsRefusedCreationBesideTheRefusalItsDryRunFinds(t *testing.T) {
 	const met = "the API server refuses NetworkPolicy dev-kube-controller-manager; the reason is in Lodia's log"
 	cp := running(t)
@@ -594,7 +570,6 @@ func TestAHeldPassMeetsItsRefusedCreationBesideTheRefusalItsDryRunFinds(t *testi
 	}
 }
 
-// A held pass meets a refused creation that the pass before the hold met, as its own, and ends it once the creation succeeds: the NetworkPolicy created, APIServerReady says what serves.
 func TestAHeldCreateThatSucceedsEndsItsRefusal(t *testing.T) {
 	const met = "the API server refuses NetworkPolicy dev-kube-scheduler; the reason is in Lodia's log"
 	cp := running(t)
@@ -626,32 +601,6 @@ func TestAHeldCreateThatSucceedsEndsItsRefusal(t *testing.T) {
 	}
 }
 
-// A held pass whose refused creation of a missing Deployment now succeeds leaves the refusal for WaitingForTarget at the generation, which Lifecycle grants at once.
-func TestAHeldCreateOfAMissingDeploymentWaitsOnceItSucceeds(t *testing.T) {
-	cp := running(t)
-	pause(t, cp)
-	binding := refuseScheduler(t, cp.Namespace)
-	if err := k8s.Delete(t.Context(), &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: "dev-kube-scheduler"}}); err != nil {
-		t.Fatal(err)
-	}
-	held := operatorAt(unpaused(), next)
-	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
-		t.Fatalf("a held pass whose create is refused returned %v", err)
-	}
-	generation := get(t, cp).Generation
-	if err := expectAt(cp, generation, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, "the API server refuses Deployment dev-kube-scheduler; the reason is in Lodia's log"); err != nil {
-		t.Fatal(err)
-	}
-	if err := k8s.Delete(t.Context(), binding); err != nil {
-		t.Fatal(err)
-	}
-	testenv.Eventually(t, func() error { return heldPass(t, held, cp) })
-	if err := expectAt(cp, generation, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, waitingForTheGrant(revision)); err != nil {
-		t.Error(err)
-	}
-}
-
-// A pass applies past a ConfigMap the API server refuses every object that does not depend on it: a NetworkPolicy deleted behind it is created again within the pass, and the API server's Deployment, which mounts it, is not sent.
 func TestAPassAppliesPastARefusalWhatDoesNotDependOnIt(t *testing.T) {
 	cp := running(t)
 	taken := get(t, cp).Generation
@@ -716,17 +665,12 @@ func TestARefusedSchedulerFileLeavesTheSchedulerUnwrittenAndWritesTheOtherDeploy
 	}
 }
 
-// A held pass over a refused update of a route that exists tries the route by dry run on every pass and reports its refusal at the generation it described, the granted revision's pass meets it again, and a held pass ends it once the cause is gone.
 func TestAHeldPassTriesARefusedRouteUpdate(t *testing.T) {
 	cp := gatewayRunning(t)
 	taken := routesReady(t, cp).ObservedGeneration
 	pause(t, cp)
 	refusing := func() client.WithWatch {
-		return interceptor.NewClient(unpaused(func(_ client.ObjectKey, obj client.Object) {
-			if route, ok := obj.(*gatewayv1.TLSRoute); ok && route.Name == "dev-tunnel" {
-				delete(route.Labels, lodiav1alpha1.ControlPlaneLabel)
-			}
-		}), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+		return interceptor.NewClient(unpaused(unlabelledTunnel), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 			if kindOf(t, obj) == "TLSRoute" {
 				return apierrors.NewForbidden(gatewayv1.Resource("tlsroutes"), "dev-tunnel", errors.New("denied by a policy"))
 			}
@@ -764,32 +708,10 @@ func TestAHeldPassTriesARefusedRouteUpdate(t *testing.T) {
 	}
 }
 
-func TestWithoutAGrantedRevisionWorkloadsWaitsForTheTarget(t *testing.T) {
-	cp := controlPlane(t, loadBalancer())
-	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
-	setTargetAt(t, cp, version, "")
-	inputsReadyBesidesTheTarget(t, cp)
-	testenv.Eventually(t, func() error {
-		return expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, "waiting for Lifecycle to set status.target.operatorRevision")
-	})
-	if e := get(t, cp).Status.Endpoint; e == (lodiav1alpha1.EndpointStatus{}) || e.APIServer.Host != lbAddress {
-		t.Errorf("status.endpoint is %+v, want it published from the Service", e)
-	}
-	if n := deployments(t, cp); n != 0 {
-		t.Errorf("%d Deployments before a revision is granted", n)
-	}
-
-	changeService(t, cp, func(svc *corev1.Service) { svc.Spec.Selector[lodiav1alpha1.ComponentLabel] = "edited" })
-	passOf(t, operatorAt(k8s, revision), cp)
-	if got := getService(t, cp).Spec.Selector[lodiav1alpha1.ComponentLabel]; got != "edited" {
-		t.Errorf("a pass without a granted revision rewrote the Service a person edited: the selector says %q", got)
-	}
-}
-
 func TestAHeldPassReadsTheStoredRoutes(t *testing.T) {
 	cp := gatewayRunning(t)
-	grant(t, cp, previous)
-	settle(t, cp)
+	taken := routesReady(t, cp).ObservedGeneration
+	pause(t, cp)
 	for _, name := range routeNames(cp) {
 		route := &gatewayv1.TLSRoute{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: name}}
 		byHand(t, route, func() { route.Spec.Rules[0].BackendRefs[0].Weight = new(int32(2)) })
@@ -797,11 +719,10 @@ func TestAHeldPassReadsTheStoredRoutes(t *testing.T) {
 	accept(t, cp)
 	konnectivity := tlsRoute(t, cp.Namespace, "dev-konnectivity")
 	setRouteStatus(t, konnectivity, metav1.ConditionFalse, metav1.ConditionTrue, "NotAllowedByListeners", konnectivity.Generation)
-	settle(t, cp)
 	before := objectsOf(t, cp)
 
 	var lists, gets atomic.Int32
-	held := operatorAt(k8s, next)
+	held := operatorAt(unpaused(), next)
 	held.Reader = interceptor.NewClient(k8s, interceptor.Funcs{
 		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			if _, ok := list.(*gatewayv1.TLSRouteList); ok {
@@ -810,12 +731,13 @@ func TestAHeldPassReadsTheStoredRoutes(t *testing.T) {
 			return c.List(ctx, list, opts...)
 		},
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*lodiav1alpha1.ControlPlane); !ok && key.Name != "dev-scheduler-config" {
+			if _, ok := obj.(*lodiav1alpha1.ControlPlane); !ok {
 				gets.Add(1)
 			}
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
+	buildertest.Drive(held)
 	passOf(t, held, cp)
 	expectNoWrites(t, cp, before, "a held pass over routes whose render differs")
 	if n := lists.Load(); n != 0 {
@@ -830,15 +752,14 @@ func TestAHeldPassReadsTheStoredRoutes(t *testing.T) {
 	}
 	accept(t, cp)
 	passOf(t, held, cp)
-	if err := expectRoutes(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonAccepted); err != nil {
-		t.Error(err)
+	if c := routesReady(t, cp); c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonAccepted || c.ObservedGeneration != taken {
+		t.Errorf("RoutesReady is %+v, want True Accepted at generation %d", c, taken)
 	}
 }
 
 func TestAHeldPassDeletesTheRoutesOfAHostnameAnotherControlPlaneOwns(t *testing.T) {
 	cp := gatewayRunning(t)
 	pause(t, cp)
-	grant(t, cp, previous)
 	owner := lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: "first", UID: "4c7d2e19-6b3a-4f58-9e0c-1a2b3c4d5e6f", CreationTimestamp: metav1.NewTime(time.Now().Add(-time.Hour))},
 		Spec:       lodiav1alpha1.ControlPlaneSpec{Endpoint: cp.Spec.Endpoint},
@@ -864,7 +785,6 @@ func TestAHeldPassDeletesTheRoutesOfAHostnameAnotherControlPlaneOwns(t *testing.
 func TestAHeldPassDeletesThePodDisruptionBudgetsARemovedHighAvailabilityLeaves(t *testing.T) {
 	cp := running(t, highAvailability)
 	pause(t, cp)
-	grant(t, cp, previous)
 	for _, component := range componentNames {
 		eventuallyBudget(t, cp, component)
 	}
@@ -880,12 +800,12 @@ func TestAHeldPassDeletesThePodDisruptionBudgetsARemovedHighAvailabilityLeaves(t
 
 func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
 	cp := running(t)
-	grant(t, cp, next)
-	r := operatorAt(k8s, next)
+	pause(t, cp)
+	grant(t, cp)
+	r := operatorAt(unpaused(), next)
 	passOf(t, r, cp)
-	settle(t, cp)
 	before := objectsOf(t, cp)
-	r.Client = interceptor.NewClient(k8s, interceptor.Funcs{
+	r.Client = interceptor.NewClient(unpaused(), interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if err := c.Get(ctx, key, obj, opts...); err != nil {
 				return err
@@ -896,17 +816,19 @@ func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
 			return nil
 		},
 	})
-	r.SignerImage = "registry.example/lodia-signer:next"
+	r.Parts.SignerImage = "registry.example/lodia-signer:next"
+	buildertest.Drive(r)
 	passOf(t, r, cp)
 	expectNoWrites(t, cp, before, "a pass on a cache that holds the previous revision")
 	if err := expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady); err != nil {
 		t.Error(err)
 	}
 
-	r.Client = k8s
+	r.Client = unpaused()
+	buildertest.Drive(r)
 	passOf(t, r, cp)
-	if signer := initContainer(t, deployment(t, cp, "kube-apiserver").Spec.Template.Spec, "lodia-signer").Image; signer != r.SignerImage {
-		t.Errorf("the signer runs %s once the cache holds the grant, want %s", signer, r.SignerImage)
+	if signer := initContainer(t, deployment(t, cp, "kube-apiserver").Spec.Template.Spec, "lodia-signer").Image; signer != r.Parts.SignerImage {
+		t.Errorf("the signer runs %s once the cache holds the grant, want %s", signer, r.Parts.SignerImage)
 	}
 	expectStamps(t, cp, next)
 }
@@ -914,7 +836,6 @@ func TestAStaleCacheWithAnOlderRevisionHoldsThePass(t *testing.T) {
 func TestAHeldCreateThatFailsMidPassIsFinishedByTheNextPass(t *testing.T) {
 	cp := running(t)
 	pause(t, cp)
-	grant(t, cp, previous)
 	named := metav1.ObjectMeta{Namespace: cp.Namespace, Name: "dev-kube-scheduler"}
 	for _, obj := range []client.Object{&networkingv1.NetworkPolicy{ObjectMeta: named}, &appsv1.Deployment{ObjectMeta: named}} {
 		if err := k8s.Delete(t.Context(), obj); err != nil {
@@ -930,7 +851,7 @@ func TestAHeldCreateThatFailsMidPassIsFinishedByTheNextPass(t *testing.T) {
 			return c.Apply(ctx, obj, opts...)
 		},
 	})
-	if _, err := operatorAt(noControlPlaneWrite(t, failing), next).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apierrors.IsServiceUnavailable(err) {
+	if err := heldPass(t, operatorAt(failing, next), cp); !apierrors.IsServiceUnavailable(err) {
 		t.Fatalf("the pass returned %v, want the injected error", err)
 	}
 	created := objectsOf(t, cp)
@@ -948,29 +869,5 @@ func TestAHeldCreateThatFailsMidPassIsFinishedByTheNextPass(t *testing.T) {
 	}
 	if stamp := deployment(t, cp, "kube-scheduler").Annotations[lodiav1alpha1.OperatorRevisionAnnotation]; stamp != next {
 		t.Errorf("the scheduler is stamped %q, want %s", stamp, next)
-	}
-}
-
-func TestAStampThatDoesNotFitTheFieldIsNotReported(t *testing.T) {
-	cp := running(t)
-	expectRevisions(t, cp, revision, revision, revision)
-	pause(t, cp)
-	for _, row := range []struct{ stamp, want string }{{strings.Repeat("v", 129), revision}, {strings.Repeat("v", 128), strings.Repeat("v", 128)}} {
-		edited := interceptor.NewClient(unpaused(), interceptor.Funcs{
-			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if err := c.Get(ctx, key, obj, opts...); err != nil {
-					return err
-				}
-				if d, ok := obj.(*appsv1.Deployment); ok && key.Name == "dev-kube-apiserver" {
-					d.Annotations[lodiav1alpha1.OperatorRevisionAnnotation] = row.stamp
-				}
-				return nil
-			},
-		})
-		reconciler := &workloads.Reconciler{Client: edited, Reader: edited, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-		if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-			t.Fatal(err)
-		}
-		expectRevisions(t, cp, row.want, revision, revision)
 	}
 }

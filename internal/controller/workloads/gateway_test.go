@@ -24,7 +24,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/watch"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -32,7 +31,9 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/envoygateway"
 	"go.lodia.io/lodia/internal/testenv"
@@ -51,7 +52,7 @@ func TestAGatewayControlPlaneRunsBehindItsListener(t *testing.T) {
 		InCluster:    lodiav1alpha1.HostPort{Host: "240.0.0.1", Port: 6443},
 		Tunnel:       lodiav1alpha1.HostPort{Host: "tunnel.dev." + zone, Port: 443},
 	})
-	if c := routesReady(t, cp); c.Message != "every route is applied and Accepted by Gateway "+ns+"/shared" {
+	if c := routesReady(t, cp); c.Message != "every route is Accepted by Gateway "+ns+"/shared" {
 		t.Errorf("RoutesReady says %q", c.Message)
 	}
 
@@ -312,10 +313,9 @@ func TestWithoutTheGatewayAPIServedAGatewayControlPlaneIsUnsupported(t *testing.
 				return c.List(ctx, list, opts...)
 			},
 		})
-		r := &workloads.Reconciler{Client: leaving(blind, &left), Reader: blind, SignerImage: signerImage, ExecImage: execImage, Network: network, Resources: resources, Revision: revision}
-		if _, err := decide(t, r, cp); err != nil {
-			t.Fatal(err)
-		}
+		r := operatorAt(leaving(blind, &left), revision)
+		r.Reader, r.Parts.GatewayAPI = blind, false
+		passOf(t, buildertest.Drive(r), cp)
 		if left == nil {
 			t.Fatal("the pass wrote no status")
 		}
@@ -429,61 +429,6 @@ func TestAPublishedEndpointStays(t *testing.T) {
 	})
 }
 
-func TestRoutesReadyOnTheServicesExitsWithoutOneOfItsOwn(t *testing.T) {
-	t.Run("a held Service", func(t *testing.T) {
-		ns := namespace(t)
-		held := &corev1.Service{
-			ObjectMeta: metav1.ObjectMeta{Name: "dev-kube-apiserver", Namespace: ns, Labels: map[string]string{lodiav1alpha1.ControlPlaneLabel: "dev"},
-				OwnerReferences: []metav1.OwnerReference{foreignController()}},
-			Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "https", Port: 443}}},
-		}
-		if err := k8s.Create(t.Context(), held); err != nil {
-			t.Fatal(err)
-		}
-		cp := createNamed(t, ns, "dev", onGateway(ns, "dev"))
-		sameAsTheService := func() error {
-			if err := expectRoutes(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere); err != nil {
-				return err
-			}
-			if r, a := routesReady(t, cp), condition(t, cp); r.Message != a.Message || a.Reason != r.Reason {
-				return fmt.Errorf("RoutesReady is %+v, APIServerReady %+v", r, a)
-			}
-			return nil
-		}
-		testenv.Eventually(t, sameAsTheService)
-		reconciling := map[string]any{
-			"type": lodiav1alpha1.ConditionRoutesReady, "status": string(metav1.ConditionUnknown), "reason": lodiav1alpha1.ReasonReconciling,
-			"message": "the first pass has not finished", "observedGeneration": int64(1), "lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
-		}
-		apiServerReady, err := runtime.DefaultUnstructuredConverter.ToUnstructured(condition(t, cp))
-		if err != nil {
-			t.Fatal(err)
-		}
-		applyStatus(t, cp, workloads.FieldManager, map[string]any{"conditions": []any{apiServerReady, reconciling}})
-		reconcileNow(t, cp)
-		if err := sameAsTheService(); err != nil {
-			t.Errorf("after an interrupted first pass: %v", err)
-		}
-	})
-	t.Run("a refused Service", func(t *testing.T) {
-		ns := namespace(t)
-		refuse(t, ns, "", "services", "dev-kube-apiserver", &corev1.Service{
-			ObjectMeta: metav1.ObjectMeta{Name: "dev-kube-apiserver", Namespace: ns},
-			Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 443}}},
-		})
-		cp := createNamed(t, ns, "dev", onGateway(ns, "dev"))
-		testenv.Eventually(t, func() error {
-			if err := expectRoutes(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused); err != nil {
-				return err
-			}
-			if r, a := routesReady(t, cp), condition(t, cp); r.Message != a.Message || a.Reason != r.Reason {
-				return fmt.Errorf("RoutesReady is %+v, APIServerReady %+v", r, a)
-			}
-			return nil
-		})
-	})
-}
-
 func TestAYoungerControlPlaneDeletesOnlyTheRoutesItControls(t *testing.T) {
 	ns := namespace(t)
 	createGateway(t, ns)
@@ -547,7 +492,7 @@ func TestAHolderOnAnotherListenerOfThePort(t *testing.T) {
 	handmade(t, other, "wildcard", "*."+zone, ns, "tls")
 	cp := createNamed(t, ns, "h", onGateway(ns, "h"))
 	testenv.Eventually(t, func() error { return expectRoutes(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonHostnameConflict) })
-	want := "hostname api.h." + zone + " is held by TLSRoute " + other + "/holder on Gateway " + ns + "/shared; Workloads writes no route for it until that one is gone; " +
+	want := "hostname api.h." + zone + " is held by TLSRoute " + other + "/holder on Gateway " + ns + "/shared, and gets a route here once that one is gone; " +
 		"TLSRoute h-konnectivity has no status from Gateway " + ns + "/shared yet; TLSRoute h-tunnel has no status from Gateway " + ns + "/shared yet"
 	if c := routesReady(t, cp); c.Message != want {
 		t.Errorf("RoutesReady says %q, want %q", c.Message, want)
@@ -645,7 +590,9 @@ func TestTwoConcurrentCreationsOfOneHostnameYieldOneRoute(t *testing.T) {
 			return c.List(ctx, list, opts...)
 		},
 	})
-	r := &workloads.Reconciler{Client: cache, Reader: reader, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
+	r := operatorAt(cache, revision)
+	r.Reader = reader
+	buildertest.Drive(r)
 	reconcileAtOnce(t, r, a, b)
 	expectOneRouteEach(t, ns, "race")
 	if n := lists.Load(); n != 1 {
@@ -725,7 +672,9 @@ func TestOnceTheCacheHoldsAWriteTheWritesOnItsGatewayReadTheirHostnameFromItWhat
 			return c.List(ctx, list, opts...)
 		},
 	})
-	r := &workloads.Reconciler{Client: cache, Reader: reader, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
+	r := operatorAt(cache, revision)
+	r.Reader = reader
+	buildertest.Drive(r)
 	start := time.Now()
 	reconcileAtOnce(t, r, first)
 	if took := time.Since(start); took < 3*lag {
@@ -773,15 +722,18 @@ func sharedGateway(ns string) *gatewayv1.Gateway {
 	}
 }
 
-func reconcileAtOnce(t *testing.T, r *workloads.Reconciler, cps ...*lodiav1alpha1.ControlPlane) {
+func reconcileAtOnce(t *testing.T, b *controlplane.Reconciler, cps ...*lodiav1alpha1.ControlPlane) {
 	t.Helper()
+	for _, cp := range cps {
+		buildertest.Decide(t, b, cp)
+	}
 	errs := make([]error, len(cps))
 	var passes sync.WaitGroup
 	for i, cp := range cps {
 		passes.Go(func() {
 			for range 10 {
 				var result ctrl.Result
-				if result, errs[i] = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); errs[i] != nil || result.RequeueAfter != consistency.Stale {
+				if result, errs[i] = b.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); errs[i] != nil || result.RequeueAfter != consistency.Stale {
 					return
 				}
 			}
@@ -879,22 +831,17 @@ func TestAnEditedRouteIsRepaired(t *testing.T) {
 	}
 }
 
-// A refused update of a route that exists and is Accepted keeps RoutesReady True with the refusal, at the generation it describes.
 func TestARefusedRouteThatIsAcceptedKeepsRoutesReady(t *testing.T) {
 	cp := gatewayRunning(t)
 	taken := routesReady(t, cp).ObservedGeneration
 	pause(t, cp)
-	refusing := interceptor.NewClient(unpaused(func(_ client.ObjectKey, obj client.Object) {
-		if route, ok := obj.(*gatewayv1.TLSRoute); ok && route.Name == "dev-tunnel" {
-			delete(route.Labels, lodiav1alpha1.ControlPlaneLabel)
-		}
-	}), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+	refusing := interceptor.NewClient(unpaused(unlabelledTunnel), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 		if kindOf(t, obj) == "TLSRoute" {
 			return apierrors.NewForbidden(gatewayv1.Resource("tlsroutes"), "dev-tunnel", errors.New("denied by a policy"))
 		}
 		return c.Apply(ctx, obj, opts...)
 	}})
-	if _, err := operatorAt(refusing, revision).Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
+	if err := heldPass(t, operatorAt(refusing, revision), cp); !apistatus.Refused(err) {
 		t.Fatalf("a pass whose route is refused returned %v", err)
 	}
 	if c := routesReady(t, cp); c.Status != metav1.ConditionTrue || c.Reason != lodiav1alpha1.ReasonRefused || c.ObservedGeneration != taken ||
@@ -919,26 +866,21 @@ func TestARoutingProblemLeavesTheAPIServerReady(t *testing.T) {
 		}
 		return expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
 	})
-	if c := routesReady(t, cp); !strings.HasPrefix(c.Message, "TLSRoute dev-kube-apiserver has no status from Gateway "+ns+"/shared yet; TLSRoute dev-konnectivity has no status from Gateway "+ns+"/shared yet; the API server refuses TLSRoute dev-tunnel; the reason is in Lodia's log") {
+	if c := routesReady(t, cp); !strings.HasPrefix(c.Message, "the API server refuses TLSRoute dev-tunnel; the reason is in Lodia's log; TLSRoute dev-kube-apiserver has no status from Gateway "+ns+"/shared yet; TLSRoute dev-konnectivity has no status from Gateway "+ns+"/shared yet") {
 		t.Errorf("RoutesReady says %q", c.Message)
 	}
 	if tlsRouteOrNil(t, ns, "dev-kube-apiserver") == nil || tlsRouteOrNil(t, ns, "dev-konnectivity") == nil || tlsRouteOrNil(t, ns, "dev-tunnel") != nil {
 		t.Error("want the two routes before the refused one, and not the refused one")
 	}
-	r := &workloads.Reconciler{Client: k8s, Reader: k8s, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-	if _, err := decide(t, r, cp); !apistatus.Refused(err) {
+	if err := heldPass(t, operatorAt(k8s, revision), cp); !apistatus.Refused(err) {
 		t.Errorf("a pass whose route is refused returned %v, want the refusal for the backoff", err)
 	}
 
 	if err := k8s.Delete(t.Context(), binding); err != nil {
 		t.Fatal(err)
 	}
-	testenv.Eventually(t, func() error {
-		if tlsRouteOrNil(t, ns, "dev-tunnel") == nil {
-			return errors.New("no dev-tunnel yet")
-		}
-		return nil
-	})
+	admits := operatorAt(k8s, revision)
+	testenv.Eventually(t, func() error { return heldPass(t, admits, cp) })
 	accept(t, cp)
 	testenv.Eventually(t, func() error { return expectRoutes(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonAccepted) })
 
@@ -953,7 +895,7 @@ func TestARoutingProblemLeavesTheAPIServerReady(t *testing.T) {
 		}
 		return expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
 	})
-	if c := routesReady(t, cp); c.Message != "another owner keeps TLSRoute dev-konnectivity by Example held (UID 7a3c5e1f-2b4d-4c6e-8f0a-1b2c3d4e5f60); Workloads writes no route over it" {
+	if c := routesReady(t, cp); c.Message != "another owner keeps TLSRoute dev-konnectivity by Example held (UID 7a3c5e1f-2b4d-4c6e-8f0a-1b2c3d4e5f60)"+untilItIsGone {
 		t.Errorf("RoutesReady says %q", c.Message)
 	}
 	if fresh := tlsRoute(t, ns, "dev-konnectivity"); fresh.ResourceVersion != held.ResourceVersion {
@@ -1017,34 +959,6 @@ func TestASameHostnameRestoreWaitsForItsSource(t *testing.T) {
 	})
 }
 
-func TestAGatewayControlPlanesFirstPassSaysRoutesReadyIsReconciling(t *testing.T) {
-	ns := namespace(t)
-	events, err := k8s.Watch(t.Context(), &lodiav1alpha1.ControlPlaneList{}, client.InNamespace(ns))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer events.Stop()
-	createNamed(t, ns, "dev", onGateway(ns, "dev"))
-	for {
-		select {
-		case event := <-events.ResultChan():
-			fresh, ok := event.Object.(*lodiav1alpha1.ControlPlane)
-			if !ok || event.Type != watch.Modified || meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady) == nil {
-				continue
-			}
-			for _, conditionType := range []string{lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ConditionRoutesReady} {
-				c := meta.FindStatusCondition(fresh.Status.Conditions, conditionType)
-				if c == nil || c.Status != metav1.ConditionUnknown || c.Reason != lodiav1alpha1.ReasonReconciling {
-					t.Errorf("the first status says %s %+v, want Unknown/%s", conditionType, c, lodiav1alpha1.ReasonReconciling)
-				}
-			}
-			return
-		case <-time.After(30 * time.Second):
-			t.Fatal("no APIServerReady condition was written")
-		}
-	}
-}
-
 func TestARestartBetweenWritesGoesThroughTheUncachedRead(t *testing.T) {
 	cp := gatewayRunning(t)
 	before := resourceVersions(t, cp.Namespace, &gatewayv1.TLSRouteList{})
@@ -1057,10 +971,9 @@ func TestARestartBetweenWritesGoesThroughTheUncachedRead(t *testing.T) {
 			return c.List(ctx, list, opts...)
 		},
 	})
-	r := &workloads.Reconciler{Client: lackingRoutes(t, k8s), Reader: reader, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-	if _, err := decide(t, r, cp); err != nil {
-		t.Fatal(err)
-	}
+	r := operatorAt(lackingRoutes(t, k8s), revision)
+	r.Reader = reader
+	passOf(t, buildertest.Drive(r), cp)
 	if n := lists.Load(); n != 3 {
 		t.Errorf("the pass read the routes without the cache %d times, want once per route: a write that leaves a route as it was shows nothing in the cache", n)
 	}
@@ -1072,8 +985,9 @@ func TestARestartBetweenWritesGoesThroughTheUncachedRead(t *testing.T) {
 	}
 }
 
-func TestATransientErrorReturnsBeforeAnyStatus(t *testing.T) {
+func TestATransientErrorOfTheRoutesStopsNothingElse(t *testing.T) {
 	cp := gatewayRunning(t)
+	pause(t, cp)
 	unavailable := apierrors.NewServiceUnavailable("injected")
 	notCached := func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 		if _, ok := obj.(*gatewayv1.TLSRoute); ok {
@@ -1095,12 +1009,6 @@ func TestATransientErrorReturnsBeforeAnyStatus(t *testing.T) {
 				}
 				return c.List(ctx, list, opts...)
 			}}},
-		"a Deployment's read": {client: interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*appsv1.Deployment); ok {
-				return unavailable
-			}
-			return c.Get(ctx, key, obj, opts...)
-		}}},
 		"a route's apply": {client: interceptor.Funcs{Get: notCached, Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 			if kindOf(t, obj) == "TLSRoute" {
 				return unavailable
@@ -1109,9 +1017,20 @@ func TestATransientErrorReturnsBeforeAnyStatus(t *testing.T) {
 		}}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := &workloads.Reconciler{Client: noControlPlaneWrite(t, interceptor.NewClient(k8s, c.client)), Reader: interceptor.NewClient(k8s, c.reader), SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-			if _, err := decide(t, r, cp); !apierrors.IsServiceUnavailable(err) {
+			setDeploymentStatus(t, cp, "kube-scheduler", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 1, 1 })
+			passOf(t, operatorAt(unpaused(), revision), cp)
+			before := routesReady(t, cp)
+			setDeploymentStatus(t, cp, "kube-scheduler", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 0, 0 })
+			r := operatorAt(interceptor.NewClient(unpaused(), c.client), revision)
+			r.Reader = interceptor.NewClient(k8s, c.reader)
+			if err := heldPass(t, buildertest.Drive(r), cp); !apierrors.IsServiceUnavailable(err) {
 				t.Errorf("the pass returned %v, want the injected error", err)
+			}
+			if after := routesReady(t, cp); !equality.Semantic.DeepEqual(after, before) {
+				t.Errorf("RoutesReady moved from %+v to %+v", before, after)
+			}
+			if err := expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable); err != nil {
+				t.Errorf("the part after the routes: %v", err)
 			}
 		})
 	}
@@ -1125,8 +1044,8 @@ func TestAPredecessorsRoutesWaitForTheGarbageCollector(t *testing.T) {
 	otherName := handmade(t, ns, "old-konnectivity", "konnectivity.dev."+zone, ns, "tls", predecessor)
 	cp := createNamed(t, ns, "dev", onGateway(ns, "dev"))
 	testenv.Eventually(t, func() error { return expectRoutes(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonHostnameConflict) })
-	want := "another owner keeps TLSRoute dev-kube-apiserver by ControlPlane dev (UID 5d1e8a52-5f0e-4bd3-a1a8-0f3c0e6a8b11); Workloads writes no route over it; " +
-		"hostname konnectivity.dev." + zone + " is held by TLSRoute " + ns + "/old-konnectivity on Gateway " + ns + "/shared; Workloads writes no route for it until that one is gone; " +
+	want := "hostname konnectivity.dev." + zone + " is held by TLSRoute " + ns + "/old-konnectivity on Gateway " + ns + "/shared, and gets a route here once that one is gone; " +
+		"another owner keeps TLSRoute dev-kube-apiserver by ControlPlane dev (UID 5d1e8a52-5f0e-4bd3-a1a8-0f3c0e6a8b11)" + untilItIsGone + "; " +
 		"TLSRoute dev-tunnel has no status from Gateway " + ns + "/shared yet"
 	if c := routesReady(t, cp); c.Message != want {
 		t.Errorf("RoutesReady says %q, want %q", c.Message, want)
@@ -1137,10 +1056,7 @@ func TestAPredecessorsRoutesWaitForTheGarbageCollector(t *testing.T) {
 	if tlsRouteOrNil(t, ns, "dev-konnectivity") != nil {
 		t.Error("a route was written for a hostname the predecessor's route holds")
 	}
-	r := &workloads.Reconciler{Client: lackingRoutes(t, k8s), Reader: k8s, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-	if _, err := decide(t, r, cp); err != nil {
-		t.Fatal(err)
-	}
+	passOf(t, operatorAt(lackingRoutes(t, k8s), revision), cp)
 	if fresh := tlsRoute(t, ns, sameName.Name); fresh.ResourceVersion != sameName.ResourceVersion {
 		t.Error("a pass whose cache lacks the predecessor's route wrote over it")
 	}
@@ -1242,9 +1158,10 @@ func createNamed(t *testing.T, ns, name string, endpoint lodiav1alpha1.Endpoint,
 	cp := &lodiav1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 		Spec: lodiav1alpha1.ControlPlaneSpec{
-			Version:    version,
-			Endpoint:   endpoint,
-			Networking: lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
+			Version:     version,
+			Endpoint:    endpoint,
+			Maintenance: buildertest.ClosedWindow(),
+			Networking:  lodiav1alpha1.Networking{ServiceCIDRs: []lodiav1alpha1.CIDR{"10.96.0.0/16"}, PodCIDRs: []lodiav1alpha1.CIDR{"10.244.0.0/16"}},
 		},
 	}
 	for _, c := range change {
@@ -1267,16 +1184,9 @@ func gatewayRunning(t *testing.T, change ...func(*lodiav1alpha1.ControlPlaneSpec
 	createGateway(t, ns)
 	cp := createNamed(t, ns, "dev", onGateway(ns, "dev"), change...)
 	inputsReady(t, cp)
-	for _, component := range []string{"kube-apiserver", "kube-controller-manager", "kube-scheduler"} {
-		markAvailable(t, eventuallyDeployment(t, cp, component))
-	}
 	accept(t, cp)
-	testenv.Eventually(t, func() error {
-		if err := expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady); err != nil {
-			return err
-		}
-		return expectRoutes(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonAccepted)
-	})
+	rolledOut(t, cp)
+	testenv.Eventually(t, func() error { return expectRoutes(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonAccepted) })
 	return cp
 }
 
@@ -1481,10 +1391,9 @@ func expectNoRouteWrites(t *testing.T, cp *lodiav1alpha1.ControlPlane, what stri
 			return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 		},
 	})
-	r := &workloads.Reconciler{Client: noControlPlaneWrite(t, counting), Reader: counting, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-	if _, err := decide(t, r, cp); err != nil {
-		t.Fatal(err)
-	}
+	r := operatorAt(noControlPlaneWrite(t, counting), revision)
+	r.Reader = counting
+	passOf(t, buildertest.Drive(r), cp)
 	if writes.Load() > 0 || lists.Load() > 0 || statuses.Load() > 0 {
 		t.Errorf("a pass over %s wrote %d routes, read them without the cache %d times and wrote %d statuses", what, writes.Load(), lists.Load(), statuses.Load())
 	}

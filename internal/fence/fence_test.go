@@ -57,14 +57,8 @@ func TestTheCacheIsReadOnlyOnceAWriteUnderTheFenceHasShownInIt(t *testing.T) {
 	if f.Cached() {
 		t.Fatal("a fence no write has gone under reads the cache")
 	}
-	if err := f.Wrote(t.Context(), showing("41"), written(""), nil); err != nil || f.Cached() {
-		t.Errorf("a pass that wrote nothing returned %v and left Cached %t", err, f.Cached())
-	}
 	if err := f.Wrote(t.Context(), showing("43"), written("42"), nil); err != nil || !f.Cached() {
 		t.Fatalf("a write the cache holds at a later version returned %v and left Cached %t", err, f.Cached())
-	}
-	if err := f.Wrote(t.Context(), showing("41"), written(""), nil); err != nil || !f.Cached() {
-		t.Errorf("a pass that wrote nothing returned %v and sent the next check back to the API server", err)
 	}
 	refused := apierrors.NewInvalid(schema.GroupKind{Kind: "ConfigMap"}, "slot", nil)
 	if err := f.Wrote(t.Context(), showing("41"), written(""), refused); !errors.Is(err, refused) || !f.Cached() {

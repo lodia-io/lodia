@@ -15,13 +15,13 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
-	"go.lodia.io/lodia/internal/controller/workloads"
+	"go.lodia.io/lodia/internal/buildertest"
+	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -89,7 +89,7 @@ func TestAnIssuerChangeTakesTwoRolloutsAndKeepsTheIssuerItReplaces(t *testing.T)
 	}
 }
 
-func acceptsStoppedIssuer(t *testing.T, r *workloads.Reconciler, cp *lodiav1alpha1.ControlPlane, issuer string) {
+func acceptsStoppedIssuer(t *testing.T, r *controlplane.Reconciler, cp *lodiav1alpha1.ControlPlane, issuer string) {
 	t.Helper()
 	stopped := func(at time.Time) {
 		t.Helper()
@@ -98,7 +98,7 @@ func acceptsStoppedIssuer(t *testing.T, r *workloads.Reconciler, cp *lodiav1alph
 		accepted := &fresh.Status.ServiceAccount
 		accepted.Issuers = slices.DeleteFunc(accepted.Issuers, func(e lodiav1alpha1.ServiceAccountIssuer) bool { return e.URL == issuer })
 		accepted.Issuers = append(accepted.Issuers, lodiav1alpha1.ServiceAccountIssuer{URL: issuer, StoppedSigningTime: &metav1.Time{Time: at}})
-		if err := k8s.Status().Patch(t.Context(), fresh, patch, client.FieldOwner(workloads.FieldManager)); err != nil {
+		if err := k8s.Status().Patch(t.Context(), fresh, patch, client.FieldOwner(controlplane.FieldManager)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -163,34 +163,8 @@ func TestAJWTAuthenticatorNamingAnIssuerAReplicaAcceptsIsWrittenOnceThatIssuerLe
 	}
 }
 
-func TestAHeldWaitKeepsTheNoteOfJWTAuthenticatorsKeptOut(t *testing.T) {
-	const kept = "https://kept.example.com/dev"
-	cp := running(t, withJWT(oidc()))
-	pause(t, cp)
-	r := operatorAt(unpaused(), revision)
-	acceptsStoppedIssuer(t, r, cp, kept)
-	jwt := append(oidc(), oidc()[0])
-	jwt[1].Issuer.URL = kept
-	update(t, cp, withJWT(jwt))
-	passOf(t, r, cp)
-	setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 0, 0 })
-	passOf(t, r, cp)
-	note := "the ServiceAccount issuer " + kept + " keeps out the JWT authenticators of spec.apiServer.authentication with that issuer until no replica of the API server accepts it"
-	unavailable := condition(t, cp)
-	if unavailable.Status != metav1.ConditionFalse || !strings.HasSuffix(unavailable.Message, "; "+note) {
-		t.Fatalf("APIServerReady is %+v, want False ending with %q", unavailable, note)
-	}
-
-	setTargetAt(t, cp, version, next)
-	applyStatus(t, cp, "test/datastore", map[string]any{})
-	passOf(t, r, cp)
-	if got := condition(t, cp); got.Status != unavailable.Status || got.Reason != unavailable.Reason || got.Message != unavailable.Message || got.ObservedGeneration != unavailable.ObservedGeneration {
-		t.Errorf("a held wait for status.datastore.etcdServers left APIServerReady %+v, want it kept as it is, %+v", got, unavailable)
-	}
-}
-
 func TestDiscoveryUnsupportedStandsOnEveryPassAndHoldsNothing(t *testing.T) {
-	cp := running(t)
+	cp := running(t, atAnyTime)
 	pause(t, cp)
 	update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) {
 		s.ServiceAccount = &lodiav1alpha1.ServiceAccount{Discovery: lodiav1alpha1.ServiceAccountDiscoveryPublic}
@@ -209,44 +183,33 @@ func TestDiscoveryUnsupportedStandsOnEveryPassAndHoldsNothing(t *testing.T) {
 		t.Errorf("a wait: %v", err)
 	}
 	createSecrets(t, cp, "one")
-	setTargetAt(t, cp, version, next)
-	passOf(t, unpublished, cp)
-	if err := expectAt(cp, g, metav1.ConditionTrue, lodiav1alpha1.ReasonDiscoveryUnsupported, note); err != nil {
-		t.Errorf("a held pass: %v", err)
-	}
-	if after := lifecyclePassThrough(t, unpaused(), cp, revision); after.Status.Target.OperatorRevision != revision {
-		t.Errorf("Lifecycle left status.target.operatorRevision at %s under DiscoveryUnsupported, want %s granted", after.Status.Target.OperatorRevision, revision)
+	held := operatorAt(unpaused(), next)
+	if after := buildertest.Decide(t, held, cp).Status; after.Target.OperatorRevision != next || after.Maintenance == nil || after.Maintenance.SlotAcquireTime == nil {
+		t.Errorf("target %+v and maintenance %+v under DiscoveryUnsupported, want %s granted in a slot", after.Target, after.Maintenance, next)
 	}
 }
 
 func TestAReleaseBetweenTheTwoStepsIsGrantedAtOnceOnceNoOlderReplicaIsLeft(t *testing.T) {
 	const issuer = "https://issuer.example.com/dev"
-	cp := running(t, closedWindow)
+	cp := running(t)
 	pause(t, cp)
 	update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) {
 		s.ServiceAccount = &lodiav1alpha1.ServiceAccount{Issuer: issuer}
 	})
 	passOf(t, operatorAt(unpaused(), revision), cp)
-	applyStatus(t, cp, "test/datastore", map[string]any{"datastore": map[string]any{
-		"etcdServers":     []any{map[string]any{"host": "dev-etcd-client", "port": int64(2379)}},
-		"desiredReplicas": int64(1), "readyReplicas": int64(1), "updatedReplicas": int64(1),
-	}})
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
 	setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.TerminatingReplicas = new(int32(1)) })
-	passOf(t, operatorAt(unpaused(), next), cp)
+	released := operatorAt(unpaused(), next)
+	passOf(t, released, cp)
 	expectIssuers(t, cp, []string{defaultIssuer, issuer}, defaultIssuer+", "+issuer)
-	if updated := get(t, cp).Status.Components.APIServer.UpdatedReplicas; updated == nil || *updated != 0 {
-		t.Errorf("status.components.apiServer.updatedReplicas is %d while a replica of the older template terminates, want 0", ptr.Deref(updated, -1))
-	}
-	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != revision || after.Status.Target.ScheduleTime == nil {
-		t.Fatalf("Lifecycle left status.target at %+v in a closed window while a replica of the older template terminates, want %s scheduled for the window", after.Status.Target, revision)
+	if between := get(t, cp).Status.Target; between.OperatorRevision != revision || between.ScheduleTime == nil {
+		t.Fatalf("status.target is %+v in a closed window while a replica of the older template terminates, want %s scheduled for the window", between, revision)
 	}
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
-	passOf(t, operatorAt(unpaused(), next), cp)
-	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != next || after.Status.Target.ScheduleTime != nil {
-		t.Fatalf("Lifecycle left status.target at %+v in a closed window between the two steps, want %s at once", after.Status.Target, next)
+	if after := buildertest.Decide(t, released, cp).Status.Target; after.OperatorRevision != next || after.ScheduleTime != nil {
+		t.Fatalf("status.target is %+v in a closed window between the two steps, want %s at once", after, next)
 	}
-	passOf(t, operatorAt(unpaused(), next), cp)
+	passOf(t, released, cp)
 	expectIssuers(t, cp, []string{issuer, defaultIssuer}, issuer+", "+defaultIssuer)
 }
 

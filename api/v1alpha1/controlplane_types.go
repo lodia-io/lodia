@@ -732,7 +732,7 @@ const (
 // ControlPlaneStatus is what Lodia observed and did.
 // +kubebuilder:validation:MinProperties=1
 type ControlPlaneStatus struct {
-	// conditions are each written by the one controller that owns its type, and Progressing and Ready by Lifecycle.
+	// conditions are each written by the one controller that owns its type, and Progressing and Ready by the builder.
 	// +optional
 	// +listType=map
 	// +listMapKey=type
@@ -743,9 +743,15 @@ type ControlPlaneStatus struct {
 	// +optional
 	ObservedGeneration *int64 `json:"observedGeneration,omitempty"`
 
-	// target is what Lifecycle rolls now.
+	// target is what Lodia rolls now.
 	// +optional
 	Target *Target `json:"target,omitempty"`
+
+	// operatorRevision is target.operatorRevision once every part of the control plane has run it whole; absent from the grant of another revision until then.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	OperatorRevision string `json:"operatorRevision,omitempty"`
 
 	// kubernetes is the version every component runs and the upgrade in progress.
 	// +optional
@@ -755,7 +761,7 @@ type ControlPlaneStatus struct {
 	// +optional
 	Rehearsal RehearsalStatus `json:"rehearsal,omitzero"`
 
-	// components are the rollouts of the API server, the controller manager and the scheduler, and the endpoint the API server is rendered for.
+	// components are the rollouts of the API server, the controller manager and the scheduler.
 	// +optional
 	Components *ComponentsStatus `json:"components,omitempty"`
 
@@ -808,7 +814,7 @@ type ControlPlaneStatus struct {
 	Maintenance *MaintenanceStatus `json:"maintenance,omitempty"`
 }
 
-// Target is the state Lifecycle rolls towards now.
+// Target is the state Lodia rolls towards now.
 type Target struct {
 	// version is the Kubernetes version the API server rolls to now: one minor at a time towards spec.version, and with maintenance.autoUpdate.kubernetesVersion the newest patch of that minor, moved in the window.
 	// +optional
@@ -822,7 +828,7 @@ type Target struct {
 	// +kubebuilder:validation:MaxLength=128
 	OperatorRevision string `json:"operatorRevision,omitempty"`
 
-	// datastoreClass is the UID and generation of the DatastoreClass that status.datastore.classRef names which the Etcd may run: an edit of the class, or a class created again under its name, reaches the Etcd once Lifecycle grants it, in the window.
+	// datastoreClass is the UID and generation of the DatastoreClass that status.datastore.classRef names which the Etcd may run: an edit of the class, or a class created again under its name, reaches the Etcd once it is granted, in the window.
 	// +optional
 	DatastoreClass DatastoreClassGeneration `json:"datastoreClass,omitzero"`
 
@@ -877,9 +883,9 @@ const (
 	UpgradeStepAddons            UpgradeStep = "Addons"
 )
 
-// ComponentsStatus is the rollout of each control plane component, and the endpoint the API server is rendered for.
+// ComponentsStatus is the rollout of each control plane component.
 type ComponentsStatus struct {
-	// apiServer is the rollout of the API server and the endpoint the granted operator revision has rendered it for.
+	// apiServer is the rollout of the API server.
 	// +optional
 	APIServer APIServerStatus `json:"apiServer,omitzero"`
 	// controllerManager is the rollout of the controller manager.
@@ -890,13 +896,9 @@ type ComponentsStatus struct {
 	Scheduler ComponentStatus `json:"scheduler,omitzero"`
 }
 
-// APIServerStatus is the API server's rollout and the endpoint the granted operator revision has rendered it for.
+// APIServerStatus is the API server's rollout and the client trust it has lost.
 type APIServerStatus struct {
 	ComponentStatus `json:",inline"`
-
-	// endpoint is the status.endpoint the API server runs with, in nodePort mode alone; after a move it follows status.endpoint once the API server is rendered for it.
-	// +optional
-	Endpoint EndpointStatus `json:"endpoint,omitzero"`
 
 	// clientTrustReductionTime is the last loss of client trust that every replica of the API server has rolled for, such as the old client CA's leaving at the end of a CredentialRotation.
 	// +optional
@@ -925,7 +927,7 @@ type ServiceAccountIssuer struct {
 	// +kubebuilder:validation:MaxLength=512
 	URL string `json:"url,omitempty"`
 
-	// stoppedSigningTime is when Workloads found that no replica of the API server signs with url any more; absent on the issuer that signs and on one a change brings in.
+	// stoppedSigningTime is when Lodia found that no replica of the API server signs with url any more; absent on the issuer that signs and on one a change brings in.
 	// +optional
 	StoppedSigningTime *metav1.Time `json:"stoppedSigningTime,omitempty"`
 }
@@ -948,14 +950,18 @@ type AddonsStatus struct {
 type ComponentStatus struct {
 	RolloutCount `json:",inline"`
 
-	Rendered `json:",inline"`
+	// version is the Kubernetes version that every replica of the component last ran.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=16
+	Version string `json:"version,omitempty"`
 
 	// memberRestoreDetectionTime is the memberRestore.detectionTime that every replica of the component has restarted for.
 	// +optional
 	MemberRestoreDetectionTime *metav1.Time `json:"memberRestoreDetectionTime,omitempty"`
 }
 
-// Rendered is what a renderer rolled out in full: for a component, its template once every replica is updated and ready, the previous one until then; for the addons, the render last applied whole.
+// Rendered is the render of the addons that was last applied whole.
 type Rendered struct {
 	// version is the Kubernetes version of that render.
 	// +optional
@@ -963,7 +969,7 @@ type Rendered struct {
 	// +kubebuilder:validation:MaxLength=16
 	Version string `json:"version,omitempty"`
 
-	// operatorRevision is the operator revision of that render, which the annotation lodia.io/operator-revision on its objects records.
+	// operatorRevision is the operator revision of that render.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=128
@@ -971,7 +977,7 @@ type Rendered struct {
 }
 
 // EndpointStatus is where the control plane is reachable from outside the management cluster and from the tenant's pods.
-// Workloads writes it whole once the API server's and konnectivity's public addresses exist; until then it is absent.
+// It is written whole once the API server's and konnectivity's public addresses exist; until then it is absent.
 type EndpointStatus struct {
 	// apiServer is the API server's public endpoint.
 	// +required
@@ -1193,17 +1199,17 @@ type HealthStatus struct {
 
 // MaintenanceStatus is the maintenance Lodia was asked for and did.
 type MaintenanceStatus struct {
-	// lastHandled is the value of the annotation lodia.io/maintain-requested-at that Lifecycle acted on last; a value longer than this field holds is not handled.
+	// lastHandled is the value of the annotation lodia.io/maintain-requested-at that Lodia acted on last; a value longer than this field holds is not handled.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=256
 	LastHandled string `json:"lastHandled,omitempty"`
 
-	// settlingStartTime is when Lifecycle first found the change it started in the tenant's slot of the fleet no longer rolling; the slot is kept for a settling time after it.
+	// settlingStartTime is when Lodia first found the change it started in the tenant's slot of the fleet no longer rolling; the slot is kept for a settling time after it.
 	// +optional
 	SettlingStartTime *metav1.Time `json:"settlingStartTime,omitempty"`
 
-	// slotAcquireTime is when the change Lifecycle started took a slot of the fleet: the tenant holds the slot while this is present, until the change settles or the ControlPlane is deleted.
+	// slotAcquireTime is when the change Lodia started took a slot of the fleet: the tenant holds the slot while this is present, until the change settles or the ControlPlane is deleted.
 	// +optional
 	SlotAcquireTime *metav1.Time `json:"slotAcquireTime,omitempty"`
 }

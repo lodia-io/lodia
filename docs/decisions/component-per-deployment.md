@@ -50,7 +50,7 @@ Two starts wait for another component, and only for a time:
 - A reload does not end requests that were authenticated before it.
   So a certificate that leaves the client CA bundle rolls the API server by a stamp, not by a hash ([trust-ends-with-a-restart](trust-ends-with-a-restart.md)).
 - With the API server away for more than two minutes the scheduler starts without it, and may be ready up to a minute after it.
-- A Secret's hash is the annotation that PKI writes on it, so Workloads hashes it without reading its data.
+- A Secret's hash is the annotation that PKI writes on it, so the builder hashes it without reading its data.
 
 ## Code
 

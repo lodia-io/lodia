@@ -53,7 +53,7 @@ func applyPolicies(ctx context.Context, p *pass, policies ...*networkingv1ac.Net
 	for _, result := range results {
 		switch {
 		case result.Owner != nil:
-			blocked = append(blocked, notReady(lodiav1alpha1.ReasonObjectsControlledElsewhere, objectwrite.Foreign(writer, result)))
+			blocked = append(blocked, notReady(lodiav1alpha1.ReasonObjectsControlledElsewhere, objectwrite.Foreign(result)))
 		case result.Refused != nil:
 			blocked = append(blocked, notReady(lodiav1alpha1.ReasonRefused, "the API server refuses "+result.Name+"; the reason is in Lodia's log"))
 		}

@@ -6,7 +6,7 @@ Decided 2026-12-06.
 
 - A tenant with `serviceAccount.discovery: Public` signs as `<discovery.url>/<its UID>` ([service-account-issuer](service-account-issuer.md)).
   The UID keeps the issuer of a deleted tenant, which a cloud may still trust, from a new one of the same name.
-- Workloads writes the two OIDC documents of that issuer into a ConfigMap, in a namespace of their own.
+- [The builder](one-controller-builds-a-control-plane.md) writes the two OIDC documents of that issuer into a ConfigMap, in a namespace of their own.
 - `lodia-exec discovery` runs there, can read nothing but them and the policy below, and serves them over plain HTTP behind the platform's own proxy.
 - An admission policy lets nobody but the operator write those ConfigMaps.
   The server trusts only one that was made at least ten seconds after the policy and its binding.
@@ -25,7 +25,7 @@ Decided 2026-12-06.
 - **The tenant's API server as the public address:** it would take anonymous requests from the internet.
 - **A bucket:** the operator would hold credentials of the cloud, and know one provider's API.
 - **The documents in the tenant's namespace:** the server that faces the internet would read ConfigMaps in every namespace.
-- **PKI as the writer of the documents, since it has the keys:** Workloads decides on the issuer, and a running tenant moves to it only once its documents are served.
+- **PKI as the writer of the documents, since it has the keys:** the builder chooses the issuer, and a running tenant moves to it only once its documents are served.
 - **TLS in the server:** a certificate to load again and a load balancer of its own, where the platform has a proxy.
 - **Metrics of the server:** only the operator writes documents, so one that stays refused is a defect of Lodia's, and the log names it.
 - **A refusal that holds releases while the documents are not served:** it matters to nobody but the clouds.
@@ -44,6 +44,6 @@ Decided 2026-12-06.
 ## Code
 
 - `internal/controller/workloads/documents.go` — what is written, and when.
-- `internal/discovery` — the documents, and which of them may be served, for Workloads and the server alike.
+- `internal/discovery` — the documents, and which of them may be served, for the builder and the server alike.
 - `internal/discoveryserver`, `charts/lodia/templates/discovery.yaml` — the server and the policy.
   `TestTheDiscoveryWritePolicyLeavesTheDocumentsToTheOperator` and `TestADocumentCreatedWithinTheGraceIsNeverServed` hold them.

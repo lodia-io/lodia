@@ -36,14 +36,25 @@ func held(change ...func(*facts)) facts {
 }
 
 func reported(f *facts, revision string) {
-	c := f.cp.Status.Components
-	for _, component := range []*lodiav1alpha1.ComponentStatus{&c.APIServer.ComponentStatus, &c.ControllerManager, &c.Scheduler} {
-		component.OperatorRevision = revision
+	for component := range f.rollouts {
+		carrying(component, revision)(f)
 	}
 	if f.cp.Status.Addons != nil {
 		f.cp.Status.Addons.OperatorRevision = revision
 	}
 	f.cp.Status.Datastore.OperatorRevision = revision
+}
+
+func carrying(component, revision string) func(*facts) {
+	return func(f *facts) {
+		rollout := f.rollouts[component]
+		rollout.Revision = revision
+		f.rollouts[component] = rollout
+	}
+}
+
+func withoutADeployment(component string) func(*facts) {
+	return func(f *facts) { delete(f.rollouts, component) }
 }
 
 func set(f *facts, c metav1.Condition) {
@@ -61,11 +72,11 @@ func endpointAt(host string) lodiav1alpha1.EndpointStatus {
 	}
 }
 
-func endpoints(reported, published string) func(*facts) {
+func endpoints(advertised, published string) func(*facts) {
 	return func(f *facts) {
-		if reported != "" {
-			f.cp.Status.Components.APIServer.Endpoint = endpointAt(reported)
-		}
+		api := f.rollouts[lodiav1alpha1.APIServerComponent]
+		api.AdvertiseAddress = advertised
+		f.rollouts[lodiav1alpha1.APIServerComponent] = api
 		f.cp.Status.Endpoint = endpointAt(published)
 	}
 }
@@ -86,6 +97,12 @@ func issuers(stepping bool) func(*facts) {
 		}
 		f.cp.Status.ServiceAccount.Issuers = []lodiav1alpha1.ServiceAccountIssuer{{URL: "https://s.example.com"}, incoming}
 	}
+}
+
+func terminating(f *facts) {
+	api := f.rollouts[lodiav1alpha1.APIServerComponent]
+	api.Whole = false
+	f.rollouts[lodiav1alpha1.APIServerComponent] = api
 }
 
 const stepping = "kube-apiserver: a change of ServiceAccount issuer is under way, https://s.example.com signing beside https://w.example.com"
@@ -172,13 +189,14 @@ type granted struct {
 	slot              bool
 }
 
-func expectGrant(t *testing.T, f facts, want granted) decision {
+func expectGrant(t *testing.T, f facts, want granted) *Decision {
 	t.Helper()
 	before := f.cp.DeepCopy()
 	d := decide(f)
 	if !equality.Semantic.DeepEqual(before, f.cp) {
 		t.Errorf("decide changed its facts")
 	}
+	expectNoMoveAfter(t, f, d)
 	target := lodiav1alpha1.Target{}
 	if d.status.Target != nil {
 		target = *d.status.Target
@@ -205,8 +223,8 @@ func expectGrant(t *testing.T, f facts, want granted) decision {
 	case want.settlingStartTime != nil && (m.SettlingStartTime == nil || !m.SettlingStartTime.Time.Equal(*want.settlingStartTime)):
 		t.Errorf("maintenance.settlingStartTime is %v, want %s", m.SettlingStartTime, want.settlingStartTime)
 	}
-	if d.requeue != want.requeue {
-		t.Errorf("requeue after %s, want %s", d.requeue, want.requeue)
+	if d.Again != want.requeue {
+		t.Errorf("requeue after %s, want %s", d.Again, want.requeue)
 	}
 	if d.takesSlot != want.takesSlot {
 		t.Errorf("takesSlot is %t, want %t", d.takesSlot, want.takesSlot)
@@ -240,7 +258,6 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 	waitingForAccess := metav1.Condition{Type: lodiav1alpha1.ConditionAddonsApplied, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForAccess, Message: "AccessReady is not True"}
 	unreachable := metav1.Condition{Type: lodiav1alpha1.ConditionReachable, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonExternalProbeFailed, Message: "api: refused"}
 	pastDeadline := metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonProgressDeadlineExceeded, Message: "past the deadline"}
-	heldAPI := metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForTarget}
 	refusedRender := metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "every replica is ready; the API server refuses Deployment dev-kube-apiserver"}
 	untriedRender := refusedBeforeHold(lodiav1alpha1.ConditionAPIServerReady, "every replica is ready; the grant's write of Deployment dev-kube-apiserver "+untried)
 	noQuorum := metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonQuorumLost}
@@ -298,32 +315,30 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "AddonsApplied: ObjectsControlledElsewhere: ConfigMap kube-system/x exists and is not Lodia's"}},
 		{"3: addons whose apply did not finish", held(closedWindow, condition(applying)),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
-		{"3: APIServerReady False WaitingForTarget at the object's generation", held(closedWindow, condition(heldAPI)),
-			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
 		{"3: a restored tenant whose controller manager is not released", held(closedWindow, func(f *facts) {
 			f.cp.Spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "a-1"}}
 			f.cp.Status.Components.ControllerManager.DesiredReplicas = new(int32(0))
 		}), granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
 		{"3: not addons that wait with their version reported", held(closedWindow, condition(waitingForAccess)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
-		{"3: not WaitingForTarget at an earlier generation", held(closedWindow, condition(metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForTarget, ObservedGeneration: 2})),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonLatestGenerationNotObserved, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"3: not a restored tenant whose controller manager runs", held(closedWindow, func(f *facts) {
 			f.cp.Spec.RestoreFrom = lodiav1alpha1.RestoreFrom{BackupRef: lodiav1alpha1.LocalReference{Name: "a-1"}}
 		}), granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"4: Unsupported is the owner's to fix", held(func(f *facts) { f.cp.Spec.Version = "v1.99.0" }),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUnsupported, message: "spec.version v1.99.0"}},
-		{"4: so is Failed", held(condition(pastDeadline), func(f *facts) { f.cp.Status.Components.Scheduler.OperatorRevision = revisionC }),
+		{"4: so is Failed", held(condition(pastDeadline), carrying(lodiav1alpha1.SchedulerComponent, revisionC)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "past the deadline"}},
 		{"5: an endpoint that moved past the one the API server is rendered for, at once outside the window", held(closedWindow, endpoints("203.0.113.10", "203.0.113.20")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
-		{"5: konnectivity's part alone moved past the one the API server is rendered for", held(closedWindow, endpoints("203.0.113.10", "203.0.113.10"), konnectivityAt("203.0.113.21")),
-			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
 		{"5: an endpoint that moved past the one the tenant is rendered for, the API server's at it", held(closedWindow, endpoints("203.0.113.20", "203.0.113.20"), addonsAt("203.0.113.10")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
+		{"5: konnectivity's part alone moved past the one the tenant is rendered for", held(closedWindow, endpoints("203.0.113.10", "203.0.113.10"), addonsAt("203.0.113.10"), konnectivityAt("203.0.113.21")),
+			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
+		{"5: not konnectivity's part alone while the tenant is rendered for none, since the API server holds nothing of it", held(closedWindow, endpoints("203.0.113.10", "203.0.113.10"), konnectivityAt("203.0.113.21")),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"5: the same with the tenant's at it and the API server's not", held(closedWindow, endpoints("203.0.113.10", "203.0.113.20"), addonsAt("203.0.113.20")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
-		{"5: the tenant's alone, before Workloads reports the one rendered", held(closedWindow, endpoints("", "203.0.113.20"), addonsAt("203.0.113.10")),
+		{"5: the tenant's alone, while the API server has no Deployment", held(closedWindow, endpoints("", "203.0.113.20"), withoutADeployment(lodiav1alpha1.APIServerComponent), addonsAt("203.0.113.10")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
 		{"5: not the tenant's while a refusal holds the grant", held(closedWindow, condition(refused), endpoints("203.0.113.20", "203.0.113.20"), addonsAt("203.0.113.10")),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "the tenant refuses"}},
@@ -333,9 +348,9 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "the API server refuses Deployment dev-kube-apiserver"}},
 		{"5: nor under RefusedBeforeHold, which rule 4 passes over", held(closedWindow, condition(untriedRender), endpoints("203.0.113.10", "203.0.113.20")),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: untried, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
-		{"5: nor under Failed from a rollout past its deadline", held(closedWindow, condition(pastDeadline), endpoints("203.0.113.10", "203.0.113.20"), func(f *facts) { f.cp.Status.Components.Scheduler.OperatorRevision = revisionC }),
+		{"5: nor under Failed from a rollout past its deadline", held(closedWindow, condition(pastDeadline), endpoints("203.0.113.10", "203.0.113.20"), carrying(lodiav1alpha1.SchedulerComponent, revisionC)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "past the deadline"}},
-		{"5: the same once the rollout is not past its deadline", held(closedWindow, endpoints("203.0.113.10", "203.0.113.20"), func(f *facts) { f.cp.Status.Components.Scheduler.OperatorRevision = revisionC }),
+		{"5: the same once the rollout is not past its deadline", held(closedWindow, endpoints("203.0.113.10", "203.0.113.20"), carrying(lodiav1alpha1.SchedulerComponent, revisionC)),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
 		{"5: a rollout past its deadline at rest, which rule 4 does not count", held(closedWindow, condition(pastDeadline), endpoints("203.0.113.10", "203.0.113.20")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonFailed, message: "past the deadline"}},
@@ -351,11 +366,11 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"5: not an endpoint the API server and the tenant are rendered for", held(closedWindow, endpoints("203.0.113.10", "203.0.113.10"), addonsAt("203.0.113.10")),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
-		{"5: not an endpoint before Workloads reports the one rendered", held(closedWindow, endpoints("", "203.0.113.20")),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
-		{"5: not an endpoint before Workloads reports any component", held(closedWindow, endpoints("", "203.0.113.20"), func(f *facts) { f.cp.Status.Components = nil }),
+		{"5: not an endpoint while the API server has no Deployment, which a held pass makes for it", held(closedWindow, endpoints("", "203.0.113.20"), withoutADeployment(lodiav1alpha1.APIServerComponent)),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: "kube-apiserver: its updated replicas are not reported yet", scheduleTime: &nextStart, requeue: 30 * time.Minute}},
+		{"5: not an endpoint before there is any Deployment", held(closedWindow, endpoints("", "203.0.113.20"), func(f *facts) { f.cp.Status.Components, f.rollouts = nil, nil }),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
-		{"5: not the API server's while Workloads waits for DatastoreReady", held(closedWindow, condition(noQuorum), endpoints("203.0.113.10", "203.0.113.20")),
+		{"5: not the API server's while its Deployment waits for DatastoreReady", held(closedWindow, condition(noQuorum), endpoints("203.0.113.10", "203.0.113.20")),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"5: nor while DatastoreReady describes an earlier generation", held(closedWindow, condition(earlier(lodiav1alpha1.ConditionDatastoreReady)), endpoints("203.0.113.10", "203.0.113.20")),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonLatestGenerationNotObserved, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
@@ -365,7 +380,7 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonLatestGenerationNotObserved, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"5: nor while it waits for the Datastore's endpoints", held(closedWindow, func(f *facts) { f.cp.Status.Datastore.EtcdServers = nil }, endpoints("203.0.113.10", "203.0.113.20")),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
-		{"5: the tenant's while Workloads waits for CertificatesReady", held(closedWindow, condition(caExpired), endpoints("203.0.113.10", "203.0.113.20"), addonsAt("203.0.113.10")),
+		{"5: the tenant's while the API server's Deployment waits for CertificatesReady", held(closedWindow, condition(caExpired), endpoints("203.0.113.10", "203.0.113.20"), addonsAt("203.0.113.10")),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
 		{"5: not the tenant's while the etcd has no quorum", held(closedWindow, condition(noQuorum), endpoints("203.0.113.20", "203.0.113.20"), addonsAt("203.0.113.10")),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
@@ -383,11 +398,13 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut, message: stepping}},
 		{"5: not a change of issuer once its entries are stamped", held(closedWindow, issuers(false)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonWaitingForWindow, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
-		{"5: not a change of issuer while a component rolls", held(closedWindow, issuers(true), func(f *facts) { *f.cp.Status.Components.APIServer.UpdatedReplicas = 0 }),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: "kube-apiserver: 0 of", scheduleTime: &nextStart, requeue: 30 * time.Minute}},
-		{"5: not a change of issuer while Workloads waits for CertificatesReady", held(closedWindow, issuers(true), condition(caExpired)),
+		{"5: not a change of issuer while another component rolls", held(closedWindow, issuers(true), func(f *facts) { *f.cp.Status.Components.Scheduler.UpdatedReplicas = 0 }),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: "kube-scheduler: 0 of", scheduleTime: &nextStart, requeue: 30 * time.Minute}},
+		{"5: not a change of issuer while a pod of the API server's older template terminates", held(closedWindow, issuers(true), terminating),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: stepping, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
-		{"5: nor a change of issuer while Workloads waits for the Datastore's endpoints", held(closedWindow, issuers(true), func(f *facts) { f.cp.Status.Datastore.EtcdServers = nil }),
+		{"5: not a change of issuer while the Deployments wait for CertificatesReady", held(closedWindow, issuers(true), condition(caExpired)),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: stepping, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
+		{"5: nor a change of issuer while they wait for the Datastore's endpoints", held(closedWindow, issuers(true), func(f *facts) { f.cp.Status.Datastore.EtcdServers = nil }),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: stepping, scheduleTime: &nextStart, requeue: 30 * time.Minute}},
 		{"5: nor a change of issuer over a refusal", held(closedWindow, issuers(true), condition(refused)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "the tenant refuses"}},
@@ -424,6 +441,10 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "the change Lodia started rolls: kube-apiserver: reports operator revision " + revisionA + ", not " + revisionB, takesSlot: true}},
 		{"8: no slot: FleetLimit, scheduleTime when it became eligible", held(fleet(holding("a", "a"), holding("b", "b")), func(f *facts) { f.limit = 2 }),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFleetLimit, message: "one of the fleet's 2 slots", scheduleTime: &nowSecond, requeue: 30 * time.Second}},
+		{"8: a fleet that could not be read has no free slot", held(func(f *facts) { f.unread = true }),
+			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFleetLimit, scheduleTime: &nowSecond, requeue: 30 * time.Second}},
+		{"8: nor does it take the slot a tenant has", held(slotted(lodiav1alpha1.ReasonMaintaining, 3), func(f *facts) { f.unread = true }),
+			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true}},
 		{"8: FleetLimit keeps its scheduleTime while it waits", held(fleet(holding("a", "a")), scheduled(present.Add(-time.Hour)), progressingAs(lodiav1alpha1.ReasonFleetLimit, 3), func(f *facts) { f.limit = 1 }),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFleetLimit, scheduleTime: new(present.Add(-time.Hour)), requeue: 30 * time.Second}},
 		{"8: the window's start, kept from the wait, is when it became eligible", held(fleet(holding("a", "a")), inWindow("12:00", "13:00", ""), scheduled(time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)), func(f *facts) { f.limit = 1 }),
@@ -435,13 +456,9 @@ func TestTheGrantFollowsTheRulesInTheirOrder(t *testing.T) {
 	}
 }
 
-// A refusal a held writer's trial finds holds the grant in a closed window under whatever status it names it, Tenant's False Refused over an inventory that is not whole and Workloads' False Refused or AuthenticationInvalid over the grant's wait included, while a write no dry run can try over that wait leaves the grant at once.
 func TestARefusalAHeldTrialFindsHoldsTheGrantWhateverItsStatus(t *testing.T) {
 	const triedDNS = "the grant's write of Deployment kube-system/coredns would be refused: the dry run is refused by the tenant's API server; the reason is in Lodia's log"
 	const triedScheduler = "the grant's write of Deployment dev-kube-scheduler would be refused: the API server refuses the dry run; the reason is in Lodia's log"
-	const invalid = "the authentication configuration of spec.apiServer.authentication is not written: jwt[0].issuer.url: Invalid value"
-	const untried = "the grant's write of NetworkPolicy dev-kube-scheduler cannot be tried: admission webhook \"probe.lodia.io\" does not support dry run"
-	holding := "waiting for Lifecycle to grant the running operator revision " + revisionB + "; status.target.operatorRevision is " + revisionA
 	api := func(status metav1.ConditionStatus, reason, message string) func(*facts) {
 		return condition(metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: status, Reason: reason, Message: message})
 	}
@@ -457,19 +474,61 @@ func TestARefusalAHeldTrialFindsHoldsTheGrantWhateverItsStatus(t *testing.T) {
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "AddonsApplied: Refused: " + triedDNS}},
 		{"Tenant's trial over what serves", held(closedWindow, addons(metav1.ConditionTrue)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "AddonsApplied: Refused: " + triedDNS}},
-		{"Workloads' trial over the grant's wait", held(closedWindow, api(metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, holding+"; "+triedScheduler)),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "APIServerReady: Refused: " + holding + "; " + triedScheduler}},
-		{"Workloads' check over the grant's wait", held(closedWindow, api(metav1.ConditionFalse, lodiav1alpha1.ReasonAuthenticationInvalid, holding+"; "+invalid)),
-			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "APIServerReady: AuthenticationInvalid: " + holding + "; " + invalid}},
-		{"Workloads' trial over what serves", held(closedWindow, api(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "every replica is ready; "+triedScheduler)),
+		{"the builder's trial over what serves", held(closedWindow, api(metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, "every replica is ready; "+triedScheduler)),
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "APIServerReady: Refused: every replica is ready; " + triedScheduler}},
-		{"a write no dry run can try over the grant's wait", held(closedWindow, api(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, holding+"; "+untried)),
-			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			expectGrant(t, c.f, c.want)
 		})
 	}
+}
+
+func ranAt(revision string) func(*facts) {
+	return func(f *facts) { f.cp.Status.OperatorRevision = revision }
+}
+
+func grantedB(f *facts) { f.cp.Status.Target.OperatorRevision = revisionB }
+
+func apiServerRolls(f *facts) { *f.cp.Status.Components.APIServer.UpdatedReplicas = 0 }
+
+func TestOperatorRevisionIsTheLastThatEveryPartRanWhole(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		f    facts
+		want string
+	}{
+		{"every part carries the granted one and is whole", held(running(revisionA)), revisionA},
+		{"the grant of a release takes it out", held(ranAt(revisionA)), ""},
+		{"so does the grant of the way back", held(ranAt(revisionB), grantedB, reportsAll(revisionB), running(revisionA)), ""},
+		{"on the way back to the last one it stays out while a part carries the release", held(grantedB, carrying(lodiav1alpha1.APIServerComponent, revisionB), running(revisionA)), ""},
+		{"and while a part rolls", held(grantedB, apiServerRolls, running(revisionA)), ""},
+		{"a wait for the grant keeps it", held(ranAt(revisionA), closedWindow), revisionA},
+		{"so does a part that a held pass makes", held(ranAt(revisionA), closedWindow, carrying(lodiav1alpha1.SchedulerComponent, revisionB)), revisionA},
+		{"an owner's edit that rolls keeps it", held(ranAt(revisionA), running(revisionA), apiServerRolls), revisionA},
+		{"a rollout under way after the grant", held(running(revisionA), apiServerRolls), ""},
+		{"a component that carries another", held(running(revisionA), carrying(lodiav1alpha1.ControllerManagerComponent, revisionC)), ""},
+		{"a component without a Deployment", held(running(revisionA), withoutADeployment(lodiav1alpha1.SchedulerComponent)), ""},
+		{"addons that carry another", held(running(revisionA), func(f *facts) { f.cp.Status.Addons.OperatorRevision = revisionC }), ""},
+		{"no addons yet", held(running(revisionA), func(f *facts) { f.cp.Status.Addons = nil }), ""},
+		{"an etcd that carries another", held(running(revisionA), func(f *facts) { f.cp.Status.Datastore.OperatorRevision = revisionC }), ""},
+		{"no etcd yet", held(running(revisionA), func(f *facts) { f.cp.Status.Datastore.EtcdServers = nil }), ""},
+		{"a pause keeps it", held(ranAt(revisionA), func(f *facts) { f.cp.Spec.Paused = new(true) }), revisionA},
+		{"a deletion keeps it", held(ranAt(revisionA), func(f *facts) { f.cp.DeletionTimestamp = &started }), revisionA},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := decide(c.f).status.OperatorRevision; got != c.want {
+				t.Errorf("status.operatorRevision is %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestAnOwnersEditThatStallsRollsOutAndAReleaseThatDoesFails(t *testing.T) {
+	stalled := condition(metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonProgressDeadlineExceeded, Message: "past the deadline"})
+	expectGrant(t, held(ranAt(revisionA), running(revisionA), apiServerRolls, stalled),
+		granted{revision: revisionA, reason: lodiav1alpha1.ReasonRollingOut, message: "kube-apiserver: 0 of 1 replicas updated"})
+	expectGrant(t, held(grantedB, carrying(lodiav1alpha1.APIServerComponent, revisionB), apiServerRolls, stalled),
+		granted{revision: revisionB, reason: lodiav1alpha1.ReasonFailed, message: "past the deadline"})
 }
 
 func TestRuleSevenWaitsWhileReadyIsUnknown(t *testing.T) {
@@ -588,7 +647,6 @@ func TestTheFleetCountsSlotsPausedOrNotAndQueuesOthersNotPaused(t *testing.T) {
 
 func TestAChangeInASlotSettles(t *testing.T) {
 	inSlot := slotted(lodiav1alpha1.ReasonMaintaining, 3)
-	grantedB := func(f *facts) { f.cp.Status.Target.OperatorRevision = revisionB }
 	tenSecondsAgo := present.Add(-10 * time.Second)
 	notReady := []func(*facts){
 		condition(metav1.Condition{Type: lodiav1alpha1.ConditionReachable, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonExternalProbeFailed, Message: "api: refused"}),
@@ -626,8 +684,6 @@ func TestAChangeInASlotSettles(t *testing.T) {
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "the change Lodia started rolls: " + stepping}},
 		{"etcd not at the granted revision keeps it rolling", held(inSlot, grantedB, reportsAll(revisionB), func(f *facts) { f.cp.Status.Datastore.OperatorRevision = revisionA }),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "etcd: reports operator revision " + revisionA + ", not " + revisionB}},
-		{"a new grant clears settlingStartTime, even with nothing left to roll", held(slotted(lodiav1alpha1.ReasonMaintenanceFailed, 3), running(revisionC), reportsAll(revisionC), settlingAt(present.Add(-time.Hour))),
-			granted{revision: revisionC, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "the change Lodia started rolls"}},
 		{"rolling again removes settlingStartTime", held(inSlot, grantedB, reportsAll(revisionB), settlingAt(tenSecondsAgo), func(f *facts) { f.cp.Status.Datastore.UpdatedReplicas = nil }),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, message: "etcd: its updated members are not reported yet"}},
 		{"an owner's edit keeps the slot and settlingStartTime", held(slotted(lodiav1alpha1.ReasonMaintaining, 2), grantedB, reportsAll(revisionB), settlingAt(tenSecondsAgo)),
@@ -651,6 +707,17 @@ func TestAChangeInASlotSettles(t *testing.T) {
 	}
 }
 
+func TestAGrantWithNothingLeftToRollSettlesFromTheNextDecision(t *testing.T) {
+	nowSecond := now.Rfc3339Copy().Time
+	f := held(slotted(lodiav1alpha1.ReasonMaintenanceFailed, 3), running(revisionC), reportsAll(revisionC), settlingAt(present.Add(-time.Hour)))
+	d := decide(f)
+	if m := d.status.Maintenance; m == nil || m.SettlingStartTime != nil || m.SlotAcquireTime == nil {
+		t.Errorf("the grant leaves maintenance %+v, want the slot and no settlingStartTime", m)
+	}
+	adopt(f.cp, d)
+	expectGrant(t, f, granted{revision: revisionC, reason: lodiav1alpha1.ReasonMaintaining, slot: true, settlingStartTime: &nowSecond, requeue: settling})
+}
+
 func TestTheOriginIsKeptAcrossPassesAtOneGeneration(t *testing.T) {
 	f := held(inWindow("12:00", "13:00", ""))
 	d := expectGrant(t, f, granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintaining, slot: true, takesSlot: true})
@@ -663,7 +730,7 @@ func TestTheOriginIsKeptAcrossPassesAtOneGeneration(t *testing.T) {
 	f.now = present.Add(settling)
 	d = expectGrant(t, f, granted{revision: revisionB, reason: lodiav1alpha1.ReasonIdle})
 	adopt(f.cp, d)
-	if again := decide(f); changes(again, f.cp) || again.requeue != 0 {
+	if again := decide(f); changes(again, f.cp) || again.Again != 0 {
 		t.Errorf("a pass after the slot was freed still changes something or requeues: %+v", again)
 	}
 }
@@ -786,7 +853,7 @@ func TestARefusalNoDryRunCanTryIsGrantedInTheWindowAndASlot(t *testing.T) {
 				granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintenanceFailed, message: failed, slot: true, takesSlot: true}},
 			{"no window", held(r.reported),
 				granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintenanceFailed, message: failed, slot: true, takesSlot: true}},
-			{"a renderer behind both revisions", held(r.reported, func(f *facts) { f.cp.Status.Components.Scheduler.OperatorRevision = revisionC }),
+			{"a renderer behind both revisions", held(r.reported, carrying(lodiav1alpha1.SchedulerComponent, revisionC)),
 				granted{revision: revisionB, reason: lodiav1alpha1.ReasonMaintenanceFailed, message: failed, slot: true, takesSlot: true}},
 		} {
 			t.Run(r.name+", "+c.name, func(t *testing.T) {
@@ -868,7 +935,7 @@ func TestAddonsNeverAppliedInFullSayNothingOfAnOperatorRevision(t *testing.T) {
 		t.Helper()
 		c := meta.FindStatusCondition(decide(held(running(revisionA), func(f *facts) { f.cp.Status.Addons = addons })).status.Conditions, lodiav1alpha1.ConditionProgressing)
 		if c == nil {
-			t.Fatal("Lifecycle wrote no Progressing")
+			t.Fatal("the decision has no Progressing")
 		}
 		return c.Reason + ": " + c.Message
 	}
@@ -880,7 +947,7 @@ func TestAddonsNeverAppliedInFullSayNothingOfAnOperatorRevision(t *testing.T) {
 
 func TestAnOwnersRevisionThatIsRefusedFails(t *testing.T) {
 	refused := condition(metav1.Condition{Type: lodiav1alpha1.ConditionAddonsApplied, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRefused, Message: "the tenant refuses"})
-	expectGrant(t, held(running(revisionA), refused, func(f *facts) { f.cp.Status.Components.APIServer.OperatorRevision = revisionC }),
+	expectGrant(t, held(running(revisionA), refused, carrying(lodiav1alpha1.APIServerComponent, revisionC)),
 		granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "the tenant refuses"})
 	expectGrant(t, held(running(revisionA), refused),
 		granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed, message: "the tenant refuses"})
@@ -1220,11 +1287,9 @@ func TestEveryPathThatDoesNotWaitRemovesScheduleTime(t *testing.T) {
 			granted{revision: revisionA, reason: lodiav1alpha1.ReasonUnsupported}},
 		{"rule 3: a token", requested("t1"),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut, lastHandled: "t1"}},
-		{"rule 3: APIServerReady False WaitingForTarget", condition(metav1.Condition{Type: lodiav1alpha1.ConditionAPIServerReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonWaitingForTarget}),
-			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
 		{"rule 4: Failed", func(f *facts) {
 			pastDeadline(f)
-			f.cp.Status.Components.Scheduler.OperatorRevision = revisionC
+			carrying(lodiav1alpha1.SchedulerComponent, revisionC)(f)
 		}, granted{revision: revisionA, reason: lodiav1alpha1.ReasonFailed}},
 		{"rule 5: an endpoint that moved", endpoints("203.0.113.10", "203.0.113.20"),
 			granted{revision: revisionB, reason: lodiav1alpha1.ReasonRollingOut}},
@@ -1236,7 +1301,7 @@ func TestEveryPathThatDoesNotWaitRemovesScheduleTime(t *testing.T) {
 			adopt(x.cp, expectGrant(t, x, c.want))
 			y := tenantIn("y")
 			if x.revision == revisionA {
-				y = tenantIn("y", running(revisionA), func(f *facts) { f.cp.Status.Target.OperatorRevision = revisionB })
+				y = tenantIn("y", running(revisionA), grantedB, reportsAll(revisionB), ranAt(revisionB))
 			}
 			among(&y, x)
 			expectGrant(t, y, granted{revision: y.revision, reason: lodiav1alpha1.ReasonMaintaining, takesSlot: true, slot: true})

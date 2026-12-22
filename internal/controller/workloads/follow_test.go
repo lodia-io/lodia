@@ -4,44 +4,36 @@
 package workloads_test
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/controller/workloads"
+	"go.lodia.io/lodia/internal/testenv"
 	"go.lodia.io/lodia/internal/versions"
 )
 
-func reports(apiServer string) map[string]any {
+func anOldAPIServer() map[string]any {
 	report := func(version string) map[string]any {
 		return map[string]any{"desiredReplicas": int64(2), "readyReplicas": int64(2), "updatedReplicas": int64(2), "version": version}
 	}
 	return map[string]any{"components": map[string]any{
-		"apiServer":         report(apiServer),
+		"apiServer":         report("v1.33.2"),
 		"controllerManager": report("v1.38.1"),
 		"scheduler":         report("v1.38.1"),
 	}}
 }
 
 func TestTheControllerManagerAndSchedulerFollowTheAPIServerAMinorApart(t *testing.T) {
-	cp := controlPlane(t, loadBalancer())
+	cp := controlPlane(t, loadBalancer(), func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.Version = "v1.37.4" })
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
-	setTargetVersion(t, cp, "v1.37.4")
-	inputsReadyBesidesTheTarget(t, cp)
+	inputsReady(t, cp)
 	for _, component := range componentNames {
 		markAvailable(t, eventuallyDeployment(t, cp, component))
 	}
@@ -73,43 +65,36 @@ func indexOfContainer(containers []corev1.Container, name string) int {
 	return -1
 }
 
-func TestAReportOutsideTheTableRollsOnlyTheAPIServer(t *testing.T) {
-	cp := highlyAvailable(t)
+func outsideTheTable(t *testing.T) (cp *lodiav1alpha1.ControlPlane, served int64) {
+	t.Helper()
+	cp = highlyAvailable(t)
 	for _, component := range componentNames {
 		markAvailable(t, eventuallyDeployment(t, cp, component))
 	}
 	expectVersions(t, cp, "v1.38.1 v1.38.1 v1.38.1")
+	testenv.Eventually(t, func() error { return expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady) })
+	served = get(t, cp).Generation
 	pause(t, cp)
-	setTargetVersion(t, cp, "v1.38.2")
-	applyStatus(t, cp, workloads.FieldManager, reports("v1.33.2"))
+	update(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.Version = "v1.38.2" })
+	applyStatus(t, cp, "test/components", anOldAPIServer())
+	return cp, served
+}
+
+func TestAReportOutsideTheTableRollsOnlyTheAPIServer(t *testing.T) {
+	cp, served := outsideTheTable(t)
 	before := resourceVersions(t, cp.Namespace, &appsv1.DeploymentList{})
 	budget := &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-kube-apiserver"}}
 	if err := k8s.Delete(t.Context(), budget); err != nil {
 		t.Fatal(err)
 	}
-	setTrue(t, cp, lodiav1alpha1.ConditionAPIServerReady, "Ready")
-	update(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		spec.Health = &lodiav1alpha1.Health{HoldControllerManager: new(false)}
-	})
-	setTrue(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Issued")
-	setTrue(t, cp, lodiav1alpha1.ConditionDatastoreReady, "Ready")
-	generation := get(t, cp).Generation
 
-	var left *lodiav1alpha1.ControlPlane
-	reconcileThrough(t, cp, leaving(unpaused(), &left))
-	if left == nil {
-		t.Fatal("the pass wrote no status")
-	}
-	waiting := meta.FindStatusCondition(left.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady)
-	if waiting == nil || waiting.ObservedGeneration != generation {
-		t.Errorf("APIServerReady is %+v, want it at generation %d, which the pass rendered", waiting, generation)
+	r := operatorAt(unpaused(), revision)
+	passOf(t, r, cp)
+	if err := expectAt(cp, served, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, "every replica of kube-apiserver, kube-controller-manager and kube-scheduler is ready"); err != nil {
+		t.Error(err)
 	}
 	if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(budget), budget); err != nil {
 		t.Errorf("the PodDisruptionBudget is not written back on this path: %v", err)
-	}
-	if waiting == nil || waiting.Status != metav1.ConditionFalse || waiting.Reason != lodiav1alpha1.ReasonWaitingForTarget ||
-		waiting.Message != "status.components.apiServer.version v1.33.2 is not a version Lodia runs" {
-		t.Errorf("APIServerReady is %+v, want False, WaitingForTarget naming v1.33.2", waiting)
 	}
 	after := resourceVersions(t, cp.Namespace, &appsv1.DeploymentList{})
 	for _, component := range []string{"kube-controller-manager", "kube-scheduler"} {
@@ -121,46 +106,38 @@ func TestAReportOutsideTheTableRollsOnlyTheAPIServer(t *testing.T) {
 	if err := imagesAt(t, cp, "v1.38.2", []string{"kube-apiserver"}); err != nil {
 		t.Errorf("the render that moves the report: %v", err)
 	}
-	if err := imagesAt(t, cp, "v1.38.1", []string{"kube-controller-manager", "kube-scheduler"}); err != nil {
-		t.Error(err)
+
+	if err := k8s.Delete(t.Context(), deployment(t, cp, "kube-scheduler")); err != nil {
+		t.Fatal(err)
+	}
+	passOf(t, r, cp)
+	if err := expectAt(cp, get(t, cp).Generation, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, "status.components.apiServer.version v1.33.2 is not a version Lodia runs"); err != nil {
+		t.Errorf("without a scheduler, which the pass leaves alone: %v", err)
 	}
 
-	applyStatus(t, cp, workloads.FieldManager, reports("v1.38.2"))
-	reconcileThrough(t, cp, unpaused())
+	markAvailable(t, deployment(t, cp, "kube-apiserver"))
+	passOf(t, r, cp)
+	expectVersions(t, cp, "v1.38.2 v1.38.1 v1.38.1")
+	passOf(t, r, cp)
 	if err := imagesAt(t, cp, "v1.38.2", componentNames); err != nil {
 		t.Errorf("once the report is in the table: %v", err)
 	}
+	markAvailable(t, deployment(t, cp, "kube-scheduler"))
+	passOf(t, r, cp)
+	if err := expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady); err != nil {
+		t.Error(err)
+	}
 }
 
-func TestAHeldOrRefusedAPIServerOutranksAReportOutsideTheTable(t *testing.T) {
-	setup := func(t *testing.T) *lodiav1alpha1.ControlPlane {
-		t.Helper()
-		cp := highlyAvailable(t)
-		for _, component := range componentNames {
-			markAvailable(t, eventuallyDeployment(t, cp, component))
-		}
-		expectVersions(t, cp, "v1.38.1 v1.38.1 v1.38.1")
-		pause(t, cp)
-		setTargetVersion(t, cp, "v1.38.2")
-		applyStatus(t, cp, workloads.FieldManager, reports("v1.33.2"))
-		return cp
-	}
-	reconcile := func(cp *lodiav1alpha1.ControlPlane, c client.WithWatch) error {
-		r := &workloads.Reconciler{Client: c, Reader: k8s, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-		_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-		return err
-	}
-
+func TestARefusalOutranksAReportOutsideTheTable(t *testing.T) {
 	t.Run("another owner keeps the API server's Deployment", func(t *testing.T) {
-		cp := setup(t)
+		cp, _ := outsideTheTable(t)
 		held := deployment(t, cp, "kube-apiserver")
 		held.OwnerReferences[0].UID = types.UID("8f0c6f2e-0d6e-4f4e-9e44-0d6a7c1b5a21")
 		if err := k8s.Update(t.Context(), held); err != nil {
 			t.Fatal(err)
 		}
-		if err := reconcile(cp, unpaused()); err != nil {
-			t.Fatal(err)
-		}
+		passOf(t, operatorAt(unpaused(), revision), cp)
 		if err := expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere); err != nil {
 			t.Error(err)
 		}
@@ -170,28 +147,27 @@ func TestAHeldOrRefusedAPIServerOutranksAReportOutsideTheTable(t *testing.T) {
 	})
 
 	t.Run("the API server refuses its Deployment", func(t *testing.T) {
-		cp := setup(t)
-		refused := apierrors.NewForbidden(appsv1.Resource("deployments"), "dev-kube-apiserver", errors.New("denied by a policy"))
-		err := reconcile(cp, interceptor.NewClient(unpaused(), interceptor.Funcs{
-			Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-				raw, err := json.Marshal(obj)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var applied metav1.PartialObjectMetadata
-				if err := json.Unmarshal(raw, &applied); err != nil {
-					t.Fatal(err)
-				}
-				if applied.Kind == "Deployment" && applied.Name == "dev-kube-apiserver" {
-					return refused
-				}
-				return c.Apply(ctx, obj, opts...)
-			},
-		}))
-		if !apierrors.IsForbidden(err) {
+		cp, served := outsideTheTable(t)
+		refusing := refusingApplies(t, unpaused(), "Deployment", appsv1.Resource("deployments"), "dev-kube-apiserver")
+		if err := heldPass(t, operatorAt(refusing, revision), cp); !apierrors.IsForbidden(err) {
 			t.Fatalf("the pass returned %v, want the refusal for the backoff", err)
 		}
-		if err := expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused); err != nil {
+		if err := expectAt(cp, served, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+"the API server refuses Deployment dev-kube-apiserver; the reason is in Lodia's log"); err != nil {
+			t.Error(err)
+		}
+	})
+
+	t.Run("the API server refused the scheduler's Deployment, which the pass leaves alone", func(t *testing.T) {
+		cp := running(t)
+		served := get(t, cp).Generation
+		pause(t, cp)
+		r := operatorAt(refusingApplies(t, unpaused(), "Deployment", appsv1.Resource("deployments"), "dev-kube-scheduler"), revision)
+		if err := heldPass(t, r, cp); !apierrors.IsForbidden(err) {
+			t.Fatalf("the pass returned %v, want the refusal for the backoff", err)
+		}
+		applyStatus(t, cp, "test/components", anOldAPIServer())
+		passOf(t, r, cp)
+		if err := expectAt(cp, served, metav1.ConditionTrue, lodiav1alpha1.ReasonRefused, allReady+"the API server refuses Deployment dev-kube-scheduler; the reason is in Lodia's log"); err != nil {
 			t.Error(err)
 		}
 	})

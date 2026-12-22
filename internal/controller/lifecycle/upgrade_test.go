@@ -17,7 +17,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	clocktesting "k8s.io/utils/clock/testing"
@@ -26,8 +25,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/consistency"
-	"go.lodia.io/lodia/internal/controller/lifecycle"
+	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -63,16 +63,7 @@ func quietControlPlane(t *testing.T) *lodiav1alpha1.ControlPlane {
 
 func applyQuiet(t *testing.T, cp *lodiav1alpha1.ControlPlane, manager string, status map[string]any) {
 	t.Helper()
-	u := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": lodiav1alpha1.GroupVersion.String(),
-		"kind":       "ControlPlane",
-		"metadata":   map[string]any{"name": cp.Name, "namespace": cp.Namespace},
-		"status":     status,
-	}}
-	testenv.Adopt(t, quiet, cp, manager)
-	if err := quiet.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner(manager), client.ForceOwnership); err != nil {
-		t.Fatal(err)
-	}
+	buildertest.Report(t, quiet, cp, manager, status)
 }
 
 func lifecycleStatus(target string, step lodiav1alpha1.UpgradeStep, since time.Time) map[string]any {
@@ -104,10 +95,10 @@ func quietConditions(cp *lodiav1alpha1.ControlPlane, overrides ...metav1.Conditi
 
 func seedQuiet(t *testing.T, cp *lodiav1alpha1.ControlPlane, target string, step lodiav1alpha1.UpgradeStep, reports [4]string, oldestKubeletVersion string) {
 	t.Helper()
-	applyQuiet(t, cp, lifecycle.FieldManager, lifecycleStatus(target, step, startedAt))
+	applyQuiet(t, cp, controlplane.FieldManager, lifecycleStatus(target, step, startedAt))
 	components := map[string]any{}
 	for i, key := range []string{"apiServer", "controllerManager", "scheduler"} {
-		components[key] = map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1), "updatedReplicas": int64(1), "version": reports[i], "operatorRevision": runningRevision}
+		components[key] = map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1), "updatedReplicas": int64(1), "version": reports[i]}
 	}
 	status := map[string]any{
 		"components": components,
@@ -123,26 +114,13 @@ func seedQuiet(t *testing.T, cp *lodiav1alpha1.ControlPlane, target string, step
 
 func all(version string) [4]string { return [4]string{version, version, version, version} }
 
-func reconcileQuiet(t *testing.T, c client.Client, reader client.Reader, now time.Time, cp *lodiav1alpha1.ControlPlane) error {
-	t.Helper()
-	return reconcileAt(t.Context(), c, reader, now, cp)
-}
-
-func reconcileAt(ctx context.Context, c client.Client, reader client.Reader, now time.Time, cp *lodiav1alpha1.ControlPlane) error {
-	return reconcileAs(ctx, c, reader, runningRevision, now, cp)
-}
-
-func reconcileAs(ctx context.Context, c client.Client, reader client.Reader, revision string, now time.Time, cp *lodiav1alpha1.ControlPlane) error {
-	r := &lifecycle.Reconciler{Client: c, Reader: reader, Clock: clocktesting.NewFakePassiveClock(now), Revision: revision, MaxConcurrentRollouts: 5, Settling: settlingTime}
-	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
-	return err
-}
-
 func quietPass(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	if err := reconcileQuiet(t, quiet, quiet, later, cp); err != nil {
-		t.Fatal(err)
-	}
+	mustPass(t, deciding(quiet, quiet, later, 5), cp)
+}
+
+func building(c client.Client, now time.Time) *controlplane.Reconciler {
+	return buildertest.Drive(builder(c, quiet, clocktesting.NewFakePassiveClock(now)))
 }
 
 func getQuiet(t *testing.T, cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
@@ -233,10 +211,9 @@ func TestAWriteThatMovesAMinorRecordsNoTransition(t *testing.T) {
 		t.Fatal(err)
 	}
 	recorded := events.NewFakeRecorder(10)
-	r := &lifecycle.Reconciler{Client: quiet, Reader: quiet, Events: recorded, Clock: clocktesting.NewFakePassiveClock(later), Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-		t.Fatal(err)
-	}
+	r := deciding(quiet, quiet, later, 5)
+	r.Events = recorded
+	mustPass(t, r, cp)
 	fresh := getQuiet(t, cp)
 	if fresh.Status.Target.Version != "v1.38.1" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepAPIServer {
 		t.Fatalf("a Completed Backup left the target at %s and the upgrade %+v, want v1.38.1 at step APIServer", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade)
@@ -249,17 +226,6 @@ func TestAWriteThatMovesAMinorRecordsNoTransition(t *testing.T) {
 	}
 	for len(recorded.Events) > 0 {
 		t.Errorf("the write that moved the minor recorded %q", <-recorded.Events)
-	}
-}
-
-func TestAPassOnACacheBehindLifecyclesLastWriteSendsNoRequest(t *testing.T) {
-	cp := quietControlPlane(t)
-	var requests testenv.Requests
-	server := requests.Server(quiet)
-	r := &lifecycle.Reconciler{Client: server, Reader: server, Record: testenv.Behind(t, cp), Clock: clocktesting.NewFakePassiveClock(later), Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}
-	result, err := passOf(t.Context(), r, cp)
-	if err != nil || result.RequeueAfter != consistency.Stale || requests.Sent() != 0 {
-		t.Errorf("a pass on a cache behind Lifecycle's last write returned %+v, %v after %d requests, want a requeue after %s and none", result, err, requests.Sent(), consistency.Stale)
 	}
 }
 
@@ -301,7 +267,7 @@ func TestAPassThatChangesNothingMakesNoLiveReadAndNoWrite(t *testing.T) {
 			cp := quietControlPlane(t)
 			keepQuiet(t, cp)
 			c.seed(cp)
-			r := &lifecycle.Reconciler{Client: quiet, Reader: quiet, Clock: clocktesting.NewFakePassiveClock(later), Revision: runningRevision, MaxConcurrentRollouts: 5, Settling: settlingTime}
+			r := deciding(quiet, quiet, later, 5)
 			mustPass(t, r, cp)
 			settled := getQuiet(t, cp)
 			reads, writes := 0, 0
@@ -326,9 +292,7 @@ func TestStepAndStartTimeSurviveARestartAndThePreflightIsNotRerun(t *testing.T) 
 	stopped := metav1.Condition{Type: lodiav1alpha1.ConditionDatastoreReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonProvisioning}
 	applyQuiet(t, cp, "test/seed", map[string]any{"conditions": quietConditions(cp, held, stopped), "nodes": map[string]any{"total": int64(1), "ready": int64(1), "oldestKubeletVersion": "v1.30.0"}})
 
-	if err := reconcileAt(t.Context(), quiet, quiet, later.Add(24*time.Hour), cp); err != nil {
-		t.Fatal(err)
-	}
+	mustPass(t, building(quiet, later.Add(24*time.Hour)), cp)
 	fresh := getQuiet(t, cp)
 	u := fresh.Status.Kubernetes.Upgrade
 	if u == (lodiav1alpha1.UpgradeStatus{}) || u.Step != lodiav1alpha1.UpgradeStepBackup || !u.StartTime.Time.Equal(startedAt) {
@@ -364,6 +328,7 @@ func TestTheBackupIsCreatedOnceWithTheMinorsNameAndNoOwner(t *testing.T) {
 	if u := fresh.Status.Kubernetes.Upgrade; u == (lodiav1alpha1.UpgradeStatus{}) || u.Step != lodiav1alpha1.UpgradeStepBackup {
 		t.Fatalf("upgrade is %+v, want step Backup", u)
 	}
+	mustPass(t, building(quiet, later), cp)
 	want := preUpgrade(cp)
 	backup := &lodiav1alpha1.Backup{}
 	if err := quiet.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: want}, backup); err != nil {
@@ -381,7 +346,7 @@ func TestTheBackupIsCreatedOnceWithTheMinorsNameAndNoOwner(t *testing.T) {
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
-	if err := reconcileQuiet(t, gone, quiet, later, cp); err != nil {
+	if _, err := passOf(t.Context(), building(gone, later), cp); err != nil {
 		t.Fatalf("a repeat of the create, on a cache without the Backup: %v", err)
 	}
 	again := &lodiav1alpha1.Backup{}
@@ -422,7 +387,7 @@ func TestAnEditThatOvertakesTheWriteMovingTheTargetIsRehearsedFirst(t *testing.T
 			if tc.takesSlot {
 				class := datastoreClass(t, quiet, "overtaken-"+cp.Namespace)
 				applyQuiet(t, cp, "test/datastore", runsClass(class))
-				applyQuiet(t, cp, lifecycle.FieldManager, map[string]any{
+				applyQuiet(t, cp, controlplane.FieldManager, map[string]any{
 					"target":     map[string]any{"version": "v1.37.6", "operatorRevision": runningRevision, "datastoreClass": map[string]any{"uid": string(class.UID), "generation": int64(1)}},
 					"kubernetes": map[string]any{"upgrade": map[string]any{"step": string(lodiav1alpha1.UpgradeStepBackup), "startTime": startedAt.Format(time.RFC3339)}},
 				})
@@ -453,8 +418,9 @@ func TestAnEditThatOvertakesTheWriteMovingTheTargetIsRehearsedFirst(t *testing.T
 				},
 			})
 			pass := func(c client.Client, reader client.Reader) (ctrl.Result, error) {
-				r := &lifecycle.Reconciler{Client: c, Reader: reader, Clock: clocktesting.NewFakePassiveClock(later), Revision: runningRevision, MaxConcurrentRollouts: 5, MaxConcurrentRehearsals: 5, Settling: settlingTime}
-				return r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+				r := deciding(c, reader, later, 5)
+				r.MaxConcurrentRehearsals = 5
+				return passOf(t.Context(), r, cp)
 			}
 			if result, err := pass(overtaken, reader); err != nil || result != (ctrl.Result{RequeueAfter: consistency.Stale}) {
 				t.Fatalf("the pass an edit overtook returned %+v, %v, want a requeue after %s and no error", result, err, consistency.Stale)
@@ -480,6 +446,7 @@ func TestAPredecessorsBackupOfTheSameNameDoesNotStandIn(t *testing.T) {
 	seedQuiet(t, cp, "v1.37.6", lodiav1alpha1.UpgradeStepBackup, all("v1.37.6"), "")
 	createBackup(t, cp, lodiav1alpha1.PreUpgradeBackupName(cp.Name, "1.38", types.UID("predecessor")), metav1.ConditionTrue, lodiav1alpha1.ReasonCompleted)
 	quietPass(t, cp)
+	mustPass(t, building(quiet, later), cp)
 	fresh := getQuiet(t, cp)
 	if fresh.Status.Target.Version != "v1.37.6" || fresh.Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepBackup {
 		t.Errorf("target %s, upgrade %+v", fresh.Status.Target.Version, fresh.Status.Kubernetes.Upgrade)
@@ -500,7 +467,7 @@ func TestAFailureMidPassLosesNothing(t *testing.T) {
 				return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 			},
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-				if create != nil {
+				if _, ok := obj.(*lodiav1alpha1.Backup); ok && create != nil {
 					return create
 				}
 				return c.Create(ctx, obj, opts...)
@@ -518,7 +485,7 @@ func TestAFailureMidPassLosesNothing(t *testing.T) {
 	t.Run("a status write that fails creates no Backup", func(t *testing.T) {
 		cp := quietControlPlane(t)
 		seedQuiet(t, cp, "v1.37.6", "", all("v1.37.6"), "")
-		if err := reconcileQuiet(t, withErrors(injected, nil), quiet, later, cp); !errors.Is(err, injected) {
+		if _, err := passOf(t.Context(), building(withErrors(injected, nil), later), cp); !errors.Is(err, injected) {
 			t.Fatalf("the pass returned %v", err)
 		}
 		if backupExists(cp) {
@@ -527,28 +494,33 @@ func TestAFailureMidPassLosesNothing(t *testing.T) {
 		if u := getQuiet(t, cp).Status.Kubernetes; u != nil && u.Upgrade != (lodiav1alpha1.UpgradeStatus{}) {
 			t.Errorf("upgrade is %+v", u.Upgrade)
 		}
-		quietPass(t, cp)
-		if !backupExists(cp) || getQuiet(t, cp).Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepBackup {
-			t.Error("the next pass did not start the step")
+		r := building(quiet, later)
+		mustPass(t, r, cp)
+		if backupExists(cp) || getQuiet(t, cp).Status.Kubernetes.Upgrade.Step != lodiav1alpha1.UpgradeStepBackup {
+			t.Error("the next pass did not record the step before all else")
+		}
+		mustPass(t, r, cp)
+		if !backupExists(cp) {
+			t.Error("the pass that found the step on record did not create the Backup")
 		}
 	})
 
-	t.Run("a create that fails after the status write is repaired by the next pass", func(t *testing.T) {
+	t.Run("a create that fails is repaired by the next pass", func(t *testing.T) {
 		cp := quietControlPlane(t)
 		seedQuiet(t, cp, "v1.37.6", "", all("v1.37.6"), "")
-		if err := reconcileQuiet(t, withErrors(nil, injected), quiet, later, cp); !errors.Is(err, injected) {
+		r := building(withErrors(nil, injected), later)
+		mustPass(t, r, cp)
+		recordedAt := getQuiet(t, cp).Status.Kubernetes.Upgrade.StartTime
+		if _, err := passOf(t.Context(), r, cp); !errors.Is(err, injected) {
 			t.Fatalf("the pass returned %v", err)
 		}
-		startedAtWritten := getQuiet(t, cp).Status.Kubernetes.Upgrade.StartTime
 		if backupExists(cp) {
 			t.Fatal("the failed create left a Backup")
 		}
-		if err := reconcileQuiet(t, quiet, quiet, later.Add(time.Hour), cp); err != nil {
-			t.Fatal(err)
-		}
+		mustPass(t, building(quiet, later.Add(time.Hour)), cp)
 		fresh := getQuiet(t, cp)
-		if !backupExists(cp) || !fresh.Status.Kubernetes.Upgrade.StartTime.Equal(&startedAtWritten) {
-			t.Errorf("the next pass: Backup %t, startTime %s then %s", backupExists(cp), startedAtWritten, fresh.Status.Kubernetes.Upgrade.StartTime)
+		if !backupExists(cp) || !fresh.Status.Kubernetes.Upgrade.StartTime.Equal(&recordedAt) {
+			t.Errorf("the next pass: Backup %t, startTime %s then %s", backupExists(cp), recordedAt, fresh.Status.Kubernetes.Upgrade.StartTime)
 		}
 	})
 
@@ -564,46 +536,21 @@ func TestAFailureMidPassLosesNothing(t *testing.T) {
 				return c.Get(ctx, key, obj, opts...)
 			},
 		})
-		if err := reconcileQuiet(t, failing, quiet, later, cp); !errors.Is(err, injected) {
+		if _, err := passOf(t.Context(), building(failing, later), cp); !errors.Is(err, injected) {
 			t.Fatalf("the pass returned %v", err)
 		}
 		if after := getQuiet(t, cp); after.ResourceVersion != before.ResourceVersion {
 			t.Error("a pass that could not read the Backup wrote the status")
 		}
 	})
-
-	t.Run("a pass whose deadline is spent writes the status and creates on the next", func(t *testing.T) {
-		cp := quietControlPlane(t)
-		seedQuiet(t, cp, "v1.37.6", "", all("v1.37.6"), "")
-		expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
-		defer cancel()
-		cached := synced(quiet)
-		if err := reconcileAt(expired, cached, cached, later, cp); err == nil {
-			t.Fatal("the create on a spent deadline returned no error")
-		}
-		if u := getQuiet(t, cp).Status.Kubernetes.Upgrade; u == (lodiav1alpha1.UpgradeStatus{}) || u.Step != lodiav1alpha1.UpgradeStepBackup {
-			t.Fatalf("upgrade is %+v after a pass past its deadline", u)
-		}
-		quietPass(t, cp)
-		if !backupExists(cp) {
-			t.Error("the next pass did not create the Backup")
-		}
-	})
 }
 
 func TestAMinorStepFromEditToEndThroughTheManager(t *testing.T) {
-	cp := controlPlane(t, "v1.37.6")
-	for _, conditionType := range readiness {
-		setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
-	}
-	reportAll(t, cp, "v1.37.6")
-	applyStatus(t, cp, "test/nodes", map[string]any{"nodes": map[string]any{"total": int64(0), "ready": int64(0)}})
-	testenv.Eventually(t, func() error { return expect(t, cp, "v1.37.6", lodiav1alpha1.ReasonIdle) })
+	cp := ran(t, "v1.37.6")
+	buildertest.Report(t, k8s, cp, "test/nodes", map[string]any{"nodes": map[string]any{"total": int64(0), "ready": int64(0)}})
 
 	setVersion(t, cp, "v1.38.1")
-	for _, conditionType := range readiness {
-		setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
-	}
+	buildertest.TakeUp(t, k8s, cp)
 	created := get(t, cp)
 	name := lodiav1alpha1.PreUpgradeBackupName(created.Name, "1.38", created.UID)
 	var upgradeStarted metav1.Time
@@ -683,7 +630,7 @@ func TestAMinorStepFromEditToEndThroughTheManager(t *testing.T) {
 		}
 		return nil
 	})
-	reportAll(t, cp, "v1.38.1")
+	buildertest.Run(t, k8s, cp, "v1.38.1", runningRevision)
 	testenv.Eventually(t, func() error {
 		if k := get(t, cp).Status.Kubernetes; k == nil || k.Upgrade != (lodiav1alpha1.UpgradeStatus{}) || k.Version != "v1.38.1" {
 			return fmt.Errorf("status.kubernetes is %+v", k)

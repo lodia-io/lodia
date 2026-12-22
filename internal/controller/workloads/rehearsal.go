@@ -56,8 +56,7 @@ const (
 	oomKilled = "OOMKilled"
 )
 
-// RehearsalReconciler is Workloads' second reconciler, with a queue of its own.
-// It rehearses a minor step (docs/decisions/rehearse-a-minor-step.md).
+// RehearsalReconciler rehearses a minor step on a copy, as a controller of its own (docs/decisions/rehearse-a-minor-step.md).
 type RehearsalReconciler struct {
 	client.Client
 	// Reader reads past the cache.
@@ -137,6 +136,7 @@ func rehearsalWakes(c *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/status,verbs=patch
+// +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/finalizers,verbs=update
 // +kubebuilder:rbac:groups=druid.gardener.cloud,resources=etcds,verbs=get
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
@@ -260,7 +260,7 @@ func (r *RehearsalReconciler) start(ctx context.Context, cp, stored *lodiav1alph
 	pod := rendered.rehearsalCopy(version, cp.Generation, quota, etcd.Resources())
 	policy := r.pass(cp).Apply(ctx, objectwrite.Object{Render: copyPolicy(cp, r.OperatorNamespace, r.Network)})[0]
 	if policy.Owner != nil {
-		return ctrl.Result{RequeueAfter: time.Minute}, r.report(ctx, stored, version, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, objectwrite.Foreign("the rehearsal", policy))
+		return ctrl.Result{RequeueAfter: time.Minute}, r.report(ctx, stored, version, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, objectwrite.Foreign(policy))
 	}
 	if err := policy.Err(); err != nil {
 		return ctrl.Result{}, r.refused(ctx, stored, version, policy.Name, err)

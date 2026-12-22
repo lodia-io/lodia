@@ -96,7 +96,7 @@ func TestAnAuditPolicyHoldsAtMost160EntriesInAll(t *testing.T) {
 	}
 }
 
-func TestAnAuditPolicyAtItsBoundsFitsTheConfigMapWorkloadsWrites(t *testing.T) {
+func TestAnAuditPolicyAtItsBoundsFitsItsConfigMap(t *testing.T) {
 	needsEnvtest(t)
 	ensureNamespaces(t, "team-a")
 	widest := strings.Repeat("\u0080", 1024)

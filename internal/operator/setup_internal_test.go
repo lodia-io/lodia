@@ -75,8 +75,8 @@ func TestHealthNodesRunOnTheFilesValues(t *testing.T) {
 	}
 }
 
-func TestLifecycleRunsOnTheFilesValues(t *testing.T) {
-	if got := newLifecycle(DefaultConfig(), "v1.0.0+0"); got.Settling != 30*time.Second || got.MaxConcurrentRollouts != 5 {
+func TestTheDecisionRunsOnTheFilesValues(t *testing.T) {
+	if got := newDecider(DefaultConfig(), "v1.0.0+0"); got.Settling != 30*time.Second || got.MaxConcurrentRollouts != 5 {
 		t.Errorf("at the defaults Settling = %s and MaxConcurrentRollouts = %d, want 30s and 5", got.Settling, got.MaxConcurrentRollouts)
 	}
 	cfg := DefaultConfig()
@@ -84,14 +84,14 @@ func TestLifecycleRunsOnTheFilesValues(t *testing.T) {
 	cfg.Health.FailureThreshold = 4
 	cfg.Fleet.MaxConcurrentRollouts = 2
 	cfg.Fleet.MaxConcurrentRehearsals = 0
-	got := newLifecycle(cfg, "v1.0.0+0")
+	got := newDecider(cfg, "v1.0.0+0")
 	if want := 4 * (7*time.Second + newHealth(nil, cfg.Health).Timeout); got.Settling != want {
 		t.Errorf("Settling = %s, want %s", got.Settling, want)
 	}
 	if got.MaxConcurrentRollouts != 2 || got.MaxConcurrentRehearsals != 0 || got.Revision != "v1.0.0+0" {
 		t.Errorf("MaxConcurrentRollouts = %d, MaxConcurrentRehearsals = %d and Revision = %q, want 2, 0 and v1.0.0+0", got.MaxConcurrentRollouts, got.MaxConcurrentRehearsals, got.Revision)
 	}
-	if got := newLifecycle(DefaultConfig(), "v1.0.0+0"); got.MaxConcurrentRehearsals != 5 {
+	if got := newDecider(DefaultConfig(), "v1.0.0+0"); got.MaxConcurrentRehearsals != 5 {
 		t.Errorf("at the defaults MaxConcurrentRehearsals = %d, want 5", got.MaxConcurrentRehearsals)
 	}
 }
@@ -159,12 +159,12 @@ func TestTheNetworkSectionAndTheDefaultResourcesReachEveryRender(t *testing.T) {
 	in.Config.Network.ManagementAPIPorts = []int32{8443}
 	in.Config.Defaults.Resources = map[string]lodiav1alpha1.Resources{"etcd": {Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("3Gi")}}}
 	c := controllersOf(t, managerOf{cache: cacheOf{}, reader: &liveSecrets{}}, in)
-	for name, got := range map[string]egress.Network{"Workloads": c.workloads.Network, "the Datastore controller": c.datastore.Network, "the rehearsal": c.rehearsal.Network} {
+	for name, got := range map[string]egress.Network{"the builder": c.controlPlane.Parts.Network, "the Datastore controller": c.datastore.Network, "the rehearsal": c.rehearsal.Network} {
 		if !reflect.DeepEqual(got, in.Config.Network) {
 			t.Errorf("%s renders with the network section %+v, want the file's %+v", name, got, in.Config.Network)
 		}
 	}
-	for name, got := range map[string]map[string]lodiav1alpha1.Resources{"Workloads": c.workloads.Resources, "the Datastore controller": c.datastore.Resources, "the rehearsal": c.rehearsal.Resources} {
+	for name, got := range map[string]map[string]lodiav1alpha1.Resources{"the builder": c.controlPlane.Parts.Resources, "the Datastore controller": c.datastore.Resources, "the rehearsal": c.rehearsal.Resources} {
 		if !reflect.DeepEqual(got, in.Config.Defaults.Resources) {
 			t.Errorf("%s renders with the default resources %+v, want the file's %+v", name, got, in.Config.Defaults.Resources)
 		}
@@ -174,7 +174,7 @@ func TestTheNetworkSectionAndTheDefaultResourcesReachEveryRender(t *testing.T) {
 	}
 }
 
-func TestTheMetricsRunOnTheFilesLimitAndTheRevisionLifecycleGrants(t *testing.T) {
+func TestTheMetricsRunOnTheFilesLimitAndTheRevisionThatIsGranted(t *testing.T) {
 	in := Inputs{Config: DefaultConfig(), Version: "v1.0.0", SignerImage: "signer", ExecImage: "exec", EtcdDruidVersion: "v0.40.1", EtcdDruidNamespace: "druid", OperatorNamespace: "lodia"}
 	in.Config.Fleet.MaxConcurrentRollouts = 2
 	revision, err := in.Revision()
@@ -188,8 +188,8 @@ func TestTheMetricsRunOnTheFilesLimitAndTheRevisionLifecycleGrants(t *testing.T)
 	if got.EtcdSample == nil {
 		t.Error("the metrics serve no sample of the etcd sampler")
 	}
-	if want := newLifecycle(in.Config, revision); got.Revision != want.Revision || got.MaxConcurrentRollouts != want.MaxConcurrentRollouts {
-		t.Errorf("the metrics run on revision %q and limit %d, want Lifecycle's %q and %d", got.Revision, got.MaxConcurrentRollouts, want.Revision, want.MaxConcurrentRollouts)
+	if want := newDecider(in.Config, revision); got.Revision != want.Revision || got.MaxConcurrentRollouts != want.MaxConcurrentRollouts {
+		t.Errorf("the metrics run on revision %q and limit %d, want the decision's %q and %d", got.Revision, got.MaxConcurrentRollouts, want.Revision, want.MaxConcurrentRollouts)
 	}
 	if got.MaxConcurrentRollouts != 2 {
 		t.Errorf("MaxConcurrentRollouts = %d, want the file's 2", got.MaxConcurrentRollouts)
@@ -311,9 +311,8 @@ func TestEachControllerPutsWhatItWritesAndReadsLiveOnARecordOfItsOwn(t *testing.
 				"PKI":                        {c.pki.Record, c.pki.Client, c.pki.Reader},
 				"the Datastore controller":   {c.datastore.Record, c.datastore.Client, c.datastore.Reader},
 				"the rehearsal of a restore": {c.backupRehearsal.Record, c.backupRehearsal.Client, c.backupRehearsal.Reader},
-				"Workloads":                  {c.workloads.Record, c.workloads.Client, c.workloads.Reader},
 				"the rehearsal of a minor":   {c.rehearsal.Record, c.rehearsal.Client, c.rehearsal.Reader},
-				"Lifecycle":                  {c.lifecycle.Record, c.lifecycle.Client, c.lifecycle.Reader},
+				"the builder":                {c.controlPlane.Record, c.controlPlane.Client, c.controlPlane.Reader},
 				"Tenant":                     {c.tenant.Record, c.tenant.Client, c.tenant.Reader},
 				"Health":                     {c.health.Record, c.health.Client, c.health.Reader},
 				"Health's nodes":             {c.nodes.Record, c.nodes.Client, c.nodes.Reader},
@@ -399,7 +398,7 @@ func TestEveryReconcilerThatReadsTheAccessSecretsReadsThemThroughTheOneReader(t 
 	if _, ok := c.health.Secrets.(*secretcache.Reader); !ok {
 		t.Errorf("health reads Secrets through %T, want a *secretcache.Reader", c.health.Secrets)
 	}
-	for name, got := range map[string]client.Reader{"tenant": c.tenant.Secrets, "health-nodes": c.nodes.Secrets, "workloads": c.workloads.Secrets, "rehearsal": c.rehearsal.Secrets, "componentcredential": c.credentials.Secrets} {
+	for name, got := range map[string]client.Reader{"tenant": c.tenant.Secrets, "health-nodes": c.nodes.Secrets, "controlplane": c.controlPlane.Parts.Secrets, "rehearsal": c.rehearsal.Secrets, "componentcredential": c.credentials.Secrets} {
 		if got != c.health.Secrets {
 			t.Errorf("%s reads Secrets through %T, want health's", name, got)
 		}

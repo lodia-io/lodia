@@ -21,10 +21,10 @@ const (
 	ManagedByLabel = "app.kubernetes.io/managed-by"
 	ManagedBy      = "lodia"
 
-	// ComponentLabel, written by Workloads on the control plane's pods, names their component; the Datastore controller's etcd NetworkPolicy admits the pods of APIServerComponent and RehearsalComponent by it, and a platform's log collector routes the tenant's containers by it with ControlPlaneLabel and the container's name.
+	// ComponentLabel, written by the builder on the control plane's pods, names their component; the Datastore controller's etcd NetworkPolicy admits the pods of APIServerComponent and RehearsalComponent by it, and a platform's log collector routes the tenant's containers by it with ControlPlaneLabel and the container's name.
 	ComponentLabel = "app.kubernetes.io/name"
 
-	// ControlPlaneUIDLabel on an etcd claim, written by the Datastore controller, keeps a ControlPlane recreated under the same name from starting on the old one's data; on the ConfigMap of a ControlPlane's public discovery documents, written by Workloads, it names the ControlPlane the documents are served for.
+	// ControlPlaneUIDLabel on an etcd claim, written by the Datastore controller, keeps a ControlPlane recreated under the same name from starting on the old one's data; on the ConfigMap of a ControlPlane's public discovery documents, written by the builder, it names the ControlPlane the documents are served for.
 	ControlPlaneUIDLabel = "lodia.io/control-plane-uid"
 
 	// EtcdCertificatesLabel, written by PKI, marks an etcd certificate Secret with its generation, which the Datastore controller counts.
@@ -49,23 +49,23 @@ const (
 	// EtcdReconcileRequestedAnnotation, written by the Datastore controller on an Etcd together with etcd-druid's druid.gardener.cloud/operation: reconcile, records the request as "<generation>/<operator revision>/<run ID>", the run ID being that of etcd-druid's status.lastOperation when the request landed, empty when it had written none; the request is served once etcd-druid's annotation is gone and a reconcile succeeded under another run ID.
 	EtcdReconcileRequestedAnnotation = "lodia.io/etcd-reconcile-requested"
 
-	// DataHashAnnotation, written by PKI on every Secret it writes but a ComponentCredential's, holds DataHash of the Secret's data, so that Workloads hashes a restart-only Secret into a pod template from its metadata alone.
+	// DataHashAnnotation, written by PKI on every Secret it writes but a ComponentCredential's, holds DataHash of the Secret's data, so that the builder hashes a restart-only Secret into a pod template from its metadata alone.
 	DataHashAnnotation = "lodia.io/data-hash"
 
 	// ClientTrustReductionTimeAnnotation, written by PKI on <cp>-client-ca, is the time, RFC 3339 in UTC, of the last pass whose write dropped from the stored bundle a self-issued certificate, the client CA's or another, expired or not, or any other certificate not yet expired, but for a request CA 24 h 5 min or more after its successor's issuance, unless the time on <cp>-cakey-kubeconfig-requests has come, the end of a rotation of the request CA, when every request CA the write drops counts, or that found no stored bundle or one without the annotation, or a second past the stored time when that is later; every other write carries it on.
 	ClientTrustReductionTimeAnnotation = "lodia.io/client-trust-reduction-time"
 
-	// MaintainRequestedAtAnnotation, set by the platform on a ControlPlane, asks Lifecycle for the maintenance pending now, outside the window: each new value once, recorded in status.maintenance.lastHandled.
+	// MaintainRequestedAtAnnotation, set by the platform on a ControlPlane, asks Lodia for the maintenance pending now, outside the window: each new value once, recorded in status.maintenance.lastHandled.
 	MaintainRequestedAtAnnotation = "lodia.io/maintain-requested-at"
 
 	// DeletionConfirmedAnnotation "true", set by the platform on a ControlPlane, on a Backup a restore could use, or on the CustomResourceDefinition controlplanes.lodia.io or backups.lodia.io, confirms its deletion: the chart's admission policies controlplanes.lodia.io, controlplanes-crd.lodia.io, backups.lodia.io and backups-crd.lodia.io refuse a delete of any of them without it, and no controller of Lodia reads or writes it.
 	// Lodia's Cluster API provider sets it when its Cluster is deleted.
 	DeletionConfirmedAnnotation = "lodia.io/deletion-confirmed"
 
-	// OperatorRevisionAnnotation, written by Workloads on its Deployments and by the Datastore controller on the Etcd, records the operator revision they were rendered with.
+	// OperatorRevisionAnnotation, written by the builder on its Deployments and by the Datastore controller on the Etcd, records the operator revision they were rendered with.
 	OperatorRevisionAnnotation = "lodia.io/operator-revision"
 
-	// MemberRestoreDetectionTimeAnnotation, written by Workloads in the pod templates of the API server, the controller manager and the scheduler, is the status.memberRestore.detectionTime each rolls for, which status.components.<component>.memberRestoreDetectionTime reports once every replica runs it.
+	// MemberRestoreDetectionTimeAnnotation, written by the builder in the pod templates of the API server, the controller manager and the scheduler, is the status.memberRestore.detectionTime each rolls for, which status.components.<component>.memberRestoreDetectionTime reports once every replica runs it.
 	MemberRestoreDetectionTimeAnnotation = "lodia.io/member-restore-detection-time"
 
 	// DatastoreFinalizer, held by the Datastore controller, keeps a ControlPlane until its etcd is deleted, its snapshots deleted or kept as its class says, and its claims reclaimed; and keeps <cp>-etcd-backup, whose keys delete the snapshots, until the ControlPlane's own goes.

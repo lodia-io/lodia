@@ -33,7 +33,6 @@ func TestTheEndpointWaitsForKonnectivitysLoadBalancerUnlessTheSpecNamesItsHost(t
 	}
 	t.Run("neither host", func(t *testing.T) {
 		cp := controlPlane(t, loadBalancer())
-		setTarget(t, cp)
 		testenv.Eventually(t, func() error {
 			if err := expectAt(cp, get(t, cp).Generation, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint,
 				"waiting for addresses of the load balancers of Services dev-kube-apiserver, dev-konnectivity, which LoadBalancerReady says"); err != nil {
@@ -63,7 +62,6 @@ func TestTheEndpointWaitsForKonnectivitysLoadBalancerUnlessTheSpecNamesItsHost(t
 	})
 	t.Run("host alone", func(t *testing.T) {
 		cp := controlPlane(t, loadBalancer(), atLBAddress)
-		setTarget(t, cp)
 		testenv.Eventually(t, func() error {
 			if e := get(t, cp).Status.Endpoint; e != (lodiav1alpha1.EndpointStatus{}) {
 				return fmt.Errorf("status.endpoint is %+v before konnectivity's load balancer has an address", e)
@@ -73,7 +71,6 @@ func TestTheEndpointWaitsForKonnectivitysLoadBalancerUnlessTheSpecNamesItsHost(t
 	})
 	t.Run("both hosts", func(t *testing.T) {
 		cp := controlPlane(t, loadBalancer(), atLBAddress, konnectivityAt(other))
-		setTarget(t, cp)
 		want := lodiav1alpha1.EndpointStatus{
 			APIServer:    lodiav1alpha1.HostPort{Host: lbAddress, Port: 443},
 			Konnectivity: lodiav1alpha1.HostPort{Host: other, Port: 8132},
@@ -89,34 +86,31 @@ func TestTheEndpointWaitsForKonnectivitysLoadBalancerUnlessTheSpecNamesItsHost(t
 }
 
 func TestKonnectivitysServiceIsRefusedAndHeldAsTheAPIServersIs(t *testing.T) {
-	const konnectivityRefused = "the API server refuses Service dev-konnectivity; the reason is in Lodia's log"
-	const bothRefused = "the API server refuses Service dev-kube-apiserver, Service dev-konnectivity; the reason is in Lodia's log"
+	const awaited = "CertificatesReady is not True for generation 1"
 	for _, c := range []struct {
-		name                     string
-		services                 []string
-		refused                  string
-		balancerReason, balancer string
+		name     string
+		services []string
+		message  string
 	}{
-		{"konnectivity's refused", []string{"dev-konnectivity"}, konnectivityRefused, lodiav1alpha1.ReasonWaitingForLoadBalancer, of + " reports no address yet; " + konnectivityRefused},
-		{"both refused", []string{"dev-kube-apiserver", "dev-konnectivity"}, bothRefused, lodiav1alpha1.ReasonRefused, bothRefused},
+		{"konnectivity's refused", []string{"dev-konnectivity"}, "the API server refuses Service dev-konnectivity; the reason is in Lodia's log"},
+		{"both refused", []string{"dev-kube-apiserver", "dev-konnectivity"}, "the API server refuses Service dev-konnectivity, Service dev-kube-apiserver; the reason is in Lodia's log"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp := controlPlane(t, loadBalancer(), atLBAddress, konnectivityAt(lbAddress), pausedFromTheStart)
-			setTarget(t, cp)
 			r := operatorAt(refusingApplies(t, unpaused(), "Service", corev1.Resource("services"), c.services...), revision)
 			if err := heldPass(t, r, cp); !apistatus.Refused(err) {
 				t.Fatalf("a pass that refuses Services %v returned %v", c.services, err)
 			}
-			if err := expectAt(cp, get(t, cp).Generation, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, c.refused); err != nil {
+			if err := expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, c.message); err != nil {
 				t.Error(err)
 			}
-			if err := expectBalancer(cp, metav1.ConditionFalse, c.balancerReason, c.balancer); err != nil {
+			if err := expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, awaited); err != nil {
 				t.Error(err)
 			}
 		})
 	}
 	t.Run("konnectivity's kept by another owner", func(t *testing.T) {
-		cp := controlPlane(t, loadBalancer(), atLBAddress, konnectivityAt(lbAddress))
+		cp := controlPlane(t, loadBalancer(), atLBAddress, konnectivityAt(lbAddress), pausedFromTheStart)
 		held := &corev1.Service{
 			ObjectMeta: metav1.ObjectMeta{Name: "dev-konnectivity", Namespace: cp.Namespace, OwnerReferences: []metav1.OwnerReference{foreignController()}},
 			Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "other", Port: 80}}},
@@ -124,21 +118,20 @@ func TestKonnectivitysServiceIsRefusedAndHeldAsTheAPIServersIs(t *testing.T) {
 		if err := k8s.Create(t.Context(), held); err != nil {
 			t.Fatal(err)
 		}
-		setTarget(t, cp)
-		const keeps = "another owner keeps Service dev-konnectivity by Example held (UID 7a3c5e1f-2b4d-4c6e-8f0a-1b2c3d4e5f60); Workloads writes it once it is gone: the garbage collector deletes a previous ControlPlane's, any other owner's needs a person"
-		testenv.Eventually(t, func() error {
-			if err := expectAt(cp, get(t, cp).Generation, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, keeps); err != nil {
-				return err
-			}
-			return expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere, keeps)
-		})
+		passOf(t, operatorAt(unpaused(), revision), cp)
+		if err := expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonObjectsControlledElsewhere,
+			"another owner keeps Service dev-konnectivity by Example held (UID 7a3c5e1f-2b4d-4c6e-8f0a-1b2c3d4e5f60)"+untilItIsGone); err != nil {
+			t.Error(err)
+		}
+		if err := expectAt(cp, 1, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForCertificates, awaited); err != nil {
+			t.Error(err)
+		}
 		if svc := getServiceOrNil(t, cp); svc == nil || !metav1.IsControlledBy(svc, cp) {
 			t.Errorf("beside konnectivity's Service of another owner the API server's is %+v, want it written", svc)
 		}
 	})
 }
 
-// A held pass sends a missing Service whole and writes nothing to a stored one, konnectivity's as the API server's, tries both by dry run, and keeps LoadBalancerReady at the generation it describes only while it sent neither.
 func TestAHeldPassCreatesKonnectivitysServiceOnlyWhenMissingAndTriesIt(t *testing.T) {
 	cp := running(t, atLBAddress, konnectivityAt(lbAddress))
 	both := of + " reports endpoint.loadBalancer.host " + lbAddress + "; " + ofKonnectivity + " reports endpoint.loadBalancer.konnectivity.host " + lbAddress
@@ -176,31 +169,33 @@ func TestAHeldPassCreatesKonnectivitysServiceOnlyWhenMissingAndTriesIt(t *testin
 	if svc := getNamedService(t, cp, "dev-konnectivity"); !slices.Equal(svc.Spec.LoadBalancerSourceRanges, []string{"198.51.100.0/24"}) || !svc.Spec.PublishNotReadyAddresses {
 		t.Fatalf("a held pass wrote the missing konnectivity Service with the source ranges %v and publishNotReadyAddresses %t", svc.Spec.LoadBalancerSourceRanges, svc.Spec.PublishNotReadyAddresses)
 	}
-	if err := expectBalancer(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForLoadBalancer, ofKonnectivity+" reports no address yet"); err != nil {
+	if err := expectConditionAt(cp, lodiav1alpha1.ConditionLoadBalancerReady, taken, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForLoadBalancer, ofKonnectivity+" reports no address yet"); err != nil {
 		t.Errorf("a held pass that wrote the missing konnectivity Service: %v", err)
 	}
 }
 
-func TestAHeldTenantWhoseKonnectivityAloneMovesIsGrantedAtOnceOnTenantsReport(t *testing.T) {
-	cp := running(t, closedWindow)
+func TestAHeldTenantWhoseKonnectivityAloneMovesIsGrantedAtOnceOnTheAddonsReport(t *testing.T) {
+	cp := running(t)
 	before := get(t, cp).Status.Endpoint
-	applyStatus(t, cp, "test/addons", map[string]any{"addons": map[string]any{"version": version, "endpoint": map[string]any{
+	applyStatus(t, cp, "test/addons", map[string]any{"addons": map[string]any{"version": version, "operatorRevision": revision, "endpoint": map[string]any{
 		"apiServer":    map[string]any{"host": before.APIServer.Host, "port": int64(before.APIServer.Port)},
 		"konnectivity": map[string]any{"host": before.Konnectivity.Host, "port": int64(before.Konnectivity.Port)},
 		"inCluster":    map[string]any{"host": before.InCluster.Host, "port": int64(before.InCluster.Port)},
 	}}})
 	pause(t, cp)
-	setServiceIngresses(t, cp, "dev-konnectivity", corev1.LoadBalancerIngress{IP: "203.0.113.21"})
+	setTrue(t, cp, lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ReasonBound)
 	held := operatorAt(unpaused(), next)
 	passOf(t, held, cp)
-	moved := get(t, cp).Status.Endpoint
-	if want := (lodiav1alpha1.EndpointStatus{APIServer: before.APIServer, Konnectivity: lodiav1alpha1.HostPort{Host: "203.0.113.21", Port: 8132}, InCluster: before.InCluster}); moved != want {
-		t.Fatalf("status.endpoint is %+v after konnectivity's load balancer moved, want %+v", moved, want)
+	if target := get(t, cp).Status.Target; target.OperatorRevision != revision || target.ScheduleTime == nil {
+		t.Fatalf("status.target is %+v before the move, want %s until the window", target, revision)
 	}
-	if got := renderedEndpoint(get(t, cp)); got != (lodiav1alpha1.EndpointStatus{}) {
-		t.Fatalf("Workloads reports the endpoint rendered as %+v in loadBalancer mode, want none", got)
+	setServiceIngresses(t, cp, "dev-konnectivity", corev1.LoadBalancerIngress{IP: "203.0.113.21"})
+	passOf(t, held, cp)
+	after := get(t, cp).Status
+	if want := (lodiav1alpha1.EndpointStatus{APIServer: before.APIServer, Konnectivity: lodiav1alpha1.HostPort{Host: "203.0.113.21", Port: 8132}, InCluster: before.InCluster}); after.Endpoint != want {
+		t.Fatalf("status.endpoint is %+v after konnectivity's load balancer moved, want %+v", after.Endpoint, want)
 	}
-	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != next || after.Status.Target.ScheduleTime != nil {
-		t.Fatalf("Lifecycle left status.target at %+v outside the window over Tenant's report of the endpoint before the move, want %s at once", after.Status.Target, next)
+	if after.Target.OperatorRevision != next || after.Target.ScheduleTime != nil {
+		t.Fatalf("status.target is %+v outside the window over addons of the endpoint before the move, want %s at once", after.Target, next)
 	}
 }
