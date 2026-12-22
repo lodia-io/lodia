@@ -706,12 +706,15 @@ func TestARequestTheAPIServerRefusesIsRefused(t *testing.T) {
 	}
 
 	unanswered := apierrors.NewServiceUnavailable("injected")
+	denied := apierrors.NewConflict(druidv1alpha1.Resource("etcds"), cp+"-etcd", nil)
+	denied.ErrStatus.Message = `admission webhook "probe.lodia.io" denied the request: injected`
 	for _, row := range []struct {
 		name          string
 		answer, fails error
 	}{
 		{"without an answer", unanswered, unanswered},
 		{"that conflicts", apierrors.NewConflict(druidv1alpha1.Resource("etcds"), cp+"-etcd", errors.New("injected")), nil},
+		{"that a webhook denies with a conflict's code", denied, denied},
 	} {
 		r.Client = answeringRequests(row.answer)
 		if _, err := passOf(t, buildertest.Drive(r), ns, cp); !errors.Is(err, row.fails) {

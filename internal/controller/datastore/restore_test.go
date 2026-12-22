@@ -39,6 +39,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/certs"
+	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/controller/datastore"
@@ -440,6 +441,23 @@ func (r *restore) complete(t *testing.T, marker int64) *lodiav1alpha1.ControlPla
 	return cp
 }
 
+func (r *restore) reconcileNow(t *testing.T) {
+	t.Helper()
+	for range 10 {
+		result, err := passOf(t, operatorAt(k8s, revision), r.ns, restoredCP)
+		if apierrors.IsConflict(err) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.RequeueAfter != consistency.Stale {
+			return
+		}
+	}
+	t.Fatal("ten passes in a row met another write")
+}
+
 func (r *restore) loseRecord(t *testing.T) {
 	t.Helper()
 	remove := []byte(`[{"op":"remove","path":"/status/restore"}]`)
@@ -481,7 +499,7 @@ func TestARestoreCopiesChecksCleansUpAndSnapshots(t *testing.T) {
 		}
 	}
 	r.noEtcd(t)
-	reconcileNow(t, r.ns, restoredCP)
+	r.reconcileNow(t)
 	consistently(t, func() error {
 		err := k8s.Get(t.Context(), client.ObjectKey{Namespace: r.ns, Name: restoredCP + "-etcd"}, &druidv1alpha1.Etcd{})
 		if err == nil {
@@ -581,7 +599,7 @@ func TestARestoreCopiesChecksCleansUpAndSnapshots(t *testing.T) {
 		return nil
 	})
 	completed, looks := restored.Status.Restore, r.etcd.dials.Load()
-	reconcileNow(t, r.ns, restoredCP)
+	r.reconcileNow(t)
 	touch(t, r.ns, restoredCP)
 	consistently(t, func() error {
 		if recorded, n := r.controlPlane(t).Status.Restore, r.etcd.dials.Load(); !reflect.DeepEqual(recorded, completed) || n != looks {
@@ -849,7 +867,7 @@ func TestARestoreFromACopyWithoutItsSealCleansUpNothing(t *testing.T) {
 			waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoreFailed, fmt.Sprintf(
 				"the restored etcd lacks /lodia.io/backups/%s, the seal of Backup a-1: the copy is not that Backup's; nothing was cleaned up and no API server starts; delete this ControlPlane and restore another Backup",
 				r.backup.UID))
-			reconcileNow(t, r.ns, restoredCP)
+			r.reconcileNow(t)
 			consistently(t, func() error {
 				if r.marker(t) != 0 || r.opsTask(t) != nil {
 					return errors.New("a restore without its seal went on")
@@ -1111,7 +1129,7 @@ func TestARestoreSurvivesAFailureAtEachStep(t *testing.T) {
 		t.Helper()
 		r.etcd.put(t, "/registry/minions/b-node")
 		r.complete(t, marker)
-		reconcileNow(t, r.ns, restoredCP)
+		r.reconcileNow(t)
 		consistently(t, func() error {
 			if r.marker(t) != marker {
 				return fmt.Errorf("the marker moved from %d to %d", marker, r.marker(t))
@@ -1238,7 +1256,7 @@ func TestARestoreSurvivesAFailureAtEachStep(t *testing.T) {
 		if got := r.cleanedUp(t); got != marker {
 			t.Fatalf("the marker moved from %d to %d", marker, got)
 		}
-		reconcileNow(t, r.ns, restoredCP)
+		r.reconcileNow(t)
 		consistently(t, func() error {
 			if again := r.opsTask(t); again == nil || again.UID != ops.UID {
 				return errors.New("the EtcdOpsTask was not found by its name")
@@ -1612,7 +1630,7 @@ func TestACompletedRestoreComesBackOverItsClaimsWithTheirMembers(t *testing.T) {
 			if again.Spec.Replicas != 3 {
 				t.Fatalf("the Etcd created again over the claims of members %v asks for %d members, want 3", c.ordinals, again.Spec.Replicas)
 			}
-			reconcileNow(t, r.ns, restoredCP)
+			r.reconcileNow(t)
 			consistently(t, func() error {
 				if n := getEtcd(t, r.ns, restoredCP).Spec.Replicas; n != 3 {
 					return fmt.Errorf("the Etcd over the claims of members %v asks for %d members, want 3", c.ordinals, n)
@@ -1742,7 +1760,7 @@ func TestARestoreReadThatFailsIsNoAnswer(t *testing.T) {
 			r.etcd.refusedGet.Store(c.key(t, r))
 			r.copied(t)
 			waitCondition(t, r.ns, restoredCP, metav1.ConditionFalse, lodiav1alpha1.ReasonRestoring, "waiting for etcd of b to answer")
-			reconcileNow(t, r.ns, restoredCP)
+			r.reconcileNow(t)
 			consistently(t, func() error {
 				if r.marker(t) != 0 {
 					return errors.New("cleaned up while a read failed")
