@@ -47,6 +47,7 @@ import (
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/etcddruid/druidtest"
+	"go.lodia.io/lodia/internal/metrics"
 	"go.lodia.io/lodia/internal/operator"
 	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/testenv"
@@ -142,11 +143,11 @@ func (r readsJobsIn) List(ctx context.Context, list client.ObjectList, opts ...c
 	return r.Reader.List(ctx, list, opts...)
 }
 
-func (s *source) sampled(key types.NamespacedName, uid types.UID) (datastore.EtcdSample, bool) {
+func (s *source) sampled(key types.NamespacedName, uid types.UID) (metrics.EtcdSample, bool) {
 	if key != (types.NamespacedName{Namespace: s.ns, Name: sourceName}) || uid != s.uid {
-		return datastore.EtcdSample{}, false
+		return metrics.EtcdSample{}, false
 	}
-	return datastore.EtcdSample{DBSize: new(int64(50 << 20))}, true
+	return metrics.EtcdSample{DBSize: new(int64(50 << 20))}, true
 }
 
 func (s *source) dial(context.Context, *etcddruid.Store) (*clientv3.Client, error) {

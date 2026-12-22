@@ -18,7 +18,6 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
-	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/versions"
 )
@@ -133,6 +132,14 @@ func NewProbeFailures() *prometheus.CounterVec {
 	return failures
 }
 
+type EtcdSample struct {
+	// HasLeader says whether a quorum of the voting members names one leader.
+	HasLeader bool
+	// DBSize is the largest among the members, the size that etcd holds against its quota.
+	DBSize *int64
+	Alarms []string
+}
+
 // Collector keeps no state, since scrapes may run at once.
 type Collector struct {
 	// Reader is the manager's cache.
@@ -142,7 +149,7 @@ type Collector struct {
 	Revision                 string
 	MaxConcurrentRollouts    int
 	NodeLeaseFailureFraction int
-	EtcdSample               func(types.NamespacedName, types.UID) (datastore.EtcdSample, bool)
+	EtcdSample               func(types.NamespacedName, types.UID) (EtcdSample, bool)
 	NodeCounts               func(types.NamespacedName, types.UID) (silent, counted int, ok bool)
 	CacheBehind              func() time.Duration
 	// No registry holds these two, or the standby would serve them, too.

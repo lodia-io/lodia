@@ -38,6 +38,7 @@ import (
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/metrics"
 	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/wake"
@@ -86,7 +87,7 @@ type BackupRehearsalReconciler struct {
 	Places        *rehearsal.Places
 	OperatorImage string
 	// Sample gives the size of the database that a rehearsal restores, if the etcd was sampled.
-	Sample func(key types.NamespacedName, uid types.UID) (EtcdSample, bool)
+	Sample func(key types.NamespacedName, uid types.UID) (metrics.EtcdSample, bool)
 }
 
 func (r *BackupRehearsalReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {

@@ -39,6 +39,7 @@ import (
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/etcddruid"
+	"go.lodia.io/lodia/internal/metrics"
 	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/restore"
 	"go.lodia.io/lodia/internal/statuswrite"
@@ -69,7 +70,7 @@ type BackupReconciler struct {
 	Places        *rehearsal.Places
 	OperatorImage string
 	// Sample is the etcd sampler's, by which a rehearsal asks for the node's disk.
-	Sample func(types.NamespacedName, types.UID) (EtcdSample, bool)
+	Sample func(types.NamespacedName, types.UID) (metrics.EtcdSample, bool)
 }
 
 func (r *BackupReconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {

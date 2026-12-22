@@ -27,7 +27,6 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
-	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/controller/health"
 	"go.lodia.io/lodia/internal/metrics"
 	"go.lodia.io/lodia/internal/operator"
@@ -487,8 +486,8 @@ func TestCollectionsDuringPassesShareNothingUnlocked(t *testing.T) {
 	close(elected)
 	reader := fake.NewClientBuilder().WithScheme(operator.Scheme()).WithObjects(h.cp).Build()
 	collector := &metrics.Collector{Reader: reader, Elected: elected, MaxConcurrentRollouts: 1, NodeCounts: h.r.Counts, SampleLag: lag, ProbeFailures: metrics.NewProbeFailures(),
-		EtcdSample: func(types.NamespacedName, types.UID) (datastore.EtcdSample, bool) {
-			return datastore.EtcdSample{}, false
+		EtcdSample: func(types.NamespacedName, types.UID) (metrics.EtcdSample, bool) {
+			return metrics.EtcdSample{}, false
 		},
 		CacheBehind: func() time.Duration { return 0 }}
 	stop := make(chan struct{})

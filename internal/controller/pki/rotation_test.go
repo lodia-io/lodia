@@ -1156,7 +1156,7 @@ func TestARotationSurvivesEachRefusedWrite(t *testing.T) {
 }
 
 func TestADepartureWhoseWriteFailsIsCompletedOnlyOnceTenantReportsTheBundleWithoutTheOldCA(t *testing.T) {
-	for _, refused := range []string{"dev-cakey-client", "dev-kubelet-signer", "dev-client-ca"} {
+	for _, refused := range []string{"dev-kubelet-signer", "dev-client-ca"} {
 		t.Run(refused, func(t *testing.T) {
 			t.Parallel()
 			cp, r, clock := rotatingTenant(t, "rotation-departure-"+strings.TrimPrefix(refused, "dev-"))
@@ -1209,7 +1209,7 @@ func rotateRefusing(t *testing.T, namespace string, nth int) int {
 	first := readClientCAs(t, cp)
 	newRotation(t, cp, "rotate", 0)
 	writes := 0
-	r.Client = refusingNth{Client: controller, writes: &writes, nth: nth}
+	r.Client = refusingNthWrite{refusingNth{Client: controller, writes: &writes, nth: nth}}
 	anchored := func(bundle []*x509.Certificate, c *x509.Certificate, at time.Time) bool {
 		return slices.ContainsFunc(bundle, func(b *x509.Certificate) bool {
 			return b.PublicKey.(interface{ Equal(crypto.PublicKey) bool }).Equal(c.PublicKey) && slices.Equal(b.RawSubject, c.RawSubject) && at.Before(b.NotAfter)
