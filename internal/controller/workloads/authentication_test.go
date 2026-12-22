@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -393,6 +394,32 @@ func TestAHeldPassValidatesTheFieldWithWhatTheFileItKeepsServes(t *testing.T) {
 			}
 			expectAReplicaLoads(t, cp)
 		})
+	}
+}
+
+func TestAPassThatCannotReadTheStoredFileStillWritesItsStatusBesideAVersionOutsideTheTable(t *testing.T) {
+	cp := running(t)
+	taken := get(t, cp).Generation
+	pause(t, cp)
+	update(t, cp, withJWT(oidc("user.nope == 'x'")))
+	b := operatorAt(unpaused(func(_ client.ObjectKey, obj client.Object) {
+		if cached, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
+			cached.Status.Components.APIServer.Version = "v1.33.2"
+		}
+	}), revision)
+	b.Reader = interceptor.NewClient(k8s, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if key.Name == cp.Name+"-authentication-config" {
+				return apierrors.NewServiceUnavailable("injected")
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	if err := heldPass(t, buildertest.Drive(b), cp); !apierrors.IsServiceUnavailable(err) {
+		t.Errorf("the pass returned %v, want the injected error", err)
+	}
+	if err := expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonAuthenticationInvalid, allReady+nopeRefusal); err != nil {
+		t.Error(err)
 	}
 }
 

@@ -34,20 +34,21 @@ import (
 )
 
 // gateway returns the refusals of its writes, too.
+// Where a read fails it finds nothing, and RoutesReady stays as it is.
 func (p *Parts) gateway(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, out *Exposed) error {
-	out.routes = &finding{conditionType: lodiav1alpha1.ConditionRoutesReady, found: statuswrite.Found{Behind: p.Held(cp)}}
 	var known *lodiav1alpha1.EndpointStatus
 	if cp.Status.Endpoint != (lodiav1alpha1.EndpointStatus{}) {
 		known = &cp.Status.Endpoint
 	}
 	gw, listener, problem, err := p.listener(ctx, cp, known)
 	if err != nil {
-		out.routes.found.Behind = true
 		return err
 	}
+	routed := &finding{conditionType: lodiav1alpha1.ConditionRoutesReady, found: statuswrite.Found{Counted: problem, Behind: p.Held(cp)}}
 	if problem != nil {
-		out.Again = time.Minute
-		out.routes.found.Counted = problem
+		out.routes, out.Again = routed, time.Minute
+		// No route is rendered for such a listener, so nothing stands against one any more.
+		writes.Whole(routed.conditionType)
 		if known == nil {
 			ref := cp.Spec.Endpoint.Gateway.ParentRef
 			out.awaited = new(newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint,
@@ -59,8 +60,13 @@ func (p *Parts) gateway(ctx context.Context, cp *lodiav1alpha1.ControlPlane, wri
 	if known == nil {
 		out.endpoint = gatewayEndpoint(cp, listener.Port)
 	}
-	refusals, failed := p.attach(ctx, cp, writes, gw, listener.Port, out)
-	out.routes.found.Behind = out.routes.found.Behind || failed != nil
+	owners, err := p.owners(ctx, cp)
+	if err != nil {
+		return err
+	}
+	out.routes = routed
+	refusals, failed := p.attach(ctx, cp, writes, gw, listener.Port, owners, out)
+	routed.found.Behind = routed.found.Behind || failed != nil
 	return errors.Join(refusals, failed)
 }
 
@@ -143,7 +149,7 @@ func notServing(reason, message string) *metav1.Condition {
 
 // attach takes all three routes away while another ControlPlane owns one of the hostnames
 // (docs/decisions/api-exposure.md).
-func (p *Parts) attach(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, gw *gatewayv1.Gateway, port int32, out *Exposed) (refusals, failed error) {
+func (p *Parts) attach(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, gw *gatewayv1.Gateway, port int32, owners map[string]*lodiav1alpha1.ControlPlane, out *Exposed) (refusals, failed error) {
 	routed := out.routes
 	// Nothing tells when another owner lets go, and a Gateway that takes a route again says so in an event.
 	defer func() {
@@ -151,10 +157,6 @@ func (p *Parts) attach(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 			out.Again = time.Minute
 		}
 	}()
-	owners, err := p.owners(ctx, cp)
-	if err != nil {
-		return nil, err
-	}
 	if len(owners) > 0 {
 		for _, route := range routes(cp) {
 			failed = errors.Join(failed, writes.Delete(ctx, route))

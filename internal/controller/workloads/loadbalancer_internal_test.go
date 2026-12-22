@@ -5,17 +5,23 @@ package workloads
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/objectwrite"
 )
 
 func balancerPlane(host lodiav1alpha1.EndpointHost, published string, serviceCIDR lodiav1alpha1.CIDR) *lodiav1alpha1.ControlPlane {
@@ -290,5 +296,31 @@ func TestANodePortHostIsOfTheFamilyOfTheFirstServiceRange(t *testing.T) {
 	only6 := &Parts{Reader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(node("c", true, internal("2001:db8::c"))).Build()}
 	if got, err := only6.nodeAddress(context.Background(), "", false); err != nil || got != "" {
 		t.Errorf("an IPv4 tenant beside IPv6 nodes alone gets %q, %v", got, err)
+	}
+}
+
+func TestAServiceOfNobodysWhoseAdoptionIsRefusedIsNotThere(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	cp := balancerPlane("", "", "10.96.0.0/16")
+	cp.Namespace, cp.UID = "team-a", "dev-uid"
+	api, konnectivity := ingresses("203.0.113.10"), konnectivityIngresses("203.0.113.11")
+	api.Namespace, konnectivity.Namespace = cp.Namespace, cp.Namespace
+	c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme).WithObjects(api, konnectivity).Build(), interceptor.Funcs{
+		Apply: func(context.Context, client.WithWatch, runtime.ApplyConfiguration, ...client.ApplyOption) error {
+			return apierrors.NewForbidden(corev1.Resource("services"), "", errors.New("denied by a policy"))
+		},
+	})
+	writes := (objectwrite.Writer{Client: c, Memory: &objectwrite.Memory{}}).Pass(cp, false)
+	next := cp.DeepCopy()
+	(&Parts{Client: c}).Expose(t.Context(), cp, writes, &Memory{}).Lay(next, writes)
+	if next.Status.Endpoint != (lodiav1alpha1.EndpointStatus{}) {
+		t.Errorf("status.endpoint is %+v by the address of a Service that is not this ControlPlane's", next.Status.Endpoint)
+	}
+	const refused = "the API server refuses Service dev-konnectivity, Service dev-kube-apiserver; the reason is in Lodia's log"
+	if ready := meta.FindStatusCondition(next.Status.Conditions, lodiav1alpha1.ConditionLoadBalancerReady); ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != lodiav1alpha1.ReasonRefused || ready.Message != refused {
+		t.Errorf("LoadBalancerReady is %+v, want False Refused %q", ready, refused)
 	}
 }

@@ -218,7 +218,9 @@ func (p *Parts) Expose(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	stored := true
 	results := writes.Apply(ctx, out.tries...)
 	for i, result := range results {
-		if result.Stored == nil {
+		// Not there either is one that nobody controls and whose adoption failed: its address would be published for good.
+		// A held pass sends nothing over such a one, and goes by it as it serves.
+		if result.Stored == nil || result.Err() != nil && !metav1.IsControlledBy(result.Stored, cp) {
 			stored = false
 			continue
 		}
@@ -259,9 +261,9 @@ type Deployed struct {
 	Again time.Duration
 
 	generation int64
-	apiServer  finding
 	// known says that the part got to what follows.
 	known      bool
+	apiServer  finding
 	rollouts   map[string]Rollout
 	components *lodiav1alpha1.ComponentsStatus
 	issuers    []lodiav1alpha1.ServiceAccountIssuer
@@ -275,11 +277,12 @@ func (d *Deployed) Rollouts(before map[string]Rollout) map[string]Rollout {
 	return before
 }
 
-// Lay puts what was found over next, a copy of the ControlPlane.
+// Lay puts what was found over next, a copy of the ControlPlane, and nothing where the part failed too soon to look.
 func (d *Deployed) Lay(next *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass) {
-	if d.known {
-		next.Status.Components, next.Status.ServiceAccount.Issuers = d.components, d.issuers
+	if !d.known {
+		return
 	}
+	next.Status.Components, next.Status.ServiceAccount.Issuers = d.components, d.issuers
 	d.apiServer.report(next, d.generation, writes)
 }
 
@@ -419,7 +422,6 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	found, held := &out.apiServer.found, p.Held(cp)
 	in, err := p.read(ctx, cp, time.Now())
 	if err != nil {
-		found.Behind = true
 		return nil, err
 	}
 	// Decided before anything that can wait, since a wait reports them, too.
@@ -432,7 +434,7 @@ func (p *Parts) deploy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writ
 	rendered := filesErr == nil && exposed.endpoint != nil && in.target == "" && len(cp.Status.Datastore.EtcdServers) > 0 && len(in.unhashed) == 0
 	policies := objects(networkPolicies(cp, p.Network))
 	config := files.written
-	if in.report != "" {
+	if in.report != "" && filesErr == nil {
 		config, err = withoutStoredSchedulerFile(ctx, cp, writes, config)
 	}
 	rest := objects(config)

@@ -7,11 +7,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -199,6 +203,84 @@ func TestAWriteWaitsForTheGatewaysFenceUntilThePasssDeadline(t *testing.T) {
 	}
 	if other := p.fence(types.NamespacedName{Namespace: "gateways", Name: "private"}); other == held {
 		t.Error("two Gateways share a fence")
+	}
+}
+
+func TestAPartThatCannotReadLeavesItsConditionUnderARefusalOfAnEarlierPass(t *testing.T) {
+	cp := ranked("t", "dev", 0, "shared", "api.x", "konnectivity.x", "tunnel.x")
+	for _, conditionType := range []string{lodiav1alpha1.ConditionRoutesReady, lodiav1alpha1.ConditionAPIServerReady} {
+		cp.Status.Conditions = append(cp.Status.Conditions, metav1.Condition{Type: conditionType, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonRefused, Message: "it serves; a refusal"})
+	}
+	gw := &gatewayv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "gateways", Name: "shared"},
+		Spec: gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{
+			{Name: "tls", Port: 443, Protocol: gatewayv1.TLSProtocolType, TLS: &gatewayv1.ListenerTLSConfig{Mode: new(gatewayv1.TLSModePassthrough)}},
+		}},
+	}
+	type laid interface {
+		Lay(*lodiav1alpha1.ControlPlane, *objectwrite.Pass)
+	}
+	routed := func(p *Parts, writes *objectwrite.Pass) (laid, error) {
+		out := &Exposed{}
+		return out, p.gateway(t.Context(), cp, writes, out)
+	}
+	deployed := func(p *Parts, writes *objectwrite.Pass) (laid, error) {
+		out := p.Deploy(t.Context(), cp, writes, &Memory{}, &Exposed{})
+		return out, out.Err
+	}
+	unread := errors.New("injected: no read")
+	for _, c := range []struct {
+		name    string
+		of      runtime.Object
+		part    func(*Parts, *objectwrite.Pass) (laid, error)
+		refused objectwrite.Object
+	}{
+		{"the Gateway", &gatewayv1.Gateway{}, routed, objectwrite.Object{Render: routes(cp)[0], Condition: lodiav1alpha1.ConditionRoutesReady}},
+		{"the ControlPlanes that share it", &lodiav1alpha1.ControlPlaneList{}, routed, objectwrite.Object{Render: routes(cp)[0], Condition: lodiav1alpha1.ConditionRoutesReady}},
+		{"a Deployment", &appsv1.Deployment{}, deployed, objectwrite.Object{Render: service(cp), Condition: lodiav1alpha1.ConditionAPIServerReady}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fails := func(obj runtime.Object) bool { return reflect.TypeOf(obj) == reflect.TypeOf(c.of) }
+			reader := interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(gw).Build(), interceptor.Funcs{
+				Get: func(ctx context.Context, w client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if fails(obj) {
+						return unread
+					}
+					return w.Get(ctx, key, obj, opts...)
+				},
+				List: func(ctx context.Context, w client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if fails(list) {
+						return unread
+					}
+					return w.List(ctx, list, opts...)
+				},
+			})
+			writes := (objectwrite.Writer{Client: reader, Memory: &objectwrite.Memory{}}).Pass(cp, false)
+			writes.Judge(c.refused, objectwrite.Result{Name: "an object", Refused: errors.New("denied by a policy")})
+			found, err := c.part(&Parts{Client: reader, GatewayAPI: true}, writes)
+			if !errors.Is(err, unread) {
+				t.Fatalf("the part returned %v, want the read's error", err)
+			}
+			next := cp.DeepCopy()
+			found.Lay(next, writes)
+			if !equality.Semantic.DeepEqual(next.Status.Conditions, cp.Status.Conditions) {
+				t.Errorf("the conditions are\n%+v, want them left at\n%+v", next.Status.Conditions, cp.Status.Conditions)
+			}
+		})
+	}
+}
+
+func TestANewLeaderSaysWhyTheListenerTakesNoRouteOverARefusalOnRecord(t *testing.T) {
+	cp := ranked("t", "dev", 0, "shared", "api.x", "konnectivity.x", "tunnel.x")
+	cp.Status.Conditions = []metav1.Condition{{Type: lodiav1alpha1.ConditionRoutesReady, Status: metav1.ConditionFalse, Reason: lodiav1alpha1.ReasonRefused, Message: "the API server refuses TLSRoute dev-tunnel"}}
+	writes := (objectwrite.Writer{Memory: &objectwrite.Memory{}}).Pass(cp, false)
+	out := &Exposed{}
+	if err := (&Parts{}).gateway(t.Context(), cp, writes, out); err != nil {
+		t.Fatal(err)
+	}
+	out.Lay(cp, writes)
+	if c := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionRoutesReady); c.Reason != lodiav1alpha1.ReasonGatewayUnsupported {
+		t.Errorf("RoutesReady is %+v, want GatewayUnsupported", c)
 	}
 }
 

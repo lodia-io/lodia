@@ -826,6 +826,37 @@ func TestARefusalStandsUntilItsObjectIsAnsweredOtherwiseOrRenderedNoMore(t *test
 	expect(t, "once the tenant is forgotten there is", standing(pass, condition), []string{"complete: false"})
 }
 
+func TestADeploymentThatIsLeftOutWaitsForNoVerdictOfItsOwnAndLosesNone(t *testing.T) {
+	const (
+		condition = lodiav1alpha1.ConditionAPIServerReady
+		theirs    = "Refused: the API server refuses ConfigMap file; the reason is in Lodia's log"
+		its       = "Refused: the API server refuses Deployment main; the reason is in Lodia's log"
+		both      = "Refused: the API server refuses ConfigMap file, Deployment main; the reason is in Lodia's log"
+	)
+	cp := controlPlane(t)
+	c := started()
+	for _, row := range []struct {
+		name  string
+		text  string
+		on    map[string]error
+		wants []string
+	}{
+		{"a ConfigMap whose write got no answer", "a", map[string]error{"ConfigMap file": starting}, []string{"complete: false"}},
+		{"a refused ConfigMap", "a", map[string]error{"ConfigMap file": denied}, []string{"complete: true", theirs}},
+		{"a Deployment that is refused itself", "a", map[string]error{"Deployment main": denied}, []string{"complete: true", its}},
+		{"a ConfigMap that is refused after it", "b", map[string]error{"ConfigMap file": denied}, []string{"complete: true", both}},
+	} {
+		clear(c.on)
+		for what, answer := range row.on {
+			c.on[what] = func() error { return answer }
+		}
+		ctx, pass := c.pass(t, cp, false)
+		pass.Apply(ctx, judged(condition, file(cp, "file", row.text), deployment(cp, "main", "file"))...)
+		pass.Whole(condition)
+		expect(t, "over "+row.name+" there is", standing(pass, condition), row.wants)
+	}
+}
+
 func TestAHeldPassJudgesOnlyWhatItSendsOrTries(t *testing.T) {
 	const condition = lodiav1alpha1.ConditionAPIServerReady
 	cp := controlPlane(t)

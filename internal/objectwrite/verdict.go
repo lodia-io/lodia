@@ -30,21 +30,33 @@ type verdict struct {
 
 // judge leaves the verdict of an earlier pass where this one got no answer.
 func (p *Pass) judge(o Object, result Result) {
-	id, v := objectOf(o.Render), verdict{name: result.Name}
+	v := verdict{name: result.Name}
+	last, judged := p.remembered(objectOf(o.Render))
 	switch {
 	case result.Owner != nil:
 		v.reason, v.why = lodiav1alpha1.ReasonObjectsControlledElsewhere, keptBy(result)
 	case result.Refused != nil:
 		v.reason = lodiav1alpha1.ReasonRefused
-	case result.Failed != nil || !result.Applied && p.remembered(id).reason != lodiav1alpha1.ReasonObjectsControlledElsewhere:
+	case result.Failed != nil:
+		return
+	case result.Applied || last.reason == lodiav1alpha1.ReasonObjectsControlledElsewhere:
+	// Nothing was asked about it, and the verdict on what keeps it out stands for both.
+	case result.LeftOut && !judged && slices.ContainsFunc(files(o.Render), p.stopped):
+	default:
 		return
 	}
 	p.remember(o, v)
 }
 
-func (p *Pass) remembered(id object) (v verdict) {
-	p.Memory.of(client.ObjectKeyFromObject(p.controlPlane), func(m *memory) { v = m.verdicts[id] })
-	return v
+func (p *Pass) remembered(id object) (v verdict, judged bool) {
+	p.Memory.of(client.ObjectKeyFromObject(p.controlPlane), func(m *memory) { v, judged = m.verdicts[id] })
+	return v, judged
+}
+
+// stopped says whether something stands against id.
+func (p *Pass) stopped(id object) bool {
+	v, _ := p.remembered(id)
+	return v.reason != ""
 }
 
 func (p *Pass) remember(o Object, v verdict) {
