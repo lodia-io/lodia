@@ -64,8 +64,11 @@ func TestHighAvailabilityRemovedAndRestored(t *testing.T) {
 				return shaped(ctx, k8s, key, 1, 1)
 			})
 			access := openTenant(ctx, t, k8s, key)
-			until(ctx, t, 2*time.Minute, "both Leases renewed since etcd's pod was created", func(ctx context.Context) error {
-				return leasesRenewed(ctx, k8s, access.client, key)
+			until(ctx, t, 2*time.Minute, "both Leases renewed since etcd's pod was created, and one of each, Ready", func(ctx context.Context) error {
+				if err := leasesRenewed(ctx, k8s, access.client, key); err != nil {
+					return err
+				}
+				return shaped(ctx, k8s, key, 1, 1)
 			})
 			stop()
 			explainEtcd(ctx, t, k8s, key, start)
