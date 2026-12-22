@@ -20,7 +20,7 @@ Decided 2026-11-18.
   The next pass is retry enough.
 - Health looks at every tenant every five seconds.
   For 1,000 tenants the operator read Secrets from the management API 833 times a second.
-  At rest only the Secret of each `ComponentCredential` is still read, every ten minutes.
+  At rest two Secrets are still read: that of each `ComponentCredential`, every ten minutes, and for each tenant the credentials of its class's bucket, every hour.
 
 ## Rejected
 
