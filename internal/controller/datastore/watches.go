@@ -6,12 +6,10 @@ package datastore
 import (
 	"context"
 
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -28,22 +26,6 @@ func (r *Part) Watch(b *builder.Builder) {
 		Watches(&lodiav1alpha1.DatastoreClass{}, handler.EnqueueRequestsFromMapFunc(r.controlPlanesOf)).
 		Watches(&lodiav1alpha1.Backup{}, handler.EnqueueRequestsFromMapFunc(restore.RestoresOf(r.Client))).
 		WatchesRawSource(source.Channel(r.Latches.told, &handler.EnqueueRequestForObject{}))
-}
-
-// named lets through one Secret of each ControlPlane.
-func named(secret lodiav1alpha1.Secret) predicate.Predicate {
-	return predicate.NewPredicateFuncs(func(obj client.Object) bool {
-		cp, ok := obj.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
-		return ok && obj.GetName() == secret.Name(cp)
-	})
-}
-
-func controlPlaneOf(_ context.Context, secret client.Object) []reconcile.Request {
-	name, ok := secret.GetLabels()[lodiav1alpha1.ControlPlaneLabel]
-	if !ok {
-		return nil
-	}
-	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: secret.GetNamespace(), Name: name}}}
 }
 
 // controlPlanesOf goes by the class of the spec, for an Etcd that is still to come, and by the one that an Etcd runs, whose edit is pending.
