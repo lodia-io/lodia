@@ -170,21 +170,21 @@ func (r *Part) look(ctx context.Context, reader client.Reader, cp *lodiav1alpha1
 }
 
 // Hold puts the part's finalizer on cp, and returns the copy that the pass goes on with.
+// One that is paused or being deleted by now gets none, and the pass goes by that.
 func (r *Part) Hold(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (*lodiav1alpha1.ControlPlane, error) {
 	if controllerutil.ContainsFinalizer(cp, lodiav1alpha1.DatastoreFinalizer) {
 		return cp, nil
 	}
-	return r.setFinalizer(ctx, cp, controllerutil.AddFinalizer)
+	return r.setFinalizer(ctx, cp, func(next *lodiav1alpha1.ControlPlane) {
+		if !ptr.Deref(next.Spec.Paused, false) && next.DeletionTimestamp.IsZero() {
+			controllerutil.AddFinalizer(next, lodiav1alpha1.DatastoreFinalizer)
+		}
+	})
 }
 
 // setFinalizer patches and never applies: an apply would create a ControlPlane that the cache still shows after its deletion.
-func (r *Part) setFinalizer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, set func(client.Object, string) bool) (*lodiav1alpha1.ControlPlane, error) {
-	patched := cp.DeepCopy()
-	set(patched, lodiav1alpha1.DatastoreFinalizer)
-	if err := r.Patch(ctx, patched, client.MergeFromWithOptions(cp, client.MergeFromWithOptimisticLock{}), client.FieldOwner(r.Manager)); err != nil {
-		return nil, consistency.Locked(err)
-	}
-	return patched, nil
+func (r *Part) setFinalizer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, set func(*lodiav1alpha1.ControlPlane)) (*lodiav1alpha1.ControlPlane, error) {
+	return statuswrite.Finalizers(ctx, statuswrite.Writer{Client: r.Client, Manager: r.Manager}, cp, set)
 }
 
 // Built is what the part leaves.
@@ -328,7 +328,7 @@ func (r *Part) Build(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes
 	}
 	if p.etcd != nil {
 		out.found.Counted = new(p.check.reported(cp, p.etcd.Readiness(p.rollout, missingSecrets(p.etcd, p.secrets))))
-		out.snapshots = new(snapshotsStatus(cp, p.etcd))
+		out.snapshots = new(snapshotsStatus(p.etcd))
 		// A record under one of the first two reasons can name the missing credentials in its message alone.
 		if !p.looked {
 			out.found.Untold = []string{lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere, lodiav1alpha1.ReasonSecretNotFound}
@@ -1010,11 +1010,7 @@ func datastoreStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, roll
 	return status
 }
 
-func snapshotsStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store) lodiav1alpha1.SnapshotLocation {
-	// The deletion needs it once the Etcd is gone, and a restore records it before there is one.
-	if etcd == nil {
-		return cp.Status.Snapshots
-	}
+func snapshotsStatus(etcd *etcddruid.Store) lodiav1alpha1.SnapshotLocation {
 	if location, _ := snapshots(etcd); location != nil {
 		return *location
 	}
@@ -1022,9 +1018,6 @@ func snapshotsStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store) lodi
 }
 
 func snapshots(etcd *etcddruid.Store) (*lodiav1alpha1.SnapshotLocation, string) {
-	if etcd == nil {
-		return nil, ""
-	}
 	location := etcd.Snapshots()
 	if location == nil {
 		return nil, ""

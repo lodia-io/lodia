@@ -594,7 +594,7 @@ type countedPasses struct {
 }
 
 func (c countedPasses) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if _, ok := obj.(*lodiav1alpha1.ComponentCredential); ok {
+	if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
 		c.passes.Add(1)
 	}
 	return c.Client.Get(ctx, key, obj, opts...)

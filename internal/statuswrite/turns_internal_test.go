@@ -14,10 +14,11 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 )
@@ -31,12 +32,17 @@ func serving(t *testing.T, patch patching, names ...string) (client.WithWatch, [
 		t.Fatal(err)
 	}
 	server := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&lodiav1alpha1.ControlPlane{}).
-		WithInterceptorFuncs(interceptor.Funcs{SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
-			return patch(ctx, func() error { return c.SubResource(subResource).Patch(ctx, obj, p, opts...) })
-		}}).Build()
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, p client.Patch, opts ...client.SubResourcePatchOption) error {
+				return patch(ctx, func() error { return c.SubResource(subResource).Patch(ctx, obj, p, opts...) })
+			},
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
+				return patch(ctx, func() error { return c.Patch(ctx, obj, p, opts...) })
+			},
+		}).Build()
 	objects := make([]*lodiav1alpha1.ControlPlane, len(names))
 	for i, name := range names {
-		objects[i] = &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: name, UID: types.UID(name)}}
+		objects[i] = &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: name, UID: uuid.NewUUID()}}
 		if err := server.Create(t.Context(), objects[i]); err != nil {
 			t.Fatal(err)
 		}
@@ -69,7 +75,15 @@ func TestTheWritersOfOneObjectTakeTurnsAndThoseOfAnotherDoNotWaitForThem(t *test
 			patches[err]++
 			return err
 		}, "dev", "other")
-		w := Writer{Client: server, Reader: server, Manager: "lodia/test"}
+		cache := interceptor.NewClient(server, interceptor.Funcs{Get: func(_ context.Context, _ client.WithWatch, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+			for _, first := range objects {
+				if client.ObjectKeyFromObject(first) == key {
+					first.DeepCopyInto(obj.(*lodiav1alpha1.ControlPlane))
+				}
+			}
+			return nil
+		}})
+		w := Writer{Client: cache, Manager: "lodia/test"}
 		wanted := []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ConditionAccessReady}
 		start := time.Now()
 		var writers sync.WaitGroup
@@ -80,6 +94,13 @@ func TestTheWritersOfOneObjectTakeTurnsAndThoseOfAnotherDoNotWaitForThem(t *test
 				}
 			})
 		}
+		writers.Go(func() {
+			if _, err := Finalizers(t.Context(), w, objects[0], func(next *lodiav1alpha1.ControlPlane) {
+				controllerutil.AddFinalizer(next, lodiav1alpha1.DatastoreFinalizer)
+			}); err != nil {
+				t.Errorf("the write of the finalizer returned %v", err)
+			}
+		})
 		synctest.Wait()
 		if _, err := Write(t.Context(), w, objects[1], reporting(lodiav1alpha1.ConditionAccessReady)); err != nil {
 			t.Error(err)
@@ -88,7 +109,7 @@ func TestTheWritersOfOneObjectTakeTurnsAndThoseOfAnotherDoNotWaitForThem(t *test
 			t.Errorf("the write of another object took %s, want the one second of its own patch", took)
 		}
 		writers.Wait()
-		if len(patches) != 1 || patches[nil] != len(wanted)+1 {
+		if len(patches) != 1 || patches[nil] != len(wanted)+2 {
 			t.Errorf("the patches ended with %v, want one for each write and none refused", patches)
 		}
 		got := &lodiav1alpha1.ControlPlane{}
@@ -99,6 +120,9 @@ func TestTheWritersOfOneObjectTakeTurnsAndThoseOfAnotherDoNotWaitForThem(t *test
 			if !meta.IsStatusConditionTrue(got.Status.Conditions, conditionType) {
 				t.Errorf("%s is lost: the status holds %+v", conditionType, got.Status.Conditions)
 			}
+		}
+		if !controllerutil.ContainsFinalizer(got, lodiav1alpha1.DatastoreFinalizer) {
+			t.Errorf("the finalizer is lost: the object holds %v", got.Finalizers)
 		}
 		nobodyWrites(t)
 	})

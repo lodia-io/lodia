@@ -19,7 +19,11 @@ import (
 
 const ofKonnectivity = "the load balancer of Service dev-konnectivity"
 
-func pausedFromTheStart(spec *lodiav1alpha1.ControlPlaneSpec) { spec.Paused = new(true) }
+func pausedFromTheStart(t *testing.T, change ...func(*lodiav1alpha1.ControlPlaneSpec)) *lodiav1alpha1.ControlPlane {
+	t.Helper()
+	object := metav1.ObjectMeta{Namespace: namespace(t), Finalizers: []string{lodiav1alpha1.DatastoreFinalizer}}
+	return createWith(t, object, loadBalancer(), append(change, func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.Paused = new(true) })...)
+}
 
 func konnectivityAt(host lodiav1alpha1.EndpointHost) func(*lodiav1alpha1.ControlPlaneSpec) {
 	return func(spec *lodiav1alpha1.ControlPlaneSpec) {
@@ -96,7 +100,7 @@ func TestKonnectivitysServiceIsRefusedAndHeldAsTheAPIServersIs(t *testing.T) {
 		{"both refused", []string{"dev-kube-apiserver", "dev-konnectivity"}, "the API server refuses Service dev-konnectivity, Service dev-kube-apiserver; the reason is in Lodia's log"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			cp := controlPlane(t, loadBalancer(), atLBAddress, konnectivityAt(lbAddress), pausedFromTheStart)
+			cp := pausedFromTheStart(t, atLBAddress, konnectivityAt(lbAddress))
 			r := operatorAt(refusingApplies(t, unpaused(), "Service", corev1.Resource("services"), c.services...), revision)
 			if err := heldPass(t, r, cp); !apistatus.Refused(err) {
 				t.Fatalf("a pass that refuses Services %v returned %v", c.services, err)
@@ -110,7 +114,7 @@ func TestKonnectivitysServiceIsRefusedAndHeldAsTheAPIServersIs(t *testing.T) {
 		})
 	}
 	t.Run("konnectivity's kept by another owner", func(t *testing.T) {
-		cp := controlPlane(t, loadBalancer(), atLBAddress, konnectivityAt(lbAddress), pausedFromTheStart)
+		cp := pausedFromTheStart(t, atLBAddress, konnectivityAt(lbAddress))
 		held := &corev1.Service{
 			ObjectMeta: metav1.ObjectMeta{Name: "dev-konnectivity", Namespace: cp.Namespace, OwnerReferences: []metav1.OwnerReference{foreignController()}},
 			Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "other", Port: 80}}},

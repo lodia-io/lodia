@@ -925,7 +925,7 @@ func previous(cp *lodiav1alpha1.ControlPlane, conditionType string) metav1.Condi
 
 // applyStatus takes nil for a condition that the pass did not look at, of which the generation alone moves on.
 func (r *Reconciler) applyStatus(ctx context.Context, stored *lodiav1alpha1.ControlPlane, reachable, leading *metav1.Condition) error {
-	w := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events}
+	w := statuswrite.Writer{Client: r.Client, Manager: FieldManager, Events: r.Events}
 	_, err := statuswrite.Write(ctx, w, stored, func(next *lodiav1alpha1.ControlPlane) {
 		for _, c := range []metav1.Condition{
 			ptr.Deref(reachable, previous(next, lodiav1alpha1.ConditionReachable)),

@@ -5,7 +5,7 @@ Decided 2026-12-22.
 ## Decision
 
 - **A pass over a `ControlPlane` begins once the cache holds everything that its controller has written or read live for that tenant.**
-  From then on the pass decides by the cache.
+  From then on the pass decides by the cache, but for [the builder's status](one-controller-builds-a-control-plane.md).
   Until then it is put off by 100 ms, and after ten seconds each try is an error that names the kind.
 - **The record is one version for each kind:** the highest seen past the cache, to which the kind's informer has to come.
   Versions of one resource compare from Kubernetes v1.35, the oldest management cluster that Lodia supports ([KEP-5504](https://github.com/kubernetes/enhancements/tree/3748c7b6ccfa4bc0e23fd5240897b7f2630a104e/keps/sig-api-machinery/5504-comparable-resource-version)).
@@ -28,7 +28,7 @@ Decided 2026-12-22.
 
 - An event of one object wakes a pass while the watch of another is still behind.
   Such a pass would take back what the one before has written.
-- A live look at each object costs a request for each, in every pass.
+- A live look costs a request for each object in every pass.
 - Kubernetes' own controllers of StatefulSets, DaemonSets, Jobs and ReplicaSets wait for their cache too ([KEP-5647](https://kep.k8s.io/5647)).
 - A field whose value another manager changes [leaves Lodia's entry](https://github.com/kubernetes-sigs/structured-merge-diff/blob/v6.4.2/merge/update.go#L131-L147), and an apply that changes something [moves its time](https://github.com/kubernetes/apimachinery/blob/v0.37.4/pkg/util/managedfields/internal/managedfieldsupdater.go#L75-L80).
   So the next pass writes over an edit by hand.
@@ -38,7 +38,7 @@ Decided 2026-12-22.
 - **controller-runtime's `EnableReadYourWritesConsistency`:** a write holds up only reads of the same representation ([consistency.go](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/client/consistency.go#L346-L382)).
   Lodia writes Secrets and ConfigMaps whole, and caches only their metadata.
   It knows neither a write without an answer nor the leader before.
-- **A live read of each `ControlPlane` in the first pass of each controller:** the lists are a few requests for each kind, not one for each tenant.
+- **A live read of each `ControlPlane` in the first pass of each controller:** the lists are a few requests a kind, not one a tenant.
 - **A wait for the version of the list itself:** a quiet kind comes to it only with its next event or bookmark.
 - **A memory by `resourceVersion`:** every write of a Deployment's status moves it.
 - **A clock:** it sends what stands already, and leaves an edit standing until it strikes.

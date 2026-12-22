@@ -674,40 +674,24 @@ func changes(d *Decision, cp *lodiav1alpha1.ControlPlane) bool {
 	return !equality.Semantic.DeepEqual(next, cp)
 }
 
-func TestAToldRestoreMovesAloneAndOnlyWhereTheTenantIsLedOn(t *testing.T) {
-	steady := world{spec: "v1.38.1", target: "v1.38.1", reports: at("v1.38.1")}
-	paused, deleting := steady, steady
-	paused.paused, deleting.deleting = true, true
+func TestAToldRestoreMovesAlone(t *testing.T) {
 	before := lodiav1alpha1.MemberRestoreStatus{Member: "dev-etcd-0", From: lodiav1alpha1.MemberRestoreFromSnapshots, DetectionTime: started, CompletionTime: &started}
 	told := lodiav1alpha1.MemberRestoreStatus{Member: "dev-etcd-1", From: lodiav1alpha1.MemberRestoreFromEmpty, DetectionTime: metav1.NewTime(present)}
-	for _, c := range []struct {
-		name  string
-		w     world
-		told  lodiav1alpha1.MemberRestoreStatus
-		want  lodiav1alpha1.MemberRestoreStatus
-		moves bool
-	}{
-		{"nothing new", steady, before, before, false},
-		{"told", steady, told, told, true},
-		{"told of a paused tenant", paused, told, before, false},
-		{"told of one that is deleted", deleting, told, before, false},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			f := c.w.facts()
-			f.told = before
-			adopt(f.cp, decide(f))
-			f.cp.Status.MemberRestore, f.told = before, c.told
-			d := decide(f)
-			if !equality.Semantic.DeepEqual(d.status.MemberRestore, c.want) || d.Moves(f.cp) != c.moves {
-				t.Errorf("the decision has memberRestore %+v and moves %t, want %+v and %t", d.status.MemberRestore, d.Moves(f.cp), c.want, c.moves)
-			}
-			d.status.MemberRestore = before
-			if d.Moves(f.cp) {
-				t.Errorf("it moves target %+v, maintenance %+v or kubernetes %+v, too", d.status.Target, d.status.Maintenance, d.status.Kubernetes)
-			}
-			f.cp.Status.MemberRestore = c.want
-			expectNoMoveAfter(t, f, decide(f))
-		})
+	f := world{spec: "v1.38.1", target: "v1.38.1", reports: at("v1.38.1")}.facts()
+	f.cp.Status.MemberRestore = before
+	adopt(f.cp, decide(f))
+	record := f.cp.DeepCopy()
+	if d := decide(f); d.Moves(record) {
+		t.Errorf("a decision over the record alone moves memberRestore %+v", d.status.MemberRestore)
+	}
+	f.cp.Status.MemberRestore = told
+	d := decide(f)
+	if !equality.Semantic.DeepEqual(d.status.MemberRestore, told) || !d.Moves(record) {
+		t.Errorf("the decision has memberRestore %+v and moves %t, want %+v and true", d.status.MemberRestore, d.Moves(record), told)
+	}
+	d.status.MemberRestore = before
+	if d.Moves(record) {
+		t.Errorf("it moves target %+v, maintenance %+v or kubernetes %+v, too", d.status.Target, d.status.Maintenance, d.status.Kubernetes)
 	}
 }
 

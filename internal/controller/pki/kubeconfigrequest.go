@@ -124,7 +124,7 @@ func (r *KubeconfigRequestReconciler) requestsOf(ctx context.Context, namespace,
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile answers a request once.
-// Its status write carries the resourceVersion that the pass read, so that a pass on a stale cache conflicts and issues no second certificate.
+// Its status write conflicts where what it would change has changed since the pass read it, so that a pass on a stale cache hands out no second certificate.
 func (r *KubeconfigRequestReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	defer consistency.ComeBack(&result, &err)
 	kr := &lodiav1alpha1.KubeconfigRequest{}

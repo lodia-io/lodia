@@ -24,6 +24,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/clock"
 	clocktesting "k8s.io/utils/clock/testing"
@@ -383,7 +384,7 @@ func TestAReadThatAnswersAgainNoLongerFailsAtTheDeadline(t *testing.T) {
 	if err := s.run(pass); !errors.Is(err, errBudget) {
 		t.Fatalf("the pass ends with %v, want errBudget", err)
 	}
-	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", UID: "cp-uid", Generation: 3}}
+	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", UID: uuid.NewUUID(), Generation: 3}}
 	pod := &corev1.Pod{ObjectMeta: objectMeta(cp, copyName(cp.Name)+"-expired")}
 	pod.UID = "copy-uid"
 	sc := scheme(t)
@@ -432,7 +433,7 @@ func TestTheSweepOfACopyThatIsGoneOrBeingDeletedIsDropped(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp := &lodiav1alpha1.ControlPlane{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", UID: "cp-uid", Generation: 3},
+				ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", UID: uuid.NewUUID(), Generation: 3},
 				Spec:       lodiav1alpha1.ControlPlaneSpec{Version: "v1.38.1"},
 				Status: lodiav1alpha1.ControlPlaneStatus{
 					Target:     &lodiav1alpha1.Target{Version: "v1.37.6"},
@@ -587,7 +588,7 @@ func TestACopyLeftBesideAPassedVerdictIsDeleted(t *testing.T) {
 		t.Fatal(err)
 	}
 	cp := &lodiav1alpha1.ControlPlane{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", UID: "cp-uid", Generation: 3},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "dev", UID: uuid.NewUUID(), Generation: 3},
 		Spec:       lodiav1alpha1.ControlPlaneSpec{Version: "v1.38.1"},
 		Status: lodiav1alpha1.ControlPlaneStatus{
 			Target:     &lodiav1alpha1.Target{Version: "v1.37.6"},

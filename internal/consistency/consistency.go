@@ -33,7 +33,7 @@ func (c conflict) Unwrap() error {
 	return c.error
 }
 
-// Locked marks the conflict of a write that was locked on the copy which decided it: another write came before.
+// Locked marks the conflict of a write under a lock: another write came before.
 // That is no failure, as ComeBack says, while the conflict of a server-side apply over a field is one.
 func Locked(err error) error {
 	if apierrors.IsConflict(err) {
