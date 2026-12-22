@@ -328,7 +328,7 @@ func (r *Part) Build(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes
 	}
 	if p.etcd != nil {
 		out.found.Counted = new(p.check.reported(cp, p.etcd.Readiness(p.rollout, missingSecrets(p.etcd, p.secrets))))
-		out.snapshots = new(snapshotsStatus(cp, p.etcd))
+		out.snapshots = new(snapshotsStatus(p.etcd))
 		// A record under one of the first two reasons can name the missing credentials in its message alone.
 		if !p.looked {
 			out.found.Untold = []string{lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere, lodiav1alpha1.ReasonSecretNotFound}
@@ -1010,11 +1010,7 @@ func datastoreStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, roll
 	return status
 }
 
-func snapshotsStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store) lodiav1alpha1.SnapshotLocation {
-	// The deletion needs it once the Etcd is gone, and a restore records it before there is one.
-	if etcd == nil {
-		return cp.Status.Snapshots
-	}
+func snapshotsStatus(etcd *etcddruid.Store) lodiav1alpha1.SnapshotLocation {
 	if location, _ := snapshots(etcd); location != nil {
 		return *location
 	}
@@ -1022,9 +1018,6 @@ func snapshotsStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store) lodi
 }
 
 func snapshots(etcd *etcddruid.Store) (*lodiav1alpha1.SnapshotLocation, string) {
-	if etcd == nil {
-		return nil, ""
-	}
 	location := etcd.Snapshots()
 	if location == nil {
 		return nil, ""

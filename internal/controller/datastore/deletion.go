@@ -62,7 +62,7 @@ func (r *Part) Finalize(ctx context.Context, cp *lodiav1alpha1.ControlPlane, wri
 		out.deletes(fmt.Sprintf("Etcd %s is not this ControlPlane's, so its store and the claims its StatefulSet uses are left alone", contract.EtcdName(cp.Name)))
 		out.Released, out.Err = r.release(ctx, cp)
 	case cp.Status.Snapshots != (lodiav1alpha1.SnapshotLocation{}):
-		r.clearSnapshots(ctx, cp, cp.Status.Snapshots, out)
+		r.clearSnapshots(ctx, cp, out)
 	default:
 		out.deletes("the Etcd is gone, and its claims go as the class says")
 		if out.Err = r.reclaimClaims(ctx, cp); out.Err == nil {
@@ -124,7 +124,7 @@ func refusedIn(err error) []string {
 // endEtcd deletes the Etcd once it is on record where its snapshots are, each of its claims has its label, and the API servers have ended.
 // They cannot without a member that is ready, so it waits for them only while there is one.
 func (r *Part) endEtcd(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, memory *Memory, apiServersEnded bool, out *Built) {
-	out.snapshots = new(snapshotsStatus(cp, etcd))
+	out.snapshots = new(snapshotsStatus(etcd))
 	// A claim that has no label yet can only be this Etcd's: VolumesExist kept that from being created while anything else stood there.
 	class, _ := etcd.Class()
 	_, unlabelled := r.labelClaims(ctx, cp, class)
@@ -151,21 +151,22 @@ func (r *Part) endEtcd(ctx context.Context, cp *lodiav1alpha1.ControlPlane, etcd
 }
 
 // clearSnapshots answers that there are none once they are gone, or stay.
-func (r *Part) clearSnapshots(ctx context.Context, cp *lodiav1alpha1.ControlPlane, snapshots lodiav1alpha1.SnapshotLocation, out *Built) {
-	decided, err := r.decide(ctx, cp, snapshots)
+func (r *Part) clearSnapshots(ctx context.Context, cp *lodiav1alpha1.ControlPlane, out *Built) {
+	decided, err := r.decide(ctx, cp)
 	if err != nil {
 		out.Err = err
 		return
 	}
+	at := where(cp.Status.Snapshots)
 	if decided.keep != "" {
-		logf.FromContext(ctx).Info("keeping the snapshots", "location", where(snapshots), "why", decided.keep)
-		out.deletes(fmt.Sprintf("its snapshots at %s stay, since %s; its claims go as the class says", where(snapshots), decided.keep))
+		logf.FromContext(ctx).Info("keeping the snapshots", "location", at, "why", decided.keep)
+		out.deletes(fmt.Sprintf("its snapshots at %s stay, since %s; its claims go as the class says", at, decided.keep))
 		out.snapshots = &lodiav1alpha1.SnapshotLocation{}
 		return
 	}
-	message, empty, again, err := r.deleteSnapshots(ctx, cp, snapshots, decided)
+	message, empty, again, err := r.deleteSnapshots(ctx, cp, decided)
 	if message == "" && len(refusedIn(err)) > 0 {
-		message = "its snapshots at " + where(snapshots) + " go, then its claims as the class says"
+		message = "its snapshots at " + at + " go, then its claims as the class says"
 	}
 	if message != "" {
 		out.deletes(message)
@@ -198,7 +199,8 @@ type decision struct {
 	namespaceUID types.UID
 }
 
-func (r *Part) decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane, location lodiav1alpha1.SnapshotLocation) (decision, error) {
+func (r *Part) decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (decision, error) {
+	location := cp.Status.Snapshots
 	if cp.Annotations[lodiav1alpha1.KeepSnapshotsAnnotation] == "true" {
 		return decision{keep: lodiav1alpha1.KeepSnapshotsAnnotation + ` is "true"`}, nil
 	}
@@ -235,7 +237,8 @@ func (r *Part) decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane, locat
 
 // deleteSnapshots makes one call to the store in a pass, and says when to come back until a call finds the prefix empty.
 // Its message is what the deletion waits for, and empty beside an error that tells nothing new.
-func (r *Part) deleteSnapshots(ctx context.Context, cp *lodiav1alpha1.ControlPlane, location lodiav1alpha1.SnapshotLocation, decided decision) (message string, empty bool, again time.Duration, err error) {
+func (r *Part) deleteSnapshots(ctx context.Context, cp *lodiav1alpha1.ControlPlane, decided decision) (message string, empty bool, again time.Duration, err error) {
+	location := cp.Status.Snapshots
 	at := where(location)
 	keep := fmt.Sprintf(`, or keep the snapshots with %s: "true"`, lodiav1alpha1.KeepSnapshotsAnnotation)
 	task := client.ObjectKey{Namespace: cp.Namespace, Name: restoreTaskPrefix + string(cp.UID)}
@@ -255,7 +258,7 @@ func (r *Part) deleteSnapshots(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		message := fmt.Sprintf("its snapshots at %s go once nothing writes there, and %s still may: a pod stuck terminating on a lost node goes with its forced deletion%s", at, strings.Join(waiting, ", "), keep)
 		return message, false, 10 * time.Second, nil
 	}
-	if err := r.refreshCopy(ctx, cp, decided.class, location, decided.namespaceUID); err != nil {
+	if err := r.refreshCopy(ctx, cp, decided.class, decided.namespaceUID); err != nil {
 		return "", false, 0, err
 	}
 	name := lodiav1alpha1.EtcdBackupSecret.Name(cp.Name)
@@ -289,10 +292,11 @@ func (r *Part) deleteSnapshots(ctx context.Context, cp *lodiav1alpha1.ControlPla
 // A person revokes the old ones once every sidecar has the new
 // (docs/install/backups.md),
 // and a deletion has no sidecar left.
-func (r *Part) refreshCopy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, location lodiav1alpha1.SnapshotLocation, namespaceUID types.UID) error {
+func (r *Part) refreshCopy(ctx context.Context, cp *lodiav1alpha1.ControlPlane, class *lodiav1alpha1.DatastoreClass, namespaceUID types.UID) error {
 	if class.Spec.Backup == (lodiav1alpha1.EtcdBackup{}) {
 		return nil
 	}
+	location := cp.Status.Snapshots
 	named := r.Druid.Location(cp, class.Spec.Backup, namespaceUID)
 	if named.DatastoreClassName = location.DatastoreClassName; named != location {
 		return nil
