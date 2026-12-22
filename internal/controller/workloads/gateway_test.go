@@ -580,8 +580,8 @@ func TestTwoConcurrentCreationsOfOneHostnameYieldOneRoute(t *testing.T) {
 func TestAfterALostWriteTheNextWriteOfItsHostnameFindsItOnTheAPIServer(t *testing.T) {
 	ns := namespace(t)
 	createGateway(t, ns)
-	a := createNamed(t, ns, "a", onGateway(ns, "lost"), pausedFromTheStart)
-	b := createNamed(t, ns, "b", onGateway(ns, "lost"), pausedFromTheStart)
+	a := createNamed(t, namespace(t), "a", onGateway(ns, "lost"), pausedFromTheStart)
+	b := createNamed(t, namespace(t), "b", onGateway(ns, "lost"), pausedFromTheStart)
 	leftAlone(t, a)
 	leftAlone(t, b)
 	expectAFenceOfItsOwn(t, "api.lost."+zone, "konnectivity.lost."+zone, "tunnel.lost."+zone)
@@ -601,26 +601,36 @@ func TestAfterALostWriteTheNextWriteOfItsHostnameFindsItOnTheAPIServer(t *testin
 	}})
 	r := operatorAt(cache, revision)
 	var lists atomic.Int32
-	r.Reader = countingLists(&lists)
+	r.Reader = interceptor.NewClient(k8s, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		if _, ok := list.(*gatewayv1.TLSRouteList); ok && lists.Add(1) == 1 {
+			return unanswered
+		}
+		return c.List(ctx, list, opts...)
+	}})
 	buildertest.Drive(r)
 	if err := heldPass(t, r, a); !errors.Is(err, unanswered) {
 		t.Fatalf("a pass whose route's write got no answer returned %v", err)
 	}
-	if tlsRouteOrNil(t, ns, "a-kube-apiserver") == nil || lists.Load() != 0 {
+	if tlsRouteOrNil(t, a.Namespace, "a-kube-apiserver") == nil || lists.Load() != 0 {
 		t.Fatalf("the write without an answer did not land, or its pass read the routes without the cache %d times", lists.Load())
 	}
+
+	if err := heldPass(t, r, b); !errors.Is(err, unanswered) || lists.Load() != 1 {
+		t.Errorf("a pass whose list of the routes without the cache failed returned %v after %d such lists, want its error after one", err, lists.Load())
+	}
+	expectNoRoutes(t, b)
 
 	passOf(t, r, b)
 	expectNoRoutes(t, b)
 	if err := expectRoutes(b, metav1.ConditionFalse, lodiav1alpha1.ReasonHostnameConflict); err != nil {
 		t.Error(err)
 	}
-	want := "hostname api.lost." + zone + " is held by TLSRoute " + ns + "/a-kube-apiserver on Gateway " + ns + "/shared, and gets a route here once that one is gone"
+	want := "hostname api.lost." + zone + " is held by TLSRoute " + a.Namespace + "/a-kube-apiserver on Gateway " + ns + "/shared, and gets a route here once that one is gone"
 	if c := routesReady(t, b); c == nil || !strings.HasPrefix(c.Message, want) {
 		t.Errorf("RoutesReady is %+v, want it to begin with %q", c, want)
 	}
-	if n := lists.Load(); n != 1 {
-		t.Errorf("the pass after the lost write read the routes without the cache %d times, want once, for that hostname alone", n)
+	if n := lists.Load(); n != 2 {
+		t.Errorf("two passes after the lost write read the routes without the cache %d times, want once each, for that hostname alone", n)
 	}
 }
 
