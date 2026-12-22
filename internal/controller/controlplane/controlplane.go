@@ -137,11 +137,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 }
 
 // pass decides, and where the decision moves nothing that the parts go by, has them act and decides again by what they found.
-// It ends with a write of the status, unless a read of the cache fails, or the object is gone by then or let go.
+// It ends with a write of the status.
+// It writes none where a read of the cache fails, a pause or a deletion has come or gone, or the object is gone by then or let go.
 func (r *Reconciler) pass(ctx context.Context, record *lodiav1alpha1.ControlPlane) (ctrl.Result, error) {
 	t := r.tenant(record)
 	paused, deleted := ptr.Deref(record.Spec.Paused, false), !record.DeletionTimestamp.IsZero()
-	seen := &seen{told: record.Status.MemberRestore}
+	seen := &seen{}
 	if !paused && !deleted {
 		var err error
 		if record, seen, err = r.look(ctx, record, t); err != nil {
@@ -149,11 +150,14 @@ func (r *Reconciler) pass(ctx context.Context, record *lodiav1alpha1.ControlPlan
 		}
 	}
 	d, err := r.Decider.Decide(ctx, record, seen.rollouts, seen.lay)
-	if d != nil && (paused || d.Moves(record)) {
-		d, err = r.Decider.Write(ctx, record, seen.rollouts, seen.lay)
+	ends := d == nil
+	if !ends && (paused || d.Moves(record)) {
+		read := record
+		record, d, err = r.Decider.Write(ctx, read, seen.rollouts, seen.lay)
+		// What moves by the look may have to wait after all, as for a slot that another tenant has taken since: that holds up no part.
+		ends = d == nil || paused || d.Moves(read)
 	}
-	// What moves by the look may have to wait after all, as for a slot that another tenant has taken since: that holds up no part.
-	if d == nil || paused || d.Moves(record) {
+	if ends {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	found := r.act(ctx, record, d, t, seen)
@@ -161,22 +165,24 @@ func (r *Reconciler) pass(ctx context.Context, record *lodiav1alpha1.ControlPlan
 	if found.datastore.Released {
 		return ctrl.Result{}, err
 	}
-	d, unwritten := r.Decider.Write(ctx, record, found.rollouts(seen.rollouts), found.lay)
+	_, d, unwritten := r.Decider.Write(ctx, record, found.rollouts(seen.rollouts), found.lay)
 	if err = errors.Join(err, client.IgnoreNotFound(unwritten)); err != nil || d == nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: consistency.Soonest(found.again, d.Again)}, nil
 }
 
-// seen is what a pass finds before its first decision, and for a tenant that is paused or deleted what is on record alone.
+// seen is what a pass finds before its first decision, and empty for a tenant that is paused or deleted, where nothing is looked at.
 type seen struct {
-	told     lodiav1alpha1.MemberRestoreStatus
+	told     *lodiav1alpha1.MemberRestoreStatus
 	etcd     *datastore.Look
 	rollouts map[string]workloads.Rollout
 }
 
 func (s *seen) lay(next *lodiav1alpha1.ControlPlane) {
-	next.Status.MemberRestore = s.told
+	if s.told != nil {
+		next.Status.MemberRestore = *s.told
+	}
 }
 
 // look returns the copy with the datastore's finalizer, which stands before anything is created.
@@ -187,7 +193,7 @@ func (r *Reconciler) look(ctx context.Context, record *lodiav1alpha1.ControlPlan
 	if err != nil {
 		return nil, nil, err
 	}
-	out := &seen{told: r.Datastore.Latches.Record(record)}
+	out := &seen{told: new(r.Datastore.Latches.Record(record))}
 	if out.etcd, err = r.Datastore.Look(ctx, record, &t.datastore); err != nil {
 		return nil, nil, err
 	}

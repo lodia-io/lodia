@@ -94,12 +94,13 @@ func (r *Decider) Decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane, ro
 	return r.decide(ctx, laid, rollouts, nil)
 }
 
-// Write decides so over the newest copy of cp, in the turn of its write, and returns the decision, nil if it came to none.
-// The conflict of its lock is for consistency.ComeBack.
-func (r *Decider) Write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rollouts map[string]workloads.Rollout, lay func(next *lodiav1alpha1.ControlPlane)) (*Decision, error) {
-	_, d, err := r.write(ctx, cp, rollouts, lay, nil)
+// Write decides so over the newest copy of cp, in the turn of its write, and returns the object as that left it.
+// There is no decision where its write fails, or where a pause or a deletion has come or gone since cp was read.
+// A conflict is for consistency.ComeBack.
+func (r *Decider) Write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rollouts map[string]workloads.Rollout, lay func(next *lodiav1alpha1.ControlPlane)) (*lodiav1alpha1.ControlPlane, *Decision, error) {
+	written, d, err := r.write(ctx, cp, rollouts, lay, nil)
 	if d == nil || !d.takesSlot {
-		return d, err
+		return written, d, err
 	}
 	// Counted again under the fence, so that two passes never take one slot, and before the turn, which keeps other writers waiting.
 	waiting, cancel := context.WithTimeout(ctx, countWithin)
@@ -115,17 +116,18 @@ func (r *Decider) Write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rol
 		}
 		fleet = readFleet(waiting, from)
 	}
-	written, d, err := r.write(ctx, cp, rollouts, lay, fleet)
-	if d != nil && d.takesSlot {
-		err = r.slots.Wrote(ctx, r.Client, written, err)
-	}
-	return d, err
+	return r.write(ctx, cp, rollouts, lay, fleet)
 }
 
 // write writes nothing where the decision takes a slot and fleet is nil.
-func (r *Decider) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rollouts map[string]workloads.Rollout, lay func(next *lodiav1alpha1.ControlPlane), fleet *reading) (written *lodiav1alpha1.ControlPlane, d *Decision, err error) {
+func (r *Decider) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rollouts map[string]workloads.Rollout, lay func(next *lodiav1alpha1.ControlPlane), fleet *reading) (*lodiav1alpha1.ControlPlane, *Decision, error) {
+	var d *Decision
 	var unread error
-	written, err = statuswrite.Write(ctx, statuswrite.Writer{Client: r.Client, Manager: r.Manager, Events: r.Events}, cp, func(next *lodiav1alpha1.ControlPlane) {
+	written, err := statuswrite.Write(ctx, statuswrite.Writer{Client: r.Client, Manager: r.Manager, Events: r.Events}, cp, func(next *lodiav1alpha1.ControlPlane) {
+		// The event of either brings the pass that goes by it from its start.
+		if ptr.Deref(next.Spec.Paused, false) != ptr.Deref(cp.Spec.Paused, false) || next.DeletionTimestamp.IsZero() != cp.DeletionTimestamp.IsZero() {
+			return
+		}
 		laid := next.DeepCopy()
 		lay(laid)
 		if d, unread = r.decide(ctx, laid, rollouts, fleet); d == nil || d.takesSlot && fleet == nil {
@@ -134,6 +136,12 @@ func (r *Decider) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rol
 		d.set(laid)
 		*next = *laid
 	})
+	if d != nil && d.takesSlot && fleet != nil {
+		err = r.slots.Wrote(ctx, r.Client, written, err)
+	}
+	if err != nil {
+		d = nil
+	}
 	return written, d, errors.Join(unread, err)
 }
 

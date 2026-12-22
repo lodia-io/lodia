@@ -43,7 +43,7 @@ func releasing(t *testing.T) (r *Decider, cp *lodiav1alpha1.ControlPlane, pass f
 	r = &Decider{Client: server, Reader: server, Clock: clocktesting.NewFakePassiveClock(present), Manager: "lodia/builder", Revision: revisionB, MaxConcurrentRollouts: 1, Settling: settling}
 	cp = atServer(t, r, f.cp)
 	return r, cp, func() error {
-		_, err := r.Write(t.Context(), cp, f.rollouts, func(*lodiav1alpha1.ControlPlane) {})
+		_, _, err := r.Write(t.Context(), cp, f.rollouts, func(*lodiav1alpha1.ControlPlane) {})
 		return err
 	}
 }
@@ -106,21 +106,37 @@ func TestAGrantGoesByWhatAnotherControllerWritesWhileThePassWaits(t *testing.T) 
 	}
 }
 
-func TestAPassGivesTheFenceUpAndWritesThatItsChangeWaits(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r, cp, pass := releasing(t)
-		if err := r.slots.Acquire(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		start := time.Now()
-		err := pass()
-		if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || took != countWithin+patchTakes {
-			t.Errorf("behind a fence that nobody gives back the pass returned %v after %s, want its deadline after %s and one patch", err, took, countWithin)
-		}
-		after := atServer(t, r, cp)
-		progressing := meta.FindStatusCondition(after.Status.Conditions, lodiav1alpha1.ConditionProgressing)
-		if progressing.Reason != lodiav1alpha1.ReasonFleetLimit || revisionOf(after) != revisionA || scheduledOf(after) == nil {
-			t.Errorf("the pass left target %+v and Progressing %+v, want the release in the queue for a slot", after.Status.Target, progressing)
-		}
-	})
+func TestAPassGivesTheSecondCountUpAndWritesThatItsChangeWaits(t *testing.T) {
+	for name, hangs := range map[string]func(t *testing.T, r *Decider){
+		"behind a fence that nobody gives back": func(t *testing.T, r *Decider) {
+			if err := r.slots.Acquire(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"in a read of the fleet that gets no answer": func(_ *testing.T, r *Decider) {
+			r.Reader = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+				List: func(ctx context.Context, _ client.WithWatch, _ client.ObjectList, _ ...client.ListOption) error {
+					<-ctx.Done()
+					return ctx.Err()
+				},
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, cp, pass := releasing(t)
+				hangs(t, r)
+				start := time.Now()
+				err := pass()
+				if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || took != countWithin+patchTakes {
+					t.Errorf("the pass returned %v after %s, want its deadline after %s and one patch", err, took, countWithin)
+				}
+				after := atServer(t, r, cp)
+				progressing := meta.FindStatusCondition(after.Status.Conditions, lodiav1alpha1.ConditionProgressing)
+				if progressing.Reason != lodiav1alpha1.ReasonFleetLimit || revisionOf(after) != revisionA || scheduledOf(after) == nil {
+					t.Errorf("the pass left target %+v and Progressing %+v, want the release in the queue for a slot", after.Status.Target, progressing)
+				}
+			})
+		})
+	}
 }

@@ -97,14 +97,10 @@ func TestNoPartActsWhereTheDecisionIsAllOfThePass(t *testing.T) {
 		change   func(*testing.T, *lodiav1alpha1.ControlPlane)
 	}{
 		{"a grant", revisionB, func(*testing.T, *lodiav1alpha1.ControlPlane) {}},
-		{"a pause", revisionA, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) })
-		}},
+		{"a pause", revisionA, pause},
 		{"a deletion during a pause", revisionA, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) })
-			if err := k8s.Delete(t.Context(), get(t, cp)); err != nil {
-				t.Fatal(err)
-			}
+			pause(t, cp)
+			startDeletion(t, cp)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -115,6 +111,63 @@ func TestNoPartActsWhereTheDecisionIsAllOfThePass(t *testing.T) {
 			mustPass(t, operatorAt(requests.Writes(k8s), row.revision), cp)
 			if sent := requests.Take(); !slices.Equal(sent, []string{"patch status of ControlPlane dev"}) {
 				t.Errorf("the pass sent %q, want one write of the status alone", sent)
+			}
+		})
+	}
+}
+
+func TestAPassEndsWhereAPauseOrADeletionHasComeOrGoneSinceItsRead(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		paused   bool
+		revision string
+		change   func(*testing.T, *lodiav1alpha1.ControlPlane)
+		acts     bool
+	}{
+		{"a pause before the first write", false, revisionB, pause, false},
+		{"a deletion before the first write", false, revisionB, startDeletion, false},
+		{"the end of a pause before the first write", true, revisionB, unpause, false},
+		{"a pause before the last write", false, revisionA, pause, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cp := ran(t)
+			remove(t, cp, lodiav1alpha1.SchedulerComponent)
+			if row.paused {
+				pause(t, cp)
+			}
+			reads := 0
+			var requests testenv.Requests
+			mustPass(t, operatorAt(requests.Writes(interceptor.NewClient(k8s, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
+						if reads++; reads == 2 {
+							row.change(t, cp)
+						}
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			})), row.revision), cp)
+			sent := requests.Take()
+			if acts := len(sent) > 0; reads != 2 || acts != row.acts || slices.Contains(sent, "patch status of ControlPlane dev") {
+				t.Errorf("after %d reads of the ControlPlane the pass sent %q, want no write of the status, and requests of its parts: %t", reads, sent, row.acts)
+			}
+		})
+	}
+}
+
+func TestAPassOverAPausedOrDeletedTenantKeepsTheRecordOfARestoredMember(t *testing.T) {
+	for name, change := range map[string]func(*testing.T, *lodiav1alpha1.ControlPlane){"paused": pause, "deleted": startDeletion} {
+		t.Run(name, func(t *testing.T) {
+			cp := ran(t)
+			buildertest.Report(t, k8s, cp, "test/memberRestore", map[string]any{"memberRestore": map[string]any{
+				"member": "dev-etcd-0", "detectionTime": "2026-12-01T10:00:00Z", "from": string(lodiav1alpha1.MemberRestoreFromSnapshots),
+			}})
+			change(t, cp)
+			before := get(t, cp)
+			mustPass(t, operatorAt(k8s, revisionA), cp)
+			after := get(t, cp)
+			if after.ResourceVersion == before.ResourceVersion || !equality.Semantic.DeepEqual(after.Status.MemberRestore, before.Status.MemberRestore) {
+				t.Errorf("the pass left memberRestore %+v of %+v, want it kept by a write of the status", after.Status.MemberRestore, before.Status.MemberRestore)
 			}
 		})
 	}
@@ -318,14 +371,7 @@ func TestASlotThatTheEndOfAPassFindsGoesToOneOfTwoTenants(t *testing.T) {
 }
 
 func TestAFleetThatCannotBeReadStopsNoPart(t *testing.T) {
-	unread := interceptor.NewClient(k8s, interceptor.Funcs{
-		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-			if _, fleet := list.(*lodiav1alpha1.ControlPlaneList); fleet {
-				return apierrors.NewServiceUnavailable("injected")
-			}
-			return c.List(ctx, list, opts...)
-		},
-	})
+	unread := fleetUnread()
 	for _, row := range []struct {
 		name   string
 		client client.WithWatch
@@ -353,6 +399,51 @@ func TestAFleetThatCannotBeReadStopsNoPart(t *testing.T) {
 			}
 			if target := get(t, cp).Status.Target; target.OperatorRevision != revisionA {
 				t.Errorf("status.target is %+v, want no grant without the fleet", target)
+			}
+		})
+	}
+}
+
+func TestAChangeThatHasToWaitAfterAllHoldsUpNoPartOnceThatIsWritten(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		answer error
+		writes int
+		acts   bool
+	}{
+		{"written, and what the parts find changes the same condition again", nil, 2, true},
+		{"refused", apierrors.NewConflict(lodiav1alpha1.GroupVersion.WithResource("controlplanes").GroupResource(), "dev", errors.New("injected")), 1, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cp := ran(t)
+			remove(t, cp, lodiav1alpha1.SchedulerComponent)
+			var answer error
+			var requests testenv.Requests
+			b := operatorAt(requests.Writes(interceptor.NewClient(k8s, interceptor.Funcs{
+				SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					if answer != nil {
+						return answer
+					}
+					return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+				},
+			})), revisionB)
+			b.Reader = fleetUnread()
+			buildertest.Drive(b)
+			waits := func() {
+				t.Helper()
+				if _, err := pass(t.Context(), b, cp); !apierrors.IsServiceUnavailable(err) {
+					t.Errorf("a pass that cannot read the fleet under the fence returned %v, want the injected error", err)
+				}
+			}
+			waits()
+			requests.Take()
+			answer = row.answer
+			b.Decider.MaxConcurrentRollouts++
+			waits()
+			sent := requests.Take()
+			writes := len(slices.DeleteFunc(slices.Clone(sent), func(sent string) bool { return sent != "patch status of ControlPlane dev" }))
+			if acts := deployment(t, cp, lodiav1alpha1.SchedulerComponent) != nil; writes != row.writes || acts != row.acts {
+				t.Errorf("the pass sent %q, want %d writes of the status, and the scheduler's Deployment made again: %t", sent, row.writes, row.acts)
 			}
 		})
 	}
@@ -731,6 +822,17 @@ func applying(t *testing.T, answer func(ctx context.Context, kind, name string) 
 	})
 }
 
+func fleetUnread() client.WithWatch {
+	return interceptor.NewClient(k8s, interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, fleet := list.(*lodiav1alpha1.ControlPlaneList); fleet {
+				return apierrors.NewServiceUnavailable("injected")
+			}
+			return c.List(ctx, list, opts...)
+		},
+	})
+}
+
 func pass(ctx context.Context, b *controlplane.Reconciler, cp *lodiav1alpha1.ControlPlane) (ctrl.Result, error) {
 	return b.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 }
@@ -819,6 +921,23 @@ func edit(t *testing.T, cp *lodiav1alpha1.ControlPlane, change func(*lodiav1alph
 	fresh := get(t, cp)
 	change(fresh)
 	if err := k8s.Update(t.Context(), fresh); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func pause(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = new(true) })
+}
+
+func unpause(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Spec.Paused = nil })
+}
+
+func startDeletion(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	if err := k8s.Delete(t.Context(), get(t, cp)); err != nil {
 		t.Fatal(err)
 	}
 }

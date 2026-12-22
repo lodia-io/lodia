@@ -10,11 +10,11 @@ The other controllers [stay apart](independent-controllers.md).
 A pass takes these steps:
 
 1. It decides by what is on record: the target, the slot in the fleet, the step of an upgrade, the last member of etcd that lost writes.
-2. If that moves one of the four, it writes the status and ends.
+2. If that moves one of the four, it writes the status and ends, unless the move has to wait after all.
    The next pass acts on it.
 3. Otherwise its parts act, and each says what it found: the Services and routes first, then etcd, then the Deployments.
    The pass that finds a first ready member writes those too.
-4. It writes the status once, and in [its turn](independent-controllers.md) decides again, by the newest copy with what was found laid over it.
+4. It writes the status, and in [its turn](independent-controllers.md) decides again, by the newest copy with what was found laid over it.
 
 Its rules:
 
@@ -26,7 +26,7 @@ Its rules:
 - **Each part has 40 seconds.**
   A webhook may take [30 at most](https://github.com/kubernetes/kubernetes/blob/v1.37.3/pkg/apis/admissionregistration/validation/validation.go#L443-L445), so the API server's verdict comes first.
 - **A slot is taken under a fence**, held from a second count of the fleet to the write.
-  A pass waits for it 40 seconds at most, before its turn and never while a part acts.
+  A write waits for it 40 seconds at most, before its turn.
 - **A fleet that cannot be read stops only the change that needs a slot.**
 - **What etcd's sampler tells is decided again until a pass finds it on record.**
   It dials etcd, so it stays a controller.
