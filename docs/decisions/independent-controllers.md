@@ -10,7 +10,7 @@ Decided 2026-10-25.
   It writes its own with server-side apply, under its own field manager.
 - **Every condition and every field of `status` has one writer.**
   It patches what differs, locked on the version of the copy that it read.
-  An apply would remove what it leaves out, and takes no condition on the UID.
+  An apply would [remove what it leaves out](https://kubernetes.io/docs/reference/using-api/server-side-apply/#field-management).
   The writers of one object take turns: an event wakes several, and the lock would refuse all but the first.
 - **A controller that cannot go on says so in a condition, with a reason.**
   It takes up an edit only once the conditions it waits for are True for that edit.
