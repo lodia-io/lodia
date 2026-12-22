@@ -115,7 +115,7 @@ func (t *tenant) answer(certificates metav1.Condition) *Answer {
 	}
 	for name, s := range t.existing {
 		if _, _, ok := contract.ParseEtcdCertificateSecretName(t.cp.Name, name); !ok {
-			out.Hashes[name] = lodiav1alpha1.DataHash(s.Data)
+			out.Hashes[name] = dataHash(s.Data)
 		}
 	}
 	if bundle := t.existing[t.secret(lodiav1alpha1.ClientCASecret)]; bundle != nil {

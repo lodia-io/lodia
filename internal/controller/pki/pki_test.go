@@ -330,18 +330,6 @@ func TestNoSecretButTheCAKeysAndTheKubeletSignerHoldsACAKey(t *testing.T) {
 	}
 }
 
-func TestEverySecretCarriesTheHashOfItsData(t *testing.T) {
-	r := newReconciler(time.Hour)
-	cp := controlPlane(t, "pki-data-hash")
-	publishEndpoint(t, cp)
-	reconcile(t, r, cp)
-	for name, s := range secretsOf(t, cp) {
-		if got, want := s.Annotations[lodiav1alpha1.DataHashAnnotation], lodiav1alpha1.DataHash(s.Data); got != want {
-			t.Errorf("%s carries %s %q, want %q", name, lodiav1alpha1.DataHashAnnotation, got, want)
-		}
-	}
-}
-
 func TestAnUnchangedControlPlaneWritesNothing(t *testing.T) {
 	r := newReconciler(time.Hour)
 	cp := controlPlane(t, "pki-unchanged")

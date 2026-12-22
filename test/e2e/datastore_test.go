@@ -10,7 +10,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -240,7 +239,7 @@ func deleteControlPlane(ctx context.Context, k8s client.Client, key client.Objec
 
 func issued(ctx context.Context, k8s client.Client, generation int) error {
 	secrets := &corev1.SecretList{}
-	if err := k8s.List(ctx, secrets, client.InNamespace(tenant), client.MatchingLabels{lodiav1alpha1.EtcdCertificatesLabel: strconv.Itoa(generation)}); err != nil {
+	if err := k8s.List(ctx, secrets, client.InNamespace(tenant), client.MatchingLabels{lodiav1alpha1.ControlPlaneLabel: controlPlane}); err != nil {
 		return err
 	}
 	var names []string
@@ -251,7 +250,7 @@ func issued(ctx context.Context, k8s client.Client, generation int) error {
 	}
 	for _, certificate := range contract.EtcdCertificateRoles() {
 		if name := contract.EtcdCertificateSecretName(controlPlane, certificate, generation); !slices.Contains(names, name) {
-			return fmt.Errorf("%s is missing; generation %d holds %s", name, generation, strings.Join(names, ", "))
+			return fmt.Errorf("%s is missing among %s", name, strings.Join(names, ", "))
 		}
 	}
 	return nil

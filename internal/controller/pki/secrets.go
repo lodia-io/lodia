@@ -9,8 +9,11 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -496,7 +499,7 @@ func (r *Part) ca(ctx context.Context, t *tenant, name string, bundle lodiav1alp
 		}
 		t.cas[name] = c
 		r.notice(t, c.Cert)
-		if err := r.applyTLS(ctx, t, secret, c, nil, false); err != nil {
+		if err := r.applyTLS(ctx, t, secret, c, false); err != nil {
 			return err
 		}
 		if t.existing[secret] != nil {
@@ -789,7 +792,7 @@ func (r *Part) kubeletSigner(ctx context.Context, t *tenant) error {
 	if s != nil && !overwritable(s) && r.remove(ctx, t, s) {
 		delete(t.existing, name)
 	}
-	return r.applyTLS(ctx, t, name, t.next, nil, false)
+	return r.applyTLS(ctx, t, name, t.next, false)
 }
 
 // A Secret's type never changes, nor does the data of an immutable one.
@@ -803,15 +806,15 @@ func (r *Part) tls(ctx context.Context, t *tenant, name string, ca *certs.Certif
 	if err != nil {
 		return err
 	}
-	return r.applyTLS(ctx, t, name, c, nil, false)
+	return r.applyTLS(ctx, t, name, c, false)
 }
 
-func (r *Part) applyTLS(ctx context.Context, t *tenant, name string, c *certs.Certificate, labels map[string]string, immutable bool) error {
+func (r *Part) applyTLS(ctx context.Context, t *tenant, name string, c *certs.Certificate, immutable bool) error {
 	content, err := tlsContent(c)
 	if err != nil {
 		return err
 	}
-	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, labels, nil, immutable)
+	r.applySecret(ctx, t, name, corev1.SecretTypeTLS, content, nil, nil, immutable)
 	return nil
 }
 
@@ -1361,13 +1364,12 @@ func (r *Part) remove(ctx context.Context, t *tenant, s *corev1.Secret) bool {
 	return true
 }
 
-// adopt gives a kept generation its labels and its owner back.
+// adopt gives a kept generation its label and its owner back.
 // Without the owner it would outlive the ControlPlane with its keys, and without the label the operator's cache would not show it.
 func (r *Part) adopt(ctx context.Context, t *tenant, g int) {
-	labels := map[string]string{lodiav1alpha1.EtcdCertificatesLabel: strconv.Itoa(g)}
 	for _, role := range contract.EtcdCertificateRoles() {
 		if s := t.existing[t.etcdName(role, g)]; s != nil && s.DeletionTimestamp == nil {
-			r.applySecret(ctx, t, s.Name, s.Type, s.Data, labels, nil, true)
+			r.applySecret(ctx, t, s.Name, s.Type, s.Data, nil, nil, true)
 		}
 	}
 }
@@ -1378,15 +1380,14 @@ func (r *Part) issueEtcd(ctx context.Context, t *tenant, g int, ca *certs.Certif
 	if err != nil {
 		return err
 	}
-	labels := map[string]string{lodiav1alpha1.EtcdCertificatesLabel: strconv.Itoa(g)}
-	r.applySecret(ctx, t, t.etcdName(contract.EtcdCARole, g), corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: caPEM}, labels, nil, true)
+	r.applySecret(ctx, t, t.etcdName(contract.EtcdCARole, g), corev1.SecretTypeOpaque, map[string][]byte{lodiav1alpha1.CACertKey: caPEM}, nil, nil, true)
 	for _, p := range profiles {
 		c, err := ca.Issue(p.profile, t.now, r.LeafLifetime)
 		if err != nil {
 			return err
 		}
 		t.renew(c.Cert, ca.Cert)
-		if err := r.applyTLS(ctx, t, t.etcdName(p.role, g), c, labels, true); err != nil {
+		if err := r.applyTLS(ctx, t, t.etcdName(p.role, g), c, true); err != nil {
 			return err
 		}
 	}
@@ -1481,11 +1482,6 @@ func (r *Part) applySecret(ctx context.Context, t *tenant, name string, typ core
 		labels = map[string]string{}
 	}
 	labels[lodiav1alpha1.ControlPlaneLabel] = cp.Name
-	annotations = maps.Clone(annotations)
-	if annotations == nil {
-		annotations = map[string]string{}
-	}
-	annotations[lodiav1alpha1.DataHashAnnotation] = lodiav1alpha1.DataHash(content)
 	s := t.existing[name]
 	changes := s == nil || s.Type != typ || !maps.EqualFunc(s.Data, content, bytes.Equal)
 	if !changes && t.owns(s) && holds(s.Labels, labels) && holds(s.Annotations, annotations) && (!immutable || isImmutable(s)) {
@@ -1530,6 +1526,19 @@ func (r *Part) write(ctx context.Context, t *tenant, name string, typ corev1.Sec
 		Immutable: secret.Immutable,
 	}
 	return nil
+}
+
+// dataHash is over the keys in order, each key and its value prefixed by its length.
+func dataHash(data map[string][]byte) string {
+	var b []byte
+	for _, key := range slices.Sorted(maps.Keys(data)) {
+		b = binary.BigEndian.AppendUint64(b, uint64(len(key)))
+		b = append(b, key...)
+		b = binary.BigEndian.AppendUint64(b, uint64(len(data[key])))
+		b = append(b, data[key]...)
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 func (t *tenant) owns(s *corev1.Secret) bool {
