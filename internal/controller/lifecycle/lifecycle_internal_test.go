@@ -113,7 +113,8 @@ func TestAPassGivesTheSecondCountUpAndWritesThatItsChangeWaits(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		"in a read of the fleet that gets no answer": func(_ *testing.T, r *Decider) {
+		"in a live read of the fleet, after a grant without an answer, that gets none either": func(t *testing.T, r *Decider) {
+			_ = r.slots.Wrote(t.Context(), r.Client, nil, errors.New("no answer"))
 			r.Reader = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
 				List: func(ctx context.Context, _ client.WithWatch, _ client.ObjectList, _ ...client.ListOption) error {
 					<-ctx.Done()
