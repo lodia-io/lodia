@@ -4,11 +4,13 @@
 package workloads
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -31,28 +33,35 @@ import (
 	"go.lodia.io/lodia/internal/statuswrite"
 )
 
-func (r *Reconciler) gateway(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pass *objectwrite.Pass) (*lodiav1alpha1.EndpointStatus, report, *attached, error) {
-	known := published(cp)
-	gw, listener, problem, err := r.listener(ctx, cp, known)
+// gateway returns the refusals of its writes, too.
+func (p *Parts) gateway(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, out *Exposed) error {
+	out.routes = &finding{conditionType: lodiav1alpha1.ConditionRoutesReady, found: statuswrite.Found{Behind: p.Held(cp)}}
+	var known *lodiav1alpha1.EndpointStatus
+	if cp.Status.Endpoint != (lodiav1alpha1.EndpointStatus{}) {
+		known = &cp.Status.Endpoint
+	}
+	gw, listener, problem, err := p.listener(ctx, cp, known)
 	if err != nil {
-		return nil, nil, nil, err
+		out.routes.found.Behind = true
+		return err
 	}
 	if problem != nil {
-		routes := detached(problem.reason, problem.message)
-		if known != nil {
-			return known, nil, routes, nil
+		out.Again = time.Minute
+		out.routes.found.Counted = problem
+		if known == nil {
+			ref := cp.Spec.Endpoint.Gateway.ParentRef
+			out.awaited = new(newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint,
+				fmt.Sprintf("no endpoint until listener %s of Gateway %s/%s can take the routes, which RoutesReady says", ref.SectionName, ref.Namespace, ref.Name)))
 		}
-		ref := cp.Spec.Endpoint.Gateway.ParentRef
-		return nil, says(newCondition(metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint,
-			fmt.Sprintf("no endpoint until listener %s of Gateway %s/%s can take the routes, which RoutesReady says", ref.SectionName, ref.Namespace, ref.Name))), routes, nil
+		return nil
 	}
 	// A published endpoint never moves: the serving certificate names it, and every kubelet dials it.
-	endpoint := known
-	if endpoint == nil {
-		endpoint = gatewayEndpoint(cp, listener.Port)
+	if known == nil {
+		out.endpoint = gatewayEndpoint(cp, listener.Port)
 	}
-	routes, err := r.attach(ctx, cp, pass, gw, listener.Port)
-	return endpoint, nil, routes, err
+	refusals, failed := p.attach(ctx, cp, writes, gw, listener.Port, out)
+	out.routes.found.Behind = out.routes.found.Behind || failed != nil
+	return errors.Join(refusals, failed)
 }
 
 func gatewayEndpoint(cp *lodiav1alpha1.ControlPlane, port int32) *lodiav1alpha1.EndpointStatus {
@@ -66,22 +75,22 @@ func gatewayEndpoint(cp *lodiav1alpha1.ControlPlane, port int32) *lodiav1alpha1.
 }
 
 // listener does not check whether the listener admits the namespace: the Gateway answers that in the status of the routes.
-func (r *Reconciler) listener(ctx context.Context, cp *lodiav1alpha1.ControlPlane, published *lodiav1alpha1.EndpointStatus) (*gatewayv1.Gateway, gatewayv1.Listener, *routeProblem, error) {
+func (p *Parts) listener(ctx context.Context, cp *lodiav1alpha1.ControlPlane, published *lodiav1alpha1.EndpointStatus) (*gatewayv1.Gateway, gatewayv1.Listener, *metav1.Condition, error) {
 	ref := cp.Spec.Endpoint.Gateway.ParentRef
-	if !r.GatewayAPI {
-		return nil, gatewayv1.Listener{}, &routeProblem{lodiav1alpha1.ReasonGatewayUnsupported,
-			"the management cluster did not serve TLSRoute and Gateway at gateway.networking.k8s.io/v1 when the operator started, the only time it looks: restart the operator once they are served"}, nil
+	if !p.GatewayAPI {
+		return nil, gatewayv1.Listener{}, notServing(lodiav1alpha1.ReasonGatewayUnsupported,
+			"the management cluster did not serve TLSRoute and Gateway at gateway.networking.k8s.io/v1 when the operator started, the only time it looks: restart the operator once they are served"), nil
 	}
 	gw := &gatewayv1.Gateway{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, gw); err != nil {
+	if err := p.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, gw); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, gatewayv1.Listener{}, &routeProblem{lodiav1alpha1.ReasonGatewayNotFound, fmt.Sprintf("Gateway %s/%s does not exist", ref.Namespace, ref.Name)}, nil
+			return nil, gatewayv1.Listener{}, notServing(lodiav1alpha1.ReasonGatewayNotFound, fmt.Sprintf("Gateway %s/%s does not exist", ref.Namespace, ref.Name)), nil
 		}
 		return nil, gatewayv1.Listener{}, nil, err
 	}
-	unsupported := func(format string, args ...any) (*gatewayv1.Gateway, gatewayv1.Listener, *routeProblem, error) {
+	unsupported := func(format string, args ...any) (*gatewayv1.Gateway, gatewayv1.Listener, *metav1.Condition, error) {
 		name := fmt.Sprintf("listener %s of Gateway %s/%s ", ref.SectionName, ref.Namespace, ref.Name)
-		return nil, gatewayv1.Listener{}, &routeProblem{lodiav1alpha1.ReasonGatewayUnsupported, name + fmt.Sprintf(format, args...)}, nil
+		return nil, gatewayv1.Listener{}, notServing(lodiav1alpha1.ReasonGatewayUnsupported, name+fmt.Sprintf(format, args...)), nil
 	}
 	i := slices.IndexFunc(gw.Spec.Listeners, func(l gatewayv1.Listener) bool { return string(l.Name) == ref.SectionName })
 	if i < 0 {
@@ -128,163 +137,112 @@ func gatewayOf(cp *lodiav1alpha1.ControlPlane) types.NamespacedName {
 	return types.NamespacedName{Namespace: ref.Namespace, Name: ref.Name}
 }
 
-type routeProblem struct{ reason, message string }
-
-// routeReasons are by weight: of several problems the first here is the reason of RoutesReady.
-var routeReasons = []string{
-	lodiav1alpha1.ReasonHostnameConflict, lodiav1alpha1.ReasonObjectsControlledElsewhere,
-	lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonRouteNotAccepted,
-}
-
-// attached is what a pass has written of the routes.
-type attached struct {
-	// tries are what a held pass has yet to try.
-	tries []objectwrite.Object
-	// failed are writes without an answer, which stop no other.
-	refusals, failed error
-	// report gives RoutesReady, once the dry runs of tries are in.
-	report func(tried *objectwrite.Trial) *metav1.Condition
-}
-
-func detached(reason, message string) *attached {
-	return &attached{report: func(*objectwrite.Trial) *metav1.Condition {
-		return routesCondition(metav1.ConditionFalse, reason, message)
-	}}
+func notServing(reason, message string) *metav1.Condition {
+	return &metav1.Condition{Status: metav1.ConditionFalse, Reason: reason, Message: message}
 }
 
 // attach takes all three routes away while another ControlPlane owns one of the hostnames
 // (docs/decisions/api-exposure.md).
-func (r *Reconciler) attach(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pass *objectwrite.Pass, gw *gatewayv1.Gateway, port int32) (*attached, error) {
-	owners, err := r.owners(ctx, cp)
+func (p *Parts) attach(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, gw *gatewayv1.Gateway, port int32, out *Exposed) (refusals, failed error) {
+	routed := out.routes
+	// Nothing tells when another owner lets go, and a Gateway that takes a route again says so in an event.
+	defer func() {
+		if routed.found.Counted == nil || routed.found.Counted.Status != metav1.ConditionTrue {
+			out.Again = time.Minute
+		}
+	}()
+	owners, err := p.owners(ctx, cp)
 	if err != nil {
 		return nil, err
 	}
 	if len(owners) > 0 {
 		for _, route := range routes(cp) {
-			if err := pass.Delete(ctx, route); err != nil {
-				return nil, err
-			}
+			failed = errors.Join(failed, writes.Delete(ctx, route))
 		}
-		if r.BackendTrafficPolicy {
-			if err := pass.Delete(ctx, konnectivityPolicy(cp)); err != nil {
-				return nil, err
-			}
+		if p.BackendTrafficPolicy {
+			failed = errors.Join(failed, writes.Delete(ctx, konnectivityPolicy(cp)))
 		}
+		writes.Whole(routed.conditionType)
 		var named []string
 		for _, hostname := range hostnames(cp) {
 			if owner, ok := owners[hostname]; ok {
 				named = append(named, fmt.Sprintf("%s by ControlPlane %s/%s (UID %s)", hostname, owner.Namespace, owner.Name, owner.UID))
 			}
 		}
-		return detached(lodiav1alpha1.ReasonHostnameConflict,
-			fmt.Sprintf("hostnames named first on Gateway %s/%s by another ControlPlane: %s; no route of this ControlPlane is applied until they are free", gw.Namespace, gw.Name, strings.Join(named, ", "))), nil
+		routed.found.Awaited = notServing(lodiav1alpha1.ReasonHostnameConflict,
+			fmt.Sprintf("hostnames named first on Gateway %s/%s by another ControlPlane: %s; no route of this ControlPlane is applied until they are free", gw.Namespace, gw.Name, strings.Join(named, ", ")))
+		return nil, failed
 	}
-	out := &attached{}
-	var problems, served []routeProblem
+	// absent are the reasons of what is not there, whose first comes first in the condition.
+	var absent, unaccepted []string
+	whole, ours := true, map[string]bool{}
+	note := func(result objectwrite.Result) {
+		refusals, failed = errors.Join(refusals, result.Refused), errors.Join(failed, result.Failed)
+		whole = whole && result.Stored != nil
+		switch {
+		case result.Owner != nil:
+			absent = append(absent, lodiav1alpha1.ReasonObjectsControlledElsewhere)
+		case result.Refused != nil && result.Stored == nil:
+			absent = append(absent, lodiav1alpha1.ReasonRefused)
+		}
+	}
 	for _, desired := range routes(cp) {
-		current := &gatewayv1.TLSRoute{}
-		if err := r.Get(ctx, client.ObjectKeyFromObject(desired), current); err != nil {
-			if !apierrors.IsNotFound(err) {
-				return nil, err
-			}
-			current = nil
-		}
-		if current != nil {
-			if owner := ownership.ControlledElsewhere(current, cp); owner != nil {
-				problems = append(problems, heldElsewhere("TLSRoute "+desired.Name, owner, "route"))
-				continue
-			}
-		}
+		route := objectwrite.Object{Render: desired, Condition: routed.conditionType}
+		result := writes.Look(ctx, route)[0]
+		current, _ := result.Stored.(*gatewayv1.TLSRoute)
+		switch {
+		case result.Failed != nil || result.Owner != nil:
 		// A route that is as rendered is not sent, so that a pass that changes nothing never takes the Gateway's fence.
-		if current == nil || !r.held(cp) && !unchanged(current, desired) {
-			written, problem, err := r.write(ctx, cp, pass, gw, port, desired)
-			switch {
-			case apistatus.Refused(err):
-				out.refusals = errors.Join(out.refusals, err)
-				if current == nil {
-					problems = append(problems, refusedRoute("TLSRoute "+desired.Name))
-					continue
-				}
-				served = append(served, refusedRoute("TLSRoute "+desired.Name))
-			case err != nil:
-				out.failed = errors.Join(out.failed, err)
+		case current != nil && unchanged(current, desired):
+			writes.Judge(route, objectwrite.Result{Name: result.Name, Applied: true})
+		case current != nil && p.Held(cp):
+			out.tries = append(out.tries, route)
+		default:
+			var conflict *metav1.Condition
+			if result, conflict = p.write(ctx, cp, writes, gw, port, desired, result); conflict != nil {
+				whole, absent = false, append(absent, conflict.Reason)
+				routed.found.Refused = append(routed.found.Refused, *conflict)
 				continue
-			case problem != nil:
-				problems = append(problems, *problem)
-				continue
-			default:
-				current = written
 			}
-		} else if !unchanged(current, desired) {
-			out.tries = append(out.tries, objectwrite.Object{Render: desired})
+			writes.Judge(route, result)
+			current, _ = result.Stored.(*gatewayv1.TLSRoute)
 		}
-		if message := notAccepted(current, cp.Spec.Endpoint.Gateway.ParentRef); message != "" {
-			problems = append(problems, routeProblem{lodiav1alpha1.ReasonRouteNotAccepted, message})
-		}
-		if !r.BackendTrafficPolicy || desired.Name != konnectivityRoute(cp.Name) {
+		note(result)
+		if current == nil {
 			continue
 		}
-		// It takes no fence: it claims no hostname, and once the cache held its write, the fence would take every route for cached.
-		policy := objectwrite.Object{Render: konnectivityPolicy(cp)}
-		written := pass.Apply(ctx, policy)[0]
-		out.failed, out.refusals = errors.Join(out.failed, written.Failed), errors.Join(out.refusals, written.Refused)
+		ours[desired.Name] = true
+		if message := notAccepted(current, cp.Spec.Endpoint.Gateway.ParentRef); message != "" {
+			unaccepted = append(unaccepted, message)
+		}
+	}
+	// It takes no fence: it claims no hostname, and once the cache held its write, the fence would take every route for cached.
+	// Without this ControlPlane's own route it would be for another's.
+	if policy := (objectwrite.Object{Render: konnectivityPolicy(cp), Condition: routed.conditionType}); p.BackendTrafficPolicy && ours[konnectivityRoute(cp.Name)] {
+		note(writes.Apply(ctx, policy)[0])
 		out.tries = append(out.tries, policy)
-		switch {
-		case written.Owner != nil:
-			problems = append(problems, heldElsewhere(written.Name, written.Owner, "policy"))
-		case written.Refused != nil && written.Stored != nil:
-			served = append(served, refusedRoute(written.Name))
-		case written.Refused != nil:
-			problems = append(problems, refusedRoute(written.Name))
+	}
+	writes.Whole(routed.conditionType)
+	if len(absent) > 0 {
+		routed.first = slices.MinFunc(absent, func(a, b string) int { return cmp.Compare(rank(a), rank(b)) })
+	}
+	switch message := strings.Join(unaccepted, "; "); {
+	case !whole:
+		if message != "" {
+			routed.found.Notes = []metav1.Condition{{Message: message}}
 		}
+	case message != "":
+		routed.found.Counted = notServing(lodiav1alpha1.ReasonRouteNotAccepted, message)
+	default:
+		routed.found.Counted = &metav1.Condition{Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonAccepted, Message: fmt.Sprintf("every route is Accepted by Gateway %s/%s", gw.Namespace, gw.Name)}
 	}
-	out.report = func(tried *objectwrite.Trial) *metav1.Condition { return attachment(cp, gw, problems, served, tried) }
-	return out, nil
-}
-
-func attachment(cp *lodiav1alpha1.ControlPlane, gw *gatewayv1.Gateway, problems, served []routeProblem, tried *objectwrite.Trial) *metav1.Condition {
-	switch {
-	case len(problems) == 0 && len(served) == 0 && tried.Silent():
-		return routesCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonAccepted,
-			fmt.Sprintf("every route is applied and Accepted by Gateway %s/%s", gw.Namespace, gw.Name))
-	case len(problems) == 0:
-		condition := *routesCondition(metav1.ConditionTrue, lodiav1alpha1.ReasonAccepted,
-			fmt.Sprintf("every route is Accepted by Gateway %s/%s", gw.Namespace, gw.Name))
-		if len(served) > 0 {
-			condition = statuswrite.Refusing(condition, metav1.Condition{Reason: lodiav1alpha1.ReasonRefused, Message: messages(served)})
-		}
-		condition = tried.On(condition)
-		condition.ObservedGeneration = statuswrite.Described(cp, condition.Type)
-		return &condition
-	}
-	problems = append(problems, served...)
-	reason := routeReasons[slices.IndexFunc(routeReasons, func(reason string) bool {
-		return slices.ContainsFunc(problems, func(p routeProblem) bool { return p.reason == reason })
-	})]
-	return new(tried.On(*routesCondition(metav1.ConditionFalse, reason, messages(problems))))
-}
-
-func messages(problems []routeProblem) string {
-	messages := make([]string, 0, len(problems))
-	for _, p := range problems {
-		messages = append(messages, p.message)
-	}
-	return strings.Join(messages, "; ")
-}
-
-func refusedRoute(name string) routeProblem {
-	return routeProblem{lodiav1alpha1.ReasonRefused, refuses + name + inTheLog}
-}
-
-func heldElsewhere(name string, owner *metav1.OwnerReference, what string) routeProblem {
-	return routeProblem{lodiav1alpha1.ReasonObjectsControlledElsewhere,
-		fmt.Sprintf("%s%s by %s %s (UID %s); Workloads writes no %s over it", keeps, name, owner.Kind, owner.Name, owner.UID, what)}
+	return refusals, failed
 }
 
 // owners are, by hostname, the ControlPlanes that named one of cp's before it did.
-func (r *Reconciler) owners(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (map[string]*lodiav1alpha1.ControlPlane, error) {
+func (p *Parts) owners(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (map[string]*lodiav1alpha1.ControlPlane, error) {
 	list := &lodiav1alpha1.ControlPlaneList{}
-	if err := r.List(ctx, list); err != nil {
+	if err := p.List(ctx, list); err != nil {
 		return nil, err
 	}
 	mine := hostnames(cp)
@@ -330,26 +288,30 @@ func unchanged(current, desired *gatewayv1.TLSRoute) bool {
 
 // write checks and writes under the Gateway's fence, so that two ControlPlanes never both have a route for one hostname at one port, whatever the cache of routes holds.
 // Their order still comes from the cache, so a younger one can be first, and then deletes its routes again.
-func (r *Reconciler) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pass *objectwrite.Pass, gw *gatewayv1.Gateway, port int32, route *gatewayv1.TLSRoute) (*gatewayv1.TLSRoute, *routeProblem, error) {
-	writes := r.fence(client.ObjectKeyFromObject(gw))
-	if err := writes.Acquire(ctx); err != nil {
-		return nil, nil, err
+// The condition is of a hostname that another route holds.
+func (p *Parts) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pass *objectwrite.Pass, gw *gatewayv1.Gateway, port int32, route *gatewayv1.TLSRoute, result objectwrite.Result) (objectwrite.Result, *metav1.Condition) {
+	writes := p.fence(client.ObjectKeyFromObject(gw))
+	if result.Failed = writes.Acquire(ctx); result.Failed != nil {
+		return result, nil
 	}
 	defer writes.Release()
 	stored := &gatewayv1.TLSRoute{}
-	switch err := r.Reader.Get(ctx, client.ObjectKeyFromObject(route), stored); {
+	switch err := p.Reader.Get(ctx, client.ObjectKeyFromObject(route), stored); {
 	case apierrors.IsNotFound(err):
 	case err != nil:
-		return nil, nil, err
+		result.Failed = err
+		return result, nil
 	default:
-		if owner := ownership.ControlledElsewhere(stored, cp); owner != nil {
-			return nil, new(heldElsewhere("TLSRoute "+route.Name, owner, "route")), nil
+		if result.Owner = ownership.ControlledElsewhere(stored, cp); result.Owner != nil {
+			result.Stored = nil
+			return result, nil
 		}
 	}
 	hostname := string(route.Spec.Hostnames[0])
-	others, err := r.mayHold(ctx, writes.Cached(), hostname)
+	others, err := p.mayHold(ctx, writes.Cached(), hostname)
 	if err != nil {
-		return nil, nil, err
+		result.Failed = err
+		return result, nil
 	}
 	for i := range others {
 		other := &others[i]
@@ -357,25 +319,31 @@ func (r *Reconciler) write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, 
 			continue
 		}
 		if slices.Contains(held(other, gw, port), hostname) {
-			return nil, &routeProblem{lodiav1alpha1.ReasonHostnameConflict,
-				fmt.Sprintf("hostname %s is held by TLSRoute %s/%s on Gateway %s/%s; Workloads writes no route for it until that one is gone", hostname, other.Namespace, other.Name, gw.Namespace, gw.Name)}, nil
+			return result, notServing(lodiav1alpha1.ReasonHostnameConflict,
+				fmt.Sprintf("hostname %s is held by TLSRoute %s/%s on Gateway %s/%s, and gets a route here once that one is gone", hostname, other.Namespace, other.Name, gw.Namespace, gw.Name))
 		}
 	}
 	written, err := pass.Send(ctx, route)
-	if err != nil {
-		return nil, nil, writes.Wrote(ctx, r.Client, route, err)
-	}
+	switch {
+	case err != nil:
+		if err = writes.Wrote(ctx, p.Client, route, err); apistatus.Refused(err) {
+			result.Refused = err
+		} else {
+			result.Failed = err
+		}
+		return result, nil
 	// A route left at the version it was read at is nothing new for the cache.
-	if written.GetResourceVersion() != stored.ResourceVersion {
-		_ = writes.Wrote(ctx, r.Client, written, nil)
+	case written.GetResourceVersion() != stored.ResourceVersion:
+		_ = writes.Wrote(ctx, p.Client, written, nil)
 	}
-	return written.(*gatewayv1.TLSRoute), nil, nil
+	result.Stored, result.Applied = written, true
+	return result, nil
 }
 
-func (r *Reconciler) mayHold(ctx context.Context, cached bool, hostname string) ([]gatewayv1.TLSRoute, error) {
+func (p *Parts) mayHold(ctx context.Context, cached bool, hostname string) ([]gatewayv1.TLSRoute, error) {
 	if !cached {
 		list := &gatewayv1.TLSRouteList{}
-		err := r.Reader.List(ctx, list)
+		err := p.Reader.List(ctx, list)
 		return list.Items, err
 	}
 	// held can find hostname in these routes alone.
@@ -387,7 +355,7 @@ func (r *Reconciler) mayHold(ctx context.Context, cached bool, hostname string) 
 	var out []gatewayv1.TLSRoute
 	for _, key := range keys {
 		list := &gatewayv1.TLSRouteList{}
-		if err := r.List(ctx, list, client.MatchingFields{hostnamesIndex: key}, client.UnsafeDisableDeepCopy); err != nil {
+		if err := p.List(ctx, list, client.MatchingFields{hostnamesIndex: key}, client.UnsafeDisableDeepCopy); err != nil {
 			return nil, err
 		}
 		out = append(out, list.Items...)
@@ -416,16 +384,16 @@ func routeHostnames(obj client.Object) []string {
 	return out
 }
 
-func (r *Reconciler) fence(gateway types.NamespacedName) *fence.Fence {
-	r.writes.Lock()
-	defer r.writes.Unlock()
-	if r.gateways == nil {
-		r.gateways = map[types.NamespacedName]*fence.Fence{}
+func (p *Parts) fence(gateway types.NamespacedName) *fence.Fence {
+	p.writes.Lock()
+	defer p.writes.Unlock()
+	if p.gateways == nil {
+		p.gateways = map[types.NamespacedName]*fence.Fence{}
 	}
-	if _, ok := r.gateways[gateway]; !ok {
-		r.gateways[gateway] = &fence.Fence{}
+	if _, ok := p.gateways[gateway]; !ok {
+		p.gateways[gateway] = &fence.Fence{}
 	}
-	return r.gateways[gateway]
+	return p.gateways[gateway]
 }
 
 func notAccepted(route *gatewayv1.TLSRoute, ref lodiav1alpha1.ParentReference) string {
@@ -509,13 +477,13 @@ func matches(wildcard, name string) bool {
 }
 
 // holders are the ControlPlanes whose hostname route holds, so that its deletion brings their pass.
-func (r *Reconciler) holders(ctx context.Context, obj client.Object) []reconcile.Request {
+func (p *Parts) holders(ctx context.Context, obj client.Object) []reconcile.Request {
 	route, ok := obj.(*gatewayv1.TLSRoute)
 	if !ok {
 		return nil
 	}
 	list := &lodiav1alpha1.ControlPlaneList{}
-	if err := r.List(ctx, list); err != nil {
+	if err := p.List(ctx, list); err != nil {
 		logf.FromContext(ctx).Error(err, "list the ControlPlanes whose hostname a TLSRoute may hold", "route", client.ObjectKeyFromObject(route))
 		return nil
 	}
@@ -530,7 +498,7 @@ func (r *Reconciler) holders(ctx context.Context, obj client.Object) []reconcile
 		gw, seen := gateways[key]
 		if !seen {
 			gw = &gatewayv1.Gateway{}
-			if err := r.Get(ctx, key, gw); err != nil {
+			if err := p.Get(ctx, key, gw); err != nil {
 				if !apierrors.IsNotFound(err) {
 					logf.FromContext(ctx).Error(err, "get the Gateway of a ControlPlane", "gateway", key)
 				}
@@ -553,9 +521,9 @@ func (r *Reconciler) holders(ctx context.Context, obj client.Object) []reconcile
 	return out
 }
 
-func (r *Reconciler) parented(ctx context.Context, gateway client.Object) []reconcile.Request {
+func (p *Parts) parented(ctx context.Context, gateway client.Object) []reconcile.Request {
 	list := &lodiav1alpha1.ControlPlaneList{}
-	if err := r.List(ctx, list); err != nil {
+	if err := p.List(ctx, list); err != nil {
 		logf.FromContext(ctx).Error(err, "list the ControlPlanes on a Gateway", "gateway", client.ObjectKeyFromObject(gateway))
 		return nil
 	}
@@ -569,13 +537,13 @@ func (r *Reconciler) parented(ctx context.Context, gateway client.Object) []reco
 }
 
 // sharers are the ControlPlanes that name one of obj's hostnames, too: its creation or deletion may change who owns it.
-func (r *Reconciler) sharers(ctx context.Context, obj client.Object) []reconcile.Request {
+func (p *Parts) sharers(ctx context.Context, obj client.Object) []reconcile.Request {
 	cp, ok := obj.(*lodiav1alpha1.ControlPlane)
 	if !ok || cp.Spec.Endpoint.Gateway == (lodiav1alpha1.GatewayEndpoint{}) {
 		return nil
 	}
 	list := &lodiav1alpha1.ControlPlaneList{}
-	if err := r.List(ctx, list); err != nil {
+	if err := p.List(ctx, list); err != nil {
 		logf.FromContext(ctx).Error(err, "list the ControlPlanes that may share a hostname", "controlPlane", client.ObjectKeyFromObject(cp))
 		return nil
 	}

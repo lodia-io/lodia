@@ -5,7 +5,6 @@ package workloads_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,19 +13,14 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/contract"
-	"go.lodia.io/lodia/internal/controller/workloads"
+	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -52,26 +46,6 @@ func (r movedTo) List(ctx context.Context, list client.ObjectList, opts ...clien
 		})
 	}
 	return nil
-}
-
-func renderedEndpoint(cp *lodiav1alpha1.ControlPlane) lodiav1alpha1.EndpointStatus {
-	if c := cp.Status.Components; c != nil {
-		return c.APIServer.Endpoint
-	}
-	return lodiav1alpha1.EndpointStatus{}
-}
-
-func reportsItsEndpoint(t *testing.T, cp *lodiav1alpha1.ControlPlane) lodiav1alpha1.EndpointStatus {
-	t.Helper()
-	var published lodiav1alpha1.EndpointStatus
-	testenv.Eventually(t, func() error {
-		fresh := get(t, cp)
-		if published = fresh.Status.Endpoint; published == (lodiav1alpha1.EndpointStatus{}) || renderedEndpoint(fresh) != published {
-			return fmt.Errorf("status.components.apiServer.endpoint is %+v, want status.endpoint %+v", renderedEndpoint(fresh), published)
-		}
-		return nil
-	})
-	return published
 }
 
 func endpointFlags(t *testing.T, cp *lodiav1alpha1.ControlPlane) string {
@@ -100,113 +74,92 @@ func movedFrom(before lodiav1alpha1.EndpointStatus, reader client.Reader) movedT
 	return movedTo{Reader: reader, from: before.APIServer.Host, to: movedHost}
 }
 
-func operatorMoved(before lodiav1alpha1.EndpointStatus, rev string) *workloads.Reconciler {
-	r := operatorAt(unpaused(), rev)
-	r.Reader = movedFrom(before, apiReader)
-	return r
-}
-
 func expectUnrenderedMove(t *testing.T, cp *lodiav1alpha1.ControlPlane, before lodiav1alpha1.EndpointStatus) lodiav1alpha1.EndpointStatus {
 	t.Helper()
-	fresh := get(t, cp)
-	moved := fresh.Status.Endpoint
+	moved := get(t, cp).Status.Endpoint
 	if moved.APIServer.Host != movedHost {
 		t.Fatalf("status.endpoint is %+v before the move's render, want the API server at %s", moved, movedHost)
 	}
 	if got := endpointFlags(t, cp); got != flagsFor(before) {
 		t.Fatalf("the passes before the move's render left kube-apiserver with %s, want %s", got, flagsFor(before))
 	}
-	if got := renderedEndpoint(fresh); got != before {
-		t.Fatalf("status.components.apiServer.endpoint is %+v before the move's render, want %+v", got, before)
-	}
 	return moved
 }
 
-func expectGrantedAndRendered(t *testing.T, cp *lodiav1alpha1.ControlPlane, granted *workloads.Reconciler, moved lodiav1alpha1.EndpointStatus) {
+func expectGrantedAndRendered(t *testing.T, cp *lodiav1alpha1.ControlPlane, b *controlplane.Reconciler, moved lodiav1alpha1.EndpointStatus) {
 	t.Helper()
-	if after := lifecyclePassThrough(t, unpaused(), cp, granted.Revision); after.Status.Target.OperatorRevision != granted.Revision || after.Status.Target.ScheduleTime != nil {
-		t.Fatalf("Lifecycle left status.target at %+v outside the window, want %s at once", after.Status.Target, granted.Revision)
+	if target := buildertest.Decide(t, b, cp).Status.Target; target.OperatorRevision != b.Parts.Revision || target.ScheduleTime != nil {
+		t.Fatalf("status.target is %+v outside the window, want %s at once", target, b.Parts.Revision)
 	}
-	passOf(t, granted, cp)
+	passOf(t, b, cp)
 	if got := endpointFlags(t, cp); got != flagsFor(moved) {
 		t.Fatalf("the granted pass rendered kube-apiserver with %s, want %s", got, flagsFor(moved))
 	}
-	if got := renderedEndpoint(get(t, cp)); got != moved {
-		t.Errorf("status.components.apiServer.endpoint is %+v after the granted pass, want %+v", got, moved)
+}
+
+func expectWaitsForWindow(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	if target := get(t, cp).Status.Target; target.OperatorRevision != revision || target.ScheduleTime == nil {
+		t.Fatalf("status.target is %+v in a closed window, want %s and the time of the window", target, revision)
 	}
 }
 
 func TestAHeldNodePortEndpointThatMovesIsGrantedAtOnceAndRendered(t *testing.T) {
-	cp := runningOnNodePort(t, closedWindow)
-	before := reportsItsEndpoint(t, cp)
+	cp := runningOnNodePort(t)
+	before := get(t, cp).Status.Endpoint
 	pause(t, cp)
-	held := operatorAt(unpaused(), next)
-	held.Reader = movedTo{Reader: apiReader, from: before.APIServer.Host, to: "192.0.2.77"}
-	passOf(t, held, cp)
+	held := operatorReading(movedFrom(before, apiReader), next)
 	passOf(t, held, cp)
 	moved := expectUnrenderedMove(t, cp, before)
-	if a := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionAPIServerReady); a == nil || a.Status != metav1.ConditionTrue {
-		t.Errorf("APIServerReady is %+v while the move waits for its grant, want True", a)
+	if a := condition(t, cp); a == nil || a.Status != metav1.ConditionTrue {
+		t.Errorf("APIServerReady is %+v while the move waits for its render, want True", a)
 	}
-	granted := operatorAt(unpaused(), next)
-	granted.Reader = held.Reader
-	expectGrantedAndRendered(t, cp, granted, moved)
+	expectGrantedAndRendered(t, cp, held, moved)
 }
 
-func TestOutsideNodePortModeWorkloadsReportsNoEndpointAndAMoveWaitsForTheWindow(t *testing.T) {
-	cp := running(t, closedWindow)
+func TestOutsideNodePortModeAMoveKeepsTheAPIServersFlagsAndBringsNoReleaseOutsideTheWindow(t *testing.T) {
+	cp := running(t)
 	pause(t, cp)
 	setIngress(t, cp, corev1.LoadBalancerIngress{IP: "203.0.113.20"})
 	held := operatorAt(unpaused(), next)
 	passOf(t, held, cp)
 	passOf(t, held, cp)
-	fresh := get(t, cp)
-	if fresh.Status.Endpoint.APIServer.Host != "203.0.113.20" || renderedEndpoint(fresh) != (lodiav1alpha1.EndpointStatus{}) {
-		t.Fatalf("a held loadBalancer pass published %+v and reported %+v, want the move published and no report", fresh.Status.Endpoint, renderedEndpoint(fresh))
+	if endpoint := get(t, cp).Status.Endpoint; endpoint.APIServer.Host != "203.0.113.20" {
+		t.Fatalf("a held pass published %+v, want the load balancer's new address", endpoint)
 	}
 	if got := endpointFlags(t, cp); got != "--advertise-address=240.0.0.1 --service-account-issuer="+defaultIssuer+" --service-account-jwks-uri="+defaultIssuer+"/openid/v1/jwks" {
 		t.Errorf("the API server's template follows the load balancer: %s", got)
 	}
-	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != revision || after.Status.Target.ScheduleTime == nil {
-		t.Errorf("Lifecycle left status.target at %+v in a closed window on a loadBalancer move Workloads does not report, want %s scheduled for the window", after.Status.Target, revision)
-	}
+	expectWaitsForWindow(t, cp)
 }
 
-func TestAHeldAPIServerDeploymentCreatedAgainAtAMovedEndpointIsStillGrantedAtOnce(t *testing.T) {
-	for _, c := range []struct {
-		name   string
-		rolled bool
-	}{{"Lifecycle right after the move", false}, {"Lifecycle once the created Deployment rolled", true}} {
-		t.Run(c.name, func(t *testing.T) {
-			cp := runningOnNodePort(t, closedWindow)
-			before := reportsItsEndpoint(t, cp)
+func TestAnAPIServerDeploymentMadeAgainAtAMovedEndpointBringsNoReleaseOutsideTheWindow(t *testing.T) {
+	for name, rolled := range map[string]bool{"as it is made": false, "once it has rolled out": true} {
+		t.Run(name, func(t *testing.T) {
+			cp := runningOnNodePort(t)
+			before := get(t, cp).Status.Endpoint
 			pause(t, cp)
 			if err := k8s.Delete(t.Context(), deployment(t, cp, "kube-apiserver")); err != nil {
 				t.Fatal(err)
 			}
-			held := operatorMoved(before, next)
+			held := operatorReading(movedFrom(before, apiReader), next)
 			passOf(t, held, cp)
 			moved := get(t, cp).Status.Endpoint
 			if got := endpointFlags(t, cp); moved.APIServer.Host != movedHost || got != flagsFor(moved) {
-				t.Fatalf("the held pass published %+v and created kube-apiserver with %s, want it created at the API server at %s", moved, got, movedHost)
+				t.Fatalf("the held pass published %+v and made kube-apiserver with %s, want both at %s", moved, got, movedHost)
 			}
-			if c.rolled {
+			if rolled {
 				markAvailable(t, deployment(t, cp, "kube-apiserver"))
 				passOf(t, held, cp)
 			}
-			if got := renderedEndpoint(get(t, cp)); got != before {
-				t.Fatalf("status.components.apiServer.endpoint is %+v after the held passes, want %+v", got, before)
-			}
-			if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != next || after.Status.Target.ScheduleTime != nil {
-				t.Errorf("Lifecycle left status.target at %+v outside the window, while the granted revision renders the endpoint before the move; want %s at once", after.Status.Target, next)
-			}
+			expectWaitsForWindow(t, cp)
 		})
 	}
 }
 
 func TestAReleaseOverAMoveWhoseRenderIsRefusedIsGrantedAtOnceOnceTheRefusalEnds(t *testing.T) {
-	cp := runningOnNodePort(t, closedWindow)
-	before := reportsItsEndpoint(t, cp)
+	cp := runningOnNodePort(t)
+	before := get(t, cp).Status.Endpoint
 	pause(t, cp)
 	configuration := testenv.RefusingWebhook(testenv.Uncallable(), admissionregistrationv1.RuleWithOperations{
 		Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
@@ -225,32 +178,18 @@ func TestAReleaseOverAMoveWhoseRenderIsRefusedIsGrantedAtOnceOnceTheRefusalEnds(
 		}
 		return nil
 	})
-	granted := operatorMoved(before, revision)
-	if _, err := granted.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); !apistatus.Refused(err) {
+	moves := movedFrom(before, apiReader)
+	if err := heldPass(t, operatorReading(moves, revision), cp); !apistatus.Refused(err) {
 		t.Fatalf("a granted pass whose API server Deployment the webhook refuses returned %v, want the refusal", err)
 	}
-	fresh := get(t, cp)
-	if fresh.Status.Endpoint.APIServer.Host != movedHost {
-		t.Fatalf("status.endpoint is %+v, want the API server at %s", fresh.Status.Endpoint, movedHost)
-	}
-	if got := endpointFlags(t, cp); got != flagsFor(before) {
-		t.Fatalf("the refused pass left kube-apiserver with %s, want %s", got, flagsFor(before))
-	}
-	if got := renderedEndpoint(fresh); got != before {
-		t.Fatalf("status.components.apiServer.endpoint is %+v after the refused pass, want %+v", got, before)
-	}
-	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != revision {
-		t.Fatalf("Lifecycle at %s granted %s at once over a move whose render the API server refuses", next, after.Status.Target.OperatorRevision)
+	moved := expectUnrenderedMove(t, cp, before)
+	held := operatorReading(moves, next)
+	if target := buildertest.Decide(t, held, cp).Status.Target; target.OperatorRevision != revision {
+		t.Fatalf("%s was granted at once over a move whose render the API server refuses", target.OperatorRevision)
 	}
 	if err := k8s.Delete(t.Context(), configuration); err != nil {
 		t.Fatal(err)
 	}
-	refusalEnds(t, cp, operatorMoved(before, next))
-	expectGrantedAndRendered(t, cp, operatorMoved(before, next), fresh.Status.Endpoint)
-}
-
-func refusalEnds(t *testing.T, cp *lodiav1alpha1.ControlPlane, held *workloads.Reconciler) {
-	t.Helper()
 	testenv.Eventually(t, func() error {
 		if err := heldPass(t, held, cp); err != nil {
 			return err
@@ -260,59 +199,8 @@ func refusalEnds(t *testing.T, cp *lodiav1alpha1.ControlPlane, held *workloads.R
 		}
 		return nil
 	})
-}
-
-func TestAGrantedPassThatStopsAtItsServiceKeepsTheReportUntilTheReleaseRendersTheMove(t *testing.T) {
-	for _, c := range []struct {
-		name  string
-		funcs func(*lodiav1alpha1.ControlPlane) interceptor.Funcs
-	}{
-		{"refused", func(cp *lodiav1alpha1.ControlPlane) interceptor.Funcs {
-			return interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-				if kindOf(t, obj) == "Service" && keyOf(t, obj).Name == lodiav1alpha1.APIServerServiceName(cp.Name) {
-					return apierrors.NewForbidden(corev1.Resource("services"), lodiav1alpha1.APIServerServiceName(cp.Name), errors.New("denied by a policy"))
-				}
-				return c.Apply(ctx, obj, opts...)
-			}}
-		}},
-		{"another owner's", func(*lodiav1alpha1.ControlPlane) interceptor.Funcs {
-			return interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if err := c.Get(ctx, key, obj, opts...); err != nil {
-					return err
-				}
-				if svc, ok := obj.(*corev1.Service); ok {
-					svc.OwnerReferences = []metav1.OwnerReference{foreignController()}
-				}
-				return nil
-			}}
-		}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			cp := runningOnNodePort(t, closedWindow)
-			before := reportsItsEndpoint(t, cp)
-			pause(t, cp)
-			passOf(t, operatorMoved(before, next), cp)
-			moved := expectUnrenderedMove(t, cp, before)
-			grant(t, cp, next)
-			stops := interceptor.NewClient(unpaused(), c.funcs(cp))
-			r := &workloads.Reconciler{Client: stops, Reader: movedFrom(before, stops), SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: next}
-			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil && !apistatus.Refused(err) {
-				t.Fatal(err)
-			}
-			fresh := get(t, cp)
-			if a := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady); a == nil || !slices.Contains(contract.Refusals(), a.Reason) {
-				t.Fatalf("APIServerReady is %+v, want a refusal", a)
-			}
-			if fresh.Status.Endpoint != moved || renderedEndpoint(fresh) != before {
-				t.Fatalf("the pass applied the endpoint %+v and status.components.apiServer.endpoint %+v, want %+v and %+v", fresh.Status.Endpoint, renderedEndpoint(fresh), moved, before)
-			}
-			if after := lifecyclePassThrough(t, unpaused(), cp, later); after.Status.Target.OperatorRevision != next {
-				t.Fatalf("Lifecycle at %s granted %s at once over the refusal", later, after.Status.Target.OperatorRevision)
-			}
-			refusalEnds(t, cp, operatorMoved(before, later))
-			expectGrantedAndRendered(t, cp, operatorMoved(before, later), moved)
-		})
-	}
+	expectUnrenderedMove(t, cp, before)
+	expectGrantedAndRendered(t, cp, held, moved)
 }
 
 const later = "v0.0.2-test+later"
@@ -345,156 +233,19 @@ func TestEveryReleaseDuringAWaitAcrossAMoveWaitsForItsWindowUntilTheWaitEnds(t *
 			}},
 	} {
 		t.Run(input.name, func(t *testing.T) {
-			cp := runningOnNodePort(t, closedWindow)
-			before := reportsItsEndpoint(t, cp)
+			cp := runningOnNodePort(t)
+			before := get(t, cp).Status.Endpoint
 			pause(t, cp)
 			input.wait(t, cp)
-			passOf(t, operatorMoved(before, revision), cp)
+			moves := movedFrom(before, apiReader)
+			passOf(t, operatorReading(moves, revision), cp)
 			moved := expectUnrenderedMove(t, cp, before)
 			for _, release := range []string{next, later} {
-				if after := lifecyclePassThrough(t, unpaused(), cp, release); after.Status.Target.OperatorRevision != revision || after.Status.Target.ScheduleTime == nil {
-					t.Fatalf("Lifecycle at %s left status.target at %+v while the granted revision waits for %s, want %s scheduled for the window", release, after.Status.Target, input.name, revision)
-				}
+				buildertest.Decide(t, operatorReading(moves, release), cp)
+				expectWaitsForWindow(t, cp)
 			}
 			input.ends(t, cp)
-			passOf(t, operatorMoved(before, later), cp)
-			expectUnrenderedMove(t, cp, before)
-			expectGrantedAndRendered(t, cp, operatorMoved(before, later), moved)
-		})
-	}
-}
-
-func TestAGrantedPassRefusedPastTheAPIServersDeploymentTakesUpTheMove(t *testing.T) {
-	cp := runningOnNodePort(t, closedWindow)
-	before := reportsItsEndpoint(t, cp)
-	pause(t, cp)
-	binding := refuseScheduler(t, cp.Namespace)
-	if err := heldPass(t, operatorMoved(before, revision), cp); !apistatus.Refused(err) {
-		t.Fatalf("a pass whose scheduler Deployment is refused returned %v", err)
-	}
-	fresh := get(t, cp)
-	moved := fresh.Status.Endpoint
-	if got := endpointFlags(t, cp); moved.APIServer.Host != movedHost || got != flagsFor(moved) {
-		t.Fatalf("the refused pass published %+v and rendered kube-apiserver with %s, want both at %s", moved, got, movedHost)
-	}
-	if got := renderedEndpoint(fresh); got != moved {
-		t.Fatalf("status.components.apiServer.endpoint is %+v after a pass refused past the API server's Deployment, want %+v", got, moved)
-	}
-	if err := k8s.Delete(t.Context(), binding); err != nil {
-		t.Fatal(err)
-	}
-	refusalEnds(t, cp, operatorMoved(before, next))
-	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != revision || after.Status.Target.ScheduleTime == nil {
-		t.Errorf("Lifecycle at %s left status.target at %+v in a closed window, over a move the granted revision rendered; want %s, scheduled for the window", next, after.Status.Target, revision)
-	}
-}
-
-func TestAHeldPassWhoseCreationIsRefusedKeepsTheReport(t *testing.T) {
-	cp := runningOnNodePort(t, closedWindow)
-	before := reportsItsEndpoint(t, cp)
-	pause(t, cp)
-	creates := refusePolicyCreates(t, cp.Namespace)
-	if err := k8s.Delete(t.Context(), &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: "dev-kube-scheduler"}}); err != nil {
-		t.Fatal(err)
-	}
-	held := operatorMoved(before, next)
-	if err := heldPass(t, held, cp); !apistatus.Refused(err) {
-		t.Fatalf("a held pass whose creation is refused returned %v", err)
-	}
-	moved := expectUnrenderedMove(t, cp, before)
-	if after := lifecyclePassThrough(t, unpaused(), cp, next); after.Status.Target.OperatorRevision != revision {
-		t.Fatalf("Lifecycle at %s granted %s at once over a refused creation", next, after.Status.Target.OperatorRevision)
-	}
-	admitted(t, creates, cp.Namespace)
-	refusalEnds(t, cp, held)
-	expectGrantedAndRendered(t, cp, operatorMoved(before, next), moved)
-}
-
-func TestAGrantedPassStoppedBeforeTheAPIServersDeploymentKeepsTheReport(t *testing.T) {
-	for _, c := range []struct {
-		name   string
-		funcs  func(*lodiav1alpha1.ControlPlane) interceptor.Funcs
-		reason string
-	}{
-		{"another owner's ConfigMap that the API server mounts", func(*lodiav1alpha1.ControlPlane) interceptor.Funcs {
-			return interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-				if err := c.Get(ctx, key, obj, opts...); err != nil {
-					return err
-				}
-				if file, ok := obj.(*metav1.PartialObjectMetadata); ok && file.Name == "dev-egress-selector" {
-					file.OwnerReferences = []metav1.OwnerReference{foreignController()}
-				}
-				return nil
-			}}
-		}, lodiav1alpha1.ReasonObjectsControlledElsewhere},
-		{"a ConfigMap the API server mounts refused", func(cp *lodiav1alpha1.ControlPlane) interceptor.Funcs {
-			return interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-				if kindOf(t, obj) == "ConfigMap" && keyOf(t, obj).Name == cp.Name+"-egress-selector" {
-					return apierrors.NewForbidden(corev1.Resource("configmaps"), cp.Name+"-egress-selector", errors.New("denied by a policy"))
-				}
-				return c.Apply(ctx, obj, opts...)
-			}}
-		}, lodiav1alpha1.ReasonRefused},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			cp := runningOnNodePort(t, closedWindow)
-			before := reportsItsEndpoint(t, cp)
-			pause(t, cp)
-			stops := interceptor.NewClient(unpaused(), c.funcs(cp))
-			r := &workloads.Reconciler{Client: stops, Reader: movedFrom(before, stops), SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-			if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil && !apistatus.Refused(err) {
-				t.Fatal(err)
-			}
-			if a := meta.FindStatusCondition(get(t, cp).Status.Conditions, lodiav1alpha1.ConditionAPIServerReady); a == nil || a.Reason != c.reason {
-				t.Fatalf("APIServerReady is %+v, want %s", a, c.reason)
-			}
-			expectUnrenderedMove(t, cp, before)
-		})
-	}
-}
-
-func TestAGrantedPassThatWritesTheAPIServersDeploymentForAMoveTakesItUpWhateverItReports(t *testing.T) {
-	for _, c := range []struct {
-		name   string
-		before func(*testing.T, *lodiav1alpha1.ControlPlane)
-		cached func(*testing.T, *lodiav1alpha1.ControlPlane) func(client.ObjectKey, client.Object)
-		reason string
-	}{
-		{"AuthenticationInvalid, a JWT authenticator kube-apiserver refuses", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			update(t, cp, withJWT(oidc("user.nope == 'x'")))
-		}, func(*testing.T, *lodiav1alpha1.ControlPlane) func(client.ObjectKey, client.Object) {
-			return func(client.ObjectKey, client.Object) {}
-		}, lodiav1alpha1.ReasonAuthenticationInvalid},
-		{"WaitingForTarget, the API server's report outside the table", func(*testing.T, *lodiav1alpha1.ControlPlane) {}, func(t *testing.T, cp *lodiav1alpha1.ControlPlane) func(client.ObjectKey, client.Object) {
-			d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-kube-apiserver"}}
-			byHand(t, d, func() { d.Spec.Template.Spec.Containers[0].Image = "registry.k8s.io/kube-apiserver:v1.33.2" })
-			return func(_ client.ObjectKey, obj client.Object) {
-				if cached, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-					cached.Status.Components.APIServer.Version = "v1.33.2"
-				}
-			}
-		}, lodiav1alpha1.ReasonWaitingForTarget},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			cp := runningOnNodePort(t, closedWindow)
-			before := reportsItsEndpoint(t, cp)
-			pause(t, cp)
-			c.before(t, cp)
-			r := operatorAt(unpaused(c.cached(t, cp)), revision)
-			r.Reader = movedFrom(before, apiReader)
-			if err := heldPass(t, r, cp); err != nil && !apistatus.Refused(err) {
-				t.Fatal(err)
-			}
-			fresh := get(t, cp)
-			if a := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady); a == nil || a.Reason != c.reason {
-				t.Fatalf("APIServerReady is %+v, want %s", a, c.reason)
-			}
-			if got := endpointFlags(t, cp); fresh.Status.Endpoint.APIServer.Host != movedHost || got != flagsFor(fresh.Status.Endpoint) {
-				t.Fatalf("the pass published %+v and rendered kube-apiserver with %s, want both at %s", fresh.Status.Endpoint, got, movedHost)
-			}
-			if got := renderedEndpoint(fresh); got != fresh.Status.Endpoint {
-				t.Errorf("status.components.apiServer.endpoint is %+v under %s, whose pass wrote the API server's Deployment for %+v", got, c.reason, fresh.Status.Endpoint)
-			}
+			expectGrantedAndRendered(t, cp, operatorReading(moves, later), moved)
 		})
 	}
 }

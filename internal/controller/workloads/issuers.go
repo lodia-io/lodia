@@ -5,21 +5,18 @@ package workloads
 
 import (
 	"cmp"
-	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
 	publicdiscovery "go.lodia.io/lodia/internal/discovery"
-	"go.lodia.io/lodia/internal/statuswrite"
 )
 
 const (
@@ -31,7 +28,8 @@ const (
 	// maxIssuerLength is the MaxLength of status.serviceAccount.issuers[].url.
 	maxIssuerLength = 512
 
-	issuerFlag = "service-account-issuer"
+	issuerFlag    = "service-account-issuer"
+	advertiseFlag = "advertise-address"
 )
 
 // defaultIssuer is kubeadm's. It is the API's audience, whatever the issuer is.
@@ -55,13 +53,9 @@ func wantedIssuer(cp *lodiav1alpha1.ControlPlane, url string) string {
 // templateIssuers begin with the one that signs.
 func templateIssuers(d *appsv1.Deployment) []string {
 	out := []string{}
-	i := slices.IndexFunc(d.Spec.Template.Spec.Containers, func(c corev1.Container) bool { return c.Name == apiServer })
-	if i < 0 {
-		return out
-	}
-	for _, arg := range d.Spec.Template.Spec.Containers[i].Command {
+	for _, url := range flagsOf(d, issuerFlag) {
 		// Only an edit by hand makes one that is longer than status takes.
-		if url, ok := strings.CutPrefix(arg, "--"+issuerFlag+"="); ok && url != "" && len(url) <= maxIssuerLength && !slices.Contains(out, url) {
+		if url != "" && len(url) <= maxIssuerLength && !slices.Contains(out, url) {
 			out = append(out, url)
 		}
 	}
@@ -291,11 +285,7 @@ func listedIssuers(cp *lodiav1alpha1.ControlPlane, url string) []string {
 	return out
 }
 
-func (r *Reconciler) readIssuers(ctx context.Context, cp *lodiav1alpha1.ControlPlane, now time.Time) (issuerInputs, error) {
-	controlled, err := r.controlled(ctx, cp)
-	if err != nil {
-		return issuerInputs{}, err
-	}
+func (p *Parts) issuerInputs(cp *lodiav1alpha1.ControlPlane, stored *appsv1.Deployment, now time.Time) issuerInputs {
 	var jwt []string
 	if a := cp.Spec.APIServer; a != nil && a.Authentication != nil {
 		for _, j := range a.Authentication.JWT {
@@ -303,43 +293,28 @@ func (r *Reconciler) readIssuers(ctx context.Context, cp *lodiav1alpha1.ControlP
 		}
 	}
 	return issuerInputs{
-		status: cp.Status.ServiceAccount.Issuers, stored: controlled[apiServer], wanted: wantedIssuer(cp, r.DiscoveryURL), unset: defaultIssuer(cp),
-		url: r.DiscoveryURL, jwt: jwt, held: r.held(cp), revision: r.Revision, now: now,
-	}, nil
+		status: cp.Status.ServiceAccount.Issuers, stored: stored, wanted: wantedIssuer(cp, p.DiscoveryURL), unset: defaultIssuer(cp),
+		url: p.DiscoveryURL, jwt: jwt, held: p.Held(cp), revision: p.Revision, now: now,
+	}
 }
 
-// notes ends the message of APIServerReady with what there is to say of the issuers.
-// A note that c carries from an earlier pass is replaced, but the one on pending issuers stays when this pass has not decided them.
-func (p *issuers) notes(cp *lodiav1alpha1.ControlPlane, c metav1.Condition, list []lodiav1alpha1.ServiceAccountIssuer, d *appsv1.Deployment, pending []string, decided bool) metav1.Condition {
-	var notes []string
-	if i := strings.Index(c.Message, "; "+issuerNote); i >= 0 {
-		if carried, _, _ := strings.Cut(c.Message[i+2:], "; "+issuerNote); !decided && strings.Contains(carried, keepsOut) {
-			notes = append(notes, carried)
-		}
-		c.Message = c.Message[:i]
-	}
+// notes are what there is to say of the issuers in APIServerReady, once list is what the API server is left with, and d its Deployment.
+func (p *issuers) notes(cp *lodiav1alpha1.ControlPlane, list []lodiav1alpha1.ServiceAccountIssuer, d *appsv1.Deployment, pending []string) []metav1.Condition {
+	var notes []metav1.Condition
 	if len(pending) > 0 {
-		notes = append(notes, issuerNote+" "+strings.Join(pending, ", ")+keepsOut+terminating(p.in.stored))
+		notes = append(notes, metav1.Condition{Message: issuerNote + " " + strings.Join(pending, ", ") +
+			" keeps out the JWT authenticators of spec.apiServer.authentication with that issuer until no replica of the API server accepts it" + terminating(p.in.stored)})
 	}
-	stepping := len(contract.SteppingIssuers(list)) > 0
-	// Meanwhile the edit must not read as taken up.
-	if stepping || len(notes) > 0 {
-		if c.ObservedGeneration == 0 {
-			c.ObservedGeneration = cp.Generation
-		}
-		c.ObservedGeneration = min(c.ObservedGeneration, statuswrite.Described(cp, c.Type))
-	}
-	if stepping {
+	if len(contract.SteppingIssuers(list)) > 0 {
 		note := issuerNote + " " + list[0].URL + " signs once kube-apiserver has rolled out on every replica"
 		if p.in.wanted != "" && list[0].URL != p.in.wanted {
 			note = issuerNote + " " + p.in.wanted + " signs after two rollouts of kube-apiserver, the first to accept it on every replica"
 		}
-		notes = append(notes, note+terminating(d))
+		notes = append(notes, metav1.Condition{Message: note + terminating(d)})
 	}
-	var reasons []string
 	for _, unserved := range []string{p.unserved(cp), p.in.documents} {
 		if unserved != "" {
-			notes, reasons = append(notes, unserved), append(reasons, lodiav1alpha1.ReasonDiscoveryUnsupported)
+			notes = append(notes, metav1.Condition{Reason: lodiav1alpha1.ReasonDiscoveryUnsupported, Message: unserved})
 		}
 	}
 	if p.full {
@@ -347,24 +322,12 @@ func (p *issuers) notes(cp *lodiav1alpha1.ControlPlane, c metav1.Condition, list
 		if !p.leaves.IsZero() {
 			note += ", until the first that stopped signing may leave at " + p.leaves.UTC().Format(time.RFC3339)
 		}
-		notes, reasons = append(notes, note), append(reasons, lodiav1alpha1.ReasonTooManyIssuers)
+		notes = append(notes, metav1.Condition{Reason: lodiav1alpha1.ReasonTooManyIssuers, Message: note})
 	}
-	if len(notes) == 0 {
-		return c
-	}
-	if c.Status == metav1.ConditionTrue && c.Reason == lodiav1alpha1.ReasonReady && len(reasons) > 0 {
-		c.Reason = reasons[0]
-	}
-	c.Message += "; " + strings.Join(notes, "; ")
-	return c
+	return notes
 }
 
-const (
-	// Every note begins with issuerNote, also the one that documents.go makes.
-	// By it notes finds what an earlier pass wrote, and any other would be added again on each pass that keeps the condition.
-	issuerNote = "the ServiceAccount issuer"
-	keepsOut   = " keeps out the JWT authenticators of spec.apiServer.authentication with that issuer until no replica of the API server accepts it"
-)
+const issuerNote = "the ServiceAccount issuer"
 
 func terminating(d *appsv1.Deployment) string {
 	if d == nil || ptr.Deref(d.Status.TerminatingReplicas, 0) <= 0 {

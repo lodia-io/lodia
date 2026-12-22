@@ -38,6 +38,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/controller/health"
 	"go.lodia.io/lodia/internal/controller/lifecycle"
@@ -263,11 +264,10 @@ type controllers struct {
 	backup          *datastore.BackupReconciler
 	backupRehearsal *datastore.BackupRehearsalReconciler
 	sampler         *datastore.SampleReconciler
-	lifecycle       *lifecycle.Reconciler
+	controlPlane    *controlplane.Reconciler
 	tenant          *tenant.Reconciler
 	health          *health.Reconciler
 	nodes           *health.NodesReconciler
-	workloads       *workloads.Reconciler
 	rehearsal       *workloads.RehearsalReconciler
 }
 
@@ -318,16 +318,15 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 			Latches:           latches,
 			Store:             store,
 		},
-		sampler:   &datastore.SampleReconciler{Cache: mgr.GetCache(), Reader: mgr.GetAPIReader(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
-		lifecycle: newLifecycle(in.Config, revision),
-		tenant:    &tenant.Reconciler{Secrets: secrets, Clock: clock.RealClock{}, ApplyPeriod: 10 * time.Minute, SignerPropagation: signerPropagation, ExecImage: in.ExecImage, Revision: revision, Dial: in.Dial},
-		health:    newHealth(secrets, in.Config.Health),
-		nodes:     newNodes(secrets, in.Config.Health),
-		workloads: &workloads.Reconciler{
+		sampler: &datastore.SampleReconciler{Cache: mgr.GetCache(), Reader: mgr.GetAPIReader(), Druid: druid, EtcdClient: dialEtcd, Clock: clock.RealClock{}, Latches: latches},
+		controlPlane: &controlplane.Reconciler{Decider: newDecider(in.Config, revision), Parts: &workloads.Parts{
 			SignerImage: in.SignerImage, ExecImage: in.ExecImage, GatewayAPI: in.Served.GatewayAPI, BackendTrafficPolicy: in.Served.BackendTrafficPolicy,
 			Revision: revision, Network: in.Config.Network, Resources: in.Config.Defaults.Resources,
 			DiscoveryURL: in.Config.Discovery.URL, DiscoveryNamespace: in.Config.Discovery.Namespace, Secrets: secrets,
-		},
+		}},
+		tenant:    &tenant.Reconciler{Secrets: secrets, Clock: clock.RealClock{}, ApplyPeriod: 10 * time.Minute, SignerPropagation: signerPropagation, ExecImage: in.ExecImage, Revision: revision, Dial: in.Dial},
+		health:    newHealth(secrets, in.Config.Health),
+		nodes:     newNodes(secrets, in.Config.Health),
 		rehearsal: newRehearsal(secrets, druid, in),
 	}
 	// One for both, since the limit is the fleet's.
@@ -348,8 +347,7 @@ func newControllers(mgr ctrl.Manager, in Inputs, revision string) (*controllers,
 	}{
 		{&c.pki.Record, &c.pki.Client, &c.pki.Reader},
 		{&c.datastore.Record, &c.datastore.Client, &c.datastore.Reader},
-		{&c.workloads.Record, &c.workloads.Client, &c.workloads.Reader},
-		{&c.lifecycle.Record, &c.lifecycle.Client, &c.lifecycle.Reader},
+		{&c.controlPlane.Record, &c.controlPlane.Client, &c.controlPlane.Reader},
 		{&c.tenant.Record, &c.tenant.Client, &c.tenant.Reader},
 		{&c.health.Record, &c.health.Client, &c.health.Reader},
 		{&c.nodes.Record, &c.nodes.Client, &c.nodes.Reader},
@@ -399,8 +397,8 @@ func Setup(mgr ctrl.Manager, in Inputs) (*Sources, error) {
 	if err := c.sampler.SetupWithManager(mgr, workers.DatastoreSample.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the etcd sampler: %w", err)
 	}
-	if err := c.lifecycle.SetupWithManager(mgr, workers.Lifecycle.ConcurrentSyncs); err != nil {
-		return nil, fmt.Errorf("set up the lifecycle controller: %w", err)
+	if err := c.controlPlane.SetupWithManager(mgr, workers.ControlPlane.ConcurrentSyncs); err != nil {
+		return nil, fmt.Errorf("set up the controlplane controller: %w", err)
 	}
 	if err := c.tenant.SetupWithManager(mgr, workers.Tenant.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the tenant controller: %w", err)
@@ -410,9 +408,6 @@ func Setup(mgr ctrl.Manager, in Inputs) (*Sources, error) {
 	}
 	if err := c.nodes.SetupWithManager(mgr, workers.HealthNodes.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the health nodes reconciler: %w", err)
-	}
-	if err := c.workloads.SetupWithManager(mgr, workers.Workloads.ConcurrentSyncs); err != nil {
-		return nil, fmt.Errorf("set up the workloads controller: %w", err)
 	}
 	if err := c.rehearsal.SetupWithManager(mgr, workers.Rehearsal.ConcurrentSyncs); err != nil {
 		return nil, fmt.Errorf("set up the rehearsal reconciler: %w", err)
@@ -432,8 +427,8 @@ func Metrics(reader client.Reader, elected <-chan struct{}, in Inputs, sources *
 	}, nil
 }
 
-func newLifecycle(cfg Config, revision string) *lifecycle.Reconciler {
-	return &lifecycle.Reconciler{
+func newDecider(cfg Config, revision string) *lifecycle.Decider {
+	return &lifecycle.Decider{
 		Clock: clock.RealClock{}, Revision: revision,
 		MaxConcurrentRollouts:   cfg.Fleet.MaxConcurrentRollouts,
 		MaxConcurrentRehearsals: cfg.Fleet.MaxConcurrentRehearsals,

@@ -18,7 +18,7 @@ const CleanupBound = 10240
 
 // What the cleanup deletes
 // (docs/decisions/restore-replaces-the-source.md),
-// under the API server's default prefix, which Workloads keeps.
+// under the API server's default prefix, which the builder keeps.
 // VolumeAttachments stay: by them the restored cluster detaches the source's disks, which the cloud would keep attached otherwise.
 var cleanupRanges = []string{
 	"/registry/minions/",

@@ -232,7 +232,7 @@ func TestAHeldPassWhoseDryRunPassesKeepsTheStatusItFound(t *testing.T) {
 			if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, heldObjects(), stored.Status.Conditions[0], stored.Status.Conditions[1]); err != nil {
 				t.Fatal(err)
 			}
-			const want = "the tenant accepts by dry run every write of the running operator revision next; waiting for Lifecycle to grant it"
+			const want = "the tenant accepts by dry run every write of the running operator revision next, which is not granted yet"
 			if got := meta.FindStatusCondition((*written).Status.Conditions, lodiav1alpha1.ConditionAddonsApplied); got.Status != c.status || got.Reason != c.reason || got.Message != want || got.ObservedGeneration != 1 {
 				t.Errorf("AddonsApplied is %+v, want %s %s %q at generation 1", got, c.status, c.reason, want)
 			}
@@ -325,7 +325,7 @@ func TestAHeldPassThatCreatesEveryRefusedObjectEndsTheRefusal(t *testing.T) {
 	if _, err := r.hold(t.Context(), tenantReads(stored), stored, api, objects, refused, available); err != nil {
 		t.Fatal(err)
 	}
-	const want = "the 12 objects the inventory lists are applied; waiting for Lifecycle to grant the running operator revision next"
+	const want = "the 12 objects the inventory lists are applied; the running operator revision next is not granted yet"
 	if got := meta.FindStatusCondition((*written).Status.Conditions, lodiav1alpha1.ConditionAddonsApplied); got.Status != metav1.ConditionTrue || got.Reason != lodiav1alpha1.ReasonApplied || got.Message != want {
 		t.Errorf("AddonsApplied is %+v, want True Applied %q", got, want)
 	}
@@ -397,7 +397,7 @@ func TestAHeldPassTriesTheGrantOverAConditionNotTrue(t *testing.T) {
 // A held pass whose dry run of the grant accepts every write over a condition not True that holds no refusal reports what a held pass reports without it: Applied over a wait while the inventory is whole, and an unfinished apply as it is.
 func TestAHeldPassWhoseTrialFindsNothingReportsAsAtRest(t *testing.T) {
 	accept := func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }
-	const applied = "the 2 objects the inventory lists are applied; waiting for Lifecycle to grant the running operator revision next"
+	const applied = "the 2 objects the inventory lists are applied; the running operator revision next is not granted yet"
 	for _, c := range []struct {
 		reason string
 		want   *metav1.Condition

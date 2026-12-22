@@ -4,7 +4,6 @@
 package workloads_test
 
 import (
-	"context"
 	"fmt"
 	"maps"
 	"strings"
@@ -15,9 +14,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -58,6 +57,17 @@ func rolledFor(c *lodiav1alpha1.ComponentsStatus) string {
 func eventuallyRolls(t *testing.T, cp *lodiav1alpha1.ControlPlane, want string) {
 	t.Helper()
 	testenv.Eventually(t, func() error {
+		if got := rollsOf(t, cp); got != want {
+			return fmt.Errorf("the templates carry %s, want %s", got, want)
+		}
+		return nil
+	})
+}
+
+func rollsUnder(t *testing.T, b *controlplane.Reconciler, cp *lodiav1alpha1.ControlPlane, want string) {
+	t.Helper()
+	testenv.Eventually(t, func() error {
+		passOf(t, b, cp)
 		if got := rollsOf(t, cp); got != want {
 			return fmt.Errorf("the templates carry %s, want %s", got, want)
 		}
@@ -122,23 +132,21 @@ func TestARestoredMemberRollsTheAPIServerThenTheControllerManagerAndTheScheduler
 
 func TestAHeldTenantRollsForARestoredMemberByAPatchOfTheAnnotationAlone(t *testing.T) {
 	cp := running(t)
-	grant(t, cp, previous)
+	pause(t, cp)
 	for _, component := range componentNames {
 		d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name + "-" + component}}
-		byHand(t, d, func() {
-			d.Annotations[lodiav1alpha1.OperatorRevisionAnnotation] = previous
-			d.Spec.Template.Spec.Containers[0].Image = "registry.example/edited:" + version
-		})
+		byHand(t, d, func() { d.Spec.Template.Spec.Containers[0].Image = "registry.example/edited:" + version })
 	}
-	settle(t, cp)
+	held := operatorAt(unpaused(), next)
 	stored := templatesOf(t, cp)
 	at := firstRestore.UTC().Format(time.RFC3339)
 	recordRestore(t, cp, firstRestore)
-	eventuallyRolls(t, cp, at+" none none")
+	rollsUnder(t, held, cp, at+" none none")
 	markAvailable(t, deployment(t, cp, "kube-apiserver"))
-	eventuallyRolls(t, cp, at+" "+at+" "+at)
+	rollsUnder(t, held, cp, at+" "+at+" "+at)
 	markAvailable(t, deployment(t, cp, "kube-controller-manager"))
 	markAvailable(t, deployment(t, cp, "kube-scheduler"))
+	passOf(t, held, cp)
 	eventuallyRolled(t, cp, at+" "+at+" "+at)
 	for component, template := range templatesOf(t, cp) {
 		delete(template.Annotations, lodiav1alpha1.MemberRestoreDetectionTimeAnnotation)
@@ -146,18 +154,9 @@ func TestAHeldTenantRollsForARestoredMemberByAPatchOfTheAnnotationAlone(t *testi
 			t.Errorf("the held pass changed the pod template of %s beyond %s", component, lodiav1alpha1.MemberRestoreDetectionTimeAnnotation)
 		}
 	}
-	expectStamps(t, cp, previous)
-	pause(t, cp)
+	expectStamps(t, cp, revision)
 	var patched []string
-	held := interceptor.NewClient(unpaused(), interceptor.Funcs{
-		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-			if d, ok := obj.(*appsv1.Deployment); ok {
-				patched = append(patched, d.Name)
-			}
-			return c.Patch(ctx, obj, patch, opts...)
-		},
-	})
-	passOf(t, operatorAt(held, revision), cp)
+	passOf(t, operatorAt(countingPatches(&patched), next), cp)
 	if len(patched) > 0 {
 		t.Errorf("a held pass after the repair landed patched the Deployments %v, want none", patched)
 	}
@@ -174,11 +173,10 @@ func TestAHeldTenantWhoseAPIServerReportsAMinorTheRevisionDoesNotRunRollsTheAPIS
 			cached.Status.Components.APIServer.Version = report
 		}
 	}
-	setTargetAt(t, cp, version, previous)
 	recordRestore(t, cp, firstRestore)
 	pass := func() {
 		t.Helper()
-		passOf(t, operatorAt(unpaused(reported), revision), cp)
+		passOf(t, operatorAt(unpaused(reported), next), cp)
 	}
 	at := firstRestore.UTC().Format(time.RFC3339)
 	pass()

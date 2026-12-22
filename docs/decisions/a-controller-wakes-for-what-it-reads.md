@@ -4,7 +4,7 @@ Decided 2026-12-21.
 
 ## Decision
 
-- **PKI, the Datastore, the rehearsal of backups, Workloads, rehearsal, Tenant, Health and Health's nodes each read their `ControlPlane` through a copy of their own.**
+- **PKI, the Datastore, the rehearsal of backups, rehearsal, Tenant, Health and Health's nodes each read their `ControlPlane` through a copy of their own.**
   A pass makes the copy right after the cached read, and decides by it alone, its checks included.
   Only what it writes of `status` goes over the whole object, as it was read.
   The copy holds the metadata that a pass reads, the whole spec, and of `status` only what the controller reads.
@@ -17,16 +17,16 @@ Decided 2026-12-21.
   An own field that decides the next pass wakes it, even where that pass then does nothing new: that costs less than a guard no test can hold.
 - **An update that keeps the `resourceVersion` wakes these watches:** it is the cache's resync, every 10 hours ([controller-runtime](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/cache/cache.go#L94-L128)).
 - The `KubeconfigRequest`s that name a `ControlPlane`, and the Backup reconciler, read it through such a copy too, and filter the watch that maps it by that copy.
-  Workloads' `replacements` wake only for a deletion and a new UID.
+  The builder wakes a tenant that replaces another `ControlPlane` only for that one's deletion and new UID (`replacements`).
 - componentcredential and the Datastore's sampler read the `ControlPlane` whole.
   componentcredential keeps its handler, and wakes every credential for a new UID as for a new generation.
 - **Of `status`, Health wakes only for its endpoint's API server and for whether `AccessReady` is True, and its nodes for the latter alone.**
   Health counts a failed probe once a pass, so the rest of what it reads waits for its `Period`, and its nodes see `status.kubernetes.version` at theirs.
-- **Lifecycle has no filter:** it reads nearly everything, and a pass that changes nothing sends nothing.
+- **[The builder](one-controller-builds-a-control-plane.md) has no filter:** it reads nearly everything, and a pass that changes nothing sends nothing.
 
 ## Why
 
-- Unfiltered, every write of a `ControlPlane` by any controller wakes PKI, the Datastore, Workloads and rehearsal.
+- Unfiltered, every write of a `ControlPlane` by any controller wakes PKI, the Datastore and rehearsal.
   Each of their passes works through a tenant's objects, and some ask the API server: PKI for the tenant's Secrets, and the Datastore for its volume claims.
 - Of the fields that the copy holds, the filter misses only what clearing takes out, and a field the copy forgets reads as zero in the pass too.
   What clearing takes out is chosen by hand, and each controller's test lists what is left.
@@ -35,7 +35,7 @@ Decided 2026-12-21.
 
 - **A list of fields in a predicate, apart from the copy that the pass reads:** Tenant's missed its own `status.addons`, and none compared the UID.
   A field it misses can stop a tenant until the resync, 10 hours later.
-- **A filter for Lifecycle:** it reads nearly every field, so the filter would let nearly every update through, and could still miss one.
+- **A filter for the builder:** it reads nearly every field, so the filter would let nearly every update through, and could still miss one.
 
 ## Consequences
 

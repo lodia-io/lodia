@@ -397,8 +397,7 @@ func (s *tenantServer) writeClientCAs(w http.ResponseWriter, r *http.Request, t 
 	})
 }
 
-// leaderLease is renewed every 2 s, as Workloads renders the components'
-// retry period.
+// leaderLease is renewed every 2 s, the retry period that Lodia renders for the components.
 func (s *tenantServer) leaderLease(name string) *coordinationv1.Lease {
 	now := time.Now()
 	return &coordinationv1.Lease{

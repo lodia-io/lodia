@@ -19,9 +19,8 @@ import (
 	"go.lodia.io/lodia/internal/testenv"
 )
 
-// A held pass whose dry run of the grant's write a webhook does not support reports RefusedBeforeHold naming it, as the API server answers, which Lifecycle grants in a slot.
-func TestAHeldPassReportsAWriteNoDryRunCanTry(t *testing.T) {
-	cp := running(t)
+func TestAHeldPassReportsAWriteNoDryRunCanTryAndIsGrantedInASlot(t *testing.T) {
+	cp := running(t, atAnyTime)
 	taken := get(t, cp).Generation
 	pause(t, cp)
 	configuration := testenv.RefusingWebhook(testenv.Denying(t, http.StatusForbidden), admissionregistrationv1.RuleWithOperations{
@@ -45,8 +44,7 @@ func TestAHeldPassReportsAWriteNoDryRunCanTry(t *testing.T) {
 		_ = heldPass(t, held, cp)
 		return expectAt(cp, taken, metav1.ConditionTrue, lodiav1alpha1.ReasonRefusedBeforeHold, allReady+"the grant's write of Deployment dev-kube-scheduler cannot be tried: "+apistatus.Unsupported(testenv.Webhook))
 	})
-	granted := lifecyclePassThrough(t, unpaused(), cp, next)
-	if granted.Status.Target.OperatorRevision != next || granted.Status.Maintenance == nil || granted.Status.Maintenance.SlotAcquireTime == nil {
-		t.Errorf("Lifecycle wrote target %+v and maintenance %+v over a write no dry run can try, want %s granted in a slot", granted.Status.Target, granted.Status.Maintenance, next)
+	if granted := get(t, cp).Status; granted.Target.OperatorRevision != next || granted.Maintenance == nil || granted.Maintenance.SlotAcquireTime == nil {
+		t.Errorf("target %+v and maintenance %+v over a write no dry run can try, want %s granted in a slot", granted.Target, granted.Maintenance, next)
 	}
 }

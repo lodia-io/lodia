@@ -15,6 +15,7 @@ import (
 	utilversion "k8s.io/apimachinery/pkg/util/version"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -145,8 +146,9 @@ func (w world) controlPlane() *lodiav1alpha1.ControlPlane {
 
 func (w world) facts() facts {
 	f := facts{cp: w.controlPlane(), now: present, rehearsals: w.rehearsals}
+	f.rollouts = rolloutsOf(f.cp)
 	if w.backupReason != "" || w.backupAbsentReady || w.backupDeleting {
-		backup := &lodiav1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Name: lodiav1alpha1.PreUpgradeBackupName("dev", backupMinor(f.cp), uid), Namespace: "team", CreationTimestamp: started}}
+		backup := &lodiav1alpha1.Backup{ObjectMeta: metav1.ObjectMeta{Name: lodiav1alpha1.PreUpgradeBackupName("dev", f.backupMinor(), uid), Namespace: "team", CreationTimestamp: started}}
 		if w.backupDeleting {
 			backup.DeletionTimestamp = &started
 		}
@@ -160,6 +162,25 @@ func (w world) facts() facts {
 		f.backup = backup
 	}
 	return f
+}
+
+func rolloutsOf(cp *lodiav1alpha1.ControlPlane) map[string]workloads.Rollout {
+	c := cp.Status.Components
+	return map[string]workloads.Rollout{
+		lodiav1alpha1.APIServerComponent:         {Count: c.APIServer.RolloutCount},
+		lodiav1alpha1.ControllerManagerComponent: {Count: c.ControllerManager.RolloutCount},
+		lodiav1alpha1.SchedulerComponent:         {Count: c.Scheduler.RolloutCount},
+	}
+}
+
+func expectNoMoveAfter(t *testing.T, f facts, d *Decision) {
+	t.Helper()
+	f.cp = f.cp.DeepCopy()
+	d.set(f.cp)
+	if again := decide(f); again.Moves(f.cp) {
+		t.Errorf("deciding again on what was just written moves target %+v, maintenance %+v or kubernetes %+v, written as %+v, %+v and %+v",
+			again.status.Target, again.status.Maintenance, again.status.Kubernetes, f.cp.Status.Target, f.cp.Status.Maintenance, f.cp.Status.Kubernetes)
+	}
 }
 
 type want struct {
@@ -182,6 +203,7 @@ func check(t *testing.T, f facts, w want) {
 	if !equality.Semantic.DeepEqual(before, f.cp) {
 		t.Errorf("decide changed its facts")
 	}
+	expectNoMoveAfter(t, f, d)
 	got := d.status
 	target := ""
 	if got.Target != nil {
@@ -211,8 +233,8 @@ func check(t *testing.T, f facts, w want) {
 	case !w.noUpgrade && w.since != nil && !upgrade.StartTime.Equal(w.since):
 		t.Errorf("startTime is %s, want %s", upgrade.StartTime, w.since)
 	}
-	if d.createBackup != w.backup {
-		t.Errorf("creates Backup %q, want %q", d.createBackup, w.backup)
+	if d.CreateBackup != w.backup {
+		t.Errorf("creates Backup %q, want %q", d.CreateBackup, w.backup)
 	}
 	c := meta.FindStatusCondition(got.Conditions, lodiav1alpha1.ConditionProgressing)
 	if c == nil || c.Reason != w.reason {
@@ -267,6 +289,8 @@ func TestDecide(t *testing.T) {
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepAPIServer, since: t0, version: "v1.37.5"}},
 		{"a patch downgrade moves the target down", world{spec: "v1.37.1", target: "v1.37.2", reports: at("v1.37.2")},
 			want{target: "v1.37.1", reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepAPIServer, since: startedNow, version: "v1.37.2"}},
+		{"a patch edit back to what every part runs is no upgrade", world{spec: "v1.37.4", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepAPIServer, reports: at("v1.37.4")},
+			want{target: "v1.37.4", reason: lodiav1alpha1.ReasonIdle, noUpgrade: true, version: "v1.37.4"}},
 		{"a downgrade's API server, reported early, reads step ControllerManager", world{spec: v1361, target: v1361, step: lodiav1alpha1.UpgradeStepAPIServer, reports: at4(v1361, v1362, v1362, v1362)},
 			want{target: v1361, reason: lodiav1alpha1.ReasonUpgrading, step: lodiav1alpha1.UpgradeStepControllerManager, since: t0, version: v1361}},
 		{"step is the first part not at the target", world{spec: "v1.38.1", target: "v1.38.1", step: lodiav1alpha1.UpgradeStepAPIServer, reports: at4("v1.38.1", "v1.37.6", "v1.37.6", "v1.37.6")},
@@ -375,6 +399,12 @@ func TestDecide(t *testing.T) {
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonPaused, step: lodiav1alpha1.UpgradeStepBackup, since: t0, version: "v1.37.6"}},
 		{"Deleting carries the target and the step, and creates no Backup", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepBackup, reports: at("v1.37.6"), deleting: true},
 			want{target: "v1.37.6", reason: lodiav1alpha1.ReasonDeleting, step: lodiav1alpha1.UpgradeStepBackup, since: t0, version: "v1.37.6"}},
+		{"kubernetes.version is the oldest reported while paused", world{spec: "v1.38.1", target: "v1.38.1", reports: at4("v1.38.1", "v1.38.1", "v1.38.1", "v1.38.0"), paused: true},
+			want{target: "v1.38.1", reason: lodiav1alpha1.ReasonPaused, noUpgrade: true, version: "v1.38.0"}},
+		{"kubernetes.version is absent while paused and a part reports none", world{spec: "v1.38.1", target: "v1.38.1", reports: at4("v1.38.1", "v1.38.1", "v1.38.1", ""), paused: true},
+			want{target: "v1.38.1", reason: lodiav1alpha1.ReasonPaused, noUpgrade: true}},
+		{"kubernetes.version is the oldest reported while deleting", world{spec: "v1.38.1", target: "v1.38.1", reports: at4("v1.38.1", "v1.38.1", "v1.38.1", "v1.38.0"), deleting: true},
+			want{target: "v1.38.1", reason: lodiav1alpha1.ReasonDeleting, noUpgrade: true, version: "v1.38.0"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -530,7 +560,9 @@ func TestProgressingOrder(t *testing.T) {
 		{"Idle last", world{spec: version, target: version, reports: at(version)}, lodiav1alpha1.ReasonIdle},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			d := decide(c.w.facts())
+			f := c.w.facts()
+			d := decide(f)
+			expectNoMoveAfter(t, f, d)
 			got := meta.FindStatusCondition(d.status.Conditions, lodiav1alpha1.ConditionProgressing)
 			if got == nil || got.Reason != c.want {
 				t.Errorf("Progressing is %+v, want %s", got, c.want)
@@ -543,10 +575,10 @@ func TestAChainTakesOneMinorAtATime(t *testing.T) {
 	const final = "v1.38.1"
 	cp := world{spec: final, target: "v1.36.8", reports: at("v1.36.8"), oldestKubeletVersion: "v1.36.8"}.controlPlane()
 	var backups = map[string]*lodiav1alpha1.Backup{}
-	pass := func(when time.Time) decision {
+	pass := func(when time.Time) *Decision {
 		t.Helper()
-		f := facts{cp: cp.DeepCopy(), now: when}
-		f.backup = backups[lodiav1alpha1.PreUpgradeBackupName("dev", backupMinor(cp), uid)]
+		f := facts{cp: cp.DeepCopy(), rollouts: rolloutsOf(cp), now: when}
+		f.backup = backups[lodiav1alpha1.PreUpgradeBackupName("dev", f.backupMinor(), uid)]
 		d := decide(f)
 		cp.Status.Target = d.status.Target
 		cp.Status.Kubernetes = d.status.Kubernetes
@@ -577,8 +609,8 @@ func TestAChainTakesOneMinorAtATime(t *testing.T) {
 	}
 
 	first := present
-	if d := pass(first); d.createBackup != name137 {
-		t.Fatalf("the first minor step creates %q, want %s", d.createBackup, name137)
+	if d := pass(first); d.CreateBackup != name137 {
+		t.Fatalf("the first minor step creates %q, want %s", d.CreateBackup, name137)
 	}
 	expect(lodiav1alpha1.UpgradeStepBackup, "v1.36.8")
 	complete(name137)
@@ -592,8 +624,8 @@ func TestAChainTakesOneMinorAtATime(t *testing.T) {
 	expect(lodiav1alpha1.UpgradeStepAddons, latest137)
 	setReports(latest137, latest137, latest137, latest137)
 	second := first.Add(time.Hour)
-	if d := pass(second); d.createBackup != name138 {
-		t.Fatalf("the second minor step creates %q, want %s", d.createBackup, name138)
+	if d := pass(second); d.CreateBackup != name138 {
+		t.Fatalf("the second minor step creates %q, want %s", d.CreateBackup, name138)
 	}
 	expect(lodiav1alpha1.UpgradeStepBackup, latest137)
 	if got := cp.Status.Kubernetes.Upgrade.StartTime; !got.Time.Equal(second) {
@@ -603,8 +635,8 @@ func TestAChainTakesOneMinorAtATime(t *testing.T) {
 	pass(second)
 	expect(lodiav1alpha1.UpgradeStepAPIServer, final)
 	setReports(final, final, final, final)
-	if d := pass(second); d.createBackup != "" {
-		t.Errorf("the end creates %q", d.createBackup)
+	if d := pass(second); d.CreateBackup != "" {
+		t.Errorf("the end creates %q", d.CreateBackup)
 	}
 	expect("", final)
 }
@@ -623,7 +655,7 @@ func TestBackupMinor(t *testing.T) {
 		{"the last part arrived and a further minor starts", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepAddons, reports: at("v1.37.6")}, "1.38"},
 		{"the last part of a patch under a later spec", world{spec: "v1.38.1", target: "v1.37.6", step: lodiav1alpha1.UpgradeStepAddons, reports: at4("v1.37.6", "v1.37.6", "v1.37.6", "v1.37.5")}, "1.37"},
 	} {
-		if got := backupMinor(c.w.controlPlane()); got != c.want {
+		if got := c.w.facts().backupMinor(); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
@@ -631,11 +663,11 @@ func TestBackupMinor(t *testing.T) {
 
 const revisionA, revisionB = "v1.0.0+aaaa", "v1.1.0+bbbb"
 
-func adopt(cp *lodiav1alpha1.ControlPlane, d decision) {
+func adopt(cp *lodiav1alpha1.ControlPlane, d *Decision) {
 	d.set(cp)
 }
 
-func changes(d decision, cp *lodiav1alpha1.ControlPlane) bool {
+func changes(d *Decision, cp *lodiav1alpha1.ControlPlane) bool {
 	next := cp.DeepCopy()
 	d.set(next)
 	return !equality.Semantic.DeepEqual(next, cp)

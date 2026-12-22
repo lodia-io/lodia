@@ -1389,7 +1389,7 @@ func TestWithoutAGrantedRevisionDatastoreWaitsForTheTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeGeneration(t, ns, cp, 1)
-	waitCondition(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, "waiting for Lifecycle to set status.target.operatorRevision")
+	waitCondition(t, ns, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget, "status.target.operatorRevision is not set yet")
 	if !controllerutil.ContainsFinalizer(getControlPlane(t, ns, cp), lodiav1alpha1.DatastoreFinalizer) {
 		t.Error("the finalizer waits for the target")
 	}

@@ -9,28 +9,31 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/statuswrite"
 )
-
-const inTheLog = "; the reason is in Lodia's log"
 
 // Trial is what a held pass learns by dry run of the writes that its grant would send
 // (docs/decisions/held-writes-by-dry-run.md).
 type Trial struct {
-	refused []refusal
-	// untried are objects without a verdict, since one of webhooks takes no dry run.
-	untried, webhooks []string
+	verdicts []verdict
 	// Refusals are for the log.
 	Refusals error
 }
 
-type refusal struct{ name, why string }
+// tries leaves out an object whose condition on record is True and names no refusal.
+// One that is not True may hide a refusal under a reason of its own.
+func (p *Pass) tries(o Object) bool {
+	c := meta.FindStatusCondition(p.controlPlane.Status.Conditions, o.Condition)
+	return p.held && (o.Condition == "" || c == nil || c.Status != metav1.ConditionTrue || slices.Contains(contract.Refusals(), c.Reason))
+}
 
 // Try sends by dry run what the grant would send, but for what the pass has just created or could not write.
 // It comes after the last write of the pass: a webhook that hangs takes its time again on every one, since no dry run is remembered.
@@ -41,7 +44,7 @@ func (p *Pass) Try(ctx context.Context, tried *Trial, objects ...Object) error {
 		if o.Grant != nil {
 			granted = o.Grant
 		}
-		if p.settled[id] || p.made[id] && o.Grant == nil || slices.ContainsFunc(files(granted), func(file object) bool { return p.unwritten[file] }) {
+		if !p.tries(o) || p.settled[id] || p.made[id] && o.Grant == nil || slices.ContainsFunc(files(granted), func(file object) bool { return p.unwritten[file] }) {
 			continue
 		}
 		sent, err := content(granted)
@@ -51,71 +54,47 @@ func (p *Pass) Try(ctx context.Context, tried *Trial, objects ...Object) error {
 		// A dry run writes nothing, so it needs no lock, and the pass's own request to etcd-druid has moved the version of the Etcd.
 		sent.SetResourceVersion("")
 		found := p.Client.Apply(ctx, client.ApplyConfigurationFromUnstructured(sent), client.FieldOwner(p.Manager), client.ForceOwnership, client.DryRunAll)
-		denied, err := tried.answer(o, granted, found)
+		v, err := tried.answer(o, granted, found)
 		if err != nil {
 			return err
 		}
-		if denied {
+		p.remember(o, v)
+		if v.reason == lodiav1alpha1.ReasonRefused {
 			p.unwritten[id] = true
 		}
 	}
 	return nil
 }
 
-// answer says whether err is a refusal, and returns one that is no answer.
-func (t *Trial) answer(o Object, granted client.Object, err error) (bool, error) {
-	name := cmp.Or(o.Named, kindAndName(granted))
-	webhook := apistatus.DryRunUnsupported(err)
-	switch {
-	case err == nil:
-		return false, nil
+// answer returns an err that is no answer.
+func (t *Trial) answer(o Object, granted client.Object, found error) (v verdict, err error) {
+	v = verdict{name: cmp.Or(o.Named, kindAndName(granted)), tried: true, why: inTheLog}
+	switch webhook := apistatus.DryRunUnsupported(found); {
+	case found == nil:
+		return v, nil
 	case webhook != "":
-		t.untried = append(t.untried, name)
-		if !slices.Contains(t.webhooks, webhook) {
-			t.webhooks = append(t.webhooks, webhook)
+		v.reason, v.why = lodiav1alpha1.ReasonRefusedBeforeHold, apistatus.Unsupported(webhook)
+	case !refused(found):
+		return v, fmt.Errorf("apply %s by dry run: %w", v.name, found)
+	default:
+		t.Refusals = errors.Join(t.Refusals, fmt.Errorf("apply %s by dry run: %w", v.name, found))
+		v.reason = lodiav1alpha1.ReasonRefused
+		if o.Explain != nil {
+			v.why, err = o.Explain(found)
 		}
-		return false, nil
-	case !refused(err):
-		return false, fmt.Errorf("apply %s by dry run: %w", name, err)
 	}
-	t.Refusals = errors.Join(t.Refusals, fmt.Errorf("apply %s by dry run: %w", name, err))
-	why := inTheLog
-	var whyErr error
-	if o.Explain != nil {
-		why, whyErr = o.Explain(err)
-	}
-	t.refused = append(t.refused, refusal{name, why})
-	return true, whyErr
+	t.verdicts = append(t.verdicts, v)
+	return v, err
 }
-
-func (t *Trial) Refused() bool { return t != nil && len(t.refused) > 0 }
-
-// Silent says that the trial adds nothing to a condition.
-func (t *Trial) Silent() bool { return t == nil || len(t.refused) == 0 && len(t.untried) == 0 }
 
 // On is c with what the trial found at its end.
 func (t *Trial) On(c metav1.Condition) metav1.Condition {
-	if t.Silent() {
-		return c
-	}
-	names := map[string][]string{}
-	var whys, refused []string
-	for _, r := range t.refused {
-		if len(names[r.why]) == 0 {
-			whys = append(whys, r.why)
+	for _, r := range refusals(t.verdicts) {
+		// What is refused already gives the reason.
+		if slices.Contains(contract.Refusals(), c.Reason) {
+			r.Reason = c.Reason
 		}
-		names[r.why] = append(names[r.why], r.name)
+		c = statuswrite.Refusing(c, r)
 	}
-	for _, why := range whys {
-		refused = append(refused, "the grant's write of "+strings.Join(names[why], ", ")+" would be refused: the API server refuses the dry run"+why)
-	}
-	var untried string
-	if len(t.untried) > 0 {
-		answers := make([]string, 0, len(t.webhooks))
-		for _, w := range t.webhooks {
-			answers = append(answers, apistatus.Unsupported(w))
-		}
-		untried = "the grant's write of " + strings.Join(t.untried, ", ") + " cannot be tried: " + strings.Join(answers, ", ")
-	}
-	return statuswrite.Tried(c, strings.Join(refused, "; "), untried)
+	return c
 }

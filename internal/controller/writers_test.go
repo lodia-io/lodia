@@ -45,16 +45,16 @@ var conditionWriters = map[string]string{
 	lodiav1alpha1.ConditionAccessReady:           "lodia/tenant",
 	lodiav1alpha1.ConditionDatastoreReady:        "lodia/datastore",
 	lodiav1alpha1.ConditionBackupReady:           "lodia/backup-rehearsal",
-	lodiav1alpha1.ConditionAPIServerReady:        "lodia/workloads",
-	lodiav1alpha1.ConditionRoutesReady:           "lodia/workloads",
-	lodiav1alpha1.ConditionLoadBalancerReady:     "lodia/workloads",
+	lodiav1alpha1.ConditionAPIServerReady:        "lodia/controlplane",
+	lodiav1alpha1.ConditionRoutesReady:           "lodia/controlplane",
+	lodiav1alpha1.ConditionLoadBalancerReady:     "lodia/controlplane",
 	lodiav1alpha1.ConditionAddonsApplied:         "lodia/tenant",
 	lodiav1alpha1.ConditionAddonsAvailable:       "lodia/tenant",
 	lodiav1alpha1.ConditionReachable:             "lodia/health",
 	lodiav1alpha1.ConditionControllersLeading:    "lodia/health",
 	lodiav1alpha1.ConditionControllerManagerHeld: "lodia/health-nodes",
-	lodiav1alpha1.ConditionProgressing:           "lodia/lifecycle",
-	lodiav1alpha1.ConditionReady:                 "lodia/lifecycle",
+	lodiav1alpha1.ConditionProgressing:           "lodia/controlplane",
+	lodiav1alpha1.ConditionReady:                 "lodia/controlplane",
 	lodiav1alpha1.ConditionRehearsed:             "lodia/rehearsal",
 }
 
@@ -65,24 +65,25 @@ var modeConditions = map[string]func(lodiav1alpha1.Endpoint) bool{
 
 var fieldWriters = map[string]string{
 	"addons":                "lodia/tenant",
-	"components":            "lodia/workloads",
+	"components":            "lodia/controlplane",
 	"certificatesNotAfter":  "lodia/pki",
 	"datastore":             "lodia/datastore",
-	"endpoint.apiServer":    "lodia/workloads",
-	"endpoint.konnectivity": "lodia/workloads",
-	"endpoint.inCluster":    "lodia/workloads",
-	"endpoint.tunnel":       "lodia/workloads",
+	"endpoint.apiServer":    "lodia/controlplane",
+	"endpoint.konnectivity": "lodia/controlplane",
+	"endpoint.inCluster":    "lodia/controlplane",
+	"endpoint.tunnel":       "lodia/controlplane",
 	"health":                "lodia/health-nodes",
-	"kubernetes":            "lodia/lifecycle",
-	"maintenance":           "lodia/lifecycle",
+	"kubernetes":            "lodia/controlplane",
+	"maintenance":           "lodia/controlplane",
 	"memberRestore":         "lodia/datastore",
 	"nodes":                 "lodia/health-nodes",
 	"restore":               "lodia/datastore",
 	"snapshots":             "lodia/datastore",
-	"target":                "lodia/lifecycle",
-	"observedGeneration":    "lodia/lifecycle",
+	"target":                "lodia/controlplane",
+	"observedGeneration":    "lodia/controlplane",
+	"operatorRevision":      "lodia/controlplane",
 	"rehearsal":             "lodia/rehearsal",
-	"serviceAccount":        "lodia/workloads",
+	"serviceAccount":        "lodia/controlplane",
 }
 
 func TestEveryStatusFieldHasOneWriter(t *testing.T) {
@@ -130,7 +131,7 @@ func TestEveryStatusFieldHasOneWriter(t *testing.T) {
 				"kubernetes": map[string]any{"upgrade": map[string]any{"step": string(lodiav1alpha1.UpgradeStepRehearsal), "startTime": "2026-11-20T00:00:00Z"}},
 			},
 		}}
-		if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(atRehearsal), client.FieldOwner("lodia/lifecycle"), client.ForceOwnership); err != nil {
+		if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(atRehearsal), client.FieldOwner("lodia/controlplane"), client.ForceOwnership); err != nil {
 			t.Fatal(err)
 		}
 	}

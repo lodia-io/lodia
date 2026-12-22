@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package lifecycle is the Lifecycle controller.
+// Package lifecycle decides what a ControlPlane may run and says how it stands, for the builder in internal/controller/controlplane.
 package lifecycle
 
 import (
@@ -17,24 +17,16 @@ import (
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
-	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/consistency"
-	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/statuswrite"
-	"go.lodia.io/lodia/internal/versions"
-)
-
-const (
-	Name         = "lifecycle"
-	FieldManager = "lodia/" + Name
 )
 
 // readiness is what Ready is made of, in the order its reason is taken from: a cause comes before what it brings about.
@@ -60,14 +52,16 @@ func readiness(cp *lodiav1alpha1.ControlPlane) []string {
 	return slices.Concat(build, reach)
 }
 
-type Reconciler struct {
+// Decider decides over a copy of a ControlPlane, and writes the decision.
+type Decider struct {
 	client.Client
 	// Reader must not be a cache.
 	Reader client.Reader
-	Record *consistency.Record
 	Events events.EventRecorder
 	Clock  clock.PassiveClock
-	// Revision is the running operator's, which Lifecycle grants (docs/decisions/release-by-grant.md).
+	// Manager is the field manager of every write.
+	Manager string
+	// Revision is the running operator's (docs/decisions/release-by-grant.md).
 	Revision              string
 	MaxConcurrentRollouts int
 	// Settling is how long a change keeps its slot once it has rolled out.
@@ -78,15 +72,10 @@ type Reconciler struct {
 	slots fence.Fence
 }
 
-func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, workers int) error {
-	r.Events = mgr.GetEventRecorder("lodia.io/" + Name)
-	return ctrl.NewControllerManagedBy(mgr).
-		Named(Name).
-		WithOptions(controller.Options{MaxConcurrentReconciles: workers, ReconciliationTimeout: time.Minute}).
-		For(&lodiav1alpha1.ControlPlane{}).
-		Watches(&lodiav1alpha1.Backup{}, handler.EnqueueRequestsFromMapFunc(backupsOwner)).
-		Watches(&lodiav1alpha1.DatastoreClass{}, handler.EnqueueRequestsFromMapFunc(r.controlPlanesOn)).
-		Complete(r)
+// Watch has b watch what a decision reads beside the ControlPlane itself.
+func (r *Decider) Watch(b *builder.Builder) {
+	b.Watches(&lodiav1alpha1.Backup{}, handler.EnqueueRequestsFromMapFunc(backupsOwner)).
+		Watches(&lodiav1alpha1.DatastoreClass{}, handler.EnqueueRequestsFromMapFunc(r.controlPlanesOn))
 }
 
 func backupsOwner(_ context.Context, obj client.Object) []reconcile.Request {
@@ -95,7 +84,7 @@ func backupsOwner(_ context.Context, obj client.Object) []reconcile.Request {
 }
 
 // controlPlanesOn goes by the class that an Etcd runs, since an edit of it is pending for those tenants alone.
-func (r *Reconciler) controlPlanesOn(ctx context.Context, class client.Object) []reconcile.Request {
+func (r *Decider) controlPlanesOn(ctx context.Context, class client.Object) []reconcile.Request {
 	list := &lodiav1alpha1.ControlPlaneList{}
 	if err := r.List(ctx, list); err != nil {
 		logf.FromContext(ctx).Error(err, "list the ControlPlanes of a DatastoreClass", "class", class.GetName())
@@ -110,73 +99,62 @@ func (r *Reconciler) controlPlanesOn(ctx context.Context, class client.Object) [
 	return requests
 }
 
-// +kubebuilder:rbac:groups=lodia.io,resources=controlplanes,verbs=get;list;watch
-// +kubebuilder:rbac:groups=lodia.io,resources=controlplanes/status,verbs=patch
-// +kubebuilder:rbac:groups=lodia.io,resources=backups,verbs=get;list;watch;create
-// +kubebuilder:rbac:groups=lodia.io,resources=datastoreclasses,verbs=list;watch
-// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
+// Decide decides over cp, with the Deployments of its components as rollouts has them.
+// A decision that takes a slot of the fleet holds the fence until Write.
+// While the fleet cannot be read a change waits as for a slot, and the error comes beside the decision.
+// Any other error comes without one.
+func (r *Decider) Decide(ctx context.Context, cp *lodiav1alpha1.ControlPlane, rollouts map[string]workloads.Rollout) (*Decision, error) {
+	f := facts{cp: cp, rollouts: rollouts, now: r.Clock.Now(), revision: r.Revision, limit: r.MaxConcurrentRollouts, settling: r.Settling, rehearsals: r.MaxConcurrentRehearsals}
+	if err := r.gather(ctx, &f); err != nil {
+		return nil, err
+	}
+	err := r.readFleet(ctx, &f, r.Client)
+	d := decide(f)
+	if !d.takesSlot {
+		return d, err
+	}
+	// Counted again under the fence, so that two passes never take one slot.
+	if err := r.slots.Acquire(ctx); err != nil {
+		f.unread = true
+		return decide(f), fmt.Errorf("wait for the fence of the fleet's slots: %w", err)
+	}
+	fleet := r.Reader
+	if r.slots.Cached() {
+		fleet = r.Client
+	}
+	f.now = r.Clock.Now()
+	err = r.readFleet(ctx, &f, fleet)
+	if d = decide(f); !d.takesSlot {
+		r.slots.Release()
+	}
+	return d, err
+}
 
-func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
-	defer consistency.ComeBack(&result, &err)
-	ctx, begins, err := r.Record.Begin(ctx, req.NamespacedName)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if !begins {
-		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
-	}
-	cp := &lodiav1alpha1.ControlPlane{}
-	if err := r.Get(ctx, req.NamespacedName, cp); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
-	}
-	gathered, err := r.gather(ctx, cp, r.Client)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	d := decide(gathered)
+// Write writes d over cp, the copy that it was decided on, and before it what found puts there.
+// The conflict of its lock is for consistency.ComeBack.
+func (r *Decider) Write(ctx context.Context, cp *lodiav1alpha1.ControlPlane, found func(next *lodiav1alpha1.ControlPlane), d *Decision) error {
 	if d.takesSlot {
-		// Counted again under the fence, so that two passes never take one slot.
-		if err := r.slots.Acquire(ctx); err != nil {
-			return ctrl.Result{}, err
-		}
 		defer r.slots.Release()
-		fleet := r.Reader
-		if r.slots.Cached() {
-			fleet = r.Client
-		}
-		if gathered, err = r.gather(ctx, cp, fleet); err != nil {
-			return ctrl.Result{}, err
-		}
-		d = decide(gathered)
 	}
-	written, err := statuswrite.Write(ctx, statuswrite.Writer{Client: r.Client, Manager: FieldManager, Events: r.Events}, cp, d.set)
+	written, err := statuswrite.Write(ctx, statuswrite.Writer{Client: r.Client, Manager: r.Manager, Events: r.Events}, cp, func(next *lodiav1alpha1.ControlPlane) {
+		found(next)
+		d.set(next)
+	})
 	if d.takesSlot {
 		err = r.slots.Wrote(ctx, r.Client, written, err)
 	}
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if d.createBackup != "" {
-		err := client.IgnoreAlreadyExists(r.Create(ctx, &lodiav1alpha1.Backup{
-			ObjectMeta: metav1.ObjectMeta{Name: d.createBackup, Namespace: cp.Namespace},
-			Spec:       lodiav1alpha1.BackupSpec{ControlPlaneRef: lodiav1alpha1.LocalReference{Name: cp.Name}},
-		}))
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-	}
-	return ctrl.Result{RequeueAfter: d.requeue}, nil
+	return err
 }
 
-func (r *Reconciler) gather(ctx context.Context, cp *lodiav1alpha1.ControlPlane, fleet client.Reader) (facts, error) {
-	f := facts{cp: cp, now: r.Clock.Now(), revision: r.Revision, limit: r.MaxConcurrentRollouts, settling: r.Settling, rehearsals: r.MaxConcurrentRehearsals}
-	if minor := backupMinor(cp); minor != "" {
+func (r *Decider) gather(ctx context.Context, f *facts) error {
+	cp := f.cp
+	if minor := f.backupMinor(); minor != "" {
 		backup := &lodiav1alpha1.Backup{}
 		switch err := r.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: lodiav1alpha1.PreUpgradeBackupName(cp.Name, minor, cp.UID)}, backup); {
 		case err == nil:
 			f.backup = backup
 		case !apierrors.IsNotFound(err):
-			return f, err
+			return err
 		}
 	}
 	if running := runningClass(cp); running != nil {
@@ -185,77 +163,23 @@ func (r *Reconciler) gather(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		case err == nil:
 			f.class = lodiav1alpha1.DatastoreClassGeneration{UID: class.UID, Generation: class.Generation}
 		case !apierrors.IsNotFound(err):
-			return f, err
+			return err
 		}
 	}
-	if cp.DeletionTimestamp.IsZero() && !ptr.Deref(cp.Spec.Paused, false) && f.pending(f.versionChange()).any() {
-		list := &lodiav1alpha1.ControlPlaneList{}
-		if err := fleet.List(ctx, list, client.UnsafeDisableDeepCopy); err != nil {
-			return f, err
-		}
-		f.fleet = fleetOf(list.Items, cp, f.now)
-	}
-	return f, nil
+	return nil
 }
 
-func oldestReported(cp *lodiav1alpha1.ControlPlane) string {
-	var reported []string
-	if c := cp.Status.Components; c != nil {
-		for _, component := range []lodiav1alpha1.ComponentStatus{c.APIServer.ComponentStatus, c.ControllerManager, c.Scheduler} {
-			if component != (lodiav1alpha1.ComponentStatus{}) {
-				reported = append(reported, component.Version)
-			}
-		}
-	}
-	if a := cp.Status.Addons; a != nil {
-		reported = append(reported, a.Version)
-	}
-	if len(reported) < 4 {
-		return ""
-	}
-	oldest, _ := versions.Oldest(reported...)
-	return oldest
-}
-
-func rollingOut(cp *lodiav1alpha1.ControlPlane) []string {
-	type rollout struct {
-		name, unit string
-		count      lodiav1alpha1.RolloutCount
-	}
-	var counts []rollout
-	if c := cp.Status.Components; c != nil {
-		for _, component := range []struct {
-			name   string
-			status lodiav1alpha1.ComponentStatus
-		}{{"kube-apiserver", c.APIServer.ComponentStatus}, {"kube-controller-manager", c.ControllerManager}, {"kube-scheduler", c.Scheduler}} {
-			if component.status != (lodiav1alpha1.ComponentStatus{}) {
-				counts = append(counts, rollout{component.name, "replicas", component.status.RolloutCount})
-			}
-		}
-	}
-	if d := cp.Status.Datastore; len(d.EtcdServers) > 0 {
-		counts = append(counts, rollout{"etcd", "members", d.RolloutCount})
-	}
-	var rolling []string
-	for _, c := range counts {
-		switch {
-		// Its controller has not taken up the last change yet, or the Deployment is gone.
-		case c.count.UpdatedReplicas == nil:
-			rolling = append(rolling, fmt.Sprintf("%s: its updated %s are not reported yet", c.name, c.unit))
-		case *c.count.UpdatedReplicas < ptr.Deref(c.count.DesiredReplicas, 0):
-			rolling = append(rolling, fmt.Sprintf("%s: %d of %d %s updated", c.name, *c.count.UpdatedReplicas, ptr.Deref(c.count.DesiredReplicas, 0), c.unit))
-		}
-	}
-	return rolling
-}
-
-func issuerStep(cp *lodiav1alpha1.ControlPlane) []string {
-	issuers := cp.Status.ServiceAccount.Issuers
-	stepping := contract.SteppingIssuers(issuers)
-	if len(stepping) == 0 {
+func (r *Decider) readFleet(ctx context.Context, f *facts, fleet client.Reader) error {
+	if !f.cp.DeletionTimestamp.IsZero() || ptr.Deref(f.cp.Spec.Paused, false) || !f.pending(f.versionChange()).any() {
 		return nil
 	}
-	return []string{fmt.Sprintf("kube-apiserver: a change of ServiceAccount issuer is under way, %s signing beside %s", issuers[0].URL, strings.Join(stepping, ", "))}
+	list := &lodiav1alpha1.ControlPlaneList{}
+	if err := fleet.List(ctx, list, client.UnsafeDisableDeepCopy); err != nil {
+		f.unread = true
+		return fmt.Errorf("read the fleet's slots: %w", err)
+	}
+	f.fleet = fleetOf(list.Items, f.cp, f.now)
+	return nil
 }
 
 func lagging(cp *lodiav1alpha1.ControlPlane) []string {

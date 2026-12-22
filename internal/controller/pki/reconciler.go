@@ -303,7 +303,7 @@ func (t *tenant) certificatesReady() metav1.Condition {
 	case t.restoreFailed != "":
 		c.Reason, c.Message = lodiav1alpha1.ReasonRestoreFailed, t.restoreFailed
 	case t.apiServerHost == "" || t.cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) && t.tunnelHost == "":
-		c.Reason, c.Message = lodiav1alpha1.ReasonWaitingForEndpoint, "waiting for Workloads to publish status.endpoint"
+		c.Reason, c.Message = lodiav1alpha1.ReasonWaitingForEndpoint, "status.endpoint is not published yet"
 	case t.waitingForBackup != "":
 		c.Reason, c.Message = lodiav1alpha1.ReasonWaitingForBackup, t.waitingForBackup
 	default:

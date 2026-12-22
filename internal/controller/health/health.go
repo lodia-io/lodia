@@ -58,7 +58,7 @@ const (
 	accessNotTrue = "AccessReady is not True"
 
 	// After a leader died, its standby takes over up to 8.8 s past the duration of the Lease.
-	// That is two polls of the 2 s retry period that Workloads renders, each up to 2.2 times as long
+	// That is two polls of the 2 s retry period that the builder renders, each up to 2.2 times as long
 	// (https://github.com/kubernetes/client-go/blob/v0.37.1/tools/leaderelection/leaderelection.go#L259-L274).
 	leaderSlack = 10 * time.Second
 )
@@ -186,11 +186,11 @@ func (r *Reconciler) reachable(ctx context.Context, cp *lodiav1alpha1.ControlPla
 	key := client.ObjectKeyFromObject(cp)
 	url := endpoint(cp)
 	if url == "" {
-		return newCondition(cp, lodiav1alpha1.ConditionReachable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint, "waiting for Workloads to publish status.endpoint"), "", nil
+		return newCondition(cp, lodiav1alpha1.ConditionReachable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint, "status.endpoint is not published yet"), "", nil
 	}
 	gateway := cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{})
 	if gateway && cp.Status.Endpoint.Tunnel == (lodiav1alpha1.HostPort{}) {
-		return newCondition(cp, lodiav1alpha1.ConditionReachable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint, "waiting for Workloads to publish status.endpoint.tunnel"), "", nil
+		return newCondition(cp, lodiav1alpha1.ConditionReachable, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint, "status.endpoint.tunnel is not published yet"), "", nil
 	}
 	prober, waiting, err := r.certificates(ctx, cp)
 	if err != nil {

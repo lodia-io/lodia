@@ -132,7 +132,7 @@ func TestBothListsPageAndTheTenantsBeyondTheBoundsAreNotCounted(t *testing.T) {
 			"metadata":   map[string]any{"name": cp.Name, "namespace": cp.Namespace},
 			"status":     map[string]any{"kubernetes": map[string]any{"version": "v1.39.1"}},
 		}}
-		if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(kubernetes), client.FieldOwner("test/lifecycle"), client.ForceOwnership); err != nil {
+		if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(kubernetes), client.FieldOwner("test/version"), client.ForceOwnership); err != nil {
 			t.Fatal(err)
 		}
 		r := nodesReconciler(now)

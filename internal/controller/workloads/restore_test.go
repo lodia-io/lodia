@@ -13,14 +13,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/clock"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/controller/lifecycle"
-	"go.lodia.io/lodia/internal/controller/workloads"
+	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -61,12 +58,8 @@ func TestAHeldRestoreRunsNoControllerManagerAndCountsItAvailable(t *testing.T) {
 func TestARestoredControlPlaneWhoseControllerManagerIsHeldGetsAKubernetesVersion(t *testing.T) {
 	cp := restored(t, namespace(t), lodiav1alpha1.RestorePending)
 	expectComponents(t, cp, "1/1/1 0/0/0 1/1/1")
-	applyStatus(t, cp, "test/addons", map[string]any{"addons": map[string]any{"version": version}})
-	lifecycleReconciler := &lifecycle.Reconciler{Client: k8s, Reader: k8s, Clock: clock.RealClock{}}
+	buildertest.SetAddons(t, k8s, cp, version, revision)
 	testenv.Eventually(t, func() error {
-		if _, err := lifecycleReconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-			return err
-		}
 		if k := get(t, cp).Status.Kubernetes; k == nil || k.Version != version {
 			return fmt.Errorf("status.kubernetes is %+v, want version %s", k, version)
 		}
@@ -179,7 +172,7 @@ func TestTheReleaseWaitsForAddonsAppliedAtItsGenerationAndHoldsForGood(t *testin
 func TestAControllerManagerScaledByHandIsReleased(t *testing.T) {
 	cp := restored(t, namespace(t), lodiav1alpha1.RestorePending)
 	pause(t, cp)
-	r := &workloads.Reconciler{Client: unpaused(), Reader: k8s, SignerImage: signerImage, ExecImage: execImage, Network: network, Resources: resources, Revision: revision}
+	r := operatorAt(unpaused(), revision)
 	testenv.Eventually(t, func() error {
 		if d := deployment(t, cp, "kube-controller-manager"); *d.Spec.Replicas == 0 {
 			d.Spec.Replicas = new(int32(1))
@@ -187,7 +180,7 @@ func TestAControllerManagerScaledByHandIsReleased(t *testing.T) {
 				return err
 			}
 		}
-		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
+		if err := heldPass(t, r, cp); err != nil {
 			return err
 		}
 		if n := controllerManagers(t, cp); n != 1 {
@@ -195,9 +188,7 @@ func TestAControllerManagerScaledByHandIsReleased(t *testing.T) {
 		}
 		return nil
 	})
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-		t.Fatal(err)
-	}
+	passOf(t, r, cp)
 	if n := controllerManagers(t, cp); n != 1 {
 		t.Errorf("a controller manager scaled by hand runs %d replicas after a second pass", n)
 	}
@@ -269,7 +260,7 @@ func TestAMetReleaseInAWaitCountsTheControllerManagerAtZeroAvailable(t *testing.
 		t.Error(err)
 	}
 	if n := controllerManagers(t, cp); n != 0 {
-		t.Errorf("the controller manager runs %d replicas while Workloads waits for CertificatesReady", n)
+		t.Errorf("the controller manager runs %d replicas while the Deployments wait for CertificatesReady", n)
 	}
 }
 
@@ -341,7 +332,8 @@ func setRestore(t *testing.T, cp *lodiav1alpha1.ControlPlane, of lodiav1alpha1.U
 	applyStatus(t, cp, "test/datastore", map[string]any{
 		"datastore": map[string]any{
 			"etcdServers":     []any{map[string]any{"host": "dev-etcd-client", "port": int64(2379)}},
-			"desiredReplicas": int64(1), "readyReplicas": int64(1),
+			"desiredReplicas": int64(1), "readyReplicas": int64(1), "updatedReplicas": int64(1),
+			"operatorRevision": revision,
 		},
 		"restore": map[string]any{
 			"backupRef":      map[string]any{"name": "prod-backup", "uid": "5f3a9c1e-2b7d-4e8f-a6c0-d4b1e9f27a35"},
@@ -353,14 +345,7 @@ func setRestore(t *testing.T, cp *lodiav1alpha1.ControlPlane, of lodiav1alpha1.U
 
 func setFalse(t *testing.T, cp *lodiav1alpha1.ControlPlane, conditionType, reason string) {
 	t.Helper()
-	applyStatus(t, cp, "test/"+conditionType, map[string]any{"conditions": []any{map[string]any{
-		"type":               conditionType,
-		"status":             string(metav1.ConditionFalse),
-		"reason":             reason,
-		"message":            "set by the test",
-		"observedGeneration": get(t, cp).Generation,
-		"lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
-	}}})
+	buildertest.SetCondition(t, k8s, cp, conditionType, metav1.ConditionFalse, reason, "set by the test")
 }
 
 func controllerManagers(t *testing.T, cp *lodiav1alpha1.ControlPlane) int32 {

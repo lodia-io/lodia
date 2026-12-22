@@ -86,7 +86,7 @@ const (
 )
 
 // Refusals are the reasons by which a condition, whatever its status, says that something is refused.
-// On one of them Lifecycle stops a change
+// On one of them the builder stops a change
 // (docs/decisions/conditions-report-availability.md),
 // and a held writer tries the grant's writes
 // (docs/decisions/held-writes-by-dry-run.md).
@@ -114,7 +114,7 @@ const (
 
 	APIServerReadyzPath = "/readyz"
 
-	// The components' leader Leases in the tenant: Workloads names them in the flags, and Health reads them.
+	// The components' leader Leases in the tenant: the builder names them in the flags, and Health reads them.
 	ControllerManagerLease  = "kube-controller-manager"
 	SchedulerLease          = "kube-scheduler"
 	LeaderElectionNamespace = "kube-system"
@@ -128,7 +128,7 @@ const ClockSkew = time.Minute
 // KubeconfigDrain is how long a client of Lodia's own may go on with a kubeconfig that PKI has replaced.
 // PKI keeps a replaced client CA that long after it last wrote one.
 // A mounted kubeconfig is taken up within PKI's SignerPropagation, and five minutes more until client-go reloads it.
-// A rehearsal builds its clients once, so Workloads ends the rehearsal's copy after this time.
+// A rehearsal builds its clients once, so the rehearsal ends its copy after this time.
 const KubeconfigDrain = 15 * time.Minute
 
 // The controller manager's timings change only together, and Health's thresholds have to fit them

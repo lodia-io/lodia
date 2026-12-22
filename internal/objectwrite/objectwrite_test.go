@@ -674,8 +674,8 @@ func TestATrialHasTheForceOfTheWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.sees(t, edited, edited.ResourceVersion)
-	if tried := c.try(t, cp, rendered(granted)...); !tried.Silent() {
-		t.Errorf("the trial of a write that takes a field back, locked on the version before the edit, found %v", tried.Refusals)
+	if found := c.try(t, cp, rendered(granted)...).On(metav1.Condition{}); found != (metav1.Condition{}) {
+		t.Errorf("the trial of a write that takes a field back, locked on the version before the edit, found %+v", found)
 	}
 	expect(t, "the held pass sent", c.sent, []string{"dry run of ConfigMap edited"})
 }
@@ -698,6 +698,12 @@ func TestATrialEndsTheConditionWithWhatItFound(t *testing.T) {
 	unsupported := func(webhook string) error {
 		return apierrors.NewBadRequest("admission webhook \"" + webhook + "\" does not support dry run")
 	}
+	explain := func(refused error) (string, error) {
+		if !errors.Is(refused, denied) {
+			return "", fmt.Errorf("asked why %w is refused, want %w", refused, denied)
+		}
+		return ": a field is empty", nil
+	}
 	cp := named("team-a", "dev")
 	refusing := map[string]error{"ConfigMap a": denied, "Deployment b": denied}
 	untrying := map[string]error{"ConfigMap d": unsupported("probe.lodia.io"), "ConfigMap e": unsupported("other.lodia.io"), "ConfigMap f": unsupported("probe.lodia.io")}
@@ -718,6 +724,8 @@ func TestATrialEndsTheConditionWithWhatItFound(t *testing.T) {
 		{"untried", untrying, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, running, lodiav1alpha1.ReasonRefusedBeforeHold, untried},
 		{"both", all, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, running, lodiav1alpha1.ReasonRefused, refused + explained + untried},
 		{"untried beside another refusal", untrying, metav1.ConditionTrue, lodiav1alpha1.ReasonAuthenticationInvalid, running + "; " + invalid, lodiav1alpha1.ReasonAuthenticationInvalid, untried},
+		{"refused beside another owner's object", refusing, metav1.ConditionTrue, lodiav1alpha1.ReasonObjectsControlledElsewhere, running, lodiav1alpha1.ReasonObjectsControlledElsewhere, refused},
+		{"refused beside a Secret that is missing", refusing, metav1.ConditionTrue, lodiav1alpha1.ReasonSecretNotFound, running, lodiav1alpha1.ReasonSecretNotFound, refused},
 		{"refused over what does not serve", refusing, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable, "kube-apiserver has 0 of 1 replicas ready", lodiav1alpha1.ReasonUnavailable, refused},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -725,7 +733,7 @@ func TestATrialEndsTheConditionWithWhatItFound(t *testing.T) {
 			pass := objectwrite.Writer{Client: answers{to: row.to}, Manager: manager, Memory: &objectwrite.Memory{}}.Pass(cp, true)
 			err := pass.Try(t.Context(), tried,
 				objectwrite.Object{Render: file(cp, "a", "")}, objectwrite.Object{Render: deployment(cp, "b")},
-				objectwrite.Object{Render: file(cp, "c", ""), Named: "the render of c", Explain: func(error) (string, error) { return ": a field is empty", nil }},
+				objectwrite.Object{Render: file(cp, "c", ""), Named: "the render of c", Explain: explain},
 				objectwrite.Object{Render: file(cp, "d", "")}, objectwrite.Object{Render: file(cp, "e", "")}, objectwrite.Object{Render: file(cp, "f", "")})
 			if err != nil {
 				t.Fatal(err)
@@ -744,7 +752,113 @@ func TestADryRunWithoutAnAnswerEndsTheTrial(t *testing.T) {
 	cp := named("team-a", "dev")
 	tried := &objectwrite.Trial{}
 	pass := objectwrite.Writer{Client: answers{to: map[string]error{"ConfigMap a": starting}}, Manager: manager, Memory: &objectwrite.Memory{}}.Pass(cp, true)
-	if err := pass.Try(t.Context(), tried, rendered(file(cp, "a", ""))...); !apierrors.IsServiceUnavailable(err) || !tried.Silent() {
-		t.Errorf("a dry run without an answer returned %v, and the trial says %+v", err, tried.On(metav1.Condition{}))
+	if err := pass.Try(t.Context(), tried, rendered(file(cp, "a", ""))...); !apierrors.IsServiceUnavailable(err) {
+		t.Errorf("a dry run without an answer returned %v", err)
 	}
+	if found := tried.On(metav1.Condition{}); found != (metav1.Condition{}) {
+		t.Errorf("after a dry run without an answer the trial says %+v", found)
+	}
+}
+
+func judged(condition string, renders ...client.Object) []objectwrite.Object {
+	objects := rendered(renders...)
+	for i := range objects {
+		objects[i].Condition = condition
+	}
+	return objects
+}
+
+func standing(p *objectwrite.Pass, condition string) []string {
+	refusals, complete := p.Refusals(condition)
+	out := []string{fmt.Sprintf("complete: %t", complete)}
+	for _, r := range refusals {
+		out = append(out, r.Reason+": "+r.Message)
+	}
+	return out
+}
+
+func TestARefusalStandsUntilItsObjectIsAnsweredOtherwiseOrRenderedNoMore(t *testing.T) {
+	const (
+		condition = lodiav1alpha1.ConditionAPIServerReady
+		refused   = "Refused: the API server refuses ConfigMap a; the reason is in Lodia's log"
+	)
+	cp := controlPlane(t)
+	c := started()
+	a, b := file(cp, "a", "1"), file(cp, "b", "1")
+	c.on["ConfigMap a"] = func() error { return denied }
+
+	ctx, pass := c.pass(t, cp, false)
+	expect(t, "before anything is written there is", standing(pass, condition), []string{"complete: false"})
+	pass.Apply(ctx, judged(condition, a)...)
+	expect(t, "before the whole render was handed over there is", standing(pass, condition), []string{"complete: false", refused})
+	pass.Apply(ctx, judged(condition, b)...)
+	pass.Apply(ctx, judged(lodiav1alpha1.ConditionRoutesReady, file(cp, "route", "1"))...)
+	pass.Whole(condition)
+	expect(t, "after the render there is", standing(pass, condition), []string{"complete: true", refused})
+	expect(t, "another condition has", standing(pass, lodiav1alpha1.ConditionRoutesReady), []string{"complete: false"})
+
+	c.on["ConfigMap a"] = func() error { return starting }
+	ctx, pass = c.pass(t, cp, false)
+	pass.Apply(ctx, judged(condition, a, b)...)
+	pass.Whole(condition)
+	expect(t, "after a write without an answer there is", standing(pass, condition), []string{"complete: true", refused})
+
+	_, pass = c.pass(t, cp, false)
+	expect(t, "a pass that comes to no write has", standing(pass, condition), []string{"complete: true", refused})
+
+	ctx, pass = c.pass(t, cp, false)
+	pass.Apply(ctx, judged(condition, b)...)
+	pass.Whole(condition)
+	expect(t, "once the object is rendered no more there is", standing(pass, condition), []string{"complete: true"})
+
+	c.on["ConfigMap a"] = func() error { return denied }
+	ctx, pass = c.pass(t, cp, false)
+	pass.Apply(ctx, judged(condition, a, b)...)
+	pass.Whole(condition)
+	delete(c.on, "ConfigMap a")
+	ctx, pass = c.pass(t, cp, false)
+	pass.Apply(ctx, judged(condition, a, b)...)
+	pass.Whole(condition)
+	expect(t, "once the write is accepted there is", standing(pass, condition), []string{"complete: true"})
+
+	c.memory.Forget(client.ObjectKeyFromObject(cp))
+	_, pass = c.pass(t, cp, false)
+	expect(t, "once the tenant is forgotten there is", standing(pass, condition), []string{"complete: false"})
+}
+
+func TestAHeldPassJudgesOnlyWhatItSendsOrTries(t *testing.T) {
+	const condition = lodiav1alpha1.ConditionAPIServerReady
+	cp := controlPlane(t)
+	created := file(cp, "a", "1")
+	started().apply(t, cp, created)
+	record := func(status metav1.ConditionStatus, reason string) {
+		cp.Status.Conditions = []metav1.Condition{{Type: condition, Status: status, Reason: reason}}
+	}
+	c := started()
+	c.sees(t, created, stored(t, created).ResourceVersion)
+	c.on["dry run of ConfigMap a"] = func() error { return denied }
+	held := func() *objectwrite.Pass {
+		ctx, pass := c.pass(t, cp, true)
+		objects := judged(condition, file(cp, "a", "2"))
+		pass.Apply(ctx, objects...)
+		pass.Whole(condition)
+		if err := pass.Try(ctx, &objectwrite.Trial{}, objects...); err != nil {
+			t.Fatal(err)
+		}
+		return pass
+	}
+	record(metav1.ConditionTrue, lodiav1alpha1.ReasonReady)
+	expect(t, "over a condition that is True there is", standing(held(), condition), []string{"complete: false"})
+	expect(t, "it sends", c.sent, nil)
+	const wouldBe = "Refused: the grant's write of ConfigMap a would be refused: the API server refuses the dry run; the reason is in Lodia's log"
+	for _, on := range []struct {
+		status metav1.ConditionStatus
+		reason string
+	}{{metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable}, {metav1.ConditionTrue, lodiav1alpha1.ReasonRefused}} {
+		record(on.status, on.reason)
+		expect(t, "over "+string(on.status)+" "+on.reason+" there is", standing(held(), condition), []string{"complete: true", wouldBe})
+		expect(t, "it sends", c.sent, []string{"dry run of ConfigMap a"})
+	}
+	delete(c.on, "dry run of ConfigMap a")
+	expect(t, "once the dry run is accepted there is", standing(held(), condition), []string{"complete: true"})
 }

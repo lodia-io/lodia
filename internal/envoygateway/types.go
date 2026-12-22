@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package envoygateway is the part of Envoy Gateway's BackendTrafficPolicy that Workloads writes.
+// Package envoygateway is the part of Envoy Gateway's BackendTrafficPolicy that the builder writes.
 // Upstream's types live in its main module, which Lodia does not take for three fields.
 // +kubebuilder:object:generate=true
 // +groupName=gateway.envoyproxy.io

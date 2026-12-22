@@ -29,7 +29,6 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
-	"go.lodia.io/lodia/internal/contract"
 )
 
 const writeTimeout = 10 * time.Second
@@ -65,22 +64,6 @@ func Refusing(c, refused metav1.Condition) metav1.Condition {
 		c.Reason = refused.Reason
 	}
 	c.Message += "; " + refused.Message
-	return c
-}
-
-// Tried is c with what the dry run of a held pass found: the writes that would be refused, and untried, those that no dry run can try
-// (docs/decisions/held-writes-by-dry-run.md).
-func Tried(c metav1.Condition, refused, untried string) metav1.Condition {
-	for _, found := range []metav1.Condition{{Reason: lodiav1alpha1.ReasonRefused, Message: refused}, {Reason: lodiav1alpha1.ReasonRefusedBeforeHold, Message: untried}} {
-		if found.Message == "" {
-			continue
-		}
-		// What is refused already gives the reason.
-		if slices.Contains(contract.Refusals(), c.Reason) {
-			found.Reason = c.Reason
-		}
-		c = Refusing(c, found)
-	}
 	return c
 }
 

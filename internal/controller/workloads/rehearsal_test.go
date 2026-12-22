@@ -310,12 +310,36 @@ func rehearsing(t *testing.T) *lodiav1alpha1.ControlPlane {
 
 func controlPlaneForRehearsal(t *testing.T) *lodiav1alpha1.ControlPlane {
 	t.Helper()
-	return readyForRehearsal(t, controlPlane(t, loadBalancer()))
+	return readyForRehearsal(t, apart(t, namespace(t)))
+}
+
+const unbuilt = "test/unbuilt"
+
+func apart(t *testing.T, ns string) *lodiav1alpha1.ControlPlane {
+	t.Helper()
+	return createWith(t, map[string]string{unbuilt: "true"}, ns, loadBalancer())
+}
+
+func runsAt(t *testing.T, cp *lodiav1alpha1.ControlPlane, target string) {
+	t.Helper()
+	applyStatus(t, cp, "test/target", map[string]any{"target": map[string]any{"version": target}})
+}
+
+func rehearse(t *testing.T, r *workloads.RehearsalReconciler, cp *lodiav1alpha1.ControlPlane) (result ctrl.Result, err error) {
+	t.Helper()
+	testenv.Eventually(t, func() error {
+		result, err = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+		if err == nil && result.RequeueAfter == consistency.Stale {
+			return errors.New("another write came before the pass's")
+		}
+		return nil
+	})
+	return result, err
 }
 
 func readyForRehearsal(t *testing.T, cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.ControlPlane {
 	t.Helper()
-	setTargetAt(t, cp, rehearsedFrom, "")
+	runsAt(t, cp, rehearsedFrom)
 	applyStatus(t, cp, "test/endpoint", map[string]any{"endpoint": map[string]any{
 		"apiServer":    map[string]any{"host": lbAddress, "port": int64(443)},
 		"konnectivity": map[string]any{"host": lbAddress, "port": int64(8132)},
@@ -328,7 +352,7 @@ func readyForRehearsal(t *testing.T, cp *lodiav1alpha1.ControlPlane) *lodiav1alp
 
 func startRehearsal(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
-	applyStatus(t, cp, "test/lifecycle", step(lodiav1alpha1.UpgradeStepRehearsal))
+	applyStatus(t, cp, "test/upgrade", step(lodiav1alpha1.UpgradeStepRehearsal))
 	t.Cleanup(func() { endRehearsal(t, cp) })
 }
 
@@ -345,7 +369,7 @@ func endRehearsal(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	}}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := k8s.Status().Apply(ctx, client.ApplyConfigurationFromUnstructured(u), client.FieldOwner("test/lifecycle"), client.ForceOwnership); err != nil {
+	if err := k8s.Status().Apply(ctx, client.ApplyConfigurationFromUnstructured(u), client.FieldOwner("test/upgrade"), client.ForceOwnership); err != nil {
 		t.Error(err)
 		return
 	}
@@ -574,7 +598,7 @@ func TestTheCopyIsAdmittedInANamespaceThatEnforcesRestricted(t *testing.T) {
 	if err := k8s.Create(t.Context(), ns); err != nil {
 		t.Fatal(err)
 	}
-	cp := readyForRehearsal(t, create(t, ns.Name, loadBalancer()))
+	cp := readyForRehearsal(t, apart(t, ns.Name))
 	startRehearsal(t, cp)
 	pod := eventuallyCopy(t, cp, get(t, cp).Generation)
 	for _, c := range slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers) {
@@ -602,8 +626,8 @@ func copysEtcd(t *testing.T, pod *corev1.Pod) corev1.Container {
 }
 
 func TestACopyWaitsForTheTenantsEtcdAndRunsItsDefaultQuotaWhenItNamesNone(t *testing.T) {
-	cp := controlPlane(t, loadBalancer())
-	setTargetAt(t, cp, rehearsedFrom, "")
+	cp := apart(t, namespace(t))
+	runsAt(t, cp, rehearsedFrom)
 	applyStatus(t, cp, "test/endpoint", map[string]any{"endpoint": map[string]any{
 		"apiServer":    map[string]any{"host": lbAddress, "port": int64(443)},
 		"konnectivity": map[string]any{"host": lbAddress, "port": int64(8132)},
@@ -703,7 +727,7 @@ func TestAReadyCopyWhoseNodeIsGoneEndsAtItsDeadline(t *testing.T) {
 				}
 				return nil
 			})
-			if result, err := decide(t, newRehearsal(), cp); err != nil || result.RequeueAfter <= 0 || result.RequeueAfter > 5*time.Second {
+			if result, err := rehearse(t, newRehearsal(), cp); err != nil || result.RequeueAfter <= 0 || result.RequeueAfter > 5*time.Second {
 				t.Errorf("a pass over the copy that does not answer ends with %v and waits %s, want the read sent again within 5 s", err, result.RequeueAfter)
 			}
 			rehearsalClock.offset.Store(int64(after))
@@ -1028,7 +1052,7 @@ func TestTheWaitBeforeARunAgainSurvivesARestart(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			result, err := decide(t, restarted, cp)
+			result, err := rehearse(t, restarted, cp)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1036,7 +1060,7 @@ func TestTheWaitBeforeARunAgainSurvivesARestart(t *testing.T) {
 				t.Errorf("a restarted operator %s after the verdict of %s made a copy (%t) and waits %s, want no copy and the rest of the time to the %s mark", c.restart, failed.LastTransitionTime, pod != nil, result.RequeueAfter, c.mark)
 			}
 			rehearsalClock.offset.Store(int64(c.mark + time.Second))
-			if _, err := decide(t, restarted, cp); err != nil {
+			if _, err := rehearse(t, restarted, cp); err != nil {
 				t.Fatal(err)
 			}
 			if created(copies, 30*time.Second) == nil {
@@ -1221,7 +1245,7 @@ func TestANewGenerationAfterAFailedVerdictIsRehearsedAtOnce(t *testing.T) {
 func TestAChainsSecondMinorIsRehearsedAtTheGenerationTheFirstPassedAt(t *testing.T) {
 	cp := controlPlaneForRehearsal(t)
 	latest136, _ := versions.Latest("1.37")
-	setTargetAt(t, cp, "v1.36.10", "")
+	runsAt(t, cp, "v1.36.10")
 	startRehearsal(t, cp)
 	generation := get(t, cp).Generation
 	passed := func(step string) {
@@ -1241,8 +1265,8 @@ func TestAChainsSecondMinorIsRehearsedAtTheGenerationTheFirstPassedAt(t *testing
 		expectNoCopy(t, cp)
 	}
 	passed(latest136)
-	setTargetAt(t, cp, latest136, "")
-	applyStatus(t, cp, "test/lifecycle", map[string]any{"kubernetes": map[string]any{"upgrade": map[string]any{"step": string(lodiav1alpha1.UpgradeStepRehearsal), "startTime": "2026-11-20T01:00:00Z"}}})
+	runsAt(t, cp, latest136)
+	applyStatus(t, cp, "test/upgrade", map[string]any{"kubernetes": map[string]any{"upgrade": map[string]any{"step": string(lodiav1alpha1.UpgradeStepRehearsal), "startTime": "2026-11-20T01:00:00Z"}}})
 	passed(version)
 	if g := get(t, cp).Generation; g != generation {
 		t.Errorf("the generation moved to %d, want both minors at %d", g, generation)

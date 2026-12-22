@@ -257,7 +257,7 @@ func applyTarget(t *testing.T, cp *lodiav1alpha1.ControlPlane, version, operator
 		"metadata":   map[string]any{"name": cp.Name, "namespace": cp.Namespace},
 		"status":     map[string]any{"target": target},
 	}}
-	if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner("test/lifecycle"), client.ForceOwnership); err != nil {
+	if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner("test/target"), client.ForceOwnership); err != nil {
 		t.Fatal(err)
 	}
 }

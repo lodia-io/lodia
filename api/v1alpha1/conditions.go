@@ -9,18 +9,18 @@ const (
 	ConditionAccessReady           = "AccessReady"           // Tenant
 	ConditionCAValidityAcceptable  = "CAValidityAcceptable"  // PKI
 	ConditionDatastoreReady        = "DatastoreReady"        // Datastore
-	ConditionAPIServerReady        = "APIServerReady"        // Workloads
-	ConditionRoutesReady           = "RoutesReady"           // Workloads, in gateway mode only
-	ConditionLoadBalancerReady     = "LoadBalancerReady"     // Workloads, in loadBalancer mode only
+	ConditionAPIServerReady        = "APIServerReady"        // the builder
+	ConditionRoutesReady           = "RoutesReady"           // the builder, in gateway mode only
+	ConditionLoadBalancerReady     = "LoadBalancerReady"     // the builder, in loadBalancer mode only
 	ConditionAddonsApplied         = "AddonsApplied"         // Tenant
 	ConditionAddonsAvailable       = "AddonsAvailable"       // Tenant
 	ConditionReachable             = "Reachable"             // Health
 	ConditionControllersLeading    = "ControllersLeading"    // Health
 	ConditionControllerManagerHeld = "ControllerManagerHeld" // Health
 	ConditionBackupReady           = "BackupReady"           // Datastore's rehearsal
-	ConditionRehearsed             = "Rehearsed"             // Workloads' rehearsal
-	ConditionProgressing           = "Progressing"           // Lifecycle
-	ConditionReady                 = "Ready"                 // Lifecycle
+	ConditionRehearsed             = "Rehearsed"             // the rehearsal
+	ConditionProgressing           = "Progressing"           // the builder
+	ConditionReady                 = "Ready"                 // the builder
 	ConditionCopyDeleted           = "CopyDeleted"           // backup reconciler
 )
 
@@ -31,8 +31,8 @@ const (
 // Refused is the API server a controller writes to refusing one of its objects, the object named in the message.
 // ObjectsControlledElsewhere is an object under a writer's names that another owner keeps, the object and its owner named in the message.
 // Under either, AuthenticationInvalid or SecretNotFound a readiness condition keeps the status of what exists and serves, True with the refusal's reason or False with its own, the refusal ending the message and the condition staying at the generation it describes, and is False with the refusal's while what it reports is missing.
-// The exceptions: CertificatesReady is False as soon as one Secret cannot be written, and another owner's object turns it, DatastoreReady over the Etcd, RoutesReady and LoadBalancerReady False.
-// A writer held for the running operator revision tries the grant's writes by dry run while its condition holds a refusal: a dry run refused is Refused, and RefusedBeforeHold, True, is a refusal that no dry run can try, since an admission webhook does not support dry run, named in the message with the webhook.
+// The exceptions: CertificatesReady is False as soon as one Secret cannot be written, and another owner's object turns it, DatastoreReady over the Etcd, APIServerReady over a Deployment or, outside loadBalancer mode, a Service, RoutesReady and LoadBalancerReady False.
+// A writer held for the running operator revision tries the grant's writes by dry run while its condition is not True or holds a refusal: a dry run refused is Refused, and RefusedBeforeHold, True, is a refusal that no dry run can try, since an admission webhook does not support dry run, named in the message with the webhook.
 // APIServerReady's DiscoveryUnsupported and TooManyIssuers are no refusals: they say why the API server keeps signing with an issuer the spec does not ask for, hold nothing, and are the reason, True, while the condition would read Ready, and the end of the message under any other.
 const (
 	ReasonReconciling                = "Reconciling"
@@ -101,7 +101,7 @@ const (
 	ReasonTooManyIssuers           = "TooManyIssuers"
 )
 
-// RoutesReady: Accepted, True, when every route of the ControlPlane is applied, Accepted and ResolvedRefs at its generation, a ResolvedRefs False with reason EndpointsNotFound counting as resolved; Refused, ObjectsControlledElsewhere and Reconciling as above.
+// RoutesReady: Accepted, True, when every route of the ControlPlane is applied, Accepted and ResolvedRefs at its generation, a ResolvedRefs False with reason EndpointsNotFound counting as resolved; Refused and ObjectsControlledElsewhere as above.
 const (
 	ReasonAccepted           = "Accepted"
 	ReasonGatewayNotFound    = "GatewayNotFound"
@@ -111,7 +111,7 @@ const (
 )
 
 // LoadBalancerReady, over the API server's Service and konnectivity's, each with its own host, endpoint.loadBalancer.host and endpoint.loadBalancer.konnectivity.host: Ready, True, when a Service's load balancer reports an address, and with an IP host, that address; Unverified, True, when its host is an IP address and the load balancer reports only host names, so the two cannot be compared; WaitingForLoadBalancer, False, while it reports none; AddressMismatch, False, when its host is an IP address its IP addresses do not include.
-// The condition is False when either Service is, under the reason of the first in the order False before True, then WaitingForLoadBalancer, AddressMismatch, Unverified and Ready, the API server's Service first; Refused, ObjectsControlledElsewhere and Reconciling as above.
+// The condition is False when either Service is, under the reason of the first in the order False before True, then WaitingForLoadBalancer, AddressMismatch, Unverified and Ready, the API server's Service first; Refused and ObjectsControlledElsewhere as above.
 const (
 	ReasonUnverified             = "Unverified"
 	ReasonWaitingForLoadBalancer = "WaitingForLoadBalancer"

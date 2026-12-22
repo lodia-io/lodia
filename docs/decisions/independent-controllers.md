@@ -1,10 +1,10 @@
-# Six controllers share one object and meet only through its conditions
+# Five controllers share one object and meet only through its conditions
 
 Decided 2026-10-25.
 
 ## Decision
 
-- **One operator runs six controllers, and each of them watches `ControlPlane`:** PKI, Datastore, Workloads, Tenant, Health and Lifecycle ([what each looks after](../concepts/controllers.md)).
+- **One operator runs five controllers, and each of them watches `ControlPlane`:** PKI, Datastore, [the builder](one-controller-builds-a-control-plane.md), Tenant and Health ([what each looks after](../concepts/controllers.md)).
 - **A controller never calls another and never writes another's objects.**
   It reads `spec`, what the others report in `status`, and objects whose names they share.
   It writes its own with server-side apply, under its own field manager.
@@ -26,7 +26,8 @@ Decided 2026-10-25.
 
 ## Rejected
 
-- **One reconcile that runs every step in order:** a step that fails or hangs stops the rest, and the function grows without end.
+- **One controller for all of it:** Tenant and Health call the tenant's API, and one that does not answer would hold up what runs it.
+  What makes no such call can share a pass, as in [the builder](one-controller-builds-a-control-plane.md).
 - **An operator for each tenant:** strong isolation, for one more pod a tenant.
   [Maintenance windows](upgrades-and-maintenance-windows.md) give most of it.
 
@@ -36,7 +37,7 @@ Decided 2026-10-25.
 - **A cache can be behind a controller's own last write, and behind that of the leader before it.**
   So [a pass starts from the cache](a-pass-starts-from-the-cache.md) once that holds both.
   A write that conflicts is no failure: the pass comes back.
-- **A write of `status` wakes Lifecycle, the others [only for what they read](a-controller-wakes-for-what-it-reads.md).**
+- **A write of `status` wakes the builder, the others [only for what they read](a-controller-wakes-for-what-it-reads.md).**
   So a message holds nothing that differs from pass to pass.
 - **The cache holds Lodia's own kinds, Gateways and their routes, and of the rest only what carries Lodia's label**, without the data of Secrets.
   It also holds etcd-druid's StatefulSets, with their status and without their spec, and with a `discovery.url` the policy on the public documents.

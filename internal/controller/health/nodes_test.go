@@ -1034,7 +1034,7 @@ func TestAPassDoesNotDependOnThePublicEndpoint(t *testing.T) {
 		}).SetupWithManager(mgr, 1)
 	})
 	testenv.Eventually(t, func() error {
-		return expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint, "waiting for Workloads to publish status.endpoint")
+		return expect(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint, "status.endpoint is not published yet")
 	})
 	address := map[string]any{"host": "127.0.0.1", "port": int64(1)}
 	endpoint := &unstructured.Unstructured{Object: map[string]any{

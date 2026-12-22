@@ -31,7 +31,7 @@ const (
 func TestAPIServerOnKind(t *testing.T) {
 	var k8s client.Client
 	key := client.ObjectKey{Namespace: apiTenant, Name: controlPlane}
-	f := features.New("the PKI, Datastore, Lifecycle and Workloads controllers run a tenant API server on a node port").
+	f := features.New("the PKI and Datastore controllers and the builder run a tenant API server on a node port").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
 			k8s = newClient(t, cfg)
 			create(ctx, t, k8s, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: apiTenant}})

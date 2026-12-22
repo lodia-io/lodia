@@ -1,4 +1,4 @@
-# A new release of Lodia changes a tenant only once Lifecycle grants it, a few tenants at a time
+# A new release of Lodia changes a tenant only once it is granted, a few tenants at a time
 
 Decided 2026-10-27.
 
@@ -9,13 +9,13 @@ The operator's version and a digest of the settings that it renders from make an
 Two revisions are equal or different, never older or newer.
 
 **The hold.**
-Workloads, Tenant and the Datastore controller render a tenant with the running revision only once Lifecycle has written it to `status.target.operatorRevision`.
+[The builder](one-controller-builds-a-control-plane.md), Tenant and the Datastore controller render a tenant with the running revision only once `status.target.operatorRevision` names it.
 Until then they create what is missing and leave the rest as it is.
 What cannot wait goes through: [repairs](upgrades-and-maintenance-windows.md), renewed certificates of etcd and of the tunnel, new keys for a class's bucket, and the public discovery documents.
 
 **The grant.**
 An edit of the tenant's `DatastoreClass` and an automatic patch wait in the same way.
-Lifecycle grants all three by these rules, in this order:
+The builder grants all three by these rules, in this order:
 
 1. A new value of `lodia.io/maintain-requested-at` is a request, recorded whether or not anything waits.
 2. Nothing, if the running release does not know a minor that the tenant is at.
@@ -56,7 +56,7 @@ A change that fails keeps its slot, and neither an edit nor a pause frees it.
 
 - **A setting that a render reads has to go into the digest.**
   One that is left out changes every tenant at once.
-- **An object that a release adds reaches every tenant at once, before any grant**, if Workloads or the Datastore controller writes it, a NetworkPolicy too.
+- **An object that a release adds reaches every tenant at once, before any grant**, if the builder or the Datastore controller writes it, a NetworkPolicy too.
   It is missing, and they keep no list of what they wrote.
   One that Tenant adds waits, since the tenant's inventory does not name it yet.
 - What somebody changed by hand stays until the grant.

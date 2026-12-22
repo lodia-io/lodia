@@ -6,7 +6,7 @@ paths:
 # A controller's watch of its ControlPlane
 
 - A pass starts with `Begin` ([conditions.md](conditions.md)), and reads its `ControlPlane` only through its controller's copy, `…Reads` beside its `SetupWithManager`, made right after the cached read ([decision](../../docs/decisions/a-controller-wakes-for-what-it-reads.md)).
-  componentcredential and the Datastore's sampler read it whole, and Lifecycle has no copy and wakes for every update.
+  componentcredential and the Datastore's sampler read it whole, and the builder has no copy and wakes for every update.
   A write of `status` goes over the whole object as it was read (`statuswrite.Write`), so an own field that a pass does not decide by stays out of the copy.
 - A new read adds its field to that copy, and to what wakes the controller unless `…Wakes` clears it under a comment that says why.
   It clears a field whose change alone cannot change what the pass does, such as an own field that a pass only writes back.

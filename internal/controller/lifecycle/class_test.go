@@ -18,7 +18,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/controller/lifecycle"
+	"go.lodia.io/lodia/internal/buildertest"
+	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -77,15 +78,10 @@ func TestAClassEditReachesTheControlPlanesWhoseEtcdRunsIt(t *testing.T) {
 	classes := map[string]*lodiav1alpha1.DatastoreClass{edited: datastoreClass(t, k8s, edited), kept: datastoreClass(t, k8s, kept)}
 	tenants := map[string]*lodiav1alpha1.ControlPlane{}
 	for _, class := range []string{edited, kept} {
-		cp := controlPlane(t, "v1.38.1")
-		update(t, cp, func(cp *lodiav1alpha1.ControlPlane) {
-			cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: "20:00", End: "21:00"}}
+		cp := ran(t, "v1.38.1", func(spec *lodiav1alpha1.ControlPlaneSpec) {
+			spec.Maintenance = &lodiav1alpha1.Maintenance{TimeWindow: lodiav1alpha1.MaintenanceWindow{Begin: "20:00", End: "21:00"}}
 		})
-		for _, conditionType := range readiness {
-			setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
-		}
-		reportAll(t, cp, "v1.38.1")
-		applyStatus(t, cp, "test/datastore", runsClass(classes[class]))
+		buildertest.Report(t, k8s, cp, "test/datastore", runsClass(classes[class]))
 		tenants[class] = cp
 	}
 	for class, cp := range tenants {
@@ -117,7 +113,7 @@ func seedSlot(t *testing.T, cp *lodiav1alpha1.ControlPlane, target map[string]an
 	condition := func(conditionType, status, reason string) map[string]any {
 		return map[string]any{"type": conditionType, "status": status, "reason": reason, "message": "seeded", "observedGeneration": fresh.Generation, "lastTransitionTime": startedAt.Format(time.RFC3339)}
 	}
-	applyQuiet(t, cp, lifecycle.FieldManager, map[string]any{
+	applyQuiet(t, cp, controlplane.FieldManager, map[string]any{
 		"observedGeneration": fresh.Generation,
 		"target":             target,
 		"conditions":         []any{condition(lodiav1alpha1.ConditionProgressing, "True", lodiav1alpha1.ReasonMaintaining), condition(lodiav1alpha1.ConditionReady, "True", lodiav1alpha1.ReasonReady)},
@@ -153,7 +149,7 @@ func TestAClassEditReachesAnEtcdThatNeverRolledOut(t *testing.T) {
 				"desiredReplicas": int64(3), "readyReplicas": int64(2), "updatedReplicas": int64(2),
 				"classRef": map[string]any{"name": class.Name, "uid": string(class.UID), "generation": int64(1)},
 			}})
-			r := fleetReconciler(quiet, quiet, later, 5)
+			r := deciding(quiet, quiet, later, 5)
 			mustPass(t, r, cp)
 			if got := classTarget(getQuiet(t, cp)); got != classAt(class, 1) {
 				t.Fatalf("target.datastoreClass is %+v, want generation 1 of UID %s, what the Etcd was applied with", got, class.UID)
@@ -201,7 +197,7 @@ func TestAClassEditReachesAnEtcdCreatedAgainFromAnotherClass(t *testing.T) {
 			seedQuiet(t, getQuiet(t, cp), "v1.38.1", "", all("v1.38.1"), "")
 			seedLifecycle(t, cp, runningRevision, lodiav1alpha1.ReasonIdle, nil)
 			applyQuiet(t, cp, "test/class", runsClass(predecessor))
-			r := fleetReconciler(quiet, quiet, later, 5)
+			r := deciding(quiet, quiet, later, 5)
 			mustPass(t, r, cp)
 			if got := classTarget(getQuiet(t, cp)); got != classAt(predecessor, 1) {
 				t.Fatalf("target.datastoreClass is %+v, want generation 1 of UID %s, what the Etcd runs", got, predecessor.UID)
@@ -245,7 +241,7 @@ func TestAClassReadThatFailsWritesNothing(t *testing.T) {
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
-	if _, err := passOf(t.Context(), fleetReconciler(failing, quiet, later, 1), cp); !errors.Is(err, injected) {
+	if _, err := passOf(t.Context(), deciding(failing, quiet, later, 1), cp); !errors.Is(err, injected) {
 		t.Errorf("a pass whose class read fails returned %v, want the read's error", err)
 	}
 	if after := getQuiet(t, cp); after.ResourceVersion != before.ResourceVersion {

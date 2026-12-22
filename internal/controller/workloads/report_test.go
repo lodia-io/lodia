@@ -10,7 +10,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/testenv"
@@ -56,11 +55,6 @@ func reported(c *lodiav1alpha1.ComponentsStatus) string {
 	return strings.Join(got, " ")
 }
 
-func setTargetVersion(t *testing.T, cp *lodiav1alpha1.ControlPlane, to string) {
-	t.Helper()
-	setTargetAt(t, cp, to, revision)
-}
-
 func eventuallyImages(t *testing.T, cp *lodiav1alpha1.ControlPlane, tag string, components ...string) {
 	t.Helper()
 	if len(components) == 0 {
@@ -92,13 +86,6 @@ func imagesAt(t *testing.T, cp *lodiav1alpha1.ControlPlane, tag string, componen
 func pause(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
 	update(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.Paused = new(true) })
-	generation := get(t, cp).Generation
-	testenv.Eventually(t, func() error {
-		if read := managerReads.pausedAt(client.ObjectKeyFromObject(cp)); read < generation {
-			return fmt.Errorf("the suite's manager has read the ControlPlane paused at generation %d, want %d", read, generation)
-		}
-		return nil
-	})
 }
 
 func TestAComponentReportsTheVersionOfItsImageOnceEveryReplicaRunsIt(t *testing.T) {
@@ -114,7 +101,7 @@ func TestAComponentReportsTheVersionOfItsImageOnceEveryReplicaRunsIt(t *testing.
 	expectVersions(t, cp, "v1.38.1 v1.38.1 v1.38.1")
 	expectComponents(t, cp, "2/2/2 2/2/2 2/2/2")
 
-	setTargetVersion(t, cp, "v1.38.2")
+	update(t, cp, func(spec *lodiav1alpha1.ControlPlaneSpec) { spec.Version = "v1.38.2" })
 	eventuallyImages(t, cp, "v1.38.2", "kube-apiserver")
 	expectImagesAfterAPass(t, cp, "v1.38.1", "kube-controller-manager", "kube-scheduler")
 	expectComponents(t, cp, "2/2/absent 2/2/2 2/2/2")

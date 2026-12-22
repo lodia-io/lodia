@@ -640,7 +640,7 @@ func TestAGatewayEndpointWithoutTheTunnelWaitsForIt(t *testing.T) {
 	f := newGateway(t)
 	publishEndpoint(t, f.cp, f.apiAddress(), f.konnectivity, "")
 	testenv.Eventually(t, func() error {
-		return expect(t, f.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint, "waiting for Workloads to publish status.endpoint.tunnel")
+		return expect(t, f.cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForEndpoint, "status.endpoint.tunnel is not published yet")
 	})
 }
 

@@ -70,11 +70,10 @@ type ControllersConfig struct {
 	Backup              ControllerConfig `json:"backup"`
 	BackupRehearsal     ControllerConfig `json:"backupRehearsal"`
 	DatastoreSample     ControllerConfig `json:"datastoreSample"`
-	Lifecycle           ControllerConfig `json:"lifecycle"`
+	ControlPlane        ControllerConfig `json:"controlPlane"`
 	Tenant              ControllerConfig `json:"tenant"`
 	Health              ControllerConfig `json:"health"`
 	HealthNodes         ControllerConfig `json:"healthNodes"`
-	Workloads           ControllerConfig `json:"workloads"`
 	Rehearsal           ControllerConfig `json:"rehearsal"`
 }
 
@@ -122,8 +121,8 @@ func DefaultConfig() Config {
 		Fleet: FleetConfig{MaxConcurrentRollouts: 5, MaxConcurrentRehearsals: 5, MaxConcurrentRestoreRehearsals: 5},
 		Controllers: ControllersConfig{
 			PKI: ControllerConfig{10}, KubeconfigRequest: ControllerConfig{10}, ComponentCredential: ControllerConfig{10}, Datastore: ControllerConfig{10}, Backup: ControllerConfig{10}, BackupRehearsal: ControllerConfig{10},
-			DatastoreSample: ControllerConfig{10}, Lifecycle: ControllerConfig{10}, Tenant: ControllerConfig{10}, Health: ControllerConfig{100},
-			HealthNodes: ControllerConfig{100}, Workloads: ControllerConfig{10}, Rehearsal: ControllerConfig{10},
+			DatastoreSample: ControllerConfig{10}, ControlPlane: ControllerConfig{20}, Tenant: ControllerConfig{10}, Health: ControllerConfig{100},
+			HealthNodes: ControllerConfig{100}, Rehearsal: ControllerConfig{10},
 		},
 		Network: egress.Default(),
 		Defaults: DefaultsConfig{Resources: map[string]lodiav1alpha1.Resources{

@@ -36,7 +36,6 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/consistency"
-	"go.lodia.io/lodia/internal/controller/lifecycle"
 	"go.lodia.io/lodia/internal/controller/tenant"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -549,7 +548,7 @@ func TestAHeldPassKeepsAddonsAppliedUnlessAWaitCoversWhatRuns(t *testing.T) {
 		c.repairs()
 	}
 
-	want := fmt.Sprintf("the %d objects the inventory lists are applied; waiting for Lifecycle to grant the running operator revision %s", len(inventory), revision)
+	want := fmt.Sprintf("the %d objects the inventory lists are applied; the running operator revision %s is not granted yet", len(inventory), revision)
 	for _, reason := range []string{lodiav1alpha1.ReasonWaitingForAccess, lodiav1alpha1.ReasonWaitingForTarget, lodiav1alpha1.ReasonWaitingForEndpoint} {
 		setAddonsApplied(t, cp, metav1.ConditionFalse, reason, generation)
 		heldPass(t, cp)
@@ -913,7 +912,7 @@ func TestAHeldPassTriesARefusedUpdateUntilItsCauseIsGone(t *testing.T) {
 	}
 	admitConfigMap(t, admin, "kube-proxy")
 	heldPass(t, cp)
-	want := fmt.Sprintf("the %d objects the inventory lists are applied; waiting for Lifecycle to grant the running operator revision %s", len(inventoryOf(t, admin)), revision)
+	want := fmt.Sprintf("the %d objects the inventory lists are applied; the running operator revision %s is not granted yet", len(inventoryOf(t, admin)), revision)
 	if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, want, generation); err != nil {
 		t.Error(err)
 	}
@@ -935,13 +934,13 @@ func TestAHeldPassMeetsAnotherOwnersObject(t *testing.T) {
 	}
 	deleteObject(t, admin, "ServiceAccount kube-system/coredns")
 	heldPass(t, cp)
-	want := fmt.Sprintf("the %d objects the inventory lists are applied; waiting for Lifecycle to grant the running operator revision %s", len(inventory)-1, revision)
+	want := fmt.Sprintf("the %d objects the inventory lists are applied; the running operator revision %s is not granted yet", len(inventory)-1, revision)
 	if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, want, generation); err != nil {
 		t.Error(err)
 	}
 }
 
-// A held pass whose trial is refused over a wait, on an inventory that an administrator's object under a listed name keeps from whole, writes False Refused, and a real Lifecycle pass holds the grant over it, as over every refusal.
+// A held pass whose trial is refused over a wait, on an inventory that an administrator's object under a listed name keeps from whole, writes False Refused, and a real decision holds the grant over it, as over every refusal.
 func TestAHeldPassWhoseTrialIsRefusedOverAWaitHoldsTheGrant(t *testing.T) {
 	const tried = "the grant's write of ConfigMap kube-system/kube-proxy would be refused: the dry run is refused by the tenant's API server; the reason is in Lodia's log"
 	cp, admin := heldTenant(t, "tenant-held-not-whole")
@@ -957,19 +956,9 @@ func TestAHeldPassWhoseTrialIsRefusedOverAWaitHoldsTheGrant(t *testing.T) {
 	if err := expectAddonsApplied(t, cp, metav1.ConditionFalse, lodiav1alpha1.ReasonRefused, tried, cp.Generation); err != nil {
 		t.Fatal(err)
 	}
-	applyStatus(t, cp, lifecycle.FieldManager, map[string]any{"conditions": []any{conditionAt(lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, lodiav1alpha1.ReasonIdle, cp.Generation)}})
-	var others []any
-	for _, conditionType := range []string{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ConditionLoadBalancerReady, lodiav1alpha1.ConditionReachable, lodiav1alpha1.ConditionControllersLeading} {
-		others = append(others, conditionAt(conditionType, metav1.ConditionTrue, "Fine", cp.Generation))
-	}
-	applyStatus(t, cp, "test/others", map[string]any{"conditions": others})
-	r := &lifecycle.Reconciler{Client: unpaused{k8s}, Reader: unpaused{k8s}, Clock: clock.RealClock{}, Revision: revision, MaxConcurrentRollouts: 1000, Settling: time.Minute}
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)}); err != nil {
-		t.Fatal(err)
-	}
-	refresh(t, cp)
+	decide(t, cp)
 	if p := condition(t, cp, lodiav1alpha1.ConditionProgressing); cp.Status.Target.OperatorRevision != previous || p.Reason != lodiav1alpha1.ReasonFailed {
-		t.Errorf("Lifecycle left status.target.operatorRevision at %s with Progressing %s %q, want %s and Failed", cp.Status.Target.OperatorRevision, p.Reason, p.Message, previous)
+		t.Errorf("the decision left status.target.operatorRevision at %s with Progressing %s %q, want %s and Failed", cp.Status.Target.OperatorRevision, p.Reason, p.Message, previous)
 	}
 }
 
@@ -1019,7 +1008,7 @@ func TestAHeldPassTriesARefusedNarrowingOfTheInventory(t *testing.T) {
 	}
 	admitConfigMap(t, admin, "lodia-inventory")
 	heldPass(t, cp)
-	want := "the tenant accepts by dry run every write of the running operator revision " + revision + "; waiting for Lifecycle to grant it"
+	want := "the tenant accepts by dry run every write of the running operator revision " + revision + ", which is not granted yet"
 	if err := expectAddonsApplied(t, cp, metav1.ConditionTrue, lodiav1alpha1.ReasonApplied, want, taken); err != nil {
 		t.Error(err)
 	}

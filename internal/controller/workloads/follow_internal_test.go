@@ -18,7 +18,7 @@ func controlPlaneAt(target, apiServer string) *lodiav1alpha1.ControlPlane {
 		cp.Status.Target = &lodiav1alpha1.Target{Version: target}
 	}
 	if apiServer != "" {
-		cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{Rendered: lodiav1alpha1.Rendered{Version: apiServer}}}}
+		cp.Status.Components = &lodiav1alpha1.ComponentsStatus{APIServer: lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{Version: apiServer}}}
 	}
 	return cp
 }
@@ -41,7 +41,7 @@ func TestTheImagesFollowTheTargetAndTheAPIServersReport(t *testing.T) {
 		"a report ahead of the target": {target: "v1.38.1", apiServer: "v1.38.2", kubeAPIServer: "v1.38.1", followers: "v1.38.2"},
 		"a report outside the table":   {target: "v1.38.1", apiServer: "v1.33.2", kubeAPIServer: "v1.38.1", unknown: "status.components.apiServer.version v1.33.2 is not a version Lodia runs"},
 		"a report that is no version":  {target: "v1.38.1", apiServer: "latest", kubeAPIServer: "v1.38.1", unknown: "status.components.apiServer.version latest is not a version Lodia runs"},
-		"no target":                    {apiServer: "v1.38.1", message: "waiting for Lifecycle to set status.target.version"},
+		"no target":                    {apiServer: "v1.38.1", message: "status.target names no version, since this Lodia cannot run the one of the spec"},
 		"a target outside the table":   {target: "v1.34.1", apiServer: "v1.38.1", message: "status.target.version v1.34.1 is not a version Lodia runs"},
 	} {
 		images, message, unknown := imagesOf(controlPlaneAt(c.target, c.apiServer))
@@ -84,9 +84,9 @@ func TestTheControllerManagerAndSchedulerAreNeverNewerThanTheAPIServersReport(t 
 					cp := &lodiav1alpha1.ControlPlane{Status: lodiav1alpha1.ControlPlaneStatus{
 						Target: &lodiav1alpha1.Target{Version: target},
 						Components: &lodiav1alpha1.ComponentsStatus{
-							APIServer:         lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{Rendered: lodiav1alpha1.Rendered{Version: apiServer}}},
-							ControllerManager: lodiav1alpha1.ComponentStatus{Rendered: lodiav1alpha1.Rendered{Version: controllerManager}},
-							Scheduler:         lodiav1alpha1.ComponentStatus{Rendered: lodiav1alpha1.Rendered{Version: scheduler}},
+							APIServer:         lodiav1alpha1.APIServerStatus{ComponentStatus: lodiav1alpha1.ComponentStatus{Version: apiServer}},
+							ControllerManager: lodiav1alpha1.ComponentStatus{Version: controllerManager},
+							Scheduler:         lodiav1alpha1.ComponentStatus{Version: scheduler},
 						},
 					}}
 					images, message, unknown := imagesOf(cp)

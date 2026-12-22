@@ -61,9 +61,9 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/controller/datastore"
 	"go.lodia.io/lodia/internal/controller/health"
-	"go.lodia.io/lodia/internal/controller/lifecycle"
 	"go.lodia.io/lodia/internal/controller/tenant"
 	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/etcddruid"
@@ -506,9 +506,9 @@ func TestEachControllerRunsTheWorkersOfItsKey(t *testing.T) {
 	in := testInputs
 	in.Config.Controllers = operator.ControllersConfig{
 		PKI: operator.ControllerConfig{ConcurrentSyncs: 21}, KubeconfigRequest: operator.ControllerConfig{ConcurrentSyncs: 22}, Datastore: operator.ControllerConfig{ConcurrentSyncs: 23},
-		Backup: operator.ControllerConfig{ConcurrentSyncs: 24}, DatastoreSample: operator.ControllerConfig{ConcurrentSyncs: 25}, Lifecycle: operator.ControllerConfig{ConcurrentSyncs: 26},
+		Backup: operator.ControllerConfig{ConcurrentSyncs: 24}, DatastoreSample: operator.ControllerConfig{ConcurrentSyncs: 25}, ControlPlane: operator.ControllerConfig{ConcurrentSyncs: 26},
 		Tenant: operator.ControllerConfig{ConcurrentSyncs: 27}, Health: operator.ControllerConfig{ConcurrentSyncs: 28}, HealthNodes: operator.ControllerConfig{ConcurrentSyncs: 29},
-		Workloads: operator.ControllerConfig{ConcurrentSyncs: 30}, Rehearsal: operator.ControllerConfig{ConcurrentSyncs: 31}, ComponentCredential: operator.ControllerConfig{ConcurrentSyncs: 32},
+		Rehearsal: operator.ControllerConfig{ConcurrentSyncs: 31}, ComponentCredential: operator.ControllerConfig{ConcurrentSyncs: 32},
 		BackupRehearsal: operator.ControllerConfig{ConcurrentSyncs: 33},
 	}
 	if _, err := operator.Setup(mgr, in); err != nil {
@@ -525,7 +525,7 @@ func TestEachControllerRunsTheWorkersOfItsKey(t *testing.T) {
 	})
 	want := map[string]float64{
 		"pki": 21, "kubeconfigrequest": 22, datastore.Name: 23, datastore.BackupName: 24, datastore.SampleName: 25,
-		lifecycle.Name: 26, tenant.Name: 27, health.Name: 28, health.NodesName: 29, workloads.Name: 30, workloads.RehearsalName: 31, "componentcredential": 32, datastore.BackupRehearsalName: 33,
+		controlplane.Name: 26, tenant.Name: 27, health.Name: 28, health.NodesName: 29, workloads.RehearsalName: 31, "componentcredential": 32, datastore.BackupRehearsalName: 33,
 	}
 	testenv.Eventually(t, func() error {
 		families, err := ctrlmetrics.Registry.Gather()

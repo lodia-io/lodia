@@ -46,7 +46,7 @@ Its pods need the label `gardener.cloud/role: etcd-druid`.
 | `health.nodeLeaseFailureFraction` | `0.6` | the share of silent nodes that makes Lodia stop the controller manager |
 | `health.releaseAfter` | `2m` | how long the nodes have to be back before it goes on |
 | `health.maxNodes` | `5000` | in a larger cluster Lodia does not count the nodes: it never stops the controller manager, and minor upgrades wait |
-| `controllers.<name>.concurrentSyncs` | `10`, or `100` for `health` and `healthNodes` | how many clusters a controller works on at once |
+| `controllers.<name>.concurrentSyncs` | `10`; `20` for `controlPlane`, `100` for `health` and `healthNodes` | how many clusters a controller works on at once |
 
 ## Network
 

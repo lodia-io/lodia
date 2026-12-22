@@ -121,8 +121,8 @@ func (is *issuer) authenticators() []lodiav1alpha1.JWTAuthenticator {
 	}}
 }
 
-// tenantAPIServer is a kube-apiserver started on the file Workloads wrote,
-// beside the egress selections Workloads wrote, each dialing directly, as
+// tenantAPIServer is a kube-apiserver started on the file Lodia wrote,
+// beside the egress selections Lodia wrote, each dialing directly, as
 // konnectivity would from a node.
 type tenantAPIServer struct {
 	file   string
@@ -270,14 +270,14 @@ func TestARealAPIServerLoadsAndReloadsTheRenderedConfiguration(t *testing.T) {
 	hashed := hashes(t, cp)
 	written := authenticationData(t, cp, first.server.URL)
 	if !bytes.Contains(written, []byte(escapedRunes)) {
-		t.Errorf("the file Workloads wrote does not hold %s:\n%s", escapedRunes, written)
+		t.Errorf("the file Lodia wrote does not hold %s:\n%s", escapedRunes, written)
 	}
 	if file, err := authnconfig.Decode(written); err != nil || file.JWT[0].ClaimValidationRules[0].Message != refusedRunes {
-		t.Errorf("the file Workloads wrote reads back as %+v, %v", file, err)
+		t.Errorf("the file Lodia wrote reads back as %+v, %v", file, err)
 	}
 	tenant, err := startTenantAPIServer(t, egressData(t, cp), written)
 	if err != nil {
-		t.Fatalf("kube-apiserver %s does not start on the file Workloads wrote: %v\n%s", envtestMinor(t), err, tenant.log)
+		t.Fatalf("kube-apiserver %s does not start on the file Lodia wrote: %v\n%s", envtestMinor(t), err, tenant.log)
 	}
 
 	alice := map[string]any{"sub": "alice", "tenant": "acme", "roles": []string{"dev", "ops"}}
@@ -368,7 +368,7 @@ func TestWhatWouldStopKubeAPIServerNeverReachesTheConfigMap(t *testing.T) {
 
 	controlPlane := bytes.ReplaceAll(written, []byte(`"egressSelectorType":"cluster"`), []byte(`"egressSelectorType":"controlplane"`))
 	if err := authnconfig.Validate(controlPlane, nil, egress); err == nil || !strings.Contains(err.Error(), `jwt[0].issuer.egressSelectorType: Invalid value: "controlplane": egress lookup for "controlplane" is not configured`) {
-		t.Errorf("the file whose issuer is reached through an egress Workloads does not configure validates: %v", err)
+		t.Errorf("the file whose issuer is reached through an egress Lodia does not configure validates: %v", err)
 	}
 	tenant, err = startTenantAPIServer(t, egress, controlPlane)
 	if err == nil {

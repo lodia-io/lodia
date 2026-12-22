@@ -382,7 +382,7 @@ func (r rendering) apiServer() *appsv1.Deployment {
 		etcd = append(etcd, "https://"+net.JoinHostPort(e.Host, strconv.Itoa(int(e.Port))))
 	}
 	flags := map[string]string{
-		"advertise-address":                           r.endpoint.InCluster.Host,
+		advertiseFlag:                                 r.endpoint.InCluster.Host,
 		"allow-privileged":                            "true",
 		"api-audiences":                               defaultIssuer(cp),
 		"authentication-config":                       "/etc/lodia/authentication/" + authenticationFile,

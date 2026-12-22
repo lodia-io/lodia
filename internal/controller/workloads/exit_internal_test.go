@@ -144,20 +144,19 @@ func TestTheExitNamedIsTheLastOfAPodsContainersAndAGateThatEndedWith0IsNone(t *t
 	}
 }
 
-// TestAHeldControllerManagerWithNoReadyReplicaStillNamesItsNewReplicasExit names the exit of a new controller manager replica while Health holds the leader Lease.
 func TestAHeldControllerManagerWithNoReadyReplicaStillNamesItsNewReplicasExit(t *testing.T) {
-	var deployments []*appsv1.Deployment
+	deployments := map[string]*appsv1.Deployment{}
 	for _, component := range components {
-		d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{lodiav1alpha1.ComponentLabel: component}}, Spec: appsv1.DeploymentSpec{Replicas: new(int32(1))}}
+		d := &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Replicas: new(int32(1))}}
 		d.Status = appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
 		if component == controllerManager {
 			d.Status = appsv1.DeploymentStatus{Replicas: 2, UpdatedReplicas: 1}
 		}
-		deployments = append(deployments, d)
+		deployments[component] = d
 	}
 	exit := "pod b last exited 1 (Error); the reason is in the previous log of its kube-controller-manager container"
 	c := availability(deployments, "", true, map[string]string{controllerManager: exit})
-	if c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "while Health holds its leader Lease; "+controllerManager+"'s "+exit) {
+	if c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "while Lodia holds its leader Lease; "+controllerManager+"'s "+exit) {
 		t.Errorf("APIServerReady is %+v, want the held controller manager's exit named", c)
 	}
 }
@@ -183,41 +182,42 @@ func TestTheRehearsalQuotesTheLineAnExitEndedOn(t *testing.T) {
 	}
 }
 
-// TestAStuckRollComesBackAfter15sDoublingToFiveMinutes waits 15s after a rollout last progressed, then twice as long each time up to five minutes, and five minutes past its progress deadline.
-func TestAStuckRollComesBackAfter15sDoublingToFiveMinutes(t *testing.T) {
-	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+func TestTheExitOfAStuckRollIsLookedForAfter15sThenAtTwiceTheTimeUpToFiveMinutes(t *testing.T) {
+	at := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	stuck := func(conditions ...appsv1.DeploymentCondition) *appsv1.Deployment {
-		return &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Replicas: new(int32(1))}, Status: appsv1.DeploymentStatus{Replicas: 2, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1, Conditions: conditions}}
+		return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Generation: 3}, Status: appsv1.DeploymentStatus{Conditions: conditions}}
 	}
-	progressed := func(ago time.Duration) appsv1.DeploymentCondition {
-		return appsv1.DeploymentCondition{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue, Reason: "ReplicaSetUpdated", LastUpdateTime: metav1.NewTime(now.Add(-ago))}
-	}
-	available := &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Replicas: new(int32(1))}, Status: appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1, Conditions: []appsv1.DeploymentCondition{progressed(time.Hour)}}}
-	timedOut := appsv1.DeploymentCondition{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: timedOutReason, LastUpdateTime: metav1.NewTime(now)}
+	progressed := stuck(appsv1.DeploymentCondition{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue, Reason: "ReplicaSetUpdated", LastUpdateTime: metav1.NewTime(at)})
+	timedOut := stuck(appsv1.DeploymentCondition{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: timedOutReason, LastUpdateTime: metav1.NewTime(at)})
+	looked := func(after time.Duration) exitLook { return exitLook{at: at.Add(after), generation: 3} }
 	for _, c := range []struct {
-		name        string
-		deployments []*appsv1.Deployment
-		want        time.Duration
+		name       string
+		deployment *appsv1.Deployment
+		last       exitLook
+		want       time.Duration
 	}{
-		{"at rest", []*appsv1.Deployment{available}, 0},
-		{"without a Progressing condition", []*appsv1.Deployment{stuck()}, 15 * time.Second},
-		{"as it progresses", []*appsv1.Deployment{stuck(progressed(0))}, 15 * time.Second},
-		{"after the first wait", []*appsv1.Deployment{stuck(progressed(15 * time.Second))}, 30 * time.Second},
-		{"after the second", []*appsv1.Deployment{stuck(progressed(45 * time.Second))}, time.Minute},
-		{"after the third", []*appsv1.Deployment{stuck(progressed(105 * time.Second))}, 2 * time.Minute},
-		{"after the fourth", []*appsv1.Deployment{stuck(progressed(225 * time.Second))}, 4 * time.Minute},
-		{"after the fifth", []*appsv1.Deployment{stuck(progressed(465 * time.Second))}, 5 * time.Minute},
-		{"an hour on", []*appsv1.Deployment{stuck(progressed(time.Hour))}, 5 * time.Minute},
-		{"progressed after now", []*appsv1.Deployment{stuck(progressed(-time.Minute))}, 15 * time.Second},
-		{"past its progress deadline", []*appsv1.Deployment{stuck(timedOut)}, 5 * time.Minute},
-		{"the sooner of two", []*appsv1.Deployment{stuck(progressed(225 * time.Second)), stuck(progressed(15 * time.Second))}, 30 * time.Second},
-		{"beside one at rest", []*appsv1.Deployment{available, stuck(progressed(45 * time.Second))}, time.Minute},
+		{"the first look", progressed, exitLook{}, 15 * time.Second},
+		{"after the first", progressed, looked(15 * time.Second), 45 * time.Second},
+		{"after the second", progressed, looked(45 * time.Second), 105 * time.Second},
+		{"after the third", progressed, looked(105 * time.Second), 225 * time.Second},
+		{"after the fourth", progressed, looked(225 * time.Second), 465 * time.Second},
+		{"after the fifth", progressed, looked(465 * time.Second), 765 * time.Second},
+		{"an hour on", progressed, looked(time.Hour), 65 * time.Minute},
+		{"the rollout progressed after the last look", progressed, looked(-time.Minute), -45 * time.Second},
+		{"the last look was at another template", progressed, exitLook{at: at.Add(time.Hour), generation: 2}, 15 * time.Second},
+		{"past its progress deadline", timedOut, looked(time.Second), 5*time.Minute + time.Second},
+		{"without a Progressing condition", stuck(), looked(time.Second), 16 * time.Second},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := exitsAfter(c.deployments, now); got != c.want {
-				t.Errorf("exitsAfter is %s, want %s", got, c.want)
+			if got := exitDue(c.deployment, c.last); !got.Equal(at.Add(c.want)) {
+				t.Errorf("the pods are looked at %s after the rollout last progressed, want %s", got.Sub(at), c.want)
 			}
 		})
+	}
+	for name, d := range map[string]*appsv1.Deployment{"past its progress deadline": timedOut, "without a Progressing condition": stuck()} {
+		if got := exitDue(d, exitLook{}); got.After(at) {
+			t.Errorf("a new process looks at a Deployment %s at %s, want at once", name, got)
+		}
 	}
 }
 

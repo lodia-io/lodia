@@ -20,6 +20,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
+	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/schedulerconfig"
 	"go.lodia.io/lodia/internal/testenv"
 )
@@ -60,7 +61,6 @@ func TestAHeldPassCreatesTheSchedulerOnTheStoredFileWhichTheGrantRolls(t *testin
 			cp := running(t)
 			stored := hashes(t, cp)["kube-scheduler"]
 			pause(t, cp)
-			grant(t, cp, previous)
 			update(t, cp, func(s *lodiav1alpha1.ControlPlaneSpec) {
 				s.Scheduler = &lodiav1alpha1.Scheduler{NodeResourcesFit: lodiav1alpha1.NodeResourcesFit{ScoringStrategy: lodiav1alpha1.ScoringStrategy{Type: "MostAllocated"}}}
 			})
@@ -77,6 +77,7 @@ func TestAHeldPassCreatesTheSchedulerOnTheStoredFileWhichTheGrantRolls(t *testin
 				}
 				return c.Get(ctx, key, obj, opts...)
 			}})
+			buildertest.Drive(unanswered)
 			if err := heldPass(t, unanswered, cp); err == nil || apistatus.Refused(err) {
 				t.Fatalf("a held pass whose read of the stored file got no answer returned %v", err)
 			}
@@ -91,7 +92,7 @@ func TestAHeldPassCreatesTheSchedulerOnTheStoredFileWhichTheGrantRolls(t *testin
 			}
 			unchanged(t, file, "a held pass")
 
-			grant(t, cp, next)
+			grant(t, cp)
 			passOf(t, held, cp)
 			written := schedulerFile(cp)
 			if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(written), written); err != nil || !strings.Contains(written.Data["scheduler-config.json"], `"type":"MostAllocated"`) {
@@ -107,10 +108,13 @@ func TestAHeldPassCreatesTheSchedulerOnTheStoredFileWhichTheGrantRolls(t *testin
 func TestAPassWithAReportOutsideTheTableLeavesAStoredSchedulerFileAndCreatesAMissingOne(t *testing.T) {
 	cp := running(t)
 	pause(t, cp)
-	applyStatus(t, cp, "test/components", reports("v1.33.2"))
+	r := operatorAt(unpaused(), revision)
+	passOf(t, r, cp)
+	applyStatus(t, cp, "test/components", anOldAPIServer())
 	file := storedByHand(t, cp)
-	passOf(t, operatorAt(unpaused(), revision), cp)
-	if err := expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget); err != nil {
+	setDeploymentStatus(t, cp, "kube-apiserver", func(s *appsv1.DeploymentStatus) { s.ReadyReplicas, s.AvailableReplicas = 0, 0 })
+	passOf(t, r, cp)
+	if err := expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonUnavailable); err != nil {
 		t.Fatal(err)
 	}
 	unchanged(t, file, "a pass with a report outside the table")
@@ -122,8 +126,7 @@ func TestAPassWithAReportOutsideTheTableLeavesAStoredSchedulerFileAndCreatesAMis
 		}
 		return c.Apply(ctx, obj, opts...)
 	}})
-	grant(t, cp, previous)
-	applyStatus(t, cp, "test/components", reports("v1.33.2"))
+	applyStatus(t, cp, "test/components", anOldAPIServer())
 	if err := heldPass(t, operatorAt(trying, next), cp); err != nil {
 		t.Fatal(err)
 	}
@@ -132,8 +135,8 @@ func TestAPassWithAReportOutsideTheTableLeavesAStoredSchedulerFileAndCreatesAMis
 	}
 	unchanged(t, file, "a held pass with a report outside the table")
 
-	grant(t, cp, revision)
-	applyStatus(t, cp, "test/components", reports("v1.33.2"))
+	markAvailable(t, deployment(t, cp, "kube-apiserver"))
+	applyStatus(t, cp, "test/components", anOldAPIServer())
 	if err := k8s.Delete(t.Context(), file); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +148,7 @@ func TestAPassWithAReportOutsideTheTableLeavesAStoredSchedulerFileAndCreatesAMis
 	if err := k8s.Create(t.Context(), file); err != nil {
 		t.Fatal(err)
 	}
-	passOf(t, operatorAt(unpaused(), revision), cp)
+	passOf(t, r, cp)
 	if c := condition(t, cp); c.Reason != lodiav1alpha1.ReasonObjectsControlledElsewhere || !strings.Contains(c.Message, fmt.Sprintf("ConfigMap dev-scheduler-config by ControlPlane dev (UID %s)", predecessor.UID)) {
 		t.Errorf("APIServerReady over a predecessor's scheduler file is %s %q", c.Reason, c.Message)
 	}
@@ -154,9 +157,9 @@ func TestAPassWithAReportOutsideTheTableLeavesAStoredSchedulerFileAndCreatesAMis
 	if err := k8s.Delete(t.Context(), file); err != nil {
 		t.Fatal(err)
 	}
-	applyStatus(t, cp, "test/components", reports("v1.33.2"))
-	passOf(t, operatorAt(unpaused(), revision), cp)
-	if err := expectCondition(cp, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForTarget); err != nil {
+	applyStatus(t, cp, "test/components", anOldAPIServer())
+	passOf(t, r, cp)
+	if err := expectCondition(cp, metav1.ConditionTrue, lodiav1alpha1.ReasonReady); err != nil {
 		t.Error(err)
 	}
 	want, err := schedulerconfig.File("/etc/lodia/kubeconfig/"+lodiav1alpha1.KubeconfigKey, lodiav1alpha1.NodeResourcesFit{})

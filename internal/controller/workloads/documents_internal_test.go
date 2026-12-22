@@ -27,9 +27,9 @@ func TestAnEventOfTheWritePolicyEnqueuesTheTenantsWhosePublicIssuerIsWantedOrLis
 	neither := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: "c", Name: "dev", UID: "c-dev"}}
 	neither.Status.ServiceAccount.Issuers = []lodiav1alpha1.ServiceAccountIssuer{{URL: defaultIssuer(neither)}}
 
-	r := &Reconciler{Client: fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(wants, back, neither).Build(), DiscoveryURL: url}
+	p := &Parts{Client: fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(wants, back, neither).Build(), DiscoveryURL: url}
 	var got []string
-	for _, req := range r.publishing(t.Context(), nil) {
+	for _, req := range p.publishing(t.Context(), nil) {
 		got = append(got, req.String())
 	}
 	slices.Sort(got)

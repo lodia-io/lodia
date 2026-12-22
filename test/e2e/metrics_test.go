@@ -84,7 +84,7 @@ func readyRecorded(ctx context.Context, t *testing.T, k8s client.Client, key cli
 	if err := k8s.Get(ctx, key, cp); err != nil {
 		t.Fatal(err)
 	}
-	until(ctx, t, 2*time.Minute, fmt.Sprintf("an event regarding %s records its Ready, Normal, from lodia.io/lifecycle", key), func(ctx context.Context) error {
+	until(ctx, t, 2*time.Minute, fmt.Sprintf("an event regarding %s records its Ready, Normal, from lodia.io/controlplane", key), func(ctx context.Context) error {
 		events := &eventsv1.EventList{}
 		if err := k8s.List(ctx, events, client.InNamespace(key.Namespace)); err != nil {
 			return err
@@ -94,7 +94,7 @@ func readyRecorded(ctx context.Context, t *testing.T, k8s client.Client, key cli
 			if e.Regarding.Kind != "ControlPlane" || e.Regarding.Name != key.Name || e.Regarding.UID != cp.UID {
 				continue
 			}
-			if e.Action == lodiav1alpha1.ConditionReady && e.Reason == lodiav1alpha1.ReasonReady && e.Type == corev1.EventTypeNormal && e.ReportingController == "lodia.io/lifecycle" {
+			if e.Action == lodiav1alpha1.ConditionReady && e.Reason == lodiav1alpha1.ReasonReady && e.Type == corev1.EventTypeNormal && e.ReportingController == "lodia.io/controlplane" {
 				return nil
 			}
 			regarding = append(regarding, fmt.Sprintf("%s %s %s from %s", e.Type, e.Action, e.Reason, e.ReportingController))

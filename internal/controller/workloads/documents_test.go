@@ -30,7 +30,8 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/apistatus"
-	"go.lodia.io/lodia/internal/controller/workloads"
+	"go.lodia.io/lodia/internal/buildertest"
+	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/sakeys"
 	"go.lodia.io/lodia/internal/sakeys/sakeystest"
@@ -117,10 +118,15 @@ func enforcedIn(t *testing.T, ns string) {
 	time.Sleep(time.Until(from))
 }
 
-func publishingIn(ns string) *workloads.Reconciler {
-	r := publishing(discoveryURL)
-	r.DiscoveryNamespace = ns
-	return r
+func publishingIn(ns string) *controlplane.Reconciler {
+	b := publishing(discoveryURL)
+	b.Parts.DiscoveryNamespace = ns
+	return b
+}
+
+func through(b *controlplane.Reconciler, c client.WithWatch) *controlplane.Reconciler {
+	b.Client = c
+	return buildertest.Drive(b)
 }
 
 func p256(t *testing.T) []byte {
@@ -203,7 +209,7 @@ func unpublishedNote(issuer string) string {
 	return "the ServiceAccount issuer " + issuer + " has no public discovery documents"
 }
 
-func published(t *testing.T) (*lodiav1alpha1.ControlPlane, *workloads.Reconciler, string) {
+func published(t *testing.T) (*lodiav1alpha1.ControlPlane, *controlplane.Reconciler, string) {
 	t.Helper()
 	cp := running(t)
 	pause(t, cp)
@@ -320,7 +326,7 @@ func TestAFirstStepToThePublicIssuerWaitsForDocumentsTheServerServes(t *testing.
 		t.Fatal(err)
 	}
 	from := discovery.EnforcedFrom(policy, binding)
-	result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+	result, err := reconcile(t, r, cp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,17 +416,15 @@ func TestADocumentBeingDeletedIsWrittenAgainOnlyOnceItIsGone(t *testing.T) {
 			doc := documentIn(t, cp, discoveryNamespace)
 			keptBy(t, doc, keeper)
 			deleteDocument(t, doc)
-			r.Client = reader(cp)
-			passOf(t, r, cp)
-			note := unpublishedNote(issuer) + " while ConfigMap " + discoveryNamespace + "/" + string(cp.UID) + " is being deleted: Workloads writes it again once it is gone"
+			passOf(t, through(r, reader(cp)), cp)
+			note := unpublishedNote(issuer) + " while ConfigMap " + discoveryNamespace + "/" + string(cp.UID) + " is being deleted: Lodia writes it again once it is gone"
 			if err := expectAt(cp, g, metav1.ConditionTrue, lodiav1alpha1.ReasonDiscoveryUnsupported, allReady+note); err != nil {
 				t.Error(err)
 			}
 			if gone := documentIn(t, cp, discoveryNamespace); gone != nil {
 				t.Errorf("the document being deleted kept its finalizers %v", gone.Finalizers)
 			}
-			r.Client = unpaused()
-			passOf(t, r, cp)
+			passOf(t, through(r, unpaused()), cp)
 			if err := expectedDocuments(cp, discoveryNamespace, issuer); err != nil {
 				t.Error(err)
 			}
@@ -475,9 +479,7 @@ func TestAHeldPassWritesTheDocumentsAndAPausedTenantNone(t *testing.T) {
 	t.Run("a held pass", func(t *testing.T) {
 		cp, _, issuer := published(t)
 		deleteDocument(t, documentIn(t, cp, discoveryNamespace))
-		held := publishing(discoveryURL)
-		held.Revision = next
-		passOf(t, held, cp)
+		passOf(t, publishingAt(discoveryURL, next), cp)
 		if err := expectedDocuments(cp, discoveryNamespace, issuer); err != nil {
 			t.Error(err)
 		}
@@ -581,10 +583,9 @@ func TestAFailedWriteOfTheDocumentsIsDiscoveryUnsupportedAndTriedAgain(t *testin
 		}})
 	}
 
-	refused := publishing(discoveryURL)
-	refused.Client = written(func() error {
+	refused := through(publishing(discoveryURL), written(func() error {
 		return apierrors.NewForbidden(corev1.Resource("configmaps"), string(cp.UID), errors.New("exceeded quota"))
-	})
+	}))
 	if err := heldPass(t, refused, cp); !apistatus.Refused(err) {
 		t.Fatalf("a pass whose documents are refused returned %v", err)
 	}
@@ -593,14 +594,12 @@ func TestAFailedWriteOfTheDocumentsIsDiscoveryUnsupportedAndTriedAgain(t *testin
 		t.Error(err)
 	}
 
-	before := get(t, cp)
-	unanswered := publishing(discoveryURL)
-	unanswered.Client = written(func() error { return apierrors.NewServiceUnavailable("the API server is starting") })
+	unanswered := through(publishing(discoveryURL), written(func() error { return apierrors.NewServiceUnavailable("the API server is starting") }))
 	if err := heldPass(t, unanswered, cp); err == nil || apistatus.Refused(err) {
 		t.Fatalf("a pass whose write of the documents gets no answer returned %v", err)
 	}
-	if after := get(t, cp); after.ResourceVersion != before.ResourceVersion {
-		t.Errorf("a pass whose write of the documents got no answer wrote the ControlPlane: resourceVersion %s, then %s", before.ResourceVersion, after.ResourceVersion)
+	if err := expectAt(cp, g, metav1.ConditionTrue, lodiav1alpha1.ReasonReady, strings.TrimSuffix(allReady, "; ")); err != nil {
+		t.Error(err)
 	}
 
 	absent := "absent-" + strings.ToLower(rand.Text()[:8])
@@ -634,7 +633,7 @@ func TestAFailedWriteOfTheDocumentsIsDiscoveryUnsupportedAndTriedAgain(t *testin
 	}
 }
 
-func TestTheDocumentsAreWrittenBeforeTheServices(t *testing.T) {
+func TestAServiceThatIsRefusedOrGetsNoAnswerKeepsNoDocumentBack(t *testing.T) {
 	cp, r, issuer := published(t)
 	for name, answer := range map[string]error{
 		"a refused Service":        apierrors.NewForbidden(corev1.Resource("services"), "dev", errors.New("denied by a policy")),
@@ -642,12 +641,12 @@ func TestTheDocumentsAreWrittenBeforeTheServices(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			deleteDocument(t, documentIn(t, cp, discoveryNamespace))
-			r.Client = interceptor.NewClient(unpaused(), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+			through(r, interceptor.NewClient(unpaused(), interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 				if kindOf(t, obj) == "Service" {
 					return answer
 				}
 				return c.Apply(ctx, obj, opts...)
-			}})
+			}}))
 			if err := heldPass(t, r, cp); !errors.Is(err, answer) {
 				t.Fatalf("a pass whose Services meet %v returned %v", answer, err)
 			}
@@ -680,7 +679,7 @@ func TestAKeySetThatDoesNotLoadKeepsTheStoredDocumentsAndARefusedRenderIsNamed(t
 
 	setSigningKey(t, cp, sakeystest.PrivatePEM(t, sakeystest.RSAKey(4160)))
 	passOf(t, r, cp)
-	refused := allReady + unpublishedNote(issuer) + ": Workloads refuses the documents it renders from Secret dev-sa-keys: jwks: "
+	refused := allReady + unpublishedNote(issuer) + ": those that Secret dev-sa-keys gives are of no use: jwks: "
 	if c := condition(t, cp); c.Reason != lodiav1alpha1.ReasonDiscoveryUnsupported || !strings.HasPrefix(c.Message, refused) {
 		t.Errorf("APIServerReady is %+v, want DiscoveryUnsupported starting with %q", c, refused)
 	}
@@ -723,7 +722,7 @@ func TestAKeySetThatDoesNotLoadKeepsTheStoredDocumentsAndARefusedRenderIsNamed(t
 		keptBy(t, doc, keeper)
 		setSigningKey(t, cp, []byte("not a key"))
 		deleteDocument(t, doc)
-		r.Client = interceptor.NewClient(unpaused(), interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		through(r, interceptor.NewClient(unpaused(), interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			if err := c.List(ctx, list, opts...); err != nil {
 				return err
 			}
@@ -733,14 +732,13 @@ func TestAKeySetThatDoesNotLoadKeepsTheStoredDocumentsAndARefusedRenderIsNamed(t
 				}
 			}
 			return nil
-		}})
+		}}))
 		passOf(t, r, cp)
-		note := unpublishedNote(issuer) + " while ConfigMap " + discoveryNamespace + "/" + string(cp.UID) + " is being deleted: Workloads writes it again once it is gone"
+		note := unpublishedNote(issuer) + " while ConfigMap " + discoveryNamespace + "/" + string(cp.UID) + " is being deleted: Lodia writes it again once it is gone"
 		if err := expectAt(cp, g, metav1.ConditionTrue, lodiav1alpha1.ReasonDiscoveryUnsupported, allReady+note); err != nil {
 			t.Error(err)
 		}
-		r.Client = unpaused()
-		passOf(t, r, cp)
+		passOf(t, through(r, unpaused()), cp)
 		if gone := documentIn(t, cp, discoveryNamespace); gone != nil {
 			t.Errorf("the document being deleted kept its finalizers %v", gone.Finalizers)
 		}
@@ -836,6 +834,7 @@ func TestKeptDocumentsWithLabelsTheServerRefusesAreNotTakenForServed(t *testing.
 					}
 					return nil
 				}})
+				buildertest.Drive(r)
 			}
 			passOf(t, r, cp)
 			if got := apiServerIssuers(t, cp); !slices.Equal(got, []string{defaultIssuer}) {
@@ -863,7 +862,7 @@ func TestDocumentsTheAPIServerTimesBeforeTheGraceAreNotTakenForServed(t *testing
 	const skew = 2 * time.Second
 	early := metav1.NewTime(from.Add(-skew))
 	deletes := 0
-	r.Client = interceptor.NewClient(unpaused(), interceptor.Funcs{
+	through(r, interceptor.NewClient(unpaused(), interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if err := c.Get(ctx, key, obj, opts...); err != nil {
 				return err
@@ -888,10 +887,10 @@ func TestDocumentsTheAPIServerTimesBeforeTheGraceAreNotTakenForServed(t *testing
 			}
 			return c.Delete(ctx, obj, opts...)
 		},
-	})
+	}))
 	pass := func() ctrl.Result {
 		t.Helper()
-		result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+		result, err := reconcile(t, r, cp)
 		if err != nil {
 			t.Fatal(err)
 		}

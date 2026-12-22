@@ -20,11 +20,15 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/consistency"
+	"go.lodia.io/lodia/internal/controller/controlplane"
 	"go.lodia.io/lodia/internal/controller/lifecycle"
 	"go.lodia.io/lodia/internal/testenv"
+	"go.lodia.io/lodia/internal/versions"
 )
 
 func fleetTenant(t *testing.T, namespace string) *lodiav1alpha1.ControlPlane {
@@ -57,7 +61,7 @@ func reportsOf(t *testing.T, cp *lodiav1alpha1.ControlPlane, revision string) {
 	t.Helper()
 	components := map[string]any{}
 	for _, key := range []string{"apiServer", "controllerManager", "scheduler"} {
-		components[key] = map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1), "updatedReplicas": int64(1), "version": "v1.37.1", "operatorRevision": revision}
+		components[key] = map[string]any{"desiredReplicas": int64(1), "readyReplicas": int64(1), "updatedReplicas": int64(1), "version": "v1.37.1"}
 	}
 	applyQuiet(t, cp, "test/seed", map[string]any{
 		"components": components,
@@ -106,18 +110,21 @@ func seedStatus(t *testing.T, cp *lodiav1alpha1.ControlPlane, granted, reason st
 	if len(maintenance) > 0 {
 		fields["maintenance"] = maintenance
 	}
-	applyQuiet(t, cp, lifecycle.FieldManager, fields)
+	applyQuiet(t, cp, controlplane.FieldManager, fields)
 }
 
-func fleetReconciler(c client.Client, reader client.Reader, now time.Time, limit int) *lifecycle.Reconciler {
-	return &lifecycle.Reconciler{Client: c, Reader: reader, Clock: clocktesting.NewFakePassiveClock(now), Revision: runningRevision, MaxConcurrentRollouts: limit, Settling: settlingTime}
+func deciding(c client.Client, reader client.Reader, now time.Time, limit int) *buildertest.Decisions {
+	return &buildertest.Decisions{Decider: &lifecycle.Decider{
+		Client: c, Reader: reader, Clock: clocktesting.NewFakePassiveClock(now), Manager: controlplane.FieldManager,
+		Revision: runningRevision, MaxConcurrentRollouts: limit, Settling: settlingTime,
+	}, Rollouts: buildertest.Standing}
 }
 
-func passOf(ctx context.Context, r *lifecycle.Reconciler, cp *lodiav1alpha1.ControlPlane) (ctrl.Result, error) {
+func passOf(ctx context.Context, r reconcile.Reconciler, cp *lodiav1alpha1.ControlPlane) (ctrl.Result, error) {
 	return r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
 }
 
-func mustPass(t *testing.T, r *lifecycle.Reconciler, cp *lodiav1alpha1.ControlPlane) ctrl.Result {
+func mustPass(t *testing.T, r reconcile.Reconciler, cp *lodiav1alpha1.ControlPlane) ctrl.Result {
 	t.Helper()
 	result, err := passOf(t.Context(), r, cp)
 	if err != nil {
@@ -182,11 +189,11 @@ func idle(namespace string) func(*lodiav1alpha1.ControlPlane) {
 
 func TestASlotIsCountedFromTheCacheThenFromTheAPIServer(t *testing.T) {
 	x, y, z := fleetTenant(t, "slot-x"), fleetTenant(t, "slot-y"), fleetTenant(t, "slot-z")
-	mustPass(t, fleetReconciler(quiet, quiet, later, 1), x)
+	mustPass(t, deciding(quiet, quiet, later, 1), x)
 	expectMaintenance(t, x, lodiav1alpha1.ReasonMaintaining, runningRevision)
 
 	lists := 0
-	if result := mustPass(t, fleetReconciler(quiet, listCounting(&lists), later, 1), y); result.RequeueAfter != 30*time.Second {
+	if result := mustPass(t, deciding(quiet, listCounting(&lists), later, 1), y); result.RequeueAfter != 30*time.Second {
 		t.Errorf("a tenant waiting for a slot is looked at again after %s, want 30s", result.RequeueAfter)
 	}
 	expectMaintenance(t, y, lodiav1alpha1.ReasonFleetLimit, otherRevision)
@@ -201,7 +208,7 @@ func TestASlotIsCountedFromTheCacheThenFromTheAPIServer(t *testing.T) {
 			return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 		},
 	})
-	mustPass(t, fleetReconciler(writes, listCounting(&lists), later, 1), z)
+	mustPass(t, deciding(writes, listCounting(&lists), later, 1), z)
 	if fresh := expectMaintenance(t, z, lodiav1alpha1.ReasonFleetLimit, otherRevision); fresh.Status.Target.ScheduleTime == nil {
 		t.Error("the refused grant left no scheduleTime")
 	}
@@ -210,7 +217,7 @@ func TestASlotIsCountedFromTheCacheThenFromTheAPIServer(t *testing.T) {
 	}
 
 	seedLifecycle(t, x, runningRevision, lodiav1alpha1.ReasonIdle, nil)
-	if result := mustPass(t, fleetReconciler(cacheShowing(func(cp *lodiav1alpha1.ControlPlane) {
+	if result := mustPass(t, deciding(cacheShowing(func(cp *lodiav1alpha1.ControlPlane) {
 		if cp.Namespace == x.Namespace {
 			meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{Type: lodiav1alpha1.ConditionProgressing, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonMaintaining})
 			cp.Status.Maintenance = &lodiav1alpha1.MaintenanceStatus{SlotAcquireTime: &metav1.Time{Time: startedAt}}
@@ -219,14 +226,14 @@ func TestASlotIsCountedFromTheCacheThenFromTheAPIServer(t *testing.T) {
 		t.Errorf("an over-count is looked at again after %s, want 30s", result.RequeueAfter)
 	}
 	expectMaintenance(t, y, lodiav1alpha1.ReasonFleetLimit, otherRevision)
-	mustPass(t, fleetReconciler(quiet, quiet, later, 1), y)
+	mustPass(t, deciding(quiet, quiet, later, 1), y)
 	expectMaintenance(t, y, lodiav1alpha1.ReasonMaintaining, runningRevision)
 }
 
 // TestATenantNotPausedInItsSpecCountsTheFleetsSlots waits for a slot the fleet holds when its spec says paused: false.
 func TestATenantNotPausedInItsSpecCountsTheFleetsSlots(t *testing.T) {
 	x, y := fleetTenant(t, "unpaused-x"), fleetTenant(t, "unpaused-y")
-	mustPass(t, fleetReconciler(quiet, quiet, later, 1), x)
+	mustPass(t, deciding(quiet, quiet, later, 1), x)
 	expectMaintenance(t, x, lodiav1alpha1.ReasonMaintaining, runningRevision)
 	fresh := getQuiet(t, y)
 	fresh.Spec.Paused = new(false)
@@ -235,7 +242,7 @@ func TestATenantNotPausedInItsSpecCountsTheFleetsSlots(t *testing.T) {
 	}
 	reportsOf(t, y, otherRevision)
 	seedLifecycle(t, y, otherRevision, lodiav1alpha1.ReasonIdle, nil)
-	mustPass(t, fleetReconciler(quiet, quiet, later, 1), y)
+	mustPass(t, deciding(quiet, quiet, later, 1), y)
 	expectMaintenance(t, y, lodiav1alpha1.ReasonFleetLimit, otherRevision)
 }
 
@@ -298,7 +305,7 @@ func TestTwoTenantsRacingForTheLastSlotGetOne(t *testing.T) {
 			return c.List(ctx, list, opts...)
 		},
 	})
-	r := fleetReconciler(writer, reader, later, 1)
+	r := deciding(writer, reader, later, 1)
 	holder := make(chan error, 1)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -332,68 +339,60 @@ func TestARestartedOperatorReadsTheSlotWhateverProgressingSays(t *testing.T) {
 	settling := later.Add(-10 * time.Second)
 	seedStatus(t, x, runningRevision, lodiav1alpha1.ReasonTimeZoneUnsupported, nil, &settling, true)
 
-	mustPass(t, fleetReconciler(quiet, quiet, later, 1), y)
+	mustPass(t, deciding(quiet, quiet, later, 1), y)
 	expectMaintenance(t, y, lodiav1alpha1.ReasonFleetLimit, otherRevision)
-	mustPass(t, fleetReconciler(quiet, quiet, later, 1), x)
+	mustPass(t, deciding(quiet, quiet, later, 1), x)
 	if fresh := getQuiet(t, x); slotOn(fresh) == nil || !slotOn(fresh).Time.Equal(startedAt) || fresh.Status.Maintenance.SettlingStartTime == nil || !fresh.Status.Maintenance.SettlingStartTime.Time.Equal(settling) {
 		t.Errorf("a restarted operator left maintenance %+v, want the slot and settlingStartTime kept", fresh.Status.Maintenance)
 	}
 
 	end := later.Add(settlingTime)
-	mustPass(t, fleetReconciler(quiet, quiet, end, 1), x)
+	mustPass(t, deciding(quiet, quiet, end, 1), x)
 	if fresh := getQuiet(t, x); fresh.Status.Maintenance != nil {
 		t.Errorf("maintenance is %+v once the change settled, want it absent", fresh.Status.Maintenance)
 	}
-	mustPass(t, fleetReconciler(quiet, quiet, end, 1), y)
+	mustPass(t, deciding(quiet, quiet, end, 1), y)
 	expectMaintenance(t, y, lodiav1alpha1.ReasonMaintaining, runningRevision)
 }
 
-func TestASlotPassThatCannotFinishWritesNothingAndFreesTheFence(t *testing.T) {
+func TestASlotPassThatCannotFinishTakesNoSlotAndFreesTheFence(t *testing.T) {
 	injected := errors.New("injected: the API server did not answer")
 	cp := fleetTenant(t, "edges")
-	checked := interceptor.NewClient(quiet, interceptor.Funcs{
-		Get: func(_ context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			return c.Get(context.Background(), key, obj, opts...)
-		},
-	})
-	r := fleetReconciler(synced(quiet), checked, later, 1)
-
-	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
-	defer cancel()
-	before := getQuiet(t, cp)
-	if _, err := passOf(expired, r, cp); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("a slot pass on a spent deadline returned %v, want the deadline", err)
+	spent := func() (context.Context, context.CancelFunc) {
+		return context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	}
-	if after := getQuiet(t, cp); after.ResourceVersion != before.ResourceVersion {
-		t.Error("a slot pass on a spent deadline wrote the ControlPlane")
-	}
-
+	whole := func() (context.Context, context.CancelFunc) { return context.WithCancel(t.Context()) }
 	for _, broken := range []struct {
-		name          string
-		writer        client.Client
-		reader        client.Reader
-		applyAttempts *int
+		name   string
+		ctx    func() (context.Context, context.CancelFunc)
+		writer client.Client
+		reader client.Reader
+		err    error
+		reason string
 	}{
-		{"a recount that fails", synced(quiet), interceptor.NewClient(quiet, interceptor.Funcs{
+		{"a deadline that is spent", spent, synced(quiet), quiet, context.DeadlineExceeded, lodiav1alpha1.ReasonFleetLimit},
+		{"a recount that fails", whole, synced(quiet), interceptor.NewClient(quiet, interceptor.Funcs{
 			List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
 				return injected
 			},
-		}), nil},
-		{"a write that fails", interceptor.NewClient(synced(quiet), interceptor.Funcs{
+		}), injected, lodiav1alpha1.ReasonFleetLimit},
+		{"a write that fails", whole, interceptor.NewClient(synced(quiet), interceptor.Funcs{
 			SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
 				return injected
 			},
-		}), quiet, nil},
+		}), quiet, injected, lodiav1alpha1.ReasonIdle},
 	} {
-		r := fleetReconciler(broken.writer, broken.reader, later, 1)
-		if _, err := passOf(t.Context(), r, cp); !errors.Is(err, injected) {
-			t.Errorf("%s: the pass returned %v", broken.name, err)
+		r := deciding(broken.writer, broken.reader, later, 1)
+		ctx, cancel := broken.ctx()
+		if _, err := passOf(ctx, r, cp); !errors.Is(err, broken.err) {
+			t.Errorf("%s: the pass returned %v, want %v", broken.name, err, broken.err)
 		}
-		expectMaintenance(t, cp, lodiav1alpha1.ReasonIdle, otherRevision)
+		cancel()
+		expectMaintenance(t, cp, broken.reason, otherRevision)
 		r.Client, r.Reader = quiet, quiet
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		ctx, cancel = context.WithTimeout(t.Context(), 5*time.Second)
 		if _, err := passOf(ctx, r, cp); err != nil {
-			t.Errorf("%s: the next pass of the same reconciler returned %v: the fence was not released", broken.name, err)
+			t.Errorf("%s: the next pass returned %v: the fence was not released", broken.name, err)
 		}
 		cancel()
 		expectMaintenance(t, cp, lodiav1alpha1.ReasonMaintaining, runningRevision)
@@ -412,7 +411,7 @@ func TestAPassWaitingForTheFenceEndsAtItsDeadline(t *testing.T) {
 			return c.List(ctx, list, opts...)
 		},
 	})
-	r := fleetReconciler(quiet, reader, later, 5)
+	r := deciding(quiet, reader, later, 5)
 	holder := make(chan error, 1)
 	go func() {
 		_, err := passOf(context.Background(), r, a)
@@ -433,7 +432,7 @@ func TestAPassWaitingForTheFenceEndsAtItsDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectMaintenance(t, a, lodiav1alpha1.ReasonMaintaining, runningRevision)
-	expectMaintenance(t, b, lodiav1alpha1.ReasonIdle, otherRevision)
+	expectMaintenance(t, b, lodiav1alpha1.ReasonFleetLimit, otherRevision)
 }
 
 func TestGrantsAfterOneHasShownInTheCacheReadNoFleetFromTheAPIServer(t *testing.T) {
@@ -442,7 +441,7 @@ func TestGrantsAfterOneHasShownInTheCacheReadNoFleetFromTheAPIServer(t *testing.
 		tenants = append(tenants, fleetTenant(t, fmt.Sprintf("cost-%d", i)))
 	}
 	lists := 0
-	r := fleetReconciler(quiet, listCounting(&lists), later, 4)
+	r := deciding(quiet, listCounting(&lists), later, 4)
 	for _, cp := range tenants[:4] {
 		mustPass(t, r, cp)
 		expectMaintenance(t, cp, lodiav1alpha1.ReasonMaintaining, runningRevision)
@@ -504,7 +503,7 @@ func TestAGrantHoldsTheFenceUntilTheCacheShowsItSoTheNextCountsIt(t *testing.T) 
 		},
 	})
 	lists := 0
-	r := fleetReconciler(cache, listCounting(&lists), later, 1)
+	r := deciding(cache, listCounting(&lists), later, 1)
 	held := make(chan time.Duration, 1)
 	go func() {
 		start := time.Now()
@@ -543,7 +542,7 @@ func TestARecountOnAStaleCacheKeepsTheQueuePlace(t *testing.T) {
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
-	r := fleetReconciler(cache, quiet, later, 1)
+	r := deciding(cache, quiet, later, 1)
 	if result := mustPass(t, r, z); result.RequeueAfter != consistency.Stale {
 		t.Errorf("a pass on a cache behind the API server returned %+v, want a requeue after %s", result, consistency.Stale)
 	}
@@ -553,34 +552,17 @@ func TestARecountOnAStaleCacheKeepsTheQueuePlace(t *testing.T) {
 	}
 }
 
-func TestTheManagerTakesASlotAsTheLifecycleUser(t *testing.T) {
-	cp := controlPlane(t, "v1.37.1")
-	testenv.Eventually(t, func() error {
-		if got := revisionOn(get(t, cp)); got != runningRevision {
-			return fmt.Errorf("target.operatorRevision is %q", got)
-		}
-		return nil
+func TestTheManagerTakesASlotAsItsUser(t *testing.T) {
+	cp := ran(t, "v1.37.1")
+	update(t, cp, func(cp *lodiav1alpha1.ControlPlane) {
+		cp.Spec.Maintenance = &lodiav1alpha1.Maintenance{AutoUpdate: &lodiav1alpha1.AutoUpdate{KubernetesVersion: new(true)}}
 	})
-	for _, conditionType := range readiness {
-		setCondition(t, cp, conditionType, metav1.ConditionTrue, "Fine", "")
-	}
-	reportAll(t, cp, "v1.37.1")
-	testenv.Eventually(t, func() error { return expect(t, cp, "v1.37.1", lodiav1alpha1.ReasonIdle) })
-
-	generation := get(t, cp).Generation
-	applyStatus(t, cp, lifecycle.FieldManager, map[string]any{
-		"observedGeneration": generation,
-		"target":             map[string]any{"version": "v1.37.1", "operatorRevision": otherRevision},
-		"conditions": []any{
-			map[string]any{"type": lodiav1alpha1.ConditionProgressing, "status": "False", "reason": lodiav1alpha1.ReasonIdle, "message": "an earlier release", "observedGeneration": generation, "lastTransitionTime": time.Now().UTC().Format(time.RFC3339)},
-			map[string]any{"type": lodiav1alpha1.ConditionReady, "status": "True", "reason": lodiav1alpha1.ReasonReady, "message": "an earlier release", "observedGeneration": generation, "lastTransitionTime": time.Now().UTC().Format(time.RFC3339)},
-		},
-	})
+	latest, _ := versions.Latest("1.37")
 	testenv.Eventually(t, func() error {
 		fresh := get(t, cp)
 		c := meta.FindStatusCondition(fresh.Status.Conditions, lodiav1alpha1.ConditionProgressing)
-		if revisionOn(fresh) != runningRevision || c == nil || c.Reason != lodiav1alpha1.ReasonMaintaining || slotOn(fresh) == nil {
-			return fmt.Errorf("revision %q, Progressing %+v, maintenance %+v, want %s in a slot", revisionOn(fresh), c, fresh.Status.Maintenance, runningRevision)
+		if fresh.Status.Target.Version != latest || c == nil || c.Reason != lodiav1alpha1.ReasonMaintaining || slotOn(fresh) == nil {
+			return fmt.Errorf("target %+v, Progressing %+v, maintenance %+v, want %s in a slot", fresh.Status.Target, c, fresh.Status.Maintenance, latest)
 		}
 		return nil
 	})

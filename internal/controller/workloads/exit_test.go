@@ -9,23 +9,22 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/controller/workloads"
 )
 
-// TestANewReplicasExitIsNamedInAPass names, in one pass, the newest pod of a stuck rollout's current template that is neither ready nor Failed, with the last line of its termination message.
 func TestANewReplicasExitIsNamedInAPass(t *testing.T) {
 	cp := running(t)
+	pause(t, cp)
 	component := "kube-scheduler"
 	d := deployment(t, cp, component)
 	foreign := d.DeepCopy()
@@ -39,7 +38,10 @@ func TestANewReplicasExitIsNamedInAPass(t *testing.T) {
 	componentPod(t, cp, component, "d-older", older, false, exitedOn("Error: unknown flag: --older\n"))
 	evicted(t, componentPod(t, cp, component, "e-evicted", current, false, exitedOn("Error: unknown flag: --evicted\n")))
 	componentPod(t, cp, component, "f-foreign", "a-foreign", false, exitedOn("Error: unknown flag: --foreign\n"))
-	result := reconcileThrough(t, cp, k8s)
+	result, err := reconcile(t, operatorAt(unpaused(), revision), cp)
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := "kube-scheduler's pod " + cp.Name + "-kube-scheduler-c-new last exited 1 (Error): Error: unknown flag: --concurrent-service-syncs"
 	if c := condition(t, cp); c == nil || !strings.Contains(c.Message, want) || strings.Contains(c.Message, "--earlier") || strings.Contains(c.Message, "--some-flag") ||
 		strings.Contains(c.Message, "--older") || strings.Contains(c.Message, "--evicted") || strings.Contains(c.Message, "--foreign") {
@@ -50,9 +52,9 @@ func TestANewReplicasExitIsNamedInAPass(t *testing.T) {
 	}
 }
 
-// TestTheReadOfAComponentsPodsIsBoundedAfterItsSelection reads at most 16 pods of a component's current template, counted once the Failed ones and those of older templates are left out.
 func TestTheReadOfAComponentsPodsIsBoundedAfterItsSelection(t *testing.T) {
 	cp := running(t)
+	pause(t, cp)
 	component := "kube-scheduler"
 	current, older := stuck(t, cp, component)
 	for i := range 20 {
@@ -62,20 +64,20 @@ func TestTheReadOfAComponentsPodsIsBoundedAfterItsSelection(t *testing.T) {
 	for i := range 17 {
 		componentPod(t, cp, component, fmt.Sprintf("c-%02d", i), current, false, exitedOn(fmt.Sprintf("Error: the current one %02d\n", i)))
 	}
-	reconcileThrough(t, cp, k8s)
+	passOf(t, operatorAt(unpaused(), revision), cp)
 	want := "kube-scheduler's pod " + cp.Name + "-kube-scheduler-c-15 last exited 1 (Error): Error: the current one 15"
 	if c := condition(t, cp); c == nil || !strings.Contains(c.Message, want) {
 		t.Fatalf("APIServerReady is %+v, want its message to hold %q", c, want)
 	}
 }
 
-// TestAFailedReadOfPodsWritesTheConditionWithoutTheExit writes the count a pass makes when its read of a new replica's pods fails, and comes back within 15s.
 func TestAFailedReadOfPodsWritesTheConditionWithoutTheExit(t *testing.T) {
 	cp := running(t)
+	pause(t, cp)
 	component := "kube-scheduler"
 	current, _ := stuck(t, cp, component)
 	componentPod(t, cp, component, "a-new", current, false, exitedOn("Error: unknown flag: --misspelt\n"))
-	reconcileThrough(t, cp, k8s)
+	passOf(t, operatorAt(unpaused(), revision), cp)
 	if c := condition(t, cp); c == nil || !strings.Contains(c.Message, "--misspelt") {
 		t.Fatalf("APIServerReady is %+v, want the exit named", c)
 	}
@@ -88,8 +90,7 @@ func TestAFailedReadOfPodsWritesTheConditionWithoutTheExit(t *testing.T) {
 			return c.List(ctx, list, opts...)
 		},
 	})
-	reconciler := &workloads.Reconciler{Client: k8s, Reader: reader, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-	result, err := decide(t, reconciler, cp)
+	result, err := reconcile(t, operatorReading(reader, revision), cp)
 	if err != nil {
 		t.Fatalf("a failed read of pods fails the pass: %v", err)
 	}
@@ -101,30 +102,27 @@ func TestAFailedReadOfPodsWritesTheConditionWithoutTheExit(t *testing.T) {
 	}
 }
 
-// TestAHeldOrWaitingPassNamesANewReplicasExitAndComesBackWithin15s names the exit in the count a held pass and a wait make, and brings the next pass within 15s.
 func TestAHeldOrWaitingPassNamesANewReplicasExitAndComesBackWithin15s(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		pass func(*testing.T, *lodiav1alpha1.ControlPlane) ctrl.Result
+		name, revision string
+		waits          bool
 	}{
-		{"held", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) ctrl.Result {
-			result, err := decide(t, operatorAt(k8s, next), cp)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return result
-		}},
-		{"waiting for certificates", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) ctrl.Result {
-			setFalse(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Renewing")
-			return reconcileThrough(t, cp, k8s)
-		}},
+		{"held", next, false},
+		{"waiting for certificates", revision, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cp := running(t)
+			pause(t, cp)
+			if c.waits {
+				setFalse(t, cp, lodiav1alpha1.ConditionCertificatesReady, "Renewing")
+			}
 			component := "kube-controller-manager"
 			current, _ := stuck(t, cp, component)
 			componentPod(t, cp, component, "a-new", current, false, exitedOn("Error: unknown flag: --concurrent-service-syncs\n"))
-			result := c.pass(t, cp)
+			result, err := reconcile(t, operatorAt(unpaused(), c.revision), cp)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if got := condition(t, cp); got == nil || !strings.Contains(got.Message, "kube-controller-manager's pod "+cp.Name+"-kube-controller-manager-a-new last exited 1 (Error)") {
 				t.Fatalf("APIServerReady is %+v, want the exit named", got)
 			}
@@ -135,9 +133,9 @@ func TestAHeldOrWaitingPassNamesANewReplicasExitAndComesBackWithin15s(t *testing
 	}
 }
 
-// TestTheExitIsReadFromTheOldestReplicaSetOfTheCurrentTemplate names the exit of a pod of the older of two ReplicaSets of the current template, which the Deployment controller keeps, though the younger sorts first by name.
 func TestTheExitIsReadFromTheOldestReplicaSetOfTheCurrentTemplate(t *testing.T) {
 	cp := running(t)
+	pause(t, cp)
 	component := "kube-scheduler"
 	d := deployment(t, cp, component)
 	older := replicaSet(t, d, "z-older", d.Spec.Template)
@@ -148,25 +146,48 @@ func TestTheExitIsReadFromTheOldestReplicaSetOfTheCurrentTemplate(t *testing.T) 
 	})
 	componentPod(t, cp, component, "a-of-the-older", "z-older", false, exitedOn("Error: the older ReplicaSet\n"))
 	componentPod(t, cp, component, "b-of-the-younger", "a-younger", false, exitedOn("Error: the younger ReplicaSet\n"))
-	reconcileThrough(t, cp, k8s)
+	passOf(t, operatorAt(unpaused(), revision), cp)
 	want := "kube-scheduler's pod " + cp.Name + "-kube-scheduler-a-of-the-older last exited 1 (Error): Error: the older ReplicaSet"
 	if c := condition(t, cp); c == nil || !strings.Contains(c.Message, want) {
 		t.Fatalf("APIServerReady is %+v, want its message to hold %q", c, want)
 	}
 }
 
-// TestAStuckRollInNodePortModeComesBackSoonerThanTheModesMinute brings a nodePort tenant's stuck rollout back 15s after it progressed, where the mode's own pass would come after a minute.
-func TestAStuckRollInNodePortModeComesBackSoonerThanTheModesMinute(t *testing.T) {
+func TestTheExitOfANewReplicaIsLookedForOnceItsRolloutHasStoodStillFor15s(t *testing.T) {
 	cp := runningOnNodePort(t)
-	progressed(t, cp, "kube-scheduler", 0)
-	if result := reconcileThrough(t, cp, k8s); result.RequeueAfter < 15*time.Second || result.RequeueAfter > 17*time.Second {
-		t.Errorf("the pass comes back after %s, want 15s after the rollout last progressed", result.RequeueAfter)
+	pause(t, cp)
+	var looks atomic.Int32
+	b := operatorReading(interceptor.NewClient(k8s, interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, sets := list.(*appsv1.ReplicaSetList); sets {
+				looks.Add(1)
+			}
+			return c.List(ctx, list, opts...)
+		},
+	}), revision)
+	expect := func(when string, want int32, soonest, latest time.Duration) {
+		t.Helper()
+		result, err := reconcile(t, b, cp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := looks.Load(); n != want {
+			t.Errorf("%s the passes looked %d times, want %d", when, n, want)
+		}
+		if result.RequeueAfter <= soonest || result.RequeueAfter > latest {
+			t.Errorf("%s the pass comes back after %s, want within %s to %s", when, result.RequeueAfter, soonest, latest)
+		}
 	}
+	progressed(t, cp, "kube-scheduler", 0)
+	expect("as the rollout progresses", 0, 0, 15*time.Second)
+	progressed(t, cp, "kube-scheduler", 20*time.Second)
+	expect("20s after it progressed", 1, 30*time.Second, 40*time.Second)
+	expect("right after the look", 1, 0, 40*time.Second)
 }
 
-// TestAPassAtRestReadsNoReplicaSetOrPod reads no ReplicaSet and no pod while every replica of every component runs the current template and is available.
 func TestAPassAtRestReadsNoReplicaSetOrPod(t *testing.T) {
 	cp := running(t)
+	pause(t, cp)
 	reader := interceptor.NewClient(k8s, interceptor.Funcs{
 		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			switch list.(type) {
@@ -176,8 +197,7 @@ func TestAPassAtRestReadsNoReplicaSetOrPod(t *testing.T) {
 			return c.List(ctx, list, opts...)
 		},
 	})
-	reconciler := &workloads.Reconciler{Client: k8s, Reader: reader, SignerImage: signerImage, ExecImage: execImage, GatewayAPI: true, Network: network, Resources: resources, Revision: revision}
-	result, err := decide(t, reconciler, cp)
+	result, err := reconcile(t, operatorReading(reader, revision), cp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +206,6 @@ func TestAPassAtRestReadsNoReplicaSetOrPod(t *testing.T) {
 	}
 }
 
-// stuck leaves a new replica of the component unavailable beside the ReplicaSets of its template and an older one, and returns their hashes.
 func stuck(t *testing.T, cp *lodiav1alpha1.ControlPlane, component string) (string, string) {
 	t.Helper()
 	d := deployment(t, cp, component)
@@ -219,7 +238,6 @@ func replicaSet(t *testing.T, d *appsv1.Deployment, hash string, template corev1
 	return rs
 }
 
-// progressed leaves a new replica of the component unavailable, its rollout having last progressed ago.
 func progressed(t *testing.T, cp *lodiav1alpha1.ControlPlane, component string, ago time.Duration) {
 	t.Helper()
 	setDeploymentStatus(t, cp, component, func(s *appsv1.DeploymentStatus) {

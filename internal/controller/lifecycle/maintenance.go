@@ -170,7 +170,7 @@ func (f facts) maintain(c *change, ready *metav1.Condition) maintenance {
 func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, requested bool) {
 	cp := f.cp
 	// Rule 2.
-	if what := unrenderable(cp, c.target); what != "" {
+	if what := f.unrenderable(c.target); what != "" {
 		m.unsupported = fmt.Sprintf("operator revision %s does not run %s, of a minor outside %s; the ControlPlane stays at revision %s", f.revision, what, strings.Join(versions.Minors(), ", "), m.revision)
 		return
 	}
@@ -195,7 +195,7 @@ func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, req
 	}
 	// Rule 5.
 	// RefusedBeforeHold holds this grant, too: its first write may be refused, and the rest of the release would roll outside the window.
-	if p.revision && (endpointMoved(cp) || issuerStepDue(cp)) && c.failed(f, m.revision, nil) == "" {
+	if p.revision && (f.endpointMoved() || f.issuerStepDue()) && c.failed(f, m.revision, nil) == "" {
 		m.revision, p.revision = f.revision, false
 		if !p.any() {
 			return
@@ -247,25 +247,18 @@ func (f facts) grant(m *maintenance, c *change, p pendingChanges, w *window, req
 	m.requeue = fleetRequeue
 }
 
-func unrenderable(cp *lodiav1alpha1.ControlPlane, target string) string {
-	named := []struct{ field, version string }{{"status.target.version", target}}
-	if c := cp.Status.Components; c != nil {
-		for _, component := range []struct {
-			field  string
-			status lodiav1alpha1.ComponentStatus
-		}{{"apiServer", c.APIServer.ComponentStatus}, {"controllerManager", c.ControllerManager}, {"scheduler", c.Scheduler}} {
-			if component.status != (lodiav1alpha1.ComponentStatus{}) {
-				named = append(named, struct{ field, version string }{"status.components." + component.field + ".version", component.status.Version})
-			}
+func (f facts) unrenderable(target string) string {
+	unknown := func(field, version string) string {
+		if _, ok := versions.For(version); version == "" || ok {
+			return ""
 		}
+		return field + " " + version
 	}
-	if a := cp.Status.Addons; a != nil {
-		named = append(named, struct{ field, version string }{"status.addons.version", a.Version})
+	if what := unknown("status.target.version", target); what != "" {
+		return what
 	}
-	for _, n := range named {
-		if _, ok := versions.For(n.version); n.version != "" && !ok {
-			return n.field + " " + n.version
-		}
+	if parts := f.each(func(p part) string { return unknown(p.field, p.version) }); len(parts) > 0 {
+		return parts[0]
 	}
 	return ""
 }
@@ -275,7 +268,6 @@ func (f facts) atOnce(c change) bool {
 	cp := f.cp
 	progressing := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionProgressing)
 	addons := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionAddonsApplied)
-	api := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady)
 	switch {
 	case targetOf(cp) == "" || revisionOf(cp) == "":
 	case progressing == nil || progressing.ObservedGeneration < cp.Generation:
@@ -283,7 +275,6 @@ func (f facts) atOnce(c change) bool {
 	// From here on only the grant can bring the tenant back to Ready.
 	case (addons == nil || addons.Status != metav1.ConditionTrue) &&
 		(cp.Status.Addons == nil || cp.Status.Addons.Version == "" || addons != nil && addons.Reason == lodiav1alpha1.ReasonApplying):
-	case api != nil && api.Status == metav1.ConditionFalse && api.Reason == lodiav1alpha1.ReasonWaitingForTarget && api.ObservedGeneration == cp.Generation:
 	case cp.Spec.RestoreFrom != (lodiav1alpha1.RestoreFrom{}) && (cp.Status.Components == nil || cp.Status.Components.ControllerManager == (lodiav1alpha1.ComponentStatus{}) || ptr.Deref(cp.Status.Components.ControllerManager.DesiredReplicas, 0) == 0):
 	default:
 		return false
@@ -294,22 +285,21 @@ func (f facts) atOnce(c change) bool {
 // endpointMoved says whether status.endpoint is another than the one that the API server or the tenant is rendered for.
 // A renderer that waits does not count: the release would come outside the window and render nothing sooner.
 // The end of the wait brings the next pass.
-func endpointMoved(cp *lodiav1alpha1.ControlPlane) bool {
-	moved := func(rendered lodiav1alpha1.EndpointStatus) bool {
-		return rendered != (lodiav1alpha1.EndpointStatus{}) && rendered != cp.Status.Endpoint
-	}
-	c, a := cp.Status.Components, cp.Status.Addons
-	return c != nil && moved(c.APIServer.Endpoint) && apiServerRenders(cp) || a != nil && moved(a.Endpoint) && tenantRenders(cp)
+func (f facts) endpointMoved() bool {
+	endpoint, addons := f.cp.Status.Endpoint, f.cp.Status.Addons
+	// Of the endpoint the Deployment holds only this address.
+	advertised := f.rollouts[lodiav1alpha1.APIServerComponent].AdvertiseAddress
+	return advertised != "" && endpoint.InCluster.Host != "" && advertised != endpoint.InCluster.Host && apiServerRenders(f.cp) ||
+		addons != nil && addons.Endpoint != (lodiav1alpha1.EndpointStatus{}) && addons.Endpoint != endpoint && tenantRenders(f.cp)
 }
 
 // issuerStepDue says whether the second step of a change of issuer may be due.
 // A release that lands between the two would hold it until the window (docs/decisions/service-account-issuer.md).
-// Once that step is done it still says so, until Workloads' next pass.
-func issuerStepDue(cp *lodiav1alpha1.ControlPlane) bool {
-	return len(contract.SteppingIssuers(cp.Status.ServiceAccount.Issuers)) > 0 && len(rollingOut(cp)) == 0 && apiServerRenders(cp)
+func (f facts) issuerStepDue() bool {
+	return len(contract.SteppingIssuers(f.cp.Status.ServiceAccount.Issuers)) > 0 && len(f.each(part.updating)) == 0 && apiServerRenders(f.cp)
 }
 
-// apiServerRenders says whether Workloads is past what its render of the API server waits for.
+// apiServerRenders says whether nothing is missing that the API server's Deployment waits for.
 func apiServerRenders(cp *lodiav1alpha1.ControlPlane) bool {
 	return statuswrite.TrueAt(cp, lodiav1alpha1.ConditionCertificatesReady) && statuswrite.TrueAt(cp, lodiav1alpha1.ConditionDatastoreReady) && len(cp.Status.Datastore.EtcdServers) > 0
 }
@@ -347,6 +337,9 @@ func (f facts) key() queueKey {
 }
 
 func (f facts) free(key queueKey) bool {
+	if f.unread {
+		return false
+	}
 	taken := 0
 	for _, m := range f.fleet {
 		if m.slot || m.key.before(key) {
@@ -359,7 +352,7 @@ func (f facts) free(key queueKey) bool {
 // settle says how the change in cp's slot stands, and frees the slot once Ready has held for the settling time.
 func (f facts) settle(m *maintenance, c change, ready *metav1.Condition, granted string) {
 	cp := f.cp
-	rolling := c.rolling(f, m.revision)
+	rolling := f.rolling(c, m.revision)
 	if m.revision == granted && len(rolling) == 0 {
 		m.settlingStartTime = settlingOf(cp)
 		if m.settlingStartTime == nil {
@@ -400,37 +393,4 @@ func readyChanged(cp *lodiav1alpha1.ControlPlane, next *metav1.Condition, now ti
 		return stored.LastTransitionTime.Time
 	}
 	return now
-}
-
-func behind(cp *lodiav1alpha1.ControlPlane, granted, running string) []string {
-	type report struct{ name, revision string }
-	var reports []report
-	if c := cp.Status.Components; c != nil {
-		for _, component := range []struct {
-			name   string
-			status lodiav1alpha1.ComponentStatus
-		}{{"kube-apiserver", c.APIServer.ComponentStatus}, {"kube-controller-manager", c.ControllerManager}, {"kube-scheduler", c.Scheduler}} {
-			if component.status != (lodiav1alpha1.ComponentStatus{}) {
-				reports = append(reports, report{component.name, component.status.OperatorRevision})
-			}
-		}
-	}
-	if a := cp.Status.Addons; a != nil && a.Version != "" {
-		reports = append(reports, report{"the addons", a.OperatorRevision})
-	}
-	if d := cp.Status.Datastore; len(d.EtcdServers) > 0 {
-		reports = append(reports, report{"etcd", d.OperatorRevision})
-	}
-	var out []string
-	for _, r := range reports {
-		switch r.revision {
-		// What was made during a hold reports the running one.
-		case granted, running:
-		case "":
-			out = append(out, r.name+": reports no operator revision")
-		default:
-			out = append(out, fmt.Sprintf("%s: reports operator revision %s, not %s", r.name, r.revision, granted))
-		}
-	}
-	return out
 }

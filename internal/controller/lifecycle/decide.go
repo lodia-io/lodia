@@ -10,12 +10,14 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
+	"go.lodia.io/lodia/internal/controller/workloads"
 	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/versions"
 )
@@ -23,14 +25,17 @@ import (
 // facts is all that a pass decides from.
 type facts struct {
 	cp *lodiav1alpha1.ControlPlane
+	// rollouts are the Deployments of the components, by component.
+	rollouts map[string]workloads.Rollout
 	// backup is the one of the minor that backupMinor names, nil while it does not exist.
 	backup *lodiav1alpha1.Backup
 	// class is the present generation of the class that the Etcd runs, noClass where that is gone.
 	class    lodiav1alpha1.DatastoreClassGeneration
 	now      time.Time
 	revision string
-	// fleet is read only while a change is pending.
+	// fleet is read only while a change is pending, and a change waits while unread says that it could not be.
 	fleet      []member
+	unread     bool
 	limit      int
 	settling   time.Duration
 	rehearsals int
@@ -38,16 +43,27 @@ type facts struct {
 
 var noClass lodiav1alpha1.DatastoreClassGeneration
 
-type decision struct {
-	// status holds every field that Lifecycle owns.
-	status       lodiav1alpha1.ControlPlaneStatus
-	createBackup string
-	requeue      time.Duration
-	takesSlot    bool
+// Decision is what a pass makes of the facts.
+type Decision struct {
+	// CreateBackup is the name of the pre-upgrade Backup that is missing.
+	CreateBackup string
+	// Again is when the pass comes back, and 0 for no time.
+	Again time.Duration
+
+	// status holds every field that the decision owns.
+	status    lodiav1alpha1.ControlPlaneStatus
+	takesSlot bool
 }
 
-func (d decision) set(next *lodiav1alpha1.ControlPlane) {
-	next.Status.ObservedGeneration, next.Status.Target = d.status.ObservedGeneration, d.status.Target
+// Moves says whether d changes what the parts of the pass act by, over record.
+func (d *Decision) Moves(record *lodiav1alpha1.ControlPlane) bool {
+	return !equality.Semantic.DeepEqual(d.status.Target, record.Status.Target) ||
+		!equality.Semantic.DeepEqual(d.status.Maintenance, record.Status.Maintenance) ||
+		!equality.Semantic.DeepEqual(upgradeIn(&d.status), upgradeIn(&record.Status))
+}
+
+func (d *Decision) set(next *lodiav1alpha1.ControlPlane) {
+	next.Status.ObservedGeneration, next.Status.Target, next.Status.OperatorRevision = d.status.ObservedGeneration, d.status.Target, d.status.OperatorRevision
 	next.Status.Kubernetes, next.Status.Maintenance = d.status.Kubernetes, d.status.Maintenance
 	for _, c := range d.status.Conditions {
 		meta.SetStatusCondition(&next.Status.Conditions, c)
@@ -70,17 +86,18 @@ type change struct {
 	createBackup               string
 }
 
-func decide(f facts) decision {
+func decide(f facts) *Decision {
 	cp := f.cp
 	var progressing *metav1.Condition
 	readyNow := meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionReady)
 	status := lodiav1alpha1.ControlPlaneStatus{
 		ObservedGeneration: cp.Status.ObservedGeneration,
 		Target:             newTarget(targetOf(cp), revisionOf(cp), classTargetOf(cp), nil),
+		OperatorRevision:   cp.Status.OperatorRevision,
 		Maintenance:        newMaintenance(lastHandledOf(cp), nil, nil),
 	}
 	upgrade := upgradeOf(cp)
-	var d decision
+	d := &Decision{}
 	switch {
 	case !cp.DeletionTimestamp.IsZero():
 		readyNow = deleting(cp)
@@ -97,12 +114,12 @@ func decide(f facts) decision {
 		if observed(cp) {
 			status.ObservedGeneration = new(cp.Generation)
 		}
-		status.Target = newTarget(c.target, m.revision, c.class, m.scheduleTime)
+		status.Target, status.OperatorRevision = newTarget(c.target, m.revision, c.class, m.scheduleTime), f.ran(m.revision)
 		status.Maintenance = newMaintenance(m.lastHandled, m.settlingStartTime, m.slotAcquireTime)
 		upgrade = c.upgrade
-		d.createBackup, d.requeue, d.takesSlot = c.createBackup, m.requeue, m.takesSlot
+		d.CreateBackup, d.Again, d.takesSlot = c.createBackup, m.requeue, m.takesSlot
 	}
-	reported := oldestReported(cp)
+	reported := f.oldest()
 	if notice := supportNotice(reported, f.now); notice != "" && cp.DeletionTimestamp.IsZero() {
 		progressing.Message += "; " + notice
 	}
@@ -233,7 +250,11 @@ func slotOf(cp *lodiav1alpha1.ControlPlane) *metav1.Time {
 }
 
 func upgradeOf(cp *lodiav1alpha1.ControlPlane) *lodiav1alpha1.UpgradeStatus {
-	if k := cp.Status.Kubernetes; k != nil && k.Upgrade != (lodiav1alpha1.UpgradeStatus{}) {
+	return upgradeIn(&cp.Status)
+}
+
+func upgradeIn(status *lodiav1alpha1.ControlPlaneStatus) *lodiav1alpha1.UpgradeStatus {
+	if k := status.Kubernetes; k != nil && k.Upgrade != (lodiav1alpha1.UpgradeStatus{}) {
 		return &k.Upgrade
 	}
 	return nil
@@ -246,7 +267,7 @@ func (f facts) versionChange() change {
 	c := change{target: targetOf(cp), upgrade: upgradeOf(cp), class: f.classTarget()}
 	if _, ok := versions.For(want); !ok {
 		c.unsupported = fmt.Sprintf("spec.version %s is not of a minor Lodia runs: %s", want, strings.Join(versions.Minors(), ", "))
-		c.settle(cp)
+		c.settle(f)
 		return c
 	}
 	if c.target == "" {
@@ -258,15 +279,16 @@ func (f facts) versionChange() change {
 	// CEL keeps spec's minor from decreasing, so this is a hand-edited status, and a minor is never rolled back.
 	case !ok || ahead < 0:
 		c.unsupported = fmt.Sprintf("spec.version %s is an older minor than the target %s, which stays", want, c.target)
-		c.settle(cp)
+		c.settle(f)
 	case ahead > 0:
 		f.minorStep(&c)
 	// With patch updates the target only moves up: one may have taken it past spec.version.
 	case want != c.target && (!patchUpdates(cp) || versions.Newer(want, c.target)):
 		c.upgrade = moved(c.upgrade, f.now)
 		c.target = want
+		c.settle(f)
 	default:
-		c.settle(cp)
+		c.settle(f)
 	}
 	return c
 }
@@ -279,14 +301,6 @@ func (f facts) classTarget() lodiav1alpha1.DatastoreClassGeneration {
 		return running.DatastoreClassGeneration
 	}
 	return stored
-}
-
-func classBehind(cp *lodiav1alpha1.ControlPlane, target lodiav1alpha1.DatastoreClassGeneration) []string {
-	running := runningClass(cp)
-	if running == nil || running.DatastoreClassGeneration == target {
-		return nil
-	}
-	return []string{fmt.Sprintf("etcd: runs DatastoreClass %s generation %d, not %s", running.Name, running.Generation, classGeneration(running, target))}
 }
 
 func classGeneration(running *lodiav1alpha1.DatastoreClassStatus, g lodiav1alpha1.DatastoreClassGeneration) string {
@@ -338,13 +352,13 @@ func moved(upgrade *lodiav1alpha1.UpgradeStatus, now time.Time) *lodiav1alpha1.U
 }
 
 // settle tells the step from what runs, but for one that is recorded.
-func (c *change) settle(cp *lodiav1alpha1.ControlPlane) {
+func (c *change) settle(f facts) {
 	if c.upgrade == nil || recorded(c.upgrade.Step) {
 		return
 	}
-	for _, part := range parts(cp) {
-		if part.version != c.target {
-			c.upgrade = &lodiav1alpha1.UpgradeStatus{Step: part.step, StartTime: c.upgrade.StartTime}
+	for _, p := range f.parts() {
+		if p.notAt(c.target) != "" {
+			c.upgrade = &lodiav1alpha1.UpgradeStatus{Step: p.step, StartTime: c.upgrade.StartTime}
 			return
 		}
 	}
@@ -373,12 +387,12 @@ func (f facts) minorStep(c *change) {
 		f.takeBackup(c, next, nextMinor)
 		return
 	case c.upgrade != nil:
-		c.settle(cp)
+		c.settle(f)
 		if c.upgrade != nil {
 			return
 		}
 	}
-	if !allAtTarget(cp, c.target) {
+	if !f.allAt(c.target) {
 		c.waits = fmt.Sprintf("the minor step towards %s waits until every part runs %s", cp.Spec.Version, c.target)
 		return
 	}
@@ -493,7 +507,8 @@ func noBackupStore(ready *metav1.Condition) bool {
 }
 
 // backupMinor names the minor whose Backup the pass reads: that of the upgrade under way, or of the next step, also where this pass starts it.
-func backupMinor(cp *lodiav1alpha1.ControlPlane) string {
+func (f facts) backupMinor() string {
+	cp := f.cp
 	target, upgrade := targetOf(cp), upgradeOf(cp)
 	if target == "" {
 		return ""
@@ -501,7 +516,7 @@ func backupMinor(cp *lodiav1alpha1.ControlPlane) string {
 	targetMinor, _ := versions.Minor(target)
 	ahead, ok := versions.MinorsAhead(target, cp.Spec.Version)
 	later := ok && ahead > 0
-	if upgrade != nil && !recorded(upgrade.Step) && (!later || !allAtTarget(cp, target)) {
+	if upgrade != nil && !recorded(upgrade.Step) && (!later || !f.allAt(target)) {
 		return targetMinor
 	}
 	if !later {
@@ -511,50 +526,16 @@ func backupMinor(cp *lodiav1alpha1.ControlPlane) string {
 	return next
 }
 
-type part struct {
-	name, version string
-	step          lodiav1alpha1.UpgradeStep
-}
-
-// parts are in the order in which an upgrade reaches them.
-func parts(cp *lodiav1alpha1.ControlPlane) []part {
-	var apiServer, controllerManager, scheduler *lodiav1alpha1.ComponentStatus
-	if c := cp.Status.Components; c != nil {
-		apiServer, controllerManager, scheduler = &c.APIServer.ComponentStatus, &c.ControllerManager, &c.Scheduler
-	}
-	version := func(c *lodiav1alpha1.ComponentStatus) string {
-		if c != nil {
-			return c.Version
-		}
-		return ""
-	}
-	addons := ""
-	if a := cp.Status.Addons; a != nil {
-		addons = a.Version
-	}
-	return []part{
-		{"kube-apiserver", version(apiServer), lodiav1alpha1.UpgradeStepAPIServer},
-		{"kube-controller-manager", version(controllerManager), lodiav1alpha1.UpgradeStepControllerManager},
-		{"kube-scheduler", version(scheduler), lodiav1alpha1.UpgradeStepScheduler},
-		{"the addons", addons, lodiav1alpha1.UpgradeStepAddons},
-	}
-}
-
-func allAtTarget(cp *lodiav1alpha1.ControlPlane, target string) bool {
-	return !slices.ContainsFunc(parts(cp), func(p part) bool { return p.version != target })
-}
-
-func notAtTarget(cp *lodiav1alpha1.ControlPlane, target string) []string {
-	var behind []string
-	for _, p := range parts(cp) {
-		switch {
-		case p.version == "":
-			behind = append(behind, p.name+": reports no version")
-		case p.version != target:
-			behind = append(behind, fmt.Sprintf("%s: reports %s, not %s", p.name, p.version, target))
+// oldest is the oldest version that a part reports, and empty until every one of them reports its own.
+func (f facts) oldest() string {
+	var reported []string
+	for _, p := range f.parts() {
+		if p.step != "" {
+			reported = append(reported, p.version)
 		}
 	}
-	return behind
+	oldest, _ := versions.Oldest(reported...)
+	return oldest
 }
 
 var refusals = contract.Refusals()
@@ -579,9 +560,9 @@ func (c change) failure(cp *lodiav1alpha1.ControlPlane) string {
 }
 
 // failed is why a change has stopped, by the conditions that counts takes, or by all where it is nil.
-// With no change on its way only a refusal counts, since that needs a person.
+// With no change on its way only a refusal counts, since that needs a person: a rollout that stands still is of the owner's edit.
 func (c change) failed(f facts, granted string, counts func(*metav1.Condition) bool) string {
-	if c.upgrade == nil && len(behind(f.cp, granted, f.revision)) == 0 && len(classBehind(f.cp, c.class)) == 0 {
+	if c.upgrade == nil && f.ran(granted) == granted && len(f.each(func(p part) string { return p.notOn(c.class) })) == 0 {
 		return quoted(stopping(f.cp, refusals, counts))
 	}
 	return c.cause(f.cp, counts)
@@ -619,10 +600,6 @@ func stopping(cp *lodiav1alpha1.ControlPlane, reasons []string, counts func(*met
 	return untried
 }
 
-func (c change) rolling(f facts, granted string) []string {
-	return slices.Concat(rollingOut(f.cp), issuerStep(f.cp), notAtTarget(f.cp, c.target), behind(f.cp, granted, f.revision), classBehind(f.cp, c.class))
-}
-
 func (c change) progressing(f facts, m maintenance) *metav1.Condition {
 	condition := c.reason(f, m)
 	if m.note != "" {
@@ -658,7 +635,7 @@ func (c change) reason(f facts, m maintenance) *metav1.Condition {
 	if lag := lagging(cp); len(lag) > 0 {
 		return progressing(metav1.ConditionTrue, lodiav1alpha1.ReasonLatestGenerationNotObserved, fmt.Sprintf("generation %d is not taken up yet: %s", cp.Generation, strings.Join(lag, ", ")))
 	}
-	rolling := c.rolling(f, m.revision)
+	rolling := f.rolling(c, m.revision)
 	switch {
 	case c.upgrade != nil:
 		return progressing(metav1.ConditionTrue, lodiav1alpha1.ReasonUpgrading, c.upgradingMessage(f, rolling))

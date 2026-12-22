@@ -57,8 +57,6 @@ import (
 const (
 	Name         = "datastore"
 	FieldManager = "lodia/" + Name
-
-	writer = "the Datastore controller"
 )
 
 // maxRevision is the MaxLength of status.datastore.operatorRevision.
@@ -377,7 +375,7 @@ func granted(cp *lodiav1alpha1.ControlPlane) string {
 }
 
 func (r *Reconciler) waitForTarget(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock) error {
-	waiting := notReady(lodiav1alpha1.ReasonWaitingForTarget, "waiting for Lifecycle to set status.target.operatorRevision")
+	waiting := notReady(lodiav1alpha1.ReasonWaitingForTarget, "status.target.operatorRevision is not set yet")
 	return r.applyStatus(ctx, l, cp.Status.Datastore, cp.Status.Snapshots, cp.Status.Restore,
 		statuswrite.Wait(cp, meta.FindStatusCondition(cp.Status.Conditions, waiting.Type), waiting))
 }
@@ -418,7 +416,7 @@ type pass struct {
 	refusal     error
 	jobPolicies []metav1.Condition
 	// heldReason is DatastoreReady's reason while the class is held for its credentials and the condition is True.
-	// A False one keeps its own reason. Under heldReason Lifecycle grants no slot, and fails a change in one.
+	// A False one keeps its own reason. Under heldReason the builder grants no slot, and fails a change in one.
 	heldReason string
 }
 
@@ -647,7 +645,7 @@ func (r *Reconciler) applyEtcd(ctx context.Context, p *pass) (*outcome, error) {
 	}
 	switch {
 	case written.Owner != nil:
-		condition := refusing(p, p.current, notReady(lodiav1alpha1.ReasonObjectsControlledElsewhere, objectwrite.Foreign(writer, written)))
+		condition := refusing(p, p.current, notReady(lodiav1alpha1.ReasonObjectsControlledElsewhere, objectwrite.Foreign(written)))
 		return &outcome{etcd: p.current, rollout: p.rollout, restore: p.check.restored, condition: condition, requeueAfter: time.Minute}, nil
 	case written.Refused != nil:
 		why, whyErr := r.whyRefused(ctx, rendered, written.Refused)
@@ -1093,7 +1091,7 @@ func datastoreStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, roll
 	}
 	status.ClassRef, status.OperatorRevision = cp.Status.Datastore.ClassRef, cp.Status.Datastore.OperatorRevision
 	// A first class, or one of another name, is reported before the etcd has rolled out.
-	// Lifecycle finds the edits of a class by this report, and would grant none otherwise, not even one that lets the etcd roll.
+	// The builder finds the edits of a class by this report, and would grant none otherwise, not even one that lets the etcd roll.
 	if status.OperatorRevision == "" || class != (lodiav1alpha1.DatastoreClassStatus{}) && status.ClassRef.Name != class.Name {
 		status.ClassRef = class
 	}

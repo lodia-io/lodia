@@ -32,7 +32,7 @@ var writtenBy = map[string][]string{
 	"pki":             {lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ConditionCAValidityAcceptable},
 	"datastore":       {lodiav1alpha1.ConditionDatastoreReady},
 	"backupRehearsal": {lodiav1alpha1.ConditionBackupReady},
-	"workloads":       {lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ConditionRoutesReady},
+	"controlplane":    {lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ConditionRoutesReady},
 	"tenant":          {lodiav1alpha1.ConditionAccessReady, lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ConditionAddonsAvailable},
 	"health":          {lodiav1alpha1.ConditionReachable, lodiav1alpha1.ConditionControllersLeading},
 	"healthNodes":     {lodiav1alpha1.ConditionControllerManagerHeld},
@@ -41,11 +41,11 @@ var writtenBy = map[string][]string{
 func fields(status *lodiav1alpha1.ControlPlaneStatus) map[string]any {
 	return map[string]any{
 		"pki certificatesNotAfter": status.CertificatesNotAfter,
-		"workloads endpoint":       status.Endpoint,
-		"workloads components":     status.Components,
+		"controlplane endpoint":    status.Endpoint,
+		"controlplane components":  status.Components,
 		"tenant addons":            status.Addons,
 		"datastore datastore":      status.Datastore,
-		"lifecycle target":         status.Target,
+		"controlplane target":      status.Target,
 	}
 }
 
@@ -210,9 +210,9 @@ func TestNoControllerWritesAStatusOlderThanItsOwnLast(t *testing.T) {
 	}
 	for range 2 {
 		generation := edit()
-		o.until(t, fmt.Sprintf("Workloads writes RoutesReady at generation %d", generation), describes(lodiav1alpha1.ConditionRoutesReady, generation))
+		o.until(t, fmt.Sprintf("the builder writes RoutesReady at generation %d", generation), describes(lodiav1alpha1.ConditionRoutesReady, generation))
 		setOwners([]metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "elsewhere", UID: "00000000-0000-4000-8000-00000000e15e", Controller: new(true)}})
-		o.until(t, "Workloads finds its Service controlled elsewhere", reports(lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonObjectsControlledElsewhere))
+		o.until(t, "the builder finds its Service controlled elsewhere", reports(lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonObjectsControlledElsewhere))
 		setOwners(owners)
 		f.waitReady(time.Now(), 2*time.Minute)
 	}
@@ -230,7 +230,7 @@ func TestNoControllerWritesAStatusOlderThanItsOwnLast(t *testing.T) {
 			t.Fatalf("Tenant applies no CoreDNS of %d replicas within 2 minutes", replicas)
 		}
 		next := edit()
-		o.until(t, fmt.Sprintf("Workloads writes APIServerReady at generation %d", next), describes(lodiav1alpha1.ConditionAPIServerReady, next))
+		o.until(t, fmt.Sprintf("the builder writes APIServerReady at generation %d", next), describes(lodiav1alpha1.ConditionAPIServerReady, next))
 		time.Sleep(2 * lag)
 		stub.matching.Store(&tenantApply{key: coreDNS, contains: scaled, refuse: true})
 		close(held.release)

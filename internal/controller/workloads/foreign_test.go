@@ -17,7 +17,9 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -70,71 +72,117 @@ func foreignObject(kind, ns string, owner *metav1.OwnerReference) client.Object 
 	panic(kind)
 }
 
+const untilItIsGone = "; Lodia writes it once it is gone: the garbage collector deletes a previous ControlPlane's, any other owner's needs a person"
+
+func deleteObjects(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	for _, list := range []client.ObjectList{
+		&corev1.ServiceList{}, &corev1.ConfigMapList{}, &networkingv1.NetworkPolicyList{}, &appsv1.DeploymentList{}, &policyv1.PodDisruptionBudgetList{},
+	} {
+		if err := k8s.List(t.Context(), list, client.InNamespace(cp.Namespace), client.MatchingLabels{lodiav1alpha1.ControlPlaneLabel: cp.Name}); err != nil {
+			t.Fatal(err)
+		}
+		if err := meta.EachListItem(list, func(obj runtime.Object) error { return k8s.Delete(t.Context(), obj.(client.Object)) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestAnObjectAnotherOwnerKeepsOutsideTheCacheIsLeftAloneAndEveryOtherIsWritten(t *testing.T) {
+	const address = "198.51.100.7"
 	owner := metav1.OwnerReference{APIVersion: "apps/v1", Kind: "Deployment", Name: "someone", UID: "22222222-2222-4222-8222-222222222222", Controller: new(true)}
 	every := slices.Sorted(maps.Keys(objectsOf(t, running(t, highAvailability))))
+	nothing := func(string) bool { return false }
+	apiServer := func(object string) bool { return object == "*v1.Deployment dev-kube-apiserver" }
+	waiting := func(object string) bool {
+		return !strings.HasPrefix(object, "*v1.Service ") && !strings.HasPrefix(object, "*v1.NetworkPolicy ")
+	}
 	for kind, c := range map[string]struct {
-		reason string
-		lacks  func(object string) bool
+		conditionType, reason string
+		lacks, lacksHeld      func(object string) bool
 	}{
-		"Service":             {lodiav1alpha1.ReasonObjectsControlledElsewhere, func(object string) bool { return !strings.HasPrefix(object, "*v1.Service ") }},
-		"ConfigMap":           {lodiav1alpha1.ReasonObjectsControlledElsewhere, func(object string) bool { return object == "*v1.Deployment dev-kube-apiserver" }},
-		"NetworkPolicy":       {lodiav1alpha1.ReasonUnavailable, func(string) bool { return false }},
-		"Deployment":          {lodiav1alpha1.ReasonObjectsControlledElsewhere, func(string) bool { return false }},
-		"PodDisruptionBudget": {lodiav1alpha1.ReasonUnavailable, func(string) bool { return false }},
+		"Service":             {lodiav1alpha1.ConditionLoadBalancerReady, lodiav1alpha1.ReasonObjectsControlledElsewhere, waiting, nothing},
+		"ConfigMap":           {lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonObjectsControlledElsewhere, apiServer, apiServer},
+		"NetworkPolicy":       {lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonUnavailable, nothing, nothing},
+		"Deployment":          {lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonObjectsControlledElsewhere, nothing, nothing},
+		"PodDisruptionBudget": {lodiav1alpha1.ConditionAPIServerReady, lodiav1alpha1.ReasonUnavailable, nothing, nothing},
 	} {
-		for mode, rev := range map[string]string{"held": previous, "unheld": revision} {
-			t.Run(kind+"/"+mode, func(t *testing.T) {
-				ns := namespace(t)
-				foreign := foreignObject(kind, ns, &owner)
-				if err := k8s.Create(t.Context(), foreign); err != nil {
+		keep := func(t *testing.T, ns string) client.Object {
+			t.Helper()
+			foreign := foreignObject(kind, ns, &owner)
+			if err := k8s.Create(t.Context(), foreign); err != nil {
+				t.Fatal(err)
+			}
+			if svc, ok := foreign.(*corev1.Service); ok {
+				svc.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{IP: address, IPMode: new(corev1.LoadBalancerIPModeVIP)}}
+				if err := k8s.Status().Update(t.Context(), svc); err != nil {
 					t.Fatal(err)
 				}
-				if svc, ok := foreign.(*corev1.Service); ok {
-					svc.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{IP: "198.51.100.7", IPMode: new(corev1.LoadBalancerIPModeVIP)}}
-					if err := k8s.Status().Update(t.Context(), svc); err != nil {
-						t.Fatal(err)
-					}
-				}
-				rv := foreign.GetResourceVersion()
-				cp := create(t, ns, loadBalancer(), highAvailability)
-				setTargetAt(t, cp, version, rev)
-				if kind != "Service" {
-					setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
-					inputsReadyBesidesTheTarget(t, cp)
-				}
-				want := slices.DeleteFunc(slices.Clone(every), c.lacks)
-				testenv.Eventually(t, func() error {
-					if got := slices.Sorted(maps.Keys(objectsOf(t, cp))); !slices.Equal(got, want) {
-						return fmt.Errorf("the namespace holds %v, want %v", got, want)
-					}
-					return expectCondition(cp, metav1.ConditionFalse, c.reason)
-				})
-				settle(t, cp)
-				kept := fmt.Sprintf("another owner keeps %s %s by %s %s (UID %s); Workloads writes it once it is gone", kind, foreign.GetName(), owner.Kind, owner.Name, owner.UID)
-				if got := condition(t, cp); got.Status != metav1.ConditionFalse || got.Reason != c.reason || !strings.Contains(got.Message, kept) {
-					t.Errorf("APIServerReady is %s %s %q, want False %s with %q", got.Status, got.Reason, got.Message, c.reason, kept)
-				}
-				fresh := foreign.DeepCopyObject().(client.Object)
-				if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(foreign), fresh); err != nil {
-					t.Fatal(err)
-				}
-				if fresh.GetResourceVersion() != rv {
-					t.Errorf("the foreign %s was written: %s then %s, labels %v, refs %v", kind, rv, fresh.GetResourceVersion(), fresh.GetLabels(), fresh.GetOwnerReferences())
-				}
-				if kind == "Service" {
-					if e := get(t, cp).Status.Endpoint; e != (lodiav1alpha1.EndpointStatus{}) {
-						t.Errorf("endpoint %+v from the foreign Service", e)
-					}
-				}
-				res, err := decide(t, operatorAt(labelledOnly(), revision), cp)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if res.RequeueAfter != time.Minute {
-					t.Errorf("requeue after %s, want %s", res.RequeueAfter, time.Minute)
-				}
-			})
+			}
+			return foreign
 		}
+		left := func(cp *lodiav1alpha1.ControlPlane, lacks func(string) bool) error {
+			want := slices.DeleteFunc(slices.Clone(every), lacks)
+			if got := slices.Sorted(maps.Keys(objectsOf(t, cp))); !slices.Equal(got, want) {
+				return fmt.Errorf("the namespace holds %v, want %v", got, want)
+			}
+			return nil
+		}
+		expect := func(t *testing.T, cp *lodiav1alpha1.ControlPlane, foreign client.Object) {
+			t.Helper()
+			kept := fmt.Sprintf("another owner keeps %s %s by %s %s (UID %s)%s", kind, foreign.GetName(), owner.Kind, owner.Name, owner.UID, untilItIsGone)
+			if got := meta.FindStatusCondition(get(t, cp).Status.Conditions, c.conditionType); got == nil || got.Status != metav1.ConditionFalse || got.Reason != c.reason || !strings.HasSuffix(got.Message, kept) {
+				t.Errorf("%s is %+v, want False %s with %q", c.conditionType, got, c.reason, kept)
+			}
+			fresh := foreign.DeepCopyObject().(client.Object)
+			if err := k8s.Get(t.Context(), client.ObjectKeyFromObject(foreign), fresh); err != nil {
+				t.Fatal(err)
+			}
+			if fresh.GetResourceVersion() != foreign.GetResourceVersion() {
+				t.Errorf("the foreign %s was written: %s then %s, labels %v, refs %v", kind, foreign.GetResourceVersion(), fresh.GetResourceVersion(), fresh.GetLabels(), fresh.GetOwnerReferences())
+			}
+			if e := get(t, cp).Status.Endpoint; e.APIServer.Host == address {
+				t.Errorf("endpoint %+v from the foreign Service", e)
+			}
+		}
+		t.Run(kind+"/unheld", func(t *testing.T) {
+			ns := namespace(t)
+			foreign := keep(t, ns)
+			cp := create(t, ns, loadBalancer(), highAvailability)
+			if kind != "Service" {
+				setIngress(t, cp, corev1.LoadBalancerIngress{IP: lbAddress})
+			}
+			inputsReady(t, cp)
+			testenv.Eventually(t, func() error { return left(cp, c.lacks) })
+			settle(t, cp)
+			expect(t, cp, foreign)
+			res, err := reconcile(t, operatorAt(labelledOnly(), revision), cp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.RequeueAfter != time.Minute {
+				t.Errorf("requeue after %s, want %s", res.RequeueAfter, time.Minute)
+			}
+		})
+		t.Run(kind+"/held", func(t *testing.T) {
+			cp := running(t, highAvailability)
+			pause(t, cp)
+			deleteObjects(t, cp)
+			foreign := keep(t, cp.Namespace)
+			res, err := reconcile(t, operatorAt(labelledOnly(), next), cp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := left(cp, c.lacksHeld); err != nil {
+				t.Error(err)
+			}
+			expect(t, cp, foreign)
+			if granted := get(t, cp).Status.Target.OperatorRevision; granted != revision {
+				t.Errorf("%s is granted", granted)
+			}
+			if res.RequeueAfter != time.Minute {
+				t.Errorf("requeue after %s, want %s", res.RequeueAfter, time.Minute)
+			}
+		})
 	}
 }

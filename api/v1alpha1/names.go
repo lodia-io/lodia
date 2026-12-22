@@ -80,10 +80,10 @@ const EtcdBackupSecret Secret = "etcd-backup"
 // Name is the Secret's name for a ControlPlane.
 func (s Secret) Name(controlPlane string) string { return controlPlane + "-" + string(s) }
 
-// APIServerServiceName is the API server's in-namespace Service, which Workloads writes and PKI names in certificates and kubeconfigs.
+// APIServerServiceName is the API server's in-namespace Service, which the builder writes and PKI names in certificates and kubeconfigs.
 func APIServerServiceName(controlPlane string) string { return controlPlane + "-kube-apiserver" }
 
-// KonnectivityServiceName is konnectivity-server's Service, which Workloads writes and which publishes the API server's pods before they are ready, so that the agents reach a new pod's konnectivity-server before its kube-apiserver serves.
+// KonnectivityServiceName is konnectivity-server's Service, which the builder writes and which publishes the API server's pods before they are ready, so that the agents reach a new pod's konnectivity-server before its kube-apiserver serves.
 func KonnectivityServiceName(controlPlane string) string { return controlPlane + "-konnectivity" }
 
 // APIServerServiceURL is the address of APIServerServiceName's Service for the pods of every namespace, which Lodia and a ComponentCredential's kubeconfig dial.
@@ -91,7 +91,7 @@ func APIServerServiceURL(namespace, controlPlane string) string {
 	return "https://" + APIServerServiceName(controlPlane) + "." + namespace + ".svc:" + strconv.Itoa(APIServerServicePort)
 }
 
-// PreUpgradeBackupName is "<ControlPlane>-pre-upgrade-v<minor>-<UID>", the Backup Lifecycle takes before a minor step to minor (1.37).
+// PreUpgradeBackupName is "<ControlPlane>-pre-upgrade-v<minor>-<UID>", the Backup Lodia takes before a minor step to minor (1.37).
 // A ControlPlane steps to a minor once, so the name holds for every patch that step may go to.
 // A Backup outlives its source, so the UID keeps a predecessor's of the same name from standing in for this ControlPlane's.
 func PreUpgradeBackupName(controlPlane, minor string, uid types.UID) string {
@@ -128,22 +128,22 @@ const (
 	// APIServerServicePort is APIServerServiceName's port for the API server, which PKI's kubeconfigs dial.
 	APIServerServicePort = 443
 
-	// APIServerComponent is the ComponentLabel of the API server's pods, which Workloads writes and the Datastore controller's etcd NetworkPolicy admits, and the name of the API server's container, which a platform's log collector selects the tenant's logs by.
+	// APIServerComponent is the ComponentLabel of the API server's pods, which the builder writes and the Datastore controller's etcd NetworkPolicy admits, and the name of the API server's container, which a platform's log collector selects the tenant's logs by.
 	APIServerComponent = "kube-apiserver"
 
-	// ControllerManagerComponent is the ComponentLabel of the controller manager's pods and Deployment and the name of its container, which Workloads writes and a platform's log collector selects the tenant's logs by.
+	// ControllerManagerComponent is the ComponentLabel of the controller manager's pods and Deployment and the name of its container, which the builder writes and a platform's log collector selects the tenant's logs by.
 	ControllerManagerComponent = "kube-controller-manager"
 
-	// SchedulerComponent is the ComponentLabel of the scheduler's pods and Deployment and the name of its container, which Workloads writes and a platform's log collector selects the tenant's logs by.
+	// SchedulerComponent is the ComponentLabel of the scheduler's pods and Deployment and the name of its container, which the builder writes and a platform's log collector selects the tenant's logs by.
 	SchedulerComponent = "kube-scheduler"
 
-	// AuditContainer is the name of the API server pod's sidecar that copies the audit log to its own stdout, which runs with apiServer.audit and carries the audit events and the copier's gap records; Workloads writes it and a platform's log collector selects the tenant's audit events by it.
+	// AuditContainer is the name of the API server pod's sidecar that copies the audit log to its own stdout, which runs with apiServer.audit and carries the audit events and the copier's gap records; the builder writes it and a platform's log collector selects the tenant's audit events by it.
 	AuditContainer = "audit"
 
-	// RehearsalComponent is the ComponentLabel of the copy of the API server that rehearses a minor step, which Workloads writes, and of the pods of a Job that rehearses a restore, which the backup reconciler and the rehearsal of backups write; the Datastore controller's etcd NetworkPolicy admits both, and the copy's own NetworkPolicy selects the copy alone.
+	// RehearsalComponent is the ComponentLabel of the copy of the API server that rehearses a minor step, which the rehearsal of the step writes, and of the pods of a Job that rehearses a restore, which the backup reconciler and the rehearsal of backups write; the Datastore controller's etcd NetworkPolicy admits both, and the copy's own NetworkPolicy selects the copy alone.
 	RehearsalComponent = "rehearsal"
 
-	// DefaultAdvertiseAddress is the API server's advertise address where apiserver-proxy runs, when apiServer.advertiseAddress names none and the first service range is IPv4, which Workloads renders and publishes as status.endpoint.inCluster; the schema names it too.
+	// DefaultAdvertiseAddress is the API server's advertise address where apiserver-proxy runs, when apiServer.advertiseAddress names none and the first service range is IPv4, which the builder renders and publishes as status.endpoint.inCluster; the schema names it too.
 	// It can never change: no spec records it, so loadBalancer tenants would move at once, and gateway tenants once their status is lost.
 	DefaultAdvertiseAddress = "240.0.0.1"
 )

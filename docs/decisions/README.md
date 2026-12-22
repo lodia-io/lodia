@@ -3,7 +3,7 @@
 Why Lodia is built the way it is.
 What it does is in [the docs](../README.md).
 
-Each file holds one decision as it stands now.
+Each file holds one decision.
 A change of mind changes the file, and git keeps the old text.
 
 ## The API
@@ -14,7 +14,8 @@ A change of mind changes the file, and git keeps the old text.
 
 ## Controllers
 
-- [independent-controllers](independent-controllers.md) — six controllers share one object and meet only through its conditions.
+- [independent-controllers](independent-controllers.md) — five controllers meet only in an object's conditions.
+- [one-controller-builds-a-control-plane](one-controller-builds-a-control-plane.md) — one of them decides and builds.
 - [a-pass-starts-from-the-cache](a-pass-starts-from-the-cache.md) — a pass waits for its cache, and sends only what changes.
 - [a-controller-wakes-for-what-it-reads](a-controller-wakes-for-what-it-reads.md) — and not for every write of its `ControlPlane`.
 - [conditions-report-availability](conditions-report-availability.md) — a condition says whether a tenant works, and a refused change does not take that away.

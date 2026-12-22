@@ -47,7 +47,7 @@ func reportRoll(t *testing.T, cp *lodiav1alpha1.ControlPlane, detectionTime meta
 		"metadata": map[string]any{"name": cp.Name, "namespace": cp.Namespace},
 		"status":   map[string]any{"components": status},
 	}}
-	if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner("test/workloads"), client.ForceOwnership); err != nil {
+	if err := k8s.Status().Apply(t.Context(), client.ApplyConfigurationFromUnstructured(u), client.FieldOwner("test/components"), client.ForceOwnership); err != nil {
 		t.Fatal(err)
 	}
 }

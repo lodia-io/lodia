@@ -143,16 +143,14 @@ controllers:
     concurrentSyncs: 10
   datastoreSample:
     concurrentSyncs: 10
-  lifecycle:
-    concurrentSyncs: 10
+  controlPlane:
+    concurrentSyncs: 20
   tenant:
     concurrentSyncs: 10
   health:
     concurrentSyncs: 100
   healthNodes:
     concurrentSyncs: 100
-  workloads:
-    concurrentSyncs: 10
   rehearsal:
     concurrentSyncs: 10
 

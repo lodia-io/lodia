@@ -22,6 +22,7 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
+	"go.lodia.io/lodia/internal/objectwrite"
 )
 
 var at = time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)
@@ -66,8 +67,8 @@ func TestAHostnameBelongsToTheFirstByAgeNamespaceAndName(t *testing.T) {
 	for _, o := range others {
 		builder = builder.WithObjects(o)
 	}
-	r := &Reconciler{Client: builder.Build()}
-	owners, err := r.owners(t.Context(), cp)
+	p := &Parts{Client: builder.Build()}
+	owners, err := p.owners(t.Context(), cp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,8 +82,8 @@ func TestAHostnameBelongsToTheFirstByAgeNamespaceAndName(t *testing.T) {
 	}
 
 	first := ranked("b", "cp", time.Second, "shared", "tunnel.x", "other.g", "other.h")
-	r = &Reconciler{Client: fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(first, cp).Build()}
-	if owners, err := r.owners(t.Context(), first); err != nil || len(owners) != 0 {
+	p = &Parts{Client: fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(first, cp).Build()}
+	if owners, err := p.owners(t.Context(), first); err != nil || len(owners) != 0 {
 		t.Errorf("the first to name tunnel.x has the owners %v, %v", owners, err)
 	}
 }
@@ -181,21 +182,22 @@ func TestAWriteWaitsForTheGatewaysFenceUntilThePasssDeadline(t *testing.T) {
 			return listed
 		},
 	})
-	r := &Reconciler{Reader: reader}
-	held := r.fence(client.ObjectKeyFromObject(gw))
+	p := &Parts{Reader: reader}
+	held := p.fence(client.ObjectKeyFromObject(gw))
 	if err := held.Acquire(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	writes := (objectwrite.Writer{Memory: &objectwrite.Memory{}}).Pass(cp, false)
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if _, _, err := r.write(ctx, cp, r.pass(cp), gw, 443, routes(cp)[0]); !errors.Is(err, context.DeadlineExceeded) || lists.Load() != 0 {
-		t.Errorf("a write while another holds the Gateway's fence returned %v after %d reads, want the deadline before any", err, lists.Load())
+	if result, _ := p.write(ctx, cp, writes, gw, 443, routes(cp)[0], objectwrite.Result{}); !errors.Is(result.Failed, context.DeadlineExceeded) || lists.Load() != 0 {
+		t.Errorf("a write while another holds the Gateway's fence returned %v after %d reads, want the deadline before any", result.Failed, lists.Load())
 	}
 	held.Release()
-	if _, _, err := r.write(t.Context(), cp, r.pass(cp), gw, 443, routes(cp)[0]); !errors.Is(err, listed) || lists.Load() != 1 {
-		t.Errorf("a write once the fence is free returned %v after %d reads, want the read's", err, lists.Load())
+	if result, _ := p.write(t.Context(), cp, writes, gw, 443, routes(cp)[0], objectwrite.Result{}); !errors.Is(result.Failed, listed) || lists.Load() != 1 {
+		t.Errorf("a write once the fence is free returned %v after %d reads, want the read's", result.Failed, lists.Load())
 	}
-	if other := r.fence(types.NamespacedName{Namespace: "gateways", Name: "private"}); other == held {
+	if other := p.fence(types.NamespacedName{Namespace: "gateways", Name: "private"}); other == held {
 		t.Error("two Gateways share a fence")
 	}
 }
@@ -215,8 +217,8 @@ func TestTheCacheGivesAWriteTheRoutesThatMayHoldItsHostnameAndNoOther(t *testing
 		route("deeper", "*.api.dev.example.com"),
 		route("elsewhere", "*.example.org"),
 	).Build()
-	r := &Reconciler{Client: cache}
-	got, err := r.mayHold(t.Context(), true, "api.dev.example.com")
+	p := &Parts{Client: cache}
+	got, err := p.mayHold(t.Context(), true, "api.dev.example.com")
 	if err != nil {
 		t.Fatal(err)
 	}

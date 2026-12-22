@@ -60,7 +60,7 @@ func (f *Fence) Cached() bool {
 	return f.cached
 }
 
-// Wrote takes the outcome of the holder's write: err, and the resourceVersion that it left in obj, none where nothing was written.
+// Wrote takes the outcome of the holder's write: err, and the resourceVersion that it left in obj.
 // It waits until cache holds that version or a later one, and returns err.
 func (f *Fence) Wrote(ctx context.Context, cache client.Reader, obj client.Object, err error) error {
 	var status apierrors.APIStatus
@@ -70,7 +70,7 @@ func (f *Fence) Wrote(ctx context.Context, cache client.Reader, obj client.Objec
 	// It may have been written all the same.
 	case err != nil:
 		f.cached = false
-	case obj.GetResourceVersion() != "":
+	default:
 		f.cached = holds(ctx, cache, obj) == nil
 	}
 	return err
