@@ -31,7 +31,7 @@ Its rules:
 - **What etcd's sampler tells is decided again until a pass finds it on record.**
   It dials etcd, so it stays a controller.
 - While a tenant is paused, the status alone is written.
-- While it is deleted etcd's part alone runs, and drops the finalizer last.
+- While it is deleted nothing is built, and [its API servers end before their etcd](api-servers-end-before-etcd.md).
 
 ## Why
 
@@ -63,6 +63,6 @@ Its rules:
 - `internal/controller/controlplane` — the pass, held by `controlplane_test.go`.
   `TestAPassOverWhatAWholePassWroteMovesNothing` holds the second rule over whole passes, and `expectNoMoveAfter` over every case of the decision.
 - `internal/controller/lifecycle` — the decision, its fence and the write.
-- `internal/controller/workloads` — two of the parts, `Expose` and `Deploy`.
+- `internal/controller/workloads` — the parts `Expose` and `Deploy`, and `End`.
 - `internal/controller/datastore` — etcd's part: `Look`, `Build` and `Finalize`.
 - `internal/statuswrite/report.go` — the condition that is made of what a part found.

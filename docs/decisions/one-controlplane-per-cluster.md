@@ -31,7 +31,8 @@ Decided 2026-10-25.
 
 ## Consequences
 
-- Deleting a `ControlPlane` deletes what Lodia made for it in its namespace, by owner references.
+- Deleting a `ControlPlane` deletes what Lodia made for it.
+  [What has to keep an order](api-servers-end-before-etcd.md) goes step by step, and the rest by owner references.
   Its class decides on [volumes and snapshots](../guides/delete.md#what-happens-to-the-data), and a `Backup` stays.
 - `v1alpha1` may still change in ways that break a manifest ([check 11](../review-checklist.md)).
   Once the maintainers freeze it, it only grows, and a later version keeps its shape ([no-admission-webhooks](no-admission-webhooks.md)).

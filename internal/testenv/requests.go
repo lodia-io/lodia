@@ -17,6 +17,9 @@ import (
 )
 
 type Requests struct {
+	// Answer is asked before each request is sent, by what Take names it, and an error is the answer to that.
+	Answer func(request string) error
+
 	mu   sync.Mutex
 	sent []string
 }
@@ -36,7 +39,7 @@ func (r *Requests) Take() []string {
 	return sent
 }
 
-func (r *Requests) add(verb string, obj any, name string) {
+func (r *Requests) add(verb string, obj any, name string) error {
 	kind := reflect.Indirect(reflect.ValueOf(obj)).Type().Name()
 	if o, ok := obj.(runtime.Object); ok {
 		kind = cmp.Or(o.GetObjectKind().GroupVersionKind().Kind, kind)
@@ -44,19 +47,28 @@ func (r *Requests) add(verb string, obj any, name string) {
 	if o, ok := obj.(metav1.Object); ok && name == "" {
 		name = o.GetName()
 	}
+	request := strings.TrimSpace(verb + " " + kind + " " + name)
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.sent = append(r.sent, strings.TrimSpace(verb+" "+kind+" "+name))
+	r.sent = append(r.sent, request)
+	r.mu.Unlock()
+	if r.Answer == nil {
+		return nil
+	}
+	return r.Answer(request)
 }
 
 func (r *Requests) Server(c client.WithWatch) client.WithWatch {
 	funcs := r.writes()
 	funcs.Get = func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-		r.add("get", obj, key.Name)
+		if err := r.add("get", obj, key.Name); err != nil {
+			return err
+		}
 		return c.Get(ctx, key, obj, opts...)
 	}
 	funcs.List = func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-		r.add("list", list, "")
+		if err := r.add("list", list, ""); err != nil {
+			return err
+		}
 		return c.List(ctx, list, opts...)
 	}
 	return interceptor.NewClient(c, funcs)
@@ -69,43 +81,63 @@ func (r *Requests) Writes(c client.WithWatch) client.WithWatch {
 func (r *Requests) writes() interceptor.Funcs {
 	return interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-			r.add("create", obj, "")
+			if err := r.add("create", obj, ""); err != nil {
+				return err
+			}
 			return c.Create(ctx, obj, opts...)
 		},
 		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-			r.add("delete", obj, "")
+			if err := r.add("delete", obj, ""); err != nil {
+				return err
+			}
 			return c.Delete(ctx, obj, opts...)
 		},
 		DeleteAllOf: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteAllOfOption) error {
-			r.add("delete all of", obj, "")
+			if err := r.add("delete all of", obj, ""); err != nil {
+				return err
+			}
 			return c.DeleteAllOf(ctx, obj, opts...)
 		},
 		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
-			r.add("update", obj, "")
+			if err := r.add("update", obj, ""); err != nil {
+				return err
+			}
 			return c.Update(ctx, obj, opts...)
 		},
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-			r.add("patch", obj, "")
+			if err := r.add("patch", obj, ""); err != nil {
+				return err
+			}
 			return c.Patch(ctx, obj, patch, opts...)
 		},
 		Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
-			r.add("apply", obj, "")
+			if err := r.add("apply", obj, ""); err != nil {
+				return err
+			}
 			return c.Apply(ctx, obj, opts...)
 		},
 		SubResourceCreate: func(ctx context.Context, c client.Client, subResource string, obj, sub client.Object, opts ...client.SubResourceCreateOption) error {
-			r.add("create "+subResource+" of", obj, "")
+			if err := r.add("create "+subResource+" of", obj, ""); err != nil {
+				return err
+			}
 			return c.SubResource(subResource).Create(ctx, obj, sub, opts...)
 		},
 		SubResourceUpdate: func(ctx context.Context, c client.Client, subResource string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
-			r.add("update "+subResource+" of", obj, "")
+			if err := r.add("update "+subResource+" of", obj, ""); err != nil {
+				return err
+			}
 			return c.SubResource(subResource).Update(ctx, obj, opts...)
 		},
 		SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
-			r.add("patch "+subResource+" of", obj, "")
+			if err := r.add("patch "+subResource+" of", obj, ""); err != nil {
+				return err
+			}
 			return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 		},
 		SubResourceApply: func(ctx context.Context, c client.Client, subResource string, obj runtime.ApplyConfiguration, opts ...client.SubResourceApplyOption) error {
-			r.add("apply "+subResource+" of", obj, "")
+			if err := r.add("apply "+subResource+" of", obj, ""); err != nil {
+				return err
+			}
 			return c.SubResource(subResource).Apply(ctx, obj, opts...)
 		},
 	}

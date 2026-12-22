@@ -16,6 +16,7 @@ A change of mind changes the file, and git keeps the old text.
 
 - [independent-controllers](independent-controllers.md) — four controllers meet only in an object's conditions.
 - [one-controller-builds-a-control-plane](one-controller-builds-a-control-plane.md) — one of them decides and builds.
+- [api-servers-end-before-etcd](api-servers-end-before-etcd.md) — the order of a deletion.
 - [a-pass-starts-from-the-cache](a-pass-starts-from-the-cache.md) — a pass waits for its cache, and sends only what changes.
 - [a-controller-wakes-for-what-it-reads](a-controller-wakes-for-what-it-reads.md) — and not for every write of its `ControlPlane`.
 - [conditions-report-availability](conditions-report-availability.md) — a condition says whether a tenant works, and a refused change does not take that away.
@@ -28,7 +29,7 @@ A change of mind changes the file, and git keeps the old text.
 - [component-per-deployment](component-per-deployment.md) — each component runs in a Deployment of its own.
 - [control-plane-pods-locked-down](control-plane-pods-locked-down.md) — Pod Security `restricted`, and egress to named destinations only.
 - [control-plane-memory-limits](control-plane-memory-limits.md) — by default every container has a memory limit, and Go knows it.
-- [scheduler-configuration](scheduler-configuration.md) — kube-scheduler runs with a configuration file of Lodia's.
+- [scheduler-configuration](scheduler-configuration.md) — a configuration file of Lodia's.
 - [audit](audit.md) — a tenant's audit policy is in its `ControlPlane`, and its events go to a container's log.
 - [control-plane-logs](control-plane-logs.md) — the platform's collector ships the logs, by names that Lodia promises.
 
@@ -53,7 +54,7 @@ A change of mind changes the file, and git keeps the old text.
 ## Credentials
 
 - [who-is-trusted](who-is-trusted.md) — the platform is trusted, and a tenant's administrator is not.
-- [a-ca-for-each-purpose](a-ca-for-each-purpose.md) — a CA for each purpose, so that a routine rotation touches no node.
+- [a-ca-for-each-purpose](a-ca-for-each-purpose.md) — so that a routine rotation touches no node.
 - [staged-credential-rotation](staged-credential-rotation.md) — a new CA is trusted before it signs, and the old one leaves last.
 - [trust-ends-with-a-restart](trust-ends-with-a-restart.md) — why the API server restarts when a certificate leaves its client bundle.
 - [rotations-run-from-secrets](rotations-run-from-secrets.md) — what a `CredentialRotation` asks stands in PKI's Secrets, so deleting it stops nothing.

@@ -81,6 +81,8 @@ type Memory struct {
 	credentials  credentials
 	// labelledAt is the version of the StatefulSet that the claim of every member was labelled at.
 	labelledAt string
+	// deletedSince is since when this process has acted on the deletion.
+	deletedSince time.Time
 }
 
 // credentials is what a look at a class's credentials found, but never what they hold.
@@ -327,7 +329,7 @@ func (r *Part) Build(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes
 	}
 	if p.etcd != nil {
 		out.found.Counted = new(p.check.reported(cp, p.etcd.Readiness(p.rollout, missingSecrets(p.etcd, p.secrets))))
-		out.snapshots = new(snapshotsStatus(cp, p.etcd))
+		out.snapshots = new(snapshotsStatus(p.etcd))
 		// A record under one of the first two reasons can name the missing credentials in its message alone.
 		if !p.looked {
 			out.found.Untold = []string{lodiav1alpha1.ReasonRefused, lodiav1alpha1.ReasonObjectsControlledElsewhere, lodiav1alpha1.ReasonSecretNotFound}
@@ -803,23 +805,21 @@ func (r *Part) labelClaims(ctx context.Context, cp *lodiav1alpha1.ControlPlane, 
 		return nil, err
 	}
 	var labelled []string
+	var failed error
 	for i := range claims {
 		claim := &claims[i]
 		if _, ok := claim.Labels[lodiav1alpha1.ControlPlaneUIDLabel]; !ok {
 			patch := client.MergeFrom(claim.DeepCopy())
 			metav1.SetMetaDataLabel(&claim.ObjectMeta, lodiav1alpha1.ControlPlaneUIDLabel, string(cp.UID))
 			metav1.SetMetaDataAnnotation(&claim.ObjectMeta, lodiav1alpha1.DatastoreClassAnnotation, class)
-			err := r.Patch(ctx, claim, patch, client.FieldOwner(r.Manager))
-			if apierrors.IsNotFound(err) {
+			if err := r.Patch(ctx, claim, patch, client.FieldOwner(r.Manager)); err != nil {
+				failed = errors.Join(failed, writeOf("PersistentVolumeClaim "+claim.Name, client.IgnoreNotFound(err)))
 				continue
-			}
-			if err != nil {
-				return nil, err
 			}
 		}
 		labelled = append(labelled, claim.Name)
 	}
-	return labelled, nil
+	return labelled, failed
 }
 
 // blocked is why a class's credentials cannot be copied, with a reason where no refusal gives one.
@@ -890,10 +890,8 @@ func (r *Part) copyCredentials(ctx context.Context, p *pass, class *lodiav1alpha
 	if existing != nil {
 		if ref := ownership.ControlledElsewhere(existing, cp); ref != nil {
 			// The predecessor that this copy was kept for is gone, so nothing needs it any more.
-			if !existing.DeletionTimestamp.IsZero() {
-				if err := r.releaseCopy(ctx, cp.Namespace, cp.Name, func(controller *metav1.OwnerReference) (bool, error) {
-					return controller != nil && controller.UID == ref.UID, nil
-				}); err != nil {
+			if !existing.DeletionTimestamp.IsZero() && controllerutil.ContainsFinalizer(existing, lodiav1alpha1.DatastoreFinalizer) {
+				if err := r.ReleaseCopy(ctx, existing); err != nil {
 					return nil, err
 				}
 			}
@@ -984,7 +982,8 @@ func (r *Part) reclaimClaims(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 			log.Info("keeping the claim, it records no class", "claim", claim.Name)
 			continue
 		}
-		err := r.Get(ctx, client.ObjectKey{Name: name}, class)
+		// Live: the last edit of the class may be the one that keeps the claim.
+		err := r.Reader.Get(ctx, client.ObjectKey{Name: name}, class)
 		switch {
 		case apierrors.IsNotFound(err):
 			log.Info("keeping the claim, its class is gone", "claim", claim.Name, "class", name)
@@ -996,7 +995,7 @@ func (r *Part) reclaimClaims(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 		}
 		log.Info("deleting the claim", "claim", claim.Name, "class", name)
 		if err := client.IgnoreNotFound(r.Delete(ctx, claim, client.Preconditions{UID: &claim.UID})); err != nil {
-			return err
+			return writeOf("PersistentVolumeClaim "+claim.Name, err)
 		}
 	}
 	return nil
@@ -1016,11 +1015,7 @@ func datastoreStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store, roll
 	return status
 }
 
-func snapshotsStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store) lodiav1alpha1.SnapshotLocation {
-	// The deletion needs it once the Etcd is gone, and a restore records it before there is one.
-	if etcd == nil {
-		return cp.Status.Snapshots
-	}
+func snapshotsStatus(etcd *etcddruid.Store) lodiav1alpha1.SnapshotLocation {
 	if location, _ := snapshots(etcd); location != nil {
 		return *location
 	}
@@ -1028,9 +1023,6 @@ func snapshotsStatus(cp *lodiav1alpha1.ControlPlane, etcd *etcddruid.Store) lodi
 }
 
 func snapshots(etcd *etcddruid.Store) (*lodiav1alpha1.SnapshotLocation, string) {
-	if etcd == nil {
-		return nil, ""
-	}
 	location := etcd.Snapshots()
 	if location == nil {
 		return nil, ""

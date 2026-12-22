@@ -245,14 +245,6 @@ func TestTheDeploymentsGoOnWhileEtcdServesAndWaitWhileItDoesNot(t *testing.T) {
 		d := deployment(t, cp, lodiav1alpha1.ControllerManagerComponent)
 		return d != nil && slices.Contains(d.Spec.Template.Spec.Containers[0].Command, "--terminated-pod-gc-threshold=700")
 	}
-	etcd := func(t *testing.T, cp *lodiav1alpha1.ControlPlane) *druidv1alpha1.Etcd {
-		t.Helper()
-		etcd := &druidv1alpha1.Etcd{}
-		if err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: contract.EtcdName(cp.Name)}, etcd); err != nil {
-			t.Fatal(err)
-		}
-		return etcd
-	}
 	stays := func(*testing.T, *lodiav1alpha1.ControlPlane) {}
 	for _, row := range []struct {
 		name    string
@@ -290,12 +282,8 @@ func TestTheDeploymentsGoOnWhileEtcdServesAndWaitWhileItDoesNot(t *testing.T) {
 			}
 		}, nil, nil, false, metav1.ConditionFalse, "Secrets Etcd dev-etcd mounts do not exist"},
 		{"the Etcd is being deleted", func(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
-			held := etcd(t, cp)
-			held.Finalizers = []string{"test.lodia.io/hold"}
-			if err := k8s.Update(t.Context(), held); err != nil {
-				t.Fatal(err)
-			}
-			if err := k8s.Delete(t.Context(), held); err != nil {
+			holdEtcd(t, cp)
+			if err := k8s.Delete(t.Context(), etcdOf(t, cp)); err != nil {
 				t.Fatal(err)
 			}
 		}, nil, nil, false, metav1.ConditionFalse, "Etcd dev-etcd is being deleted"},
@@ -909,11 +897,6 @@ func TestTheOperatorRevisionGoesWithAGrantAndComesOnceEveryPartIsWhole(t *testin
 }
 
 func TestATenantThatWaitsForItsReleaseComesBackInTheTimeOfTheDecision(t *testing.T) {
-	balanced := func(spec *lodiav1alpha1.ControlPlaneSpec) {
-		spec.Endpoint = lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{
-			Host: "203.0.113.10", Konnectivity: &lodiav1alpha1.KonnectivityLoadBalancer{Host: "203.0.113.10"},
-		}}
-	}
 	for _, row := range []struct {
 		name   string
 		change []func(*lodiav1alpha1.ControlPlaneSpec)
@@ -1090,6 +1073,12 @@ func create(t *testing.T, namespace string, change ...func(*lodiav1alpha1.Contro
 	return cp
 }
 
+func balanced(spec *lodiav1alpha1.ControlPlaneSpec) {
+	spec.Endpoint = lodiav1alpha1.Endpoint{LoadBalancer: &lodiav1alpha1.LoadBalancerEndpoint{
+		Host: "203.0.113.10", Konnectivity: &lodiav1alpha1.KonnectivityLoadBalancer{Host: "203.0.113.10"},
+	}}
+}
+
 func closedWindow(spec *lodiav1alpha1.ControlPlaneSpec) {
 	spec.Maintenance = buildertest.ClosedWindow()
 }
@@ -1154,6 +1143,27 @@ func removeTenant(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
 	t.Helper()
 	edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) { cp.Finalizers = nil })
 	if err := k8s.Delete(t.Context(), get(t, cp)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func etcdOf(t *testing.T, cp *lodiav1alpha1.ControlPlane) *druidv1alpha1.Etcd {
+	t.Helper()
+	etcd := &druidv1alpha1.Etcd{}
+	switch err := k8s.Get(t.Context(), client.ObjectKey{Namespace: cp.Namespace, Name: contract.EtcdName(cp.Name)}, etcd); {
+	case apierrors.IsNotFound(err):
+		return nil
+	case err != nil:
+		t.Fatal(err)
+	}
+	return etcd
+}
+
+func holdEtcd(t *testing.T, cp *lodiav1alpha1.ControlPlane) {
+	t.Helper()
+	etcd := etcdOf(t, cp)
+	etcd.Finalizers = []string{"test.lodia.io/hold"}
+	if err := k8s.Update(t.Context(), etcd); err != nil {
 		t.Fatal(err)
 	}
 }

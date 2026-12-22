@@ -22,6 +22,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -214,7 +215,7 @@ func withEtcd(rollouts map[string]workloads.Rollout, etcd *datastore.Rollout) ma
 	return out
 }
 
-// found is what the parts of a pass found, and for a deleted tenant the datastore's alone.
+// found is what the parts of a pass found, without exposed and deployed for a tenant that is being deleted.
 type found struct {
 	writes    *objectwrite.Pass
 	exposed   *workloads.Exposed
@@ -243,10 +244,16 @@ func (r *Reconciler) act(ctx context.Context, record *lodiav1alpha1.ControlPlane
 	writer := objectwrite.Writer{Client: r.Client, Live: r.Reader, Manager: FieldManager, Memory: &r.written}
 	out := &found{writes: writer.Pass(record, r.Parts.Held(record))}
 	if !record.DeletionTimestamp.IsZero() {
+		ending := &workloads.Ending{}
+		if controllerutil.ContainsFinalizer(record, lodiav1alpha1.DatastoreFinalizer) {
+			within(ctx, func(ctx context.Context) {
+				ending = r.Parts.End(ctx, record)
+			})
+		}
 		within(ctx, func(ctx context.Context) {
-			out.datastore = r.Datastore.Finalize(ctx, record, out.writes, &t.datastore)
+			out.datastore = r.Datastore.Finalize(ctx, record, out.writes, &t.datastore, ending.Ended, ending.Refused)
 		})
-		out.err, out.again = out.datastore.Err, out.datastore.Again
+		out.err, out.again = errors.Join(ending.Err, out.datastore.Err), out.datastore.Again
 		return out
 	}
 	within(ctx, func(ctx context.Context) {
@@ -308,6 +315,7 @@ func (r *Reconciler) tenant(cp *lodiav1alpha1.ControlPlane) *tenant {
 	return r.tenants[key]
 }
 
+// gone takes what no owner reference takes with a ControlPlane.
 func (r *Reconciler) gone(ctx context.Context, key types.NamespacedName) error {
 	r.remembering.Lock()
 	delete(r.tenants, key)
@@ -315,5 +323,15 @@ func (r *Reconciler) gone(ctx context.Context, key types.NamespacedName) error {
 	r.written.Forget(key)
 	ctx, cancel := context.WithTimeout(ctx, partTimeout)
 	defer cancel()
-	return errors.Join(r.Datastore.Gone(ctx, key), r.Parts.Unpublish(ctx, key))
+	copied, err := r.Datastore.KeptCopy(ctx, r.Client, key)
+	docs, unlisted := r.Parts.Documents(ctx, key)
+	unread := errors.Join(err, unlisted)
+	if copied == nil && len(docs) == 0 {
+		return unread
+	}
+	// Live: the cache can lack a ControlPlane that was made again, whose event brings another pass.
+	if err := r.Reader.Get(ctx, key, &lodiav1alpha1.ControlPlane{}); !apierrors.IsNotFound(err) {
+		return errors.Join(unread, err)
+	}
+	return errors.Join(unread, r.Datastore.ReleaseCopy(ctx, copied), r.Parts.Unpublish(ctx, docs))
 }
