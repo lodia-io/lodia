@@ -499,13 +499,15 @@ func TestAChangeThatHasToWaitAfterAllHoldsUpNoPartOnceThatIsWritten(t *testing.T
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			cp := ran(t)
-			remove(t, cp, lodiav1alpha1.SchedulerComponent)
-			var answer error
+			var first func() error
 			var requests testenv.Requests
 			b := operatorAt(requests.Writes(interceptor.NewClient(k8s, interceptor.Funcs{
 				SubResourcePatch: func(ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
-					if answer != nil {
-						return answer
+					if first != nil {
+						err := first()
+						if first = nil; err != nil {
+							return err
+						}
 					}
 					return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 				},
@@ -520,7 +522,10 @@ func TestAChangeThatHasToWaitAfterAllHoldsUpNoPartOnceThatIsWritten(t *testing.T
 			}
 			waits()
 			requests.Take()
-			answer = row.answer
+			first = func() error {
+				remove(t, cp, lodiav1alpha1.SchedulerComponent)
+				return row.answer
+			}
 			b.Decider.MaxConcurrentRollouts++
 			waits()
 			sent := requests.Take()
