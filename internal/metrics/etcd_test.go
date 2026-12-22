@@ -105,7 +105,7 @@ func TestACollectionWhoseEtcdListHangsEndsWithinTheDeadline(t *testing.T) {
 	})
 	t.Cleanup(func() { close(release) })
 	create(t, namespace(t), gatewayHA("unlisted", 30))
-	c := collectorOf(reader, elected())
+	c := collectorOf(reader)
 	start := time.Now()
 	collected := make(chan int, 1)
 	go func() { collected <- testutil.CollectAndCount(c) }()

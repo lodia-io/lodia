@@ -159,7 +159,7 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 }
 
 func (c *Collector) Collect(ch chan<- prometheus.Metric) {
-	// In the standby a list would start the informers, which run in the leader alone, and every series would be served twice.
+	// The standby serves none, or every series would be there twice.
 	select {
 	case <-c.Elected:
 	default:

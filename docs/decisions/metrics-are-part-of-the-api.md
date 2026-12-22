@@ -31,7 +31,7 @@ Decided 2026-10-26.
 
 - **The tenant as a label on controller-runtime's metrics:** a histogram of 40 buckets for each controller is some 400 series a tenant.
   All of Lodia's own are about a hundred.
-- **Metrics from both replicas:** every series twice, and a second watch of every kind in the standby.
+- **Metrics from both replicas:** every series twice, and the standby has none of what the leader remembers.
 - **kube-state-metrics' custom resource state:** it is frozen and to be deprecated ([its docs](https://github.com/kubernetes/kube-state-metrics/blob/v2.20.0/docs/metrics/extend/customresourcestate-metrics.md#L3-L4)), and the platform configures it, not Lodia's chart.
 - **The size of etcd and its last backup in `status`:** they change all the time, and each write of `status` is a request that wakes the builder.
 - **Metrics of a `Backup` or a `KubeconfigRequest`:** whoever creates one waits for its `Ready`.

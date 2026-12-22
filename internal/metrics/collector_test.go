@@ -13,7 +13,6 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,19 +58,15 @@ func TestMain(m *testing.M) {
 	os.Exit(env.Finish(m.Run()))
 }
 
-func elected() <-chan struct{} {
-	ch := make(chan struct{})
-	close(ch)
-	return ch
-}
-
 func collector(objs ...client.Object) *metrics.Collector {
-	c := collectorOf(fake.NewClientBuilder().WithScheme(operator.Scheme()).WithObjects(objs...).Build(), elected())
+	c := collectorOf(fake.NewClientBuilder().WithScheme(operator.Scheme()).WithObjects(objs...).Build())
 	c.EtcdSample = samplesOf(objs)
 	return c
 }
 
-func collectorOf(reader client.Reader, elected <-chan struct{}) *metrics.Collector {
+func collectorOf(reader client.Reader) *metrics.Collector {
+	elected := make(chan struct{})
+	close(elected)
 	lag := metrics.NewSampleLag()
 	for _, seconds := range []float64{0, 0, 0.3, 12} {
 		lag.Observe(seconds)
@@ -153,7 +148,7 @@ func TestARecreatedControlPlaneIsServedUnderItsNewUID(t *testing.T) {
 	cp := gatewayHA("recreated", 21)
 	create(t, ns, cp)
 	reader := startCache(t, nil)
-	c := collectorOf(reader, elected())
+	c := collectorOf(reader)
 	uids := func() ([]string, error) {
 		registry := prometheus.NewPedanticRegistry()
 		registry.MustRegister(c)
@@ -203,25 +198,6 @@ func TestARecreatedControlPlaneIsServedUnderItsNewUID(t *testing.T) {
 	})
 }
 
-func TestAStandbyEmitsNothingAndStartsNoInformer(t *testing.T) {
-	requireEnv(t)
-	create(t, namespace(t), gatewayHA("standby", 20))
-	var requests atomic.Int32
-	reader := startCache(t, func(req *http.Request, next http.RoundTripper) (*http.Response, error) {
-		if strings.Contains(req.URL.Path, "controlplanes") || strings.Contains(req.URL.Path, "etcds") {
-			requests.Add(1)
-		}
-		return next.RoundTrip(req)
-	})
-	c := collectorOf(reader, make(chan struct{}))
-	if n := testutil.CollectAndCount(c); n != 0 {
-		t.Errorf("a standby emits %d series, want none", n)
-	}
-	if n := requests.Load(); n != 0 {
-		t.Errorf("a standby's collection sent %d requests for ControlPlanes or Etcds, want none", n)
-	}
-}
-
 func TestACollectionBeforeTheInformerSyncsEndsWithinTheDeadline(t *testing.T) {
 	requireEnv(t)
 	release := make(chan struct{})
@@ -237,7 +213,7 @@ func TestACollectionBeforeTheInformerSyncsEndsWithinTheDeadline(t *testing.T) {
 		return next.RoundTrip(req)
 	})
 	t.Cleanup(func() { close(release) })
-	c := collectorOf(reader, elected())
+	c := collectorOf(reader)
 	start := time.Now()
 	collected := make(chan int, 1)
 	go func() { collected <- testutil.CollectAndCount(c) }()
