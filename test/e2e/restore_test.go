@@ -891,11 +891,11 @@ func hashOf(obj client.Object) string {
 	switch o := obj.(type) {
 	case *corev1.Secret:
 		for _, key := range slices.Sorted(maps.Keys(o.Data)) {
-			fmt.Fprintf(h, "%q=%q\n", key, o.Data[key])
+			_, _ = fmt.Fprintf(h, "%q=%q\n", key, o.Data[key])
 		}
 	case *corev1.ConfigMap:
 		for _, key := range slices.Sorted(maps.Keys(o.Data)) {
-			fmt.Fprintf(h, "%q=%q\n", key, o.Data[key])
+			_, _ = fmt.Fprintf(h, "%q=%q\n", key, o.Data[key])
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
