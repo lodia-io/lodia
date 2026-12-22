@@ -169,6 +169,7 @@ func TestASecretPutBackWithItsControllerIsTakenUp(t *testing.T) {
 				change = append(change, restoring)
 			}
 			cp := controlPlane(t, fmt.Sprintf("pki-woken-%d", i), change...)
+			publishEndpoint(t, cp)
 			var b *lodiav1alpha1.Backup
 			if restore {
 				b = seal(t, cp.Namespace, encryptionConfiguration(t, secretboxKey()))
@@ -193,6 +194,7 @@ func TestASecretPutBackWithItsControllerIsTakenUp(t *testing.T) {
 
 func TestARestoreGoesOnWhenItsBackupCompletes(t *testing.T) {
 	cp := controlPlane(t, "pki-restore-watch-"+strconv.FormatInt(time.Now().UnixNano(), 36), restoring)
+	publishEndpoint(t, cp)
 	b := newBackup(t, cp.Namespace)
 	setReady(t, b, metav1.ConditionUnknown, lodiav1alpha1.ReasonCopying)
 	startBuilder(t, cp, newReconciler(time.Hour))
@@ -214,6 +216,7 @@ func TestARestoreGoesOnWhenItsBackupCompletes(t *testing.T) {
 
 func TestAnObjectCreatedBesideATenantAtRestStartsItsRotation(t *testing.T) {
 	cp := controlPlane(t, "driver-watch")
+	publishEndpoint(t, cp)
 	r := longLived()
 	r.SignerPropagation = propagation
 	startBuilder(t, cp, r)
