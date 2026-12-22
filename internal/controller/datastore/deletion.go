@@ -48,7 +48,7 @@ func (r *Reconciler) finalize(ctx context.Context, cp *lodiav1alpha1.ControlPlan
 	}
 	report := func(message string, snapshots lodiav1alpha1.SnapshotLocation) error {
 		deleting := notReady(lodiav1alpha1.ReasonDeleting, "the ControlPlane is being deleted: "+message)
-		return r.applyStatus(ctx, cp, l, datastoreStatus(cp, etcd, rollout, false), snapshots, cp.Status.Restore, deleting)
+		return r.applyStatus(ctx, l, datastoreStatus(cp, etcd, rollout, false), snapshots, cp.Status.Restore, deleting)
 	}
 	snapshots := snapshotsStatus(cp, etcd)
 	switch {
@@ -102,7 +102,7 @@ func (r *Reconciler) release(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 	if err := r.releaseCopy(ctx, cp.Namespace, cp.Name, controlledBy(cp)); err != nil {
 		return err
 	}
-	return client.IgnoreNotFound(r.setFinalizer(ctx, cp, l, false))
+	return client.IgnoreNotFound(r.setFinalizer(ctx, l, false))
 }
 
 // decision lets the snapshots go where keep is empty.

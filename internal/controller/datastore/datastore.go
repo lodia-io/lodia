@@ -228,12 +228,12 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		return ctrl.Result{RequeueAfter: requeueAfter}, err
 	}
 	if !controllerutil.ContainsFinalizer(cp, lodiav1alpha1.DatastoreFinalizer) {
-		if err := r.setFinalizer(ctx, cp, l, true); err != nil {
+		if err := r.setFinalizer(ctx, l, true); err != nil {
 			return ctrl.Result{}, client.IgnoreNotFound(err)
 		}
 	}
 	if meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady) == nil {
-		if err := r.applyStatus(ctx, cp, l, cp.Status.Datastore, cp.Status.Snapshots, cp.Status.Restore, statuswrite.FirstPass(cp, lodiav1alpha1.ConditionDatastoreReady)); err != nil {
+		if err := r.applyStatus(ctx, l, cp.Status.Datastore, cp.Status.Snapshots, cp.Status.Restore, statuswrite.FirstPass(cp, lodiav1alpha1.ConditionDatastoreReady)); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -268,7 +268,7 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 	if out.snapshots != nil {
 		snapshots = *out.snapshots
 	}
-	if statusErr := r.applyStatus(ctx, cp, l, datastoreStatus(cp, out.etcd, out.rollout, out.applied), snapshots, out.restore, ready); statusErr != nil || err != nil {
+	if statusErr := r.applyStatus(ctx, l, datastoreStatus(cp, out.etcd, out.rollout, out.applied), snapshots, out.restore, ready); statusErr != nil || err != nil {
 		return ctrl.Result{}, errors.Join(err, statusErr)
 	}
 	return ctrl.Result{RequeueAfter: out.requeueAfter}, nil
@@ -375,7 +375,7 @@ func granted(cp *lodiav1alpha1.ControlPlane) string {
 
 func (r *Reconciler) waitForTarget(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock) error {
 	waiting := notReady(lodiav1alpha1.ReasonWaitingForTarget, "waiting for Lifecycle to set status.target.operatorRevision")
-	return r.applyStatus(ctx, cp, l, cp.Status.Datastore, cp.Status.Snapshots, cp.Status.Restore,
+	return r.applyStatus(ctx, l, cp.Status.Datastore, cp.Status.Snapshots, cp.Status.Restore,
 		statuswrite.Wait(cp, meta.FindStatusCondition(cp.Status.Conditions, waiting.Type), waiting))
 }
 
@@ -1077,7 +1077,7 @@ func (r *Reconciler) reclaimClaims(ctx context.Context, cp *lodiav1alpha1.Contro
 }
 
 // setFinalizer patches and never applies: an apply would create a ControlPlane that the cache still shows after its deletion.
-func (r *Reconciler) setFinalizer(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock, held bool) error {
+func (r *Reconciler) setFinalizer(ctx context.Context, l *lock, held bool) error {
 	patched := l.stored.DeepCopy()
 	if held {
 		controllerutil.AddFinalizer(patched, lodiav1alpha1.DatastoreFinalizer)
@@ -1089,7 +1089,7 @@ func (r *Reconciler) setFinalizer(ctx context.Context, cp *lodiav1alpha1.Control
 	if err != nil {
 		return consistency.Locked(err)
 	}
-	l.stored, *cp = patched, *datastoreReads(patched)
+	l.stored = patched
 	return nil
 }
 
@@ -1169,9 +1169,8 @@ func unrecordable(location lodiav1alpha1.SnapshotLocation) string {
 	return strings.Join(why, ", ")
 }
 
-// applyStatus has the pass go on from what it wrote.
-func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock, datastore lodiav1alpha1.DatastoreStatus, snapshots lodiav1alpha1.SnapshotLocation, restore lodiav1alpha1.RestoreStatus, ready metav1.Condition) error {
-	ready.ObservedGeneration = cmp.Or(ready.ObservedGeneration, cp.Generation)
+func (r *Reconciler) applyStatus(ctx context.Context, l *lock, datastore lodiav1alpha1.DatastoreStatus, snapshots lodiav1alpha1.SnapshotLocation, restore lodiav1alpha1.RestoreStatus, ready metav1.Condition) error {
+	ready.ObservedGeneration = cmp.Or(ready.ObservedGeneration, l.stored.Generation)
 	w := statuswrite.Writer{Client: r.Client, Manager: FieldManager, Events: r.Events, Writes: &r.written}
 	written, err := statuswrite.Write(ctx, w, l.stored, func(next *lodiav1alpha1.ControlPlane) {
 		next.Status.Datastore, next.Status.Snapshots, next.Status.Restore, next.Status.MemberRestore = datastore, snapshots, restore, l.record
@@ -1180,7 +1179,7 @@ func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlP
 	if err != nil {
 		return err
 	}
-	l.stored, *cp = written, *datastoreReads(written)
+	l.stored = written
 	if l.writes != nil {
 		r.Latches.drop(client.ObjectKeyFromObject(written), *l.writes)
 		l.writes = nil
