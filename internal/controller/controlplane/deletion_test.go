@@ -4,6 +4,7 @@
 package controlplane_test
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -18,10 +19,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/buildertest"
 	"go.lodia.io/lodia/internal/controller/controlplane"
+	"go.lodia.io/lodia/internal/discovery"
 	"go.lodia.io/lodia/internal/testenv"
 )
 
@@ -274,6 +278,85 @@ func TestTheTwoMinutesOfADeletionBeginOnceThePauseEnds(t *testing.T) {
 	buildertest.Decide(t, b, cp)
 	if result, err := pass(t.Context(), b, cp); err != nil || result.RequeueAfter != 2*time.Minute || etcdOf(t, cp) == nil {
 		t.Errorf("the first pass after an hour's pause returned %+v, %v and left the Etcd %v, want it to stay for two minutes", result, err, etcdOf(t, cp))
+	}
+}
+
+func TestAPassOverATenantWhoseFinalizerAPersonRemovedSendsNothing(t *testing.T) {
+	cp := ran(t, balanced)
+	if err := k8s.Delete(t.Context(), get(t, cp), client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil {
+		t.Fatal(err)
+	}
+	edit(t, cp, func(cp *lodiav1alpha1.ControlPlane) {
+		controllerutil.RemoveFinalizer(cp, lodiav1alpha1.DatastoreFinalizer)
+	})
+	requests := &testenv.Requests{}
+	b := operatorAt(requests.Writes(k8s), revisionA)
+	b.Reader = requests.Server(k8s)
+	buildertest.Decide(t, buildertest.Drive(b), cp)
+	requests.Take()
+	mustPass(t, b, cp)
+	if sent := requests.Take(); len(sent) > 0 {
+		t.Errorf("the pass sent %q", sent)
+	}
+}
+
+func TestWhatATenantLeavesGoesOnceOneLiveReadFindsTheTenantGone(t *testing.T) {
+	const read, release, unpublish = "get ControlPlane dev", "patch Secret dev-etcd-backup", "delete ConfigMap published"
+	for _, row := range []struct {
+		name           string
+		copied, public bool
+		stands         bool
+		unanswered     string
+		sent           []string
+	}{
+		{"nothing", false, false, false, "", nil},
+		{"the copy of the credentials", true, false, false, "", []string{read, release}},
+		{"a public document", false, true, false, "", []string{read, unpublish}},
+		{"both, and the first gets no answer", true, true, false, release, []string{read, release, unpublish}},
+		{"both, and the live read gets no answer", true, true, false, read, []string{read}},
+		{"both, of a tenant that only the cache misses", true, true, true, "", []string{read}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cp := controlPlane(t)
+			if !row.stands {
+				removeTenant(t, cp)
+			}
+			labels := map[string]string{lodiav1alpha1.ControlPlaneLabel: cp.Name, discovery.ControlPlaneNamespaceLabel: cp.Namespace}
+			var left []client.Object
+			if row.copied {
+				left = append(left, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "dev-etcd-backup", Namespace: cp.Namespace, Labels: labels, Finalizers: []string{lodiav1alpha1.DatastoreFinalizer}}})
+			}
+			if row.public {
+				left = append(left, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "published", Namespace: cp.Namespace, Labels: labels}})
+			}
+			for _, object := range left {
+				if err := k8s.Create(t.Context(), object); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requests := &testenv.Requests{Answer: func(request string) error {
+				if request == row.unanswered {
+					return apierrors.NewServiceUnavailable("injected")
+				}
+				return nil
+			}}
+			b := operatorAt(requests.Writes(interceptor.NewClient(k8s, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
+						return apierrors.NewNotFound(lodiav1alpha1.GroupVersion.WithResource("controlplanes").GroupResource(), key.Name)
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			})), revisionA)
+			b.Reader = requests.Server(k8s)
+			b.Parts.DiscoveryURL, b.Parts.DiscoveryNamespace = "https://oidc.example.com", cp.Namespace
+			if _, err := pass(t.Context(), buildertest.Drive(b), cp); apierrors.IsServiceUnavailable(err) != (row.unanswered != "") {
+				t.Errorf("the pass returned %v", err)
+			}
+			if sent := requests.Take(); !slices.Equal(sent, row.sent) {
+				t.Errorf("the pass sent %q, want %q", sent, row.sent)
+			}
+		})
 	}
 }
 

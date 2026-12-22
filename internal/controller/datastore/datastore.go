@@ -874,10 +874,8 @@ func (r *Part) copyCredentials(ctx context.Context, p *pass, class *lodiav1alpha
 	if existing != nil {
 		if ref := ownership.ControlledElsewhere(existing, cp); ref != nil {
 			// The predecessor that this copy was kept for is gone, so nothing needs it any more.
-			if !existing.DeletionTimestamp.IsZero() {
-				if err := r.releaseCopy(ctx, cp.Namespace, cp.Name, func(controller *metav1.OwnerReference) (bool, error) {
-					return controller != nil && controller.UID == ref.UID, nil
-				}); err != nil {
+			if !existing.DeletionTimestamp.IsZero() && controllerutil.ContainsFinalizer(existing, lodiav1alpha1.DatastoreFinalizer) {
+				if err := r.ReleaseCopy(ctx, existing); err != nil {
 					return nil, err
 				}
 			}

@@ -52,7 +52,7 @@ func (p *Parts) publish(ctx context.Context, cp *lodiav1alpha1.ControlPlane, pas
 	unpublished := issuerNote + " " + issuer + " has no public discovery documents"
 	pub := &publication{waits: wanted == issuer}
 	listed := pub.waits || slices.ContainsFunc(list, func(e lodiav1alpha1.ServiceAccountIssuer) bool { return e.URL == issuer })
-	docs, err := p.documents(ctx, client.ObjectKeyFromObject(cp))
+	docs, err := p.Documents(ctx, client.ObjectKeyFromObject(cp))
 	if err != nil {
 		return pub, err
 	}
@@ -221,7 +221,11 @@ func (p *Parts) failed(pub *publication, unpublished, name string, err error) (*
 	return pub, err
 }
 
-func (p *Parts) documents(ctx context.Context, key types.NamespacedName) ([]metav1.PartialObjectMetadata, error) {
+// Documents are the public ones of every ControlPlane that has had this name.
+func (p *Parts) Documents(ctx context.Context, key types.NamespacedName) ([]metav1.PartialObjectMetadata, error) {
+	if p.DiscoveryURL == "" {
+		return nil, nil
+	}
 	list := &metav1.PartialObjectMetadataList{}
 	list.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("ConfigMapList"))
 	if err := p.List(ctx, list, client.InNamespace(p.DiscoveryNamespace),
@@ -231,15 +235,7 @@ func (p *Parts) documents(ctx context.Context, key types.NamespacedName) ([]meta
 	return list.Items, nil
 }
 
-// Unpublish deletes the public documents of a ControlPlane that is gone.
-func (p *Parts) Unpublish(ctx context.Context, key types.NamespacedName) error {
-	if p.DiscoveryURL == "" {
-		return nil
-	}
-	docs, err := p.documents(ctx, key)
-	if err != nil {
-		return err
-	}
+func (p *Parts) Unpublish(ctx context.Context, docs []metav1.PartialObjectMetadata) error {
 	var errs []error
 	for i := range docs {
 		errs = append(errs, p.discard(ctx, &docs[i]))

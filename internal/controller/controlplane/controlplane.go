@@ -322,6 +322,7 @@ func (r *Reconciler) tenant(cp *lodiav1alpha1.ControlPlane) *tenant {
 	return r.tenants[key]
 }
 
+// gone takes what no owner reference takes with a ControlPlane.
 func (r *Reconciler) gone(ctx context.Context, key types.NamespacedName) error {
 	r.remembering.Lock()
 	delete(r.tenants, key)
@@ -329,5 +330,15 @@ func (r *Reconciler) gone(ctx context.Context, key types.NamespacedName) error {
 	r.written.Forget(key)
 	ctx, cancel := context.WithTimeout(ctx, partTimeout)
 	defer cancel()
-	return errors.Join(r.Datastore.Gone(ctx, key), r.Parts.Unpublish(ctx, key))
+	copied, err := r.Datastore.KeptCopy(ctx, r.Client, key)
+	docs, unlisted := r.Parts.Documents(ctx, key)
+	unread := errors.Join(err, unlisted)
+	if copied == nil && len(docs) == 0 {
+		return unread
+	}
+	// Live: the cache can lack a ControlPlane that was made again, whose event brings another pass.
+	if err := r.Reader.Get(ctx, key, &lodiav1alpha1.ControlPlane{}); !apierrors.IsNotFound(err) {
+		return errors.Join(unread, err)
+	}
+	return errors.Join(unread, r.Datastore.ReleaseCopy(ctx, copied), r.Parts.Unpublish(ctx, docs))
 }

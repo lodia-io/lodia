@@ -40,7 +40,8 @@ const apiServersEndWithin = 2 * time.Minute
 func (r *Part) Finalize(ctx context.Context, cp *lodiav1alpha1.ControlPlane, writes *objectwrite.Pass, memory *Memory, apiServersEnded bool, refused []string) *Built {
 	if !controllerutil.ContainsFinalizer(cp, lodiav1alpha1.DatastoreFinalizer) {
 		// A person removed it. In a foreground deletion the copy would then keep the ControlPlane, its owner.
-		return &Built{Err: r.releaseCopy(ctx, cp.Namespace, cp.Name, controlledBy(cp))}
+		copied, err := r.KeptCopy(ctx, r.Client, client.ObjectKeyFromObject(cp))
+		return &Built{Err: errors.Join(err, r.ReleaseCopy(ctx, copied))}
 	}
 	if memory.deletedSince.IsZero() {
 		memory.deletedSince = r.Clock.Now()
@@ -177,17 +178,17 @@ func (r *Part) clearSnapshots(ctx context.Context, cp *lodiav1alpha1.ControlPlan
 
 // release says whether the finalizer is off, or the ControlPlane gone.
 func (r *Part) release(ctx context.Context, cp *lodiav1alpha1.ControlPlane) (bool, error) {
-	if err := r.releaseCopy(ctx, cp.Namespace, cp.Name, controlledBy(cp)); err != nil {
+	// Live: without its label it is outside the cache.
+	copied, err := r.KeptCopy(ctx, r.Reader, client.ObjectKeyFromObject(cp))
+	if err != nil {
 		return false, err
 	}
-	_, err := r.setFinalizer(ctx, cp, controllerutil.RemoveFinalizer)
+	if err := r.ReleaseCopy(ctx, copied); err != nil {
+		return false, err
+	}
+	_, err = r.setFinalizer(ctx, cp, controllerutil.RemoveFinalizer)
 	err = client.IgnoreNotFound(err)
 	return err == nil, writeOf("ControlPlane "+cp.Name, err)
-}
-
-// Gone lets the copy of the credentials go that a ControlPlane which is gone has left.
-func (r *Part) Gone(ctx context.Context, key types.NamespacedName) error {
-	return r.releaseCopy(ctx, key.Namespace, key.Name, r.goneController(ctx, key.Namespace, key.Name))
 }
 
 // decision lets the snapshots go where keep is empty.
@@ -330,44 +331,28 @@ func sameStore(provider lodiav1alpha1.StoreProvider, a, b map[string][]byte) boo
 	return wasErr == nil && isErr == nil && equality.Semantic.DeepEqual(was, is)
 }
 
-func (r *Part) releaseCopy(ctx context.Context, namespace, name string, releases func(*metav1.OwnerReference) (bool, error)) error {
+// KeptCopy is the copy of the class's credentials that Lodia's finalizer keeps, or nil.
+func (r *Part) KeptCopy(ctx context.Context, reader client.Reader, key types.NamespacedName) (*metav1.PartialObjectMetadata, error) {
 	copied := &metav1.PartialObjectMetadata{}
 	copied.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
-	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: lodiav1alpha1.EtcdBackupSecret.Name(name)}, copied); err != nil {
-		return client.IgnoreNotFound(err)
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: lodiav1alpha1.EtcdBackupSecret.Name(key.Name)}, copied); err != nil {
+		return nil, client.IgnoreNotFound(err)
 	}
 	if !controllerutil.ContainsFinalizer(copied, lodiav1alpha1.DatastoreFinalizer) {
+		return nil, nil
+	}
+	return copied, nil
+}
+
+// ReleaseCopy asks for no owner: a name has one ControlPlane at a time, so whoever else owns the copy is gone.
+func (r *Part) ReleaseCopy(ctx context.Context, copied *metav1.PartialObjectMetadata) error {
+	if copied == nil {
 		return nil
 	}
-	if release, err := releases(metav1.GetControllerOfNoCopy(copied)); !release || err != nil {
-		return err
-	}
-	patch := client.MergeFromWithOptions(copied.DeepCopy(), client.MergeFromWithOptimisticLock{})
-	controllerutil.RemoveFinalizer(copied, lodiav1alpha1.DatastoreFinalizer)
-	return writeOf("Secret "+copied.Name, consistency.Locked(client.IgnoreNotFound(r.Patch(ctx, copied, patch, client.FieldOwner(r.Manager)))))
-}
-
-func controlledBy(cp *lodiav1alpha1.ControlPlane) func(*metav1.OwnerReference) (bool, error) {
-	return func(controller *metav1.OwnerReference) (bool, error) {
-		return controller != nil && controller.UID == cp.UID, nil
-	}
-}
-
-func (r *Part) goneController(ctx context.Context, namespace, name string) func(*metav1.OwnerReference) (bool, error) {
-	return func(controller *metav1.OwnerReference) (bool, error) {
-		if controller == nil {
-			return true, nil
-		}
-		// Live: the cache can lack a ControlPlane that was created again, and its copy would be let go.
-		cp := &lodiav1alpha1.ControlPlane{}
-		if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, cp); err != nil {
-			if apierrors.IsNotFound(err) {
-				return true, nil
-			}
-			return false, fmt.Errorf("read ControlPlane %s/%s: %w", namespace, name, err)
-		}
-		return cp.UID != controller.UID, nil
-	}
+	released := copied.DeepCopy()
+	controllerutil.RemoveFinalizer(released, lodiav1alpha1.DatastoreFinalizer)
+	patch := client.MergeFromWithOptions(copied, client.MergeFromWithOptimisticLock{})
+	return writeOf("Secret "+copied.Name, consistency.Locked(client.IgnoreNotFound(r.Patch(ctx, released, patch, client.FieldOwner(r.Manager)))))
 }
 
 func where(location lodiav1alpha1.SnapshotLocation) string {
