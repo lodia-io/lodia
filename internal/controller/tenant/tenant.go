@@ -35,7 +35,7 @@ import (
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/ownership"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/tenantclient"
 	"go.lodia.io/lodia/internal/wake"
 )
@@ -167,7 +167,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 	}
-	if !statusapply.TrueAt(cp, lodiav1alpha1.ConditionAPIServerReady) {
+	if !statuswrite.TrueAt(cp, lodiav1alpha1.ConditionAPIServerReady) {
 		access := accessWaits(cp, lodiav1alpha1.ReasonWaitingForAPIServer, "APIServerReady is not True for this generation")
 		if err := r.wait(ctx, cp, lodiav1alpha1.ReasonWaitingForAccess, noAccess, access); err != nil {
 			return ctrl.Result{}, err
@@ -212,7 +212,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// Lifecycle ends it with a release at once, outside the window and without a slot.
 	switch {
 	case err != nil:
-	case !statusapply.TrueAt(cp, lodiav1alpha1.ConditionAccessReady):
+	case !statuswrite.TrueAt(cp, lodiav1alpha1.ConditionAccessReady):
 		err = r.wait(ctx, cp, lodiav1alpha1.ReasonWaitingForAccess, noAccess)
 	case unanswered == nil:
 		result, err = r.addons(ctx, cp, tenant, clusterCA, tunnelClient)
@@ -475,14 +475,14 @@ func (r *Reconciler) wait(ctx context.Context, cp *lodiav1alpha1.ControlPlane, r
 	conditions := access
 	for _, conditionType := range []string{lodiav1alpha1.ConditionAddonsApplied, lodiav1alpha1.ConditionAddonsAvailable} {
 		c := previous(cp, conditionType)
-		conditions = append(conditions, statusapply.Wait(cp, &c, waiting(c, newCondition(cp, conditionType, metav1.ConditionFalse, reason, message))))
+		conditions = append(conditions, statuswrite.Wait(cp, &c, waiting(c, newCondition(cp, conditionType, metav1.ConditionFalse, reason, message))))
 	}
 	return r.applyStatus(ctx, cp, cp.Status.Addons, conditions...)
 }
 
 func accessWaits(cp *lodiav1alpha1.ControlPlane, reason, message string) metav1.Condition {
 	c := previous(cp, lodiav1alpha1.ConditionAccessReady)
-	return statusapply.Wait(cp, &c, newCondition(cp, c.Type, metav1.ConditionFalse, reason, message))
+	return statuswrite.Wait(cp, &c, newCondition(cp, c.Type, metav1.ConditionFalse, reason, message))
 }
 
 // waiting keeps an AddonsApplied that reports a refusal or an unfinished apply: a lost access undoes neither, and a held pass would write True over a wait.
@@ -655,7 +655,7 @@ func previous(cp *lodiav1alpha1.ControlPlane, conditionType string) metav1.Condi
 	if c := meta.FindStatusCondition(cp.Status.Conditions, conditionType); c != nil {
 		return *c
 	}
-	return statusapply.FirstPass(cp, conditionType)
+	return statuswrite.FirstPass(cp, conditionType)
 }
 
 func newCondition(cp *lodiav1alpha1.ControlPlane, conditionType string, status metav1.ConditionStatus, reason, message string) metav1.Condition {
@@ -670,7 +670,7 @@ func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlP
 			conditions = append(conditions, previous(cp, conditionType))
 		}
 	}
-	err := statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}.ApplyInto(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions, Addons: addons}, !equality.Semantic.DeepEqual(cp.Status.Addons, addons))
+	err := statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}.ApplyInto(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions, Addons: addons}, !equality.Semantic.DeepEqual(cp.Status.Addons, addons))
 	if err == nil {
 		cp.Status.Addons = addons
 	}

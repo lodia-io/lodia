@@ -28,7 +28,7 @@ import (
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/fence"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -160,7 +160,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// An edit made since makes the write conflict. The next pass decides at its generation, and has it rehearsed first.
 		lock = cp.ResourceVersion
 	}
-	version, err := (statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}).ApplyVersion(ctx, cp, d.status, d.fieldsDiffer(cp), lock)
+	version, err := (statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}).ApplyVersion(ctx, cp, d.status, d.fieldsDiffer(cp), lock)
 	if fenced && d.takesSlot {
 		written := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: cp.Name, ResourceVersion: version}}
 		err = r.slots.Wrote(ctx, r.Client, written, err)

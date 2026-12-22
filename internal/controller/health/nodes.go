@@ -34,7 +34,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/jsonscan"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/tenantclient"
 	"go.lodia.io/lodia/internal/wake"
 )
@@ -543,12 +543,12 @@ func (r *NodesReconciler) report(ctx context.Context, cp *lodiav1alpha1.ControlP
 }
 
 func changes(cp *lodiav1alpha1.ControlPlane, nodes *lodiav1alpha1.NodesStatus, health *lodiav1alpha1.HealthStatus, c metav1.Condition) bool {
-	return statusapply.Differs(meta.FindStatusCondition(cp.Status.Conditions, c.Type), c) || nodes != nil && !equality.Semantic.DeepEqual(*nodes, cp.Status.Nodes) || !equality.Semantic.DeepEqual(health, cp.Status.Health)
+	return statuswrite.Differs(meta.FindStatusCondition(cp.Status.Conditions, c.Type), c) || nodes != nil && !equality.Semantic.DeepEqual(*nodes, cp.Status.Nodes) || !equality.Semantic.DeepEqual(health, cp.Status.Health)
 }
 
 // apply needs every field each time: an apply that leaves one out removes it.
 func (r *NodesReconciler) apply(ctx context.Context, cp *lodiav1alpha1.ControlPlane, nodes lodiav1alpha1.NodesStatus, health *lodiav1alpha1.HealthStatus, c metav1.Condition) error {
-	if err := (statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: NodesFieldManager, Events: r.Events, Writes: &r.written}).ApplyInto(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{c}, Nodes: nodes, Health: health}, true); err != nil {
+	if err := (statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: NodesFieldManager, Events: r.Events, Writes: &r.written}).ApplyInto(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{c}, Nodes: nodes, Health: health}, true); err != nil {
 		return err
 	}
 	cp.Status.Nodes, cp.Status.Health = nodes, health

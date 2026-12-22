@@ -40,7 +40,7 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/restore"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/tenantclient"
 	"go.lodia.io/lodia/internal/wake"
 )
@@ -930,10 +930,10 @@ func previous(cp *lodiav1alpha1.ControlPlane, conditionType string) metav1.Condi
 		kept.ObservedGeneration = cp.Generation
 		return kept
 	}
-	return statusapply.FirstPass(cp, conditionType)
+	return statuswrite.FirstPass(cp, conditionType)
 }
 
 // apply needs both conditions each time: an apply that leaves one out removes it.
 func (r *Reconciler) apply(ctx context.Context, cp *lodiav1alpha1.ControlPlane, conditions ...metav1.Condition) error {
-	return statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}.ApplyInto(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions}, false)
+	return statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}.ApplyInto(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions}, false)
 }

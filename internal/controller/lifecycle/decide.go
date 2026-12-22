@@ -17,7 +17,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/versions"
 )
 
@@ -57,7 +57,7 @@ func (d decision) fieldsDiffer(cp *lodiav1alpha1.ControlPlane) bool {
 
 func (d decision) differs(cp *lodiav1alpha1.ControlPlane) bool {
 	return d.fieldsDiffer(cp) || slices.ContainsFunc(d.status.Conditions, func(c metav1.Condition) bool {
-		return statusapply.Differs(meta.FindStatusCondition(cp.Status.Conditions, c.Type), c)
+		return statuswrite.Differs(meta.FindStatusCondition(cp.Status.Conditions, c.Type), c)
 	})
 }
 
@@ -394,7 +394,7 @@ func (f facts) minorStep(c *change) {
 	case !inTable:
 		c.unsupported = notInTable(nextMinor)
 		return
-	case !statusapply.TrueAt(cp, lodiav1alpha1.ConditionDatastoreReady):
+	case !statuswrite.TrueAt(cp, lodiav1alpha1.ConditionDatastoreReady):
 		c.preflight = newCondition(cp, lodiav1alpha1.ConditionProgressing, metav1.ConditionFalse, lodiav1alpha1.ReasonWaitingForDatastore,
 			fmt.Sprintf("the minor step to %s waits for DatastoreReady", next))
 		return

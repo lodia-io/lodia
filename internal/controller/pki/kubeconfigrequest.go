@@ -42,7 +42,7 @@ import (
 	"go.lodia.io/lodia/internal/admissionpolicy"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/wake"
 )
 
@@ -319,7 +319,7 @@ func requestKubeconfig(controlPlane string, e *endpoint, caBundle []byte, user s
 func (r *KubeconfigRequestReconciler) applyStatus(ctx context.Context, kr *lodiav1alpha1.KubeconfigRequest, now time.Time, c metav1.Condition, kubeconfig []byte, expiration *time.Time) error {
 	c.ObservedGeneration = kr.Generation
 	c.LastTransitionTime = metav1.NewTime(now)
-	all, _, changed, err := statusapply.Merge(kr.Status.Conditions, c)
+	all, _, changed, err := statuswrite.Merge(kr.Status.Conditions, c)
 	if err != nil {
 		return err
 	}
@@ -331,7 +331,7 @@ func (r *KubeconfigRequestReconciler) applyStatus(ctx context.Context, kr *lodia
 		status["kubeconfig"] = base64.StdEncoding.EncodeToString(kubeconfig)
 		status["expirationTime"] = expiration.UTC().Format(time.RFC3339)
 	}
-	if err := (statusapply.Writer{Client: r.Client, Manager: kubeconfigRequestFieldManager, Events: r.Events}).ApplyLocked(ctx, "KubeconfigRequest", kr, kr.Status.Conditions, status, *meta.FindStatusCondition(all, c.Type)); err != nil {
+	if err := (statuswrite.Writer{Client: r.Client, Manager: kubeconfigRequestFieldManager, Events: r.Events}).ApplyLocked(ctx, "KubeconfigRequest", kr, kr.Status.Conditions, status, *meta.FindStatusCondition(all, c.Type)); err != nil {
 		return fmt.Errorf("apply the status of KubeconfigRequest %s: %w", kr.Name, err)
 	}
 	return nil

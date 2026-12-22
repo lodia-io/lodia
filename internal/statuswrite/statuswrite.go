@@ -1,9 +1,9 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package statusapply writes a controller's part of an object's status, by the rules of docs/decisions/independent-controllers.md and docs/decisions/conditions-report-availability.md.
+// Package statuswrite writes a controller's part of an object's status, by the rules of docs/decisions/independent-controllers.md and docs/decisions/conditions-report-availability.md.
 // The generation that a condition describes is its writer's to set.
-package statusapply
+package statuswrite
 
 import (
 	"context"

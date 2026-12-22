@@ -38,7 +38,7 @@ import (
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/rehearsal"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/wake"
 )
 
@@ -213,7 +213,7 @@ func (r *BackupRehearsalReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 
 func (r *BackupRehearsalReconciler) report(ctx context.Context, cp *lodiav1alpha1.ControlPlane, c metav1.Condition) error {
 	c.ObservedGeneration = cp.Generation
-	return statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: BackupRehearsalFieldManager, Events: r.Events, Writes: &r.written}.
+	return statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: BackupRehearsalFieldManager, Events: r.Events, Writes: &r.written}.
 		Apply(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{c}}, false)
 }
 

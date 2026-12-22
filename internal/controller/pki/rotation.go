@@ -26,7 +26,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 )
 
 // clientCANext holds a staged client CA and the kubelet signer that it signed, which no component mounts.
@@ -923,7 +923,7 @@ func (t *tenant) rotationEnd(bundle *corev1.Secret) string {
 func (r *Reconciler) applyRotation(ctx context.Context, o *lodiav1alpha1.CredentialRotation, status rotationStatus) error {
 	c := status.ready
 	c.Type, c.ObservedGeneration, c.LastTransitionTime = lodiav1alpha1.ConditionReady, o.Generation, metav1.NewTime(r.Clock.Now())
-	all, _, changed, err := statusapply.Merge(o.Status.Conditions, c)
+	all, _, changed, err := statuswrite.Merge(o.Status.Conditions, c)
 	if err != nil {
 		return err
 	}
@@ -936,7 +936,7 @@ func (r *Reconciler) applyRotation(ctx context.Context, o *lodiav1alpha1.Credent
 			fields[field] = at.UTC().Format(time.RFC3339)
 		}
 	}
-	if err := (statusapply.Writer{Client: r.Client, Manager: fieldManager, Events: r.Events}).ApplyLocked(ctx, "CredentialRotation", o, o.Status.Conditions, fields, *meta.FindStatusCondition(all, c.Type)); err != nil {
+	if err := (statuswrite.Writer{Client: r.Client, Manager: fieldManager, Events: r.Events}).ApplyLocked(ctx, "CredentialRotation", o, o.Status.Conditions, fields, *meta.FindStatusCondition(all, c.Type)); err != nil {
 		return fmt.Errorf("apply the status of CredentialRotation %s: %w", o.Name, err)
 	}
 	return nil

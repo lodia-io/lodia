@@ -17,7 +17,7 @@ import (
 	"go.lodia.io/lodia/internal/apistatus"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/etcddruid"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 )
 
 const inTheLog = "; the reason is in Lodia's log"
@@ -84,5 +84,5 @@ func (t *trial) on(c metav1.Condition) metav1.Condition {
 		}
 		untried = "the grant's write of " + strings.Join(t.untried, ", ") + " cannot be tried: " + strings.Join(answers, ", ")
 	}
-	return statusapply.Tried(c, strings.Join(t.refused, "; "), untried)
+	return statuswrite.Tried(c, strings.Join(t.refused, "; "), untried)
 }

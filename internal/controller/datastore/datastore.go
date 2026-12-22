@@ -50,7 +50,7 @@ import (
 	"go.lodia.io/lodia/internal/objectstore"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/restore"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/wake"
 )
 
@@ -251,7 +251,7 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		}
 	}
 	if meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionDatastoreReady) == nil {
-		if err := r.applyStatus(ctx, cp, l, cp.Status.Datastore, cp.Status.Snapshots, cp.Status.Restore, statusapply.FirstPass(cp, lodiav1alpha1.ConditionDatastoreReady)); err != nil {
+		if err := r.applyStatus(ctx, cp, l, cp.Status.Datastore, cp.Status.Snapshots, cp.Status.Restore, statuswrite.FirstPass(cp, lodiav1alpha1.ConditionDatastoreReady)); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -269,8 +269,8 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		}
 		if blocked != nil {
 			out.requeueAfter = cmp.Or(out.requeueAfter, time.Minute)
-			out.condition = statusapply.Refusing(out.condition, *blocked)
-			out.condition.ObservedGeneration = statusapply.Described(cp, out.condition.Type)
+			out.condition = statuswrite.Refusing(out.condition, *blocked)
+			out.condition.ObservedGeneration = statuswrite.Described(cp, out.condition.Type)
 		}
 		err = errors.Join(err, policyErr)
 	}
@@ -279,7 +279,7 @@ func (r *Reconciler) reconcile(ctx context.Context, cp *lodiav1alpha1.ControlPla
 		err = errors.Join(err, out.tried.refusals)
 	}
 	if r.held(cp) {
-		ready.ObservedGeneration = statusapply.Described(cp, ready.Type)
+		ready.ObservedGeneration = statuswrite.Described(cp, ready.Type)
 	}
 	ready = r.memberRestored(cp, l, ready)
 	snapshots := snapshotsStatus(cp, out.etcd)
@@ -399,7 +399,7 @@ func granted(cp *lodiav1alpha1.ControlPlane) string {
 func (r *Reconciler) waitForTarget(ctx context.Context, cp *lodiav1alpha1.ControlPlane, l *lock) error {
 	waiting := notReady(lodiav1alpha1.ReasonWaitingForTarget, "waiting for Lifecycle to set status.target.operatorRevision")
 	return r.applyStatus(ctx, cp, l, cp.Status.Datastore, cp.Status.Snapshots, cp.Status.Restore,
-		statusapply.Wait(cp, meta.FindStatusCondition(cp.Status.Conditions, waiting.Type), waiting))
+		statuswrite.Wait(cp, meta.FindStatusCondition(cp.Status.Conditions, waiting.Type), waiting))
 }
 
 // outcome is what a pass reports. A nil one writes no status, and a refusal has an error beside it.
@@ -466,9 +466,9 @@ func foldJobPolicies(cp *lodiav1alpha1.ControlPlane, out *outcome, blocked []met
 			out.condition = c
 			continue
 		}
-		out.condition = statusapply.Refusing(out.condition, c)
+		out.condition = statuswrite.Refusing(out.condition, c)
 		if out.etcd != nil {
-			out.condition.ObservedGeneration = statusapply.Described(cp, out.condition.Type)
+			out.condition.ObservedGeneration = statuswrite.Described(cp, out.condition.Type)
 		}
 	}
 }
@@ -759,8 +759,8 @@ func (r *Reconciler) refusing(ctx context.Context, p *pass, etcd *etcddruid.Stor
 	if err != nil {
 		return metav1.Condition{}, err
 	}
-	c := statusapply.Refusing(p.check.reported(p.cp, etcd.Readiness(p.rollout, absent)), refused)
-	c.ObservedGeneration = statusapply.Described(p.cp, c.Type)
+	c := statuswrite.Refusing(p.check.reported(p.cp, etcd.Readiness(p.rollout, absent)), refused)
+	c.ObservedGeneration = statuswrite.Described(p.cp, c.Type)
 	return c, nil
 }
 
@@ -1201,7 +1201,7 @@ func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlP
 	}
 	changed := !equality.Semantic.DeepEqual(cp.Status.Datastore, datastore) || cp.Status.Snapshots != snapshots || !equality.Semantic.DeepEqual(cp.Status.Restore, restore) || !equality.Semantic.DeepEqual(cp.Status.MemberRestore, l.record)
 	desired := lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{ready}, Datastore: datastore, Snapshots: snapshots, Restore: restore, MemberRestore: l.record}
-	version, err := statusapply.Writer{Client: r.Client, Manager: FieldManager, Events: r.Events, Writes: &r.written}.ApplyVersion(ctx, cp, desired, changed, l.version)
+	version, err := statuswrite.Writer{Client: r.Client, Manager: FieldManager, Events: r.Events, Writes: &r.written}.ApplyVersion(ctx, cp, desired, changed, l.version)
 	if apierrors.IsConflict(err) {
 		return conflicted{err}
 	}

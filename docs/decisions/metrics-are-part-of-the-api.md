@@ -45,5 +45,5 @@ Decided 2026-10-26.
 
 - `internal/metrics` — the collector, and in `testdata/metrics.prom` every series that it serves.
 - `internal/controller/datastore/sample.go` — the samples of etcd.
-- `internal/statusapply`, and `WarningReasons` in `api/v1alpha1/conditions.go` — the events.
+- `internal/statuswrite`, and `WarningReasons` in `api/v1alpha1/conditions.go` — the events.
 - `charts/lodia/files/rules`, `charts/lodia/files/dashboards` — what the chart reads from the metrics, held by `test/rules` and `test/monitoring`.

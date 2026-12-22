@@ -39,7 +39,7 @@ import (
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/ownership"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/tenantclient"
 	"go.lodia.io/lodia/internal/versions"
 	"go.lodia.io/lodia/internal/wake"
@@ -586,7 +586,7 @@ func (r *RehearsalReconciler) report(ctx context.Context, cp *lodiav1alpha1.Cont
 	condition := metav1.Condition{Type: lodiav1alpha1.ConditionRehearsed, Status: status, Reason: reason, Message: message, ObservedGeneration: cp.Generation}
 	changed := cp.Status.Rehearsal == (lodiav1alpha1.RehearsalStatus{}) || cp.Status.Rehearsal.Version != version
 	desired := lodiav1alpha1.ControlPlaneStatus{Conditions: []metav1.Condition{condition}, Rehearsal: lodiav1alpha1.RehearsalStatus{Version: version}}
-	return statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: RehearsalFieldManager, Events: r.Events, Writes: &r.written}.ApplyInto(ctx, cp, desired, changed)
+	return statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: RehearsalFieldManager, Events: r.Events, Writes: &r.written}.ApplyInto(ctx, cp, desired, changed)
 }
 
 func (r *RehearsalReconciler) forget(key types.NamespacedName) {

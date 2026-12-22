@@ -32,7 +32,7 @@ import (
 	"go.lodia.io/lodia/internal/consistency"
 	"go.lodia.io/lodia/internal/contract"
 	"go.lodia.io/lodia/internal/restore"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/wake"
 )
 
@@ -203,7 +203,7 @@ func previous(cp *lodiav1alpha1.ControlPlane, conditionType string) metav1.Condi
 	if c := meta.FindStatusCondition(cp.Status.Conditions, conditionType); c != nil {
 		return *c
 	}
-	return statusapply.FirstPass(cp, conditionType)
+	return statuswrite.FirstPass(cp, conditionType)
 }
 
 var trustedBy = map[string]string{
@@ -389,7 +389,7 @@ func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlP
 		conditions[i].LastTransitionTime = metav1.NewTime(now)
 	}
 	changed := !cp.Status.CertificatesNotAfter.Equal(certificatesNotAfter)
-	if err := (statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: fieldManager, Events: r.Events, Writes: &r.written}).Apply(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions, CertificatesNotAfter: certificatesNotAfter}, changed); err != nil {
+	if err := (statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: fieldManager, Events: r.Events, Writes: &r.written}).Apply(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions, CertificatesNotAfter: certificatesNotAfter}, changed); err != nil {
 		return fmt.Errorf("apply the status of %s: %w", cp.Name, err)
 	}
 	return nil

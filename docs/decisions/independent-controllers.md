@@ -55,7 +55,7 @@ Decided 2026-10-25.
 
 - `internal/operator` — the manager, its cache and the controllers.
 - `api/v1alpha1/names.go`, `internal/contract` — the names that they share, those that an importer may rely on in the first.
-- `internal/consistency`, `internal/statusapply`, `internal/ownership` — the record of each controller's writes, the writes of `status`, and whose an object is.
+- `internal/consistency`, `internal/statuswrite`, `internal/ownership` — the record of each controller's writes, the writes of `status`, and whose an object is.
 - `internal/controller/writers_test.go` — one writer for each condition, and for each field that its run writes.
   Eight of the fields it never sees written, such as `nodes`.
 - `test/fleet/lag_test.go` — every controller on a cache whose `ControlPlane`s are a second behind.

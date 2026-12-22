@@ -42,7 +42,7 @@ import (
 	"go.lodia.io/lodia/internal/etcddruid"
 	"go.lodia.io/lodia/internal/rehearsal"
 	"go.lodia.io/lodia/internal/restore"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/versions"
 	"go.lodia.io/lodia/internal/wake"
 )
@@ -1082,7 +1082,7 @@ func (r *BackupReconciler) applyStatus(ctx context.Context, backup *lodiav1alpha
 	read, fields := backup.Status, *status
 	read.Conditions, fields.Conditions = nil, nil
 	if equality.Semantic.DeepEqual(read, fields) && !slices.ContainsFunc(status.Conditions, func(c metav1.Condition) bool {
-		return statusapply.Differs(meta.FindStatusCondition(backup.Status.Conditions, c.Type), c)
+		return statuswrite.Differs(meta.FindStatusCondition(backup.Status.Conditions, c.Type), c)
 	}) {
 		return false, nil
 	}
@@ -1090,7 +1090,7 @@ func (r *BackupReconciler) applyStatus(ctx context.Context, backup *lodiav1alpha
 	if err != nil {
 		return false, err
 	}
-	err = statusapply.Writer{Client: r.Client, Manager: BackupFieldManager, Events: r.Events}.ApplyLocked(ctx, "Backup", backup, backup.Status.Conditions, content, status.Conditions...)
+	err = statuswrite.Writer{Client: r.Client, Manager: BackupFieldManager, Events: r.Events}.ApplyLocked(ctx, "Backup", backup, backup.Status.Conditions, content, status.Conditions...)
 	if apierrors.IsConflict(err) {
 		return true, nil
 	}

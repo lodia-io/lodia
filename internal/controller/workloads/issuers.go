@@ -19,7 +19,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/contract"
 	publicdiscovery "go.lodia.io/lodia/internal/discovery"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 )
 
 const (
@@ -327,7 +327,7 @@ func (p *issuers) notes(cp *lodiav1alpha1.ControlPlane, c metav1.Condition, list
 		if c.ObservedGeneration == 0 {
 			c.ObservedGeneration = cp.Generation
 		}
-		c.ObservedGeneration = min(c.ObservedGeneration, statusapply.Described(cp, c.Type))
+		c.ObservedGeneration = min(c.ObservedGeneration, statuswrite.Described(cp, c.Type))
 	}
 	if stepping {
 		note := issuerNote + " " + list[0].URL + " signs once kube-apiserver has rolled out on every replica"

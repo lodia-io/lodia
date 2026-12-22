@@ -23,7 +23,7 @@ import (
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/operator"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 )
 
 const lag = time.Second
@@ -74,7 +74,7 @@ func (o *older) see(fresh *lodiav1alpha1.ControlPlane) {
 			if c == nil || !o.changed(conditionType, *c) {
 				continue
 			}
-			first := statusapply.FirstPass(fresh, conditionType)
+			first := statuswrite.FirstPass(fresh, conditionType)
 			atFirst := c.Reason == first.Reason && c.Message == first.Message
 			switch {
 			case c.ObservedGeneration < o.generation[conditionType]:

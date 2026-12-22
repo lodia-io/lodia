@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-package statusapply_test
+package statuswrite_test
 
 import (
 	"context"
@@ -25,7 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 )
 
 type recorded struct {
@@ -41,14 +41,14 @@ func (r *recorder) Eventf(regarding, _ runtime.Object, eventType, reason, action
 	r.events = append(r.events, recorded{regarding, eventType, reason, action, fmt.Sprintf(note, args...)})
 }
 
-func recording() (statusapply.Writer, *recorder) {
+func recording() (statuswrite.Writer, *recorder) {
 	r := &recorder{}
 	w := writer()
 	w.Events = r
 	return w, r
 }
 
-func broadcasting(t *testing.T) statusapply.Writer {
+func broadcasting(t *testing.T) statuswrite.Writer {
 	t.Helper()
 	clientset, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
@@ -194,7 +194,7 @@ func TestAPassOnACacheHoldingThePreviousConditionIsNoEvent(t *testing.T) {
 func TestTheFirstPassIsNoEvent(t *testing.T) {
 	cp := controlPlane(t, namespace(t))
 	w, r := recording()
-	if err := w.Apply(t.Context(), cp, conditions(statusapply.FirstPass(cp, lodiav1alpha1.ConditionReady)), false); err != nil {
+	if err := w.Apply(t.Context(), cp, conditions(statuswrite.FirstPass(cp, lodiav1alpha1.ConditionReady)), false); err != nil {
 		t.Fatal(err)
 	}
 	if c := meta.FindStatusCondition(stored(t, cp).Status.Conditions, lodiav1alpha1.ConditionReady); c == nil || c.Reason != lodiav1alpha1.ReasonReconciling {

@@ -1,7 +1,7 @@
 // Copyright 2026 The Lodia Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-package statusapply_test
+package statuswrite_test
 
 import (
 	"encoding/json"
@@ -25,7 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 )
 
 type request struct {
@@ -110,7 +110,7 @@ func TestTheRequestOfAStatusApplyIsTheOneInTestdata(t *testing.T) {
 	cp := &lodiav1alpha1.ControlPlane{ObjectMeta: metav1.ObjectMeta{Name: "dev", Namespace: "team-a", UID: "5e1f7c3a-0000-4000-8000-000000000001", Generation: 3, ResourceVersion: "41"}}
 	var version string
 	got := sent(t, cp, func(c client.Client) error {
-		w := statusapply.Writer{Client: c, Reader: fake.NewClientBuilder().WithScheme(bodyScheme(t)).WithObjects(cp.DeepCopy()).Build(), Manager: manager}
+		w := statuswrite.Writer{Client: c, Reader: fake.NewClientBuilder().WithScheme(bodyScheme(t)).WithObjects(cp.DeepCopy()).Build(), Manager: manager}
 		var err error
 		version, err = w.ApplyVersion(t.Context(), cp, lodiav1alpha1.ControlPlaneStatus{
 			Conditions: []metav1.Condition{
@@ -135,7 +135,7 @@ func TestTheRequestOfALockedApplyIsTheOneInTestdata(t *testing.T) {
 	ready := metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: lodiav1alpha1.ReasonReady, Message: "ready", ObservedGeneration: 1, LastTransitionTime: earlier}
 	request := &lodiav1alpha1.KubeconfigRequest{ObjectMeta: metav1.ObjectMeta{Name: "alice", Namespace: "team-a", ResourceVersion: "41"}}
 	got := sent(t, request, func(c client.Client) error {
-		return statusapply.Writer{Client: c, Manager: manager}.ApplyLocked(t.Context(), "KubeconfigRequest", request, nil, map[string]any{
+		return statuswrite.Writer{Client: c, Manager: manager}.ApplyLocked(t.Context(), "KubeconfigRequest", request, nil, map[string]any{
 			"kubeconfig":     "a2luZDogQ29uZmlnCg==",
 			"expirationTime": time.Date(2026, 11, 4, 18, 0, 0, 0, time.UTC).Format(time.RFC3339),
 		}, ready)
@@ -153,7 +153,7 @@ func TestTheRequestOfALockedApplyIsTheOneInTestdata(t *testing.T) {
 		t.Fatal(err)
 	}
 	got = sent(t, backup, func(c client.Client) error {
-		return statusapply.Writer{Client: c, Manager: manager}.ApplyLocked(t.Context(), "Backup", backup, nil, status, ready)
+		return statuswrite.Writer{Client: c, Manager: manager}.ApplyLocked(t.Context(), "Backup", backup, nil, status, ready)
 	})
 	bodyIs(t, got, "testdata/locked-backup.json")
 }

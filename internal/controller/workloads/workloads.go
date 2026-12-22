@@ -59,7 +59,7 @@ import (
 	"go.lodia.io/lodia/internal/fence"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/restore"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/versions"
 	"go.lodia.io/lodia/internal/wake"
 )
@@ -296,7 +296,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: consistency.Stale}, nil
 	}
 	if meta.FindStatusCondition(cp.Status.Conditions, lodiav1alpha1.ConditionAPIServerReady) == nil {
-		first := statusapply.FirstPass(cp, lodiav1alpha1.ConditionAPIServerReady)
+		first := statuswrite.FirstPass(cp, lodiav1alpha1.ConditionAPIServerReady)
 		var routes *metav1.Condition
 		if cp.Spec.Endpoint.Gateway != (lodiav1alpha1.GatewayEndpoint{}) {
 			routes = as(lodiav1alpha1.ConditionRoutesReady, first)
@@ -499,7 +499,7 @@ func (r *Reconciler) rollout(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 	}
 	c := authenticated(r.availability(ctx, cp, deployments, in.note), in.refused+in.served)
 	if in.refused != "" {
-		c.ObservedGeneration = statusapply.Described(cp, c.Type)
+		c.ObservedGeneration = statuswrite.Described(cp, c.Type)
 	}
 	out := report(c)
 	out.pending, out.decided = in.pending, true
@@ -510,7 +510,7 @@ func authenticated(c metav1.Condition, refused string) metav1.Condition {
 	if refused == "" {
 		return c
 	}
-	return statusapply.Refusing(c, metav1.Condition{Reason: lodiav1alpha1.ReasonAuthenticationInvalid, Message: refused})
+	return statuswrite.Refusing(c, metav1.Condition{Reason: lodiav1alpha1.ReasonAuthenticationInvalid, Message: refused})
 }
 
 type inputs struct {
@@ -552,7 +552,7 @@ func (r *Reconciler) inputs(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 		{lodiav1alpha1.ConditionCertificatesReady, lodiav1alpha1.ReasonWaitingForCertificates},
 		{lodiav1alpha1.ConditionDatastoreReady, lodiav1alpha1.ReasonWaitingForDatastore},
 	} {
-		if statusapply.TrueAt(cp, input.condition) {
+		if statuswrite.TrueAt(cp, input.condition) {
 			continue
 		}
 		if !r.triesPast(cp) {
@@ -972,7 +972,7 @@ func (r *Reconciler) release(ctx context.Context, cp *lodiav1alpha1.ControlPlane
 	if err != nil {
 		return nil, "", err
 	}
-	if !statusapply.TrueAt(cp, lodiav1alpha1.ConditionAddonsApplied) {
+	if !statuswrite.TrueAt(cp, lodiav1alpha1.ConditionAddonsApplied) {
 		unmet = append(unmet, fmt.Sprintf("%s is not True for generation %d", lodiav1alpha1.ConditionAddonsApplied, cp.Generation))
 	}
 	if len(unmet) == 0 {
@@ -1016,8 +1016,8 @@ func (r *Reconciler) refusing(ctx context.Context, cp *lodiav1alpha1.ControlPlan
 	if err != nil {
 		return metav1.Condition{}, err
 	}
-	c := tried.on(statusapply.Refusing(counted, refused))
-	c.ObservedGeneration = statusapply.Described(cp, c.Type)
+	c := tried.on(statuswrite.Refusing(counted, refused))
+	c.ObservedGeneration = statuswrite.Described(cp, c.Type)
 	return c, nil
 }
 
@@ -1042,8 +1042,8 @@ func (r *Reconciler) refusedBalancer(ctx context.Context, cp *lodiav1alpha1.Cont
 	if len(each) == 0 {
 		return as(lodiav1alpha1.ConditionLoadBalancerReady, refused), nil
 	}
-	balancer := statusapply.Refusing(balancersReady(each), refused)
-	balancer.ObservedGeneration = statusapply.Described(cp, balancer.Type)
+	balancer := statuswrite.Refusing(balancersReady(each), refused)
+	balancer.ObservedGeneration = statuswrite.Described(cp, balancer.Type)
 	return &balancer, nil
 }
 
@@ -2015,7 +2015,7 @@ func (r *Reconciler) applyStatus(ctx context.Context, cp *lodiav1alpha1.ControlP
 	}
 	published := ptr.Deref(endpoint, lodiav1alpha1.EndpointStatus{})
 	changed := cp.Status.Endpoint != published || !equality.Semantic.DeepEqual(cp.Status.Components, components) || !equality.Semantic.DeepEqual(cp.Status.ServiceAccount, accounts)
-	return statusapply.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}.Apply(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions, Endpoint: published, Components: components, ServiceAccount: accounts}, changed)
+	return statuswrite.Writer{Client: r.Client, Reader: r.Reader, Manager: FieldManager, Events: r.Events, Writes: &r.written}.Apply(ctx, cp, lodiav1alpha1.ControlPlaneStatus{Conditions: conditions, Endpoint: published, Components: components, ServiceAccount: accounts}, changed)
 }
 
 func newCondition(status metav1.ConditionStatus, reason, message string) metav1.Condition {

@@ -24,7 +24,7 @@ import (
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
 	"go.lodia.io/lodia/internal/certs"
 	"go.lodia.io/lodia/internal/contract"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/tenantclient"
 )
 
@@ -73,7 +73,7 @@ func (r *Reconciler) access(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 	c := refusal(cp, kept.Type, refused, nil, nil)
 	switch {
 	case len(unbound) == 0:
-		return statusapply.Refusing(bound, c), look, refused, nil
+		return statuswrite.Refusing(bound, c), look, refused, nil
 	case !stands:
 		return c, look, refused, err
 	}
@@ -86,7 +86,7 @@ func (r *Reconciler) access(ctx context.Context, cp *lodiav1alpha1.ControlPlane,
 			return c, look, refused, nil
 		}
 	}
-	return at(statusapply.Refusing(bound, c), kept.ObservedGeneration), look, refused, nil
+	return at(statuswrite.Refusing(bound, c), kept.ObservedGeneration), look, refused, nil
 }
 
 // bind applies the bindings as lodia:operator and, where that is forbidden, with a certificate that is never stored

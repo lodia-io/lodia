@@ -46,7 +46,7 @@ import (
 	"go.lodia.io/lodia/internal/jsonscan"
 	"go.lodia.io/lodia/internal/ownership"
 	"go.lodia.io/lodia/internal/restore"
-	"go.lodia.io/lodia/internal/statusapply"
+	"go.lodia.io/lodia/internal/statuswrite"
 	"go.lodia.io/lodia/internal/tenantclient"
 )
 
@@ -591,11 +591,11 @@ func (r *ComponentCredentialReconciler) report(ctx context.Context, c *credentia
 		generation = kept.ObservedGeneration
 	}
 	condition := metav1.Condition{Type: lodiav1alpha1.ConditionReady, Status: status, Reason: reason, Message: message, ObservedGeneration: generation, LastTransitionTime: metav1.NewTime(c.now)}
-	all, _, changed, err := statusapply.Merge(cc.Status.Conditions, condition)
+	all, _, changed, err := statuswrite.Merge(cc.Status.Conditions, condition)
 	if err != nil || !changed {
 		return err
 	}
-	if err := (statusapply.Writer{Client: r.Client, Manager: componentCredentialFieldManager, Events: r.Events}).ApplyLocked(ctx, "ComponentCredential", cc, cc.Status.Conditions, map[string]any{}, *meta.FindStatusCondition(all, condition.Type)); err != nil {
+	if err := (statuswrite.Writer{Client: r.Client, Manager: componentCredentialFieldManager, Events: r.Events}).ApplyLocked(ctx, "ComponentCredential", cc, cc.Status.Conditions, map[string]any{}, *meta.FindStatusCondition(all, condition.Type)); err != nil {
 		return fmt.Errorf("apply the status of ComponentCredential %s: %w", cc.Name, err)
 	}
 	return nil
