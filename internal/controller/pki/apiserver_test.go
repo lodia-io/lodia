@@ -26,7 +26,6 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clocktesting "k8s.io/utils/clock/testing"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	lodiav1alpha1 "go.lodia.io/lodia/api/v1alpha1"
@@ -191,19 +190,6 @@ func tenantReading(t *testing.T, secrets map[string]*corev1.Secret) (*rest.Confi
 		t.Fatal(err)
 	}
 	return cfg, admin, bundle
-}
-
-type snapshot struct {
-	client.Client
-	cp *lodiav1alpha1.ControlPlane
-}
-
-func (c snapshot) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if cp, ok := obj.(*lodiav1alpha1.ControlPlane); ok {
-		c.cp.DeepCopyInto(cp)
-		return nil
-	}
-	return c.Client.Get(ctx, key, obj, opts...)
 }
 
 func dialer(t *testing.T, host string) func(ctx context.Context, network, address string) (net.Conn, error) {
