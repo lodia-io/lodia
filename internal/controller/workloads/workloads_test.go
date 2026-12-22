@@ -1257,10 +1257,12 @@ func TestAWaitOverWhatIsNotThereSaysSoAtTheObjectsGeneration(t *testing.T) {
 			func() { setDatastore(t, cp, lodiav1alpha1.HostPort{Host: "dev-etcd-client", Port: 2379}) }},
 	} {
 		step.change()
-		reconcileNow(t, cp)
-		if err := expectAt(cp, 2, metav1.ConditionFalse, step.reason, step.message); err != nil {
-			t.Fatalf("after %s: %v", step.name, err)
-		}
+		testenv.Eventually(t, func() error {
+			if err := expectAt(cp, 2, metav1.ConditionFalse, step.reason, step.message); err != nil {
+				return fmt.Errorf("after %s: %w", step.name, err)
+			}
+			return nil
+		})
 	}
 	if c := get(t, cp).Status.Components; c != nil {
 		t.Errorf("status.components is %+v from the predecessor's Deployment", c)
